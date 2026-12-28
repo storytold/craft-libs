@@ -337,6 +337,13 @@ impl State {
             .or_else(|| self.stops.iter().chain(&self.last_stops).find(|rec| rec.stop.root == root).cloned())
     }
 
+    /// The scope `from` and the scopes around it, innermost first, as the running pass declared them, or the last one
+    /// where it has not yet.
+    pub(super) fn scopes_around(&self, from: Option<Id>) -> Vec<Id> {
+        let parent = |id: &Id| self.scopes.get(id).or_else(|| self.last_scopes.get(id)).and_then(|scope| scope.parent);
+        std::iter::successors(from, parent).collect()
+    }
+
     /// Whether `id`, holding egui focus, is an app's own widget: as `made` says, no widget a component made
     /// (`pointer::made_by_component`), and the root of no stop but the one every focusable egui widget of the app has
     /// (`Stop::automatic`). The app's canvas (`host_canvas`, `KeyUse::chrome_key`) is none: its declared
@@ -1522,6 +1529,7 @@ pub(super) fn end(state: &mut State, focused: Option<Id>, on_app_widget: bool, f
     state.record = super::FocusedRecord {
         claims: keys.map(|keys| keys.claims.to_vec()).unwrap_or_default(),
         focused: stop.as_ref().map(|stop| stop.id),
+        dialog: false,
         host: stop.as_ref().is_some_and(|stop| stop.host),
         root: stop.as_ref().filter(|stop| stop.root != stop.id && !stop.text).map(|stop| stop.root),
         menu: state.focused_menu_level(),

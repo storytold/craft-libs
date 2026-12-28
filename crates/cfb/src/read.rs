@@ -765,7 +765,7 @@ impl<'a> CompoundFile<'a> {
     #[cfg(test)]
     pub(crate) fn remembered_sectors(&self) -> usize {
         let chains = self.chains.lock().unwrap_or_else(PoisonError::into_inner);
-        assert_eq!(chains.held, chains.by_start.values().map(|chain| chain.ids.len()).sum());
+        assert_eq!(chains.held, chains.by_start.values().map(|chain| chain.ids.len()).sum::<usize>());
         chains.by_start.values().map(|chain| chain.ids.capacity()).sum()
     }
 

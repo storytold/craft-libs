@@ -242,6 +242,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A focused control that leaves a key to the commands around it, such as an arrow or Tab, asked only about the nearest
   command. When that one was disabled, the control took the key, and an enabled command of a panel further out did not
   run. `commands::binds_scoped` now passes over disabled commands, as the shortcuts themselves do.
+- In the first frame after the focus went into or out of a modeless dialog, a control leaves a key only to a command that
+  runs from there. Before, it went by the place the focus had before, and the press could do nothing.
 
 ### craft-aaf: OMF 2.0 files that other programs wrote open
 

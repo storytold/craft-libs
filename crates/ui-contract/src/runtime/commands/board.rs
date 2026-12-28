@@ -918,11 +918,12 @@ impl Board {
     }
 
     /// The vantage of a key in `viewport` before `begin` has refreshed `here`: the focus is in the instances `chain`,
-    /// outermost first, and `external_modal` tells whether a system dialog is open now.
-    fn vantage_at(&self, viewport: ViewportId, chain: Vec<Id>, external_modal: bool) -> Vantage {
-        let mut from = Vantage { viewport: Some(viewport), external_modal, ..self.here.clone() };
+    /// outermost first, `external_modal` tells whether a system dialog is open now, and `dialog_keys` whether a dialog
+    /// owns the keys at the recorded focus (`FocusedRecord::dialog`; the viewport's own flag is the last `begin`'s, from
+    /// before that pass moved the focus).
+    fn vantage_at(&self, viewport: ViewportId, chain: Vec<Id>, external_modal: bool, dialog_keys: bool) -> Vantage {
         // `here` holds the running pass's; `modal_open` stays, a modal layer in any window blocks them all.
-        from.dialog_keys = self.views.get(&viewport).is_some_and(|view| view.dialog_keys);
+        let mut from = Vantage { viewport: Some(viewport), external_modal, dialog_keys, ..self.here.clone() };
         from.inside_modal = Board::inside_modal_of(&chain, |id| self.is_modal_root(id));
         match from.focused.iter_mut().find(|(at, _)| *at == viewport) {
             Some((_, focused)) => *focused = chain,
@@ -1651,7 +1652,7 @@ pub(crate) fn hold_runs_now(ctx: &Context, viewport: ViewportId, layout: &Layout
 
 fn key_scopes_at_focus(ctx: &Context, viewport: ViewportId) -> Option<(KeyScopes, Vantage)> {
     let external_modal = frame::external_modal_open(ctx);
-    let focused = focus::record(ctx, viewport).focused;
+    let focus::FocusedRecord { focused, dialog, .. } = focus::record(ctx, viewport);
     let unfocused = focused.is_none().then(|| {
         let layer = with(ctx, |board| board.key_layers.get(&viewport).copied()).filter(|&layer| overlay::is_open(ctx, layer));
         (frame::shell_root(ctx, viewport), layer)
@@ -1678,7 +1679,7 @@ fn key_scopes_at_focus(ctx: &Context, viewport: ViewportId) -> Option<(KeyScopes
         } else {
             recorded.unwrap_or_else(|| board.here.focused.iter().find(|(at, _)| *at == viewport).map(|(_, chain)| chain.clone()).unwrap_or_default())
         };
-        Some((board.key_scopes(&chain)?, board.vantage_at(viewport, chain, external_modal)))
+        Some((board.key_scopes(&chain)?, board.vantage_at(viewport, chain, external_modal, dialog)))
     })
 }
 
@@ -2727,13 +2728,13 @@ pub fn bound_around<S: CommandSet>(ctx: &Context, at: Id, around: &CommandChain,
 /// a scope further out. The chain is the one the focused component recorded in its last pass.
 pub fn binds_scoped(ctx: &Context, chord: &Chord) -> bool {
     let viewport = pass::current_viewport(ctx);
-    let focused = focus::record(ctx, viewport).focused;
+    let focus::FocusedRecord { focused, dialog, .. } = focus::record(ctx, viewport);
     let layout = keys::layout_of(ctx);
     let external_modal = frame::external_modal_open(ctx);
     let found = with(ctx, |board| {
         let chain = board.chains.get(&viewport).filter(|(id, _)| Some(*id) == focused).map(|(_, chain)| chain.clone())?;
         let ids: Vec<Id> = chain.ids().collect();
-        Some((board.key_scopes(&ids)?, chain, board.vantage_at(viewport, ids, external_modal)))
+        Some((board.key_scopes(&ids)?, chain, board.vantage_at(viewport, ids, external_modal, dialog)))
     });
     let Some((keys, chain, from)) = found else { return false };
     let platform = keys.keymap.platform();
@@ -3489,10 +3490,9 @@ pub(crate) mod raw_focus_tests {
         // A dialog that owns the keys of one window: only that window's keys stay in it.
         with(&ctx, |board| board.here.dialog_keys = true);
         assert!(runs(), "the parent's dialog does not take the child window's keys, hold={hold}");
-        with(&ctx, |board| {
-            board.here.dialog_keys = false;
-            board.views.entry(child).or_default().dialog_keys = true;
-        });
+        // The focus record tells it, before `begin` copies the owner of the keys to the board.
+        with(&ctx, |board| board.here.dialog_keys = false);
+        focus::with_viewport(&ctx, child, |state| state.record.dialog = true);
         assert!(!runs(), "the child window's own dialog does, hold={hold}");
         Ok(())
     }
