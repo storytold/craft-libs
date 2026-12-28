@@ -160,6 +160,21 @@ fn radial_gradient_endpoints_map_between_vml_and_the_model() {
     assert!(fill.contains(r#"opacity="0.75""#) && fill.contains(r#"o:opacity2="0.5""#), "{fill}");
 }
 
+/// A radial gradient cannot use VML's `focus` form (linear only), and its `colors` list has no
+/// per-stop opacity: a middle stop's own opacity is lost on a save. Lock that limitation down so
+/// the round-trip coverage does not imply it is preserved.
+#[test]
+fn radial_middle_stop_opacity_is_not_preserved() {
+    let mut d = Document::new();
+    d.settings.page_gradient = Some(gradient(
+        vec![stop(0.0, Rgb(0xFF, 0x00, 0x00), 0.0), stop(50.0, Rgb(0x00, 0x00, 0xFF), 75.0), stop(100.0, Rgb(0xFF, 0x00, 0x00), 0.0)],
+        GradientKind::Path { shape: PathShape::Circle, focus: [50.0, 50.0, 50.0, 50.0] },
+    ));
+    let g = rt(&d).settings.page_gradient.expect("gradient kept");
+    let transparencies: Vec<f32> = g.stops.iter().map(|s| s.transparency).collect();
+    assert_eq!(transparencies, [0.0, 0.0, 0.0], "radial middle-stop opacity is not representable: {:?}", g.stops);
+}
+
 /// A radial fill's intermediate stops are listed from `color` (edge) to `color2` (centre), as
 /// VML's list always runs from 0% (`color`) to 100% (`color2`), and read back centre first.
 #[test]
@@ -512,19 +527,28 @@ fn a_retained_extra_does_not_keep_a_relationship_id() {
     assert!(r.settings.page_picture.is_some(), "the picture still resolves through the new relationship");
 }
 
-/// A direct resource reference a retained extra names (`src`, `href` on the fill or a child) is
-/// not kept nor written: a save never forwards an external image source to the recipient's
-/// viewer, while an ordinary child attribute still survives.
+/// A direct resource reference a retained extra names (`src`, `href`, or VML's `o:althref`
+/// alternate image reference, on the fill or a child) is not kept nor written: a save never
+/// forwards an external image source to the recipient's viewer, while an ordinary child attribute
+/// still survives.
 #[test]
 fn a_retained_extra_does_not_keep_a_resource_reference() {
-    let markup = r#"<w:background><v:background><v:fill src="http://example.invalid/bg.png" type="tile" o:title="Paper" o:detectmouseclick="t"><v:imagedata src="file:///etc/passwd" href="http://example.invalid/bg.png" v:ext="view"/></v:fill></v:background></w:background>"#;
+    let markup = r#"<w:background><v:background><v:fill src="http://example.invalid/bg.png" o:althref="http://example.invalid/alt.png" type="tile" o:title="Paper" o:detectmouseclick="t"><v:imagedata src="file:///etc/passwd" href="http://example.invalid/bg.png" o:althref="http://example.invalid/alt.png" v:ext="view"/></v:fill></v:background></w:background>"#;
     let d = read_markup(markup);
     let extra = &d.settings.page_fill_extra;
     assert!(extra.attrs.iter().any(|(n, _)| n == "o:detectmouseclick"), "an ordinary extra attribute stays: {:?}", extra.attrs);
-    assert!(!extra.attrs.iter().any(|(n, _)| n == "src"), "the fill's direct source is not kept: {:?}", extra.attrs);
+    assert!(
+        !extra.attrs.iter().any(|(n, _)| matches!(n.as_str(), "src" | "o:althref")),
+        "the fill's direct references are not kept: {:?}",
+        extra.attrs
+    );
     let child = extra.children.iter().find(|c| c.name == "v:imagedata").expect("the child is kept");
     assert!(child.attrs.iter().any(|(n, _)| n == "v:ext"), "an ordinary child attribute stays: {:?}", child.attrs);
-    assert!(!child.attrs.iter().any(|(n, _)| n == "src" || n == "href"), "the child's direct resource references are not kept: {:?}", child.attrs);
+    assert!(
+        !child.attrs.iter().any(|(n, _)| matches!(n.as_str(), "src" | "href" | "o:althref")),
+        "the child's direct resource references are not kept: {:?}",
+        child.attrs
+    );
     let xml = document_xml(&craft_docx::write(&d).expect("write"));
     assert!(!xml.contains("example.invalid") && !xml.contains("/etc/passwd"), "no direct resource reference survives a save: {xml}");
     assert!(xml.contains(r#"o:detectmouseclick="t""#) && xml.contains(r#"v:ext="view""#), "the ordinary extras are written: {xml}");
@@ -570,6 +594,7 @@ fn a_hand_built_extra_writes_no_relationship_attribute() {
             ("id".into(), "rId7".into()),
             ("xmlns".into(), "urn:evil".into()),
             ("src".into(), "http://x.invalid/a.png".into()),
+            ("o:althref".into(), "http://x.invalid/alt.png".into()),
             ("aspect".into(), "atmost".into()),
         ],
         children: vec![VmlElement {
@@ -578,6 +603,7 @@ fn a_hand_built_extra_writes_no_relationship_attribute() {
                 ("o:relid".into(), "rId7".into()),
                 ("xmlns".into(), "urn:evil".into()),
                 ("href".into(), "http://x.invalid/a.png".into()),
+                ("o:althref".into(), "http://x.invalid/alt.png".into()),
                 ("v:ext".into(), "view".into()),
             ],
         }],
@@ -587,6 +613,31 @@ fn a_hand_built_extra_writes_no_relationship_attribute() {
     assert!(!xml.contains("urn:evil"), "no namespace declaration a hand-built extra names is written: {xml}");
     assert!(!xml.contains("x.invalid"), "no direct resource reference a hand-built extra names is written: {xml}");
     assert!(xml.contains(r#"aspect="atmost""#) && xml.contains(r#"v:ext="view""#), "the other extras are written: {xml}");
+}
+
+/// Refused extras — relationship attributes, namespace declarations, direct resource references,
+/// and refused child names — do not use up the writer's extra limits: the valid entries after
+/// them are still written.
+#[test]
+fn refused_write_extras_do_not_use_up_the_limits() {
+    use craft_wordmodel::{PageFillExtra, VmlElement};
+    let mut d = Document::new();
+    d.settings.page_color = Some(Rgb(0x12, 0x34, 0x56));
+    let mut attrs: Vec<(String, String)> = (0..craft_wordmodel::MAX_FILL_EXTRA_ATTRS).map(|_| ("r:id".to_string(), "rId7".to_string())).collect();
+    attrs.push(("v:ext".to_string(), "view".to_string()));
+    let child_attrs: Vec<(String, String)> = (0..craft_wordmodel::MAX_FILL_EXTRA_ATTRS)
+        .map(|_| ("r:id".to_string(), "rId7".to_string()))
+        .chain(std::iter::once(("v:ext".to_string(), "view".to_string())))
+        .collect();
+    let mut children: Vec<VmlElement> =
+        (0..craft_wordmodel::MAX_FILL_EXTRA_CHILDREN).map(|_| VmlElement { name: "w:foo".into(), attrs: Vec::new() }).collect();
+    children.push(VmlElement { name: "v:imagedata".into(), attrs: child_attrs });
+    d.settings.page_fill_extra = PageFillExtra { attrs, children };
+    let xml = document_xml(&craft_docx::write(&d).expect("write"));
+    assert!(!xml.contains("rId7"), "refused relationship attributes are not written: {xml}");
+    assert_eq!(xml.matches(r#"v:ext="view""#).count(), 2, "the valid fill and child attributes after refused ones are written: {xml}");
+    assert!(xml.contains(r#"<v:imagedata v:ext="view"/>"#), "the valid child after refused ones is written: {xml}");
+    assert!(!xml.contains("<w:foo"), "a refused child is not written: {xml}");
 }
 
 /// The writer's own `method="none"` gives way only to a `method` extra `write_fill` really writes:

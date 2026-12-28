@@ -981,8 +981,11 @@ fn a_one_bit_pattern_tile_is_exported_with_the_patterns_colours() {
     let saved = export(&d).unwrap();
     let styles = crate::text::tests::entry(&saved, "styles.xml");
     assert!(styles.contains(r#"draw:fill="bitmap""#) && styles.contains(r#"xlink:href="Pictures/page-background.bmp""#), "{styles}");
-    // A quarter transparent pattern is 75% opaque in ODF, on the layout and on the background element.
-    assert_eq!(styles.matches(r#"draw:opacity="75%""#).count(), 2, "the pattern's transparency is carried: {styles}");
+    // A quarter transparent pattern is 75% opaque in ODF, on the background element (the schema
+    // allows `draw:opacity` on `style:background-image`, not on `style:page-layout-properties`).
+    assert_eq!(styles.matches(r#"draw:opacity="75%""#).count(), 1, "the pattern's transparency is carried: {styles}");
+    let layout_tag = styles.split("<style:page-layout-properties").nth(1).and_then(|s| s.split('>').next()).unwrap_or_default();
+    assert!(!layout_tag.contains("draw:opacity"), "draw:opacity is not written on page-layout-properties: {styles}");
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&saved)).unwrap();
     let mut bytes = Vec::new();
     std::io::Read::read_to_end(&mut archive.by_name("Pictures/page-background.bmp").unwrap(), &mut bytes).unwrap();
@@ -1014,8 +1017,10 @@ fn a_fractional_page_background_opacity_keeps_its_decimals() {
     d.settings.page_picture = Some(PagePicture { media, fill_type: "frame".into(), title: "PageBackground".into(), transparency: 99.75 });
     let saved = export(&d).unwrap();
     let styles = crate::text::tests::entry(&saved, "styles.xml");
-    assert_eq!(styles.matches(r#"draw:opacity="0.25%""#).count(), 2, "the fractional opacity is kept: {styles}");
+    assert_eq!(styles.matches(r#"draw:opacity="0.25%""#).count(), 1, "the fractional opacity is kept: {styles}");
     assert!(!styles.contains(r#"draw:opacity="0%""#), "it must not round to 0%: {styles}");
+    let layout_tag = styles.split("<style:page-layout-properties").nth(1).and_then(|s| s.split('>').next()).unwrap_or_default();
+    assert!(!layout_tag.contains("draw:opacity"), "draw:opacity belongs on style:background-image: {styles}");
 }
 
 /// `draw:opacity` on the page background (modern `draw:fill="bitmap"` or legacy
@@ -1033,8 +1038,9 @@ fn a_page_background_picture_opacity_is_read_and_written() {
     let content = format!(
         r#"<office:document-content {ns}><office:body><office:text><text:p>x</text:p></office:text></office:body></office:document-content>"#
     );
+    // The modern declaration's opacity wins over the nested legacy image's different opacity.
     let modern = format!(
-        r#"<office:document-styles {ns} {nsd}><office:styles><draw:fill-image draw:name="Bg1" xlink:href="Pictures/map.png" xlink:type="simple"/></office:styles><office:automatic-styles><style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="8.5in" fo:page-height="11in" draw:fill="bitmap" draw:fill-image-name="Bg1" style:repeat="stretch" draw:opacity="25.5%"><style:background-image xlink:href="Pictures/map.png" xlink:type="simple" xlink:actuate="onLoad" style:repeat="stretch" draw:opacity="25.5%"/></style:page-layout-properties></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="Standard" style:page-layout-name="pm1"/></office:master-styles></office:document-styles>"#
+        r#"<office:document-styles {ns} {nsd}><office:styles><draw:fill-image draw:name="Bg1" xlink:href="Pictures/map.png" xlink:type="simple"/></office:styles><office:automatic-styles><style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="8.5in" fo:page-height="11in" draw:fill="bitmap" draw:fill-image-name="Bg1" style:repeat="stretch" draw:opacity="25.5%"><style:background-image xlink:href="Pictures/map.png" xlink:type="simple" xlink:actuate="onLoad" style:repeat="stretch" draw:opacity="50%"/></style:page-layout-properties></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="Standard" style:page-layout-name="pm1"/></office:master-styles></office:document-styles>"#
     );
     let source = crate::text::tests::zip_of(&[("content.xml", content.as_bytes()), ("styles.xml", modern.as_bytes()), ("Pictures/map.png", &png)]);
     let d = import(&source).unwrap();
@@ -1056,6 +1062,22 @@ fn a_page_background_picture_opacity_is_read_and_written() {
     let saved = export(&d).unwrap();
     let styles = crate::text::tests::entry(&saved, "styles.xml");
     assert!(styles.contains(r#"draw:opacity="0.25%""#), "the fractional opacity survives a save: {styles}");
+
+    // A modern image that cannot be read falls back to the legacy image with the legacy
+    // declaration's own opacity, not the unreadable modern declaration's.
+    let fallback = |legacy_opacity: &str| {
+        format!(
+            r#"<office:document-styles {ns} {nsd}><office:styles><draw:fill-image draw:name="Bg1" xlink:href="Pictures/missing.png" xlink:type="simple"/></office:styles><office:automatic-styles><style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="8.5in" fo:page-height="11in" draw:fill="bitmap" draw:fill-image-name="Bg1" style:repeat="stretch" draw:opacity="25.5%"><style:background-image xlink:href="Pictures/map.png" xlink:type="simple" xlink:actuate="onLoad" style:repeat="stretch"{legacy_opacity}/></style:page-layout-properties></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="Standard" style:page-layout-name="pm1"/></office:master-styles></office:document-styles>"#
+        )
+    };
+    for (legacy_opacity, want) in [(r#" draw:opacity="50%""#, 50.0), ("", 0.0)] {
+        let styles = fallback(legacy_opacity);
+        let source =
+            crate::text::tests::zip_of(&[("content.xml", content.as_bytes()), ("styles.xml", styles.as_bytes()), ("Pictures/map.png", &png)]);
+        let d = import(&source).unwrap();
+        let got = d.settings.page_picture.as_ref().expect("legacy fallback picture").transparency;
+        assert!((got - want).abs() < 0.01, "legacy opacity {legacy_opacity:?}: {got}");
+    }
 
     // An unreadable opacity leaves the picture opaque; out-of-range values clamp.
     for (bad, want) in [("not-a-percent", 0.0), ("-5%", 100.0), ("1e99%", 0.0)] {

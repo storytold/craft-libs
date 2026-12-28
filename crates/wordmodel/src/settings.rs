@@ -304,8 +304,8 @@ impl PageFillExtra {
     /// [`MAX_FILL_EXTRA_NAME`], whose local name starts with a letter or `_` and otherwise holds
     /// letters, digits, `-` and `_`. A namespace declaration (`xmlns`, `xmlns:*`) is never one:
     /// extension data must not change the namespace scope the writer emits. Neither is a direct
-    /// resource reference (`src`, `href` on any prefix): a save never forwards an external image
-    /// source to the recipient's viewer.
+    /// resource reference (`src`, `href`, or VML's `althref` alternate image reference on any
+    /// prefix): a save never forwards an external image source to the recipient's viewer.
     pub fn writable_name(name: &str) -> bool {
         if name == "xmlns" || name.starts_with("xmlns:") {
             return false;
@@ -319,7 +319,7 @@ impl PageFillExtra {
             }
             None => name,
         };
-        if matches!(local, "src" | "href") {
+        if matches!(local, "src" | "href" | "althref") {
             return false;
         }
         let mut bytes = local.bytes();
@@ -493,7 +493,10 @@ mod tests {
             "a namespace declaration must not change the writer's namespace scope"
         );
         assert!(
-            !PageFillExtra::writable_name("src") && !PageFillExtra::writable_name("o:href") && !PageFillExtra::writable_name("v:src"),
+            !PageFillExtra::writable_name("src")
+                && !PageFillExtra::writable_name("o:href")
+                && !PageFillExtra::writable_name("v:src")
+                && !PageFillExtra::writable_name("o:althref"),
             "a direct resource reference is never written"
         );
         assert!(!PageFillExtra::writable_name("") && !PageFillExtra::writable_name("o:"));

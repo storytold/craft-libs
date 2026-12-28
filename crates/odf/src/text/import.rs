@@ -926,13 +926,12 @@ fn parse_tracked(bytes: &[u8], paper: (f32, f32)) -> Result<Parsed, String> {
     // The page background picture's bytes: modern draw:fill="bitmap" preferred when valid,
     // falling back to legacy style:background-image if modern is missing or not an image.
     let page_image = {
-        let transparency = pages.doc.page_transparency;
-        let modern = pages.doc.page_image.clone().and_then(|(href, fill, name)| {
+        let modern = pages.doc.page_image.clone().and_then(|(href, fill, name, transparency)| {
             let bytes = fetch(&href)?;
             if model::sniff_image(&bytes).is_some() { Some((bytes, fill, name, transparency)) } else { None }
         });
         modern.or_else(|| {
-            let (href, fill) = pages.doc.legacy_image.clone()?;
+            let (href, fill, transparency) = pages.doc.legacy_image.clone()?;
             let bytes = fetch(&href)?;
             if model::sniff_image(&bytes).is_some() { Some((bytes, fill, None, transparency)) } else { None }
         })
@@ -1219,12 +1218,12 @@ pub(super) struct Pages {
 pub(super) struct PageDoc {
     pub(super) page_color: Option<craft_wordmodel::props::Rgb>,
     /// The first page style's background picture (§17.3 `style:background-image` or §16.42
-    /// `draw:fill-image` with `draw:fill="bitmap"`): package path, fill, and optional fill name.
-    pub(super) page_image: Option<(String, &'static str, Option<String>)>,
-    /// Legacy fallback background picture from §17.3 `style:background-image`.
-    pub(super) legacy_image: Option<(String, &'static str)>,
-    /// The background picture's transparency, percent (0 = opaque), from `draw:opacity`.
-    pub(super) page_transparency: f32,
+    /// `draw:fill-image` with `draw:fill="bitmap"`): package path, fill, optional fill name, and
+    /// transparency percent (0 = opaque).
+    pub(super) page_image: Option<(String, &'static str, Option<String>, f32)>,
+    /// Legacy fallback background picture from §17.3 `style:background-image`: package path,
+    /// fill, and transparency percent (0 = opaque).
+    pub(super) legacy_image: Option<(String, &'static str, f32)>,
     /// Footnotes', then endnotes', number format and options.
     pub(super) notes: [Option<(craft_wordmodel::section::NumFormat, craft_wordmodel::section::NoteProps)>; 2],
 }
@@ -1300,10 +1299,12 @@ struct Layout {
     image: Option<(String, &'static str)>,
     /// Its bitmap fill image name (`draw:fill-image-name`).
     image_name: Option<String>,
+    /// The modern bitmap fill's `draw:opacity` (percent opaque, 0–100).
+    image_opacity: Option<f32>,
     /// Its legacy background picture: package path and fill (§17.3 `style:background-image`).
     legacy_image: Option<(String, &'static str)>,
-    /// Its background picture's `draw:opacity` (percent opaque, 0–100).
-    opacity: Option<f32>,
+    /// The legacy background image's `draw:opacity` (percent opaque, 0–100).
+    legacy_opacity: Option<f32>,
     columns: Option<Columns>,
     column_specs: Vec<super::styles::ColumnSpec>,
     header: Band,
@@ -1400,14 +1401,8 @@ fn read_pages(xml: &[u8], paper: (f32, f32)) -> Pages {
             // Preserved as a fallback when modern `draw:fill="bitmap"` is missing or non-image.
             "background-image" if q.starts_with("style:") => {
                 if let Some(l) = cur.as_ref().and_then(|n| layouts.get_mut(n)) {
-                    let leg = legacy_background_fill(&a);
-                    if l.image.is_none() {
-                        l.image = leg.clone();
-                    }
-                    l.legacy_image = leg;
-                    if let Some(o) = draw_opacity(&a) {
-                        l.opacity = Some(o);
-                    }
+                    l.legacy_image = legacy_background_fill(&a);
+                    l.legacy_opacity = draw_opacity(&a);
                 }
             }
             // A band whose height isn't stated is LibreOffice's default, 0.5 cm (measured; see
@@ -1429,9 +1424,7 @@ fn read_pages(xml: &[u8], paper: (f32, f32)) -> Pages {
                         l.image = Some(img);
                         l.image_name = Some(name);
                     }
-                    if let Some(o) = draw_opacity(&a) {
-                        l.opacity = Some(o);
-                    }
+                    l.image_opacity = draw_opacity(&a);
                     l.attrs = a;
                 }
             }
@@ -1485,8 +1478,18 @@ fn read_pages(xml: &[u8], paper: (f32, f32)) -> Pages {
     });
     let mut pages = Pages { doc, next: nexts, ..Default::default() };
     for (name, layout, header, footer) in masters {
-        let Some(Layout { attrs: a, columns: cols, column_specs, header: hb, footer: fb, image, image_name, legacy_image, opacity }) =
-            layouts.get(&layout)
+        let Some(Layout {
+            attrs: a,
+            columns: cols,
+            column_specs,
+            header: hb,
+            footer: fb,
+            image,
+            image_name,
+            image_opacity,
+            legacy_image,
+            legacy_opacity,
+        }) = layouts.get(&layout)
         else {
             continue;
         };
@@ -1496,9 +1499,14 @@ fn read_pages(xml: &[u8], paper: (f32, f32)) -> Pages {
         sec.line_numbers.clone_from(&lines);
         if pages.first.is_none() {
             pages.doc.page_color = get(a, "fo:background-color").and_then(model::parse_color);
-            pages.doc.page_image = image.as_ref().map(|(href, fill)| (href.clone(), *fill, image_name.clone()));
-            pages.doc.legacy_image.clone_from(legacy_image);
-            pages.doc.page_transparency = opacity.map_or(0.0, |o| (100.0 - o).clamp(0.0, 100.0));
+            let transparency = |o: Option<f32>| o.map_or(0.0, |o| (100.0 - o).clamp(0.0, 100.0));
+            // A modern bitmap declaration states no opacity of its own in ODF's schema; the nested
+            // legacy declaration for the same picture carries the page background's `draw:opacity`.
+            let modern_opacity = image_opacity.or_else(|| {
+                image.as_ref().filter(|(href, _)| legacy_image.as_ref().is_some_and(|(leg, _)| leg == href)).and_then(|_| *legacy_opacity)
+            });
+            pages.doc.page_image = image.as_ref().map(|(href, fill)| (href.clone(), *fill, image_name.clone(), transparency(modern_opacity)));
+            pages.doc.legacy_image = legacy_image.as_ref().map(|(href, fill)| (href.clone(), *fill, transparency(*legacy_opacity)));
         }
         // ODF starts a header at the page margin and the text after the header's band; Word
         // measures the header's distance and the text's margin from the edge. How the band's

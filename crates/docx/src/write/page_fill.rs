@@ -9,8 +9,10 @@
 //! crate's every stop — and its transparency as `opacity`/`o:opacity2`, all of which `read.rs`
 //! reads again.
 //!
-//! Beyond the two ends a gradient's stops have no transparency of their own in VML: a save gives
-//! the interior stops the first stop's.
+//! Beyond the two ends a gradient's stops have no transparency of their own in VML: the interior
+//! stops take the opacity of the VML `color` end (the model's first stop for linear, its last/edge
+//! stop for radial). A radial gradient has no VML `focus` form here, so a middle stop's own opacity
+//! is not representable and is lost on a save.
 
 use craft_wordmodel::fill::{Gradient, GradientKind};
 use craft_wordmodel::pattern::PagePattern;
@@ -237,8 +239,9 @@ fn writes_extra(extra: &PageFillExtra, name: &str) -> bool {
     extra
         .attrs
         .iter()
+        .filter(|(n, v)| PageFillExtra::writable_name(n) && v.len() <= MAX_FILL_EXTRA_VALUE && !crate::xml::is_rel_attr("v:fill", n))
         .take(MAX_FILL_EXTRA_ATTRS)
-        .any(|(n, v)| n == name && PageFillExtra::writable_name(n) && v.len() <= MAX_FILL_EXTRA_VALUE && !crate::xml::is_rel_attr("v:fill", n))
+        .any(|(n, _)| n == name)
 }
 
 /// Write `v:fill` with its modelled `attrs` and what the file said beyond them: its other
@@ -247,7 +250,12 @@ fn writes_extra(extra: &PageFillExtra, name: &str) -> bool {
 fn write_fill(w: &mut W, attrs: &[(&str, String)], extra: &PageFillExtra) {
     let mut seen: Vec<&str> = attrs.iter().map(|(k, _)| *k).collect();
     let mut pairs: Vec<(&str, &str)> = attrs.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    for (name, value) in extra.attrs.iter().take(MAX_FILL_EXTRA_ATTRS) {
+    // Refused entries do not use up the write limit: only an attribute actually written counts.
+    let mut extra_attrs = 0usize;
+    for (name, value) in &extra.attrs {
+        if extra_attrs >= MAX_FILL_EXTRA_ATTRS {
+            break;
+        }
         // A relationship attribute is never written: its id names the input's relationships (or a
         // hand-built model's), and this save numbers its own, so a relation the model cannot
         // rebind is left out rather than written dangling.
@@ -260,9 +268,10 @@ fn write_fill(w: &mut W, attrs: &[(&str, String)], extra: &PageFillExtra) {
         }
         seen.push(name.as_str());
         pairs.push((name.as_str(), value.as_str()));
+        extra_attrs += 1;
     }
     let children: Vec<&VmlElement> =
-        extra.children.iter().take(MAX_FILL_EXTRA_CHILDREN).filter(|child| PageFillExtra::writable_name(&child.name)).collect();
+        extra.children.iter().filter(|child| PageFillExtra::writable_name(&child.name)).take(MAX_FILL_EXTRA_CHILDREN).collect();
     if children.is_empty() {
         w.empty("v:fill", &pairs);
         return;
@@ -271,7 +280,11 @@ fn write_fill(w: &mut W, attrs: &[(&str, String)], extra: &PageFillExtra) {
     for child in children {
         let mut seen: Vec<&str> = Vec::new();
         let mut ca: Vec<(&str, &str)> = Vec::new();
-        for (name, value) in child.attrs.iter().take(MAX_FILL_EXTRA_ATTRS) {
+        let mut child_attrs = 0usize;
+        for (name, value) in &child.attrs {
+            if child_attrs >= MAX_FILL_EXTRA_ATTRS {
+                break;
+            }
             if seen.contains(&name.as_str())
                 || !PageFillExtra::writable_name(name)
                 || value.len() > MAX_FILL_EXTRA_VALUE
@@ -281,6 +294,7 @@ fn write_fill(w: &mut W, attrs: &[(&str, String)], extra: &PageFillExtra) {
             }
             seen.push(name.as_str());
             ca.push((name.as_str(), value.as_str()));
+            child_attrs += 1;
         }
         w.empty(&child.name, &ca);
     }
