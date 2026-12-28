@@ -89,7 +89,7 @@ use detect::{FlatpakLevel, flatpak_level};
 #[cfg(not(windows))]
 use helper::record_done;
 #[cfg(windows)]
-use helper::{Finish, PORTABLE_STAGING, msi_finish, windows_check_download, windows_helper, windows_precheck};
+use helper::{msi_finish, portable_finish, windows_check_download, windows_helper, windows_precheck};
 #[cfg(unix)]
 use relaunch::relaunch_after_exit;
 #[cfg(target_os = "linux")]
@@ -225,7 +225,8 @@ pub fn prepare_update_with_options(
     let mut job = Job { http, paths, stop, phase, install_locations: &Default::default(), replace: false };
     #[cfg(not(windows))]
     let recorded = keep_download(paths, &asset);
-    let file = install::download(release, &asset, &mut job)?;
+    let checked = install::download(release, &asset, &mut job)?;
+    let file = checked.file.clone();
     #[cfg(windows)]
     windows_check_download(app, install, &file)?;
     // The restart ends this process: nothing else may be under way.
@@ -251,22 +252,30 @@ pub fn prepare_update_with_options(
                     installation: None,
                 };
                 let wait = install::macos::CheckTurn { stop, phase: &mut *phase };
-                let placed =
-                    install::macos::install_dmg(app, &file, Some(&existing), None, false, paths, &install::macos::Expect::self_update(release), wait);
+                let placed = install::macos::install_dmg(
+                    app,
+                    &checked,
+                    Some(&existing),
+                    None,
+                    false,
+                    paths,
+                    &install::macos::Expect::self_update(release),
+                    wait,
+                );
                 after_install(paths, &file, recorded, &placed);
                 let placed = placed?;
                 Ok(relaunch_after_exit(app, pid, &[Path::new("/usr/bin/open").as_os_str(), placed.as_os_str()]))
             }
             #[cfg(target_os = "linux")]
             Install::AppImage(path) => {
-                let result = replace_appimage(&file, path);
+                let result = replace_appimage(&checked, path);
                 after_install(paths, &file, recorded, &result);
                 result?;
                 Ok(relaunch_after_exit(app, pid, &[path.as_os_str()]))
             }
             #[cfg(target_os = "linux")]
             Install::Package(kind, exe) => {
-                let result = install::linux::install_package(*kind, &file, None, stop, phase);
+                let result = install::linux::install_package(*kind, &checked, None, stop, phase);
                 after_install(paths, &file, recorded, &result);
                 result?;
                 Ok(relaunch_after_exit(app, pid, &[exe.as_os_str()]))
@@ -280,26 +289,21 @@ pub fn prepare_update_with_options(
                     // would install a second one beside it.
                     None => return Err(format!("this copy of {} can't update itself; download the new version instead", app.name)),
                 };
-                let result = install::linux::update_flatpak_bundle(&file, &app.bundle_id(), system, stop, phase);
+                let result = install::linux::update_flatpak_bundle(&checked, &app.bundle_id(), system, stop, phase);
                 after_install(paths, &file, recorded, &result);
                 result?;
                 relaunch_flatpak_after_exit(app)
             }
             #[cfg(windows)]
-            Install::Msi(exe) => windows_helper(app, paths, release, pid, exe, &msi_finish(&file, options.quiet_msi)?),
+            Install::Msi(exe) => windows_helper(app, paths, release, pid, exe, &msi_finish(&checked, options.quiet_msi)?),
             #[cfg(windows)]
-            Install::Portable(exe) => {
+            Install::Portable(exe) | Install::Standalone(exe) => {
                 exe.parent().ok_or_else(|| format!("{} isn't in a folder", app.name))?;
-                windows_helper(app, paths, release, pid, exe, &Finish::Portable { zip: file, tmp: paths.cache.join(PORTABLE_STAGING) })
-            }
-            #[cfg(windows)]
-            Install::Standalone(exe) => {
-                exe.parent().ok_or_else(|| format!("{} isn't in a folder", app.name))?;
-                windows_helper(app, paths, release, pid, exe, &Finish::Portable { zip: file, tmp: paths.cache.join(PORTABLE_STAGING) })
+                windows_helper(app, paths, release, pid, exe, &portable_finish(&checked, paths))
             }
             #[cfg(unix)]
             Install::Standalone(exe) => {
-                let result = replace_standalone(app, paths, &file, exe);
+                let result = replace_standalone(app, paths, &checked, exe);
                 after_install(paths, &file, recorded, &result);
                 result?;
                 Ok(relaunch_after_exit(app, pid, &[exe.as_os_str()]))

@@ -34,8 +34,11 @@ impl Fit {
             | PaintedCursor::FourDots
             | PaintedCursor::Badged { .. }
             | PaintedCursor::Hidden => return None,
-            // The aiming cross keeps its size, alone and beside a tool's icon; the icon takes `compact`.
-            PaintedCursor::Crosshair | PaintedCursor::PointerTool { pointer: PointerGlyph::Crosshair, .. } => 1.0,
+            // The aiming cross keeps its size, alone and beside a tool's icon; the icon takes `compact`. Marks drawn round
+            // the cross keep theirs, so they stay where the app drew them.
+            PaintedCursor::Crosshair
+            | PaintedCursor::PointerTool { pointer: PointerGlyph::Crosshair, .. }
+            | PaintedCursor::Drawn { pointer: Some(PointerGlyph::Crosshair), .. } => 1.0,
             _ => COMPACT_SHARE,
         };
         if !scale.is_finite() || scale <= 0.0 || !thin.is_finite() || thin <= 0.0 {

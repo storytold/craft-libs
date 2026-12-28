@@ -9,8 +9,9 @@ use crate::protocol::CANCELLED;
 use crate::version::{self, Version};
 
 use super::{
-    App, INSTALLER, InstallSource, Installed, JobPhase, PackageKind, Path, PathBuf, Paths, Record, SHARED_CALL, SYSTEM_BIN_DIRS, Stop, cancelled,
-    find_in, kill_on_cancel, pkexec, process, root_outcome, run_as_root, swap_into_place, tree, turn,
+    App, CHANGED, Checked, INSTALLER, InstallSource, Installed, JobPhase, NOT_COPIED, PackageKind, Path, PathBuf, Paths, Record, SHARED_CALL,
+    SYSTEM_BIN_DIRS, Stop, cancelled, find_in, kill_on_cancel, pkexec, process, root_outcome, root_step, run_as_root, swap_into_place, tree, turn,
+    with_absolute_program,
 };
 
 /// apt waits this long for another package tool (a software centre, automatic updates) to
@@ -34,12 +35,35 @@ pub struct Root<'a> {
 
 const SYSTEM: Root<'static> = Root { queue: &INSTALLER, run: &run_as_root, flatpak: &process::flatpak_command_c };
 
-/// Runs `command target` as root. Jobs waiting for the same command go into one call
-/// (`apt-get install a.deb b.deb`), so the password is asked for once.
-fn as_root(root: &Root<'_>, command: &[&str], target: &OsStr, stop: &Stop, phase: &mut dyn FnMut(JobPhase), working: JobPhase) -> Result<(), String> {
+/// Runs `command package` as root to remove a package. Jobs waiting for the same command go into
+/// one call (`apt-get remove a b`), so the password is asked for once.
+fn remove_as_root(root: &Root<'_>, command: &[&str], package: &str, stop: &Stop, phase: &mut dyn FnMut(JobPhase)) -> Result<(), String> {
     let command = command.iter().map(OsString::from).collect();
-    root.queue.batched(command, target.to_os_string(), &cancelled(stop), &mut turn(phase, working), &|command, targets| {
+    root.queue.batched(command, package.into(), &cancelled(stop), &mut turn(phase, JobPhase::Removing), &|command, targets| {
         let args: Vec<&OsStr> = command.iter().chain(targets).map(OsString::as_os_str).collect();
+        // root/unchecked: allow(a removal names a package and takes no file)
+        shared_outcome((root.run)(&args), targets.len())
+    })
+}
+
+/// Runs `command copy` as root, where `copy` is a checked copy of `download` that only root can
+/// change (see [`root_step`]). Jobs waiting for the same command go into one call
+/// (`apt-get install a.deb b.deb`), so the password is asked for once. The program of `command`
+/// comes from one of the folders `programs`.
+fn install_as_root(
+    programs: &[&str],
+    root: &Root<'_>,
+    command: &[&str],
+    download: &Checked,
+    stop: &Stop,
+    phase: &mut dyn FnMut(JobPhase),
+) -> Result<(), String> {
+    let command = command.iter().map(OsString::from).collect();
+    root.queue.batched(command, root_step::target(download), &cancelled(stop), &mut turn(phase, JobPhase::Installing), &|command, targets| {
+        let command: Vec<&OsStr> = command.iter().map(OsString::as_os_str).collect();
+        let args = root_step::with_checked_copies(&with_absolute_program(programs, &command)?, targets);
+        let args: Vec<&OsStr> = args.iter().map(OsString::as_os_str).collect();
+        // root/unchecked: allow(the command takes the checked copies)
         shared_outcome((root.run)(&args), targets.len())
     })
 }
@@ -151,24 +175,33 @@ pub(crate) fn flatpak_bundle_flags(system: bool) -> &'static [&'static str] {
     }
 }
 
-/// Program prefix for a system-wide bundle reinstall. Inside the sandbox the host runs it,
-/// because this process cannot see the host's `pkexec` or write `/var/lib/flatpak`.
-pub(crate) fn system_bundle_prefix(in_sandbox: bool) -> &'static [&'static str] {
-    if in_sandbox { &["flatpak-spawn", "--host", "pkexec", "/usr/bin/flatpak"] } else { &["pkexec", "/usr/bin/flatpak"] }
+/// Reinstalls a checked bundle through `pkexec` on the host.
+pub(super) fn system_bundle_args(pkexec: Option<&Path>, bundle: &Checked) -> Vec<OsString> {
+    let mut args = match pkexec {
+        Some(path) => vec![path.as_os_str().to_os_string()],
+        // root/unchecked: allow(the command below takes a checked copy of the bundle)
+        None => ["flatpak-spawn", "--host", "pkexec"].map(OsString::from).into(),
+    };
+    let command: Vec<&str> = std::iter::once("/usr/bin/flatpak").chain(flatpak_bundle_flags(true).iter().copied()).collect();
+    args.extend(root_step::with_checked_copies(&command, &[root_step::target(bundle)]));
+    args
 }
 
-fn system_bundle_command(file: &Path) -> Result<std::process::Command, String> {
-    if !process::in_sandbox() && pkexec().is_none() {
-        return Err("installing system-wide needs polkit (pkexec), which isn't installed".into());
+/// The `pkexec` that [`system_bundle_args`] takes: `None` in a sandbox, where the host's is used.
+type FindPkexec<'a> = dyn Fn() -> Result<Option<PathBuf>, String> + 'a;
+
+fn host_pkexec() -> Result<Option<PathBuf>, String> {
+    if process::in_sandbox() {
+        return Ok(None);
     }
-    let prefix = system_bundle_prefix(process::in_sandbox());
-    let Some((program, rest)) = prefix.split_first() else {
-        return Err("couldn't start Flatpak".into());
-    };
-    let mut cmd = process::command(*program);
-    cmd.args(rest);
-    cmd.args(flatpak_bundle_flags(true));
-    cmd.arg(file);
+    // root/unchecked: allow(system_bundle_args builds the command with a checked copy of the bundle)
+    pkexec().map(Some).ok_or_else(|| "installing system-wide needs polkit (pkexec), which isn't installed".into())
+}
+
+fn system_bundle_command(find_pkexec: &FindPkexec<'_>, bundle: &Checked) -> Result<std::process::Command, String> {
+    let args = system_bundle_args(find_pkexec()?.as_deref(), bundle);
+    let mut cmd = process::command(&args[0]);
+    cmd.args(&args[1..]);
     Ok(cmd)
 }
 
@@ -176,8 +209,9 @@ pub(crate) fn flatpak_bundle_error(output: &std::process::Output) -> Result<(), 
     if output.status.success() {
         return Ok(());
     }
-    // pkexec's own outcomes: the password prompt was dismissed, or no permission was given.
-    if matches!(output.status.code(), Some(126 | 127)) {
+    // pkexec's own outcomes (the password prompt was dismissed, or no permission was given) and
+    // those of the root step's copy.
+    if matches!(output.status.code(), Some(126 | 127 | CHANGED | NOT_COPIED)) {
         let detail = String::from_utf8_lossy(&output.stderr);
         log::warn!("flatpak bundle install ended with {:?}: {}", output.status.code(), detail.trim());
         return root_outcome(output.status.code());
@@ -195,21 +229,23 @@ pub(crate) fn flatpak_bundle_error(output: &std::process::Output) -> Result<(), 
 
 /// Puts a self-update's `.flatpak` bundle in place. `system` replaces the system-wide copy
 /// through `pkexec`. Per-user stays a normal `flatpak install --user`, which needs no password.
-pub(crate) fn update_flatpak_bundle(file: &Path, id: &str, system: bool, stop: &Stop, phase: &mut dyn FnMut(JobPhase)) -> Result<(), String> {
-    update_flatpak_bundle_via(&SYSTEM, file, id, system, stop, phase)
+pub(crate) fn update_flatpak_bundle(download: &Checked, id: &str, system: bool, stop: &Stop, phase: &mut dyn FnMut(JobPhase)) -> Result<(), String> {
+    let system: Option<&FindPkexec<'_>> = if system { Some(&host_pkexec) } else { None };
+    update_flatpak_bundle_via(&SYSTEM, download, id, system, stop, phase)
 }
 
 /// An app never uninstalls itself here: its download goes after this, so a failed install would
 /// leave nothing. "Already installed" means an earlier update landed and never restarted.
+/// `system` is `None` for a per-user install and otherwise finds the `pkexec` for a system-wide install.
 pub(crate) fn update_flatpak_bundle_via(
     root: &Root<'_>,
-    file: &Path,
+    download: &Checked,
     id: &str,
-    system: bool,
+    system: Option<&FindPkexec<'_>>,
     stop: &Stop,
     phase: &mut dyn FnMut(JobPhase),
 ) -> Result<(), String> {
-    match install_flatpak_bundle_via(root, file, None, system, stop, phase) {
+    match install_flatpak_bundle_via(root, download, None, system, stop, phase) {
         Err(e) if already_installed(&e, id) => {
             log::info!("{id} is already installed: only the restart is left");
             Ok(())
@@ -218,26 +254,42 @@ pub(crate) fn update_flatpak_bundle_via(
     }
 }
 
+/// The bundle a per-user `flatpak install` gets on its standard input, as a path. `flatpak-spawn
+/// --host` passes standard input on, so the path also works for the host's Flatpak.
+pub(crate) const BUNDLE_ON_STDIN: &str = "/proc/self/fd/0";
+
+/// Where `flatpak install` gets its bundle from.
+enum BundleSource<'a> {
+    /// A per-user install reads this copy of the download, which has no name and matched the SHA-256.
+    Copy(std::fs::File),
+    /// The root step of a system-wide install copies the download and checks the copy. This finds its `pkexec`.
+    RootStep(&'a FindPkexec<'a>),
+}
+
 /// Installs a downloaded `.flatpak` bundle. `bundle` is the app id it holds, for a per-user install
-/// that may uninstall that app first.
+/// that may uninstall that app first. `system` finds the `pkexec` for a system-wide install.
+/// A per-user install reads a copy of the download that has no name and matched the SHA-256, and a
+/// system-wide one is checked again by the root step.
 fn install_flatpak_bundle_via(
     root: &Root<'_>,
-    file: &Path,
+    download: &Checked,
     bundle: Option<&str>,
-    system: bool,
+    system: Option<&FindPkexec<'_>>,
     stop: &Stop,
     phase: &mut dyn FnMut(JobPhase),
 ) -> Result<(), String> {
-    let install_one = || {
+    let file = &download.file;
+    let install_one = |source: &BundleSource<'_>| {
         log::info!("executing flatpak install --reinstall --bundle for {}", file.display());
-        let mut cmd = if system {
-            system_bundle_command(file)?
-        } else {
-            // The C locale keeps the "already installed" error below readable.
-            let mut cmd = (root.flatpak)();
-            cmd.args(flatpak_bundle_flags(false));
-            cmd.arg(file);
-            cmd
+        let mut cmd = match source {
+            BundleSource::RootStep(find_pkexec) => system_bundle_command(find_pkexec, download)?,
+            BundleSource::Copy(copy) => {
+                let copy = copy.try_clone().map_err(|e| format!("couldn't pass {} to Flatpak ({e})", file.display()))?;
+                // The C locale keeps the "already installed" error below readable.
+                let mut cmd = (root.flatpak)();
+                cmd.args(flatpak_bundle_flags(false)).arg(BUNDLE_ON_STDIN).stdin(copy);
+                cmd
+            }
         };
         let output = cmd.output().map_err(|e| format!("couldn't start Flatpak ({e})"))?;
         if output.status.success() {
@@ -247,7 +299,12 @@ fn install_flatpak_bundle_via(
     };
     // Inside the queue: an uninstall racing another bundle install can drop its remote.
     let install = || {
-        let result = install_one();
+        // Made once, before anything is uninstalled: both tries read the same bytes.
+        let source = match system {
+            Some(find_pkexec) => BundleSource::RootStep(find_pkexec),
+            None => BundleSource::Copy(download.unnamed_copy(file.parent().ok_or("the download isn't in a folder")?)?),
+        };
+        let result = install_one(&source);
         match bundle {
             Some(id) if result.as_ref().is_err_and(|e| already_installed(e, id)) && reinstall_by_hand(root) => {
                 log::info!("{id} is already installed and this Flatpak can't reinstall a bundle: uninstalling it first");
@@ -256,7 +313,7 @@ fn install_flatpak_bundle_via(
                     log::warn!("couldn't uninstall {id} to install its bundle again");
                     return result;
                 }
-                install_one()
+                install_one(&source)
                     .map_err(|e| format!("{e} (It was uninstalled first. Its data is kept, and Install tries again with the same download.)"))
             }
             _ => result,
@@ -265,9 +322,25 @@ fn install_flatpak_bundle_via(
     root.queue.alone(&cancelled(stop), &mut turn(phase, JobPhase::Installing), install).unwrap_or(Err(CANCELLED.into()))
 }
 
-/// Opt-in OCI migration; only an absent ref permits bundle fallback.
+/// Moves a Flatpak bundle install to the ArtCraft OCI remote (opt-in).
+///
+/// `Ok(true)`: the app now comes from the remote. `Ok(false)`: the app wasn't moved and the caller
+/// installs the downloaded bundle, as with a Flatpak older than 1.17.1, one whose version can't be
+/// read, or a remote without the ref. `Err`: a step failed or the job was stopped.
 #[cfg(feature = "oci_migration")]
 pub fn migrate_bundle_to_oci(app: &App, installed: &Installed, expected: &super::version::Version, stop: &Stop) -> Result<bool, String> {
+    migrate_bundle_to_oci_via(&watched_flatpak, app, installed, expected, stop)
+}
+
+/// [`migrate_bundle_to_oci`] with the commands `flatpak_command` makes.
+#[cfg(feature = "oci_migration")]
+pub(crate) fn migrate_bundle_to_oci_via(
+    flatpak_command: &dyn Fn() -> std::process::Command,
+    app: &App,
+    installed: &Installed,
+    expected: &super::version::Version,
+    stop: &Stop,
+) -> Result<bool, String> {
     if installed.source != InstallSource::Flatpak || installed.externally_managed || !app.repo.starts_with("storytold/") {
         return Ok(false);
     }
@@ -282,16 +355,25 @@ pub fn migrate_bundle_to_oci(app: &App, installed: &Installed, expected: &super:
         Some(name) => format!("--installation={name}"),
         None => return Err("Flatpak installation scope is unknown".into()),
     };
+    stop.check()?;
+    let mut version = flatpak_command();
+    version.arg("--version");
+    let (cancel, started) = (kill_on_cancel(stop), std::time::Instant::now());
+    let in_time = || if started.elapsed() < Duration::from_secs(10) { Ok(()) } else { Err("flatpak --version took too long".to_string()) };
+    let version = match process::cancellable_output(version, || cancel().and_then(|()| in_time())) {
+        Ok(output) if output.status.success() => Ok(String::from_utf8_lossy(&output.stdout).into_owned()),
+        Ok(output) => Err(format!("flatpak --version ended with {}", output.status)),
+        Err(e) if e == CANCELLED => return Err(e),
+        Err(e) => Err(e),
+    };
+    if !version.as_deref().is_ok_and(checks_oci_signatures) {
+        log::info!("{id} stays a bundle: the move needs Flatpak 1.17.1 or newer, and the version check gave {version:?}");
+        return Ok(false);
+    }
     // `cancellable` is false for steps that must not stop part-way: killing flatpak-spawn
     // doesn't wait for the host transaction, and `--reinstall` removes the old ref first.
     let flatpak = |args: &[&str], cancellable: bool| -> Result<String, String> {
-        let mut cmd = if process::in_sandbox() {
-            let mut cmd = process::command("flatpak-spawn");
-            cmd.args(["--host", "--watch-bus", "flatpak"]);
-            cmd
-        } else {
-            process::command("flatpak")
-        };
+        let mut cmd = flatpak_command();
         cmd.arg(&scope).args(args);
         if cancellable {
             stop.check()?; // paused or cancelled: start no further command
@@ -351,6 +433,32 @@ pub fn migrate_bundle_to_oci(app: &App, installed: &Installed, expected: &super:
     Ok(true)
 }
 
+/// Whether `flatpak --version` names a Flatpak that checks an app from an OCI remote against the
+/// remote's `SignatureLookaside`, which it does since 1.17.1
+/// (<https://github.com/flatpak/flatpak/releases/tag/1.17.1>). Older versions ignore the key and
+/// install the app without a signature check. A version that can't be read counts as an older one.
+#[cfg(feature = "oci_migration")]
+pub(crate) fn checks_oci_signatures(flatpak_version: &str) -> bool {
+    flatpak_version
+        .trim()
+        .strip_prefix("Flatpak ")
+        .filter(|version| !version.contains(char::is_whitespace))
+        .and_then(version::parse)
+        .is_some_and(|v| v >= Version::new(1, 17, 1))
+}
+
+/// A `flatpak` command, on the host when sandboxed. `--watch-bus` also terminates the host
+/// command if the sandbox proxy exits.
+fn watched_flatpak() -> std::process::Command {
+    if process::in_sandbox() {
+        let mut command = process::command("flatpak-spawn");
+        command.args(["--host", "--watch-bus", "flatpak"]);
+        command
+    } else {
+        process::command("flatpak")
+    }
+}
+
 /// Updates an installed Flatpak from its remote repository (such as FlatPark).
 pub fn update_flatpak_app(app: &App, id: &str, installation: Option<&str>, stop: &Stop, phase: &mut dyn FnMut(JobPhase)) -> Result<(), String> {
     phase(JobPhase::Installing);
@@ -361,14 +469,7 @@ pub fn update_flatpak_app(app: &App, id: &str, installation: Option<&str>, stop:
         Some(named) => format!("--installation={named}"),
     };
     // Let Flatpak's system helper authorize system updates through polkit.
-    // watch-bus also terminates the host command if the sandbox proxy exits.
-    let mut cmd = if process::in_sandbox() {
-        let mut command = process::command("flatpak-spawn");
-        command.args(["--host", "--watch-bus", "flatpak"]);
-        command
-    } else {
-        process::command("flatpak")
-    };
+    let mut cmd = watched_flatpak();
     cmd.args(["update", &scope_arg, "-y", "--noninteractive", id]);
     let output = process::cancellable_output(cmd, kill_on_cancel(stop))?;
     if output.status.success() {
@@ -404,40 +505,62 @@ pub(crate) fn ignores_bundle_reinstall(flatpak_version: &str) -> bool {
     flatpak_version.split_whitespace().last().and_then(version::parse).is_some_and(|v| v < Version::new(1, 16, 2))
 }
 
-/// Installs (or upgrades) a downloaded package with the system's own tools. `bundle` is the app
-/// id a Flatpak bundle holds.
-pub fn install_package(kind: PackageKind, file: &Path, bundle: Option<&str>, stop: &Stop, phase: &mut dyn FnMut(JobPhase)) -> Result<(), String> {
+/// Installs or upgrades a package with the system's tools. `download` holds the file, the SHA-256
+/// it was checked against, and its size. The root step copies a .deb, .rpm, or Arch package and
+/// compares the copy's SHA-256 with the checked value. A per-user Flatpak install reads a copy
+/// without a name that was compared the same way. The copy is made in the download folder, so
+/// that folder must be writable and have room for the copy. `bundle` is the app ID a Flatpak
+/// bundle holds.
+pub fn install_package(
+    kind: PackageKind,
+    download: &Checked,
+    bundle: Option<&str>,
+    stop: &Stop,
+    phase: &mut dyn FnMut(JobPhase),
+) -> Result<(), String> {
     if kind == PackageKind::Deb && system_tool("apt-get").is_none() {
         return Err("this system has no apt-get to install a Debian package with".into());
     }
     if kind == PackageKind::ArchPkg && system_tool("pacman").is_none() {
         return Err("this system has no pacman to install an Arch package with".into());
     }
-    install_package_via(&SYSTEM, kind, file, bundle, stop, phase)
+    install_package_via(&SYSTEM, kind, download, bundle, stop, phase)
 }
 
 /// [`install_package`] through `root` in place of the installer's queue and `pkexec`.
 pub fn install_package_via(
     root: &Root<'_>,
     kind: PackageKind,
-    file: &Path,
+    download: &Checked,
     bundle: Option<&str>,
     stop: &Stop,
     phase: &mut dyn FnMut(JobPhase),
 ) -> Result<(), String> {
-    let f = file.as_os_str();
+    install_package_with(&SYSTEM_BIN_DIRS, root, kind, download, bundle, stop, phase)
+}
+
+/// [`install_package_via`] with the package tool from the folders `programs`.
+pub(super) fn install_package_with(
+    programs: &[&str],
+    root: &Root<'_>,
+    kind: PackageKind,
+    download: &Checked,
+    bundle: Option<&str>,
+    stop: &Stop,
+    phase: &mut dyn FnMut(JobPhase),
+) -> Result<(), String> {
     if let Some(command) = install_command(kind) {
-        return as_root(root, command, f, stop, phase, JobPhase::Installing);
+        return install_as_root(programs, root, command, download, stop, phase);
     }
     match kind {
-        PackageKind::Flatpak => install_flatpak_bundle_via(root, file, bundle, false, stop, phase),
+        PackageKind::Flatpak => install_flatpak_bundle_via(root, download, bundle, None, stop, phase),
         other => Err(format!("{} isn't a system package", other.label())),
     }
 }
 
 /// Removes the app's system package with the tools of the package manager that installed it.
 pub fn remove_package(app: &App, installed: &Installed, stop: &Stop, phase: &mut dyn FnMut(JobPhase)) -> Result<(), String> {
-    let mut remove = |command: &[&str], package: &str| as_root(&SYSTEM, command, OsStr::new(package), stop, phase, JobPhase::Removing);
+    let mut remove = |command: &[&str], package: &str| remove_as_root(&SYSTEM, command, package, stop, phase);
     match installed.source {
         InstallSource::Deb if system_tool("apt-get").is_some() => remove(&["apt-get", "-o", APT_WAITS, "remove", "-y"], app.id),
         InstallSource::Deb => remove(&["dpkg", "-r"], app.id),
@@ -469,12 +592,12 @@ pub fn remove_package(app: &App, installed: &Installed, stop: &Stop, phase: &mut
     }
 }
 
-/// Puts the AppImage `file` in place as `name`, in `destination` or the AppImage folder, made
+/// Puts the AppImage `download` in place as `name`, in `destination` or the AppImage folder, made
 /// executable. It writes over a file of that name only when `replace` or when `previous` records
-/// it, and removes the earlier AppImage `previous` records elsewhere. Returns the path it wrote
-/// and the files it removed.
+/// it, and removes the earlier AppImage `previous` records elsewhere. A download that changed after
+/// it was checked is an error. Returns the path it wrote and the files it removed.
 pub fn install_appimage(
-    file: &Path,
+    download: &Checked,
     name: &str,
     destination: Option<&Path>,
     previous: Option<&Record>,
@@ -496,10 +619,18 @@ pub fn install_appimage(
     clear_staging(&dir, std::time::SystemTime::now());
     let staging = super::staging_dir(&dir)?;
     let partial = staging.path().join(name);
-    std::fs::copy(file, &partial).map_err(|e| format!("couldn't copy the AppImage ({e})"))?;
+    let mut copy = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&partial)
+        .map_err(|e| format!("couldn't create {} ({e})", partial.display()))?;
+    download.copy_into(&mut copy)?;
     // The AppImage is the program the user just installed and must be executable; 0o755 is
     // not group/world-writable.
-    std::fs::set_permissions(&partial, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?; // NOSONAR
+    copy.set_permissions(std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?; // NOSONAR
+    // Linux doesn't start a program that is open for writing.
+    drop(copy);
     std::fs::rename(&partial, &dest).map_err(|e| format!("couldn't put the AppImage in place ({e})"))?;
     let mut removed = Vec::new();
     if let Some(old) = previous.filter(|r| r.kind == PackageKind::AppImage && r.path != dest)
@@ -561,16 +692,17 @@ fn left_by_install(folder: &Path, now: std::time::SystemTime) -> bool {
 /// only the launcher owns, and returns the app's binary. This is the fallback for the
 /// Flatpak launcher when the host has no usable Flatpak: the app then runs inside the
 /// sandbox instead of on the host. `bin` and `share` are swapped in one at a time, so an
-/// update leaves the app's own `home/` beside them untouched.
-pub fn install_tree(app: &App, file: &Path, paths: &Paths) -> Result<PathBuf, String> {
+/// update leaves the app's own `home/` beside them untouched. A tarball that changed after it
+/// was checked is an error.
+pub fn install_tree(app: &App, download: &Checked, paths: &Paths) -> Result<PathBuf, String> {
     let staged = paths.cache.join(format!("{}.new", app.id));
-    let result = unpack_tree(app, file, &staged, paths);
-    let _ = std::fs::remove_dir_all(&staged);
+    let result = unpack_tree(app, download, &staged, paths);
+    let _ = tree::remove_staging(&staged);
     result
 }
 
-fn unpack_tree(app: &App, file: &Path, staged: &Path, paths: &Paths) -> Result<PathBuf, String> {
-    let tree = tree::unpack(app, file, staged)?;
+fn unpack_tree(app: &App, download: &Checked, staged: &Path, paths: &Paths) -> Result<PathBuf, String> {
+    let tree = tree::unpack(app, download, staged)?;
     // Verify tree root is strictly within staged and is not a symlink (CWE-59).
     let rel_tree = tree.strip_prefix(staged).map_err(|_| "staging layout escapes staging".to_string())?;
     let mut check_root = staged.to_path_buf();
@@ -698,7 +830,7 @@ pub(crate) fn integrate_into(data: &Path, app: &App, appimage: &Path, replaced: 
         return written;
     };
     let desktop = desktop_path(data, app);
-    let replace = match std::fs::read_to_string(&desktop) {
+    let replace = match crate::paths::read_regular_text(&desktop, crate::desktop_entry::LIMIT) {
         Ok(old) => {
             crate::desktop_entry::is_ours(&old)
                 || crate::desktop_entry::exec_program(&old).is_some_and(|p| Path::new(&p) == appimage || replaced.iter().any(|r| r == Path::new(&p)))
@@ -728,7 +860,7 @@ pub fn unintegrate(app: &App, appimage: &Path, record: Option<&Record>) {
 /// launcher's record lists it.
 pub(crate) fn unintegrate_from(data: &Path, app: &App, appimage: &Path, record: Option<&Record>) {
     let desktop = desktop_path(data, app);
-    if let Ok(text) = std::fs::read_to_string(&desktop) {
+    if let Ok(text) = crate::paths::read_regular_text(&desktop, crate::desktop_entry::LIMIT) {
         let program = crate::desktop_entry::exec_program(&text).map(PathBuf::from);
         let runs_removed = program.as_deref() == Some(appimage);
         let ours_and_dangling = crate::desktop_entry::is_ours(&text) && program.is_none_or(|p| !p.exists());

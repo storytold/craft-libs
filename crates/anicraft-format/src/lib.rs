@@ -7,6 +7,7 @@
 //! [`read`] passes the actual nested Serde deserializer to the caller's [`PayloadDecoder`]. That
 //! keeps payload parsing in the app's model crate while preserving the original stream order,
 //! global JSON error locations, and path-table guard lifetime.
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 use serde::{
     Serialize,

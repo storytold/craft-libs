@@ -10,7 +10,7 @@ use egui::{Context, Id, IdSet, Rect, Vec2};
 use crate::runtime::egui::LayerId;
 
 /// What the component left untaken that a scroll region serves: page and end moves go to the innermost scroll
-/// owner around the component, and an AccessKit request to show the component, or one of its parts, reveals the
+/// owner around the component (a body in flow whose content fits its room passes them to the one around it), and an AccessKit request to show the component, or one of its parts, reveals the
 /// bounds of its strip row on axes where the row fits, and its own bounds elsewhere. The owner applies both
 /// kinds of request at step 4 of the next pass.
 pub(super) fn route_to_scroll_owner(core: &mut CxCore<'_>) {
@@ -28,6 +28,10 @@ pub(super) fn route_to_scroll_owner(core: &mut CxCore<'_>) {
     }
     while let Some(mv) = core.intents.take_move_where(scrolls) {
         moves.push(mv);
+    }
+    // Home and End belong to the caret of the text field that received them.
+    if !moves.is_empty() && crate::runtime::keys::routed_to_text_field(&core.ctx, core.id) {
+        moves.retain(|(mv, _)| !matches!(mv, NavMove::Start | NavMove::End));
     }
     let reveal = match core.intents.take_scroll_access(true) {
         Some(_) => Some(core.rect),
@@ -48,9 +52,10 @@ pub(super) fn route_to_scroll_owner(core: &mut CxCore<'_>) {
     if moves.is_empty() && reveal.is_none() {
         return;
     }
-    let Some(owner) = core.env.scroll_owner().filter(|owner| !reset_in_pass(&core.ctx, *owner)) else { return };
-    pass_state::with::<ScrollMoves, _>(&core.ctx, |queue| queue.0.extend(moves.into_iter().map(|(mv, mods)| (owner, mv, mods, false))));
-    if let Some(rect) = reveal {
+    let takes = |owner: &Id| !reset_in_pass(&core.ctx, *owner);
+    let Some(target) = core.env.page_keys().filter(takes) else { return };
+    pass_state::with::<ScrollMoves, _>(&core.ctx, |queue| queue.0.extend(moves.into_iter().map(|(mv, mods)| (target, mv, mods, false))));
+    if let (Some(rect), Some(owner)) = (reveal, core.env.scroll_owner()) {
         let (rect, layer) = strip_reveal_target(core, rect);
         pass_state::with::<Reveals, _>(&core.ctx, |reveals| reveals.0.push(Reveal { owner, to: RevealTo::Rect(rect), from: Some(layer) }));
     }
@@ -189,6 +194,11 @@ pub(crate) fn queue_child_reveal(ctx: &Context, owner: Id, child: Id) {
     repaint::request(ctx);
 }
 
+/// Whether a child reveal addressed to `owner` waits for its next pass.
+pub(crate) fn child_reveal_queued(ctx: &Context, owner: Id) -> bool {
+    pass_state::with::<Reveals, _>(ctx, |reveals| reveals.0.iter().any(|reveal| reveal.owner == owner && matches!(reveal.to, RevealTo::Child(_))))
+}
+
 /// The child reveal addressed to `owner`: taken, or left queued when `quiet`.
 pub(crate) fn child_reveal(ctx: &Context, owner: Id, quiet: bool) -> Option<Id> {
     pass_state::with::<Reveals, _>(ctx, |reveals| {
@@ -278,6 +288,16 @@ pub(crate) fn scroll_moves(ctx: &Context, owner: Id, quiet: bool) -> Vec<(NavMov
         }
         mine
     })
+}
+
+/// Queues the page and end `moves` for `owner`, which applies them in its next pass; a body reset in this pass takes
+/// none.
+pub(crate) fn queue_moves(ctx: &Context, owner: Id, moves: Vec<(NavMove, MoveMods)>) {
+    if reset_in_pass(ctx, owner) {
+        return;
+    }
+    pass_state::with::<ScrollMoves, _>(ctx, |queue| queue.0.extend(moves.into_iter().map(|(mv, mods)| (owner, mv, mods, false))));
+    repaint::request(ctx);
 }
 
 /// Moves with their modifiers, in the order they came.

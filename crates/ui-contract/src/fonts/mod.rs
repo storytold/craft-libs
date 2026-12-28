@@ -16,11 +16,12 @@ pub use system::ui_face::{SYSTEM_UI_OPTICAL_SIZE, SYSTEM_UI_REGULAR, SYSTEM_UI_S
 
 mod coverage;
 mod language;
+mod packed;
 mod served;
 mod stack;
 
 pub use coverage::{Missing, Sample, assert_covers, assert_covers_with_system, missing_glyphs};
-pub use craft_fonts_build::{EmbeddedFace, ServedFace};
+pub use craft_fonts_build::{EmbeddedFace, PackedFace, PackedFont, ServedFace};
 pub use language::{I18nScripts, LanguageScripts};
 pub use served::loader::{FetchDone, FetchWake, FontFetcher};
 pub use served::loading;
