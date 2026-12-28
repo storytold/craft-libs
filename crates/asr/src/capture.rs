@@ -101,6 +101,9 @@ pub struct Capture {
     _stream: cpal::Stream,
     queue: Arc<Mutex<Queue>>,
     error: ErrorSlot,
+    /// The device name at open time. On a backend that follows the default device, an automatic
+    /// reroute keeps delivering audio from the new route without updating this name or reporting a
+    /// terminal error.
     pub device: String,
     pub sample_rate: u32,
     pub channels: u16,
@@ -141,7 +144,8 @@ impl Capture {
         wait_for_chunk(&self.queue, timeout)
     }
 
-    /// The first stream error since it was last reported.
+    /// The first terminal stream error since it was last reported. Recoverable overruns and
+    /// automatic route changes are not reported.
     pub fn take_error(&self) -> Option<String> {
         self.error.take()
     }
