@@ -1360,6 +1360,10 @@ impl<'p> Pass<'p> {
             }
             _ => line.show(ui, show),
         }
+        // A stacked row stands in no field, which would show the reason under its control.
+        if let Some(reason) = line.refused.as_ref().filter(|_| layout == SliderFieldLayout::Stacked && !line.bare) {
+            Text::new(reason.clone()).role(TypeRole::Caption).tone(Tone::Bad).show(ui);
+        }
     }
 
     fn popup_range(&mut self, ui: &mut Ui, line: &Line<'_>, range: RangeInclusive<f64>, value: f64, set_step: Option<f64>) {
@@ -1483,7 +1487,7 @@ impl<'p> Pass<'p> {
                 self.note_emptied(line, shown.emptied);
                 self.unparsed |= shown.edit.unparsed;
                 // A whole shown value keeps the precision the stored unit needs, so the row's decimals do not round it again.
-                let slid = shown.slid;
+                let slid = shown.slid || shown.arrow_dragged;
                 let stored = |v: f64| if slid { line.param.slid_value_at(v, places) } else { line.param.range_value_at(v, places) };
                 self.note(&shown.edit.events, |v| v.map(stored));
                 if let Some(value) = shown.edit.value().copied().flatten() {
