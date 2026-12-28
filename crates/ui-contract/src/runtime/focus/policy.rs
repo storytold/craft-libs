@@ -20,7 +20,8 @@ pub enum Initial {
     /// The scope's first editable text or number field (read-only text is passed over), else its default stop, else the
     /// first stop of its body, else nothing: a dialog's default. A footer's or a header's buttons are not taken by the
     /// last rule. A dialog's scope with this rule opens with nothing focused instead where the root says so
-    /// (`RootEnv::dialog_focus`, [`DialogFocus::Unfocused`]).
+    /// (`RootEnv::dialog_focus`, [`DialogFocus::Unfocused`]). Stops marked as the ones the scope opens on
+    /// (`focus::opening_in`) come before all of these: their first field, else the first of them Tab reaches.
     FirstField,
     /// The scope's first editable text or number field, by `FirstField`'s rules, whatever the root's
     /// [`DialogFocus`]: a dialog that opens to be typed in (a rename) asks for it.

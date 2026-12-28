@@ -1082,7 +1082,7 @@ impl<'p> Pass<'p> {
             let at = self.shown_rows;
             self.shown_rows += 1;
             let ctx = ui.ctx().clone();
-            let ((), stops) = crate::runtime::focus::stops_in(&ctx, || param.with_draft_owner(ui, |ui| self.show_row(ui, &line)));
+            let ((), stops) = crate::runtime::focus::stops_in(&ctx, || self.show_owned_row(ui, &line));
             if stops.focused && self.focused_row.is_none() {
                 self.focused_row = Some(at);
             }
@@ -1095,7 +1095,7 @@ impl<'p> Pass<'p> {
                 self.keyed.push(Keyed { letter: letter.to_ascii_uppercase(), param: param.clone(), at, first: stops.first, check });
             }
         } else {
-            param.with_draft_owner(ui, |ui| self.show_row(ui, &line));
+            self.show_owned_row(ui, &line);
         }
         if let Some(own) = own {
             self.work = own;
@@ -1182,6 +1182,20 @@ impl<'p> Pass<'p> {
             }
             event
         }));
+    }
+
+    /// Shows `line`'s control under its row's draft owner; the stops of an enabled row that takes the opening focus
+    /// ([`Param::opening_focus`]) are the ones its dialog opens on. A disabled row's are not, whether the row is
+    /// disabled itself or stands in a disabled region: a disabled control can still be a stop (one that tells why it is
+    /// disabled), and the dialog does not open on it.
+    fn show_owned_row(&mut self, ui: &mut Ui, line: &Line<'_>) {
+        let param = line.param;
+        if param.takes_opening_focus() && line.enabled && Env::of(ui).enabled {
+            let ctx = ui.ctx().clone();
+            crate::runtime::focus::opening_in(&ctx, || param.with_draft_owner(ui, |ui| self.show_row(ui, line)));
+        } else {
+            param.with_draft_owner(ui, |ui| self.show_row(ui, line));
+        }
     }
 
     /// Shows `line`'s control, chosen by its kind.
@@ -2041,16 +2055,21 @@ impl<'p> Pass<'p> {
         if own.is_empty() {
             return;
         }
-        if in_row {
-            for param in own {
-                self.line(ui, param, true, &[], true);
+        // A radio option's rows show inside the radio row: they are no part of the opening focus that row takes
+        // (`Param::opening_focus`), and each takes it only where it asks for it itself.
+        let ctx = ui.ctx().clone();
+        crate::runtime::focus::not_opening_in(&ctx, || {
+            if in_row {
+                for param in own {
+                    self.line(ui, param, true, &[], true);
+                }
+                return;
             }
-            return;
-        }
-        Stack::new().id_salt(("under", id)).indent(1).show(ui, |ui, _| {
-            for param in &own {
-                self.line(ui, param, true, &[], false);
-            }
+            Stack::new().id_salt(("under", id)).indent(1).show(ui, |ui, _| {
+                for param in &own {
+                    self.line(ui, param, true, &[], false);
+                }
+            });
         });
     }
 
