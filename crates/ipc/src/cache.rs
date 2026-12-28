@@ -119,32 +119,18 @@ pub fn write_private(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), LinkErr
 /// follow a symlink. On both platforms the file type, permissions and bytes come from the same
 /// handle. A Windows file whose inherited access list allows other accounts is `Refused` until
 /// [`write_private`] writes it again with access for the user and SYSTEM only. On Unix the owner and
-/// the mode bits are checked. A file that an earlier version wrote on macOS can still have an access
-/// control list, which is not checked.
+/// the mode bits are checked. On macOS the access control list of a file that passes these checks,
+/// as an earlier version could leave one, is removed before the read, and a file whose list can't be
+/// removed is `Refused`.
 pub fn read_private(dir: &Path, name: &str) -> Result<Vec<u8>, LinkError> {
     let path = dir.join(name);
     #[cfg(unix)]
     {
         use std::io::Read;
-        use std::os::unix::fs::MetadataExt;
-        let mut file = match crate::fsopen::open_read(&path, false) {
-            Ok(file) => file,
-            // The errno for a symlink in the last component differs between Unix systems.
-            Err(_) if std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink()) => {
-                return Err(refused(&path, "not a regular file (a symlink is not followed)"));
-            }
-            Err(err) => return Err(err.into()),
-        };
-        let meta = file.metadata()?;
-        if !meta.file_type().is_file() {
-            return Err(refused(&path, "not a regular file"));
-        }
-        let euid = crate::discovery::current_euid()?;
-        if meta.uid() != euid {
-            return Err(refused(&path, &format!("owner is {}, euid is {euid}", meta.uid())));
-        }
-        if meta.mode() & 0o077 != 0 {
-            return Err(refused(&path, &format!("mode is {:o}, group and others must have no access", meta.mode() & 0o777)));
+        let mut file = open_private(&path)?;
+        #[cfg(target_os = "macos")]
+        {
+            file = without_access_list(&path, file)?;
         }
         // `read_to_end` reserves the file's size, and a failed reservation is an error.
         let mut bytes = Vec::new();
@@ -171,6 +157,52 @@ pub fn read_private(dir: &Path, name: &str) -> Result<Vec<u8>, LinkError> {
         file.read_to_end(&mut bytes)?;
         Ok(bytes)
     }
+}
+
+/// Opens the file `path` for reading. It must be a regular file of this user without access for group and others.
+#[cfg(unix)]
+fn open_private(path: &Path) -> Result<std::fs::File, LinkError> {
+    use std::os::unix::fs::MetadataExt;
+    let file = match crate::fsopen::open_read(path, false) {
+        Ok(file) => file,
+        // The errno for a symlink in the last component differs between Unix systems.
+        Err(_) if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink()) => {
+            return Err(refused(path, "not a regular file (a symlink is not followed)"));
+        }
+        Err(err) => return Err(err.into()),
+    };
+    let meta = file.metadata()?;
+    if !meta.file_type().is_file() {
+        return Err(refused(path, "not a regular file"));
+    }
+    let euid = crate::discovery::current_euid()?;
+    if meta.uid() != euid {
+        return Err(refused(path, &format!("owner is {}, euid is {euid}", meta.uid())));
+    }
+    if meta.mode() & 0o077 != 0 {
+        return Err(refused(path, &format!("mode is {:o}, group and others must have no access", meta.mode() & 0o777)));
+    }
+    Ok(file)
+}
+
+/// How often a file that [`write_private`] replaces during a read is opened again.
+#[cfg(target_os = "macos")]
+const REPLACED_TRIES: usize = 16;
+
+/// Removes the access control list of `file`, which [`open_private`] opened at `path`, and gives the file back. When
+/// another file has the name by then, that one is opened and gets the same checks.
+#[cfg(target_os = "macos")]
+fn without_access_list(path: &Path, mut file: std::fs::File) -> Result<std::fs::File, LinkError> {
+    use std::os::unix::fs::MetadataExt;
+    for _ in 0..REPLACED_TRIES {
+        let Err(err) = craft_owner_only::remove_access_list_opened_at(path, &file) else { return Ok(file) };
+        let opened = file.metadata()?;
+        if std::fs::symlink_metadata(path).is_ok_and(|now| (now.dev(), now.ino()) == (opened.dev(), opened.ino())) {
+            return Err(refused(path, &format!("its access control list can't be removed ({err}); remove it with chmod -N")));
+        }
+        file = open_private(path)?;
+    }
+    Err(refused(path, "it was replaced each time it was opened"))
 }
 
 fn refused(path: &Path, reason: &str) -> LinkError {
@@ -289,6 +321,63 @@ mod tests {
         assert!(!has_access_list(&home.join("a.bin")).unwrap());
         assert_eq!(read_private(&home, "a.bin").unwrap_or_default(), b"cached");
         assert!(dir.is_dir() && has_access_list(&home).unwrap());
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    /// A folder whose new files get an access control list, and the file `a.bin` in it with one and mode 0600.
+    #[cfg(target_os = "macos")]
+    fn cached_with_list(label: &str) -> (PathBuf, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let home = scratch(label);
+        std::fs::create_dir_all(&home).unwrap();
+        {
+            let _no_lock = crate::SPAWN_GUARD.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+            craft_testkit::temp::share_new_entries(&home).unwrap();
+        }
+        let path = home.join("a.bin");
+        std::fs::write(&path, b"cached").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(craft_owner_only::has_access_list(&path).unwrap());
+        (home, path)
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_existing_file_loses_its_access_control_list_when_it_is_read() {
+        let (home, path) = cached_with_list("acl-read");
+        assert_eq!(read_private(&home, "a.bin").unwrap(), b"cached");
+        assert!(!craft_owner_only::has_access_list(&path).unwrap());
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_file_whose_access_control_list_cannot_be_removed_is_refused() {
+        let (home, path) = cached_with_list("acl-locked");
+        let flag = |flag: &str| {
+            let _no_lock = crate::SPAWN_GUARD.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+            std::process::Command::new("/usr/bin/chflags").arg(flag).arg(&path).status().unwrap().success()
+        };
+        assert!(flag("uchg"));
+        let read = read_private(&home, "a.bin");
+        assert!(flag("nouchg"));
+        assert!(matches!(&read, Err(LinkError::Refused { reason, .. }) if reason.contains("access control list")), "{read:?}");
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_file_replaced_during_the_read_is_opened_again() {
+        use std::io::Read;
+        let (home, path) = cached_with_list("acl-replaced");
+        let old = open_private(&path).unwrap();
+        write_private(&home, "a.bin", b"newer").unwrap();
+        let mut bytes = Vec::new();
+        without_access_list(&path, old).unwrap().read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, b"newer");
+        let old = open_private(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(matches!(without_access_list(&path, old), Err(LinkError::Io(_))));
         std::fs::remove_dir_all(&home).unwrap();
     }
 

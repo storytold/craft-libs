@@ -63,6 +63,9 @@ pub enum TokenError {
     Random(String),
     #[error("token file must be a regular file readable only by its owner (chmod 600)")]
     InsecurePermissions,
+    /// The access control list of an existing token file can't be removed (macOS).
+    #[error("the token file's access control list can't be removed ({0}); remove it with chmod -N")]
+    AccessList(#[source] io::Error),
     #[error("token file must hold one line of 32 to 512 printable ASCII characters")]
     InvalidFormat,
     #[error("private token file permissions are not supported on this platform")]
@@ -340,11 +343,15 @@ fn load_existing_token(path: &Path) -> Result<Zeroizing<String>, TokenError> {
         return Err(TokenError::InsecurePermissions);
     }
     let mut text = Zeroizing::new(String::new());
-    file.take((MAX_TOKEN_FILE_BYTES + 1) as u64).read_to_string(&mut text)?;
+    (&file).take((MAX_TOKEN_FILE_BYTES + 1) as u64).read_to_string(&mut text)?;
     if text.len() > MAX_TOKEN_FILE_BYTES {
         return Err(TokenError::InvalidFormat);
     }
-    validate_token_text(&text)
+    let token = validate_token_text(&text)?;
+    // An earlier version could leave the file with the access control list of its folder.
+    #[cfg(target_os = "macos")]
+    craft_owner_only::remove_access_list_opened_at(path, &file).map_err(TokenError::AccessList)?;
+    Ok(token)
 }
 
 #[cfg(windows)]
@@ -389,7 +396,9 @@ fn create_private_token(path: &Path, generated: &str) -> io::Result<()> {
 /// Create a private (`0600` on Unix, without an inherited access control list on macOS, owner-only
 /// ACL on Windows) token file with 32 random hex-encoded bytes, or load an existing token file.
 /// On Unix, the reader requires a regular file with no group or other permission bits.
-/// On macOS, it neither checks nor changes the access control list.
+/// On macOS, it removes the access control list of a file that holds a valid token, and returns
+/// [`TokenError::AccessList`] instead of the token when that fails. The token stays the same, so an account that the
+/// list let read the file can still have it. Delete the file to get a new token.
 /// After trimming surrounding whitespace, the token must contain 32 to 512 ASCII graphic characters without spaces.
 pub fn load_or_create_token(path: &Path) -> Result<Zeroizing<String>, TokenError> {
     #[cfg(not(any(unix, windows)))]
@@ -608,5 +617,30 @@ mod tests {
         let created = load_or_create_token(&path).unwrap();
         assert!(!craft_owner_only::has_access_list(&path).unwrap());
         assert_eq!(*load_or_create_token(&path).unwrap(), *created);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_existing_token_file_loses_its_access_control_list_or_is_refused() {
+        use super::fs;
+        use craft_owner_only::has_access_list;
+        use std::os::unix::fs::PermissionsExt;
+        let token = "0123456789abcdef0123456789abcdef";
+        let dir = tempfile::tempdir().unwrap();
+        craft_testkit::temp::share_new_entries(dir.path()).unwrap();
+        let [read, locked] = ["read", "locked"].map(|name| dir.path().join(name));
+        for path in [&read, &locked] {
+            fs::write(path, token).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+            assert!(has_access_list(path).unwrap());
+        }
+        assert_eq!(*load_or_create_token(&read).unwrap(), token);
+        assert!(!has_access_list(&read).unwrap());
+
+        let flag = |flag: &str| std::process::Command::new("/usr/bin/chflags").arg(flag).arg(&locked).status().unwrap().success();
+        assert!(flag("uchg"));
+        let refused = load_or_create_token(&locked);
+        assert!(flag("nouchg"));
+        assert!(matches!(refused, Err(TokenError::AccessList(_))));
     }
 }

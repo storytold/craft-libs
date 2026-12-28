@@ -307,7 +307,8 @@ impl TokenFileError {
 /// Validates what was opened, not just the name: the file must be a regular file of at most
 /// 4096 bytes that no other local principal can read, so a group- or world-readable token is
 /// refused rather than trusted. Anything but a regular file is refused before it is opened (a FIFO
-/// would block the open).
+/// would block the open). On macOS the access control list of a file that holds a valid token is
+/// removed, and the token is refused when that fails.
 pub(crate) fn read_token_file(path: &Path) -> Result<String, AutomationError> {
     read_token_file_classified(path).map_err(|TokenFileError { error, kind: _kind }| error)
 }
@@ -371,6 +372,12 @@ fn read_token_file_classified(path: &Path) -> Result<String, TokenFileError> {
     };
     let token = token.trim().to_owned();
     validate_token(&token)?;
+    // An earlier version could leave the file with the access control list of its folder.
+    #[cfg(target_os = "macos")]
+    craft_platform::owner_only::remove_access_list_opened_at(path, &file).map_err(|e| {
+        let text = format!("{}: the control token file's access control list can't be removed ({e}); remove it with chmod -N", path.display());
+        TokenFileError::io(e, text)
+    })?;
     Ok(token)
 }
 
@@ -416,7 +423,10 @@ pub fn given_server_token(supplied: Option<&str>, token_file: Option<&Path>) -> 
 /// others (mode {mode & 0o777:o}); restrict it to its owner (e.g. chmod 600)`), on Windows be
 /// owned by the user with an access list of the user and SYSTEM only (`I/O: <path>: control token
 /// file can be reached by others: <why>; restrict it to its owner`), and its trimmed content is
-/// validated. A missing one is created with a generated token (parent directories created,
+/// validated. On macOS the access control list of a valid one is then removed (`I/O: <path>: the
+/// control token file's access control list can't be removed (<why>); remove it with chmod -N`). The
+/// token stays the same, so an account that the list let read the file can still have it; delete the
+/// file to get a new token. A missing one is created with a generated token (parent directories created,
 /// mode 0600 on Unix and no access control list on macOS, the user and SYSTEM only on Windows, the
 /// token and a newline); losing that create race to another process reads the winner's file instead. On
 /// Windows a create that the system ends with a timeout (a network drive that gave up) fails

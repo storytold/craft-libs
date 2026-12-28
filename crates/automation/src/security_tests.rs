@@ -185,6 +185,41 @@ fn a_new_token_file_gets_no_access_control_list() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A folder whose new files get an access control list, and a token file in it with one and mode 0600.
+#[cfg(target_os = "macos")]
+fn token_file_with_list(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch_dir(name);
+    craft_testkit::temp::share_new_entries(&dir).unwrap();
+    let file = dir.join("token");
+    std::fs::write(&file, format!("{TOKEN}\n")).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(craft_platform::owner_only::has_access_list(&file).unwrap());
+    (dir, file)
+}
+
+#[cfg(target_os = "macos")]
+#[trial]
+fn an_existing_token_file_loses_its_access_control_list_when_it_is_read() {
+    let (dir, file) = token_file_with_list("token-list-read");
+    assert_eq!(given_server_token(None, Some(&file)).unwrap(), TOKEN);
+    assert!(!craft_platform::owner_only::has_access_list(&file).unwrap());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(target_os = "macos")]
+#[trial]
+fn a_token_file_whose_access_control_list_cannot_be_removed_is_refused() {
+    let (dir, file) = token_file_with_list("token-list-locked");
+    let flag = |flag: &str| std::process::Command::new("/usr/bin/chflags").arg(flag).arg(&file).status().unwrap().success();
+    assert!(flag("uchg"));
+    let read = server_token(None, Some(&file));
+    assert!(flag("nouchg"));
+    let error = read.unwrap_err().to_string();
+    assert!(error.contains("access control list can't be removed"), "{error}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 // Tokens are 64 lower-case hex; a file token is trimmed; both supplied is a conflict.
 #[trial]
 fn server_token_sources_and_validation() {

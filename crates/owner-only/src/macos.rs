@@ -43,6 +43,18 @@ pub fn remove_access_list_of(file: &File) -> io::Result<()> {
     remove_from(&path_of(file)?, &file.metadata()?)
 }
 
+/// [`remove_access_list`] for the file or folder `file` that the caller opened at `path`. A link at `path` is followed.
+/// Another process can remove or rename the other names of the file during the call, as one that has just created it
+/// does. The list is changed by the path. The call fails when `path` leads to another file before or after the change; a
+/// file that takes the path between the check and the change can lose its list.
+pub fn remove_access_list_opened_at(path: &Path, file: &File) -> io::Result<()> {
+    let meta = file.metadata()?;
+    if std::fs::symlink_metadata(path)?.is_symlink() {
+        return remove_from(&std::fs::canonicalize(path)?, &meta);
+    }
+    remove_from(path, &meta)
+}
+
 /// The path that the open file or folder `file` has now.
 fn path_of(file: &File) -> io::Result<PathBuf> {
     Ok(PathBuf::from(OsString::from_vec(rustix::fs::getpath(file)?.into_bytes())))
@@ -283,6 +295,30 @@ mod tests {
         std::fs::write(&name, b"theirs").unwrap();
         assert!(remove_access_list_of(&gone).is_err());
         assert!(shared(&name));
+    }
+
+    #[test]
+    fn a_file_opened_by_its_path_or_a_link_loses_its_list_and_a_replacement_does_not() {
+        let root = shared_folder("access-list-opened-at");
+        let (first, name, link) = (root.path().join("first"), root.path().join("name"), root.path().join("link"));
+        std::os::unix::fs::symlink(&name, &link).unwrap();
+        for opened in [&name, &link] {
+            std::fs::write(&first, b"work").unwrap();
+            std::fs::hard_link(&first, &name).unwrap();
+            let file = File::open(opened).unwrap();
+            // The writer of a new file removes its first name.
+            std::fs::remove_file(&first).unwrap();
+            assert!(shared(&name));
+            remove_access_list_opened_at(opened, &file).unwrap();
+            assert!(!shared(&name));
+
+            std::fs::remove_file(&name).unwrap();
+            assert_eq!(remove_access_list_opened_at(opened, &file).unwrap_err().kind(), io::ErrorKind::NotFound);
+            std::fs::write(&name, b"theirs").unwrap();
+            assert!(remove_access_list_opened_at(opened, &file).is_err());
+            assert!(shared(&name));
+            std::fs::remove_file(&name).unwrap();
+        }
     }
 
     #[test]

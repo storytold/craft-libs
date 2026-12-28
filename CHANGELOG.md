@@ -10,8 +10,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
   keep the entries that the access control list of the folder above gives new files and folders: instance records,
   lock files, sockets and cached files, control and server token files, saved conversations and the files of an agent's
   run, and the account list. When a file or folder without a list can't be made, the call fails.
-- A folder that exists keeps its list. A token file that exists also keeps its list when `server_token` of
-  `craft-automation` or `load_or_create_token` of `craft-http-server` reads it.
+- A folder that exists keeps its list.
+- On macOS, a token or cache file that exists loses its access control list when it is read: by the token functions of
+  `craft-automation`, `load_or_create_token` of `craft-http-server`, `craft_control::agents::find_window` and
+  `craft_ipc::cache::read_private`. When the list can't be removed, the call fails and the error gives the reason.
+  The token stays the same, and an account that the list let read the file can still have it. Delete the token file to
+  get a new one.
+- New `craft_http_server::TokenError::AccessList` for a token file whose access control list can't be removed.
+- New `craft_owner_only::remove_access_list_opened_at` on macOS removes the list of a file by the path or link it was
+  opened at.
 - On macOS and Linux, `server_token` and `load_or_create_token` put the finished token file at its path in one step
   on volumes with hard links. Before, another process that started at the same time could read an empty file and fail.
   Without hard links, an empty file can be at the path before the token is complete.
