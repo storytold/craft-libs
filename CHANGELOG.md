@@ -4,6 +4,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-psd: an app sets the decoded-byte, pixel and pattern limits
+
+- The functions that decode a channel, the merged image, a layer, a mask or a filter-effects plane have a variant that
+  ends in `_within` and takes the most decoded bytes, in place of `MAX_DECODED_BYTES`. The limit can be higher than the
+  default, for example in proportion to the size of the file.
+- `PsdFile::composite_f32_with_limits` and `layer_f32_with_limits` take a new `FloatLimits`: the pixels, the memory and
+  the decoded bytes.
+- `PatternBudget::with_limits` sets the decoded bytes and the zero padding of all patterns together. New
+  `parse_pat_file_with` and `asl::parse_with` take a budget. `MAX_PADDED_PATTERN_BYTES` is public.
+- The defaults and the functions that existed before keep their limits. The texts of these `PsdError::LimitExceeded`
+  errors no longer name a constant.
+
 ### vendor/usvg: an app sets how many elements a drawing may have
 
 - The copy of usvg has a new option, `usvg::Options::max_elements`: the most elements a drawing may have, those that

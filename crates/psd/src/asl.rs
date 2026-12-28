@@ -22,7 +22,7 @@
 
 use crate::descriptor::{Descriptor, UnicodeString, Value, VersionedDescriptor};
 use crate::error::{PsdError, Result};
-use crate::patterns::{PsdPattern, parse_pattern_block, write_pattern_block};
+use crate::patterns::{PatternBudget, PsdPattern, parse_pattern_block_with, write_pattern_block};
 
 /// Most styles read from one file.
 pub const MAX_STYLES: usize = 10_000;
@@ -87,6 +87,12 @@ fn read_style(body: &[u8]) -> Result<AslStyle> {
 
 /// Parses an `.asl` style library.
 pub fn parse(data: &[u8]) -> Result<AslFile> {
+    parse_with(data, &mut PatternBudget::default())
+}
+
+/// [`parse`] charging the embedded patterns to `budget`. A pattern section over the budget is
+/// reported in [`AslFile::pattern_error`], as one that doesn't decode is.
+pub fn parse_with(data: &[u8], budget: &mut PatternBudget) -> Result<AslFile> {
     let mut r = Rd { b: data, p: 0 };
     let version = r.u16()?;
     let sig = r.take(4)?;
@@ -99,7 +105,7 @@ pub fn parse(data: &[u8]) -> Result<AslFile> {
     }
     let plen = r.u32()? as usize;
     let section = r.take(plen)?;
-    let (patterns, pattern_error) = match parse_pattern_block(section) {
+    let (patterns, pattern_error) = match parse_pattern_block_with(section, budget) {
         Ok(p) => (p, None),
         Err(e) => (Vec::new(), Some(e.to_string())),
     };
@@ -200,6 +206,18 @@ mod tests {
         assert_eq!(parse(&b).unwrap(), f);
         let empty = AslFile::default();
         assert_eq!(parse(&write(&empty).unwrap()).unwrap(), empty);
+    }
+
+    /// The styles still load when the patterns are over the caller's budget.
+    #[test]
+    fn patterns_are_read_within_the_callers_budget() {
+        let f = sample();
+        let b = write(&f).unwrap();
+        // Three planes of 3 × 2 samples.
+        assert_eq!(parse_with(&b, &mut PatternBudget::with_limits(18, 0)).unwrap(), f);
+        let short = parse_with(&b, &mut PatternBudget::with_limits(17, 0)).unwrap();
+        assert!(short.patterns.is_empty() && short.pattern_error.is_some());
+        assert_eq!(short.styles, f.styles);
     }
 
     #[test]

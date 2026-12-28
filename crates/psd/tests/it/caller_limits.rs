@@ -1,0 +1,213 @@
+//! Decoding within limits that the caller gives, above and below the defaults.
+
+use craft_psd::filter_effects::{EffectsPlane, FilterEffectsItem};
+use craft_psd::{
+    ChannelData, Compression, FloatLimits, LayerMask, LayerRecord, LayerSpec, MaskData, PixelData, PsdBuilder, PsdError, PsdFile, ReadAt, Rect,
+    Source, Version,
+};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// The bytes a decode of a 4 × 4 gray plane of 8 bits gives.
+const PLANE: u64 = 16;
+
+fn over<T>(r: Result<T, PsdError>) -> bool {
+    matches!(r, Err(PsdError::LimitExceeded(_)))
+}
+
+fn limits(pixels: u64, memory: u64, decoded_bytes: u64) -> FloatLimits {
+    let mut l = FloatLimits::default();
+    (l.pixels, l.memory, l.decoded_bytes) = (pixels, memory, decoded_bytes);
+    l
+}
+
+/// A 4 × 4 file with one layer of the same size.
+fn small() -> PsdFile {
+    let mut b = PsdBuilder::new(4, 4);
+    b.push_layer(LayerSpec::new("l", 0, 0, 4, 4, PixelData::Rgba8(vec![9; 64])));
+    PsdFile::from_bytes(&b.to_bytes().unwrap()).unwrap()
+}
+
+/// Sizes past the default limit with only a few bytes behind them. The default limit refuses them;
+/// a higher one gets as far as the missing data, so nothing of that size is allocated.
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn a_higher_limit_admits_a_plane_past_the_default() {
+    use craft_psd::compression::decode_planes_within;
+    use craft_psd::pixels::{plane_to_u8_within, unpack_bits_within};
+    use craft_psd::{ImageData, PlaneLayout};
+
+    const SIDE: usize = 300_000;
+    const HIGH: u64 = u64::MAX;
+    let v = Version::Psb;
+    let missing = |r: Result<Vec<u8>, PsdError>| {
+        matches!(r, Err(PsdError::UnexpectedEof { .. } | PsdError::Decompress(_) | PsdError::Invalid(_))) || panic!("{:?}", r.map(|v| v.len()))
+    };
+    let layout = PlaneLayout { planes: 1, width: SIDE, height: SIDE, depth: 8, version: v };
+    assert!(over(layout.decoded_len()));
+    assert_eq!(layout.decoded_len_within(HIGH).unwrap(), SIDE * SIDE);
+    for c in [Compression::Raw, Compression::Zip] {
+        assert!(missing(decode_planes_within(c, &[0; 4], &layout, HIGH)));
+        let ch = ChannelData::new(0, Some(c), vec![0; 4]);
+        assert!(over(ch.decode(SIDE, SIDE, 8, v)));
+        assert!(missing(ch.decode_within(SIDE, SIDE, 8, v, HIGH)));
+    }
+    let zip = ChannelData::new(0, Some(Compression::Zip), vec![0; 4]);
+    assert!(over(zip.row_decoder(SIDE, SIDE, 8, v)));
+    assert!(missing(zip.row_decoder_within(SIDE, SIDE, 8, v, HIGH).map(|_| Vec::new())));
+    assert!(over(unpack_bits_within(&[0], SIDE, SIDE, 1 << 33)));
+    assert!(missing(unpack_bits_within(&[0], SIDE, SIDE, HIGH)));
+    assert!(missing(plane_to_u8_within(&[0], 1, SIDE, SIDE, HIGH)));
+
+    let mut file = small();
+    file.header.version = v;
+    (file.header.width, file.header.height) = (SIDE as u32, SIDE as u32);
+    file.image_data = ImageData::new(Compression::Zip, vec![0; 4]);
+    assert!(over(file.decode_merged()));
+    assert!(missing(file.decode_merged_within(HIGH)));
+    assert!(over(file.image_data.row_decoder(&file.header)));
+    assert!(missing(file.image_data.row_decoder_within(&file.header, HIGH).map(|_| Vec::new())));
+    assert!(over(file.composite_rgba8()));
+    assert!(missing(file.composite_rgba8_within(HIGH).map(|i| i.data)));
+    let default = FloatLimits::default();
+    assert!(over(file.composite_f32_with_limits(&limits(default.pixels, HIGH, HIGH))));
+    assert!(over(file.composite_f32_with_limits(&limits(HIGH, default.memory, HIGH))));
+    assert!(over(file.composite_f32_with_limits(&limits(HIGH, HIGH, default.decoded_bytes))));
+    assert!(missing(file.composite_f32_with_limits(&limits(HIGH, HIGH, HIGH)).map(|_| Vec::new())));
+
+    let channels = [0, 1, 2, -2].map(|id| ChannelData::new(id, Some(Compression::Raw), vec![0; 4])).to_vec();
+    file.layers_mut().push(LayerRecord { rect: Rect::from_xywh(0, 0, SIDE as u32, SIDE as u32), channels, ..Default::default() });
+    let layer = file.layer(file.layers().len() - 1).unwrap();
+    assert!(over(layer.channel_bytes(0)));
+    assert!(missing(layer.channel_bytes_within(0, HIGH)));
+    assert!(over(layer.rgba8()));
+    assert!(missing(layer.rgba8_within(HIGH).map(|i| i.data)));
+    assert!(over(layer.user_mask().unwrap()));
+    assert!(missing(layer.user_mask_within(HIGH).unwrap().map(|i| i.data)));
+}
+
+#[test]
+fn a_lower_limit_holds_at_its_boundary() {
+    let file = small();
+    let planes = PLANE * u64::from(file.header.channels);
+    assert!(file.decode_merged_within(planes).is_ok());
+    assert!(over(file.decode_merged_within(planes - 1)));
+    // The RGBA output is 4 bytes a pixel.
+    let rgba = planes.max(4 * PLANE);
+    assert_eq!(file.composite_rgba8_within(rgba).unwrap(), file.composite_rgba8().unwrap());
+    assert!(over(file.composite_rgba8_within(rgba - 1)));
+
+    let layer = file.layer(0).unwrap();
+    // The RGBA output and the planes count as 9 bytes a pixel in RGB.
+    assert_eq!(layer.rgba8_within(9 * PLANE).unwrap(), layer.rgba8().unwrap());
+    assert!(over(layer.rgba8_within(9 * PLANE - 1)));
+
+    let ch = layer.record.channel(0).unwrap();
+    let v = file.header.version;
+    assert_eq!(ch.decode_within(4, 4, 8, v, PLANE).unwrap(), ch.decode(4, 4, 8, v).unwrap());
+    assert!(over(ch.decode_within(4, 4, 8, v, PLANE - 1)));
+
+    let plane = EffectsPlane::encode(Compression::Raw, &[7; 16], 4, 4, 8).unwrap();
+    assert!(plane.decode_within(4, 4, 8, PLANE).is_ok());
+    assert!(over(plane.decode_within(4, 4, 8, PLANE - 1)));
+    let rect = Rect::from_xywh(0, 0, 4, 4);
+    let item = FilterEffectsItem { id: "x".into(), version: 1, rect, depth: 8, max_channels: 0, slots: vec![], mask: Some((rect, plane)) };
+    assert_eq!(item.decoded_mask_within(PLANE), item.decoded_mask());
+    assert!(item.decoded_mask_within(PLANE - 1).is_none());
+}
+
+/// Rows are read a band at a time: the limit is on each band, and the plane may be larger.
+#[test]
+fn a_row_decoder_limits_each_band() {
+    let ch = ChannelData::encode(0, Compression::Rle, &[3; 16], 4, 4, 8, Version::Psd).unwrap();
+    let dec = ch.row_decoder_within(4, 4, 8, Version::Psd, 8).unwrap();
+    assert_eq!(dec.rows(2, 4).unwrap(), [3; 8]);
+    assert!(over(dec.rows(1, 4)));
+}
+
+/// File bytes that count what is read from them.
+struct Counted {
+    bytes: Vec<u8>,
+    read: AtomicU64,
+}
+
+impl ReadAt for Counted {
+    fn len(&self) -> u64 {
+        self.bytes.len() as u64
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), PsdError> {
+        self.read.fetch_add(buf.len() as u64, Ordering::Relaxed);
+        self.bytes.read_at(offset, buf)
+    }
+}
+
+/// A plane over the limit is refused before its bytes are read from the source.
+#[test]
+fn an_over_limit_plane_left_in_the_source_is_not_read() {
+    for c in [Compression::Rle, Compression::Zip] {
+        let mut b = PsdBuilder::new(4, 4).compression(c);
+        b.push_layer(LayerSpec::new("l", 0, 0, 4, 4, PixelData::Rgba8(vec![9; 64])));
+        let counted = Arc::new(Counted { bytes: b.to_bytes().unwrap(), read: AtomicU64::new(0) });
+        let file = PsdFile::from_source(Source::new(counted.clone())).unwrap();
+        let ch = &file.layers()[0].channels[0];
+        assert!(ch.stored.is_some() && file.image_data.stored.is_some(), "{c:?}");
+        let before = counted.read.load(Ordering::Relaxed);
+        assert!(over(ch.decode_within(4, 4, 8, file.header.version, PLANE - 1)));
+        assert!(over(file.decode_merged_within(PLANE - 1)));
+        if c == Compression::Zip {
+            assert!(over(ch.row_decoder_within(4, 4, 8, file.header.version, PLANE - 1)));
+            assert!(over(file.image_data.row_decoder_within(&file.header, PLANE - 1)));
+        }
+        assert_eq!(counted.read.load(Ordering::Relaxed), before, "{c:?}");
+    }
+}
+
+#[test]
+fn every_float_limit_is_used_for_layers() {
+    let file = small();
+    let whole = file.layer_f32(0, false).unwrap();
+    let memory = 16 * 16 + 5 * 16;
+    assert_eq!(file.layer_f32_with_limits(0, false, &limits(16, memory, PLANE)).unwrap(), whole);
+    for less in [limits(15, memory, PLANE), limits(16, memory - 1, PLANE), limits(16, memory, PLANE - 1)] {
+        assert!(over(file.layer_f32_with_limits(0, false, &less)), "{less:?}");
+    }
+}
+
+/// The limits count the channels that are decoded: transparency alone is, an extra channel isn't.
+#[test]
+fn a_layer_counts_the_channels_it_decodes() {
+    let mut file = small();
+    file.layers_mut()[0].channels.retain(|c| c.id == -1);
+    let exact = 16 * 16 + 5 * 16;
+    assert!(file.layer_f32_within(0, false, exact).is_ok());
+    assert!(over(file.layer_f32_within(0, false, exact - 1)));
+
+    file.layers_mut()[0].channels[0].id = 3;
+    assert!(file.layer_f32_with_limits(0, false, &limits(16, 16 * 16, 0)).is_ok());
+}
+
+/// A mask is held as its plane and one row of floats.
+#[test]
+fn a_mask_counts_its_row_of_floats() {
+    let mut file = small();
+    let channels = vec![ChannelData::new(-2, Some(Compression::Raw), vec![0; 64])];
+    let mask = MaskData::Mask(LayerMask { rect: Rect::from_xywh(0, 0, 8, 8), ..Default::default() });
+    file.layers_mut()[0] = LayerRecord { rect: Rect::from_xywh(0, 0, 4, 4), channels, mask, ..Default::default() };
+    let exact = 16 * 16 + 64 + 4 * 8;
+    assert!(file.layer_f32_within(0, false, exact).is_ok());
+    assert!(over(file.layer_f32_within(0, false, exact - 1)));
+}
+
+/// The size of the mask is checked before any channel is decoded: the damaged color channel is
+/// not reached.
+#[test]
+fn a_mask_over_a_limit_is_refused_before_the_layer_is_decoded() {
+    let mut file = small();
+    let channels = [0, -2].map(|id| ChannelData::new(id, Some(Compression::Raw), vec![0; 4])).to_vec();
+    let mask = MaskData::Mask(LayerMask { rect: Rect::from_xywh(0, 0, 8, 8), ..Default::default() });
+    file.layers_mut()[0] = LayerRecord { rect: Rect::from_xywh(0, 0, 4, 4), channels, mask, ..Default::default() };
+    assert!(matches!(file.layer_f32_with_limits(0, false, &limits(64, 1 << 20, 64)), Err(PsdError::UnexpectedEof { .. })));
+    assert!(over(file.layer_f32_with_limits(0, false, &limits(63, 1 << 20, 64))));
+    assert!(over(file.layer_f32_with_limits(0, false, &limits(64, 1 << 20, 63))));
+}
