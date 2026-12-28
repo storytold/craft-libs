@@ -2533,6 +2533,7 @@ dependencies = [
  "craft-owner-only",
  "craft-platform",
  "craft-testkit",
+ "craft-win32",
  "dirs",
  "log",
  "proptest",
