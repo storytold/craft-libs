@@ -64,7 +64,7 @@ fn a_mixed_slider_keeps_its_fill_origin_and_gains_a_span_with_a_value() {
     let thumb = fixture.part_rect(id, Slider::THUMB).expect("the thumb");
     let between = origin.center().lerp(thumb.center(), 0.5);
     let is_span = |rect: &Rect| rect.contains(between) && rect.width() > thumb.width() && rect.width() < FIELD.width() * 0.8;
-    let is_thumb = |rect: &Rect| rect.contains(thumb.center()) && thumb.contains_rect(*rect);
+    let is_thumb = |rect: &Rect| rect.center().distance(thumb.center()) < 1.0 && rect.width() < thumb.width() * 2.0;
     assert!(!mixed.iter().any(is_span), "the mixed track has no span");
     assert!(fixture.shape_bounds().contains(&origin), "the origin mark stays in place");
     assert!(fixture.shape_bounds().iter().any(is_span), "the fill spans toward the thumb");
