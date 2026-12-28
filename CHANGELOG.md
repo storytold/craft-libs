@@ -4,6 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-metafile: CGM figures outline only their visible edges
+
+- `parse_cgm` no longer outlines the edges that a polygon set in a figure flags as hidden. Its visible edges take the
+  edge attributes in effect at the polygon set.
+- The straight line over a gap between two lines of a figure, and the one that closes a region, only bound the fill.
+  They are outlined after CONNECTING EDGE, which used to be counted in `skipped_records`.
+- A figure whose boundary is not outlined all round in one style is now several items: its fill, then its edges.
+- The lines of a disjoint polyline in a figure bound one region together. Each used to be a region of its own.
+
 ### craft-mesh-ops: narrow UV overlaps count, overlapping charts split into fewer pieces, `try_weld_ids`
 
 - `UvGBuffer::overlaps` counts a texel whose center lies on the edges or corners of two triangles that overlap there by
