@@ -1,22 +1,32 @@
-//! Measures how far a call raises the peak memory of the process (`VmHWM`, Linux only), for tests that
-//! keep a decoder within a memory limit.
+//! Counts how far a call raises the peak of the memory that the process has allocated (Linux only), for
+//! tests that keep a decoder within a memory limit.
 //!
-//! Call [`isolated`] from the test, and [`growth`] inside its closure:
+//! Install [`PeakAlloc`] in the test binary, call [`isolated`] from the test, and [`growth`] inside its
+//! closure:
 //!
 //! ```no_run
-//! use craft_testkit::peak_memory;
+//! use craft_testkit::peak_memory::{self, PeakAlloc};
+//!
+//! #[global_allocator]
+//! static ALLOCATOR: PeakAlloc = PeakAlloc;
 //!
 //! // The body of the test `tests::a_large_file_stays_small`.
 //! peak_memory::isolated("tests::a_large_file_stays_small", || {
-//!     let Some((data, grown)) = peak_memory::growth(|| vec![1_u8; 1 << 20]) else { return };
+//!     let (data, grown) = peak_memory::growth(|| vec![1_u8; 1 << 20]);
 //!     assert!(grown < 2 << 20, "{} bytes raised the peak by {grown}", data.len());
 //! });
 //! ```
+//!
+//! The count is the bytes that the code asked for. The resident memory of the process is not used: how
+//! much of an allocation is resident depends on the C library, and the kernel's figure for it can be
+//! wrong by several MiB on a machine with many processors.
 
 use std::io::Write;
 use std::process::Command;
 
-use crate::skip::{REQUIRED_VAR, skip};
+/// The allocator that [`growth`] reads. It counts a reallocation as a new buffer beside the old one,
+/// which is what it takes when the buffer cannot grow in place.
+pub use peak_alloc::PeakAlloc;
 
 const CHILD: &str = "CRAFT_TESTKIT_PEAK_MEMORY_CHILD";
 const DONE: &str = "peak memory probe completed";
@@ -49,54 +59,63 @@ pub fn isolated<F: FnOnce()>(test: &str, measure: F) {
         .and_then(|exe| Command::new(exe).args(["--exact", test, "--include-ignored", "--nocapture", "--test-threads=1"]).env(CHILD, probe).output())
         .unwrap_or_else(|error| panic!("cannot start the peak memory probe of {test}: {error}"));
     let stdout = String::from_utf8_lossy(&output.stdout);
-    // Not `eprint!`, which the test harness captures: a `SKIPPED:` line of the child stays visible.
+    // Not `eprint!`, which the test harness captures: what the child reports stays visible.
     let _ = std::io::stderr().write_all(&output.stderr);
     // A name that no test has selects zero tests, and the process exits successfully.
     assert!(output.status.success() && stdout.lines().any(|line| line.ends_with(DONE)), "the peak memory probe of {test} failed:\n{stdout}");
 }
 
-/// The result of `run` and how many bytes it raised the peak RSS above the RSS before it. When the
-/// kernel does not let the process reset or read its peak, this prints a `SKIPPED:` line and returns
-/// `None` without calling `run`.
+/// The result of `run` and how many bytes it raised the peak of the allocated memory above what was
+/// allocated before it. Every thread of the process counts, and the thread of the test harness can add
+/// a few hundred bytes.
 ///
 /// `run` must not call `growth` because that resets the peak.
 ///
 /// # Panics
 ///
-/// Fails the calling test when the peak cannot be read after `run`, and instead of skipping when
-/// [`REQUIRED_VAR`] is anything but unset or empty (see [`skip`](crate::skip)).
-#[allow(clippy::panic)]
-pub fn growth<T>(run: impl FnOnce() -> T) -> Option<(T, u64)> {
-    // Writing 5 resets the peak RSS to the current RSS.
-    let reset = std::fs::write("/proc/self/clear_refs", "5").ok();
-    let Some(before) = reset.and_then(|()| peak_rss_bytes()) else {
-        skip("the peak RSS of the process cannot be reset and read", REQUIRED_VAR);
-        return None;
-    };
+/// Fails the calling test when [`PeakAlloc`] is not the global allocator of the test binary, because
+/// nothing is counted then.
+pub fn growth<T>(run: impl FnOnce() -> T) -> (T, u64) {
+    let before = PeakAlloc.current_usage();
+    // The test harness holds memory while it runs a test.
+    assert!(before > 0, "the test binary does not install `PeakAlloc` as its global allocator");
+    PeakAlloc.reset_peak_usage();
     let result = run();
-    let Some(after) = peak_rss_bytes() else { panic!("the peak RSS cannot be read after the measured call") };
-    Some((result, after.saturating_sub(before)))
-}
-
-fn peak_rss_bytes() -> Option<u64> {
-    let status = std::fs::read_to_string("/proc/self/status").ok()?;
-    let line = status.lines().find(|l| l.starts_with("VmHWM:"))?;
-    let kib: u64 = line.trim_start_matches("VmHWM:").trim().trim_end_matches("kB").trim().parse().ok()?;
-    Some(kib * 1024)
+    (result, PeakAlloc.peak_usage().saturating_sub(before) as u64)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[global_allocator]
+    static ALLOCATOR: PeakAlloc = PeakAlloc;
+
+    /// More than the thread of the test harness allocates during a measurement.
+    const HARNESS: usize = 4 << 10;
+
     #[test]
     fn growth_counts_memory_that_was_freed_again() {
         isolated("peak_memory::tests::growth_counts_memory_that_was_freed_again", || {
             const BYTES: usize = 64 << 20;
-            let Some((len, grown)) = growth(|| std::hint::black_box(vec![1_u8; BYTES]).len()) else { return };
-            assert!(grown >= len as u64 / 2, "{len} bytes raised the peak by {grown}");
-            let Some(((), idle)) = growth(|| ()) else { return };
-            assert!(idle < BYTES as u64 / 4, "an earlier peak was counted: {idle}");
+            let (len, grown) = growth(|| std::hint::black_box(vec![1_u8; BYTES]).len());
+            assert_eq!(len, BYTES);
+            assert!((BYTES as u64..(BYTES + HARNESS) as u64).contains(&grown), "{BYTES} bytes raised the peak by {grown}");
+            let ((), idle) = growth(|| ());
+            assert!(idle < HARNESS as u64, "an earlier peak was counted: {idle}");
+        });
+    }
+
+    #[test]
+    fn growth_counts_the_old_and_the_new_buffer_of_a_reallocation() {
+        isolated("peak_memory::tests::growth_counts_the_old_and_the_new_buffer_of_a_reallocation", || {
+            const BYTES: usize = 1 << 20;
+            let (_, grown) = growth(|| {
+                let mut data = vec![1_u8; BYTES];
+                data.reserve_exact(BYTES);
+                std::hint::black_box(data)
+            });
+            assert!((3 * BYTES as u64..(3 * BYTES + HARNESS) as u64).contains(&grown), "the two buffers raised the peak by {grown}");
         });
     }
 

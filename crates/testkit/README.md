@@ -610,17 +610,21 @@ The tests use channel handshakes and contain no sleeps or time limits.
 
 ## peak_memory
 
-`peak_memory` is Linux only. It measures the peak resident memory of a call, for a test that keeps a
-decoder within a memory limit.
+`peak_memory` is Linux only. It measures the peak of the memory that a call allocates, for a test that
+keeps a decoder within a memory limit.
 
 ```rust
+#[cfg(target_os = "linux")]
+#[global_allocator]
+static ALLOCATOR: craft_testkit::peak_memory::PeakAlloc = craft_testkit::peak_memory::PeakAlloc;
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_large_image_stays_within_the_limit() {
     use craft_testkit::peak_memory;
 
     peak_memory::isolated("a_large_image_stays_within_the_limit", || {
-        let Some((decoded, grown)) = peak_memory::growth(|| decode(FILE, LIMIT)) else { return };
+        let (decoded, grown) = peak_memory::growth(|| decode(FILE, LIMIT));
         assert!(decoded.is_ok());
         assert!(grown < LIMIT, "decoding raised the peak by {grown} bytes");
     });
@@ -633,11 +637,15 @@ fn a_large_image_stays_within_the_limit() {
 - `measure` must be a closure written in the calling test. If two tests pass the same function,
   `isolated` cannot tell them apart when one names the other.
 - `growth(run)` returns the result of `run` and how many bytes it raised the peak, memory that `run`
-  freed again included. Where the kernel does not let a process reset its peak, it prints a `SKIPPED:`
-  line and returns `None` without calling `run`, or fails the test when `CRAFT_TEST_REQUIRED` is
-  anything but unset or empty.
+  freed again included. It fails the test when the test binary does not install `PeakAlloc` as its
+  global allocator, because nothing is counted then. A binary has one global allocator, so install it
+  once.
+- `PeakAlloc` counts the bytes that the code asks for, on every thread. A reallocation counts as a new
+  buffer beside the old one. Resident memory is not used: how much of an allocation is resident depends
+  on the C library, and the kernel's figure can be wrong by several MiB on a machine with many
+  processors.
 - `run` must not call `growth` because that resets the peak.
-- Code pages that the process reads for the first time count too, so leave a few MiB of room.
+- The thread of the test harness can add a few hundred bytes.
 
 ## port
 

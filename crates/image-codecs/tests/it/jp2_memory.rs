@@ -198,7 +198,7 @@ fn a_limit_of_the_memory_that_layers_take_refuses_the_image() {
         const SIDE: u32 = 1024;
         let main = [&cod(32, 0, 0)[..], &QCD].concat();
         let image = codestream([SIDE, SIDE, 0, 0, SIDE, SIDE, 0, 0], 1, &main, &[], 32);
-        let Some((decoded, grown)) = peak_memory::growth(|| decode_with(&image, &DecodeOptions::default())) else { return };
+        let (decoded, grown) = peak_memory::growth(|| decode_with(&image, &DecodeOptions::default()));
         assert_eq!(decoded.unwrap().data().len() as u64, u64::from(SIDE * SIDE));
         assert!(is_limit(&decode_in(&image, grown)), "decoding took {grown} bytes");
     });

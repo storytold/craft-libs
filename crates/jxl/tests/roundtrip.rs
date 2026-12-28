@@ -595,13 +595,17 @@ fn only_the_first_alpha_of_the_extra_channels_is_returned() {
 #[cfg(target_os = "linux")]
 mod memory {
     use super::*;
-    use craft_testkit::peak_memory;
+    use craft_testkit::peak_memory::{self, PeakAlloc};
+
+    #[global_allocator]
+    static ALLOCATOR: PeakAlloc = PeakAlloc;
 
     /// A decode with this limit stays below it, and what [`BROTLI_BOMB`] inflates to does not.
     const LIMIT: u64 = 32 << 20;
 
-    /// Room for what a first decode adds to the peak outside its buffers, such as code pages.
-    const CODE_PAGES: u64 = 8 << 20;
+    /// The most that a compressed box of a small image takes: the 16 MiB window that [`BROTLI_BOMB`]
+    /// declares, the 8 MiB that metadata may inflate to, and 1 MiB for the rest.
+    const COMPRESSED_BOX: u64 = (16 + 8 + 1) << 20;
 
     /// The header of a `jbrd` box: no markers but the end of image, one component, four empty Huffman
     /// tables, no other data. The Brotli stream follows.
@@ -617,17 +621,17 @@ mod memory {
             let jbrd = container_with(b"jbrd", &jbrd);
             let limits = DecodeLimits { max_tracked_bytes: Some(LIMIT), ..DecodeLimits::default() };
             for (name, file) in [("jbrd", &jbrd), ("jbrd in brob", &nested), ("Exif in brob", &exif), ("XMP in brob", &xmp)] {
-                let Some((decoded, grown)) = peak_memory::growth(|| decode(file, limits)) else { return };
-                assert!(grown < LIMIT, "{name}: decoding raised the peak by {grown} bytes");
+                let (decoded, grown) = peak_memory::growth(|| decode(file, limits));
+                assert!(grown < COMPRESSED_BOX, "{name}: decoding raised the peak by {grown} bytes");
                 let decoded = decoded.unwrap();
                 assert_eq!((decoded.width, decoded.height), (2, 2), "{name}");
             }
         });
     }
 
-    /// Decodes a 512 × 512 image of 64 channels, which takes the renderer between 64 and 72 MiB, and
+    /// Decodes a 512 × 512 image of 64 channels, which takes the renderer just over 64 MiB, and
     /// returns the result and how far the decode raised the peak.
-    fn decode_64_channels(limit: u64) -> Option<(craft_jxl::Result<craft_jxl::Decoded>, u64)> {
+    fn decode_64_channels(limit: u64) -> (craft_jxl::Result<craft_jxl::Decoded>, u64) {
         let alpha_8_bit: &[_] = &[(1, 1)];
         let file = constant_codestream(512, 512, &[alpha_8_bit; 61]);
         let limits = DecodeLimits { max_tracked_bytes: Some(limit), ..DecodeLimits::default() };
@@ -638,8 +642,8 @@ mod memory {
     #[test]
     fn extra_channels_are_not_copied() {
         peak_memory::isolated("memory::extra_channels_are_not_copied", || {
-            const ENOUGH: u64 = 80 << 20;
-            let Some((decoded, grown)) = decode_64_channels(ENOUGH) else { return };
+            const ENOUGH: u64 = 72 << 20;
+            let (decoded, grown) = decode_64_channels(ENOUGH);
             assert_eq!(decoded.unwrap().layout, Layout::Rgba);
             assert!(grown < ENOUGH, "decoding raised the peak by {grown} bytes");
         });
@@ -648,9 +652,9 @@ mod memory {
     #[test]
     fn extra_channels_over_the_limit_are_refused_before_they_take_memory() {
         peak_memory::isolated("memory::extra_channels_over_the_limit_are_refused_before_they_take_memory", || {
-            let Some((decoded, grown)) = decode_64_channels(LIMIT) else { return };
+            let (decoded, grown) = decode_64_channels(LIMIT);
             assert!(matches!(decoded, Err(craft_jxl::Error::LimitExceeded(_))), "{:?}", decoded.err());
-            assert!(grown < LIMIT + CODE_PAGES, "decoding raised the peak by {grown} bytes");
+            assert!(grown < LIMIT, "decoding raised the peak by {grown} bytes");
         });
     }
 }

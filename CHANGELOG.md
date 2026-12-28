@@ -7,7 +7,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### craft-testkit: a test can measure the peak memory of a call
 
 - New `craft_testkit::peak_memory` (Linux only). `isolated` runs one test again in a process of its own, and `growth`
-  returns how many bytes a call raises the peak resident memory of that process.
+  returns how many bytes a call raises the peak of the memory that process has allocated. The test binary installs
+  `peak_memory::PeakAlloc`, which counts the bytes.
+
+### craft-jxl: a compressed metadata box takes at most 25 MiB to read
+
+- `decode` and `decode_with_color` reserve the output of a compressed Exif or XMP box once. A box that inflates past
+  the 8 MiB budget used to take 40 MiB while its output grew, also when `max_tracked_bytes` was lower. It now takes
+  the 16 MiB of the largest Brotli window and the 8 MiB budget.
 
 ### craft-font-store, craft-metadata: Brotli's large-window extension is refused
 

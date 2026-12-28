@@ -565,6 +565,11 @@ mod tests {
         }
     }
 
+    /// Counts what the two memory tests measure.
+    #[cfg(target_os = "linux")]
+    #[global_allocator]
+    static ALLOCATOR: craft_testkit::peak_memory::PeakAlloc = craft_testkit::peak_memory::PeakAlloc;
+
     /// The header of a `jbrd` box with no markers but the end of image, one component and four empty
     /// Huffman tables, then the Brotli stream of 64 MiB of `a`.
     #[cfg(target_os = "linux")]
@@ -588,10 +593,10 @@ mod tests {
             let exif = tile_with_box(b"brob", &[b"Exif".as_slice(), brotli].concat());
             let xmp = tile_with_box(b"brob", &[b"xml ".as_slice(), brotli].concat());
             for (name, tile) in [("jbrd", &jbrd), ("jbrd in brob", &nested), ("Exif in brob", &exif), ("XMP in brob", &xmp)] {
-                let Some((checked, grown)) = peak_memory::growth(|| check(tile, 16, 16, 16, 16, 3, 16, false)) else { return };
+                let (checked, grown) = peak_memory::growth(|| check(tile, 16, 16, 16, 16, 3, 16, false));
                 assert!(grown < LIMIT, "{name}: reading the headers raised the peak by {grown} bytes");
                 checked.unwrap();
-                let Some((decoded, grown)) = peak_memory::growth(|| decode(tile, 16, 16, 16, 16, 3, 16, false)) else { return };
+                let (decoded, grown) = peak_memory::growth(|| decode(tile, 16, 16, 16, 16, 3, 16, false));
                 assert!(grown < LIMIT, "{name}: decoding raised the peak by {grown} bytes");
                 assert!(matches!(decoded, Ok(ChunkPx::U16(_))), "{name}");
             }
@@ -612,9 +617,9 @@ mod tests {
         use craft_testkit::peak_memory;
 
         peak_memory::isolated("jxl::tests::extra_channels_of_a_tile_are_refused_before_they_take_memory", || {
-            const LIMIT: u64 = 24 << 20; // the budget of the tile, and room for code pages
+            const LIMIT: u64 = 16 << 20; // the budget of the tile, and room for what the decoder does not track
             check(TILE_OF_64_CHANNELS, 512, 512, 512, 512, 3, 8, false).unwrap();
-            let Some((decoded, grown)) = peak_memory::growth(|| decode(TILE_OF_64_CHANNELS, 512, 512, 512, 512, 3, 8, false)) else { return };
+            let (decoded, grown) = peak_memory::growth(|| decode(TILE_OF_64_CHANNELS, 512, 512, 512, 512, 3, 8, false));
             assert!(matches!(&decoded, Err(RawError::Corrupt(message)) if message.contains("failed to allocate")), "the tile is refused");
             assert!(grown < LIMIT, "decoding raised the peak by {grown} bytes");
         });
