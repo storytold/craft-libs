@@ -111,7 +111,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `server_token` of `craft-automation` returns the error of a failed create, also when a file is at the path afterward. It
   reads the file there only when another process created it first.
 - An app's agent link does not remove a token file that another process made while its own create failed, also when that
-  file is still empty or can't be read yet. The link then tries again a minute later.
+  file is still empty or can't be read yet. The link then tries again a minute later. A change of the settings ends that
+  wait, also one made while a start is under way: if that start fails, the next one follows at once.
 - New `craft_atomic::WriteOptions::write_new_no_follow` is `write_new` for a name where a symbolic link counts as an
   existing file.
 - New `craft_owner_only::remove_access_list_of` on macOS removes the list of an open file or folder.
@@ -147,6 +148,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
   only after the newer one was saved or discarded.
 - The parts of a recovery copy that is still set aside stay in the earlier folder together, also when a copy with another
   extension has the same key.
+- `adopt_legacy_recovery` leaves a recovery copy in the earlier folder while the new folder has a copy of the same key
+  with another extension, which would hide it. It moves no copies while it can't list one of the two folders.
+- A recovery copy that a cut-short move left aside in the new folder is put back by a later launch, also when the
+  earlier folder is gone by then. It gets a free key when a copy with another extension has its key.
 - `RecoveryStore::leftovers` does not list an empty file without a readable sidecar.
 - New in `craft_owner_only` on macOS: `has_access_list`, `remove_access_list`, `restrict_to_owner_where_kept`,
   `open_new_file_without_list`, `replace_if_listed`, `create_private_dir_where_kept` and

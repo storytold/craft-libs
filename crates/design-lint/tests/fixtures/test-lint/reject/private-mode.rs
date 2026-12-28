@@ -264,6 +264,91 @@ mod generic_types {
         #[cfg(unix)]
         OpenOptions::new().mode(0o600).open(path)
     }
+
+    impl<T: Private> Bounded<T> {
+        fn create(path: &Path) -> io::Result<File> {
+            crate::owner_only::open_new_private_file(path)
+        }
+    }
+
+    fn by_an_argument_without_the_trait(path: &Path) -> io::Result<File> {
+        #[cfg(windows)]
+        return Bounded::<Plain>::create(path);
+        #[cfg(unix)]
+        OpenOptions::new().mode(0o600).open(path)
+    }
+
+    impl<T> Bounded<T> {
+        fn by_an_impl_without_the_bound(path: &Path) -> io::Result<File> {
+            #[cfg(windows)]
+            return Self::create(path);
+            #[cfg(unix)]
+            OpenOptions::new().mode(0o600).open(path)
+        }
+    }
+
+    impl<T: Private> Bounded<Vec<T>> {
+        fn by_a_bound_of_another_type(path: &Path) -> io::Result<File> {
+            #[cfg(windows)]
+            return Self::create(path);
+            #[cfg(unix)]
+            OpenOptions::new().mode(0o600).open(path)
+        }
+    }
+
+    impl<T> Pair<T, T> {
+        fn create(path: &Path) -> io::Result<File> {
+            crate::owner_only::open_new_private_file(path)
+        }
+    }
+
+    fn by_two_arguments(path: &Path) -> io::Result<File> {
+        #[cfg(windows)]
+        return Pair::<Secret, Plain>::create(path);
+        #[cfg(unix)]
+        OpenOptions::new().mode(0o600).open(path)
+    }
+
+    fn by_an_argument_that_is_inferred(path: &Path) -> io::Result<File> {
+        #[cfg(windows)]
+        return Pair::<Secret, _>::create(path);
+        #[cfg(unix)]
+        OpenOptions::new().mode(0o600).open(path)
+    }
+
+    fn by_two_inferred_arguments(path: &Path) -> io::Result<File> {
+        #[cfg(windows)]
+        return Pair::create(path);
+        #[cfg(unix)]
+        OpenOptions::new().mode(0o600).open(path)
+    }
+
+    #[cfg(unix)]
+    impl<T> Drawer<T, T> {
+        fn create(path: &Path) -> io::Result<File> {
+            OpenOptions::new().mode(0o600).open(path)
+        }
+    }
+
+    #[cfg(windows)]
+    impl<T, U> Drawer<T, U> {
+        fn create(path: &Path) -> io::Result<File> {
+            File::create_new(path)
+        }
+    }
+
+    impl Shelf<_0> {
+        fn of_a_type_named_as_a_number(path: &Path) -> io::Result<File> {
+            crate::owner_only::open_new_private_file(path)
+        }
+    }
+
+    fn by_an_argument_without_a_number(path: &Path) -> io::Result<File> {
+        #[cfg(windows)]
+        return Shelf::<Plain>::of_a_type_named_as_a_number(path);
+        #[cfg(unix)]
+        OpenOptions::new().mode(0o600).open(path)
+    }
 }
 
 /// The method with the name gives an access list, and the function that the name alone means gives none.

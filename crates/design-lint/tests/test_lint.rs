@@ -412,8 +412,8 @@ fn a_file_that_is_private_on_unix_alone_is_checked() {
         |src: &str, path: &str| -> Vec<_> { analyze_tests(src, Path::new(path), false, &|_| true).into_iter().map(|f| (f.rule, f.line)).collect() };
     let reject = fixture("reject", "private-mode.rs");
     let lines = [
-        10, 17, 25, 26, 33, 43, 51, 67, 82, 96, 109, 116, 136, 141, 148, 153, 163, 172, 186, 193, 201, 213, 222, 231, 240, 258, 265, 284, 300, 315,
-        326, 343, 367, 374, 381, 388, 397, 421, 440, 446, 463,
+        10, 17, 25, 26, 33, 43, 51, 67, 82, 96, 109, 116, 136, 141, 148, 153, 163, 172, 186, 193, 201, 213, 222, 231, 240, 258, 265, 278, 286, 295,
+        309, 316, 323, 329, 350, 369, 385, 400, 411, 428, 452, 459, 466, 473, 482, 506, 525, 531, 548,
     ];
     assert_eq!(found(&fixture("accept", "private-mode.rs"), "crates/x/src/lib.rs"), []);
     assert_eq!(found(&reject, "crates/x/src/lib.rs"), lines.map(|line| (PRIVATE_MODE, line)));

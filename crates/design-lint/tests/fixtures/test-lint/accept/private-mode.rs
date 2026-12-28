@@ -430,6 +430,50 @@ mod generic_types {
         #[cfg(unix)]
         OpenOptions::new().mode(0o600).open(path)
     }
+
+    impl<T> Pair<T, T> {
+        fn create(path: &Path) -> io::Result<File> {
+            crate::owner_only::open_new_private_file(path)
+        }
+    }
+
+    fn by_one_argument_twice(path: &Path) -> io::Result<File> {
+        #[cfg(windows)]
+        return Pair::<Secret, Secret>::create(path);
+        #[cfg(unix)]
+        OpenOptions::new().mode(0o600).open(path)
+    }
+
+    impl<T: Private> Bounded<T> {
+        fn create(path: &Path) -> io::Result<File> {
+            crate::owner_only::open_new_private_file(path)
+        }
+    }
+
+    impl<U> Bounded<U>
+    where
+        U: Clone + Private,
+    {
+        fn by_self_with_the_same_bound(path: &Path) -> io::Result<File> {
+            #[cfg(windows)]
+            return Self::create(path);
+            #[cfg(unix)]
+            OpenOptions::new().mode(0o600).open(path)
+        }
+    }
+
+    impl<T: ?Sized + 'static> Unbounded<T> {
+        fn create(path: &Path) -> io::Result<File> {
+            crate::owner_only::open_new_private_file(path)
+        }
+    }
+
+    fn by_an_argument_of_an_impl_for_all(path: &Path) -> io::Result<File> {
+        #[cfg(windows)]
+        return Unbounded::<Plain>::create(path);
+        #[cfg(unix)]
+        OpenOptions::new().mode(0o600).open(path)
+    }
 }
 
 /// A name alone is the function of the module, also in an `impl` with a method of that name.
