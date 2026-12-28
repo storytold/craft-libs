@@ -547,3 +547,18 @@ fn by_the_path_of_another_module(path: &Path) -> io::Result<File> {
     #[cfg(unix)]
     OpenOptions::new().mode(0o600).open(path)
 }
+
+/// Both are there for three equal arguments.
+#[cfg(unix)]
+impl<T, U> Triple<T, T, U> {
+    fn create(path: &Path) -> io::Result<File> {
+        OpenOptions::new().mode(0o600).open(path)
+    }
+}
+
+#[cfg(windows)]
+impl<T, U> Triple<T, U, U> {
+    fn create(path: &Path) -> io::Result<File> {
+        File::create_new(path)
+    }
+}

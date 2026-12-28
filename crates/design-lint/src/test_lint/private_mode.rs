@@ -204,9 +204,13 @@ impl Part {
         self.takes(called).is_some()
     }
 
-    /// Whether this one and `other` can have the same method on two systems, for some arguments.
+    /// Whether this one and `other` can have the same method on two systems, for some arguments. A parameter that is there
+    /// twice counts as two: it can still have the arguments of the other one.
     fn is_counterpart(&self, other: &Self) -> bool {
-        self.of_trait == other.of_trait && self.args.len() == other.args.len() && (self.is_called(other) || other.is_called(self))
+        self.name == other.name
+            && self.of_trait == other.of_trait
+            && self.args.len() == other.args.len()
+            && self.args.iter().zip(&other.args).all(|(arg, other)| arg == other || is_placeholder(arg) || is_placeholder(other))
     }
 }
 
