@@ -115,7 +115,8 @@ setup rpm move free true; [ ! -e /etc/yum.repos.d/artcraft.repo ] || fail "added
 rm /etc/yum.repos.d/mine.repo; mv /tmp/artcraft.repo /etc/yum.repos.d/
 curl -fsSLo /tmp/old.rpm "$OLD_RELEASE.rpm"
 setup rpm move free rpm -U --oldpackage --nodeps /tmp/old.rpm
-! dnf -q check-update texturecraft </dev/null >/dev/null || fail "no upgrade for an older version"
+rc=0; dnf -q check-update texturecraft </dev/null >/dev/null || rc=$?
+[ "$rc" = 100 ] || fail "no upgrade for an older version (dnf ended with $rc)"
 setup rpm move hold rpm -U --oldpackage --replacepkgs --nodeps /tmp/old.rpm
 dnf -q versionlock list 2>/dev/null | grep -q texturecraft || fail "not held"; pass "a picked older version is held"
 dnf -q check-update texturecraft </dev/null || fail "an upgrade for the picked version"
@@ -138,11 +139,12 @@ before=$(sha256sum /etc/zypp/repos.d/artcraft.repo)
 out=$(zypper -n refresh artcraft 2>&1) || fail "$out"; echo "$out"
 ! echo "$out" | grep -qiE "trust|import|signature verification failed" || fail "zypper asks about the key"
 pass "zypper verifies the repository without asking"
-! zypper -n list-updates -r artcraft | grep -q texturecraft || fail "phantom upgrade"; pass "no same-version upgrade"
+# --all: the repository index names no vendor, so zypper leaves its updates out of the plain list.
+! zypper -n list-updates --all -r artcraft | grep -q texturecraft || fail "phantom upgrade"; pass "no same-version upgrade"
 setup rpm move free true; same /etc/zypp/repos.d/artcraft.repo "$before"; pass "second run changes nothing"
 curl -fsSLo /tmp/old.rpm "$OLD_RELEASE.rpm"
 setup rpm move free zypper --non-interactive install --allow-unsigned-rpm --oldpackage /tmp/old.rpm >/dev/null
-zypper -n list-updates -r artcraft | grep -q texturecraft || fail "no upgrade for an older version"
+zypper -n list-updates --all -r artcraft | grep -q texturecraft || fail "no upgrade for an older version"
 setup rpm move hold zypper --non-interactive install --allow-unsigned-rpm --oldpackage /tmp/old.rpm >/dev/null
 zypper -n locks 2>/dev/null | grep -q texturecraft || fail "not held"; pass "a picked older version is held"
 zypper -n up --allow-vendor-change texturecraft >/dev/null 2>&1 || true

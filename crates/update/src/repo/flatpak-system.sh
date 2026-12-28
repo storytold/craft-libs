@@ -80,8 +80,12 @@ artcraft_migrate() {
     case "$commit" in *[!a-fA-F0-9]*) return 1 ;; esac
     [ "${#commit}" -ge 12 ] || return 1
     "$flatpak" "$scope" install --reinstall -y --noninteractive "$remote" "$ref" >&2 || return 1
-    installed=$("$flatpak" "$scope" info --show-commit "$id") || return 1
-    case "$installed" in "$commit"*) ;; *) return 1 ;; esac
+    # For an OCI remote that commit is the image's digest. `info` prints it as the Alt-id, and the
+    # commit Flatpak made from the image is another one. The labels are translated.
+    installed=$("$flatpak" "$scope" info "$id") || return 1
+    printf '%s\n' "$installed" | awk -v commit="$commit" '
+        { for (i = 1; i <= NF; i++) if (index($i, commit) == 1) found = 1 }
+        END { exit !found }' || return 1
     [ "$("$flatpak" "$scope" info --show-origin "$id")" = "$remote" ]
 }
 

@@ -480,7 +480,10 @@ pub(crate) fn migrate_user_bundle_via(
                 && flatpak(&["info", "--show-commit", id], false).is_ok_and(|current| current.trim() == old_commit.trim());
             return Err(if kept { MoveError::Unchanged(e) } else { MoveError::Changed(e) });
         }
-        if !flatpak(&["info", "--show-commit", id], false).map_err(MoveError::Changed)?.trim().starts_with(commit) {
+        // For an OCI remote `remote-ls` lists the image's digest. `info` prints it as the Alt-id, and
+        // the commit Flatpak made from the image is another one. The labels are translated.
+        let info = flatpak(&["info", id], false).map_err(MoveError::Changed)?;
+        if !info.split_whitespace().any(|word| word.starts_with(commit)) {
             return Err(MoveError::Changed("The Flatpak release changed during installation".into()));
         }
         let origin = flatpak(&["info", "--show-origin", id], false).map_err(MoveError::Changed)?;

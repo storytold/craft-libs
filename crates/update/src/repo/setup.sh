@@ -41,13 +41,14 @@ artcraft_mentions() { # pattern files...: whether any existing file mentions the
 }
 
 # For each format, `artcraft_has_` says whether the repository is there in any form, and
-# `artcraft_add_` adds it: 2 when this system has no place for it, or a file of someone's own
-# (a mirror) in that place.
+# `artcraft_add_` adds it: 2 when a file of someone's own (a mirror) is in its place, 3 when this
+# system has no place for it.
 artcraft_has_deb() {
     artcraft_mentions 'getartcraft\.com/apt' /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources
 }
 artcraft_add_deb() {
-    [ -d /etc/apt ] && [ ! -e /etc/apt/sources.list.d/artcraft.sources ] || return 2
+    [ -d /etc/apt ] || return 3
+    [ ! -e /etc/apt/sources.list.d/artcraft.sources ] || return 2
     mkdir -p /etc/apt/keyrings /etc/apt/sources.list.d && chmod 755 /etc/apt/keyrings || return 1
     [ -e /etc/apt/keyrings/artcraft.gpg ] || artcraft_put /etc/apt/keyrings/artcraft.gpg "$ARTCRAFT_KEYRING_B64" b64 || return 1
     artcraft_put /etc/apt/sources.list.d/artcraft.sources "$ARTCRAFT_APT_SOURCES"
@@ -65,7 +66,8 @@ artcraft_has_rpm() {
 }
 artcraft_add_rpm() {
     dir=$(artcraft_rpm_dir)
-    [ -d "$dir" ] && [ ! -e "$dir/artcraft.repo" ] || return 2
+    [ -d "$dir" ] || return 3
+    [ ! -e "$dir/artcraft.repo" ] || return 2
     artcraft_put "$dir/artcraft.repo" "$ARTCRAFT_RPM_REPO"
 }
 
@@ -124,7 +126,7 @@ artcraft_has_arch() {
     [ ! -e "$artcraft_pending" ] && artcraft_mentions 'getartcraft\.com/arch' /etc/pacman.conf /etc/pacman.d/*.conf
 }
 artcraft_add_arch() {
-    [ -f /etc/pacman.conf ] && command -v pacman-key >/dev/null 2>&1 || return 2
+    [ -f /etc/pacman.conf ] && command -v pacman-key >/dev/null 2>&1 || return 3
     [ ! -e /etc/pacman.d/artcraft.conf ] || [ -e "$artcraft_pending" ] || return 2
     # The key goes into pacman's keyring first: an [artcraft] section pacman can't verify would
     # stop every `pacman -Syu` on this machine.
@@ -144,7 +146,14 @@ artcraft_set_up() {
         # It was there once and is gone: someone took it out.
         [ ! -e "$seen" ] || return 0
         "artcraft_add_$artcraft_format"
-        case $? in 0) ;; 2) return 0 ;; *) return 1 ;; esac
+        case $? in
+            0) ;;
+            # Someone set it up another way. If they take that out later, it stays out too.
+            2) mkdir -p "$artcraft_state" && : > "$seen"; return ;;
+            # This system has no such package tool.
+            3) return 0 ;;
+            *) return 1 ;;
+        esac
     fi
     mkdir -p "$artcraft_state" && : > "$seen" || return 1
     case "$artcraft_format" in

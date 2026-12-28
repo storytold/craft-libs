@@ -502,9 +502,10 @@ fn a_self_update_never_uninstalls_the_app_it_runs_from() {
     }
 }
 
-/// An install that switches the stand-in of [`try_flatpak_migration`] to the remote.
+/// An install that switches the stand-in of [`try_flatpak_migration`] to the remote. As with
+/// Flatpak, the commit in place is another one than the image digest that `remote-ls` lists.
 #[cfg(target_os = "linux")]
-const SWITCHES: &str = r#"echo artcraft-oci > "$dir/origin"; echo 0123456789abcdef > "$dir/commit""#;
+const SWITCHES: &str = r#"echo artcraft-oci > "$dir/origin"; echo c885f856ce0c7c74 > "$dir/commit"; echo 0123456789abcdef > "$dir/digest""#;
 
 /// [`try_flatpak_migration`] with a `flatpak` that is there. Returns the result and the calls.
 #[cfg(target_os = "linux")]
@@ -533,6 +534,7 @@ case "$*" in
 *"info --show-ref"*) echo app/ai.storyteller.photocraft/x86_64/stable ;;
 *"info --show-origin"*) cat "$dir/origin" ;;
 *"info --show-commit"*) cat "$dir/commit" ;;
+*" info "*) echo "Commit: $(cat "$dir/commit")"; [ ! -e "$dir/digest" ] || echo "Alt-id: $(cat "$dir/digest")" ;;
 *" remotes "*) [ ! -e "$dir/fail-list" ] || [ ! -s "$dir/remotes" ] || exit 1
     printf 'photocraft-origin\toci+https://getartcraft.com\n'; cat "$dir/remotes" ;;
 *" remote-add "*) printf 'artcraft-oci\toci+https://getartcraft.com\n' > "$dir/remotes"; [ ! -e "$dir/raced" ] ;;
@@ -659,8 +661,8 @@ fn a_failed_move_puts_the_bundle_back_only_when_the_app_changed() {
     assert_eq!(next(r#"echo 0123456789abcdef > "$dir/commit"; exit 1"#), Ok(linux::AfterMove::Repair), "the commit changed");
     let switched_origin = r#"echo other > "$dir/origin"; echo 0123456789abcdef > "$dir/commit""#;
     assert_eq!(next(switched_origin), Ok(linux::AfterMove::Repair), "another build is in place");
-    let wrong_commit = r#"echo artcraft-oci > "$dir/origin"; echo abcdef0123456789 > "$dir/commit""#;
-    assert_eq!(next(wrong_commit), Ok(linux::AfterMove::Repair), "the remote installed a different commit");
+    let wrong_image = r#"echo artcraft-oci > "$dir/origin"; echo c885f856ce0c7c74 > "$dir/commit"; echo abcdef0123456789 > "$dir/digest""#;
+    assert_eq!(next(wrong_image), Ok(linux::AfterMove::Repair), "the remote installed a different image");
 
     // A remote another program added in the meantime is used, and isn't taken back.
     for (install, moves) in [(SWITCHES, true), ("exit 1", false)] {
@@ -1988,6 +1990,12 @@ fn a_repository_that_is_there_under_another_name_is_left_alone() {
         let mut after = machine.etc();
         after.retain(|file, _| !file.ends_with("RPM-GPG-KEY-artcraft"));
         assert_eq!(after, before, "{format}: {file}");
+
+        // Someone takes theirs out later: none is added for it.
+        std::fs::remove_file(machine.path(file)).unwrap();
+        let taken_out = machine.etc();
+        assert_eq!(machine.run(&[format, "move", "free", "true"]), 0);
+        assert_eq!(machine.etc(), taken_out, "{format}: {file} was taken out");
     }
 }
 
@@ -2241,7 +2249,11 @@ install) case "$*" in
     *--bundle*) echo bundle-origin > "$dir/origin" ;;
     *) readlink "/proc/$$/fd/2" > "$dir/output"; {fail}; echo "$5" > "$dir/origin" ;;
     esac ;;
-info) case "$2" in --show-commit) echo 0123456789abcdef ;; *) cat "$dir/origin" ;; esac ;;
+info) case "$2" in
+    --show-origin) cat "$dir/origin" ;;
+    --show-commit) echo c885f856ce0c7c74 ;;
+    *) printf 'Commit: c885f856ce0c7c74\nAlt-id: 0123456789abcdef\n' ;;
+    esac ;;
 esac"#,
                 dir = dir.display(),
                 fail = if *remote_install_fails { "exit 1" } else { "true" },
