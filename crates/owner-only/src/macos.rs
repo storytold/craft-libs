@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use exacl::AclOption;
-use rustix::fs::{AtFlags, Mode, OFlags, fstat, mkdirat, openat, renameat, statat, unlinkat};
+use rustix::fs::{AtFlags, Mode, OFlags, chmodat, fstat, mkdirat, openat, renameat, statat, unlinkat};
 use rustix::io::Errno;
 
 /// Whether the access control list of the file or folder `path` has entries. A link is read itself and not followed. On a
@@ -66,6 +66,31 @@ fn remove_opened_at(path: &Path, meta: &Metadata) -> io::Result<()> {
 pub fn remove_access_list_if_private(path: &Path, file: &File) -> io::Result<()> {
     let meta = file.metadata()?;
     if meta.mode() & 0o077 != 0 { Ok(()) } else { remove_opened_at(path, &meta) }
+}
+
+/// Make the existing file or folder `path`, which the current user must own, private to that user: no permission bits
+/// for the group and others, and no access control list. The owner can read and write it afterwards (and search a
+/// folder), also when only an entry of the list allowed that before. On a volume that keeps no lists (exFAT, FAT32) only
+/// the mode is changed. A link is an error of kind [`io::ErrorKind::InvalidInput`].
+///
+/// The mode changes first, because an entry of the list can refuse an account what the mode allows. When the list can't
+/// be removed after that, the call fails and the file keeps the list with the new mode.
+pub fn restrict_to_owner_where_kept(path: &Path) -> io::Result<()> {
+    restrict_with(path, remove_from)
+}
+
+/// [`restrict_to_owner_where_kept`] with `remove` to remove the list.
+fn restrict_with(path: &Path, remove: impl FnOnce(&Path, &Metadata) -> io::Result<()>) -> io::Result<()> {
+    let meta = std::fs::symlink_metadata(path)?;
+    if meta.is_symlink() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{} is a link", path.display())));
+    }
+    let mode = if meta.is_dir() || meta.mode() & 0o100 != 0 { Mode::RWXU } else { Mode::RUSR | Mode::WUSR };
+    if meta.mode() & 0o777 != u32::from(mode.as_raw_mode()) {
+        // Not through an open file, since the mode or an entry of the list can keep the user from opening it.
+        chmodat(rustix::fs::CWD, by_id(path, &meta), mode, AtFlags::SYMLINK_NOFOLLOW)?;
+    }
+    remove(path, &meta)
 }
 
 /// The path that the open file or folder `file` has now.
@@ -364,7 +389,34 @@ mod tests {
         std::fs::write(&target, b"work").unwrap();
         std::os::unix::fs::symlink(&target, &link).unwrap();
         assert_eq!(remove_access_list(&link).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        let mode = std::fs::metadata(&target).unwrap().permissions().mode();
+        assert_eq!(restrict_to_owner_where_kept(&link).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode(), mode);
         assert!(shared(&target));
+    }
+
+    /// Neither the mode `0044` nor the list lets the owner open the file, and the list refuses everyone else too.
+    #[test]
+    fn a_file_that_its_owner_cannot_open_becomes_private_before_its_list_goes() {
+        let root = craft_testkit::temp::TempDir::new("access-list-restricted").unwrap();
+        let (file, folder) = (root.path().join("file"), root.path().join("folder"));
+        std::fs::write(&file, b"work").unwrap();
+        std::fs::create_dir(&folder).unwrap();
+        for path in [&file, &folder] {
+            let chmod = std::process::Command::new("/bin/chmod").args(["+a", "everyone deny read"]).arg(path).output().unwrap();
+            assert!(chmod.status.success(), "{}", String::from_utf8_lossy(&chmod.stderr));
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o044)).unwrap();
+        }
+        let mode = |path: &Path| std::fs::symlink_metadata(path).unwrap().permissions().mode() & 0o777;
+        let refused = restrict_with(&file, |_, _| Err(io::ErrorKind::PermissionDenied.into()));
+        assert_eq!(refused.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!((mode(&file), shared(&file)), (0o600, true));
+        for path in [&file, &folder] {
+            restrict_to_owner_where_kept(path).unwrap();
+            assert!(!shared(path), "{}", path.display());
+        }
+        assert_eq!((mode(&file), mode(&folder)), (0o600, 0o700));
+        assert_eq!(std::fs::read(&file).unwrap(), b"work");
     }
 
     /// The path by id leads to the file itself, also while its name holds a file without a list.

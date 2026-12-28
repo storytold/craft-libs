@@ -67,6 +67,7 @@ pub fn recovery_dir(
 /// moves as a whole, the folder. On macOS they also lose their access control list. On a Windows
 /// volume that keeps no access lists, it stays ordinary.
 /// On the same volume a symbolic link moves as a link, and the file it leads to keeps its access.
+/// A file or folder that another program makes at a new or old name during the move is not replaced.
 // pc: apps/photocraft/src/app_dirs.rs:133 adopt_legacy_recovery, :138 adopt_legacy_recovery_waiting (MIGRATION_LOCK :115, MIGRATION_WAIT :118)
 #[cfg(not(target_arch = "wasm32"))]
 pub fn adopt_legacy_recovery(legacy: &Path, dir: &Path) -> PathBuf {

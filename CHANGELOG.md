@@ -58,9 +58,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - New `craft_atomic::rename_new` and `rename_new_custom` rename a file and fail when the new name exists, also on a
   volume without hard links. exFAT and FAT32 on macOS have no single call for that: an empty file is created at the new
   name and checked right before the rename over it.
-- New in `craft_owner_only` on macOS: `has_access_list`, `remove_access_list`, `open_new_file_without_list`,
-  `replace_if_listed`, `create_private_dir_where_kept` and `create_private_dir_all_where_kept`. The crate depends on
-  `exacl` there.
+- `adopt_legacy_recovery` keeps the recovery copy it chose when another program makes a file or folder of the same name
+  during the move. It replaces neither, and it does not move files through a symbolic link.
+- New in `craft_owner_only` on macOS: `has_access_list`, `remove_access_list`, `restrict_to_owner_where_kept`,
+  `open_new_file_without_list`, `replace_if_listed`, `create_private_dir_where_kept` and
+  `create_private_dir_all_where_kept`. The crate depends on `exacl` there.
 - New `craft_atomic::AtomicFs::rename_exclusive`, with a default that reports `Unsupported`.
 
 ### craft-platform, craft-atomic, craft-owner-only: recovery copies from an earlier folder become private
@@ -92,6 +94,32 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - On Windows, `WriteOptions::copy_when_refused` does not copy `Private` content into a file that exists: when its folder
   refuses the staging file or the rename, the save fails and the file stays as it was.
 - New `craft_win32::security::create_shared_file_with_attributes` and `volume_keeps_access_lists`.
+
+### craft-testkit: a test can measure the peak memory of a call
+
+- New `craft_testkit::peak_memory` (Linux only). `isolated` runs one test again in a process of its own, and `growth`
+  returns how many bytes a call raises the peak of the memory that process has allocated. The test binary installs
+  `peak_memory::PeakAlloc`, which counts the bytes.
+
+### craft-jxl: a compressed metadata box takes at most 25 MiB to read
+
+- `decode` and `decode_with_color` reserve the output of a compressed Exif or XMP box once. A box that inflates past
+  the 8 MiB budget used to take 40 MiB while its output grew, also when `max_tracked_bytes` was lower. It now takes
+  the 16 MiB of the largest Brotli window and the 8 MiB budget.
+
+### craft-affinity: an app sets every limit of a document
+
+- `craft_affinity::Limits` has eleven new fields for limits that were fixed: the records and names of an archive's
+  tables (`max_records`, `max_record_name_bytes`), the objects and values of a stream (`max_objects`, `max_values`), and
+  the layers, curve nodes, characters, table cells, pressure points, work and layer names of a document (`max_layers`,
+  `max_outline_nodes`, `max_chars`, `max_cells`, `max_pressure_points`, `max_work`, `max_layer_name_chars`). The defaults
+  are the numbers that were fixed before. An app that opens larger documents raises them with the size of the file and
+  the free memory.
+- New `craft_affinity::stream::parse_within` parses an object stream within the limits it is given.
+- The warning about a curve with too many nodes no longer names a number. A document whose layer names are cut by
+  `max_layer_name_chars` now has a warning, and so does one with an embedded document that a limit kept from being read
+  as editable content. Text that a character limit cuts no longer has a second warning about invalid attribute ranges.
+- **Breaking:** code that names every field of `Limits` adds `..Limits::default()`.
 
 ### craft-font-store, craft-metadata: Brotli's large-window extension is refused
 
