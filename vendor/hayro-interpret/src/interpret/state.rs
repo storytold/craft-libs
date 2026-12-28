@@ -35,15 +35,24 @@ impl ActiveTransferFunction {
         match self {
             Self::Single(f) => {
                 for c in &mut rgba[..3] {
-                    if let Some(out) = f.eval(smallvec![*c]) {
-                        *c = out[0];
+                    // PdfCraft patch (115): a function with no outputs (a Type 4 one whose
+                    // `/Range` is empty) leaves the component as a failed evaluation does.
+                    if let Some(value) = f
+                        .eval(smallvec![*c])
+                        .and_then(|out| out.first().copied())
+                    {
+                        *c = value;
                     }
                 }
             }
             Self::Four(functions) => {
                 for (i, f) in functions[..3].iter().enumerate() {
-                    if let Some(out) = f.eval(smallvec![rgba[i]]) {
-                        rgba[i] = out[0];
+                    // PdfCraft patch (115): as above.
+                    if let Some(value) = f
+                        .eval(smallvec![rgba[i]])
+                        .and_then(|out| out.first().copied())
+                    {
+                        rgba[i] = value;
                     }
                 }
             }
