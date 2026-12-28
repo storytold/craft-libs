@@ -10,7 +10,10 @@
 //!
 //! Levels: `info` for the app's own crates, `warn` for the rest (wgpu and naga are chatty).
 //! `RUST_LOG` replaces that with env_logger-style directives (`debug`, `warn,photocraft_gpu=trace`);
-//! a directive ending in `*` matches every target starting with it (`photocraft*=debug`).
+//! a directive ending in `*` matches every target starting with it (`photocraft*=debug`). No
+//! directive raises `ureq_proto::util` and `ureq::util` above `debug`. At `trace` the HTTP client
+//! writes request bytes under the first, access tokens included, and whole addresses in its other
+//! lines because of the second.
 //!
 //! Records logged before the directory is known are kept (up to [`MAX_PENDING`]) and written
 //! once the file is attached. Writing never panics: a file that can't be created or written
@@ -171,16 +174,20 @@ impl Filter {
     }
 
     /// The level for `target`: the most specific matching directive (`a` matches `a` and `a::b`,
-    /// not `ab`; `a*` matches every target starting with `a`), else the default.
+    /// not `ab`; `a*` matches every target starting with `a`), else the default. The HTTP client's
+    /// targets that can write a credential at trace level get at most debug, whatever a directive
+    /// says ([`craft_http_log::level_for`]).
     pub fn level_for(&self, target: &str) -> LevelFilter {
         // pc: apps/photocraft/src/logging.rs:70
-        self.directives.iter().filter(|(name, _)| matches(name, target)).max_by_key(|(name, _)| name.len()).map_or(self.default, |(_, level)| *level)
+        let matching = self.directives.iter().filter(|(name, _)| matches(name, target));
+        let level = matching.max_by_key(|(name, _)| name.len()).map_or(self.default, |(_, level)| *level);
+        craft_http_log::level_for(target, level)
     }
 
     /// The most verbose level any target can reach, for `log::set_max_level`.
     pub fn max(&self) -> LevelFilter {
         // pc: apps/photocraft/src/logging.rs:75
-        self.directives.iter().map(|(_, level)| *level).fold(self.default, Ord::max)
+        self.directives.iter().map(|(name, level)| craft_http_log::level_for(name, *level)).fold(self.default, Ord::max)
     }
 }
 

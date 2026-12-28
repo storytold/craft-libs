@@ -147,6 +147,7 @@ craft-pdn = { workspace = true, optional = true }
 craft-penpot = { workspace = true, optional = true }
 craft-pkcs7 = { workspace = true, optional = true }
 craft-plotter = { workspace = true, optional = true }
+craft-plugin-ui = { workspace = true, optional = true }
 craft-png = { workspace = true, optional = true }
 craft-pptx = { workspace = true, optional = true }
 craft-prc = { workspace = true, optional = true }
@@ -188,6 +189,7 @@ craft-deckcraft-format = { workspace = true, optional = true }
 craft-fcproj-format = { workspace = true, optional = true }
 craft-gridcraft-format = { workspace = true, optional = true }
 craft-gzip = { workspace = true, optional = true }
+craft-http-log = { workspace = true, optional = true }
 craft-http-url = { workspace = true, optional = true }
 craft-image-codecs = { workspace = true, optional = true }
 craft-jsonrpc = { workspace = true, optional = true }
@@ -315,6 +317,7 @@ ui = [
     "craft-host/ui",
     "craft-imaging?/ui",
     "craft-pages?/ui",
+    "craft-plugin-ui?/ui",
     "craft-print?/ui",
     "craft-quit?/ui",
     "craft-review?/ui",
@@ -340,6 +343,7 @@ screen-testing = [
     "craft-layers?/screen-testing",
     "craft-menu?/screen-testing",
     "craft-pages?/screen-testing",
+    "craft-plugin-ui?/screen-testing",
     "craft-print?/screen-testing",
     "craft-review?/screen-testing",
     "craft-table?/screen-testing",
@@ -363,6 +367,7 @@ suite = [
     "craft-layers?/suite",
     "craft-menu?/suite",
     "craft-pages?/suite",
+    "craft-plugin-ui?/suite",
     "craft-print?/suite",
     "craft-review?/suite",
     "craft-table?/suite",
@@ -700,6 +705,8 @@ html = ["dep:craft-html"]
 html-flow = ["html", "craft-html/flow"]
 html-standalone = ["html", "craft-html/standalone"]
 
+http-log = ["dep:craft-http-log"]
+
 http-server = ["dep:craft-http-server"] # native only: TCP sockets and getrandom without wasm support
 
 http-url = ["dep:craft-http-url"]
@@ -946,6 +953,8 @@ plist = ["dep:craft-plist"]
 
 plotter = ["dep:craft-plotter"]
 plotter-serde = ["plotter", "craft-plotter/serde"]
+
+plugin-ui = ["dep:craft-plugin-ui"]
 
 png = ["dep:craft-png"]
 

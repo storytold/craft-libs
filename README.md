@@ -419,6 +419,9 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   catalog of CC0 materials: bounded search, exact-ID lookup, previews and texture archive downloads,
   with each request and redirect limited to the provider's HTTPS endpoints. The HTTPS client is behind
   the `net` feature; when to contact the service and where to install a material stay in the app.
+- [`craft-http-log`](crates/http-log/README.md): the log targets under which the HTTP client writes
+  request bytes and whole addresses, whether the app's log records them, and the level a logger gives
+  them. Crates that send a token ask it before each request.
 - [`craft-publish`](crates/publish/README.md): publishing media to video platforms: YouTube uploads
   that resume after a dropped connection or a restart, YouTube's metadata limits, and Google sign-in
   for installed apps (OAuth with PKCE and a loopback redirect). The HTTPS client is behind the `net`
@@ -450,6 +453,9 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
 - [`craft-plotter`](crates/plotter/README.md): cutter and pen-plotter command languages: HP-GL,
   DMPL and GP-GL (plain and the Silhouette dialect, three generations, registration marks) from a
   job in millimetres, plus the Silhouette device queries and reply parsers. No I/O.
+- [`craft-plugin-ui`](crates/plugin-ui/README.md): the panels of plug-ins, which the app draws from the list of items
+  a plug-in returns as JSON, with the checks and the values of their fields, and the question before a plug-in is
+  installed (`ui` feature).
 - [`craft-ppt-binary`](crates/ppt-binary/README.md): the PowerPoint 97-2003 binary format (`.ppt`, `.pot`, `.pps`;
   [MS-PPT], [MS-ODRAW]) read into `craft-pptx`, on `craft-cfb`. Import only. DeckCraft's reader.
 - [`craft-pptx`](crates/pptx/README.md): PresentationML, the model of a `.pptx` presentation:

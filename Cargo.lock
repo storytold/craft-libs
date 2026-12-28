@@ -1908,6 +1908,7 @@ dependencies = [
  "craft-heif",
  "craft-host",
  "craft-html",
+ "craft-http-log",
  "craft-http-server",
  "craft-http-url",
  "craft-i18n",
@@ -1983,6 +1984,7 @@ dependencies = [
  "craft-platform",
  "craft-plist",
  "craft-plotter",
+ "craft-plugin-ui",
  "craft-png",
  "craft-ppt-binary",
  "craft-pptx",
@@ -2131,7 +2133,10 @@ dependencies = [
  "candle-nn",
  "candle-transformers",
  "craft-atomic",
+ "craft-http-log",
+ "craft-testkit",
  "dirs",
+ "log",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -2198,6 +2203,7 @@ name = "craft-artcraft-account"
 version = "0.1.0"
 dependencies = [
  "craft-atomic",
+ "craft-http-log",
  "craft-image-codecs",
  "craft-suite-account",
  "craft-testkit",
@@ -3460,6 +3466,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-http-log"
+version = "0.1.0"
+dependencies = [
+ "craft-testkit",
+ "log",
+]
+
+[[package]]
 name = "craft-http-server"
 version = "0.1.0"
 dependencies = [
@@ -4412,6 +4426,7 @@ dependencies = [
  "craft-atomic",
  "craft-docpath",
  "craft-host",
+ "craft-http-log",
  "craft-i18n",
  "craft-png",
  "craft-testkit",
@@ -4468,6 +4483,18 @@ dependencies = [
  "kurbo",
  "serde",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "craft-plugin-ui"
+version = "0.1.0"
+dependencies = [
+ "craft-behavior",
+ "craft-i18n",
+ "craft-theme",
+ "craft-ui",
+ "egui",
+ "serde_json",
 ]
 
 [[package]]
@@ -4657,9 +4684,11 @@ name = "craft-publish"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "craft-http-log",
  "craft-publish",
  "craft-testkit",
  "getrandom 0.3.4",
+ "log",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -5449,6 +5478,7 @@ dependencies = [
  "craft-layers",
  "craft-menu",
  "craft-pages",
+ "craft-plugin-ui",
  "craft-print",
  "craft-review",
  "craft-settings",
@@ -5590,6 +5620,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "craft-host",
+ "craft-http-log",
  "craft-testkit",
  "craft-theme",
  "craft-ui",
@@ -7152,6 +7183,7 @@ dependencies = [
  "craft-layers",
  "craft-menu",
  "craft-pages",
+ "craft-plugin-ui",
  "craft-print",
  "craft-review",
  "craft-table",
