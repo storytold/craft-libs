@@ -1,7 +1,7 @@
 use super::reader::find;
 use super::state::{Credentials, Slot};
 use super::xref::XrefIndex;
-use super::{Arc, BTreeMap, CosError, Dict, Document, HashSet, ObjRef, Object};
+use super::{Arc, BTreeMap, CosError, Dict, Document, HashSet, ObjRef, Object, OpenLimits};
 
 /// More objects than `/Encrypt` and `/ID` refer to in any file, so that one which refers to the page
 /// tree, say, doesn't have a whole document read to open it.
@@ -27,7 +27,7 @@ impl Document {
             objstms: Arc::default(),
             object_notes: Arc::default(),
             jbig2_globals: Arc::default(),
-            stream_limit: crate::cos::object::MAX_DECODED,
+            limits: OpenLimits::default(),
             overlay: BTreeMap::new(),
             next_num: 1,
             header_offset: 0,
@@ -66,7 +66,16 @@ impl Document {
     /// Parse a document, authenticating encrypted ones with `password` (owner or user; `None`
     /// tries the empty password). Fails with `NeedsPassword` / `WrongPassword` as appropriate.
     pub fn open_with_password(data: Arc<Vec<u8>>, password: Option<&str>) -> Result<Self, CosError> {
-        Self::open_with_stream_limit(data, password, crate::cos::object::MAX_DECODED)
+        Self::open_with_limits(data, password, &OpenLimits::default())
+    }
+
+    /// [`open_with_password`](Self::open_with_password) with the caller's limits instead of the
+    /// default ones: an app that opens larger files raises them with the size of the file.
+    /// [`open_with_same_credentials`](Self::open_with_same_credentials) uses the same limits.
+    /// [`reopen_after_save`](Self::reopen_after_save) gives those limits room for the rows and
+    /// sections a save adds. The returned document keeps the raised limits.
+    pub fn open_with_limits(data: Arc<Vec<u8>>, password: Option<&str>, limits: &OpenLimits) -> Result<Self, CosError> {
+        Self::open_as(data, Credentials::Password(password), limits)
     }
 
     /// Open with a tighter decompression bound for object and cross-reference streams.
@@ -74,7 +83,7 @@ impl Document {
     /// document is read-only: objects in a larger object stream read as missing, so the
     /// writers refuse to save it ([`CosError::ReadOnlyLimit`]).
     pub fn open_with_stream_limit(data: Arc<Vec<u8>>, password: Option<&str>, stream_limit: usize) -> Result<Self, CosError> {
-        Self::open_as(data, Credentials::Password(password), stream_limit)
+        Self::open_with_limits(data, password, &OpenLimits { stream_bytes: stream_limit, ..OpenLimits::default() })
     }
 
     /// Open `data`, an earlier revision of this file (the bytes a signature covers) or another
@@ -87,10 +96,10 @@ impl Document {
             Some(handler) => Credentials::Handler { handler, id0: self.first_id() },
             None => Credentials::Password(None),
         };
-        Self::open_as(data, credentials, self.stream_limit)
+        Self::open_as(data, credentials, &self.limits)
     }
 
-    fn open_as(data: Arc<Vec<u8>>, credentials: Credentials<'_>, stream_limit: usize) -> Result<Self, CosError> {
+    fn open_as(data: Arc<Vec<u8>>, credentials: Credentials<'_>, limits: &OpenLimits) -> Result<Self, CosError> {
         // Viewers accept files whose header is missing or damaged as long as the body looks
         // like PDF; so do we (a note goes to the repair log).
         let header = find(&data, b"%PDF-", 0, 1024);
@@ -119,7 +128,7 @@ impl Document {
             objstms: Arc::default(),
             object_notes: Arc::default(),
             jbig2_globals: Arc::default(),
-            stream_limit: stream_limit.min(crate::cos::object::MAX_DECODED),
+            limits: OpenLimits { stream_bytes: limits.stream_bytes.min(crate::cos::object::MAX_DECODED), ..*limits },
             overlay: BTreeMap::new(),
             next_num: 1,
             header_offset,
@@ -172,6 +181,7 @@ impl Document {
         } else if !ok && !doc.entries.is_empty() {
             log.push("cross-reference data does not lead to a valid catalog; rebuilding from object headers".into());
         }
+        let notes = log.len();
         if !ok {
             doc.reconstruct(&mut log)?;
         }
@@ -183,7 +193,11 @@ impl Document {
         if (!ok || !authenticated)
             && let Some(enc) = doc.trailer.get(b"Encrypt").cloned()
         {
+            let without_key = !ok && doc.security.is_none();
             doc.authenticate(&enc, &credentials)?;
+            if without_key {
+                doc.reconstruct_with_key(&credentials, notes)?;
+            }
         }
         // Algorithm 13 (ISO 32000-2 §7.6.4.4.12) says byte 8 of /Perms "should" match
         // /EncryptMetadata: a should, so the file opens and the dictionary decides, as qpdf (which
@@ -219,6 +233,25 @@ impl Document {
         let Object::Dict(catalog) = &*catalog else { return false };
         // The page tree first: the scan for an earlier `startxref` reads the whole file.
         !catalog.get(b"Pages").is_some_and(|pages| matches!(&*self.resolve(pages), Object::Dict(_))) && earlier_sections(&self.data)
+    }
+
+    /// Rebuild an encrypted file from its object headers again, now that its key is known. The first
+    /// rebuild finds the trailer that names the encryption, but its object streams do not decode
+    /// without the key, so the objects in them would read as null. The first `notes` lines of the
+    /// repair log were there before that rebuild and stay.
+    fn reconstruct_with_key(&mut self, credentials: &Credentials<'_>, notes: usize) -> Result<(), CosError> {
+        if self.security.is_none() {
+            return Ok(());
+        }
+        let mut log: Vec<String> = self.repair_log.iter().take(notes).cloned().collect();
+        self.reconstruct(&mut log)?;
+        self.note_xref_generation_repairs(&mut log);
+        self.repair_log = Arc::new(log);
+        // The trailer is chosen again, and embedded files are looked for among all objects.
+        match self.trailer.get(b"Encrypt").cloned() {
+            Some(enc) => self.authenticate(&enc, credentials),
+            None => Ok(()),
+        }
     }
 
     fn authenticate(&mut self, enc: &Object, credentials: &Credentials<'_>) -> Result<(), CosError> {

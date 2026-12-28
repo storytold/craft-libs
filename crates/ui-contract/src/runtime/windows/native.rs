@@ -4,13 +4,14 @@ use super::hit::{HitSink, ResizeEdge, hit_sink_installed};
 use super::host::scale_of;
 #[cfg(doc)]
 use super::logic;
-use super::shell::{base_shell, os_of, window_info};
+use super::shell::{base_shell, maximized_now, os_of, window_info};
 use super::spec::{Standing, WindowLevel};
-use super::{HandOff, Record, SEARCH_EVERY, shared, stacking};
-use crate::runtime::egui::{pass, root, viewports};
+use super::viewport::{applied_level, owners_below};
+use super::{HandOff, Record, SEARCH_EVERY, shared};
+use crate::runtime::egui::{pass, repaint, viewports};
 use crate::runtime::frame::PerViewport;
 use craft_host::target::{Caps, DoubleClick, Os, WindowState};
-use craft_window::native::NativeWindow;
+use craft_window::native::{NativeWindow, X11Search, X11Window};
 use craft_window::policy::Frame;
 use egui::{Context, Pos2, Rect, Vec2, ViewportId};
 use std::sync::Arc;
@@ -70,7 +71,7 @@ pub enum WindowAction {
 /// What a double click on a window's free move band (its title bar, or the strip a modal leaves over it) asks of the
 /// window in `frame`: an integrated or macOS inset frame follows the system setting `setting` (zoom, the default,
 /// maximizes or restores; GNOME's setting comes from `craft_window::desktop::double_click`); a native frame is the
-/// OS's.
+/// OS's. `maximized` is the window's state at the click ([`WindowHost::maximized_now`](super::WindowHost::maximized_now)).
 pub fn double_click_action(frame: &Frame, setting: DoubleClick, maximized: bool) -> Option<WindowAction> {
     match (frame, setting) {
         (Frame::Native, _) => None,
@@ -78,6 +79,23 @@ pub fn double_click_action(frame: &Frame, setting: DoubleClick, maximized: bool)
         (Frame::Integrated(_) | Frame::Inset(_), DoubleClick::Minimize) => Some(WindowAction::Minimize),
         _ => None,
     }
+}
+
+/// Whether `action` changes where its window is or how large it is, or can: AppKit enlarges a window that is smaller
+/// than a new smallest size. The app places a root window that lies over the desktop, so [`act`] refuses these for it.
+fn places_window(action: &WindowAction) -> bool {
+    matches!(
+        action,
+        WindowAction::ToggleMaximize
+            | WindowAction::ToggleFullscreen
+            | WindowAction::SetFullscreen(_)
+            | WindowAction::SetMaximized(_)
+            | WindowAction::StartMove
+            | WindowAction::StartResize(_)
+            | WindowAction::SetOuterPosition(_)
+            | WindowAction::SetInnerSize(_)
+            | WindowAction::SetMinInnerSize(_)
+    )
 }
 
 /// Sends `action` to `viewport`. It is the only sender of window commands: it checks the capabilities and the
@@ -89,6 +107,9 @@ pub fn act(ctx: &Context, viewport: ViewportId, action: WindowAction) -> bool {
     let viewport = if matches!(action, WindowAction::Close) { viewport } else { crate::runtime::egui::root::target(ctx, viewport) };
     if let WindowAction::SetOpacity(opacity) = action {
         return set_opacity(ctx, viewport, opacity);
+    }
+    if places_window(&action) && super::lies_over_desktop(ctx, viewport) {
+        return false;
     }
     let base = base_shell(ctx);
     let commands = base.caps.contains(Caps::WINDOW_COMMANDS);
@@ -120,16 +141,29 @@ pub fn act(ctx: &Context, viewport: ViewportId, action: WindowAction) -> bool {
         WindowAction::Close => viewports::close(ctx, viewport),
         WindowAction::Focus => viewports::raise(ctx, viewport),
         WindowAction::Raise => {
-            let level = standing(ctx, viewport, level_of(ctx, viewport)).level;
-            PerViewport::<Record>::with(ctx, viewport, |record| record.told_level = Some(level));
-            viewports::raise_above(ctx, viewport, level);
-            // At the topmost level the two commands change nothing, and the lowest one puts the window at the back of it.
-            if level == egui::WindowLevel::Normal {
-                stacking::raised(ctx, root::target(ctx, viewport));
+            // A window no mount opened and no `SetLevel` reached goes back to the level it has.
+            let own = PerViewport::<Record>::with(ctx, viewport, |record| record.level);
+            let level = own.map_or_else(|| applied_level(ctx, viewport), |level| standing(ctx, viewport, level).level);
+            let before = applied_level(ctx, viewport);
+            PerViewport::<Record>::with(ctx, viewport, |record| record.sent_level = Some(level));
+            // On Windows a window that leaves the topmost level takes its owners out of it too.
+            let on_top = |window: ViewportId| applied_level(ctx, window) == egui::WindowLevel::AlwaysOnTop;
+            let leaves_alone = os_of(ctx) != Os::Windows || !owners_below(ctx, viewport).into_iter().any(on_top);
+            let restacks = own.is_none() && level == egui::WindowLevel::AlwaysOnTop && leaves_alone;
+            if restacks {
+                viewports::restack(ctx, viewport, level);
+                ctx.request_repaint_of(viewport);
+            } else {
+                viewports::raise_above(ctx, viewport, level);
+            }
+            super::note_came_forward(ctx, viewport);
+            // A topmost window that is not restacked keeps its place: it never leaves its level.
+            if restacks || [before, level] != [egui::WindowLevel::AlwaysOnTop; 2] {
+                super::note_raised(ctx, viewport, level);
             }
         }
         WindowAction::Minimize => viewports::command(ctx, viewport, egui::ViewportCommand::Minimized(true)),
-        WindowAction::ToggleMaximize => viewports::command(ctx, viewport, egui::ViewportCommand::Maximized(window.state != WindowState::Maximized)),
+        WindowAction::ToggleMaximize => viewports::command(ctx, viewport, egui::ViewportCommand::Maximized(!maximized_now(ctx, viewport))),
         WindowAction::ToggleFullscreen => set_fullscreen(ctx, viewport, window.state != WindowState::Fullscreen),
         WindowAction::SetFullscreen(on) => set_fullscreen(ctx, viewport, on),
         WindowAction::SetMaximized(on) => viewports::command(ctx, viewport, egui::ViewportCommand::Maximized(on)),
@@ -182,11 +216,13 @@ pub fn act(ctx: &Context, viewport: ViewportId, action: WindowAction) -> bool {
                 ctx.request_repaint_of(viewport);
             } else {
                 let level = standing(ctx, viewport, level).level;
-                let before = PerViewport::<Record>::with(ctx, viewport, |record| record.told_level.replace(level));
+                let before = applied_level(ctx, viewport);
+                PerViewport::<Record>::with(ctx, viewport, |record| {
+                    record.level_before_set.get_or_insert(before);
+                    record.sent_level = Some(level);
+                });
                 viewports::command(ctx, viewport, egui::ViewportCommand::WindowLevel(level));
-                if before.unwrap_or_default() != level {
-                    stacking::raised(ctx, viewport);
-                }
+                super::note_levels(ctx, viewport, before, &[level]);
             }
         }
         WindowAction::SetTitle(title) => {
@@ -208,20 +244,26 @@ fn level_of(ctx: &Context, viewport: ViewportId) -> WindowLevel {
     PerViewport::<Record>::with(ctx, viewport, |record| record.level.unwrap_or_default())
 }
 
-/// How `viewport`'s window at `level` stands given its OS ownership and the app's current state.
-fn standing(ctx: &Context, viewport: ViewportId, level: WindowLevel) -> Standing {
-    let has_os_owner = PerViewport::<Record>::with(ctx, viewport, |record| record.has_os_owner);
-    let app = shared(ctx, |shared| shared.app);
-    level.standing(app.modal_lowers(ctx, viewport), app, os_of(ctx), has_os_owner)
+/// Whether `viewport`'s window stands above every ordinary window in the app's current state.
+pub(super) fn stands_on_top(ctx: &Context, viewport: ViewportId) -> bool {
+    standing(ctx, viewport, level_of(ctx, viewport)).level == egui::WindowLevel::AlwaysOnTop
 }
 
-/// Puts the window of the lifted layer `viewport` in front of the others that stand above every ordinary window, without
-/// giving it the focus. On macOS, where a window that leaves a level and comes back to it keeps its place, AppKit does it: at
+/// How `viewport`'s window at `level` stands given its OS ownership and the app's current state.
+fn standing(ctx: &Context, viewport: ViewportId, level: WindowLevel) -> Standing {
+    let os = os_of(ctx);
+    let kept_above_owner = PerViewport::<Record>::with(ctx, viewport, |record| record.kept_above_owner(os));
+    let app = shared(ctx, |shared| shared.app);
+    level.standing(app.modal_lowers(ctx, viewport), app, os, kept_above_owner)
+}
+
+/// Puts the window of the lifted or popup layer `viewport` in front of the others at `level`, its own level, without giving
+/// it the focus. On macOS, where a window that leaves a level and comes back to it keeps its place, AppKit does it: at
 /// once, before the commands of this frame, so a window that one of them gives the focus comes in front of it. AppKit finds
 /// the window by its title, which is the layer's own and never changes.
-pub(super) fn restack(ctx: &Context, viewport: ViewportId) {
+pub(super) fn restack(ctx: &Context, viewport: ViewportId, level: egui::WindowLevel) {
     if os_of(ctx) != Os::Mac {
-        viewports::restack(ctx, viewport);
+        viewports::restack(ctx, viewport, level);
         return;
     }
     if !crate::runtime::measure::effect(ctx, "windows::restack") {
@@ -256,6 +298,14 @@ fn set_opacity(ctx: &Context, viewport: ViewportId, opacity: f32) -> bool {
     applied && effective_opacity == opacity
 }
 
+/// Where the client area of the window with `facts` starts, in physical screen pixels. The facts' points are at the
+/// interface zoom they were recorded at.
+fn client_origin(ctx: &Context, facts: &viewports::Facts) -> Option<[i32; 2]> {
+    let scale = scale_of(ctx, facts)? * facts.zoom.unwrap_or_else(|| ctx.zoom_factor());
+    let origin = facts.inner?.min * scale;
+    Some([origin.x.round() as i32, origin.y.round() as i32])
+}
+
 /// The OS window of `viewport`, found once its window exists: by its title among the thread's windows, when exactly
 /// one starts at the reported client origin. A failed search repeats every `SEARCH_EVERY` passes. The root window's is
 /// set by [`route_root`].
@@ -266,9 +316,7 @@ pub(super) fn native_of(ctx: &Context, viewport: ViewportId) -> Option<NativeWin
     if known.is_some() || searched.is_some_and(|last| pass < last + SEARCH_EVERY) {
         return known;
     }
-    let (title, inner) = (title?, facts?.inner?);
-    let scale = scale_of(ctx, &facts?)?;
-    let origin = [(inner.min.x * scale).round() as i32, (inner.min.y * scale).round() as i32];
+    let (title, origin) = (title?, client_origin(ctx, &facts?)?);
     let found = NativeWindow::titled(&title, Some(origin));
     PerViewport::<Record>::with(ctx, viewport, |record| {
         record.searched = found.is_none().then_some(pass);
@@ -279,15 +327,19 @@ pub(super) fn native_of(ctx: &Context, viewport: ViewportId) -> Option<NativeWin
 
 /// The OS window of `viewport` that the system finds in its window order
 /// ([`WindowSystem::window_order`](craft_window::system::WindowSystem::window_order)). On X11 the
-/// root is found by its id ([`keep_root_for_order`]). The others there, and every window on macOS, are found by the title they
+/// root is found by its id ([`note_x11_root`]). The others there, and every window on macOS, are found by the title they
 /// have now, which an app may change after the window opened. AppKit reports it; on X11 it is the one last given to the
 /// window. Call it on Linux only where the app's windows are X11 windows.
 pub(super) fn native_in_order(ctx: &Context, viewport: ViewportId) -> Option<NativeWindow> {
+    #[cfg(feature = "testing")]
     if let Some(given) = PerViewport::<Record>::with(ctx, viewport, |record| record.in_order.clone()) {
         return Some(given);
     }
     match os_of(ctx) {
-        Os::Mac => NativeWindow::titled(&viewports::title(ctx, viewport)?, None),
+        Os::Mac => NativeWindow::titled(&viewports::title_of(ctx, viewport)?, None),
+        Os::Linux if viewport == ViewportId::ROOT && shared(ctx, |shared| shared.x11_root.is_some()) => {
+            shared(ctx, |shared| shared.x11_root)?.in_order()
+        }
         Os::Linux => NativeWindow::on_x11(&PerViewport::<Record>::with(ctx, viewport, |record| record.told_title.clone())?),
         _ => native_of(ctx, viewport),
     }
@@ -336,14 +388,89 @@ pub fn route_root(ctx: &Context, handle: impl FnOnce() -> Option<NativeWindow>) 
     }
 }
 
-/// Keeps the root's X11 window for the window order alone ([`native_in_order`]). `handle` finds it from eframe's window
-/// handle and runs until it is known.
-#[doc(hidden)]
-pub fn keep_root_for_order(ctx: &Context, handle: impl FnOnce() -> Option<NativeWindow>) {
-    if PerViewport::<Record>::with(ctx, ViewportId::ROOT, |record| record.in_order.is_none()) {
-        let root = handle();
-        PerViewport::<Record>::with(ctx, ViewportId::ROOT, |record| record.in_order = root);
+/// The root window on X11, or a window marked as belonging to it ([`own_on_x11`]).
+#[derive(Clone, Copy)]
+pub(super) enum OnX11 {
+    /// A window of the X server.
+    Server(X11Window),
+    /// A window of a test without an X server, where each mark is taken.
+    #[cfg(feature = "testing")]
+    Scripted,
+}
+
+impl OnX11 {
+    /// Marks the window [`X11Window::own_titled`] finds as belonging to this one, and returns it.
+    fn own_titled(self, title: &str, client_origin: [i32; 2]) -> Option<Self> {
+        match self {
+            OnX11::Server(window) => window.own_titled(title, client_origin).map(OnX11::Server),
+            #[cfg(feature = "testing")]
+            OnX11::Scripted => Some(self),
+        }
     }
+
+    /// The window as the system finds it in its window order.
+    fn in_order(self) -> Option<NativeWindow> {
+        match self {
+            OnX11::Server(window) => window.in_order(),
+            #[cfg(feature = "testing")]
+            OnX11::Scripted => None,
+        }
+    }
+
+    /// Takes back the mark of [`Self::own_titled`].
+    pub(super) fn disown(self) {
+        match self {
+            OnX11::Server(window) => window.disown(),
+            #[cfg(feature = "testing")]
+            OnX11::Scripted => {}
+        }
+    }
+}
+
+/// Keeps the root's X11 window, which `window` names: it owns the app's floating windows, and the window order finds the
+/// root by its id. `window` runs until it is known.
+#[doc(hidden)]
+pub fn note_x11_root(ctx: &Context, window: impl FnOnce() -> Option<X11Window>) {
+    if shared(ctx, |shared| shared.x11_root.is_none()) {
+        let window = window().map(OnX11::Server);
+        shared(ctx, |shared| shared.x11_root = window);
+    }
+}
+
+/// Makes the root window one of X11 that every window takes as its owner, as [`note_x11_root`] does with an X server.
+#[cfg(feature = "testing")]
+pub(crate) fn script_x11_root(ctx: &Context) {
+    shared(ctx, |shared| shared.x11_root = Some(OnX11::Scripted));
+}
+
+/// Marks the owned document window or lifted modal `viewport` as belonging to the root window on X11, where egui's owner
+/// does nothing, so the window manager keeps it above the root. Runs after the window's pass until it succeeds: the
+/// window is found by its title and place, which may just have changed ([`X11Search`]). The window manager does not list
+/// a hidden window, so the search waits until it shows.
+pub(super) fn own_on_x11(ctx: &Context, viewport: ViewportId) {
+    let Some(root) = shared(ctx, |shared| shared.x11_root) else { return };
+    let now = pass::now(ctx);
+    let target = PerViewport::<Record>::with(ctx, viewport, |record| {
+        let floats = record.kind == Some(craft_host::target::WindowKind::Document) || record.lifted;
+        let wanted = floats && record.has_os_owner && record.owner == Some(ViewportId::ROOT) && record.x11_owned.is_none();
+        record.title.clone().zip(record.facts).filter(|_| wanted && !record.hidden)
+    });
+    let Some((title, facts)) = target else { return };
+    let Some(origin) = client_origin(ctx, &facts) else { return };
+    if !PerViewport::<Record>::with(ctx, viewport, |record| record.x11_search.is_due(&title, origin, now)) {
+        return;
+    }
+    let owned = root.own_titled(&title, origin);
+    let wait = PerViewport::<Record>::with(ctx, viewport, |record| {
+        record.x11_owned = owned;
+        if owned.is_some() {
+            record.x11_search = X11Search::default();
+            // An owned window stands at another level.
+            return 0.0;
+        }
+        record.x11_search.missed(title, origin, now)
+    });
+    repaint::request_after(ctx, ViewportId::ROOT, wait);
 }
 
 /// The OS took the press that started a move or resize of `viewport`'s window: [`input_hook`] ends it once the system

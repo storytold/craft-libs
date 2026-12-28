@@ -80,24 +80,41 @@ thread_local! {
 
 #[derive(Default)]
 struct WindowStack {
-    /// Whether the desktop is macOS's: a level change moves no window, and one that gets the focus comes in front.
+    /// Whether the desktop is macOS's: a window that comes back to the topmost level takes the place it had there, and one
+    /// that gets the focus comes in front.
     mac: bool,
-    step: u64,
+    step: i64,
     windows: Vec<(ViewportId, StackWindow)>,
 }
 
 struct StackWindow {
     visible: bool,
     level: egui::WindowLevel,
-    raised: Option<u64>,
-    /// The last step it was raised in, also while it is hidden or at another level.
-    last_raised: Option<u64>,
+    /// The place in the stack, from the bottom up: the level, then the step that put the window at that level. `None`
+    /// while the window is hidden.
+    raised: Option<(i8, i64)>,
+    /// The step of its last place at the topmost level, also while it is hidden or at another level.
+    last_on_top: Option<i64>,
 }
 
 impl StackWindow {
-    fn record_raise(&mut self, step: u64) {
-        self.raised = (self.visible && self.level == egui::WindowLevel::AlwaysOnTop).then_some(step);
-        self.last_raised = self.raised.or(self.last_raised);
+    /// The window shows or takes its level: it comes in front of the windows there, or goes behind them all at the bottom
+    /// level.
+    fn record_raise(&mut self, step: i64) {
+        self.place(if self.level == egui::WindowLevel::AlwaysOnBottom { -step } else { step });
+    }
+
+    /// The window stands at `at` among the windows at its level, a higher one in front.
+    fn place(&mut self, at: i64) {
+        let rank = match self.level {
+            egui::WindowLevel::AlwaysOnBottom => -1,
+            egui::WindowLevel::Normal => 0,
+            egui::WindowLevel::AlwaysOnTop => 1,
+        };
+        self.raised = self.visible.then_some((rank, at));
+        if self.visible && self.level == egui::WindowLevel::AlwaysOnTop {
+            self.last_on_top = Some(at);
+        }
     }
 }
 
@@ -181,16 +198,16 @@ fn os_opens(id: ViewportId, builder: &ViewportBuilder) {
             visible: builder.visible.unwrap_or(true),
             level: builder.window_level.unwrap_or(egui::WindowLevel::Normal),
             raised: None,
-            last_raised: None,
+            last_on_top: None,
         };
         window.record_raise(stack.step);
         stack.windows.push((id, window));
     });
 }
 
-/// A window comes to the front when shown at the topmost level or raised to it while visible; on macOS a raised window
-/// takes the place it had there before. All commands in one pass's output have the same step because their order between
-/// windows is undefined.
+/// A window comes to the front of its level when it is shown or takes that level while visible; at the bottom level it
+/// goes behind the others, and on macOS one that comes back to the topmost level takes the place it had there before. All
+/// commands in one pass's output have the same step because their order between windows is undefined.
 fn os_stacks<'a>(commands: impl IntoIterator<Item = (ViewportId, &'a ViewportCommand)>) {
     STACK.with(|stack| {
         let WindowStack { mac, step, windows } = &mut *stack.borrow_mut();
@@ -201,7 +218,8 @@ fn os_stacks<'a>(commands: impl IntoIterator<Item = (ViewportId, &'a ViewportCom
                 ViewportCommand::Visible(shown) if window.visible != *shown => window.visible = *shown,
                 ViewportCommand::WindowLevel(level) if window.level != *level => {
                     window.level = *level;
-                    window.record_raise(window.last_raised.filter(|_| *mac).unwrap_or(*step));
+                    let back = window.last_on_top.filter(|_| *mac && *level == egui::WindowLevel::AlwaysOnTop);
+                    window.record_raise(back.unwrap_or(*step));
                     continue;
                 }
                 ViewportCommand::Focus if *mac => {}
@@ -228,14 +246,27 @@ fn os_fronts(ctx: &Context) {
     FRONTED.with(|kept| kept.borrow_mut().extend(fronted));
 }
 
+/// What `output` says to each viewport: the root's first, then the children's in the order their windows opened, then
+/// those the window system refused, in the order the trial refused them. egui keeps them in the order of their ids,
+/// which are hashes that change with the crates built together.
+fn in_opening_order(output: &FullOutput) -> Vec<(ViewportId, &egui::ViewportOutput)> {
+    let mut order = vec![ViewportId::ROOT];
+    BUILDERS.with(|kept| order.extend(kept.borrow().iter().map(|(id, _)| *id)));
+    REFUSED.with(|refused| order.extend(refused.borrow().iter().map(|(id, _)| *id)));
+    let mut viewports: Vec<_> = output.viewport_output.iter().map(|(id, viewport)| (*id, viewport)).collect();
+    viewports.sort_by_key(|(id, _)| order.iter().position(|listed| listed == id).unwrap_or(order.len()));
+    viewports
+}
+
 fn keep_commands(output: &FullOutput) {
-    os_stacks(output.viewport_output.iter().flat_map(|(id, viewport)| viewport.commands.iter().map(|command| (*id, command))));
+    let viewports = in_opening_order(output);
+    os_stacks(viewports.iter().flat_map(|(id, viewport)| viewport.commands.iter().map(|command| (*id, command))));
     COMMANDS.with(|kept| {
         let mut kept = kept.borrow_mut();
-        for (id, viewport) in &output.viewport_output {
+        for (id, viewport) in viewports {
             for command in &viewport.commands {
-                os_applies(*id, command);
-                kept.push((*id, command.clone()));
+                os_applies(id, command);
+                kept.push((id, command.clone()));
             }
         }
     });
@@ -262,8 +293,9 @@ fn has_own_facts(ctx: &Context, ids: egui::ViewportIdPair) -> bool {
 
 /// Patches the window of `ids.this` with `builder`, as an integration does before the child's pass: the fields that
 /// changed go to the window as commands. The first builder opens the window; one with its own facts ([`has_own_facts`])
-/// opens where the builder puts it, with focus unless the builder opens it inactive.
-fn patch_window(ctx: &Context, ids: egui::ViewportIdPair, builder: ViewportBuilder) {
+/// opens where the builder puts it, with focus unless the builder opens it inactive. Returns the moves among the commands,
+/// which the window system carries out after the child's pass: the pass's input reads the window where it was before.
+fn patch_window(ctx: &Context, ids: egui::ViewportIdPair, builder: ViewportBuilder) -> Vec<ViewportCommand> {
     let id = ids.this;
     let commands = BUILDERS.with(|kept| {
         let mut kept = kept.borrow_mut();
@@ -289,12 +321,18 @@ fn patch_window(ctx: &Context, ids: egui::ViewportIdPair, builder: ViewportBuild
         }
     });
     os_stacks(commands.iter().map(|command| (id, command)));
+    let mut moves = Vec::new();
     COMMANDS.with(|kept| {
         for command in commands {
-            os_applies(id, &command);
+            if matches!(command, ViewportCommand::OuterPosition(_)) {
+                moves.push(command.clone());
+            } else {
+                os_applies(id, &command);
+            }
             kept.borrow_mut().push((id, command));
         }
     });
+    moves
 }
 
 /// The window OS files hover over and drop on in [`Windows::frame_with_files`].
@@ -347,7 +385,7 @@ fn render_child(ctx: &Context, viewport: egui::ImmediateViewport<'_>) {
         return;
     }
     os_fronts(ctx);
-    patch_window(ctx, viewport.ids, viewport.builder);
+    let moves = patch_window(ctx, viewport.ids, viewport.builder);
     let mut callback = viewport.viewport_ui_cb;
     let this = viewport.ids.this;
     let mut events: Vec<Event> = CHILD_EVENTS.with(|events| {
@@ -391,6 +429,9 @@ fn render_child(ctx: &Context, viewport: egui::ImmediateViewport<'_>) {
     let mut output = ctx.run_ui(input, |ui| callback(ui));
     paint_textures(viewport.ids.this, &mut output.textures_delta);
     os_fronts(ctx);
+    for command in &moves {
+        os_applies(this, command);
+    }
     keep_commands(&output);
     keep_tree(&mut output, viewport.ids.this);
 }
@@ -484,14 +525,16 @@ pub struct PaintedText {
 /// What a frame sent out.
 #[non_exhaustive]
 pub struct Out {
-    /// The window commands of every pass of the frame.
+    /// The window commands of every pass of the frame, in pass order. Those of one pass are in the order of `builders`,
+    /// though a window system gets them in no set order.
     pub commands: Vec<(ViewportId, ViewportCommand)>,
     /// The windows AppKit put in front of the others at their level, in order, each before the commands of the pass that
     /// asked for it: on macOS.
     pub fronted: Vec<ViewportId>,
     /// Whether the desktop is macOS's.
     mac: bool,
-    /// How each viewport asked to open or change its window.
+    /// How each viewport asked to open or change its window: the root first, then the children in the order their windows
+    /// opened, then those the window system refused.
     pub builders: Vec<(ViewportId, ViewportBuilder)>,
     /// The AccessKit tree each viewport's pass produced, in pass order: the children's first, as they run inside the
     /// root's pass.
@@ -526,6 +569,7 @@ pub struct Windows {
     root_info: RefCell<ViewportInfo>,
     root: RefCell<RootEnv>,
     app_modal: Cell<Option<ViewportId>>,
+    external_modal: Cell<bool>,
     window_input: Cell<WindowInput>,
     commands: RefCell<CommandInput>,
 }
@@ -571,6 +615,7 @@ impl Windows {
             root_info: RefCell::new(ViewportInfo::default()),
             root: RefCell::new(RootEnv::default()),
             app_modal: Cell::new(None),
+            external_modal: Cell::new(false),
             window_input: Cell::new(WindowInput::Live),
             commands: RefCell::new(CommandInput::new()),
         }
@@ -605,8 +650,8 @@ impl Windows {
         facts_of(viewport)
     }
 
-    /// Whether `window`, one that stands above the ordinary windows, came to the front of those after `other` did. Two
-    /// that came in one pass's output have no order, so neither is in front.
+    /// Whether `window` stands in front of `other`: at a higher level, or at the same one and raised there later. Two that
+    /// one pass's output raised have no order, so neither is in front.
     pub fn in_front(&self, window: ViewportId, other: ViewportId) -> bool {
         let came = |id: ViewportId| STACK.with(|stack| stack.borrow().windows.iter().find(|(held, _)| *held == id).map(|(_, window)| window.raised));
         came(window).zip(came(other)).is_some_and(|(window, other)| window > other)
@@ -614,8 +659,16 @@ impl Windows {
 
     /// Focuses the child `viewport`'s window and unfocuses every other child's, overriding the focus in
     /// [`child_info`](Self::child_info): from the next frame on their facts say so, and each open window whose focus
-    /// changed gets `Event::WindowFocused`.
+    /// changed gets `Event::WindowFocused`. The window comes in front of the others at its level, as a click on it
+    /// brings it.
     pub fn focus(&self, viewport: ViewportId) {
+        STACK.with(|stack| {
+            let WindowStack { step, windows, .. } = &mut *stack.borrow_mut();
+            *step += 1;
+            if let Some((_, window)) = windows.iter_mut().find(|(held, _)| *held == viewport) {
+                window.place(*step);
+            }
+        });
         let mut open = CHILDREN.with(|children| children.borrow().clone());
         if !open.contains(&viewport) {
             open.push(viewport);
@@ -654,6 +707,11 @@ impl Windows {
     /// The window in which the app's own egui code shows a modal (`FrameInput::app_modal`), from the next frame on.
     pub fn app_modal(&self, viewport: Option<ViewportId>) {
         self.app_modal.set(viewport);
+    }
+
+    /// Whether a native dialog outside the app holds the input (`FrameInput::external_modal`), from the next frame on.
+    pub fn external_modal(&self, open: bool) {
+        self.external_modal.set(open);
     }
 
     /// The window-input policy every following frame's input gives, as a host's `FrameInput::window_input` does.
@@ -745,6 +803,7 @@ impl Windows {
                 &self.ctx,
                 FrameInput::new(self.root.borrow().clone())
                     .app_modal(self.app_modal.get())
+                    .external_modal(self.external_modal.get())
                     .window_input(self.window_input.get())
                     .commands(self.commands.borrow().clone()),
             );
@@ -777,7 +836,7 @@ impl Windows {
         os_fronts(&self.ctx);
         keep_commands(&output);
         keep_tree(&mut output, ViewportId::ROOT);
-        let builders = output.viewport_output.iter().map(|(id, viewport)| (*id, viewport.builder.clone())).collect();
+        let builders = in_opening_order(&output).into_iter().map(|(id, viewport)| (id, viewport.builder.clone())).collect();
         let root_repaint = output.viewport_output.get(&ViewportId::ROOT).map_or(std::time::Duration::MAX, |viewport| viewport.repaint_delay);
         Out {
             commands: COMMANDS.with(|kept| std::mem::take(&mut *kept.borrow_mut())),

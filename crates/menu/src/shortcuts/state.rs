@@ -17,7 +17,7 @@ use super::page::{BindingEdit, ShortcutEdit};
 use super::pages::TabSet;
 use super::rows::{self, AreaEntry, AreaId, Built, Filter, RowCache, View};
 use super::words::{Say, around_chord};
-use super::{CellEdit, ConflictMode, HoldSetting, JSON_FORMAT, Layout, Options, Outcome, summary};
+use super::{CellEdit, ClickCells, ConflictMode, HoldSetting, JSON_FORMAT, Layout, Options, Outcome, summary};
 
 /// What the dialog edits this frame.
 pub(crate) struct Env<'e> {
@@ -351,6 +351,17 @@ enum Phase {
     Closed,
 }
 
+/// Where the area shown came from, which says what happens when Show does not list it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AreaFrom {
+    /// Not picked from Show yet, or Show had no entry to move to: the next entry Show has is taken.
+    Nowhere,
+    /// An entry of Show. When it goes, the dialog moves to another one.
+    Show,
+    /// [`DialogState::go_to`] a command outside every entry: it stays until the user picks an entry.
+    GoTo,
+}
+
 /// The dialog's state between frames. Keep it while [`is_open`](Self::is_open) is true.
 #[derive(Clone, Debug)]
 pub struct DialogState {
@@ -363,6 +374,7 @@ pub struct DialogState {
     pub(crate) reveal: bool,
     pub(crate) areas: Vec<AreaEntry>,
     pub(crate) area: AreaId,
+    area_from: AreaFrom,
     pub(crate) filter: Filter,
     pub(crate) query: String,
     /// Match Case is ticked ([`Options::match_case`]).
@@ -380,6 +392,9 @@ pub struct DialogState {
     pub(crate) recording: Option<Recording>,
     /// [`CellEdit::Pending`]: the chord waiting in a shortcut cell.
     pub(crate) pending: Option<PendingCell>,
+    /// The command of the open shortcut cell, when an entry of Show listed it at the last pass or when a chord was put
+    /// into the cell since. It stays while the row is on screen after the rules took it out of Show.
+    cell_in_show: Option<CommandRef>,
     pub(crate) field: Option<FieldChord>,
     pub(crate) conflict: Option<ConflictBar>,
     conflict_revision: u64,
@@ -443,6 +458,7 @@ impl DialogState {
             reveal: false,
             areas: Vec::new(),
             area: AreaId::All,
+            area_from: AreaFrom::Nowhere,
             filter: Filter::All,
             query: String::new(),
             match_case: false,
@@ -453,6 +469,7 @@ impl DialogState {
             context: None,
             recording: None,
             pending: None,
+            cell_in_show: None,
             field: None,
             conflict: None,
             conflict_revision: 0,
@@ -574,6 +591,17 @@ impl DialogState {
 
     // ---- Frame ----
 
+    /// Each pass that shows the dialog: [`begin`](Self::begin), then what the app's rules and options changed since the
+    /// last pass. A call from outside a pass begins only, since it may come without the options the dialog shows with.
+    pub(crate) fn begin_shown(&mut self, env: &mut Env) {
+        self.begin(env);
+        if self.phase == Phase::Open {
+            let area = self.area.clone();
+            self.sync_areas(env);
+            self.leave_gone_cell(env, self.area != area);
+        }
+    }
+
     /// The first frame: snapshot for Cancel, the keymap's holds as the setting says, an edit session, the Show entries.
     pub(crate) fn begin(&mut self, env: &mut Env) {
         if self.phase != Phase::New {
@@ -586,17 +614,85 @@ impl DialogState {
         }
         self.opened = Some(Opened { profiles: env.sets.as_ref().map(|(p, _)| (**p).clone()), overrides: env.keymap.overrides().clone(), holds });
         self.session = Some(EditSession::begin(env.keymap));
-        self.areas = rows::areas(env.keymap, env.options, env.text);
-        // Without All Commands in Show, the dialog opens on the area that lists the selected command, else the first.
-        if !self.areas.iter().any(|area| area.id == self.area) {
-            let listed = |id: &AreaId| self.areas.iter().any(|area| area.id == *id);
-            let selected = self.selected.as_ref().and_then(|command| env.keymap.bindable(command));
-            let home = selected.map(|b| rows::area_of(&self.areas, b, env.options)).filter(listed);
-            if let Some(area) = home.or_else(|| self.areas.first().map(|area| area.id.clone())) {
-                self.area = area;
-            }
-        }
+        self.sync_areas(env);
         self.sync_set(env);
+    }
+
+    /// Reads the Show entries. When Show does not list the shown area, because the dialog opens without All Commands in
+    /// Show or because the area's entry went, the dialog moves to the area that lists the selected command, else the
+    /// first. A page has no Show to come back with, so it stays on the area it shows once Show has listed that one; a
+    /// page that opened while Show had no entry takes the first entry Show gets.
+    fn sync_areas(&mut self, env: &Env) {
+        self.areas = rows::areas(env.keymap, env.options, env.text);
+        if self.shows_entry() {
+            self.area_from = AreaFrom::Show;
+            return;
+        }
+        match self.area_from {
+            AreaFrom::GoTo => return,
+            AreaFrom::Show if self.reporting => return,
+            AreaFrom::Show | AreaFrom::Nowhere => {}
+        }
+        let selected = self.selected.as_ref().and_then(|command| env.keymap.bindable(command));
+        let home = selected.and_then(|b| self.areas.iter().find(|area| rows::lists(&area.id, b, env.options)));
+        // The selected command's row is somewhere else in the area it moved to, maybe in a closed group.
+        if home.is_some() {
+            self.reveal = true;
+            self.collapsed.clear();
+        }
+        match home.or(self.areas.first()) {
+            Some(area) => {
+                self.area = area.id.clone();
+                self.area_from = AreaFrom::Show;
+            }
+            None => self.area_from = AreaFrom::Nowhere,
+        }
+    }
+
+    /// Whether the shown area is an entry of Show.
+    fn shows_entry(&self) -> bool {
+        self.areas.iter().any(|area| area.id == self.area)
+    }
+
+    /// Whether an entry of Show lists `command`.
+    fn shows_command(&self, env: &Env, command: &CommandRef) -> bool {
+        env.keymap.bindable(command).is_some_and(|b| self.areas.iter().any(|area| rows::lists(&area.id, b, env.options)))
+    }
+
+    /// Ends the recording in a row's cell, as leaving the cell does, once the dialog `moved` to another area or the
+    /// app's options took that cell out of the shown one: the cell is gone, so it cannot report that it lost focus. A
+    /// chord that waits in a row the rules took out of every area of Show and off the screen is dropped: no cell could
+    /// show what committing it does.
+    fn leave_gone_cell(&mut self, env: &mut Env, moved: bool) {
+        let lists = |area: &AreaId, command: &CommandRef| env.keymap.bindable(command).is_some_and(|b| rows::lists(area, b, env.options));
+        let click_column = env.options.clicks == ClickCells::Column;
+        let gone = match self.recording.as_ref().map(|recording| &recording.target) {
+            // A click has its chip in the Mouse column while there is one.
+            Some(Target::Cell { command, old }) => {
+                moved || !lists(&self.area, command) || click_column && old.as_ref().is_some_and(|old| old.trigger.is_click())
+            }
+            Some(Target::HoldCell { command, .. }) => moved || !lists(&self.area, command),
+            Some(Target::ClickCell { command, .. }) => moved || !lists(&self.area, command) || !click_column,
+            _ => false,
+        };
+        let target = self.pending.as_ref().map(|pending| &pending.target).or(self.recording.as_ref().map(|recording| &recording.target));
+        let cell = target.and_then(Target::command);
+        let in_show = cell.filter(|command| self.shows_command(env, command)).cloned();
+        // A command that no entry listed before either (`AreaFrom::GoTo`) keeps its chord when the user moves on.
+        let left_show = in_show.is_none() && cell.is_some() && self.cell_in_show.as_ref() == cell;
+        let on_screen = cell.is_some_and(|command| lists(&self.area, command));
+        let lost = cell.is_some_and(|command| !lists(&AreaId::All, command)) || left_show && !on_screen;
+        // One that the rules took out of Show loses its chord when its row leaves the screen, so it is remembered.
+        if !(left_show && on_screen) {
+            self.cell_in_show = in_show;
+        }
+        if gone {
+            self.stop_pending_recording(env);
+            self.stop_recording();
+        }
+        if lost {
+            self.pending = None;
+        }
     }
 
     /// When a single press waiting for its second press commits, for the view to ask a repaint at.
@@ -645,6 +741,7 @@ impl DialogState {
 
     pub(crate) fn set_area(&mut self, area: AreaId) {
         self.area = area;
+        self.area_from = AreaFrom::Show;
     }
 
     pub(crate) fn set_filter(&mut self, filter: Filter) {
@@ -676,6 +773,7 @@ impl DialogState {
         self.select_row(command);
         self.keys_pick = None;
         self.area = env.keymap.bindable(command).map_or(AreaId::All, |b| rows::area_of(&self.areas, b, env.options));
+        self.area_from = if self.shows_entry() { AreaFrom::Show } else { AreaFrom::GoTo };
         self.query.clear();
         self.query_by_key = false;
         self.filter = Filter::All;
@@ -942,6 +1040,8 @@ impl DialogState {
                 None => used,
             })
         };
+        // Use Default opens a cell that no pass has seen yet.
+        self.cell_in_show = self.shows_command(env, &command).then(|| command.clone());
         let target = Target::Cell { command, old };
         self.recording = Some(Recording { target: target.clone(), waiting: None, started: true, too_many: false });
         self.pending = Some(PendingCell { target, binding, holders, text, chord, reset });

@@ -135,9 +135,13 @@ pub(crate) fn stated_opengl() -> Option<bool> {
     }
 }
 
+/// How far, in physical pixels, a window's client origin may lie from the one the app reported.
+#[cfg(any(windows, target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+pub(crate) const ORIGIN_SLOP: u32 = 2;
+
 /// Whether a window's client origin lies within `slop` physical pixels of the one the app reported, on both axes.
 /// Any pair of `i32` points is compared without overflow, so a reported origin far off screen is simply not near.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, test, target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
 pub(crate) fn near_origin(origin: [i32; 2], reported: [i32; 2], slop: u32) -> bool {
     origin[0].abs_diff(reported[0]) <= slop && origin[1].abs_diff(reported[1]) <= slop
 }
@@ -152,6 +156,9 @@ pub(crate) fn front_to_back(ordered: &[NativeWindow], windows: &[NativeWindow]) 
         .filter_map(|window| windows.iter().position(|given| given == window))
         .collect()
 }
+
+pub use crate::x11::X11Window;
+pub use crate::x11_search::X11Search;
 
 /// The operating system window of an app window.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -215,7 +222,8 @@ impl NativeWindow {
         }
     }
 
-    /// The window with the id `window` on the X server, for the same use as one of [`on_x11`](Self::on_x11). No other
+    /// The window with the id `window` on the X server ([`X11Window::in_order`]), for the same use as one of
+    /// [`on_x11`](Self::on_x11). No other
     /// window's title can be confused with it. `None` where craft-window does not support X11.
     pub fn of_x11_id(window: u32) -> Option<Self> {
         #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
@@ -270,20 +278,13 @@ impl NativeWindow {
         Some(crate::x11::listed_front_to_back()?.into_iter().filter_map(known).collect())
     }
 
-    /// The window `handle` names (the root window's handle from eframe's `Frame`): on Windows a Win32 window, elsewhere an
-    /// X11 window, as [`of_x11_id`](Self::of_x11_id) gives it. `None` for any other handle, such as a Wayland one.
-    #[cfg(any(windows, target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+    /// The window `handle` names (the root window's handle from eframe's `Frame`). `None` for a handle of another
+    /// platform.
+    #[cfg(windows)]
     pub fn of_handle(handle: &impl raw_window_handle::HasWindowHandle) -> Option<Self> {
-        use raw_window_handle::RawWindowHandle;
-        match handle.window_handle().ok()?.as_raw() {
-            #[cfg(windows)]
-            RawWindowHandle::Win32(win32) => Some(NativeWindow { hwnd: crate::win32::Hwnd::new(win32.hwnd.get()) }),
-            #[cfg(not(windows))]
-            RawWindowHandle::Xlib(xlib) => Self::of_x11_id(u32::try_from(xlib.window).ok()?),
-            #[cfg(not(windows))]
-            RawWindowHandle::Xcb(xcb) => Self::of_x11_id(xcb.window.get()),
-            _ => None,
-        }
+        let raw = handle.window_handle().ok()?.as_raw();
+        let raw_window_handle::RawWindowHandle::Win32(win32) = raw else { return None };
+        Some(NativeWindow { hwnd: crate::win32::Hwnd::new(win32.hwnd.get()) })
     }
 
     /// The Win32 `HWND` value of the window, which a driver dialog takes as its owner; `None` on other platforms.

@@ -401,6 +401,7 @@ fn grips(rig: &mut Rig) -> (f32, f32) {
     let y = bar.center().y;
     let mut hits = Vec::new();
     let mut x = bar.left() + 0.5;
+    #[expect(clippy::while_float, reason = "one turn for each point of the bar's width")]
     while x < bar.right() {
         rig.fixture.frame(vec![pointer::moved(pos2(x, y))]);
         if resizes(rig.fixture.cursor_icon()) {
