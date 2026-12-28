@@ -575,7 +575,7 @@ fn every_ifd_and_subifd_is_listed_and_decodable() {
             gray_page(9, 7, 2, None).sub_ifds(sub_ty, &[4, 5]), // 1: page A, two SubIFDs
             gray_page(9, 7, 3, Some(4)),                        // 2: its transparency mask
             gray_page(5, 5, 4, Some(2)),                        // 3: page B (multi-page bit)
-            gray_page(3, 2, 5, Some(1)),                        // 4: SubIFD: reduced copy of A
+            gray_page(3, 2, 5, Some(1)).tag(274, SHORT, &[3]),  // 4: SubIFD: reduced copy of A, upside down
             gray_page(2, 1, 6, Some(1)),                        // 5: SubIFD: smaller copy
         ];
         let b = build(little, big, &dirs, &[0, 1, 2, 3]);
@@ -600,6 +600,9 @@ fn every_ifd_and_subifd_is_listed_and_decodable() {
         let img = decode_ok(&b.bytes);
         assert_eq!((img.dimensions(), img.data()[0]), ((9, 7), 2));
         assert_eq!(probe_size(&b.bytes).unwrap(), (9, 7), "the header probe sizes the page decode opens");
+        assert_eq!([1, 2, 6].map(|page| tiff_page_orientation(&b.bytes, page)), [1, 3, 1], "a page, its SubIFD and a missing page");
+        let inspected = inspect_raster(&b.bytes).unwrap().unwrap();
+        assert_eq!((inspected.width, inspected.height), (9, 7), "the inspected page is the one decode opens");
         assert_eq!(img.warnings, [DecodeWarning::MorePages { total: Some(2) }]);
         // Every directory decodes on request.
         for (i, (w, level)) in [(4, 1u8), (9, 2), (3, 5), (2, 6), (9, 3), (5, 4)].into_iter().enumerate() {
@@ -616,6 +619,50 @@ fn a_file_of_only_thumbnails_still_opens() {
     assert_eq!(tiff_info(&b.bytes).unwrap().default_page(), Some(0));
     assert_eq!(decode_ok(&b.bytes).data()[0], 7);
     assert_eq!(probe_size(&b.bytes).unwrap(), (4, 3));
+}
+
+#[test]
+fn the_resolution_of_each_directory_is_read() {
+    for (little, big) in ORDERS {
+        // A RATIONAL is two LONGs, numerator first, in the file's byte order.
+        let ratio = |n: u64, d: u64| if little { n | d << 32 } else { n << 32 | d };
+        let page = |kind, x, y| gray_page(2, 1, 1, Some(kind)).tag(282, RATIONAL, &[x]).tag(283, RATIONAL, &[y]);
+        let dirs = [
+            page(1, ratio(72, 1), ratio(72, 1)),
+            page(0, ratio(601, 2), ratio(150, 1)).tag(274, SHORT, &[6]),
+            page(0, ratio(100, 1), ratio(50, 1)).tag(296, SHORT, &[3]),
+            page(0, ratio(1, 1), ratio(1, 1)).tag(296, SHORT, &[1]),
+            page(0, ratio(300, 0), ratio(300, 1)),
+            gray_page(2, 1, 1, None).tag(282, RATIONAL, &[ratio(300, 1)]),
+        ];
+        let b = build(little, big, &dirs, &[0, 1, 2, 3, 4, 5]);
+        let default = tiff_default_page(&b.bytes).unwrap();
+        assert_eq!((default.index, default.ifd_offset), (1, b.ifd_at[1]));
+        let want = [Some((72.0, 72.0)), Some((300.5, 150.0)), Some((254.0, 127.0)), None, None, None];
+        for (i, want) in want.into_iter().enumerate() {
+            let read = tiff_directory_resolution(&b.bytes, b.ifd_at[i]);
+            assert_eq!(read, want, "page {i} little {little} big {big}");
+            let decoded = decode_tiff_page(&b.bytes, i, &DecodeOptions { keep_orientation: true, ..Default::default() }).unwrap();
+            assert_eq!(decoded.meta.dpi, read.map(|(x, y)| (x as f32, y as f32)), "page {i} little {little} big {big}");
+        }
+        for outside in [0, b.bytes.len() as u64, u64::MAX] {
+            assert_eq!(tiff_directory_resolution(&b.bytes, outside), None);
+        }
+        // A unit that is not a number counts as inches.
+        let b = build(little, big, &[page(0, ratio(300, 1), ratio(300, 1)).tag(296, ASCII, &[3])], &[0]);
+        assert_eq!(tiff_directory_resolution(&b.bytes, b.ifd_at[0]), Some((300.0, 300.0)));
+        // DOUBLEs that are not positive, not finite, or outside the range of the image's resolution.
+        for value in [0.0f64, f64::INFINITY, 1e308, 1e40, 1e-60] {
+            let bits = [value.to_bits()];
+            let page = gray_page(2, 1, 1, None).tag(282, 12, &bits).tag(283, 12, &bits).tag(296, SHORT, &[3]);
+            let b = build(little, big, &[page], &[0]);
+            assert_eq!((tiff_directory_resolution(&b.bytes, b.ifd_at[0]), decode_ok(&b.bytes).meta.dpi), (None, None), "{value}");
+        }
+    }
+    for not_a_tiff in [&b""[..], b"II*", b"not a TIFF header"] {
+        assert!(tiff_default_page(not_a_tiff).is_err());
+        assert_eq!(tiff_directory_resolution(not_a_tiff, 8), None);
+    }
 }
 
 #[test]
@@ -876,6 +923,9 @@ fn poke_all(bytes: &[u8]) {
     let _ = tiff_orientation(bytes);
     let _ = probe_size(bytes);
     if let Ok(info) = tiff_info(bytes) {
+        let page = tiff_default_page(bytes).unwrap();
+        assert_eq!(Some(page.index), info.default_page());
+        let _ = tiff_directory_resolution(bytes, page.ifd_offset);
         for i in 0..info.pages.len().min(8) {
             let _ = decode_tiff_page(bytes, i, &DecodeOptions::default());
         }

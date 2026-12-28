@@ -21,7 +21,7 @@
 //!   Function-based and mesh shadings, and tiling patterns past [`MAX_TILING_CELLS`] cells or
 //!   [`MAX_TILING_ITEMS`] items, become images at [`ReadOptions::raster_dpi`]; other tiling patterns expand into their cells.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
@@ -226,6 +226,7 @@ pub(crate) fn read_page_in(
         spots: HashMap::new(),
         report,
         masks: HashMap::new(),
+        buffers: Buffers::default(),
         fonts: FontCache::new(),
         scale: f64::from(dpi) / 72.0,
         sweep_limits: *limits,
@@ -266,10 +267,37 @@ struct Shared {
     report: ReadReport,
     /// Soft masks read so far, by hayro's cache key.
     masks: HashMap<u128, Option<Mask>>,
+    /// The samples, alpha and JPEG data of the images read so far.
+    buffers: Buffers,
     fonts: FontCache,
     /// Raster pixels per point.
     scale: f64,
     sweep_limits: super::FlattenSweepLimits,
+}
+
+/// Image data that the page's items share: an image drawn many times is held once. Buffers are the
+/// same when their bytes are, because one image object can decode differently for two draws (another
+/// default color space in scope).
+#[derive(Default)]
+struct Buffers {
+    held: HashSet<Arc<[u8]>>,
+    /// Items that were read may have been dropped since [`Self::share`] last let go of their buffers.
+    dropped_items: bool,
+}
+
+impl Buffers {
+    /// `bytes` as a buffer the page's items share.
+    fn share(&mut self, bytes: impl AsRef<[u8]> + Into<Arc<[u8]>>) -> Arc<[u8]> {
+        if std::mem::take(&mut self.dropped_items) {
+            self.held.retain(|held| Arc::strong_count(held) > 1);
+        }
+        if let Some(held) = self.held.get(bytes.as_ref()) {
+            return held.clone();
+        }
+        let held: Arc<[u8]> = bytes.into();
+        self.held.insert(held.clone());
+        held
+    }
 }
 
 /// How a paint composites: what wraps it in a group of its own.
@@ -390,6 +418,8 @@ impl<'s, 'a> Reader<'s, 'a> {
     fn close_top(&mut self) {
         let Some(frame) = self.frames.pop_if(|f| f.kind != FrameKind::Root) else { return };
         if frame.group.children.is_empty() {
+            // The mask of a stencil whose pattern paints nothing goes with it.
+            self.shared.buffers.dropped_items |= frame.group.mask.is_some();
             return;
         }
         // A group that changes nothing (hayro wraps every image in one) adds its children.
@@ -754,6 +784,8 @@ impl<'s, 'a> Reader<'s, 'a> {
             self.shared.report.tiling_cells += count as usize;
             children
         } else {
+            // The cell's own items are not kept.
+            self.shared.buffers.dropped_items = true;
             // Every pixel samples each cell over it: one, or more where cells are larger than
             // their step and overlap. Cells stacked deeper than MAX_TILING_CELLS paint nothing,
             // like fills past the range of `cells`.
@@ -788,6 +820,8 @@ impl<'s, 'a> Reader<'s, 'a> {
                     }
                 }
             }
+            // Before a soft mask is read, whose images let go of the buffers of dropped items.
+            drop(cell);
             let image = canvas.into_image(Overprint { fill: flag, stroke: flag, nonzero: false });
             self.shared.report.rasterized_tilings += 1;
             vec![Item::Image(image)]
@@ -820,7 +854,7 @@ impl<'s, 'a> Reader<'s, 'a> {
                 shade::resample(&a.data, (a.width as usize, a.height as usize), (w, h))
             }
         });
-        let smask = smask.filter(|a| !a.iter().all(|v| *v == 255)).map(Arc::from);
+        let smask = smask.filter(|a| !a.iter().all(|v| *v == 255)).map(|a| self.shared.buffers.share(a));
         let (sx, sy) = im.scale_factors;
         let transform = transform * Affine::scale_non_uniform(w as f64 * f64::from(sx), h as f64 * f64::from(sy));
         let (op, _, _) = self.overprint;
@@ -828,15 +862,9 @@ impl<'s, 'a> Reader<'s, 'a> {
         self.flush();
         let device = matches!(im.space, InkSpace::Gray | InkSpace::Cmyk { converted: false });
         let jpeg = if device && smask.is_none() { dct_passthrough(image.stream(), im.width, im.height) } else { None };
-        self.add(Item::Image(ImageItem {
-            space: inks.image_space(),
-            size: (im.width, im.height),
-            samples: samples.into(),
-            transform,
-            smask,
-            overprint,
-            jpeg,
-        }));
+        let jpeg = jpeg.map(|data| self.shared.buffers.share(data));
+        let samples = self.shared.buffers.share(samples);
+        self.add(Item::Image(ImageItem { space: inks.image_space(), size: (im.width, im.height), samples, transform, smask, overprint, jpeg }));
     }
 
     /// A stencil mask: a fill traced from the mask, or past [`MAX_STENCIL_RECTS`] an image of
@@ -876,27 +904,18 @@ impl<'s, 'a> Reader<'s, 'a> {
                 };
                 let samples: Vec<u8> = value.iter().copied().cycle().take(value.len() * w * h).collect();
                 self.flush();
-                self.push(
-                    Item::Image(ImageItem {
-                        space,
-                        size,
-                        samples: samples.into(),
-                        transform: unit,
-                        smask: Some(luma.data.into()),
-                        overprint,
-                        jpeg: None,
-                    }),
-                    &look,
-                );
+                let samples = self.shared.buffers.share(samples);
+                let smask = Some(self.shared.buffers.share(luma.data));
+                self.push(Item::Image(ImageItem { space, size, samples, transform: unit, smask, overprint, jpeg: None }), &look);
             }
             Some(_) => {
                 // A pattern paint: the paint over the image's square, masked by the stencil.
                 let shape = ImageItem {
                     space: ImageSpace::Gray,
                     size,
-                    samples: vec![0; w * h].into(),
+                    samples: self.shared.buffers.share(vec![0; w * h]),
                     transform: unit,
-                    smask: Some(luma.data.into()),
+                    smask: Some(self.shared.buffers.share(luma.data)),
                     overprint: Overprint::default(),
                     jpeg: None,
                 };
@@ -1010,6 +1029,10 @@ impl<'s, 'a> Reader<'s, 'a> {
 }
 
 impl<'a> Device<'a> for Reader<'_, 'a> {
+    fn collects_type3_glyph_shapes(&self) -> bool {
+        self.glyph
+    }
+
     fn set_soft_mask(&mut self, mask: Option<SoftMask<'a>>) {
         self.soft_mask = mask;
     }
@@ -1390,6 +1413,20 @@ fn closed(path: &BezPath) -> BezPath {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A buffer that only dropped items used is let go when the next one is shared, and one that an
+    /// item still uses stays.
+    #[test]
+    fn buffers_of_dropped_items_are_let_go() {
+        let mut buffers = Buffers::default();
+        let kept = buffers.share(vec![1; 3]);
+        drop(buffers.share(vec![2; 3]));
+        assert_eq!(buffers.held.len(), 2);
+        buffers.dropped_items = true;
+        assert!(Arc::ptr_eq(&buffers.share(vec![1; 3]), &kept));
+        assert_eq!(buffers.held.len(), 1);
+        assert!(!buffers.dropped_items);
+    }
 
     #[test]
     fn page_reader_uses_explicit_sweep_limits_for_even_odd_clips() {

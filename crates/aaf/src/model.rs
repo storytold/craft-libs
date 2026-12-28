@@ -7,6 +7,8 @@
 //! mobs and file source mobs: here, a [`Source`] per essence, grouped into one media item by its
 //! key. All times are ticks; the format serialisers convert to and from edit units.
 
+use std::sync::Arc;
+
 use craft_timeline::{FrameRate, TICKS_PER_SECOND, Tick};
 
 /// Picture or sound.
@@ -91,6 +93,15 @@ impl CItem {
             CItem::Clip(c) => c.len,
             CItem::Transition(t) => t.len,
         }
+    }
+
+    /// The length of `items` one after another. A transition overlaps its neighbours, so it takes
+    /// its length off. The sum is an `i128`, so long items and long transitions always cancel out.
+    pub(crate) fn total(items: &[CItem]) -> i128 {
+        items.iter().fold(0, |total, i| match i {
+            CItem::Transition(t) => total - i128::from(t.len.0),
+            _ => total + i128::from(i.len().0),
+        })
     }
 }
 
@@ -189,10 +200,12 @@ pub struct Source {
     pub start_tc: Option<i64>,
     /// The rate `start_tc` counts in.
     pub tc_rate: FrameRate,
-    /// Essence data stored in the file itself.
-    pub embedded: Option<Vec<u8>>,
-    /// Markers on the source, at times in the essence.
-    pub markers: Vec<CMarker>,
+    /// Essence data stored in the file itself. Sources that a reader takes from the same data share
+    /// one copy of it.
+    pub embedded: Option<Arc<[u8]>>,
+    /// Markers on the source, at times in the essence. Sources that a reader takes from one master
+    /// mob share one list; [`Arc::make_mut`] gives a list to change.
+    pub markers: Arc<[CMarker]>,
     /// Not media but a nested composition: its index in [`Document::nested`]. `start` of a clip
     /// that uses it is a time in that composition.
     pub nested: Option<usize>,
@@ -207,6 +220,11 @@ impl Source {
 
 /// The largest time read from a document (about 3.3 days).
 pub const MAX_TIME: Tick = Tick(1 << 56);
+
+/// A sum of times as a length: from zero to [`MAX_TIME`].
+pub(crate) fn length_of(ticks: i128) -> Tick {
+    Tick(ticks.clamp(0, i128::from(MAX_TIME.0)) as i64)
+}
 
 /// Ticks of `n` edit units at rate `num/den` (rounded to the nearest tick).
 pub fn units_to_ticks(n: i64, num: i64, den: i64) -> Tick {

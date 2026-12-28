@@ -16,7 +16,7 @@
 
 use crate::runtime::egui::areas::Layer;
 use crate::runtime::egui::{input as input_state, pass};
-use crate::runtime::env::{AppValues, Flow};
+use crate::runtime::env::{Env, Flow};
 use crate::runtime::focus::{self, Transcript};
 use crate::runtime::frame::{self, PerViewport};
 use crate::runtime::inputs::{self, Input};
@@ -52,9 +52,9 @@ impl Key {
 }
 
 /// The key of the geometry read by one retained run.
-pub(crate) fn geometry_key(ctx: &Context, values: &AppValues, reads: &[TypeId]) -> u128 {
+pub(crate) fn geometry_key(ctx: &Context, env: &Env, reads: &[TypeId]) -> u128 {
     let mut key = crate::contract::MemoKey::of_view(ctx);
-    values.read_key(&mut key, Some(reads));
+    env.geometry_key(&mut key, reads);
     key.finish()
 }
 
@@ -67,6 +67,9 @@ pub(crate) struct View {
     pub(crate) rect: Rect,
     /// The content's rect in this run: offset zero is its start edge (the right edge in a right-to-left flow).
     pub(crate) content: Rect,
+    /// How far down this run lays the content out scrolled. It differs from the view's place in the content when the
+    /// area's range shrinks in the pass: the view is then where the pass began, and the content where it ends.
+    pub(crate) down: f32,
     /// The layer that owns the view and content rectangles.
     pub(crate) layer: Layer,
     /// The axes the area scrolls along (x, y).
@@ -702,13 +705,11 @@ impl Entry {
 
     /// The sizing measure of the content keyed `key` in `flow` and a room of the size `room`, with what its run handed
     /// forward, taken in the pass `pass`: it becomes the most recently used.
-    fn measure_in(&mut self, ctx: &Context, (key, values): (Key, &AppValues), flow: Flow, room: Vec2, pass: u64) -> Option<(Measured, Handed)> {
+    fn measure_in(&mut self, ctx: &Context, (key, env): (Key, &Env), flow: Flow, room: Vec2, pass: u64) -> Option<(Measured, Handed)> {
         let Key::Memo(inputs, _) = key else { return None };
         // Sizing and real runs may read different geometry. Check each retained measure against its own reads.
-        let at = self
-            .measures
-            .iter()
-            .position(|(kept, _, handed)| kept.of(Key::Memo(inputs, geometry_key(ctx, values, &handed.app_values)), flow, room))?;
+        let at =
+            self.measures.iter().position(|(kept, _, handed)| kept.of(Key::Memo(inputs, geometry_key(ctx, env, &handed.app_values)), flow, room))?;
         let (measured, _, handed) = self.measures.remove(at);
         self.measures.push((measured, pass, handed.clone()));
         Some((measured, handed))
@@ -1072,7 +1073,7 @@ pub(crate) fn settled(
     id: Id,
     call: Call,
     view: Option<View>,
-    (key, values): (Key, &AppValues),
+    (key, env): (Key, &Env),
     moving: &[Id],
 ) -> Option<Replay> {
     let (place, sizing, flow) = match call {
@@ -1139,7 +1140,7 @@ pub(crate) fn settled(
             // An extent depends on the room's size, not on where the room is.
             let (size, fills, content_fills, handed, content_facts) = match sizing {
                 Some(room) => {
-                    let (measured, handed) = entry.measure_in(ctx, (key, values), flow, room.size(), pass_nr)?;
+                    let (measured, handed) = entry.measure_in(ctx, (key, env), flow, room.size(), pass_nr)?;
                     entry.sizing_content_facts = Some((pass_nr, measured.content_facts));
                     (measured.size, measured.fills, measured.content_fills, handed, measured.content_facts)
                 }
@@ -1181,6 +1182,8 @@ pub(crate) fn settled(
         || pointer_reaches(ctx, &settled, shown, shift.offset, &holes)
         || crate::runtime::memory::ended_since(ctx, &settled.record.facts.owners, settled.lives)
         || (whole_members && views.is_some_and(|(before, after)| before != after))
+        // Also a record its clip did not cut: the content moves under it, and the offset it read is another.
+        || (settled.record.facts.reads_scroll_offset && place.is_some() && settled.view.map(|ran| ran.down) != view.map(|now| now.down))
         || moved(ctx, &settled, views)
     {
         if real {
@@ -1274,7 +1277,7 @@ fn pointer_reaches(ctx: &Context, settled: &Settled, rect: Rect, offset: Vec2, h
     sensed != settled.sensed
         || (!sensed.is_empty() && changed(Input::Modifiers))
         || follows
-        || crate::runtime::toggle_sweep::reaches(ctx, &facts.sweep_groups)
+        || crate::runtime::toggle_sweep::reaches(ctx, &facts.swept_toggles, offset)
         || crate::runtime::wheel::reaches(ctx, &facts.takers)
         || dragged
         || tapped

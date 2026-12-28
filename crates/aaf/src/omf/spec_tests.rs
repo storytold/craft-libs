@@ -274,6 +274,16 @@ fn a_gap_before_the_timecode_moves_the_start_back() {
     assert_eq!(composition.start_tc, 86_400 - i64::from(LEN));
 }
 
+#[test]
+fn a_timecode_after_a_component_that_is_not_in_the_file_does_not_count() {
+    let mut f = File::new();
+    let (clip, timecode) = (f.clip(), f.timecode(86_400));
+    let segment = f.sequence(f.timecode, &[u32::MAX, timecode]);
+    let (composition, report) = f.read(clip, Some(segment), 0);
+    assert_eq!(composition.start_tc, 0);
+    assert!(report.mentions(NO_TIMECODE) && report.mentions("does not list"), "{report}");
+}
+
 /// `LEN` samples of nothing, then a timecode from `start` at 24 fps, in a slot at the sample rate.
 fn start_in_a_slot_of_samples(start: i32) -> (FrameRate, i64) {
     start_in_a_slot_of_samples_at(start, 24, false)

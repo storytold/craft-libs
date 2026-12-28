@@ -43,6 +43,7 @@ mod classes;
 mod ids;
 pub mod linked_audio;
 mod meta;
+mod mobs;
 pub mod preview;
 pub mod properties;
 mod read;
@@ -161,5 +162,9 @@ pub fn sniff(bytes: &[u8]) -> bool {
 
 #[cfg(test)]
 mod hostile_tests;
+#[cfg(test)]
+mod scan_tests;
+#[cfg(test)]
+mod sharing_tests;
 #[cfg(test)]
 mod tests;

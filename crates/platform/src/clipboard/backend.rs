@@ -327,7 +327,9 @@ impl<B: ClipboardBackend + ?Sized> ClipboardBackend for Box<B> {
 /// answers [`ClipboardError::Unavailable`] and [`unreadable`](Self::unreadable) turns true; a read of
 /// copied files that finds no list on offer is one of them. After a failure the handle is opened
 /// again at most once a second ([`Reopen`], asked as [`Asker::User`]), and the outage is logged once
-/// for every `SystemClipboard` in the process. On Wayland a
+/// for every `SystemClipboard` in the process. When a Wayland compositor leaves a question
+/// without an answer for 2 s, the calls that need the handle answer [`ClipboardError::Unavailable`] until it answers,
+/// and ask it nothing more. On Wayland a
 /// bitmap arboard can't read (it asks for `image/png` only; a screenshot tool may offer only
 /// `image/jpeg` or `image/bmp`, storytold/photocraft#2546) reads as `None`.
 ///
@@ -400,6 +402,7 @@ pub(crate) fn owner_token() -> &'static [u8; 16] {
     TOKEN.get_or_init(new_owner_token)
 }
 
+// random/source: allow(the system seeds the keys of `RandomState` on every target this function is built for)
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
 fn new_owner_token() -> [u8; 16] {
     use std::hash::{BuildHasher, Hash, Hasher};
@@ -430,6 +433,7 @@ impl SystemClipboard {
     /// Call when installing paste support, so capturing an offer later performs no I/O.
     /// On Linux without a [`wayland_display`](Self::wayland_display) this asks the compositor `WAYLAND_DISPLAY` names for
     /// data control and waits a bounded time for its answer. While `WAYLAND_SOCKET` is set too, it tracks nothing.
+    /// On the BSDs a worker asks, and nothing waits for it. While `WAYLAND_SOCKET` is set, only a read asks there.
     /// Calling again starts tracking once that is unset, and replaces an observer whose worker stopped.
     pub fn track_offers(&mut self) {
         #[cfg(all(unix, not(target_os = "macos")))]
@@ -437,8 +441,8 @@ impl SystemClipboard {
     }
 
     /// Captures the current offer without opening the clipboard or requesting a payload.
-    /// Returns `None` when the platform cannot identify the offer. On the BSDs in a Wayland session, that is until a read
-    /// has found that the compositor has no data control.
+    /// Returns `None` when the platform cannot identify the offer. On the BSDs in a Wayland session, that is until the
+    /// compositor has answered [`track_offers`](Self::track_offers) or a read that it has no data control.
     pub fn capture_offer(&self) -> Option<SystemClipboardOffer> {
         #[cfg(any(windows, target_os = "macos"))]
         return offer::sequence().map(|sequence| SystemClipboardOffer { sequence });
@@ -463,12 +467,15 @@ impl SystemClipboard {
     }
 
     /// Reads the SVG, text and file list of one captured offer on the paste worker.
-    /// Each field uses its ordinary format limits. A stale offer fails the whole read.
+    /// Each field uses its ordinary format limits. A stale offer fails the whole read, and so does a format on offer
+    /// whose transfer fails or gets no answer, so that the paste doesn't use another format in its place unnoticed.
+    /// An empty SVG counts as absent.
     pub fn read_paste_from(&mut self, captured: &SystemClipboardOffer, text_limit: u64, file_limit: usize) -> Result<SystemPaste, ClipboardError> {
         #[cfg(any(windows, target_os = "macos"))]
         return self.with_captured_offer(captured, |clipboard| {
             let text = clipboard.read(&[TEXT], text_limit)?.and_then(|text| String::from_utf8(text.data).ok());
-            let svg = clipboard.read(&[SVG], text_limit)?.map(|svg| svg.data);
+            // `read` fails for an empty SVG, which would lose the text and the files.
+            let svg = offer::read_encoded(&mut clipboard.offer, SVG, text_limit, &mut None)?.filter(|svg| !svg.is_empty());
             let files = if svg.is_none() { clipboard.read_files(file_limit)? } else { None };
             Ok(SystemPaste { svg, text, files })
         });
@@ -508,6 +515,14 @@ impl SystemClipboard {
     pub fn read_dib_image(&mut self, limit: u64) -> Result<Option<ClipboardImage>, ClipboardError> {
         self.open()?;
         offer::read_dib_image(limit)
+    }
+
+    /// A clipboard whose offer is `fake`, so a test drives [`read`](ClipboardBackend::read) without an OS clipboard.
+    #[cfg(all(test, unix, not(target_os = "macos")))]
+    pub(super) fn with_fake_offer(fake: offer::FakeOffer) -> Self {
+        let mut clipboard = Self::new();
+        clipboard.offer.set_fake(fake);
+        clipboard
     }
 
     /// A clipboard that connects to the system clipboard on first use.
@@ -639,9 +654,21 @@ impl SystemClipboard {
         Ok(written.index)
     }
 
+    /// The open handle, for a call that can ask the compositor. [`ClipboardError::Unavailable`] when none opens, or while
+    /// a Wayland compositor still owes the answer to an earlier question: the call could wait for good.
     fn open(&mut self) -> Result<&mut arboard::Clipboard, ClipboardError> {
-        let open = || arboard::Clipboard::new().map_err(|error| error.to_string());
-        self.handle.get(Asker::User, Instant::now, open, |_| "arboard").ok_or(ClipboardError::Unavailable)
+        if self.handle.opened().is_some() && offer::compositor_silent(&self.offer) {
+            return Err(ClipboardError::Unavailable);
+        }
+        let Self { handle, offer, .. } = self;
+        handle.get(Asker::User, Instant::now, || offer::open_arboard(offer), |_| "arboard").ok_or(ClipboardError::Unavailable)
+    }
+
+    /// Sets how long a question to the Wayland compositor waits for its answer.
+    #[cfg(test)]
+    #[cfg(target_os = "linux")]
+    pub(in crate::clipboard) fn set_compositor_wait(&mut self, wait: std::time::Duration) {
+        self.offer.set_compositor_wait(wait);
     }
 
     /// The copied files from the URI list on Linux and the BSDs, or arboard on Windows and macOS.

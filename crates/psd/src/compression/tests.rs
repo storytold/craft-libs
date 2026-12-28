@@ -1,6 +1,12 @@
 use super::*;
 
 #[test]
+fn decoded_len_rejects_row_size_overflow() {
+    let layout = PlaneLayout { planes: 1, width: usize::MAX / 4 + 1, height: 1, depth: 32, version: Version::Psb };
+    assert!(matches!(layout.decoded_len_within(u64::MAX), Err(PsdError::LimitExceeded("decoded size overflow"))));
+}
+
+#[test]
 fn incremental_zlib_encoder_roundtrips_across_drains() {
     let expected = (0usize..32_768).map(|n| (n.wrapping_mul(37) % 251) as u8).collect::<Vec<_>>();
     let mut encoder = ZlibEncoder::new();

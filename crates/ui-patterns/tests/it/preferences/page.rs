@@ -634,6 +634,72 @@ fn a_blocked_draft_disables_ok_and_shows_its_reason_in_the_footer() {
     assert!(closed.get(), "an applied OK closes the window");
 }
 
+/// A page of rows the host draws, over a draft whose Apply is counted and always refused with a message.
+struct Refusing {
+    applies: Rc<Cell<usize>>,
+    message: &'static str,
+}
+
+impl PreferencesModel for Refusing {
+    fn pages(&self) -> Vec<PageSpec<'_>> {
+        vec![PageSpec::new("general", "General", vec![RowSpec::new("general.rows", "Rows", RowKind::CustomRows)])]
+    }
+    fn set(&mut self, _: &str, _: PrefValue) {}
+    fn custom_row(&mut self, ui: &mut Ui, _: &str) -> bool {
+        let _ = Text::new("Row").show(ui);
+        false
+    }
+    fn custom_page(&mut self, _: &mut Ui, _: &str) -> bool {
+        false
+    }
+    fn reset_page(&mut self, _: &str) {}
+}
+
+impl PreferencesDraft for Refusing {
+    fn differs(&self) -> bool {
+        true
+    }
+    fn apply(&mut self) -> Result<(), String> {
+        self.applies.set(self.applies.get() + 1);
+        Err(self.message.to_owned())
+    }
+    fn cancel(&mut self) {}
+}
+
+/// The message of a refused Apply stands beside the footer's buttons, and they take the next click.
+#[trial]
+fn the_buttons_take_clicks_beside_the_message_of_a_refused_apply() {
+    let long = "Alt+Shift+LMB is already the shortcut of Zoom at the pointer";
+    let words = CommonWords::default();
+    let (ok, cancel) = (words.ok.as_str().to_owned(), words.cancel.as_str().to_owned());
+    let apply = PreferencesWords::default().apply.as_str().to_owned();
+    for message in [REFUSED, long] {
+        let (applies, closed) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(false)));
+        let mut model = Refusing { applies: Rc::clone(&applies), message };
+        let ended = Rc::clone(&closed);
+        let mut state = PreferencesState::default();
+        let mut fixture = Fixture::new(move |ui| {
+            if ended.get() {
+                return;
+            }
+            let out = PreferencesWindow::new(Bind::bound(&mut state)).embedded().show(ui, &mut model);
+            ended.set(out.closed.is_some());
+        });
+        fixture.room(Vec2::new(1600.0, 960.0)).settle();
+        for (at, label) in [&apply, &apply, &ok, &ok].into_iter().enumerate() {
+            let button = fixture.by_label(label).unwrap_or_else(|| panic!("the {label} button"));
+            fixture.click(&button).settle();
+            assert_eq!(applies.get(), at + 1, "click {} on {label} applies beside {message:?}", at + 1);
+            assert!(!closed.get(), "a refused {label} keeps the window open");
+            assert!(fixture.texts().iter().any(|run| run.text == message), "the refused {label} shows its message: {message}");
+        }
+        let button = fixture.by_label(&cancel).expect("the Cancel button");
+        fixture.click(&button).settle();
+        assert!(closed.get(), "Cancel closes the window beside {message:?}");
+        assert_eq!(applies.get(), 4, "Cancel does not apply");
+    }
+}
+
 /// Why the trial's one disabled language can't be picked.
 const NO_FONT: &str = "No font on this system can show this language";
 

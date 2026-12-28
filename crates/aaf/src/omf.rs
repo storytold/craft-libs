@@ -37,7 +37,8 @@ pub fn write(doc: &Document, identity: &Identity<'_>, report: &mut Report) -> Re
 /// of its empty timecode slot or, without one, at 25 fps. With several compositions it doesn't tell which.
 pub const NO_TIMECODE: &str = "an OMF composition has no timecode (a start of 0 was assumed)";
 
-/// Read an OMF 2.0 file (as written by [`fn@write`] and by applications using the same structures).
+/// Read an OMF 2.0 file (as written by [`fn@write`] and by applications using the same structures),
+/// big-endian or little-endian.
 pub fn read(bytes: &[u8], report: &mut Report) -> Result<Document> {
     read::read(bytes, report)
 }
@@ -48,6 +49,10 @@ pub fn sniff(bytes: &[u8]) -> bool {
 }
 
 #[cfg(test)]
+mod sharing_tests;
+#[cfg(test)]
 mod spec_tests;
+#[cfg(test)]
+mod testbento;
 #[cfg(test)]
 mod tests;
