@@ -285,6 +285,13 @@ pub(crate) mod tests {
     }
 
     #[trial]
+    fn the_built_in_scripts_and_files_have_unix_line_endings() {
+        for text in [SETUP_SCRIPT, SYSTEM_FLATPAK_SCRIPT, FLATPAKREPO, KEY_ASC] {
+            assert!(!text.contains('\r'), "a checkout converted the line endings (.gitattributes): {:?}", text.lines().next());
+        }
+    }
+
+    #[trial]
     fn the_catalog_switch_stops_all_moves_or_one_format() {
         let parse = |text: &str| toml::from_str::<Switch>(text).unwrap();
         let on = Switch::default();

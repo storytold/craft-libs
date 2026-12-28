@@ -60,9 +60,22 @@ impl Document {
     /// There is no cross-reference chain to append to: the index was rebuilt from object
     /// headers because the file's own was unusable (see [`Self::repair_log`]), or the document
     /// was built from scratch ([`Self::new_empty`]). A save writes such a document in full, even
-    /// when nothing was edited: for a repaired file that is what puts the repair on disk.
+    /// when nothing was edited: for a repaired file that is what puts the repair on disk. The
+    /// signatures in a signed file do not hold after such a save (ISO 32000-2 §12.8.1), so an app
+    /// warns before it. When [`Self::rebuilt_at_limit`] is true as well, higher limits can avoid it.
     pub fn reconstructed(&self) -> bool {
         self.revisions.is_empty()
+    }
+
+    /// Whether the index was rebuilt from object headers only because the file's cross-reference data
+    /// goes past [`OpenLimits::xref_sections`](super::OpenLimits::xref_sections) or
+    /// [`OpenLimits::xref_rows`](super::OpenLimits::xref_rows). The data after the limit was not
+    /// read, so it can be damaged as well. If it is not, a file opened with higher limits
+    /// ([`Self::open_with_limits`]) is not rebuilt, and
+    /// [`write_incremental`](crate::cos::write_incremental) appends to it, which keeps its signatures,
+    /// unless an edit needs a full save ([`Self::full_save_required`], [`Self::encryption_changed`]).
+    pub fn rebuilt_at_limit(&self) -> bool {
+        self.rebuilt_at_limit
     }
 
     /// Where each revision of the file ends (oldest first): the byte after the `%%EOF` (and its
