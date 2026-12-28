@@ -142,3 +142,62 @@ pub fn places_dropped_with_the_answer(listener: &TcpListener, connections: &Conn
     }
     Ok(())
 }
+
+pub fn places_lost_in_a_branch(listener: &TcpListener, connections: &Connections, counted: bool) {
+    for stream in listener.incoming().flatten() {
+        let _ = if counted { connections.admit_tcp(&stream) } else { continue };
+        serve(stream);
+    }
+    for stream in listener.incoming().flatten() {
+        let _ = match counted {
+            true => connections.admit_tcp(&stream),
+            false => continue,
+        };
+        serve(stream);
+    }
+    for stream in listener.incoming().flatten() {
+        let _ = connections.admit_tcp(&stream).map_err(report);
+        serve(stream);
+    }
+    for stream in listener.incoming().flatten() {
+        if let Err(why) = connections.admit_tcp(&stream) {
+            refuse(stream, why);
+            continue;
+        }
+        serve(stream);
+    }
+    for stream in listener.incoming().flatten() {
+        match connections.admit_tcp(&stream) {
+            Ok(_) => (),
+            Err(why) => report(why),
+        }
+        serve(stream);
+    }
+    for stream in listener.incoming().flatten() {
+        match connections.admit_tcp(&stream).ok() {
+            None => continue,
+            Some(_) => report_admitted(),
+        }
+        serve(stream);
+    }
+    for stream in listener.incoming().flatten() {
+        if let Ok(_) = connections.admit_tcp(&stream) {
+            report_admitted();
+        }
+        serve(stream);
+    }
+    // The thread can outlast the arm, and the place with it.
+    for stream in listener.incoming().flatten() {
+        match connections.admit_tcp(&stream) {
+            Ok(_) => spawn(move || serve(stream)),
+            Err(_) => refuse(stream),
+        }
+    }
+    // The first condition ends before there is a place.
+    for stream in listener.incoming().flatten() {
+        if ready(&stream) && let Ok(_) = connections.admit_tcp(&stream) {
+            report_admitted();
+        }
+        serve(stream);
+    }
+}
