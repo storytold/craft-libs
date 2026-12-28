@@ -571,7 +571,7 @@ impl SelectMaskWorkspace {
                         continue;
                     }
                     match command {
-                        SelectMaskCommands::SelectAll if fired.phase != FirePhase::Release => {
+                        SelectMaskCommands::SelectAll if fired.phase == FirePhase::Press => {
                             // One additive lasso uses the same undo and OK paths as a hand-drawn selection.
                             let size = source.image().size();
                             let (w, h) = (f64::from(size.width), f64::from(size.height));
