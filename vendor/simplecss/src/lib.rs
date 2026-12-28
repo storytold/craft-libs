@@ -63,9 +63,11 @@ use log::warn;
 
 #[cfg(test)]
 mod craft_tests;
+mod index;
 mod selector;
 mod stream;
 
+pub use index::RuleIndex;
 pub use selector::*;
 use stream::Stream;
 

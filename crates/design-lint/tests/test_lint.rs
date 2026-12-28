@@ -412,9 +412,12 @@ fn a_file_that_is_private_on_unix_alone_is_checked() {
     let found =
         |src: &str, path: &str| -> Vec<_> { analyze_tests(src, Path::new(path), false, &|_| true).into_iter().map(|f| (f.rule, f.line)).collect() };
     let reject = fixture("reject", "private-mode.rs");
-    let lines = [10, 17, 25, 26, 33, 43, 51, 67, 82, 96, 109, 116, 136, 141, 148, 153, 163, 172];
-    assert_eq!(found(&reject, "crates/x/src/lib.rs"), lines.map(|line| (PRIVATE_MODE, line)));
+    let lines = [
+        10, 17, 25, 26, 33, 43, 51, 67, 82, 96, 109, 116, 136, 141, 148, 153, 163, 172, 186, 193, 201, 213, 222, 231, 240, 258, 265, 278, 286, 295,
+        309, 316, 323, 329, 350,
+    ];
     assert_eq!(found(&fixture("accept", "private-mode.rs"), "crates/x/src/lib.rs"), []);
+    assert_eq!(found(&reject, "crates/x/src/lib.rs"), lines.map(|line| (PRIVATE_MODE, line)));
     for path in ["crates/x/build.rs", "crates/x/examples/load.rs", "crates/x-testkit/src/lib.rs"] {
         assert_eq!(found(&reject, path), [], "{path}");
     }

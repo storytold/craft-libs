@@ -4,6 +4,26 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-automation, craft-control, craft-ipc, craft-agent: a closed connection ends while a child process runs
+
+- On Windows, a child process that an app started while a local connection was open got a copy of its socket and kept
+  the connection open until the child exited. The servers and clients now use one socket handle for each connection,
+  and the servers shut it down when the connection is over.
+- `craft_control_protocol::connections::Connections::admit_tcp` takes `&Arc<TcpStream>` in place of `&TcpStream`. Wrap
+  the accepted stream in an `Arc`, and read and write through it.
+- `craft_control_protocol::serve_tcp` and `craft_control::server::Hub::serve` shut the socket down once they have
+  served the connection, also when the caller holds another handle to it. A read or a write that waits on that handle
+  ends too.
+- `craft_automation::security::AuthDeadlineStream` accepts a `TcpStream` or an `Arc` of one, and the new `get_ref`
+  returns the socket for the replies.
+- Clippy reports `TcpStream::try_clone` in this workspace.
+
+### craft-platform: a recovery copy that may not survive a power loss is reported
+
+- `RecoveryStore::write` logs a warning when a copy and its sidecar are written, but the folder that holds them could not
+  be flushed. Before, nothing told of it. The copy still counts as written.
+- New `RecoveryStore::write_reported`, which returns that error to the caller and logs nothing.
+
 ### craft-metafile: a CGM file that uses bundled attributes is noted
 
 - The new `CgmNotes::bundled_attributes` is set when the first picture or the metafile's defaults have ASPECT SOURCE
@@ -19,6 +39,23 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The entry names the signal or exception and the thread. It gives the address and the program or library the crashed
   code is in when the system provides them. The crash then goes to the earlier handler or to the system and its crash report.
 - An abort that a panic causes adds no entry. On Windows, `abort` and a corrupted heap leave none.
+
+### Image readers: decode memory, damaged XMP, lone real masks and unsupported depths
+
+- `craft-raster-codecs`: the format modules' `decode` functions no longer copy the decoded samples, so one copy is held, as
+  `Limits::max_alloc` counts. A DDS image with more than 8 bits a channel is still copied once while it is decoded.
+- `craft-metadata`, `craft-jxl` and `craft-heif` prefer valid UTF-8 XMP. When no valid block fits, `craft-metadata` and
+  `craft-heif::items::read` use replacement characters, `craft-jxl` returns the first damaged box's bytes, and the HEIF
+  decoder leaves XMP absent. Before, the first block was taken even when a later one was valid.
+- `craft-metadata`: JPEG XL `brob` boxes share a 128 MiB decompression budget. Each read error counts an additional 16 MiB.
+  `craft-heif::items::read` has separate 64 MiB budgets for EXIF and XMP items, and the HEIF decoder stops looking for XMP
+  after 64 MiB. `craft-jxl` skips the remaining `brob` boxes after eight that could not be inflated.
+- `craft-psd`: `layer_f32` applies the real user mask (channel -3) when channel -2 is absent or has no data. If the real mask
+  fields are absent, it uses the mask record's rectangle, default color and flags. Truncated mask data returns an error.
+  A solid color fill layer without pixels is limited to the mask rectangle only when the mask is enabled and hides the outside.
+  `Layer::user_mask` uses channel -2 when channel -3 has no data.
+- `craft-psd`: `PlaneLayout::total_bytes`, plane, channel and filter-effect encoders and decoders, `predict`, `unpredict` and
+  `layer_f32` reject sample depths other than 1, 8, 16 and 32, even for empty planes.
 
 ### craft-metafile: CGM figures outline only their visible edges
 
@@ -94,6 +131,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
   uses the `cli-tool` file beside the one the variable names, or reads the next variable. It returned `cli_tool` before.
 - The limit of `wait_until` includes the time taken to read its variable.
 
+### craft-svg, vendor/usvg, vendor/simplecss: an element is matched only with the style rules it can match
+
+- The copy of usvg, the check of how deep a drawing nests, the count of the caller's own selectors and the geometry
+  reader in `paths` look rules up by class, id, attribute value or element name. They tried every rule on every element
+  before. Rules that ask for the same thing are still tried together, and a rule that asks for none of these is tried on
+  every element. What matches, what is drawn and what is refused stays the same.
+- The copy of usvg matches an element once, however many copies `use` elements make of it. Of the rules with one
+  selector it applies only the declarations that the others do not override.
+- The copy of simplecss has `StyleSheet::index` and `RuleIndex::candidates` for this, and its selectors are `Eq` and
+  `Hash`. An app that patches usvg and simplecss sets both entries to the same revision.
+- The `usvg` command line fails when `--stylesheet` or `--resources-dir` has no value. It went on without it before.
+
 ### craft-svg: the style limit of the options holds for the checks, and the caller's own selectors count
 
 - `tree::parse`, `parse_text`, `Preflight::parse` and both image resolvers check a drawing's style sheets against
@@ -116,6 +165,23 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - On Linux, `craft_dwg::LimitOptions::for_saving` and the `available` figure of `craft_platform::usage::sample` use it.
   Before, both were too high by the size of those pages. Where the limit of a cgroup gives less, `for_saving` still adds
   all the memory the process holds, because the usage of a cgroup counts those pages too.
+
+### craft-ui-contract: opt-in timing for control feedback, and drop marks a drag source paints itself
+
+- `RootEnv::control_motion` takes an optional `ControlMotion`: curves for gaining, losing and expanding a state
+  (`Transition`, a duration and the control points of a cubic Bézier) and a hover and press dwell. With it set and
+  motion at full, control feedback, switch thumbs, lamps, split-button halves, grouped buttons, popup fades and
+  disclosures follow those curves. Hover and press wait for their dwell only when starting from zero.
+  Reversing a fade starts immediately. Hover, press and focus change at once. Only the paint waits.
+  Pointer focus clears the keyboard ring immediately. Menu items and list box options stay immediate.
+  List items, tree items and table rows animate only when their scope sets `ListItemMotion::Control`.
+  Reduced or no motion skips the dwell and all profile transitions, including fades.
+  Without a profile nothing changes.
+- `ControlMotion::feedback` runs a part the app paints itself on the same clock.
+- With `CustomDropMark::for_payload::<P>()` in the env of the scope a drag starts in, the ghost layer leaves out its
+  outline and insertion lines for a primary payload of type `P` in the source window. Other windows keep the
+  standard outline. Region fills, tab tints and the payload preview remain visible.
+  `drag::mark`, hit testing, accessibility and the drop are unchanged.
 
 ### craft-mesh-ops: tiny UV triangles are covered, and tiny charts and far views are refused cleanly
 
@@ -279,7 +345,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `server_token` of `craft-automation` returns the error of a failed create, also when a file is at the path afterward. It
   reads the file there only when another process created it first.
 - An app's agent link does not remove a token file that another process made while its own create failed, also when that
-  file is still empty. The link then tries again a minute later.
+  file is still empty or can't be read yet. The link then tries again a minute later. A change of the settings ends that
+  wait, also one made while a start is under way: if that start fails, the next one follows at once.
 - New `craft_atomic::WriteOptions::write_new_no_follow` is `write_new` for a name where a symbolic link counts as an
   existing file.
 - New `craft_owner_only::remove_access_list_of` on macOS removes the list of an open file or folder.
@@ -309,7 +376,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
   it was not offered again.
 - `adopt_legacy_recovery` removes an empty file at the name of such a copy, whichever program made it, so that the copy
   can move. A file that changed less than a minute ago stays, because another program can be about to write to it. The
-  copy then waits for a later launch.
+  copy then waits for a later launch. A copy that another program gives the name during the removal stays too.
+- When another program writes a newer copy at the old name while `adopt_legacy_recovery` moves a recovery copy, and the
+  move fails, the copy that was moving gets a free key, such as `<key>-1`, and both are offered. Before, it was offered
+  only after the newer one was saved or discarded.
+- The parts of a recovery copy that is still set aside stay in the earlier folder together, also when a copy with another
+  extension has the same key.
+- `adopt_legacy_recovery` leaves a recovery copy in the earlier folder while the new folder has a copy of the same key
+  with another extension, which would hide it. It moves no copies while it can't list one of the two folders.
+- A recovery copy that a cut-short move left aside in the new folder is put back by a later launch, also when the
+  earlier folder is gone by then. It gets a free key when a copy with another extension has its key.
 - `RecoveryStore::leftovers` does not list an empty file without a readable sidecar.
 - New in `craft_owner_only` on macOS: `has_access_list`, `remove_access_list`, `restrict_to_owner_where_kept`,
   `open_new_file_without_list`, `replace_if_listed`, `create_private_dir_where_kept` and
@@ -338,7 +414,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   an existing folder that other users can read. So are the copies made when an earlier recovery folder is moved to
   another volume.
 - On a volume that keeps no access lists (FAT32, exFAT) these files and folders are ordinary ones, as before. On any
-  other volume, a file or folder that does not get its list is removed and the call fails.
+  other volume, a file or folder that does not get its list is removed and the call fails. An empty file that another
+  program opened meanwhile without sharing deletion can't be removed; it stays, and the error says so.
 - `craft_platform::owner_only` is now the crate `craft-owner-only`; its path in `craft-platform` is unchanged. New
   `open_new_private_file_where_kept`, `create_private_dir_where_kept` and `create_private_dir_all_where_kept` also work
   on a volume that keeps no access lists. Write a credential with the other functions, which fail there.
@@ -660,6 +737,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
   that ends the CLI's process tree then ends the app too. Under a Microsoft Store client the app runs in the client's
   container, where Windows keeps new files under `%APPDATA%` in the client's package.
 - `agents::launcher` itself is unchanged.
+
+### craft-cfb, craft-aaf: long embedded audio is copied in small parts without repeated work
+
+- `CompoundFile::copy_stream_range` followed the stream's sector chain from the start for every range, and
+  `aaf::preview::Preview::copy_pcm` uses it. A long recording copied in small parts took time that grew with the square
+  of its length. The followed part of each chain is now remembered.
+
+### craft-ui-contract: a disabled command leaves its key to an enabled command around it
+
+- A focused control that leaves a key to the commands around it, such as an arrow or Tab, asked only about the nearest
+  command. When that one was disabled, the control took the key, and an enabled command of a panel further out did not
+  run. `commands::binds_scoped` now passes over disabled commands, as the shortcuts themselves do.
+- In the first frame after the focus went into or out of a modeless dialog, a control leaves a key only to a command that
+  runs from there. Before, it went by the place the focus had before, and the press could do nothing.
 
 ### craft-aaf: OMF 2.0 files that other programs wrote open
 
@@ -2990,11 +3081,18 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - `DockAreaOutput::edit` reports a drag of the divider between two groups of a column, of a column's or flyout's edge, or
   between two accordion sections as one gesture: `Begin`, an `Update` per move and a `Commit`. It sent a `Set` in each
   pass of the drag, so a host that records an undo step per edit got many for one drag. The `Commit` holds the heights
-  the area saves at the release. A key that moves a divider is still one `Set`, or while a pointer button is held one
-  gesture that ends at the release.
+  the area saves at the release. A key that moves a divider is still one `Set`, also while a pointer button is held
+  elsewhere.
+- Escape during such a drag, or the window losing the focus, ends the gesture with a `Cancel` and gives the sizes back,
+  as for the divider of a split. It committed the size the drag had reached. `DockColumnOutput::canceled`,
+  `StackSectionsOutput::canceled` and `IconicColumnOutput::canceled` tell a host that shows these parts itself.
 - A host that takes only commits (`EditPolicy::OnCommit`) now takes such a drag at its release. When a dock action
   such as closing a panel runs during the drag, the gesture ends before that action, at the sizes the drag has reached,
-  while the button is still held.
+  while the button is still held. The drag of a split's divider and a resize of a floating window inside the main window
+  end before such an action too. The resize goes on as another gesture when the pointer moves again. A window that takes
+  the size of its content waits with a new size for the end of the gesture.
+- The divider of a split (`SplitArea`) follows the pointer when the host takes only the commit. It ran ahead of the
+  pointer, and the commit held a size past the release.
 - When a change of the host ends such a drag, these dividers set no size until the button is released.
 - The events of dividers and in-app window moves hold the values the binding's check gave, and a `Set` the check refuses
   is not reported. The check runs once on each of them. It ran again as the binding was written, and the events held the

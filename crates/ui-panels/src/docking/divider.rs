@@ -9,7 +9,9 @@ use crate::runtime::access::SubNode;
 use crate::runtime::env::EnvValue;
 use craft_behavior::dock::DockEdge;
 use craft_behavior::nav::{StepResult, ValueAxes, ValueSteps, step_value};
-use craft_behavior::{Axis, CursorIcon, Flow, HitLevel, HitPriority, HitShape, NavMove, PartKey, PointerButton, PressPhase, PressState, Sense};
+use craft_behavior::{
+    Axis, CancelReason, CursorIcon, Flow, HitLevel, HitPriority, HitShape, NavMove, PartKey, PointerButton, PressPhase, PressState, Sense,
+};
 use egui::{Pos2, Rect};
 
 /// The distance a rail's scroll bar clears the divider at its end edge, in points.
@@ -173,6 +175,23 @@ pub fn pointer<C: Component>(cx: &Cx<'_, C>, key: PartKey, index: u64, divider: 
 /// The coordinate the pointer drags the divider `key.at(index)` to this pass ([`drag_coord`]).
 pub fn pointer_coord<C: Component>(cx: &Cx<'_, C>, key: PartKey, index: u64, divider: &Divider) -> Option<f32> {
     drag_coord(cx.part(key.at(index)).press, cx.rect, cx.flow.is_rtl(), divider)
+}
+
+/// Whether the divider `key.at(index)` is under a drag at the end of this pass: from the pass the drag starts, also in
+/// passes without a move, to the one before its own release or cancel. A key's move of the divider is no drag.
+pub(super) fn dragged<C: Component>(cx: &Cx<'_, C>, key: PartKey, index: u64) -> bool {
+    let phase = cx.part(key.at(index)).press.phase;
+    phase.is_drag() && phase.start().is_some_and(|start| start.button != PointerButton::Secondary)
+}
+
+/// Why the drag of the divider `key.at(index)` ended in this pass without a release, so its sizes go back: Escape, the
+/// window losing the focus and the like. `None` for a press the host ended, as a native dialog does when it opens: that
+/// drag keeps the sizes it reached ([`CancelReason::document_moved`]).
+pub(super) fn canceled<C: Component>(cx: &Cx<'_, C>, key: PartKey, index: u64) -> Option<CancelReason> {
+    let press = cx.part(key.at(index)).press;
+    let PressPhase::Cancel { start, reason, .. } = press.phase else { return None };
+    let reason = CancelReason::from(reason);
+    (press.passed_slop() && start.button != PointerButton::Secondary && !reason.document_moved()).then_some(reason)
 }
 
 /// The coordinate along `divider`'s axis that the press of its part drags it to this pass, for a container `rect` that
