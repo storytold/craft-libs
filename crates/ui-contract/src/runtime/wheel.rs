@@ -773,6 +773,11 @@ impl State {
         self.shares.push((owner, share));
     }
 
+    /// The number of the gesture `id`'s last share of the pass belongs to, else of the last gesture opened.
+    fn serial_of(&self, id: Id) -> u64 {
+        self.serials.iter().find(|(owner, _)| *owner == id).map_or(self.serial, |(_, serial)| *serial)
+    }
+
     /// The notch `id` registered last pass, in points on each axis, else the default notch.
     fn notch(&self, id: Id) -> Vec2 {
         self.last.iter().find(|taker| taker.owner == id).map_or_else(
@@ -1296,9 +1301,10 @@ pub(crate) fn owned_gesture(ctx: &Context, id: Id) -> Option<u64> {
     })
 }
 
-/// The number of the last gesture opened.
-pub(crate) fn gesture_serial(ctx: &Context) -> u64 {
-    PerViewport::<State>::with(ctx, pass::current_viewport(ctx), |state| state.serial)
+/// The number of the gesture that `id`'s share of the pass belongs to: steps that waited keep that of their own gesture
+/// when another one opened since. Without a share, the number of the last gesture opened.
+pub(crate) fn share_gesture(ctx: &Context, id: Id) -> u64 {
+    PerViewport::<State>::with(ctx, pass::current_viewport(ctx), |state| state.serial_of(id))
 }
 
 /// The component's wheel share, left in place. Another viewport may route it or keep it through a discard.
@@ -1405,7 +1411,7 @@ pub(crate) fn carry(ctx: &Context, id: Id, wheel: Wheel) -> Wheel {
     let viewport = pass::current_viewport(ctx);
     let (out, waits) = PerViewport::<State>::with(ctx, viewport, |state| {
         let notch = state.notch(id);
-        let serial = state.serials.iter().find(|(owner, _)| *owner == id).map_or(state.serial, |(_, serial)| *serial);
+        let serial = state.serial_of(id);
         let mut kept = part_of(state.carries.remove(&id), Some(serial));
         let mut waits = false;
         let counted = state.counted.iter().position(|counted| counted.owner == id).map(|at| state.counted.remove(at));

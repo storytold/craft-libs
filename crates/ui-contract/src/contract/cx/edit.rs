@@ -44,11 +44,11 @@ impl CxCore<'_> {
     }
 
     /// Whether this pass's wheel share belongs to a blocked gesture: one whose edit target switched, or whose run an
-    /// Escape, a host change, an undo or a removal canceled. The block ends when the wheel service opens a new gesture.
+    /// Escape, a host change, an undo or a removal canceled. The block ends at a share of another gesture.
     pub(super) fn wheel_blocked(&mut self) -> bool {
         let id = sub(self.id, "wheel_blocked");
         let Some(blocked) = self.memory.recall::<WheelBlocked>(id).0 else { return false };
-        let same = blocked == crate::runtime::wheel::gesture_serial(&self.ctx);
+        let same = blocked == crate::runtime::wheel::share_gesture(&self.ctx, self.id);
         *self.memory.shown::<WheelBlocked>(id) = WheelBlocked(same.then_some(blocked));
         same
     }
@@ -610,7 +610,7 @@ impl<C: Component> Cx<'_, C> {
             let slot = self.gesture_slot();
             if slot.is_running() && !pressed {
                 slot.wheel = true;
-                let gesture = crate::runtime::wheel::gesture_serial(&self.core.ctx);
+                let gesture = crate::runtime::wheel::share_gesture(&self.core.ctx, self.core.id);
                 *self.core.memory.shown::<WheelRunGesture>(sub(self.core.id, "wheel_run_gesture")) = WheelRunGesture(Some(gesture));
             }
         }

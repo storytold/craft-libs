@@ -1502,6 +1502,57 @@ fn a_host_change_during_a_wheel_run_stands_until_the_next_wheel_gesture() {
     }
 }
 
+/// Swipes that end in one pass leave a value control steps for the passes after it. When the host changes the value
+/// before they run, they change nothing, also when the wheel has turned over another control by then.
+#[trial]
+fn steps_that_wait_when_the_host_changes_the_value_change_nothing_after_a_wheel_elsewhere() {
+    use craft_behavior::GESTURE_GAP;
+    use craft_ui::contract::Entry;
+    use craft_ui::pickers::Select;
+    use craft_ui::runtime::env::{WheelScope, with_env};
+    use egui::{Event, MouseWheelSource, MouseWheelUnit, TouchPhase};
+
+    const HOST: u8 = 45;
+    let pick = Rc::new(RefCell::new(50_u8));
+    let slide = Rc::new(Slide::new(START));
+    let (picked, showing) = (pick.clone(), slide.clone());
+    let above = FIELD.translate(Vec2::new(0.0, 60.0));
+    let entries: Vec<Entry<u8>> = (40..=60).map(|n| Entry::new(n, format!("{n} pt"))).collect();
+    let mut fixture = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |set| set.wheel = Some(WheelScope::Free),
+            |ui| {
+                Select::new("Size", Bind::bound(&mut *picked.borrow_mut()), &entries).show_at(ui, above);
+                showing.show(ui);
+            },
+        );
+    });
+    fixture.settle();
+    fixture.frame(vec![pointer::moved(above.center())]);
+    let turn = |lines: f32, phase: TouchPhase| Event::MouseWheel {
+        unit: MouseWheelUnit::Line,
+        delta: Vec2::new(0.0, lines),
+        phase,
+        modifiers: Modifiers::NONE,
+        source: MouseWheelSource::Wheel,
+    };
+    let swipes = [-1.0, 1.0, -1.0].into_iter().flat_map(|lines| [turn(lines, TouchPhase::Move), turn(0.0, TouchPhase::End)]);
+    fixture.frame(swipes.collect());
+    assert_eq!(*pick.borrow(), 51, "the first swipe steps the pick, before the one that turns back");
+    *pick.borrow_mut() = HOST;
+    fixture.advance(GESTURE_GAP * 2.0);
+    fixture.frame(vec![pointer::moved(FIELD.center()), pointer::wheel_lines(1.0)]);
+    assert!(slide.value() > START, "the wheel steps the slider");
+    assert_eq!(*pick.borrow(), HOST, "a swipe that waited changes nothing in the pass of the host's change");
+    fixture.idle(3);
+    assert_eq!(*pick.borrow(), HOST, "nor does the one after it");
+    fixture.advance(GESTURE_GAP * 2.0).idle(1);
+    fixture.frame(vec![pointer::moved(above.center())]);
+    fixture.frame(vec![pointer::wheel_lines(-1.0)]);
+    assert_eq!(*pick.borrow(), HOST + 1, "the next gesture steps the pick");
+}
+
 /// A wheel notch down over a free select steps to the next entry, a notch up to the previous one, as over a combo box
 /// and a tab strip.
 #[trial]
