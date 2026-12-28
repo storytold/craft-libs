@@ -186,10 +186,11 @@ impl<'a> FontBox<'a> {
         let id = ui.scope_id().with("craft_font_box").with(ui.next_auto_id());
         let enabled = self.enabled;
         let hint = if enabled { None } else { self.hint };
-        if !enabled || !ui.is_enabled() {
-            // Becoming disabled — on its own or with its parent `Ui` — abandons whatever was being
-            // typed: egui takes focus from a disabled field, and neither that nor the next frame may
-            // commit the abandoned text.
+        // Becoming disabled — on its own or with its parent `Ui` — abandons whatever was being
+        // typed: egui takes focus from a disabled field, and neither that nor the next frame may
+        // commit the abandoned text. A sizing pass (an `Area`'s invisible first frame) is not the
+        // control being disabled: its pending edit has to survive until the content is shown.
+        if !enabled || (!ui.is_enabled() && !ui.is_sizing_pass()) {
             ui.data_mut(|d| {
                 for field in ["family", "size"] {
                     d.remove::<String>(id.with(field).with("buf"));
@@ -354,7 +355,7 @@ fn field(
     let hovered = edit.hovered() || chev.hovered();
 
     let painter = ui.painter();
-    let stroke = if edit.has_focus() || open {
+    let stroke = if edit.has_focus() || chev.has_focus() || open {
         Stroke::new(1.5, style.focus)
     } else if hovered {
         Stroke::new(1.0, style.border_hover)
@@ -458,6 +459,9 @@ fn glyph_button(ui: &mut Ui, style: &FontBoxStyle, glyph: Glyph, label: &str) ->
     let painter = ui.painter();
     if response.hovered() {
         painter.rect_filled(rect, CornerRadius::same(style.radius), style.hover);
+    }
+    if response.has_focus() {
+        painter.rect_stroke(rect, CornerRadius::same(style.radius), Stroke::new(1.5, style.focus), StrokeKind::Inside);
     }
     let (size, mark) = match glyph {
         Glyph::Grow => (15.0, 1.0),

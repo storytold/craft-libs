@@ -392,7 +392,8 @@ impl<'a> RibbonGroup<'a> {
         // The drop-down sits above the card and holds the group as designed. Its width is capped at
         // the window, so the group's controls wrap onto further rows, and one wider than the window
         // scrolls: the popup never draws past the screen's edge, nor shrinks a group that fits.
-        let max_width = (ui.ctx().content_rect().width() - 16.0).max(80.0);
+        let margin = egui::Frame::popup(ui.style()).total_margin().sum();
+        let max_width = (ui.ctx().content_rect().width() - 16.0 - margin.x).max(0.0);
         egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::IgnoreClicks).show(|ui| {
             ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
             ui.set_max_width(max_width);
@@ -400,18 +401,29 @@ impl<'a> RibbonGroup<'a> {
             // the pop-up's own frame come off the height the window leaves, and no minimum may push
             // the pop-up past that.
             let footer = if captions { s.label_band } else { 0.0 };
-            let frame = egui::Frame::popup(ui.style()).total_margin().sum().y;
+            let frame = margin.y;
             // The footer is the next item in this vertical layout, so the item spacing between it
             // and the scroll area comes off the height as well.
             let gap = if captions { ui.spacing().item_spacing.y } else { 0.0 };
             let viewport = (ui.ctx().content_rect().height() - frame - footer - gap).max(0.0);
             let content = egui::ScrollArea::both()
                 .max_width(max_width)
+                // Narrower than egui's 64-point floor, so a narrow window can scroll to the
+                // content's trailing edge instead of stopping short of it.
+                .min_scrolled_width(0.0)
                 .max_height(viewport)
                 .show(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
-                        add(ui)
+                        ui.scope_builder(
+                            // The same explicit scope as the rows path: a control inside the group
+                            // keeps its identity when the group folds in or out of the row.
+                            egui::UiBuilder::new().scope_id(group_id.with("content")).layout(*ui.layout()),
+                            |ui| {
+                                ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
+                                add(ui)
+                            },
+                        )
+                        .inner
                     })
                     .inner
                 })

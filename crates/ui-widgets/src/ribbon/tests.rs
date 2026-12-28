@@ -1,5 +1,7 @@
 use super::*;
 
+use crate::font_box::{FontBox, FontBoxLabels, FontBoxStyle};
+
 fn frame(ctx: &egui::Context, frame: RibbonFrame, captions: bool) -> (Rect, Vec<Rect>) {
     let style = RibbonStyle::from_visuals(&egui::Visuals::light());
     let mut outer = Rect::NOTHING;
@@ -378,6 +380,134 @@ fn a_narrow_card_folds_the_groups_that_do_not_fit() {
     assert!(seen[2].1 < 200.0, "{seen:?}");
     let drawn: f32 = seen.iter().map(|(_, width)| *width).sum();
     assert!(drawn <= outer.width(), "{drawn} in {}", outer.width());
+}
+
+fn click(pos: egui::Pos2, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }
+}
+
+/// A folded group's popup fits a window narrower than its content: it has no fixed minimum width,
+/// reserves its frame out of the window, and its scroll viewport has no 64-point floor, so a wide
+/// group can still scroll to its trailing edge.
+#[test]
+fn a_folded_popup_fits_a_narrow_window_and_scrolls_wide_content() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let style = RibbonStyle::from_visuals(&egui::Visuals::light());
+    let group_id = egui::Id::unique("narrow_folded_group");
+    let popup_id = group_id.with("folded").with("popup");
+    let window = Rect::from_min_size(egui::Pos2::ZERO, vec2(60.0, 200.0));
+    let frame = |events: Vec<egui::Event>| {
+        let input = egui::RawInput { screen_rect: Some(window), events, ..Default::default() };
+        let mut full = ctx.run_ui(input, |ui| {
+            RibbonGroup::new("Font", &style).show_folded(
+                ui,
+                |ui| {
+                    ui.allocate_exact_size(vec2(300.0, 20.0), Sense::hover());
+                },
+                group_id,
+            );
+        });
+        full.textures_delta.clear();
+        full
+    };
+    frame(vec![]);
+    let full = frame(vec![]);
+    let button = full
+        .platform_output
+        .accesskit_update
+        .as_ref()
+        .and_then(|u| {
+            u.nodes.iter().find(|(_, n)| n.label() == Some("Font") && n.role() == egui::accesskit::Role::Button).and_then(|(_, n)| n.bounds())
+        })
+        .expect("the folded button");
+    let pos = egui::pos2(((button.x0 + button.x1) / 2.0) as f32, ((button.y0 + button.y1) / 2.0) as f32);
+    frame(vec![egui::Event::PointerMoved(pos), click(pos, true)]);
+    frame(vec![click(pos, false)]);
+    let mut widest = 0.0_f32;
+    for _ in 0..4 {
+        frame(vec![]);
+        if let Some(rect) = ctx.memory(|m| m.area_rect(popup_id)) {
+            widest = widest.max(rect.width());
+        }
+    }
+    assert!(widest > 0.0, "the folded popup is open");
+    assert!(widest <= window.width() - 16.0 + 0.5, "the popup keeps the window's 16-point margin: {widest}");
+}
+
+/// Folding a group into its popup keeps the content's id scope: a FontBox with an uncommitted
+/// size edit shows that pending text in the popup, not the bound size.
+#[test]
+fn a_folded_popup_keeps_the_groups_content_ids() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let style = RibbonStyle::from_visuals(&egui::Visuals::light());
+    let font_style = FontBoxStyle::from_visuals(&egui::Visuals::light());
+    let group_id = egui::Id::unique("folded_content_id");
+    let families = vec!["Inter".to_string()];
+    let labels = FontBoxLabels { font: "Font", size: "Size", grow: "Grow", shrink: "Shrink", clear: "Clear" };
+    let (mut family, mut size) = ("Inter".to_string(), Some(11.0));
+    let mut frame = |events: Vec<egui::Event>, rows: bool| {
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(500.0, 200.0))), events, ..Default::default() };
+        let mut full = ctx.run_ui(input, |ui| {
+            let group = RibbonGroup::new("Font", &style);
+            let add = |ui: &mut egui::Ui| {
+                FontBox::new(&mut family, &mut size, &families, &font_style, labels).show(ui);
+            };
+            if rows {
+                group.show_rows(ui, add, Level::Natural, group_id);
+            } else {
+                group.show_folded(ui, add, group_id);
+            }
+        });
+        full.textures_delta.clear();
+        full
+    };
+    let centre = |full: &egui::FullOutput, label: &str, role: egui::accesskit::Role| {
+        let b = full
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .and_then(|u| u.nodes.iter().find(|(_, n)| n.label() == Some(label) && n.role() == role).and_then(|(_, n)| n.bounds()))
+            .expect("the node has bounds");
+        egui::pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32)
+    };
+    let has_value = |full: &egui::FullOutput, value: &str| {
+        full.platform_output.accesskit_update.as_ref().is_some_and(|u| u.nodes.iter().any(|(_, n)| n.value() == Some(value)))
+    };
+    // Open and close the folded popup once: its first open is egui's invisible sizing pass, which
+    // disables the content. With its area remembered, the next open draws the content live.
+    let full = frame(vec![], false);
+    let button = centre(&full, "Font", egui::accesskit::Role::Button);
+    frame(vec![egui::Event::PointerMoved(button), click(button, true)], false);
+    frame(vec![click(button, false)], false);
+    for _ in 0..2 {
+        frame(vec![], false);
+    }
+    frame(vec![egui::Event::PointerMoved(button), click(button, true)], false);
+    frame(vec![click(button, false)], false);
+    // Type a pending size into the group's rows.
+    frame(vec![], true);
+    let full = frame(vec![], true);
+    let chevron = centre(&full, "Size", egui::accesskit::Role::ComboBox);
+    let field = egui::pos2(chevron.x - 20.0, chevron.y);
+    frame(vec![egui::Event::PointerMoved(field), click(field, true)], true);
+    frame(vec![click(field, false)], true);
+    frame(vec![egui::Event::Text("4".into())], true);
+    let full = frame(vec![], true);
+    assert!(has_value(&full, "114"), "the rows show the pending size");
+    // Fold the group and open its popup: the FontBox keeps its pending buffer through its id.
+    frame(vec![], false);
+    let full = frame(vec![], false);
+    let button = centre(&full, "Font", egui::accesskit::Role::Button);
+    frame(vec![egui::Event::PointerMoved(button), click(button, true)], false);
+    frame(vec![click(button, false)], false);
+    let mut pending_in_popup = false;
+    for _ in 0..4 {
+        let full = frame(vec![], false);
+        pending_in_popup |= has_value(&full, "114");
+    }
+    assert!(pending_in_popup, "the popup's FontBox shows the pending size 114, not the bound 11");
 }
 
 #[test]

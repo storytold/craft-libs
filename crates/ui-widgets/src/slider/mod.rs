@@ -417,20 +417,22 @@ impl<'a> Slider<'a> {
             let typed_suffix = suffix.trim().to_string();
             let range = self.range.clone();
             let mut v = *self.value;
-            let field = ui.add_sized(
-                vec2(field_width, HEIGHT),
-                egui::DragValue::new(&mut v)
-                    .range(range)
-                    // Typing a long number must not widen the fixed-size field: the text scrolls
-                    // inside it instead of moving the controls beside it.
-                    .clip_text(true)
-                    // A value outside the range is shown as it is until the user edits it: adding
-                    // the field must not clamp an untouched value.
-                    .clamp_existing_to_range(false)
-                    .speed(0.0)
-                    .custom_formatter(move |v, _| format!("{v:.decimals$}{suffix_owned}"))
-                    .custom_parser(move |t| parse_typed(t, &typed_suffix)),
-            );
+            let field = ui
+                .add_sized(
+                    vec2(field_width, HEIGHT),
+                    egui::DragValue::new(&mut v)
+                        .range(range)
+                        // Typing a long number must not widen the fixed-size field: the text scrolls
+                        // inside it instead of moving the controls beside it.
+                        .clip_text(true)
+                        // A value outside the range is shown as it is until the user edits it: adding
+                        // the field must not clamp an untouched value.
+                        .clamp_existing_to_range(false)
+                        .speed(0.0)
+                        .custom_formatter(move |v, _| format!("{v:.decimals$}{suffix_owned}"))
+                        .custom_parser(move |t| parse_typed(t, &typed_suffix)),
+                )
+                .accessible_name(self.label);
             // A typed value that snaps back to the current one (100.4 with a step of 1) is no
             // change: the field stays in the response (its rect and interaction) but its own
             // changed flag is not passed on.

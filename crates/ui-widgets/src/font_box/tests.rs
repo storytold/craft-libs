@@ -231,6 +231,71 @@ fn escape_closes_the_list_and_returns_focus_to_the_opener() {
     assert!(!listed(&full, "Georgia"), "no other list is open");
 }
 
+/// Keyboard focus rings the field when the chevron has focus, and rings a glyph button when the
+/// keyboard lands on it: the focused control is visible before Enter is pressed.
+#[test]
+fn keyboard_focus_rings_the_chevron_field_and_glyph_buttons() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let style = FontBoxStyle::from_visuals(&egui::Visuals::light());
+    let families = vec!["Inter".to_string()];
+    let labels =
+        FontBoxLabels { font: "Font", size: "Font Size", grow: "Increase Font Size", shrink: "Decrease Font Size", clear: "Clear Formatting" };
+    let (mut family, mut size) = ("Inter".to_string(), Some(11.0));
+    let mut frame = |events: Vec<egui::Event>| {
+        let input =
+            egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(500.0, 400.0))), events, ..Default::default() };
+        let mut out = FontBoxResponse::default();
+        let mut full = ctx.run_ui(input, |ui| out = FontBox::new(&mut family, &mut size, &families, &style, labels).clear(true).show(ui));
+        full.textures_delta.clear();
+        (out, full)
+    };
+    let focus_strokes = |full: &egui::FullOutput| {
+        full.shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::Shape::Rect(r) if r.stroke.width == 1.5 && r.stroke.color == style.focus => Some(r.rect),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let node = |full: &egui::FullOutput, label: &str, role: egui::accesskit::Role| {
+        full.platform_output
+            .accesskit_update
+            .as_ref()
+            .and_then(|u| u.nodes.iter().find(|(_, n)| n.label() == Some(label) && n.role() == role).map(|(id, n)| (*id, n.bounds())))
+    };
+    let (_, full) = frame(vec![]);
+    let (chevron, _) = node(&full, "Font Size", egui::accesskit::Role::ComboBox).expect("the size chevron");
+    let (grow, grow_bounds) = node(&full, "Increase Font Size", egui::accesskit::Role::Button).expect("the grow button");
+    let grow_bounds = grow_bounds.expect("the grow button has bounds");
+    let tab = egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+    let mut chevron_focused = false;
+    for _ in 0..8 {
+        frame(vec![tab.clone()]);
+        let (_, full) = frame(vec![]);
+        if ctx.memory(|m| m.focused()).is_some_and(|id| id.accesskit_id() == chevron) {
+            assert!(!focus_strokes(&full).is_empty(), "the field shows the focus while its chevron has it");
+            chevron_focused = true;
+            break;
+        }
+    }
+    assert!(chevron_focused, "Tab reaches the size chevron");
+    let mut grow_focused = false;
+    for _ in 0..4 {
+        frame(vec![tab.clone()]);
+        let (_, full) = frame(vec![]);
+        if ctx.memory(|m| m.focused()).is_some_and(|id| id.accesskit_id() == grow) {
+            let ring = focus_strokes(&full).into_iter().next().expect("the focused glyph button shows a ring");
+            let center = egui::pos2(((grow_bounds.x0 + grow_bounds.x1) / 2.0) as f32, ((grow_bounds.y0 + grow_bounds.y1) / 2.0) as f32);
+            assert!((ring.center().x - center.x).abs() < 1.0 && (ring.center().y - center.y).abs() < 1.0, "the ring is on the grow button: {ring:?}");
+            grow_focused = true;
+            break;
+        }
+    }
+    assert!(grow_focused, "Tab reaches the grow button");
+}
+
 #[test]
 fn a_mixed_selection_shows_blank_fields_and_changes_nothing_by_itself() {
     let ctx = egui::Context::default();

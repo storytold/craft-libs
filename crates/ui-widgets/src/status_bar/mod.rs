@@ -6,7 +6,7 @@
 //!
 //! design: allow[api/non-exhaustive, contract/access, contract/allocate, contract/entry, contract/layers, literal-size/corner-radius, literal-size/stroke, literal-size/vec2, style-mutation, test/cfg-test, test/literal-size, tooltip/stock](StatusBar is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated)
 
-use egui::{Align, Align2, Color32, CornerRadius, FontId, Layout, Rect, Response, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use egui::{Align, Align2, Color32, CornerRadius, FontId, Layout, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 
 /// Colours and metrics; [`StatusBarStyle::from_visuals`] derives them from egui's visuals.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -60,7 +60,8 @@ impl<'a> StatusBar<'a> {
     }
 
     /// Draws the bar across the available width: `left` lays out left to right from the start,
-    /// `right` right to left from the end (so its last item sits at the edge).
+    /// `right` right to left from the end (so its first item sits at the edge, and later items to
+    /// its left).
     pub fn show(self, ui: &mut Ui, left: impl FnOnce(&mut Ui), right: impl FnOnce(&mut Ui)) -> Response {
         let s = self.style;
         let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), s.height), Sense::hover());
@@ -99,16 +100,26 @@ fn focus_ring(ui: &Ui, response: &Response, rect: Rect) {
     }
 }
 
+/// A status-bar control's allocation: it takes clicks and keyboard focus only while some of it is
+/// inside the bar's clip. A control clipped past the bar's edge cannot be seen, so it must not
+/// keep focus or take Enter behind that edge.
+fn control(ui: &mut Ui, size: Vec2) -> (Rect, Response, bool) {
+    let (id, rect) = ui.allocate_space(size);
+    let visible = ui.clip_rect().intersect(rect).is_positive();
+    let response = ui.interact(rect, id, if visible { Sense::click() } else { Sense::hover() });
+    (rect, response, visible)
+}
+
 /// Context text that may be clickable (Word's word count opens Word Count).
 pub fn item(ui: &mut Ui, style: &StatusBarStyle, text: &str) -> Response {
     let galley = ui.fonts_mut(|f| f.layout_no_wrap(text.to_string(), FontId::proportional(style.font), style.text));
-    let (rect, response) = ui.allocate_exact_size(vec2(galley.size().x + 8.0, style.height - 6.0), Sense::click());
+    let (rect, response, visible) = control(ui, vec2(galley.size().x + 8.0, style.height - 6.0));
     if response.hovered() {
         ui.painter().rect_filled(rect, CornerRadius::same(3), style.hover);
     }
     focus_ring(ui, &response, rect);
     ui.painter().galley(pos2(rect.left() + 4.0, rect.center().y - galley.size().y / 2.0), galley, style.text);
-    let (text, enabled) = (text.to_string(), ui.is_enabled());
+    let (text, enabled) = (text.to_string(), ui.is_enabled() && visible);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &text));
     response
 }
@@ -116,7 +127,7 @@ pub fn item(ui: &mut Ui, style: &StatusBarStyle, text: &str) -> Response {
 /// A view switch (Print Layout, Normal, Slide Sorter…): a 22×20 icon button, filled when
 /// `selected`. `paint` draws the icon in the given colour.
 pub fn view_button(ui: &mut Ui, style: &StatusBarStyle, selected: bool, label: &str, paint: impl FnOnce(&egui::Painter, Rect, Color32)) -> Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(24.0, style.height - 6.0), Sense::click());
+    let (rect, response, visible) = control(ui, vec2(24.0, style.height - 6.0));
     if selected {
         ui.painter().rect(rect, CornerRadius::same(3), style.selected, Stroke::NONE, StrokeKind::Inside);
     } else if response.hovered() {
@@ -125,7 +136,7 @@ pub fn view_button(ui: &mut Ui, style: &StatusBarStyle, selected: bool, label: &
     // Independent of `selected`: a selected, focused view still shows the keyboard focus.
     focus_ring(ui, &response, rect);
     paint(ui.painter(), Rect::from_center_size(rect.center(), vec2(14.0, 14.0)), style.icon);
-    let (label, enabled) = (label.to_string(), ui.is_enabled());
+    let (label, enabled) = (label.to_string(), ui.is_enabled() && visible);
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, enabled, selected, &label));
     response.on_hover_text(label)
 }
@@ -133,14 +144,14 @@ pub fn view_button(ui: &mut Ui, style: &StatusBarStyle, selected: bool, label: &
 /// A text label with an icon at its left (Notes, Comments, Focus).
 pub fn text_button(ui: &mut Ui, style: &StatusBarStyle, label: &str, paint: impl FnOnce(&egui::Painter, Rect, Color32)) -> Response {
     let w = ui.fonts_mut(|f| f.layout_no_wrap(label.to_string(), FontId::proportional(style.font), style.text).size().x);
-    let (rect, response) = ui.allocate_exact_size(vec2(w + 26.0, style.height - 6.0), Sense::click());
+    let (rect, response, visible) = control(ui, vec2(w + 26.0, style.height - 6.0));
     if response.hovered() {
         ui.painter().rect_filled(rect, CornerRadius::same(3), style.hover);
     }
     focus_ring(ui, &response, rect);
     paint(ui.painter(), Rect::from_center_size(pos2(rect.left() + 11.0, rect.center().y), vec2(13.0, 13.0)), style.icon);
     ui.painter().text(pos2(rect.left() + 21.0, rect.center().y), Align2::LEFT_CENTER, label, FontId::proportional(style.font), style.text);
-    let (label, enabled) = (label.to_string(), ui.is_enabled());
+    let (label, enabled) = (label.to_string(), ui.is_enabled() && visible);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &label));
     response
 }
@@ -168,6 +179,59 @@ mod tests {
         full.textures_delta.clear();
         let r = left_rect.expect("the left zone is laid out");
         assert!(r.width() >= 0.0 && r.height() >= 0.0, "{r:?}");
+    }
+
+    /// A right-hand control clipped completely past the bar's edge drops keyboard focus and cannot
+    /// take Enter behind the bar's edge; a visible control beside it still takes both.
+    #[test]
+    fn a_clipped_right_button_cannot_keep_focus_or_take_enter() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let style = StatusBarStyle::from_visuals(&egui::Visuals::light());
+        let frame = |width: f32, events: Vec<egui::Event>| {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 40.0))), events, ..Default::default() };
+            let mut clicked = [false; 3];
+            let mut ids = Vec::new();
+            let mut full = ctx.run_ui(input, |ui| {
+                StatusBar::new(&style).show(
+                    ui,
+                    |_| {},
+                    |ui| {
+                        for (i, label) in ["First", "Second", "Third"].into_iter().enumerate() {
+                            let response = view_button(ui, &style, false, label, |_, _, _| {});
+                            clicked[i] |= response.clicked();
+                            ids.push(response.id);
+                        }
+                    },
+                );
+            });
+            full.textures_delta.clear();
+            (clicked, ids)
+        };
+        let key = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+        let (_, ids) = frame(300.0, vec![]);
+        let third = ids[2];
+        let mut reached = false;
+        for _ in 0..6 {
+            frame(300.0, vec![key(egui::Key::Tab)]);
+            frame(300.0, vec![]);
+            if ctx.memory(|m| m.focused()) == Some(third) {
+                reached = true;
+                break;
+            }
+        }
+        assert!(reached, "Tab reaches the third view button while the bar is wide");
+        // Narrow the bar until the third button is completely outside its clip.
+        frame(60.0, vec![]);
+        assert_ne!(ctx.memory(|m| m.focused()), Some(third), "the clipped button drops keyboard focus");
+        let (clicked, _) = frame(60.0, vec![key(egui::Key::Enter)]);
+        assert!(clicked.iter().all(|c| !*c), "the clipped button cannot take Enter: {clicked:?}");
+        // The first button is still visible and keeps keyboard focus and activation.
+        frame(60.0, vec![key(egui::Key::Tab)]);
+        frame(60.0, vec![]);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(ids[0]), "Tab reaches the visible button");
+        let (clicked, _) = frame(60.0, vec![key(egui::Key::Enter)]);
+        assert!(clicked[0], "the visible button still takes Enter: {clicked:?}");
     }
 
     /// A left zone with no room left by the right-hand controls is disabled, so a control in it

@@ -253,6 +253,17 @@ fn assistive_technology_sees_a_labelled_slider() {
     assert_eq!((node.min_numeric_value(), node.max_numeric_value()), (Some(10.0), Some(400.0)), "the range too");
 }
 
+/// The editable value field is its own SpinButton node and carries the slider's accessible name.
+#[test]
+fn the_value_field_is_named_like_the_slider() {
+    let mut t = SliderTest::new(100.0);
+    t.field = true;
+    let (_, out) = t.frame(vec![]);
+    let update = out.platform_output.accesskit_update.expect("accesskit is on");
+    let field = update.nodes.iter().map(|(_, n)| n).find(|n| n.role() == egui::accesskit::Role::SpinButton).expect("the editable field");
+    assert_eq!(field.label(), Some("Zoom"));
+}
+
 #[test]
 fn assistive_technology_reads_the_zoom_bar_in_percent() {
     let ctx = Context::default();
