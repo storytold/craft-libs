@@ -21,6 +21,28 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `craft-psd`: `PlaneLayout::total_bytes`, plane, channel and filter-effect encoders and decoders, `predict`, `unpredict` and
   `layer_f32` reject sample depths other than 1, 8, 16 and 32, even for empty planes.
 
+### craft-metafile: CGM figures outline only their visible edges
+
+- `parse_cgm` no longer outlines the edges that a polygon set in a figure flags as hidden. Its visible edges take the
+  edge attributes in effect at the polygon set.
+- The straight line over a gap between two lines of a figure, and the one that closes a region, only bound the fill.
+  They are outlined after CONNECTING EDGE, which used to be counted in `skipped_records`.
+- A figure whose boundary is not outlined all round in one style is now several items: its fill, then its edges.
+- The lines of a disjoint polyline in a figure bound one region together. Each used to be a region of its own.
+
+### craft-mesh-ops: narrow UV overlaps count, overlapping charts split into fewer pieces, `try_weld_ids`
+
+- `UvGBuffer::overlaps` counts a texel whose center lies on the edges or corners of two triangles that overlap there by
+  any width. An overlap narrower than 1e-7 radians was taken for a touch, and so was one between two corners whose edges
+  round to neighboring angles. `shared_surfaces` was true for these texels when the triangles do not share the edge or
+  corner, and is now true for all of them.
+- `unwrap::auto_unwrap` cuts a chart whose layers overlap into fewer charts when the faces of the layers are listed in
+  turn. It cut both layers into single faces.
+- When a chart's overlap search runs out of work, the parts that it already checked stay whole. Each of their faces became
+  a chart of its own.
+- `unwrap::try_weld_ids` returns `GeomError::OutOfMemory` when the memory cannot be reserved, and `auto_unwrap` uses it.
+  `unwrap::weld_ids` is deprecated and keeps its result.
+
 ### craft-platform: a Wayland compositor that never answers no longer blocks a Copy or Paste
 
 - On Linux and the BSDs, `SystemClipboard` waits up to 2 s for the compositor's answer about the data-control
@@ -143,6 +165,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   16 MiB of embedded audio, so only audio that overlaps in part can be left out, with a warning. When the event slots of
   an AAF master mob have no edit rate, the markers are read again for each edit rate of its other slots. These further
   lists may take 16 MiB, and sources past that have no markers, with a warning.
+
+### craft-aaf: OMF sound imports with its own channels, and files with many sources are written with less work
+
+- `omf::read` no longer takes a stereo file as mono because its file mob also has a timecode slot. Only sound slots count.
+- `omf::read` takes the channel of a source from the physical track of its slot, and from the track ID only when the slot
+  has none. Before, two channels on track IDs 10 and 20 both became the last channel. `aaf::read` already did both.
+- `aaf::write` and `omf::write` no longer search all media items for each source, and `aaf::write` no longer searches all
+  files of the media item and all slots of the file. The written files stay the same.
 
 ### craft-aaf: long edits of files with many slots or shared markers take less work
 
@@ -385,6 +415,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   content fits its room. An inner body with content to scroll keeps the keys, also at its ends, and a layer's body never
   passes them on. A body that scrolls vertically counts its height, and one that scrolls only horizontally its width.
 
+### craft-ui-contract, craft-ui-patterns: the newest of a scroll reset and a reveal places the body
+
+- `reset_scroll` drops every request to scroll the body that was made before it: also one on its way through a scrolling
+  body inside, a component's own `reveal`, and focus asked for in an earlier pass, which still moves the focus. A request
+  made after the reset scrolls the body.
+- In a Preferences window with `descriptions`, Tab goes from a row to its description when the line cuts it. Page Up,
+  Page Down, Home and End scroll it, and the line keeps the text while it has the focus.
+
 ### craft-ui-contract: a rename that goes on after Shift+Enter reports its begin
 
 - After a Shift+Enter commit the rename field stays open. The next change of the name now reports
@@ -477,6 +515,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `use` elements copy included. The default is 1,000,000, the number that was fixed before. An app that opens larger
   drawings sets a higher number after it has checked the size of the drawing and the free memory.
 - Code that names every field of `usvg::Options` adds `..Default::default()`.
+
+### craft-pathops: `try_normalize_in_parts` resolves a path past the limit on overlapping segments
+
+- `try_normalize_in_parts` takes what `try_normalize` takes. A non-zero path that `try_normalize` refuses with
+  `TooComplex`, such as 1,000 copies of one shape, is united a few contours at a time, when those sweeps together stay
+  within the limit, and so do the pairs of a curve of the result and a curve of the path whose bounds overlap.
+  `try_normalize` still refuses such a path.
 
 ### craft-ui: an app sets the look of the rules in a bar and a tool rail
 
