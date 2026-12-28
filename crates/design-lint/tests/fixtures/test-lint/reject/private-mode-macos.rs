@@ -173,3 +173,20 @@ impl Store {
 fn leaves_the_list(store: &Store, path: &Path) -> io::Result<bool> {
     Ok(store.is_private(&fs::metadata(path)?))
 }
+
+#[cfg(target_os = "macos")]
+fn has_a_caller_by_another_name(meta: &Metadata) -> bool {
+    meta.mode() & 0o077 == 0
+}
+
+#[cfg(target_os = "macos")]
+fn removes_the_list_before_the_check(path: &Path) -> io::Result<bool> {
+    owner_only::remove_access_list(path)?;
+    Ok(has_a_caller_by_another_name(&fs::metadata(path)?))
+}
+
+#[cfg(target_os = "macos")]
+fn checks_by_another_name(path: &Path) -> io::Result<bool> {
+    use self::has_a_caller_by_another_name as is_private;
+    Ok(is_private(&fs::metadata(path)?))
+}

@@ -377,7 +377,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   with another extension, which would hide it. It moves no copies while it can't list one of the two folders.
 - A recovery copy that a cut-short move left aside in the new folder is put back by a later launch, also when the
   earlier folder is gone by then. It gets a free key when a copy with another extension has its key.
-- A recovery copy that has moved, but whose name in the move could not be removed, is not offered a second time.
+- A recovery copy that has moved, but whose name in the move could not be removed, is not offered a second time. Neither
+  is one that was copied to another volume by a move that was cut short, and its sidecar follows it. The name stays when
+  the store would not offer the copy under its new one.
+- The sidecar of a copy that was set aside gets its name back before the copy does, so the copy keeps its key beside one
+  with another extension. A sidecar without its copy waits in the earlier folder while the new one has only another copy
+  or an empty file of the same key.
 - When the earlier folder was set aside with such a copy in it and another program made the folder again, the next launch
   offers the copy. It waits while a file in the new folder has its key.
 - `RecoveryStore::leftovers` does not list an empty file without a readable sidecar.
@@ -433,7 +438,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `create_private_dir*_where_kept` covers new folders. `remove_access_list*` and
   `restrict_to_owner_where_kept` cover new folders and existing files or folders.
 - A comparison such as `meta.mode() & 0o077 == 0` also needs an existing-file helper on macOS. `has_access_list`
-  counts too. All callers in the file can supply the check for a function with no `pub`, other than a method.
+  counts too. All callers in the file can supply the check for a function with no `pub`, other than a method or one
+  that an import gives another name.
   The marker `// file/private-mode: allow(<reason>)` covers these findings.
 
 ### craft-design-lint: `file/private-mode` reports files that are private on Unix only
@@ -444,6 +450,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - It also reads the values of associated constants. A module `owner_only` counts only as the one of `craft_platform`, or
   as one named from `crate`, `self` or `super`. An app that exports it from a module of its own imports it from
   `craft_platform` in the files that use it, or marks the finding.
+- When a call can also mean a method that is there for some arguments of its type only, that method has to give an
+  access list too.
 
 ### craft-pdf: a damaged encrypted PDF opens when its catalog is in an object stream
 

@@ -320,14 +320,15 @@ impl Part {
 
     /// Whether a call that names `called` can mean this one by its name and arguments: `None` when it can't, else whether
     /// it surely does. The types of a call without arguments are inferred, and another file can have an `impl` for other
-    /// arguments than those here. A parameter that is there twice takes one type only.
+    /// arguments than those here. A parameter that is there twice takes one type only. One inside an argument, as in
+    /// `Vec<T>`, can take what is in its place.
     fn takes(&self, called: &Self) -> Option<bool> {
         if self.name != called.name {
             return None;
         }
         if called.args.is_empty() {
             let distinct: HashSet<&String> = self.args.iter().collect();
-            return self.args.iter().all(|arg| is_placeholder(arg)).then_some(distinct.len() == self.args.len());
+            return Some(distinct.len() == self.args.len() && self.args.iter().all(|arg| is_placeholder(arg)));
         }
         if self.args.len() != called.args.len() {
             return None;
@@ -338,7 +339,10 @@ impl Part {
         for (arg, value) in self.args.iter().zip(&called.args) {
             if !is_placeholder(arg) {
                 if arg != value {
-                    return None;
+                    if !can_be_same(arg, value, |arg, value| is_placeholder(arg) || value == "_") {
+                        return None;
+                    }
+                    surely = false;
                 }
             } else if let Some(before) = given.insert(arg, value) {
                 if is_inferred(before) || is_inferred(value) {
@@ -356,14 +360,28 @@ impl Part {
         self.takes(called).is_some()
     }
 
-    /// Whether this one and `other` can have the same method on two systems, for some arguments. A parameter that is there
-    /// twice counts as two: it can still have the arguments of the other one.
+    /// Whether this one and `other` can have the same method on two systems, for some arguments. What a parameter that is
+    /// there twice takes has to be the same in both places.
     fn is_counterpart(&self, other: &Self) -> bool {
-        self.name == other.name
-            && self.of_trait == other.of_trait
-            && self.args.len() == other.args.len()
-            && self.args.iter().zip(&other.args).all(|(arg, other)| arg == other || is_placeholder(arg) || is_placeholder(other))
+        let fits = |one: &str, other: &str| can_be_same(one, other, |one, other| is_placeholder(one) || is_placeholder(other));
+        let pairs: Vec<(&String, &String)> = self.args.iter().zip(&other.args).collect();
+        let agrees = |&(one, other): &(&String, &String)| {
+            fits(one, other)
+                && pairs.iter().all(|&(first, second)| {
+                    (one != first || !is_placeholder(one) || fits(other, second)) && (other != second || !is_placeholder(other) || fits(one, first))
+                })
+        };
+        self.name == other.name && self.of_trait == other.of_trait && self.args.len() == other.args.len() && pairs.iter().all(agrees)
     }
+}
+
+/// Whether two arguments can be the same type. They are compared from both ends up to the first difference, and `is_open`
+/// tells whether one of the two tokens there stands for any type. What is between two such places is not compared.
+fn can_be_same(one: &str, other: &str, is_open: impl Fn(&str, &str) -> bool) -> bool {
+    let bare = |token: &'_ str| token.trim_matches(['(', ')', '[', ']']).to_owned();
+    let fits = |pair: Option<(&str, &str)>| pair.is_none_or(|(one, other)| is_open(&bare(one), &bare(other)));
+    fits(one.split(' ').zip(other.split(' ')).find(|(one, other)| one != other))
+        && fits(one.split(' ').rev().zip(other.split(' ').rev()).find(|(one, other)| one != other))
 }
 
 /// How the name of a parameter starts in the arguments of an `impl` or a trait, before its number. Not a name that code
@@ -515,7 +533,7 @@ struct Function {
     bounds: BTreeSet<String>,
     /// Whether the system of the walk can compile it.
     on_system: bool,
-    /// Whether this is a free function with no `pub` whose callers can supply the check.
+    /// Whether this is a free function with no `pub` and no other name whose callers can supply the check.
     file_only: bool,
     places: Vec<Place>,
     /// What its code for that system keeps from other users, itself or through functions of the file.
@@ -596,26 +614,27 @@ impl Function {
     fn called<'a>(&self, call: &Call, functions: &'a [Self]) -> Vec<&'a Self> {
         let reach =
             |is_it: &dyn Fn(&[Part]) -> bool| -> Vec<&'a Self> { functions.iter().filter(|other| other.on_system && is_it(&other.path)).collect() };
+        let surely = |function: &Self| function.is_surely_called(call, self);
         match call {
-            Call::Own(name) => self.own_methods(reach(&|path| matches!(path, [.., last] if last.name == *name))),
+            Call::Own(name) => self.own_methods(reach(&|path| matches!(path, [.., last] if last.name == *name)), surely),
             // The first match from the innermost scope out. The methods of an `impl` are not in the scope of its code.
             Call::Path(names) => (0..=self.path.len())
                 .rev()
                 .filter(|depth| !self.path[..*depth].last().is_some_and(|scope| scope.has_methods))
                 .map(|depth| reach(&|path| path.starts_with(&self.path[..depth]) && same(&path[depth..], names)))
                 .find(|found| !found.is_empty())
-                .map_or_else(Vec::new, inherent_or_all),
+                .map_or_else(Vec::new, |found| inherent_or_all(found, surely)),
             // Nothing when the path leads out of the file.
             Call::Above(up, names) => self.modules.checked_sub(*up).map_or_else(Vec::new, |depth| {
-                inherent_or_all(reach(&|path| {
-                    path.len() == depth + names.len() && path[..depth] == self.path[..depth] && same(&path[depth..], names)
-                }))
+                let is_it = |path: &[Part]| path.len() == depth + names.len() && path[..depth] == self.path[..depth] && same(&path[depth..], names);
+                inherent_or_all(reach(&is_it), surely)
             }),
         }
     }
 
-    /// Those of `named`, functions with the name of a call of `self` or `Self`, that the call can mean.
-    fn own_methods<'a>(&self, named: Vec<&'a Self>) -> Vec<&'a Self> {
+    /// Those of `named`, functions with the name of a call of `self` or `Self`, that the call can mean. `surely` tells of one
+    /// whether the call means it for sure.
+    fn own_methods<'a>(&self, named: Vec<&'a Self>, surely: impl Fn(&Self) -> bool) -> Vec<&'a Self> {
         let [around @ .., own, _] = self.path.as_slice() else { return Vec::new() };
         let methods = named.into_iter().filter(|other| matches!(other.path.as_slice(), [.., of, _] if of.is_called(own)));
         // The type's own module first. A child module can add methods to the type, and another type can have its name.
@@ -633,21 +652,23 @@ impl Function {
             return near;
         }
         // With another kind of `self`, the method of the trait can be the one that is called.
-        if near.windows(2).all(|pair| pair[0].receiver == pair[1].receiver) { inherent_or_all(near) } else { near }
+        if near.windows(2).all(|pair| pair[0].receiver == pair[1].receiver) { inherent_or_all(near, surely) } else { near }
     }
 }
 
-/// The methods of the type itself, which a call means before those of its traits; all of `methods` when it has none, or
-/// when bounds can leave only the one of a trait for some arguments of the type. A parameter alone is such a bound for a
-/// trait's method with an argument in its place, since that one can be a type without a size, such as `str`.
-fn inherent_or_all(methods: Vec<&Function>) -> Vec<&Function> {
+/// The methods of the type itself, which a call means before those of its traits; all of `methods` when the call means none
+/// of them for sure, or when bounds can leave only the one of a trait for some arguments of the type. A parameter alone is
+/// such a bound for a trait's method with an argument in its place, since that one can be a type without a size, such as
+/// `str`.
+fn inherent_or_all(methods: Vec<&Function>, surely: impl Fn(&Function) -> bool) -> Vec<&Function> {
     let (of_traits, inherent): (Vec<&Function>, Vec<&Function>) = methods.iter().copied().partition(|method| method.is_of_trait());
     let args = |method: &Function| method.path.iter().rev().nth(1).map_or_else(Vec::new, |of| of.args.clone());
     let can_lack_a_size = |of_trait: &&Function| {
         let given = args(of_trait);
         inherent.iter().any(|method| args(method).iter().zip(&given).any(|(arg, given)| is_placeholder(arg) && !is_placeholder(given)))
     };
-    if inherent.is_empty() || methods.iter().any(|method| method.has_bounds) || of_traits.iter().any(can_lack_a_size) { methods } else { inherent }
+    let is_sure = inherent.iter().any(|method| surely(method));
+    if !is_sure || methods.iter().any(|method| method.has_bounds) || of_traits.iter().any(can_lack_a_size) { methods } else { inherent }
 }
 
 /// Whether the parts of a function's path are the names of a call's path.
@@ -674,7 +695,7 @@ fn follow_calls(functions: &mut [Function]) {
 }
 
 /// Whether each function checks an existing access list. For a free function with no `pub`, all callers in this file
-/// can supply the check.
+/// can supply the check, unless an import gives the function another name.
 fn checked_with_callers(functions: &[Function]) -> Vec<bool> {
     let mut callers: Vec<Vec<usize>> = vec![Vec::new(); functions.len()];
     for (at, function) in functions.iter().enumerate() {
@@ -705,6 +726,9 @@ struct Names {
     platforms: HashSet<String>,
     /// The names that imports give the functions of [`MODULES`], with the function; `*` for a glob import.
     functions: HashMap<String, String>,
+    /// What imports give another name, by its own name without its path. The calls of a function by the other name are not
+    /// followed.
+    renamed: HashSet<String>,
     /// The values of the constants that can be a mode.
     modes: HashMap<String, BTreeSet<u32>>,
     /// The constants with their values as written.
@@ -734,6 +758,7 @@ impl Names {
     /// that imports give are not looked up in them: a module can use the name of another one's import for something else.
     fn read_imports(&mut self) {
         let imports = std::mem::take(&mut self.imports);
+        self.renamed = imports.iter().filter_map(|(path, local)| path.last().filter(|name| *name != local)).cloned().collect();
         self.platforms.extend(imports.iter().filter(|(path, _)| *path == ["craft_platform"]).map(|(_, local)| local.clone()));
         for (path, local) in imports {
             let Some((name, module)) = path.split_last() else { continue };
@@ -1145,7 +1170,8 @@ impl<'ast> Visit<'ast> for Walk<'_> {
     }
 
     fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
-        self.function(&f.sig, &f.block, matches!(f.vis, syn::Visibility::Inherited));
+        let file_only = matches!(f.vis, syn::Visibility::Inherited) && !self.names.renamed.contains(&f.sig.ident.to_string());
+        self.function(&f.sig, &f.block, file_only);
     }
 
     fn visit_item_const(&mut self, i: &'ast syn::ItemConst) {

@@ -116,8 +116,10 @@
 //!   `restrict_to_owner_where_kept` cover new folders and existing files or folders. `has_access_list` also covers
 //!   existing files and folders. Helpers count in the function or a function it calls in the same file.
 //!   A comparison such as `meta.mode() & 0o077 == 0` also needs an existing-file helper on macOS. All callers in the
-//!   file can supply it for a function with no `pub`, other than a method. The rule does not read a module in another
-//!   file as a caller, even when it can call the function. A place flagged on both systems gets one finding;
+//!   file can supply it for a function with no `pub`, other than a method or one that an import gives another name. The
+//!   rule does not read a module in another file as a caller, even when it can call the function, nor a call through
+//!   another name of its module. It compares the arguments of types as text and infers none, so it doesn't always find the
+//!   method that Rust calls. A place flagged on both systems gets one finding;
 //! - `root/unchecked`: each place outside test code and test support that runs a command as root. A marker there says
 //!   why no file the command takes can change after its checksum was checked. In `craft-update`, `with_checked_copies`
 //!   builds a command that compares the SHA-256 again as root. The rule finds `run_as_root`, the field `run` of
