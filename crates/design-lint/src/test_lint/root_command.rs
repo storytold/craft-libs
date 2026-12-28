@@ -1,15 +1,18 @@
 //! `root/unchecked`: a place that runs a command as root and does not say what keeps its files from changing.
 
+use std::collections::HashSet;
+
 use proc_macro2::Span;
 use syn::spanned::Spanned as _;
 use syn::visit::{self, Visit};
 use syn::{
-    Attribute, Expr, ExprField, ExprMethodCall, ExprPath, FieldPat, FieldValue, ImplItemConst, ImplItemFn, Item, ItemFn, LitStr, Macro, Member, Stmt,
-    TraitItemConst, TraitItemFn,
+    Attribute, Block, Expr, ExprField, ExprMethodCall, ExprPath, FieldPat, FieldValue, ImplItemConst, ImplItemFn, Item, ItemFn, ItemMod, LitStr,
+    Macro, Member, Stmt, TraitItemConst, TraitItemFn,
 };
 
 use super::{Path, ROOT_UNCHECKED, evaluated_macro_args, finding, for_tests, peel};
 use crate::report::Finding;
+use crate::rules::flatten_use;
 use crate::time_bounds::{expr_attrs, item_attrs, stmt_attrs};
 
 /// The function of `craft-update` that starts a command as root, and the one that finds `pkexec`.
@@ -26,33 +29,88 @@ pub(super) fn check(src: &str, tree: &syn::File, path: &Path) -> Vec<Finding> {
     if own || for_tests(&tree.attrs) || !updater && !src.contains(RUNNER) && !PROGRAMS.iter().any(|program| src.contains(program)) {
         return Vec::new();
     }
-    let mut scan = Scan {
-        updater,
-        helpers: path == Path::new("crates/update/src/install.rs"),
-        collecting_aliases: true,
-        aliases: Vec::new(),
-        findings: Vec::new(),
-    };
-    scan.visit_file(tree);
-    scan.collecting_aliases = false;
-    scan.visit_file(tree);
+    let helpers = path == Path::new("crates/update/src/install.rs");
+    let mut scan = Scan { updater, helpers, imports: Vec::new(), modules: Vec::new(), findings: Vec::new() };
+    scan.module(&tree.items, |scan| visit::visit_file(scan, tree));
     scan.findings
 }
+
+/// Each imported name in the code, and the last name of the path it stands for.
+type Imports = Vec<(String, String)>;
 
 struct Scan {
     /// Whether the file is one of `craft-update`, where a field `run` is that of `install::linux::Root`.
     updater: bool,
     /// Whether the file defines [`RUNNER`] and [`FINDER`].
     helpers: bool,
-    collecting_aliases: bool,
-    aliases: Vec<(syn::Ident, &'static str)>,
+    /// The imports in reach.
+    imports: Imports,
+    /// The imports of the module around the walk and of those around it, the innermost last.
+    modules: Vec<Imports>,
     findings: Vec<Finding>,
 }
 
 impl Scan {
-    /// Whether a path ends with `name` or one of its aliases.
+    /// Runs a walk of a module or a block with the imports among its `items` and the `outer` ones, which they hide.
+    fn scope<'e>(&mut self, items: impl Iterator<Item = &'e Item>, mut outer: Imports, walk: impl FnOnce(&mut Self)) {
+        let mut paths = Vec::new();
+        for item in items.filter(|item| !for_tests(item_attrs(item))) {
+            if let Item::Use(item) = item {
+                flatten_use(&mut Vec::new(), &item.tree, &mut paths);
+            }
+        }
+        let mut inner = Imports::new();
+        for (local, mut path) in paths {
+            let Some(local) = local else {
+                // `use super::*`
+                outer.extend(self.imports_of(&path).into_iter().flatten().cloned());
+                continue;
+            };
+            let Some(last) = path.pop() else { continue };
+            // `use super::start` stands for what the outer module's `start` stands for.
+            let import = self.imports_of(&path).and_then(|imports| imports.iter().find(|(name, _)| *name == last));
+            let original = import.map(|(_, original)| original.clone()).unwrap_or(last);
+            inner.push((local, original));
+        }
+        let hidden: HashSet<_> = inner.iter().map(|(local, _)| local.clone()).collect();
+        inner.extend(outer.into_iter().filter(|(local, _)| !hidden.contains(local)));
+        let before = std::mem::replace(&mut self.imports, inner);
+        walk(self);
+        self.imports = before;
+    }
+
+    /// Runs a walk of a file or a module, which sees the imports around it only through a path or `use super::*`.
+    fn module(&mut self, items: &[Item], walk: impl FnOnce(&mut Self)) {
+        self.modules.push(Imports::new());
+        self.scope(items.iter(), Imports::new(), |scan| {
+            if let Some(own) = scan.modules.last_mut() {
+                own.clone_from(&scan.imports);
+            }
+            walk(scan);
+        });
+        self.modules.pop();
+    }
+
+    /// The imports of the module that `self`, `super` or `super::super` names.
+    fn imports_of(&self, module: &[String]) -> Option<&Imports> {
+        let supers = match module {
+            [first, rest @ ..] if first == "self" => rest,
+            [] => return None,
+            supers => supers,
+        };
+        if supers.iter().any(|name| name != "super") {
+            return None;
+        }
+        self.modules.iter().rev().nth(supers.len())
+    }
+
+    /// Whether a path ends with `name` or is an import of it.
     fn path_names(&self, path: &syn::Path, name: &str) -> bool {
-        path.segments.last().is_some_and(|s| s.ident == name || self.aliases.iter().any(|(alias, original)| *original == name && alias == &s.ident))
+        let mut module: Vec<_> = path.segments.iter().map(|s| s.ident.to_string()).collect();
+        let Some(last) = module.pop() else { return false };
+        // `other::start` is not the `start` that this module imports.
+        let imports = if module.is_empty() { Some(&self.imports) } else { self.imports_of(&module) };
+        last == name || imports.is_some_and(|imports| imports.iter().any(|(local, original)| original == name && *local == last))
     }
 
     fn names(&self, e: &Expr, name: &str) -> bool {
@@ -70,9 +128,6 @@ impl Scan {
     }
 
     fn found(&mut self, what: &str, span: Span) {
-        if self.collecting_aliases {
-            return;
-        }
         let message = format!(
             "`{what}` runs a command as root, and a download can change after its checksum was checked; build the command with \
              `root_step::with_checked_copies` when it takes a file, and say in a marker why the command is safe"
@@ -132,12 +187,14 @@ impl<'ast> Visit<'ast> for Scan {
         }
     }
 
-    fn visit_use_rename(&mut self, rename: &'ast syn::UseRename) {
-        if self.collecting_aliases
-            && let Some(name) = [RUNNER, FINDER].into_iter().find(|name| rename.ident == *name)
-        {
-            self.aliases.push((rename.rename.clone(), name));
-        }
+    fn visit_item_mod(&mut self, module: &'ast ItemMod) {
+        let items = module.content.as_ref().map_or(&[][..], |(_, items)| items);
+        self.module(items, |scan| visit::visit_item_mod(scan, module));
+    }
+
+    fn visit_block(&mut self, block: &'ast Block) {
+        let items = block.stmts.iter().filter_map(|stmt| if let Stmt::Item(item) = stmt { Some(item) } else { None });
+        self.scope(items, self.imports.clone(), |scan| visit::visit_block(scan, block));
     }
 
     fn visit_expr_call(&mut self, e: &'ast syn::ExprCall) {
@@ -151,7 +208,7 @@ impl<'ast> Visit<'ast> for Scan {
     fn visit_expr_method_call(&mut self, e: &'ast ExprMethodCall) {
         // `pkexec().is_some()` only asks whether polkit is there.
         let asks = matches!(peel(&e.receiver), Expr::Call(call) if self.names(&call.func, FINDER));
-        if self.collecting_aliases || !(asks && (e.method == "is_some" || e.method == "is_none")) {
+        if !(asks && (e.method == "is_some" || e.method == "is_none")) {
             visit::visit_expr_method_call(self, e);
         }
     }
@@ -170,6 +227,9 @@ impl<'ast> Visit<'ast> for Scan {
     }
 
     fn visit_field_pat(&mut self, field: &'ast FieldPat) {
+        if for_tests(&field.attrs) {
+            return;
+        }
         if self.is_run(&field.member) {
             self.found("Root::run", field.span());
         }

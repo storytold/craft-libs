@@ -40,3 +40,40 @@ fn renamed(file: &OsStr) -> Result<(), String> {
 }
 
 use super::pkexec as polkit;
+
+mod inner {
+    use super::*;
+
+    fn seen_through_super(file: &OsStr) {
+        elevated(&[file]);
+    }
+}
+
+mod apart {
+    fn in_a_block(file: &OsStr) {
+        use crate::run_as_root as start;
+        start(&[file]);
+    }
+
+    fn of_the_module(file: &OsStr) {
+        self::begin(&[file]);
+    }
+
+    use crate::run_as_root as begin;
+
+    mod deeper {
+        fn of_the_module_around_it(file: &OsStr) {
+            use crate::clock::now as begin;
+            super::begin(&[file]);
+            super::super::elevated(&[file]);
+        }
+    }
+
+    mod by_name {
+        use super::super::elevated;
+
+        fn imported_again(file: &OsStr) {
+            elevated(&[file]);
+        }
+    }
+}

@@ -409,7 +409,7 @@ const UPDATER: &str = "crates/update/src/install/linux.rs";
 
 #[test]
 fn a_root_command_needs_a_marker() {
-    let expected = [5, 8, 12, 13, 14, 18, 22, 26, 27, 28, 33, 38, 39].map(|line| (ROOT_UNCHECKED, line));
+    let expected = [5, 8, 12, 13, 14, 18, 22, 26, 27, 28, 33, 38, 39, 48, 55, 59, 67, 68, 76].map(|line| (ROOT_UNCHECKED, line));
     let rejected = fixture("reject", "root-command.rs");
     assert_eq!(hits_at(UPDATER, &rejected), expected);
     // Another crate can have a field `run` that starts something else.

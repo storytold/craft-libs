@@ -26,6 +26,44 @@ fn alias_available() -> bool {
     polkit().is_some() || !polkit().is_none()
 }
 
+mod removal {
+    use crate::run_as_root as start;
+
+    fn remove(package: &OsStr) -> Result<(), String> {
+        // root/unchecked: allow(it takes no file)
+        start(&["/usr/bin/dpkg".as_ref(), "-r".as_ref(), package])
+    }
+}
+
+mod timers {
+    use crate::clock::begin as start;
+
+    fn tick() {
+        start();
+    }
+}
+
+fn own_names() {
+    {
+        use super::run_as_root as begin;
+    }
+    begin();
+    use crate::clock::now as polkit;
+    polkit();
+}
+
+fn outer_name_elsewhere() {
+    timers::polkit();
+}
+
+fn conditional_pattern(root: &Root<'_>) {
+    let Root {
+        #[cfg(test)]
+        run: start,
+        ..
+    } = root;
+}
+
 #[cfg(any(test, feature = "testing"))]
 fn support() {
     run_as_root(&[]);
