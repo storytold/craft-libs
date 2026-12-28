@@ -2542,6 +2542,7 @@ name = "craft-control-protocol"
 version = "0.1.0"
 dependencies = [
  "craft-jsonrpc",
+ "craft-win32",
  "getrandom 0.3.4",
  "serde_json",
  "subtle",

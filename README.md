@@ -630,7 +630,7 @@ architecture: [docs/craft-framework.md](docs/craft-framework.md).
 - [`craft-host`](crates/host/README.md): the services an app installs once and every feature reads.
 - [`craft-owner-only`](crates/owner-only/README.md): files and folders on Windows that only their user can use, as the
   modes `0600` and `0700` make them on Unix. `craft-platform` exposes it as `owner_only`.
-- `craft-win32`: the window-procedure, window-handle, display colour-profile and file security Win32 calls that need `unsafe`, behind a safe API.
+- `craft-win32`: the window-procedure, window-handle, display colour-profile, file security and socket Win32 calls that need `unsafe`, behind a safe API.
 - Tools, not shipped in apps: `craft-ui-gallery` (the story viewer), `story-render` (one component's stories to
   PNG files), [`craft-design-lint`](crates/design-lint/README.md), `craft-ui-bench`, `craft-ui-test-kit`.
 

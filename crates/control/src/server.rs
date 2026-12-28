@@ -10,7 +10,7 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use craft_control_protocol::connections::{Connections, Refused, Seat as ConnectionSeat, discard_received};
+use craft_control_protocol::connections::{Connections, Refused, Seat as ConnectionSeat, close_tcp, discard_received};
 use craft_control_protocol::{ReadFailure, TOKEN_WAIT, send};
 use serde_json::{Value, json};
 
@@ -218,7 +218,7 @@ impl Accepted {
 
     fn close_all(&self) {
         for (_, stream) in self.lock().drain(..) {
-            let _ = stream.shutdown(std::net::Shutdown::Both);
+            close_tcp(&stream);
         }
     }
 }
@@ -673,7 +673,7 @@ impl Drop for Subscription {
         self.seat.release();
         // The socket closes now, not when the thread next looks; a line blocked on a client that
         // stopped reading ends too.
-        let _ = self.lines.socket.shutdown(std::net::Shutdown::Both);
+        close_tcp(&self.lines.socket);
     }
 }
 
@@ -1778,7 +1778,9 @@ mod tests {
         let listener = reserved.listen().unwrap();
         let port = reserved.port();
         let (tx, rx) = channel::<ControlRequest>();
+        let (requests_open, requests_ended) = channel::<()>();
         std::thread::spawn(move || {
+            let _requests_open = requests_open;
             for req in rx {
                 let _ = req.reply.send(json!({"ok": true, "result": req.method}));
             }
@@ -1802,6 +1804,9 @@ mod tests {
                 assert!(!matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut), "the connection ends, not waits: {e}")
             }
         }
+        // The connection's thread held the last sender of requests while it waited for the next line.
+        let ended = requests_ended.recv_timeout(Duration::from_secs(60));
+        assert_eq!(ended, Err(std::sync::mpsc::RecvTimeoutError::Disconnected), "the connection's thread ends");
         // `stop` returns once the port is closed.
         let bound = reserved.listen();
         assert!(bound.is_ok(), "the port is free again: {:?}", bound.err());
