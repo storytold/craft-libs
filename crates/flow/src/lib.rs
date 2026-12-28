@@ -413,6 +413,8 @@ mod tests {
             Joined(u8, f32),
             /// A title with an item's level.
             Title(u8),
+            /// A paragraph of this style with an item's level and this indent.
+            Styled(&'static str, f32),
             Body,
             Table,
             /// No paragraph: a section kept as read opens before the next one.
@@ -420,7 +422,7 @@ mod tests {
             /// No paragraph: a section kept as read closes after the one before.
             Close,
         }
-        use Row::{Body, Close, Deep, Item, Joined, Last, Num, Open, Other, Table, Title};
+        use Row::{Body, Close, Deep, Item, Joined, Last, Num, Open, Other, Styled, Table, Title};
         // The membership of each `Item` paragraph of `rows`.
         let members = |rows: &[Row]| -> Vec<Option<u8>> {
             let mut doc = craft_wordmodel::Document::new();
@@ -453,6 +455,11 @@ mod tests {
                         Title(level) => {
                             p.props.style = Some("Title".into());
                             p.props.list_item = Some(level);
+                        }
+                        Styled(style, left) => {
+                            p.props.style = Some(style.into());
+                            p.props.list_item = Some(0);
+                            p.props.indent_left = Some(left);
                         }
                     }
                     std::sync::Arc::new(craft_wordmodel::Block::Para(p))
@@ -553,6 +560,36 @@ mod tests {
         // A numbered paragraph or a title after them starts over.
         assert_eq!(members(&[Num(1, 108.0), Item(1, 0.0), Num(0, 36.0), Item(1, 72.0)]), [None, Some(1)]);
         assert_eq!(members(&[Num(0, 72.0), Title(0), Item(0, 36.0)]), [Some(0)]);
+        // A paragraph that leaves its item, by where it is.
+        let out = Item(0, 36.0);
+        for (place, rows, expected) in [
+            ("without a list", &[out][..], &[Some(0)][..]),
+            ("after the only item", &[Num(0, 72.0), out], &[None]),
+            ("after the first item", &[Num(0, 72.0), out, Num(0, 72.0), Num(0, 72.0)], &[None]),
+            ("after one in the middle", &[Num(0, 72.0), Num(0, 72.0), out, Num(0, 72.0)], &[None]),
+            ("after the last item", &[Num(0, 72.0), Num(0, 72.0), out], &[None]),
+            ("after one still in the item", &[Num(0, 72.0), Item(0, 72.0), out, out], &[Some(0), None, None]),
+            ("from a deeper item to the outer one's text", &[Num(0, 72.0), Num(1, 108.0), Item(1, 72.0), Num(0, 72.0)], &[None]),
+            ("before one in the outer item", &[Num(0, 72.0), Num(1, 108.0), Item(1, 36.0), Item(0, 72.0)], &[None, Some(0)]),
+            ("before a table", &[Num(0, 72.0), out, Table], &[None]),
+            ("before a table in the list", &[Num(0, 72.0), out, Table, Num(0, 72.0)], &[None]),
+            ("on both sides of a table", &[Num(0, 72.0), out, out, Table, out, out], &[None, None, None, None]),
+        ] {
+            assert_eq!(members(rows), expected, "{place}");
+        }
+        // A paragraph of a kind that is never in an item ends the lists, at the item's text or moved
+        // out, and what follows it has no item to leave. One that may be in an item does not.
+        for left in [72.0, 36.0] {
+            for style in ["Title", "Code"] {
+                assert_eq!(members(&[Num(0, 72.0), Styled(style, left), out, out]), [Some(0), Some(0)], "{style} at {left}");
+            }
+            for style in ["Quote", "Heading1"] {
+                assert_eq!(members(&[Num(0, 72.0), Styled(style, left), out, out]), [None, None], "{style} at {left}");
+            }
+        }
+        // Joined to the item's paragraph at a tracked deleted mark, it is part of that one.
+        assert_eq!(members(&[Open, Num(0, 72.0), Item(0, 72.0), Styled("Title", 72.0), out, Close]), [Some(0), Some(0)]);
+        assert_eq!(members(&[Open, Num(0, 72.0), Joined(0, 72.0), Styled("Title", 72.0), out, Close]), [Some(0), None]);
         // A header ends the lists before it at every level: a deeper list after it has a header of
         // its own, wherever the text of the deeper items before the table was.
         let before = [Num(1, 72.0), Num(0, 72.0), Table, Item(0, 36.0), Item(1, 18.0), Num(1, 18.0), Num(0, 36.0)];

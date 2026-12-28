@@ -1257,14 +1257,19 @@ fn continues_item(kind: &Kind) -> bool {
     matches!(kind, Kind::Normal | Kind::Quote | Kind::Heading(_))
 }
 
+/// Whether block `k` of `bl` is a paragraph with a tracked deleted mark, which is written as one with
+/// the next paragraph.
+fn joins_next(bl: &Blocks, k: usize, opts: FlowOpts) -> bool {
+    opts.tracked && bl.get(k).and_then(|b| b.as_para()).is_some_and(|p| p.mark.del.is_some())
+}
+
 /// Whether a section kept as read ([`Para::wrap`]) opens or closes between block `k` of `bl` and the
 /// one before it: a list written anew ends there. Paragraphs joined at tracked deleted marks are
 /// written as one, with the sections of the first.
 fn at_kept_section(doc: &Document, bl: &Blocks, k: usize, opts: FlowOpts) -> bool {
     let wrap = |k: usize| doc.kept.of("odt")?.wrap(bl.get(k)?.as_para()?);
-    let joins_next = |k: usize| opts.tracked && bl.get(k).and_then(|b| b.as_para()).is_some_and(|p| p.mark.del.is_some());
-    let Some(before) = k.checked_sub(1).filter(|before| opts.paras && !joins_next(*before)) else { return false };
-    let first = (0..before).rev().take_while(|j| joins_next(*j)).last().unwrap_or(before);
+    let Some(before) = k.checked_sub(1).filter(|before| opts.paras && !joins_next(bl, *before, opts)) else { return false };
+    let first = (0..before).rev().take_while(|j| joins_next(bl, *j, opts)).last().unwrap_or(before);
     wrap(k).is_some_and(|w| !w.0.is_empty()) || wrap(first).is_some_and(|w| w.1 > 0)
 }
 
@@ -1352,6 +1357,10 @@ fn flow_paras_at(doc: &Document, (bl, i, p): (&Blocks, usize, &Paragraph), opts:
     } else if let Some(l) = p.props.list_item {
         // (Its own indent, or its style's.)
         let left = rp.indent_left;
+        // A title, code or a rule is never in an item: it is body text wherever it is, unless it is
+        // written as one with the paragraph before it.
+        let joined = i.checked_sub(1).is_some_and(|before| joins_next(bl, before, opts));
+        let in_item = joined || paras.iter().any(|q| continues_item(&q.kind));
         if !at.holds(l, left) {
             let new_list = at.past_table || at.moved_out.is_some_and(|m| (left - m).abs() > 0.5 || at_kept_section(doc, bl, i, opts));
             if new_list && at.heads_next_list(doc, bl, i, (l, left), opts) {
@@ -1361,16 +1370,16 @@ fn flow_paras_at(doc: &Document, (bl, i, p): (&Blocks, usize, &Paragraph), opts:
                 for q in &mut paras {
                     q.item = None;
                 }
-                if p.section.is_none() && paras.iter().any(|q| continues_item(&q.kind)) {
+                if p.section.is_none() && in_item {
                     at.moved_out = Some(left);
                 } else {
-                    // The next paragraph is in a new section, or this one's kind is never in an
-                    // item, so it is body text wherever it is.
+                    // The next paragraph is in a new section, or this one ended the lists as body text.
                     *at = ItemText::default();
                 }
             }
-        } else if at.moved_out.is_some() {
-            // Back in a list after the one moved out: the items before that one no longer count.
+        } else if at.moved_out.is_some() || !in_item {
+            // Back in a list after the one moved out, or body text at the item's text: the items
+            // before it no longer count.
             *at = ItemText::default();
         }
     } else {
