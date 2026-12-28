@@ -138,6 +138,35 @@ fn a_table_in_a_shapes_text_is_kept() {
 }
 
 #[test]
+fn a_groups_box_with_a_table_keeps_its_direction_and_its_links() {
+    use craft_wordmodel::props::TextVert;
+    let at = r#"svg:width="1in" svg:height="1in""#;
+    let framed = |name: &str, next: &str, text: &str| {
+        format!(r#"<draw:frame draw:name="{name}" {at}><draw:text-box{next}>{text}</draw:text-box></draw:frame>"#)
+    };
+    let group = |members: String| with_drawing(&format!(r#"<draw:g text:anchor-type="paragraph">{members}</draw:g>"#));
+    let resaved = |d: &Document| import(&crate::text::tests::export_model(d).unwrap()).unwrap();
+
+    let mut d = group(framed("A", "", &table_in("table")));
+    for vert in [TextVert::Vert, TextVert::Vert270, TextVert::VertLeftToRight] {
+        d.parts.values_mut().for_each(|p| p.body.vert = vert);
+        let back = resaved(&d);
+        assert!(has_the_table(&back) && back.parts.values().all(|p| p.body.vert == vert), "{vert:?}");
+    }
+
+    // The table in the box that goes on in the other, then in the other.
+    let next = r#" draw:chain-next-name="B""#;
+    let table = table_in("table");
+    for (first, second) in [(table.as_str(), ""), ("", table.as_str())] {
+        let d = group(framed("A", next, first) + &framed("B", "", second));
+        for d in [&d, &resaved(&d)] {
+            let links: Vec<_> = d.parts.values().filter_map(|p| p.body.next).collect();
+            assert!(links.len() == 1 && d.parts.contains_key(&links[0]) && has_the_table(d), "{links:?}");
+        }
+    }
+}
+
+#[test]
 fn hostile_groups_do_not_panic() {
     let deep = "<draw:g>".repeat(200);
     for inner in [

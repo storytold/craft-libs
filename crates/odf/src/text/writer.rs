@@ -287,6 +287,8 @@ pub(super) struct Writer {
     kept_lists: usize,
     /// The reference marks (§6.6.2) begun over text in the paragraph being written, to end.
     refs_open: std::collections::BTreeSet<String>,
+    /// The names of the text boxes others continue in ([`model::Chain::next`]).
+    pub(super) linked_boxes: std::sync::Arc<std::collections::BTreeSet<String>>,
     /// The file's own package paths, kept as read: names WordCraft's own pictures don't take.
     pub(super) reserved: std::sync::Arc<std::collections::BTreeSet<String>>,
     /// The file's names for styles WordCraft would otherwise name as one of the file's other

@@ -282,7 +282,7 @@ impl Graphic {
             auto_fit: self.grow == Some(true),
             conn: None,
             chain: None,
-            vert: Default::default(),
+            vert: self.vert.unwrap_or_default(),
             geometry: None,
         }
     }

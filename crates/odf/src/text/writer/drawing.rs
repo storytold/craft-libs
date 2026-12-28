@@ -21,15 +21,19 @@ pub(in crate::text) fn box_look_attrs(look: &model::BoxLook, defs: &mut crate::t
         pt(b)
     ));
     a.push_str(&fill_attrs(look.fill.as_ref(), true, defs, prefix));
-    // Which way its text runs (§20.404; upward is LibreOffice's own `bt-lr`; stacked letters
-    // have no ODF form).
-    a.push_str(match look.vert {
+    a.push_str(writing_mode(look.vert));
+    a
+}
+
+/// Which way the text of a box or shape runs (§20.404; upward is LibreOffice's own `bt-lr`; stacked
+/// letters have no ODF form).
+fn writing_mode(vert: craft_wordmodel::props::TextVert) -> &'static str {
+    match vert {
         craft_wordmodel::props::TextVert::Vert => " style:writing-mode=\"tb-rl\"",
         craft_wordmodel::props::TextVert::Vert270 => " loext:writing-mode=\"bt-lr\"",
         craft_wordmodel::props::TextVert::VertLeftToRight => " style:writing-mode=\"tb-lr\"",
         _ => "",
-    });
-    a
+    }
 }
 
 /// The graphic properties of fill `fill` (§20.118 `draw:fill`, §20.119 `draw:fill-color`,
@@ -188,6 +192,7 @@ pub(in crate::text) fn shape_look_attrs(look: &model::BoxLook, defs: &mut crate:
             pt(b)
         ));
     }
+    a.push_str(writing_mode(look.vert));
     a
 }
 
@@ -220,8 +225,10 @@ impl Writer {
         blocks: &[FBlock],
         out: &mut String,
     ) {
-        // (LibreOffice leaves a table out of a group's frame, not out of its shapes.)
-        let framed = !(matches!(place, Place::Member(..)) && holds_table(blocks));
+        // (LibreOffice leaves a table out of a group's frame, not out of its shapes. One of linked
+        // boxes stays a frame all the same: only those link, §19.112 `draw:chain-next-name`.)
+        let linked = look.chain.as_deref().is_some_and(|c| c.next.is_some() || self.linked_boxes.contains(&c.name));
+        let framed = linked || !(matches!(place, Place::Member(..)) && holds_table(blocks));
         if kind == craft_wordmodel::para::ShapeKind::TextBox && framed {
             self.text_box(size, place, look, blocks, out);
         } else {
