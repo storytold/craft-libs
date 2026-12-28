@@ -1888,7 +1888,7 @@ fn stack_in_front(ctx: &Context, fronts: &[ViewportId]) {
             windows.push(window);
         }
     }
-    let stacking = restacked(ctx, &windows, fronts, true);
+    let stacking = restacked(ctx, &windows, fronts, fronts);
     shared(ctx, |shared| shared.set_stacking(stacking));
 }
 
@@ -2826,24 +2826,31 @@ pub fn finish_placement_writes(_ctx: &Context) {}
 #[cfg(target_arch = "wasm32")]
 fn flush_store(_ctx: &Context) {}
 
-/// The stacking order ([`Shared::stacking`]) of `windows`, back to front, once the `focused` ones came to the front. A
+/// The stacking order ([`Shared::stacking`]) of `windows`, back to front, with `fronts` in front, the last one foremost. A
 /// window that comes to the front brings the owners it is kept above ([`viewport::owners_below`]) and every window kept
 /// above them with it. Each stays above its owner, also one that got its owner while neither came to the front. `came`
-/// tells whether one of the `focused` ones may have come to the front since the last order: marking a window that lies in
-/// front as belonging to another on X11 moves neither.
-fn restacked(ctx: &Context, windows: &[ViewportId], focused: &[ViewportId], came: bool) -> Vec<ViewportId> {
+/// are those of the `fronts` that came to the front since the last order. Except on Windows, another one only stays in
+/// front: of the windows it would bring, those that stood over the front before it stay with it and the others stay where
+/// they are. Marking a window that lies in front as belonging to another on X11 moves neither, and a window that comes to
+/// the front does not bring the owner of another one along.
+fn restacked(ctx: &Context, windows: &[ViewportId], fronts: &[ViewportId], came: &[ViewportId]) -> Vec<ViewportId> {
     let mut stacking = shared(ctx, |shared| shared.stacking.clone());
     stacking.retain(|viewport| windows.contains(viewport));
     let owners = |viewport: ViewportId| viewport::owners_below(ctx, viewport);
-    let in_place = !came && os_of(ctx) != Os::Windows && stacking.ends_with(focused);
-    for front in focused.iter().filter(|_| !in_place) {
+    let before = stacking.clone();
+    let stood = |viewport: &ViewportId| before.iter().position(|stacked| stacked == viewport);
+    let brings_all = |front: &ViewportId| came.contains(front) || os_of(ctx) == Os::Windows;
+    for (at, front) in fronts.iter().enumerate() {
+        let under = fronts.iter().take(at).filter(|front| !brings_all(front)).filter_map(stood).max();
+        let brings = |viewport: &ViewportId| brings_all(front) || under.is_some_and(|under| stood(viewport) > Some(under));
         let top = owners(*front).last().copied().unwrap_or(*front);
         // The windows that never had the focus stand behind the ones that had it.
         let known = windows.iter().filter(|viewport| !stacking.contains(viewport)).chain(&stacking);
         let mut group: Vec<(usize, ViewportId)> = known
             .filter_map(|viewport| {
                 let owners = owners(*viewport);
-                (*viewport == *front || *viewport == top || owners.contains(&top)).then_some((owners.len(), *viewport))
+                let belongs = *viewport == top || owners.contains(&top);
+                (*viewport == *front || (belongs && brings(viewport))).then_some((owners.len(), *viewport))
             })
             .collect();
         group.sort_by_key(|(depth, viewport)| (*depth, viewport == front));
@@ -3030,16 +3037,17 @@ fn follow_activity(ctx: &Context) -> bool {
         shared.raised.retain(|raised| raised.at.fresh || (coming.is_empty() && stacked.contains(&raised.window)));
         // The focus a window kept does not bring it back in front of the ones it was sent behind.
         shared.sunk.retain(|(window, at)| at.fresh || (stacked.contains(window) && !coming.contains(window)));
-        (std::mem::take(&mut shared.raised), shared.sunk.clone(), !coming.is_empty())
+        (std::mem::take(&mut shared.raised), shared.sunk.clone(), coming)
     });
     let raised: Vec<Raised> =
         raised.into_iter().filter(|raised| raised.at.fresh || viewport::applied_level(ctx, raised.window) == raised.level).collect();
     let in_front = in_front.into_iter().filter(|viewport| sunk.iter().all(|(window, _)| window != viewport));
-    let came = came || !coming.is_empty();
+    let raised_now = raised.iter().filter(|raised| raised.at.fresh).map(|raised| raised.window);
+    let came: Vec<ViewportId> = came.into_iter().chain(coming.iter().copied()).chain(raised_now).collect();
     let coming = coming.into_iter().filter(|viewport| sunk.iter().all(|(window, _)| window != viewport));
     let fronts: Vec<ViewportId> = coming.chain(in_front).chain(raised.iter().map(|raised| raised.window)).collect();
     shared(ctx, |shared| shared.raised = raised);
-    let stacking = restacked(ctx, &stacked, &fronts, came);
+    let stacking = restacked(ctx, &stacked, &fronts, &came);
     let documents_yield = modal.is_some_and(|modal| !lift::lifts_modal_of(ctx, modal));
     let native_dialog = crate::runtime::frame::external_modal_open(ctx);
     let (repaint, raise) = shared(ctx, |shared| {

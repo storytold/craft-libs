@@ -10627,14 +10627,17 @@ impl DocumentsOnX11 {
     }
 
     fn frame(&self) -> Out {
-        self.windows.frame(vec![], vec![], |ui| {
-            let ordinary = self.documents.iter().map(|title| (*title, WindowSpec::document()));
-            for (title, spec) in ordinary.chain([("floating", floating_document())]) {
-                Palette::new(title, Some(spec)).show(ui, |ui, _| {
-                    ui.allocate_exact_size(Vec2::splat(300.0), egui::Sense::hover());
-                });
-            }
-        })
+        self.windows.frame(vec![], vec![], |ui| self.show(ui))
+    }
+
+    /// The windows beside the main one.
+    fn show(&self, ui: &mut egui::Ui) {
+        let ordinary = self.documents.iter().map(|title| (*title, WindowSpec::document()));
+        for (title, spec) in ordinary.chain([("floating", floating_document())]) {
+            Palette::new(title, Some(spec)).show(ui, |ui, _| {
+                ui.allocate_exact_size(Vec2::splat(300.0), egui::Sense::hover());
+            });
+        }
     }
 
     fn window(&self, title: &str) -> ViewportId {
@@ -10707,6 +10710,65 @@ fn a_raise_over_a_window_marked_on_x11_leaves_its_owner_where_it_is() {
     assert!(WindowHost::of(&bed.windows.ctx).act(bed.window("other"), WindowAction::Raise), "the window is raised");
     after_frames(3, || bed.frame());
     assert_eq!(bed.under(), ["other", "floating", "document", "main"], "only the raised window moved");
+}
+
+/// On X11 a window that comes forward behind the focused one, which was marked as belonging to the main window while it
+/// had the focus, does not bring the main window in front of the windows between the two: a palette that opens, and an
+/// ordinary document window that is pressed.
+#[trial]
+fn a_window_that_comes_behind_one_marked_on_x11_leaves_its_owner_where_it_is() {
+    let bed = DocumentsOnX11::open(&["document", "other"]);
+    bed.focus(&["main", "other", "document", "floating"]);
+    bed.mark();
+    let palette = Cell::new(false);
+    let frame = || {
+        bed.windows.frame(vec![], vec![], |ui| {
+            bed.show(ui);
+            if palette.get() {
+                Palette::new("palette", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                    ui.allocate_exact_size(Vec2::splat(300.0), egui::Sense::hover());
+                });
+            }
+        })
+    };
+    let under = |palette: ViewportId| {
+        let shared = Pos2::new(100.0, 100.0);
+        let under = WindowHost::of(&bed.windows.ctx).viewports_under(ViewportId::ROOT, shared).into_iter().filter(|window| *window != palette);
+        under.map(|window| bed.titled.iter().find(|(_, held)| *held == window).expect("a window of the bed").0).collect::<Vec<_>>()
+    };
+    assert_eq!(bed.under(), ["floating", "document", "other", "main"], "before");
+    palette.set(true);
+    let id = builder_titled(&frame(), "palette").0;
+    after_frames(2, frame);
+    assert_eq!(under(id), ["floating", "document", "other", "main"], "once the palette opened");
+    let at = Pos2::new(100.0, 100.0);
+    bed.windows.send(bed.window("other"), vec![moved(at), press(at), release(at)]);
+    after_frames(3, frame);
+    assert_eq!(under(id), ["floating", "other", "document", "main"], "once the document window was pressed");
+}
+
+/// On X11 a focused document window and one raised over it, which belongs to the main window, stay in front with the main
+/// window between them as another window opens behind them.
+#[trial]
+fn a_raised_window_on_x11_keeps_its_owner_over_the_focused_one_as_another_opens() {
+    let bed = DocumentsOnX11::open(&["document"]);
+    bed.mark();
+    bed.focus(&["document"]);
+    assert!(WindowHost::of(&bed.windows.ctx).act(bed.window("floating"), WindowAction::Raise), "the window is raised");
+    after_frames(3, || bed.frame());
+    assert_eq!(bed.under(), ["floating", "main", "document"], "the raise brings the main window along");
+    let open = || {
+        bed.windows.frame(vec![], vec![], |ui| {
+            bed.show(ui);
+            Palette::new("another", Some(WindowSpec::document())).show(ui, |ui, _| {
+                ui.allocate_exact_size(Vec2::splat(300.0), egui::Sense::hover());
+            });
+        })
+    };
+    let another = builder_titled(&open(), "another").0;
+    after_frames(2, open);
+    let under = WindowHost::of(&bed.windows.ctx).viewports_under(ViewportId::ROOT, Pos2::new(100.0, 100.0));
+    assert_eq!(under, [bed.window("floating"), ViewportId::ROOT, bed.window("document"), another], "the opened one lies behind the others");
 }
 
 /// A window kept above the main window lies over it before either had the focus, also where it is the larger one.
@@ -14033,6 +14095,25 @@ fn a_moved_window_that_changes_its_scale_keeps_the_pointer_where_it_is() {
     }
 }
 
+/// A palette that comes over the target in another window right after the button went up there, whether it was open
+/// elsewhere or opens then, leaves the drop to the window whose target took the pointer at the release, also in a drag for
+/// the front window only. That window has the pointer where the button went up as it takes the drop.
+#[trial]
+fn a_palette_that_comes_over_the_target_after_the_release_does_not_take_the_drop() {
+    let mut wrong = Vec::new();
+    for (os, system) in [(Os::Linux, false), (Os::Windows, true), (Os::Mac, true)] {
+        for (front_window, then) in [false, true].into_iter().flat_map(|front| [Covers::Moves, Covers::Opens].map(|then| (front, then))) {
+            let desks = Desks { os, system, pointer_px: Pos2::new(600.0, 600.0), front_window, then: Some(then), ..Desks::default() };
+            let ForeignDrag { over_main, dropped, delivered_at, .. } = ForeignDrag::run(&desks, Vec::new(), WindowLevel::Palette);
+            assert!(near(over_main, desks.pointer_px), "the drag is over the main window at the release: {over_main:?}, {desks:?}");
+            if dropped != [desks.pointer_px] || !near(delivered_at, desks.pointer_px) {
+                wrong.push(format!("{os:?}, front window only: {front_window}, {then:?}: dropped {dropped:?}, pointer {delivered_at:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "the main window takes the drop where the button went up:\n{}", wrong.join("\n"));
+}
+
 /// Whether `at` is `place`, but for the rounding between points and pixels.
 fn near(at: Option<Pos2>, place: Pos2) -> bool {
     at.is_some_and(|at| at.distance(place) < 0.1)
@@ -14061,6 +14142,18 @@ struct Desks {
     reaches: Option<f32>,
     /// Whether the system tells the pointer, as Windows and macOS do; otherwise the drag's own window tells it.
     system: bool,
+    /// Whether the drag is for the front window only.
+    front_window: bool,
+    /// How a palette comes over the place of the release before the drop is delivered.
+    then: Option<Covers>,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Covers {
+    /// The tool window moves there.
+    Moves,
+    /// Another one opens there.
+    Opens,
 }
 
 impl Default for Desks {
@@ -14079,6 +14172,8 @@ impl Default for Desks {
             release_px: None,
             reaches: None,
             system: false,
+            front_window: false,
+            then: None,
         }
     }
 }
@@ -14091,6 +14186,8 @@ struct ForeignDrag {
     over_tool: bool,
     /// The drops the main window's target took, each where the target accepted it.
     dropped: Vec<Pos2>,
+    /// Where the main window had the pointer in the frame after the release, in which a target in it takes the drop.
+    delivered_at: Option<Pos2>,
     /// Where the button went up in the drag's own window.
     released: Pos2,
     /// The end the drag's own window read: whether a target took the drop, and where it ended.
@@ -14145,12 +14242,13 @@ impl ForeignDrag {
         // The title row's drag starts here, as a dock window starts one when its move begins.
         let start = Cell::new(false);
         let ids = Cell::new((ViewportId::ROOT, ViewportId::ROOT));
+        let (tool_px, opened) = (Cell::new(desks.tool_px), Cell::new(false));
         let frame = |action: Option<WindowAction>| {
             // The windows keep their places: an empty one would shrink to its content.
             let (tool, source) = ids.get();
             if tool != source {
                 let (rect, scale) = own.get();
-                windows.own_info(tool, info(desks.tool_px, desks.tool, false));
+                windows.own_info(tool, info(tool_px.get(), desks.tool, false));
                 windows.own_info(source, info(rect, scale, false));
             }
             let action = RefCell::new(action);
@@ -14162,6 +14260,9 @@ impl ForeignDrag {
                 let drag_from = |ui: &egui::Ui, id| {
                     let env = craft_ui::runtime::env::Env::of(ui);
                     drag::start(ui.ctx(), id, &env.view(), Arc::new(7_u32), Vec::new(), drag::DragPreview::None);
+                    if desks.front_window {
+                        drag::front_window_only(ui.ctx());
+                    }
                 };
                 let source = match desks.reaches {
                     Some(_) => Palette::moved_by_title_row("source"),
@@ -14183,6 +14284,9 @@ impl ForeignDrag {
                 dropped.borrow_mut().extend(drag::zone_target(ui, egui::Id::unique("main target"), zone, &TakesNumber(desks.target)));
                 let pointer = |window| drag::cross_window_pointer(ui.ctx(), window);
                 got.set((pointer(ViewportId::ROOT), pointer(ids.get().0).is_some()));
+                if opened.get() {
+                    Palette::new("opened", Some(WindowSpec::tool())).show(ui, |_, _| {});
+                }
             });
             ids.set((builder_titled(&out, "tool").0, builder_titled(&out, "source").0));
         };
@@ -14236,10 +14340,22 @@ impl ForeignDrag {
             (None, _) => vec![release(released)],
         };
         windows.send(source, events);
-        for _ in 0..4 {
+        let over = Rect::from_center_size(release_px, Vec2::splat(200.0));
+        if matches!(desks.then, Some(Covers::Opens)) {
+            // It reports its place first in the frame after the one it opens in.
+            windows.child_info(info(over, desks.tool, false));
+            opened.set(true);
+        }
+        frame(None);
+        if matches!(desks.then, Some(Covers::Moves)) {
+            tool_px.set(over);
+        }
+        frame(None);
+        let delivered_at = got.get().0;
+        for _ in 0..2 {
             frame(None);
         }
-        ForeignDrag { over_main, over_tool, dropped: dropped.take(), released, ended: ended.get() }
+        ForeignDrag { over_main, over_tool, dropped: dropped.take(), delivered_at, released, ended: ended.get() }
     }
 }
 

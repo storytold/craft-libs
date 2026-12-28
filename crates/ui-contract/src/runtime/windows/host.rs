@@ -680,8 +680,9 @@ impl WindowHost {
         system_point(&self.ctx).or_else(|| shared(&self.ctx, |shared| shared.source_pointer))
     }
 
-    /// Whether the desktop shows another window of the app than `viewport`'s at `point`, for a drag from a third window:
-    /// the frontmost one there ([`Self::viewports_at`]), title bar and frame included.
+    /// Whether the desktop shows another window of the app than `viewport`'s at `point`, for a running drag: the frontmost
+    /// one there ([`Self::viewports_at`]), title bar and frame included. The window the drag started in counts like any
+    /// other.
     ///
     /// `moved`, the window the drag moves, which the drop looks through, does not count, and neither does a window opened
     /// from another (a popup or menu). A window the app opened with egui itself covers only the windows below its level or
