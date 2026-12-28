@@ -440,8 +440,9 @@ fn field(
         let clicked_outside = ui.input(|i| i.pointer.any_pressed())
             && ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| !area.response.rect.contains(p) && !rect.contains(p));
         let deferred = ui.data(|d| d.get_temp::<bool>(lost_id)).unwrap_or(false);
+        let owns_escape = escape && (edit.has_focus() || chev.has_focus() || edit.lost_focus() || chev.lost_focus());
         if committed.is_some() || clicked_outside || escape {
-            if escape {
+            if owns_escape {
                 ui.input_mut(|i| {
                     i.consume_key(egui::Modifiers::NONE, Key::Escape);
                 });
@@ -459,8 +460,8 @@ fn field(
             ui.data_mut(|d| d.remove::<bool>(lost_id));
             if committed.is_some() {
                 ui.memory_mut(|m| m.surrender_focus(id.with("edit")));
-            } else if escape {
-                // Escape cancels the list, not the focus: the opener gets keyboard focus back.
+            } else if owns_escape {
+                // Escape cancels this list, not the focus: its opener gets keyboard focus back.
                 ui.memory_mut(|m| m.request_focus(chev.id));
             }
         }

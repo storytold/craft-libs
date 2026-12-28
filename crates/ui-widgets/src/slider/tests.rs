@@ -176,6 +176,149 @@ fn leaving_an_untouched_field_keeps_its_value() {
     assert_eq!(value, 103.0, "an untouched off-step value is not snapped by focus leaving");
 }
 
+/// Keyboard increments publish their snapped value immediately, even from an off-grid value.
+#[test]
+fn a_focused_field_increment_publishes_the_snapped_value_in_that_frame() {
+    let ctx = Context::default();
+    ctx.enable_accesskit();
+    let style = SliderStyle::from_visuals(&egui::Visuals::light());
+    let mut value = 103.0;
+    let mut response = None;
+    let mut frame = |events: Vec<Event>| {
+        let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 100.0))), events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| {
+            response = Some(Slider::new(&mut value, 0.0..=400.0, "Zoom", &style).width(200.0).step(10.0).editable(0, "").show(ui));
+        });
+        out.textures_delta.clear();
+        (response.take().unwrap(), out)
+    };
+    let (_, full) = frame(vec![]);
+    let update = full.platform_output.accesskit_update.as_ref().expect("accesskit is on");
+    let b = update
+        .nodes
+        .iter()
+        .find(|(_, n)| n.role() == egui::accesskit::Role::SpinButton)
+        .and_then(|(_, n)| n.bounds())
+        .expect("the editable field bounds");
+    let p = pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32);
+    frame(vec![Event::PointerMoved(p), pointer(p, true)]);
+    frame(vec![pointer(p, false)]);
+    let up = Event::Key { key: Key::ArrowUp, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+    let (r, _) = frame(vec![up]);
+    assert_eq!(value, 110.0, "103 + step 10 snaps to 110");
+    assert!(r.changed(), "the increment is reported in the same frame");
+}
+
+/// Escape discards a typed off-grid draft instead of committing it on focus loss.
+#[test]
+fn escape_discards_a_typed_field_draft() {
+    let ctx = Context::default();
+    ctx.enable_accesskit();
+    let style = SliderStyle::from_visuals(&egui::Visuals::light());
+    let mut value = 0.0;
+    let mut response = None;
+    let mut frame = |events: Vec<Event>| {
+        let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 100.0))), events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| {
+            response = Some(Slider::new(&mut value, 0.0..=400.0, "Zoom", &style).width(200.0).step(10.0).editable(0, "").show(ui));
+        });
+        out.textures_delta.clear();
+        (response.take().unwrap(), out, value)
+    };
+    let (_, full, _) = frame(vec![]);
+    let update = full.platform_output.accesskit_update.as_ref().expect("accesskit is on");
+    let b = update
+        .nodes
+        .iter()
+        .find(|(_, n)| n.role() == egui::accesskit::Role::SpinButton)
+        .and_then(|(_, n)| n.bounds())
+        .expect("the editable field bounds");
+    let p = pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32);
+    frame(vec![Event::PointerMoved(p), pointer(p, true)]);
+    frame(vec![pointer(p, false)]);
+    for digit in ["1", "2", "3"] {
+        frame(vec![Event::Text(digit.into())]);
+    }
+    let esc = Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+    let (r, _, value_after) = frame(vec![esc]);
+    assert!(!r.changed(), "Escape cancels without reporting a change");
+    assert_eq!(value_after, 0.0, "Escape discards the pending draft");
+    let tab = Event::Key { key: Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+    frame(vec![tab]);
+    let (_, _, value_after_tab) = frame(vec![]);
+    assert_eq!(value_after_tab, 0.0, "leaving after Escape does not commit the discarded draft");
+}
+
+/// A drag on the value field replays on release for a caller that applies only on `drag_stopped`.
+#[test]
+fn a_field_drag_replays_on_release_for_a_release_only_caller() {
+    let ctx = Context::default();
+    ctx.enable_accesskit();
+    let style = SliderStyle::from_visuals(&egui::Visuals::light());
+    let mut model = 100.0;
+    let mut commits = 0;
+    let mut committed = 0.0;
+    let mut frame = |events: Vec<Event>| -> (FullOutput, usize, f64) {
+        let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 100.0))), events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| {
+            let mut local = model;
+            let r = Slider::new(&mut local, 0.0..=400.0, "Zoom", &style).width(200.0).step(10.0).editable(0, "").show(ui);
+            if r.drag_stopped() {
+                model = local;
+                committed = local;
+                commits += 1;
+            }
+        });
+        out.textures_delta.clear();
+        (out, commits, committed)
+    };
+    let (full, _, _) = frame(vec![]);
+    let update = full.platform_output.accesskit_update.as_ref().expect("accesskit is on");
+    let b = update
+        .nodes
+        .iter()
+        .find(|(_, n)| n.role() == egui::accesskit::Role::SpinButton)
+        .and_then(|(_, n)| n.bounds())
+        .expect("the editable field bounds");
+    let p = pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32);
+    frame(vec![Event::PointerMoved(p), pointer(p, true)]);
+    for dx in [5.0, 10.0, 15.0, 20.0] {
+        frame(vec![Event::PointerMoved(pos2(p.x + dx, p.y))]);
+    }
+    let (_, commits, committed) = frame(vec![pointer(pos2(p.x + 20.0, p.y), false)]);
+    assert_eq!(commits, 1, "the field drag commits exactly once on release");
+    assert_ne!(committed, 100.0, "the release applies the dragged value: {committed}");
+}
+
+/// A right-to-left row allocates the field from the right edge and keeps it enabled/editable.
+#[test]
+fn a_right_to_left_row_keeps_the_field_enabled() {
+    let ctx = Context::default();
+    ctx.enable_accesskit();
+    let style = SliderStyle::from_visuals(&egui::Visuals::light());
+    let mut value = 10.0;
+    let mut frame = |events: Vec<Event>| {
+        let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 100.0))), events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                Slider::new(&mut value, 0.0..=50.0, "Zoom", &style).width(200.0).editable(0, "").show(ui);
+            });
+        });
+        out.textures_delta.clear();
+        out
+    };
+    let full = frame(vec![]);
+    let update = full.platform_output.accesskit_update.as_ref().expect("accesskit is on");
+    let field = update.nodes.iter().map(|(_, n)| n).find(|n| n.role() == egui::accesskit::Role::SpinButton).expect("the field");
+    assert!(!field.is_disabled(), "the field is enabled in a right-to-left row");
+    let b = field.bounds().expect("field bounds");
+    let p = pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32);
+    frame(vec![Event::PointerMoved(p), pointer(p, true)]);
+    frame(vec![pointer(p, false)]);
+    frame(vec![Event::Text("25".into())]);
+    assert_eq!(value, 25.0, "the visible field is editable in a right-to-left row");
+}
+
 /// The field is measured with DragValue's own text style, not Body, so a larger drag-value font
 /// still fits its widest value.
 #[test]

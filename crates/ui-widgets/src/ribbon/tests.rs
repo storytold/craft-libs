@@ -510,6 +510,104 @@ fn a_folded_popup_keeps_the_groups_content_ids() {
     assert!(pending_in_popup, "the popup's FontBox shows the pending size 114, not the bound 11");
 }
 
+/// A folded popup dismisses on an outside click while clicks inside it keep it open.
+#[test]
+fn a_folded_popup_dismisses_on_outside_click_and_keeps_inside_clicks() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let style = RibbonStyle::from_visuals(&egui::Visuals::light());
+    let group_id = egui::Id::unique("outside_close_group");
+    let frame = |events: Vec<egui::Event>| {
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(800.0, 200.0))), events, ..Default::default() };
+        let mut full = ctx.run_ui(input, |ui| {
+            RibbonGroup::new("Font", &style).show_folded(
+                ui,
+                |ui| {
+                    ui.add(egui::Button::new("Inside"));
+                },
+                group_id,
+            );
+        });
+        full.textures_delta.clear();
+        full
+    };
+    let centre = |full: &egui::FullOutput, label: &str| {
+        let b = full
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .and_then(|u| u.nodes.iter().find(|(_, n)| n.label() == Some(label)).and_then(|(_, n)| n.bounds()))
+            .expect("node with bounds");
+        egui::pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32)
+    };
+    let listed = |full: &egui::FullOutput, label: &str| {
+        full.platform_output.accesskit_update.as_ref().is_some_and(|u| u.nodes.iter().any(|(_, n)| n.label() == Some(label)))
+    };
+    let full = frame(vec![]);
+    let trigger = centre(&full, "Font");
+    frame(vec![egui::Event::PointerMoved(trigger), click(trigger, true)]);
+    frame(vec![click(trigger, false)]);
+    let full = frame(vec![]);
+    assert!(listed(&full, "Inside"), "the folded popup is open");
+    let inside = centre(&full, "Inside");
+    frame(vec![egui::Event::PointerMoved(inside), click(inside, true)]);
+    frame(vec![click(inside, false)]);
+    let full = frame(vec![]);
+    assert!(listed(&full, "Inside"), "clicking inside the popup keeps it open");
+    let outside = egui::pos2(700.0, 150.0);
+    frame(vec![egui::Event::PointerMoved(outside), click(outside, true)]);
+    frame(vec![click(outside, false)]);
+    let full = frame(vec![]);
+    assert!(!listed(&full, "Inside"), "clicking outside dismisses the popup");
+}
+
+/// A fully clipped ribbon control is inert outside a scroll area, and stays enabled in one.
+#[test]
+fn clipped_ribbon_controls_are_inert_outside_scroll_areas() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let style = RibbonStyle::from_visuals(&egui::Visuals::light());
+    let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 100.0));
+    let run = |clip: Rect, events: Vec<egui::Event>| -> (egui::FullOutput, egui::Id, bool) {
+        let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+        let mut id = egui::Id::NULL;
+        let mut clicked = false;
+        let mut full = ctx.run_ui(input, |ui| {
+            ui.set_clip_rect(clip);
+            let r = toggle(ui, &style, false, "Bold", |_, _, _| {});
+            id = r.id;
+            clicked = r.clicked();
+        });
+        full.textures_delta.clear();
+        (full, id, clicked)
+    };
+    let (_, target, _) = run(screen, vec![]);
+    ctx.memory_mut(|m| m.request_focus(target));
+    run(screen, vec![]);
+    assert_eq!(ctx.memory(|m| m.focused()), Some(target), "the toggle has focus before clipping");
+    let away = Rect::from_min_size(egui::pos2(300.0, 0.0), vec2(100.0, 100.0));
+    let (full, _, _) = run(away, vec![]);
+    assert_ne!(ctx.memory(|m| m.focused()), Some(target), "the clipped toggle drops focus");
+    let update = full.platform_output.accesskit_update.as_ref().expect("accesskit is on");
+    let node = update.nodes.iter().map(|(_, n)| n).find(|n| n.label() == Some("Bold")).expect("the toggle node");
+    assert!(node.is_disabled(), "the clipped toggle reads as disabled");
+    let enter = egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+    let (_, _, clicked) = run(away, vec![enter]);
+    assert!(!clicked, "the clipped toggle cannot take Enter");
+    // A scrolled-out control inside a ScrollArea stays enabled for keyboard/scroll access.
+    let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+    let mut out = ctx.run_ui(input, |ui| {
+        egui::ScrollArea::horizontal().max_width(40.0).show(ui, |ui| {
+            ui.add_space(100.0);
+            toggle(ui, &style, false, "Italic", |_, _, _| {});
+        });
+    });
+    out.textures_delta.clear();
+    let update = out.platform_output.accesskit_update.as_ref().expect("accesskit is on");
+    let node = update.nodes.iter().map(|(_, n)| n).find(|n| n.label() == Some("Italic")).expect("the scrolled toggle node");
+    assert!(!node.is_disabled(), "a scrolled-out ribbon control stays enabled inside a scroll area");
+}
+
 /// A keyboard-focused ribbon control draws a focus ring, even over its selected outline.
 #[test]
 fn a_focused_ribbon_control_shows_its_focus_ring() {

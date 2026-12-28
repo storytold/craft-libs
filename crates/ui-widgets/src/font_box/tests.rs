@@ -239,6 +239,75 @@ fn escape_closes_the_list_and_returns_focus_to_the_opener() {
     assert!(!listed(&full, "Georgia"), "no other list is open");
 }
 
+/// Escape from the size field while the family list is open cancels the size edit instead of
+/// committing it because the family list consumed the key.
+#[test]
+fn escape_from_size_field_while_family_list_is_open_cancels_size_edit() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let style = FontBoxStyle::from_visuals(&egui::Visuals::light());
+    let families = vec!["Inter".to_string(), "Georgia".to_string()];
+    let labels =
+        FontBoxLabels { font: "Font", size: "Font Size", grow: "Increase Font Size", shrink: "Decrease Font Size", clear: "Clear Formatting" };
+    let (mut family, mut size) = ("Inter".to_string(), Some(11.0));
+    let mut frame = |events: Vec<egui::Event>| {
+        let input =
+            egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(500.0, 400.0))), events, ..Default::default() };
+        let mut out = FontBoxResponse::default();
+        let mut full = ctx.run_ui(input, |ui| out = FontBox::new(&mut family, &mut size, &families, &style, labels).show(ui));
+        full.textures_delta.clear();
+        (out, full, size)
+    };
+    let listed = |full: &egui::FullOutput, label: &str| {
+        full.platform_output.accesskit_update.as_ref().is_some_and(|u| u.nodes.iter().any(|(_, n)| n.label() == Some(label)))
+    };
+    let (_, full, _) = frame(vec![]);
+    let family_chevron = full
+        .platform_output
+        .accesskit_update
+        .as_ref()
+        .and_then(|u| u.nodes.iter().find(|(_, n)| n.label() == Some("Font") && n.role() == egui::accesskit::Role::ComboBox).map(|(id, _)| *id))
+        .expect("the family chevron");
+    let tab = egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+    let mut family_focused = false;
+    for _ in 0..8 {
+        frame(vec![tab.clone()]);
+        let (_, full, _) = frame(vec![]);
+        if ctx.memory(|m| m.focused()).is_some_and(|id| id.accesskit_id() == family_chevron) {
+            family_focused = true;
+            break;
+        }
+    }
+    assert!(family_focused, "Tab reaches the family chevron");
+    let enter = egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+    frame(vec![enter]);
+    let (_, full, _) = frame(vec![]);
+    assert!(listed(&full, "Georgia"), "the family list is open");
+    let mut size_focused = false;
+    for _ in 0..5 {
+        frame(vec![tab.clone()]);
+        let (_, full, _) = frame(vec![]);
+        if let Some(focused) = ctx.memory(|m| m.focused())
+            && full
+                .platform_output
+                .accesskit_update
+                .as_ref()
+                .is_some_and(|u| u.nodes.iter().any(|(id, n)| *id == focused.accesskit_id() && n.value() == Some("11")))
+        {
+            size_focused = true;
+            break;
+        }
+    }
+    assert!(size_focused, "Tab reaches the size field");
+    frame(vec![egui::Event::Text("4".into())]);
+    let esc = egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+    let (r, _, size_after) = frame(vec![esc]);
+    assert!(!r.size_changed, "Escape cancels the size edit");
+    assert_eq!(size_after, Some(11.0), "the bound size is unchanged");
+    let (_, full, _) = frame(vec![]);
+    assert!(!listed(&full, "Georgia"), "the family list is closed");
+}
+
 /// Keyboard focus rings the field when the chevron has focus, and rings a glyph button when the
 /// keyboard lands on it: the focused control is visible before Enter is pressed.
 #[test]

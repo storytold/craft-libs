@@ -8,7 +8,7 @@
 //!
 //! design: allow[api/non-exhaustive, contract/access, contract/allocate, contract/containers, contract/entry, contract/layers, contract/memory, contract/platform, contract/pointer, literal-size/corner-radius, literal-size/font-id, literal-size/stroke, literal-size/vec2, style-mutation, style/states-field, test/cfg-test, tooltip/stock](Ribbon and RibbonGroup is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated)
 
-use egui::{Align, Align2, Color32, CornerRadius, FontId, InnerResponse, Layout, Rect, Response, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use egui::{Align, Align2, Color32, CornerRadius, FontId, InnerResponse, Layout, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 
 /// The card's three bands, the group geometry and the rules that fold a tab's groups.
 pub mod fit;
@@ -374,7 +374,8 @@ impl<'a> RibbonGroup<'a> {
         let rect = Rect::from_min_size(top, vec2(width, bands.card()));
         ui.advance_cursor_after_rect(rect);
         let button = bands.command_band(rect);
-        let resp = ui.interact(button, group_id.with("folded"), Sense::click());
+        let (sense, reachable) = control_sense(ui, button);
+        let resp = ui.interact(button, group_id.with("folded"), sense);
         if resp.hovered() {
             ui.painter().rect_filled(button, CornerRadius::same(4), s.hover);
         }
@@ -385,7 +386,7 @@ impl<'a> RibbonGroup<'a> {
         let k = Stroke::new(1.0, s.icon);
         ui.painter().line_segment([pos2(c.x - 3.0, c.y - 1.5), pos2(c.x, c.y + 1.5)], k);
         ui.painter().line_segment([pos2(c.x, c.y + 1.5), pos2(c.x + 3.0, c.y - 1.5)], k);
-        let (label, enabled) = (self.caption.to_string(), ui.is_enabled());
+        let (label, enabled) = (self.caption.to_string(), ui.is_enabled() && reachable);
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &label));
         let resp = resp.on_hover_text(self.caption);
         let mut launcher_clicked = false;
@@ -395,7 +396,7 @@ impl<'a> RibbonGroup<'a> {
         // scrolls: the popup never draws past the screen's edge, nor shrinks a group that fits.
         let margin = egui::Frame::popup(ui.style()).total_margin().sum();
         let max_width = (ui.ctx().content_rect().width() - 16.0 - margin.x).max(0.0);
-        egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::IgnoreClicks).show(|ui| {
+        let popup = egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::IgnoreClicks).show(|ui| {
             ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
             ui.set_max_width(max_width);
             // Only the scroll area scrolls: the caption band under it is a footer, so its height and
@@ -435,6 +436,20 @@ impl<'a> RibbonGroup<'a> {
             }
             inner = Some(content);
         });
+        if let Some(inner) = popup {
+            let popup_id = egui::Popup::default_response_id(&resp);
+            // Close on a press outside both the popup and its trigger, but treat clicks on a layer
+            // at or above the popup (such as a nested control's own popup) as inside.
+            let press_pos = ui.input(|i| i.pointer.any_pressed().then(|| i.pointer.interact_pos()).flatten());
+            let outside_press = press_pos.is_some_and(|p| {
+                !inner.response.rect.contains(p)
+                    && !resp.rect.contains(p)
+                    && ui.ctx().layer_id_at(p).is_none_or(|layer| layer.order < inner.response.layer_id.order)
+            });
+            if outside_press {
+                egui::Popup::close_id(ui.ctx(), popup_id);
+            }
+        }
         if captions {
             caption_row(ui, s, bands.label_band(rect), self.caption, None, group_id.with("band"));
         }
@@ -453,6 +468,19 @@ fn focus_ring(painter: &egui::Painter, style: &RibbonStyle, response: &Response,
     }
 }
 
+/// Whether a ribbon control is reachable: in a scrolling row a scrolled-out control stays
+/// focusable so the scroll area can reveal it; in a fixed row a fully clipped control is inert.
+fn control_sense(ui: &Ui, rect: Rect) -> (Sense, bool) {
+    let reachable = ui.stack().contained_in(egui::UiKind::ScrollArea) || ui.clip_rect().intersect(rect).is_positive();
+    (if reachable { Sense::click() } else { Sense::hover() }, reachable)
+}
+
+fn allocate_control(ui: &mut Ui, size: Vec2) -> (Rect, Response, bool) {
+    let (id, rect) = ui.allocate_space(size);
+    let (sense, reachable) = control_sense(ui, rect);
+    (rect, ui.interact(rect, id, sense), reachable)
+}
+
 /// A group's caption centred in its label band, with the dialog launcher in the room reserved at
 /// the band's trailing edge. Returns whether the launcher was clicked.
 fn caption_row(ui: &mut Ui, s: &RibbonStyle, band: Rect, caption: &str, launcher: Option<&str>, id: egui::Id) -> bool {
@@ -461,7 +489,8 @@ fn caption_row(ui: &mut Ui, s: &RibbonStyle, band: Rect, caption: &str, launcher
     // paint over the launcher square.
     ui.painter().with_clip_rect(text_area).text(text_area.center(), Align2::CENTER_CENTER, caption, FontId::proportional(s.caption_font), s.caption);
     let (Some(tip), Some(lr)) = (launcher, square) else { return false };
-    let resp = ui.interact(lr, id, Sense::click());
+    let (sense, reachable) = control_sense(ui, lr);
+    let resp = ui.interact(lr, id, sense);
     if resp.hovered() {
         ui.painter().rect_filled(lr, CornerRadius::same(2), s.hover);
     }
@@ -476,7 +505,7 @@ fn caption_row(ui: &mut Ui, s: &RibbonStyle, band: Rect, caption: &str, launcher
         Stroke::new(1.0, s.caption.gamma_multiply(0.5)),
         StrokeKind::Inside,
     );
-    let enabled = ui.is_enabled();
+    let enabled = ui.is_enabled() && reachable;
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, tip));
     resp.on_hover_text(tip).clicked()
 }
@@ -484,7 +513,7 @@ fn caption_row(ui: &mut Ui, s: &RibbonStyle, band: Rect, caption: &str, launcher
 /// A square toggle (bold, italic, alignment…): hover fill, selected fill and outline. `paint`
 /// draws the glyph in the given colour inside the given rect.
 pub fn toggle(ui: &mut Ui, style: &RibbonStyle, selected: bool, label: &str, paint: impl FnOnce(&egui::Painter, Rect, Color32)) -> Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
+    let (rect, response, reachable) = allocate_control(ui, vec2(24.0, 24.0));
     let painter = ui.painter();
     if selected {
         painter.rect(rect, CornerRadius::same(4), style.selected, Stroke::new(1.0, style.selected_stroke), StrokeKind::Inside);
@@ -493,7 +522,7 @@ pub fn toggle(ui: &mut Ui, style: &RibbonStyle, selected: bool, label: &str, pai
     }
     focus_ring(painter, style, &response, rect, 4);
     paint(painter, rect.shrink(4.0), style.icon);
-    let (label, enabled) = (label.to_string(), ui.is_enabled());
+    let (label, enabled) = (label.to_string(), ui.is_enabled() && reachable);
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, selected, &label));
     response.on_hover_text(label)
 }
@@ -501,7 +530,7 @@ pub fn toggle(ui: &mut Ui, style: &RibbonStyle, selected: bool, label: &str, pai
 /// A large button: a 32 px icon over a one- or two-line label.
 pub fn large_button(ui: &mut Ui, style: &RibbonStyle, label: &str, paint: impl FnOnce(&egui::Painter, Rect, Color32)) -> Response {
     let text_w = ui.fonts_mut(|f| f.layout_no_wrap(label.to_string(), FontId::proportional(12.0), style.icon).size().x);
-    let (rect, response) = ui.allocate_exact_size(vec2(text_w.max(40.0) + 8.0, style.content_height), Sense::click());
+    let (rect, response, reachable) = allocate_control(ui, vec2(text_w.max(40.0) + 8.0, style.content_height));
     if response.hovered() {
         ui.painter().rect_filled(rect, CornerRadius::same(4), style.hover);
     }
@@ -509,7 +538,7 @@ pub fn large_button(ui: &mut Ui, style: &RibbonStyle, label: &str, paint: impl F
     let icon = Rect::from_center_size(pos2(rect.center().x, rect.top() + 20.0), vec2(28.0, 28.0));
     paint(ui.painter(), icon, style.icon);
     ui.painter().text(pos2(rect.center().x, rect.bottom() - 10.0), Align2::CENTER_CENTER, label, FontId::proportional(12.0), style.icon);
-    let (label, enabled) = (label.to_string(), ui.is_enabled());
+    let (label, enabled) = (label.to_string(), ui.is_enabled() && reachable);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &label));
     response
 }
@@ -517,14 +546,14 @@ pub fn large_button(ui: &mut Ui, style: &RibbonStyle, label: &str, paint: impl F
 /// A small button: a 16 px icon and a label on one row.
 pub fn small_button(ui: &mut Ui, style: &RibbonStyle, label: &str, paint: impl FnOnce(&egui::Painter, Rect, Color32)) -> Response {
     let text_w = ui.fonts_mut(|f| f.layout_no_wrap(label.to_string(), FontId::proportional(12.0), style.icon).size().x);
-    let (rect, response) = ui.allocate_exact_size(vec2(text_w + 30.0, 24.0), Sense::click());
+    let (rect, response, reachable) = allocate_control(ui, vec2(text_w + 30.0, 24.0));
     if response.hovered() {
         ui.painter().rect_filled(rect, CornerRadius::same(4), style.hover);
     }
     focus_ring(ui.painter(), style, &response, rect, 4);
     paint(ui.painter(), Rect::from_center_size(pos2(rect.left() + 13.0, rect.center().y), vec2(16.0, 16.0)), style.icon);
     ui.painter().text(pos2(rect.left() + 26.0, rect.center().y), Align2::LEFT_CENTER, label, FontId::proportional(12.0), style.icon);
-    let (label, enabled) = (label.to_string(), ui.is_enabled());
+    let (label, enabled) = (label.to_string(), ui.is_enabled() && reachable);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &label));
     response
 }
