@@ -637,8 +637,8 @@ fn named_instances(font: &skrifa::FontRef<'_>, face: &FaceInfo, keys: &mut Keys)
             continue;
         }
         let ps_default = format!("{prefix}-{}", style.replace(' ', ""));
-        taken.push(ns.clone());
         if coords.iter().zip(&defaults).all(|(c, d)| (c - d).abs() < 1e-3) {
+            taken.push(ns.clone());
             keys.styles.push(ns);
             keys.postscript.push(norm(&ps_default));
             continue;
@@ -659,6 +659,7 @@ fn named_instances(font: &skrifa::FontRef<'_>, face: &FaceInfo, keys: &mut Keys)
         let cost = inherited + style.len() + ps.len() + styles.iter().chain(&postscript).map(String::len).sum::<usize>();
         let Some(next) = remaining.checked_sub(cost) else { continue };
         remaining = next;
+        taken.push(ns);
         let info = FaceInfo {
             style,
             legacy_family: None,
