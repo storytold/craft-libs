@@ -179,6 +179,41 @@ fn a_popover_opened_from_a_bar_keeps_the_themes_divider() {
     assert_eq!(colors, [theme_color]);
 }
 
+/// The rule of a rail stands out from the surface the rail is given, and from the surface around a rail that only has a
+/// frame. A rail on a picture scrim keeps the theme's divider.
+#[trial]
+fn a_rails_rule_stands_on_the_surface_the_rail_is_given() {
+    let rail = |ui: &mut Ui, surface| {
+        let slots = Tracked::new(vec![ToolSlot::new(0, tools(&[UNDO]))]);
+        let last = Tracked::new(LastUsed::default());
+        ToolRail::new("Tools", &slots, &UNDO, &last).surface(surface).rules(PanelRules::Accent).show_rail(ui, |ui, _| {
+            Text::new("Fill").show(ui);
+        });
+    };
+    let ruled = |(colors, _, expected): (Vec<Color32>, usize, Color32)| colors.iter().filter(|color| **color == expected).count();
+    let sunken = lines(move |ui| {
+        rail(ui, SurfaceKind::Sunken);
+        assert_ne!(look(ui, PanelRules::Accent, SurfaceKind::Sunken), look(ui, PanelRules::Accent, SurfaceKind::Chrome));
+        look(ui, PanelRules::Accent, SurfaceKind::Sunken)
+    });
+    assert_eq!(ruled(sunken), 1, "the rail's own surface");
+    let scrim = lines(move |ui| {
+        rail(ui, SurfaceKind::Scrim);
+        theme(ui)
+    });
+    assert_eq!(ruled(scrim), 1, "a scrim");
+    let framed = lines(move |ui| {
+        Bar::new("Outer", BarKind::Options).surface(SurfaceKind::Sunken).show(ui, |ui, _| rail(ui, SurfaceKind::Frame));
+        look(ui, PanelRules::Accent, SurfaceKind::Sunken)
+    });
+    assert_eq!(ruled(framed), 1, "a frame on a sunken bar");
+    let over_picture = lines(move |ui| {
+        Bar::new("Outer", BarKind::Options).over_picture().show(ui, |ui, _| rail(ui, SurfaceKind::Frame));
+        theme(ui)
+    });
+    assert_eq!(ruled(over_picture), 1, "a frame on a picture scrim");
+}
+
 /// The rule between a rail's tools and its footer has the look the rail is given, wherever the footer stands: in view
 /// under the tools, scrolling with them, or as counted cells under them. Without a look it is the theme's, not the
 /// look of the panel around the rail.

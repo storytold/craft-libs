@@ -3,7 +3,7 @@
 
 use super::flyout::{FlyoutButton, FlyoutMarks, SlotEdit};
 use super::words::RailWords;
-use crate::buttons::{ActiveLook, IconButton};
+use crate::buttons::{ActiveLook, ControlPlace, IconButton};
 use crate::contract::{
     Access, Common, Component, Container, ContainerProps, Cx, FooterPlace, FooterRegion, FooterSlot, Gap, LeastWidth, NoValue, Outcome, Pad,
     PanelRules, Pointer as _, Props as _, Role, Scroll, Show as _, ShowContainer as _, Sizing, WordSetCx as _,
@@ -1167,12 +1167,18 @@ impl<T: Value + MemoProps + PlainData + 'static> Component for ToolRail<'_, T> {
     }
 
     /// The rail's density and active look reach its buttons, and the look of its rules the rule above its footer.
-    fn content_env(&self, _: &Cx<'_, Self>, values: &mut AppValues) {
+    fn content_env(&self, cx: &Cx<'_, Self>, values: &mut AppValues) {
         values.set(self.density);
         values.set(self.active_look);
         // Not the look of a panel around the rail.
         values.set(PanelRules::Theme);
-        values.set(BarRules::new(self.rules, SurfaceKind::Chrome));
+        let surface = self.props.surface.unwrap_or(SurfaceKind::Chrome);
+        let framed = surface == SurfaceKind::Frame;
+        let on_scrim = framed && cx.env.get::<ControlPlace>() == ControlPlace::OverPicture;
+        let rules = if on_scrim { PanelRules::Theme } else { self.rules };
+        // A frame has no fill, so its rules stand on what is around the rail.
+        let ground = if framed { cx.env.surface() } else { surface };
+        values.set(BarRules::new(rules, ground));
     }
 
     /// While the toolbar is edited the rail takes the drops its buttons do not: a blank toolbar's, and those in the room
