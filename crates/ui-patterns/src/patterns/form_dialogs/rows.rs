@@ -935,7 +935,8 @@ impl<'p> Pass<'p> {
                 Unit::One(param) => pass.row(ui, param, false),
                 Unit::WithNested(param, under) => pass.row_with(ui, param, false, under),
                 Unit::Pair(param, next) => {
-                    Row::new().id_salt(param.key.as_str()).wrap(true).fill_width().show(ui, |ui, _| {
+                    // As the lines of `sides`, the pair holds together up to the room the form has.
+                    Row::new().id_salt(param.key.as_str()).wrap(true).wrap_width(WrapWidth::Room).fill_width().show(ui, |ui, _| {
                         pass.row(ui, param, true);
                         pass.row(ui, next, true);
                     });

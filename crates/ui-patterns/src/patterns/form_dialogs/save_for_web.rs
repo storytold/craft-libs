@@ -11,7 +11,7 @@ use crate::patterns::presets::PresetState;
 use crate::runtime::requests::{HostAnswer, PathFilter, PathRequest};
 use crate::sections::{DialogRole, FooterButton};
 
-use crate::contract::{Bind, Gap, Held, NoValue, Outcome, Props as _, Scroll, Show as _, ShowContainer as _, Sizing};
+use crate::contract::{Bind, Gap, Held, NoValue, Outcome, Props as _, Scroll, Show as _, ShowContainer as _, Sizing, WrapWidth};
 
 use crate::display::Text;
 use crate::layout_components::{Row, Stack};
@@ -101,8 +101,12 @@ const ZOOM_RANGE: std::ops::RangeInclusive<f32> = 0.0001..=32.0;
 /// The size the dialog opens at until the user resizes it, in points; a view with fewer panes keeps it.
 const OPEN_SIZE: egui::Vec2 = egui::vec2(1080.0, 760.0);
 
-/// The least size the user can resize the dialog to, in points: two panes beside the settings column.
+/// The least size the user can resize the dialog to, in points; a smaller window makes the dialog smaller.
 const LEAST_SIZE: egui::Vec2 = egui::vec2(720.0, 520.0);
+
+/// The least width of the dialog's body with the settings column beside the panes, in widths of a medium field
+/// (`size.length.field.md`), which most settings rows are made of. In a narrower body the settings go below the panes.
+const BESIDE_LEAST: f32 = 3.75;
 
 craft_ui::words! {
     /// The words of Save for Web, beside the common OK and Cancel.
@@ -546,7 +550,8 @@ impl WebPictures {
 }
 
 /// The Save for Web dialog: the view tabs over a row of preview panes that share one view, the zoom row, the
-/// animation row, and the settings column. It is a [`FormDialog`] over [`SaveForWebOptions`].
+/// animation row, and the settings. The settings sit below the previews in a narrow body and beside them in a wide
+/// body. It is a [`FormDialog`] over [`SaveForWebOptions`].
 ///
 /// - Keys: Tab walks the controls, Enter is Save… unless a field owns it, Escape cancels. Holding Alt turns Cancel
 ///   into Reset, which restores the settings and the size from when the dialog opened. Ctrl+Z steps the dialog's own
@@ -731,7 +736,8 @@ impl<'a> SaveForWebDialog<'a> {
             .ok_label(ok_label.unwrap_or_else(|| words.save.clone()))
             .ok_enabled(!saving)
             .extra_buttons([FooterButton::new(words.done.clone(), DialogRole::Other).stays_open(true)])
-            // The previews and the settings each scroll on their own, so the body does not.
+            // The content supplies scrolling: the shared body scrolls in a narrow layout, and the previews and
+            // settings scroll separately in a wide layout.
             .collection_body(true)
             .outer_gesture(true)
             .answers(answers)
@@ -818,10 +824,15 @@ impl<'a> SaveForWebDialog<'a> {
             let mut slice_click = None;
             let mut adopted_variant = false;
             let failed = failed_of(&pictures, live.selected);
-            // The settings column is as wide as its rows, so none is cut at its edge; the panes take the rest.
-            Row::new().fill().gap(Gap::Section).show(ui, |ui, _| {
+            let below = ui.available_width() < BESIDE_LEAST * Env::of(ui).tokens.size.length.field.md;
+            // Beside each other the panes and the settings each fill the height and scroll on their own. One below the
+            // other they take their own heights and the body around them scrolls. Both arrangements have the same
+            // containers, so a control keeps its id, and with it the focus, when the dialog's width changes.
+            let (preview_sizing, settings_sizing) = if below { (Sizing::FillWidth, Sizing::FillWidth) } else { (Sizing::Fill, Sizing::FillHeight) };
+            let height = ui.available_height();
+            let mut columns = |ui: &mut Ui| {
                 let mut variant_click = None;
-                Stack::new().fill().gap(Gap::Stack).id_salt("preview").show(ui, |ui, _| {
+                Stack::new().sizing(preview_sizing).gap(Gap::Stack).id_salt("preview").show(ui, |ui, _| {
                     let reads = panes::Panes {
                         words: &words,
                         units: &units,
@@ -835,6 +846,7 @@ impl<'a> SaveForWebDialog<'a> {
                         chosen: options.slices.selected(),
                         browser: &browser_preview,
                         speed: live.speed,
+                        sizing: preview_sizing,
                     };
                     variant_click = panes::show(ui, &reads, &mut live, &mut slice_click, &mut browser_pressed);
                     if let Some(warning) = &slice_warning {
@@ -883,7 +895,7 @@ impl<'a> SaveForWebDialog<'a> {
                         adopted_variant = true;
                     }
                 }
-                Stack::new().sizing(Sizing::FillHeight).scroll(Scroll::vertical()).id_salt("settings").show(ui, |ui, _| {
+                Stack::new().sizing(settings_sizing).scroll(Scroll::vertical()).id_salt("settings").show(ui, |ui, _| {
                     let kit = options::Kit {
                         words: &words,
                         sizing: &sizing,
@@ -902,6 +914,13 @@ impl<'a> SaveForWebDialog<'a> {
                     };
                     options::show(ui, &kit, options, &mut live, &mut asked)
                 });
+            };
+            Stack::new().fill().scroll(Scroll::vertical()).id_salt("body").show(ui, |ui, _| {
+                // The settings column is as wide as its rows, so none is cut at its edge; the panes take the rest. In a row
+                // that wraps, each is a line of its own.
+                let row = Row::new().fill_width().gap(Gap::Section);
+                let row = if below { row.wrap(true).wrap_width(WrapWidth::Room) } else { row.room_height(height) };
+                row.id_salt("columns").show(ui, |ui, _| columns(ui));
             });
             if let Some(panes::SliceClick { number, add }) = slice_click {
                 options.slices.select(number, add);

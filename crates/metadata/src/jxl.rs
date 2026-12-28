@@ -22,6 +22,7 @@ pub fn is_jxl_container(bytes: &[u8]) -> bool {
 
 /// The Exif and XMP blocks of a JPEG XL container: the first `Exif` and the first `xml ` box,
 /// plain or inside `brob`. Anything malformed is left out rather than reported.
+/// A `brob` box that uses Brotli's large-window extension is left out too.
 pub fn metadata(bytes: &[u8]) -> Embedded {
     let mut out = Embedded::default();
     if !is_jxl_container(bytes) {
@@ -63,9 +64,14 @@ pub(crate) fn exif_tiff(payload: &[u8]) -> Option<&[u8]> {
     payload.get(skip..).filter(|b| !b.is_empty())
 }
 
-/// Decompress a `brob` stream, giving up on a malformed stream or one past [`MAX_BROB`].
+/// Decompress a `brob` stream with a standard window and at most [`MAX_BROB`] bytes of output.
+#[expect(clippy::disallowed_methods, reason = "`take` stops the read one byte past `MAX_BROB`")]
 fn unbrotli(stream: &[u8]) -> Option<Vec<u8>> {
     use std::io::Read;
+    // The low seven bits mark the large-window extension.
+    if stream.first().is_some_and(|first| first & 0x7f == 0x11) {
+        return None;
+    }
     let mut out = Vec::new();
     let limit = u64::try_from(MAX_BROB).ok()?.checked_add(1)?;
     brotli_decompressor::Decompressor::new(stream, 4096).take(limit).read_to_end(&mut out).ok()?;
@@ -169,6 +175,20 @@ mod tests {
         assert_eq!(e.xmp.as_deref(), Some("<one/>"));
         assert_eq!(embedded(&[0xff, 0x0a, 1, 2, 3, 4]), Embedded::default());
         assert!(!is_jxl_container(b"\0\0\0\x0cJXL \r\n\x87"));
+    }
+
+    #[test]
+    fn brob_with_large_window_extension_is_left_out() {
+        // Each stream stores the same XML in an uncompressed meta-block.
+        let normal = bx(b"brob", b"xml \x30\x00\x10<z/>\x03");
+        let max_standard = bx(b"brob", b"xml \x8f\x01\x80<z/>\x03");
+        assert_eq!(embedded(&container(&[normal])).xmp.as_deref(), Some("<z/>"));
+        assert_eq!(embedded(&container(&[max_standard])).xmp.as_deref(), Some("<z/>"));
+        // The extension with a window of 24 bits and of 25 bits. The box after it is read.
+        for stream in [b"xml \x11\x18\x06\x00\x02<z/>\x03", b"xml \x11\x19\x06\x00\x02<z/>\x03"] {
+            let file = container(&[bx(b"brob", stream), bx(b"xml ", b"<next/>")]);
+            assert_eq!(embedded(&file).xmp.as_deref(), Some("<next/>"));
+        }
     }
 
     #[test]
