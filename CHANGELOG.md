@@ -25,6 +25,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The `system` feature depends on `notify`, and on macOS on `craft-appkit`, whose new `fonts` module has
   `available_font_files` and `observe_font_changes`. `craft-font-os-windows` has `watch_font_changes`.
 
+### craft-font-info: the numeric Windows IDs of languages convert to tags and back
+
+- `authored_names::windows_language` gives the language tag of a numeric Windows ID in a naming table, and
+  `authored_names::windows_language_id` gives the ID of a tag. Both use the list that `write_name_table` and
+  `write_name_records` write with, so a name read by its ID goes back under the same ID.
+
 ### craft-dwg: a conversion reports an error when the worker's pipe threads can't start
 
 - `decode`, `encode_as` and the other calls that use the worker stop it and return the "could not start" error when the
