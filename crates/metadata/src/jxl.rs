@@ -72,9 +72,13 @@ fn unbrotli(stream: &[u8]) -> Option<Vec<u8>> {
     if stream.first().is_some_and(|first| first & 0x7f == 0x11) {
         return None;
     }
+    let limit = MAX_BROB.checked_add(1)?;
     let mut out = Vec::new();
-    let limit = u64::try_from(MAX_BROB).ok()?.checked_add(1)?;
-    brotli_decompressor::Decompressor::new(stream, 4096).take(limit).read_to_end(&mut out).ok()?;
+    // One reservation for all the output: a list that doubles holds a buffer of 32 MiB and one of
+    // 64 MiB while it moves. Without the memory for it the list grows as it is filled. The caller
+    // copies what it keeps of the payload, so the list is not shrunk.
+    let _ = out.try_reserve_exact(limit);
+    brotli_decompressor::Decompressor::new(stream, 4096).take(u64::try_from(limit).ok()?).read_to_end(&mut out).ok()?;
     (out.len() <= MAX_BROB).then_some(out)
 }
 
@@ -189,6 +193,28 @@ mod tests {
             let file = container(&[bx(b"brob", stream), bx(b"xml ", b"<next/>")]);
             assert_eq!(embedded(&file).xmp.as_deref(), Some("<next/>"));
         }
+    }
+
+    /// Counts what the memory test measures.
+    #[cfg(target_os = "linux")]
+    #[global_allocator]
+    static ALLOCATOR: craft_testkit::peak_memory::PeakAlloc = craft_testkit::peak_memory::PeakAlloc;
+
+    /// A payload at the cap and one past it take the cap once, the 4 MiB window of the stream and 1 MiB
+    /// for the rest.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_brob_payload_takes_the_memory_of_the_cap_once() {
+        use craft_testkit::peak_memory;
+        peak_memory::isolated("jxl::tests::a_brob_payload_takes_the_memory_of_the_cap_once", || {
+            for (len, read) in [(MAX_BROB, Some(MAX_BROB)), (MAX_BROB + 1, None)] {
+                let file = brob(b"xml ", &vec![0u8; len]);
+                // After the size, the kind of the box and the kind of the payload.
+                let (payload, grown) = peak_memory::growth(|| unbrotli(&file[12..]));
+                assert_eq!(payload.map(|p| p.len()), read);
+                assert!(grown < (MAX_BROB as u64) + (5 << 20), "unpacking {len} bytes raised the peak by {grown} bytes");
+            }
+        });
     }
 
     #[test]

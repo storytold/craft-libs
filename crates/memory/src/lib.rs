@@ -1,6 +1,6 @@
-//! The memory a program can still take ([`available`]) and the memory it holds ([`held`]), in bytes, on
-//! Linux, macOS and Windows. Both are `None` on other systems, the web among them, and when the
-//! system gives no reading.
+//! The memory a program can still take ([`available`]) and the memory it holds ([`held`], and
+//! [`held_beyond_available`] for a sum with the first), in bytes, on Linux, macOS and Windows. All
+//! are `None` on other systems, the web among them, and when the system gives no reading.
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
@@ -41,7 +41,8 @@ pub fn available() -> Option<u64> {
 }
 
 /// Physical memory, in bytes, that this process holds: `VmRSS` in `/proc/self/status` on Linux, the
-/// resident size on macOS, and the working set on Windows.
+/// resident size on macOS, and the working set on Windows. On Linux and macOS a part of it can count
+/// in [`available`] too: for the sum of both, use [`held_beyond_available`].
 pub fn held() -> Option<u64> {
     #[cfg(target_os = "linux")]
     {
@@ -66,6 +67,34 @@ pub fn held() -> Option<u64> {
     {
         None
     }
+}
+
+/// The part of [`held`] to add to [`available`] for the physical memory that this process could have
+/// in all.
+///
+/// - Linux: `RssAnon` and `RssShmem` in `/proc/self/status`. The pages of files that the process has
+///   mapped (`RssFile`, its program and libraries among them) are page cache, which `MemAvailable`
+///   [counts already](https://docs.kernel.org/filesystems/proc.html), so the sum counts them once.
+///   It leaves out the few that `MemAvailable` does not count, such as locked ones: it is rather
+///   too low than too high. `None` where the system does not give these lines.
+/// - macOS: the resident size, as in [`held`]. The mapped file pages in it are not told apart, so
+///   the sum counts them twice.
+/// - Windows: the working set, as in [`held`]. `ullAvailPhys` does not count its pages.
+pub fn held_beyond_available() -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        without_files(&std::fs::read_to_string("/proc/self/status").ok()?)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        held()
+    }
+}
+
+/// The resident memory without the pages of mapped files, from the text of `/proc/self/status`.
+#[cfg(any(target_os = "linux", test))]
+fn without_files(status: &str) -> Option<u64> {
+    kibibytes(status, "RssAnon:")?.checked_add(kibibytes(status, "RssShmem:")?)
 }
 
 /// Runs `read` with the one reader of this process. Each new `System` takes a reference to the host's
@@ -134,7 +163,24 @@ mod tests {
         }
     }
 
-    /// Both figures are read on the three desktop systems. A wrong unit fails the bounds: this
+    #[test]
+    fn mapped_files_are_not_memory_beyond_what_is_available() {
+        let status = "VmRSS:\t    2048 kB\nRssAnon:\t    1024 kB\nRssFile:\t     768 kB\nRssShmem:\t     256 kB\n";
+        assert_eq!(without_files(status), Some(1280 << 10));
+        assert_eq!(without_files("VmRSS:\t    2048 kB\n"), None, "without the lines, the overlap is not known");
+    }
+
+    /// Memory that the program fills itself is in the figure. The kernel can report it a little
+    /// late, so half of it is enough.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn memory_this_program_fills_is_held_beyond_what_is_available() {
+        let filled = std::hint::black_box(vec![1_u8; 128 << 20]);
+        let beyond = held_beyond_available().unwrap();
+        assert!(beyond > 64 << 20, "{beyond} with {} filled", filled.len());
+    }
+
+    /// The figures are read on the three desktop systems. A wrong unit fails the bounds: this
     /// process holds more than 256 KiB and less than the installed memory.
     #[test]
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
