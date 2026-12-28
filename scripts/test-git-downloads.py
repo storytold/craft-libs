@@ -40,7 +40,7 @@ OF_GIT = {name: value for name, value in SETTINGS.items() if name.startswith("GI
 OTHER_OF_GIT = {"nightly.yml": {"GIT_HTTP_LOW_SPEED_LIMIT": "1000", "GIT_HTTP_LOW_SPEED_TIME": "30"}}
 # A line that sets or unsets a variable. One that reads it, or passes it on by its name, changes nothing.
 CHANGES = re.compile(rf"\b(?P<set>{'|'.join(SETTINGS)})\b[\"']?\s*[:=]|(?:\bunset\b|\s-u\b).*?\b(?P<unset>{'|'.join(SETTINGS)})\b")
-SETS = re.compile(r"  (?P<name>\w+):\s+(?P<quote>[\"']?)(?P<value>[^\"'#]*?)(?P=quote)\s*(?:#.*)?$")
+SETS = re.compile(r"  (?P<key>[\"']?)(?P<name>\w+)(?P=key):\s+(?P<quote>[\"']?)(?P<value>[^\"'#]*?)(?P=quote)\s*(?:#.*)?$")
 CARGO = re.compile(r"(?:.*[/\\])?cargo(?:\.exe)?")
 SCRIPT = re.compile(r"scripts/[\w./-]+\.(?:sh|py)")
 
@@ -73,8 +73,8 @@ def job_runs_cargo(job, scripts):
 
 
 def under(lines, key):
-    """The lines of the first key that starts with `key`, its indentation and name, and of its value."""
-    start = next((index for index, line in enumerate(lines) if line.startswith(key)), None)
+    """The lines of the first `key`, its indentation and name, and of its value."""
+    start = SEEDS.key_at(lines, key)
     return [] if start is None else SEEDS.indented(lines, start)
 
 
@@ -89,7 +89,7 @@ def missing_in_setup(job, scripts, of_git):
 def findings(text, scripts, of_git=OF_GIT):
     """(line number, problem) of each missing, other or misplaced setting in one workflow. `of_git` is what it passes to the gate."""
     lines = text.splitlines()
-    anchors = {match["name"]: SEEDS.indented(lines, index) for index, line in enumerate(lines) if (match := SEEDS.ANCHOR.match(line))}
+    anchors = SEEDS.anchors_of(lines)
     values = {match["name"]: match["value"] for line in under(lines, "env:") if (match := SETS.match(line))}
     own, found = [], []
     for number, job in SEEDS.jobs_of(lines):
@@ -98,12 +98,12 @@ def findings(text, scripts, of_git=OF_GIT):
                       for name, value in missing_in_setup(SEEDS.with_aliases(job, anchors), scripts, of_git).items()]
         else:
             own.append((number, job))
-    first = next((number for number, job in own if job_runs_cargo(job, scripts)), None)
+    first = next((number for number, job in own if job_runs_cargo(SEEDS.with_aliases(job, anchors), scripts)), None)
     if first is not None:
         found += [(first, f"runs cargo without {name}: \"{value}\" in the workflow's `env`")
                   for name, value in SETTINGS.items() if values.get(name) != value]
     found += [(number + at, f"a job changes {match['set'] or match['unset']}; it keeps the value from the `env` of the workflow")
-              for number, job in own for at, line in enumerate(job) if not line.lstrip().startswith("#")
+              for number, job in own for at, line in SEEDS.expanded(job, anchors) if not line.lstrip().startswith("#")
               for match in CHANGES.finditer(line)]
     return sorted(found)
 
@@ -216,6 +216,30 @@ class GitDownloads(unittest.TestCase):
         second = f"  other:\n{gate}      setup-command: *setup\n"
         self.assertEqual(self.lines(f"{first}{second}      env: *env\n"), [])
         self.assertEqual(self.lines(first + second), [first.count("\n") + 1] * 2)
+
+    def test_an_alias_runs_the_command_of_its_anchor(self):
+        # The gate's job passes the settings of git, and the ordinary job after it takes the command.
+        gate = ("  gate:\n    uses: storytold/craft-common-actions/.github/workflows/gate.yml@main\n    with:\n      env: |\n"
+                + "".join(f"        {name}={value}\n" for name, value in OF_GIT.items()) + "      setup-command: &setup {}\n")
+        for command, step, expected in (("bash scripts/build.sh", "- run: *setup", True), ("|\n        cargo build", "- run: *setup # again", True),
+                                        ("cargo build", "- \"run\": *setup", True), ("python scripts/other.py", "- run: *setup", False),
+                                        ("cargo build", "- name: *setup", False),
+                                        ("cargo build", "- run: |\n          cat <<'END'\n          run: *setup\n          END", False)):
+            text = f"jobs:\n{gate.format(command)}  build:\n    steps:\n      {step}\n"
+            with self.subTest(command=command, step=step):
+                self.assertEqual(self.lines(text), [text.count("\n") - 2] * len(SETTINGS) if expected else [])
+                self.assertEqual(self.lines(self.ENV + text), [])
+        # A changed setting is reported where the command stands and where a job takes it.
+        text = f"{self.ENV}jobs:\n  one:\n    steps:\n      - &step\n        run: HTTP_TIMEOUT=0 cargo build\n  two:\n    steps:\n      - *step\n"
+        at = self.ENV.count("\n")
+        self.assertEqual(self.lines(text), [at + 5, at + 8])
+
+    def test_a_quoted_key_is_read(self):
+        for quote in "\"'":
+            quoted = re.sub(r"(?m)^( *)(\w+):", rf"\1{quote}\2{quote}:", self.ENV)
+            with self.subTest(quote):
+                self.assertEqual(self.lines(self.workflow("cargo build", quoted)), [])
+                self.assertEqual(self.lines(self.workflow("cargo build", quoted.replace("\"5\"", "\"7\""))), [quoted.count("\n") + 2])
 
     def test_a_job_or_step_keeps_the_settings(self):
         at = self.ENV.count("\n")
