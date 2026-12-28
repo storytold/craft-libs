@@ -2749,11 +2749,14 @@ fn the_object_cache_keeps_its_total_as_objects_come_and_go() {
 #[test]
 fn the_editor_cache_charges_a_dictionary_for_the_values_it_holds() {
     let entries: String = (0..2000).map(|i| format!("/{i}[{i} 141 3 116.22 -375.993 1.0]")).collect();
-    let dict = format!("<< /PieceInfo << /InDesign << /Map << {entries} >> >> >> >>");
+    // Each page's own data, as InDesign writes it (its last change at least differs). Copies
+    // byte for byte the same would be parsed once and shared (`SharedDicts`): one tree held,
+    // whatever the number of objects, and nothing for the budget to evict.
+    let dict = |page: usize| format!("<< /PieceInfo << /InDesign << /Map << /Page {page} {entries} >> >> >> >>");
     let count = 300;
     let refs: String = (0..count).map(|i| format!("{} 0 R ", i + 2)).collect();
     let mut bodies = vec![format!("<< /Type /Catalog /Extension [{refs}] >>")];
-    bodies.extend((0..count).map(|_| dict.clone()));
+    bodies.extend((0..count).map(dict));
     let bodies: Vec<&str> = bodies.iter().map(String::as_str).collect();
     let doc = Document::open(Arc::new(build(&bodies, "/Root 1 0 R"))).unwrap();
     let one = doc.get(crate::cos::ObjRef::new(2, 0));
@@ -3015,4 +3018,70 @@ fn a_spaced_key_read_from_a_clone_edit_is_not_listed_for_the_source() {
     assert!(edited.as_dict().is_some_and(|d| d.get(b"Universal PDF").is_some()), "{edited:?}");
     assert!(doc.repaired_objects().is_empty(), "{:?}", doc.repaired_objects());
     assert!(doc.get(ObjRef::new(3, 0)).as_dict().is_some_and(|d| d.get(b"Universal PDF").is_none()));
+}
+
+#[test]
+fn pages_repeating_one_large_resource_list_share_it() {
+    // A plot rewritten by a header-and-footer tool: each page lists every shading of the plot
+    // in its own direct /Resources, next to the XObject that holds its new footer.
+    let big = format!("<< {}>>", (0..1000).map(|i| format!("/Sh{i} {i} 0 R /T{i} (shading {i}) ")).collect::<String>());
+    let page = |fm: usize| format!("<< /Type /Page /Parent 2 0 R /Resources << /Shading {big} /XObject << /Fm1 {fm} 0 R >> >> >>");
+    let bodies =
+        ["<< /Type /Catalog /Pages 2 0 R >>".into(), "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>".into(), page(6), page(7), page(8)];
+    let plain = build(&bodies.iter().map(String::as_str).collect::<Vec<_>>(), "/Root 1 0 R");
+    let packed = crate::cos::write_full(
+        &Document::open(Arc::new(plain.clone())).unwrap(),
+        &crate::cos::SaveOptions { object_streams: true, ..Default::default() },
+    )
+    .unwrap();
+    for bytes in [plain, packed] {
+        let doc = Document::open(Arc::new(bytes)).unwrap();
+        let tree = doc.get(doc.get(doc.root().unwrap()).as_dict().unwrap().reference(b"Pages").unwrap());
+        // What the cache stored, not a recount: the first page is charged the list, which it alone
+        // held when it went in; the two after it share that parse and are charged their own entries.
+        let kids = tree.as_dict().unwrap().get(b"Kids").unwrap().as_array().unwrap().clone();
+        let stored = || doc.cache.lock().unwrap().owned();
+        let (mut pages, mut charged): (Vec<Arc<Object>>, Vec<usize>) = (Vec::new(), Vec::new());
+        for k in &kids {
+            let before = stored();
+            pages.push(doc.get(k.as_ref().unwrap()));
+            charged.push(stored().saturating_sub(before));
+        }
+        assert!(charged[0] > 2000 * std::mem::size_of::<Object>(), "the first page holds the list: {charged:?}");
+        assert!(charged[1] < 4000 && charged[2] < 4000, "the others share it: {charged:?}");
+        let shading =
+            |p: &Object| p.as_dict().unwrap().get(b"Resources").unwrap().as_dict().unwrap().get(b"Shading").unwrap().as_dict().unwrap().clone();
+        assert_eq!(pages.len(), 3);
+        assert!(pages.windows(2).all(|w| shading(&w[0]).shares(&shading(&w[1]))), "one parse for all copies");
+        assert_eq!(shading(&pages[2]).len(), 2000);
+        // The shared list is not counted as each page's own: the page weighs its own few entries,
+        // where the list's 2000 would weigh well over 100 kB.
+        let held = held_bytes(&pages[0], doc.bytes(), 0);
+        assert!(held < 4000, "{held}");
+    }
+}
+
+/// A repair inside a shared dictionary belongs to every object that holds a copy: the copies
+/// reuse the first parse, and record its repair as their own.
+#[test]
+fn a_repair_in_a_shared_dictionary_is_listed_for_each_object_holding_it() {
+    let big = format!("<< /Universal PDF(Acme) {}>>", (0..1000).map(|i| format!("/T{i} (shading {i}) ")).collect::<String>());
+    let page = format!("<< /Type /Page /Parent 2 0 R /Resources << /Shading {big} >> >>");
+    let bodies = [
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>".into(),
+        page.clone(),
+        page.clone(),
+        page,
+        // A clean object nothing reads before the control below (`open` reads the catalog).
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+    ];
+    let doc = Document::open(Arc::new(build(&bodies.iter().map(String::as_str).collect::<Vec<_>>(), "/Root 1 0 R"))).unwrap();
+    let pages: Vec<Arc<Object>> = (3..=5).map(|n| doc.get(ObjRef::new(n, 0))).collect();
+    let shading = |p: &Object| p.as_dict().unwrap().get(b"Resources").unwrap().as_dict().unwrap().get(b"Shading").unwrap().as_dict().unwrap().clone();
+    assert!(shading(&pages[0]).shares(&shading(&pages[2])), "the copies share one parse");
+    let reason = "was repaired: a dictionary key written with spaces was read as one key";
+    assert_eq!(doc.repaired_objects(), (3..=5).map(|n| format!("object {n} 0 {reason}")).collect::<Vec<_>>());
+    assert!(doc.get(ObjRef::new(6, 0)).as_dict().is_some());
+    assert_eq!(doc.repaired_objects().len(), 3, "a clean object read fresh adds nothing");
 }
