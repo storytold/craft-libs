@@ -197,7 +197,7 @@ fn the_addresses_of_linked_pictures_are_bounded_together() {
     let vml = r#"<w:r><w:pict><v:shape style="width:5pt;height:5pt"><v:imagedata r:href="rIdHref"/></v:shape></w:pict></w:r>"#;
     let d = craft_docx::read(&package(&vml.repeat(n), &image_rel("rIdHref", &target, true), None, &[])).unwrap();
     let kept = pictures(&d);
-    assert!(kept > 8000 && kept * target.len() <= 64 << 20, "{kept} pictures");
+    assert!(kept > 8000 && kept * ("linked:".len() + target.len()) <= 64 << 20, "{kept} pictures");
 }
 
 /// The bytes a document holds are saved, whatever the name an application gave them.
@@ -240,5 +240,5 @@ fn the_addresses_in_nested_documents_count_against_the_same_room() {
     let d = craft_docx::read(&package(body, &(chunk(0) + &chunk(1)), None, &[("word/chunk.docx", inner)])).unwrap();
     let images = |b: &craft_wordmodel::Block| b.as_para().map_or(0, |p| p.objects.iter().filter(|o| matches!(o, InlineObject::Image { .. })).count());
     let kept: usize = d.body.iter().map(|b| images(b)).sum();
-    assert!(kept > 5000 && kept * target.len() <= 64 << 20, "{kept} pictures");
+    assert!(kept > 5000 && kept * ("linked:".len() + target.len()) <= 64 << 20, "{kept} pictures");
 }
