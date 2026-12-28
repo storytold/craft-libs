@@ -309,10 +309,10 @@ impl VanishingPointWorkspace {
 
     /// An untouched set of planes is only a starting point. Restored strokes and a paste with a
     /// destination can already draw into the image, even before the first history step.
-    fn blocked(&self, scene: &dyn VanishingScene, has_paste: bool, plane_edited: bool) -> bool {
+    fn blocked(&self, scene: &dyn VanishingScene, has_paste: bool) -> bool {
         let planes = &self.session.planes;
         let paste = has_paste && self.settings.paste && planes.iter().any(|p| !is_unset(p));
-        let unchanged = !plane_edited && !self.history.can_undo() && self.session.strokes.is_empty() && !paste;
+        let unchanged = !self.history.can_undo() && self.session.strokes.is_empty() && !paste;
         unchanged || (0..planes.len()).any(|i| !is_unset(&planes[i]) && scene.check(planes, i) == PlaneCheck::Invalid)
     }
 
@@ -385,7 +385,7 @@ impl FullWindowWorkspace for VanishingPointWorkspace {
         let common = env.words::<CommonWords>();
         let title = FullWindowTitle::new(words.name.clone()).subject(self.subject.clone()).zoom(self.zoom_percent).label(&env);
         let status: RefCell<Option<Pending<PreviewDone, String>>> = RefCell::new(None);
-        let events = RefCell::new(Vec::<VanishingPointEvent>::new());
+        let mut passed = Vec::new();
         let shown_canvas = std::cell::Cell::new(None);
         let this = RefCell::new(&mut *self);
 
@@ -400,12 +400,7 @@ impl FullWindowWorkspace for VanishingPointWorkspace {
                 FooterButton::new(common.cancel.clone(), DialogRole::Cancel),
             ])
             .settle_buttons(|_, buttons| {
-                // The pass reaches history after the buttons settle. Count completed edits, not drag previews.
-                let plane_edited = events
-                    .borrow()
-                    .iter()
-                    .any(|event| matches!(event, VanishingPointEvent::Planes(EditEvent::Set { .. } | EditEvent::Commit { .. })));
-                let blocked = this.borrow().blocked(scene, source.paste().is_some(), plane_edited);
+                let blocked = this.borrow().blocked(scene, source.paste().is_some());
                 for button in buttons.iter_mut().filter(|button| button.role() == DialogRole::Accept) {
                     button.set_enabled(!blocked && !ok_waits);
                 }
@@ -523,12 +518,12 @@ impl FullWindowWorkspace for VanishingPointWorkspace {
                 shown_canvas.set(state.canvas);
                 work.zoom_percent = state.view.zoom_percent();
                 out.extend(work.editor.take_events());
-                events.borrow_mut().extend(out);
+                // Settle the footer against the same history as confirm, including source changes and no-op commits.
+                work.record(&out, words.source_step.as_str());
+                passed.extend(out);
                 *cx.keep::<VanishingView>() = state;
             });
         let this = this.into_inner();
-        let passed = events.into_inner();
-        this.record(&passed, words.source_step.as_str());
         let mut events = std::mem::take(&mut this.queued);
         events.extend(passed);
         if this.settings != this.reported {
@@ -651,7 +646,7 @@ impl FullWindowWorkspace for VanishingPointWorkspace {
     }
 
     fn confirm(&mut self, _ctx: &egui::Context, source: &Self::Source) -> Option<VanishingPointCommand> {
-        if self.blocked(source.scene(), source.paste().is_some(), false) {
+        if self.blocked(source.scene(), source.paste().is_some()) {
             return None;
         }
         Some(self.command(source.paste().is_some()))
