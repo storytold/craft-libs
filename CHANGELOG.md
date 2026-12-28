@@ -469,6 +469,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   drawings sets a higher number after it has checked the size of the drawing and the free memory.
 - Code that names every field of `usvg::Options` adds `..Default::default()`.
 
+### craft-pathops: `try_normalize_in_parts` resolves a path past the limit on overlapping segments
+
+- `try_normalize_in_parts` takes what `try_normalize` takes. A non-zero path that `try_normalize` refuses with
+  `TooComplex`, such as 1,000 copies of one shape, is united a few contours at a time, when those sweeps together stay
+  within the limit, and so do the pairs of a curve of the result and a curve of the path whose bounds overlap.
+  `try_normalize` still refuses such a path.
+
 ### craft-ui: an app sets the look of the rules in a bar and a tool rail
 
 - `Bar::rules` sets the look of the dividers between a bar's groups, and `ToolRail::rules` the look of the rule above a
