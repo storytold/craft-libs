@@ -115,6 +115,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - An encrypted file that is read from its object headers keeps the objects in its object streams. Before, they were
   looked for without the key, and read as null.
 
+### craft-pdf: a damaged encrypted PDF opens when its catalog is in an object stream
+
+- A file that is read from its object headers and whose catalog is in an encrypted object stream now opens with its
+  password, and asks for one when none is given. Before, it failed with "no document catalog found".
+- A damaged encrypted file whose trailer names a missing catalog keeps its encryption: it asks for the password, and a
+  save stays encrypted. Before, it opened without a password and its text was unreadable.
+- When a catalog in an encrypted object stream belongs to a trailer whose `/Encrypt` is missing, is no dictionary or
+  is another one, the document keeps the `/Encrypt` and `/ID` of the key that decoded the catalog.
+
 ### craft-font-manager: the Glyphs panel's font and style lists fill the panel
 
 - The two lists share the panel's width on one line where both have room. In a narrower panel each takes a line of its
