@@ -8,13 +8,14 @@ pub struct Limits {
     /// Bytes of the file. The RIFF stream inside a package is held to `member`, not to this.
     pub input: usize,
     /// Bytes inflated from compressed lists and package members, all of one file together. Members
-    /// needed only for blends and live drop shadows count separately against `blend_bytes`.
+    /// needed only for blends, live drop shadows and live extrusions count separately against
+    /// `blend_bytes`.
     pub inflated: usize,
     /// Bytes of one package member.
     pub member: usize,
-    /// Total bytes inflated from package members needed only for blends and live drop shadows.
-    /// A lower `inflated` limit applies here too. A blend or shadow past the limit is left out with
-    /// a warning.
+    /// Total bytes inflated from package members needed only for blends, live drop shadows and live
+    /// extrusions. A lower `inflated` limit applies here too. A blend, shadow or extrusion past the
+    /// limit is left out with a warning.
     pub blend_bytes: usize,
     /// Total bytes charged for sharing by redirected records other than lists. Each record is
     /// compared with earlier records that took their bytes from the same package member without

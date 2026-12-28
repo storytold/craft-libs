@@ -6,7 +6,8 @@
 //! linear and radial fountain fills from version 13, and the artistic and paragraph text of versions 7 and later. It also reads `.cmx` exchange files with
 //! 32-bit coordinates ([`read_cmx`]): their pages, layers, groups and curves with uniform fills,
 //! outlines and arrowheads. [`preview()`] gives the picture a `.cdr` file keeps of its drawing,
-//! without reading the drawing. [`read_with_blends`] also reads blend chains and step settings.
+//! without reading the drawing. [`read_with_blends`] also reads blend chains and step settings, and
+//! [`read_with_effects`] adds live drop shadows and live extrusions.
 //!
 //! Every record layout the reader relies on is listed in `PROVENANCE.md` with its public source
 //! and status; code cites the row ids (R1 ...). Reading is bounded by [`Limits`], never recurses and does not
@@ -27,6 +28,7 @@ mod bytes;
 mod cmx;
 mod cmx_write;
 mod crop;
+mod extrusions;
 mod fountain;
 mod geometry;
 mod inline;
@@ -212,12 +214,13 @@ pub fn read_with_blends_from(source: &dyn ReadAt, limits: Limits) -> Result<Blen
     from_source(source, limits, |bytes| read_drawing(bytes, limits, Extent::Blends))
 }
 
-/// Read a drawing, its blend chains and its live drop shadows within `limits`. A shape can have
-/// transparency that a picture grades, as a drop shadow turned into art has. The reader gives the
-/// picture as [`model::Shape::opacity_picture`]. [`read`] and [`read_with_blends`] count the shadows in
-/// [`model::LeftOut::linked_groups`] and return such a shape opaque, both with a warning. An app that
-/// calls this function shows the shadows and the pictures itself, or reports them. Versions 1 and 2
-/// return no blends and no shadows.
+/// Read a drawing, its blend chains, its live drop shadows and its live extrusions within `limits`.
+/// A shape can have transparency that a picture grades, as a drop shadow turned into art has. The
+/// reader gives the picture as [`model::Shape::opacity_picture`]. [`read`] and [`read_with_blends`]
+/// count the shadows and extrusions in [`model::LeftOut::linked_groups`] and return such a shape
+/// opaque, both with a warning. An app that calls this function shows the shadows, the extrusions
+/// and the pictures itself, or reports them. Versions 1 and 2 return no blends, shadows or
+/// extrusions.
 pub fn read_with_effects(bytes: &[u8], limits: Limits) -> Result<Blended, Error> {
     read_drawing(bytes.into(), limits, Extent::Effects)
 }
@@ -234,7 +237,12 @@ fn read_drawing(bytes: Bytes, limits: Limits, extent: Extent) -> Result<Blended,
     let mut budget = limits::Budget::new(limits);
     // Versions 1 and 2 are not RIFF files (R40).
     if wl::is_wl(bytes) {
-        return wl::drawing(&bytes.head(bytes.len()), &mut budget).map(|drawing| Blended { drawing, blends: Vec::new(), shadows: Vec::new() });
+        return wl::drawing(&bytes.head(bytes.len()), &mut budget).map(|drawing| Blended {
+            drawing,
+            blends: Vec::new(),
+            shadows: Vec::new(),
+            extrusions: Vec::new(),
+        });
     }
     let mut warnings = Vec::new();
     // Versions 14 on save a ZIP package around the RIFF stream (R24, R25, R26).

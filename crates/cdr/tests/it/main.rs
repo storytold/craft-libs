@@ -8,6 +8,7 @@ mod bitmap;
 mod blends;
 mod cmx;
 mod cmx_write;
+mod extrusions;
 mod fountain;
 mod provenance;
 mod ranges;

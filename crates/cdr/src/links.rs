@@ -1,5 +1,6 @@
 //! The link table, `lnkt`, which names the objects that blends run between and along (R113) and
-//! the path of each text set along one (R115), and the objects of drop shadows (R116).
+//! the path of each text set along one (R115), and the objects of drop shadows (R116) and
+//! extrusions (R120).
 
 use std::collections::HashMap;
 
@@ -7,12 +8,15 @@ use crate::Error;
 use crate::bytes::u32_at;
 use crate::limits::Budget;
 
-/// The kinds of link read: a blend, a blend along a path, a text along a path, and a shadow.
+/// The kinds of link read: a blend, a blend along a path, a text along a path, a shadow and an
+/// extrusion.
 const BLEND: u32 = 0x10;
 const BLEND_ALONG: u32 = 0x20;
 const TEXT_ALONG: u32 = 0x40;
 /// A drop shadow and the object that casts it.
 const SHADOW: u32 = 0xe0;
+/// An extrusion's linked group and the object it extrudes.
+const EXTRUSION: u32 = 0x30;
 /// The bytes before the earliest place of the table of offsets: a length, the link count and that
 /// place.
 const HEADER: usize = 12;
@@ -38,8 +42,11 @@ pub(crate) struct Links {
     /// The number of the object that casts each drop shadow, by the number of the shadow's linked
     /// group; `None` when the entry ends before it.
     pub(crate) shadows: HashMap<u32, Option<u32>>,
+    /// The number of the object that each extrusion extrudes, by the number of the extrusion's
+    /// linked group; `None` when the entry ends before it.
+    pub(crate) extrusions: HashMap<u32, Option<u32>>,
     /// Whether the header, the offsets, the objects of every blend and the number of every shadow
-    /// were there.
+    /// and extrusion were there.
     pub(crate) whole: bool,
 }
 
@@ -110,6 +117,9 @@ fn link(entry: &[u8], out: &mut Links) -> Option<()> {
         }
         SHADOW => {
             out.shadows.entry(word(1)?).or_insert(word(2));
+        }
+        EXTRUSION => {
+            out.extrusions.entry(word(1)?).or_insert(word(2));
         }
         _ => {}
     }
@@ -188,6 +198,15 @@ mod tests {
         let b = words(&[44, 2, 12, 24, 36, 44, 0xe0, 7, 1, 0xe0, 8]);
         assert_eq!(links(&b).shadows, HashMap::from([(7, Some(1)), (8, None)]));
         assert!(links(&b).whole && !links(&words(&[24, 1, 12, 20, 24, 0xe0])).whole);
+    }
+
+    /// An extrusion's link names its linked group and the extruded object; one cut short keeps the
+    /// group without an object.
+    #[test]
+    fn an_extrusion_link_names_its_object() {
+        let b = words(&[44, 2, 12, 24, 36, 44, 0x30, 7, 1, 0x30, 8]);
+        assert_eq!(links(&b).extrusions, HashMap::from([(7, Some(1)), (8, None)]));
+        assert!(links(&b).whole && !links(&words(&[24, 1, 12, 20, 24, 0x30])).whole);
     }
 
     /// The words of a link are not taken for more offsets, even when they name a place in the chunk.
