@@ -133,4 +133,8 @@ fn a_picture_that_cannot_be_written_is_an_error() {
     // within a grid's 256 tiles a side, but more items than 16-bit ids name
     assert!(encode(TILE * 256, TILE * 256, Pixels::Rgb8(&[0; 3]), &options).unwrap_err().to_string().contains("tiles"));
     assert!(encode(u32::MAX, u32::MAX, Pixels::Rgb8(&[0; 3]), &options).is_err());
+    // a profile that leaves no room for the 32-bit sizes of the boxes around it (untouched zero pages: nothing is read)
+    let profile = vec![0u8; (1 << 29) + 1];
+    let options = EncodeOptions { colour: Colour::Icc(&profile), ..options };
+    assert!(encode(8, 8, Pixels::Rgb8(&[0; 8 * 8 * 3]), &options).unwrap_err().to_string().contains("profile"));
 }

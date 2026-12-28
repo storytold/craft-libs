@@ -95,6 +95,10 @@ impl std::fmt::Display for EncodeError {
 
 impl std::error::Error for EncodeError {}
 
+/// The largest ICC profile written: every size in the file is 32-bit, and the boxes before the coded data, which hold
+/// the profile, have 1 GiB of that.
+const MAX_ICC: usize = 1 << 29;
+
 fn invalid(why: impl Into<String>) -> EncodeError {
     EncodeError::Invalid(why.into())
 }
@@ -134,6 +138,12 @@ pub fn encode(width: u32, height: u32, pixels: Pixels<'_>, options: &EncodeOptio
     let samples = (width as usize).checked_mul(height as usize).and_then(|n| n.checked_mul(3));
     if samples.is_none_or(|n| pixels.len() < n) {
         return Err(invalid(format!("{} samples are too few for {width} x {height} RGB", pixels.len())));
+    }
+    // (the profile is written among the boxes before the coded data, which `file` leaves 1 GiB for)
+    if let Colour::Icc(icc) = options.colour
+        && icc.len() > MAX_ICC
+    {
+        return Err(invalid("the colour profile is too large for a HEIC file"));
     }
     // 4:2:0 needs even sizes: an odd one is written a pixel larger and cropped (`clap`)
     let (even_w, even_h) = (width.next_multiple_of(2), height.next_multiple_of(2));
