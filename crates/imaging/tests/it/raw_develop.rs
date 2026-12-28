@@ -826,3 +826,94 @@ fn user_presets_only_a_successful_undo_batch_cancels_a_canvas_drag() {
         assert_eq!(h.fields()["samplerReadouts"].as_array().unwrap().len(), usize::from(refused));
     }
 }
+
+#[trial]
+fn user_presets_report_selection_and_floating_scope_edits_in_order() {
+    use craft_behavior::EditEvent;
+    use craft_ui::testing::focus::{AccessActionKind, access_request_on};
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = fixture(&host, &Rc::new(Cell::new(false)));
+    host.borrow_mut().open(HostedWorkspace::new(RawDevelopWorkspace::new(open(RawTarget::Filter)), Source::with_histogram()));
+    fixture.idle(10);
+    let float = fixture.by_label("Float").unwrap();
+    fixture.click(&float).idle(6);
+    host.borrow_mut()
+        .get_mut::<Hosted>()
+        .unwrap()
+        .workspace_mut()
+        .set_presets(vec!["Bright".into()], |_, base| Ok((RawDevelopSettings { exposure: 2., ..base.clone() }, vec![])));
+    fixture.idle(6);
+    let zone = slider(&fixture, "Exposure");
+    let start = zone.center();
+    fixture.drag_hold_at(start, Vec2::new(8., 0.));
+    let _ = host.borrow_mut().get_mut::<Hosted>().unwrap().take_events();
+    let pick = access_request_on(AccessActionKind::Click, &fixture.by_label("Bright").unwrap());
+    let end = start + Vec2::new(20., 0.);
+    fixture.frame(vec![pick, pointer::moved(end)]);
+    let events = host.borrow_mut().get_mut::<Hosted>().unwrap().take_events();
+    let edits: Vec<_> = events
+        .iter()
+        .filter_map(|event| {
+            let RawDevelopEvent::Settings(edit) = event else { return None };
+            match &**edit {
+                EditEvent::Set { after, .. } | EditEvent::Update { value: after, .. } => Some(after.exposure),
+                _ => None,
+            }
+        })
+        .collect();
+    assert_eq!(edits.len(), 2, "the zone and the preset both reported");
+    assert!(edits.contains(&2.));
+    assert_eq!(edits.last(), Some(&exposure(&host)), "the last notification matches the workspace");
+    fixture.release_at(end);
+}
+
+#[trial]
+fn raw_develop_unavailable_history_step_preserves_a_slider_drag() {
+    for field in ["undo", "redo"] {
+        let mut h = super::raw_develop_sync::Harness::new(open(RawTarget::OpenRaw));
+        let start = slider(&h.fixture, "Contrast").center();
+        let before = h.item(0).contrast;
+        h.fixture.drag_hold_at(start, Vec2::new(20., 0.));
+        let held = h.item(0).contrast;
+        assert_ne!(held, before);
+        h.set(field, serde_json::json!(true)).unwrap();
+        let end = start + Vec2::new(45., 0.);
+        h.fixture.frame(vec![pointer::moved(end)]).release_at(end).idle(2);
+        let after = h.item(0).contrast;
+        assert_ne!(after, held);
+        h.set("undo", serde_json::json!(true)).unwrap();
+        assert_eq!(h.item(0).contrast, before, "one undo restores the start of the drag");
+        h.set("redo", serde_json::json!(true)).unwrap();
+        assert_eq!(h.item(0).contrast, after);
+    }
+}
+
+#[trial]
+fn user_presets_report_paste_before_a_same_pass_amount_edit() {
+    use craft_behavior::EditEvent;
+    use craft_ui::testing::focus::{AccessActionKind, access_request_on};
+    let mut h = preset_harness(Default::default(), RawDevelopSettings { exposure: 1., ..Default::default() });
+    h.key(Key::C, Modifiers::COMMAND);
+    nudge(&mut h.fixture, "Amount");
+    assert!(h.enabled("pasteSettings"));
+    h.focus_canvas();
+    let _ = h.events();
+    let paste = Event::Key { key: Key::V, physical_key: Some(Key::V), pressed: true, repeat: false, modifiers: Modifiers::COMMAND };
+    let adjust = access_request_on(AccessActionKind::SetValue(150.), &slider(&h.fixture, "Amount"));
+    h.fixture.hold(Modifiers::COMMAND).frame(vec![paste, adjust]).hold(Modifiers::NONE);
+    let edits: Vec<_> = h
+        .events()
+        .iter()
+        .filter_map(|event| {
+            if let RawDevelopEvent::Settings(edit) = event
+                && let EditEvent::Set { after, .. } = &**edit
+            {
+                Some(after.exposure)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(h.item(0).exposure, 1.5);
+    assert_eq!(edits, [1., 1.5], "the host sees paste and then the final Amount");
+}

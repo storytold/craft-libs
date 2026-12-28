@@ -942,6 +942,11 @@ impl RawDevelopWorkspace {
     /// Steps the history and reports the step as a change of the settings named `name`.
     /// The other raws a step's edit changed step with it.
     fn step(&mut self, ctx: &Context, step: Step, name: Arc<str>) -> Vec<RawDevelopEvent> {
+        // EditHistory abandons an open gesture even on a miss. An unavailable
+        // automation step must leave the slider's original undo point intact.
+        if (step == Step::Undo && !self.history.can_undo()) || (step == Step::Redo && !self.history.can_redo()) {
+            return Vec::new();
+        }
         let before = self.settings.clone();
         let mut now = self.develop();
         if !self.history.step(&mut now, step) {
@@ -1696,8 +1701,10 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 Action::Rate(keys, stars) => self.mark(Mark::Rating(stars), &keys),
                 Action::Step(_) => {}
             }
+            // Preset and settings commands enqueue their notifications. Flush
+            // each before a later panel or scope edit reports directly.
+            events.append(&mut self.queued);
         }
-        events.append(&mut self.queued);
         // Settings has no photo index. A host may switch photos as soon as it
         // receives Show, including when automation queued the pick before this pass.
         if let Some(first) = events.iter().position(|e| matches!(e, RawDevelopEvent::Show(_))) {
