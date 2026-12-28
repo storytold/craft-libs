@@ -14,18 +14,46 @@ pub const NO_TRI: u32 = u32::MAX;
 
 const BAND: u32 = 32;
 
-/// Largest width or height of a G-buffer, in texels.
+/// Largest width or height of a G-buffer from [`UvGBuffer::new`], in texels.
 pub const MAX_SIDE: u32 = 16_384;
 
-/// Largest texel count of a G-buffer (8,192 × 8,192). Each texel takes 12 bytes, so a full
-/// buffer takes 768 MiB and its largest vector (`bary`) 512 MiB, which fits a 32-bit address
-/// space.
+/// Largest texel count of a G-buffer from [`UvGBuffer::new`] (8,192 × 8,192). Each texel takes
+/// 12 bytes, so a full buffer takes 768 MiB and its largest vector (`bary`) 512 MiB, which fits a
+/// 32-bit address space.
 pub const MAX_TEXELS: usize = 1 << 26;
 
-/// Largest number of (triangle, band of 32 rows) pairs a G-buffer bins before rasterizing: a
-/// triangle counts once for every band it touches. The bins take 4 bytes per entry, 512 MiB at
-/// most.
+/// Largest number of (triangle, band of 32 rows) pairs [`UvGBuffer::new`] bins before
+/// rasterizing: a triangle counts once for every band it touches. The bins take 4 bytes per
+/// entry, 512 MiB at most.
 pub const MAX_BAND_ENTRIES: usize = 1 << 27;
+
+/// The sizes [`UvGBuffer::with_limits`] accepts. The default is what [`UvGBuffer::new`] accepts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GBufferLimits {
+    /// Largest width or height, in texels. A value above [`MAX_EXACT_SIDE`] counts as
+    /// [`MAX_EXACT_SIDE`].
+    pub max_side: u32,
+    /// Largest texel count. Each texel takes 12 bytes.
+    pub max_texels: usize,
+    /// Largest number of (triangle, band of 32 rows) pairs. Each pair takes 4 bytes.
+    pub max_band_entries: usize,
+}
+
+impl GBufferLimits {
+    /// Accepts every size whose buffers can be reserved, with sides up to [`MAX_EXACT_SIDE`].
+    pub const UNLIMITED: GBufferLimits = GBufferLimits { max_side: MAX_EXACT_SIDE, max_texels: usize::MAX, max_band_entries: usize::MAX };
+}
+
+/// The largest side any limit allows, 2^29 texels: `f64` holds the product of an `f32` UV and a
+/// side of up to this size exactly.
+pub const MAX_EXACT_SIDE: u32 = 1 << 29;
+
+impl Default for GBufferLimits {
+    /// [`MAX_SIDE`], [`MAX_TEXELS`] and [`MAX_BAND_ENTRIES`].
+    fn default() -> GBufferLimits {
+        GBufferLimits { max_side: MAX_SIDE, max_texels: MAX_TEXELS, max_band_entries: MAX_BAND_ENTRIES }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct UvGBuffer {
@@ -37,7 +65,7 @@ pub struct UvGBuffer {
     pub bary: Vec<[f32; 2]>,
     /// Covered texels where two or more triangles cover the same area around the texel center
     /// (overlapping UVs). Triangles that meet at the center only along an edge or at a corner do
-    /// not count, and each texel counts once.
+    /// not count, and each texel counts once. The count stops at `u32::MAX`.
     pub overlaps: u32,
     /// Whether some texel belongs to more than one surface: its center lies on (or within the
     /// inside test's tolerance of) two triangles that overlap there, or that touch there without
@@ -119,40 +147,39 @@ fn edge_exact(a: DVec2, b: DVec2, p: DVec2) -> f64 {
     expansion[..len].iter().fold(0.0, |sum, &c| sum + c)
 }
 
-/// Checks a requested G-buffer size against [`MAX_SIDE`] and [`MAX_TEXELS`] and returns its
-/// texel count.
-fn checked_texels(width: u32, height: u32) -> Result<usize> {
+/// Checks a requested G-buffer size against the side and texel limits and returns its texel
+/// count.
+fn checked_texels(width: u32, height: u32, limits: GBufferLimits) -> Result<usize> {
+    let (max_side, max_texels) = (limits.max_side.min(MAX_EXACT_SIDE), limits.max_texels);
     for (name, side) in [("width", width), ("height", height)] {
-        if side == 0 || side > MAX_SIDE {
-            return Err(GeomError::Invalid(format!("G-buffer {name} {side} is outside 1..={MAX_SIDE}")));
+        if side == 0 || side > max_side {
+            return Err(GeomError::Invalid(format!("G-buffer {name} {side} is outside 1..={max_side}")));
         }
     }
-    // Both sides are at most MAX_SIDE, so the product fits in usize on 32-bit targets too.
-    let n = width as usize * height as usize;
-    if n > MAX_TEXELS {
-        return Err(GeomError::Invalid(format!("G-buffer {width}×{height} has more than {MAX_TEXELS} texels")));
-    }
-    Ok(n)
+    // The product can pass `usize::MAX` on a 32-bit target.
+    (width as usize)
+        .checked_mul(height as usize)
+        .filter(|&n| n <= max_texels)
+        .ok_or_else(|| GeomError::Invalid(format!("G-buffer {width}×{height} has more than {max_texels} texels")))
+}
+
+/// An empty vector with room for `n` values, or an error when the memory cannot be reserved.
+fn reserved<T>(n: usize) -> Result<Vec<T>> {
+    let mut v = Vec::new();
+    v.try_reserve_exact(n).map_err(|e| GeomError::Invalid(format!("G-buffer memory for {n} values: {e}")))?;
+    Ok(v)
 }
 
 /// A vector of `n` copies of `value`, or an error when the memory cannot be reserved.
 fn filled<T: Clone>(n: usize, value: T) -> Result<Vec<T>> {
-    let mut v = Vec::new();
-    v.try_reserve_exact(n).map_err(|e| GeomError::Invalid(format!("G-buffer of {n} texels: {e}")))?;
+    let mut v = reserved(n)?;
     v.resize(n, value);
     Ok(v)
 }
 
-/// [`filled`] on all threads, for the buffers that hold a value per texel.
-fn filled_in_parallel<T: Copy + Send + Sync>(n: usize, value: T) -> Result<Vec<T>> {
-    let mut v = Vec::new();
-    v.try_reserve_exact(n).map_err(|e| GeomError::Invalid(format!("G-buffer of {n} texels: {e}")))?;
-    v.par_extend((0..n).into_par_iter().map(|_| value));
-    Ok(v)
-}
-
 /// The farthest a texel center may lie outside a triangle and still count as inside, in texels,
-/// for a buffer whose larger side is `side`: 1e-6 texel and the rounding of a coordinate.
+/// for a buffer whose larger side is `side`: 1e-6 texel and the rounding of a coordinate. The
+/// second part is 1.2e-10 texel at a side of 65,536 and 9.5e-7 texel at [`MAX_EXACT_SIDE`].
 fn largest_slack(side: f64) -> f64 {
     1e-6 + 8.0 * f64::EPSILON * side
 }
@@ -267,7 +294,7 @@ impl BandTexels<'_> {
         } else if seen == Contact::Counted || (seen == Contact::Boundary && wedge.is_some()) {
             seen
         } else {
-            self.overlaps += 1;
+            self.overlaps = self.overlaps.saturating_add(1);
             Contact::Counted
         };
         if let (Contact::Boundary, Some((wedge, key))) = (next, wedge) {
@@ -626,7 +653,7 @@ fn settle_with(
     lines: &impl Fn(u64) -> Option<[DVec2; 4]>,
 ) -> Result<u32> {
     wedges.sort_unstable_by_key(|&(i, _, _)| i);
-    let mut overlaps = 0;
+    let mut overlaps = 0u32;
     for run in wedges.chunk_by(|a, b| a.0 == b.0) {
         let Some(&(i, _, _)) = run.first() else { continue };
         let Some(seen) = contact.get_mut(i) else { continue };
@@ -645,7 +672,7 @@ fn settle_with(
             wedges_meet_with(group, keys, scratch, corner, lines)?
         };
         if !meet {
-            overlaps += 1;
+            overlaps = overlaps.saturating_add(1);
             *seen = Contact::Counted;
         }
     }
@@ -897,7 +924,7 @@ fn last_listings(mesh: &Mesh, material: usize) -> Result<Vec<Range<usize>>> {
     let mut covered: BTreeMap<usize, usize> = BTreeMap::new();
     let mut out = Vec::new();
     for s in mesh.submeshes.iter().rev().filter(|s| s.material == material) {
-        let r = ((s.start / 3) as usize).min(triangle_count)..((s.start.saturating_add(s.count) / 3) as usize).min(triangle_count);
+        let r = s.triangle_range(triangle_count);
         if r.is_empty() {
             continue;
         }
@@ -932,16 +959,41 @@ fn last_listings(mesh: &Mesh, material: usize) -> Result<Vec<Range<usize>>> {
     Ok(out)
 }
 
+/// The rows of a band of `texel_count` texels. The count can pass `u32::MAX`.
+fn band_rows(texel_count: usize, width: u32) -> u32 {
+    (texel_count / width as usize) as u32
+}
+
+/// The overlap count and the shared-surface flag of two bands together.
+fn merge_band_results(a: (u32, bool), b: (u32, bool)) -> (u32, bool) {
+    (a.0.saturating_add(b.0), a.1 || b.1)
+}
+
 impl UvGBuffer {
     /// Rasterize the triangles of material `material` at `width × height`.
     ///
     /// Returns an error when `width` or `height` is 0 or above [`MAX_SIDE`], when
     /// `width × height` is above [`MAX_TEXELS`], when the triangles touch more than
-    /// [`MAX_BAND_ENTRIES`] bands of 32 rows in all, or when the memory cannot be reserved.
+    /// [`MAX_BAND_ENTRIES`] bands of 32 rows in all, or when the memory for the texels, the bands
+    /// or their triangle lists cannot be reserved.
     pub fn new(mesh: &Mesh, material: usize, width: u32, height: u32) -> Result<UvGBuffer> {
-        let n = checked_texels(width, height)?;
+        UvGBuffer::with_limits(mesh, material, width, height, GBufferLimits::default())
+    }
+
+    /// [`UvGBuffer::new`] with the size limits of the caller, for example for a wide strip or an
+    /// atlas of many tiles.
+    ///
+    /// Returns an error when `width` or `height` is 0 or above `limits.max_side` or
+    /// [`MAX_EXACT_SIDE`], when `width × height` is above `limits.max_texels`, when the triangles touch more than
+    /// `limits.max_band_entries` bands of 32 rows in all, or when the memory for the texels, the
+    /// bands or their triangle lists cannot be reserved.
+    pub fn with_limits(mesh: &Mesh, material: usize, width: u32, height: u32, limits: GBufferLimits) -> Result<UvGBuffer> {
+        let n = checked_texels(width, height, limits)?;
         let (w, h) = (width, height);
-        // UVs are scaled in `f64`, which holds the product of an `f32` and a side exactly.
+        // Reserved before the bands are listed, so a size past the memory fails without that work.
+        let (mut tri, mut bary) = (reserved::<u32>(n)?, reserved::<[f32; 2]>(n)?);
+        // UVs are scaled in `f64`, which holds the product of an `f32` and a side of up to
+        // `MAX_EXACT_SIDE` exactly.
         let size = DVec2::new(f64::from(w), f64::from(h));
         let bands = h.div_ceil(BAND) as usize;
         let span = |t: usize| -> Option<(usize, usize)> {
@@ -958,9 +1010,15 @@ impl UvGBuffer {
         let triangles = || listed.iter().flat_map(Clone::clone);
         // The triangles of each band, in listing order, as one list: band `i` holds
         // `bins[start[i]..start[i + 1]]`. A counting pass sizes the list before it is reserved.
-        let mut start = vec![0usize; bands + 1];
+        let mut start = filled(bands + 1, 0usize)?;
+        let mut entries = 0usize;
         for t in triangles() {
             let Some((b0, b1)) = span(t) else { continue };
+            // Checked before the bands are counted, so the limit also bounds that work.
+            entries = entries.saturating_add(b1 + 1 - b0);
+            if entries > limits.max_band_entries {
+                return Err(GeomError::Invalid(format!("G-buffer triangles touch more than {} bands in all", limits.max_band_entries)));
+            }
             for s in start.iter_mut().skip(b0 + 1).take(b1 + 1 - b0) {
                 *s += 1;
             }
@@ -968,12 +1026,9 @@ impl UvGBuffer {
         for i in 1..start.len() {
             start[i] = start[i].saturating_add(start[i - 1]);
         }
-        let entries = start.last().copied().unwrap_or(0);
-        if entries > MAX_BAND_ENTRIES {
-            return Err(GeomError::Invalid(format!("G-buffer triangles touch {entries} bands in all, more than {MAX_BAND_ENTRIES}")));
-        }
         let mut bins = filled(entries, 0u32)?;
-        let mut next = start.clone();
+        let mut next = filled(start.len(), 0usize)?;
+        next.copy_from_slice(&start);
         for t in triangles() {
             let Some((b0, b1)) = span(t) else { continue };
             for k in next.iter_mut().take(b1 + 1).skip(b0) {
@@ -983,9 +1038,10 @@ impl UvGBuffer {
                 *k += 1;
             }
         }
-        let mut tri = filled_in_parallel(n, NO_TRI)?;
-        let mut bary = filled_in_parallel(n, [0.0f32; 2])?;
-        let band_len = BAND as usize * w as usize;
+        tri.par_extend((0..n).into_par_iter().map(|_| NO_TRI));
+        bary.par_extend((0..n).into_par_iter().map(|_| [0.0; 2]));
+        // At most `n`, so it fits in `usize` on 32-bit targets too.
+        let band_len = h.min(BAND) as usize * w as usize;
         let max_slack = largest_slack(size.max_element());
         let reach = 2.0 * max_slack;
         let (overlaps, shared_surfaces) = tri
@@ -1001,7 +1057,7 @@ impl UvGBuffer {
                     return Ok((0, false));
                 }
                 let row0 = bi as u32 * BAND;
-                let rows = (tri.len() as u32) / w;
+                let rows = band_rows(tri.len(), w);
                 let contact = filled(tri.len(), Contact::Interior)?;
                 let mut texels = BandTexels { mesh, size, tri, bary, contact, wedges: Vec::new(), overlaps: 0, shared_surfaces: false };
                 let (mut group, mut keys, mut scratch) = (Vec::new(), Vec::new(), Vec::new());
@@ -1150,18 +1206,19 @@ impl UvGBuffer {
                     if texels.wedges.len() >= settle_at {
                         // Texels whose wedges already overlap drop them, so stacked copies do
                         // not keep a wedge per copy.
-                        texels.overlaps +=
-                            settle_with(&mut texels.wedges, &mut texels.contact, &mut group, &mut keys, &mut scratch, &corner, &lines)?;
+                        let settled = settle_with(&mut texels.wedges, &mut texels.contact, &mut group, &mut keys, &mut scratch, &corner, &lines)?;
+                        texels.overlaps = texels.overlaps.saturating_add(settled);
                         settle_at = texels.wedges.len().saturating_mul(2).max(SETTLE_AT);
                     }
                 }
                 // Each texel still in the Boundary state counts once when two of its wedges
                 // overlap. Each texel's wedges are checked in one sorted order, so the count is
                 // exact and does not depend on the triangle order.
-                texels.overlaps += settle_with(&mut texels.wedges, &mut texels.contact, &mut group, &mut keys, &mut scratch, &corner, &lines)?;
+                let settled = settle_with(&mut texels.wedges, &mut texels.contact, &mut group, &mut keys, &mut scratch, &corner, &lines)?;
+                texels.overlaps = texels.overlaps.saturating_add(settled);
                 Ok((texels.overlaps, texels.shared_surfaces || texels.overlaps > 0))
             })
-            .try_reduce(|| (0, false), |a, b| Ok((a.0 + b.0, a.1 || b.1)))?;
+            .try_reduce(|| (0u32, false), |a, b| Ok(merge_band_results(a, b)))?;
         Ok(UvGBuffer { width: w, height: h, tri, bary, overlaps, shared_surfaces })
     }
 
@@ -1270,6 +1327,18 @@ pub fn surface_at(mesh: &Mesh, t: u32, b1: f32, b2: f32) -> Option<Surface> {
 mod tests {
     use super::*;
     use crate::{SubMesh, primitives};
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn band_rows_accepts_more_than_u32_max_texels() {
+        let width = (1 << 27) + 1;
+        assert_eq!(band_rows(32 * width as usize, width), 32);
+    }
+
+    #[test]
+    fn merged_band_overlap_count_stops_at_u32_max() {
+        assert_eq!(merge_band_results((u32::MAX - 1, false), (2, true)), (u32::MAX, true));
+    }
 
     #[test]
     fn half_triangle_covers_texels_with_centers_inside() {
@@ -2229,24 +2298,90 @@ mod tests {
 
     #[test]
     fn sizes_outside_the_limits_are_rejected() {
+        let checked = |width, height| checked_texels(width, height, GBufferLimits::default());
         // 2^27 + 1 texels wide: 32 rows of it overflow u32.
-        assert!(checked_texels((1 << 27) + 1, 1).is_err());
-        assert!(checked_texels(u32::MAX, u32::MAX).is_err());
-        assert!(checked_texels(0, 8).is_err());
-        assert!(checked_texels(8, 0).is_err());
-        assert!(checked_texels(MAX_SIDE + 1, 1).is_err());
-        assert!(checked_texels(1, MAX_SIDE + 1).is_err());
+        assert!(checked((1 << 27) + 1, 1).is_err());
+        assert!(checked(u32::MAX, u32::MAX).is_err());
+        assert!(checked(0, 8).is_err());
+        assert!(checked(8, 0).is_err());
+        assert!(checked(MAX_SIDE + 1, 1).is_err());
+        assert!(checked(1, MAX_SIDE + 1).is_err());
         // Both sides in range, but more than MAX_TEXELS texels.
-        assert!(checked_texels(MAX_SIDE, MAX_SIDE).is_err());
-        assert!(checked_texels(MAX_SIDE, 4_097).is_err());
-        assert_eq!(checked_texels(MAX_SIDE, 4_096), Ok(MAX_TEXELS));
-        assert_eq!(checked_texels(MAX_SIDE, 1), Ok(MAX_SIDE as usize));
+        assert!(checked(MAX_SIDE, MAX_SIDE).is_err());
+        assert!(checked(MAX_SIDE, 4_097).is_err());
+        assert_eq!(checked(MAX_SIDE, 4_096), Ok(MAX_TEXELS));
+        assert_eq!(checked(MAX_SIDE, 1), Ok(MAX_SIDE as usize));
 
         let m = primitives::sphere(1.0, 8, 4);
         assert!(UvGBuffer::new(&m, 0, MAX_SIDE + 1, 1).is_err());
         assert!(UvGBuffer::new(&m, 0, 0, 1).is_err());
         let g = UvGBuffer::new(&m, 0, 64, 32).unwrap();
         assert_eq!((g.width, g.height, g.tri.len(), g.bary.len()), (64, 32, 2_048, 2_048));
+    }
+
+    #[test]
+    fn each_limit_of_the_caller_is_checked() {
+        let m = primitives::sphere(1.0, 8, 4);
+        let build = |limits| UvGBuffer::with_limits(&m, 0, 64, 32, limits);
+        let expected = UvGBuffer::new(&m, 0, 64, 32).unwrap();
+        // The sphere's 8 × 4 grid keeps every triangle in the only band.
+        let exact = GBufferLimits { max_side: 64, max_texels: 2_048, max_band_entries: m.triangle_count() };
+        assert_eq!(build(exact).unwrap(), expected);
+        assert!(build(GBufferLimits { max_side: 63, ..exact }).is_err());
+        assert!(build(GBufferLimits { max_texels: 2_047, ..exact }).is_err());
+        assert!(build(GBufferLimits { max_band_entries: m.triangle_count() - 1, ..exact }).is_err());
+
+        assert!(checked_texels(0, 8, GBufferLimits::UNLIMITED).is_err());
+        assert!(checked_texels(8, 0, GBufferLimits::UNLIMITED).is_err());
+        assert_eq!(checked_texels(65_536, 256, GBufferLimits::UNLIMITED), Ok(1 << 24));
+        let widest = GBufferLimits { max_side: u32::MAX, ..GBufferLimits::UNLIMITED };
+        assert_eq!(checked_texels(MAX_EXACT_SIDE, 1, widest), Ok(1 << 29));
+        assert!(checked_texels(MAX_EXACT_SIDE + 1, 1, widest).is_err());
+    }
+
+    #[test]
+    fn a_size_past_the_memory_is_an_error() {
+        // 2^58 texels of 4 bytes are more than an address space holds.
+        let m = primitives::sphere(1.0, 8, 4);
+        assert!(UvGBuffer::with_limits(&m, 0, MAX_EXACT_SIDE, MAX_EXACT_SIDE, GBufferLimits::UNLIMITED).is_err());
+    }
+
+    #[test]
+    fn a_strip_wider_than_the_default_side_matches_its_halves() {
+        // The corners lie on a grid of 2^-11, so the UVs of each half are exact, and the texel
+        // centers of the strip are those of its halves. The edges run at many slopes.
+        let grid = |x: u32, y: u32| Vec2::new((x * 256 + (y * 37) % 128) as f32 / 2_048.0, y as f32 / 4.0);
+        let uvs: Vec<Vec2> = (0..=4).flat_map(|y| (0..=7).map(move |x| grid(x, y))).collect();
+        let indices = (0..4).flat_map(|y| (0..7).flat_map(move |x| [0, 1, 9, 0, 9, 8].map(|i| i + x + y * 8))).collect();
+        let positions = uvs.iter().map(|uv| uv.extend(0.0)).collect();
+        let m = Mesh::from_parts(positions, None, uvs, indices, "m").unwrap();
+        let (width, height) = (32_768u32, 64);
+        assert!(UvGBuffer::new(&m, 0, width, height).is_err());
+        let strip = UvGBuffer::with_limits(&m, 0, width, height, GBufferLimits { max_side: width, ..GBufferLimits::default() }).unwrap();
+        assert_eq!((strip.width, strip.height, strip.tri.len()), (width, height, (width * height) as usize));
+
+        let half_width = width / 2;
+        let halves = [0.0, 1.0].map(|shift| {
+            let mut half = m.clone();
+            for uv in &mut half.uvs {
+                uv.x = uv.x * 2.0 - shift;
+            }
+            UvGBuffer::new(&half, 0, half_width, height).unwrap()
+        });
+        assert!(halves.iter().all(|half| half.covered_count() > 0));
+        assert_eq!(strip.overlaps, halves[0].overlaps + halves[1].overlaps);
+        assert_eq!(strip.shared_surfaces, halves[0].shared_surfaces || halves[1].shared_surfaces);
+        for y in 0..height {
+            for x in 0..width {
+                let i = (y * width + x) as usize;
+                let half = &halves[(x / half_width) as usize];
+                let j = (y * half_width + x % half_width) as usize;
+                assert_eq!(strip.tri[i], half.tri[j], "({x}, {y})");
+                // Each weight is within one `f32` step of the exact one.
+                let gap = [0, 1].map(|k| (strip.bary[i][k] - half.bary[j][k]).abs());
+                assert!(gap[0] <= f32::EPSILON && gap[1] <= f32::EPSILON, "({x}, {y}): {gap:?}");
+            }
+        }
     }
 
     #[test]

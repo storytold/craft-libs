@@ -209,6 +209,61 @@ fn a_remap_to_a_uv_beyond_the_limit_is_an_error() {
     assert_eq!(m, quad());
 }
 
+const KEEP: UvMapOptions = UvMapOptions { keep_tangents: true, max_triangles: MAX_TRIANGLES };
+
+#[test]
+fn a_remap_that_keeps_the_tangents_changes_only_the_uvs() {
+    // The plane's stored tangents turned around their normals, as a file can bring them along.
+    let mut m = crate::primitives::plane(3.0, 4);
+    for (tangent, normal) in m.tangents.iter_mut().zip(&m.normals) {
+        *tangent = (glam::Quat::from_axis_angle(*normal, 0.5) * tangent.truncate()).extend(tangent.w);
+    }
+    let mut expected = m.clone();
+    for uv in &mut expected.uvs {
+        *uv = *uv * 0.5 + Vec2::splat(0.25);
+    }
+    let map = |_: Vec2, uv: Vec2| uv * 0.5 + Vec2::splat(0.25);
+    let mut again = m.clone();
+    m.map_material_uvs_with_options(0, KEEP, map).unwrap();
+    m.validate().unwrap();
+    assert_eq!(m, expected);
+
+    // The default computes them again.
+    again.map_material_uvs_with(0, map).unwrap();
+    assert_ne!(again.tangents, expected.tangents);
+}
+
+#[test]
+fn a_remap_that_keeps_the_tangents_splits_only_different_uvs() {
+    // Mirrored about the shared edge, the UVs there stay. Moved away, they differ.
+    let maps: [fn(Vec2, Vec2) -> Vec2; 2] =
+        [|c, uv| if c.x < 1.0 { uv } else { Vec2::new(2.0 - uv.x, uv.y) }, |c, uv| if c.x < 1.0 { uv } else { uv + Vec2::X }];
+    for (map, vertices) in maps.into_iter().zip([4, 6]) {
+        let mut m = two_triangles();
+        m.tangents = (0..4).map(|v| Vec4::new(v as f32, 1.0, 0.0, -1.0)).collect();
+        let corner_tangents = |m: &Mesh| m.indices.iter().map(|&i| m.tangents[i as usize]).collect::<Vec<_>>();
+        let (layouts, tangents) = (corner_layouts(&m), corner_tangents(&m));
+        m.map_material_uvs_with_options(0, KEEP, map).unwrap();
+        m.validate().unwrap();
+        assert_eq!(m.vertex_count(), vertices);
+        assert_eq!((corner_layouts(&m), corner_tangents(&m)), (layouts, tangents));
+    }
+}
+
+#[test]
+fn a_remap_that_keeps_the_tangents_copies_vertices_of_other_materials() {
+    let mut m = quad();
+    m.materials.push("second".into());
+    m.submeshes[0].count = 3;
+    m.submeshes.push(SubMesh { name: "second".into(), material: 1, start: 3, count: 3 });
+    let before = m.clone();
+    m.map_material_uvs_with_options(1, KEEP, |_, uv| uv + Vec2::X).unwrap();
+    m.validate().unwrap();
+    assert_eq!(m.vertex_count(), 6);
+    assert_eq!(m.uvs[..3], before.uvs[..3]);
+    assert_eq!(m.tangents[4..], [before.tangents[0], before.tangents[2]]);
+}
+
 #[test]
 fn bounds_of_a_material_cover_only_its_triangles() {
     let mut m = quad();
