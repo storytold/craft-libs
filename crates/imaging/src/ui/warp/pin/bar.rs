@@ -1,6 +1,6 @@
 //! [`PinWarpBar`]: Puppet Warp's options bar.
 
-use craft_behavior::{EditEvent, IconId};
+use craft_behavior::{EditEvent, IconId, Mixed};
 use craft_theme::variant::Tone;
 use craft_ui::bars::{Bar, BarKind};
 use craft_ui::buttons::{Button, IconButton};
@@ -182,6 +182,7 @@ fn body(ui: &mut Ui, session: &PinWarpSession, words: &PinWarpBarWords, notice: 
     });
     captioned(ui, &words.rotation, |ui| {
         let field = NumberField::new(words.rotation.clone(), Bind::given(picked.map(|_| angle.unwrap_or(0.0))))
+            .edit_target(picked.map_or(0, |i| i as u64 + 1))
             .range(ROTATION)
             .unit_kind(UnitKind::Degrees)
             .enabled(picked.is_some())
@@ -189,7 +190,17 @@ fn body(ui: &mut Ui, session: &PinWarpSession, words: &PinWarpBarWords, notice: 
         let Some(i) = picked else { return };
         let pin = pins[i];
         let turned = |angle: Option<f64>| with_pin(pins, i, Pin { angle: angle.or(pin.angle), ..pin });
-        edits.extend(field.events.iter().cloned().map(|event| PinEdit::Pins(event.map(turned))));
+        for event in field.events.iter().cloned() {
+            let mut change = event.map(turned);
+            // The displayed zero can mean Auto. Keep the actual pins for a one-step edit.
+            // After a preview, let EditHistory use the last settled pins as the undo point.
+            match &mut change {
+                EditEvent::Begin { before, .. } | EditEvent::Set { before, .. } => *before = Mixed::Same(pins.to_vec()),
+                EditEvent::Commit { before, .. } => *before = Mixed::Mixed,
+                _ => {}
+            }
+            edits.push(PinEdit::Pins(change));
+        }
     });
     Divider::vertical().show(ui);
     if clicked(&Button::new(words.remove_all.clone()).show(ui)) {
