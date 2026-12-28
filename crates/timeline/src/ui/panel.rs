@@ -1242,7 +1242,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
             let area = TimelineView::new(label, Bind::given(view), format, duration)
                 .default_stop()
                 .capture_clip_moves()
-                .hand_header_wheel()
+                .hand_header_wheel(!tracks.is_empty())
                 .header_extent(header.extent())
                 .follow(follow, playing, playhead)
                 .playhead_scope(playhead_scope)

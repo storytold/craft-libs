@@ -524,6 +524,8 @@ pub struct TimelineView<'a> {
     context_menu: bool,
     /// The Alt wheel over the headers goes to the panel ([`hand_header_wheel`](Self::hand_header_wheel)).
     hands_header_wheel: bool,
+    /// The headers have a track, which a new turn of that wheel needs.
+    header_tracks: bool,
     anim: Anim,
     /// What the body reports for the view to draw over it, in the pass the body reports it: the playhead's line, the
     /// snap line and the marquee.
@@ -845,6 +847,7 @@ impl<'a> TimelineView<'a> {
             playhead_edit: None,
             context_menu: false,
             hands_header_wheel: false,
+            header_tracks: false,
             anim: Anim::default(),
             overlay: None,
             chrome: Chrome::Full,
@@ -894,9 +897,11 @@ impl<'a> TimelineView<'a> {
     }
 
     /// Hands the Alt wheel over the headers to the body, through the overlay, in place of zooming with it: the full
-    /// panel sizes the track there.
-    pub(super) fn hand_header_wheel(mut self) -> Self {
+    /// panel sizes the track there. Without `tracks` in this pass a new turn zooms; the rows the body reported are those
+    /// of the pass before.
+    pub(super) fn hand_header_wheel(mut self, tracks: bool) -> Self {
         self.hands_header_wheel = true;
+        self.header_tracks = tracks;
         self
     }
 
@@ -1408,7 +1413,8 @@ impl Component for TimelineView<'_> {
             // The wheel's own point: over a child (the ruler) the view itself has no hover.
             let pointer = wheel.at.unwrap_or_else(|| cx.rect.center());
             let beside_rows = cx.memory::<PaneSpans>().0.iter().flatten().any(|pane| pane.contains(pointer.y));
-            let over_headers = beside_rows && !(left..span.right()).contains(&pointer.x);
+            let headers = cx.flow.span(0.0, self.inset()).x_range();
+            let over_headers = self.header_tracks && beside_rows && headers.contains(pointer.x);
             // Only the header wheel marks the view's gesture, so a marked one began on a header and stays the panel's
             // wherever the pointer and the rows have gone.
             let turning = wheel.moved;
