@@ -1,10 +1,10 @@
 //! Find and start a Craft app.
 //!
 //! `resolve` reads the process environment. The decision itself is
-//! `resolve_with`, which takes an owned env map, a home directory, the
-//! candidate directories, and the folders that hold macOS bundles. Tests call
-//! that function, so they do not change the process environment and do not find
-//! the apps installed on the computer.
+//! `resolve_with`, which takes an env map, a home directory, the directory of
+//! the running program, the candidate directories, and the folders that hold
+//! macOS bundles. Tests call that function, so they do not change the process
+//! environment and do not find the apps installed on the computer.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -717,6 +717,17 @@ mod tests {
         assert_eq!(find().unwrap(), in_bundle(&own));
         touch(&in_bundle(&shared));
         assert_eq!(find().unwrap(), in_bundle(&shared));
+        #[cfg(unix)]
+        {
+            chmod(&in_bundle(&shared), 0o644);
+            assert_eq!(find().unwrap(), in_bundle(&own), "not executable");
+        }
+        // A program on PATH is used before any bundle.
+        let bin_dir = root.path().join("bin");
+        let bin = bin_dir.join("effectcraft");
+        touch(&bin);
+        let env = env_map(&[("PATH", bin_dir.to_str().unwrap())]);
+        assert_eq!(super::resolve_with("effectcraft", &env, None, None, &[], &dirs).unwrap(), bin);
     }
 
     #[test]
