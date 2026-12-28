@@ -198,8 +198,9 @@ impl GridCursor {
     /// Whether the columns, as this sweep measured them, do not fit beside each other: the columns that do not share
     /// the room left take more than the room, the widths the app declared (a `Fixed` width, a `Fill` column's least) do
     /// not fit the room beside the others, or a cell of a `Fill` column took more than its share. Such a grid asks its
-    /// columns for their least; any other grid keeps what it measured. A sweep that placed no cell, or runs in a
-    /// flow with no bound along x, is never short, nor is one of a single column.
+    /// columns for their least; any other grid keeps what it measured. A least the cursor was given
+    /// (`GridMeasure::least`) counts as a declared one. A sweep that placed no cell, or runs in a flow with no bound
+    /// along x, is never short, nor is one of a single column.
     pub fn short(&self) -> bool {
         let room = self.flow.rect().width();
         let measured = &self.measured.columns;
@@ -658,6 +659,12 @@ mod tests {
             assert_eq!(short_sweeps(&columns, &[70.0, 70.0]), [short; 2], "{what}");
         }
         assert_eq!(short_sweeps(&[least(200.0), least(200.0)], &[]), [false; 2], "a grid with no cells");
+        assert_eq!(short_sweeps(&[least(400.0)], &[70.0]), [false; 2], "a single column has none beside it");
+        let endless = Flow::new(Rect::from_min_max(Pos2::ZERO, Pos2::new(f32::INFINITY, 100.0)), false);
+        let mut cursor = GridCursor::new(endless, &[least(200.0), least(200.0)], Vec2::ZERO, &GridMeasure::default());
+        cursor.cell(Vec2::new(70.0, 10.0));
+        cursor.cell(Vec2::new(70.0, 10.0));
+        assert!(!cursor.short(), "every width fits a flow with no bound");
     }
 
     /// A column raised to its declared least leaves the other fill column less than its share by weight: the sweep is
