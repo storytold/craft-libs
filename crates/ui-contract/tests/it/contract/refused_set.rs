@@ -651,7 +651,8 @@ fn an_adopted_commit_over_a_value_the_update_set_clears_the_refusal() {
 /// starts from what the `set` left, also when the component's binding refused it, and the child's commit ends that one.
 #[trial]
 fn a_childs_proposal_after_its_set_runs_in_a_new_gesture() {
-    for (set, left) in [(3, 3), (REFUSED, 1)] {
+    // A refused `set` leaves the last proposal.
+    for (set, left) in [(3, 3), (REFUSED, 2)] {
         let mut frames = Frames::new();
         let pass = |frames: &mut Frames, ops: &[Op]| -> Vec<EditEvent<u8>> { adopting_pass(frames, &[], ops).events.iter().cloned().collect() };
         let events = pass(&mut frames, &[Op::Begin, Op::Propose(2)]);
