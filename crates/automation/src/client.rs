@@ -286,5 +286,4 @@ enum Failure {
 
 #[cfg(all(test, feature = "ui"))]
 #[path = "client_tests.rs"]
-#[expect(clippy::disallowed_methods, reason = "a test server reads and writes through copies of its socket")]
 pub(crate) mod client_tests;

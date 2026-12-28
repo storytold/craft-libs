@@ -26,8 +26,8 @@ fn replies_are_matched_by_id() {
     let addr = listener.local_addr().unwrap();
     let server = std::thread::spawn(move || {
         let (stream, _) = listener.accept().unwrap();
-        let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
-        let mut out = stream;
+        let mut reader = std::io::BufReader::new(&stream);
+        let mut out = &stream;
         let mut line = String::new();
         reader.read_line(&mut line).unwrap();
         say(&mut out, json!({"id": 1, "ok": true})).unwrap();
@@ -52,8 +52,8 @@ fn an_object_error_is_kept_as_json_text() {
     let addr = listener.local_addr().unwrap();
     let server = std::thread::spawn(move || {
         let (stream, _) = listener.accept().unwrap();
-        let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
-        let mut out = stream;
+        let mut reader = std::io::BufReader::new(&stream);
+        let mut out = &stream;
         let mut line = String::new();
         reader.read_line(&mut line).unwrap();
         say(&mut out, json!({"id": 1, "ok": true})).unwrap();
@@ -77,8 +77,8 @@ fn a_cancelled_call_stops_waiting_and_closes_the_connection() {
     let (done, wait) = std::sync::mpsc::channel::<()>();
     let server = std::thread::spawn(move || {
         let (stream, _) = listener.accept().unwrap();
-        let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
-        let mut out = stream;
+        let mut reader = std::io::BufReader::new(&stream);
+        let mut out = &stream;
         let mut line = String::new();
         reader.read_line(&mut line).unwrap();
         say(&mut out, json!({"id": 1, "ok": true})).unwrap();
@@ -111,8 +111,8 @@ fn an_unasked_line_makes_the_connection_unusable_before_sending() {
     let (said, wait) = std::sync::mpsc::channel::<()>();
     let server = std::thread::spawn(move || {
         let (stream, _) = listener.accept().unwrap();
-        let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
-        let mut out = stream;
+        let mut reader = std::io::BufReader::new(&stream);
+        let mut out = &stream;
         let mut line = String::new();
         reader.read_line(&mut line).unwrap();
         say(&mut out, json!({"id": 1, "ok": true})).unwrap();
@@ -143,8 +143,8 @@ fn a_refusal_waiting_at_sign_in_is_the_reason_connect_gives() {
     let addr = listener.local_addr().unwrap();
     let server = std::thread::spawn(move || {
         let (stream, _) = listener.accept().unwrap();
-        let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
-        let mut out = stream;
+        let mut reader = std::io::BufReader::new(&stream);
+        let mut out = &stream;
         say(&mut out, json!({"id": null, "ok": false, "error": "connection limit reached"})).unwrap();
         out.flush().unwrap();
         let mut line = String::new();
@@ -166,17 +166,18 @@ fn a_reply_cut_off_before_its_newline_is_a_lost_reply() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let server = std::thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
+        let (stream, _) = listener.accept().unwrap();
         stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
-        let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+        let mut reader = std::io::BufReader::new(&stream);
+        let mut out = &stream;
         let mut line = String::new();
         reader.read_line(&mut line).unwrap();
-        say(&mut stream, json!({"id": 1, "ok": true})).unwrap();
+        say(&mut out, json!({"id": 1, "ok": true})).unwrap();
         line.clear();
         reader.read_line(&mut line).unwrap();
         let request: serde_json::Value = serde_json::from_str(&line).unwrap();
         let reply = json!({"id": request["id"], "ok": true, "result": "completed"});
-        stream.write_all(reply.to_string().as_bytes()).unwrap();
+        out.write_all(reply.to_string().as_bytes()).unwrap();
     });
     let mut client = ControlClient::connect(addr, TOKEN).unwrap();
     assert!(client.call("engine.execute", json!({})).is_err(), "a cut-off reply cannot confirm the mutation");
