@@ -33,9 +33,11 @@ limits reject DWG inputs over 512 MiB and stop DXF output over 1 GiB. `Limits` h
 those two byte limits and is fixed: the entry points that take a `Limits` treat it as a fixed limit.
 `LimitOptions` holds the same byte limits with what is known of the machine's free memory, and the
 `_options` entry points take it. `LimitOptions::for_machine` (opening) and `LimitOptions::for_saving`
-(saving a drawing the process holds) let the DXF take what the free memory holds at 16 bytes per
-byte, from 1 GiB up to 8 GiB: on Linux `MemAvailable`, bounded by the process's cgroup v2 group. That
-group is found in the cgroup2 hierarchy mounted in `/proc/self/mountinfo` (its mount root and mount
+(saving a drawing the process holds) budget 16 bytes of memory per byte of DXF, from 1 GiB of DXF
+up to 8 GiB for opening and from 1 GiB with no cap for saving (a 32-bit build keeps 1 GiB for both).
+On Linux, opening counts only free memory (`MemAvailable`, bounded by the process's cgroup v2 group).
+Saving also counts the memory the process holds. A valid `CADCRAFT_MEMORY_GB` overrides both budgets.
+The group is found in the cgroup2 hierarchy mounted in `/proc/self/mountinfo` (its mount root and mount
 point, with the escapes undone; of several mounts that hold it, the one with the shortest root), and
 its limits are read up to that mount point. A process whose cgroup membership can't be read, whose
 cgroup v2 group no mount holds, or one of whose group limits can't be read has its free memory
@@ -47,7 +49,7 @@ Elsewhere, or to assume another figure (never less than 16 GiB), the `CADCRAFT_M
 A group's room is its `memory.max` less its `memory.current`: the file cache is counted as used and
 is not credited back. Where a limit below the cap follows the memory, an exceeded limit says what
 was known of the free memory (read, set, or not read on this system) rather than that the file is
-damaged. That note is left out at the 8 GiB cap and in every 32-bit build (which keeps the 1 GiB
+damaged. That note is left out at the 8 GiB cap of opening and in every 32-bit build (which keeps the 1 GiB
 default): opening a DWG then reports that the file is probably damaged, and saving reports only the
 size of the DXF. The options also give a DXF group-code budget, `LimitOptions::max_tags`, for
 `craft_dxf::parse_with_limit`. A valid `CADCRAFT_MAX_DXF_TAGS` sets it, higher or lower than the
@@ -60,10 +62,13 @@ also catches panics from the dependency and validates its conversion diagnostics
 hostile file can declare very large internal sections, size checks alone cannot prevent an
 allocation failure inside the decoder. On native applications, call `use_own_worker()` during
 startup and call `serve_if_asked()` before normal argument handling. Subsequent `decode` and
-`encode_*` calls then run in a child process with a 30-minute timeout; a crash or stack overflow
-is contained to that child. One request to the worker holds at most 8 GiB and 1 KiB with its
-header, whatever larger limits a caller sets: a larger input is refused, naming what fits after the
-header. The worker has no operating-system memory limit yet. Without a
+`encode_*` calls, and `decode_to`, then run in a child process; a crash or stack overflow
+is contained to that child. The child is stopped after 30 minutes for each 512 MiB of DWG it reads or
+each 8 GiB of DXF it writes as DWG, a started one counted whole. A written DWG of more than 2 GiB is an
+error, because a DWG holds its own positions as signed 32-bit numbers. A request goes to the child in
+parts of at most 8 GiB, as many as the input takes, and the child holds all of it. The error identifies
+an allocation failure when the worker reports one. If the system stops the worker with SIGKILL, the
+error says memory may have run out. The worker has no operating-system memory limit yet. Without a
 configured worker, conversions are refused rather than run in the current process: call
 `allow_in_process()` only for input that is known to be trusted (tests, or bytes this process
 produced itself). Conversions, once a worker is configured but cannot start, also fail closed.

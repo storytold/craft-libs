@@ -3583,6 +3583,7 @@ dependencies = [
  "craft-jxl",
  "craft-media-testkit",
  "craft-metadata",
+ "craft-testkit",
  "craft-tiff",
  "craft-video",
  "crc32fast",
@@ -3722,6 +3723,7 @@ dependencies = [
  "brotli-decompressor 5.0.3",
  "craft-cms",
  "craft-color",
+ "craft-testkit",
  "jixel",
  "jxl-grid",
  "jxl-oxide",
@@ -5162,6 +5164,7 @@ dependencies = [
  "kurbo",
  "libc",
  "log",
+ "peak_alloc",
  "png 0.18.1",
  "process-wrap",
  "proptest",
@@ -11044,6 +11047,12 @@ dependencies = [
  "memchr",
  "ryu",
 ]
+
+[[package]]
+name = "peak_alloc"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ccc90935a8dd139fdf341762773687a1e361d3f54b396a55d9dd1f7001e484bb"
 
 [[package]]
 name = "pem-rfc7468"

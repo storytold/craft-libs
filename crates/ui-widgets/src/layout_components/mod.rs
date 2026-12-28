@@ -321,7 +321,8 @@ impl<'a> Stack<'a> {
     }
 
     /// The line length `wrap` of the paragraphs in a stack sized from its content: a wrapping text breaks its lines
-    /// there instead of widening the stack (a Print page's settings column, `WrapWidth::Column`).
+    /// there instead of widening the stack (a Print page's settings column, `WrapWidth::Column`). [`WrapWidth::Room`]
+    /// also applies to a stack that is given its width.
     #[must_use]
     pub fn wrap_width(mut self, wrap: WrapWidth) -> Self {
         self.props = self.props.wrap_width(wrap);

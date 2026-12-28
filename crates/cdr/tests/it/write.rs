@@ -273,6 +273,26 @@ fn riff_of(file: &[u8]) -> Vec<u8> {
     out
 }
 
+#[test]
+fn the_input_limit_counts_the_zip_and_the_other_byte_limits_count_the_riff() {
+    let drawing = one_layer(vec![rect(1000, 1000, None); 64]);
+    let bytes = write(&drawing, Limits::default()).unwrap();
+    let riff = riff_of(&bytes).len();
+    assert!(bytes.len() < riff);
+
+    let limits = Limits { input: bytes.len(), ..Limits::default() };
+    let file = write(&drawing, limits).unwrap();
+    assert_eq!(rounded(read(&file, limits).unwrap()), as_read(drawing.clone()));
+    assert_eq!(write(&drawing, Limits { input: bytes.len() - 1, ..limits }), Err(Error::Limit("input size")));
+
+    let member = Limits { member: riff - 1, ..limits };
+    assert_eq!(write(&drawing, member), Err(Error::Limit("member size")));
+    assert_eq!(read(&file, member), Err(craft_cdr::Error::Limit("package member size")));
+    let inflated = Limits { inflated: riff - 1, ..limits };
+    assert_eq!(write(&drawing, inflated), Err(Error::Limit("inflated size")));
+    assert_eq!(read(&file, inflated), Err(craft_cdr::Error::Limit("inflated size")));
+}
+
 /// The name and packed bytes of the member whose local header is at `at`.
 fn member(file: &[u8], at: usize) -> (&[u8], &[u8]) {
     let le16 = |i: usize| usize::from(u16::from_le_bytes([file[at + i], file[at + i + 1]]));
