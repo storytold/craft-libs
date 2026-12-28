@@ -59,33 +59,84 @@ impl BlurExecutor for Accepting {
     }
 }
 
+/// Pass a context of `[w, h]` 8-bit tiled pixels for the node `id` to `check`.
+fn with_context<T>(id: &str, [w, h]: [u32; 2], values: &[(&str, Value)], check: impl FnOnce(&CookContext<'_>) -> T) -> T {
+    let values = values.iter().map(|(key, value)| ((*key).into(), value.clone())).collect();
+    let params = crate::resolve_params(crate::find(id).unwrap(), &values);
+    check(&CookContext {
+        w,
+        h,
+        seed: 0,
+        format: OutputFormat::U8,
+        input_formats: &[OutputFormat::U8; 3],
+        tile: true,
+        inputs: &[],
+        params: &params,
+        resource: &|_| None,
+        vars: &BTreeMap::new(),
+    })
+}
+
 #[test]
 fn a_placed_or_nearest_bitmap_stays_on_the_cpu() {
-    let definition = crate::find("bitmap").unwrap();
     let source = Image::filled(16, 8, Kind::Color, [1.0; 4]).with_integer_sampling(true);
-    let vars = BTreeMap::new();
     let accepts = |values: &[(&str, Value)]| {
-        let values = values.iter().map(|(key, value)| ((*key).into(), value.clone())).collect();
-        let params = crate::resolve_params(definition, &values);
-        let context = CookContext {
-            w: 16,
-            h: 16,
-            seed: 0,
-            format: OutputFormat::U8,
-            input_formats: &[],
-            tile: false,
-            inputs: &[],
-            params: &params,
-            resource: &|_| None,
-            vars: &vars,
-        };
-        MaterialPass::execute("bitmap", &context, &[Some(MaterialInput::Host(&source))], &Accepting, None).is_some()
+        with_context("bitmap", [16; 2], values, |context| {
+            MaterialPass::execute("bitmap", context, &[Some(MaterialInput::Host(&source))], &Accepting, None).is_some()
+        })
     };
 
     assert!(accepts(&[]));
     assert!(!accepts(&[("resize_mode", Value::Enum(1))]));
     assert!(!accepts(&[("resize_mode", Value::Enum(2))]));
     assert!(!accepts(&[("resize_method", Value::Enum(1))]));
+}
+
+#[test]
+fn an_output_size_no_image_can_have_is_declined() {
+    let accepts = |id, size| {
+        with_context(id, size, &[], |context| {
+            let executed = MaterialPass::execute(id, context, &[], &Accepting, None).is_some();
+            assert_eq!(MaterialPass::prepare(id, context, &[]).is_some(), executed, "{id} {size:?}");
+            executed
+        })
+    };
+
+    assert!(accepts("uniform", [craft_texture::MAX_SIDE, 1]));
+    for size in [[0, 16], [16, 0], [craft_texture::MAX_SIDE + 1, 16], [u32::MAX; 2]] {
+        assert!(!accepts("uniform", size), "{size:?}");
+    }
+}
+
+#[test]
+fn alpha_blending_follows_the_foreground_kind() {
+    let color = Image::filled(4, 4, Kind::Color, [0.5; 4]);
+    let gray = Image::filled(4, 4, Kind::Gray, [0.5; 4]);
+    let blends_alpha = |foreground, background| {
+        with_context("blend", [4; 2], &[], |context| {
+            let inputs = [Some(MaterialInput::Host(foreground)), Some(MaterialInput::Host(background))];
+            match MaterialPass::prepare("blend", context, &inputs) {
+                Some((MaterialPass::Blend { alpha, .. }, Kind::Color)) => alpha,
+                _ => panic!("no color blend"),
+            }
+        })
+    };
+
+    assert!(blends_alpha(&color, &gray));
+    assert!(!blends_alpha(&gray, &color));
+}
+
+#[test]
+fn blur_taps_outside_a_supported_window_are_empty() {
+    let taps = |reach, slope| super::super::BlurAxis { reach, horizontal: true, tile: true }.normalized_taps(16, 5, slope).len();
+
+    for slope in [None, Some(0.5)] {
+        assert!(taps(6.0, slope) > 0);
+        for reach in [f32::INFINITY, f32::NAN, f32::MAX, 16.0, 0.0, -1.0] {
+            assert_eq!(taps(reach, slope), 0, "{reach} {slope:?}");
+        }
+    }
+    assert_eq!(taps(6.0, Some(f32::NAN)), 0);
 }
 
 #[test]

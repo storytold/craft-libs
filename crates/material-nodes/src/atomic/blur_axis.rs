@@ -6,12 +6,16 @@ use std::sync::{Arc, atomic::AtomicBool};
 /// One separable pass in source texels, after resolving size, pixel ratio and tiling.
 #[derive(Clone, Copy)]
 pub struct BlurAxis {
+    /// Texels covered on each side of the center texel.
     pub reach: f32,
+    /// Blur along the rows rather than the columns.
     pub horizontal: bool,
+    /// Wrap at the ends of the axis rather than repeat the border texel.
     pub tile: bool,
 }
 
 impl BlurAxis {
+    /// Whether an axis of `length` texels can be blurred with [`Self::normalized_taps`].
     pub fn supports_normalized_window(self, length: u32) -> bool {
         self.reach > 0.0 && length.is_power_of_two() && (self.is_short() || self.reach + 0.5 <= length as f32)
     }
@@ -21,9 +25,10 @@ impl BlurAxis {
         self.reach <= 2.0
     }
 
-    /// Ordered taps for one output coordinate, including transverse reads at a sheared seam.
+    /// Ordered taps for one output coordinate, including transverse reads at a sheared seam. Empty when
+    /// `position` is outside the axis, the axis has no normalized window for `length`, or `uv_slope` is not finite.
     pub fn normalized_taps(self, length: u32, position: u32, uv_slope: Option<f32>) -> Vec<super::BlurTap> {
-        if position >= length || (uv_slope.is_none() && !self.supports_normalized_window(length)) {
+        if position >= length || !self.supports_normalized_window(length) || uv_slope.is_some_and(|slope| !slope.is_finite()) {
             return Vec::new();
         }
 

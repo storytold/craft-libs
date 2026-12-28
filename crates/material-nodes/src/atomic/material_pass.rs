@@ -174,6 +174,11 @@ fn normalized(format: OutputFormat) -> bool {
     matches!(format, OutputFormat::U8 | OutputFormat::U16 | OutputFormat::Inherit)
 }
 
+/// Whether a device can store the output: a normalized format and a size that an image can have.
+fn drawable(context: &CookContext<'_>) -> bool {
+    normalized(context.format) && craft_texture::clamp_size(context.w, context.h) == (context.w, context.h)
+}
+
 fn stored_input(input: MaterialInput<'_>, format: Option<&OutputFormat>) -> bool {
     format.copied().is_some_and(normalized)
         && match input {
@@ -244,7 +249,7 @@ impl MaterialPass {
         let source = |i: usize| inputs.get(i).copied().flatten();
 
         // Cropped Blend needs the host because the device fills the whole image
-        if !normalized(context.format) || definition == "blend" && super::blend_crop(context.params).is_some() {
+        if !drawable(context) || definition == "blend" && super::blend_crop(context.params).is_some() {
             return None;
         }
 
@@ -572,8 +577,8 @@ impl MaterialPass {
 
         let opacity = if mode <= 8 { opacity.clamp(0.0, 1.0) } else { opacity };
         let kind = if inputs.iter().take(2).flatten().any(|image| image.kind() == Kind::Color) { Kind::Color } else { Kind::Gray };
-        let background = inputs.first().copied().flatten();
-        let alpha = context.b("alpha") && background.map_or(kind, |image| image.kind()) == Kind::Color;
+        let foreground = inputs.first().copied().flatten();
+        let alpha = context.b("alpha") && foreground.map_or(kind, |image| image.kind()) == Kind::Color;
         Some((Self::Blend { mode, opacity, alpha, color_blending }, kind))
     }
 
@@ -606,7 +611,7 @@ impl MaterialPass {
             return None;
         }
 
-        if !normalized(context.format)
+        if !drawable(context)
             || inputs.iter().enumerate().any(|(index, input)| input.is_some_and(|input| Self::needs_resize(definition, context, index, input)))
         {
             return None;

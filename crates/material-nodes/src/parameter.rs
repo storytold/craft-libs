@@ -33,6 +33,9 @@ pub fn numeric_limits(definition: &str, parameter: &crate::ParameterDefinition) 
     (parameter.min < parameter.max && !unbounded && (definition, parameter.id) != ("uniform", "color")).then(|| parameter.hard_limits())
 }
 
+/// Limit each value of `params` to what `definition` can evaluate. A number is clamped to its
+/// [`numeric_limits`], a number that is not finite becomes the default (0 in a color), and an option index past the
+/// last option becomes the last option.
 pub fn clamp_params(definition: &NodeDefinition, params: &mut BTreeMap<String, Value>) {
     if definition.id == "grayscale_conversion"
         && let Some(Value::Float4(weights)) = params.get_mut("weights")
