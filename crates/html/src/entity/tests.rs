@@ -1,6 +1,4 @@
-use super::{
-    BARE_NAMES, GREEK_LOWER, GREEK_UPPER, LATIN1, REFERENCE_READS, decode_entity, escape, escape_dq, named, reference, unescape, unescape_attr,
-};
+use super::{BARE_NAMES, NAMED, REFERENCE_READS, decode_entity, decode_entity_text, escape, escape_dq, named, reference, unescape, unescape_attr};
 
 #[test]
 fn escapes_the_five() {
@@ -12,17 +10,19 @@ fn escapes_the_five() {
 
 #[test]
 fn bare_names_are_sorted_and_known() {
-    assert_eq!(BARE_NAMES.len(), 94);
+    assert_eq!(BARE_NAMES.len(), 106);
     assert!(BARE_NAMES.windows(2).all(|w| w[0] < w[1]));
     assert!(BARE_NAMES.iter().all(|n| (2..=6).contains(&n.len()) && named(n).is_some()));
 }
 
 #[test]
-fn every_latin_1_and_greek_name_is_its_code_point() {
-    for (table, base) in [(&LATIN1[..], 0xA0), (&GREEK_UPPER[..], 0x391), (&GREEK_LOWER[..], 0x3B1)] {
-        for (i, name) in table.iter().enumerate().filter(|(_, n)| !n.is_empty()) {
-            assert_eq!(named(name), char::from_u32(base + i as u32), "{name}");
-        }
+fn all_standard_names_decode_to_their_code_points() {
+    assert_eq!(NAMED.len(), 2125);
+    assert!(NAMED.windows(2).all(|w| w[0].0 < w[1].0));
+    for &(name, first, second) in NAMED {
+        let expected: String = std::iter::once(first).chain(second).collect();
+        assert_eq!(unescape(&format!("&{name};")), expected, "{name}");
+        assert_eq!(unescape_attr(&format!("&{name};")), expected, "{name}");
     }
 }
 
@@ -36,6 +36,17 @@ fn named_references() {
     assert_eq!(unescape("&alpha;&beta;&Omega;&sigmaf; &rarr; &le; &ne;"), "αβΩς → ≤ ≠");
     assert_eq!(unescape("&zwnj;&brvbar;&ETH;&thorn;&Alpha;&omicron;&cross;&check;&diams;"), "\u{200c}¦Ðþ\u{391}ο✗✓♦");
     assert_eq!(unescape("&frac13;&there4;&hArr;&loz;"), "⅓∴⇔◊");
+}
+
+#[test]
+fn longer_and_two_character_names_decode_without_truncation() {
+    assert_eq!(unescape("&lsaquo;&OElig;&rsaquo;&CounterClockwiseContourIntegral;"), "‹Œ›∳");
+    assert_eq!(unescape("&NotEqualTilde;&fjlig;"), "\u{2242}\u{338}fj");
+    assert_eq!(unescape_attr("&NotEqualTilde;=&fjlig;"), "\u{2242}\u{338}=fj");
+    assert_eq!(decode_entity_text("NotEqualTilde").as_deref(), Some("\u{2242}\u{338}"));
+    assert_eq!(decode_entity("NotEqualTilde"), None);
+    assert_eq!(reference("NotEqualTilde;", false), None);
+    assert_eq!(unescape("&APOS;&CENT;&EURO;&NBSP;&POUND;&YEN;"), "'¢€\u{a0}£¥");
 }
 
 #[test]
@@ -82,6 +93,8 @@ fn legacy_names_work_without_a_semicolon() {
     assert_eq!(unescape("&copy 2024 caf&eacute!"), "© 2024 café!");
     // The longest name wins: `&notin;` is one reference; `&yenx;` is `&yen` and `x;`.
     assert_eq!(unescape("&notin; &yenx;"), "∉ ¥x;");
+    assert_eq!(unescape("&notin &shy &brvbar"), "¬in \u{ad} ¦");
+    assert_eq!(unescape_attr("&notin &shy &brvbar"), "&notin \u{ad} ¦");
     // In text even inside a word, as browsers read it.
     assert_eq!(unescape("&amplify ?a=1&amp=2"), "&lify ?a=1&=2");
 }
