@@ -101,7 +101,8 @@ pub enum CancelReason {
     Blur,
     /// The component was removed while the gesture ran.
     Removed,
-    /// The app changed the value mid-gesture, to another value or between a single value and a mixed one.
+    /// The app changed the value mid-gesture, to another value or between a single value and a mixed one, or the control
+    /// now edits another target, whose value may be equal.
     HostChanged,
     /// An undo or redo command ran while the gesture was open.
     UndoDuringGesture,
@@ -575,7 +576,7 @@ pub struct Gesture<V> {
     #[doc(hidden)]
     pub last_given: Option<Mixed<V>>,
     /// The last value the pipeline applied or emitted: `Begin`'s start value, single or mixed, and then each `Update`
-    /// that step 11 wrote to a write-through source or emitted for a given one.
+    /// that an apply step (11, or 15 for adopted edits) wrote to a write-through source or emitted for a given one.
     #[doc(hidden)]
     pub emitted: Option<Mixed<V>>,
     /// The value of the last `Update` the gesture reported; a proposal equal to it reports nothing.

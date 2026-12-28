@@ -111,8 +111,8 @@ fn resolve_value<V: Value>(comp: &mut dyn ValueSource<V>, stage: &mut MemoryStag
             None => {
                 // A given source: the app changed it when it differs from last pass's given value and from the last value
                 // emitted, so an app that applies only `Commit` keeps its drag. Any other source: it differs from the
-                // last value step 11 wrote, or from the value the gesture began with while step 11 wrote none. A mixed value
-                // differs from every single value and equals another mixed one.
+                // last value an apply step wrote, or from the value the gesture began with while none was written. A mixed
+                // value differs from every single value and equals another mixed one.
                 let changed = host.as_ref().is_some_and(|(given, value)| {
                     let moved = !given || gesture.last_given.as_ref().is_some_and(|last| last != value);
                     moved

@@ -135,35 +135,43 @@ fn canceled_by_host(events: &[EditEvent<u8>]) -> bool {
 /// its change, whether or not the gesture had written a value.
 #[trial]
 fn a_host_change_to_or_from_mixed_cancels_a_write_through_gesture() {
-    for (start, first, host) in [
-        (Mixed::Same(4), Step::Propose(5), Mixed::Mixed),
-        (Mixed::Mixed, Step::Propose(5), Mixed::Mixed),
-        (Mixed::Same(4), Step::Begin, Mixed::Mixed),
-        (Mixed::Mixed, Step::Begin, Mixed::Same(7)),
+    let through = EditPolicy::WriteThrough;
+    for (start, first, policy, host) in [
+        (Mixed::Same(4), Step::Propose(5), through, Mixed::Mixed),
+        (Mixed::Mixed, Step::Propose(5), through, Mixed::Mixed),
+        (Mixed::Same(4), Step::Begin, through, Mixed::Mixed),
+        (Mixed::Mixed, Step::Begin, through, Mixed::Same(7)),
+        // The proposal was not written yet, so an equal value in the field is the host's.
+        (Mixed::Mixed, Step::Propose(5), EditPolicy::OnCommit, Mixed::Same(5)),
     ] {
         let mut frames = Frames::new();
         let mut field = start;
-        drag_pass(&mut frames, first, Bind::bound_mixed(&mut field));
-        let kept = drag_pass(&mut frames, Step::Idle, Bind::bound_mixed(&mut field));
+        drag_pass(&mut frames, first, Bind::bound_mixed(&mut field).policy(policy));
+        let kept = drag_pass(&mut frames, Step::Idle, Bind::bound_mixed(&mut field).policy(policy));
         assert!(kept.is_empty(), "{start:?}: the gesture runs on while the host changes nothing: {kept:?}");
         field = host;
-        let events = drag_pass(&mut frames, Step::Idle, Bind::bound_mixed(&mut field));
+        let events = drag_pass(&mut frames, Step::Idle, Bind::bound_mixed(&mut field).policy(policy));
         assert!(canceled_by_host(&events), "{start:?} to {host:?}: {events:?}");
         assert_eq!(field, host, "{start:?} to {host:?}: the host's change stands");
     }
 }
 
 /// A given binding ends the gesture when the app changes the value between a single and a mixed one, also after it
-/// applied a proposal.
+/// applied a proposal and before the gesture proposed one.
 #[trial]
 fn a_host_change_to_or_from_mixed_cancels_a_given_gesture() {
-    for (start, applied, host) in
-        [(Mixed::Same(4), Mixed::Same(4), Mixed::Mixed), (Mixed::Mixed, Mixed::Same(5), Mixed::Mixed), (Mixed::Mixed, Mixed::Mixed, Mixed::Same(7))]
-    {
+    for (start, first, applied, host) in [
+        (Mixed::Same(4), Step::Propose(5), Some(Mixed::Same(4)), Mixed::Mixed),
+        (Mixed::Mixed, Step::Propose(5), Some(Mixed::Same(5)), Mixed::Mixed),
+        (Mixed::Mixed, Step::Propose(5), Some(Mixed::Mixed), Mixed::Same(7)),
+        (Mixed::Mixed, Step::Begin, None, Mixed::Same(7)),
+    ] {
         let mut frames = Frames::new();
-        drag_pass(&mut frames, Step::Propose(5), Bind::given(start));
-        let kept = drag_pass(&mut frames, Step::Idle, Bind::given(applied));
-        assert!(kept.is_empty(), "{start:?} then {applied:?}: the gesture runs on: {kept:?}");
+        drag_pass(&mut frames, first, Bind::given(start));
+        if let Some(applied) = applied {
+            let kept = drag_pass(&mut frames, Step::Idle, Bind::given(applied));
+            assert!(kept.is_empty(), "{start:?} then {applied:?}: the gesture runs on: {kept:?}");
+        }
         let events = drag_pass(&mut frames, Step::Idle, Bind::given(host));
         assert!(canceled_by_host(&events), "{start:?}, {applied:?}, then {host:?}: {events:?}");
     }
