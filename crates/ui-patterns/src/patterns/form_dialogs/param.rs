@@ -780,6 +780,9 @@ pub(crate) struct RowOptions {
     /// A plain number row, a shared-unit number row or a popup slider row takes whole numbers only
     /// ([`Param::whole_only`]).
     whole_only: bool,
+    /// A plain number row reports a typed fraction and text that is no number as invalid entries
+    /// ([`Param::strict_whole`]).
+    strict_whole: bool,
     /// An inline range row takes whole numbers only too ([`Param::whole_only_inline_range`]).
     whole_only_inline_range: bool,
     /// A range row writes a positive value with its plus sign ([`Param::explicit_plus`]).
@@ -926,6 +929,11 @@ impl RowOptions {
     /// Whether a plain number row, a shared-unit number row or a popup slider row takes whole numbers only.
     pub(crate) fn whole_only(&self) -> bool {
         self.whole_only
+    }
+
+    /// Whether a plain number row reports a typed fraction and text that is no number as invalid entries.
+    pub(crate) fn strict_whole(&self) -> bool {
+        self.strict_whole
     }
 
     /// Whether an inline range row takes whole numbers only.
@@ -1705,6 +1713,28 @@ impl Param {
     #[must_use]
     pub fn whole_only(mut self) -> Self {
         self.options.get_or_insert_default().whole_only = true;
+        self
+    }
+
+    /// A plain number row takes whole numbers only and answers what is not one with the invalid-entry alert, where
+    /// [`Param::whole_only`] rounds a fraction with the range alert. Other rows do not take it.
+    ///
+    /// - A typed number with a fraction commits cut to its whole number (12.5 keeps 12,
+    ///   `NumberField::invalid_fractions`).
+    /// - Text that is no number puts the value from before the edit back (`NumberField::invalid_entries`), also when a
+    ///   number in that text was applied while it was typed.
+    ///
+    /// Either is reported in [`ParamRowsOutput::invalid_entry`](super::ParamRowsOutput::invalid_entry), and a hosted
+    /// dialog words it as the invalid-entry alert over the row's whole-number range
+    /// ([`HostedParamDialog::take_range_alert`](super::HostedParamDialog::take_range_alert)), however the field was
+    /// left; the Enter that commits such an entry leaves the dialog open. A number past the range is clamped with
+    /// the range alert, as in every row. [`Param::alert_decimals`] and [`Param::alert_without_unit`] word both alerts.
+    ///
+    /// On a row with a [`length`](Param::length), a number typed with a unit the row converts ("1 cm" in a row of
+    /// pixels) commits as the nearest whole number of the shown unit with no alert, unless that lies past the range.
+    #[must_use]
+    pub fn strict_whole(mut self) -> Self {
+        self.options.get_or_insert_default().strict_whole = true;
         self
     }
 
