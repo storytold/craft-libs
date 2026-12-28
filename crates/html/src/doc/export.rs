@@ -251,7 +251,8 @@ pub fn inlines_html(inlines: &[Inline]) -> String {
 /// picture ([`model::Img::crop`]: fractions of the whole picture, whose visible part is `w` by
 /// `h`) is the whole picture at the size that gives the visible part its display size, moved up
 /// and left behind a box of the display size that hides the rest. The picture's bytes are the
-/// same either way.
+/// same either way. The importer reads this box back as the picture's crop
+/// (`clip_crop` in the builder).
 fn img_html(img: &model::Img) -> String {
     let (w, h) = ((img.w / 0.75).round(), (img.h / 0.75).round());
     let src = format!("src=\"data:{};base64,{}\" alt=\"{}\"", mime_of(&img.ext), base64_encode(&img.data), esc(&img.alt));
@@ -265,9 +266,11 @@ fn img_html(img: &model::Img) -> String {
     let up_left = |v: f32| if v > 0.0 { format!("-{}px", trim_num(v)) } else { "0".to_string() };
     // The `width` and `height` attributes are for a reader without CSS, which then shows the
     // whole picture in proportion. `max-width` keeps a host page's style sheet from fitting the
-    // picture into the box.
+    // picture into the box. `direction:ltr` keeps the left margin as written: in a box that reads
+    // right to left a block wider than its box is placed from the right edge instead (CSS 2.2
+    // section 10.3.3), which would show the wrong columns of the picture.
     format!(
-        "<span style=\"display:inline-block;overflow:hidden;width:{w}px;height:{h}px\"><img {src} width=\"{}\" height=\"{}\" \
+        "<span style=\"display:inline-block;overflow:hidden;direction:ltr;width:{w}px;height:{h}px\"><img {src} width=\"{}\" height=\"{}\" \
          style=\"display:block;max-width:none;width:{}px;height:{}px;margin:{} 0 0 {}\"></span>",
         full_w.round(),
         full_h.round(),

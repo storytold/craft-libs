@@ -2868,3 +2868,64 @@ fn a_cropped_picture_shows_only_its_visible_part() {
         assert!(picture.contains(&base64_encode(&png_header(320, 160))), "the bytes are the picture's own");
     }
 }
+
+/// The pictures of `html` read as a pasted fragment.
+fn pictures(html: &str) -> Vec<model::Img> {
+    let mut found = Vec::new();
+    for block in parse(html).blocks {
+        if let FBlock::Para(p) = block {
+            found.extend(p.inlines.into_iter().filter_map(|i| if let Inline::Image(img) = i { Some(img) } else { None }));
+        }
+    }
+    found
+}
+
+/// A cropped picture saved as HTML and read back is the size it was and cropped as it was, not
+/// the whole picture at the larger size the clipped `img` has. From a document and a fragment.
+#[test]
+fn a_cropped_picture_keeps_its_size_and_crop_through_html() {
+    let crop = [0.125, 0.05, 0.25, 0.1];
+    let doc = picture_doc(crop);
+    let plain = pictures(&export(&picture_doc([0.0; 4])));
+    assert_eq!(plain.len(), 1);
+    assert_eq!(plain[0].crop, [0.0; 4]);
+    for html in [export(&doc), export_fragment(&doc)] {
+        let back = pictures(&html);
+        assert_eq!(back.len(), 1, "{html}");
+        assert!((back[0].w - plain[0].w).abs() < 0.5 && (back[0].h - plain[0].h).abs() < 0.5, "{} by {}: {html}", back[0].w, back[0].h);
+        for (side, (got, want)) in back[0].crop.iter().zip(crop).enumerate() {
+            assert!((got - want).abs() < 0.01, "side {side}: {got} for {want}: {html}");
+        }
+    }
+    // The crop reaches the document, whose picture is the size it was.
+    let again = model::from_doc_with(&import(&export(&doc)), model::FlowOpts { paras: true, ..Default::default() });
+    let img = again.blocks.iter().find_map(|b| match b {
+        FBlock::Para(p) => p.inlines.iter().find_map(|i| if let Inline::Image(img) = i { Some(img.clone()) } else { None }),
+        _ => None,
+    });
+    let img = img.expect("the picture");
+    assert!((img.w - 120.0).abs() < 0.5 && (img.h - 60.0).abs() < 0.5 && img.crop[2] > img.crop[0] && img.crop[0] > 0.0, "{img:?}");
+    // A box that hides nothing of its picture, or is no box (a span without a size of its own),
+    // is no crop: the picture keeps its own size.
+    let src = format!("data:image/png;base64,{}", base64_encode(&png_header(320, 160)));
+    for open in
+        ["<span style=\"display:inline-block;overflow:hidden;width:400px;height:200px\">", "<span style=\"overflow:hidden;width:80px;height:40px\">"]
+    {
+        let whole = pictures(&format!("<p>{open}<img src=\"{src}\" style=\"width:160px;height:80px\"></span></p>"));
+        assert_eq!((whole[0].w, whole[0].h, whole[0].crop), (plain[0].w, plain[0].h, [0.0; 4]), "{open}");
+    }
+}
+
+/// A cropped picture's left edge is cut where the crop says whichever way the text around it
+/// reads: the box that clips it reads left to right itself, so a right-to-left page does not
+/// place the wider picture from the box's right edge and show other columns of it.
+#[test]
+fn a_cropped_pictures_box_reads_left_to_right() {
+    let doc = picture_doc([0.125, 0.0, 0.25, 0.0]);
+    for html in [export(&doc), export_fragment(&doc)] {
+        let clip = &html[html.find("overflow:hidden").unwrap_or_else(|| panic!("no box in {html}"))..];
+        let clip = &clip[..clip.find('>').unwrap()];
+        assert!(clip.contains("direction:ltr"), "{html}");
+    }
+    assert!(!export(&picture_doc([0.0; 4])).contains("direction:"), "a whole picture needs none");
+}

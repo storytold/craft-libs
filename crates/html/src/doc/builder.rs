@@ -48,6 +48,40 @@ struct El {
     page_break_after: bool,
     /// Li: a paragraph of this item was already emitted.
     used: bool,
+    /// The width and height (points) of a box that hides what sticks out of it
+    /// (`overflow:hidden` with a stated size): a picture right inside it shows only that much.
+    clip: Option<(f32, f32)>,
+}
+
+/// The size (points) of the box `css` makes of an element that hides what sticks out of it:
+/// `overflow:hidden` with a width and a height, on an element that takes a size (a block, or
+/// `display:inline-block` or `block`).
+fn clip_box(css: &str, kind: ElKind) -> Option<(f32, f32)> {
+    let (mut hidden, mut sized, mut w, mut h) = (false, kind != ElKind::Inline, None, None);
+    let len = |v: &str| css_len_pt(v).filter(|x| *x > 0.0 && v.trim().starts_with(|c: char| c.is_ascii_digit() || c == '.') && !v.contains('%'));
+    for (k, v) in decls(css) {
+        match k.as_str() {
+            "overflow" => hidden = v.trim().eq_ignore_ascii_case("hidden"),
+            "display" => sized = matches!(v.trim().to_ascii_lowercase().as_str(), "inline-block" | "block"),
+            "width" => w = len(v),
+            "height" => h = len(v),
+            _ => {}
+        }
+    }
+    if hidden && sized { w.zip(h) } else { None }
+}
+
+/// The crop (fractions of the whole picture cut off its left, top, right and bottom) that shows
+/// a picture of `size` (points), moved by its left and top `margin`, through a `clip` box: what
+/// [`super::export`] writes for a cropped picture. `None` when the box shows all of the picture
+/// or none of it, or shows something beside it.
+fn clip_crop(clip: (f32, f32), size: (f32, f32), margin: (f32, f32)) -> Option<[f32; 4]> {
+    // A hundredth of a pixel is how finely the writer states sizes.
+    let side = |cut: f32, whole: f32| (cut / whole >= -0.01).then(|| (cut / whole).max(0.0));
+    let (l, t) = (side(-margin.0, size.0)?, side(-margin.1, size.1)?);
+    let (r, b) = (side(size.0 + margin.0 - clip.0, size.0)?, side(size.1 + margin.1 - clip.1, size.1)?);
+    let crop = [l, t, r, b];
+    (crop.iter().all(|c| c.is_finite()) && crop.iter().sum::<f32>() > 0.001 && l + r < 0.99 && t + b < 0.99).then_some(crop)
 }
 
 struct TableB {
@@ -1155,20 +1189,42 @@ impl<'r> Builder<'r> {
                 let dim = |key: &str| attr(attrs, key).and_then(|v| v.trim().trim_end_matches("px").trim().parse::<f32>().ok()).map(|p| p * 0.75);
                 let mut width = dim("width");
                 let mut height = dim("height");
+                // The picture's left and top margins: a clipping box shows the picture from there.
+                let (mut left, mut top) = (0.0, 0.0);
                 if let Some(style) = attr(attrs, "style") {
                     for decl in style.split(';') {
                         if let Some((key, value)) = decl.split_once(':') {
                             match key.trim().to_ascii_lowercase().as_str() {
                                 "width" => width = css_len_pt(value).or(width),
                                 "height" => height = css_len_pt(value).or(height),
+                                "margin" => {
+                                    let sides: Vec<f32> = value.split_whitespace().map(|v| css_len_pt(v).unwrap_or(0.0)).collect();
+                                    (left, top) = match sides.as_slice() {
+                                        [all] => (*all, *all),
+                                        [top, left] | [top, left, _] | [top, _, _, left] => (*left, *top),
+                                        _ => (0.0, 0.0),
+                                    };
+                                }
+                                "margin-left" => left = css_len_pt(value).unwrap_or(0.0),
+                                "margin-top" => top = css_len_pt(value).unwrap_or(0.0),
                                 _ => {}
                             }
                         }
                     }
                 }
+                // A picture clipped by the box it is in is that box's size and cropped to it, so a
+                // cropped picture this crate wrote comes back the size it was, not the whole
+                // picture's size.
+                let clip = self.stack.last().and_then(|e| e.clip);
+                let size = width.zip(height).filter(|(w, h)| w.is_finite() && h.is_finite() && *w > 0.0 && *h > 0.0);
+                let clipped = clip.zip(size).and_then(|(clip, size)| clip_crop(clip, size, (left, top)).map(|crop| (clip, crop)));
+                if let Some((clip, _)) = clipped {
+                    (width, height) = (Some(clip.0), Some(clip.1));
+                }
                 let image = attr(attrs, "src")
                     .and_then(|src| if src.trim_start().starts_with("data:") { data_uri(src).map(Arc::new) } else { (self.images)(src.trim()) })
-                    .and_then(|data| make_img(data, width, height, &alt));
+                    .and_then(|data| make_img(data, width, height, &alt))
+                    .map(|image| model::Img { crop: clipped.map_or(image.crop, |(_, crop)| crop), ..image });
                 let fmt = self.fmt();
                 match image {
                     Some(image) => self.start_para().inlines.push(Inline::Image(image)),
@@ -1431,6 +1487,7 @@ impl<'r> Builder<'r> {
             page_break,
             page_break_after,
             used: false,
+            clip: clip_box(&css, kind),
         });
     }
 
