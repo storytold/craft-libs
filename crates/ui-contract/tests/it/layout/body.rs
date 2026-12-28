@@ -3,8 +3,8 @@
 
 use craft_behavior::{ColumnWidth, Insets, Metrics, Proposal, Sense};
 use craft_ui::contract::{
-    BodyCx, Common, Component, Container, ContainerProps, Cx, EndRegion, MeasureCx, MemoProps, MemoView, Props as _, Role, Show as _,
-    ShowContainer as _, Sizing,
+    BodyCx, Common, Component, Container, ContainerProps, Cx, EndRegion, HeaderRegion, LeastWidth, MeasureCx, MemoProps, MemoView, Props as _, Role,
+    Show as _, ShowContainer as _, Sizing,
 };
 use craft_ui::layout::{BodyLayout, RowAlign};
 use craft_ui::runtime::env::{Direction, with_env};
@@ -277,6 +277,92 @@ fn a_held_fill_width_child_measures_again_only_when_a_sibling_widens_the_column(
     assert!(narrow.height() > wrap.height() + SLACK, "the held child's height follows the column's width: {dump} against {wrap:?}");
     assert!((column.bottom() - sibling.bottom()).abs() < SLACK, "a blank band under the held child: {dump}");
     assert!(unbounded >= 1 && bounded == 0, "the narrower sibling: the held child measured again: {unbounded} and {bounded}");
+}
+
+/// The rows of a content-sized grid of two equal fill columns take their heights at the width the grid shows at: the
+/// first column's `Wrap` breaks its text at its share of the two columns' widths, and stays on one line where a block
+/// outside the cells, the container's least width, a caption, or a header makes room for it. With an end region that
+/// follows the body, spare header width lies past the end region and the text still wraps. The next row starts one gap
+/// under the text.
+#[trial]
+fn the_rows_of_a_content_sized_grid_are_measured_at_the_width_it_shows_at() {
+    use craft_ui::contract::{FieldLayout, SideLabel};
+
+    static HALVES: [ColumnWidth; 2] = [ColumnWidth::fill(1.0), ColumnWidth::fill(1.0)];
+    // Wide enough for each half to hold the text on one line.
+    const WIDE: u16 = 600;
+    let wide = Vec2::new(f32::from(WIDE), LINE);
+    for (what, block, least, header, caption, end_region, lines) in [
+        ("the cells", false, 0, false, false, None, 2.0),
+        ("a block outside the cells", true, 0, false, false, None, 1.0),
+        ("a least width", false, WIDE, false, false, None, 1.0),
+        ("a wide header", false, 0, true, false, None, 1.0),
+        ("a wide caption", false, 0, false, true, None, 1.0),
+        ("a wide header across an end region", false, 0, true, false, Some(EndRegion::new().after_body(true)), 2.0),
+    ] {
+        let wrap = Rc::new(RefCell::new(Seen::default()));
+        let rest: Rc<[RefCell<Seen>; 5]> = Rc::new(Default::default());
+        let (shown_wrap, shown_rest) = (Rc::clone(&wrap), Rc::clone(&rest));
+        let mut fixture = Fixture::new(move |ui| {
+            let (measures, end) = (Measures::default(), RefCell::new(Seen::default()));
+            let props = ContainerProps::new().layout(BodyLayout::grid(&HALVES)).least_width(LeastWidth::Points(least));
+            let props = if header { props.header(HeaderRegion::new()) } else { props };
+            let props = if let Some(end) = end_region { props.end(end) } else { props };
+            let props = if caption { props.label(SideLabel::new().layout(FieldLayout::Above)) } else { props };
+            let grid = Ended { common: Common::new(), props, end: &end, header: wide }.id_salt("grid");
+            let grid = if caption { grid.label("Wide caption ".repeat(12)) } else { grid };
+            grid.show(ui, |ui, _| {
+                Wrap::new(&shown_wrap, &measures).id_salt("wrap").show(ui);
+                for (at, seen) in shown_rest.iter().enumerate() {
+                    Probe::new(seen).size(Vec2::new(20.0, LINE)).id_salt(("cell", at)).show(ui);
+                }
+                if block {
+                    ui.allocate_space(wide);
+                }
+            });
+        });
+        fixture.room(Vec2::new(800.0, 400.0)).settle();
+        let wrap = wrap.borrow().rect;
+        // The probes after the wrap: one beside it, then two in each of the next two rows.
+        let [_, second, _, third, _] = [0, 1, 2, 3, 4].map(|at| rest[at].borrow().rect);
+        let dump = format!("{what}: wrap {wrap:?}, rows {second:?} and {third:?}");
+        assert!((wrap.height() - lines * LINE).abs() < SLACK, "the text takes {lines} lines: {dump}");
+        assert!((second.top() - wrap.bottom() - (third.top() - second.bottom())).abs() < SLACK, "one gap under each row: {dump}");
+    }
+}
+
+/// A cell discovers a wider shared column only at the final grid width. The preceding cell takes its height from
+/// that column too, so the next row starts below it.
+#[trial]
+fn the_narrow_grid_sweep_settles_its_column_groups() {
+    use craft_behavior::ColumnKey;
+    use craft_ui::layout::ambient_width;
+
+    static HALVES: [ColumnWidth; 2] = [ColumnWidth::fill(1.0), ColumnWidth::fill(1.0)];
+    const MARKS: ColumnKey = ColumnKey::new("marks");
+    let seen: Rc<[RefCell<Seen>; 2]> = Rc::new(Default::default());
+    let shown = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let (wrap, measures) = (RefCell::new(Seen::default()), Measures::default());
+        Panel::new().layout(BodyLayout::grid(&HALVES)).id_salt("grid").show(ui, |ui, _| {
+            Wrap::new(&wrap, &measures).id_salt("wrap").show(ui);
+            Panel::new().id_salt("reader").show(ui, |ui, _| {
+                let marks = ambient_width(ui.ctx(), &MARKS, 0.0).unwrap_or_default();
+                let height = if marks > 0.0 { 4.0 * LINE } else { LINE };
+                Probe::new(&shown[0]).size(Vec2::new(20.0, height)).id_salt("first").show(ui);
+            });
+            Probe::new(&shown[1]).size(Vec2::new(20.0, LINE)).id_salt("second").show(ui);
+            Panel::new().id_salt("reporter").show(ui, |ui, body| {
+                let marks = if body.rect.width() < TEXT { 20.0 } else { 0.0 };
+                let _ = ambient_width(ui.ctx(), &MARKS, marks);
+                ui.allocate_space(Vec2::new(20.0, LINE));
+            });
+        });
+    });
+    fixture.room(Vec2::new(800.0, 400.0)).settle();
+    let [first, second] = seen.each_ref().map(|seen| seen.borrow().rect);
+    assert!(first.height() > 2.0 * LINE, "the first cell reads the wider column: {first:?}");
+    assert!(second.top() >= first.bottom() - SLACK, "the next row starts below the taller cell: {first:?}, {second:?}");
 }
 
 /// A picture from `least` up to `MOST_PICTURE` wide: square (`picture_size`), or a band of its own height
@@ -588,7 +674,8 @@ fn a_wrapping_row_sets_its_children_on_the_middle_of_their_line() {
     assert_eq!(rects(), settled, "the frames that reuse the measurement set the children on the same lines");
 }
 
-/// A container whose body is the caller's closure and whose end region holds a probe that records into `end`.
+/// A container whose body is the caller's closure, with a fixed-size header and an end region that records into `end`
+/// when those regions are enabled.
 #[derive(Component)]
 #[component(container)]
 struct Ended<'a> {
@@ -597,6 +684,7 @@ struct Ended<'a> {
     #[container]
     props: ContainerProps,
     end: &'a RefCell<Seen>,
+    header: Vec2,
 }
 
 impl Component for Ended<'_> {
@@ -618,6 +706,10 @@ impl Component for Ended<'_> {
 }
 
 impl Container for Ended<'_> {
+    fn header(&mut self, ui: &mut Ui, _: &mut BodyCx<'_>) {
+        ui.allocate_space(self.header);
+    }
+
     fn end(&mut self, ui: &mut Ui, _: &mut BodyCx<'_>) {
         Probe::new(self.end).id_salt("end").show(ui);
     }
@@ -630,7 +722,7 @@ fn the_end_region_shares_the_members_line() {
     let mut fixture = Fixture::new(move |ui| {
         let (first, second) = (RefCell::new(Seen::default()), RefCell::new(Seen::default()));
         let props = ContainerProps::new().layout(BodyLayout::row()).end(EndRegion::new());
-        Ended { common: Common::new(), props, end: &shown_end }.id_salt("ended").show(ui, |ui, _| {
+        Ended { common: Common::new(), props, end: &shown_end, header: Vec2::ZERO }.id_salt("ended").show(ui, |ui, _| {
             Probe::new(&shown_member).id_salt("member").show(ui);
             // A member of two lines: the row's line is its first line, above the middle of the row.
             Panel::new().id_salt("lines").show(ui, |ui, _| {
