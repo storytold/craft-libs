@@ -10,7 +10,8 @@ or composite. No `unsafe`, no panics on malformed input, and it builds for
 [`craft-vectorcraft-format`](../vectorcraft-format/README.md) (`Image`, `sniff`, the version
 and the marker) and [`craft-ecproj-format`](../ecproj-format/README.md) (`Head`, the
 schema check). The outlines are read with craft-doc's own read-only views of the documents. The
-other dependencies are `serde`, `serde_json`, `thiserror` and `flate2` (its pure-Rust backend).
+other dependencies are [`craft-media`](../media/README.md) (`ByteSource`), `serde`, `serde_json`,
+`thiserror` and `flate2` (its pure-Rust backend).
 
 ```toml
 craft-doc = { git = "https://github.com/storytold/craft-libs", rev = "<commit>" }
@@ -66,12 +67,30 @@ let outline = craft_doc::outline(&bytes, &limits)?;
   `check_manifest` counts them (opening array/object brackets and commas outside strings),
   capped at that format's own ceiling. The caller owns its type's
   allocations and behavior. No pixel feature is required.
-- `Error` is `Unrecognized`, `Malformed`, `TooNew`, `Unsupported`, `LimitExceeded` or `Cancelled`. A file
+- `Error` is `Unrecognized`, `Malformed`, `TooNew`, `Unsupported`, `LimitExceeded`, `Cancelled` or `Read`. A file
   whose version is newer than the crate reads gives `TooNew` from `outline`, and from
   `pcraft_document` for a `.pcraft` bundle. `renditions` and `rendition` still return its
   previews and PDF, and give `TooNew` only when the part of the file that names them does not read: a `.vectorcraft`
   file's top-level members, or a `.pcraft` manifest's envelope. A newer `.ecproj` gives no
   renditions, as any `.ecproj` does. A ZIP archive whose `manifest.json` has no `format_version` gives `Unrecognized`.
+
+### Bundles read by ranges
+
+`PcraftBundle::open(source, &Limits, cancelled)` opens a `.pcraft` bundle from a
+`craft_media::ByteSource` (exported as `craft_doc::ByteSource`), such as a file on disk. It reads the
+ZIP central directory, and each call then reads the entries it needs. The other entries are not read.
+
+- `document::<D>()` and `rendition(kind)` give what `pcraft_document` and `rendition` give.
+  `icc_profile()` and `layers()` need the feature `pcraft-pixels` and give what
+  `pcraft_icc_profile` and `PcraftLayers::open_with_cancel` give. The limits cover one call. An
+  entry that is larger packed than unpacked counts with its packed size.
+- `manifest_size()`, `directory_size()` and `padding()` tell how many bytes reading the bundle
+  takes, for a caller that limits its work.
+- The callback `cancelled` covers the opening and every call.
+- A source that can't be read gives `Error::Read` with the message of its error.
+- The place of an entry is checked when the entry is read. The calls that take bytes check all
+  of them first.
+- A central directory over 64 MiB gives `LimitExceeded`.
 
 ### Cooperative cancellation
 

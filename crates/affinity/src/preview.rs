@@ -1,8 +1,11 @@
 //! The indexed PNG thumbnail Affinity stores next to the archive: Affinity's own render of the
 //! document, at most 512 pixels on the long side in real files, never the document itself.
 
+use craft_media::ByteSource;
+
 use crate::Error;
-use crate::container::header;
+use crate::container::{HEADER_LEN, header};
+use crate::source::Src;
 
 pub const MAX_PREVIEW_BYTES: usize = 16 << 20;
 pub const MAX_PREVIEW_DIMENSION: u32 = 4096;
@@ -33,15 +36,49 @@ fn be32(bytes: &[u8], offset: usize) -> Result<u32, Error> {
 /// Read only the indexed `Thmb` record (identical in container versions 8 to 12), checking every PNG chunk CRC. Compressed
 /// pixels must still be validated by the consuming image decoder, with allocation limits.
 pub fn preview(bytes: &[u8]) -> Result<Preview<'_>, Error> {
-    let h = header(bytes)?;
-    if h.thumbnail_offset == 0 {
+    let offset = usize::try_from(record_at(bytes)?).map_err(|_| Error::Malformed("thumbnail offset overflow"))?;
+    let record = bytes.get(offset..).ok_or(Error::Malformed("thumbnail offset outside file"))?;
+    let png = bytes_at(record, RECORD_LEN, png_len(record)?)?;
+    let (width, height) = check_png(png)?;
+    Ok(Preview { png, width, height })
+}
+
+/// [`Preview`] with bytes of its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnedPreview {
+    pub png: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// [`preview`] of a file that is read by ranges: only its header and the thumbnail are read.
+pub fn preview_from(source: &(dyn ByteSource + Sync)) -> Result<OwnedPreview, Error> {
+    let src = Src::Ranges(source);
+    let offset = record_at(&src.head(HEADER_LEN)?)?;
+    let len = png_len(&src.range(offset, RECORD_LEN)?)?;
+    let at = offset.checked_add(RECORD_LEN as u64).ok_or(Error::Malformed("offset overflow"))?;
+    let png = src.range(at, len)?.into_owned();
+    let (width, height) = check_png(&png)?;
+    Ok(OwnedPreview { png, width, height })
+}
+
+/// Bytes of a `Thmb` record before its PNG.
+const RECORD_LEN: usize = 29;
+
+/// Where the `Thmb` record of the file that starts with `head` is.
+fn record_at(head: &[u8]) -> Result<u64, Error> {
+    let offset = header(head)?.thumbnail_offset;
+    if offset == 0 {
         return Err(Error::Unsupported("no embedded preview"));
     }
-    let offset = usize::try_from(h.thumbnail_offset).map_err(|_| Error::Malformed("thumbnail offset overflow"))?;
-    if offset < 72 {
+    if offset < HEADER_LEN as u64 {
         return Err(Error::Malformed("thumbnail overlaps the file header"));
     }
-    let record = bytes.get(offset..).ok_or(Error::Malformed("thumbnail offset outside file"))?;
+    Ok(offset)
+}
+
+/// The size of the PNG in the `Thmb` record that starts with `record`.
+fn png_len(record: &[u8]) -> Result<usize, Error> {
     if bytes_at(record, 0, 8)? != b"\xff\xff\xff\xffThmb" {
         return Err(Error::Malformed("missing indexed thumbnail"));
     }
@@ -55,7 +92,11 @@ pub fn preview(bytes: &[u8]) -> Result<Preview<'_>, Error> {
     if le32(record, 16)? != 29 || le32(record, 20)? != 0 || u64::from(le32(record, 12)?) != size as u64 + 13 {
         return Err(Error::Malformed("inconsistent thumbnail record lengths"));
     }
-    let png = bytes_at(record, 29, size)?;
+    Ok(size)
+}
+
+/// Checks that `png` is one plain PNG within the limits, every chunk with its CRC → its size in pixels.
+fn check_png(png: &[u8]) -> Result<(u32, u32), Error> {
     if bytes_at(png, 0, 8)? != b"\x89PNG\r\n\x1a\n" || be32(png, 8)? != 13 || bytes_at(png, 12, 4)? != b"IHDR" {
         return Err(Error::Malformed("thumbnail is not a PNG"));
     }
@@ -120,5 +161,5 @@ pub fn preview(bytes: &[u8]) -> Result<Preview<'_>, Error> {
             break;
         }
     }
-    Ok(Preview { png, width, height })
+    Ok((width, height))
 }
