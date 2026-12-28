@@ -157,15 +157,18 @@ fn bento_values_round_trip() {
     assert!(Container::open(&bytes[..bytes.len() - 1]).is_err());
 }
 
-/// The values of a written file, read from its TOC without [`Container`]: object, property, type, the id of
-/// the reference list and the bytes. Every operation has the operands of the Bento specification, chapter 7.
-fn toc_values(file: &[u8]) -> Vec<(u32, u32, u32, Option<u32>, Vec<u8>)> {
+/// Object, property, type, the id of the reference list and the bytes of a value.
+type TocValue = (u32, u32, u32, Option<u32>, Vec<u8>);
+
+/// The values of a written file, read from its TOC without [`Container`]. Every operation has the operands
+/// of the Bento specification, chapter 7.
+fn toc_values(file: &[u8]) -> Vec<TocValue> {
     let number = |at: usize| u32::from_be_bytes(file[at..at + 4].try_into().unwrap());
     let label = file.len() - 24;
     assert_eq!(file[label + 8..label + 16], [0, 0, 0, 1, 0, 2, 0, 0], "flags, buffer length and version");
     let (start, len) = (number(label + 16) as usize, number(label + 20) as usize);
     assert_eq!(start + len, label);
-    let mut values: Vec<(u32, u32, u32, Option<u32>, Vec<u8>)> = Vec::new();
+    let mut values: Vec<TocValue> = Vec::new();
     for buffer in (start..label).step_by(1024) {
         let end = label.min(buffer + 1024);
         assert_eq!((file[buffer], file[buffer + 13]), (1, 4), "a buffer starts with the full ids and the generation");

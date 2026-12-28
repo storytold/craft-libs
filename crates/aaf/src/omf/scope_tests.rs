@@ -286,6 +286,7 @@ fn a_master_mob_with_a_scope_leads_to_its_file() {
         let mut report = Report::default();
         let doc = read(&omf.finish(&mobs), &mut report).unwrap();
         assert_eq!(report.mentions("no source clip"), expected.is_none(), "{references:?}: {report}");
+        assert_eq!(report.mentions("effect in a master mob"), effect, "{references:?}: {report}");
         let start = match &doc.compositions[0].tracks[0].items[..] {
             [CItem::Clip(c)] => Some(c.start),
             _ => None,
@@ -386,16 +387,14 @@ fn a_gain_without_a_readable_amplitude_is_bypassed() {
 
 #[test]
 fn a_component_that_is_dropped_gives_a_warning() {
-    let deep = |omf: &mut Omf| {
-        let first = clip(omf, 5);
-        (0..40).fold(first, |inner, _| omf.sequence(&[inner]))
-    };
-    let unknown = |omf: &mut Omf| omf.component(b"SLCT");
-    let without_input = |omf: &mut Omf| omf.component(b"EFFE");
-    let cases: [(&dyn Fn(&mut Omf) -> u32, &str); 3] =
-        [(&deep, "nested too deeply"), (&unknown, "unsupported OMF component"), (&without_input, "without an input")];
-    for (build, message) in cases {
-        let (items, report) = track(build);
+    for (class, message) in [(b"SEQU", "nested too deeply"), (b"SLCT", "unsupported OMF component"), (b"EFFE", "without an input")] {
+        let (items, report) = track(|omf| {
+            if class == b"SEQU" {
+                let first = clip(omf, 5);
+                return (0..40).fold(first, |inner, _| omf.sequence(&[inner]));
+            }
+            omf.component(class)
+        });
         assert_eq!(spans(&items), [(None, 100)]);
         assert!(report.warnings().any(|entry| entry.message.contains(message)), "{report}");
     }

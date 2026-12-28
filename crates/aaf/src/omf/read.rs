@@ -72,6 +72,8 @@ struct R<'a, 'b> {
     named_at: HashMap<usize, (usize, u32)>,
     /// Whether any reference failed to resolve to an existing object.
     unresolved: Cell<bool>,
+    /// A source-clip search went through an effect.
+    effect_passed: Cell<bool>,
     /// The nested scopes around the component that is read, the outermost first.
     scopes: Vec<Scope>,
 }
@@ -282,6 +284,7 @@ impl<'a, 'b> R<'a, 'b> {
             names_read: HashMap::new(),
             named_at: HashMap::new(),
             unresolved: Cell::new(false),
+            effect_passed: Cell::new(false),
             scopes: Vec::new(),
         }
     }
@@ -857,6 +860,7 @@ impl R<'_, '_> {
                 }
                 b"EFFE" => {
                     let Some(input) = self.search_effect_input(seg, queued, max_pending)? else { continue };
+                    self.effect_passed.set(true);
                     (input, scope, at)
                 }
                 b"SREF" if self.u32(seg, "OMFI:SREF:RelativeScope") == Some(0) => {
@@ -902,6 +906,9 @@ impl R<'_, '_> {
                         return None;
                     }
                 };
+                if self.effect_passed.take() {
+                    self.report.warn("an effect in a master mob was not imported (its input is used)");
+                }
                 let inner = units_to_ticks(self.i32(clip, "OMFI:SCLP:StartTime").unwrap_or(0), rate.0, rate.1);
                 let next = self.uid(clip, "OMFI:SCLP:SourceID")?;
                 let next_track = self.u32(clip, "OMFI:SCLP:SourceTrackID")?;
