@@ -193,3 +193,31 @@ fn head_and_no_content_have_no_body() {
         }
     }
 }
+
+#[cfg(panic = "unwind")]
+#[test]
+fn an_unwinding_overload_logger_still_receives_later_notices() {
+    struct Logger(std::sync::mpsc::Sender<u16>);
+    impl Handler for Logger {
+        fn respond(&self, request: &Request) -> Response {
+            Echo.respond(request)
+        }
+
+        fn finished(&self, _: Option<&Head>, status: u16) {
+            self.0.send(status).unwrap();
+            panic!("simulated logger failure");
+        }
+    }
+    let mut limits = quick();
+    limits.max_connections = 0;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || serve(&listener, &limits, Logger(tx)));
+    for _ in 0..2 {
+        let stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        assert_eq!(reply(stream).0, 503);
+        assert_eq!(rx.recv_timeout(Duration::from_secs(3)).unwrap(), 503);
+    }
+}

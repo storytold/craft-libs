@@ -100,7 +100,9 @@ pub fn serve<H: Handler>(listener: &TcpListener, limits: &Limits, handler: H) {
     let logger = Arc::clone(&handler);
     let _ = std::thread::Builder::new().name("http-overload".into()).spawn(move || {
         while notices.recv().is_ok() {
-            logger.finished(None, 503);
+            // An unwinding callback loses this notice only. No server state or
+            // connection slot is held across the call.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| logger.finished(None, 503)));
         }
     });
     for stream in listener.incoming() {
