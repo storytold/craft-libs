@@ -532,13 +532,7 @@ impl Reader<'_> {
     /// picture in `w:drawing`), and kept whole so saving writes the object back.
     pub(super) fn read_object(&mut self, sc: &mut StoryCtx, obj: &El, rels: &Rels) -> Option<(InlineObject, Option<String>)> {
         let (mut o, link) = match self.read_vml(sc, obj, rels) {
-            Some((mut object, target)) => {
-                // Its markup is written back as it was, `z-index` included (`embedded_xml`).
-                if let Some(float) = object.float_mut() {
-                    float.z = 0;
-                }
-                (object, target.and_then(|target| self.keep_drawing_link(target)))
-            }
+            Some((object, target)) => (object, target.and_then(|target| self.keep_drawing_link(target))),
             None => {
                 let d = obj.child("w:drawing")?;
                 (self.read_drawing(sc, d, rels)?, self.drawing_link(d, rels))
@@ -646,7 +640,7 @@ fn vml_textbox(e: &El, depth: usize) -> Option<(&El, &El)> {
     })
 }
 
-fn vml_style<'a>(style: &'a str, key: &str) -> Option<&'a str> {
+pub(crate) fn vml_style<'a>(style: &'a str, key: &str) -> Option<&'a str> {
     style.rsplit(';').filter_map(|d| d.split_once(':')).find(|(k, _)| k.trim().eq_ignore_ascii_case(key)).map(|(_, v)| v.trim())
 }
 
@@ -773,17 +767,23 @@ fn vml_float(shape: &El, style: &str, in_hf: bool) -> Float {
 }
 
 /// A VML `z-index` as [`Float::z`]: the `relativeHeight` Word writes for the same object, kept one
-/// more. It is the same number in front of the text; behind it, Word writes it 0x1E000000 less, and
-/// this crate's writer 2^31 less, for orders Word's range has no room for. 0 without one.
-fn vml_stacking(z_index: Option<i64>) -> u32 {
+/// more. It is the same number in front of the text, and [`VML_BEHIND`] less behind it: one below
+/// that range is the lowest. 0 without one.
+pub(crate) fn vml_stacking(z_index: Option<i64>) -> u32 {
     let Some(z) = z_index else { return 0 };
-    let raw = match z {
-        0.. => z,
-        -0x1E00_0000.. => z + 0x1E00_0000,
-        _ => z.saturating_add(1 << 31),
-    };
+    let raw = if z < 0 { z.saturating_add(VML_BEHIND) } else { z };
     u32::try_from(raw.clamp(0, i64::from(i32::MAX))).unwrap_or(0) + 1
 }
+
+/// The VML `z-index` of an object whose `relativeHeight` is `order`: see [`vml_stacking`]. Orders
+/// past the range are the highest of their layer.
+pub(crate) fn vml_z_index(order: u32, behind: bool) -> i64 {
+    let order = i64::from(order.min(i32::MAX as u32));
+    if behind { order.min(VML_BEHIND - 1) - VML_BEHIND } else { order }
+}
+
+/// How much less than its `relativeHeight` Word writes the `z-index` of an object behind the text.
+const VML_BEHIND: i64 = 0x1E00_0000;
 
 /// Word's text watermark (Design › Watermark): a VML shape in a header whose `v:textpath` draws
 /// its `string` as text (ECMA-376 Part 4, VML `textpath`), in the textpath's `font-family`, filled

@@ -113,7 +113,7 @@ fn the_fallback_keeps_order_visibility_and_direction() {
 }
 
 /// Shapes behind the text keep their order in the fallback: a higher `z` stacks higher, below
-/// the text (a negative `z-index` in signed 32-bit range).
+/// the text (a negative `z-index`, 0x1E000000 less than the order, as Word writes it).
 #[test]
 fn behind_text_shapes_keep_their_order() {
     let mut d = Document::from_text("a");
@@ -134,8 +134,8 @@ fn behind_text_shapes_keep_their_order() {
         })
         .collect();
     got.sort_unstable();
-    let low = -(1i64 << 31);
-    // The anchors' `relativeHeight`s (one less than `z`), the top one past `i32::MAX` kept at -1.
+    let low = -0x1E00_0000;
+    // The anchors' `relativeHeight`s (one less than `z`), the top one past the range kept at -1.
     assert_eq!(got, vec![low + 9, low + 19, -1], "{xml}");
 }
 
