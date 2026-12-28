@@ -681,6 +681,8 @@ pub struct Xcf<'a> {
     channels: Vec<usize>,
     // Reuse the already-bounded pointer table for opt-in source-record access.
     layer_sources: Vec<usize>,
+    // Sorted, bounded by the layer table. Raw properties remain borrowed on demand.
+    unresolved: Vec<usize>,
     // Preserve the optional table location without eagerly decoding or retaining path records.
     path_sources: Option<records::paths::index::Table>,
     /// What is left of [`MAX_METADATA_BYTES`] after the layers; channel names are charged too.
@@ -697,17 +699,41 @@ impl<'a> Xcf<'a> {
     /// Parses an XCF file like [`Self::parse`], checking `keep_going` between layer records.
     /// This lets callers stop large metadata parses when their operation is cancelled.
     pub fn parse_with(bytes: &'a [u8], keep_going: &dyn Fn() -> bool) -> Result<Xcf<'a>> {
-        Self::parse_inner(bytes, keep_going, false)
+        Self::parse_inner(bytes, keep_going, false, false)
     }
 
     /// Like [`Self::parse_with`], also admitting XCF 12 perceptual float samples.
     /// Use [`Self::source_precision`] for colour transfer. The legacy
     /// [`Precision::linear`] flag cannot distinguish perceptual from profile encoding.
     pub fn parse_with_source_precision(bytes: &'a [u8], keep_going: &dyn Fn() -> bool) -> Result<Xcf<'a>> {
-        Self::parse_inner(bytes, keep_going, true)
+        Self::parse_inner(bytes, keep_going, true, false)
     }
 
-    fn parse_inner(bytes: &'a [u8], keep_going: &dyn Fn() -> bool, allow_perceptual: bool) -> Result<Xcf<'a>> {
+    /// Like [`Self::parse_with`], but retain layers with inconsistent floating
+    /// attachments as metadata only. Check [`Self::unresolved_floating_layers`]
+    /// before treating the result as complete. Truncated layer records still
+    /// fail during parsing. Only channel pointers are read at this stage,
+    /// so a truncated channel record can fail later in [`Self::channel`].
+    /// This uses the default precision policy and never infers a transfer curve.
+    pub fn parse_salvaging_attachments(bytes: &'a [u8], keep_going: &dyn Fn() -> bool) -> Result<Xcf<'a>> {
+        Self::parse_inner(bytes, keep_going, false, true)
+    }
+
+    /// Zero-based layer indices withheld by attachment recovery, in file order.
+    /// A nonempty slice signals a partial result. [`Self::layer_properties`] still
+    /// exposes the original properties under the caller's record limits.
+    pub fn unresolved_floating_layers(&self) -> &[usize] {
+        &self.unresolved
+    }
+
+    fn drawable_layer(&self, index: usize) -> Result<&Layer> {
+        if self.unresolved.binary_search(&index).is_ok() {
+            return Err(invalid("unresolved floating selection attachment"));
+        }
+        self.image.layers.get(index).ok_or_else(|| invalid("no such layer"))
+    }
+
+    fn parse_inner(bytes: &'a [u8], keep_going: &dyn Fn() -> bool, allow_perceptual: bool, salvage: bool) -> Result<Xcf<'a>> {
         if !is_xcf(bytes) {
             return Err(invalid("not an XCF file"));
         }
@@ -822,14 +848,42 @@ impl<'a> Xcf<'a> {
         }
         image.channel_count = channels.len();
         let mut meta_budget = MAX_METADATA_BYTES;
-        for &ptr in &layer_ptrs {
+        let mut unresolved = Vec::new();
+        let mut first_target = None;
+        for (index, &ptr) in layer_ptrs.iter().enumerate() {
             if !keep_going() {
                 return Err(Error::Cancelled);
             }
-            let layer = layer(c.at(ptr), &image, &mut meta_budget)?;
+            let (layer, attachment) = layer(c.at(ptr), &image, &mut meta_budget, salvage)?;
+            match attachment {
+                Attachment::Invalid(_) if salvage => unresolved.push(index),
+                Attachment::Invalid(reason) => return Err(invalid(reason)),
+                Attachment::First(target) => first_target = Some(target),
+                Attachment::None => {}
+            }
             image.layers.push(layer);
         }
-        Ok(Xcf { precision_code, c, image, channels, layer_sources: layer_ptrs, path_sources, meta_budget: Cell::new(meta_budget) })
+        // Only the first layer can supply a target. Resolve it once after later
+        // owners are available, even if many malformed layers claim to float.
+        if let Some(target) = first_target {
+            let gray_only = image.base_type != BaseType::Gray && image.layers.first().is_some_and(|l| l.layer_type == 3);
+            let resolved = target != 0
+                && target < c.b.len()
+                && (channels.contains(&target)
+                    || image
+                        .layers
+                        .iter()
+                        .zip(&layer_ptrs)
+                        .skip(1)
+                        .any(|(owner, &offset)| !owner.floating_selection && (owner.mask == target || (!gray_only && offset == target))));
+            if !resolved {
+                if !salvage {
+                    return Err(invalid("grayscale floating selection needs a channel or mask"));
+                }
+                unresolved.insert(0, 0);
+            }
+        }
+        Ok(Xcf { unresolved, precision_code, c, image, channels, layer_sources: layer_ptrs, path_sources, meta_budget: Cell::new(meta_budget) })
     }
 
     /// The file's header and structure.
@@ -911,7 +965,7 @@ impl<'a> Xcf<'a> {
     /// Normalization does not apply a transfer curve. Read [`Self::source_precision`]
     /// for the image transfer. [`Precision::linear`] alone cannot identify it.
     pub fn layer_pixels(&self, index: usize, budget: &mut usize, keep_going: &dyn Fn() -> bool) -> Result<Option<Pixels>> {
-        let layer = self.image.layers.get(index).ok_or_else(|| invalid("no such layer"))?;
+        let layer = self.drawable_layer(index)?;
         if layer.hierarchy == 0 {
             return Ok(None);
         }
@@ -931,7 +985,7 @@ impl<'a> Xcf<'a> {
     /// Decodes the mask of layer `index`: one channel, placed at the layer's offset. `None`
     /// for a layer without one.
     pub fn layer_mask(&self, index: usize, budget: &mut usize, keep_going: &dyn Fn() -> bool) -> Result<Option<(Channel, Pixels)>> {
-        let layer = self.image.layers.get(index).ok_or_else(|| invalid("no such layer"))?;
+        let layer = self.drawable_layer(index)?;
         if layer.mask == 0 {
             return Ok(None);
         }
@@ -1090,8 +1144,14 @@ fn image_props(c: &mut Cursor<'_>, image: &mut Image) -> Result<()> {
     Ok(())
 }
 
+enum Attachment {
+    None,
+    First(usize),
+    Invalid(&'static str),
+}
+
 /// Reads a layer structure at `c`.
-fn layer(mut c: Cursor<'_>, image: &Image, meta_budget: &mut usize) -> Result<Layer> {
+fn layer(mut c: Cursor<'_>, image: &Image, meta_budget: &mut usize, salvage: bool) -> Result<(Layer, Attachment)> {
     let source_start = c.pos;
     let (width, height, layer_type) = (c.u32()?, c.u32()?, c.u32()?);
     let name = c.string()?;
@@ -1118,11 +1178,27 @@ fn layer(mut c: Cursor<'_>, image: &Image, meta_budget: &mut usize) -> Result<La
         2..=5 => false,
         k => return Err(invalid(format!("unknown layer type {k} on '{name}'"))),
     };
-    // A floating selection attached to a channel/mask stores GrayAlpha even on RGB.
-    let gray_floating = layer_type == 3 && lprops.iter().any(|property| property.kind == 5);
-    if type_rgb != (image.base_type != BaseType::Gray) && image.base_type != BaseType::Indexed && !gray_floating {
+    let mut attachments = lprops.iter().filter(|p| p.kind == 5);
+    let floating = attachments.next();
+    let gray_only = layer_type == 3 && image.base_type != BaseType::Gray;
+    // A missing floating flag or an unrelated model mismatch cannot be
+    // repaired by guessing a layer's role. Keep these errors structural.
+    if (gray_only && floating.is_none()) || (!gray_only && type_rgb != (image.base_type != BaseType::Gray) && image.base_type != BaseType::Indexed) {
         return Err(invalid(format!("layer '{name}' does not match the image's colour model")));
     }
+    let attachment = match floating {
+        None => Attachment::None,
+        Some(_) if attachments.next().is_some() => Attachment::Invalid("duplicate floating selection attachment"),
+        Some(_) if mask != 0 => Attachment::Invalid("a floating selection cannot own a mask"),
+        // Preserve the legacy parser's treatment of same-model layers.
+        Some(_) if !gray_only && !salvage => Attachment::None,
+        Some(_) if !image.layers.is_empty() => Attachment::Invalid("floating selection must be first"),
+        Some(prop) if prop.data.len() != if c.wide { 8 } else { 4 } => Attachment::Invalid("invalid floating selection pointer width"),
+        Some(prop) => match (Cursor { b: prop.data, pos: 0, wide: c.wide }).ptr() {
+            Ok(target) => Attachment::First(target),
+            Err(_) => Attachment::Invalid("floating selection pointer does not fit in memory"),
+        },
+    };
     let mut l = Layer {
         width,
         height,
@@ -1200,5 +1276,5 @@ fn layer(mut c: Cursor<'_>, image: &Image, meta_budget: &mut usize) -> Result<La
         }
     }
     l.opacity = float_opacity.unwrap_or(l.opacity);
-    Ok(l)
+    Ok((l, attachment))
 }

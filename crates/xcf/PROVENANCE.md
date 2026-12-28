@@ -408,6 +408,15 @@ The records stage follows #3247 and reports image-header storage and transfer
 for every drawable. It marks transfer as assumed on masks, channels and
 floating selections. The visitor never applies a transfer curve.
 
+The floating-selection checks use the public XCF description of color and
+attachments. Requiring one pointer of the file's offset width and matching it
+against the channel list or another layer's mask is a reader admission policy.
+Original synthetic fixtures exercise malformed pointers and both offset widths.
+Attachment salvage is an opt-in reader policy. Original two-layer fixtures pair
+an inconsistent attachment with a healthy layer and check property retention,
+mask and pixel refusal, and budget isolation. These checks establish no transfer
+curve or behavior of another application.
+
 The wrapper suffixes in `Wrapper::from_name` are optional reader hints, not
 recognition evidence or a claim that they are specified by the XCF layout:
 `.xcf.gz`/`.xcfgz`, `.xcf.bz2`/`.xcfbz2`, and `.xcf.xz`/`.xcfxz`. Recognition
