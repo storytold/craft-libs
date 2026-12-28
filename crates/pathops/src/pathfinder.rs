@@ -1,17 +1,22 @@
 //! Illustrator's Pathfinder panel and Shape Builder regions, over an ordered stack of shapes
 //! (index 0 = back-most, last = front-most).
 
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 
 use craft_geom::{FillRule, PathData};
-use kurbo::{BezPath, Line, ParamCurve, ParamCurveNearest, PathSeg, Point, Shape as _};
-use linesweeper::topology::{ContourIdx, Contours};
+use kurbo::{BezPath, CubicBez, Line, ParamCurve, ParamCurveNearest, PathSeg, Point, Shape as _};
+use linesweeper::topology::{ContourIdx, Contours, HalfOutputSegVec};
 
 use crate::boolean::{
     Arrangement, DEFAULT_PRECISION, Multi, Seg, Tidy, all_contours_to_path, contours_to_path, eps_for, fill_bezpath, normalize_bez, segs_to_subpath,
-    to_seg, unite_all, unite_all_with,
+    swept_again_to_path, to_seg, unite_all, unite_all_with,
 };
+
+mod woven;
+
+pub use woven::{Raised, Weave, WovenSplit, pathfinder_woven, regions_woven};
 
 #[cfg(test)]
 thread_local! {
@@ -76,7 +81,9 @@ pub enum PathfinderOp {
 pub struct Region {
     /// Face outline (outer contour plus holes, consistently oriented).
     pub path: PathData,
-    /// Indices of the input shapes covering this face, ascending.
+    /// Indices of the input shapes covering this face, the shape in front last. They are ascending,
+    /// except that those of a face from [`regions_woven`] can be in another order, as its
+    /// [`WovenSplit`] says.
     pub sources: Vec<usize>,
 }
 
@@ -93,10 +100,28 @@ impl Region {
 
 /// The arrangement of `shapes`, its faces refit to `precision` and its slivers thinner than it dropped.
 fn arrangement(shapes: &[Shape], precision: f64) -> Option<Arrangement> {
-    let bps: Vec<(BezPath, FillRule)> = shapes.iter().map(|s| (fill_bezpath(&s.path), s.rule)).collect();
-    let mut arr = Arrangement::new(bps).ok()?;
-    arr.tidy.precision = precision;
+    arrangement_of(outlines(shapes), precision)
+}
+
+/// The closed outlines of `shapes`, each with its fill rule.
+fn outlines(shapes: &[Shape]) -> Vec<(BezPath, FillRule)> {
+    shapes.iter().map(|s| (fill_bezpath(&s.path), s.rule)).collect()
+}
+
+/// [`arrangement`] of closed outlines.
+fn arrangement_of(outlines: Vec<(BezPath, FillRule)>, precision: f64) -> Option<Arrangement> {
+    let mut arr = Arrangement::new(outlines).ok()?;
+    arr.refit_to(precision);
     Some(arr)
+}
+
+/// [`arrangement_of`], or [`TooManyPieces`](crate::TooManyPieces) when the sweep cuts the outlines
+/// into more than `max_edges` pieces, found before anything is built from them.
+fn arrangement_within(outlines: Vec<(BezPath, FillRule)>, precision: f64, max_edges: usize) -> Result<Option<Arrangement>, crate::TooManyPieces> {
+    let Ok(within) = Arrangement::new_within(outlines, max_edges) else { return Ok(None) };
+    let mut arr = within.ok_or(crate::TooManyPieces)?;
+    arr.refit_to(precision);
+    Ok(Some(arr))
 }
 
 /// The one item of `it`, if it has exactly one.
@@ -191,17 +216,12 @@ pub fn pathfinder_with(op: PathfinderOp, shapes: &[Shape], precision: f64) -> Ve
         // topmost(m) == Some(i)
         PathfinderOp::Trim => {
             let mut subpaths = vec![Vec::new(); n];
-            each_classified_face(
-                &arr,
-                n,
-                |w| arr.covered(w).next_back(),
-                |i, c, group| {
-                    if let Some(sp) = subpaths.get_mut(i) {
-                        let p = contours_to_path(c, group.iter().copied(), &arr.tidy);
-                        sp.extend(p.subpaths);
-                    }
-                },
-            );
+            each_classified_face(&arr, n, &arr.top.map_sides(|w| arr.covered(w).next_back()), |i, c, group| {
+                if let Some(sp) = subpaths.get_mut(i) {
+                    let p = contours_to_path(c, group.iter().copied(), &arr.tidy);
+                    sp.extend(p.subpaths);
+                }
+            });
             subpaths.into_iter().zip(shapes).filter(|(sp, _)| !sp.is_empty()).flat_map(|(sp, s)| one(PathData::new(sp), s.key)).collect()
         }
         PathfinderOp::Merge => {
@@ -223,7 +243,7 @@ pub fn pathfinder_with(op: PathfinderOp, shapes: &[Shape], precision: f64) -> Ve
             each_classified_group(
                 &arr,
                 keys.len(),
-                |w| arr.covered(w).next_back().and_then(|t| class.get(t).copied()),
+                &arr.top.map_sides(|w| arr.covered(w).next_back().and_then(|t| class.get(t).copied())),
                 |c, owner| contour_trees(c, owner, false),
                 |i, c, group| {
                     if let Some(f) = faces.get_mut(i) {
@@ -241,10 +261,10 @@ pub fn pathfinder_with(op: PathfinderOp, shapes: &[Shape], precision: f64) -> Ve
             each_classified_face(
                 &arr,
                 n - 1,
-                |w| {
+                &arr.top.map_sides(|w| {
                     let mut c = arr.covered(w).rev();
                     if c.next() == Some(n - 1) { c.next() } else { None }
-                },
+                }),
                 |i, c, group| {
                     if let Some(sp) = subpaths.get_mut(i) {
                         let p = contours_to_path(c, group.iter().copied(), &arr.tidy);
@@ -274,11 +294,10 @@ fn regions_of(arr: &Arrangement) -> Vec<Region> {
 /// [`regions_of`] while there are at most `limit` faces: `None` as soon as one more is found,
 /// without building the faces after it.
 fn regions_of_within(arr: &Arrangement, limit: usize) -> Option<Vec<Region>> {
-    let masks = arr.distinct_masks();
-    let refs: Vec<&[usize]> = masks.iter().map(Vec::as_slice).collect();
+    let (masks, sides) = coverages(arr);
     let mut faces: Vec<Vec<PathData>> = vec![Vec::new(); masks.len()];
     let mut found = 0usize;
-    let walk = each_face_until(arr, &refs, |m, c, group| {
+    let walk = each_classified_group_until(arr, masks.len(), &sides, face_groups, |m, c, group| {
         #[cfg(test)]
         FACE_PATHS.with(|n| n.set(n.get() + 1));
         let path = contours_to_path(c, group.iter().copied(), &arr.tidy);
@@ -298,27 +317,60 @@ fn regions_of_within(arr: &Arrangement, limit: usize) -> Option<Vec<Region>> {
         return None;
     }
     let mut out = Vec::new();
-    for (sources, paths) in masks.iter().zip(faces) {
-        out.extend(paths.into_iter().filter(|p| !p.is_empty()).map(|path| Region { path, sources: sources.clone() }));
+    for (sources, paths) in masks.into_iter().zip(faces) {
+        let mut paths = paths.into_iter().filter(|p| !p.is_empty());
+        if let Some(last) = paths.next_back() {
+            out.extend(paths.map(|path| Region { path, sources: sources.clone() }));
+            out.push(Region { path: last, sources });
+        }
     }
     Some(out)
 }
 
-/// Calls `f` with each face of `arr` classified by `classify: impl Fn(&Multi) -> Option<usize>`
-/// into `0..num_classes`: the index of its class, the contour pass it is in, and its contours,
-/// an outer contour and the holes of its class directly inside it ([`face_groups`]).
+/// The class of the face on the clockwise side of each half-edge of an arrangement
+/// ([`Topology::map_sides`](linesweeper::Topology::map_sides)), `None` for a face in no class. It
+/// is found once for all the contour passes: a class costs the number of inputs over the face, and
+/// each pass asks for it several times per edge.
+type Sides = HalfOutputSegVec<Option<usize>>;
+
+/// All distinct non-empty coverages that occur next to some edge of `arr`, each as the inputs it
+/// covers (ascending, as [`Arrangement::covered`] gives them), in the order of their masks sorted,
+/// and the index of the one on each side of every edge.
+fn coverages(arr: &Arrangement) -> (Vec<Vec<usize>>, Sides) {
+    let mut ids = CoverIds::new(vec![]);
+    let mut sides = arr.top.map_sides(|w| ids.add(arr, w));
+    // Masks sort by the first input only one of them covers: the one without it comes first. That
+    // input is the smaller of the first two entries that differ, or the next entry of the longer
+    // list where the shorter one ends.
+    let mut masks: Vec<(usize, Vec<usize>)> = ids.lists.into_iter().enumerate().collect();
+    masks.sort_unstable_by(|(_, a), (_, b)| a.iter().map(Reverse).cmp(b.iter().map(Reverse)));
+    let mut places = vec![None; masks.len()];
+    for (place, (found, _)) in masks.iter().enumerate() {
+        places[*found] = Some(place);
+    }
+    renumber(arr, &mut sides, &places);
+    (masks.into_iter().map(|(_, mask)| mask).collect(), sides)
+}
+
+/// Replaces each class in `sides` by its entry in `classes`.
+fn renumber(arr: &Arrangement, sides: &mut Sides, classes: &[Option<usize>]) {
+    for s in arr.top.segment_indices() {
+        for h in [s.first_half(), s.second_half()] {
+            sides[h] = sides[h].and_then(|i| classes.get(i).copied().flatten());
+        }
+    }
+}
+
+/// Calls `f` with each face of `arr` that `sides` puts in one of the classes `0..num_classes`: the
+/// index of its class, the contour pass it is in, and its contours, an outer contour and the holes
+/// of its class directly inside it ([`face_groups`]).
 ///
 /// A contour pass walks the whole arrangement, so one pass per class would cost classes × edges.
 /// Instead the classes go into batches whose faces share no vertex (so no edge either): one pass
 /// per batch walks each face's contours exactly as its own class's pass would, and the class a
 /// contour bounds is the one of its batch at its first point.
-fn each_classified_face(
-    arr: &Arrangement,
-    num_classes: usize,
-    classify: impl Fn(&Multi) -> Option<usize>,
-    f: impl FnMut(usize, &Contours, &[ContourIdx]),
-) {
-    each_classified_group(arr, num_classes, classify, face_groups, f);
+fn each_classified_face(arr: &Arrangement, num_classes: usize, sides: &Sides, f: impl FnMut(usize, &Contours, &[ContourIdx])) {
+    each_classified_group(arr, num_classes, sides, face_groups, f);
 }
 
 /// [`each_classified_face`] with each contour pass split into groups by `group` instead of
@@ -326,31 +378,21 @@ fn each_classified_face(
 fn each_classified_group(
     arr: &Arrangement,
     num_classes: usize,
-    classify: impl Fn(&Multi) -> Option<usize>,
+    sides: &Sides,
     group: impl Fn(&Contours, &[usize]) -> Vec<(usize, Vec<ContourIdx>)>,
     mut f: impl FnMut(usize, &Contours, &[ContourIdx]),
 ) {
-    let _ = each_classified_group_until(arr, num_classes, classify, group, |m, c, group| {
+    let _ = each_classified_group_until(arr, num_classes, sides, group, |m, c, group| {
         f(m, c, group);
         ControlFlow::Continue(())
     });
-}
-
-/// [`each_classified_face`] until `f` breaks: no face after that one is walked.
-fn each_classified_face_until(
-    arr: &Arrangement,
-    num_classes: usize,
-    classify: impl Fn(&Multi) -> Option<usize>,
-    f: impl FnMut(usize, &Contours, &[ContourIdx]) -> ControlFlow<()>,
-) -> ControlFlow<()> {
-    each_classified_group_until(arr, num_classes, classify, face_groups, f)
 }
 
 /// [`each_classified_group`] until `f` breaks: no group after that one is walked.
 fn each_classified_group_until(
     arr: &Arrangement,
     num_classes: usize,
-    classify: impl Fn(&Multi) -> Option<usize>,
+    sides: &Sides,
     group: impl Fn(&Contours, &[usize]) -> Vec<(usize, Vec<ContourIdx>)>,
     mut f: impl FnMut(usize, &Contours, &[ContourIdx]) -> ControlFlow<()>,
 ) -> ControlFlow<()> {
@@ -361,11 +403,10 @@ fn each_classified_group_until(
     // The classes of the faces around each vertex.
     let mut around: HashMap<(u64, u64), Vec<usize>> = HashMap::new();
     for s in top.segment_indices() {
-        let h = s.first_half();
-        let sides = [classify(top.winding_clockwise(h)), classify(top.winding_counter_clockwise(h))];
-        for end in [h, s.second_half()] {
+        let beside = [sides[s.first_half()], sides[s.second_half()]];
+        for end in [s.first_half(), s.second_half()] {
             let at = around.entry(vertex_key(top.point(end).to_kurbo())).or_default();
-            for m in sides.into_iter().flatten() {
+            for m in beside.into_iter().flatten() {
                 if !at.contains(&m) {
                     at.push(m);
                 }
@@ -392,7 +433,7 @@ fn each_classified_group_until(
         batches = batches.max(batch[m] + 1);
     }
     for b in 0..batches {
-        let c = arr.contours_where(|w| classify(w).is_some_and(|m| batch[m] == b));
+        let c = arr.contours_by_side(|h| sides[h].is_some_and(|m| batch[m] == b));
         let owner: Option<Vec<usize>> = c
             .contours()
             .map(|ct| {
@@ -404,7 +445,7 @@ fn each_classified_group_until(
             // Not expected: every contour starts at a vertex of the arrangement. Fall back to a
             // pass per class for this batch.
             for m in (0..num_classes).filter(|m| batch[*m] == b) {
-                let c = arr.contours_where(|w| classify(w) == Some(m));
+                let c = arr.contours_by_side(|h| sides[h] == Some(m));
                 let owner = vec![m; c.contours().count()];
                 for (_, g) in group(&c, &owner) {
                     if f(m, &c, &g).is_break() {
@@ -434,21 +475,13 @@ fn each_classified_group_until(
 /// share no vertex (so no edge either): one pass per batch walks each face's contours exactly as
 /// its own mask's pass would, and the mask a contour bounds is the one of its batch at its first
 /// point.
-fn each_face(arr: &Arrangement, masks: &[&[usize]], mut f: impl FnMut(usize, &Contours, &[ContourIdx])) {
-    let _ = each_face_until(arr, masks, |m, c, group| {
-        f(m, c, group);
-        ControlFlow::Continue(())
-    });
-}
-
-/// [`each_face`] until `f` breaks: no face after that one is walked.
-fn each_face_until(arr: &Arrangement, masks: &[&[usize]], f: impl FnMut(usize, &Contours, &[ContourIdx]) -> ControlFlow<()>) -> ControlFlow<()> {
+fn each_face(arr: &Arrangement, masks: &[&[usize]], f: impl FnMut(usize, &Contours, &[ContourIdx])) {
     if masks.is_empty() {
-        return ControlFlow::Continue(());
+        return;
     }
     // Each mask is found by the inputs it covers.
     let ids = CoverIds::new(masks.iter().map(|m| m.to_vec()).collect());
-    each_classified_face_until(arr, masks.len(), |w| ids.of(arr, w), f)
+    each_classified_face(arr, masks.len(), &arr.top.map_sides(|w| ids.of(arr, w)), f);
 }
 
 /// Lists of inputs, each ascending as [`Arrangement::covered`] gives them, found by the inputs
@@ -470,6 +503,22 @@ impl CoverIds {
 
     fn hash(inputs: impl Iterator<Item = usize>) -> u64 {
         inputs.fold(0xcbf2_9ce4_8422_2325, |h, i| (h ^ i as u64).wrapping_mul(0x0000_0100_0000_01b3).rotate_left(29))
+    }
+
+    /// [`Self::of`], with the list of the inputs that cover winding `w` added when it is not one of
+    /// them. `None` when no input covers it.
+    fn add(&mut self, arr: &Arrangement, w: &Multi) -> Option<usize> {
+        if let Some(i) = self.of(arr, w) {
+            return Some(i);
+        }
+        let list: Vec<usize> = arr.covered(w).collect();
+        if list.is_empty() {
+            return None;
+        }
+        let i = self.lists.len();
+        self.by_hash.entry(Self::hash(list.iter().copied())).or_default().push(i);
+        self.lists.push(list);
+        Some(i)
     }
 
     /// The index of the list of the inputs that cover winding `w`, if it is one of them.
@@ -592,21 +641,15 @@ pub fn regions_with(shapes: &[Shape], precision: f64) -> Vec<Region> {
 /// [`regions_with`], or `None` when the sweep cuts the shapes into more than `max_edges` pieces
 /// (the faces are then not built).
 pub(crate) fn regions_capped(shapes: &[Shape], precision: f64, max_edges: usize) -> Option<Vec<Region>> {
-    let Some(a) = arrangement(shapes, precision) else { return Some(Vec::new()) };
-    if a.top.segment_indices().nth(max_edges).is_some() {
-        return None;
-    }
-    Some(regions_of(&a))
+    let a = arrangement_within(outlines(shapes), precision, max_edges).ok()?;
+    Some(a.map(|a| regions_of(&a)).unwrap_or_default())
 }
 
 /// [`regions_capped`], or `None` as well when an outline runs through one of the areas
 /// ([`own_edges_inside`]): the areas are then not all bounded by edges.
 pub(crate) fn undivided_regions(shapes: &[Shape], precision: f64, max_edges: usize) -> Option<Vec<Region>> {
-    let Some(a) = arrangement(shapes, precision) else { return Some(Vec::new()) };
-    if a.top.segment_indices().nth(max_edges).is_some() || own_edges_inside(&a) {
-        return None;
-    }
-    Some(regions_of(&a))
+    let Some(a) = arrangement_within(outlines(shapes), precision, max_edges).ok()? else { return Some(Vec::new()) };
+    if own_edges_inside(&a) { None } else { Some(regions_of(&a)) }
 }
 
 /// Does an edge of `arr` have the same shapes filling both its sides and a different winding of a
@@ -653,7 +696,8 @@ pub fn merge_regions(regions: &[&Region]) -> PathData {
 /// neighbouring faces' outlines had been refit apart. Shapes with open paths (faces lines cut, as
 /// [`shape_builder`](crate::shape_builder) gives them) merge in their planar map the same way
 /// (#893), and so do faces with a gap closed paths enclose, which no shape covers (#1691), and
-/// faces of shapes that cross themselves (vectorcraft#12847). Either falls back to
+/// faces of shapes that cross themselves (vectorcraft#12847) or touch at a point inside another
+/// shape (vectorcraft#15023). Either falls back to
 /// [`merge_regions`] when it can't place a face.
 pub struct FaceMerger {
     /// The arrangement (`None`: open paths, or the sweep failed) and the number of shapes.
@@ -663,8 +707,10 @@ pub struct FaceMerger {
     divided: bool,
     /// The shapes, and their planar map once a merge has needed it (open paths, or a gap).
     lines: Option<(Vec<Shape>, std::cell::OnceCell<Option<crate::planar::Map>>)>,
-    /// With `divided`, the map of the edges that bound filled regions, once a merge has needed it.
+    /// With `arr`, the map of the edges that bound filled regions, once a merge has needed it.
     filled: std::cell::OnceCell<Option<crate::planar::Map>>,
+    /// What [`touching`](Self::touching) gives, once a merge has needed it.
+    touching: std::cell::OnceCell<bool>,
     /// Whether every merge moves the points of the faces' contours together first: set from the
     /// first merge in which two copies of an edge differ on (`unite_faces`).
     snap: std::cell::Cell<bool>,
@@ -672,9 +718,15 @@ pub struct FaceMerger {
 
 impl FaceMerger {
     pub fn new(shapes: &[Shape]) -> Self {
+        Self::with_bridges(shapes, shapes)
+    }
+
+    /// `shapes` are `inputs` and any temporary bridges across their gaps.
+    fn with_bridges(inputs: &[Shape], shapes: &[Shape]) -> Self {
         let has_open = crate::has_open_path(shapes);
-        // The Shape Builder's faces come from the planar map only up to its cap.
-        let segments: usize = shapes.iter().flat_map(|s| &s.path.subpaths).map(|sp| sp.segment_count()).sum();
+        // The Shape Builder's faces come from the planar map only up to its cap, which counts the
+        // inputs' segments without the bridges'.
+        let segments: usize = inputs.iter().flat_map(|s| &s.path.subpaths).map(|sp| sp.segment_count()).sum();
         let lines = (segments <= crate::SHAPE_BUILDER_MAX_SEGMENTS).then(|| (shapes.to_vec(), std::cell::OnceCell::new()));
         let arr = if has_open { None } else { arrangement(shapes, DEFAULT_PRECISION) };
         Self {
@@ -683,6 +735,7 @@ impl FaceMerger {
             shapes: shapes.len(),
             lines,
             filled: std::cell::OnceCell::new(),
+            touching: std::cell::OnceCell::new(),
             snap: std::cell::Cell::new(false),
         }
     }
@@ -690,16 +743,18 @@ impl FaceMerger {
     /// Merge faces found with Gap Detection using the same temporary bridges as Live Paint.
     /// Source indices stay those of the original inputs; bridges have no fill and are never art.
     pub fn with_gap(shapes: &[Shape], gap: f64) -> Self {
-        Self::new(&crate::planar::gap_inputs(shapes, gap))
+        Self::with_bridges(shapes, &crate::planar::gap_inputs(shapes, gap))
     }
 
     /// Reuse the bridges from the gap search that built these faces. `shapes` must be the
     /// same original inputs, in arrangement order, with their original keys.
     pub fn with_gap_report(shapes: &[Shape], report: &crate::GapSearchReport) -> Self {
-        Self::new(&crate::planar::inputs_with_gaps(shapes, &report.gaps))
+        Self::with_bridges(shapes, &crate::planar::inputs_with_gaps(shapes, &report.gaps))
     }
 
-    /// The union of `faces`.
+    /// The union of `faces`, which are faces of the shapes in their order in the stack. An edge that a
+    /// raised area makes is not one of theirs: a face of [`regions_woven`] stands for all of the area
+    /// that its shapes cover. [`merge_regions`] unites such faces as they are.
     pub fn merge(&self, faces: &[&Region]) -> PathData {
         self.merge_with(faces, None)
     }
@@ -712,28 +767,49 @@ impl FaceMerger {
     }
 
     fn merge_with(&self, faces: &[&Region], rest: Option<(usize, &[&Region])>) -> PathData {
+        // `faces` are the map's when they come from `shape_builder`, and the arrangement's when
+        // they come from `regions`: the one they come from gives back the area they cover.
+        let size = std::cell::LazyCell::new(|| Size::of(faces));
+        let exact = self.exact(faces, rest);
+        // The slivers between the faces go in with them, which `size` leaves out.
+        let slivers = exact.as_ref().map_or(0.0, |e| e.1);
+        let off = |p: &PathData| size.off(p, slivers);
+        let planar = || self.planar(faces, rest).map(|p| (off(&p), p)).filter(|m| m.0 <= size.slack);
+        let exact = exact.map(|e| e.0);
         let merged = if self.divided {
-            // `faces` are the map's when they come from `shape_builder`, and the arrangement's when
-            // they come from `regions`: the one they come from gives back the area they cover.
-            let off = |p: &PathData| (crate::area(p, FillRule::NonZero) - area_of(faces)).abs();
-            let exact = self.exact(faces, rest).filter(|p| covers(p, faces));
-            match (self.planar(faces, rest), exact) {
-                (Some(map), Some(arr)) => Some(if off(&arr) < off(&map) { arr } else { map }),
-                (map, arr) => map.or(arr),
+            let exact = exact.map(|p| (off(&p), p)).filter(|m| m.0 <= size.slack);
+            match (planar(), exact) {
+                (Some(map), Some(arr)) => Some(if arr.0 < map.0 { arr.1 } else { map.1 }),
+                (map, arr) => map.or(arr).map(|m| m.1),
+            }
+        } else if let Some(arr) = exact {
+            // A face that outlines touching at a point part from another is a face of the map alone:
+            // the arrangement gives back both. A small one is within what refitting outlines can
+            // change, so the map has to come out much nearer.
+            let off = if self.touching() { off(&arr) } else { 0.0 };
+            let map = if off > 1e-4 * size.slack { planar() } else { None };
+            match map {
+                Some(map) if off > size.slack || map.0 < 0.1 * off => Some(map.1),
+                _ => (off <= size.slack).then_some(arr),
             }
         } else {
-            self.exact(faces, rest).or_else(|| self.planar(faces, rest))
+            planar().map(|map| map.1)
         };
         merged.filter(|p| !p.is_empty()).unwrap_or_else(|| merge_regions(faces))
     }
 
-    /// `faces` merged in the planar map of the shapes: each face found again by a point inside
-    /// it, and the result checked to cover what they cover.
+    /// Whether outlines of the shapes touch, so that the map can part a face of the arrangement.
+    fn touching(&self) -> bool {
+        *self.touching.get_or_init(|| self.lines.as_ref().is_some_and(|(shapes, _)| crate::planar::outlines_touch(shapes)))
+    }
+
+    /// `faces` merged in the planar map of the shapes, each found again by a point inside it. Two
+    /// points in one face of the map show in the area of the result.
     fn planar(&self, faces: &[&Region], rest: Option<(usize, &[&Region])>) -> Option<PathData> {
         let (shapes, map) = self.lines.as_ref()?;
         // The filled regions `shape_builder` gives are faces of their own map; a gap is in the full one.
         let gap = faces.iter().chain(rest.iter().flat_map(|(_, merged)| merged.iter())).any(|r| r.sources.is_empty());
-        let map = if self.divided && !gap {
+        let map = if self.arr.is_some() && !gap {
             self.filled.get_or_init(|| crate::planar::filled_map(shapes)).as_ref()?
         } else {
             map.get_or_init(|| crate::planar::map(shapes, true)).as_ref()?
@@ -744,12 +820,12 @@ impl FaceMerger {
             merged: merged.iter().filter_map(|r| crate::planar::interior_point(&r.path)).collect(),
             cover: cover(merged, shapes.len()),
         });
-        let merged = map.merge(&inside, &cover(faces, shapes.len()), rest.as_ref())?;
-        // A face not found as itself (two points in one face of the map) shows in the area.
-        covers(&merged, faces).then_some(merged)
+        map.merge(&inside, &cover(faces, shapes.len()), rest.as_ref())
     }
 
-    fn exact(&self, faces: &[&Region], rest: Option<(usize, &[&Region])>) -> Option<PathData> {
+    /// `faces` merged in the arrangement, and the area of the slivers merged with them
+    /// ([`add_slivers`]).
+    fn exact(&self, faces: &[&Region], rest: Option<(usize, &[&Region])>) -> Option<(PathData, f64)> {
         // A gap no shape covers is no face of the arrangement: it merges in the planar map.
         if faces.iter().any(|r| r.sources.is_empty()) {
             return None;
@@ -765,8 +841,8 @@ impl FaceMerger {
                 .unwrap_or_default();
             Rest { shape, merged, corners }
         });
-        add_slivers(arr, faces, rest.as_ref(), &mut raw);
-        unite_faces(&raw, &arr.tidy, &self.snap)
+        let slivers = add_slivers(arr, faces, rest.as_ref(), &mut raw);
+        unite_faces(&raw, &arr.tidy, &self.snap).map(|p| (p, slivers))
     }
 
     /// The contours of the faces of `arr` that are `faces`, each found by its coverage and a point
@@ -825,16 +901,24 @@ struct Rest<'a> {
     corners: HashSet<(u64, u64)>,
 }
 
-/// The area `faces`, which don't overlap, cover.
-fn area_of(faces: &[&Region]) -> f64 {
-    faces.iter().map(|r| crate::area(&r.path, FillRule::NonZero)).sum()
+/// The area faces that don't overlap cover, and how far refitting their outlines can put it off.
+struct Size {
+    area: f64,
+    slack: f64,
 }
 
-/// Is the area of `merged` that of `faces`, as closely as refitting their outlines lets it be?
-fn covers(merged: &PathData, faces: &[&Region]) -> bool {
-    let want = area_of(faces);
-    let outlines: f64 = faces.iter().map(|r| r.path.to_bezpath().perimeter(1e-6)).sum();
-    (crate::area(merged, FillRule::NonZero) - want).abs() <= 1e-9 * want.max(1.0) + crate::DEFAULT_PRECISION * outlines
+impl Size {
+    fn of(faces: &[&Region]) -> Self {
+        let area: f64 = faces.iter().map(|r| crate::area(&r.path, FillRule::NonZero)).sum();
+        let outlines: f64 = faces.iter().map(|r| r.path.to_bezpath().perimeter(1e-6)).sum();
+        Self { area, slack: 1e-9 * area.max(1.0) + crate::DEFAULT_PRECISION * outlines }
+    }
+
+    /// How far the area of `merged` is from it, or from it and `slivers` together if that is nearer.
+    fn off(&self, merged: &PathData, slivers: f64) -> f64 {
+        let more = crate::area(merged, FillRule::NonZero) - self.area;
+        more.abs().min((more - slivers).abs())
+    }
 }
 
 /// For each of `shapes` inputs, whether it covers one of `faces`.
@@ -858,8 +942,11 @@ pub(crate) fn cover(faces: &[&Region], shapes: usize) -> Vec<bool> {
 /// sliver goes in only when that input covers it, and not when it has an edge along one of those
 /// faces and only shapes that cover them cover it, as it goes to their merge.
 ///
+/// Returns the area of the added slivers that share an edge with one of `faces`
+/// ([`area_beside`]).
+///
 /// [`is_sliver`]: crate::boolean::is_sliver
-fn add_slivers(arr: &Arrangement, faces: &[&Region], rest: Option<&Rest>, raw: &mut BezPath) {
+fn add_slivers(arr: &Arrangement, faces: &[&Region], rest: Option<&Rest>, raw: &mut BezPath) -> f64 {
     let top = &arr.top;
     let shapes = arr.rules.len();
     let cover = cover(faces, shapes);
@@ -906,16 +993,61 @@ fn add_slivers(arr: &Arrangement, faces: &[&Region], rest: Option<&Rest>, raw: &
             out.push(face);
         }
     });
-    for face in found.iter().flatten() {
+    let slivers: Vec<BezPath> = found.into_iter().flatten().collect();
+    let area = area_beside(raw, &slivers);
+    for face in &slivers {
         raw.extend(face.iter());
     }
+    area
 }
 
-/// The union of the faces whose contours are `raw`, tidied with `tidy`. The points of the
-/// contours move together first ([`snap_points`]) when two copies of an edge in `raw` differ, which
-/// sets `snap`, or when `snap` is already set. The edges two faces share go before the sweep
-/// ([`without_shared_edges`]).
+/// The area of those `slivers` that share an edge with the faces whose contours are `faces`: the
+/// ones the planar map merges with them. One that reaches them only through another sliver would
+/// leave a spike along faces that don't merge.
+fn area_beside(faces: &BezPath, slivers: &[BezPath]) -> f64 {
+    if slivers.is_empty() {
+        return 0.0;
+    }
+    let Ok(eps) = eps_for(slivers.iter().chain([faces])) else { return 0.0 };
+    // How far apart the points of two faces' copies of an edge can lie, as in `unite_faces`.
+    let tol = (16.0 * eps).min(DEFAULT_PRECISION);
+    let cell = |p: Point| ((p.x / tol).floor() as i64, (p.y / tol).floor() as i64);
+    let near = |p: Point, q: Point| p.distance(q) <= tol;
+    // The edges of the slivers by the cell their start lies in, each with the index of its sliver.
+    let mut edges: HashMap<(i64, i64), Vec<(CubicBez, usize)>> = HashMap::new();
+    for (i, sliver) in slivers.iter().enumerate() {
+        for s in sliver.segments() {
+            let c = to_seg(s).c;
+            // The short pieces copies of an edge can differ by are no edges.
+            if [c.p1, c.p2, c.p3].iter().any(|&p| !near(p, c.p0)) {
+                edges.entry(cell(c.p0)).or_default().push((c, i));
+            }
+        }
+    }
+    let mut left = vec![true; slivers.len()];
+    let mut area = 0.0;
+    for s in faces.segments() {
+        // The copy of the face on the other side runs back.
+        let back = to_seg(s.reverse()).c;
+        let (cx, cy) = cell(back.p0);
+        let cells = (cx - 1..=cx + 1).flat_map(|x| (cy - 1..=cy + 1).map(move |y| (x, y)));
+        for (c, i) in cells.filter_map(|k| edges.get(&k)).flatten() {
+            let copies = near(c.p0, back.p0) && near(c.p1, back.p1) && near(c.p2, back.p2) && near(c.p3, back.p3);
+            if copies && left.get_mut(*i).is_some_and(std::mem::take) {
+                area += slivers.get(*i).map_or(0.0, |s| s.area().abs());
+            }
+        }
+    }
+    area
+}
+
+/// The union of the faces whose contours are `raw`, tidied with `tidy`. The points at one crossing
+/// are welded first, as in the faces themselves. Then the points of the contours move together
+/// ([`snap_points`]) when two copies of an edge in `raw` differ, which sets `snap`, or when `snap`
+/// is already set. The edges two faces share go before the sweep ([`without_shared_edges`]).
 fn unite_faces(raw: &BezPath, tidy: &Tidy, snap: &std::cell::Cell<bool>) -> Option<PathData> {
+    let welded = tidy.welds.as_ref().and_then(|w| w.weld_path(raw));
+    let raw = welded.as_ref().unwrap_or(raw);
     // The planar map joins the ends of copies of an edge within 16 eps too.
     let eps = eps_for([raw]).ok()?;
     let (snapped, differ) = snap_points(raw, 16.0 * eps);
@@ -925,7 +1057,7 @@ fn unite_faces(raw: &BezPath, tidy: &Tidy, snap: &std::cell::Cell<bool>) -> Opti
     let contours = if snap.get() { &snapped } else { raw };
     let apart = without_shared_edges(contours, (16.0 * eps).min(DEFAULT_PRECISION));
     let merged = normalize_bez(apart.as_ref().unwrap_or(contours), FillRule::NonZero).ok()?;
-    Some(all_contours_to_path(&merged, tidy))
+    Some(swept_again_to_path(&merged, tidy))
 }
 
 /// `raw` without its pairs of pieces that run opposite ways between the same two points with their
@@ -1370,7 +1502,7 @@ fn mid_point(c: &[Seg]) -> Point {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::boolean::CONTOUR_PASSES;
+    use crate::boolean::{CONTOUR_PASSES, COVERS_LISTED};
     use craft_geom::{Rect, SubPath, shapes};
     use proptest::prelude::*;
 
@@ -1406,12 +1538,18 @@ mod tests {
         set.into_iter().collect()
     }
 
-    /// [`Arrangement::distinct_masks`] lists the inputs of each of [`flag_masks`] in its order, and
-    /// [`regions_of`] finds the faces one contour pass per flag mask finds, in the same order.
+    /// [`coverages`] lists the inputs of each of [`flag_masks`] in its order, and [`regions_of`] finds the faces one contour pass per flag mask finds, in the same order.
     fn same_as_one_mask_at_a_time(shapes: &[Shape]) {
         let arr = arrangement(shapes, DEFAULT_PRECISION).expect("arrangement");
         let listed: Vec<Vec<usize>> = flag_masks(&arr).iter().map(|m| m.iter().enumerate().filter(|(_, b)| **b).map(|(i, _)| i).collect()).collect();
-        assert_eq!(arr.distinct_masks(), listed);
+        let (masks, sides) = coverages(&arr);
+        assert_eq!(masks, listed);
+        for s in arr.top.segment_indices() {
+            for h in [s.first_half(), s.second_half()] {
+                let covered: Vec<usize> = arr.covered(arr.top.winding_clockwise(h)).collect();
+                assert_eq!(sides[h].map_or(&[][..], |i| &masks[i]), covered);
+            }
+        }
         assert_eq!(regions_of(&arr), regions_one_mask_at_a_time(&arr));
     }
 
@@ -1687,6 +1825,38 @@ mod tests {
         assert_eq!(without_shared_edges(&open, 16e-6), None);
     }
 
+    /// Faces the Shape Builder found in its planar map with Gap Detection merge in the map too when
+    /// the art has as many segments as the map takes and the bridges come on top of them.
+    #[test]
+    fn bridges_do_not_count_toward_the_segment_cap_of_a_merge() {
+        // A tall shape whose left side is a leaning zigzag, one segment under the cap, and a line
+        // down it that ends 4 above its bottom side.
+        let n = u32::try_from(crate::SHAPE_BUILDER_MAX_SEGMENTS).unwrap() - 4;
+        let height = f64::from(n) * 0.25;
+        let mut points = vec![Point::new(100.0, 0.0), Point::new(100.0, height)];
+        points.extend((0..=n).rev().map(|k| Point::new(-f64::from(k % 2) - f64::from(k) / 1024.0, f64::from(k) * 0.25)));
+        let mut shapes = vec![
+            Shape::new(PathData::single(SubPath::polyline(&points, true)), FillRule::NonZero, 0),
+            Shape::new(shapes::line(Point::new(50.0, -10.0), Point::new(50.0, height - 4.0)), FillRule::NonZero, 1),
+        ];
+        let segments: usize = shapes.iter().flat_map(|s| &s.path.subpaths).map(SubPath::segment_count).sum();
+        assert_eq!(segments, crate::SHAPE_BUILDER_MAX_SEGMENTS);
+        let (built, report) = crate::shape_builder_with_gap_report(&shapes, false, 6.0);
+        assert_eq!(report.gaps.len(), 1, "{report:?}");
+        assert_eq!(built.regions.len(), 2, "the line and its bridge cut the shape in two");
+        let faces: Vec<&Region> = built.regions.iter().collect();
+        let merger = FaceMerger::with_gap_report(&shapes, &report);
+        let map = merger.planar(&faces, None).expect("the faces merge in the planar map");
+        assert_eq!(map.subpaths.len(), 1, "the line between the faces disappears");
+        let whole = crate::area(&shapes[0].path, FillRule::NonZero);
+        assert!((crate::area(&map, FillRule::NonZero) - whole).abs() < 1e-6 * whole);
+        assert_eq!(merger.merge(&faces), map);
+        assert!(FaceMerger::with_gap(&shapes, 6.0).lines.is_some(), "a merger that finds the gaps itself counts the same");
+        // One more segment of art is past the cap.
+        shapes.push(Shape::new(shapes::line(Point::new(200.0, 0.0), Point::new(200.0, 10.0)), FillRule::NonZero, 2));
+        assert!(FaceMerger::with_gap_report(&shapes, &report).lines.is_none());
+    }
+
     /// A merge walks the arrangement once for each batch of the faces' coverages. 49 rectangles in
     /// a row, each overlapping the next, make 97 faces, each with a coverage of its own.
     #[test]
@@ -1712,6 +1882,32 @@ mod tests {
         assert_eq!(merged.subpaths.len(), 2, "{merged:?}");
         let area = crate::area(&merged, FillRule::NonZero);
         assert!((area - 490.0 * 40.0).abs() < 1e-6, "{area}");
+    }
+
+    /// The class of the face on each side of an edge is found once, however many contour passes the
+    /// batches of classes take.
+    #[test]
+    fn faces_are_classified_once_for_every_batch() {
+        let v: Vec<Shape> = (0..6)
+            .flat_map(|k| {
+                let at = 20.0 * f64::from(k);
+                [rect(at, 0.0, at + 15.0, 200.0), rect(0.0, at + 40.0, 200.0, at + 55.0)]
+            })
+            .map(|p| Shape::new(p, FillRule::NonZero, 1))
+            .collect();
+        let arr = arrangement(&v, DEFAULT_PRECISION).unwrap();
+        CONTOUR_PASSES.with(|n| n.set(0));
+        COVERS_LISTED.with(|n| n.set(0));
+        let faces = regions_of(&arr);
+        let passes = CONTOUR_PASSES.with(std::cell::Cell::get);
+        let listed = COVERS_LISTED.with(std::cell::Cell::get);
+        // The 36 crossings, and each of the 12 bars alone in the pieces between and beside them.
+        assert_eq!(faces.iter().filter(|r| r.sources.len() == 2).count(), 36);
+        assert!(passes > 1, "{passes}");
+        // Finding a coverage lists it once for its hash and once to compare it, and a new one once more.
+        let sides = 2 * arr.top.segment_indices().count();
+        let coverages = 48;
+        assert!(listed <= 2 * sides + 2 * coverages, "{listed} coverages listed for {sides} sides in {passes} passes");
     }
 
     /// The row of 49 rectangles makes 97 faces: within a limit of 97 or more they are [`regions`]'s
@@ -2058,6 +2254,49 @@ mod tests {
         let path = PathData::single(to(&[(0.0, 0.0), (50.0, 0.0), (60.0, 100.0), (40.0, 100.0), (50.0, 0.0), (100.0, 0.0)]));
         let piece = to(&[(0.0, 0.0), (100.0, 0.0)]);
         assert_eq!(crate::cut_out(&path, &piece, false, 0.03), None);
+    }
+
+    /// Two triangles touch the ends of one side of a sliver, and the blocks above and below it lie
+    /// along its sides: its area counts in a merge of the blocks, and not in one of the triangles.
+    #[test]
+    fn a_sliver_counts_only_beside_a_face_that_shares_an_edge_with_it() {
+        let to = |pts: &[(f64, f64)]| SubPath::polyline(&pts.iter().copied().map(Point::from).collect::<Vec<_>>(), true);
+        let block = |y0: f64, y1: f64| to(&[(0.0, y0), (10.0, y0), (10.0, y1), (0.0, y1)]);
+        let above = PathData::new(vec![block(0.0, 10.0), to(&[(0.0, 0.0), (-20.0, -5.0), (-20.0, -1.0)])]);
+        let below = PathData::new(vec![block(-10.0, 0.009), to(&[(10.0, 0.0), (30.0, -5.0), (30.0, -1.0)])]);
+        let shapes = [Shape::new(above, FillRule::NonZero, 0), Shape::new(below, FillRule::NonZero, 1)];
+        let faces = regions(&shapes);
+        let at = |x: f64, y: f64| faces.iter().find(|r| r.contains(Point::new(x, y))).expect("a face");
+        let merger = FaceMerger::new(&shapes);
+        let slivers = |picked: &[&Region]| merger.exact(picked, None).expect("faces of the arrangement").1;
+        assert!((slivers(&[at(5.0, 5.0), at(5.0, -5.0)]) - 0.09).abs() < 1e-4, "the blocks");
+        assert_eq!(slivers(&[at(-15.0, -3.0), at(25.0, -3.0)]), 0.0, "the triangles");
+    }
+
+    /// A third shape cuts the sliver between two blocks in three. The last part meets the picked
+    /// faces only through the middle one, and runs on between two faces that are not picked.
+    #[test]
+    fn a_sliver_that_meets_the_faces_through_another_does_not_count() {
+        let shapes = [rect(0.0, 0.0, 100.0, 10.0), rect(0.0, -10.0, 100.0, 0.009), rect(40.0, -20.0, 60.0, 20.0)];
+        let shapes = shapes.map(|p| Shape::new(p, FillRule::NonZero, 0));
+        let faces = regions(&shapes);
+        let at = |x: f64, y: f64| faces.iter().find(|r| r.contains(Point::new(x, y))).expect("a face");
+        let picked = [at(20.0, 5.0), at(20.0, -5.0), at(50.0, 5.0), at(50.0, -5.0)];
+        let slivers = FaceMerger::new(&shapes).exact(&picked, None).expect("faces of the arrangement").1;
+        assert!((slivers - 0.54).abs() < 1e-4, "{slivers}, not the first two parts");
+    }
+
+    /// One sweep gives the area that is compared with the faces' both with the slivers and without.
+    #[test]
+    fn a_merge_is_measured_with_and_without_its_slivers_in_one_sweep() {
+        use crate::boolean::NORMALIZE_SWEEPS;
+        let triangle = PathData::single(SubPath::polyline(&[(0.0, 0.0), (10.0, 0.0), (0.0, 10.0)].map(Point::from), true));
+        for (area, off) in [(50.0, 0.0), (49.0, 0.0), (48.0, 1.0)] {
+            NORMALIZE_SWEEPS.with(|n| n.set(0));
+            let got = Size { area, slack: 0.0 }.off(&triangle, 1.0);
+            assert!((got - off).abs() < 1e-6, "{got} off {area}, not {off}");
+            assert_eq!(NORMALIZE_SWEEPS.with(std::cell::Cell::get), 1, "sweeps for {area}");
+        }
     }
 
     /// The area of a small subpath inside a large one is within what refitting the large outline may

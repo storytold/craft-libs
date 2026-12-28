@@ -1,11 +1,12 @@
 //! The Crop bar's ratio fields: typed values held to their range and reported for the host's alert.
 
-use craft_behavior::kurbo::Size;
-use craft_draw::ui::crop::{CropBar, CropDocKey, CropDocument, CropLength, CropRatio, CropSettings, CropSizeFields, RATIO_MAX, RATIO_MIN};
+use craft_behavior::geometry::CropBox;
+use craft_behavior::kurbo::{Rect, Size};
+use craft_draw::ui::crop::{CropBar, CropDocKey, CropDocument, CropLength, CropRatio, CropSettings, CropSizeFields, CropTool, RATIO_MAX, RATIO_MIN};
 use craft_host::{AppInfo, Host as AppHost};
 use craft_ui::bars::{Bar, BarKind};
 use craft_ui::contract::ShowContainer as _;
-use craft_ui::runtime::env::UnitKind;
+use craft_ui::runtime::env::{Env, InchSpelling, UnitKind};
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::RangeAlert;
 use egui::{Key, Modifiers};
@@ -18,7 +19,7 @@ struct Host {
     alerts: Vec<RangeAlert>,
 }
 
-fn type_into(fixture: &mut Fixture, label: &str, text: &str) {
+pub(super) fn type_into(fixture: &mut Fixture, label: &str, text: &str) {
     let field = fixture.by_label(label).unwrap_or_else(|| panic!("the {label} field"));
     fixture.click(&field).settle();
     fixture.key(Key::A, Modifiers::COMMAND);
@@ -122,6 +123,33 @@ fn a_ratio_with_the_other_decimal_mark_keeps_its_leading_number_and_reports_an_i
     }
 }
 
+/// photocraft#32966: a ratio typed as a length keeps its number unconverted, with no alert, and relative input with a
+/// unit applies to the value the edit started from; text without a number, or a percentage, leaves the field as it was.
+#[trial]
+fn a_ratio_with_a_length_unit_keeps_its_number() {
+    let (mut fixture, host) = strict_bar(CropSettings::default(), "en");
+    for (typed, kept) in [("400 px", 400.0), ("10 cm", 10.0), ("abc", 10.0), ("+5 px", 15.0), ("*2 cm", 30.0), ("50%", 30.0)] {
+        type_into(&mut fixture, "Width", typed);
+        let held = host.borrow();
+        assert!((held.settings.ratio_fields[0] - kept).abs() < 1e-9, "after {typed}: {:?}", held.settings.ratio_fields);
+        assert!(held.invalid.is_empty() && held.out_of_range.is_empty(), "{typed} raises no alert");
+    }
+}
+
+/// photocraft#32966: where inches are spelled with the inch mark, a ratio typed with it keeps its number too.
+#[trial]
+fn a_ratio_with_the_inch_mark_keeps_its_number() {
+    let (mut fixture, host) = strict_bar(CropSettings::default(), "en");
+    fixture.root_value(InchSpelling::Mark);
+    fixture.settle();
+    for (typed, kept) in [("3″", 3.0), ("4 in", 4.0)] {
+        type_into(&mut fixture, "Width", typed);
+        let held = host.borrow();
+        assert!((held.settings.ratio_fields[0] - kept).abs() < 1e-9, "after {typed}: {:?}", held.settings.ratio_fields);
+        assert!(held.invalid.is_empty() && held.out_of_range.is_empty(), "{typed} raises no alert");
+    }
+}
+
 /// photocraft#19767: W reads the region's decimal mark only, the number in front of the other mark kept in the field's
 /// unit; Resolution still reads the other mark as a group mark.
 #[trial]
@@ -145,4 +173,76 @@ fn w_with_the_other_decimal_mark_keeps_its_leading_number_and_resolution_still_g
     type_into(&mut fixture, "Resolution", "1,200");
     assert_eq!(host.borrow().settings.size.resolution, "1200", "Resolution reads the other mark as a group mark");
     assert_eq!(host.borrow().invalid.len(), 1, "Resolution raises no invalid entry");
+}
+
+/// The bar over a tool, wired as an app wires them.
+struct Swap {
+    settings: CropSettings,
+    tool: CropTool,
+    document: CropDocument,
+}
+
+#[trial]
+fn the_swap_button_uses_the_space_there_is_and_a_second_click_gives_the_frame_back() {
+    // photocraft#32929: each click fitted the swapped ratio inside the frame, which got smaller every time.
+    let canvas = Size::new(800.0, 500.0);
+    let document = CropDocument::new(CropDocKey::new(1), canvas, 72.0);
+    let host = Rc::new(RefCell::new(Swap { settings: CropSettings::default(), tool: CropTool::new(), document }));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| {
+        let units = Env::of(ui).units();
+        let mut held = shown.borrow_mut();
+        let Swap { settings, tool, document } = &mut *held;
+        Bar::new("Options", BarKind::Options).show(ui, |ui, _| {
+            let Some(change) = CropBar::new(settings, document).show(ui).ratio else { return };
+            if change.swapped {
+                tool.swap_frame(settings, document, &units);
+            } else {
+                tool.refit(settings, document, &units, change.editing);
+            }
+        });
+    });
+    let mut size = CropSizeFields::default();
+    (size.width, size.height) = (Some(CropLength::new(300.0, UnitKind::Pixels)), Some(CropLength::new(200.0, UnitKind::Pixels)));
+    let fitted = CropBox::upright(Rect::new(200.0, 0.0, 600.0, 500.0));
+    let moved = CropBox::upright(Rect::new(40.0, 0.0, 790.0, 500.0));
+    // A frame fitted to a selection is not the untouched one: only the canvas counts.
+    let selection = Rect::new(150.0, 100.0, 650.0, 400.0);
+    let in_selection = CropBox::upright(Rect::new(280.0, 100.0, 520.0, 400.0));
+    // Delete Cropped Pixels is on, the default: a frame that turns past the canvas is not cut to it.
+    assert!(host.borrow().settings.delete_pixels);
+    // The ratio, the frame, the selection, and whether the frame is the untouched one the ratio fitted to the canvas.
+    for (ratio, frame, selection, untouched) in [
+        (CropRatio::sides(4.0, 5.0), fitted, None, true),
+        (CropRatio::sides(3.0, 2.0), moved, None, false),
+        (CropRatio::Size, moved, None, false),
+        (CropRatio::sides(4.0, 5.0), in_selection, Some(selection), false),
+    ] {
+        {
+            let mut host = host.borrow_mut();
+            host.settings.ratio = ratio;
+            host.settings.size = size.clone();
+            host.document = document.selection(selection);
+            // A new tool: the swap a case before remembers would answer this one's first click.
+            host.tool = CropTool::new();
+            host.tool.crop_to(frame);
+        }
+        fixture.settle();
+        let mut click = || {
+            let button = fixture.by_label("Swaps height and width").expect("the swap button");
+            fixture.click(&button).settle();
+            host.borrow().tool.frame().expect("a frame")
+        };
+        let once = click();
+        let (was, now) = (frame.rect.size(), once.rect.size());
+        assert!((now.width / now.height - was.height / was.width).abs() < 1e-6, "{ratio:?}: the ratio is swapped, got {once:?}");
+        assert!(now.area() >= was.area() - 1e-6, "{ratio:?}: the frame never gets smaller, got {once:?}");
+        if untouched {
+            assert!((now.height - canvas.height).abs() < 1e-6, "{ratio:?}: the untouched frame fills the canvas again, got {once:?}");
+        } else {
+            assert!((once.center() - frame.center()).hypot() < 1e-6, "{ratio:?}: turned about its centre, got {once:?}");
+            assert!((now.width - was.height).abs() < 1e-6, "{ratio:?}: turned, not refitted, got {once:?}");
+        }
+        assert_eq!(click(), frame, "{ratio:?}: the second click gives the frame back");
+    }
 }

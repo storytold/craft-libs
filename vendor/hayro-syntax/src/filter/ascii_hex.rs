@@ -2,17 +2,16 @@
 
 use crate::trivia::is_white_space_character;
 use crate::util::ByteBuf;
-use alloc::vec::Vec;
-
-pub(crate) fn decode(data: &[u8]) -> Option<Vec<u8>> {
-    decode_into(data)
-}
-
-pub(crate) fn decode_into<B: ByteBuf>(data: &[u8]) -> Option<B> {
-    decode_into_controlled(data, None)
-}
 
 pub(crate) fn decode_into_controlled<B: ByteBuf>(data: &[u8], control: Option<&crate::cancel::Control>) -> Option<B> {
+    decode_into_noting_cut(data, control, &mut false)
+}
+
+pub(crate) fn decode_into_noting_cut<B: ByteBuf>(
+    data: &[u8],
+    control: Option<&crate::cancel::Control>,
+    cut: &mut bool,
+) -> Option<B> {
     let mut checks = crate::cancel::Checkpoints::new(control);
     // Find end (at `>` or end of data) and check for whitespace.
     let mut has_whitespace = false;
@@ -28,6 +27,9 @@ pub(crate) fn decode_into_controlled<B: ByteBuf>(data: &[u8], control: Option<&c
         }
     }
 
+    // Craft patch (cut images): an explicit end clears the cut and allows padding the last digit.
+    let complete = end < data.len();
+    let pad = complete || !*cut;
     let data = &data[..end];
     let mut decoded = B::with_capacity(data.len().div_ceil(2));
 
@@ -42,7 +44,10 @@ pub(crate) fn decode_into_controlled<B: ByteBuf>(data: &[u8], control: Option<&c
         }
 
         if let [hi] = remainder {
-            decoded.push(decode_hex_digit(*hi)? << 4);
+            let hi = decode_hex_digit(*hi)?;
+            if pad {
+                decoded.push(hi << 4);
+            }
         }
     } else {
         // Slow path, need to strip white spaces.
@@ -64,7 +69,10 @@ pub(crate) fn decode_into_controlled<B: ByteBuf>(data: &[u8], control: Option<&c
                     decoded.push(decode_hex_digit(hi)? << 4 | decode_hex_digit(lo)?);
                 }
                 (Some(hi), None) => {
-                    decoded.push(decode_hex_digit(hi)? << 4);
+                    let hi = decode_hex_digit(hi)?;
+                    if pad {
+                        decoded.push(hi << 4);
+                    }
 
                     break;
                 }
@@ -74,6 +82,7 @@ pub(crate) fn decode_into_controlled<B: ByteBuf>(data: &[u8], control: Option<&c
     }
 
     crate::cancel::check(control)?;
+    *cut &= !complete;
     Some(decoded)
 }
 
@@ -89,7 +98,12 @@ pub(crate) fn decode_hex_digit(c: u8) -> Option<u8> {
 
 #[cfg(test)]
 mod tests {
-    use crate::filter::ascii_hex::decode;
+    use super::decode_into_controlled;
+    use alloc::vec::Vec;
+
+    fn decode(data: &[u8]) -> Option<Vec<u8>> {
+        decode_into_controlled(data, None)
+    }
 
     #[test]
     fn decode_simple() {
@@ -115,5 +129,7 @@ mod tests {
     fn decode_with_padding() {
         let input = b"AF3E291>";
         assert_eq!(decode(input).unwrap(), vec![0xaf, 0x3e, 0x29, 0x10]);
+        // Craft patch (cut images): an uncut input can still be padded without an end marker.
+        assert_eq!(decode(b"AF3E291").unwrap(), vec![0xaf, 0x3e, 0x29, 0x10]);
     }
 }

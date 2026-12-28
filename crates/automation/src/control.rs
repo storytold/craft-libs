@@ -16,7 +16,9 @@
 //! wheel turn that moves the pointer first, a key press and its release, a click, a drag) takes one
 //! frame per step, and a move with `rest` replies once its wait ends.
 //!
-//! Deadlines: a request still queued when its [`REPLY_DEADLINE`] passes is dropped before dispatch
+//! Deadlines: the server withdraws a request no frame picked up within [`PICKUP_DEADLINE`] and replies
+//! [`undrawn_error`] at once (the window is not being drawn; the request never runs). A request still queued when its
+//! [`REPLY_DEADLINE`] passes is dropped before dispatch
 //! and the transport replies [`expired_error`] (safe to re-send); one that was dispatched and gave
 //! no reply in time gets [`timeout_error`] (it may still apply). [`Dispatch`] settles which of the
 //! two happened, once, between the UI thread and the transport.
@@ -38,7 +40,7 @@ pub type ControlResponse = Value;
 /// A background job's id in `jobs.list`, `jobs.cancel` and [`Reply::AfterJob`].
 pub type JobId = u64;
 
-pub use crate::protocol::REPLY_DEADLINE;
+pub use crate::protocol::{PICKUP_DEADLINE, REPLY_DEADLINE};
 
 /// The error for a dispatched request with no reply in [`REPLY_DEADLINE`]: the command may still
 /// run and apply, so re-sending it blindly could apply an edit twice.
@@ -55,6 +57,15 @@ pub fn expired_error() -> String {
     format!(
         "timeout: not run — the request was still queued when its {}s deadline passed, so it was dropped before dispatch and is safe to re-send; the app was not drawing frames (display asleep, window fully occluded, or a long operation blocked the frame loop)",
         REPLY_DEADLINE.as_secs()
+    )
+}
+
+/// The error for a request no frame picked up within [`PICKUP_DEADLINE`]: withdrawn, never run, safe to re-send once
+/// the window is drawn. Same `timeout` prefix as [`expired_error`].
+pub fn undrawn_error() -> String {
+    format!(
+        "timeout: not run — no frame picked the request up within {}s: the window isn't being drawn (it is minimised or hidden, or the screen is off or locked), so the app can't answer until it is visible; the request was withdrawn and is safe to re-send",
+        PICKUP_DEADLINE.as_secs()
     )
 }
 
@@ -108,6 +119,12 @@ impl Dispatch {
         self.settle(DISPATCHED) == DISPATCHED
     }
 
+    /// The transport withdraws a request no frame has picked up: true when it was still queued and now never runs,
+    /// false when the UI thread already claimed it (its reply is still to come).
+    pub fn withdraw(&self) -> bool {
+        self.settle(ABANDONED) == ABANDONED
+    }
+
     /// Whether the transport gave up on the request, read without claiming it.
     fn abandoned(&self) -> bool {
         self.0.load(std::sync::atomic::Ordering::Acquire) == ABANDONED
@@ -143,6 +160,8 @@ pub enum Reply {
     },
     /// Synthetic input was queued: reply once the app has processed all of it.
     AfterInput,
+    /// Like [`Self::AfterInput`], with a result to deliver only if the queued input succeeds.
+    AfterInputWith(Value),
     /// A command started a background job and the caller waits: reply with its result when it
     /// has been applied, or with its error or `cancelled`.
     AfterJob(JobId),
@@ -203,7 +222,7 @@ pub struct ControlChannel {
     rx: Receiver<ControlRequest>,
     /// The request [`poll_input`](Self::poll_input) took from `rx` to see that one waits; it runs first.
     held: Option<ControlRequest>,
-    input_waiters: Vec<Sender<ControlResponse>>,
+    input_waiters: Vec<(Sender<ControlResponse>, Value)>,
     job_waiters: Vec<(JobId, Sender<ControlResponse>)>,
     tree_waiters: Vec<Sender<ControlResponse>>,
     held_waiters: Vec<(DialogId, u64, Sender<ControlResponse>)>,
@@ -286,7 +305,8 @@ impl ControlChannel {
             Reply::Done(v) => {
                 let _ = reply.send(v);
             }
-            Reply::AfterInput => self.input_waiters.push(reply),
+            Reply::AfterInput => self.input_waiters.push((reply, Value::Null)),
+            Reply::AfterInputWith(value) => self.input_waiters.push((reply, value)),
             Reply::AfterJob(job) => self.job_waiters.push((job, reply)),
             Reply::AccessTree => self.tree_waiters.push(reply),
             Reply::AfterHeldOk { dialog, open, refused } => {
@@ -310,21 +330,20 @@ impl ControlChannel {
         }
     }
 
-    /// The pass that consumed the injected input ended: reply
-    /// `{"ok": true, "result": null}` to every [`Reply::AfterInput`] waiter. Call it only after a
+    /// The pass that consumed the injected input ended. Each input waiter receives its own result
+    /// ([`Value::Null`] for [`Reply::AfterInput`]). Call it only after a
     /// pass that reached the end of the UI with the injected queue empty; an early-returning pass
     /// keeps the waiters.
     pub fn input_processed(&mut self) {
-        for waiter in self.input_waiters.drain(..) {
-            let _ = waiter.send(json!({"ok": true, "result": null}));
+        for (waiter, value) in self.input_waiters.drain(..) {
+            let _ = waiter.send(result_reply(Ok(value)));
         }
     }
 
     /// The injected input was dropped (the window lost it, a modal took over): reply
-    /// `{"ok": false, "error": "input cancelled: {reason}"}` to every [`Reply::AfterInput`]
-    /// waiter.
+    /// `{"ok": false, "error": "input cancelled: {reason}"}` to every input waiter.
     pub fn input_cancelled(&mut self, reason: &str) {
-        for waiter in self.input_waiters.drain(..) {
+        for (waiter, _) in self.input_waiters.drain(..) {
             let _ = waiter.send(json!({"ok": false, "error": format!("input cancelled: {reason}")}));
         }
     }

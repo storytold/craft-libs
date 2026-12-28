@@ -33,7 +33,8 @@ pub fn write(doc: &Document, identity: &Identity<'_>, report: &mut Report) -> Re
     write::write(doc, identity, report)
 }
 
-/// Read an OMF 2.0 file (as written by [`fn@write`] and by applications using the same structures).
+/// Read an OMF 2.0 file (as written by [`fn@write`] and by applications using the same structures),
+/// big-endian or little-endian.
 pub fn read(bytes: &[u8], report: &mut Report) -> Result<Document> {
     read::read(bytes, report)
 }
@@ -43,5 +44,9 @@ pub fn sniff(bytes: &[u8]) -> bool {
     bento::sniff(bytes)
 }
 
+#[cfg(test)]
+mod sharing_tests;
+#[cfg(test)]
+mod testbento;
 #[cfg(test)]
 mod tests;

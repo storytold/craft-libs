@@ -3,9 +3,9 @@
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-use crate::contract::{Common, Component, Cx, MeasureCx, PaintUi, Props as _, Role, Styled as _, TooltipSpec};
+use crate::contract::{Access, Common, Component, Cx, MeasureCx, Name, PaintUi, Props as _, Role, Styled as _, TooltipSpec};
 use crate::display::Shade;
-use crate::primitives::{TextRun, Wrap};
+use crate::primitives::{HAlign, TextRun, Wrap};
 use crate::runtime::env::Label;
 use crate::style::{ComponentStyle, FocusLook, StyleCx, TextLook, TypeRole};
 use craft_behavior::{Metrics, Proposal, Sense};
@@ -26,8 +26,8 @@ pub struct DetailTextStyle {
 
 /// A short readout on one line (a status bar's cache use, a version) whose details show in its tooltip. Unlike
 /// `Text`, it is a Tab stop: keyboard focus rings it and shows the details after the tooltip delay, as the pointer
-/// resting on it does. Its node is a label named by its text and described by its details. A line that does not fit
-/// ends in an ellipsis. It takes no press and changes nothing.
+/// resting on it does. Its node is a label named by its text, or by `spoken`, and described by its details. A line that
+/// does not fit ends in an ellipsis, or goes on in the next line with `wraps`. It takes no press and changes nothing.
 #[derive(crate::contract::Component, crate::contract::Props)]
 pub struct DetailText {
     #[common]
@@ -40,17 +40,29 @@ pub struct DetailText {
     #[style_key]
     #[prop]
     role: TypeRole,
+    /// The accessible name in place of the text, for a text a screen reader would misread: a code spelled letter by
+    /// letter.
+    #[prop(into)]
+    spoken: Option<Label>,
+    /// The text wraps at the room's width instead of ending in an ellipsis, for a text that must be read whole.
+    #[prop(flag)]
+    wraps: bool,
+    /// Where the lines of a text that `wraps` sit within its width: a value shown in the middle centres them.
+    #[prop]
+    align: HAlign,
 }
 
 impl DetailText {
     /// `text`, which is also its accessible name, with `details` in its tooltip and as its accessible description, in
     /// body type and the normal shade.
     pub fn new(text: impl Into<Label>, details: impl Into<Label>) -> Self {
-        DetailText { common: Common::new(), shade: Shade::Normal, role: TypeRole::Body }.label(text).tooltip(TooltipSpec::new(details))
+        DetailText { common: Common::new(), shade: Shade::Normal, role: TypeRole::Body, spoken: None, wraps: false, align: HAlign::Start }
+            .label(text)
+            .tooltip(TooltipSpec::new(details))
     }
 
-    fn run<'a>(role: TypeRole, label: &'a str) -> TextRun<'a> {
-        TextRun::new(label).role(role).wrap(Wrap::Elide)
+    fn run<'a>(&self, role: TypeRole, label: &'a str) -> TextRun<'a> {
+        TextRun::new(label).role(role).wrap(if self.wraps { Wrap::Wrap } else { Wrap::Elide }).align(self.align)
     }
 }
 
@@ -68,8 +80,8 @@ impl Component for DetailText {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        let run = Self::run(cx.style.text.role, cx.resolved.label);
-        if cx.proposal == Proposal::Min {
+        let run = self.run(cx.style.text.role, cx.resolved.label);
+        if cx.proposal == Proposal::Min && !self.wraps {
             return cx.least(&run).size();
         }
         let layout = cx.layout_at(&run, cx.column_room().unwrap_or(f32::INFINITY));
@@ -81,7 +93,7 @@ impl Component for DetailText {
     }
 
     fn cut_first(&self) -> bool {
-        true
+        !self.wraps
     }
 
     /// A Tab stop that the pointer rests on for the tooltip; no press acts on it or takes the focus.
@@ -94,9 +106,15 @@ impl Component for DetailText {
         false
     }
 
+    fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
+        if let Some(spoken) = &self.spoken {
+            access.name(Name::Text(cx.env.resolve(spoken).as_str().to_owned()));
+        }
+    }
+
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let color = cx.resolve(&cx.style.text.color);
-        ui.draw().text(cx.content_rect, &Self::run(cx.style.text.role, cx.resolved.label).color(color));
+        ui.draw().text(cx.content_rect, &self.run(cx.style.text.role, cx.resolved.label).color(color));
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {

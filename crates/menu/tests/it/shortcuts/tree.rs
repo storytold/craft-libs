@@ -180,8 +180,8 @@ fn the_command_lists_layout_stays_flat() {
     rig.shared.borrow_mut().km.assign(&CommandRef::from("file.save"), Binding::parse("F2").expect("a chord"), Policy::Keep).expect("assigns");
     rig.pass();
     assert!(rig.has("Bring to Front"), "a command under a submenu is listed");
-    let saves = rig.fixture.tree().update().nodes.iter().filter(|(_, node)| node.label() == Some("Save")).count();
-    assert_eq!(saves, 1, "Save is listed once");
+    let listed = rig.names_with(Role::LIST_ITEM, "Save");
+    assert_eq!(listed.iter().filter(|name| *name == "Save").count(), 1, "Save is listed once: {listed:?}");
 }
 
 /// Turning an entry into a tree while the dialog is open shows at once: its menus close over the rows it listed flat.

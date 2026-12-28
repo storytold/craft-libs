@@ -142,6 +142,7 @@ impl TimelineModel for Sequence {
                     source_patch: None,
                     actions: &[],
                     detail: None,
+                    custom: None,
                 }
             })
             .collect()
