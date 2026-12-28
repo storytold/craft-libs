@@ -1,7 +1,8 @@
 //! The link table, `lnkt`, which names the objects that blends run between and along (R113) and
-//! the path of each text set along one (R115), and the objects of drop shadows (R116).
+//! the path of each text set along one (R115), and the objects of drop shadows (R116). It also identifies paragraph
+//! text whose frame follows a shape.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::Error;
 use crate::bytes::u32_at;
@@ -11,6 +12,8 @@ use crate::limits::Budget;
 const BLEND: u32 = 0x10;
 const BLEND_ALONG: u32 = 0x20;
 const TEXT_ALONG: u32 = 0x40;
+/// A paragraph text frame and the shape its text flows within.
+const TEXT_IN_SHAPE: u32 = 0xd0;
 /// A drop shadow and the object that casts it.
 const SHADOW: u32 = 0xe0;
 /// The bytes before the earliest place of the table of offsets: a length, the link count and that
@@ -35,6 +38,8 @@ pub(crate) struct Links {
     pub(crate) blends: HashMap<u32, BlendLink>,
     /// The number of the path of each text set along one, by the number of the text.
     pub(crate) text_paths: HashMap<u32, u32>,
+    /// The numbers of paragraph text frames whose shape the reader cannot preserve.
+    pub(crate) shaped_text_frames: HashSet<u32>,
     /// The number of the object that casts each drop shadow, by the number of the shadow's linked
     /// group; `None` when the entry ends before it.
     pub(crate) shadows: HashMap<u32, Option<u32>>,
@@ -106,6 +111,11 @@ fn link(entry: &[u8], out: &mut Links) -> Option<()> {
         TEXT_ALONG => {
             if let (Some(text), Some(path)) = (word(1), word(2)) {
                 out.text_paths.entry(text).or_insert(path);
+            }
+        }
+        TEXT_IN_SHAPE => {
+            if let Some(frame) = word(1) {
+                out.shaped_text_frames.insert(frame);
             }
         }
         SHADOW => {

@@ -105,8 +105,9 @@ struct SlotIndex {
 struct MobSlots {
     /// The first slot of each track id.
     by_track: HashMap<u32, u32>,
-    /// Slots in the mob's list, also those without a track id of their own.
-    total: usize,
+    /// How many slots of a source mob have sound, also those without a track id of their own. Zero for
+    /// other mobs, which do not need it.
+    sound: usize,
 }
 
 /// Most slots the index keeps: many mobs can name one long slot list, stored once in the file.
@@ -650,17 +651,33 @@ impl R<'_, '_> {
         if let Some(slots) = self.slots.mobs.get(&mob) {
             return slots.by_track.get(&track).copied();
         }
-        let mut by_track = HashMap::new();
-        let slots = self.slot_refs(mob)?;
-        let total = slots.len();
-        for s in slots {
+        let (mut by_track, mut sound) = (HashMap::new(), 0);
+        let is_source = self.class(mob) == *b"SMOB";
+        for s in self.slot_refs(mob)? {
+            if is_source && self.has_sound(s) {
+                sound += 1;
+            }
             if let Some(id) = self.r#ref(s, "OMFI:MSLT:TrackDesc").and_then(|t| self.u32(t, "OMFI:TRKD:TrackID")) {
                 by_track.entry(id).or_insert(s);
             }
         }
         let slot = by_track.get(&track).copied();
-        self.slots.insert(mob, MobSlots { by_track, total });
+        self.slots.insert(mob, MobSlots { by_track, sound });
         slot
+    }
+
+    /// Whether the segment of `slot` is sound. One without a data kind is, unless it is a timecode.
+    fn has_sound(&self, slot: u32) -> bool {
+        self.r#ref(slot, "OMFI:MSLT:Segment").is_some_and(|segment| match self.data_kind(segment).as_str() {
+            "omfi:data:Sound" => true,
+            "" => self.class(segment) != *b"TCCP",
+            _ => false,
+        })
+    }
+
+    /// The physical track of `slot`, which counts the channels of a file from one.
+    fn physical_track(&self, slot: u32) -> Option<u32> {
+        self.r#ref(slot, "OMFI:MSLT:TrackDesc").and_then(|t| self.u32(t, "OMFI:TRKD:PhysicalTrack"))
     }
 
     /// First source clip under `seg`, depth-first; a sequence referencing itself (directly or
@@ -801,9 +818,10 @@ impl R<'_, '_> {
                     }
                 }
                 // `slot_of` has just found the slot in the index
-                let sound_slots = self.slots.mobs.get(&mob).map_or(0, |slots| slots.total);
+                let sound_slots = self.slots.mobs.get(&mob).map_or(0, |slots| slots.sound);
                 let (file_channels, sample_rate, bits) = fmt.unwrap_or((1, file_rate.0 as u32, 16));
-                let channel = (file_channels > 1 && sound_slots > 1).then(|| track.saturating_sub(1).min(file_channels - 1));
+                let channel = (file_channels > 1 && sound_slots > 1)
+                    .then(|| self.physical_track(slot).unwrap_or(track).saturating_sub(1).min(file_channels - 1));
                 // timecode of the physical source
                 let first = self.first_clip(seg).ok().flatten();
                 let tc = first.and_then(|clip| {
@@ -1118,7 +1136,7 @@ mod tests {
 
     #[test]
     fn the_slot_index_drops_earlier_mobs_at_its_limit() {
-        let slots = |n: usize| MobSlots { by_track: (0..n as u32).map(|track| (track, track)).collect(), total: n };
+        let slots = |n: usize| MobSlots { by_track: (0..n as u32).map(|track| (track, track)).collect(), sound: n };
         let mut index = SlotIndex::default();
         index.insert(1, slots(MAX_INDEXED_SLOTS - 1));
         index.insert(2, slots(1));
@@ -1142,7 +1160,7 @@ mod tests {
             r.slot_budget = 1;
             r.mobs.insert([1; 12], mob);
             assert_eq!(r.resolve([1; 12], 7, Tick::ZERO, None, 0), Some((0, Tick::ZERO)));
-            assert_eq!(r.slots.mobs[&mob].total, 1);
+            assert_eq!(r.slots.mobs[&mob].by_track, HashMap::from([(7, slot)]));
         });
     }
 

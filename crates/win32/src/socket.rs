@@ -27,6 +27,7 @@ mod tests {
     use std::time::Duration;
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "the test cancels through a second handle")]
     fn a_read_that_waits_ends_when_its_socket_is_shut_down_and_canceled() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let _silent = TcpStream::connect(listener.local_addr().unwrap()).unwrap();

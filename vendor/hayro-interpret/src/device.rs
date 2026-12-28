@@ -48,6 +48,21 @@ pub trait Device<'a> {
         mask: Option<SoftMask<'a>>,
         blend_mode: BlendMode,
     );
+    /// Begin the implicit knockout group for a single combined fill-and-stroke operation.
+    fn push_fill_stroke_group(&mut self, mask: Option<SoftMask<'a>>, blend_mode: BlendMode) {
+        self.push_transparency_group(1.0, mask, blend_mode);
+        self.set_knockout();
+    }
+    /// End the implicit group begun by [`Device::push_fill_stroke_group`].
+    fn pop_fill_stroke_group(&mut self) {
+        self.pop_transparency_group();
+    }
+    /// Whether this device collects uncolored Type 3 glyph fills and stroke outlines into text
+    /// runs. Such a device receives the shapes directly, without the glyph's implicit
+    /// fill-and-stroke group.
+    fn collects_type3_glyph_shapes(&self) -> bool {
+        false
+    }
     /// Draw a glyph.
     fn draw_glyph(
         &mut self,

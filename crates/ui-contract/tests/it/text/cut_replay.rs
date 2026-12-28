@@ -85,6 +85,82 @@ fn a_replayed_view_reports_its_cut_run_as_the_text_it_was_cut_from() {
     assert_eq!(reads(&frames), ran, "a replay reports the cut name as its run did");
 }
 
+/// Paints `text` cut at its end in its rect, `share` as opaque as it would be.
+#[derive(craft_ui::contract::Component)]
+#[component(unregistered)]
+struct FadedCut {
+    #[common]
+    common: Common,
+    text: &'static str,
+    share: f32,
+}
+
+impl Component for FadedCut {
+    const ROLE: Role = Role::LABEL;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: FadedCutStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        ui.draw().faded(self.share, |draw| {
+            draw.text(cx.rect, &TextRun::new(self.text).wrap(Wrap::Elide));
+        });
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+/// Names that cut to the same few characters in [`ROOM`], so their runs would share one cached galley.
+const ALIKE: [&str; 3] = [NAME, "Pathfinder and Navigator", "Pathfinder and Layers"];
+
+/// Shows `text` in the row `row` down from `origin`.
+fn faded_cut(ui: &mut Ui, origin: egui::Pos2, row: usize, text: &'static str, share: f32) {
+    let at = Rect::from_min_size(origin + Vec2::new(0.0, 2.0 * row as f32 * ROOM.y), ROOM);
+    FadedCut { common: Common::new(), text, share }.id_salt(("faded", row)).show_at(ui, at);
+}
+
+/// A run faded to nothing leaves no shape, and a run faded in part is painted with a changed copy of its galley: the
+/// runs cut to the same text beside them still read as their own full texts.
+#[trial]
+fn a_cut_run_keeps_its_text_beside_faded_runs_cut_to_the_same_text() {
+    for shares in [[0.0, 1.0, 1.0], [1.0, 0.0, 1.0], [0.5, 1.0, 0.0], [1.0, 0.5, 0.5]] {
+        let mut frames = Frames::new();
+        frames.idle(2, |ui: &mut Ui| {
+            let origin = ui.cursor().min;
+            for (row, (text, share)) in ALIKE.into_iter().zip(shares).enumerate() {
+                faded_cut(ui, origin, row, text, share);
+            }
+        });
+        let mut expected: Vec<_> = ALIKE.into_iter().zip(shares).filter(|(_, share)| *share > 0.0).map(|(text, _)| (text.to_owned(), true)).collect();
+        expected.sort();
+        assert_eq!(reads(&frames), expected, "shares {shares:?}");
+    }
+}
+
+/// Runs cut to the same text on layers that egui stacks in another order than they were painted in, one of them on two
+/// layers in turn: each reads as its own full text, at its own place.
+#[trial]
+fn cut_runs_on_layers_painted_out_of_order_keep_their_texts() {
+    let mut frames = Frames::new();
+    frames.idle(3, |ui: &mut Ui| {
+        let origin = ui.cursor().min;
+        let layer = |order, name| egui::LayerId::new(order, egui::Id::unique(name));
+        let layers = [layer(egui::Order::Foreground, "cut-high"), layer(egui::Order::Middle, "cut-low"), layer(egui::Order::Foreground, "cut-high")];
+        for (row, (text, layer)) in ALIKE.into_iter().zip(layers).enumerate() {
+            ui.scope_builder(egui::UiBuilder::new().layer_id(layer), |ui| faded_cut(ui, origin, row, text, 1.0));
+        }
+    });
+    let mut read: Vec<_> = frames.texts().iter().map(|text| (text.rect.top(), text.text.clone(), text.elided)).collect();
+    read.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let read: Vec<_> = read.into_iter().map(|(_, text, elided)| (text, elided)).collect();
+    assert_eq!(read, ALIKE.map(|text| (text.to_owned(), true)), "each cut run reads as the text it was cut from");
+}
+
 /// A view replayed on a Foreground layer and a live run under it on the background cut to the same text: each reads as
 /// its own full text, though the replay notes its run before the live run is painted.
 #[trial]
