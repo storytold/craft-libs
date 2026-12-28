@@ -326,6 +326,8 @@ struct FocusedAt {
     scale: f32,
     /// The interface zoom alone.
     zoom: f32,
+    /// Whether the window keeps its bottom-left corner when it gets a size, as AppKit does, and not its top-left one.
+    keeps_foot: bool,
 }
 
 impl FocusedAt {
@@ -344,7 +346,8 @@ impl FocusedAt {
         let facts = PerViewport::<Record>::with_existing(ctx, viewport, |record| record.facts).flatten()?;
         let inner = facts.inner?;
         let zoom = facts.zoom.unwrap_or_else(|| ctx.zoom_factor());
-        Some(Self { inner, corner: facts.outer.map(|outer| outer.min), scale: host::desktop_scale_of(ctx, &facts) * zoom, zoom })
+        let scale = host::desktop_scale_of(ctx, &facts) * zoom;
+        Some(Self { inner, corner: facts.outer.map(|outer| outer.min), scale, zoom, keeps_foot: os_of(ctx) == Os::Mac })
     }
 
     /// The same place in the window's points at the interface zoom `zoom`.
@@ -358,6 +361,7 @@ impl FocusedAt {
             corner: self.corner.map(|corner| corner * by),
             scale: self.scale / by,
             zoom,
+            ..self
         }
     }
 
@@ -397,8 +401,6 @@ impl FocusedAt {
         let content_by = self.inner.min * self.scale - before.inner.min * before.scale;
         let corner_changed = corner_by.abs().max(content_by.abs()).max_elem() > Self::SAME;
         let size_changed = !self.has_size(before.inner.size() * before.scale, Self::SAME);
-        let to_corner = self.corner.filter(|_| corner_changed);
-        let to_corner = to_corner.and_then(|at| Self::nearest_sent(&sent.corners, |corner| (at * self.scale - *corner).abs().max_elem()));
         // A sent size is reached for certain when both outcomes are in range. Otherwise use the oldest size with an outcome in range.
         let certain = Self::nearest_sent(&sent.sizes, |sizes| {
             let [first, second] = sizes.map(|size| (self.inner.size() * self.scale - size).abs().max_elem());
@@ -406,6 +408,16 @@ impl FocusedAt {
         });
         let to_size = certain.or_else(|| sent.sizes.iter().position(|sent| sent.to.iter().any(|size| self.has_size(*size, Self::SLACK))));
         let to_size = to_size.filter(|_| size_changed);
+        // How far the frame's corner lies from the nearest sent one, once its top edge moved by `top` after it came there.
+        let reached = |top: f32| {
+            let at = self.corner.filter(|_| corner_changed)? * self.scale - Vec2::new(0.0, top);
+            Self::nearest_sent(&sent.corners, |corner| (at - *corner).abs().max_elem())
+        };
+        // A window that AppKit sizes after it moved to a sent corner keeps the bottom-left corner it had there. One whose
+        // bottom-left corner stayed was only sized, and can still come to the corner.
+        let shrunk_by = before.inner.height() * before.scale - self.inner.height() * self.scale;
+        let sized_there = self.keeps_foot && !foot_stayed && to_size.is_some();
+        let to_corner = reached(0.0).or_else(|| reached(shrunk_by).filter(|_| sized_there));
         let corner_stayed = near(corner_by);
         let corner_follows = corner_stayed || to_corner.is_some() || (to_size.is_some() && foot_stayed);
         let follows = corner_follows && (size_stayed || to_size.is_some()) && (to_corner.is_some() || to_size.is_some());
@@ -553,6 +565,16 @@ struct SentPlaces {
     at_last_since: Option<f64>,
     /// How many times the app sent the window anything. What reaches the window together counts once.
     sendings: u64,
+    /// What the window's builder added since the last commands to the window, with the frame it did in: the commands of that
+    /// frame reach the window together with the builder ([`Record::note_commanded_places`]).
+    from_builder: Option<(Added, u64)>,
+}
+
+/// Whether a corner and a size were added to a window's [`SentPlaces`].
+#[derive(Clone, Copy)]
+struct Added {
+    corner: bool,
+    size: bool,
 }
 
 impl SentPlaces {
@@ -570,12 +592,26 @@ impl SentPlaces {
 
     /// Adds a corner and a size. One that equals the last one sent is that one sent again: it starts no new wait
     /// ([`SentPlaces::settle`]), so an app that sends the same place in every frame does not keep the ones before it.
-    fn add(&mut self, corner: Option<Pos2>, size: Option<[Vec2; 2]>) {
+    fn add(&mut self, corner: Option<Pos2>, size: Option<[Vec2; 2]>) -> Added {
         let same_corners = |last: &Pos2, corner: &Pos2| (*corner - *last).abs().max_elem() <= FocusedAt::SAME;
         let new_corner = Self::add_to(&mut self.corners, corner, self.sendings, same_corners);
         let new_size = Self::add_to(&mut self.sizes, size, self.sendings, Self::same_sizes);
         if new_corner || new_size {
             self.at_last_since = None;
+        }
+        Added { corner: new_corner, size: new_size }
+    }
+
+    /// Drops the places the window's builder `added` where commands that reach the window with it give it another: the
+    /// window only passes them.
+    fn drop_passed(&mut self, added: Added, corner: Option<Pos2>, size: Option<[Vec2; 2]>) {
+        // The window can have come to one of them since.
+        let sent_in = self.sendings;
+        if added.corner && corner.is_some() && self.corners.last().is_some_and(|last| last.sent_in == sent_in) {
+            self.corners.pop();
+        }
+        if added.size && size.is_some() && self.sizes.last().is_some_and(|last| last.sent_in == sent_in) {
+            self.sizes.pop();
         }
     }
 
@@ -715,6 +751,11 @@ pub(crate) struct Record {
     x11_search: craft_window::native::X11Search,
     /// How many times this viewport's OS window has counted as recreated. The root window's count stays zero.
     recreations: u64,
+    /// The frame in which it last did ([`crate::runtime::frame::outermost_frames`]).
+    recreated_in: Option<u64>,
+    /// The frame whose output finds the window replaced with its owner's, unless the window's own pass in it did first: the
+    /// commands of that output reach the window that goes ([`Replaced::WithOwner`]).
+    goes_in: Option<u64>,
     /// The owner's recreation count when this viewport last built its window with an owner.
     owner_recreations: Option<u64>,
     /// The next focused pass announces the window's title.
@@ -931,6 +972,33 @@ struct HandOff {
     released: Option<u64>,
 }
 
+/// When the app sends a window something.
+#[derive(Clone, Copy)]
+struct Sending {
+    /// The interface zoom.
+    zoom: f32,
+    /// The pass time in seconds.
+    time: f64,
+    /// The frame whose output sends it ([`crate::runtime::frame::outermost_frames`]).
+    frame: u64,
+}
+
+impl Sending {
+    fn now(ctx: &Context) -> Self {
+        Self { zoom: ctx.zoom_factor(), time: pass::now(ctx), frame: crate::runtime::frame::outermost_frames(ctx) }
+    }
+}
+
+/// How the backend replaces a window.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Replaced {
+    /// For its own builder. The commands sent with that builder wait for the new window.
+    Itself,
+    /// On Windows, because its owner was replaced: the commands sent in that frame reach the window that goes, except the
+    /// visibility, which the backend keeps.
+    WithOwner,
+}
+
 /// The window facts a placement keeps.
 #[derive(Clone, Copy, PartialEq)]
 struct Geometry {
@@ -957,15 +1025,16 @@ impl Record {
 
     /// Takes over what `builder` says of a window no mount opened. What a command gave the window before holds until its
     /// builder changes that value or the backend replaces the window. On Windows it also replaces one whose owner's window
-    /// it replaced: `owner_recreations` counts those of the window's owner. `sent_at` gives the interface zoom and the time in
-    /// seconds. Returns whether the window was replaced.
-    fn follow_builder(&mut self, builder: &egui::ViewportBuilder, os: Os, owner_recreations: Option<u64>, sent_at: (f32, f64)) -> bool {
+    /// it replaced: `owner_recreations` counts those of the window's owner. `sending` is the output with the builder. Returns
+    /// how the window was replaced, if it was.
+    fn follow_builder(&mut self, builder: &egui::ViewportBuilder, os: Os, owner_recreations: Option<u64>, sending: Sending) -> Option<Replaced> {
         let before = self.built;
         let built = before.unwrap_or_default().patched(viewports::Built::of(builder));
         let owner_before = std::mem::replace(&mut self.owner_recreations, owner_recreations);
         let owner_recreated = os == Os::Windows && owner_before.zip(owner_recreations).is_some_and(|(before, now)| before != now);
         // A window the backend replaces opens as its builder says, though as visible as the one before it.
-        let recreated = self.patch_builder(builder, os, owner_recreated, sent_at);
+        let replaced = self.patch_builder(builder, os, owner_recreated, sending);
+        let recreated = replaced.is_some();
         if recreated || before.is_some_and(|before| before.level != built.level) {
             // The builder's level reaches the window before that of a command still on its way.
             (self.level, self.sent_level, self.level_before_set) = (None, None, None);
@@ -977,30 +1046,35 @@ impl Record {
             self.sent_visible = None;
         }
         self.built = Some(built);
-        recreated
+        replaced
     }
 
-    /// Patches the kept builder with `builder` and returns whether the backend replaces the window, for it or because it
-    /// replaced the window's owner (`owner_recreated`). The backend sends a changed place or size to the window as a command
-    /// ([`Record::note_sent_places`]), at the interface zoom and the time in seconds that `sent_at` gives.
-    fn patch_builder(&mut self, builder: &egui::ViewportBuilder, os: Os, owner_recreated: bool, sent_at: (f32, f64)) -> bool {
+    /// Patches the kept builder with `builder` and returns how the backend replaces the window, if it does: for it, or
+    /// because it replaced the window's owner (`owner_recreated`). The backend sends a changed place or size to the window
+    /// as a command ([`Record::note_sent_places`]) in `sending`.
+    fn patch_builder(&mut self, builder: &egui::ViewportBuilder, os: Os, owner_recreated: bool, sending: Sending) -> Option<Replaced> {
         let placed = |builder: &Option<egui::ViewportBuilder>| {
             let builder = builder.as_ref()?;
             Some((builder.position, [builder.inner_size, builder.min_inner_size, builder.max_inner_size]))
         };
         let placed_before = placed(&self.builder);
-        let recreated = viewport::builder_recreated(&mut self.builder, builder, os) || owner_recreated;
+        let itself = viewport::builder_recreated(&mut self.builder, builder, os).then_some(Replaced::Itself);
+        let replaced = itself.or(owner_recreated.then_some(Replaced::WithOwner));
         // A window that opens has the limits its builder names, not those a command gave the one before it, also for the size
         // sent to it here.
-        if recreated || placed_before.is_none() {
+        if replaced.is_some() || placed_before.is_none() {
             self.size_limits = self.builder.as_ref().map(viewports::SizeLimits::of).unwrap_or_default();
         }
         if let Some(((corner_before, sizes_before), (corner, sizes))) = placed_before.zip(placed(&self.builder)) {
             let as_sent = [viewports::SentSize::Exact, viewports::SentSize::AtLeast, viewports::SentSize::AtMost];
             let changed = sizes.into_iter().zip(sizes_before).zip(as_sent).filter(|((size, before), _)| size != before);
-            self.note_sent_places(corner.filter(|_| corner != corner_before), changed.filter_map(|((size, _), sent)| size.map(sent)), sent_at);
+            let corner = corner.filter(|_| corner != corner_before);
+            let sizes: Vec<viewports::SentSize> = changed.filter_map(|((size, _), sent)| size.map(sent)).collect();
+            if corner.is_some() || !sizes.is_empty() {
+                self.sent_places.from_builder = self.note_sent_places(corner, sizes, None, sending).map(|added| (added, sending.frame));
+            }
         }
-        recreated
+        replaced
     }
 
     /// Takes over whether the root's input lists the window with the focus. A window that runs no pass while it is without
@@ -1056,16 +1130,35 @@ impl Record {
         self.sent_places.settle(now, at)
     }
 
-    /// Keeps where the app sends the window at `now` seconds, in the window's points at the interface zoom `zoom`: a window
-    /// that comes to lie there was not moved by the user.
+    /// [`Record::note_sent_places`] for the commands of an output, after what the window's builder of the same output sent.
+    fn note_commanded_places(
+        &mut self,
+        corners: impl IntoIterator<Item = Pos2>,
+        sizes: impl IntoIterator<Item = viewports::SentSize>,
+        sending: Sending,
+    ) {
+        let from_builder = self.sent_places.from_builder.take().filter(|(_, frame)| *frame == sending.frame);
+        self.note_sent_places(corners, sizes, from_builder.map(|(added, _)| added), sending);
+    }
+
+    /// Ends the output that the window's builder and commands so far belong to: what the app sends now comes after it.
+    fn end_output(&mut self) {
+        self.sent_places.from_builder = None;
+        self.goes_in = None;
+    }
+
+    /// Keeps where the app sends the window in `sending`, in the window's points at the interface zoom of then: a window
+    /// that comes to lie there was not moved by the user. What the window's builder sent with it (`from_builder`) counts as
+    /// one sending with it. Returns what this added; `None` when the window has no place yet or is at every sent one.
     fn note_sent_places(
         &mut self,
         corners: impl IntoIterator<Item = Pos2>,
         sizes: impl IntoIterator<Item = viewports::SentSize>,
-        (zoom, now): (f32, f64),
-    ) {
-        self.sent_places.expire(now);
-        self.sent_places.sendings += 1;
+        from_builder: Option<Added>,
+        Sending { zoom, time, .. }: Sending,
+    ) -> Option<Added> {
+        self.sent_places.expire(time);
+        self.sent_places.sendings += u64::from(from_builder.is_none());
         // The backend turns the points into pixels at the interface zoom of now, also for a window whose own last pass ran
         // at another one.
         let own_place = self.own_place.map(|place| place.at_zoom(zoom));
@@ -1084,19 +1177,25 @@ impl Record {
             (sent.of(sizes, limits, scale), sent.of(own_sizes, limits, scale))
         });
         // The place of a window that has run no pass is compared with none.
-        let Some(place) = own_place else { return };
+        let place = own_place?;
         if own_sizes != sizes && Some(own_sizes) != own_before {
             self.sent_places.add_if_refused(own_sizes.map(|size| size * place.scale));
         }
         // The last size sent again is on its way again. A limit that allows it does not send it.
         let sent_again = exact && !self.sent_places.sizes.is_empty();
         let sizes = (sent_again || Some(sizes) != sizes_before).then(|| sizes.map(|size| size * place.scale));
-        self.sent_places.add(corners.into_iter().last().map(|corner| corner * place.scale), sizes);
+        let corner = corners.into_iter().last().map(|corner| corner * place.scale);
+        if let Some(added) = from_builder {
+            self.sent_places.drop_passed(added, corner, sizes);
+        }
+        let added = self.sent_places.add(corner, sizes);
         // Drop the sent places immediately if the window already lies at all of them within floating-point tolerance.
         let same_corner = self.sent_places.corners.iter().all(|corner| place.lies_at(corner.to, FocusedAt::SAME));
         if same_corner && self.sent_places.sizes.iter().flat_map(|sizes| &sizes.to).all(|size| place.has_size(*size, FocusedAt::SAME)) {
             self.sent_places = SentPlaces::default();
+            return None;
         }
+        Some(added)
     }
 
     /// Whether the app keeps a window it opened with egui itself hidden: the last command, else the builder, says so. A
@@ -1665,6 +1764,8 @@ pub(crate) fn begin(ctx: &Context) {
     // The backend can have sent the window where its new builder puts it before this pass.
     if opened_with_egui {
         follow_builder(ctx, viewport, &builder, os);
+        // The backend replaced it before this pass, so the commands from now on reach the new window.
+        PerViewport::<Record>::with(ctx, viewport, |record| record.goes_in = None);
     }
     // The focus as the window's own passes report it: the root's listing of it, which also goes into its facts, can be a
     // frame old.
@@ -1820,21 +1921,33 @@ fn note_levels(ctx: &Context, viewport: ViewportId, before: egui::WindowLevel, l
 /// [`Record::follow_builder`] for `viewport`, whose window no mount opened, with the place a level its builder changed
 /// gives it.
 fn follow_builder(ctx: &Context, viewport: ViewportId, builder: &egui::ViewportBuilder, os: Os) {
-    let before = viewport::applied_level(ctx, viewport);
-    let (opened, owner) = PerViewport::<Record>::with(ctx, viewport, |record| (record.built.is_some(), record.built.and_then(|built| built.owner)));
-    let owner_recreations =
-        builder.owner.or(owner).map(|owner| PerViewport::<Record>::with_existing(ctx, owner, |record| record.recreations).unwrap_or(0));
-    let sent_at = (ctx.zoom_factor(), pass::now(ctx));
-    let recreated = PerViewport::<Record>::with(ctx, viewport, |record| {
-        let recreated = record.follow_builder(builder, os, owner_recreations, sent_at);
-        // The windows this one owns are replaced with it. The root's count stays zero.
-        record.recreations += u64::from(recreated && viewport != ViewportId::ROOT);
-        recreated
+    let applied = viewport::applied_level(ctx, viewport);
+    let (opened, owner, before_set) = PerViewport::<Record>::with(ctx, viewport, |record| {
+        (record.built.is_some(), record.built.and_then(|built| built.owner), record.level_before_set)
     });
-    if recreated {
+    let of_owner = |record: &mut Record| (record.recreations, record.recreated_in);
+    let owner = builder.owner.or(owner).map(|owner| PerViewport::<Record>::with_existing(ctx, owner, of_owner).unwrap_or_default());
+    let sending = Sending::now(ctx);
+    let frame = Some(sending.frame);
+    let (replaced, level_changed) = PerViewport::<Record>::with(ctx, viewport, |record| {
+        let replaced = record.follow_builder(builder, os, owner.map(|(recreations, _)| recreations), sending);
+        // The windows this one owns are replaced with it. The root's count stays zero.
+        if replaced.is_some() && viewport != ViewportId::ROOT {
+            record.recreations += 1;
+            record.recreated_in = frame;
+        }
+        // An owner replaced in an earlier frame took the window with it then.
+        if replaced == Some(Replaced::WithOwner) && owner.is_some_and(|(_, recreated_in)| recreated_in == frame) {
+            record.goes_in = frame;
+        }
+        (replaced, before_set.is_some() && record.level_before_set.is_none())
+    });
+    if replaced.is_some() {
         // The new window does not stand where the one before it was sent.
         shared(ctx, |shared| shared.sunk.retain(|(window, _)| *window != viewport));
     } else if opened {
+        // The builder's level reaches the window before one that is on its way, so it changes the level from before that.
+        let before = before_set.filter(|_| level_changed).unwrap_or(applied);
         note_levels(ctx, viewport, before, &[viewport::applied_level(ctx, viewport)]);
     }
 }
@@ -1918,8 +2031,13 @@ pub(crate) fn note_commands<'a>(ctx: &Context, commanded: impl Iterator<Item = v
         if nothing {
             continue;
         }
-        let sent_at = (ctx.zoom_factor(), now);
-        PerViewport::<Record>::with(ctx, viewport, |record| record.note_sent_places(corners, sizes, sent_at));
+        let sending = Sending::now(ctx);
+        let goes = PerViewport::<Record>::with(ctx, viewport, |record| {
+            record.note_commanded_places(corners, sizes, sending);
+            record.goes_in == Some(sending.frame)
+        });
+        // The window that takes the place of one that goes opens as its builder says.
+        let (levels, passes_pointer) = if goes { (Vec::new(), None) } else { (levels, passes_pointer) };
         let before_set = PerViewport::<Record>::with(ctx, viewport, |record| record.level_before_set.take_if(|_| !levels.is_empty()));
         let before = before_set.unwrap_or_else(|| viewport::applied_level(ctx, viewport));
         if !mounted {
@@ -2633,6 +2751,7 @@ pub fn logic(ctx: &Context) {
         viewports::cancel_close(ctx);
     }
     if !crate::runtime::frame::in_pass(ctx) {
+        PerViewport::<Record>::each(ctx, Record::end_output);
         let queued = viewports::queued(ctx);
         note_commands(ctx, queued.iter().map(|(viewport, builder, commands)| viewports::Commanded::of(*viewport, builder, commands)));
     }
