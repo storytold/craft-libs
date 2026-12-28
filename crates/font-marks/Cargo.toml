@@ -20,4 +20,4 @@ xxhash-rust = { version = "0.8", features = ["xxh3"] }
 
 [dev-dependencies]
 tempfile = "3"
-write-fonts = "0.54"
+write-fonts = "0.55"
