@@ -439,3 +439,90 @@ fn malformed_tags_read_as_absent_without_panicking() {
     f[at + 4..at + 8].copy_from_slice(&u32::MAX.to_le_bytes());
     assert_eq!(tiff_photoshop_tags(&f).1, None);
 }
+
+/// A Photoshop image-resource block holding one resource.
+fn resource(id: u16, data: &[u8]) -> Vec<u8> {
+    let mut out = b"8BIM".to_vec();
+    out.extend_from_slice(&id.to_be_bytes());
+    out.extend_from_slice(&[0, 0]); // empty Pascal name and its pad byte
+    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    out.extend_from_slice(data);
+    if data.len() % 2 == 1 {
+        out.push(0);
+    }
+    out
+}
+
+fn ink_tags(bytes: &[u8]) -> (Option<u16>, Option<u16>, Option<String>) {
+    let mut dec = tiff::decoder::Decoder::new(std::io::Cursor::new(bytes)).unwrap();
+    let ink_set = dec.get_tag_unsigned::<u16>(tiff::tags::Tag::Unknown(332)).ok();
+    let count = dec.get_tag_unsigned::<u16>(tiff::tags::Tag::Unknown(334)).ok();
+    // The `tiff` reader stops an ASCII value at its first NUL, so read InkNames raw.
+    let little = bytes.starts_with(b"II");
+    let rd = |at: usize, len: usize| -> Option<u32> {
+        let b = bytes.get(at..at + len)?;
+        Some(if len == 2 {
+            u32::from(if little { u16::from_le_bytes([b[0], b[1]]) } else { u16::from_be_bytes([b[0], b[1]]) })
+        } else if little {
+            u32::from_le_bytes([b[0], b[1], b[2], b[3]])
+        } else {
+            u32::from_be_bytes([b[0], b[1], b[2], b[3]])
+        })
+    };
+    let names = (|| {
+        let ifd = rd(4, 4)? as usize;
+        let entries = rd(ifd, 2)? as usize;
+        for i in 0..entries {
+            let e = ifd + 2 + i * 12;
+            if rd(e, 2)? == 333 {
+                let count = rd(e + 4, 4)? as usize;
+                let value = if count <= 4 { bytes.get(e + 8..e + 8 + count)? } else { bytes.get(rd(e + 8, 4)? as usize..)? };
+                return Some(String::from_utf8_lossy(value.get(..count)?).into_owned());
+            }
+        }
+        None
+    })();
+    (ink_set, count, names)
+}
+
+/// A separated (CMYK) TIFF carries the TIFF 6.0 printing tags a RIP reads: InkSet 1,
+/// NumberOfInks equal to the inks, and InkNames with the four process inks followed by the
+/// spot channels named in the Photoshop channel-name resource.
+#[test]
+fn separated_cmyk_writes_ink_tags() {
+    let names = b"\x02W1\x07Varnish";
+    let mut img = synth(4, 3, ChannelLayout::Cmyk, SampleType::U8, 7, 0.2);
+    img.meta.extra_samples = vec![ExtraSample { kind: 0, data: vec![255; 12] }, ExtraSample { kind: 0, data: vec![128; 12] }];
+    img.meta.photoshop_resources = Some(resource(1006, names));
+    let bytes = encode(&img, Format::Tiff, &EncodeOptions::default()).unwrap();
+    let (ink_set, count, ink_names) = ink_tags(&bytes);
+    assert_eq!((ink_set, count), (Some(1), Some(6)));
+    assert_eq!(ink_names.as_deref(), Some("Cyan\0Magenta\0Yellow\0Black\0W1\0Varnish\0"));
+
+    // Plain CMYK has the four process inks and no spot names.
+    let mut plain = synth(4, 3, ChannelLayout::Cmyk, SampleType::U8, 7, 0.2);
+    plain.meta.photoshop_resources = None;
+    let bytes = encode(&plain, Format::Tiff, &EncodeOptions::default()).unwrap();
+    assert_eq!(ink_tags(&bytes), (Some(1), Some(4), Some("Cyan\0Magenta\0Yellow\0Black\0".into())));
+
+    // A "Transparency" entry for the composite alpha is not an ink.
+    let mut alpha = synth(4, 3, ChannelLayout::CmykA, SampleType::U8, 7, 0.2);
+    alpha.meta.extra_samples = vec![ExtraSample { kind: 0, data: vec![64; 12] }];
+    alpha.meta.photoshop_resources = Some(resource(1006, b"\x0cTransparency\x06Spot A"));
+    let bytes = encode(&alpha, Format::Tiff, &EncodeOptions::default()).unwrap();
+    assert_eq!(ink_tags(&bytes), (Some(1), Some(5), Some("Cyan\0Magenta\0Yellow\0Black\0Spot A\0".into())));
+
+    // Non-ASCII characters become '?'.
+    let mut odd = synth(4, 3, ChannelLayout::Cmyk, SampleType::U8, 7, 0.2);
+    odd.meta.extra_samples = vec![ExtraSample { kind: 0, data: vec![1; 12] }, ExtraSample { kind: 0, data: vec![2; 12] }];
+    odd.meta.photoshop_resources = Some(resource(1006, b"\x02W1\x02\xc4\xb8"));
+    let bytes = encode(&odd, Format::Tiff, &EncodeOptions::default()).unwrap();
+    assert_eq!(ink_tags(&bytes), (Some(1), Some(6), Some("Cyan\0Magenta\0Yellow\0Black\0W1\0?\0".into())));
+
+    // Images that are not separated (RGB with a spot sample) get no ink tags.
+    let mut rgb = synth(4, 3, ChannelLayout::Rgb, SampleType::U8, 7, 0.2);
+    rgb.meta.extra_samples = vec![ExtraSample { kind: 0, data: vec![9; 12] }];
+    rgb.meta.photoshop_resources = Some(resource(1006, b"\x04Spot"));
+    let bytes = encode(&rgb, Format::Tiff, &EncodeOptions::default()).unwrap();
+    assert_eq!(ink_tags(&bytes), (None, None, None));
+}

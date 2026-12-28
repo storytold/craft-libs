@@ -319,6 +319,9 @@ struct TagSet<'a> {
     text: Vec<(Tag, &'a str)>,
     /// ExtraSamples tag, including the unassociated-alpha marker when the image has alpha.
     extra_samples: &'a [u16],
+    /// InkNames (333) with InkSet (332) and NumberOfInks (334) for a separated (CMYK) image:
+    /// the four process inks, then one name per spot extra sample.
+    ink_names: Option<&'a [String]>,
     photoshop_resources: Option<&'a [u8]>,
     photoshop_layers: Option<&'a [u8]>,
     /// An image pyramid level: written with `NewSubfileType` 1 (reduced resolution).
@@ -327,6 +330,109 @@ struct TagSet<'a> {
 
 /// TIFF `NewSubfileType` (254).
 const TAG_NEW_SUBFILE_TYPE: u16 = 254;
+
+/// TIFF 6.0 printing tags of a separated image (PhotometricInterpretation 5).
+const TAG_INK_SET: u16 = 332;
+const TAG_INK_NAMES: u16 = 333;
+const TAG_NUMBER_OF_INKS: u16 = 334;
+
+/// `name` as TIFF `InkNames` ASCII holds it: other characters become `?`.
+fn ascii_ink_name(name: &str) -> String {
+    name.chars().map(|c| if c == ' ' || c.is_ascii_graphic() { c } else { '?' }).collect::<String>().trim().to_string()
+}
+
+/// Channel names from the Photoshop image resources (`8BIM` blocks): the Unicode names
+/// (resource 1045) when present, else the legacy Pascal names (resource 1006). Malformed or
+/// truncated blocks stop the walk and leave what was read.
+fn photoshop_channel_names(resources: &[u8]) -> Vec<String> {
+    const SIGNATURES: [&[u8; 4]; 5] = [b"8BIM", b"MeSa", b"AgHg", b"PHUT", b"DCSR"];
+    let (mut unicode, mut legacy): (Option<&[u8]>, Option<&[u8]>) = (None, None);
+    let mut at = 0usize;
+    while let Some(head) = resources.get(at..at.saturating_add(7)) {
+        if !SIGNATURES.iter().any(|signature| head.starts_with(*signature)) {
+            break;
+        }
+        let id = u16::from_be_bytes([head[4], head[5]]);
+        let name_len = usize::from(head[6]);
+        let size_at = at.saturating_add(7).saturating_add(name_len).saturating_add((1 + name_len) % 2);
+        let Some(size_bytes) = resources.get(size_at..size_at.saturating_add(4)) else { break };
+        let size = usize::try_from(u32::from_be_bytes([size_bytes[0], size_bytes[1], size_bytes[2], size_bytes[3]])).unwrap_or(usize::MAX);
+        let data_at = size_at.saturating_add(4);
+        let Some(data) = resources.get(data_at..data_at.saturating_add(size)) else { break };
+        if id == 1045 && unicode.is_none() {
+            unicode = Some(data);
+        } else if id == 1006 && legacy.is_none() {
+            legacy = Some(data);
+        }
+        at = data_at.saturating_add(size).saturating_add(size % 2);
+    }
+    if let Some(data) = unicode { unicode_channel_names(data) } else { legacy.map(pascal_channel_names).unwrap_or_default() }
+}
+
+/// Resource 1045: each name is a big-endian `u32` character count followed by UTF-16BE units.
+fn unicode_channel_names(mut data: &[u8]) -> Vec<String> {
+    let mut names = Vec::new();
+    while let Some((len, rest)) = data.split_first_chunk::<4>() {
+        let units = usize::try_from(u32::from_be_bytes(*len)).unwrap_or(usize::MAX);
+        let Some(bytes) = units.checked_mul(2).and_then(|n| rest.get(..n)) else { break };
+        let chars: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|b| u16::from_be_bytes(*b)).collect();
+        names.push(String::from_utf16_lossy(&chars).trim_end_matches('\0').to_string());
+        data = &rest[bytes.len()..];
+    }
+    names
+}
+
+/// Resource 1006: unpadded Pascal strings, one per channel.
+fn pascal_channel_names(mut data: &[u8]) -> Vec<String> {
+    let mut names = Vec::new();
+    while let Some((&len, rest)) = data.split_first() {
+        let Some(name) = rest.get(..usize::from(len)) else { break };
+        names.push(String::from_utf8_lossy(name).into_owned());
+        data = &rest[usize::from(len)..];
+    }
+    names
+}
+
+/// The inks of `img` when it is separated (CMYK): the four process inks, then one for each spot
+/// (unspecified) extra sample; alpha samples are not inks. Spot names are the Photoshop channel
+/// names in `photoshop_resources`, in sample order; an unnamed spot is `Spot N`. `None` for
+/// layouts that are not separated.
+fn separated_inks(img: &Image) -> Option<Vec<String>> {
+    if !img.layout().is_cmyk() {
+        return None;
+    }
+    let mut inks: Vec<String> = ["Cyan", "Magenta", "Yellow", "Black"].into_iter().map(String::from).collect();
+    let extras = &img.meta.extra_samples;
+    let listed = photoshop_channel_names(img.meta.photoshop_resources.as_deref().unwrap_or_default());
+    let spots = extras.iter().filter(|e| e.kind == 0).count();
+    let alpha_slots = usize::from(img.layout().has_alpha()) + (extras.len() - spots);
+    // Names cover every sample past colour (alpha included) when their count agrees, which is
+    // how Photoshop's channel resources list them; a file that names only the spots aligns
+    // the names with the inks themselves.
+    let by_slot = !listed.is_empty() && listed.len() == alpha_slots + spots;
+    let by_ink = listed.len() == spots;
+    let mut slot = usize::from(img.layout().has_alpha());
+    let mut spot = 0usize;
+    for e in extras {
+        if e.kind != 0 {
+            slot += usize::from(by_slot);
+            continue;
+        }
+        let listed_name = if by_slot {
+            let name = listed.get(slot);
+            slot += 1;
+            name
+        } else if by_ink {
+            listed.get(spot)
+        } else {
+            None
+        };
+        spot += 1;
+        let name = listed_name.map(|s| ascii_ink_name(s)).filter(|s| !s.is_empty()).unwrap_or_else(|| format!("Spot {spot}"));
+        inks.push(name);
+    }
+    Some(inks)
+}
 
 /// Writes one image directory. (The `tiff` encoder only compresses through `write_data`, which
 /// takes every sample at once.)
@@ -359,6 +465,18 @@ where
     }
     if !tags.extra_samples.is_empty() {
         d.write_tag(Tag::ExtraSamples, tags.extra_samples)?;
+    }
+    if let Some(inks) = tags.ink_names.filter(|n| !n.is_empty()) {
+        // InkSet 1: process colour, Cyan, Magenta, Yellow and Black. InkNames lists every ink
+        // in sample order so a printing RIP maps the extra samples to their spot inks.
+        d.write_tag(Tag::Unknown(TAG_INK_SET), 1u16)?;
+        d.write_tag(Tag::Unknown(TAG_NUMBER_OF_INKS), u16::try_from(inks.len()).unwrap_or(u16::MAX))?;
+        let mut names = Vec::with_capacity(inks.iter().map(|s| s.len() + 1).sum());
+        for name in inks {
+            names.extend_from_slice(name.as_bytes());
+            names.push(0);
+        }
+        write_bytes_tag(d, Tag::Unknown(TAG_INK_NAMES), Type::ASCII, &names)?;
     }
     if let Some(icc) = tags.icc {
         write_bytes_tag(d, Tag::IccProfile, Type::UNDEFINED, icc)?;
@@ -577,12 +695,19 @@ const CLASSIC_LIMIT: u64 = u32::MAX as u64;
 /// room for the directory and strip tables.
 fn estimated_size(img: &Image, tags: &TagSet<'_>) -> u64 {
     let payloads = [tags.icc, tags.xmp, tags.photoshop_resources, tags.photoshop_layers].iter().flatten().map(|p| p.len() as u64).sum::<u64>();
+    let inks = tags.ink_names.map(|names| names.iter().map(|n| n.len() as u64 + 1).sum::<u64>()).unwrap_or(0);
     let text = tags.text.iter().map(|(_, s)| s.len() as u64).sum::<u64>()
         + tags.exif.iter().flat_map(|e| e.ifd0.iter().chain(&e.exif).chain(&e.gps)).map(|f| f.value.len() as u64 + 12).sum::<u64>();
     // Strip tables: one offset and one count per strip of about 1 MB.
     let tables = (img.data().len() as u64 / (1 << 20) + 1) * 16;
     let extras: u64 = img.meta.extra_samples.iter().map(|e| e.data.len() as u64).sum();
-    (img.data().len() as u64).saturating_add(extras).saturating_add(payloads).saturating_add(text).saturating_add(tables).saturating_add(1 << 20)
+    (img.data().len() as u64)
+        .saturating_add(extras)
+        .saturating_add(payloads)
+        .saturating_add(inks)
+        .saturating_add(text)
+        .saturating_add(tables)
+        .saturating_add(1 << 20)
 }
 
 /// The byte length of one extra-sample plane: one sample per pixel of `img`, in its sample type.
@@ -666,6 +791,7 @@ fn encode_ready(img: &Image, opts: &EncodeOptions) -> Result<Vec<u8>, CodecError
     for e in &img.meta.extra_samples {
         kinds.push(if e.kind <= 2 { e.kind } else { 0 });
     }
+    let inks = separated_inks(img);
     let tags = TagSet {
         icc: if opts.embed_icc { img.icc.as_deref() } else { None },
         exif: if opts.embed_metadata { img.meta.exif.as_deref().and_then(|e| tiff_exif::read(crate::orientation::tiff_body(e))) } else { None },
@@ -674,6 +800,7 @@ fn encode_ready(img: &Image, opts: &EncodeOptions) -> Result<Vec<u8>, CodecError
         dpi: img.meta.dpi.filter(|d| d.0 > 0.0 && d.1 > 0.0),
         text,
         extra_samples: &kinds,
+        ink_names: inks.as_deref(),
         // Document content, not metadata: written whenever present.
         photoshop_resources: img.meta.photoshop_resources.as_deref().filter(|r| !r.is_empty()),
         photoshop_layers: img.meta.photoshop_layers.as_deref().filter(|l| !l.is_empty()),
@@ -681,6 +808,7 @@ fn encode_ready(img: &Image, opts: &EncodeOptions) -> Result<Vec<u8>, CodecError
     };
     // A pyramid level holds the colour and alpha only, with the profile so it shows the same.
     let alpha_kind: &[u16] = if img.layout().has_alpha() { &[2] } else { &[] };
+    let level_inks = img.layout().is_cmyk().then(|| ["Cyan", "Magenta", "Yellow", "Black"].map(String::from).to_vec());
     let level_tags = TagSet {
         icc: tags.icc,
         exif: None,
@@ -688,6 +816,7 @@ fn encode_ready(img: &Image, opts: &EncodeOptions) -> Result<Vec<u8>, CodecError
         dpi: None,
         text: Vec::new(),
         extra_samples: alpha_kind,
+        ink_names: level_inks.as_deref(),
         photoshop_resources: None,
         photoshop_layers: None,
         reduced: true,
