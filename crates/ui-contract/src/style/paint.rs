@@ -2,7 +2,7 @@
 //! read from tokens.
 
 use super::tokens::UiTokens;
-use craft_theme::{Rgba, Stateful};
+use craft_theme::{Rgba, Stateful, contrast_ratio, ensure_contrast, non_text_contrast_min, over, relative_luminance};
 use egui::Color32;
 
 use super::look::StyleColor;
@@ -58,6 +58,8 @@ impl RuleWidth {
 pub enum RuleKind {
     /// A separator between neighbours: `line.divider`, `stroke.thin` wide.
     Divider,
+    /// A menu separator adjusted to the theme's non-text contrast minimum.
+    EmphasizedDivider,
     /// The edge of a surface or region: `line.border`, `stroke.thin` wide.
     Edge,
     /// A grid line: `overlay.grid`, one physical pixel wide.
@@ -71,10 +73,100 @@ pub(crate) fn rule_look(tokens: &UiTokens, kind: RuleKind) -> RuleLook {
     let thin = RuleWidth::Points(tokens.stroke.thin);
     match kind {
         RuleKind::Divider => RuleLook { color: color(c.line.divider), width: thin },
+        RuleKind::EmphasizedDivider => {
+            let ink = c.line.divider.with_alpha(u8::MAX);
+            let minimum = craft_theme::non_text_contrast_min(tokens.contrast());
+            RuleLook { color: color(craft_theme::ensure_contrast(ink, c.surface.panel, minimum)), width: thin }
+        }
         RuleKind::Edge => RuleLook { color: color(c.line.border), width: thin },
         // A grid over the document stays finer than the chrome around it.
         RuleKind::Grid => RuleLook { color: color(c.overlay.grid), width: RuleWidth::Hairline },
-        RuleKind::DropMark => RuleLook { color: color(c.accent.solid), width: RuleWidth::Points(tokens.stroke.thick) },
+        RuleKind::DropMark => RuleLook { color: color(c.accent.indicator), width: RuleWidth::Points(tokens.stroke.thick) },
+    }
+}
+
+/// The look of the rules between the parts of a panel: the rule above a header
+/// ([`HeaderRegion::rule_above`](crate::contract::HeaderRegion::rule_above)) and a `Divider`. In bars and menus both keep
+/// `Theme`. An app sets it around a panel's body (`with_values`); a layer opened from there (a menu, a popover, a dialog)
+/// starts with `Theme`. The colors come from the theme's panel, text and accent colors. With the high contrast setting
+/// every look is `Theme`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum PanelRules {
+    /// The theme's divider color, `line.divider`.
+    #[default]
+    Theme,
+    /// A line that stands out from the panel without the accent: `text.normal` toned toward the panel, which is gray
+    /// unless the theme tints them.
+    Neutral,
+    /// A line in the accent, toned toward the panel.
+    Accent,
+    /// A line in the accent that is strongest in its middle, with a soft glow above and below it. The glow takes no room
+    /// of its own and stays within the gap the line stands in: a line with no gap beside it, such as the rule above a
+    /// header under `SectionRhythm::Tight` or a `Divider` shown at a rect (`show_at`), has no glow. An upright line looks
+    /// as with `Accent`.
+    AccentGlow,
+}
+
+/// How far the glow of [`PanelRules::AccentGlow`] reaches above and below its line, in points.
+pub const RULE_GLOW_REACH: f32 = 3.0;
+
+/// The least contrast of a `PanelRules` line against the panel.
+const PANEL_RULE_CONTRAST: f64 = 1.4;
+
+/// The least contrast of a glow's ink against the panel.
+const GLOW_INK_CONTRAST: f64 = 1.6;
+
+/// The share of the ink in the middle of a glowing line, before the line is moved to [`PANEL_RULE_CONTRAST`].
+const GLOW_LINE_SHARE: f32 = 0.8;
+
+/// The line between two parts of a panel, and its glow.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct PanelRuleLook {
+    /// The plain line, used for every line that is not level even when a glow is set.
+    pub line: RuleLook,
+    /// The glow of a level line.
+    pub glow: Option<RuleGlow>,
+}
+
+/// The colors of a glowing line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct RuleGlow {
+    /// The accent, which the glow shows at a share that falls outward and toward the line's ends.
+    pub ink: Color32,
+    /// The line at its middle: the ink toned toward the panel, with the least contrast of a panel's rule. It fades into
+    /// `panel` toward the line's ends.
+    pub line: Color32,
+    /// The panel under the line.
+    pub panel: Color32,
+}
+
+/// The look `rules` gives the line between two parts of a panel.
+pub fn panel_rule_look(tokens: &UiTokens, rules: PanelRules) -> PanelRuleLook {
+    let c = &tokens.color;
+    let theme = rule_look(tokens, RuleKind::Divider);
+    if tokens.contrast() == craft_theme::Contrast::High {
+        return PanelRuleLook { line: theme, glow: None };
+    }
+    let panel = c.surface.panel;
+    let dark = relative_luminance(panel) < relative_luminance(c.text.normal);
+    let toned = |ink: Rgba, share: f32| {
+        let mixed = over(ink.with_alpha((share * 255.0).round() as u8), panel);
+        RuleLook { color: color(ensure_contrast(mixed, panel, PANEL_RULE_CONTRAST)), ..theme }
+    };
+    let accent = || toned(c.accent.indicator, if dark { 0.36 } else { 0.55 });
+    match rules {
+        PanelRules::Theme => PanelRuleLook { line: theme, glow: None },
+        PanelRules::Neutral => PanelRuleLook { line: toned(c.text.normal, if dark { 0.16 } else { 0.29 }), glow: None },
+        PanelRules::Accent => PanelRuleLook { line: accent(), glow: None },
+        PanelRules::AccentGlow => {
+            let ink = ensure_contrast(c.accent.indicator, panel, GLOW_INK_CONTRAST);
+            let glow = RuleGlow { ink: color(ink), line: toned(ink, GLOW_LINE_SHARE).color, panel: color(panel) };
+            PanelRuleLook { line: accent(), glow: Some(glow) }
+        }
     }
 }
 
@@ -98,7 +190,7 @@ pub struct ResizeLineLook {
 /// The resize divider's line, read from `tokens`.
 pub fn resize_line_look(tokens: &UiTokens) -> ResizeLineLook {
     let c = &tokens.color;
-    let (rest, accent, clear) = (style_color(c.line.border), style_color(c.accent.solid), style_color(Rgba::TRANSPARENT));
+    let (rest, accent, clear) = (style_color(c.line.border), style_color(c.accent.indicator), style_color(Rgba::TRANSPARENT));
     let (thin, thick) = (tokens.stroke.thin, tokens.stroke.thick);
     ResizeLineLook {
         line: Stateful::new(rest).off(craft_theme::States::new(rest, accent, accent, rest)),
@@ -127,12 +219,12 @@ pub(crate) fn handle_look(tokens: &UiTokens, hover: super::HandleHover) -> Handl
     let c = &tokens.color;
     let rest = style_color(c.overlay.handle_fill);
     let (hovered, pressed) = match hover {
-        super::HandleHover::Tint => (style_color(c.accent.hover), style_color(c.accent.pressed)),
+        super::HandleHover::Tint => (style_color(c.accent.indicator_hover), style_color(c.accent.indicator_pressed)),
         super::HandleHover::Plain => (rest, rest),
     };
     let fill = Stateful::new(rest)
         .off(craft_theme::States::new(rest, hovered, pressed, style_color(c.state.disabled_fill)))
-        .when(craft_theme::Flags::SELECTED, style_color(c.accent.solid));
+        .when(craft_theme::Flags::SELECTED, style_color(c.accent.indicator));
     HandleLook { side: tokens.size.handle.md, fill, stroke: style_color(c.overlay.handle_stroke), stroke_width: tokens.stroke.thin }
 }
 
@@ -237,23 +329,21 @@ pub(crate) fn scroll_bar_look(tokens: &UiTokens, rest: super::ScrollBarRest) -> 
     match rest {
         super::ScrollBarRest::Thin => look,
         super::ScrollBarRest::Solid => {
-            // A bar that always shows stays quiet as the docked bar's thumb does, on a tinted track.
-            ScrollBarLook {
-                track: solid_track(tokens),
-                thumb: scroll_bar_look_of(tokens, ScrollBarKind::Docked).thumb,
-                thumb_width: Stateful::new(look.thickness),
-                ..look
-            }
+            ScrollBarLook { track: solid_track(tokens), thumb: solid_thumb(tokens), thumb_width: Stateful::new(look.thickness), ..look }
         }
     }
 }
 
-/// A bar of `kind` at the app's `rest`: under [`ScrollBarRest::Solid`](super::ScrollBarRest) a docked bar (a
-/// timeline's zoom bar) lies on the same tinted track as a scroll area's bar, so the app's bars share one track.
-pub(crate) fn scroll_bar_look_at(tokens: &UiTokens, kind: ScrollBarKind, rest: super::ScrollBarRest) -> ScrollBarLook {
-    let look = scroll_bar_look_of(tokens, kind);
+/// A bar of `kind` at the app's `rest` and `size`: under [`ScrollBarRest::Solid`](super::ScrollBarRest) a docked bar (a
+/// timeline's zoom bar) has the track and thumb colours of a scroll area's bar, so the app's bars look alike.
+pub(crate) fn scroll_bar_look_at(tokens: &UiTokens, kind: ScrollBarKind, rest: super::ScrollBarRest, size: super::ScrollBarSize) -> ScrollBarLook {
+    let mut look = scroll_bar_look_of(tokens, kind);
+    if (kind, size) == (ScrollBarKind::Docked, super::ScrollBarSize::Slim) {
+        let thickness = (tokens.size.icon.sm + tokens.size.icon.md) / 2.0;
+        look = ScrollBarLook { thickness, thumb_width: Stateful::new(thickness), ..look };
+    }
     match (kind, rest) {
-        (ScrollBarKind::Docked, super::ScrollBarRest::Solid) => ScrollBarLook { track: solid_track(tokens), ..look },
+        (ScrollBarKind::Docked, super::ScrollBarRest::Solid) => ScrollBarLook { track: solid_track(tokens), thumb: solid_thumb(tokens), ..look },
         _ => look,
     }
 }
@@ -262,6 +352,31 @@ pub(crate) fn scroll_bar_look_at(tokens: &UiTokens, kind: ScrollBarKind, rest: s
 /// pointer only the thumb lights; the track stays at rest.
 fn solid_track(tokens: &UiTokens) -> Stateful<StyleColor> {
     Stateful::new(style_color(tokens.color.state.hover))
+}
+
+/// How much more a solid bar's thumb shows on its track under the pointer than at rest, and pressed than under the
+/// pointer, as a factor of its contrast.
+const THUMB_STEP: f64 = 1.2;
+
+/// The thumb on a [`solid_track`] over a panel. At rest it is `line.control_edge`, moved in lightness until it reaches
+/// the theme's non-text minimum: most themes have it close to the hover fill. Under the pointer it is `text.faint` and
+/// pressed `text.muted`, where that shows a [`THUMB_STEP`] more than the state before on the same side of the track;
+/// otherwise the state before, moved that far. In a theme with no room left on that side the move goes to the other
+/// side, or stops at black or white.
+fn solid_thumb(tokens: &UiTokens) -> Stateful<StyleColor> {
+    let c = &tokens.color;
+    let track = over(c.state.hover, c.surface.panel);
+    let shows = |ink: Rgba| contrast_ratio(ink, track);
+    let lighter = |ink: Rgba| relative_luminance(ink) > relative_luminance(track);
+    let stronger = |before: Rgba, ink: Rgba| {
+        let (ink, least) = (over(ink, track), shows(before) * THUMB_STEP);
+        if lighter(ink) == lighter(before) && shows(ink) >= least { ink } else { ensure_contrast(before, track, least) }
+    };
+    let rest = ensure_contrast(over(c.line.control_edge, track), track, non_text_contrast_min(tokens.contrast()));
+    let hover = stronger(rest, c.text.faint);
+    let pressed = stronger(hover, c.text.muted);
+    let rest = style_color(rest);
+    Stateful::new(rest).off(craft_theme::States::new(rest, style_color(hover), style_color(pressed), style_color(c.state.disabled_fill)))
 }
 
 pub(crate) fn scroll_bar_look_of(tokens: &UiTokens, kind: ScrollBarKind) -> ScrollBarLook {
@@ -343,7 +458,7 @@ pub(crate) fn state_layer_look(tokens: &UiTokens) -> Stateful<StyleColor> {
 
 pub(crate) fn reset_mark_look(tokens: &UiTokens) -> ResetMarkLook {
     ResetMarkLook {
-        color: style_color(tokens.color.accent.solid),
+        color: style_color(tokens.color.accent.indicator),
         ring: style_color(tokens.color.text.disabled),
         ring_width: tokens.stroke.thin,
         diameter: tokens.size.handle.sm / 2.0,
@@ -367,9 +482,11 @@ pub fn ink_color(tokens: &UiTokens, ink: super::key::Ink) -> Color32 {
     let text = &tokens.color.text;
     color(match ink {
         super::key::Ink::OnPanel => text.normal,
-        super::key::Ink::OnDark => text.on_strong,
+        super::key::Ink::OnDark => text.on_picture,
+        super::key::Ink::OnAccentFill => text.on_accent_fill,
         super::key::Ink::Accent => tokens.color.accent.text,
         super::key::Ink::Muted => text.muted,
+        super::key::Ink::Tone(tone) => tone.ink(tokens),
     })
 }
 

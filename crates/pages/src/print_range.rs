@@ -1,10 +1,15 @@
 //! Pages to Print: all, a range ("1-3, 6, 9-", page labels allowed, "(n)" for the page at
-//! position n), odd or even pages, reverse.
+//! position n), odd or even pages, reverse. [`select_pages_with`] reads ranges with named groups of
+//! pages (sections), `+n` positions, names without case and each page once, and [`format_range`]
+//! writes pages back as a range.
 
 // Adapted from storytold/pdfcraft crates/print/src/range.rs at 5588db4b629b31569349fb9553084e9e796feeb9.
 use std::collections::HashMap;
 
 use crate::Subset;
+
+pub(crate) mod rules;
+pub use rules::{AbsoluteMarker, PageGroup, PageNames, PageResolver, RangeError, RangeRules, format_range, select_pages_with};
 
 /// Why a page selection cannot be printed. Apps may translate each variant for their print dialog.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -192,6 +197,15 @@ pub fn select_listed(count: usize, pages: &[usize], subset: Subset, reverse: boo
 /// example in Using Adobe Acrobat 9 Pro, p. 413). Counting places in the range instead printed
 /// 7 and 9 there, and a range starting on an even page started its "even" pages on an odd one.
 fn narrow(pages: Vec<usize>, subset: Subset, reverse: bool) -> Result<Vec<usize>, PrintRangeError> {
+    let out = subset_order(pages, subset, reverse);
+    if out.is_empty() {
+        return Err(PrintRangeError::NoPages);
+    }
+    Ok(out)
+}
+
+/// The subset of `pages` by page number, then the print order, as [`narrow`] describes.
+fn subset_order(pages: Vec<usize>, subset: Subset, reverse: bool) -> Vec<usize> {
     let mut out: Vec<usize> = match subset {
         Subset::All => pages,
         Subset::Odd => pages.into_iter().filter(|p| p % 2 == 0).collect(),
@@ -200,10 +214,7 @@ fn narrow(pages: Vec<usize>, subset: Subset, reverse: bool) -> Result<Vec<usize>
     if reverse {
         out.reverse();
     }
-    if out.is_empty() {
-        return Err(PrintRangeError::NoPages);
-    }
-    Ok(out)
+    out
 }
 
 #[cfg(test)]

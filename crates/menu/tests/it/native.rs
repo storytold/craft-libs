@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use craft_behavior::{EditCommand, Input, Intent};
 use craft_keymap::Mods;
 use craft_menu::{
-    Alternate, Attempt, Backend, Builtin, Chord, ClipboardKeys, CommandRef, Dispatch, Event, Gate, ItemState, LayoutOptions, MenuBar, NativeMenu,
-    REBUILD_RETRY, RebuildRetry, apply_state, mac_layout, structure_key,
+    Alternate, Attempt, Backend, Builtin, Chord, ClipboardKeys, CommandRef, Dispatch, Event, Gate, Item, ItemKind, ItemState, LayoutOptions, Menu,
+    MenuBar, NativeMenu, REBUILD_RETRY, RebuildRetry, apply_state, mac_layout, structure_key,
 };
 use craft_ui::contract::{
     Common, Component, Container, ContainerProps, Cx, Mount, Overlay, Props as _, Role, Show as _, ShowContainer as _, Tracked,
@@ -44,6 +44,7 @@ struct Fake {
     tracking: Rc<Cell<bool>>,
     cancels: Rc<Cell<usize>>,
     panel_keys: Rc<Cell<bool>>,
+    update_while_open: bool,
     /// What the backend's menu event handler would call.
     dispatch: Rc<RefCell<Option<Dispatch>>>,
 }
@@ -67,6 +68,9 @@ impl Backend for Fake {
     }
     fn attach(&mut self, dispatch: Dispatch) {
         *self.dispatch.borrow_mut() = Some(dispatch);
+    }
+    fn update_while_open(&self) -> bool {
+        self.update_while_open
     }
 }
 
@@ -174,7 +178,7 @@ fn selected_text(frames: &mut Frames) -> impl FnMut(&mut egui::Ui) + use<> {
 
 /// ⌘ on a Mac keyboard, with ⇧ when `shift`: the modifiers egui reports for a key equivalent.
 fn mac_cmd(shift: bool) -> Modifiers {
-    Modifiers { shift, mac_cmd: true, command: true, ..Modifiers::NONE }
+    Mods { shift, ..Mods::CMD }.to_egui(craft_keymap::Platform::Mac)
 }
 
 fn key(key: Key, pressed: bool, modifiers: Modifiers) -> egui::Event {
@@ -344,6 +348,32 @@ fn a_key_equivalent_pressed_twice_fires_twice() {
         let mut held = Vec::new();
         through_in(&mut menu, &mut frames, vec![egui::Event::ModifiersChanged(Modifiers::NONE)], |ui| held = craft_ui::runtime::keys::held(ui.ctx()));
         assert!(!held.contains(&craft_keymap::Key::Z), "Z is not held after ⌘Z number {n}");
+    }
+}
+
+#[trial]
+fn a_repeated_key_equivalent_reaches_egui_with_one_release() {
+    let mut frames = Frames::new();
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let mut menu = NativeMenu::new(Box::new(Fake { events: events.clone(), ..Default::default() }));
+    let cmd = mac_cmd(false);
+    let undo = chord("Cmd+Z");
+
+    for delivered in [false, true] {
+        // egui reads a press as a repeat only while it holds the key, so Z is held before the repeat arrives.
+        through(&mut menu, &mut frames, vec![key(Key::Z, true, cmd)]);
+        let release = key(Key::Z, false, if delivered { Modifiers::COMMAND } else { cmd });
+        let input = if delivered { vec![release.clone()] } else { vec![] };
+        events.borrow_mut().push(Event::Repeat(undo));
+        let seen = through(&mut menu, &mut frames, input);
+        assert!(
+            matches!(
+                seen.as_slice(),
+                [egui::Event::Key { key: Key::Z, pressed: true, repeat: true, modifiers, .. }, up]
+                    if *modifiers == cmd && up == &release
+            ),
+            "expected one repeat press and one release (delivered: {delivered}), saw {seen:?}"
+        );
     }
 }
 
@@ -618,6 +648,53 @@ fn a_native_menu_opening_is_reported_once() {
     assert!(menu.take_opened(), "the next opening is reported too");
 }
 
+/// An app that brings its items' state up to date only when a menu opens leaves the model's enabled state stale
+/// once the menu closes, and AppKit passes no key equivalent of a disabled item on. With `update_while_open` the
+/// menus show the model's enabled state only while one tracks, and otherwise every app item with a key equivalent
+/// that the gate allows, updated in place as tracking starts and ends; an item without a key equivalent keeps the
+/// model's state. Without the option they always show the model's.
+#[trial]
+fn closed_menus_enable_the_items_a_stale_state_disabled() {
+    for update_while_open in [true, false] {
+        let fake = Fake { update_while_open, ..Fake::default() };
+        let (synced, tracking) = (fake.synced.clone(), fake.tracking.clone());
+        let mut menu = NativeMenu::new(Box::new(fake));
+        let opts = LayoutOptions::new("Sample");
+        let mut model = Tracked::new(sample(false, true));
+        // The state at the last opening: nothing to make new (⌘N), no extras (no shortcut), no layers panel (F7, a
+        // tool key and no key equivalent).
+        let off = [cmd("file.new"), cmd("view.extras"), cmd("panel.layers")];
+        apply_state(&mut model, |c| ItemState::default().enabled(!off.contains(c)));
+        let build = || mac_layout(&model, &opts);
+        let enabled = |i: usize, id: &str| synced.borrow()[i].find(&cmd(id)).unwrap().enabled;
+        let new_enabled = |i: usize| enabled(i, "file.new");
+
+        menu.sync_with(&model, build);
+        tracking.set(true);
+        menu.sync_with(&model, build);
+        tracking.set(false);
+        menu.sync_with(&model, build);
+        menu.set_gate(modal());
+        menu.sync_with(&model, build);
+        if !update_while_open {
+            assert_eq!(synced.borrow().len(), 2, "tracking re-syncs nothing; the gate does");
+            assert!(!new_enabled(0) && !new_enabled(1), "the model's state shows");
+            continue;
+        }
+        assert_eq!(synced.borrow().len(), 4, "closed, open, closed, greyed");
+        assert!(new_enabled(0) && new_enabled(2), "closed menus pass ⌘N on");
+        for i in [0, 2] {
+            assert!(!enabled(i, "view.extras"), "a row without a shortcut stays disabled in closed menus");
+            assert!(!enabled(i, "panel.layers"), "so does a row whose shortcut is no key equivalent");
+        }
+        assert!(!new_enabled(1), "an open menu shows the model's state");
+        assert!(!new_enabled(3), "the gate still greys");
+        let synced = synced.borrow();
+        assert!(synced[3].find(&cmd("edit.undo")).unwrap().enabled, "and leaves the text-editing keys");
+        assert!(synced.windows(2).all(|w| structure_key(&w[0]) == structure_key(&w[1])), "every change is in place");
+    }
+}
+
 /// The menus are laid out again only when the key moved or a menu event arrived: a model edit moves the `Tracked` key once.
 #[trial]
 fn sync_with_lays_the_menus_out_only_when_the_key_moves() {
@@ -657,6 +734,36 @@ fn apply_state_with_no_change_keeps_the_revision() {
     let moved = model.revision();
     apply_state(&mut model, |command| ItemState::default().enabled(*command != cmd("file.new")));
     assert_eq!(model.revision(), moved, "and the same changed state again does not");
+}
+
+/// A state's title replaces the item's label while it is given, and the model's label comes back when it goes.
+#[trial]
+fn a_state_title_replaces_the_label_and_going_away_restores_it() {
+    let mut model = Tracked::new(sample(false, true));
+    let label_of = |model: &Tracked<MenuBar>| model.items().into_iter().find(|it| it.command == cmd("file.new")).map(|it| it.label.clone());
+    let first = label_of(&model).expect("the sample has File > New");
+    let titled = |command: &CommandRef| ItemState::default().title((*command == cmd("file.new")).then(|| "New Theme".to_owned()));
+    apply_state(&mut model, titled);
+    assert_eq!(label_of(&model).as_deref(), Some("New Theme"));
+    let moved = model.revision();
+    apply_state(&mut model, titled);
+    assert_eq!(model.revision(), moved, "the same title writes nothing");
+    apply_state(&mut model, |_| ItemState::default());
+    assert_eq!(label_of(&model), Some(first), "no title restores the model's label");
+}
+
+/// A frame's bool checked state sets a check item and leaves a mixed mark as the model gave it: the dash is the
+/// app's own statement, not something a plain checked state clears.
+#[trial]
+fn apply_state_sets_a_check_item_and_keeps_a_mixed_mark() {
+    let mut model = Tracked::new(MenuBar::new(vec![Menu::new(
+        "Edit",
+        vec![Item::new("edit.undo", "Undo").mixed().into(), Item::new("edit.redo", "Redo").check(false).into()],
+    )]));
+    let redo = cmd("edit.redo");
+    apply_state(&mut model, |command| ItemState::default().checked(Some(*command == redo)));
+    let kinds: Vec<ItemKind> = model.items().iter().map(|it| it.kind).collect();
+    assert_eq!(kinds, [ItemKind::Mixed, ItemKind::Check(true)], "the check item took the state and the mixed mark stayed dashed");
 }
 
 /// Menus whose build failed are not built again before their retry is due, are built once when it

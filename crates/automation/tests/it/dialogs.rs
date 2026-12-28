@@ -6,9 +6,9 @@ use craft_automation::control::{ControlChannel, ControlRequest, ControlResponse}
 use craft_automation::dialogs::{MAX_DIALOG_FIELDS, closing_over, dialog_id, dialog_method, dialog_reply, inspect, open_ids};
 use craft_ui::contract::{Bind, SaveKey};
 use craft_ui::dialog::{DialogHost, DialogId, DialogResult, DialogStack, HeldOk, PromptChoice, PromptKind, StackDialog, StandardPrompt};
-use craft_ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind};
+use craft_ui::patterns::form_dialogs::{BugReportDialog, DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind};
 use craft_ui::runtime::env::{Label, Word};
-use craft_ui::testing::trial;
+use craft_ui::testing::{Frames, trial};
 use egui::{Context, Ui};
 use serde_json::{Value, json};
 
@@ -370,6 +370,143 @@ fn a_dialog_under_an_accepted_child_is_not_answered_before_the_child_closes() {
     assert!(!closing_over(&host, parent), "nothing closing is over the parent once the child closed");
     assert_eq!(call(&mut host, &ctx, "ui.dialog.cancel", json!({"dialog": "top"})), Ok(Value::Null), "the parent answers once the child closed");
     assert!(host.stack().is_empty());
+}
+
+/// An accepted child hidden behind an earlier dialog of its id is still over its parent: a confirm or cancel of the
+/// parent is refused, so the child keeps the answer the app accepted, while the earlier dialog of the id stays open
+/// to automation. The host's next pass closes the child with that answer, and the parent then answers.
+#[trial]
+fn a_parent_is_not_answered_over_an_accepted_child_hidden_by_a_dialog_of_its_id() {
+    let mut frames = Frames::new();
+    let ctx = frames.ctx.clone();
+    let mut host = DialogHost::new();
+    let blur = HostedParamDialog::new(&ctx, "blur", DialogFields::new(), |fields| {
+        ParamDialog::new("blur", "Blur", Param::parse_list(r#"{"radius":0.1..1000=1}"#)).values(Bind::bound(fields))
+    })
+    .held_ok();
+    let shared = host.open(OtherDialog(blur.id()));
+    let parent = host.open(StandardPrompt::new(PromptKind::TrashMask));
+    let child = host.open_child(blur, parent);
+    assert_eq!(child, shared, "the child shares the earlier dialog's id");
+    host.confirm::<HostedParamDialog>(&ctx);
+    assert_eq!(host.get::<HostedParamDialog>().and_then(StackDialog::held_state), Some(HeldOk::Waiting), "OK filed the hidden child's answer");
+    let hidden = host.get_mut::<HostedParamDialog>().expect("the hidden child is open");
+    assert!(hidden.take_ok().is_some());
+    hidden.answer_ok(Ok(()));
+
+    assert_eq!(open_ids(&host), [shared, parent], "the earlier dialog of the id stays open to automation");
+    assert!(closing_over(&host, parent), "the accepted child is over its parent");
+    assert!(!closing_over(&host, shared), "the earlier dialog of the id is not under the child");
+    for method in ["ui.dialog.cancel", "ui.dialog.confirm"] {
+        let refused = call(&mut host, &ctx, method, json!({"dialog": parent.value()}));
+        assert!(refused.as_ref().is_err_and(|e| e.contains("accepted answer")), "{method}: {refused:?}");
+    }
+    assert_eq!(host.get::<HostedParamDialog>().and_then(StackDialog::held_state), Some(HeldOk::Accepted), "the child keeps its answer");
+
+    frames.frame(Vec::new(), |ui| host.run(ui));
+    assert!(matches!(host.take_keyed::<HostedParamDialog>(), Some((DialogResult::Ok(_), _))), "the pass closes the child with its answer");
+    assert!(!closing_over(&host, parent), "nothing closing is over the parent once the child closed");
+    assert_eq!(call(&mut host, &ctx, "ui.dialog.cancel", json!({"dialog": parent.value()})), Ok(Value::Null), "the parent answers");
+    assert_eq!(open_ids(&host), [shared], "the earlier dialog of the id stays open");
+}
+
+/// When a parent and its child hidden behind an earlier dialog of the child's id were both accepted, the host's next
+/// pass closes the parent with its answer and the child with Cancel, as it does for a child that is shown.
+#[trial]
+fn an_accepted_hidden_child_of_an_accepted_parent_closes_with_cancel() {
+    let mut frames = Frames::new();
+    let ctx = frames.ctx.clone();
+    let mut host = DialogHost::new();
+    let param = |key: &'static str| {
+        HostedParamDialog::new(&ctx, key, DialogFields::new(), move |fields| {
+            ParamDialog::new(key, "Blur", Param::parse_list(r#"{"radius":0.1..1000=1}"#)).values(Bind::bound(fields))
+        })
+        .held_ok()
+    };
+    let blur = param("blur");
+    let shared = host.open(OtherDialog(blur.id()));
+    let parent = host.open(param("outer").instance("outer"));
+    let child = host.open_child(blur, parent);
+    for opening in host.openings() {
+        let Some(dialog) = host.get_mut_by_open_serial::<HostedParamDialog>(opening.serial) else { continue };
+        assert_eq!(StackDialog::confirm(dialog, &ctx), None, "OK files the answer for the app");
+        assert!(dialog.take_ok().is_some());
+        dialog.answer_ok(Ok(()));
+    }
+    let accepted = host.openings().into_iter().filter(|opening| opening.held == Some(HeldOk::Accepted)).count();
+    assert_eq!(accepted, 2, "the parent and the hidden child are accepted");
+
+    frames.frame(Vec::new(), |ui| host.run(ui));
+    assert!(matches!(host.take_by_id::<HostedParamDialog>(child), Some(DialogResult::Cancel)), "the child closes with its parent");
+    assert!(matches!(host.take_by_id::<HostedParamDialog>(parent), Some(DialogResult::Ok(_))), "the parent closes with its answer");
+    assert_eq!(open_ids(&host), [shared], "the earlier dialog of the child's id stays open");
+}
+
+/// A dialog whose held OK the app accepted, which finishes only when shown.
+struct ShowOnlyAccepted(DialogId);
+
+impl StackDialog for ShowOnlyAccepted {
+    type Result = ();
+
+    fn id(&self) -> DialogId {
+        self.0
+    }
+
+    fn show(&mut self, _: &mut Ui, _: &DialogStack) -> Option<DialogResult<()>> {
+        Some(DialogResult::Ok(()))
+    }
+
+    fn held_state(&self) -> Option<HeldOk> {
+        Some(HeldOk::Accepted)
+    }
+}
+
+/// An accepted child hidden behind its parent's id that finishes only when shown does not block the parent: the next
+/// pass cannot close it, so a confirm or cancel of the parent goes ahead and closes the child with Cancel.
+#[trial]
+fn a_parent_can_be_answered_when_its_hidden_accepted_child_needs_show() {
+    for method in ["ui.dialog.cancel", "ui.dialog.confirm"] {
+        let mut frames = Frames::new();
+        let ctx = frames.ctx.clone();
+        let mut host = DialogHost::new();
+        let parent = host.open(StandardPrompt::new(PromptKind::TrashMask));
+        host.open_child(ShowOnlyAccepted(parent), parent);
+
+        frames.frame(Vec::new(), |ui| host.run(ui));
+
+        assert!(host.is_open::<ShowOnlyAccepted>(), "the hidden child stays open");
+        assert_eq!(open_ids(&host), [parent], "automation lists the parent");
+        assert_eq!(inspect(&host)[0]["id"], json!(parent.value().to_string()));
+        assert!(!closing_over(&host, parent), "the hidden child cannot finish its answer on the next pass");
+        assert_eq!(call(&mut host, &ctx, method, json!({"dialog": parent.value()})), Ok(Value::Null), "{method} answers the parent");
+        assert_eq!(host.take::<ShowOnlyAccepted>(), Some(DialogResult::Cancel), "the child closes with its parent");
+    }
+}
+
+/// A bug report the app accepted while an earlier dialog of its id hides it closes with its answer at the next pass,
+/// beside a hidden accepted dialog that cannot finish without being shown, and its parent then answers.
+#[trial]
+fn an_accepted_hidden_bug_report_closes_when_an_earlier_opening_cannot_finish() {
+    let mut frames = Frames::new();
+    let ctx = frames.ctx.clone();
+    let mut host = DialogHost::new();
+    let mut report = BugReportDialog::new();
+    let shared = host.open(OtherDialog(report.id()));
+    host.open(ShowOnlyAccepted(shared));
+    let parent = host.open(StandardPrompt::new(PromptKind::TrashMask));
+    report.set_json_field(&ctx, "description", json!("The preview freezes")).expect("a valid description");
+    assert_eq!(host.open_child(report, parent), shared, "the earlier opening hides the report");
+    host.confirm::<BugReportDialog>(&ctx);
+    let report = host.get_mut::<BugReportDialog>().expect("the report waits for delivery");
+    assert!(report.take_submission().is_some());
+    report.answer_submission(&ctx, true);
+    assert!(closing_over(&host, parent), "the accepted report blocks its parent until it closes");
+
+    frames.frame(Vec::new(), |ui| host.run(ui));
+
+    assert_eq!(host.take::<BugReportDialog>(), Some(DialogResult::Ok(())), "the host finishes the accepted report");
+    assert!(host.is_open::<ShowOnlyAccepted>(), "the opening that can only finish in show stays open");
+    assert_eq!(call(&mut host, &ctx, "ui.dialog.cancel", json!({"dialog": parent.value()})), Ok(Value::Null), "the parent can now close");
 }
 
 /// A `fields` list sets every field or none: a refused field in the middle leaves the dialog as it was and gives that

@@ -7,7 +7,7 @@ pub(crate) mod on_demand;
 pub(crate) mod script;
 pub(crate) mod system;
 
-pub use defaults::{deflated_default_definitions, emoji_icon_font, noto_emoji};
+pub use defaults::{deflated_default_definitions, deflated_egui_definitions, emoji_icon_font, noto_emoji};
 pub use document::{FaceBytes, FaceState, MAX_DOCUMENT_FACE_BYTES};
 pub use faces::{FaceList, RegularWeight, set_weight};
 pub use on_demand::{FontCandidates, MAX_SCRIPT_READS, NoCandidates, OnDemandFonts, SystemCandidates, han_for_locale, on_demand_registered};
@@ -16,16 +16,17 @@ pub use system::ui_face::{SYSTEM_UI_OPTICAL_SIZE, SYSTEM_UI_REGULAR, SYSTEM_UI_S
 
 mod coverage;
 mod language;
+mod packed;
 mod served;
 mod stack;
 
 pub use coverage::{Missing, Sample, assert_covers, assert_covers_with_system, missing_glyphs};
-pub use craft_fonts_build::{EmbeddedFace, ServedFace};
+pub use craft_fonts_build::{EmbeddedFace, PackedFace, PackedFont, ServedFace};
 pub use language::{I18nScripts, LanguageScripts};
 pub use served::loader::{FetchDone, FetchWake, FontFetcher};
 pub use served::loading;
 pub use stack::{CjkRows, Emoji, Family, SEMIBOLD, Stack, SystemFonts, TAB_TITLE, UiFonts};
-pub(crate) use stack::{StackFacts, stack_facts};
+pub(crate) use stack::{StackFacts, refresh_system_rows, stack_facts};
 
 use crate::runtime::egui::fonts as egui_fonts;
 use crate::runtime::frame;

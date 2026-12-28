@@ -18,6 +18,7 @@ craft-develop = { git = "https://github.com/storytold/craft-libs", rev = "<commi
 | `crystal` | `crates/pipeline` | Process V7+ crystal-layer film grain (`CrystalGrain`, `CrystalLook`, `CrystalTile`). |
 | `curve` | `crates/pipeline` | The parametric tone curve and its regions. |
 | `finish` | `crates/pipeline` | Pure-Rust finishing helpers: sharpening masks/limits, vignette parameters, value grain, gamut mapping, and curve saturation refinement. |
+| `image_tone` | new here | Exposure, Contrast, Highlights, Shadows, Whites and Blacks on rendered (display-referred sRGB) pixels, for an adjustment layer: the image is measured once on a small copy (`ImageCopy`), and the resolved controls (`ImageTone`) then change any part of it on its own. Built from measured levels ([photocraft#12228](https://github.com/storytold/photocraft/pull/12228)). |
 | `light_v3` / `light_v3_params` | `crates/pipeline` | Process V4+ calibrated Contrast and Blacks operators (`LightOps`, `PreviewOps`, `Operator`, `Fit`, `Mode`). |
 | `local` | `crates/pipeline` | White balance (`wb_matrix_for`, `checked_wb`, `effective_wb`, `legacy_white`), guided filters, median/detail-free base, noise reduction (`denoise`, `apply_nr`), and spatial plane sigmas. |
 | `local_tone` | `crates/pipeline` | DNG `ProfileGainTableMap` camera local tone mapping (`LocalTone`, `apply`). |
@@ -25,15 +26,16 @@ craft-develop = { git = "https://github.com/storytold/craft-libs", rev = "<commi
 | `nrc_joint` | `crates/pipeline` | Process V6+ joint-guided linear colour noise reduction (`JointNoise`, `denoise`). |
 | `profiles` | `crates/pipeline` | Base rendering profiles (`effective`). |
 | `raster` | `crates/raster` | `Image<T>` (`Rgb32f`, `Rgba8`, `Plane`), separable blur, resampling, point sampling, morphology, and `Histogram`. |
-| `sensor` | `crates/raw` | Sensor normalization, DNG opcodes (`OpcodeList1/2/3`), Bayer (AHD/PPG/Bilinear) & X-Trans demosaicing, highlight reconstruction, DNG colour matrices (`color`), `ProfileGainTableMap` evaluation (`gaintable`), and binned preview development. |
+| `sensor` | `crates/raw` | Sensor normalization, DNG opcodes (`OpcodeList1/2/3`), Bayer (AHD/PPG/Malvar/Bilinear) & X-Trans demosaicing, highlight reconstruction, DNG colour matrices (`color`), `ProfileGainTableMap` evaluation (`gaintable`), binned preview development, and one-pass Bayer development for playback (`develop_single_pass`). |
 | `tone` | `crates/pipeline` | Global tone mapping (`ToneMap` and `CameraTone`) from scene luminance to display-linear luminance, SDR and HDR. |
 | `inpaint` | `crates/inpaint` | Content-aware hole filling for spot removal: `complete` (multi-scale patch completion with PatchMatch) and `membrane_fill` (a smooth harmonic fill, its seed and fallback). Interleaved `f32` buffers of any channel count, a fixed-seed RNG, the same result on any number of threads. |
 
 ## Parity with LightCraft
 
-Each module comes with a test that its output is LightCraft's at the base commit, compared with
+Each module except `image_tone` comes with a test that its output is LightCraft's at the base commit, compared with
 [`craft-render-parity`](../render-parity/README.md) at `Tolerance::BASELINE`. The expected pictures in
-`tests/fixtures/` were written by LightCraft's own crate at that commit, on the scene the test builds.
+`tests/fixtures/` were written by LightCraft's own crate at that commit, on the scene the test builds. `image_tone` is
+new here: its tests compare against measured levels, not LightCraft's output.
 
 Differences from LightCraft (ordinary-range output is covered by the baseline fixtures):
 

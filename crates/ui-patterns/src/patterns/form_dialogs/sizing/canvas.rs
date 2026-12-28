@@ -8,6 +8,7 @@ use crate::display::Text;
 use crate::form::Field;
 use crate::pickers::{Anchor9, ReferencePoint, Select};
 use crate::runtime::env::{ColumnSize, Label, UnitKind};
+use crate::runtime::focus::Initial;
 use crate::sections::Section;
 use craft_behavior::PixelSize;
 use craft_theme::variant::Tone;
@@ -186,7 +187,7 @@ impl<'a> CanvasSize<'a> {
             title,
             open,
             values,
-            held,
+            (held, Initial::FirstField),
             |ui, state| {
                 let size = state.size.original();
                 let has_background = state.has_background;
@@ -346,6 +347,10 @@ impl StackDialog for HostedCanvasSize {
         Some(self.values.result())
     }
 
+    fn confirms_accepted(&self) -> bool {
+        true
+    }
+
     fn held_state(&self) -> Option<HeldOk> {
         self.held.state()
     }
@@ -382,6 +387,20 @@ impl StackDialog for HostedCanvasSize {
                 values.extension = extension;
             }
             _ => return Err(FieldRefusal::Unknown.message(field)),
+        }
+        Ok(())
+    }
+
+    /// Sets the fields in turn, each over the values the ones before it left. A refusal puts back the values as they
+    /// were before the first: a side goes in by the unit and the Relative box of its row, so the listed sides cannot be
+    /// set back while those of the list still stand.
+    fn set_json_fields(&mut self, ctx: &egui::Context, fields: &[(String, serde_json::Value)]) -> Result<(), String> {
+        let before = self.values.clone();
+        for (field, value) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, field, value.clone()) {
+                self.values = before;
+                return Err(refusal);
+            }
         }
         Ok(())
     }

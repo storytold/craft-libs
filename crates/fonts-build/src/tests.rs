@@ -47,6 +47,37 @@ fn run(embed: Embed, dir: Option<&Path>, required: Option<&str>) -> Run {
 }
 
 #[test]
+fn collecting_write_preserves_cargo_lines_and_writes_the_table() {
+    let scratch = Scratch::new("collecting");
+    let out = scratch.0.join("fonts.rs");
+    let mut cargo = vec!["caller line".to_owned()];
+    let faces = Embed::new().dir(fixture()).required(true).scripts(&["Jpan"]).write_collecting(&out, &mut cargo).unwrap();
+    assert!(!faces.is_empty());
+    assert_eq!(cargo[0], "caller line");
+    assert_eq!(cargo[1], "cargo::rerun-if-env-changed=CRAFT_FONTS_DIR");
+    assert_eq!(cargo[2], "cargo::rerun-if-env-changed=CRAFT_FONTS_REQUIRED");
+    assert!(cargo.iter().any(|line| line.starts_with("cargo::rerun-if-changed=") && line.ends_with("SansJP-Regular.ttf")));
+    assert!(std::fs::read_to_string(&out).unwrap().contains("SansJP-Regular.ttf"));
+}
+
+#[test]
+fn collecting_write_keeps_warnings_and_instructions_on_failures() {
+    let scratch = Scratch::new("collecting-errors");
+    let missing = scratch.0.join("missing-checkout");
+    let out = scratch.0.join("fonts.rs");
+    let mut cargo = Vec::new();
+    let faces = Embed::new().dir(&missing).required(false).write_collecting(&out, &mut cargo).unwrap();
+    assert!(faces.is_empty());
+    assert!(cargo.iter().any(|line| line.starts_with("cargo::warning=building without craft-fonts:")));
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), "&[]\n");
+    let mut required_lines = Vec::new();
+    assert!(Embed::new().dir(&missing).required(true).write_collecting(&out, &mut required_lines).is_err());
+    assert_eq!(required_lines[0], "cargo::rerun-if-env-changed=CRAFT_FONTS_DIR");
+    assert_eq!(required_lines[1], "cargo::rerun-if-env-changed=CRAFT_FONTS_REQUIRED");
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), "&[]\n");
+}
+
+#[test]
 fn embedded_face_new_starts_at_index_zero() {
     const SCRIPTS: &[&str] = &["Jpan", "Latn"];
     const FACE: EmbeddedFace = EmbeddedFace::new("Sans JP", "Bold", SCRIPTS, b"font");
@@ -192,6 +223,158 @@ fn checkout(scratch: &Scratch, faces: &[(&str, &str, &str, Vec<u8>)]) -> PathBuf
     }
     std::fs::write(dir.join("fonts/manifest.txt"), manifest).unwrap();
     dir
+}
+
+/// A rebuild leaves the packed files as they are, so the crate that includes them is not compiled again; a damaged
+/// one is written again.
+#[cfg(feature = "packed")]
+#[test]
+fn packed_files_are_written_only_when_they_are_wrong() {
+    let scratch = Scratch::new("packed-files");
+    let font = tiny_font(&[(0x41, 0x5A, None)], &[]);
+    let (file, out) = (scratch.0.join("font.ttf"), scratch.0.join("packed"));
+    std::fs::write(&file, &font).unwrap();
+    let source = crate::pack_file(&file, &out).unwrap();
+    let packed = |extension: &str| {
+        let mut files = std::fs::read_dir(&out).unwrap().map(|entry| entry.unwrap().path());
+        files.find(|path| path.extension().is_some_and(|e| e == extension)).unwrap()
+    };
+    let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    let set_old = |path: &Path| std::fs::File::options().write(true).open(path).unwrap().set_modified(old).unwrap();
+    let modified = |path: &Path| std::fs::metadata(path).unwrap().modified().unwrap();
+    let (metadata, deflated) = (packed("metadata"), packed("deflate"));
+    let whole = std::fs::read(&metadata).unwrap();
+    set_old(&metadata);
+    set_old(&deflated);
+    assert_eq!(crate::pack_file(&file, &out).unwrap(), source);
+    assert_eq!((modified(&metadata), modified(&deflated)), (old, old));
+    std::fs::write(&metadata, b"damaged").unwrap();
+    crate::pack_file(&file, &out).unwrap();
+    assert_eq!(std::fs::read(&metadata).unwrap(), whole);
+
+    // The source names the files by absolute paths, whatever the path given.
+    #[cfg(unix)]
+    {
+        let up: PathBuf = std::env::current_dir().unwrap().ancestors().skip(1).map(|_| "..").collect();
+        let relative = up.join(out.strip_prefix("/").unwrap());
+        let source = crate::pack_file(&file, relative).unwrap();
+        let included: Vec<&str> = source.split('"').skip(1).step_by(2).collect();
+        assert_eq!(included.len(), 2, "{source}");
+        assert!(included.iter().all(|path| Path::new(path).is_absolute()), "{source}");
+    }
+
+    let missing = crate::pack_file(scratch.0.join("missing.ttf"), &out);
+    assert!(matches!(missing, Err(Error::Read { .. })), "{missing:?}");
+    let blocked = crate::pack_file(&file, &file);
+    assert!(matches!(blocked, Err(Error::Write { .. })), "{blocked:?}");
+    // Cargo reads the path to watch as text.
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt as _;
+        let unnamed = crate::pack_file(scratch.0.join(std::ffi::OsStr::from_bytes(b"font-\xff.ttf")), &out);
+        assert!(matches!(unnamed, Err(Error::NonUtf8Path { .. })), "{unnamed:?}");
+    }
+}
+
+/// An optional build goes on without a checkout, and stops when the packed files can't be written.
+#[cfg(feature = "packed")]
+#[test]
+fn packed_files_that_cannot_be_written_are_an_error() {
+    let scratch = Scratch::new("packed-blocked");
+    let checkout = checkout(&scratch, &[("Tiny", "Latn", "", tiny_font(&[(0x41, 0x5A, None)], &[]))]);
+    let out = scratch.0.join("fonts.rs");
+    std::fs::write(scratch.0.join("fonts.rs.packed"), b"a file where the directory goes").unwrap();
+    let blocked = Embed::new().dir(checkout).required(false).pack().write_collecting(&out, &mut Vec::new());
+    assert!(matches!(blocked, Err(Error::Write { .. })), "{blocked:?}");
+    let table = std::fs::read_to_string(&out).unwrap();
+    assert!(table.contains("&[]") && !table.contains("PackedFace"), "{table}");
+}
+
+/// The faces of one collection share a packed file, and `serve` writes a served table even with `pack`.
+#[cfg(feature = "packed")]
+#[test]
+fn a_packed_table_lists_the_selected_faces() {
+    let packed = run(Embed::new().dir(fixture()).scripts(&["Hant"]).pack(), None, Some("1"));
+    let names = packed.result.unwrap();
+    assert_eq!(packed.table.matches("PackedFace::new(").count(), names.len(), "{}", packed.table);
+    let files: std::collections::BTreeSet<&str> = packed.table.split('"').filter(|text| text.ends_with(".metadata")).collect();
+    assert!(names.len() > 1 && files.len() == 1, "{files:?}");
+    assert!(packed.table.contains(".with_index(2).with_role(None)"), "{}", packed.table);
+
+    let scratch = Scratch::new("packed-served");
+    let served = checkout(&scratch, &[("Tiny", "Latn", "", tiny_font(&[(0x41, 0x5A, None)], &[]))]);
+    let served = run(Embed::new().pack().serve(scratch.0.join("served"), "fonts/"), Some(&served), None);
+    assert!(served.table.contains("ServedFace {") && !served.table.contains("Packed"), "{}", served.table);
+}
+
+#[cfg(feature = "subset")]
+#[test]
+fn a_verified_cut_skips_the_subsetter_and_rebuilds_stale_output() {
+    let scratch = Scratch::new("subset-cache-hit");
+    let out = scratch.0.join("font.ttf");
+    let calls = std::cell::Cell::new(0);
+    let cut = || {
+        calls.set(calls.get() + 1);
+        Ok(b"cut font".to_vec())
+    };
+    let run = |key| crate::embed::write_cut(&out, key, cut).unwrap();
+    let digest = run(Some("first"));
+    assert_eq!(run(Some("first")), digest);
+    assert_eq!(calls.get(), 1, "the second call should reuse the cut");
+
+    assert_eq!(run(Some("other")), digest);
+    assert_eq!(calls.get(), 2, "a different key should cut again");
+    std::fs::write(&out, b"bad font").unwrap();
+    assert_eq!(run(Some("other")), digest);
+    assert_eq!(calls.get(), 3, "the cached output's content changed");
+    std::fs::remove_file(out.with_added_extension("subset.sha256")).unwrap();
+    assert_eq!(run(Some("other")), digest);
+    assert_eq!(calls.get(), 4, "the cache record is missing");
+
+    assert_eq!(run(None), digest);
+    assert_eq!(calls.get(), 5, "a required build should cut again");
+}
+
+#[cfg(feature = "subset")]
+#[test]
+fn catalog_cuts_follow_the_source_and_keep_generated_tables_separate() {
+    let scratch = Scratch::new("subset-cache-inputs");
+    let font = include_bytes!("../tests/fixture/subset/Tiny-glyf.ttf");
+    let dir = checkout(&scratch, &[("Tiny", "Jpan", "ui", font.to_vec())]);
+    let out = scratch.0.join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    let catalog = scratch.0.join("catalog.txt");
+    let run = |table: &str, required| {
+        let env = Env { dir: Some(dir.clone().into()), required: None, out_dir: Some(out.clone().into()) };
+        let mut cargo = Vec::new();
+        Embed::new().required(required).subset_to([&catalog]).run(&env, Path::new(table), &mut cargo).unwrap();
+        let cut = out.join("craft-fonts-ui").join(table).join("0.ttf");
+        (std::fs::read(cut).unwrap(), std::fs::read_to_string(out.join(table)).unwrap())
+    };
+    std::fs::write(&catalog, "一").unwrap();
+    let (first, _) = run("first.rs", false);
+    let cached = out.join("craft-fonts-ui/first.rs/0.ttf");
+    let stamp = cached.with_added_extension("subset.sha256");
+    let record = std::fs::read_to_string(&stamp).unwrap();
+    let (key, _) = record.split_once('\t').unwrap();
+    // Substitute another valid font with a matching digest so a cache hit is distinguishable from a fresh cut.
+    std::fs::write(&cached, font).unwrap();
+    std::fs::write(&stamp, format!("{key}\t{}\n", crate::sha256::hex(font))).unwrap();
+    std::fs::write(&catalog, "一一").unwrap();
+    assert_eq!(run("first.rs", false).0, font, "equivalent catalogs should reuse the verified bytes");
+    assert_eq!(run("first.rs", true).0, first, "a required build should cut fresh even with a verified cache entry");
+
+    std::fs::write(&catalog, "一丁").unwrap();
+    let second = run("second.rs", false).0;
+    assert!(!Cmap::read(&first, 0).unwrap().covers('丁'));
+    assert!(Cmap::read(&second, 0).unwrap().covers('丁'));
+    assert_eq!(std::fs::read(out.join("craft-fonts-ui/first.rs/0.ttf")).unwrap(), first);
+    assert_eq!(run("first.rs", false).0, second, "new characters must invalidate the cut");
+
+    let changed = craft_font_subset::cut_face(font, 0, &[u32::from('一')].into_iter().collect()).unwrap();
+    std::fs::write(dir.join("fonts/0.ttf"), changed).unwrap();
+    let recut = run("first.rs", false).0;
+    assert!(!Cmap::read(&recut, 0).unwrap().covers('丁'), "changed font bytes must invalidate the cut even without a manifest digest");
 }
 
 fn warnings(r: &Run) -> Vec<String> {

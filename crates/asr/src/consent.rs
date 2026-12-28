@@ -189,6 +189,14 @@ mod tests {
     use super::*;
     use crate::manifest::{ModelFile, sha256_hex};
 
+    /// Apps save the fingerprint a user accepted. A different file list in [`crate::whisper_tiny`]
+    /// asks everyone who already has the model again, so a change here has to be on purpose.
+    #[test]
+    fn the_tiny_model_already_accepted_stays_accepted() {
+        let current = fingerprint(&crate::whisper_tiny());
+        assert_eq!(current.as_deref(), Ok("fc06432289886a107df551d09a6fe31cf4500855bffa8616013ce51758da01cc"));
+    }
+
     fn manifest() -> ModelManifest {
         ModelManifest {
             id: "test-model".into(),

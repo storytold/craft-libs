@@ -226,7 +226,7 @@ pub fn white_black_points(px: &[[f32; 4]], w: usize, h: usize, p: &CameraRaw, in
     }
     let enc = Encoding::of(inputs.encoding_gamma);
     let (g, k_con) = (gains(p), contrast(p));
-    Some(super::luminance_points(px, w, h, enc, |q| {
+    Some(super::luminance_points(px, w, h, enc, |_, _, q| {
         let q = g.map_or(q, |g| super::balance(q, g));
         k_con.map_or(q, |k| super::contrast(q, k))
     }))

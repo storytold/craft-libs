@@ -136,7 +136,7 @@ struct DirectoryLock {
 
 impl DirectoryLock {
     fn acquire(dir: &Path) -> Result<Self, DownloadError> {
-        let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(dir.join(LOCK))?;
+        let file = craft_atomic::open_lock_file(&dir.join(LOCK))?;
         match file.try_lock() {
             Ok(()) => Ok(DirectoryLock { file }),
             Err(std::fs::TryLockError::WouldBlock) => Err(DownloadError::Busy(dir.to_path_buf())),

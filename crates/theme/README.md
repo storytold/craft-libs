@@ -83,10 +83,10 @@ High contrast and `Distinct` have no preserved-pin exceptions.
 |---|---|
 | `format` | the `craft-design-theme` v1 file: `parse`, `write`, `to_file`; every error with its path |
 | `builtins()` | seventeen `craft.*` themes, embedded from `themes/*.json` |
-| `selection` | `Selection`, `SuiteChoice`, `AppChoice` (an app's own theme, mode and size over the suite's), `AppDefaults` (with the app's `AppSizes`), `resolve_selection`: what the user picked, filled in and resolved against what the OS reports |
+| `selection` | `Selection`, `SuiteChoice` (the suite's choice or an app's own; `with_app` lays an app's over the suite's), `AppDefaults` (with the app's `AppSizes`), `resolve_selection`: what the user picked, filled in and resolved against what the OS reports |
 | `ThemeId`, `AppId`, `APP_DEFAULT`, `SUITE_DEFAULT` | ids `[a-z0-9][a-z0-9._-]{1,63}`; `craft.` is reserved for built-ins |
 
-The `craft-theme check <file>... [--json]` binary parses and validates theme files and prints
+`themecraft-cli check <file>... [--json]` parses and validates theme files and prints
 contrast warnings for every appearance. It exits 1 if any file has an error.
 
 The selection types and the enums they hold implement `Serialize`/`Deserialize`:

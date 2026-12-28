@@ -4,12 +4,22 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['crates/window/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/window.yml']
+    paths: ['crates/window/**', 'vendor/kurbo/**', 'vendor/skrifa/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/window.yml']
   pull_request:
-    paths: ['crates/window/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/window.yml']
+    paths: ['crates/window/**', 'vendor/kurbo/**', 'vendor/skrifa/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/window.yml']
 
 permissions:
   contents: read
+
+env:
+  # A stalled git download is dropped and tried again (scripts/test-git-downloads.py).
+  CARGO_NET_GIT_FETCH_WITH_CLI: "false"
+  CARGO_NET_RETRY: "5"
+  GIT_HTTP_LOW_SPEED_LIMIT: "10000"
+  GIT_HTTP_LOW_SPEED_TIME: "60"
+  HTTP_TIMEOUT: "30"
+  # The same property test cases on every run (docs/development.md, "Property tests").
+  PROPTEST_RNG_SEED: "1592629887"
 
 concurrency:
   # One group per pull request and per branch: a newer push cancels the run it supersedes, on main
@@ -26,7 +36,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@v2.22.4
+        uses: step-security/harden-runner@v2.24.0
         with:
           egress-policy: audit
       - uses: actions/checkout@v7.0.1

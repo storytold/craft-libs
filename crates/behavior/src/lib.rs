@@ -4,6 +4,7 @@
 //! The crate depends on no egui crate: it uses `emath`, `kurbo` (geometry), `serde` (saved data) and the `accesskit`
 //! data crate only.
 #![warn(missing_docs)]
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 pub mod anchor;
 
@@ -53,6 +54,7 @@ pub mod scroll;
 pub mod selection;
 pub mod sense;
 pub mod sizing;
+pub mod spatial_layout;
 pub mod typing;
 pub mod value;
 pub mod value_drag;
@@ -87,7 +89,7 @@ pub use grid::{GridCursor, GridMeasure, resolve_columns};
 pub use hit::{HitLevel, HitPriority, HitShape, ResolveFor, Shape, Winner, resolve, resolve_mapped};
 pub use input::Input;
 pub use intent::{AccessRequest, EditCommand, Granularity, Intent, MoveMods, NavMove, TextPos};
-pub use item_layout::{FreeLayout, ItemLayout, LineIndex, SHEET_ZOOM, SheetLayout, SpanLayout, TileLayout};
+pub use item_layout::{FreeLayout, ItemLayout, LineIndex, SHEET_ZOOM, SheetLayout, SpanLayout, TileLayout, TileNav};
 pub use item_marquee::{MarqueeMode, MarqueeSelect};
 pub use item_source::{DisplayOrder, ItemSource, Keyed, Outline, SizeHint, keyed};
 pub use keys::{CopyKeys, DropOperation, KeyRole, ReorderKeys};
@@ -98,6 +100,7 @@ pub use monitor::{Monitor, MonitorKey};
 pub use motion::{MotionKind, MotionMode, Playback};
 pub use nav::{Arrows, Letters, NavOutline, NavShape, NavState, NavStep, Roving, TypeAhead, lead_step, wheel_step};
 pub use part::{PartKey, PartRef};
+pub use spatial_layout::SpatialLayout;
 
 pub use pixel_size::PixelSize;
 
@@ -120,7 +123,7 @@ pub use value::{
     Applied, CancelReason, EditEvent, EditEvents, EditPolicy, Gesture, GestureId, GestureNote, GesturePhase, Mixed, Preview, Validity, Value,
     same_in_f32, same_in_f32_at,
 };
-pub use value_drag::{DragModifier, DragModifiers, DragWarp, ValueDrag, wrap_value};
+pub use value_drag::{DragModifier, DragModifiers, DragSegments, ValueDrag, wrap_value};
 pub use wheel::{
     GESTURE_GAP, SidewaysWheel, Wheel, WheelEase, WheelFocus, WheelGesture, WheelNotch, WheelPhase, WheelRoom, WheelSource, WheelTaker, WheelUnit,
 };

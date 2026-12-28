@@ -1,9 +1,17 @@
-//! The stroke trail's coverage mask: capsule stamps, restamps over a kept base, and thin strokes on a large document.
+//! The stroke trail's coverage mask: capsule stamps, restamps over a kept base, and thin strokes on a large
+//! document; and the colour its quad carries, the tone's themed one or the host's own.
 
-use craft_behavior::kurbo::{Point, Rect};
-use craft_ui::canvas_controls::brush::CoverageMask;
+use craft_behavior::CanvasView;
+use craft_behavior::kurbo::{Point, Rect, Size};
+use craft_ui::canvas::Canvas;
+use craft_ui::canvas_controls::brush::{CoverageMask, StrokeTrail, TrailTone};
+use craft_ui::contract::{Show as _, ShowContainer as _};
 use craft_ui::primitives::Serials;
-use craft_ui::testing::trial;
+use craft_ui::style::DataColor;
+use craft_ui::testing::{Fixture, trial};
+use egui::{Color32, Shape};
+use std::cell::RefCell;
+use std::rc::Rc;
 
 fn mask() -> CoverageMask {
     CoverageMask::new(&mut Serials::default(), Rect::new(0.0, 0.0, 100.0, 100.0), 100)
@@ -53,6 +61,110 @@ fn a_thin_stamp_on_a_large_document_still_shows() {
     assert_eq!(mask.coverage_at(Point::new(5100.0, 5025.0)), 0, "nothing past the restamped rect");
 }
 
+/// A mask over the whole 100 by 100 document, covered everywhere.
+fn covered() -> CoverageMask {
+    let mut mask = mask();
+    mask.restamp(Rect::new(0.0, 0.0, 100.0, 100.0), |_| 1.0);
+    mask
+}
+
+/// One frame of a `tone` trail over the covered mask, with the host's `color` and `share` when it sets them.
+fn trail_frame(tone: TrailTone, color: Option<DataColor>, share: Option<f32>) -> Vec<Shape> {
+    let mask = Rc::new(RefCell::new(covered()));
+    let mut fixture = Fixture::new(move |ui| {
+        let view = CanvasView::new(ui.available_rect_before_wrap(), Point::new(50.0, 50.0), 1.0);
+        let _ = Canvas::new("Document").document(Size::new(100.0, 100.0)).view(view).show(ui, |ui, body| {
+            let mut mask = mask.borrow_mut();
+            let mut trail = StrokeTrail::new("Trail", &mut mask).tone(tone);
+            if let Some(color) = color {
+                trail = trail.color(color);
+            }
+            if let Some(share) = share {
+                trail = trail.share(share);
+            }
+            let _ = trail.show_at(ui, body.rect);
+        });
+    });
+    fixture.settle();
+    fixture.frame_shapes()
+}
+
+/// The colour the trail's quad carries.
+fn trail_ink(tone: TrailTone, color: Option<DataColor>, share: Option<f32>) -> Color32 {
+    let quads: Vec<Color32> = trail_frame(tone, color, share)
+        .into_iter()
+        .filter_map(|shape| match shape {
+            Shape::Mesh(mesh) if mesh.vertices.len() == 4 => Some(mesh.vertices[0].color),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(quads.len(), 1, "the trail paints exactly one quad");
+    quads[0]
+}
+
+/// Whether `a` and `b` are the same colour within one level per channel.
+fn same(a: Color32, b: Color32) -> bool {
+    let (x, y) = (a.to_array(), b.to_array());
+    x.iter().zip(y.iter()).all(|(p, q)| (i32::from(*p) - i32::from(*q)).abs() <= 1)
+}
+
+#[trial]
+fn a_trail_with_no_host_tint_keeps_its_tone_and_that_tones_share() {
+    // Without a share the trail shows its tone's own share of the same themed colour.
+    let tone = trail_ink(TrailTone::Danger, None, None);
+    let solid = trail_ink(TrailTone::Danger, None, Some(1.0));
+    assert!(same(tone, solid.gamma_multiply(TrailTone::Danger.share())), "the tone keeps its own share: {tone:?} against {solid:?}");
+    assert_ne!(trail_ink(TrailTone::Light, None, None), trail_ink(TrailTone::Shade, None, None), "each tone shows its own themed colour");
+    assert_ne!(trail_ink(TrailTone::Shade, None, None), trail_ink(TrailTone::Danger, None, None), "…and not one shared with another tone");
+}
+
+#[trial]
+fn a_host_tint_replaces_the_tone_colour_and_the_share_it_paints() {
+    let chosen = Color32::from_rgb(0x20, 0x80, 0x60);
+    let full = trail_ink(TrailTone::Danger, Some(DataColor::new(chosen)), Some(1.0));
+    assert!(same(full, chosen), "a share of 1 shows the host's colour unchanged: {full:?}");
+    let faded = trail_ink(TrailTone::Danger, Some(DataColor::new(chosen)), Some(0.5));
+    assert!(same(faded, chosen.gamma_multiply(0.5)), "the share fades the host's colour: {faded:?}");
+    assert_ne!(faded, full, "the same colour at another share paints differently");
+    // A colour with no share falls back to the tone's own share.
+    assert!(
+        same(trail_ink(TrailTone::Danger, Some(DataColor::new(chosen)), None), chosen.gamma_multiply(TrailTone::Danger.share())),
+        "a colour with no share keeps the tone's share"
+    );
+    // A share with no colour still colours the footprint with the tone's themed colour.
+    assert_ne!(
+        trail_ink(TrailTone::Danger, None, Some(1.0)),
+        trail_ink(TrailTone::Light, None, Some(1.0)),
+        "only the share set: the tone's colour still paints"
+    );
+}
+
+#[trial]
+fn a_share_that_is_not_a_number_fails_closed_to_the_tones_share() {
+    let chosen = Color32::from_rgb(0x20, 0x80, 0x60);
+    for share in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        // With the tone's colour: a non-finite share paints exactly like the tone's own share.
+        assert_eq!(
+            trail_ink(TrailTone::Danger, None, Some(share)),
+            trail_ink(TrailTone::Danger, None, None),
+            "a share of {share} fails closed to the tone default"
+        );
+        // With a host colour: the colour stays, only the share falls back to the tone's.
+        assert_eq!(
+            trail_ink(TrailTone::Danger, Some(DataColor::new(chosen)), Some(share)),
+            trail_ink(TrailTone::Danger, Some(DataColor::new(chosen)), None),
+            "a share of {share} keeps the host colour at the tone's share"
+        );
+    }
+}
+
+#[trial]
+fn the_share_clamps_at_both_ends_of_its_range() {
+    assert_eq!(trail_ink(TrailTone::Danger, None, Some(0.0)), Color32::TRANSPARENT, "a share of 0 shows no footprint");
+    assert_eq!(trail_ink(TrailTone::Danger, None, Some(-0.25)), trail_ink(TrailTone::Danger, None, Some(0.0)), "a share below 0 acts as 0");
+    assert_eq!(trail_ink(TrailTone::Danger, None, Some(1.5)), trail_ink(TrailTone::Danger, None, Some(1.0)), "a share above 1 acts as full");
+}
+
 /// A small brush tip's window image (photocraft#13602): the tip's ring at the hotspot, a fully clear gap of
 /// `SMALL_TIP_GAP` points, then opaque crosshair arms on all four axes, at every display scale.
 #[trial]
@@ -91,11 +203,13 @@ fn a_small_tips_image_leaves_a_clear_gap_between_the_tip_and_its_arms() {
             assert!(at(extent) > 0, "scale {scale} ({dx}, {dy}): the ring is drawn");
             // Clear of the ring's and the arm's halo by two points on each side.
             let mut p = extent + 2.0;
+            #[expect(clippy::while_float, reason = "the gap is a few points wide")]
             while p <= extent + gap - 2.0 {
                 assert_eq!(at(p), 0, "scale {scale} ({dx}, {dy}): the gap is clear at {p} points");
                 p += 0.25;
             }
             let mut p = extent + gap + 1.0;
+            #[expect(clippy::while_float, reason = "the arm is a few points long")]
             while p <= extent + gap + arm - 1.0 {
                 assert_eq!(at(p), 255, "scale {scale} ({dx}, {dy}): the arm is opaque at {p} points");
                 p += 0.25;
@@ -194,6 +308,63 @@ pub(crate) mod small_tip_rules {
             other => panic!("a 4-point soft tip keeps its circle, not {other:?}"),
         }
         small_tip(&paint(BrushCursor::new(&soft), &normal(), &view(2.0), false, None));
+    }
+
+    /// photocraft#25432: a soft round tip shows inside the arms up to and at 3 points across (its diameter under Normal
+    /// Brush Tip, its full reach under Full Size), at any zoom; a hard one at 3 points keeps its outline.
+    #[trial]
+    fn a_soft_round_tip_at_the_limit_shows_inside_the_arms_and_a_hard_one_keeps_its_outline() {
+        let full_size = BrushCursorOptions::new(PaintingCursor::FullSizeBrushTip);
+        // The rings of a soft tip: Normal inside the diameter, Full Size half as wide again.
+        let soft = |diameter: f64| BrushTip::new(diameter, BrushTipOutline::round(diameter * 0.34, diameter * 0.75));
+        for (options, diameter, zoom, small) in [
+            (normal(), 3.0, 1.0, true),
+            (normal(), 1.5, 2.0, true),
+            (normal(), 9.0, 1.0 / 3.0, true),
+            (normal(), 3.2, 1.0, false),
+            (normal(), 3.0, 2.0, false),
+            (full_size, 2.0, 1.0, true),
+            (full_size, 6.0, 1.0 / 3.0, true),
+            (full_size, 3.0, 1.0, false),
+            (full_size, 2.0, 2.0, false),
+        ] {
+            let cursor = paint(BrushCursor::new(&soft(diameter)), &options, &view(zoom), false, None);
+            let as_expected = if small { matches!(cursor, PaintedCursor::SmallTip { .. }) } else { matches!(cursor, PaintedCursor::Circle { .. }) };
+            assert!(as_expected, "{:?}, {diameter} at {zoom}: small {small}, got {cursor:?}", options.painting);
+        }
+        let hard = BrushTip::new(3.0, BrushTipOutline::round(1.47, 1.5));
+        for options in [normal(), full_size] {
+            let cursor = paint(BrushCursor::new(&hard), &options, &view(1.0), false, None);
+            assert!(matches!(cursor, PaintedCursor::Circle { .. }), "{:?}, hard: {cursor:?}", options.painting);
+        }
+    }
+
+    /// photocraft#28576: under Normal Brush Tip a plain round brush shows inside the arms while its diameter is under 5
+    /// points on screen, hard or soft, at any zoom. Full Size Brush Tip and shaped tips keep their limit.
+    #[trial]
+    fn a_round_brush_shows_inside_the_arms_under_five_points_with_normal_brush_tip_only() {
+        let hard = |diameter: f64| BrushTip::new(diameter, BrushTipOutline::round(diameter * 0.49, diameter / 2.0));
+        let soft = |diameter: f64| BrushTip::new(diameter, BrushTipOutline::round(diameter * 0.34, diameter * 0.75));
+        let is_small = |tip: &BrushTip, options: &BrushCursorOptions, zoom: f64| {
+            matches!(paint(BrushCursor::new(tip).round_brush(true), options, &view(zoom), false, None), PaintedCursor::SmallTip { .. })
+        };
+        for (diameter, zoom, small) in [
+            (3.0, 1.0, true),
+            (4.0, 1.0, true),
+            (5.0, 1.0, false),
+            (8.0, 0.5, true),
+            (10.0, 0.5, false),
+            (15.0, 1.0 / 3.0, false),
+            (1.0, 3.0, true),
+            (2.0, 3.0, false),
+        ] {
+            assert_eq!(is_small(&hard(diameter), &normal(), zoom), small, "hard, {diameter} at {zoom}");
+            assert_eq!(is_small(&soft(diameter), &normal(), zoom), small, "soft, {diameter} at {zoom}");
+        }
+        let full_size = BrushCursorOptions::new(PaintingCursor::FullSizeBrushTip);
+        assert!(!is_small(&hard(3.0), &full_size, 1.0) && !is_small(&soft(3.0), &full_size, 1.0), "Full Size keeps its ring at 3 points");
+        let square = TipRings::new(vec![vec![[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]]]);
+        assert!(!is_small(&BrushTip::new(4.0, BrushTipOutline::traced(square.clone(), square)), &normal(), 1.0), "a shaped tip keeps its outline");
     }
 
     #[trial]
