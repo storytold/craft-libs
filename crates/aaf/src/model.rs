@@ -103,6 +103,43 @@ impl CItem {
             _ => total + i128::from(i.len().0),
         })
     }
+
+    /// Makes `items` exactly `len` long: cut at the end, or filled up with a gap. Returns whether the gap
+    /// would be longer than [`MAX_TIME`] and was cut to it.
+    pub(crate) fn fit(items: &mut Vec<CItem>, len: Tick) -> bool {
+        if items.is_empty() {
+            items.push(CItem::Filler(len));
+            return false;
+        }
+        let mut excess = CItem::total(items) - i128::from(len.0);
+        if excess < 0 {
+            items.push(CItem::Filler(length_of(-excess)));
+            // transitions take off, so what is missing can be longer than the component
+            return -excess > i128::from(MAX_TIME.0);
+        }
+        if excess == 0 {
+            return false;
+        }
+        while excess > 0 || matches!(items.last(), Some(CItem::Transition(_))) {
+            match items.last_mut() {
+                Some(CItem::Filler(x)) | Some(CItem::Clip(CClip { len: x, .. })) if i128::from(x.0) > excess => {
+                    *x = length_of(i128::from(x.0) - excess);
+                    excess = 0;
+                }
+                Some(CItem::Transition(t)) => {
+                    // without the transition, the items before it no longer lose its length
+                    excess += i128::from(t.len.0);
+                    items.pop();
+                }
+                Some(other) => {
+                    excess -= i128::from(other.len().0);
+                    items.pop();
+                }
+                None => break,
+            }
+        }
+        false
+    }
 }
 
 /// A clip: a stretch of one source on a track.

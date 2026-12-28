@@ -956,36 +956,8 @@ fn trim_front(items: &mut Vec<CItem>, mut t: Tick) {
 /// Make the items exactly `len` long (an operation group / selector is as long as itself). A gap that
 /// would be longer than [`MAX_TIME`] is cut to it, with a warning.
 fn fit(items: &mut Vec<CItem>, len: Tick, report: &mut Report) {
-    if items.is_empty() {
-        items.push(CItem::Filler(len));
-        return;
-    }
-    let mut excess = CItem::total(items) - i128::from(len.0);
-    if excess < 0 {
-        // transitions take off, so what is missing can be longer than the component
-        if -excess > i128::from(MAX_TIME.0) {
-            report.warn(GAP_WARNING);
-        }
-        items.push(CItem::Filler(length_of(-excess)));
-        return;
-    }
-    while excess > 0 {
-        match items.last_mut() {
-            Some(CItem::Filler(x)) | Some(CItem::Clip(CClip { len: x, .. })) if i128::from(x.0) > excess => {
-                *x = length_of(i128::from(x.0) - excess);
-                excess = 0;
-            }
-            Some(CItem::Transition(t)) => {
-                // without the transition, the items before it no longer lose its length
-                excess += i128::from(t.len.0);
-                items.pop();
-            }
-            Some(other) => {
-                excess -= i128::from(other.len().0);
-                items.pop();
-            }
-            None => break,
-        }
+    if CItem::fit(items, len) {
+        report.warn(GAP_WARNING);
     }
 }
 
@@ -1167,6 +1139,15 @@ mod fit_tests {
         let items = vec![first.clone(), transition(Tick(3)), last];
         assert_eq!(fitted(items.clone(), 5), (vec![CItem::Filler(Tick(5))], false));
         assert_eq!(fitted(items, 9), (vec![first, transition(Tick(3)), CItem::Filler(Tick(2))], false));
+    }
+
+    #[test]
+    fn cutting_at_a_transition_removes_it_and_shortens_the_clip_before_it() {
+        let clip = |len| CItem::Clip(CClip { len: Tick(len), source: 0, start: Tick::ZERO, gain: None, name: String::new() });
+        let dissolve = transition(Tick(20));
+        let expected = (vec![clip(80)], false);
+        assert_eq!(fitted(vec![clip(100), dissolve.clone(), clip(100)], 80), expected);
+        assert_eq!(fitted(vec![clip(100), dissolve.clone(), clip(20), dissolve, clip(100)], 80), expected);
     }
 }
 

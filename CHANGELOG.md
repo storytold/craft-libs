@@ -4,6 +4,21 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-aaf: OMF files are written in the layout of the Bento specification, and clips in nested scopes are read
+
+- `omf::write` writes Bento version 2: the label, the table of contents, a reference list for each value with
+  references, and the header on object 1, as in OMF 2.0 files of other programs. Embedded audio has the property
+  `OMFI:WAVE:AudioData`. Before, the files had a layout of their own that no other program knows. `omf::read` still
+  reads those files, but earlier versions of `omf::read` may not read the new ones.
+- `omf::write` gives an error when the file would have more than 4 GiB, or when a list (the items of a track, the gain
+  points of a clip, the media) would have more than 65,535 entries. It wrote a damaged file before.
+- `omf::read` follows nested scopes and the scope references in them. Clips there were imported as gaps, so files of some
+  audio programs had no audio at all. A reference that starts later than the slot it names is still a gap.
+- `omf::read` reports a warning, not a note, when it imports a component as a gap because it does not know its class. An
+  effect without an input, a gain around several clips and components that are nested too deeply now give a warning too.
+- `omf::bento::Writer::set_with_references` sets a value together with the objects that the value refers to.
+  `Writer::set_references` is deprecated, because other programs do not read the list it writes.
+
 ### craft-testkit: `bin_path!` does not return another binary's file, and `wait_until` counts its limit from the call
 
 - When a package has both `cli-tool` and `cli_tool` and only `NEXTEST_BIN_EXE_cli_tool` is set, `bin_path!("cli-tool")`

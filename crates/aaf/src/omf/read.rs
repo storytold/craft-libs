@@ -65,6 +65,17 @@ struct R<'a, 'b> {
     named_at: HashMap<usize, (usize, u32)>,
     /// Whether any reference failed to resolve to an existing object.
     unresolved: Cell<bool>,
+    /// The nested scopes around the component that is read, the outermost first.
+    scopes: Vec<Scope>,
+}
+
+/// A nested scope (`NEST`) while one of its slots is read.
+struct Scope {
+    slots: Vec<Option<u32>>,
+    /// The slot that is read. A scope reference in it can name the slots before it.
+    at: usize,
+    /// Where the component that is read starts in that slot.
+    start: i128,
 }
 
 /// Embedded PCM, which all sources of the same bytes share.
@@ -151,6 +162,18 @@ const MAX_EFFECT_ENTRIES: usize = 4_000_000;
 const EFFECT_WARNING: &str = "OMF effects have too many slots or gain points to import completely (some of them are left out)";
 /// Reported when the gap at the end of a sequence is cut to [`MAX_TIME`].
 const GAP_WARNING: &str = "an OMF sequence is too long to import completely (the gap at its end is shorter)";
+/// Most components inside each other that are read.
+const MAX_COMPONENT_DEPTH: usize = 32;
+/// Reported when a component lies deeper than [`MAX_COMPONENT_DEPTH`].
+const DEPTH_WARNING: &str = "OMF components that are nested too deeply were imported as gaps";
+/// Reported when a component has a class that the reader does not know.
+const CLASS_WARNING: &str = "an unsupported OMF component was imported as a gap";
+/// Reported when an effect does not say what it changes.
+const INPUT_WARNING: &str = "an OMF effect without an input was imported as a gap";
+/// Reported when a gain changes more than one item.
+const GAIN_WARNING: &str = "OMF audio gain around several clips was not imported";
+/// Reported when the slot that a scope reference names cannot be used in its place.
+const SCOPE_WARNING: &str = "an OMF scope reference that cannot be followed was imported as a gap";
 /// Most visited components, and most queued references, one source-clip search may spend.
 const MAX_CLIP_SEARCH_VISITS: usize = 100_000;
 const MAX_CLIP_SEARCH_PENDING: usize = 1_000_000;
@@ -188,7 +211,7 @@ fn read_with_budget(bytes: &[u8], report: &mut Report, budget: usize) -> Result<
         if md.is_empty() { c.objects.keys().copied().filter(|&o| matches!(class_of(o).as_ref(), Some(b"WAVE" | b"AIFC"))).collect() } else { md };
     for m in md {
         let Some(id) = r.uid(m, "OMFI:MDAT:MobID") else { continue };
-        // this crate writes `Data`, other programs write `AudioData`
+        // earlier versions of this crate wrote `Data`
         let names = ["OMFI:WAVE:Data", "OMFI:AIFC:Data", "OMFI:WAVE:AudioData", "OMFI:AIFC:AudioData"];
         if let Some(value) = names.into_iter().find_map(|name| c.readable(m, name)) {
             r.media.insert(id, value);
@@ -254,6 +277,7 @@ impl<'a, 'b> R<'a, 'b> {
             names_read: HashMap::new(),
             named_at: HashMap::new(),
             unresolved: Cell::new(false),
+            scopes: Vec::new(),
         }
     }
 
@@ -387,6 +411,22 @@ impl R<'_, '_> {
         self.effect_budget = left;
         Some(self.refs(o, p))
     }
+
+    fn is_gain(&self, effect: u32) -> bool {
+        self.r#ref(effect, "OMFI:EFFE:EffectKind").and_then(|k| self.keyword(k, "OMFI:EDEF:EffectID")).as_deref() == Some("omfi:effect:MonoAudioGain")
+    }
+
+    /// The value of the effect slot with the argument `id`.
+    fn effect_arg(&self, mut slots: impl Iterator<Item = u32>, id: i64) -> Option<u32> {
+        let slot = slots.find(|&s| self.i32(s, "OMFI:ESLT:ArgID") == Some(id))?;
+        self.r#ref(slot, "OMFI:ESLT:ArgValue")
+    }
+
+    /// What an effect changes: argument -1, or argument 1 of an effect that has no level there.
+    fn effect_input(&self, slots: impl Iterator<Item = u32> + Clone, gain: bool) -> Option<u32> {
+        self.effect_arg(slots.clone(), -1).or_else(|| if gain { None } else { self.effect_arg(slots, 1) })
+    }
+
     /// The array targets as [`R::ref_entries`] gives them. Every entry spends from the reference budget;
     /// empty, with a warning, when the array has more entries than are left.
     fn budgeted_entries(&mut self, o: u32, p: &str) -> Vec<Option<u32>> {
@@ -405,6 +445,8 @@ impl R<'_, '_> {
         self.i32(o, "OMFI:CPNT:Length").unwrap_or(0).max(0)
     }
 
+    /// Adds the mobs that `o` refers to, also in the parts of an effect or a scope that are not imported:
+    /// a mob that another one refers to is not a composition of its own.
     fn collect_refs(&mut self, o: u32, out: &mut HashSet<Uid>, visited: &mut HashSet<u32>, visits: &mut usize, depth: usize) {
         if depth > 64 || !visited.insert(o) || *visits >= MAX_REFERENCE_VISITS {
             return;
@@ -415,7 +457,7 @@ impl R<'_, '_> {
         {
             out.insert(id);
         }
-        for p in ["OMFI:MOBJ:Slots", "OMFI:SEQU:Components", "OMFI:EFFE:EffectSlots"] {
+        for p in ["OMFI:MOBJ:Slots", "OMFI:SEQU:Components", "OMFI:EFFE:EffectSlots", "OMFI:NEST:Slots"] {
             for entry in self.budgeted_entries(o, p) {
                 if let Some(c) = entry {
                     self.collect_refs(c, out, visited, visits, depth + 1);
@@ -511,12 +553,14 @@ impl R<'_, '_> {
             return vec![CItem::Filler(len)];
         }
         self.budget -= 1;
-        if depth > 32 {
+        if depth > MAX_COMPONENT_DEPTH {
+            self.report.warn(DEPTH_WARNING);
             return vec![CItem::Filler(len)];
         }
         match &self.class(seg) {
             b"SEQU" => {
                 let mut out: Vec<CItem> = Vec::new();
+                let start = self.scopes.last().map(|scope| scope.start);
                 let mut entries = self.ref_entries(seg, "OMFI:SEQU:Components").into_iter();
                 while let Some(c) = entries.next() {
                     let Some(c) = c.filter(|_| self.budget > 0) else {
@@ -537,10 +581,39 @@ impl R<'_, '_> {
                         }
                         break;
                     };
-                    out.extend(self.segment(c, rate, depth + 1));
+                    let items = self.segment(c, rate, depth + 1);
+                    if let Some(scope) = self.scopes.last_mut() {
+                        scope.start += CItem::total(&items);
+                    }
+                    out.extend(items);
+                }
+                if let (Some(scope), Some(start)) = (self.scopes.last_mut(), start) {
+                    scope.start = start;
                 }
                 out
             }
+            b"NEST" => {
+                let slots = self.ref_entries(seg, "OMFI:NEST:Slots");
+                // many scopes can name one long list, so its length counts too
+                self.budget = self.budget.saturating_sub(slots.len());
+                // the value of a scope is its last slot
+                let Some(last) = slots.last().copied().flatten() else {
+                    self.report.warn(SCOPE_WARNING);
+                    return vec![CItem::Filler(len)];
+                };
+                let at = slots.len() - 1;
+                self.scopes.push(Scope { slots, at, start: 0 });
+                let items = self.segment(last, rate, depth + 1);
+                self.scopes.pop();
+                self.fitted(items, len)
+            }
+            b"SREF" => match self.scope_reference(seg, rate, depth) {
+                Some(items) => self.fitted(items, len),
+                None => {
+                    self.report.warn(SCOPE_WARNING);
+                    vec![CItem::Filler(len)]
+                }
+            },
             b"FILL" => vec![CItem::Filler(len)],
             b"SCLP" => vec![self.clip(seg, rate)],
             b"TRAN" => {
@@ -552,31 +625,63 @@ impl R<'_, '_> {
                 vec![CItem::Transition(CTransition { len, cut: cut.clamp(Tick::ZERO, len), effect })]
             }
             b"EFFE" => {
-                let kind = self.r#ref(seg, "OMFI:EFFE:EffectKind").and_then(|k| self.keyword(k, "OMFI:EDEF:EffectID")).unwrap_or_default();
+                let gain = self.is_gain(seg);
                 let Some(slots) = self.effect_refs(seg, "OMFI:EFFE:EffectSlots") else { return vec![CItem::Filler(len)] };
-                let arg = |r: &Self, id: i64| {
-                    slots.iter().copied().find(|&s| r.i32(s, "OMFI:ESLT:ArgID") == Some(id)).and_then(|s| r.r#ref(s, "OMFI:ESLT:ArgValue"))
-                };
-                let Some(input) = arg(self, -1).or_else(|| arg(self, 1).filter(|_| kind != "omfi:effect:MonoAudioGain")) else {
+                let slots = slots.iter().copied();
+                let Some(input) = self.effect_input(slots.clone(), gain) else {
+                    self.report.warn(INPUT_WARNING);
                     return vec![CItem::Filler(len)];
                 };
-                let gain = if kind == "omfi:effect:MonoAudioGain" {
-                    arg(self, 1).and_then(|v| self.gain(v, len))
+                let gain = if gain {
+                    self.effect_arg(slots, 1).and_then(|v| self.gain(v, len))
                 } else {
                     self.report.warn("OMF effects other than audio gain are not imported (their input is used)");
                     None
                 };
                 let mut items = self.segment(input, rate, depth + 1);
-                if let (Some(g), [CItem::Clip(c)]) = (gain, items.as_mut_slice()) {
-                    c.gain = Some(g);
+                match (gain, items.as_mut_slice()) {
+                    (Some(g), [CItem::Clip(c)]) => c.gain = Some(g),
+                    (Some(_), items) if items.iter().any(|item| matches!(item, CItem::Clip(_))) => self.report.warn(GAIN_WARNING),
+                    _ => {}
                 }
                 items
             }
             _ => {
-                self.report.info("an unsupported OMF component was imported as a gap");
+                self.report.warn(CLASS_WARNING);
                 vec![CItem::Filler(len)]
             }
         }
+    }
+
+    /// The items of the slot that the scope reference `seg` names. `RelativeScope` counts the nested scopes
+    /// outwards from the one around the reference, and `RelativeSlot` the slots back from the one that
+    /// the reference is in. `None` when there is no such slot, or when the reference does not start
+    /// where the slots do: it then stands for a later part of the slot.
+    fn scope_reference(&mut self, seg: u32, rate: (i64, i64), depth: usize) -> Option<Vec<CItem>> {
+        let scope = usize::try_from(self.u32(seg, "OMFI:SREF:RelativeScope")?).ok()?;
+        let back = usize::try_from(self.u32(seg, "OMFI:SREF:RelativeSlot")?).ok().filter(|&back| back > 0)?;
+        let index = self.scopes.len().checked_sub(1)?.checked_sub(scope)?;
+        let around = self.scopes.get(index..)?;
+        let at = around[0].at.checked_sub(back)?;
+        let slot = around[0].slots[at]?;
+        if around.iter().any(|scope| scope.start != 0) {
+            return None;
+        }
+        // the slot is read in its own scope, without the scopes inside that one
+        let inside = self.scopes.split_off(index + 1);
+        let from = std::mem::replace(&mut self.scopes[index].at, at);
+        let items = self.segment(slot, rate, depth + 1);
+        self.scopes[index].at = from;
+        self.scopes.extend(inside);
+        Some(items)
+    }
+
+    /// `items` made as long as their component.
+    fn fitted(&mut self, mut items: Vec<CItem>, len: Tick) -> Vec<CItem> {
+        if CItem::fit(&mut items, len) {
+            self.report.warn(GAP_WARNING);
+        }
+        items
     }
 
     fn amp(&self, v: &[u8]) -> Option<f64> {
@@ -663,6 +768,49 @@ impl R<'_, '_> {
         slot
     }
 
+    /// Charges an array to the search before reading its entries.
+    fn search_entries(&self, obj: u32, prop: &str, queued: &mut usize, max_pending: usize) -> std::result::Result<Vec<Option<u32>>, SearchLimit> {
+        let count = self.u16(obj, prop).map_or_else(|| usize::from(self.c.has(obj, prop)), usize::from);
+        *queued = queued.saturating_add(count);
+        if *queued > max_pending {
+            return Err(SearchLimit);
+        }
+        Ok(self.ref_entries(obj, prop))
+    }
+
+    fn search_effect_input(&self, seg: u32, queued: &mut usize, max_pending: usize) -> std::result::Result<Option<u32>, SearchLimit> {
+        let slots = self.search_entries(seg, "OMFI:EFFE:EffectSlots", queued, max_pending)?;
+        Ok(self.effect_input(slots.into_iter().flatten(), self.is_gain(seg)))
+    }
+
+    /// Follows the last slot of a scope through effects and references to earlier slots.
+    fn value_of_scope(&self, slots: &[Option<u32>], queued: &mut usize, max_pending: usize) -> std::result::Result<Option<u32>, SearchLimit> {
+        let Some(mut at) = slots.len().checked_sub(1) else { return Ok(None) };
+        let mut next = slots[at];
+        let mut effects = HashSet::new();
+        while let Some(seg) = next {
+            match &self.class(seg) {
+                b"EFFE" => {
+                    if !effects.insert((at, seg)) {
+                        return Ok(None);
+                    }
+                    next = self.search_effect_input(seg, queued, max_pending)?;
+                }
+                b"SREF" => {
+                    if self.u32(seg, "OMFI:SREF:RelativeScope") != Some(0) {
+                        return Ok(None);
+                    }
+                    let back = self.u32(seg, "OMFI:SREF:RelativeSlot").and_then(|n| usize::try_from(n).ok()).filter(|&back| back > 0);
+                    let Some(previous) = back.and_then(|back| at.checked_sub(back)) else { return Ok(None) };
+                    at = previous;
+                    next = slots[at];
+                }
+                _ => return Ok(Some(seg)),
+            }
+        }
+        Ok(None)
+    }
+
     /// First source clip under `seg`, depth-first; a sequence referencing itself (directly or
     /// through a cycle) ends the search rather than the stack. `Err` when the search spent its
     /// budget of visited components or queued references before finishing (the answer is unknown).
@@ -701,6 +849,9 @@ impl R<'_, '_> {
         max_visits: usize,
         max_pending: usize,
     ) -> std::result::Result<Option<u32>, SearchLimit> {
+        if *queued > max_pending {
+            return Err(SearchLimit);
+        }
         while let Some(seg) = todo.pop() {
             let Some(seg) = seg else { return Ok(None) };
             if !visited.insert(seg) {
@@ -712,13 +863,19 @@ impl R<'_, '_> {
             match &self.class(seg) {
                 b"SCLP" => return Ok(Some(seg)),
                 b"SEQU" => {
-                    let comps = self.ref_entries(seg, "OMFI:SEQU:Components");
-                    // sequences may share one component list, so queued references grow with expansions, not visits
-                    *queued = queued.saturating_add(comps.len());
-                    if *queued > max_pending {
-                        return Err(SearchLimit);
-                    }
+                    let comps = self.search_entries(seg, "OMFI:SEQU:Components", queued, max_pending)?;
                     todo.extend(comps.into_iter().rev());
+                }
+                b"NEST" => {
+                    let slots = self.search_entries(seg, "OMFI:NEST:Slots", queued, max_pending)?;
+                    if let Some(value) = self.value_of_scope(&slots, queued, max_pending)? {
+                        todo.push(Some(value));
+                    }
+                }
+                b"EFFE" => {
+                    if let Some(input) = self.search_effect_input(seg, queued, max_pending)? {
+                        todo.push(Some(input));
+                    }
                 }
                 _ => {}
             }
@@ -741,7 +898,11 @@ impl R<'_, '_> {
             b"MMOB" => {
                 let key = master.unwrap_or_else(|| id.iter().map(|b| format!("{b:02x}")).collect());
                 let clip = match self.first_clip(seg) {
-                    Ok(c) => c?,
+                    Ok(Some(clip)) => clip,
+                    Ok(None) => {
+                        self.report.warn("no source clip was found in a master mob (imported as a gap)");
+                        return None;
+                    }
                     Err(SearchLimit) => {
                         self.report.warn("a master mob is too large to search for its source clip (imported as a gap)");
                         return None;
@@ -1005,6 +1166,20 @@ mod tests {
         );
         // a search that ends without a clip is not a limit
         assert!(matches!(search(10, 10, |w| obj(w, b"FILL")), Ok(None)));
+    }
+
+    #[test]
+    fn an_empty_or_unresolved_scope_is_skipped_in_a_sequence() {
+        for (slots, missing_component) in [(&[][..], false), (&[0], false), (&[], true)] {
+            let result = search(10, 10, |w| {
+                let [seq, nest, clip] = [b"SEQU", b"NEST", b"SCLP"].map(|class| obj(w, class));
+                list(w, nest, "OMFI:NEST:Slots", slots);
+                let first = if missing_component { 0 } else { nest };
+                list(w, seq, "OMFI:SEQU:Components", &[first, clip]);
+                seq
+            });
+            assert_eq!(result.unwrap().is_some(), !missing_component);
+        }
     }
 
     #[test]

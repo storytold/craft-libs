@@ -141,21 +141,20 @@ impl Omf {
         id
     }
 
-    fn list(&mut self, obj: u32, property: &str, targets: &[u32]) {
+    pub(crate) fn list(&mut self, obj: u32, property: &str, targets: &[u32]) {
         let mut v = (targets.len() as u16).to_be_bytes().to_vec();
         v.extend(targets.iter().flat_map(|t| t.to_be_bytes()));
-        self.w.set(obj, property, "omfi:ObjRefArray", &v);
-        self.w.set_references(obj, targets);
+        self.w.set_with_references(obj, property, "omfi:ObjRefArray", &v, targets);
     }
 
-    fn sequence(&mut self, components: &[u32]) -> u32 {
+    pub(crate) fn sequence(&mut self, components: &[u32]) -> u32 {
         let id = self.component(b"SEQU");
         self.list(id, "OMFI:SEQU:Components", components);
         id
     }
 
     /// A composition mob with one slot for each of `segments`, on tracks 1, 2 and so on.
-    fn composition(&mut self, id: u8, segments: &[u32]) -> u32 {
+    pub(crate) fn composition(&mut self, id: u8, segments: &[u32]) -> u32 {
         self.mob(b"CMOB", &[id; 12], segments)
     }
 

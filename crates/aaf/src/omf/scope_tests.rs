@@ -1,0 +1,294 @@
+//! Nested scopes of an OMF file and the scope references in them. The audio of some programs has all its
+//! clips in the first slot of a scope, and an effect with a reference to that slot in the last one.
+
+use craft_timeline::Tick;
+
+use super::*;
+use crate::growth_tests::Omf;
+use crate::model::{CItem, Gain, units_to_ticks};
+
+/// The mob that all clips refer to.
+const FILE: [u8; 12] = [1; 12];
+
+/// A clip of 100 units from `start` of the file.
+fn clip(omf: &mut Omf, start: u32) -> u32 {
+    let clip = omf.component(b"SCLP");
+    omf.w.set(clip, "OMFI:SCLP:SourceID", "omfi:UID", &FILE);
+    omf.w.set(clip, "OMFI:SCLP:SourceTrackID", "omfi:UInt32", &1u32.to_be_bytes());
+    omf.w.set(clip, "OMFI:SCLP:StartTime", "omfi:Position32", &start.to_be_bytes());
+    clip
+}
+
+fn nest(omf: &mut Omf, slots: &[u32]) -> u32 {
+    let nest = omf.component(b"NEST");
+    omf.list(nest, "OMFI:NEST:Slots", slots);
+    nest
+}
+
+/// A reference to the slot `slot` slots back, `scope` scopes outwards.
+fn reference(omf: &mut Omf, scope: u32, slot: u32) -> u32 {
+    let reference = omf.component(b"SREF");
+    omf.w.set(reference, "OMFI:SREF:RelativeScope", "omfi:UInt32", &scope.to_be_bytes());
+    omf.w.set(reference, "OMFI:SREF:RelativeSlot", "omfi:UInt32", &slot.to_be_bytes());
+    reference
+}
+
+/// A gain of one half on `input`.
+fn gain(omf: &mut Omf, input: u32) -> u32 {
+    let kind = omf.obj(b"EDEF");
+    omf.w.set(kind, "OMFI:EDEF:EffectID", "omfi:UniqueName", b"omfi:effect:MonoAudioGain\0");
+    let level = omf.component(b"CVAL");
+    omf.w.set(level, "OMFI:CVAL:Value", "omfi:DataValue", &[1u32.to_be_bytes(), 2u32.to_be_bytes()].concat());
+    let slots = [(-1i32, input), (1, level)].map(|(argument, value)| {
+        let slot = omf.obj(b"ESLT");
+        omf.w.set(slot, "OMFI:ESLT:ArgID", "omfi:ArgIDType", &argument.to_be_bytes());
+        omf.w.set(slot, "OMFI:ESLT:ArgValue", "omfi:ObjRef", &value.to_be_bytes());
+        slot
+    });
+    let effect = omf.component(b"EFFE");
+    omf.w.set(effect, "OMFI:EFFE:EffectKind", "omfi:ObjRef", &kind.to_be_bytes());
+    omf.list(effect, "OMFI:EFFE:EffectSlots", &slots);
+    effect
+}
+
+/// The items of a track with the segment that `build` makes, and what was reported.
+fn track(build: impl FnOnce(&mut Omf) -> u32) -> (Vec<CItem>, Report) {
+    let mut omf = Omf::new();
+    let segment = build(&mut omf);
+    let composition = omf.composition(2, &[segment]);
+    let mobs = [file_mob(&mut omf), composition];
+    let mut report = Report::default();
+    let mut doc = read(&omf.finish(&mobs), &mut report).unwrap();
+    (doc.compositions.remove(0).tracks.remove(0).items, report)
+}
+
+/// The mob of an audio file with one track.
+fn file_mob(omf: &mut Omf) -> u32 {
+    let audio = omf.component(b"SCLP");
+    let mob = omf.mob(b"SMOB", &FILE, &[audio]);
+    let descriptor = omf.obj(b"WAVD");
+    omf.w.set(descriptor, "OMFI:MDFL:SampleRate", "omfi:Rational", &[48_000u32.to_be_bytes(), 1u32.to_be_bytes()].concat());
+    omf.w.set(mob, "OMFI:SMOB:MediaDescription", "omfi:ObjRef", &descriptor.to_be_bytes());
+    mob
+}
+
+/// `units` at the rate of a slot without one.
+fn time(units: i64) -> Tick {
+    units_to_ticks(units, 25, 1)
+}
+
+/// The start in the file and the length of each clip, and `None` and the length of each gap, in units.
+fn spans(items: &[CItem]) -> Vec<(Option<i64>, i64)> {
+    let units = |t: Tick| t.0 / time(1).0;
+    items
+        .iter()
+        .map(|item| match item {
+            CItem::Clip(c) => (Some(units(c.start)), units(c.len)),
+            other => (None, units(other.len())),
+        })
+        .collect()
+}
+
+#[test]
+fn a_clip_is_read_through_the_effects_of_the_scopes_around_it() {
+    let (items, report) = track(|omf| {
+        let gap = omf.component(b"FILL");
+        let first = clip(omf, 7);
+        let input = reference(omf, 0, 1);
+        let effect = gain(omf, input);
+        let inner = nest(omf, &[first, effect]);
+        let last = reference(omf, 0, 1);
+        let outer = nest(omf, &[inner, last]);
+        omf.sequence(&[gap, outer])
+    });
+    assert!(!report.has_warnings(), "{report}");
+    assert_eq!(spans(&items), [(None, 100), (Some(7), 100)]);
+    assert!(matches!(&items[1], CItem::Clip(c) if c.gain == Some(Gain::Constant(0.5))), "{items:?}");
+}
+
+#[test]
+fn a_scope_reference_counts_scopes_outwards_and_slots_back() {
+    for (scope, slot, expected) in [(0, 1, 30), (0, 2, 20), (1, 1, 10), (1, 2, 5)] {
+        let (items, report) = track(|omf| {
+            let outer = [clip(omf, 5), clip(omf, 10)];
+            let inner = [clip(omf, 20), clip(omf, 30), reference(omf, scope, slot)];
+            let inner = nest(omf, &inner);
+            nest(omf, &[outer[0], outer[1], inner])
+        });
+        assert!(!report.has_warnings(), "{report}");
+        assert_eq!(spans(&items), [(Some(expected), 100)], "{scope} scopes, {slot} slots");
+    }
+    // the slot that is named can have references too: they count from that slot
+    let (items, report) = track(|omf| {
+        let slots = [clip(omf, 5), reference(omf, 0, 1), reference(omf, 0, 1)];
+        nest(omf, &slots)
+    });
+    assert!(!report.has_warnings(), "{report}");
+    assert_eq!(spans(&items), [(Some(5), 100)]);
+}
+
+#[test]
+fn a_scope_reference_that_leads_nowhere_is_a_gap_with_a_warning() {
+    for (scope, slot) in [(0, 0), (0, 2), (1, 1), (u32::MAX, 1), (0, u32::MAX)] {
+        let (items, report) = track(|omf| {
+            let slots = [clip(omf, 5), reference(omf, scope, slot)];
+            nest(omf, &slots)
+        });
+        assert_eq!(spans(&items), [(None, 100)]);
+        assert!(report.has_warnings() && report.mentions("scope reference"), "{scope} scopes, {slot} slots: {report}");
+    }
+    // not in a scope, and in an empty one
+    for build in [|omf: &mut Omf| reference(omf, 0, 1), |omf: &mut Omf| nest(omf, &[])] {
+        let (items, report) = track(build);
+        assert_eq!(spans(&items), [(None, 100)]);
+        assert!(report.has_warnings(), "{report}");
+    }
+}
+
+/// A reference stands for the same time of the slot that it names. Only one at the start of its slot is
+/// followed, so a later one does not play the start of the audio again.
+#[test]
+fn a_scope_reference_after_the_start_of_its_slot_is_a_gap_with_a_warning() {
+    // the later reference is in the slot itself, or in a scope that starts later
+    for scoped in [false, true] {
+        let (items, report) = track(|omf| {
+            let first = clip(omf, 5);
+            let mut later = reference(omf, u32::from(scoped), 1);
+            if scoped {
+                later = nest(omf, &[later]);
+            }
+            let parts = [reference(omf, 0, 1), later];
+            let sequence = omf.sequence(&parts);
+            let scope = nest(omf, &[first, sequence]);
+            // as long as both parts
+            omf.w.replace(scope, "OMFI:CPNT:Length", &200u32.to_be_bytes());
+            scope
+        });
+        assert_eq!(spans(&items), [(Some(5), 100), (None, 100)]);
+        assert!(report.has_warnings() && report.mentions("scope reference"), "{report}");
+    }
+}
+
+#[test]
+fn a_scope_is_as_long_as_it_says() {
+    for (slots, expected) in [(2, vec![(Some(5), 100)]), (0, vec![(None, 100)])] {
+        let (items, _) = track(|omf| {
+            let clips: Vec<u32> = (0..slots).map(|_| clip(omf, 5)).collect();
+            let sequence = omf.sequence(&clips);
+            nest(omf, &[sequence])
+        });
+        assert_eq!(spans(&items), expected, "{slots} clips");
+    }
+}
+
+/// Scopes that name one long list, stored once in the file, spend from the component budget for each slot.
+#[test]
+fn slots_of_scopes_spend_the_component_budget() {
+    let mut omf = Omf::new();
+    let fill = omf.component(b"FILL");
+    let first = nest(&mut omf, &[fill; 65_535]);
+    let mut scopes = vec![first];
+    for _ in 0..16 {
+        let id = omf.w.new_object();
+        omf.w.share_values(id, first);
+        scopes.push(id);
+    }
+    let composition = omf.composition(2, &scopes);
+    let mut report = Report::default();
+    let doc = read(&omf.finish(&[composition]), &mut report).unwrap();
+    assert!(doc.compositions[0].tracks.len() < scopes.len());
+    assert!(report.mentions("too large to import completely"), "{report}");
+}
+
+/// A composition that only a clip in a scope uses is not one of its own.
+#[test]
+fn a_composition_used_in_a_scope_is_not_imported_as_its_own() {
+    let mut omf = Omf::new();
+    let fill = omf.component(b"FILL");
+    let used = omf.mob(b"CMOB", &FILE, &[fill]);
+    let slots = [clip(&mut omf, 0), reference(&mut omf, 0, 1)];
+    let scope = nest(&mut omf, &slots);
+    let outer = omf.composition(2, &[scope]);
+    let doc = read(&omf.finish(&[used, outer]), &mut Report::default()).unwrap();
+    assert_eq!(doc.compositions.len(), 1);
+}
+
+/// A clip of a master mob whose slot holds a scope takes the source clip in the last slot of the scope,
+/// or in the slot that the last one refers to.
+#[test]
+fn a_master_mob_with_a_scope_leads_to_its_file() {
+    for (references, effect, expected) in [
+        (&[][..], false, Some(6)),
+        (&[1], false, Some(6)),
+        (&[2], false, Some(5)),
+        (&[2, 1], false, Some(5)),
+        (&[0], false, None),
+        (&[3], false, None),
+        (&[], true, Some(6)),
+        (&[2, 1], true, Some(5)),
+    ] {
+        let mut omf = Omf::new();
+        let id = [3; 12];
+        let mut slots = vec![clip(&mut omf, 5), clip(&mut omf, 6)];
+        for &slot in references {
+            let input = reference(&mut omf, 0, slot);
+            slots.push(if effect { gain(&mut omf, input) } else { input });
+        }
+        if effect && references.is_empty() {
+            let input = slots.pop().unwrap();
+            slots.push(gain(&mut omf, input));
+        }
+        let scope = nest(&mut omf, &slots);
+        let master = omf.mob(b"MMOB", &id, &[scope]);
+        let use_of_master = omf.component(b"SCLP");
+        omf.w.set(use_of_master, "OMFI:SCLP:SourceID", "omfi:UID", &id);
+        omf.w.set(use_of_master, "OMFI:SCLP:SourceTrackID", "omfi:UInt32", &1u32.to_be_bytes());
+        let composition = omf.composition(2, &[use_of_master]);
+        let mobs = [file_mob(&mut omf), master, composition];
+        let mut report = Report::default();
+        let doc = read(&omf.finish(&mobs), &mut report).unwrap();
+        assert_eq!(report.mentions("no source clip"), expected.is_none(), "{references:?}: {report}");
+        let start = match &doc.compositions[0].tracks[0].items[..] {
+            [CItem::Clip(c)] => Some(c.start),
+            _ => None,
+        };
+        // a slot of a master mob without a rate counts in samples
+        assert_eq!(start, expected.map(|units| units_to_ticks(units, 48_000, 1)), "{references:?}");
+    }
+}
+
+/// A gain around several clips cannot be kept, and the clips are imported without it.
+#[test]
+fn a_gain_on_a_scope_with_several_clips_gives_a_warning() {
+    let (items, report) = track(|omf| {
+        let clips = [clip(omf, 5), clip(omf, 6)];
+        let sequence = omf.sequence(&clips);
+        let input = reference(omf, 0, 1);
+        let effect = gain(omf, input);
+        for component in [sequence, input, effect] {
+            omf.w.replace(component, "OMFI:CPNT:Length", &200u32.to_be_bytes());
+        }
+        let scope = nest(omf, &[sequence, effect]);
+        omf.w.replace(scope, "OMFI:CPNT:Length", &200u32.to_be_bytes());
+        scope
+    });
+    assert_eq!(spans(&items), [(Some(5), 100), (Some(6), 100)]);
+    assert!(report.has_warnings() && report.mentions("around several clips"), "{report}");
+}
+
+#[test]
+fn a_component_that_is_dropped_gives_a_warning() {
+    let deep = |omf: &mut Omf| {
+        let first = clip(omf, 5);
+        (0..40).fold(first, |inner, _| omf.sequence(&[inner]))
+    };
+    let unknown = |omf: &mut Omf| omf.component(b"SLCT");
+    let without_input = |omf: &mut Omf| omf.component(b"EFFE");
+    let cases: [(&dyn Fn(&mut Omf) -> u32, &str); 3] =
+        [(&deep, "nested too deeply"), (&unknown, "unsupported OMF component"), (&without_input, "without an input")];
+    for (build, message) in cases {
+        let (items, report) = track(build);
+        assert_eq!(spans(&items), [(None, 100)]);
+        assert!(report.warnings().any(|entry| entry.message.contains(message)), "{report}");
+    }
+}
