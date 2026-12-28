@@ -22,6 +22,18 @@ fn clip_convexity_is_independent_of_world_scale() {
 }
 
 #[test]
+fn mapping_a_clip_keeps_a_shallow_corner() {
+    use crate::geom::Op;
+    use crate::plusclip::Area;
+
+    let n = f64::from(1 << 27);
+    let clip = Area::polygon(vec![(0.0, 0.0), (n, -1.0), (n + 16.0, -1.0), (0.0, 2.0 * n)]);
+    let mapped = clip.map([1.0, 1.0, 0.0, 1.0, 0.0, 0.0]).expect("valid clip after a shear");
+    let [path] = mapped.paths.as_slice() else { panic!("the original corners are retained in a clip path") };
+    assert_eq!(path.ops.as_slice(), &[Op::M((0.0, 0.0)), Op::L((n, n - 1.0)), Op::L((n + 16.0, n + 15.0)), Op::L((0.0, 2.0 * n)), Op::Z]);
+}
+
+#[test]
 fn a_small_convex_clip_cuts_a_larger_fill() {
     use crate::cliprect::{clip_raw, ops_bbox, rect_poly};
     use crate::geom::rect;

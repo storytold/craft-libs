@@ -77,8 +77,8 @@ fn side_of(a: P, b: P, p: P) -> Option<Ordering> {
     Some(if turn.abs() <= roundoff { Ordering::Equal } else { turn.total_cmp(&0.0) })
 }
 
-/// A convex clip polygon with positive orientation, or None when `pts` is not convex (or
-/// degenerate); duplicate and collinear points are dropped.
+/// A convex clip polygon with positive orientation, or None when its convexity is uncertain.
+/// Duplicate points and collinear points along axis-aligned edges are dropped.
 pub(crate) fn convex(pts: &[P]) -> Option<Vec<P>> {
     let mut v: Vec<P> = Vec::with_capacity(pts.len());
     for &p in pts {
@@ -99,9 +99,15 @@ pub(crate) fn convex(pts: &[P]) -> Option<Vec<P>> {
     let mut orientation = None;
     let mut out = Vec::with_capacity(n);
     for i in 0..n {
-        let side = side_of(v[(i + n - 1) % n], v[i], v[(i + 1) % n])?;
+        let (a, b, c) = (v[(i + n - 1) % n], v[i], v[(i + 1) % n]);
+        let side = side_of(a, b, c)?;
         if side == Ordering::Equal {
-            continue;
+            // Equal coordinates prove an axis-aligned straight edge. A diagonal within the
+            // roundoff bound can still contain a real corner, so keep the original path there.
+            if (a.0 == b.0 && b.0 == c.0) || (a.1 == b.1 && b.1 == c.1) {
+                continue;
+            }
+            return None;
         }
         if orientation.is_some_and(|first| first != side) {
             return None;
