@@ -131,6 +131,8 @@ when the inputs together are refused.
   first and then those unions with each other, so no sweep finds the crossings of all of them. Where that saves less
   than half of the overlapping pairs, as with bars that cross, or a hole is not found with the contour around it, the
   path is swept at once.
+  `try_normalize_in_parts` also unites a non-zero path past the limit that way. It refuses the path when contours cancel
+  each other, when there are fewer than four, or when the sweeps of the parts together pass the limit.
 
 Results are refitted within the precision (`DEFAULT_PRECISION`, unless `try_boolean`, `unite_all_with`,
 `try_unite_all_with` or `pathfinder_with` is given one) and contours thinner than it on average are dropped as slivers

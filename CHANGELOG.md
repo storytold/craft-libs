@@ -11,6 +11,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   drawings sets a higher number after it has checked the size of the drawing and the free memory.
 - Code that names every field of `usvg::Options` adds `..Default::default()`.
 
+### craft-pathops: `try_normalize_in_parts` resolves a path past the limit on overlapping segments
+
+- `try_normalize_in_parts` takes what `try_normalize` takes. A non-zero path that `try_normalize` refuses with
+  `TooComplex`, such as 1,000 copies of one shape, is united a few contours at a time, when those sweeps together stay
+  within the limit. `try_normalize` still refuses such a path.
+
 ### craft-pathops: a path of many copies of one shape is normalized in parts
 
 - `normalize`, `try_normalize` and the unions unite neighboring contours of a non-zero path first, and then those
