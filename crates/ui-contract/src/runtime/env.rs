@@ -59,8 +59,8 @@ pub(crate) use tokens::root_token_resolves;
 use tokens::tokens_for;
 pub use values::EnterConfirms;
 pub use values::{
-    AltCodeKeys, AltCodePages, ArenaId, ColumnAlign, InBar, InDialogButtonRow, MotionPolicy, PaneEdge, PopupRegion, PressKeepsFocus, RowPressed,
-    Scale, ScaleChoice, WheelSpeed,
+    AltCodeKeys, AltCodePages, ArenaId, ColumnAlign, InBar, InDialogButtonRow, ListItemMotion, MotionPolicy, PaneEdge, PopupRegion, PressKeepsFocus,
+    RowPressed, Scale, ScaleChoice, WheelSpeed,
 };
 pub use view::EnvView;
 
@@ -948,6 +948,7 @@ impl Scoped {
             }
             key.feed_hash(&(
                 std::mem::discriminant(&self.motion.mode),
+                self.motion.controls,
                 self.canvas_pattern,
                 self.tab_toggles_chrome,
                 self.escape_leaves_fields,
@@ -1100,6 +1101,7 @@ impl Env {
         let tokens = tokens_for(ctx, &inputs);
         let mut motion = MotionPolicy::new(motion_mode(ctx, resolved.motion), tokens.tokens().motion);
         motion.caret = system::caret_blink(ctx);
+        motion.controls = root.control_motion;
         let os = windows::os_of(ctx);
         let scale = Scale(pixels_per_point);
         let line_ratio = crate::fonts::stack_facts(ctx).line_ratio;
