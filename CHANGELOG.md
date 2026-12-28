@@ -3245,6 +3245,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   never replaces: on Windows, and on most file systems on Linux, Android and Apple systems. Elsewhere such a file stays
   in the folder that the error names.
 
+### craft-font-store: a removed Language pack's files stay until the removal is on the disk
+
+- When the record of a removal was saved but could not be flushed to the disk, the next operation on the store deleted
+  the pack's files all the same. After a power loss the earlier record could then list a pack without files. The files
+  are now deleted only after the record is flushed.
+
 ### craft-font-store: a Language pack can be removed from a store on a Windows network share
 
 - `remove_language_pack` gave an error on Windows when the font store was on a network share, also on one with a drive
