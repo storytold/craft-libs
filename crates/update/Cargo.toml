@@ -24,7 +24,7 @@ workspace = true
 
 [features]
 suite = ["screen-testing", "craft-ui/suite"]
-# Opt-in migration of first party Flatpak bundles to the ArtCraft OCI remote.
+# Does nothing: the signed catalog decides which installs move onto the repositories (`repo::Switch`).
 oci_migration = []
 default = []
 # Developer builds only: downloads from a mirror on loopback, and plain HTTP from remote hosts. No other feature turns it on.
@@ -58,6 +58,8 @@ semver = { version = "1", features = ["serde"] }
 craft-testkit = { workspace = true, features = ["log"] }
 # PNG icons for the dialog trials.
 image = { version = "0.25", default-features = false, features = ["png"] }
+# The OpenPGP v4 key fingerprint is a SHA-1 (repo::tests checks the built-in release key).
+sha1 = "0.10"
 craft-ui = { workspace = true, features = ["suite"] }
 flate2 = "1"
 

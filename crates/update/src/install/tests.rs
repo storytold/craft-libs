@@ -1,6 +1,8 @@
 //! Tests for installing, updating and removing apps.
 
 use super::*;
+#[cfg(target_os = "linux")]
+use crate::repo::Hold;
 use craft_ui::testing::trial;
 
 #[cfg(target_os = "linux")]
@@ -418,7 +420,7 @@ fn a_package_changed_while_the_password_prompt_is_open_is_not_installed() {
         } else {
             Err(format!("{program} isn't installed"))
         };
-        assert_eq!(linux::install_package_via(&root, kind, &changed, None, &Stop::default(), &mut |_| {}), expected);
+        assert_eq!(linux::install_package_via(&root, kind, &changed, None, Hold::Free, &Stop::default(), &mut |_| {}), expected);
     }
 }
 
@@ -500,38 +502,49 @@ fn a_self_update_never_uninstalls_the_app_it_runs_from() {
     }
 }
 
+/// An install that switches the stand-in of [`try_flatpak_migration`] to the remote.
+#[cfg(target_os = "linux")]
+const SWITCHES: &str = r#"echo artcraft-oci > "$dir/origin""#;
+
 /// [`try_flatpak_migration`] with a `flatpak` that is there. Returns the result and the calls.
-#[cfg(all(target_os = "linux", feature = "oci_migration"))]
-fn migrate_with_fake_flatpak(version_reply: &str) -> (Result<bool, String>, Vec<String>) {
+#[cfg(target_os = "linux")]
+fn migrate_with_fake_flatpak(version_reply: &str, install: &str) -> (Result<bool, linux::MoveError>, Vec<String>) {
     let dir = tempfile::tempdir().unwrap();
-    let (result, _) = try_flatpak_migration(dir.path(), Some(version_reply), &Stop::default());
+    let (result, _) = try_flatpak_migration(dir.path(), Some(version_reply), install, &Stop::default());
     let calls = std::fs::read_to_string(dir.path().join("calls")).unwrap();
     (result, calls.lines().map(str::to_string).collect())
 }
 
-/// Runs the migration with a stand-in whose remote has the app. The version reply is shell
-/// code. With no reply, the Flatpak executable is missing. Returns the result and the number of
-/// commands made.
-#[cfg(all(target_os = "linux", feature = "oci_migration"))]
-fn try_flatpak_migration(dir: &Path, version_reply: Option<&str>, stop: &Stop) -> (Result<bool, String>, usize) {
+/// Runs the migration with a stand-in whose remote has the app. The version reply and `install`,
+/// which runs for the install from the remote, are shell code. With no reply, the Flatpak
+/// executable is missing. Returns the result and the number of commands made.
+#[cfg(target_os = "linux")]
+fn try_flatpak_migration(dir: &Path, version_reply: Option<&str>, install: &str, stop: &Stop) -> (Result<bool, linux::MoveError>, usize) {
     let (script, calls) = (dir.join("flatpak"), dir.join("calls"));
     if let Some(version_reply) = version_reply {
         let log = calls.display();
         std::fs::write(
             &script,
             format!(
-                r#"echo "$*" >> "{log}"
+                r#"dir="{dir}"
+echo "$*" >> "{log}"
 case "$*" in
 --version) {version_reply} ;;
 *"info --show-ref"*) echo app/ai.storyteller.photocraft/x86_64/stable ;;
-*"info --show-origin"*) echo artcraft-oci ;;
-*" remotes "*) printf 'artcraft-oci\toci+https://getartcraft.com\n' ;;
-*" remote-ls "*) printf 'app/ai.storyteller.photocraft/x86_64/stable\t1.2.3\n' ;;
+*"info --show-origin"*) cat "$dir/origin" ;;
+*"info --show-commit"*) echo 0123456789abcdef ;;
+*" remotes "*) printf 'photocraft-origin\toci+https://getartcraft.com\n'; cat "$dir/remotes" ;;
+*" remote-add "*) printf 'artcraft-oci\toci+https://getartcraft.com\n' > "$dir/remotes"; [ ! -e "$dir/raced" ] ;;
+*" remote-ls "*) printf 'app/ai.storyteller.photocraft/x86_64/stable\t1.2.3\t0123456789ab\n' ;;
+*" install "*) {install} ;;
 esac
-"#
+"#,
+                dir = dir.display()
             ),
         )
         .unwrap();
+        std::fs::write(dir.join("origin"), "photocraft-origin\n").unwrap();
+        std::fs::write(dir.join("remotes"), "").unwrap();
     }
     let commands = std::cell::Cell::new(0);
     let flatpak = || {
@@ -544,21 +557,26 @@ esac
             std::process::Command::new(&script)
         }
     };
-    let installed = Installed {
-        version: version::parse("1.2.2"),
-        source: InstallSource::Flatpak,
-        location: "ai.storyteller.photocraft".into(),
-        package: Some("ai.storyteller.photocraft".into()),
-        externally_managed: false,
-        origin: Some("photocraft-origin".into()),
-        installation: Some("user".into()),
-    };
     let app = crate::App::by_id("photocraft").unwrap();
-    let result = linux::migrate_bundle_to_oci_via(&flatpak, app, &installed, &version::parse("1.2.3").unwrap(), stop);
+    let result = linux::migrate_user_bundle_via(&flatpak, app, &app.bundle_id(), &version::parse("1.2.3").unwrap(), stop);
     (result, commands.get())
 }
 
-#[cfg(all(target_os = "linux", feature = "oci_migration"))]
+#[cfg(target_os = "linux")]
+#[trial]
+fn only_a_versioned_stable_flatpak_update_without_a_pin_or_replace_can_move() {
+    let selected = version::parse("1.2.3").unwrap();
+    let version = Some(&selected);
+    let flatpak = PackageKind::Flatpak;
+    assert_eq!(flatpak_remote_version(flatpak, false, false, false, version), version);
+    assert_eq!(flatpak_remote_version(PackageKind::Rpm, false, false, false, version), None);
+    assert_eq!(flatpak_remote_version(flatpak, true, false, false, version), None);
+    assert_eq!(flatpak_remote_version(flatpak, false, true, false, version), None);
+    assert_eq!(flatpak_remote_version(flatpak, false, false, true, version), None);
+    assert_eq!(flatpak_remote_version(flatpak, false, false, false, None), None);
+}
+
+#[cfg(target_os = "linux")]
 #[trial]
 fn a_bundle_moves_to_the_repository_only_when_flatpak_checks_its_signatures() {
     // An older Flatpak, and one whose version can't be read, keep the bundle and change nothing.
@@ -570,28 +588,59 @@ fn a_bundle_moves_to_the_repository_only_when_flatpak_checks_its_signatures() {
         "echo Flatpak 1.18.6 extra",
         "echo Flatpak 1.18.6; exit 1",
     ] {
-        let (result, calls) = migrate_with_fake_flatpak(reply);
+        let (result, calls) = migrate_with_fake_flatpak(reply, SWITCHES);
         assert_eq!((result, calls), (Ok(false), vec!["--version".to_string()]), "{reply}");
     }
+    // The stand-in's `photocraft-origin` has the remote's URL too. It isn't used: an app on a
+    // remote with a bundle's own name still counts as a bundle install.
     let install = "--user install --reinstall -y --noninteractive artcraft-oci app/ai.storyteller.photocraft/x86_64/stable";
     for reply in ["echo Flatpak 1.17.1", "echo Flatpak 1.18.6"] {
-        let (result, calls) = migrate_with_fake_flatpak(reply);
+        let (result, calls) = migrate_with_fake_flatpak(reply, SWITCHES);
         assert_eq!(result, Ok(true), "{reply}: {calls:?}");
         assert!(calls.iter().any(|call| call == install), "{reply}: {calls:?}");
     }
 }
 
-#[cfg(all(target_os = "linux", feature = "oci_migration"))]
+#[cfg(target_os = "linux")]
+#[trial]
+fn a_failed_move_puts_the_bundle_back_only_when_the_app_changed() {
+    let next = |install: &str| {
+        let (result, calls) = migrate_with_fake_flatpak("echo Flatpak 1.18.6", install);
+        assert!(calls.iter().any(|call| call == "--user remote-delete artcraft-oci"), "{calls:?}");
+        let stop = Stop::default();
+        stop.cancel();
+        // The job was canceled while the move ran.
+        linux::after_move("PhotoCraft", result, &stop)
+    };
+    assert_eq!(next("exit 1"), Err(CANCELLED.into()), "the old install is still there");
+    assert_eq!(next(r#"rm "$dir/origin"; exit 1"#), Ok(linux::AfterMove::Repair), "the app is gone");
+    assert_eq!(next(r#"echo other > "$dir/origin""#), Ok(linux::AfterMove::Repair), "another build is in place");
+
+    // A remote another program added in the meantime is used, and isn't taken back.
+    for (install, moves) in [(SWITCHES, true), ("exit 1", false)] {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("raced"), "").unwrap();
+        let (result, _) = try_flatpak_migration(dir.path(), Some("echo Flatpak 1.18.6"), install, &Stop::default());
+        assert_eq!(result.is_ok(), moves, "{result:?}");
+        assert!(!std::fs::read_to_string(dir.path().join("calls")).unwrap().contains("remote-delete"));
+    }
+
+    let running = Stop::default();
+    assert_eq!(linux::after_move("PhotoCraft", Ok(false), &running), Ok(linux::AfterMove::Install));
+    assert_eq!(linux::after_move("PhotoCraft", Ok(true), &running), Ok(linux::AfterMove::Moved));
+}
+
+#[cfg(target_os = "linux")]
 #[trial]
 fn a_canceled_job_or_a_missing_flatpak_starts_no_move_to_the_repository() {
     let dir = tempfile::tempdir().unwrap();
     let stop = Stop::default();
     stop.cancel();
-    assert_eq!(try_flatpak_migration(dir.path(), Some("echo Flatpak 1.18.6"), &stop), (Err(CANCELLED.into()), 0));
+    assert_eq!(try_flatpak_migration(dir.path(), Some("echo Flatpak 1.18.6"), SWITCHES, &stop), (Err(CANCELLED.into()), 0));
     assert!(!dir.path().join("calls").exists());
 
     let dir = tempfile::tempdir().unwrap();
-    assert_eq!(try_flatpak_migration(dir.path(), None, &Stop::default()), (Ok(false), 1));
+    assert_eq!(try_flatpak_migration(dir.path(), None, SWITCHES, &Stop::default()), (Ok(false), 1));
 }
 
 #[trial]
@@ -1678,4 +1727,534 @@ fn only_a_dismissed_password_prompt_counts_as_a_cancel() {
     assert!(refused.contains("polkit authentication agent"), "{refused}");
     assert_eq!(root_outcome(Some(CHANGED)), Err("a download changed after it was checked, so nothing was installed".into()));
     assert_eq!(root_outcome(Some(NOT_COPIED)), Err("a download couldn't be copied into /var/tmp to install it, so nothing was installed".into()));
+}
+
+#[cfg(target_os = "linux")]
+#[trial]
+fn package_commands_run_inside_the_repository_script_on_checked_copies() {
+    let dir = tempfile::tempdir().unwrap();
+    let queue = crate::queue::Queue::new();
+    let calls = std::sync::Mutex::new(Vec::new());
+    let run = |args: &[&std::ffi::OsStr]| {
+        calls.lock().unwrap().push(args.iter().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>());
+        Ok(())
+    };
+    let root = linux::Root { queue: &queue, run: &run, flatpak: &process::flatpak_command_c };
+    for (kind, format) in [(PackageKind::Deb, "deb"), (PackageKind::Rpm, "rpm"), (PackageKind::ArchPkg, "arch")] {
+        let command = linux::install_command(kind).unwrap();
+        // The package tools of other distributions aren't installed on the test machine.
+        let Some(program) = find_in(&SYSTEM_BIN_DIRS, command[0].as_ref()) else { continue };
+        let call = |app: &str, hold| {
+            let download = checked_download(dir.path().join(app), app);
+            linux::install_package_via(&root, kind, &download, None, hold, &Stop::default(), &mut |_| {}).unwrap();
+            let args = calls.lock().unwrap().pop().unwrap();
+            let target = root_step::target(&download).into_string().unwrap();
+            assert_eq!(args[4..6], ["1".to_string(), target], "the root step gets one checked download");
+            let mut command = args[6..].to_vec();
+            // Another test may have read a catalog that switches moves on.
+            let moves = command.remove(5);
+            assert!(moves == "stay" || moves == "move", "{moves}");
+            command
+        };
+        let free = call("one", Hold::Free);
+        assert_eq!(free[..6], ["/bin/sh", "-c", crate::repo::SETUP_SCRIPT, "sh", format, "free"]);
+        assert_eq!(Path::new(&free[6]), program);
+        assert_eq!(free[7..], command[1..]);
+        // Two apps have the same command, so jobs waiting for it share one password prompt.
+        assert_eq!(call("two", Hold::Free), free);
+        assert_eq!(call("two", Hold::Keep)[5], "hold");
+    }
+    let removal = linux::removal_command(InstallSource::Deb, &["/bin/sh", "-c", "true"]).unwrap();
+    assert_eq!(removal[4..], ["deb", "stay", "remove", "/bin/sh", "-c", "true"]);
+    assert_eq!(linux::removal_command(InstallSource::Flatpak, &["/bin/sh", "-c", "true"]).unwrap(), ["/bin/sh", "-c", "true"]);
+}
+
+/// Writes a shell script and makes it executable. A child process writes it, so no other test's
+/// child holds it open for writing when it starts ("Text file busy").
+#[cfg(target_os = "linux")]
+fn write_program(path: &Path, script: &str) {
+    let write = r##"printf '#!/bin/sh\n%s\n' "$2" > "$1" && chmod 755 "$1""##;
+    let status = std::process::Command::new("/bin/sh").args(["-c", write, "sh"]).arg(path).arg(script).status().unwrap();
+    assert!(status.success());
+}
+
+/// Runs a repo script with `args` and without a private session bus: the stand-ins need none.
+/// Returns its exit code and output.
+#[cfg(target_os = "linux")]
+fn run_repo_script(script: &str, args: &[&str]) -> (Option<i32>, String) {
+    let output = std::process::Command::new("/bin/sh").arg("-c").arg(script).arg("sh").args(args).env("ARTCRAFT_BUS", "none").output().unwrap();
+    (output.status.code(), String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// A folder in place of `/etc` and `/var`, with stand-ins for the package tools on `PATH`, for
+/// [`crate::repo::SETUP_SCRIPT`]. The tools keep what they were told in files beside them.
+#[cfg(target_os = "linux")]
+struct Machine {
+    dir: tempfile::TempDir,
+    script: String,
+}
+
+#[cfg(target_os = "linux")]
+impl Machine {
+    fn new(os_release: &str) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for folder in ["bin", "tmp", "etc/apt/sources.list.d", "etc/yum.repos.d", "etc/zypp/repos.d", "etc/pacman.d", "var/lib"] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        std::fs::write(root.join("etc/os-release"), os_release).unwrap();
+        std::fs::write(root.join("etc/pacman.conf"), "[options]\nHoldPkg = pacman\n[core]\nInclude = mirrorlist\n").unwrap();
+        // Every path the script writes to is under one of these two. The NUL keeps a scratch folder
+        // that is itself in `/var` from being replaced again.
+        let script = crate::repo::SETUP_SCRIPT.replace("/etc/", "\0/etc/").replace("/var/", "\0/var/");
+        let script = script.replace('\0', root.to_str().unwrap());
+        let machine = Self { dir, script };
+        machine.tool("dpkg-deb", r#"name=${2##*/}; echo "${name%%_*}""#);
+        machine.tool(
+            "apt-mark",
+            r#"touch "$root/holds"
+case "$1" in
+showhold) cat "$root/holds" ;;
+hold) echo "$2" >> "$root/holds" ;;
+unhold) grep -vxF -- "$2" "$root/holds" > "$root/left"; mv "$root/left" "$root/holds" ;;
+esac"#,
+        );
+        machine.tool(
+            "rpm",
+            r#"case "$1 $2" in
+"-q gpg-pubkey") cat "$root/keys" 2>/dev/null ;;
+"--import "*) echo gpg-pubkey-b9d7c3ed-6aea4ad7 > "$root/keys" ;;
+"-e "*) rm "$root/keys" ;;
+esac"#,
+        );
+        machine.tool("dnf", r#"mkdir -p "$root/var/cache/libdnf5/artcraft-1/pubring""#);
+        machine.tool("zypper", "exit 0");
+        machine.tool("pacman-key", "exit 0");
+        machine.tool(
+            "pacman-conf",
+            r#"conf=$root/etc/pacman.conf
+if [ "$1" = --config ]; then
+    conf=$2
+    [ ! -e "$root/edits" ] || echo '# edited' >> "$root/etc/pacman.conf"
+    shift 2
+fi
+case "$1" in
+IgnorePkg) sed -n 's/^IgnorePkg = //p' "$conf" ;;
+*) echo core; grep -q '^Include = .*/artcraft.conf$' "$conf" && echo artcraft; exit 0 ;;
+esac"#,
+        );
+        machine
+    }
+
+    fn tool(&self, name: &str, script: &str) {
+        write_program(&self.path(&format!("bin/{name}")), &format!("root=\"{}\"\n{script}", self.dir.path().display()));
+    }
+
+    fn path(&self, relative: &str) -> PathBuf {
+        self.dir.path().join(relative)
+    }
+
+    fn read(&self, relative: &str) -> String {
+        std::fs::read_to_string(self.path(relative)).unwrap()
+    }
+
+    /// Runs the script, and returns its exit code.
+    fn run(&self, args: &[&str]) -> i32 {
+        let path = format!("{}:{}", self.path("bin").display(), std::env::var("PATH").unwrap());
+        let mut command = std::process::Command::new("/bin/sh");
+        command.args(["-c", &self.script, "sh"]).args(args).env("PATH", path).env("TMPDIR", self.path("tmp"));
+        command.status().unwrap().code().unwrap()
+    }
+
+    /// Every file under `etc` with its bytes.
+    fn etc(&self) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+        let etc = self.path("etc");
+        tree::files(&etc).unwrap().into_iter().map(|file| (file.clone(), std::fs::read(etc.join(file)).unwrap())).collect()
+    }
+}
+
+#[cfg(target_os = "linux")]
+const FEDORA: &str = "ID=fedora\n";
+
+#[cfg(target_os = "linux")]
+#[trial]
+fn a_repository_is_added_once_and_stays_out_when_someone_takes_it_out() {
+    for (format, file) in
+        [("deb", "etc/apt/sources.list.d/artcraft.sources"), ("rpm", "etc/yum.repos.d/artcraft.repo"), ("arch", "etc/pacman.d/artcraft.conf")]
+    {
+        let machine = Machine::new(FEDORA);
+        let update = [format, "move", "free", "true"];
+        let before = machine.etc();
+        assert_eq!(machine.run(&[format, "stay", "free", "true"]), 0);
+        assert_eq!(machine.etc(), before, "{format}: a stopped move adds nothing");
+
+        assert_eq!(machine.run(&update), 0);
+        assert!(machine.read(file).contains("https://getartcraft.com/"), "{format}");
+        let added = machine.etc();
+        assert_eq!(machine.run(&update), 0);
+        assert_eq!(machine.etc(), added, "{format}: a second update changes nothing");
+
+        std::fs::remove_file(machine.path(file)).unwrap();
+        // On Arch the line in pacman.conf goes with it.
+        let conf = machine.read("etc/pacman.conf").replace("Include = ", "#Include = ");
+        std::fs::write(machine.path("etc/pacman.conf"), conf).unwrap();
+        let taken_out = machine.etc();
+        assert_eq!(machine.run(&update), 0);
+        assert_eq!(machine.etc(), taken_out, "{format}: it isn't added again");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[trial]
+fn a_repository_that_is_there_under_another_name_is_left_alone() {
+    for (format, file, text) in [
+        ("deb", "etc/apt/sources.list.d/mine.list", "deb https://getartcraft.com/apt stable main"),
+        ("rpm", "etc/yum.repos.d/mine.repo", "[mine]\nenabled=0\nbaseurl=https://getartcraft.com/rpm"),
+        ("rpm", "etc/yum.repos.d/mirror.repo", "[artcraft]\nbaseurl=https://mirror.example/rpm"),
+        ("arch", "etc/pacman.d/mine.conf", "[mine]\nServer = https://getartcraft.com/arch/$arch"),
+        // A mirror in the file Craft would write.
+        ("deb", "etc/apt/sources.list.d/artcraft.sources", "URIs: https://mirror.example/apt"),
+        ("rpm", "etc/yum.repos.d/artcraft.repo", "[artcraft]\nbaseurl=https://mirror.example/rpm"),
+        ("arch", "etc/pacman.d/artcraft.conf", "[artcraft]\nServer = https://mirror.example/arch/$arch"),
+    ] {
+        let machine = Machine::new(FEDORA);
+        std::fs::write(machine.path(file), text).unwrap();
+        let before = machine.etc();
+        assert_eq!(machine.run(&[format, "move", "free", "true"]), 0);
+        let mut after = machine.etc();
+        after.retain(|file, _| !file.ends_with("RPM-GPG-KEY-artcraft"));
+        assert_eq!(after, before, "{format}: {file}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[trial]
+fn a_failed_install_keeps_its_status_and_adds_nothing() {
+    for format in ["deb", "rpm", "arch"] {
+        let machine = Machine::new(FEDORA);
+        let before = machine.etc();
+        // An RPM's key is trusted before the install, and only until it fails.
+        let key = if format == "rpm" { "test -s" } else { "test ! -e" };
+        let install = format!("{key} {} || exit 9; exit 7", machine.path("keys").display());
+        assert_eq!(machine.run(&[format, "move", "hold", "/bin/sh", "-c", &install, "sh", "/x/app_1.deb"]), 7, "{format}");
+        assert_eq!(machine.etc(), before, "{format}");
+        assert!(!machine.path("keys").exists() && !machine.path("var/lib/artcraft").exists(), "{format}");
+    }
+    // A key someone trusted before stays.
+    let machine = Machine::new(FEDORA);
+    std::fs::write(machine.path("keys"), "gpg-pubkey-b9d7c3ed-6aea4ad7\n").unwrap();
+    assert_eq!(machine.run(&["rpm", "move", "free", "false"]), 1);
+    assert!(machine.path("keys").exists());
+}
+
+#[cfg(target_os = "linux")]
+#[trial]
+fn an_rpm_repository_goes_where_the_systems_own_updates_read_it() {
+    let suse = "ID=\"opensuse-tumbleweed\"\nID_LIKE=\"opensuse suse\"\n";
+    for (os, there, elsewhere) in [(FEDORA, "yum.repos.d", "zypp/repos.d"), (suse, "zypp/repos.d", "yum.repos.d")] {
+        let machine = Machine::new(os);
+        assert_eq!(machine.run(&["rpm", "move", "free", "true"]), 0);
+        assert!(machine.path(&format!("etc/{there}/artcraft.repo")).exists(), "{os}");
+        assert!(!machine.path(&format!("etc/{elsewhere}/artcraft.repo")).exists(), "{os}");
+    }
+    // zypper needs the key for the package itself, so a stopped move doesn't leave it out.
+    for (os, key) in [(FEDORA, false), (suse, true)] {
+        let machine = Machine::new(os);
+        assert_eq!(machine.run(&["rpm", "stay", "free", "true"]), 0);
+        assert_eq!(machine.path("keys").exists(), key, "{os}");
+        assert!(!machine.path("etc/zypp/repos.d/artcraft.repo").exists());
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[trial]
+fn a_picked_version_that_cannot_be_held_gets_no_repository() {
+    let machine = Machine::new(FEDORA);
+    let install = ["deb", "move", "hold", "true", "/x/one_1.deb"];
+    machine.tool("apt-mark", "exit 1");
+    let before = machine.etc();
+    assert_eq!(machine.run(&install), 0);
+    assert_eq!(machine.etc(), before);
+    assert!(!machine.path("var/lib/artcraft").exists());
+}
+
+#[cfg(target_os = "linux")]
+#[trial]
+fn only_a_hold_craft_made_is_released() {
+    let machine = Machine::new(FEDORA);
+    std::fs::write(machine.path("holds"), "by-hand\n").unwrap();
+    let packages = ["/x/one_1.deb", "/x/two_1.deb", "/x/by-hand_1.deb", "/x/-y_1.deb"];
+    let install = |want: &str, command: &str| {
+        let mut args = vec!["deb", "stay", want, "/bin/sh", "-c", command, "sh"];
+        args.extend(packages);
+        machine.run(&args)
+    };
+    assert_eq!(install("hold", "true"), 0);
+    assert_eq!(machine.read("holds"), "by-hand\none\ntwo\n");
+
+    // Ours are gone while the command runs, and back when it fails.
+    let holds = machine.path("holds");
+    let only_by_hand = format!(r#"[ "$(cat "{}")" = by-hand ] || exit 9; exit "#, holds.display());
+    assert_eq!(install("free", &format!("{only_by_hand} 7")), 7);
+    assert_eq!(machine.read("holds"), "by-hand\none\ntwo\n");
+
+    // A removal releases the hold of the package it names.
+    assert_eq!(machine.run(&["deb", "stay", "remove", "/bin/sh", "-c", "true", "sh", "one"]), 0);
+    assert_eq!(machine.read("holds"), "by-hand\ntwo\n");
+
+    assert_eq!(install("free", &format!("{only_by_hand} 0")), 0);
+    assert_eq!(machine.read("holds"), "by-hand\n");
+    // Held by hand now: a marker left behind would release it.
+    std::fs::write(&holds, "by-hand\none\n").unwrap();
+    assert_eq!(install("free", "true"), 0);
+    assert_eq!(machine.read("holds"), "by-hand\none\n");
+}
+
+#[cfg(target_os = "linux")]
+#[trial]
+fn a_pacman_conf_changed_in_the_meantime_keeps_that_change() {
+    let machine = Machine::new(FEDORA);
+    std::fs::write(machine.path("edits"), "").unwrap();
+    let before = machine.read("etc/pacman.conf");
+    assert_eq!(machine.run(&["arch", "move", "free", "true"]), 0);
+    assert_eq!(machine.read("etc/pacman.conf"), format!("{before}# edited\n"));
+    // The next update finishes the setup.
+    std::fs::remove_file(machine.path("edits")).unwrap();
+    assert_eq!(machine.run(&["arch", "move", "free", "true"]), 0);
+    let include = format!("Include = {}\n", machine.path("etc/pacman.d/artcraft.conf").display());
+    assert_eq!(machine.read("etc/pacman.conf"), format!("{before}# edited\n{include}"));
+}
+
+#[cfg(target_os = "linux")]
+#[trial]
+fn a_system_bundle_accepts_only_the_target_apps_already_installed_error() {
+    let script = crate::repo::SYSTEM_FLATPAK_SCRIPT;
+    let dir = tempfile::tempdir().unwrap();
+    let flatpak = dir.path().join("flatpak");
+    for (reason, expected) in [(ALREADY_THERE, 0), ("ai.storyteller.other already installed", 1), ("Invalid checksum", 1)] {
+        // 126 is pkexec's own status for a dismissed prompt, so the script doesn't pass it on.
+        write_program(&flatpak, &format!("echo 'error: {reason}' >&2\nexit 126"));
+        let args = [script, flatpak.to_str().unwrap(), "--system", "ref", "", "ai.storyteller.soundcraft", "/x.flatpak"];
+        let (status, out) = run_repo_script(script, &args);
+        assert_eq!(status, Some(expected));
+        assert_eq!(out.trim() == "ARTCRAFT-BUNDLE", expected == 0);
+    }
+}
+
+/// A stand-in `flatpak` for the system migration script, for an app installed from a bundle:
+/// `remotes` and `remote-ls` print the given text, `remote-add` adds the row `added` to the first,
+/// `info --show-origin` names the remote installed from last (`install --reinstall -y
+/// --noninteractive <remote> <ref>`), and every call is logged.
+#[cfg(target_os = "linux")]
+struct SystemFlatpak<'a> {
+    version: &'a str,
+    remotes: &'a str,
+    added: &'a str,
+    remote_add_fails: bool,
+    listing: &'a str,
+    remote_install_fails: bool,
+}
+
+#[cfg(target_os = "linux")]
+impl Default for SystemFlatpak<'_> {
+    fn default() -> Self {
+        Self {
+            version: "Flatpak 1.17.1",
+            remotes: "",
+            added: "artcraft-oci\\toci+https://getartcraft.com\\n",
+            remote_add_fails: false,
+            listing: "app/ai.storyteller.texturecraft/x86_64/stable\\t0.7.4\\t0123456789abcdef\\n",
+            remote_install_fails: false,
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl SystemFlatpak<'_> {
+    fn write(&self, dir: &Path) -> PathBuf {
+        let script = dir.join("flatpak");
+        let Self { version, remotes, added, remote_add_fails, listing, remote_install_fails } = self;
+        write_program(
+            &script,
+            &format!(
+                r#"dir="{dir}"
+echo "$*" >> "$dir/calls"
+[ "$1" != --version ] || {{ echo "{version}"; exit; }}
+shift
+case "$1" in
+remotes) printf '{remotes}'; cat "$dir/added" ;;
+remote-add) printf '{added}' > "$dir/added"; exit {add_exit} ;;
+remote-ls) printf '{listing}' ;;
+install) case "$*" in
+    *--bundle*) echo bundle-origin > "$dir/origin" ;;
+    *) readlink "/proc/$$/fd/2" > "$dir/output"; {fail}; echo "$5" > "$dir/origin" ;;
+    esac ;;
+info) case "$2" in --show-commit) echo 0123456789abcdef ;; *) cat "$dir/origin" ;; esac ;;
+esac"#,
+                dir = dir.display(),
+                fail = if *remote_install_fails { "exit 1" } else { "true" },
+                add_exit = i32::from(*remote_add_fails),
+            ),
+        );
+        std::fs::write(dir.join("origin"), "texturecraft-origin\n").unwrap();
+        std::fs::write(dir.join("added"), "").unwrap();
+        script
+    }
+
+    /// Runs the script for release `version`. Returns what it says happened and the calls.
+    fn update(&self, version: &str) -> (String, Vec<String>) {
+        let dir = tempfile::tempdir().unwrap();
+        let flatpak = self.write(dir.path());
+        let script = crate::repo::SYSTEM_FLATPAK_SCRIPT;
+        let reference = "app/ai.storyteller.texturecraft/x86_64/stable";
+        let args = [script, flatpak.to_str().unwrap(), "--system", reference, version, "ai.storyteller.texturecraft", "/x.flatpak"];
+        let (code, out) = run_repo_script(script, &args);
+        let calls = std::fs::read_to_string(dir.path().join("calls")).unwrap();
+        assert_eq!(code, Some(0), "{calls}");
+        (out.trim().to_string(), calls.lines().map(str::to_string).collect())
+    }
+}
+
+#[cfg(target_os = "linux")]
+const BUNDLE_CALL: &str = "--system install -y --noninteractive --reinstall --bundle /x.flatpak";
+
+#[cfg(target_os = "linux")]
+#[trial]
+fn a_system_bundle_moves_onto_the_remote_only_when_it_has_the_version() {
+    let new = SystemFlatpak::default;
+    let (out, calls) = SystemFlatpak { remotes: "flathub\\thttps://dl.flathub.org/repo/\\n", ..new() }.update("0.7.4");
+    assert_eq!(out, "ARTCRAFT-MIGRATED", "{calls:?}");
+    assert!(calls.iter().any(|c| c.starts_with("--system remote-add --from artcraft-oci ")), "{calls:?}");
+    assert!(calls.iter().any(|c| c == "--system install --reinstall -y --noninteractive artcraft-oci app/ai.storyteller.texturecraft/x86_64/stable"));
+    assert!(!calls.iter().any(|c| c.contains("--bundle")));
+
+    // The remote lags behind the release: the remote it added is taken back, and the bundle goes in.
+    // So does an install from the remote that fails (a signature that doesn't verify) or that puts
+    // another commit in place than the one that was checked.
+    let lagging = SystemFlatpak { listing: "app/ai.storyteller.texturecraft/x86_64/stable\\t0.7.3\\n", ..new() };
+    let changed = SystemFlatpak { listing: "app/ai.storyteller.texturecraft/x86_64/stable\\t0.7.4\\tfedcba9876543210\\n", ..new() };
+    for flatpak in [lagging, changed, SystemFlatpak { remote_install_fails: true, ..new() }] {
+        let (out, calls) = flatpak.update("0.7.4");
+        assert_eq!(out, "ARTCRAFT-BUNDLE", "{calls:?}");
+        assert_eq!(calls[calls.len() - 2..], [BUNDLE_CALL, "--system remote-delete artcraft-oci"]);
+    }
+
+    // A remote someone added under another name is used as it is.
+    let (out, calls) = SystemFlatpak { remotes: "mine\\toci+https://getartcraft.com/\\n", ..new() }.update("0.7.4");
+    assert_eq!(out, "ARTCRAFT-MIGRATED", "{calls:?}");
+    assert!(!calls.iter().any(|c| c.contains("remote-add")));
+    assert!(calls.iter().any(|c| c.ends_with("install --reinstall -y --noninteractive mine app/ai.storyteller.texturecraft/x86_64/stable")));
+
+    // The name is taken by another repository: it's left alone, and the bundle goes in.
+    let (out, calls) = SystemFlatpak { remotes: "artcraft-oci\\thttps://example.com/repo/\\n", ..new() }.update("0.7.4");
+    assert_eq!(out, "ARTCRAFT-BUNDLE");
+    assert!(!calls.iter().any(|c| c.contains("remote-add") || c.contains("remote-ls")));
+
+    // Another program adds the remote between the listing and the script's own remote-add. Another
+    // repository isn't used, the ArtCraft one is, and neither is taken back.
+    let raced = || SystemFlatpak { remote_add_fails: true, ..new() };
+    let (out, calls) = SystemFlatpak { added: "artcraft-oci\\thttps://example.com/repo/\\n", ..raced() }.update("0.7.4");
+    assert_eq!(out, "ARTCRAFT-BUNDLE");
+    assert!(!calls.iter().any(|c| c.contains("remote-ls") || c.contains("remote-delete")), "{calls:?}");
+    assert_eq!(raced().update("0.7.4").0, "ARTCRAFT-MIGRATED");
+    let (out, calls) = SystemFlatpak { remote_install_fails: true, ..raced() }.update("0.7.4");
+    assert_eq!((out.as_str(), calls.last().unwrap().as_str()), ("ARTCRAFT-BUNDLE", BUNDLE_CALL));
+}
+
+#[cfg(target_os = "linux")]
+#[trial]
+fn only_a_bundle_shared_by_everyone_is_updated_as_root() {
+    let installed = |source, externally_managed, installation: Option<&str>| Installed {
+        version: None,
+        source,
+        location: "ai.storyteller.photocraft".into(),
+        package: Some("ai.storyteller.photocraft".into()),
+        externally_managed,
+        origin: None,
+        installation: installation.map(str::to_string),
+    };
+    let flatpak = InstallSource::Flatpak;
+    for (existing, expected) in [
+        (installed(flatpak, false, Some("system")), Some("--system")),
+        (installed(flatpak, false, Some("extra")), Some("--installation=extra")),
+        (installed(flatpak, false, Some("user")), None),
+        (installed(flatpak, false, None), None),
+        (installed(flatpak, true, Some("system")), None),
+        (installed(InstallSource::Deb, false, Some("system")), None),
+    ] {
+        assert_eq!(linux::shared_installation(&existing).as_deref(), expected, "{existing:?}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[trial]
+fn a_system_bundle_moves_only_when_flatpak_checks_its_signatures() {
+    for version in ["Flatpak 1.16.6", "Flatpak 1.17.0", "Flatpak 1.17", "Flatpak 0.99.9", "unknown", "Flatpak 1.18.6 extra", "text 1.18.6"] {
+        let (out, calls) = SystemFlatpak { version, ..SystemFlatpak::default() }.update("0.7.4");
+        assert_eq!((out.as_str(), &calls[..]), ("ARTCRAFT-BUNDLE", &["--version".to_string(), BUNDLE_CALL.into()][..]), "{version}");
+    }
+    for version in ["Flatpak 1.18.0", "Flatpak 2.0.0"] {
+        assert_eq!(SystemFlatpak { version, ..SystemFlatpak::default() }.update("0.7.4").0, "ARTCRAFT-MIGRATED", "{version}");
+    }
+}
+
+/// Flatpak's authenticator, which the private bus starts, stays after it. With the app's pipe as its
+/// output, the app would wait for it.
+#[cfg(target_os = "linux")]
+#[trial]
+fn what_the_private_bus_starts_does_not_get_the_apps_pipe() {
+    let dir = tempfile::tempdir().unwrap();
+    let flatpak = SystemFlatpak::default().write(dir.path());
+    let script = crate::repo::SYSTEM_FLATPAK_SCRIPT;
+    let bus = dir.path().join("dbus-run-session");
+    let run = |bus_script: &str| {
+        write_program(&bus, bus_script);
+        let path = format!("{}:{}", dir.path().display(), std::env::var("PATH").unwrap());
+        let mut command = std::process::Command::new("/bin/sh");
+        command.args(["-c", script, "sh", script]).arg(&flatpak);
+        command.args(["--system", "app/ai.storyteller.texturecraft/x86_64/stable", "0.7.4", "ai.storyteller.texturecraft", "/x.flatpak"]);
+        command.env("PATH", path).env("TMPDIR", dir.path()).env_remove("DBUS_SESSION_BUS_ADDRESS").env_remove("ARTCRAFT_BUS");
+        let output = command.output().unwrap();
+        (output.status.code(), String::from_utf8(output.stdout).unwrap())
+    };
+    assert_eq!(run(r#"shift; "$@""#), (Some(0), "ARTCRAFT-MIGRATED\n".into()));
+    let output = std::fs::read_to_string(dir.path().join("output")).unwrap();
+    assert!(output.starts_with(dir.path().to_str().unwrap()), "{output}");
+
+    // A bus that can't start leaves the script to go on without one, and another failure ends it.
+    std::fs::write(dir.path().join("origin"), "texturecraft-origin\n").unwrap();
+    assert_eq!(run("exit 127"), (Some(0), "ARTCRAFT-MIGRATED\n".into()));
+    assert_eq!(run("exit 1"), (Some(1), String::new()));
+}
+
+#[cfg(target_os = "linux")]
+#[trial]
+fn the_system_flatpak_step_runs_as_root_on_the_host() {
+    let dir = tempfile::tempdir().unwrap();
+    let flatpak = SystemFlatpak::default().write(dir.path());
+    let bundle = checked_download(dir.path().join("app.flatpak"), "checked");
+    let app = ["--installation=extra", "app/a/x86_64/stable", "", "a"];
+    let sandbox = linux::system_flatpak_args(None, &flatpak, app, &bundle);
+    // `env` in place of pkexec runs the command as this user.
+    let host = linux::system_flatpak_args(Some(Path::new("/usr/bin/env")), &flatpak, app, &bundle);
+    assert_eq!(sandbox[..3], ["flatpak-spawn", "--host", "pkexec"]);
+    assert_eq!(sandbox[3..], host[1..]);
+    let run = || std::process::Command::new(&host[0]).args(&host[1..]).output().unwrap();
+    let output = run();
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "ARTCRAFT-BUNDLE\n");
+    let calls = std::fs::read_to_string(dir.path().join("calls")).unwrap();
+    assert!(calls.starts_with("--installation=extra install ") && calls.trim_end().ends_with("/app.flatpak"), "{calls}");
+    assert!(!calls.contains(bundle.file.to_str().unwrap()), "the copy goes in: {calls}");
+
+    // A bundle that changed after its check isn't installed.
+    std::fs::write(&bundle.file, "changed").unwrap();
+    let output = run();
+    assert_eq!(linux::flatpak_bundle_error(&output), root_outcome(Some(CHANGED)));
+    assert_eq!(std::fs::read_to_string(dir.path().join("calls")).unwrap(), calls);
+}
+
+#[cfg(target_os = "linux")]
+#[trial]
+fn with_the_move_switched_off_a_system_bundle_goes_in_without_touching_remotes() {
+    assert_eq!(SystemFlatpak::default().update(""), ("ARTCRAFT-BUNDLE".to_string(), vec![BUNDLE_CALL.to_string()]));
 }

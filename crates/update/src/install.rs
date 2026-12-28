@@ -28,6 +28,8 @@ use crate::{App, InstallSource, Installed, PackageKind, version};
 use crate::http::{Http, Stop, Transfer};
 use crate::manifest::Record;
 use crate::paths::Paths;
+#[cfg(target_os = "linux")]
+use crate::pins::{Choice, Pins, VersionTrack};
 use crate::process;
 
 /// What an install needs from the backend.
@@ -72,6 +74,19 @@ fn not_running(app: &App, answer: Result<bool, String>) -> Result<(), String> {
     }
 }
 
+/// The version an update of a Flatpak bundle may take from the ArtCraft remote, if any.
+#[cfg(target_os = "linux")]
+fn flatpak_remote_version(
+    kind: PackageKind,
+    replace: bool,
+    prerelease: bool,
+    pinned: bool,
+    version: Option<&version::Version>,
+) -> Option<&version::Version> {
+    // The remote's next update would replace a pinned version.
+    version.filter(|_| kind == PackageKind::Flatpak && !replace && !prerelease && !pinned)
+}
+
 /// [`install`], with `commit` called once a portable ZIP's new files are in place and its version
 /// checked, so the caller can save its record; an error from it rolls the previous copy back
 /// (Windows only; ignored elsewhere). Refuses before downloading when the app is running, the
@@ -114,18 +129,27 @@ pub fn install_at(
     }
     check_download_link(app, release, asset)?;
     log::info!("{}: starting {} to {} ({})", app.name, if existing.is_some() { "update" } else { "install" }, release.version_label(), kind.label());
-    #[cfg(all(target_os = "linux", feature = "oci_migration"))]
-    if kind == PackageKind::Flatpak
-        && !job.replace
-        && !release.prerelease
-        && let Some(installed) = existing
-        && let Some(expected) = release.version.as_ref()
-        && linux::migrate_bundle_to_oci(app, installed, expected, job.stop)?
-    {
-        return Ok(None);
-    }
     let checked = download(release, asset, job)?;
     let file = &checked.file;
+    #[cfg(target_os = "linux")]
+    let (never, mut stop) = (Stop::default(), job.stop);
+    #[cfg(target_os = "linux")]
+    let pinned = matches!(Pins::load_default().choice(app.id), Choice::Managed(VersionTrack::Pinned(_)));
+    #[cfg(target_os = "linux")]
+    let expected = flatpak_remote_version(kind, job.replace, release.prerelease, pinned, release.version.as_ref());
+    // After the download, because a move that fails can leave the app uninstalled.
+    #[cfg(target_os = "linux")]
+    if let (Some(installed), Some(expected)) = (existing, expected) {
+        // If the remote cannot take over, install from the local bundle.
+        match linux::after_move(app.name, linux::migrate_bundle_to_oci(app, installed, expected, job.stop), job.stop)? {
+            linux::AfterMove::Moved => {
+                let _ = std::fs::remove_file(file);
+                return Ok(None);
+            }
+            linux::AfterMove::Install => {}
+            linux::AfterMove::Repair => stop = &never,
+        }
+    }
     log::info!("{}: download ready ({}), running installer...", app.name, file.display());
     // Past this point the install can't be interrupted halfway.
     (job.phase)(JobPhase::Installing);
@@ -156,7 +180,16 @@ pub fn install_at(
         #[cfg(target_os = "linux")]
         PackageKind::Deb | PackageKind::Rpm | PackageKind::ArchPkg | PackageKind::Flatpak => {
             let id = app.bundle_id();
-            linux::install_package(kind, &checked, Some(&id), job.stop, &mut *job.phase).map(|_| None)
+            // The copy everyone on this computer uses is updated where it is.
+            if kind == PackageKind::Flatpak
+                && let Some(installation) = existing.and_then(linux::shared_installation)
+            {
+                linux::update_system_flatpak(&installation, &id, expected, &checked, stop, &mut *job.phase).map(|_| None)
+            } else {
+                // A version pinned in the launcher stays until the pin is gone.
+                let hold = if pinned { crate::repo::Hold::Keep } else { crate::repo::Hold::Free };
+                linux::install_package(kind, &checked, Some(&id), hold, stop, &mut *job.phase).map(|_| None)
+            }
         }
         #[cfg(target_os = "linux")]
         PackageKind::AppImage => linux::install_appimage(file, &asset.name, destination.as_deref(), previous, job.replace).map(|(path, replaced)| {
