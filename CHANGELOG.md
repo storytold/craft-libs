@@ -6,9 +6,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### craft-pathops: large curves keep every piece of their outline in the planar map
 
-- Live Paint, Shape Builder and the gap search find the inputs a point lies on to the sweep's tolerance on curves of any
-  size. On curves of about 16,000 pt and longer the distance could be off by more than that tolerance. A closed curve
-  could then lose a piece of its outline, and the areas it encloses came out as one with what is around them.
+- When Live Paint, Shape Builder and the gap search test whether a point lies on a curve, the accuracy of the nearest point
+  now follows the curve's size and the distance tested. On curves of about 16,000 pt and longer the distance could be off by
+  more than the map allows. A closed curve could then lose a piece of its outline, and the areas it divides came out as one.
 
 ### craft-ai, craft-publish, craft-update, craft-platform: access tokens stay out of a trace log
 

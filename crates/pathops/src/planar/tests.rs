@@ -3081,9 +3081,10 @@ fn a_large_ellipse_over_a_rectangle_keeps_its_whole_outline() {
     }
 }
 
-/// An open curve about 200,000 long, and points on it with their parameters.
+/// A quarter of an ellipse 197,440 wide, and points on it with their parameters. An accuracy of 1e-9
+/// in the curve's parameter finds some of them about 1e-4 off the curve.
 fn long_curve() -> (CubicBez, Vec<(f64, Point)>) {
-    let c = CubicBez::new((0.0, 0.0), (80_000.0, 900.0), (150_000.0, 30_000.0), (180_000.0, 70_000.0));
+    let c = shapes::ellipse(Rect::new(16_000.0, 22_400.0, 213_440.0, 96_000.0)).subpaths[0].segment(0);
     let on = (1..100).map(|k| f64::from(k) / 100.0).map(|t| (t, c.eval(t))).collect();
     (c, on)
 }
@@ -3100,6 +3101,15 @@ fn a_point_on_a_long_curve_is_found_on_it() {
     // A curve of no length has its one point nearest.
     let dot = PathSeg::Cubic(CubicBez::new((3.0, 4.0), (3.0, 4.0), (3.0, 4.0), (3.0, 4.0)));
     assert_eq!(graph::nearest_for(&dot, Point::ZERO, 1e-6).distance_sq, 25.0);
+}
+
+#[test]
+fn a_quadratic_curve_is_measured_to_its_nearest_point() {
+    let q = PathSeg::Quad(kurbo::QuadBez::new((0.0, 0.0), (10.0, 20.0), (20.0, 0.0)));
+    // Its top is at (10, 10).
+    let distance = |y: f64| graph::nearest_for(&q, Point::new(10.0, y), 1e-6).distance_sq.sqrt();
+    assert!(distance(10.0 + 5e-7) <= 1e-6, "{}", distance(10.0 + 5e-7));
+    assert!(distance(10.0 + 2e-6) > 1e-6, "{}", distance(10.0 + 2e-6));
 }
 
 #[test]
