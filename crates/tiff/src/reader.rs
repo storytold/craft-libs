@@ -222,6 +222,16 @@ pub fn parse_ifd_at(data: &[u8], offset: u64, order: ByteOrder, base: u64, bigti
     ctx.ifd(offset, base, 0)
 }
 
+pub(crate) fn inventory_ifd(data: &[u8], offset: u64, order: ByteOrder, base: u64, opts: &ParseOptions) -> Result<Ifd> {
+    let mut ctx = Ctx::new(data, order, false, opts);
+    ctx.inventory = true;
+    let (ifd, next) = ctx.ifd(offset, base, 0)?;
+    if !ctx.complete || next != 0 || !ifd.sub_ifds.is_empty() || ifd.exif.is_some() || ifd.gps.is_some() || ifd.interop.is_some() {
+        return Err(TiffError::Invalid("incomplete maker-note directory".into()));
+    }
+    Ok(ifd)
+}
+
 struct Ctx<'a> {
     data: &'a [u8],
     order: ByteOrder,

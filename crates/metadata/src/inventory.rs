@@ -99,9 +99,121 @@ const MAX_EXTRA_METADATA_BYTES: usize = 64 << 20;
 const MAX_JPEG_DEPTH: usize = 4;
 const MISSING_EXTENSION: &str = "the XMP announces Extended XMP that the file doesn't hold in full under the same GUID";
 
+// A maker note can contain both a preview directory and the bytes it names.
+// Keep absolute TIFF ranges so the same preview is checked once and private
+// payloads outside the declared ranges cannot hide another preview.
+#[derive(Default)]
+struct TiffPreviews {
+    ranges: std::collections::BTreeMap<usize, usize>,
+    pending: Vec<std::ops::Range<usize>>,
+}
+
+impl TiffPreviews {
+    fn record(&mut self, start: usize, length: u64) -> Result<(), InventoryError> {
+        let end = usize::try_from(length)
+            .ok()
+            .and_then(|len| start.checked_add(len))
+            .ok_or_else(|| InventoryError::Incomplete("TIFF preview range overflow".into()))?;
+        match self.ranges.insert(start, end) {
+            None if start < end => self.pending.push(start..end),
+            Some(old) if old == end => {}
+            _ => return Err(InventoryError::Incomplete("ambiguous TIFF preview length".into())),
+        }
+        Ok(())
+    }
+
+    // Consume each directory's previews before projecting the next directory's tags.
+    fn inspect_pending(&mut self, tiff: &[u8], depth: usize, builder: &mut InventoryBuilder) -> Result<(), InventoryError> {
+        for range in self.pending.drain(..) {
+            let preview = tiff.get(range).ok_or_else(|| InventoryError::Incomplete("truncated TIFF preview".into()))?;
+            builder.tiff_preview(preview, depth)?;
+        }
+        Ok(())
+    }
+
+    fn validate_ranges(self, tiff: &[u8]) -> Result<(), InventoryError> {
+        let mut cursor = 0;
+        for (start, end) in self.ranges {
+            let gap = tiff.get(cursor..start).ok_or_else(|| InventoryError::Incomplete("overlapping TIFF previews".into()))?;
+            Self::check_gap(gap)?;
+            cursor = end;
+        }
+        Self::check_gap(tiff.get(cursor..).ok_or_else(|| InventoryError::Incomplete("truncated TIFF preview".into()))?)
+    }
+
+    fn check_gap(bytes: &[u8]) -> Result<(), InventoryError> {
+        // A RAW preview may have a vendor prefix or a replaced SOI byte.
+        // Look for metadata-bearing APP segments directly. Pixel bytes resembling
+        // a JPEG start alone do not establish that a preview contains metadata.
+        for (i, header) in bytes.windows(4).enumerate() {
+            let payload = &bytes[i + 4..];
+            let hidden = match header {
+                [0xff, 0xe1, ..] => payload.starts_with(XMP_SIG) || payload.starts_with(XMP_EXT_SIG) || payload.starts_with(b"Exif\0\0"),
+                [0xff, 0xed, ..] => payload.starts_with(b"Photoshop 3.0\0"),
+                [0, 0, 0, 12] => is_jxl_container(&bytes[i..]),
+                _ => false,
+            };
+            if hidden {
+                return Err(InventoryError::Incomplete("unverified embedded preview metadata".into()));
+            }
+        }
+        Ok(())
+    }
+
+    fn directory(&mut self, ifd: &craft_tiff::Ifd, base: u64) -> Result<(), InventoryError> {
+        use craft_tiff::tags::{JPEG_INTERCHANGE_FORMAT as OFFSET, JPEG_INTERCHANGE_FORMAT_LENGTH as LENGTH};
+        if ifd.get(OFFSET).is_some() || ifd.get(LENGTH).is_some() {
+            let scalar = |tag| ifd.get(tag).filter(|e| e.value.count() == 1).and_then(|e| e.value.get_u64(0));
+            let start = scalar(OFFSET).and_then(|v| base.checked_add(v)).and_then(|v| usize::try_from(v).ok());
+            let invalid = || InventoryError::Incomplete("invalid TIFF JPEG preview range".into());
+            self.record(start.ok_or_else(invalid)?, scalar(LENGTH).ok_or_else(invalid)?)?;
+        }
+        self.payloads(ifd, base)
+    }
+
+    fn payloads(&mut self, ifd: &craft_tiff::Ifd, base: u64) -> Result<(), InventoryError> {
+        use craft_tiff::tags;
+        for entry in &ifd.entries {
+            let (craft_tiff::Value::Undefined(data) | craft_tiff::Value::Byte(data)) = &entry.value else { continue };
+            // A two-byte SOI alone is common in opaque binary tags. Unclaimed
+            // bytes still go through the independent metadata signature check.
+            if (data.starts_with(&[0xff, 0xd8, 0xff]) && trim_trailing_nuls(data).ends_with(&[0xff, 0xd9])) || is_jxl_container(data) {
+                let start = usize::try_from(entry.offset).map_err(|_| InventoryError::Incomplete("invalid preview tag offset".into()))?;
+                self.record(start, data.len() as u64)?;
+            }
+        }
+        let strips = ifd.get(tags::STRIP_OFFSETS).is_some() || ifd.get(tags::STRIP_BYTE_COUNTS).is_some();
+        let tiles = ifd.get(tags::TILE_OFFSETS).is_some() || ifd.get(tags::TILE_BYTE_COUNTS).is_some();
+        if (strips || tiles) && matches!(ifd.u16(tags::COMPRESSION), Some(6 | 7 | 34892 | tags::compression::JPEG_XL)) {
+            // The preview extractor can infer missing lengths or clip excess offsets.
+            // Exhaustive inventory requires a single, explicitly bounded image.
+            let invalid = || InventoryError::Incomplete("unsupported compressed TIFF preview layout".into());
+            let fields = if tiles { [tags::TILE_OFFSETS, tags::TILE_BYTE_COUNTS] } else { [tags::STRIP_OFFSETS, tags::STRIP_BYTE_COUNTS] };
+            if fields.iter().any(|&tag| ifd.get(tag).is_none_or(|entry| entry.count() != 1)) {
+                return Err(invalid());
+            }
+            let image = ifd.image().map_err(|_| invalid())?;
+            // The RAW reader takes chunk offsets from the file start. A distinct
+            // maker-note base makes the target ambiguous.
+            if base != 0
+                || strips == tiles
+                || tiles != ifd.get(tags::TILE_WIDTH).is_some()
+                || image.grid() != (1, 1)
+                || (image.planar == 2 && image.samples_per_pixel != 1)
+            {
+                return Err(invalid());
+            }
+            let ([offset], [length]) = (image.offsets.as_slice(), image.byte_counts.as_slice()) else { return Err(invalid()) };
+            let start = usize::try_from(*offset).map_err(|_| invalid())?;
+            self.record(start, *length)?;
+        }
+        Ok(())
+    }
+}
+
 struct InventoryBuilder {
     inventory: MetadataInventory,
-    scan_remaining: usize,
+    scan_remaining: [usize; MAX_JPEG_DEPTH + 1],
     retained: usize,
     limit: usize,
 }
@@ -109,14 +221,16 @@ struct InventoryBuilder {
 impl InventoryBuilder {
     fn new(input_len: usize) -> Self {
         let limit = input_len.saturating_mul(3).saturating_add(MAX_EXTRA_METADATA_BYTES);
-        Self { inventory: MetadataInventory::default(), scan_remaining: input_len, retained: 0, limit }
+        Self { inventory: MetadataInventory::default(), scan_remaining: [input_len; MAX_JPEG_DEPTH + 1], retained: 0, limit }
     }
 
     // A track table or TIFF directory can point at the same bytes repeatedly.
     // Charge referenced spans even when scanning them yields no metadata.
-    fn charge_scan(&mut self, len: usize) -> Result<(), InventoryError> {
-        self.scan_remaining =
-            self.scan_remaining.checked_sub(len).ok_or_else(|| InventoryError::Incomplete("referenced samples exceed file size".into()))?;
+    fn charge_scan(&mut self, depth: usize, len: usize) -> Result<(), InventoryError> {
+        // Nested previews are contained in an already charged parent. Bound each
+        // level separately so aliases cannot multiply the work within a level.
+        let remaining = self.scan_remaining.get_mut(depth).ok_or_else(|| InventoryError::Incomplete("preview nesting is too deep".into()))?;
+        *remaining = remaining.checked_sub(len).ok_or_else(|| InventoryError::Incomplete("referenced samples exceed file size".into()))?;
         Ok(())
     }
 
@@ -146,41 +260,107 @@ impl InventoryBuilder {
             self.charge(tiff.len())?;
             self.inventory.embedded.exif = Some(tiff.to_vec());
         }
+        let mut previews = TiffPreviews::default();
+        let mut inspected_note = None;
         for ifd in parsed.all_ifds() {
-            if let Some(entry) = ifd.get(craft_tiff::tags::XMP) {
-                let raw = match &entry.value {
-                    craft_tiff::Value::Byte(bytes) | craft_tiff::Value::Undefined(bytes) => bytes.as_slice(),
-                    _ => return Err(InventoryError::Unreadable("malformed TIFF XMP tag type (expected BYTE or UNDEFINED)".into())),
-                };
-                let text = std::str::from_utf8(raw).map_err(|_| InventoryError::Unreadable("invalid TIFF XMP text".into()))?;
-                if let Some(refs) = jpeg_refs.as_deref_mut() {
-                    jpeg_reference(text, refs)?;
+            self.tiff_tags(ifd, parsed.order, jpeg_refs.as_deref_mut())?;
+            previews.directory(ifd, 0)?;
+            previews.inspect_pending(tiff, depth, self)?;
+            let Some(entry) = ifd.get(craft_tiff::tags::MAKER_NOTE) else { continue };
+            // A second note could revisit arbitrary file spans with a fresh IFD budget.
+            let span = (entry.offset, entry.count());
+            if let Some(previous) = inspected_note {
+                if previous == span {
+                    continue;
                 }
-                self.add_xmp(text.to_string(), XmpKind::Standard)?;
+                return Err(InventoryError::Incomplete("multiple TIFF maker notes".into()));
             }
-            if let Some(entry) = ifd.get(craft_tiff::tags::IPTC_NAA) {
-                let data = match &entry.value {
-                    craft_tiff::Value::Byte(bytes) | craft_tiff::Value::Undefined(bytes) => bytes.clone(),
-                    craft_tiff::Value::Long(_) => craft_tiff::writer::encode(parsed.order, &entry.value),
-                    _ => return Err(InventoryError::Unreadable("malformed TIFF IPTC tag type (expected BYTE, UNDEFINED or LONG)".into())),
-                };
-                self.add_iptc(&data)?;
+            inspected_note = Some(span);
+            let make = parsed.find(craft_tiff::tags::MAKE).and_then(|e| e.value.as_str()).unwrap_or_default();
+            let (note, preview) = craft_tiff::makernote::inventory_makernote(tiff, entry.offset, entry.count() as u64, parsed.order, &make)
+                .ok_or_else(|| InventoryError::Incomplete("cannot inspect maker-note previews".into()))?;
+            use craft_tiff::makernote::MakerNoteKind;
+            self.tiff_tags(&note.ifd, note.order, jpeg_refs.as_deref_mut())?;
+            if matches!(note.kind, MakerNoteKind::Pentax | MakerNoteKind::PentaxAoc)
+                && (note.ifd.get(0x0003).is_some() || note.ifd.get(0x0004).is_some())
+            {
+                return Err(InventoryError::Incomplete("unsupported Pentax maker-note preview".into()));
             }
-            use craft_tiff::tags::{JPEG_INTERCHANGE_FORMAT as OFFSET, JPEG_INTERCHANGE_FORMAT_LENGTH as LENGTH};
-            if ifd.get(OFFSET).is_some() || ifd.get(LENGTH).is_some() {
-                let scalar =
-                    |tag| ifd.get(tag).filter(|e| e.value.count() == 1).and_then(|e| e.value.get_u64(0)).and_then(|v| usize::try_from(v).ok());
-                let preview = scalar(OFFSET)
-                    .and_then(|start| tiff.get(start..start.checked_add(scalar(LENGTH)?)?))
-                    .ok_or_else(|| InventoryError::Incomplete("invalid TIFF JPEG preview range".into()))?;
-                if depth >= MAX_JPEG_DEPTH {
-                    return Err(InventoryError::Incomplete("TIFF JPEG preview nesting is too deep".into()));
+            if matches!(note.kind, MakerNoteKind::OlympusNew | MakerNoteKind::OlympusOld) {
+                // Olympus uses 0x0201 and 0x0202 for camera settings. Its CameraSettings
+                // directory can point at a separate preview we cannot yet certify.
+                if note.ifd.get(0x2020).is_some() {
+                    return Err(InventoryError::Incomplete("unsupported Olympus CameraSettings preview".into()));
                 }
-                self.charge_scan(preview.len())?;
-                jpeg_inventory_into(preview, depth + 1, self)?;
+                // The RAW reader also probes these fields as a generic JPEG pair.
+                // Treat a pair that actually points at a JPEG as ambiguous.
+                if let Some(at) = note
+                    .ifd
+                    .u64(craft_tiff::tags::JPEG_INTERCHANGE_FORMAT)
+                    .and_then(|off| note.base.checked_add(off))
+                    .and_then(|off| usize::try_from(off).ok())
+                    && tiff.get(at..).is_some_and(|s| s.starts_with(&[0xff, 0xd8]) || is_jxl_container(s))
+                {
+                    return Err(InventoryError::Incomplete("ambiguous Olympus preview pointer".into()));
+                }
+                previews.payloads(&note.ifd, note.base)?;
+            } else {
+                previews.directory(&note.ifd, note.base)?;
+            }
+            previews.inspect_pending(tiff, depth, self)?;
+            // Nikon PreviewIFD offsets and the JPEG offset inside it share the note's base.
+            if let Some(preview) = preview {
+                self.tiff_tags(&preview, note.order, jpeg_refs.as_deref_mut())?;
+                previews.directory(&preview, note.base)?;
+                previews.inspect_pending(tiff, depth, self)?;
+            }
+        }
+        previews.validate_ranges(tiff)
+    }
+
+    fn tiff_tags(&mut self, ifd: &craft_tiff::Ifd, order: craft_tiff::ByteOrder, jpeg_refs: Option<&mut Vec<String>>) -> Result<(), InventoryError> {
+        if let Some(entry) = ifd.get(craft_tiff::tags::XMP) {
+            let raw = match &entry.value {
+                craft_tiff::Value::Byte(bytes) | craft_tiff::Value::Undefined(bytes) => bytes.as_slice(),
+                _ => return Err(InventoryError::Unreadable("malformed TIFF XMP tag type (expected BYTE or UNDEFINED)".into())),
+            };
+            let text = std::str::from_utf8(raw).map_err(|_| InventoryError::Unreadable("invalid TIFF XMP text".into()))?;
+            if let Some(refs) = jpeg_refs {
+                jpeg_reference(text, refs)?;
+            }
+            self.add_xmp(text.to_string(), XmpKind::Standard)?;
+        }
+        if let Some(entry) = ifd.get(craft_tiff::tags::IPTC_NAA) {
+            let data = match &entry.value {
+                craft_tiff::Value::Byte(bytes) | craft_tiff::Value::Undefined(bytes) => bytes.clone(),
+                craft_tiff::Value::Long(_) => craft_tiff::writer::encode(order, &entry.value),
+                _ => return Err(InventoryError::Unreadable("malformed TIFF IPTC tag type (expected BYTE, UNDEFINED or LONG)".into())),
+            };
+            self.add_iptc(&data)?;
+        }
+        if let Some(entry) = ifd.get(craft_tiff::tags::PHOTOSHOP_IMAGE_RESOURCES) {
+            let (craft_tiff::Value::Byte(data) | craft_tiff::Value::Undefined(data)) = &entry.value else {
+                return Err(InventoryError::Unreadable("invalid TIFF Photoshop resource type".into()));
+            };
+            for record in photoshop_iptc_records(data)? {
+                self.add_iptc(&record)?;
             }
         }
         Ok(())
+    }
+
+    fn tiff_preview(&mut self, preview: &[u8], depth: usize) -> Result<(), InventoryError> {
+        if depth >= MAX_JPEG_DEPTH {
+            return Err(InventoryError::Incomplete("TIFF preview nesting is too deep".into()));
+        }
+        self.charge_scan(depth + 1, preview.len())?;
+        if is_jxl_container(preview) {
+            jxl_inventory_into(preview, depth + 1, self)
+        } else if preview.starts_with(&[0xff, 0x0a]) {
+            Err(InventoryError::Incomplete("unsupported bare JPEG XL preview".into()))
+        } else {
+            jpeg_inventory_into(preview, depth + 1, self)
+        }
     }
 
     fn set_embedded_exif(&mut self, tiff: &[u8]) -> Result<(), InventoryError> {
@@ -211,6 +391,7 @@ impl InventoryBuilder {
     }
 
     fn add_iptc(&mut self, iptc: &[u8]) -> Result<(), InventoryError> {
+        crate::iptc_has_location(iptc).map_err(InventoryError::Unreadable)?;
         self.charge(iptc.len())?;
         self.inventory.iptc.push(iptc.to_vec());
         if self.inventory.embedded.iptc.is_none() {
@@ -245,6 +426,9 @@ impl InventoryBuilder {
 /// JPEG XL containers. A JPEG XL bare codestream is refused: its metadata layout is not an ISO
 /// base media container this walker can prove complete. Other containers are refused as
 /// [`InventoryError::Unsupported`].
+/// The exhaustive walk rejects unverified previews, including unsupported maker-note
+/// directories, multiple maker notes, multi-chunk JPEG layouts and Photoshop resources
+/// carrying additional XMP, Exif or thumbnails.
 pub fn inventory(bytes: &[u8]) -> Result<MetadataInventory, InventoryError> {
     if bytes.starts_with(b"FUJIFILMCCD-RAW") {
         return raf_inventory(bytes);
@@ -327,8 +511,13 @@ fn photoshop_iptc_records(mut bytes: &[u8]) -> Result<Vec<Vec<u8>>, InventoryErr
             .filter(|&end| end <= bytes.len())
             .ok_or_else(|| InventoryError::Incomplete("truncated Photoshop image resource".into()))?;
         let data = bytes.get(data_at..data_end).ok_or_else(|| InventoryError::Incomplete("truncated Photoshop image resource".into()))?;
-        if id == 0x0404 {
-            records.push(data.to_vec());
+        match id {
+            0x0404 => records.push(data.to_vec()),
+            // Thumbnail, Exif and XMP resources need their own container walks.
+            0x0409 | 0x040c | 0x0422..=0x0424 => {
+                return Err(InventoryError::Incomplete("unsupported Photoshop metadata resource".into()));
+            }
+            _ => {}
         }
         let padded_end = data_at
             .checked_add(size.next_multiple_of(2))
@@ -424,6 +613,12 @@ fn jpeg_inventory_into(bytes: &[u8], depth: usize, builder: &mut InventoryBuilde
         }
         let (payload_start, end) = jpeg_segment_bounds(bytes, after_marker)?;
         let payload = bytes.get(payload_start..end).unwrap_or_default();
+        if marker == 0xe0 && payload.starts_with(b"JFXX\0\x10") {
+            return Err(InventoryError::Incomplete("unverified JFXX JPEG thumbnail".into()));
+        }
+        if matches!(marker, 0xe0..=0xef | 0xfe) && !(marker == 0xe1 && payload.starts_with(b"Exif\0\0")) {
+            TiffPreviews::check_gap(payload)?;
+        }
         if marker == 0xe1 {
             if let Some(packet) = payload.strip_prefix(XMP_SIG) {
                 events.push(JpegMetadataEvent::Standard(packet));
@@ -864,7 +1059,7 @@ fn cr3_inventory(bytes: &[u8]) -> Result<MetadataInventory, InventoryError> {
         match &track.kind {
             Cr3TrackKind::Jpeg => {
                 for (at, len) in track.samples {
-                    builder.charge_scan(len - at)?;
+                    builder.charge_scan(0, len - at)?;
                     let jpeg = bytes.get(at..len).ok_or_else(|| InventoryError::Incomplete("CR3 JPEG track sample is truncated".into()))?;
                     jpeg_inventory_into(jpeg, 0, &mut builder).map_err(|error| match error {
                         InventoryError::Incomplete(reason) => InventoryError::Incomplete(format!("CR3 JPEG track: {reason}")),
@@ -875,7 +1070,7 @@ fn cr3_inventory(bytes: &[u8]) -> Result<MetadataInventory, InventoryError> {
             }
             Cr3TrackKind::Other([b'C', b'T', b'M', b'D']) => {
                 for (at, len) in track.samples {
-                    builder.charge_scan(len - at)?;
+                    builder.charge_scan(0, len - at)?;
                     let sample = bytes.get(at..len).ok_or_else(|| InventoryError::Incomplete("CR3 timed metadata sample is truncated".into()))?;
                     for block in cr3_timed_exif_blocks(sample)? {
                         validate_tiff_block(block, "CR3 timed Exif block")?;
@@ -893,18 +1088,24 @@ fn jxl_inventory(bytes: &[u8]) -> Result<MetadataInventory, InventoryError> {
     if !is_jxl_container(bytes) {
         return Err(InventoryError::Unsupported);
     }
+    let mut builder = InventoryBuilder::new(bytes.len());
+    jxl_inventory_into(bytes, 0, &mut builder)?;
+    Ok(builder.finish())
+}
+
+fn jxl_inventory_into(bytes: &[u8], depth: usize, builder: &mut InventoryBuilder) -> Result<(), InventoryError> {
     let mut budget = MAX_BOXES;
     let boxes = checked_boxes(bytes, 12, bytes.len(), &mut budget)
         .map_err(|error| InventoryError::Incomplete(format!("malformed JPEG XL container: {error}")))?;
-    let mut builder = InventoryBuilder::new(bytes.len());
     for block in boxes {
         let payload = bytes.get(block.body..block.end).ok_or_else(|| InventoryError::Incomplete("malformed JPEG XL box".into()))?;
         match &block.kind {
-            b"Exif" => jxl_add_exif(&mut builder, payload)?,
-            b"xml " => jxl_add_xmp(&mut builder, payload)?,
+            b"Exif" => jxl_add_exif(builder, depth, payload)?,
+            b"xml " => jxl_add_xmp(builder, payload)?,
             b"brob" => {
                 let kind = payload.get(..4).ok_or_else(|| InventoryError::Unreadable("truncated JPEG XL brob box".into()))?;
                 if kind != b"Exif" && kind != b"xml " {
+                    TiffPreviews::check_gap(payload)?;
                     continue;
                 }
                 let stream = payload.get(4..).ok_or_else(|| InventoryError::Unreadable("truncated JPEG XL brob box".into()))?;
@@ -912,20 +1113,20 @@ fn jxl_inventory(bytes: &[u8]) -> Result<MetadataInventory, InventoryError> {
                 let data =
                     unbrotli_limit(stream, limit).ok_or_else(|| InventoryError::Unreadable("invalid or oversized JPEG XL brotli metadata".into()))?;
                 if kind == b"Exif" {
-                    jxl_add_exif(&mut builder, &data)?;
+                    jxl_add_exif(builder, depth, &data)?;
                 } else {
-                    jxl_add_xmp(&mut builder, &data)?;
+                    jxl_add_xmp(builder, &data)?;
                 }
             }
-            _ => {}
+            _ => TiffPreviews::check_gap(payload)?,
         }
     }
-    Ok(builder.finish())
+    Ok(())
 }
 
-fn jxl_add_exif(builder: &mut InventoryBuilder, payload: &[u8]) -> Result<(), InventoryError> {
+fn jxl_add_exif(builder: &mut InventoryBuilder, depth: usize, payload: &[u8]) -> Result<(), InventoryError> {
     let tiff = exif_tiff(payload).ok_or_else(|| InventoryError::Unreadable("malformed JPEG XL Exif box".into()))?;
-    builder.add_exif(tiff)
+    builder.add_exif_at(tiff, depth, None)
 }
 
 fn jxl_add_xmp(builder: &mut InventoryBuilder, payload: &[u8]) -> Result<(), InventoryError> {
@@ -1035,12 +1236,151 @@ mod tests {
         assert_eq!(inv.xmp.iter().map(|x| x.packet.as_str()).collect::<Vec<_>>(), [link.as_str(), "<later/>", extra]);
     }
 
+    // Synthetic TIFFs built here with the workspace writer, including a Nikon-style
+    // maker note with its own offset base and a separate preview directory.
+    #[test]
+    fn maker_note_preview_offsets_are_relative_to_the_note_header() {
+        use craft_tiff::{ByteOrder, IfdBuilder, TiffWriter, Value, tags};
+        let jpeg = simple_jpeg("<maker/>");
+        let writer = TiffWriter::new(ByteOrder::Little, false);
+        let build = |offset| {
+            let preview = IfdBuilder::new()
+                .with(tags::XMP, Value::Byte(b"<directory/>".to_vec()))
+                .with(tags::COMPRESSION, Value::Short(vec![6]))
+                .with(tags::JPEG_INTERCHANGE_FORMAT, Value::Long(vec![offset]))
+                .with(tags::JPEG_INTERCHANGE_FORMAT_LENGTH, Value::Long(vec![jpeg.len() as u32]));
+            let mut note = IfdBuilder::new();
+            note.set_child(0x0011, preview);
+            writer.write(&[note]).unwrap()
+        };
+        let wrap = |offset| {
+            let note = [&b"Nikon\0\x02\0\0\0"[..], &build(offset), &jpeg].concat();
+            let mut root = IfdBuilder::new();
+            root.set_child(tags::EXIF_IFD, IfdBuilder::new().with(tags::MAKER_NOTE, Value::Undefined(note)));
+            let mut first = IfdBuilder::new();
+            first.set_child(tags::EXIF_IFD, IfdBuilder::new().with(tags::ISO_SPEED, Value::Short(vec![100])));
+            writer.write(&[first, root]).unwrap()
+        };
+        let inv = inventory(&wrap(build(0).len() as u32)).unwrap();
+        assert!(inv.xmp.iter().any(|entry| entry.packet == "<directory/>"));
+        assert!(inv.xmp.iter().any(|entry| entry.packet == "<maker/>"));
+        assert!(inventory(&wrap(u32::MAX)).is_err());
+    }
+
+    #[test]
+    fn olympus_settings_are_not_jpeg_offsets_and_partial_notes_are_refused() {
+        use craft_tiff::{ByteOrder, IfdBuilder, TiffWriter, Value, tags};
+        let writer = TiffWriter::new(ByteOrder::Little, false);
+        let settings = IfdBuilder::new().with(0x0201, Value::Short(vec![2])).with(0x0202, Value::Short(vec![1]));
+        let directory = writer.write(&[settings]).unwrap();
+        let wrap = |data: &[u8]| {
+            let note = [&b"OLYMPUS\0II\x03\0"[..], data].concat();
+            let mut root = IfdBuilder::new();
+            root.set_child(tags::EXIF_IFD, IfdBuilder::new().with(tags::MAKER_NOTE, Value::Undefined(note)));
+            writer.write(&[root]).unwrap()
+        };
+        assert!(inventory(&wrap(&directory[8..])).is_ok());
+        let mut malformed = directory[8..].to_vec();
+        // Keep one readable entry and give the other an unknown TIFF field type.
+        malformed[16..18].copy_from_slice(&u16::MAX.to_le_bytes());
+        assert!(matches!(inventory(&wrap(&malformed)), Err(InventoryError::Incomplete(_))));
+    }
+
+    #[test]
+    fn tiff_preview_in_tag_or_strip_cannot_hide_metadata() {
+        use craft_tiff::{ByteOrder, IfdBuilder, TiffWriter, Value, tags, writer::ImageData};
+        let writer = TiffWriter::new(ByteOrder::Little, false);
+        let packet = format!("<preview>{}</preview>", "x".repeat(1100));
+        let jpeg = simple_jpeg(&packet);
+        let tag = IfdBuilder::new().with(0xc123, Value::Undefined(jpeg.clone()));
+        let mut padded = jpeg.clone();
+        padded.insert(2, 0xff);
+        let prefixed = IfdBuilder::new().with(0xc123, Value::Undefined([&b"vendor"[..], &padded].concat()));
+        assert!(matches!(inventory(&writer.write(&[prefixed]).unwrap()), Err(InventoryError::Incomplete(_))));
+        let mut substituted = jpeg.clone();
+        substituted[0] = 0x37;
+        let hidden = IfdBuilder::new().with(0xc123, Value::Undefined(substituted));
+        assert!(matches!(inventory(&writer.write(&[hidden]).unwrap()), Err(InventoryError::Incomplete(_))));
+        let strip = |compression, data| {
+            let mut ifd = IfdBuilder::new()
+                .with(tags::IMAGE_WIDTH, Value::Long(vec![1]))
+                .with(tags::IMAGE_LENGTH, Value::Long(vec![1]))
+                .with(tags::COMPRESSION, Value::Short(vec![compression]))
+                .with(tags::PHOTOMETRIC, Value::Short(vec![tags::photometric::RGB]));
+            ifd.set_image(ImageData::Strips { rows_per_strip: 1, strips: vec![data] });
+            ifd
+        };
+        let mut extra = strip(7, jpeg.clone());
+        extra.set_image(ImageData::Strips { rows_per_strip: 1, strips: vec![jpeg.clone(), jpeg.clone()] });
+        assert!(matches!(inventory(&writer.write(&[extra]).unwrap()), Err(InventoryError::Incomplete(_))));
+        for ifd in [tag, strip(7, jpeg)] {
+            let inv = inventory(&writer.write(&[ifd]).unwrap()).unwrap();
+            assert!(inv.xmp.iter().any(|entry| entry.packet == packet));
+        }
+        let jxl = [&b"\0\0\0\x0cJXL \r\n\x87\n"[..], &((packet.len() + 8) as u32).to_be_bytes(), b"xml ", packet.as_bytes()].concat();
+        let unknown = [&jxl[..12], &((padded.len() + 8) as u32).to_be_bytes(), b"free", &padded].concat();
+        assert!(matches!(inventory(&unknown), Err(InventoryError::Incomplete(_))));
+        let direct = IfdBuilder::new().with(0xc123, Value::Byte(jxl.clone()));
+        assert!(inventory(&writer.write(&[direct]).unwrap()).unwrap().xmp.iter().any(|entry| entry.packet == packet));
+        let file = writer.write(&[strip(tags::compression::JPEG_XL, jxl)]).unwrap();
+        assert!(inventory(&file).unwrap().xmp.iter().any(|entry| entry.packet == packet));
+    }
+
+    #[test]
+    fn nested_exif_thumbnail_shares_bytes_with_the_parent_preview() {
+        use craft_tiff::{ByteOrder, IfdBuilder, TiffWriter, Value};
+        let wrap = |data| TiffWriter::new(ByteOrder::Little, false).write(&[IfdBuilder::new().with(0xc123, Value::Undefined(data))]).unwrap();
+        let packet = format!("<inside>{}</inside>", "x".repeat(4096));
+        let inner = wrap(simple_jpeg(&packet));
+        let mut outer = vec![0xff, 0xd8];
+        outer.extend(seg(0xe1, &[&b"Exif\0\0"[..], &inner].concat()));
+        outer.extend([0xff, 0xd9]);
+        assert_eq!(inventory(&wrap(outer)).unwrap().embedded.xmp.as_deref(), Some(packet.as_str()));
+        assert!(inventory(&wrap(vec![0, 0xd8, 0xff, 0xe0, 0, 2, 0xff, 0])).is_ok());
+        assert!(inventory(&wrap(vec![0xff, 0xd8, 0x12, 0x34])).is_ok());
+    }
+
+    #[test]
+    fn first_page_preview_precedes_second_page_metadata() {
+        use craft_tiff::{ByteOrder, IfdBuilder, TiffWriter, Value, tags};
+        let first = IfdBuilder::new().with(0xc123, Value::Undefined(simple_jpeg("<first/>")));
+        let second = IfdBuilder::new().with(tags::XMP, Value::Byte(b"<second/>".to_vec()));
+        let bytes = TiffWriter::new(ByteOrder::Little, false).write(&[first, second]).unwrap();
+        let inv = inventory(&bytes).unwrap();
+        assert_eq!(inv.embedded.xmp.as_deref(), Some("<first/>"));
+        assert_eq!(inv.xmp.iter().map(|p| p.packet.as_str()).collect::<Vec<_>>(), ["<first/>", "<second/>"]);
+    }
+
+    #[test]
+    fn jpeg_extension_thumbnail_cannot_hide_a_nested_packet() {
+        let nested = simple_jpeg("<nested/>");
+        let mut file = vec![0xff, 0xd8];
+        file.extend(seg(0xe0, &[&b"JFXX\0\x10"[..], &nested].concat()));
+        file.extend([0xff, 0xd9]);
+        assert!(matches!(inventory(&file), Err(InventoryError::Incomplete(_))));
+    }
+
+    #[test]
+    fn photoshop_tiff_iptc_requires_complete_datasets() {
+        use craft_tiff::{ByteOrder, IfdBuilder, TiffWriter, Value, tags};
+        let file = |id: u16, stream: &[u8]| {
+            let resources = [&b"8BIM"[..], &id.to_be_bytes(), &[0, 0], &(stream.len() as u32).to_be_bytes(), stream].concat();
+            let ifd = IfdBuilder::new().with(tags::PHOTOSHOP_IMAGE_RESOURCES, Value::Byte(resources));
+            TiffWriter::new(ByteOrder::Little, false).write(&[ifd]).unwrap()
+        };
+        assert!(matches!(inventory(&file(0x0424, b"<hidden/> ")), Err(InventoryError::Incomplete(_))));
+        let city = b"\x1c\x02Z\0\x01A";
+        assert_eq!(inventory(&file(0x0404, city)).unwrap().iptc, [city.to_vec()]);
+        assert!(matches!(inventory(&file(0x0404, b"\x1c\x02Z\0\x02A")), Err(InventoryError::Unreadable(_))));
+    }
+
     #[test]
     fn tiff_preview_metadata_is_included_or_refused_when_truncated() {
         use craft_tiff::{ByteOrder, IfdBuilder, TiffWriter, Value, tags};
         let jpeg = simple_jpeg("<preview/>");
         let build = |offset| {
             let ifd = IfdBuilder::new()
+                .with(tags::COMPRESSION, Value::Short(vec![6]))
                 .with(tags::JPEG_INTERCHANGE_FORMAT, Value::Long(vec![offset]))
                 .with(tags::JPEG_INTERCHANGE_FORMAT_LENGTH, Value::Long(vec![jpeg.len() as u32]));
             TiffWriter::new(ByteOrder::Little, false).write(&[ifd]).unwrap()
