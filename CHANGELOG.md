@@ -4,6 +4,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### Image readers: decode memory, damaged XMP, lone real masks and unsupported depths
+
+- `craft-raster-codecs`: a decode no longer copies the samples, so it holds them once, as `Limits::max_alloc` counts them.
+- `craft-metadata` and `craft-heif` (`items::read`): when the first XMP block of a JPEG XL or HEIF file is not valid UTF-8, a
+  later valid one is returned. Before, the first was returned with replacement characters. It still is when no other is valid.
+- `craft-metadata`: the `brob` boxes of one JPEG XL file are decompressed to at most 128 MiB together. `craft-heif`: `items::read`
+  copies at most 64 MiB of EXIF items and 64 MiB of XMP items.
+- `craft-psd`: `layer_f32` applies the real user mask (channel -3) of a layer that has no channel -2. Before, the background
+  color of the mask was applied everywhere. A solid color fill layer without pixels is limited to the rectangle of its mask
+  only when the mask is enabled and hides what is outside. Before, a disabled mask with a black background limited it too.
+- `craft-psd`: `PlaneLayout::total_bytes`, and with it every encode and decode of planes, channels and filter-effect planes,
+  returns an error for a depth other than 1, 8, 16 or 32. Before, such a depth was taken as whole bytes, at least one.
+
 ### craft-platform: a Wayland compositor that never answers no longer blocks a Copy or Paste
 
 - On Linux and the BSDs, `SystemClipboard` waits up to 2 s for the compositor's answer about the data-control

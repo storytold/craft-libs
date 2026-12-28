@@ -1016,7 +1016,7 @@ Each adoption keeps the variable names the repository uses today. Its required v
 | Consumer | Code it replaces | State |
 |---|---|---|
 | craft-libs `image-codecs` | `tests/it/common/peak_memory.rs` | Done |
-| craft-libs `raster-codecs` | `peak_rss_bytes` in `tests/it/pnm.rs`, in an ignored test | Pending |
+| craft-libs `raster-codecs` | `peak_rss_bytes` in `tests/it/pnm.rs`, in an ignored test | Done |
 
 ### skip
 

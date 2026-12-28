@@ -165,6 +165,19 @@ fn the_xmp_packet_is_the_rdf_mime_item() {
     assert_eq!(read(&heic(&items, 1, false)).unwrap(), (Some(TIFF.to_vec()), Some("<x:xmpmeta/>".into())));
 }
 
+/// An XMP item that is not UTF-8 gives way to a later one that is, and is repaired when it is alone.
+#[test]
+fn a_valid_xmp_item_wins_over_an_earlier_damaged_one() {
+    let packet = |data: &[u8]| Entry { kind: b"mime", content_type: "application/rdf+xml", data: data.to_vec() };
+    let xmp = |items: &[Entry<'_>]| read(&heic(items, 1, false)).unwrap().1;
+    assert_eq!(xmp(&[packet(b"<a\xff/>"), packet(b"<b/>\0")]).as_deref(), Some("<b/>"));
+    assert_eq!(xmp(&[packet(b"<a\xff/>\0"), packet(b"<b\xff/>")]).as_deref(), Some("<a\u{fffd}/>"));
+    // The items share one limit on the bytes copied: 5 of the first, 4 of the second.
+    let file = heic(&[packet(b"<a\xff/>"), packet(b"<b/>")], 1, false);
+    assert_eq!(read_within(&file, 9).unwrap().1.as_deref(), Some("<b/>"));
+    assert_eq!(read_within(&file, 8).unwrap().1.as_deref(), Some("<a\u{fffd}/>"));
+}
+
 /// The `Exif` item's leading offset may point past padding, not only straight at the TIFF header.
 #[test]
 fn the_exif_items_tiff_header_offset_is_honoured() {
