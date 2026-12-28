@@ -677,6 +677,15 @@ impl Header {
         (by != 0.0).then_some(f64::from(by))
     }
 
+    /// The full rect of the header cell `part`, in view or not, and the header's view: `None` for a part that is no
+    /// header cell.
+    pub(super) fn cell_and_view(&self, part: PartRef) -> Option<(Rect, Rect)> {
+        if part.key != HEADER {
+            return None;
+        }
+        Some((self.cell_rect(part.index?)?, self.view()?))
+    }
+
     fn sort(&mut self, key: &ColumnKey) {
         let descending = match &self.sort {
             Some(sort) if sort.key == *key => !sort.descending,

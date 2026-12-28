@@ -15,7 +15,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A control that fills its width, such as a `Select` with `Sizing::FillWidth`, counts at its least width when a `Grid`
   asks what its cells need. Before, a select with a long text stacked the grid where the select could narrow.
 - When a scroll body changes its size, it scrolls the control with the keyboard focus back into view if the control was
-  in view before. A control the user scrolled away from stays where it is.
+  in view before. A control the user scrolled away from stays where it is. In a list this follows the lead row, and in a
+  table's header the focused cell, also when only a part of the list or table was in view.
 - `Field::trailing` under a label above the control is centered on the control. Before, it was centered on the label and
   the control together.
 - `SwatchTable::per_row` wraps the cells in a room too narrow for that many, unless they `span` it. In Save for Web the

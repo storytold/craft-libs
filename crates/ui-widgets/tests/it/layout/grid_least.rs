@@ -452,6 +452,46 @@ fn a_memoized_filling_container_shares_a_content_column_like_a_direct_one() {
     }
 }
 
+/// A memoized view with a filling container and an ordinary egui allocation wider than it is an ordinary cell: the next
+/// column starts after the allocation, also on replay. One narrower than the container's content leaves the view a cell
+/// that fills its column.
+#[trial]
+fn a_memoized_view_with_a_wider_plain_allocation_is_an_ordinary_cell() {
+    const BESIDE_FIXED: &[ColumnWidth] = &[ColumnWidth::Content, ColumnWidth::Fixed(60.0)];
+    /// More than the gap between two columns.
+    const MOST_GAP: f32 = 40.0;
+    const FILLS: f32 = ASKS / 4.0;
+
+    fn mixed(plain: &mut f32, ui: &mut Ui) -> f32 {
+        let stack = Stack::new().fill_width().show(ui, |ui, _| {
+            Block::new(Vec2::new(FILLS, 20.0)).show(ui);
+        });
+        ui.allocate_space(Vec2::new(*plain, 10.0));
+        stack.output.rect.left()
+    }
+
+    for (plain, column) in [(ASKS, ASKS), (FILLS / 2.0, FILLS)] {
+        let mut frames = Frames::new();
+        let mut runs = Vec::new();
+        for frame in 0..4 {
+            let (mut left, mut beside) = (0.0, 0.0);
+            frames.frame(vec![], |ui| {
+                let room = Rect::from_min_size(ui.available_rect_before_wrap().min, Vec2::new(2.0 * ASKS, 600.0));
+                Stack::new().fill().show_at(ui, room, |ui, _| {
+                    Grid::new(BESIDE_FIXED).show(ui, |ui, _| {
+                        left = MemoView::new("mixed", plain, mixed).show(ui).expect("the cell is visible");
+                        beside = Block::new(Vec2::new(20.0, 20.0)).show(ui).rect.left();
+                    });
+                });
+            });
+            let start = beside - left;
+            assert!((column - SNAP..column + MOST_GAP).contains(&start), "{plain} wide, frame {frame}: the next column starts at {start}");
+            runs.extend(last_pass_memo_runs(&frames.ctx).iter().map(|run| run.2));
+        }
+        assert!(runs.contains(&MemoRun::Replayed), "{plain} wide: the view replays on an idle frame: {runs:?}");
+    }
+}
+
 /// What a body scrolls along x past its column does not make the grid ask its columns for their least.
 #[trial]
 fn a_body_that_scrolls_along_x_fits_its_column() {

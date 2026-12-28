@@ -227,7 +227,8 @@ fn with_reset_owners<R>(ctx: &Context, pass: PassFacts, f: impl FnOnce(&mut Rese
     PerViewport::<Stamped<ResetOwners>>::with_pass(ctx, pass.viewport, pass.pass_nr, |owners, _| owners.0.clear(), f)
 }
 
-pub(super) fn reset_in_pass(ctx: &Context, owner: Id) -> bool {
+/// Whether the scroll body `owner` was reset in the running pass.
+pub(crate) fn reset_in_pass(ctx: &Context, owner: Id) -> bool {
     with_reset_owners(ctx, frame::facts(ctx), |owners| owners.0.contains(&owner))
 }
 

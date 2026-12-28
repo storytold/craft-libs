@@ -1929,7 +1929,8 @@ pub(crate) fn take_reveal_of(
         let requested = state.revealed.take_if(|key| key.0 == id);
         let resized = state.revealed_again.take_if(|(key, _)| key.0 == id);
         let scrolled = |id: &Id| state.scrolled_bodies.contains(id);
-        let resized = resized.filter(|(_, owner)| !scrolled(owner) && !target.is_some_and(|id| scrolled(&id)));
+        // A collection that holds the focus itself scrolls its rows under its own id.
+        let resized = resized.filter(|(_, owner)| !scrolled(&id) && !scrolled(owner) && !target.is_some_and(|id| scrolled(&id)));
         (requested, resized)
     });
     requested.map(|key| (key.1, false)).or_else(|| {
@@ -1954,18 +1955,33 @@ pub(crate) fn note_scroll_around(ctx: &Context, inner: Id, around: Id) {
     });
 }
 
-/// Asks for a reveal of the focused stop, as a move of focus to it does, when the last pass showed its whole component
-/// inside `view`, in the resized scroll owner's `layer`: on that layer, or in a transformed body on it at any depth. An
-/// overlay is neither. A native egui widget takes no reveal.
+/// Asks for a reveal of the focused stop, as a move of focus to it does, when the last pass showed what holds the focus
+/// whole inside `view`: the focused part, the lead row of a focused collection as far as the collection shows it, or the
+/// component. It counts in the resized scroll owner's `layer`: on that layer, or in a transformed body on it at any
+/// depth. An overlay is neither. A native egui widget takes no reveal.
 pub(crate) fn reveal_again(ctx: &Context, owner: Id, layer: areas::Layer, view: egui::Rect) {
     let Some(key) = focused_stop(ctx) else { return };
     let Some(record) = stop_rec(ctx, key).filter(|rec| !rec.stop.host) else { return };
     let root = record.stop.root;
     let widget_bounds = |id| egui_focus::last_widget(ctx, id).map(|widget| (widget.layer_id, widget.rect, widget.interact_rect));
     let bounds = widget_bounds(key.0)
-        .or_else(|| (root != key.0).then(|| crate::runtime::pointer::last_member_bounds(ctx, root, key.0)).flatten())
-        .or_else(|| widget_bounds(root));
-    // Within half a point the component shows whole.
+        .or_else(|| (root != key.0).then(|| crate::runtime::pointer::last_member_bounds(ctx, root, key.0, None)).flatten())
+        .or_else(|| widget_bounds(root))
+        .and_then(|(from, rect, clip)| {
+            let part = key.1.and_then(|part| crate::runtime::pointer::last_member_bounds(ctx, root, key.0, Some(part)));
+            match part.filter(|(layer, ..)| *layer == from) {
+                Some((_, part, clip)) => {
+                    // A part can reach past the component, as the text of a field does, or lie beside it, as an edge
+                    // handle does.
+                    let inside = part.intersect(rect);
+                    let part = if inside.is_positive() { inside } else { part };
+                    part.is_positive().then_some((from, part, clip))
+                }
+                None if key.1.is_some() => Some((from, rect, clip)),
+                None => registration::shown_lead(ctx, key.0, rect).map(|lead| (from, lead, clip)),
+            }
+        });
+    // Within half a point it shows whole.
     let shown = bounds.is_some_and(|(from, rect, clip)| {
         let (rect, clip) = if from == layer {
             (rect, clip)

@@ -584,8 +584,8 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             crate::runtime::egui::repaint::request(&ctx);
         }
         let offset = ScrollPos { x: self.offset_x, y: self.offset };
-        if let Some(at) = self.reveal_around.take().filter(|&at| layout.shown(at)) {
-            cx.core.reveal = Some(self.screen(&layout, rect, at, offset, rtl).intersect(rect));
+        if let Some(at) = self.reveal_around.take() {
+            cx.core.reveal = self.page_reveal_rect(&layout, rect, at, rtl).or(cx.core.reveal);
         }
         Arc::make_mut(&mut layout).set_view(rect.size(), offset);
         if self.scrolls {
@@ -1091,22 +1091,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
     #[inline(never)]
     fn settle(&mut self, comp: &mut C, cx: &mut Cx<'_, C>) {
         let id = cx.core.id;
-        let moves_queued = crate::contract::steps::scroll_owner::moves_queued;
-        if let Some((part, resized)) = focus::take_reveal_of(&cx.core.ctx, id, cx.core.env.scroll_owner(), moves_queued) {
-            let rtl = cx.core.flow.is_rtl();
-            if let Some(by) = part.filter(|_| self.scrolls).and_then(|part| self.header.reveal_x(part, rtl)) {
-                let max = self.max_offset_x(self.rows_rect(cx).width());
-                self.offset_x = (self.offset_x + by).clamp(0.0, max);
-                crate::runtime::egui::repaint::request(&cx.core.ctx);
-            } else if resized
-                && part.is_none()
-                && cx.core.reveal.is_none()
-                && let Some(layout) = &self.layout
-                && let Some(at) = self.lead.key.as_ref().and_then(|key| self.index_of(key))
-            {
-                cx.core.reveal = self.page_reveal_rect(layout, self.rows_rect(cx), at, rtl);
-            }
-        }
+        self.settle_reveal(cx);
         let view = self.rows_rect(cx).height();
         // The binding of rows aligned to their end takes the distance from the end; one the pass never placed stays.
         // Only a bound offset is held from the end, so the session memory keeps the offset itself.

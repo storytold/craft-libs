@@ -1,9 +1,9 @@
 //! Resetting a retained body offset clears pending moves too and leaves other bodies alone.
 
-use craft_behavior::{CanvasTransform, Proposal, ScrollPos};
+use craft_behavior::{CanvasTransform, HitLevel, HitPriority, PartKey, Proposal, ScrollPos, Sense};
 use craft_ui::contract::{
-    Bind, BindMut, Common, Component, Container, ContainerProps, Cx, Lazy, MemoProps, MemoView, Mount, Overlay, Props as _, Role, Scroll, Show as _,
-    ShowContainer as _, Sizing, reset_scroll, scroll_position, scroll_step,
+    Bind, BindMut, Common, Component, Container, ContainerProps, Cx, Lazy, MeasureCx, MemoProps, MemoView, Mount, Overlay, PartsCx, Props as _, Role,
+    Scroll, Show as _, ShowContainer as _, Sizing, reset_scroll, scroll_position, scroll_step,
 };
 use craft_ui::runtime::focus::{FocusTarget, request};
 use craft_ui::style::StyleCx;
@@ -14,7 +14,7 @@ use craft_ui::testing::{Frames, MemoRun, input, is_measuring, last_frame_memo_ru
 use craft_ui_test_kit::body::Slab;
 use craft_ui_test_kit::contract::{PlainStyle, Probe, Seen};
 use craft_ui_test_kit::windows::Windows;
-use egui::{Id, Key, Modifiers, Pos2, Rect, Response, Ui, ViewportId, vec2};
+use egui::{Id, Key, Modifiers, Pos2, Rect, Response, Ui, Vec2, ViewportId, vec2};
 use std::cell::{Cell, RefCell};
 
 fn body(ui: &mut Ui, id: Id) {
@@ -652,6 +652,68 @@ fn a_shorter_transformed_view_keeps_the_focused_control_in_view() {
     frames.idle(30, &mut show);
     assert!(shorter.expand(0.5).contains_rect(at.get()), "the shorter view shows the transformed control: {:?}", at.get());
     assert!(is_focused(&frames.ctx, control));
+}
+
+/// A control with a focusable edge handle below its own rect.
+#[derive(craft_ui::contract::Component)]
+struct EdgeHandle {
+    #[common]
+    common: Common,
+}
+
+const HANDLE: PartKey = PartKey::new("handle");
+
+impl Component for EdgeHandle {
+    const ROLE: Role = Role::GROUP;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: EdgeHandleStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
+        vec2(100.0, 20.0)
+    }
+
+    fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+        let below = rect.translate(vec2(0.0, rect.height() + 4.0));
+        cx.part(HANDLE, below).sense(Sense::CLICK).priority(HitPriority::new(HitLevel::Edge, 0)).focusable();
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+/// A shorter view scrolls to a focused handle beside its control as to any other focused part.
+#[trial]
+fn a_shorter_view_keeps_a_focused_handle_outside_its_control_in_view() {
+    const TOP: Pos2 = Pos2::new(10.0, 10.0);
+    const SHORT: f32 = 200.0;
+    let mut frames = Frames::new();
+    let (owner, control) = (Id::unique("resized body of a handle"), Id::unique("control with a handle"));
+    let height = Cell::new(400.0);
+    let at = Cell::new(Rect::NOTHING);
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(TOP, vec2(300.0, height.get())), |ui| {
+            Slab::new(ContainerProps::new().sizing(Sizing::Fill).scroll(Scroll::vertical())).id(owner).show(ui, |ui, _| {
+                Block::new(vec2(100.0, 300.0)).show(ui);
+                at.set(EdgeHandle { common: Common::new() }.id(control).show(ui).rect);
+                Block::new(vec2(100.0, 800.0)).show(ui);
+            });
+        });
+    };
+    frames.idle(3, &mut show);
+    request(&frames.ctx, FocusTarget::Part(control, HANDLE.into()));
+    frames.idle(3, &mut show);
+    assert!(is_focused(&frames.ctx, control), "the handle has the focus");
+    assert_eq!(scroll_position(&frames.ctx, owner), ScrollPos::default(), "the handle is in view");
+    height.set(SHORT);
+    frames.idle(30, &mut show);
+    let handle = at.get().translate(vec2(0.0, at.get().height() + 4.0));
+    let view = Rect::from_min_size(TOP, vec2(300.0, SHORT));
+    assert!(view.expand(0.5).contains_rect(handle), "the shorter view shows the handle: {handle:?}");
 }
 
 /// The control may sit in a transformed container inside the scroll body, at any depth, whether or not the transform

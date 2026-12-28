@@ -195,6 +195,8 @@ struct ViewChildCount {
     facts: crate::runtime::lazy::ContentFacts,
     /// The tallest slot a child took.
     height: f32,
+    /// The widest child, at its slot or at the content that ran past it (`report_overhang`).
+    width: f32,
     /// The tallest child at its own height, without the height of the line it took.
     own: f32,
     /// Whether a child was counted.
@@ -2808,8 +2810,11 @@ pub(crate) fn close_view_children(
     placed_height: Option<f32>,
     stretched: bool,
 ) -> crate::runtime::lazy::ContentFacts {
-    let ViewChildCount { mut facts, height, own, counted, .. } =
+    let ViewChildCount { mut facts, height, width, own, counted, .. } =
         pass_state::with::<ViewChildren, _>(ctx, |children| children.0.remove(&view)).unwrap_or_default();
+    // A direct egui allocation wider than every child and than what the children need is content that does not fill the
+    // column: an ordinary cell.
+    facts.fills_cell = facts.fills_cell.filter(|fills| content.width() <= width.max(*fills) + ONE_LINE_SLACK);
     // A direct egui allocation can wrap without placing a tracked child on another line.
     if counted {
         facts.one_line &= placed_height.unwrap_or_else(|| content.height()) <= height + ONE_LINE_SLACK;
@@ -2846,6 +2851,7 @@ fn count_view_child(ui: &Ui, env: &Env, rect: Rect, own: f32, (fill, centered): 
             count.counted = true;
             count.facts.one_line &= rect.top() <= ui.max_rect().top() + ONE_LINE_SLACK;
             count.height = count.height.max(rect.height());
+            count.width = count.width.max(rect.width());
             count.own = count.own.max(own.min(rect.height()));
         }
     });
@@ -3015,8 +3021,16 @@ pub(crate) fn grid_cell(ctx: &egui::Context, env: &Env) -> Option<(Id, usize, bo
 
 /// The child last placed under `env` ran past its cell of the `Grid` body that placed it: `content` is the cell's rect
 /// widened to where the child's content ends. Returns whether the grid counts it (`GridCursor::overhang`), so the `Ui` the
-/// child was placed in must not; false outside a grid.
+/// child was placed in must not; false outside a grid. A direct child of a memoized view's content counts there at
+/// `content`, so the view tells it from an ordinary egui allocation (`close_view_children`).
 pub(crate) fn report_overhang(ctx: &egui::Context, env: &Env, content: Rect) -> bool {
+    if let Some(view) = env.memo_child_owner.filter(|_| env.flow_body.is_none() && env.grid.is_none()) {
+        pass_state::with::<ViewChildren, _>(ctx, |children| {
+            if let Some(count) = children.0.get_mut(&view) {
+                count.width = count.width.max(content.width());
+            }
+        });
+    }
     env.grid.is_some_and(|grid| {
         pass_state::with::<Cursors, _>(ctx, |cursors| match cursors.0.get_mut(&grid) {
             Some(Cursor::Grid(cursor)) => cursor.overhang(content),
