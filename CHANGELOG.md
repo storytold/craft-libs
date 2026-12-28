@@ -4,6 +4,26 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-imaging: Threshold's dialog form, and a histogram's bar look and full scale
+
+- In a dialog (`AdjustContext::dialog`), `ThresholdEditor` shows, top to bottom, the "Threshold Level:" number field
+  centred over the histogram, the histogram, and directly under it a track as wide as the plot with one knob under its
+  level's place in the histogram. A drag of the knob or a press on the track sets the level, a double click on the
+  knob sets 128, and the arrows step it while it is focused. The field takes the focus with its text selected when the
+  editor first shows and again when a drag of the knob or a press on the track ends, and it is the first Tab stop. The
+  wheel over the track steps the level whatever holds the focus, as over a dialog's slider. A histogram without bins
+  shows the empty plot and leaves the track its levels, and one with another number of bins than levels spans every
+  level: the track runs over the levels and the cut stands at its level's share of the width. A press on another
+  control in the pass the field would take the focus back keeps the focus it moves. The dialog's histogram draws
+  every level as a bar with the tallest at the top of the plot. In the Properties panel (`AdjustContext::properties`)
+  the editor is unchanged. The editor's constructor, setters and edits are unchanged.
+- `Histogram::bars()` and `HistogramLook::Bars` draw each bin of a tone plot as a bar over its whole slot, so the
+  first and the last level are as wide as any other; the area look gives each of them half a slot before it slopes
+  to its neighbour. `paint::bars_mesh` is the mesh.
+- `ThumbRow::wheel_on_hover()` lets the wheel step the only thumb of a one-thumb row without focus where the wheel
+  scope frees it (`WheelScope::Free`); off by default, and a row of several thumbs still steps the focused one.
+- `HistogramScale::Full` stands the tallest bin (the tallest interior bin of ribbons) at the top of the plot;
+  `Peak` leaves it at 1/1.1 of the height.
 ### craft-image-codecs: listing a TIFF with many directories takes memory in proportion to the file
 
 - `tiff_info` copies at most as many ExtraSamples values as the file has bytes, plus 4,194,304. A page whose values do
