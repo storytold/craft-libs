@@ -988,7 +988,11 @@ pub fn unpredict(buf: &mut [u8], layout: &PlaneLayout) -> Result<()> {
     if rb == 0 {
         return Ok(());
     }
-    let mut scratch = if layout.depth == 32 && buf.len() >= rb { vec![0; rb] } else { Vec::new() };
+    let mut scratch = Vec::new();
+    if layout.depth == 32 && buf.len() >= rb {
+        scratch.try_reserve_exact(rb).map_err(|_| PsdError::OutOfMemory("not enough memory to undo the prediction"))?;
+        scratch.resize(rb, 0);
+    }
     unpredict_rows(buf, layout, &mut scratch)
 }
 

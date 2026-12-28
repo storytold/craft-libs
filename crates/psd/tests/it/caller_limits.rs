@@ -41,7 +41,7 @@ fn a_higher_limit_admits_a_plane_past_the_default() {
     const HIGH: u64 = u64::MAX;
     let v = Version::Psb;
     let missing = |r: Result<Vec<u8>, PsdError>| {
-        matches!(r, Err(PsdError::UnexpectedEof { .. } | PsdError::Decompress(_) | PsdError::Invalid(_))) || panic!("{:?}", r.map(|v| v.len()))
+        matches!(r, Err(PsdError::UnexpectedEof { .. } | PsdError::Decompress(_))) || panic!("{:?}", r.map(|v| v.len()))
     };
     let layout = PlaneLayout { planes: 1, width: SIDE, height: SIDE, depth: 8, version: v };
     assert!(over(layout.decoded_len()));
@@ -56,8 +56,8 @@ fn a_higher_limit_admits_a_plane_past_the_default() {
     assert!(over(zip.row_decoder(SIDE, SIDE, 8, v)));
     assert!(missing(zip.row_decoder_within(SIDE, SIDE, 8, v, HIGH).map(|_| Vec::new())));
     assert!(over(unpack_bits_within(&[0], SIDE, SIDE, 1 << 33)));
-    assert!(missing(unpack_bits_within(&[0], SIDE, SIDE, HIGH)));
-    assert!(missing(plane_to_u8_within(&[0], 1, SIDE, SIDE, HIGH)));
+    assert!(matches!(unpack_bits_within(&[0], SIDE, SIDE, HIGH), Err(PsdError::Invalid(_))));
+    assert!(matches!(plane_to_u8_within(&[0], 1, SIDE, SIDE, HIGH), Err(PsdError::Invalid(_))));
 
     let mut file = small();
     file.header.version = v;
@@ -196,12 +196,17 @@ fn raw_merged_decode_reads_only_the_planes() {
     let trailing = [42; 7];
     bytes.extend(trailing);
     let counted = Arc::new(Counted { bytes, read: AtomicU64::new(0) });
-    let file = PsdFile::from_source(Source::new(counted.clone())).unwrap();
+    let mut file = PsdFile::from_source(Source::new(counted.clone())).unwrap();
     let total = PLANE * u64::from(file.header.channels);
     assert_eq!(file.image_data.stored.as_ref().unwrap().len, total + trailing.len() as u64);
     let before = counted.read.load(Ordering::Relaxed);
     let decoded = file.decode_merged_within(total).unwrap();
     assert_eq!(decoded, [255; 48]);
+    assert_eq!(counted.read.load(Ordering::Relaxed) - before, total);
+
+    // One byte short of the planes: nothing more is read.
+    file.image_data.stored.as_mut().unwrap().len = total - 1;
+    assert!(matches!(file.decode_merged_within(total), Err(PsdError::UnexpectedEof { needed: 1, .. })));
     assert_eq!(counted.read.load(Ordering::Relaxed) - before, total);
 }
 
@@ -359,7 +364,7 @@ fn a_layer_counts_the_channels_it_decodes() {
 fn a_mask_counts_its_row_of_floats() {
     let mut file = small();
     let channels = vec![ChannelData::new(-2, Some(Compression::Raw), vec![0; 64])];
-    let mask = MaskData::Mask(LayerMask { rect: Rect::from_xywh(0, 0, 8, 8), ..Default::default() });
+    let mask = MaskData::Mask(LayerMask::new(Rect::from_xywh(0, 0, 8, 8), 0, 0));
     file.layers_mut()[0] = LayerRecord { rect: Rect::from_xywh(0, 0, 4, 4), channels, mask, ..Default::default() };
     let exact = 16 * 16 + 64 + 4 * 8;
     assert!(file.layer_f32_within(0, false, exact).is_ok());
@@ -372,7 +377,7 @@ fn a_mask_counts_its_row_of_floats() {
 fn a_mask_over_a_limit_is_refused_before_the_layer_is_decoded() {
     let mut file = small();
     let channels = [0, -2].map(|id| ChannelData::new(id, Some(Compression::Raw), vec![0; 4])).to_vec();
-    let mask = MaskData::Mask(LayerMask { rect: Rect::from_xywh(0, 0, 8, 8), ..Default::default() });
+    let mask = MaskData::Mask(LayerMask::new(Rect::from_xywh(0, 0, 8, 8), 0, 0));
     file.layers_mut()[0] = LayerRecord { rect: Rect::from_xywh(0, 0, 4, 4), channels, mask, ..Default::default() };
     assert!(matches!(file.layer_f32_with_limits(0, false, &limits(64, 1 << 20, 64)), Err(PsdError::UnexpectedEof { .. })));
     assert!(over(file.layer_f32_with_limits(0, false, &limits(63, 1 << 20, 64))));

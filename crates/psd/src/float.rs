@@ -40,7 +40,7 @@ pub struct FloatLimits {
     /// The encoded bytes and the decompressor's own buffers (tables of row lengths, and up to
     /// 1 MiB for ZIP) are not counted.
     pub memory: u64,
-    /// The most bytes of one decoded channel of a layer, or of all channels of the merged image
+    /// The most bytes of one decoded channel or mask of a layer, or of all channels of the merged image
     /// ([`MAX_DECODED_BYTES`]).
     pub decoded_bytes: u64,
 }
