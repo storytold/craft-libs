@@ -1,7 +1,8 @@
 //! The in-app agent window every Craft app can show.
 //!
-//! The person's own command-line agent (Claude Code, Codex or OpenCode, signed in with their own
-//! plan) runs a turn at a time against the app's tools: the app implements [`AgentTools`] (its tool
+//! The person's own command-line agent (Claude Code, Codex, OpenCode or Antigravity, signed in
+//! with their own plan) runs a turn at a time against the app's tools: the app implements
+//! [`AgentTools`] (its tool
 //! list and calls, on the UI thread, each confined to the agent folders it passes) and
 //! [`AgentContext`] (its names, instructions and approval rules). The panel owns a [`Worker`] (the
 //! agent thread); its tool calls reach the UI thread through the [`bridge`], and the program reaches
@@ -14,6 +15,8 @@
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod acp;
 pub mod bridge;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod cli;
@@ -38,7 +41,7 @@ pub use skills::{Skill, SkillBook};
 pub use tools::{AgentContext, AgentTools, ReadOnly, Review, Shown, ToolResult, Wanted};
 
 /// What a turn answers where no program can be started (the web build).
-pub const UNSUPPORTED: &str = "command-line agents run only in the desktop app: a web page can't start Claude Code, Codex or OpenCode";
+pub const UNSUPPORTED: &str = "command-line agents run only in the desktop app: a web page can't start Claude Code, Codex, OpenCode or Antigravity";
 
 /// Token counts a conversation used.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,11 +68,13 @@ pub enum CliKind {
     Codex,
     /// The person's own OpenCode install (`opencode`), with the providers it is signed in to.
     OpenCode,
+    /// The person's own Google Antigravity install (`agy`), signed in with their Google account.
+    Antigravity,
 }
 
 impl CliKind {
     /// Every kind, in the order the panel offers them.
-    pub const ALL: [CliKind; 3] = [CliKind::ClaudeCode, CliKind::Codex, CliKind::OpenCode];
+    pub const ALL: [CliKind; 4] = [CliKind::ClaudeCode, CliKind::Codex, CliKind::OpenCode, CliKind::Antigravity];
 
     /// The program's name, as people know it (a product name, not translated).
     pub fn label(self) -> &'static str {
@@ -77,6 +82,7 @@ impl CliKind {
             CliKind::ClaudeCode => "Claude Code",
             CliKind::Codex => "Codex",
             CliKind::OpenCode => "OpenCode",
+            CliKind::Antigravity => "Antigravity",
         }
     }
 
@@ -86,6 +92,7 @@ impl CliKind {
             CliKind::ClaudeCode => "claude",
             CliKind::Codex => "codex",
             CliKind::OpenCode => "opencode",
+            CliKind::Antigravity => "agy",
         }
     }
 
@@ -99,6 +106,8 @@ impl CliKind {
             // npm's launcher (`opencode.cmd`) is one the agent can run.
             CliKind::OpenCode if windows => "npm install -g opencode-ai",
             CliKind::OpenCode => "curl -fsSL https://opencode.ai/install | bash",
+            CliKind::Antigravity if windows => r#"powershell -ExecutionPolicy ByPass -c "irm https://antigravity.google/install.ps1 | iex""#,
+            CliKind::Antigravity => "curl -fsSL https://antigravity.google/install.sh | bash",
         }
     }
 
@@ -108,6 +117,7 @@ impl CliKind {
             CliKind::ClaudeCode => "claude auth login",
             CliKind::Codex => "codex login",
             CliKind::OpenCode => "opencode auth login",
+            CliKind::Antigravity => "agy login",
         }
     }
 
@@ -115,7 +125,7 @@ impl CliKind {
     pub fn models(self) -> &'static [&'static str] {
         match self {
             CliKind::ClaudeCode => &["sonnet", "opus", "haiku"],
-            CliKind::Codex | CliKind::OpenCode => &[],
+            CliKind::Codex | CliKind::OpenCode | CliKind::Antigravity => &[],
         }
     }
 }
@@ -174,14 +184,27 @@ pub fn status(kind: CliKind) -> Status {
     }
 }
 
-/// The models `kind` offers: the program's own list where it gives one (OpenCode), else
-/// [`CliKind::models`]. Runs it briefly, so call it off the UI thread.
+/// The models `kind` offers: the program's own list where it gives one (OpenCode, Antigravity),
+/// else [`CliKind::models`]. Runs it briefly, so call it off the UI thread.
 pub fn models(kind: CliKind) -> Vec<String> {
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(listed) = cli::models(kind) {
         return listed;
     }
     kind.models().iter().map(|m| (*m).to_string()).collect()
+}
+
+/// The `(model_id, human_label)` pairs `kind` offers, when it reports display names (Antigravity).
+pub fn model_labels(kind: CliKind) -> Option<Vec<(String, String)>> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        cli::model_labels(kind)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = kind;
+        None
+    }
 }
 
 /// Cut a text to at most `max` bytes, keeping both ends: the start names what ran and the end holds
