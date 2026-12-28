@@ -74,8 +74,9 @@ pub fn held() -> Option<u64> {
 ///
 /// - Linux: `RssAnon` and `RssShmem` in `/proc/self/status`. The pages of files that the process has
 ///   mapped (`RssFile`, its program and libraries among them) are page cache, which `MemAvailable`
-///   [counts already](https://docs.kernel.org/filesystems/proc.html). `None` where the system does
-///   not give these lines.
+///   [counts already](https://docs.kernel.org/filesystems/proc.html), so the sum counts them once.
+///   It leaves out the few that `MemAvailable` does not count, such as locked ones: it is rather
+///   too low than too high. `None` where the system does not give these lines.
 /// - macOS: the resident size, as in [`held`]. The mapped file pages in it are not told apart, so
 ///   the sum counts them twice.
 /// - Windows: the working set, as in [`held`]. `ullAvailPhys` does not count its pages.
