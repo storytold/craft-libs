@@ -3844,6 +3844,25 @@ mod tests {
     }
 
     #[test]
+    fn mirrored_triangles_around_a_vertex_past_the_valence_limit_are_split() {
+        // Two triangles on the edge 0-1 whose UVs run in opposite directions, listed until the
+        // edge's vertices have too many triangles for MikkTSpace.
+        let mut mesh = Mesh {
+            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::NEG_Y],
+            normals: vec![Vec3::Z; 4],
+            uvs: vec![Vec2::ZERO, Vec2::X, Vec2::Y, Vec2::Y],
+            indices: [0, 1, 2, 1, 0, 3].repeat(MAX_MIKKTSPACE_VALENCE / 2 + 1),
+            ..Mesh::default()
+        };
+        assert_eq!(mesh.compute_tangents_split(), [1, 0]);
+        let signs = |t: usize| mesh.tri(t).unwrap().map(|v| mesh.tangents[v].w);
+        assert_eq!(signs(0)[0], -signs(1)[0]);
+        for t in 0..mesh.triangle_count() {
+            assert_eq!(signs(t), [signs(t % 2)[0]; 3], "triangle {t}");
+        }
+    }
+
+    #[test]
     fn same_handed_corner_frames_keep_distinct_directions() {
         let angle = 0.1f32;
         let x = Vec3::new(angle.cos(), angle.sin(), 0.0);

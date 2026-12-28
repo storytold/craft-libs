@@ -282,8 +282,9 @@ unpacked elsewhere and the build machine's path is unavailable.
 
 The variables with the exact name come first, so a package with both `cli-tool` and `cli_tool`
 finds each binary under its own name when one of them is set. When only
-`NEXTEST_BIN_EXE_cli_tool` is set, `bin_path!("cli-tool")` cannot tell the two apart and may
-return `cli_tool`.
+`NEXTEST_BIN_EXE_cli_tool` is set and it names the file of `cli_tool`, `bin_path!("cli-tool")` uses
+the `cli-tool` file beside it, or passes the value over when there is none. A file name that differs
+in more than `-` and `_` is used as it is.
 
 A value counts only when it is an absolute path to an existing regular file; an empty, relative or
 missing path, or a folder, is passed over. A test run from an extracted nextest archive therefore
