@@ -2880,6 +2880,7 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `fn unshown(response: Response) -> Option<Self> where Self: Sized,`. The output of a layer-like container that shows nothing this pass (closed, past its exit fade): `response` is its id's inert response.
   - `fn value_text(&self) -> Option<&str>`. The shown value as the component words it to assistive technology; `None` for a component that gives none.
   - `fn story_facts(&self) -> crate::testing::StoryOutput`. The facts a story reports about this output: its id, click, edit kinds, collection kinds and visible range.
+- `craft_ui::contract::OutlineLevel`: re-export of `craft_ui::runtime::access::OutlineLevel`.
 - `craft_ui::contract::Overlay`: `pub struct Overlay { pub place: Place, pub fit: OverlayFit, pub min_width: MinWidth, pub movable: bool, pub drag_bounds: DragBounds, pub resize: Resize, pub rank: Rank, pub keys: OwnerClass, pub focus: FocusPolicy, pub dismiss: Dismiss, pub motion: MotionSpec, pub opener: Option<Opener>, pub popup: PopupKind, pub size: Option<Vec2>, pub body_size: Option<Vec2>, pub size_limits: SizeLimits, pub placed: Option<Rect>, pub placed_at: Option<Pos2>, pub bounds: Option<Rect>, pub clip_to_bounds: bool, pub opacity: f32, pub body_scroll: bool, pub pad: Pad, pub moves_window: bool, pub moved_by_app: bool, pub window_from_content: bool, pub continue_move: Option<Vec2>, pub role: LayerRole, pub among_windows: bool, pub off_edge: bool, pub most_width: Option<crate::contract::LeastWidth>, pub cap_floor: Option<f32>, pub opens_at_size: bool, pub resize_from_start: bool }`. Data describing an egui layer.
   - `pub fn popover() -> Overlay`. A popover: a popup anchored below, from its content, at least as wide as its anchor and capped by the window, taking focus in.
   - `pub fn dropdown() -> Overlay`. A dropdown list: from its content, at least as wide as its anchor and capped, focus stays on the anchor, and `space.pad.regular` off the window's edges ([`Overlay::off_edge`]).
@@ -3016,6 +3017,7 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `pub fn gesture_running(&self) -> bool`. The component's value gesture runs: begun in an earlier pass and not yet committed or cancelled.
   - `pub fn press_slot<T: Slot>(&self) -> Option<T>`. A copy of the component's press slot as `update` left it (`Remember::press_slot`), so the parts can follow the open press as its handling does. `None` with nothing held, and for a collection's member.
   - `pub fn recall<T: Slot>(&self) -> T`. A copy of the component's shown slot as `update` left it (`Remember::recall`), so a part can follow what the memory holds: the item a stepped strip's tile shows names the tile's tooltip.
+  - `pub fn painted_lines(&self, layout: &TextLayout) -> Vec<(String, Rect, Vec<LayoutRun>)>`. The rows of `layout` as `Draw::galley` paints them on this layer, for parts that lie on its words: `TextLayout::row_lines`, but where the zoom of the layer puts the letters. The rows of a turned run are given as they lie before the turn.
   - `pub fn part(&mut self, part: impl Into<PartRef>, shape: impl Into<HitShape>) -> PartBuilder<'_>`. Declares a part; a repeated part is named with its index: `cx.part(POINT.at(id), shape)`.
   - `pub fn label_part(&mut self, rect: Rect)`. Declares `rect`, the slot where the component shows its inside label (`EnvView::inside_label`), as the label's part (`InsideLabel::PART`): it shows the label's tooltip and, for a scrubbing label, takes the press a `Scrub::by_label` scrubs with, in edit too.
   - `pub fn roving(&mut self, roving: Roving)`. Declares a roving group over part and child keys.
@@ -3132,6 +3134,7 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `pub fn write_from_start(mut self, write: impl Fn(f64, f64) -> V + Send + Sync + 'static) -> Self`. Makes a value of a number with `write`, which also gets the number the drag started from as its first argument, in place of the `write` given to `new`.
   - `pub fn by_label(mut self) -> Self`. A drag on the control's side label scrubs, with or without the focus in the control; the label senses the drag from the pass after the control first declared it.
   - `pub fn part(mut self, part: impl Into<PartRef>, drag: ValueDrag) -> Self`. A drag on the part `part` scrubs by `drag`, with or without the focus in the control: a scrub handle, or an opener whose drag moves the value as far as its popup's control would.
+  - `pub fn part_write(mut self, write: impl Fn(f64, f64) -> V + Send + Sync + 'static) -> Self`. Makes a value of a number a drag on a [`part`] reached with `write`, which gets the number the drag started from and the one it reached; the other sources keep the scrub's own write. For a part whose drag has a narrower range than the control, so that rounding does not take the value past that range.
   - `pub fn on_field(mut self) -> Self`. A drag on the control's body scrubs while its text part does not take the pointer: a field that is not in edit.
 - `craft_ui::contract::SectionRhythm`: `pub enum SectionRhythm { Tight, Spaced }`. The room around the rule above a header ([`HeaderRegion::rule_above`]), as a `Section` has.
 - `craft_ui::contract::SelectMode`: `pub enum SelectMode { None, Single, Multi, Cells }`. What a collection lets the user select.
@@ -4209,7 +4212,7 @@ Per-pass and per-frame services and the one egui adapter.
   - `pub fn variable_steps(&mut self, increment: bool, decrement: bool) -> &mut Self`. Offers the available Increment and Decrement actions for a numeric value with no fixed step size.
   - `pub fn expanded(&mut self, on: bool) -> &mut Self`. Whether a disclosure is open, when no flag says it.
   - `pub fn has_popup(&mut self, kind: PopupKind) -> &mut Self`. What kind of popup the component opens.
-  - `pub fn level(&mut self, level: usize) -> &mut Self`. The heading level or tree depth.
+  - `pub fn level(&mut self, level: OutlineLevel) -> &mut Self`. The heading level or tree depth.
   - `pub fn grid(&mut self, grid: GridPlace) -> &mut Self`. The row and column counts of a grid or table node.
   - `pub fn position(&mut self, position: SetPosition) -> &mut Self`. The place in a closed set.
   - `pub fn required(&mut self, on: bool) -> &mut Self`. The input must be filled in.
@@ -4239,6 +4242,10 @@ Per-pass and per-frame services and the one egui adapter.
   - `pub fn step(mut self, step: f64) -> Self`. The step of an increment or decrement.
   - `pub fn wraps(mut self, wraps: bool) -> Self`. Whether a step past one end of the range continues from the other.
   - `pub fn text(mut self, text: impl Into<String>) -> Self`. The value as shown.
+- `craft_ui::runtime::access::OutlineLevel`: `pub struct OutlineLevel`. The level of a heading, a list item or a tree item.
+  - `pub const fn from_one(level: usize) -> Self`. The level a screen reader calls `level`: the top one is 1, and 0 is read as 1.
+  - `pub const fn from_zero(depth: usize) -> Self`. The level `depth` steps below the top one, which is 0: the depth of a tree's row.
+  - `pub const fn depth(self) -> usize`. The steps below the top level, as AccessKit counts: 0 for the top one.
 - `craft_ui::runtime::access::Politeness`: `pub enum Politeness { Polite, Assertive }`. How urgently a live announcement is read.
 - `craft_ui::runtime::access::PopupKind`: `pub enum PopupKind { Menu, Listbox, Tree, Grid, Dialog }`. The kind of popup a component opens.
 - `craft_ui::runtime::access::Role`: `pub enum Role { None, Merged, Node(NodeRole) }`. What a component is to assistive technology.
@@ -4246,18 +4253,18 @@ Per-pass and per-frame services and the one egui adapter.
   - `pub const fn hover_cursor(self) -> Option<craft_behavior::CursorIcon>`. The cursor over an enabled component of this role: the pointing hand over a link and over a control that picks or flips a value on a click (a check box, radio button, switch or colour well); none for the rest.
 - `craft_ui::runtime::access::RunDirection`: `pub enum RunDirection { LeftToRight, RightToLeft, TopToBottom, BottomToTop }`. The way a text run reads: the edge its character positions are measured from is the run's leading edge (left, right, top or bottom).
   - `pub fn horizontal(rtl: bool) -> Self`. The direction of horizontal text.
-- `craft_ui::runtime::access::SetPosition`: `pub struct SetPosition { pub index: usize, pub size: Option<usize>, pub level: Option<usize>, pub columns: Option<usize> }`. A node's place in its set, on the closed list of items it belongs to.
+- `craft_ui::runtime::access::SetPosition`: `pub struct SetPosition { pub index: usize, pub size: Option<usize>, pub level: Option<OutlineLevel>, pub columns: Option<usize> }`. A node's place in its set, on the closed list of items it belongs to.
   - `pub const fn new(index: usize) -> Self`. Position `index`.
   - `pub const fn columns(mut self, columns: usize) -> Self`. In a grid of `columns` columns.
   - `pub const fn of(mut self, size: usize) -> Self`. In a set of `size`.
-  - `pub const fn level(mut self, level: usize) -> Self`. At depth `level`.
-- `craft_ui::runtime::access::SubNode`: `pub struct SubNode { pub enabled: bool, pub name: Name, pub description: Option<String>, pub numeric: Option<Numeric>, pub expanded: Option<bool>, pub position: Option<SetPosition>, pub grid: GridPlace, pub level: Option<usize>, pub flags: Flags }`. A node below a component's node, for a part, a cell or a line of a content painter.
+  - `pub const fn level(mut self, level: OutlineLevel) -> Self`. At depth `level`.
+- `craft_ui::runtime::access::SubNode`: `pub struct SubNode { pub enabled: bool, pub name: Name, pub description: Option<String>, pub numeric: Option<Numeric>, pub expanded: Option<bool>, pub position: Option<SetPosition>, pub grid: GridPlace, pub level: Option<OutlineLevel>, pub flags: Flags }`. A node below a component's node, for a part, a cell or a line of a content painter.
   - `pub fn automation_key(&mut self, part: &str) -> &mut Self`. Keys the node `<owner key>.<part>` once the owner's key is known: the one derivation of every part key.
   - `pub fn full_key(&mut self, key: impl Into<std::sync::Arc<str>>) -> &mut Self`. Keys the node with `key` as a whole, for a key a host supplies or one composed with `part_key` on another owner's key; the owner's key is not added.
   - `pub fn bounds(&mut self, rect: egui::Rect) -> &mut Self`. The node's rectangle on screen, for a node that has no part of its own to take it from (a block of text a content painter draws).
   - `pub fn text_run(&mut self, text: impl Into<String>, positions: Vec<f32>, widths: Vec<f32>, rtl: bool) -> &mut Self`. Makes the node a run of text: `text` laid out on one line, each character's start offset from the node's left edge in `positions` and its advance in `widths` (one per character), `rtl` for a right-to-left run.
   - `pub fn text_run_in(&mut self, text: impl Into<String>, positions: Vec<f32>, widths: Vec<f32>, direction: RunDirection) -> &mut Self`. [`text_run`] for any direction, vertical included: `positions` are each character's start offset from the run's leading edge (see [`RunDirection`]) and `widths` its advance along the direction.
-  - `pub fn level(&mut self, level: usize) -> &mut Self`. The heading level or tree depth.
+  - `pub fn level(&mut self, level: OutlineLevel) -> &mut Self`. The heading level or tree depth.
   - `pub fn value(&mut self, text: impl Into<String>) -> &mut Self`. A plain text value, for a sub-node that shows text as its value and has no number.
   - `pub fn column(&mut self, key: craft_behavior::ColumnKey) -> &mut Self`. The column of a cell of an item row; the item step reads the cell's column index from the collection's columns.
   - `pub fn access_key(&mut self, key: char) -> &mut Self`. The mnemonic letter.
@@ -4525,6 +4532,7 @@ AccessKit node building, `register_accesskit_parent` and `set_accesskit_focus`: 
   - `pub fn described_by(&self, id: Id) -> Vec<NodeKey>`. The nodes that describe the node of `id`.
   - `pub fn position(&self, id: Id) -> Option<(usize, usize)>`. The place of the node of `id` in its set: its zero-based index and the size of the set.
   - `pub fn position_of(&self, key: NodeKey) -> Option<(usize, usize)>`. [`AccessTree::position`] for a node by key.
+  - `pub fn set_size_of(&self, key: NodeKey) -> Option<usize>`. The size of the set whose items the node of `key` holds.
   - `pub fn grid_of(&self, key: NodeKey) -> GridPlace`. The row and column indexes and counts of a node by key.
   - `pub fn sort_of(&self, key: NodeKey) -> Option<bool>`. The sort order a column header node by key shows: `true` descending.
   - `pub fn declares_sort(&self, key: NodeKey) -> bool`. Whether a column header node declares a sort direction: it sorts when activated, sorted now or not.
@@ -4544,7 +4552,7 @@ AccessKit node building, `register_accesskit_parent` and `set_accesskit_focus`: 
   - `pub fn has_popup_of(&self, key: NodeKey) -> Option<PopupKind>`. The kind of popup the node of `key` opens.
   - `pub fn access_key_of(&self, key: NodeKey) -> Option<char>`. The access key of the node of `key`.
   - `pub fn current_of(&self, key: NodeKey) -> bool`. Whether the node of `key` is the current item of its set (the current page).
-  - `pub fn level_of(&self, key: NodeKey) -> Option<usize>`. The level a node by key states: a heading's outline level, a list item's list level, a tree item's depth.
+  - `pub fn level_of(&self, key: NodeKey) -> Option<usize>`. The level a node by key states, counted from zero as AccessKit does: a heading's outline level, a list item's list level, a tree item's depth.
   - `pub fn url_of(&self, key: NodeKey) -> Option<&str>`. The address a link node by key goes to.
   - `pub fn parent_of(&self, id: Id) -> Option<NodeKey>`. The nearest ancestor of `id` that screen readers see: AccessKit's consumer drops generic containers.
   - `pub fn parent_of_key(&self, key: NodeKey) -> Option<NodeKey>`. [`AccessTree::parent_of`] for a node by key.
@@ -5851,6 +5859,7 @@ What the accessibility trials read: the AccessKit tree a frame produced, and the
   - `pub fn described_by(&self, id: Id) -> Vec<NodeKey>`. The nodes that describe the node of `id`.
   - `pub fn position(&self, id: Id) -> Option<(usize, usize)>`. The place of the node of `id` in its set: its zero-based index and the size of the set.
   - `pub fn position_of(&self, key: NodeKey) -> Option<(usize, usize)>`. [`AccessTree::position`] for a node by key.
+  - `pub fn set_size_of(&self, key: NodeKey) -> Option<usize>`. The size of the set whose items the node of `key` holds.
   - `pub fn grid_of(&self, key: NodeKey) -> GridPlace`. The row and column indexes and counts of a node by key.
   - `pub fn sort_of(&self, key: NodeKey) -> Option<bool>`. The sort order a column header node by key shows: `true` descending.
   - `pub fn declares_sort(&self, key: NodeKey) -> bool`. Whether a column header node declares a sort direction: it sorts when activated, sorted now or not.
@@ -5870,7 +5879,7 @@ What the accessibility trials read: the AccessKit tree a frame produced, and the
   - `pub fn has_popup_of(&self, key: NodeKey) -> Option<PopupKind>`. The kind of popup the node of `key` opens.
   - `pub fn access_key_of(&self, key: NodeKey) -> Option<char>`. The access key of the node of `key`.
   - `pub fn current_of(&self, key: NodeKey) -> bool`. Whether the node of `key` is the current item of its set (the current page).
-  - `pub fn level_of(&self, key: NodeKey) -> Option<usize>`. The level a node by key states: a heading's outline level, a list item's list level, a tree item's depth.
+  - `pub fn level_of(&self, key: NodeKey) -> Option<usize>`. The level a node by key states, counted from zero as AccessKit does: a heading's outline level, a list item's list level, a tree item's depth.
   - `pub fn url_of(&self, key: NodeKey) -> Option<&str>`. The address a link node by key goes to.
   - `pub fn parent_of(&self, id: Id) -> Option<NodeKey>`. The nearest ancestor of `id` that screen readers see: AccessKit's consumer drops generic containers.
   - `pub fn parent_of_key(&self, key: NodeKey) -> Option<NodeKey>`. [`AccessTree::parent_of`] for a node by key.

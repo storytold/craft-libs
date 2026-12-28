@@ -1735,6 +1735,15 @@ pub(crate) fn key_layer_at_end(ctx: &Context, scopes: &[Id]) -> LayerKeys {
     layer_keys(ctx, scopes, None, |pass| &pass.current)
 }
 
+/// The key class of the layer a focus in `scopes` (innermost first) is in, for a hook at the end of a pass: judged by
+/// the layers this pass showed, whatever modal layer stands above. `None` when it is in no layer.
+pub(crate) fn layer_class_at_end(ctx: &Context, scopes: &[Id]) -> Option<OwnerClass> {
+    with_pass(ctx, |pass| {
+        let shown = |scope: &Id| pass.current.iter().find(|entry| entry.id == *scope && !entry.exiting);
+        scopes.iter().find_map(shown).map(|entry| entry.keys)
+    })
+}
+
 fn layer_keys(ctx: &Context, scopes: &[Id], below: Option<Id>, shown: impl Fn(&Pass) -> &Vec<OpenEntry>) -> LayerKeys {
     let viewport = pass::current_viewport(ctx);
     let stack = with_persist(ctx, viewport, |persist| persist.stack.clone());

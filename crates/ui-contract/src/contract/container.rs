@@ -1061,7 +1061,8 @@ impl Collapse {
         self
     }
 
-    /// Whether opening and closing animate.
+    /// Whether opening and closing animate. During closing, the body callback keeps running
+    /// under a shrinking clip until the exit transition finishes.
     pub const fn animated(mut self, on: bool) -> Self {
         self.animated = on;
         self

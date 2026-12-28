@@ -2353,7 +2353,7 @@ fn run_column<R>(ui: &mut Ui, env: &Env, id: Id, layout: egui::Layout, mut body:
 
 /// What places the children in flow of a body that places them itself.
 enum Cursor {
-    Grid(GridCursor),
+    Grid(Box<GridCursor>),
     Spread(Spread),
 }
 
@@ -2875,6 +2875,12 @@ pub(crate) fn flow_region(ui: &Ui, env: &Env) -> Rect {
     cell.unwrap_or_else(|| ui.available_rect_before_wrap())
 }
 
+/// `room` moved by `offset`, edge by edge: `Rect::translate` adds the width to the left edge, which is NaN for a room
+/// open to the left (`alloc::corner_of`).
+pub(crate) fn room_moved(room: Rect, offset: Vec2) -> Rect {
+    Rect::from_min_max(room.min + offset, room.max + offset)
+}
+
 /// Fresh Grid sweeps measure rows at a provisional origin. A lazy cell can still use the heights
 /// of earlier rows to decide whether it reaches the scroll viewport.
 pub(crate) fn grid_cull_offset(ui: &Ui, env: &Env) -> f32 {
@@ -2981,6 +2987,31 @@ pub(crate) fn report_overhang(ctx: &egui::Context, env: &Env, content: Rect) -> 
     })
 }
 
+/// Reports the full width the child just placed under `env` asked for past its room. A grid counts it when checking
+/// whether its columns fit (`GridCursor::asks`). A memoized view in a cell keeps requests from its direct children.
+/// Ignores widths that are not finite or not above zero.
+pub(crate) fn report_asked_width(ctx: &egui::Context, env: &Env, width: f32) {
+    if !width.is_finite() || width <= 0.0 {
+        return;
+    }
+    if let Some(grid) = env.grid {
+        pass_state::with::<Cursors, _>(ctx, |cursors| {
+            if let Some(Cursor::Grid(cursor)) = cursors.0.get_mut(&grid) {
+                cursor.asks(width);
+            }
+        });
+    } else if let Some(view) = env.memo_child_owner
+        && env.flow_body.is_none()
+        && env.view_cell.is_some_and(|cell| cell.view == view)
+    {
+        pass_state::with::<ViewChildren, _>(ctx, |children| {
+            if let Some(count) = children.0.get_mut(&view) {
+                count.facts.asked_width = count.facts.asked_width.max(width);
+            }
+        });
+    }
+}
+
 fn column_id(grid: Id, index: usize) -> Id {
     sub(grid, ("column", index))
 }
@@ -3064,7 +3095,7 @@ fn run_grid<R>(
         let top = ui.available_rect_before_wrap().top();
         let cursor = make(Flow::new(ui.available_rect_before_wrap(), rtl));
         let count = columns.len();
-        pass_state::with::<Cursors, _>(&ctx, |cursors| cursors.0.insert(id, Cursor::Grid(cursor)));
+        pass_state::with::<Cursors, _>(&ctx, |cursors| cursors.0.insert(id, Cursor::Grid(Box::new(cursor))));
         let installed = Env::install_for(
             ui,
             scoped.derive_local(|scoped| {
@@ -3076,7 +3107,7 @@ fn run_grid<R>(
         let (inner, unsettled) = ColumnGroup::grid(ui, id, count, seed, &mut body);
         Env::restore(&ctx, installed);
         let cursor = match pass_state::with::<Cursors, _>(&ctx, |cursors| cursors.0.remove(&id)) {
-            Some(Cursor::Grid(cursor)) => Some(cursor),
+            Some(Cursor::Grid(cursor)) => Some(*cursor),
             _ => None,
         };
         let short = cursor.as_ref().is_some_and(GridCursor::short);
