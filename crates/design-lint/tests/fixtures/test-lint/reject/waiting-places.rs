@@ -201,3 +201,83 @@ pub fn places_lost_in_a_branch(listener: &TcpListener, connections: &Connections
         serve(stream);
     }
 }
+
+// The code with the place names the connection, and the connection is served after the place has gone.
+pub fn places_gone_before_the_connection_is_served(listener: &TcpListener, connections: &Connections) {
+    for stream in listener.incoming().flatten() {
+        match connections.admit_tcp(&stream) {
+            Ok(_) => report(stream.peer_addr()),
+            Err(_) => continue,
+        }
+        serve(stream);
+    }
+    for stream in listener.incoming().flatten() {
+        if let Ok(_) = connections.admit_tcp(&stream) {
+            report(&stream);
+        }
+        spawn(move || serve(stream));
+    }
+    for stream in listener.incoming().flatten() {
+        match connections.admit_tcp(&stream) {
+            Ok(_) => println!("{:?}", stream),
+            Err(_) => continue,
+        }
+        serve(stream);
+    }
+    for stream in listener.incoming().flatten() {
+        let address = match connections.admit_tcp(&stream) {
+            Ok(_) => address(&stream),
+            Err(_) => continue,
+        };
+        serve((stream, address));
+    }
+    for stream in listener.incoming().flatten() {
+        {
+            if let Ok(_) = connections.admit_tcp(&stream) && known(&stream) {
+                report(stream.id);
+            }
+        }
+        async { serve(stream).await }.await;
+    }
+}
+
+pub fn places_lost_in_code_that_runs_later(listener: &TcpListener, connections: &Connections) {
+    for stream in listener.incoming().flatten() {
+        match connections.admit_tcp(&stream) {
+            Ok(_) => spawn(async move { serve(stream).await }),
+            Err(_) => refuse(stream),
+        }
+    }
+    for stream in listener.incoming().flatten() {
+        if let Admitted = connections.admit_tcp(&stream) {
+            report_admitted();
+        }
+        serve(stream);
+    }
+}
+
+pub fn places_with_another_connection(listener: &TcpListener, connections: &Connections) {
+    for stream in listener.incoming().flatten() {
+        if let Ok(_) = connections.admit_tcp(&stream) {
+            let stream = connect();
+            serve(stream);
+        }
+        spawn(move || serve(stream));
+    }
+    for stream in listener.incoming().flatten() {
+        match connections.admit_tcp(&stream) {
+            Ok(_) => match mode() {
+                #[cfg(test)]
+                Mode::Plain => serve(stream),
+                _ => report_admitted(),
+            },
+            Err(_) => refuse(stream),
+        }
+    }
+    for stream in listener.incoming().flatten() {
+        if let Ok(_) = connections.admit_tcp(&stream) {
+            (move |stream| serve(stream))(connect());
+        }
+        serve(stream);
+    }
+}

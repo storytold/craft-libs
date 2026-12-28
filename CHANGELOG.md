@@ -123,7 +123,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the places for new connections with silent ones and checks that a client with the token is still served.
 - `test-lint` has the new rule `server/waiting-places`. Outside test code it reports a `for` loop over
   `listener.incoming()` that gives its connections no place of `craft_control_protocol::connections::Connections`.
-  A `// server/waiting-places: allow(<reason>)` marker exempts a loop.
+  A `// server/waiting-places: allow(<reason>)` marker exempts a loop. A place without a name, as in
+  `Ok(_) => log(&stream)`, does not count when the connection is served after that code.
 
 ### craft-ui-contract: keys sent to a dimmed or read-only field no longer hide its tooltip
 
