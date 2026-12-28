@@ -10,4 +10,4 @@ pub(crate) mod threshold;
 pub use brightness_contrast::{BrightnessContrast, BrightnessContrastEditor};
 pub use color_balance::{ColorBalance, ColorBalanceEditor, ColorBalanceOutput, ColorBalanceTone};
 pub use photo_filter::{PhotoFilter, PhotoFilterEditor, PhotoFilterOutput, PhotoFilterPreset};
-pub use threshold::ThresholdEditor;
+pub use threshold::{ThresholdEditor, ThresholdOutput};

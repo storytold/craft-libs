@@ -33,7 +33,7 @@ pub(crate) mod tone;
 
 pub use basic::{
     BrightnessContrast, BrightnessContrastEditor, ColorBalance, ColorBalanceEditor, ColorBalanceOutput, ColorBalanceTone, PhotoFilter,
-    PhotoFilterEditor, PhotoFilterOutput, PhotoFilterPreset, ThresholdEditor,
+    PhotoFilterEditor, PhotoFilterOutput, PhotoFilterPreset, ThresholdEditor, ThresholdOutput,
 };
 pub use context::{AdjustContext, ToneAutoCommands, ToneChannel, ToneChannelCommands, ToneChannels, ToneSpace};
 pub use curves_panel::{CurvesMode, CurvesPanel, CurvesPanelOutput, ToneCurves};

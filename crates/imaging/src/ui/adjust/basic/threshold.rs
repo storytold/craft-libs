@@ -3,6 +3,7 @@
 use craft_ui::contract::{Bind, EditResponse, Pattern, Remember as _, Show as _};
 use craft_ui::runtime::env::Label;
 use craft_ui::style::DataChannel;
+use craft_ui::text::RangeAlert;
 use egui::Ui;
 
 use crate::ui::adjust::sliders::{Run, editor_group, lifted, read, words};
@@ -27,6 +28,15 @@ struct ThresholdMemory {
 ///
 /// The histogram is the bordered plot of [`Histogram`] with an accent cut at the level; AccessKit names it "Histogram".
 /// The row behaves as an [`AdjustSliders`](super::super::AdjustSliders) row.
+///
+/// In the Properties panel ([`AdjustContext::properties`]) the row's field takes whole numbers the way a Threshold
+/// layer's does:
+/// - a value typed outside 1..255 or with a fraction is held to the range, rounded half up, and reported by
+///   [`show_reporting`](Self::show_reporting), for the host's range alert;
+/// - typed text keeps its leading number ("3abc" is 3) and a leading `+` is the number's sign ("+9" is 9); text with
+///   no number ("abc") keeps the value;
+/// - an emptied field commits 1, with no report;
+/// - Up and Down add 1 and Shift+Up and Shift+Down 10 to the value as it is, held to the range, with no report.
 #[must_use = "show the editor with `show`"]
 #[derive(Pattern)]
 pub struct ThresholdEditor<'a> {
@@ -56,20 +66,51 @@ impl<'a> ThresholdEditor<'a> {
 
     /// Shows the editor and returns this pass's edit of the level.
     pub fn show(self, ui: &mut Ui) -> EditResponse<f64> {
+        self.show_reporting(ui).edit
+    }
+
+    /// Shows the editor and returns this pass's edit of the level with the range alert of a level typed out of range in
+    /// the Properties panel.
+    pub fn show_reporting(self, ui: &mut Ui) -> ThresholdOutput {
         let ThresholdEditor { label, mut level, histogram, context } = self;
         let words = words(ui);
         let mut edit = None;
+        let mut out_of_range = None;
         let shown = editor_group(ui, label, context, |ui, cx| {
             let now = read(&mut level, cx).unwrap_or(THRESHOLD_DEFAULT).clamp(THRESHOLD_MIN, THRESHOLD_MAX);
             let empty = HistogramData::tone(&[0u32; THRESHOLD_BINS][..], ChannelColor::Channel(DataChannel::Luma));
             let data = histogram.unwrap_or(&empty);
             let _ = Histogram::new(words.histogram.clone(), data).bordered().cuts(&[(now as f32, ChannelColor::Accent)]).show(ui);
-            let row = AdjustField::new("level", words.threshold_level.clone(), THRESHOLD_MIN..=THRESHOLD_MAX, THRESHOLD_DEFAULT);
+            let row = level_field(words.threshold_level.clone(), context);
             let mut run = Run::start(&mut level, context, now, cx.memory::<ThresholdMemory>().began);
             run.slider_row(ui, cx, &row, now, |_, x| x);
             cx.memory::<ThresholdMemory>().began = run.began();
+            out_of_range = run.take_out_of_range().filter(|_| !context.is_dialog());
             edit = Some(run.finish());
         });
-        lifted(edit, shown.output)
+        ThresholdOutput { edit: lifted(edit, shown.output), out_of_range }
     }
+}
+
+/// The Threshold Level row: the dialog's, or a layer's in the Properties panel, whose field takes whole numbers, reads
+/// a leading number and a `+` as its sign, commits 1 when emptied and steps from the value as it is.
+fn level_field(label: Label, context: AdjustContext) -> AdjustField {
+    let field = AdjustField::new("level", label, THRESHOLD_MIN..=THRESHOLD_MAX, THRESHOLD_DEFAULT);
+    if context.is_dialog() {
+        field
+    } else {
+        field.whole_only().reads_leading_number().reads_plus_as_sign().steps_from_value().empty_as(THRESHOLD_MIN)
+    }
+}
+
+/// What [`ThresholdEditor::show_reporting`] returns.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct ThresholdOutput {
+    /// The pass's edit of the level, as [`ThresholdEditor::show`] returns it.
+    pub edit: EditResponse<f64>,
+    /// In the Properties panel: a level typed outside 1..255 or with a fraction, held to the range and rounded, in the
+    /// pass it committed. The host shows the range alert. Never in the dialog, or for an emptied field, a slider drag or
+    /// a step.
+    pub out_of_range: Option<RangeAlert>,
 }
