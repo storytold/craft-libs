@@ -75,7 +75,7 @@ impl std::fmt::Display for DragError {
         f.write_str(match self {
             Self::NotMainThread => "a drag must start on the main thread",
             Self::Busy => "an earlier drag has not ended",
-            Self::NoPress => "the primary mouse button is not down",
+            Self::NoPress => "the primary mouse button was released",
             Self::NoWindow => "the handle names no AppKit view in a window",
             Self::NoType => "the pasteboard takes none of the drag's types",
             Self::BadPicture => "AppKit can't read the drag's picture",
