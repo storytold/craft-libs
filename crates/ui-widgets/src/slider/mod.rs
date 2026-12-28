@@ -19,7 +19,7 @@
 
 use std::ops::RangeInclusive;
 
-use egui::{Color32, CornerRadius, EventFilter, Id, Key, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
+use egui::{Color32, CornerRadius, EventFilter, Id, Key, PointerButton, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 
 mod zoom;
 
@@ -121,9 +121,16 @@ struct FieldEdit {
     field_drag_id: Id,
 }
 
+/// The pointer button holding a drag: primary when it is down, otherwise whichever button is.
+fn drag_button(pointer: &egui::PointerState) -> Option<PointerButton> {
+    [PointerButton::Primary, PointerButton::Secondary, PointerButton::Middle, PointerButton::Extra1, PointerButton::Extra2]
+        .into_iter()
+        .find(|button| pointer.button_down(*button))
+}
+
 /// Apply a DragValue field edit to `value`, keeping an off-grid draft out of the caller's model
 /// until commit. Returns whether the model value changed.
-fn apply_field_value(ui: &mut Ui, field: &Response, response: &mut Response, value: &mut f64, edit: FieldEdit) -> bool {
+fn apply_field_value(ui: &mut Ui, field: &mut Response, response: &mut Response, value: &mut f64, edit: FieldEdit) -> bool {
     let FieldEdit { v, snapped, draft_id, draft, field_enabled, increment, field_drag_id } = edit;
     let editing = field.has_focus() && !field.lost_focus();
     let cancel_id = draft_id.with("escape");
@@ -178,14 +185,25 @@ fn apply_field_value(ui: &mut Ui, field: &Response, response: &mut Response, val
     }
     // Replay a value-field drag on the release frame for a release-only caller, just as the
     // track path does with its saved fraction. A release after the field was clipped still
-    // completes the gesture that began while visible; a release after the slider was disabled or
-    // its target setting changed does not. The saved entry carries its target, so a drag left
-    // under an earlier range cannot fire on an unrelated release when that range comes back.
-    let saved = ui.data(|d| d.get_temp::<(Id, f64)>(field_drag_id));
-    let released = ui.input(|i| i.pointer.any_released());
-    if ui.is_enabled() && (field.drag_stopped() || (saved.is_some() && released)) {
-        ui.data_mut(|d| d.remove::<(Id, f64)>(field_drag_id));
-        if let Some((target, saved)) = saved
+    // completes the gesture that began while visible; a release after the slider was disabled,
+    // its target setting changed, or another button was released while the drag's own button is
+    // still held does not. The saved entry carries its target and initiating button, so a drag
+    // left under an earlier range cannot fire on an unrelated release either.
+    let saved = ui.data(|d| d.get_temp::<(Id, PointerButton, f64)>(field_drag_id));
+    let released = saved.is_some_and(|(_, button, _)| ui.input(|i| i.pointer.button_released(button)));
+    // egui's interaction bookkeeping ends a drag on any button's release. While the saved drag's
+    // own button is still held, that release is not this gesture's completion, so neither a replay
+    // nor the field's transient drag-stopped flag may complete it.
+    if let Some((_, button, _)) = saved
+        && ui.is_enabled()
+        && !released
+        && ui.input(|i| i.pointer.button_down(button))
+    {
+        field.flags.remove(egui::response::Flags::DRAG_STOPPED);
+    }
+    if ui.is_enabled() && released {
+        ui.data_mut(|d| d.remove::<(Id, PointerButton, f64)>(field_drag_id));
+        if let Some((target, _, saved)) = saved
             && target == draft_id
             && saved != *value
         {
@@ -195,11 +213,13 @@ fn apply_field_value(ui: &mut Ui, field: &Response, response: &mut Response, val
             applied = true;
         }
     } else if !ui.is_enabled() {
-        ui.data_mut(|d| d.remove::<(Id, f64)>(field_drag_id));
+        ui.data_mut(|d| d.remove::<(Id, PointerButton, f64)>(field_drag_id));
     } else if field.dragged() && field.changed() {
-        ui.data_mut(|d| d.insert_temp(field_drag_id, (draft_id, *value)));
+        if let Some(button) = ui.input(|i| drag_button(&i.pointer)) {
+            ui.data_mut(|d| d.insert_temp(field_drag_id, (draft_id, button, *value)));
+        }
     } else if !field.dragged() && !ui.input(|i| i.pointer.any_down()) {
-        ui.data_mut(|d| d.remove::<(Id, f64)>(field_drag_id));
+        ui.data_mut(|d| d.remove::<(Id, PointerButton, f64)>(field_drag_id));
     }
     applied
 }
@@ -535,7 +555,7 @@ impl<'a> Slider<'a> {
             });
             let snapped = self.snap(v);
             let edit = FieldEdit { v, snapped, draft_id, draft, field_enabled, increment: arrow_increment || access_increment, field_drag_id };
-            field_applied = apply_field_value(ui, &field, &mut response, self.value, edit);
+            field_applied = apply_field_value(ui, &mut field, &mut response, self.value, edit);
             if field.changed() && !field_applied {
                 field.flags.remove(egui::response::Flags::CHANGED);
             }

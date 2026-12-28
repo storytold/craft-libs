@@ -505,16 +505,15 @@ fn a_saved_field_drag_is_retired_when_the_slider_is_disabled() {
     let mut model = 100.0;
     let mut commits = 0;
     let mut committed = 100.0;
-    let mut frame = |events: Vec<Event>, enabled: bool| -> (FullOutput, usize, f64) {
+    let mut frame = |events: Vec<Event>, enabled: bool| -> (FullOutput, usize, f64, egui::Id) {
         let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 100.0))), events, ..Default::default() };
+        let mut id = egui::Id::NULL;
         let mut out = ctx.run_ui(input, |ui| {
             let mut local = model;
-            let resp = if enabled {
-                Slider::new(&mut local, 0.0..=400.0, "Zoom", &style).width(200.0).step(10.0).editable(0, "").show(ui)
-            } else {
-                ui.add_enabled_ui(false, |ui| Slider::new(&mut local, 0.0..=400.0, "Zoom", &style).width(200.0).step(10.0).editable(0, "").show(ui))
-                    .inner
-            };
+            let resp = ui
+                .add_enabled_ui(enabled, |ui| Slider::new(&mut local, 0.0..=400.0, "Zoom", &style).width(200.0).step(10.0).editable(0, "").show(ui))
+                .inner;
+            id = resp.id;
             if resp.drag_stopped() {
                 model = local;
                 committed = local;
@@ -522,9 +521,9 @@ fn a_saved_field_drag_is_retired_when_the_slider_is_disabled() {
             }
         });
         out.textures_delta.clear();
-        (out, commits, committed)
+        (out, commits, committed, id)
     };
-    let (full, _, _) = frame(vec![], true);
+    let (full, _, _, id) = frame(vec![], true);
     let update = full.platform_output.accesskit_update.as_ref().expect("accesskit is on");
     let b = update
         .nodes
@@ -537,10 +536,60 @@ fn a_saved_field_drag_is_retired_when_the_slider_is_disabled() {
     for dx in [5.0, 10.0, 15.0, 20.0] {
         frame(vec![Event::PointerMoved(pos2(p.x + dx, p.y))], true);
     }
-    frame(vec![], false);
-    let (_, commits, committed) = frame(vec![pointer(pos2(p.x + 20.0, p.y), false)], false);
+    let (_, _, _, disabled_id) = frame(vec![], false);
+    assert_eq!(disabled_id, id, "disabling keeps the same slider id and saved drag entry");
+    let (_, commits, committed, release_id) = frame(vec![pointer(pos2(p.x + 20.0, p.y), false)], false);
+    assert_eq!(release_id, id, "the release frame keeps the same slider id");
     assert_eq!(commits, 0, "a disabled slider does not complete the field drag");
     assert_eq!(committed, 100.0, "the model stays at its own value: {committed}");
+}
+
+/// Releasing a different pointer button while the drag's initiating button is still held is not
+/// the field drag's completion: the saved value waits for the initiating button's release.
+#[test]
+fn another_buttons_release_does_not_complete_the_field_drag() {
+    let ctx = Context::default();
+    ctx.enable_accesskit();
+    let style = SliderStyle::from_visuals(&egui::Visuals::light());
+    let mut model = 100.0;
+    let mut commits = 0;
+    let mut committed = 100.0;
+    let mut frame = |events: Vec<Event>| -> (FullOutput, usize, f64) {
+        let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 100.0))), events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| {
+            let mut local = model;
+            let resp = Slider::new(&mut local, 0.0..=400.0, "Zoom", &style).width(200.0).step(10.0).editable(0, "").show(ui);
+            if resp.drag_stopped() {
+                model = local;
+                committed = local;
+                commits += 1;
+            }
+        });
+        out.textures_delta.clear();
+        (out, commits, committed)
+    };
+    let (full, _, _) = frame(vec![]);
+    let update = full.platform_output.accesskit_update.as_ref().expect("accesskit is on");
+    let b = update
+        .nodes
+        .iter()
+        .find(|(_, n)| n.role() == egui::accesskit::Role::SpinButton)
+        .and_then(|(_, n)| n.bounds())
+        .expect("the editable field bounds");
+    let p = pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32);
+    frame(vec![Event::PointerMoved(p), pointer(p, true)]);
+    for dx in [5.0, 10.0, 15.0, 20.0] {
+        frame(vec![Event::PointerMoved(pos2(p.x + dx, p.y))]);
+    }
+    let away = pos2(20.0, 90.0);
+    let secondary = |pos: Pos2, pressed: bool| Event::PointerButton { pos, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+    frame(vec![Event::PointerMoved(away), secondary(away, true)]);
+    let (_, commits_after_other, committed_after_other) = frame(vec![secondary(away, false)]);
+    assert_eq!(commits_after_other, 0, "another button's release must not complete the field drag");
+    assert_eq!(committed_after_other, 100.0, "the model stays at its own value: {committed_after_other}");
+    let (_, commits_after_drag, committed_after_drag) = frame(vec![pointer(pos2(p.x + 20.0, p.y), false)]);
+    assert_eq!(commits_after_drag, 1, "releasing the initiating button completes the drag once");
+    assert_ne!(committed_after_drag, 100.0, "the release applies the dragged value: {committed_after_drag}");
 }
 
 /// A field drag saved under one range is retired by its release under another: when the first
