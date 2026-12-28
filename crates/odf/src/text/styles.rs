@@ -1482,6 +1482,13 @@ impl Styles {
         let mut fmt = Fmt::default();
         s.fmt.apply(&mut fmt);
         let parent = s.parent.clone().filter(|p| self.is_named_text(p));
+        // A parent that isn't kept still says whether the text is checked.
+        if parent.is_none()
+            && s.fmt.extra.no_proof.is_none()
+            && let Some(v) = self.chain(odt).iter().find_map(|(_, s)| s.fmt.extra.no_proof)
+        {
+            fmt.extra.get_or_insert_with(Default::default).no_proof = Some(v);
+        }
         let name: String = s.display.clone().unwrap_or_else(|| odt.replace("_20_", " ")).chars().take(model::MAX_FONT_NAME).collect();
         let off = [s.fmt.bold, s.fmt.italic, s.fmt.underline, s.fmt.strike].map(|v| v == Some(false));
         Some((name, parent, fmt, off))

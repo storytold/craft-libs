@@ -1027,16 +1027,18 @@ fn checked_text_stays_checked_among_unchecked_text() {
 #[test]
 fn a_character_style_says_whether_its_text_is_checked() {
     let styles = format!(
-        r#"<office:document-styles {NS_T}><office:styles><style:style style:name="Code" style:family="text"><style:text-properties fo:language="zxx" fo:country="none"/></style:style><style:style style:name="English" style:family="text"><style:text-properties fo:language="en" fo:country="GB"/></style:style></office:styles></office:document-styles>"#
+        r#"<office:document-styles {NS_T}><office:styles><style:style style:name="Code" style:family="text"><style:text-properties fo:language="zxx" fo:country="none"/></style:style><style:style style:name="English" style:family="text"><style:text-properties fo:language="en" fo:country="GB"/></style:style><style:style style:name="Internet_20_link" style:family="text"><style:text-properties fo:language="zxx" fo:country="none"/></style:style><style:style style:name="Child" style:family="text" style:parent-style-name="Internet_20_link"/></office:styles></office:document-styles>"#
     );
-    for (paragraph, span, unchecked) in [("en", "Code", true), ("zxx", "English", false)] {
+    // Child is based on a style that isn't kept.
+    let cases = [("en", "Code", true), ("zxx", "English", false), ("en", "Child", true), ("zxx", "Child", true)];
+    for (paragraph, span, unchecked) in cases {
         let content = format!(
             r#"<office:document-content {NS_T}><office:automatic-styles><style:style style:name="P1" style:family="paragraph"><style:text-properties fo:language="{paragraph}"/></style:style></office:automatic-styles><office:body><office:text><text:p text:style-name="P1">plain <text:span text:style-name="{span}">styled</text:span></text:p></office:text></office:body></office:document-content>"#
         );
         let d = import(&crate::text::tests::package(&content, Some(&styles))).unwrap();
         let p = d.body[0].as_para().unwrap();
         let no_proof = |off: usize| d.styles.resolve_char(p.props.style.as_deref(), p.props_of_char(off)).no_proof;
-        assert_eq!((no_proof(0), no_proof(8)), (!unchecked, unchecked), "{span}");
+        assert_eq!((no_proof(0), no_proof(8)), (paragraph == "zxx", unchecked), "{paragraph} {span}");
     }
 }
 
