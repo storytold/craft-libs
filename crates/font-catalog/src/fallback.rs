@@ -22,12 +22,14 @@ fn draws_cluster(cluster: &str, has: impl Fn(char) -> bool) -> bool {
 }
 
 /// Use the primary face if it draws the whole grapheme cluster. Otherwise, try fallbacks for the
-/// typed characters, the final composition, and the intermediate characters, in that order.
+/// characters mapped by `map`, then for their final composition, then for their intermediate
+/// characters. Use `drawable_characters` to look up only drawable characters at each step.
 /// Use the first fallback that draws the whole cluster.
-/// If none does, use the first character's fallback when the primary lacks it, or keep the primary.
+/// If none does, use the fallback for the first drawable character after mapping, if that fallback
+/// exists and the primary lacks that character. Otherwise, keep the primary.
 /// `fallback` is called at most once for a character.
-/// A face draws the cluster when it covers every drawable character, or when it covers the letters
-/// composed with their marks: a face with `é` and no U+0301 draws `e` followed by U+0301.
+/// A face draws the cluster when it covers every drawable character or covers the letters
+/// composed with their marks. For example, a face with `é` and no U+0301 draws `e` followed by U+0301.
 /// The caller controls the font catalog, ordering and style matching.
 pub fn cluster_face<F: Clone>(
     cluster: &str,

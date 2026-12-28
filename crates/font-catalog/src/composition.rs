@@ -49,10 +49,11 @@ fn decompose_in_font(c: char, has: &impl Fn(char) -> bool, parts: &mut Vec<char>
     true
 }
 
-/// The characters that a font with the characters `has` draws the grapheme cluster `cluster` with:
-/// its letters composed with their marks where the font has the composed letter, one mark at a time
-/// and in canonical order. The result may hold characters the font lacks, which is how a caller
-/// finds that the font cannot draw the cluster. A single character is returned as it is.
+/// Return the characters a font with the characters `has` uses to draw the grapheme cluster `cluster`.
+/// Compose letters with their marks one mark at a time when the font has the composed letter.
+/// Process marks in canonical order. A run of more than `MAX_ORDERED_MARKS` marks stays in typed order.
+/// The result may contain characters the font lacks. A caller can check for missing characters to
+/// tell whether the font can draw the cluster. Return a single character unchanged.
 pub(crate) fn composed(cluster: &str, has: impl Fn(char) -> bool) -> Vec<char> {
     let characters: Vec<char> = cluster.chars().collect();
     if characters.len() < 2 {
