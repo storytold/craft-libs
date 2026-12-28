@@ -203,6 +203,22 @@ fn an_unreadable_embedded_entry_fails_the_range_read() {
 }
 
 #[test]
+fn damaged_or_missing_embedded_entries_give_no_limit_warning() {
+    let inner = file(vec![rect(10.0)], &[]);
+    let mut damaged = embedding(&inner, vec![embedded(Vec::new())]);
+    let marker = b"#FilEmDc\0\0\0\0";
+    let at = damaged.windows(marker.len()).position(|part| part == marker).unwrap() + marker.len();
+    damaged[at] ^= 1; // The stored entry no longer matches its CRC.
+    let missing = file(vec![embedded(Vec::new())], &[]);
+    for bytes in [damaged, missing] {
+        let d = read(&bytes, Limits::default()).unwrap();
+        assert!(d.spreads[0].nodes[0].children.is_empty());
+        assert!(!warned(&d, "safety limit"), "{:?}", d.warnings);
+        assert!(!warned(&d, "embedded documents that could not be read"), "{:?}", d.warnings);
+    }
+}
+
+#[test]
 fn embedding_one_document_many_times_shares_one_budget() {
     // 2000 shapes, embedded 300 times and read twice each: 1.2 million nodes, past the 500 000
     // a whole read may take (each embedding used to have an allowance of its own).
@@ -239,6 +255,35 @@ fn layers_and_work_are_held_to_the_callers_limits_in_embedded_documents_too() {
 }
 
 #[test]
+fn the_second_reading_of_an_embedded_document_can_exhaust_the_work_limit() {
+    let inner = file(vec![F::Obj(tag(b"Grup"), vec![])], &[]);
+    let outer = embedding(&inner, vec![embedded(Vec::new())]);
+    let shown = |max_work| {
+        let d = read(&outer, Limits { max_work, ..Limits::default() }).unwrap();
+        (d.spreads[0].nodes[0].children.len(), warned(&d, "too much shared geometry or page data"))
+    };
+    // The outer document and each reading of the inner one cost one spread and one child slot.
+    assert_eq!(shown(6), (1, false));
+    assert_eq!(shown(4), (0, true));
+}
+
+#[test]
+fn both_document_readers_enforce_stream_object_and_value_limits() {
+    let bytes = file(vec![F::Obj(tag(b"Grup"), vec![])], &[]);
+    // Root, document, spread and group: four fields and two array elements.
+    let exact = Limits { max_objects: 4, max_values: 6, ..Limits::default() };
+    let layers = |limits| {
+        let memory = read(&bytes, limits).map(|d| d.spreads[0].nodes.len());
+        let ranges = read_from(&bytes, limits).map(|d| d.spreads[0].nodes.len());
+        assert_eq!(memory, ranges);
+        memory
+    };
+    assert_eq!(layers(exact), Ok(1));
+    assert_eq!(layers(Limits { max_objects: 3, ..exact }), Err(Error::Limit("too many objects")));
+    assert_eq!(layers(Limits { max_values: 5, ..exact }), Err(Error::Limit("too many values in the document stream")));
+}
+
+#[test]
 fn text_and_table_cells_are_held_to_the_callers_limits() {
     let words = file(vec![artistic(story("abcd")), artistic(story("efgh"))], &[]);
     let text = |max_chars| {
@@ -247,6 +292,7 @@ fn text_and_table_cells_are_held_to_the_callers_limits() {
             .into_iter()
             .filter_map(|n| if let Kind::Text(t) = &n.kind { Some(t.runs.iter().map(|r| r.text.as_str()).collect::<String>()) } else { None })
             .collect();
+        assert!(!warned(&d, "invalid text attribute range"), "{:?}", d.warnings);
         (text, warned(&d, "text beyond the characters one document may hold"))
     };
     assert_eq!(text(8), ("abcdefgh".into(), false));

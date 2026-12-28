@@ -182,20 +182,22 @@ its fields for a large file. These are the defaults:
 | `max_work` | 16 777 216 | slots of object lists, page rectangles and outline segments of shapes |
 | `max_layer_name_chars` | 16 777 216 | the characters of all layer names |
 
-Every size is checked before it is allocated. Values are counted before
-anything is allocated: a value takes about 40 bytes in memory however few it took in the file; the largest of
-those 189 public documents uses 3.3 million. These limits are fixed: a 64 MiB zstd window, 4096 saved revisions,
+Declared entry sizes, array lengths and value counts are checked before memory for them is
+allocated. A parametric outline is made first and then counted. A value takes about 40 bytes in
+memory however few it took in the file. The largest of those 189 public documents uses 3.3 million.
+These limits are fixed: a 64 MiB zstd window, 4096 saved revisions,
 array lengths no longer than the bytes left, 384 levels of object nesting and 128 levels of layers;
 compound outlines also cap recursion at 128 levels and operand visits at 100 000,
 rejecting cycles and partial results on limits.
 Pie sweeps normalize finite angles in constant time. Pixel layers are decoded at no more than 64
 megapixels each (cropped to their content first; larger ones are read at a half, a quarter… of
 their resolution); pixel masks are read only over what
-they mask (all of it under artistic text, whose glyphs only the layout places). One budget covers
-the whole read for layers, pixels, text, table cells, pressure points, work and layer names, so
-content that many layers link, or a document embedded many times, can't multiply them. Embedded
-documents nest four deep at most; both of their readings are charged to that budget and to the
-importing document's archive limits, also when they fail part of the way. Tables have at most
+they mask (all of it under artistic text, whose glyphs only the layout places). Only `max_total`
+and the document-wide limits for layers, pixel bytes, characters, table cells, pressure points,
+work and layer names add up across embedded documents. The other limits start afresh for each
+entry (`max_entry`), archive (`max_records` and `max_record_name_bytes`), stream (`max_objects`
+and `max_values`) or outline (`max_outline_nodes`). Embedded documents nest four deep at most.
+Both readings count against the shared limits, even when they fail part of the way. Tables have at most
 4096 rows and columns and 65 536 cells, and 64 layer effects per node are read. Gradients are
 limited to 1024 stops. Text collection is bounded to a million characters per node before
 allocation, with a cumulative 16 MiB budget for owned font names (256 bytes at most each),

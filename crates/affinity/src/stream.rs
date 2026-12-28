@@ -95,16 +95,16 @@ const INDEXED_FIELDS: usize = 16;
 impl Object {
     pub fn new(class: Tag, kind: Kind, chain: Vec<Tag>, fields: Vec<(Tag, Value)>) -> Self {
         let mut o = Self { class, kind, chain, fields, index: Vec::new() };
-        o.index();
+        o.index(usize::try_from(u32::MAX).unwrap_or(usize::MAX));
         o
     }
 
     /// (Re)build the tag index after `fields` changed.
-    fn index(&mut self) {
+    fn index(&mut self, max_fields: usize) {
         self.index.clear();
         // Without an index the fields are searched one by one: a few of them, or more than a u32
         // position can tell apart.
-        if self.fields.len() <= INDEXED_FIELDS || u32::try_from(self.fields.len()).is_err() {
+        if self.fields.len() <= INDEXED_FIELDS || self.fields.len() > max_fields {
             return;
         }
         let mut index: Vec<(Tag, u32, u32)> = Vec::new();
@@ -201,7 +201,7 @@ pub fn parse_within(bytes: &[u8], limits: &Limits) -> Result<Stream, Error> {
     let fields = p.fields(true, class)?;
     if let Some(o) = p.objects.get_mut(root) {
         o.fields = fields;
-        o.index();
+        o.index(usize::try_from(u32::MAX).unwrap_or(usize::MAX));
     }
     Ok(Stream { root, objects: p.objects })
 }
@@ -503,18 +503,24 @@ mod tests {
         let tag = |i: u32| Tag(0x4100_0000 + i);
         let mut fields: Vec<(Tag, Value)> = (0..1000).map(|i| (tag(i % 300), Value::UInt(u64::from(i)))).collect();
         fields.push((tag(7), Value::Str("last".into())));
-        let o = Object::new(Tag::of(b"Grup"), Kind::Shared, Vec::new(), fields.clone());
+        let mut o = Object::new(Tag::of(b"Grup"), Kind::Shared, Vec::new(), fields.clone());
         assert!(!o.index.is_empty());
         // The index has one entry per distinct tag, not per field.
         assert_eq!(o.index.len(), 300);
-        for t in 0..300 {
-            let first = fields.iter().find(|(k, _)| *k == tag(t)).map(|(_, v)| v);
-            let last = fields.iter().rev().find(|(k, _)| *k == tag(t)).map(|(_, v)| v);
-            assert_eq!(o.get(tag(t)), first);
-            assert_eq!(o.get_last(tag(t)), last);
-        }
-        assert_eq!(o.get(tag(300)), None);
-        assert_eq!(o.get_last(tag(7)), Some(&Value::Str("last".into())));
+        let check = |o: &Object| {
+            for t in 0..300 {
+                let first = fields.iter().find(|(k, _)| *k == tag(t)).map(|(_, v)| v);
+                let last = fields.iter().rev().find(|(k, _)| *k == tag(t)).map(|(_, v)| v);
+                assert_eq!(o.get(tag(t)), first);
+                assert_eq!(o.get_last(tag(t)), last);
+            }
+            assert_eq!(o.get(tag(300)), None);
+            assert_eq!(o.get_last(tag(7)), Some(&Value::Str("last".into())));
+        };
+        check(&o);
+        o.index(fields.len() - 1);
+        assert!(o.index.is_empty());
+        check(&o);
         let small = Object::new(Tag::of(b"Grup"), Kind::Shared, Vec::new(), vec![(tag(1), Value::Bool(true)), (tag(1), Value::Bool(false))]);
         assert!(small.index.is_empty());
         assert_eq!(small.get(tag(1)), Some(&Value::Bool(true)));

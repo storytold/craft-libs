@@ -273,7 +273,8 @@ pub(crate) fn story_runs(r: &mut Reader, story: ObjId, world: Affine) -> (Vec<Te
                 continue;
             };
             let end = index.min(chars.len());
-            if index > chars.len() || end < start {
+            // A run can extend into the characters left out of a truncated block.
+            if (!truncated && index > chars.len()) || end < start {
                 r.warn("invalid text attribute range (bounded; unassigned characters use defaults)");
             }
             if end <= start {

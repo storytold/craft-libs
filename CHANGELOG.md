@@ -15,7 +15,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - New `craft_affinity::stream::parse_within` parses an object stream within the limits it is given.
 - The warning about a curve with too many nodes no longer names a number. A document whose layer names are cut by
   `max_layer_name_chars` now has a warning, and so does one with an embedded document that a limit kept from being read
-  as editable content.
+  as editable content. Text that a limit cuts no longer has a second warning about invalid attribute ranges.
 - **Breaking:** code that names every field of `Limits` adds `..Limits::default()`.
 
 ### vendor/usvg: an app sets how many elements a drawing may have

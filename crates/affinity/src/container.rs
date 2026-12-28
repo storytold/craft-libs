@@ -67,10 +67,13 @@ pub struct Limits {
     pub max_pressure_points: usize,
     /// Slots of object lists inspected, page rectangles produced, and outline segments of shapes
     /// retained, in all (shared objects are visited once per link, so each visit is charged). The
-    /// outlines of vector masks and artboards aren't counted. Real documents stay within a few
-    /// times their layers; the default is about 30 times the default of [`Limits::max_layers`].
+    /// document's own lists of spreads and master spreads and the outlines of vector masks and
+    /// artboards aren't counted. Real documents stay within a few times their layers. The default
+    /// is about 30 times the default of [`Limits::max_layers`].
     pub max_work: usize,
     /// Characters of layer names kept in all (each visit of a shared object keeps its own copy).
+    /// Each name keeps at most 1,024 characters regardless of this limit. Only hitting the
+    /// document-wide limit gives a warning.
     pub max_layer_name_chars: usize,
 }
 

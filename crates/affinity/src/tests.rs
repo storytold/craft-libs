@@ -376,6 +376,16 @@ mod archive {
 
     #[test]
     fn a_stream_is_read_within_the_objects_and_values_of_its_limits() {
+        let root = synth::stream(&[]);
+        assert_eq!(stream::parse_within(&root, &Limits { max_objects: 0, ..Limits::default() }).unwrap_err(), Error::Limit("too many objects"));
+
+        let shared = F::Def(1, vec![tag(b"Pnt_")], vec![]);
+        let inline = F::Obj(tag(b"Outr"), vec![(tag(b"Def_"), shared), (tag(b"Ref_"), F::Ref(1))]);
+        let d = synth::stream(&[(tag(b"A___"), inline)]);
+        let parse = |max_objects| stream::parse_within(&d, &Limits { max_objects, ..Limits::default() }).map(|s| s.objects.len());
+        assert_eq!(parse(3), Ok(3), "the reference takes no place");
+        assert_eq!(parse(2), Err(Error::Limit("too many objects")), "the shared definition takes a place");
+
         // The root and two objects; four fields and an array of three values.
         let point = || F::Obj(tag(b"Pnt_"), vec![(tag(b"X___"), F::F64(1.0))]);
         let d = synth::stream(&[(tag(b"A___"), point()), (tag(b"B___"), F::Obj(tag(b"Pnt_"), vec![])), (tag(b"C___"), F::U8s(vec![1, 2, 3]))]);
