@@ -251,8 +251,11 @@ impl SliceToolSettings {
     }
 }
 
-/// A drag no wider and no taller than this, in document pixels, is a click.
-pub(crate) const CLICK_SLOP: f64 = 2.0;
+/// A press whose pointer stays within this of the press on both axes, in screen points, is a click. It is the measured
+/// boundary of slice drawing (a drag of three draws nothing, a drag of four draws), so it is fixed here and does not
+/// follow the host's press slop ([`ToolContext::slop`](craft_ui::canvas::ToolContext::slop)), which a theme may size
+/// differently. The tool takes every move of the press, so the host's slop does not hold back the preview either.
+pub(crate) const CLICK_SLOP: f32 = 3.0;
 
 /// The running gesture of a drag. It names the undo step with `label`, reports `Begin` before the first value, then
 /// each changed value, and ends in a `Commit` or a `Cancel`. The control and the tool of Slice and Artboard share it.
@@ -419,5 +422,7 @@ pub(crate) fn snapped_move(rect: Rect, by: Vec2, snap: &EdgeSnap<'_>) -> Vec2 {
     snap_both(by.y, x_at, y_at, x_holds).to_vec2()
 }
 
+#[cfg(test)]
+pub(crate) mod min_drag_tests;
 #[cfg(test)]
 pub(crate) mod snapped_handle_tests;
