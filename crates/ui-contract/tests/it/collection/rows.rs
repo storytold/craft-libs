@@ -1120,7 +1120,11 @@ fn a_reset_of_the_body_drops_the_row_reveal_of_the_same_pass() {
             };
             frames.idle(3, &mut show);
             let input = if capped {
-                let node = *frames.tree().with_role(Role::LIST_ITEM).last().expect("the list's rows have nodes");
+                // The lowest row: the tree lists its nodes in no order, and the body shows the first row already.
+                let tree = frames.tree();
+                let top = |node| tree.bounds_of(node).map_or(f32::NEG_INFINITY, |rect| rect.top());
+                let rows = tree.with_role(Role::LIST_ITEM);
+                let node = rows.into_iter().max_by(|a, b| top(*a).total_cmp(&top(*b))).expect("the list's rows have nodes");
                 access_request_on(AccessActionKind::ScrollIntoView, &Target { node, rect: Rect::NOTHING })
             } else {
                 request(&frames.ctx, FocusTarget::Id(log.id()));
