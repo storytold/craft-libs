@@ -1356,6 +1356,295 @@ fn a_drop_in_another_window_locates_native_and_synthesized_releases() {
     }
 }
 
+/// A chip in a child window at (100, 100) of the desktop, dragged from its place in the window by `held` with the button
+/// still down: the frame's events are the child's. `root` shows what the root window holds before the child, `inside` what
+/// the child holds, and `after` what the root holds after the child.
+fn drag_from_child<'a>(
+    windows: &'a Windows,
+    chip: &'a RefCell<Seen>,
+    held: Pos2,
+    [root, inside, after]: [&'a dyn Fn(&mut Ui); 3],
+) -> impl Fn(Vec<egui::Event>) + 'a {
+    let at = |min: Pos2, size: Vec2| ViewportInfo { inner_rect: Some(Rect::from_min_size(min, size)), ..ViewportInfo::default() };
+    windows.root_info(at(Pos2::ZERO, Vec2::new(800.0, 600.0)));
+    windows.child_info(at(Pos2::new(100.0, 100.0), Vec2::new(400.0, 300.0)));
+    let frame = move |events: Vec<egui::Event>| {
+        windows.frame(vec![], events, |ui| {
+            root(ui);
+            ui.ctx().show_viewport_immediate(ViewportId::from_hash_of("other"), ViewportBuilder::default(), |other_ui, _| {
+                Chip { common: Common::new(), seen: chip, preview: DragPreview::None }.id_salt("chip").show_at(other_ui, CHIP);
+                inside(other_ui);
+            });
+            after(ui);
+        });
+    };
+    let from = CHIP.center();
+    frame(vec![]);
+    frame(vec![]);
+    frame(vec![moved(from)]);
+    frame(vec![press(from)]);
+    frame(vec![moved(from + Vec2::new(30.0, 0.0))]);
+    frame(vec![moved(held)]);
+    frame(vec![]);
+    frame
+}
+
+/// A release the window system never reported ends a drag with the keys held then: with Alt down the drop copies, in the
+/// drag's own window and in another one, also once Alt goes up before the drop is delivered.
+#[trial]
+fn a_drop_after_a_lost_release_takes_the_held_keys() {
+    use craft_ui::testing::windows::HeldButtons;
+    for same_window in [true, false] {
+        let seen = RefCell::new(Seen::default());
+        let system = Arc::new(FakeSystem::new());
+        system.set_buttons_held(Some(HeldButtons::PRIMARY));
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default(), system.clone()));
+        let slot = |ui: &mut Ui| {
+            Slot { common: Common::new(), seen: &seen, mark: DropMark::Into(SLOT) }.id_salt("slot").show_at(ui, SLOT);
+        };
+        let nothing = |_: &mut Ui| {};
+        // The child window's corner is at (100, 100).
+        let corner = Vec2::splat(100.0);
+        let (over, desktop) = if same_window { (SLOT.center(), SLOT.center() + corner) } else { (SLOT.center() - corner, SLOT.center()) };
+        system.set_pointer(Some([desktop.x, desktop.y]));
+        let shown: [&dyn Fn(&mut Ui); 3] = if same_window { [&nothing, &slot, &nothing] } else { [&slot, &nothing, &nothing] };
+        let frame = drag_from_child(&windows, &seen, over, shown);
+        windows.child_modifiers(egui::Modifiers::ALT);
+        frame(vec![]);
+        system.set_buttons_held(Some(HeldButtons::NONE));
+        frame(vec![]);
+        windows.child_modifiers(egui::Modifiers::NONE);
+        for _ in 0..4 {
+            frame(vec![]);
+        }
+        assert_eq!(seen.borrow().dropped, vec![(7, DropOperation::Copy)], "Alt was down at the release (same window: {same_window})");
+    }
+}
+
+/// A pointer that crosses from one target of another window to a smaller one on it and lets go there in one frame drops on
+/// the smaller one, whether that window shows its targets before or after the source's window. The other window last found
+/// its target at the place before, where only the larger one lies.
+#[trial]
+fn a_drop_in_another_window_lands_on_the_target_the_pointer_just_reached() {
+    let small = Rect::from_min_size(SLOT.min, Vec2::new(30.0, 50.0));
+    for source_first in [false, true] {
+        let (chip, large_seen, small_seen) = (RefCell::new(Seen::default()), RefCell::new(Seen::default()), RefCell::new(Seen::default()));
+        let windows = Windows::new();
+        let slots = |ui: &mut Ui| {
+            Slot { common: Common::new(), seen: &large_seen, mark: DropMark::Into(SLOT) }.id_salt("large").show_at(ui, SLOT);
+            Slot { common: Common::new(), seen: &small_seen, mark: DropMark::Into(small) }.id_salt("small").show_at(ui, small);
+        };
+        let nothing = |_: &mut Ui| {};
+        let corner = Vec2::splat(100.0);
+        let shown: [&dyn Fn(&mut Ui); 3] = if source_first { [&nothing, &nothing, &slots] } else { [&slots, &nothing, &nothing] };
+        let frame = drag_from_child(&windows, &chip, SLOT.max - Vec2::splat(10.0) - corner, shown);
+        let over = small.center() - corner;
+        frame(vec![moved(over), release(over)]);
+        for _ in 0..5 {
+            frame(vec![]);
+        }
+        assert!(large_seen.borrow().dropped.is_empty(), "the larger target is not the one under the release (source first: {source_first})");
+        assert_eq!(small_seen.borrow().dropped, vec![(7, DropOperation::Move)], "the smaller one takes it (source first: {source_first})");
+        let ops: Vec<_> = chip.borrow().ended.iter().map(|(op, _)| *op).collect();
+        assert_eq!(ops, vec![Some(DropOperation::Move)], "the source saw the drop once (source first: {source_first})");
+    }
+}
+
+/// A target of another window that is shown after the source's window takes a drop let go as the pointer leaves a target
+/// shown before it: the source waits until the other window has found the target under the release.
+#[trial]
+fn a_drop_in_another_window_waits_for_a_target_shown_after_the_source() {
+    let left = Rect::from_min_size(Pos2::new(200.0, 10.0), Vec2::new(60.0, 50.0));
+    let right = Rect::from_min_size(Pos2::new(280.0, 10.0), Vec2::new(60.0, 50.0));
+    let (chip, left_seen, right_seen) = (RefCell::new(Seen::default()), RefCell::new(Seen::default()), RefCell::new(Seen::default()));
+    let windows = Windows::new();
+    let before = |ui: &mut Ui| {
+        Slot { common: Common::new(), seen: &left_seen, mark: DropMark::Into(left) }.id_salt("left").show_at(ui, left);
+    };
+    let after = |ui: &mut Ui| {
+        Slot { common: Common::new(), seen: &right_seen, mark: DropMark::Into(right) }.id_salt("right").show_at(ui, right);
+    };
+    let nothing = |_: &mut Ui| {};
+    let corner = Vec2::splat(100.0);
+    let frame = drag_from_child(&windows, &chip, left.center() - corner, [&before, &nothing, &after]);
+    let over = right.center() - corner;
+    frame(vec![moved(over), release(over)]);
+    for _ in 0..5 {
+        frame(vec![]);
+    }
+    assert!(left_seen.borrow().dropped.is_empty(), "the target the pointer left takes nothing");
+    assert_eq!(right_seen.borrow().dropped, vec![(7, DropOperation::Move)], "the target under the release takes the drop");
+    let ops: Vec<_> = chip.borrow().ended.iter().map(|(op, _)| *op).collect();
+    assert_eq!(ops, vec![Some(DropOperation::Move)], "the source saw the drop once");
+}
+
+/// A target in a settled memoized view takes the drop let go on it as the pointer comes from a larger target below it,
+/// though the pointer has moved off the view by the time its window finds it.
+#[trial]
+fn a_drop_reaches_a_memoized_target_that_the_pointer_just_reached() {
+    IN_VIEW.with(|seen| *seen.borrow_mut() = Seen::default());
+    let (chip, large_seen) = (RefCell::new(Seen::default()), RefCell::new(Seen::default()));
+    let large = Rect::from_min_size(SLOT.min, Vec2::new(300.0, 100.0));
+    let windows = Windows::new();
+    let slots = |ui: &mut Ui| {
+        Slot { common: Common::new(), seen: &large_seen, mark: DropMark::Into(large) }.id_salt("large").show_at(ui, large);
+        in_region(ui, SLOT, |ui| {
+            let _ = MemoView::new("slot view", SlotView {}, slot_view).show(ui);
+        });
+    };
+    let nothing = |_: &mut Ui| {};
+    let corner = Vec2::splat(100.0);
+    let frame = drag_from_child(&windows, &chip, large.max - Vec2::splat(10.0) - corner, [&slots, &nothing, &nothing]);
+    let over = SLOT.center() - corner;
+    frame(vec![moved(over), release(over)]);
+    for _ in 0..5 {
+        frame(vec![moved(CHIP.center())]);
+    }
+    assert!(large_seen.borrow().dropped.is_empty(), "the larger target is not the one under the release");
+    IN_VIEW.with(|seen| assert_eq!(seen.borrow().dropped, vec![(7, DropOperation::Move)], "the slot in the view takes the drop"));
+}
+
+/// A drag that starts while the last drop still waits for its target in another window runs once that drop is taken: both
+/// drops land, and an Escape before the first one lands cancels the new drag only.
+#[trial]
+fn a_drag_starts_while_the_last_drop_waits_for_its_target() {
+    for escape in [false, true] {
+        let seen = RefCell::new(Seen::default());
+        let windows = Windows::new();
+        let over = Pos2::new(350.0, 135.0);
+        let frame = cross_window_drag(&windows, &seen, over);
+        let from = CHIP.center();
+        let near = over + Vec2::new(4.0, 0.0);
+        // The pointer still moves as the button goes up, so the other window looks for the target once more.
+        frame(vec![moved(near), release(near)]);
+        frame(vec![moved(from), press(from)]);
+        frame(vec![moved(from + Vec2::new(30.0, 0.0))]);
+        if escape {
+            frame(vec![craft_ui::testing::input::key_press(egui::Key::Escape, egui::Modifiers::NONE)]);
+        }
+        frame(vec![moved(over)]);
+        frame(vec![]);
+        frame(vec![release(over)]);
+        for _ in 0..5 {
+            frame(vec![]);
+        }
+        let drops = if escape { 1 } else { 2 };
+        let seen = seen.borrow();
+        assert_eq!(seen.dropped, vec![(7, DropOperation::Move); drops], "the drops that were not cancelled land (escape: {escape})");
+        assert_eq!(seen.ended.len(), drops, "the source reads each of their ends once (escape: {escape}): {:?}", seen.ended);
+        assert_eq!(seen.cancelled.len(), 2 - drops, "Escape ends the new drag's press (escape: {escape})");
+    }
+}
+
+/// A drag that starts and ends while the last drop still waits for its target drops where its button went up, with the keys
+/// held then, though the pointer moves on and the keys change before it runs.
+#[trial]
+fn a_short_drag_while_the_last_drop_waits_keeps_its_release() {
+    let (seen, near_seen) = (RefCell::new(Seen::default()), RefCell::new(Seen::default()));
+    let windows = Windows::new();
+    let near = Rect::from_min_size(Pos2::new(70.0, 10.0), Vec2::new(60.0, 30.0));
+    let at = |min: Pos2, size: Vec2| ViewportInfo { inner_rect: Some(Rect::from_min_size(min, size)), ..ViewportInfo::default() };
+    windows.root_info(at(Pos2::ZERO, Vec2::new(800.0, 600.0)));
+    windows.child_info(at(Pos2::new(100.0, 100.0), Vec2::new(400.0, 300.0)));
+    let frame = |events: Vec<egui::Event>| {
+        windows.frame(events, vec![], |ui| {
+            Chip { common: Common::new(), seen: &seen, preview: DragPreview::None }.id_salt("chip").show_at(ui, CHIP);
+            Slot { common: Common::new(), seen: &near_seen, mark: DropMark::Into(near) }.id_salt("near").show_at(ui, near);
+            ui.ctx().show_viewport_immediate(ViewportId::from_hash_of("other"), ViewportBuilder::default(), |other_ui, _| {
+                Slot { common: Common::new(), seen: &seen, mark: DropMark::Into(SLOT) }.id_salt("slot").show_at(other_ui, SLOT);
+            });
+        });
+    };
+    let (from, over) = (CHIP.center(), Pos2::new(350.0, 135.0));
+    frame(vec![]);
+    frame(vec![]);
+    frame(vec![moved(from)]);
+    frame(vec![press(from)]);
+    for to in [from + Vec2::new(30.0, 0.0), over] {
+        frame(vec![moved(to)]);
+    }
+    frame(vec![]);
+    let beside = over + Vec2::new(4.0, 0.0);
+    // The pointer still moves as the button goes up, so the other window looks for the target once more.
+    frame(vec![moved(beside), release(beside)]);
+    frame(vec![moved(from), press(from)]);
+    let to = near.center();
+    let up = egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::ALT };
+    frame(vec![moved(to), up]);
+    for _ in 0..5 {
+        frame(vec![moved(Pos2::new(600.0, 500.0))]);
+    }
+    assert_eq!(seen.borrow().dropped, vec![(7, DropOperation::Move)], "the first drop lands in the other window");
+    assert_eq!(near_seen.borrow().dropped, vec![(7, DropOperation::Copy)], "the second one lands where it was let go, with Alt");
+    let ends: Vec<_> = seen.borrow().ended.iter().map(|(op, _)| *op).collect();
+    assert_eq!(ends, vec![Some(DropOperation::Move), Some(DropOperation::Copy)], "the source reads both ends");
+}
+
+/// A drop on another window's target lands though that window moves between the pass that finds the target and the one
+/// that delivers, with the target still under the release.
+#[trial]
+fn a_drop_lands_in_another_window_that_moves_before_the_delivery() {
+    let seen = RefCell::new(Seen::default());
+    let windows = Windows::new();
+    let over = Pos2::new(350.0, 135.0);
+    let frame = cross_window_drag(&windows, &seen, over);
+    let near = over + Vec2::new(4.0, 0.0);
+    frame(vec![moved(near), release(near)]);
+    for step in 1..6u8 {
+        let min = Pos2::new(100.0 + f32::from(step), 100.0);
+        windows.child_info(ViewportInfo { inner_rect: Some(Rect::from_min_size(min, Vec2::new(400.0, 300.0))), ..ViewportInfo::default() });
+        frame(vec![]);
+    }
+    assert_eq!(seen.borrow().dropped, vec![(7, DropOperation::Move)], "the target under the release takes the drop");
+}
+
+/// A drag that starts and ends in another window before the source of the last drag runs again hides neither end, whether
+/// it ends in the frame after the last one or in the same frame: each source reads its own end once.
+#[trial]
+fn a_short_drag_in_another_window_keeps_the_end_of_the_last_one() {
+    for same_frame in [false, true] {
+        let (first, second) = (RefCell::new(Seen::default()), RefCell::new(Seen::default()));
+        let windows = Windows::new();
+        let at = |min: Pos2, size: Vec2| ViewportInfo { inner_rect: Some(Rect::from_min_size(min, size)), ..ViewportInfo::default() };
+        windows.root_info(at(Pos2::ZERO, Vec2::new(800.0, 600.0)));
+        windows.child_info(at(Pos2::new(1000.0, 100.0), Vec2::new(400.0, 300.0)));
+        // The child window runs before the root window's chip. Its chip drags second where the first end is to be read in
+        // the frame the second drag ends in, and first where both drags end in one frame.
+        let (inside, outside) = if same_frame { (&first, &second) } else { (&second, &first) };
+        let frame = |of_first: Vec<egui::Event>, of_second: Vec<egui::Event>| {
+            let (root, child) = if same_frame { (of_second, of_first) } else { (of_first, of_second) };
+            windows.frame(root, child, |ui| {
+                ui.ctx().show_viewport_immediate(ViewportId::from_hash_of("other"), ViewportBuilder::default(), |other_ui, _| {
+                    Chip { common: Common::new(), seen: inside, preview: DragPreview::None }.id_salt("inside").show_at(other_ui, CHIP);
+                });
+                Chip { common: Common::new(), seen: outside, preview: DragPreview::None }.id_salt("outside").show_at(ui, CHIP);
+            });
+        };
+        let (from, over) = (CHIP.center(), SLOT.center());
+        frame(vec![], vec![]);
+        frame(vec![], vec![]);
+        frame(vec![moved(from)], vec![]);
+        frame(vec![press(from)], vec![]);
+        frame(vec![moved(from + Vec2::new(30.0, 0.0))], vec![]);
+        frame(vec![moved(over)], vec![]);
+        frame(vec![], vec![moved(from)]);
+        let to = from + Vec2::new(30.0, 0.0);
+        if same_frame {
+            frame(vec![], vec![press(from)]);
+            frame(vec![release(over)], vec![moved(to), release(to)]);
+        } else {
+            frame(vec![release(over)], vec![press(from)]);
+            frame(vec![], vec![moved(to), release(to)]);
+        }
+        for _ in 0..4 {
+            frame(vec![], vec![]);
+        }
+        let ends = |seen: &RefCell<Seen>| seen.borrow().ended.clone();
+        assert_eq!(ends(&first), vec![(None, over)], "the first source reads its own end once (same frame: {same_frame})");
+        assert_eq!(ends(&second), vec![(None, to)], "the second source reads its own end once (same frame: {same_frame})");
+    }
+}
+
 /// A drop on another window's target lands where the button went up, though the pointer moves on out of the target in
 /// the release's frame and the source window moves before the drop is delivered.
 #[trial]
@@ -2783,15 +3072,15 @@ fn a_drop_follows_the_modal_state_of_its_own_pass() {
     assert!(landed.borrow().rows.is_empty(), "the drop in the pass a modal opened is refused: {:?}", landed.borrow().rows);
 }
 
-/// A row beneath a modal's body takes a file dropped in the pass the modal closes.
-#[trial]
-fn a_drop_under_the_modal_body_lands_on_the_row_when_it_closes() {
+/// Drops a file at a row that a modal's body covers, with the modal gone from the pass of the drop on when it `closes`;
+/// the row and the window take files under a modal when `under_modal`. Returns what landed.
+fn landed_under_the_modal_body(under_modal: bool, closes: bool) -> Landed {
     let landed = RefCell::new(Landed::default());
     let modal = Cell::new(true);
     let body = Cell::new(Rect::NOTHING);
     let mut frames = Frames::new();
     let mut show = |ui: &mut Ui| {
-        FileList { common: Common::new(), landed: &landed, under_modal: false }.id_salt("files").show_at(ui, LIST);
+        FileList { common: Common::new(), landed: &landed, under_modal }.id_salt("files").show_at(ui, LIST);
         if modal.get() {
             let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal().placed(LIST.expand(40.0))));
             Modal { common: Common::new(), props }.id_salt("alert").show(ui, |_, inside| body.set(inside.rect));
@@ -2803,12 +3092,30 @@ fn a_drop_under_the_modal_body_lands_on_the_row_when_it_closes() {
     frames.hover_files(&["a.png"]);
     frames.frame(vec![moved(row)], &mut show);
     frames.frame(vec![], &mut show);
-    modal.set(false);
+    modal.set(!closes);
     frames.drop_files(&["a.png"]);
     frames.frame(vec![], &mut show);
     frames.frame(vec![], &mut show);
-    assert_eq!(landed.borrow().rows, vec![(0, vec!["a.png".to_owned()])], "the row beneath the closed modal body takes the file");
-    assert!(landed.borrow().window.is_empty(), "the window fallback does not take the row's file");
+    landed.into_inner()
+}
+
+/// A row beneath a modal's body takes a file dropped in the pass the modal closes, whether or not it takes files under a
+/// modal.
+#[trial]
+fn a_drop_under_the_modal_body_lands_on_the_row_when_it_closes() {
+    for under_modal in [false, true] {
+        let landed = landed_under_the_modal_body(under_modal, true);
+        assert_eq!(landed.rows, vec![(0, vec!["a.png".to_owned()])], "the row takes the file (under a modal: {under_modal})");
+        assert!(landed.window.is_empty(), "the window fallback does not take the row's file (under a modal: {under_modal})");
+    }
+}
+
+/// A row that takes files under a modal takes none where the open modal's body covers it: the window does.
+#[trial]
+fn a_drop_on_an_open_modals_body_does_not_land_on_the_row_beneath() {
+    let landed = landed_under_the_modal_body(true, false);
+    assert!(landed.rows.is_empty(), "the row under the body takes nothing: {:?}", landed.rows);
+    assert_eq!(landed.window, vec![vec!["a.png".to_owned()]], "the window takes the file");
 }
 
 /// A drop of files anywhere in the window, with each file's content.
