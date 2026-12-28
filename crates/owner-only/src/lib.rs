@@ -273,8 +273,9 @@ pub fn restrict_to_owner(path: &std::path::Path, me: &str) -> std::io::Result<()
 /// [`std::io::ErrorKind::InvalidInput`]. The user must be able to read the file or list the folder: where an entry
 /// refuses that, the call fails and nothing is changed. The same happens while another program has the file open and
 /// shares it with no one, except that Windows may let an elevated process in; the file is then made private, and the
-/// other program keeps the access it has. A name that leads to another file before the list is set is an error, and that
-/// file is not changed.
+/// other program keeps the access it has. The call looks at the name once more at its end and fails when it leads to
+/// another file by then, also for a file that is private already and on a volume without access lists. That other file is
+/// not changed.
 #[cfg(windows)]
 pub fn restrict_to_owner_where_kept(path: &std::path::Path) -> std::io::Result<()> {
     let me = current_user_sid()?;
@@ -323,12 +324,13 @@ fn restrict_opened(
             Some(problem) => Err(std::io::Error::other(format!("access could not be restricted to the owner: {problem}"))),
         }
     };
-    if private().is_ok() {
-        return Ok(());
+    if private().is_err() {
+        let own = owner_descriptor(owner, is_dir)?;
+        let restricted = security::set_access_list_and_owner_of(entry, path, &own).and_then(|()| private());
+        private_or_unkept(restricted, || keeps_lists(entry))?;
     }
-    let own = owner_descriptor(owner, is_dir)?;
-    let restricted = security::set_access_list_and_owner_of(entry, path, &own).and_then(|()| private());
-    private_or_unkept(restricted, || keeps_lists(entry))
+    // Also for one that was private already or can't be: the answer is about what `path` leads to.
+    security::check_name_of(entry, path)
 }
 
 /// Create the folder `dir`, which must not exist yet and whose parent must, with user `me` (as for
@@ -1658,6 +1660,28 @@ $n = [CraftProbe.Console]::GetConsoleProcessList($ids, 256)
         let sddl = sddl_of(&moved).unwrap();
         assert_eq!((section(&sddl, "O:"), foreign_access(&sddl, &me)), (Some(me.as_str()), None), "{sddl}");
         assert_eq!(sddl_of(&name).unwrap(), before[0]);
+        // Now it is private already, and the earlier name still leads to the other file.
+        let err = restrict_opened(&entry, &name, &me, &me, |_| Ok(true)).unwrap_err();
+        assert_eq!(err.to_string(), "another file has the name now");
+        restrict_opened(&entry, &moved, &me, &me, |_| Ok(true)).unwrap();
+        assert_eq!([&name, &moved].map(|path| sddl_of(path).unwrap()), [before[0].clone(), sddl]);
+    }
+
+    /// On a volume without access lists a file stays as it is, and the name must lead to it all the same.
+    #[cfg(windows)]
+    #[test]
+    fn a_name_that_leads_to_another_file_is_an_error_without_access_lists_too() {
+        let dir = shared_dir("craft-owner-only-restrict-unkept");
+        let me = user();
+        let (name, moved) = (dir.path().join("a.pcraft"), dir.path().join("moved.pcraft"));
+        std::fs::write(&name, b"ours").unwrap();
+        let entry = folder_options(0).open(&name).unwrap();
+        std::fs::rename(&name, &moved).unwrap();
+        std::fs::write(&name, b"another's").unwrap();
+        let before = [&name, &moved].map(|path| sddl_of(path).unwrap());
+        let err = restrict_opened(&entry, &name, &me, &me, |_| Ok(false)).unwrap_err();
+        assert_eq!(err.to_string(), "another file has the name now");
+        assert_eq!([&name, &moved].map(|path| sddl_of(path).unwrap()), before);
     }
 
     /// A folder and files whose paths are longer than the 260 characters the Windows functions take

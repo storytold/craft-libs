@@ -24,10 +24,10 @@ use windows_sys::Win32::Security::{
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateDirectoryW, CreateFileW, DELETE, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL,
     FILE_ATTRIBUTE_SYSTEM, FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX,
-    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_RENAME_INFO, FILE_SHARE_DELETE, FILE_SHARE_MODE, FILE_SHARE_NONE,
-    FILE_SHARE_READ, FILE_SHARE_WRITE, FileDispositionInfo, FileDispositionInfoEx, FileIdInfo, FileRenameInfo, GetFileInformationByHandle,
-    GetFileInformationByHandleEx, GetVolumeInformationByHandleW, MoveFileExW, READ_CONTROL, ReOpenFile, SetFileInformationByHandle, WRITE_DAC,
-    WRITE_OWNER,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_READ_ATTRIBUTES, FILE_RENAME_INFO, FILE_SHARE_DELETE,
+    FILE_SHARE_MODE, FILE_SHARE_NONE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileDispositionInfo, FileDispositionInfoEx, FileIdInfo, FileRenameInfo,
+    GetFileInformationByHandle, GetFileInformationByHandleEx, GetVolumeInformationByHandleW, MoveFileExW, READ_CONTROL, ReOpenFile,
+    SetFileInformationByHandle, WRITE_DAC, WRITE_OWNER,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -406,6 +406,12 @@ fn open_again(file: &File, path: &Path, access: u32) -> io::Result<File> {
     let again = OpenOptions::new().access_mode(access).custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).open(path)?;
     // `file` is still open, so no other file can have its number.
     if file_id(&again)? == file_id(file)? { Ok(again) } else { Err(io::Error::other("another file has the name now")) }
+}
+
+/// An error when `path` does not lead to the file or folder that is open as `file` by now. A link at `path` is not
+/// followed. Another program that has the file open does not keep this from being answered.
+pub fn check_name_of(file: &File, path: &Path) -> io::Result<()> {
+    open_again(file, path, FILE_READ_ATTRIBUTES).map(drop)
 }
 
 /// What tells the open file or folder `file` from every other one: its volume's serial number and its number there. The
