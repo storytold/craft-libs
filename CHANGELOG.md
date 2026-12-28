@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-docx: ink drawn in Word keeps its size
+
+- The fallback picture of Word ink is larger than the ink's frame by the width of the pen. It was squeezed into the
+  frame, so dots disappeared, and saved at that size. It now keeps its own size and place, in a group too.
+
 ### craft-owner-only, craft-win32, craft-ipc: private files on Windows are handled through the handle that is held
 
 - `create_private_file`, `create_private_file_unsynced` and `create_private_file_for_current_user` name, check and, after
