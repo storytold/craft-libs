@@ -4,6 +4,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### vendor/simplecss, vendor/usvg: an app sets how many rules and declarations a drawing's styles may have
+
+- The new `simplecss::StyleSheet::with_limit` makes a style sheet that keeps up to the given number of rules and
+  declarations. `StyleSheet::new` and `StyleSheet::parse` keep 4,000,000, as before.
+- The copy of usvg has a new option, `usvg::Options::max_style_parts`: the most rules and declarations the style sheets
+  of a drawing keep together. The default is 4,000,000, the number that was fixed before. The new
+  `usvg::Tree::styles_truncated` tells whether rules past that number are missing.
+- The copy of usvg takes simplecss from `vendor/simplecss`. An app that patches usvg and simplecss sets both entries to
+  the same `rev`.
+
 ### craft-pdf: an app sets the limits for the cross-reference data of a PDF
 
 - `cos::Document::open_with_limits` opens a file with the caller's `cos::OpenLimits`: the rows and the sections of its
@@ -27,6 +37,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   save stays encrypted. Before, it opened without a password and its text was unreadable.
 - When a catalog in an encrypted object stream belongs to a trailer whose `/Encrypt` is missing, is no dictionary or
   is another one, the document keeps the `/Encrypt` and `/ID` of the key that decoded the catalog.
+
+### craft-font-manager: the Glyphs panel's font and style lists fill the panel
+
+- The two lists share the panel's width on one line where both have room. In a narrower panel each takes a line of its
+  own, as wide as the panel. They were at most as wide as a standard list before, with empty room beside them.
 
 ### craft-ui-patterns: Save for Web puts its settings below the previews in a small window
 
@@ -58,6 +73,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
   depth other than 1, 8, 16 and 32.
 - The defaults and the functions that existed before keep their limits. The texts of these `PsdError::LimitExceeded`
   errors no longer name a constant.
+
+### craft-memory, craft-dwg, craft-platform: the free memory is read on macOS and Windows
+
+- New crate `craft-memory` (`craft` feature `memory`): `available()` is the physical memory that a program can still
+  take, and `held()` is the memory that this process holds, on Linux, macOS and Windows.
+- `craft_dwg::free_memory`, `LimitOptions::for_machine` and `LimitOptions::for_saving` read the free memory on macOS and
+  Windows too. There, the DXF of a DWG was held to 1 GiB unless `CADCRAFT_MEMORY_GB` was set. Now it follows the memory,
+  as on Linux: up to 8 GiB for opening, and without that cap for saving.
+- `craft_platform::usage::sample` reads through `craft-memory`. On macOS, its `available` figure no longer counts the
+  memory that other programs are using, so it is lower than before. On Windows, the free memory in it is no more than
+  the memory that the process can still commit.
 
 ### craft-testkit: a test can measure the peak memory of a call
 
@@ -266,6 +292,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `InstallPrompt` (`ui` feature) asks before a plug-in is installed. Its OK waits half a second, and an automation client
   cannot press it. The texts of the plug-in's manifest show their hidden characters.
 - The `craft` facade has it as `craft::plugin_ui` with the feature `plugin-ui`.
+
+### craft-color-ui: the Color panel's default button shows the default fill over the default stroke
+
+- In the `FillStroke` layout of `ColorPanel`, the glyph of the default button is a white square over a black one. It was
+  black over white.
+- `ColorPanel::default_colors` sets the two colors, the fill first. `None` draws a No Color mark.
 
 ### craft-ui: a `Select` can say what its pick is for
 
