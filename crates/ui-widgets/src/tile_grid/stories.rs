@@ -4,7 +4,9 @@ use super::{
     BadgeKind, BadgeLook, BadgeSlot, BadgeVisibility, CaptionPlace, CaptionType, CardText, GlyphLayout, StackLook, ThumbnailSlider, Tile, TileBadge,
     TileFlag, TileMark, TilePartEvent, TileStatus, TileZoom,
 };
-use crate::contract::{Props as _, Show as _, Validity};
+use crate::contract::{Props as _, Show as _, ShowContainer as _, Validity};
+use crate::display::EmptyFace;
+use crate::layout_components::Row;
 use crate::list::{ThumbAspect, ToggleState};
 use crate::runtime::env::Message;
 use crate::style::DataColor;
@@ -225,6 +227,21 @@ fn tile_unreadable_with_reason(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 #[story(Tile<'static>, covers = [], drive = Drive::Never)]
 fn tile_with_a_cut_caption(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     Tile::new("A very long recording name that cannot fit in its tile caption.mov").show(ui).into()
+}
+
+/// Tiles with nothing to show in their picture area: a letter that is not drawn yet beside a drawn one, and a picture
+/// that is waited for, empty and with an icon and a badge.
+#[story(Tile<'static>, covers = [], drive = Drive::Never)]
+fn tile_empty_faces(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let shown = Row::new().show(ui, |ui, _| {
+        Tile::new("P").glyph("P").show(ui);
+        Tile::new("Q").glyph("Q").empty_face(EmptyFace::Unmade).accessible_name("Letter Q, not drawn").show(ui);
+        Tile::new("Q, selected").glyph("Q").empty_face(EmptyFace::Unmade).selected(true).show(ui);
+        Tile::new("Waiting").empty_face(EmptyFace::Waiting).show(ui);
+        let badge = TileBadge::new(BadgeSlot::EndBottom, BadgeKind::Text("WebP".into()), Tone::Neutral, None);
+        Tile::new("Not shown here").icon(IconId::new("image")).badge(badge).empty_face(EmptyFace::Waiting).show(ui);
+    });
+    shown.into()
 }
 
 #[story(Tile<'static>, covers = [], drive = Drive::Never)]

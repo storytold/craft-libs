@@ -8,12 +8,13 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use craft_control_protocol::connections::{Connections, Seat, discard_received};
 use craft_ui::runtime::motion;
 use craft_ui::runtime::windows::WindowHost;
 use egui::ViewportId;
 use serde_json::{Value, json};
 
-use crate::control::{ControlRequest, REPLY_DEADLINE};
+use crate::control::{ControlRequest, PICKUP_DEADLINE, REPLY_DEADLINE, undrawn_error};
 use crate::protocol::{MAX_RESPONSE_BYTES, write_reply};
 use crate::security::{
     AUTH_DEADLINE, AuthDeadlineStream, AuthStep, ConnectionLimiter, ConnectionPermit, DeadlineClock, LineRead, MAX_CONNECTIONS, MAX_REQUEST_BYTES,
@@ -31,11 +32,13 @@ pub struct ServerLimits {
     pub max_response: usize,
     /// The time a connection has to authenticate.
     pub auth_deadline: Duration,
+    /// The time a request waits for a frame to pick it up before it is withdrawn ([`PICKUP_DEADLINE`]).
+    pub pickup_deadline: Duration,
 }
 
 impl Default for ServerLimits {
     fn default() -> Self {
-        Self { max_request: MAX_REQUEST_BYTES, max_response: MAX_RESPONSE_BYTES, auth_deadline: AUTH_DEADLINE }
+        Self { max_request: MAX_REQUEST_BYTES, max_response: MAX_RESPONSE_BYTES, auth_deadline: AUTH_DEADLINE, pickup_deadline: PICKUP_DEADLINE }
     }
 }
 
@@ -54,6 +57,11 @@ impl ServerLimits {
     pub fn auth_deadline(self, d: Duration) -> Self {
         Self { auth_deadline: d, ..self }
     }
+
+    /// Sets the time a request waits for a frame to pick it up.
+    pub fn pickup_deadline(self, d: Duration) -> Self {
+        Self { pickup_deadline: d, ..self }
+    }
 }
 
 /// How [`serve_with`] runs a server: its [`ServerLimits`], the clock its authentication deadline and
@@ -66,8 +74,8 @@ pub struct ServeOptions {
     /// The clock the authentication deadline, and the drain of a connection refused at the
     /// connection limit, are read against.
     pub clock: DeadlineClock,
-    /// Sent `()` each time a connection has ended: its request sender is dropped and its place under
-    /// [`MAX_CONNECTIONS`] is free again.
+    /// Sent `()` each time a connection has ended: its request sender is dropped and its place, under
+    /// [`MAX_CONNECTIONS`] or among the connections that wait to authenticate, is free again.
     pub ended: Option<Sender<()>>,
 }
 
@@ -103,12 +111,26 @@ impl std::fmt::Debug for ServeOptions {
 }
 
 /// Serves a listener under the supplied caps ([`ServerLimits`], or [`ServeOptions`] with a clock and an ended-connection
-/// signal), waiting after failed accepts and bounding refused drains.
+/// signal), waiting after failed accepts and bounding refused drains. A connection for which no thread can start is
+/// refused with the reason, and the server goes on accepting. [`MAX_CONNECTIONS`] authenticated clients are served at
+/// once. Beside them at most 16 connections may wait to authenticate; a new one then closes the one that has waited
+/// longest.
 pub fn serve_with(
     listener: TcpListener,
     token: String,
     host: WindowHost,
     options: impl Into<ServeOptions>,
+) -> std::io::Result<(Receiver<ControlRequest>, Listening)> {
+    serve_on(listener, token, host, options, |work| std::thread::Builder::new().name("control connection".into()).spawn(work).map(drop))
+}
+
+/// [`serve_with`], with `start` to run each connection on a thread or to say why none can start.
+fn serve_on(
+    listener: TcpListener,
+    token: String,
+    host: WindowHost,
+    options: impl Into<ServeOptions>,
+    start: impl Fn(Box<dyn FnOnce() + Send>) -> std::io::Result<()> + Send + 'static,
 ) -> std::io::Result<(Receiver<ControlRequest>, Listening)> {
     let ServeOptions { limits, clock, ended } = options.into();
     let (tx, rx) = channel::<ControlRequest>();
@@ -118,47 +140,61 @@ pub fn serve_with(
     let stop = Arc::new(AtomicBool::new(false));
     let stopped = Arc::clone(&stop);
     let accept = std::thread::Builder::new().name("control server".into()).spawn(move || {
-        let limiter = ConnectionLimiter::new(MAX_CONNECTIONS);
+        let connections = Connections::new(MAX_CONNECTIONS, MAX_WAITING);
         let refusals = Refusals::new();
         let token = Arc::new(token);
-        for mut stream in accepted(listener.incoming(), || std::thread::sleep(ACCEPT_RETRY)) {
+        let refuse = |stream: Arc<TcpStream>, why: &str| {
+            if configure_stream(&stream).is_err()
+                || write_reply(&mut &*stream, &json!({"id": null, "ok": false, "error": why}), limits.max_response).is_err()
+                || (&*stream).flush().is_err()
+            {
+                return;
+            }
+            discard_received(&stream);
+            if let Some(permit) = refusals.try_acquire() {
+                // A silent refused peer must not hold the accept thread through the linger.
+                // Spawn failure drops the closure, releasing its permit and socket.
+                let clock = Arc::clone(&clock);
+                let _ = std::thread::Builder::new().name("control-refused".into()).spawn(move || {
+                    let _permit = permit;
+                    close_after_reply(&stream, &*clock);
+                });
+            }
+        };
+        for stream in accepted(listener.incoming(), || std::thread::sleep(ACCEPT_RETRY)) {
             if stopped.load(Ordering::Acquire) {
                 break;
             }
-            let Some(permit) = limiter.try_acquire() else {
-                if configure_stream(&stream).is_err()
-                    || write_reply(&mut stream, &json!({"id": null, "ok": false, "error": "connection limit reached"}), limits.max_response).is_err()
-                    || stream.flush().is_err()
-                {
-                    continue;
-                }
-                if let Some(permit) = refusals.try_acquire() {
-                    // A silent refused peer must not hold the accept thread through the linger.
-                    // Spawn failure drops the closure, releasing its permit and socket.
-                    let clock = Arc::clone(&clock);
-                    let _ = std::thread::Builder::new().name("control-refused".into()).spawn(move || {
-                        let _permit = permit;
-                        close_after_reply(&stream, &*clock);
-                    });
-                }
+            let stream = Arc::new(stream);
+            if connections.refusal().is_some() {
+                refuse(stream, LIMIT_REACHED);
                 continue;
-            };
-            let tx = tx.clone();
-            let host = host.clone();
-            let token = Arc::clone(&token);
-            let clock = Arc::clone(&clock);
-            let ended = ended.clone();
-            std::thread::spawn(move || {
-                serve_connection(stream, &token, &tx, &host, limits, clock);
+            }
+            // The thread starts first and is then given the connection and its place. When it can't start, the
+            // connection is still here to refuse, and it took no place, so it closed no other connection.
+            let (give, given) = channel::<(Arc<TcpStream>, Seat)>();
+            let serving = (tx.clone(), host.clone(), Arc::clone(&token), Arc::clone(&clock), ended.clone());
+            let started = start(Box::new(move || {
+                let Ok((stream, mut seat)) = given.recv() else { return };
+                let (tx, host, token, clock, ended) = serving;
+                serve_connection(stream, &token, &tx, &host, limits, clock, &mut seat);
                 drop(tx);
-                // The last client's held input needs releasing; other live clients keep theirs.
-                if permit.release() {
-                    host.end_injection();
-                }
+                // The last signed-in client's held input needs releasing; other clients keep theirs.
+                seat.release(|| host.end_injection());
                 if let Some(ended) = ended {
                     let _ = ended.send(());
                 }
-            });
+            }));
+            if started.is_err() {
+                refuse(stream, "no thread can start for this connection");
+                continue;
+            }
+            match connections.admit_tcp(&stream) {
+                Ok(seat) => {
+                    let _ = give.send((stream, seat));
+                }
+                Err(_) => refuse(stream, LIMIT_REACHED),
+            }
         }
     })?;
     Ok((rx, Listening { addr, stop, accept: Some(accept) }))
@@ -177,6 +213,11 @@ pub fn listen_with(
 // Exhausted file descriptors can make every accept fail; retrying immediately would spin.
 const ACCEPT_RETRY: Duration = Duration::from_millis(100);
 const MAX_REFUSING: usize = 16;
+/// Connections beside [`MAX_CONNECTIONS`] that may wait to authenticate. When all wait, a new one closes the one that
+/// has waited longest.
+const MAX_WAITING: usize = 16;
+/// The error of a connection that gets no place.
+const LIMIT_REACHED: &str = "connection limit reached";
 
 fn accepted<T>(incoming: impl Iterator<Item = std::io::Result<T>>, mut wait: impl FnMut()) -> impl Iterator<Item = T> {
     incoming.filter_map(move |stream| stream.map_err(|_| wait()).ok())
@@ -237,15 +278,34 @@ pub fn serve(listener: TcpListener, token: String, host: WindowHost) -> std::io:
     serve_with(listener, token, host, ServerLimits::default())
 }
 
+/// The handshake's reply and step once `seat` has followed them: authenticating takes a signed-in place before the reply
+/// is sent, and is rejected when there is none. The reply to a connection that was closed for a newer one reaches nobody.
+fn seated((reply, step): (Value, AuthStep), seat: &mut Seat) -> (Value, AuthStep) {
+    if step == AuthStep::Authenticated && seat.sign_in().is_err() {
+        return (json!({"id": reply.get("id"), "ok": false, "error": LIMIT_REACHED}), AuthStep::Rejected);
+    }
+    (reply, step)
+}
+
 /// Serve one connection: it must authenticate ([`ServerHandshake`]) within `limits.auth_deadline` of
 /// connecting, read against `clock`, however much it sends meanwhile; after that only the idle timeout applies.
-fn serve_connection(stream: TcpStream, token: &str, tx: &Sender<ControlRequest>, host: &WindowHost, limits: ServerLimits, clock: DeadlineClock) {
+/// Authenticating moves `seat` to a signed-in place, and is refused when there is none.
+fn serve_connection(
+    stream: Arc<TcpStream>,
+    token: &str,
+    tx: &Sender<ControlRequest>,
+    host: &WindowHost,
+    limits: ServerLimits,
+    clock: DeadlineClock,
+    seat: &mut Seat,
+) {
     if configure_stream(&stream).is_err() {
         return;
     }
-    let Ok(read) = stream.try_clone() else { return };
-    let mut reader = BufReader::new(AuthDeadlineStream::with_clock(read, limits.auth_deadline, clock));
-    let mut out = stream;
+    // Replies go out through the socket the reader reads (`send`), not through a `try_clone` of it: on Windows a
+    // duplicate is inheritable (rust-lang/rust#70719), so every child process the app started while it was open would
+    // hold the connection open after the server closed it, until the child exited.
+    let mut reader = BufReader::new(AuthDeadlineStream::with_clock(stream, limits.auth_deadline, clock));
     let mut line = String::new();
     let mut handshake = ServerHandshake::new();
     let mut authenticated = false;
@@ -259,26 +319,25 @@ fn serve_connection(stream: TcpStream, token: &str, tx: &Sender<ControlRequest>,
                     "ok": false,
                     "error": format!("request exceeds {cap} bytes"),
                 });
-                let _ = write_reply(&mut out, &reply, limits.max_response);
-                let _ = out.flush();
+                send(&reader, &reply, limits.max_response);
                 break;
             }
             Ok(LineRead::Line) if line.trim().is_empty() => continue,
             Ok(LineRead::Line) => {}
         }
         if !authenticated {
-            let (reply, step) = handshake.reply(&line, token);
+            let (reply, step) = seated(handshake.reply(&line, token), seat);
             authenticated = step == AuthStep::Authenticated;
             if authenticated && reader.get_mut().authenticated().is_err() {
                 break;
             }
-            if write_reply(&mut out, &reply, limits.max_response).is_err() || out.flush().is_err() || step == AuthStep::Rejected {
+            if !send(&reader, &reply, limits.max_response) || step == AuthStep::Rejected {
                 break;
             }
             continue;
         }
         if let Some(reply) = repeat_auth_reply(&line) {
-            if write_reply(&mut out, &reply, limits.max_response).is_err() || out.flush().is_err() {
+            if !send(&reader, &reply, limits.max_response) {
                 break;
             }
             continue;
@@ -296,9 +355,15 @@ fn serve_connection(stream: TcpStream, token: &str, tx: &Sender<ControlRequest>,
                     break;
                 }
                 host.repaint_in(ViewportId::ROOT, -1.0);
-                let mut r = rrx
-                    .recv_timeout(deadline.saturating_duration_since(motion::now()))
-                    .unwrap_or_else(|_| json!({"ok": false, "error": dispatch.give_up()}));
+                // No frame picked it up in time: the window is not drawn, so withdraw it rather than wait or run late.
+                let mut r = rrx.recv_timeout(limits.pickup_deadline.min(REPLY_DEADLINE)).unwrap_or_else(|_| {
+                    if dispatch.withdraw() {
+                        json!({"ok": false, "error": undrawn_error()})
+                    } else {
+                        rrx.recv_timeout(deadline.saturating_duration_since(motion::now()))
+                            .unwrap_or_else(|_| json!({"ok": false, "error": dispatch.give_up()}))
+                    }
+                });
                 if let Some(o) = r.as_object_mut() {
                     o.insert("id".into(), id);
                 }
@@ -306,11 +371,20 @@ fn serve_connection(stream: TcpStream, token: &str, tx: &Sender<ControlRequest>,
             }
             Err(e) => json!({"id": null, "ok": false, "error": format!("bad JSON: {e}")}),
         };
-        if write_reply(&mut out, &reply, limits.max_response).is_err() || out.flush().is_err() {
+        if !send(&reader, &reply, limits.max_response) {
             break;
         }
     }
-    close_after_reply(&out, &motion::now);
+    let stream = reader.get_ref().get_ref();
+    close_after_reply(stream, &motion::now);
+    let _ = stream.shutdown(Shutdown::Both);
+}
+
+/// Writes `reply` and flushes it through the socket `reader` reads, the connection's only handle; answers whether both
+/// succeeded.
+fn send(reader: &BufReader<AuthDeadlineStream>, reply: &Value, max: usize) -> bool {
+    let mut out = reader.get_ref().get_ref();
+    write_reply(&mut out, reply, max).is_ok() && out.flush().is_ok()
 }
 
 /// How long a closing connection's leftover input is read and dropped ([`close_after_reply`]).

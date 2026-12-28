@@ -3,7 +3,9 @@
 //! reports the gesture, the app applies it.
 
 use std::cmp::Ordering;
+use std::sync::Arc;
 
+use crate::grid::TimeDivisions;
 use crate::model::ClipId;
 use crate::time::{Tick, TimeRange, TimeView};
 
@@ -219,12 +221,56 @@ pub enum ClipEdit {
 /// Times a drag snaps to: clip starts and ends (but the dragged clips'), the playhead (but not
 /// for the playhead's own drag), markers, In and Out, work-area ends, keyframes. The app fills
 /// it per gesture.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Default)]
 pub struct SnapTargets {
     times: Vec<(Option<ClipId>, Tick)>,
+    grid: Option<Arc<dyn TimeDivisions>>,
+    suspended: bool,
+}
+
+impl std::fmt::Debug for SnapTargets {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SnapTargets")
+            .field("times", &self.times)
+            .field("grid", &if self.grid.is_some() { "present" } else { "absent" })
+            .field("suspended", &self.suspended)
+            .finish()
+    }
+}
+
+impl PartialEq for SnapTargets {
+    fn eq(&self, other: &Self) -> bool {
+        let grids = match (&self.grid, &other.grid) {
+            (None, None) => true,
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        };
+        self.times == other.times && self.suspended == other.suspended && grids
+    }
 }
 
 impl SnapTargets {
+    /// Snaps to the cells of `divisions`: with a grid, a drag quantises to the nearer edge of the cell holding the
+    /// time, whatever the reach; a point target within reach still wins.
+    pub fn grid(&mut self, divisions: Arc<dyn TimeDivisions>) {
+        self.grid = Some(divisions);
+    }
+
+    /// While `on`, the gesture neither quantises nor snaps.
+    pub fn suspend(&mut self, on: bool) {
+        self.suspended = on;
+    }
+
+    /// The grid a time quantises to: the targets' grid unless they are suspended.
+    fn cells(&self) -> Option<&dyn TimeDivisions> {
+        self.grid.as_deref().filter(|_| !self.suspended)
+    }
+
+    /// Whether a time with no target in reach quantises to a grid cell: the targets have a grid and are not suspended.
+    pub fn quantises(&self) -> bool {
+        self.cells().is_some()
+    }
+
     /// An empty set.
     pub fn new() -> Self {
         Self::default()
@@ -261,9 +307,17 @@ impl Extend<Tick> for SnapTargets {
     }
 }
 
+/// `t` floored to the start of its grid cell when the targets have a grid and are not suspended, else `t`.
+pub fn snap_floor(targets: &SnapTargets, t: Tick) -> Tick {
+    targets.cells().map_or(t, |grid| grid.cell_at(t).start)
+}
+
 /// `t` snapped to the nearest target within `tolerance` points at this zoom (the
 /// `timeline.snap_distance` token), and the target it
 /// snapped to (the timeline draws the snap line there); `t` and `None` when none is in reach.
+///
+/// With a grid and no target in reach, `t` quantises to the nearer edge of its grid cell, whatever the reach, and
+/// reports no target (a cell edge draws no snap line). While the targets are suspended, `t` comes back unchanged.
 // filmcraft: crates/ui-egui/src/panels/timeline/snap.rs:15 `snap_to` (distance in screen
 // points, nearest wins).
 pub fn snap_time(targets: &SnapTargets, t: Tick, view: &TimeView, tolerance: f32) -> (Tick, Option<Tick>) {
@@ -273,14 +327,38 @@ pub fn snap_time(targets: &SnapTargets, t: Tick, view: &TimeView, tolerance: f32
 /// [`snap_time`] skipping the targets owned by the clips in `except` ([`SnapTargets::owned`]), so a dragged clip
 /// does not snap to its own ends.
 pub fn snap_time_except(targets: &SnapTargets, t: Tick, view: &TimeView, tolerance: f32, except: &[ClipId]) -> (Tick, Option<Tick>) {
+    snap_time_where(targets, t, view, tolerance, |owner, _| owner.is_none_or(|o| !except.contains(&o)))
+}
+
+/// Filter point targets without losing the gesture's grid or suspension.
+pub(crate) fn snap_time_where(
+    targets: &SnapTargets,
+    t: Tick,
+    view: &TimeView,
+    tolerance: f32,
+    include: impl Fn(Option<ClipId>, Tick) -> bool,
+) -> (Tick, Option<Tick>) {
+    if targets.suspended {
+        return (t, None);
+    }
     let x = view.x_of(t, 0.0);
     let mut best: Option<(f32, Tick)> = None;
-    let free = targets.times.iter().filter(|(owner, _)| owner.is_none_or(|o| !except.contains(&o)));
+    let free = targets.times.iter().filter(|(owner, time)| include(*owner, *time));
     for &(_, target) in free {
         let distance = (view.x_of(target, 0.0) - x).abs();
         if distance < tolerance && best.is_none_or(|(d, _)| distance < d) {
             best = Some((distance, target));
         }
     }
-    best.map_or((t, None), |(_, target)| (target, Some(target)))
+    if let Some((_, target)) = best {
+        return (target, Some(target));
+    }
+    (snap_nearest_cell(targets, t), None)
+}
+
+/// The closer edge of the grid cell containing `t`, or `t` when the grid is absent or suspended.
+pub(crate) fn snap_nearest_cell(targets: &SnapTargets, t: Tick) -> Tick {
+    let Some(grid) = targets.cells() else { return t };
+    let cell = grid.cell_at(t);
+    if t - cell.start <= cell.end() - t { cell.start } else { cell.end() }
 }

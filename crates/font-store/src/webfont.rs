@@ -106,6 +106,7 @@ pub fn decode_woff(bytes: &[u8], max_bytes: usize) -> Result<Vec<u8>, WoffDecode
         return Err(InvalidDirectory);
     }
 
+    #[expect(clippy::disallowed_methods, reason = "the tables add up to the font size, which was checked against the limit")]
     let mut font = wuff::decompress_woff1_with_custom_z(bytes, &mut |data, original| {
         let mut decoded = vec![0; original + 1];
         let mut zlib = flate2::Decompress::new(true);
@@ -170,6 +171,7 @@ pub enum Woff2BoundedDecodeError {
 }
 
 /// Decode WOFF2 bytes into an OpenType font or collection of at most 128 MiB.
+/// Table data that uses Brotli's large-window extension is an error.
 pub fn decode_woff2(bytes: &[u8]) -> Result<Vec<u8>, Woff2DecodeError> {
     decode_woff2_with(bytes, MAX_WOFF2_BYTES, false).map_err(|_| Woff2DecodeError)
 }
@@ -179,6 +181,7 @@ pub fn decode_woff2(bytes: &[u8]) -> Result<Vec<u8>, Woff2DecodeError> {
 /// is decompressed, and against the most bytes the rebuilt font can take before it is rebuilt,
 /// so a font whose rebuilt `glyf` table could pass the limit fails with
 /// [`Woff2BoundedDecodeError::TooLarge`] even when its glyphs would rebuild to less.
+/// Table data that uses Brotli's large-window extension is an error.
 pub fn decode_woff2_bounded(bytes: &[u8], max_bytes: usize) -> Result<Vec<u8>, Woff2BoundedDecodeError> {
     decode_woff2_with(bytes, max_bytes.min(MAX_WOFF2_BYTES), true)
 }
@@ -238,14 +241,24 @@ fn woff2_blocks(bytes: &[u8]) -> Result<usize, Woff2DecodeError> {
     Ok([metadata, private].into_iter().find(|&offset| offset != 0).unwrap_or(bytes.len()))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread has called `decode_brotli`.
+    static BROTLI_STREAMS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Decompresses a stream of exactly `size` bytes, which the caller has checked against its limit.
+#[expect(clippy::disallowed_methods, reason = "the output buffer has the size that the caller checked, and it does not grow")]
 fn decode_brotli(bytes: &[u8], size: usize) -> Result<Vec<u8>, Woff2DecodeError> {
+    #[cfg(test)]
+    BROTLI_STREAMS.set(BROTLI_STREAMS.get() + 1);
     let mut output = vec![0; size];
     let mut input_remaining = bytes.len();
     let mut output_remaining = output.len();
     let mut input_offset = 0;
     let mut output_offset = 0;
     let mut output_total = 0;
-    let mut state = BrotliState::new(StandardAlloc::default(), StandardAlloc::default(), StandardAlloc::default());
+    let mut state = BrotliState::new_strict(StandardAlloc::default(), StandardAlloc::default(), StandardAlloc::default());
     let result = BrotliDecompressStream(
         &mut input_remaining,
         &mut input_offset,
@@ -319,6 +332,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "the test wrote the 56-byte table it decodes")]
     fn woff_checks_the_font_adjustment() -> Result<(), Box<dyn std::error::Error>> {
         let table = [0; 56];
         let mut wrapped = wrap(&table, &table);
@@ -333,6 +347,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "the test wrote the 56-byte table it decodes")]
     fn woff_preserves_an_empty_tables_shared_offset() -> Result<(), Box<dyn std::error::Error>> {
         let table = [0; 56];
         let single = wrap(&table, &table);

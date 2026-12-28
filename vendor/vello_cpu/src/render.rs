@@ -590,6 +590,22 @@ impl RenderContext {
         self.dispatcher.coverage_full()
     }
 
+    /// Craft patch (image masks and the soft mask): whether the scene has room to draw `path`, or its
+    /// stroke, twice with the current state, for a caller that must draw both or none. If it hasn't
+    /// and the path covers something inside the current clip, every later path is left out and
+    /// [`coverage_full`](Self::coverage_full) says so. A path that covers nothing there ends nothing,
+    /// and the caller can leave it out. Masks and layers are not looked at. Always `true` with worker
+    /// threads, which keep no count.
+    pub fn room_to_draw_twice(&mut self, path: &BezPath, is_stroke: bool) -> bool {
+        self.dispatcher.room_to_draw_twice(
+            path,
+            is_stroke.then_some(&self.state.stroke),
+            self.state.fill_rule,
+            self.state.transform,
+            self.aliasing_threshold,
+        )
+    }
+
     /// PdfCraft patch (1): keep the scene to `max` coverage (alpha) values, fewer than the
     /// 2^31 a strip's index reaches, after which [`coverage_full`](Self::coverage_full) says
     /// paths were left out. Kept across [`reset`](Self::reset).

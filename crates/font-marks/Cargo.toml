@@ -1,0 +1,23 @@
+[package]
+name = "craft-font-marks"
+description = "Reads the user's font library data (collections, tags, favorites and folders) and matches it to installed fonts. Never writes it."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+craft-font-catalog = { workspace = true }
+craft-settings = { workspace = true }
+serde = { workspace = true }
+skrifa = { workspace = true }
+# The hash face ids are made with. It has to stay XXH3-128: the ids are stored in the user's data.
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
+
+[dev-dependencies]
+tempfile = "3"
+write-fonts = "0.54"

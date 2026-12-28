@@ -22,6 +22,10 @@ pub use craft_ai_core as ai_core;
 pub use craft_android_res as android_res;
 #[cfg(feature = "anicraft-format")]
 pub use craft_anicraft_format as anicraft_format;
+#[cfg(feature = "artcraft-account")]
+pub use craft_artcraft_account as artcraft_account;
+#[cfg(feature = "artcraft-ui")]
+pub use craft_artcraft_ui as artcraft_ui;
 #[cfg(feature = "asr")]
 pub use craft_asr as asr;
 #[cfg(feature = "assuan")]
@@ -36,6 +40,8 @@ pub use craft_audio_dsp as audio_dsp;
 pub use craft_automation as automation;
 #[cfg(feature = "avid-media-composer")]
 pub use craft_avid_media_composer as avid_media_composer;
+#[cfg(feature = "barcode")]
+pub use craft_barcode as barcode;
 pub use craft_behavior as behavior;
 #[cfg(feature = "ber")]
 pub use craft_ber as ber;
@@ -67,6 +73,8 @@ pub use craft_color_ui as color_ui;
 pub use craft_control as control;
 #[cfg(feature = "control-protocol")]
 pub use craft_control_protocol as control_protocol;
+#[cfg(feature = "cpio")]
+pub use craft_cpio as cpio;
 #[cfg(feature = "crop-geom")]
 pub use craft_crop_geom as crop_geom;
 #[cfg(feature = "crs")]
@@ -75,6 +83,8 @@ pub use craft_crs as crs;
 pub use craft_crw as crw;
 #[cfg(feature = "csv")]
 pub use craft_csv as csv;
+#[cfg(feature = "cutout")]
+pub use craft_cutout as cutout;
 #[cfg(feature = "dav")]
 pub use craft_dav as dav;
 #[cfg(feature = "dds")]
@@ -161,8 +171,12 @@ pub use craft_font_color as font_color;
 pub use craft_font_features as font_features;
 #[cfg(feature = "font-info")]
 pub use craft_font_info as font_info;
+#[cfg(feature = "font-instructions")]
+pub use craft_font_instructions as font_instructions;
 #[cfg(feature = "font-manager")]
 pub use craft_font_manager as font_manager;
+#[cfg(feature = "font-marks")]
+pub use craft_font_marks as font_marks;
 #[cfg(feature = "font-metrics")]
 pub use craft_font_metrics as font_metrics;
 #[cfg(feature = "font-os-fontconfig")]
@@ -203,6 +217,8 @@ pub use craft_gpu_yuv as gpu_yuv;
 pub use craft_gridcraft_format as gridcraft_format;
 #[cfg(feature = "gzip")]
 pub use craft_gzip as gzip;
+#[cfg(feature = "haptics")]
+pub use craft_haptics as haptics;
 #[cfg(feature = "har")]
 pub use craft_har as har;
 #[cfg(feature = "hdr")]
@@ -212,6 +228,10 @@ pub use craft_heif as heif;
 pub use craft_host as host;
 #[cfg(feature = "html")]
 pub use craft_html as html;
+#[cfg(feature = "http-log")]
+pub use craft_http_log as http_log;
+#[cfg(feature = "http-server")]
+pub use craft_http_server as http_server;
 #[cfg(feature = "http-url")]
 pub use craft_http_url as http_url;
 pub use craft_i18n as i18n;
@@ -233,6 +253,8 @@ pub use craft_insv as insv;
 pub use craft_ipc as ipc;
 #[cfg(feature = "ipp")]
 pub use craft_ipp as ipp;
+#[cfg(feature = "iso9660")]
+pub use craft_iso9660 as iso9660;
 #[cfg(feature = "java-class")]
 pub use craft_java_class as java_class;
 #[cfg(feature = "jmap")]
@@ -255,6 +277,8 @@ pub use craft_kra as kra;
 pub use craft_latex as latex;
 #[cfg(feature = "layers")]
 pub use craft_layers as layers;
+#[cfg(feature = "libvirt-xml")]
+pub use craft_libvirt_xml as libvirt_xml;
 #[cfg(feature = "lottie")]
 pub use craft_lottie as lottie;
 #[cfg(feature = "machine")]
@@ -263,8 +287,12 @@ pub use craft_machine as machine;
 pub use craft_macho as macho;
 #[cfg(feature = "markdown")]
 pub use craft_markdown as markdown;
+#[cfg(feature = "material-document")]
+pub use craft_material_document as material_document;
 #[cfg(feature = "material-graph")]
 pub use craft_material_graph as material_graph;
+#[cfg(feature = "material-nodes")]
+pub use craft_material_nodes as material_nodes;
 #[cfg(feature = "material-source")]
 pub use craft_material_source as material_source;
 #[cfg(feature = "materialx")]
@@ -283,6 +311,8 @@ pub use craft_media as media;
 pub use craft_media_catalog as media_catalog;
 #[cfg(feature = "media-source")]
 pub use craft_media_source as media_source;
+#[cfg(feature = "memory")]
+pub use craft_memory as memory;
 #[cfg(feature = "menu")]
 pub use craft_menu as menu;
 #[cfg(feature = "mesh")]
@@ -317,6 +347,10 @@ pub use craft_opc as opc;
 pub use craft_openpgp as openpgp;
 #[cfg(feature = "ora")]
 pub use craft_ora as ora;
+#[cfg(feature = "osinfo")]
+pub use craft_osinfo as osinfo;
+#[cfg(feature = "ovf")]
+pub use craft_ovf as ovf;
 #[cfg(feature = "pages")]
 pub use craft_pages as pages;
 #[cfg(feature = "palette")]
@@ -347,6 +381,8 @@ pub use craft_platform as platform;
 pub use craft_plist as plist;
 #[cfg(feature = "plotter")]
 pub use craft_plotter as plotter;
+#[cfg(feature = "plugin-ui")]
+pub use craft_plugin_ui as plugin_ui;
 #[cfg(feature = "png")]
 pub use craft_png as png;
 #[cfg(feature = "ppt-binary")]
@@ -377,6 +413,10 @@ pub use craft_psd as psd;
 pub use craft_pst as pst;
 #[cfg(feature = "publish")]
 pub use craft_publish as publish;
+#[cfg(feature = "qcow2")]
+pub use craft_qcow2 as qcow2;
+#[cfg(feature = "qmp")]
+pub use craft_qmp as qmp;
 #[cfg(feature = "quit")]
 pub use craft_quit as quit;
 #[cfg(feature = "raster-codecs")]
@@ -387,6 +427,8 @@ pub use craft_raster3d as raster3d;
 pub use craft_raw as raw;
 #[cfg(feature = "review")]
 pub use craft_review as review;
+#[cfg(feature = "rfb")]
+pub use craft_rfb as rfb;
 #[cfg(feature = "rtf")]
 pub use craft_rtf as rtf;
 #[cfg(feature = "sbs")]
@@ -470,14 +512,26 @@ pub use craft_ui as ui;
 pub use craft_update as update;
 #[cfg(feature = "usd")]
 pub use craft_usd as usd;
+#[cfg(feature = "vbox")]
+pub use craft_vbox as vbox;
 #[cfg(feature = "vcard")]
 pub use craft_vcard as vcard;
+#[cfg(feature = "vdi")]
+pub use craft_vdi as vdi;
 #[cfg(feature = "vectorcraft-format")]
 pub use craft_vectorcraft_format as vectorcraft_format;
 #[cfg(feature = "vectordrawable")]
 pub use craft_vectordrawable as vectordrawable;
+#[cfg(feature = "vhd")]
+pub use craft_vhd as vhd;
 #[cfg(feature = "video")]
 pub use craft_video as video;
+#[cfg(feature = "vmdk")]
+pub use craft_vmdk as vmdk;
+#[cfg(feature = "vmx")]
+pub use craft_vmx as vmx;
+#[cfg(feature = "vt100")]
+pub use craft_vt100 as vt100;
 #[cfg(feature = "wasm")]
 pub use craft_wasm as wasm;
 #[cfg(feature = "wayland")]

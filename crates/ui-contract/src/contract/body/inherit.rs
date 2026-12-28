@@ -1,9 +1,11 @@
 //! What a container's regions and body inherit from the env, and the command scopes it joins.
 
 use super::BodyHooks;
+use super::regions::footer_in_end;
 use super::reorder::REORDER_SCOPE;
+use super::scroll::scroll_of;
 use super::view::ContainerPass;
-use crate::contract::{ContainerProps, DragBand, Mount, QuietHeader, Scroll};
+use crate::contract::{ContainerProps, DragBand, Mount, QuietHeader, Scroll, WrapWidth};
 use crate::runtime::commands::{self, CommandSet as _, WindowCommand};
 use crate::runtime::env::{AppValues, ArenaId, Scoped, ScrollOwner};
 use crate::style::SurfaceKind;
@@ -18,6 +20,8 @@ pub(super) struct BodyScope {
     pub(super) scroll: Option<Scroll>,
     /// The width a side label beside the body took from the container's row.
     pub(super) label_width: f32,
+    /// The width of a caption above the body.
+    pub(super) caption: f32,
     /// The width the regions beside the body take on its line (`Regions::beside`).
     pub(super) beside: f32,
     /// The id the body's layout runs under (`BodyPlan::layout_id`).
@@ -54,15 +58,28 @@ impl BodyHooks<'_> {
         let id = core.id;
         // A layer's content starts from its opener's scope with the layer-local fields fresh, in a measure under the
         // opener's env as in the run under the layer's.
-        if matches!(props.mount, Mount::Layer(_) | Mount::Viewport { .. } | Mount::FullWindow) {
+        let layer = matches!(props.mount, Mount::Layer(_) | Mount::Viewport { .. } | Mount::FullWindow);
+        if layer {
             scoped.start_layer();
-            let floor = self.layer_floor(props, &scoped.tokens);
+            let floor = self.layer_floor((&core.ctx, id), props, &scoped.tokens);
             scoped.inherited_mut().values.set(crate::contract::overlay::LayerFloor(floor));
+        }
+        // A labeled row's toggle belongs with those of the rows beside it. A container with a header is a group of its own.
+        if props.toggle_sweep {
+            scoped.sweep_group = Some(id);
+        } else if props.header.is_some() {
+            scoped.sweep_group = None;
+        } else if props.label.is_some() && !layer {
+            scoped.sweep_group = core.pointer_group.or(scoped.sweep_group);
         }
         // The container's own `enabled(false)` greys everything inside it, as a scope would.
         scoped.enabled &= core.resolved.enabled;
         if let Some(collection) = props.fallback_collection {
             scoped.fallback_collection = Some(collection);
+        }
+        // A layer opens with the focus on a button outside its body.
+        if layer && scroll_of(props).is_some() {
+            scoped.page_keys = Some(id);
         }
         if let Some(window) = window {
             scoped.inherited_mut().commands = scoped.commands.pushed(WindowCommand::SCOPE, window);
@@ -83,7 +100,13 @@ impl BodyHooks<'_> {
         };
         // A unit of a row given its width, counted in no room (`mount_room`).
         let counted = crate::layout::counts_in_no_room(scoped, props.fit_rank.is_some());
+        // The row whose counting sweep runs the container as a unit: a ranked row in its body hands that row its units.
+        let unit_of = match scoped.shrink {
+            Some(crate::layout::Shrink::Count(row)) => Some(row),
+            _ => None,
+        };
         scoped.start_room();
+        scoped.shrink_unit_of = unit_of;
         // The view the row scrolls in along x is no room of the unit either: the rows in it keep their whole widths.
         if let Some(view) = scoped.lazy.as_mut().filter(|_| counted) {
             view.no_room_x = true;
@@ -119,8 +142,10 @@ impl BodyHooks<'_> {
         {
             scoped.inherited_mut().commands = scoped.commands.pushed(scope, id);
         }
-        // A container given its width (a resized dialog) leaves its paragraphs the room it has.
-        if let Some(wrap) = props.wrap_width.filter(|_| !self.wide()) {
+        // A container given its width (a resized dialog) leaves its paragraphs the room it has. One that wraps at its
+        // room does so at any width it is given, whatever line length it inherits: a form's line of controls in a body
+        // that fills its dialog.
+        if let Some(wrap) = props.wrap_width.filter(|wrap| !self.wide() || *wrap == WrapWidth::Room) {
             scoped.measure = Some(wrap.points(scoped.tokens.tokens())).filter(|points| points.is_finite());
         }
         // A container whose content is at least a size role wide (a wide dialog's credit tab) lays its paragraphs and
@@ -135,7 +160,7 @@ impl BodyHooks<'_> {
 
     /// What the body inherits on top of the line's env: arena, transform, the room it is offered and its scroll axes.
     pub(super) fn scope_body(&self, scoped: &mut Scoped, props: &ContainerProps, id: Id, body: BodyScope) {
-        let BodyScope { room, real, content_column, scroll, label_width, beside, layout } = body;
+        let BodyScope { room, real, content_column, scroll, label_width, caption, beside, layout } = body;
         if props.arena {
             scoped.arena = Some(ArenaId::new(id));
         }
@@ -181,7 +206,21 @@ impl BodyHooks<'_> {
                 if real && !self.held && !self.passes { self.wanted_width(props).map_or(room.x, |wanted| wanted.min(room.x)) } else { room.x };
             (offered - beside - label_width).max(0.0)
         });
-        scoped.shown_least = (content_column && self.least_width > 0.0).then(|| (self.least_width - beside - label_width).max(0.0));
+        let sized_grid = !self.wide() && matches!(props.layout, crate::layout::BodyLayout::Grid { .. });
+        let shown_least = if sized_grid && !real {
+            // The room and region widths are already inside the padding. Use only sizes known before the body runs.
+            let header = self.header_size.unwrap_or_default();
+            let end = self.end_size.unwrap_or_default();
+            let footer = self.measured_footer;
+            let width = self.regions_size(props, Vec2::new(caption, 0.0), header, footer, end).x.max(self.least_width);
+            // A positive-width end region that follows the body leaves any spare width past itself.
+            let follows_body = props.end.is_some_and(|end| end.after_body) && (end.x > 0.0 || (footer_in_end(props) && footer.x > 0.0));
+            let width = if follows_body { width.min(caption + beside) } else { width };
+            width.min(self.most_width).min(room.x.max(0.0))
+        } else {
+            self.least_width
+        };
+        scoped.shown_least = ((content_column || sized_grid) && shown_least > 0.0).then(|| (shown_least - beside - label_width).max(0.0));
         if scroll.is_some() || props.scroll_owner {
             scoped.scroll_owner = Some(ScrollOwner { id, view: scroll.is_none() });
         }
