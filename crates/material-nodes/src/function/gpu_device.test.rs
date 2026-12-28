@@ -147,7 +147,8 @@ fn a_normalized_vector_flushes_each_square(device: &Device) {
     let ratio = unit.add("div", &[one, length], None);
     unit.output = Some(unit.add("mulscalar", &[vector, ratio], None));
     let mut graph = FunctionGraph::input("direction", ValueType::Float2);
-    graph.output = Some(graph.add("instance", &[graph.output.unwrap()], None));
+    let normalize = graph.add("instance", &[graph.output.unwrap()], None);
+    graph.output = Some(normalize);
     let node = graph.nodes.last_mut().unwrap();
     node.instance = Some(GraphInstance {
         graph: "Direction".into(),
@@ -166,6 +167,15 @@ fn a_normalized_vector_flushes_each_square(device: &Device) {
     // Each square is below the smallest normal number, and their sum is not
     let (gpu, cpu) = both(0.75 / (1_u64 << 63) as f32);
     assert!(gpu > 1.0 && cpu > 1.0, "{gpu} on the GPU and {cpu} on the CPU");
+
+    let small = graph.add_constant(Value::Float(f32::MIN_POSITIVE));
+    let half = graph.add_constant(Value::Float(0.5));
+    let x = graph.add("mul", &[small, half], None);
+    let y = graph.add("get_float1", &[], Some(Value::Text("y".into())));
+    let vector = graph.add("vector2", &[x, y], None);
+    graph.nodes.iter_mut().find(|node| node.id == normalize).unwrap().inputs[0] = Some(vector);
+    let variables = BTreeMap::from([("y".into(), Value::Float(2.0_f32.powi(-60)))]);
+    assert_eq!(pixel(device, &graph, &variables), (0.0, 0.0));
 }
 
 fn a_fused_sum_flushes_a_subnormal_factor(device: &Device) {

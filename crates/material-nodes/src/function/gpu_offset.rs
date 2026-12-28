@@ -198,6 +198,36 @@ mod tests {
     use craft_material_document::FunctionGraph;
 
     #[test]
+    fn half_step_keeps_the_integer_in_its_uniform() {
+        let mut graph = FunctionGraph::input("tiles", ValueType::Integer);
+        let tiles = graph.add("tofloat", &[graph.output.unwrap()], None);
+        let one = graph.add_constant(Value::Float(1.0));
+        let two = graph.add_constant(Value::Float(2.0));
+        let sum = graph.add("add", &[tiles, one], None);
+        let parity = graph.add("mod", &[sum, two], None);
+        let offset = graph.add("div", &[parity, two], None);
+        graph.output = Some(graph.add("vector2", &[offset, offset], None));
+        let program = compile(&graph, 0).unwrap();
+        let uniforms = |tiles| {
+            let frame = EvaluationContext {
+                scope: FunctionScope::Node,
+                position: [0.5; 2],
+                size: [8.0; 2],
+                images: &[],
+                image_formats: &[],
+                tile: true,
+                variables: &std::collections::BTreeMap::from([("tiles".into(), Value::Int(tiles))]),
+            };
+            lower(&program, &frame).map(|shader| shader.uniforms)
+        };
+
+        for tiles in [4, 5] {
+            assert_eq!(uniforms(tiles).unwrap(), [[tiles as f32, 0.0, 0.0, 0.0]]);
+        }
+        assert!(uniforms(1 << 24).is_none());
+    }
+
+    #[test]
     fn a_changed_quantizer_cannot_reuse_a_random_grid_shader() {
         let mut graph = FunctionGraph::input("$size", ValueType::Float2);
         let extent = graph.add("swizzle1", &[graph.output.unwrap()], Some(Value::Int(0)));

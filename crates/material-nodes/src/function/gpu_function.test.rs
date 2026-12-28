@@ -77,16 +77,19 @@ fn scopes_without_shader_arithmetic_are_declined() {
     let bias = graph.add_constant(Value::Float(0.5));
     graph.output = Some(graph.add("add", &[graph.output.unwrap(), bias], None));
     let variables = BTreeMap::from([("scale".into(), Value::Float(3.0))]);
-    let lower = |scope| {
+    let lower = |scope, color| {
         let frame =
             EvaluationContext { scope, position: [0.0; 2], size: [8.0; 2], images: &[], image_formats: &[], tile: true, variables: &variables };
-        compile_gpu_function(&graph, 0, &[], &frame, &[], &BTreeMap::new(), None)
+        compile_gpu_function(&graph, 0, &[], &frame, &[], &BTreeMap::new(), color)
     };
 
-    assert!(lower(FunctionScope::Node).is_some());
+    for scope in [FunctionScope::Node, FunctionScope::ValueProcessor] {
+        assert!(lower(scope, None).is_some());
+        assert!(lower(scope, Some(false)).is_none());
+    }
     // A seed adds the words of the numbers, and the shader would add the numbers
     for scope in [FunctionScope::RandomSeed, FunctionScope::FxMapRandomSeed, FunctionScope::FxMap] {
-        assert!(lower(scope).is_none(), "{scope:?}");
+        assert!(lower(scope, None).is_none(), "{scope:?}");
     }
 }
 
@@ -145,6 +148,56 @@ fn resident_values_cannot_replace_system_variables() {
 }
 
 #[test]
+fn resident_bounds_must_be_nonnegative_numbers() {
+    let graph = FunctionGraph::input("scale", ValueType::Float);
+    let frame = EvaluationContext {
+        scope: FunctionScope::ValueProcessor,
+        position: [0.0; 2],
+        size: [8.0; 2],
+        images: &[],
+        image_formats: &[],
+        tile: true,
+        variables: &BTreeMap::new(),
+    };
+    let lower = |bound, unused| {
+        let resident = BTreeMap::from([("scale", (ValueType::Float, bound)), ("unused", (ValueType::Float, unused))]);
+        compile_gpu_function(&graph, 0, &[], &frame, &[], &resident, None)
+    };
+
+    assert!(lower(0.0, 0.0).is_some());
+    assert!(lower(-1.0, 0.0).is_none());
+    assert!(lower(0.0, f32::NAN).is_none());
+}
+
+#[test]
+fn varying_pixel_division_puts_both_coefficient_tables_at_the_end() {
+    use crate::function::{gpu_reciprocal_coefficients, gpu_square_root_coefficients};
+
+    let mut graph = FunctionGraph::input("$pos", ValueType::Float2);
+    let position = graph.output.unwrap();
+    let x = graph.add("swizzle1", &[position], Some(Value::Int(0)));
+    let y = graph.add("swizzle1", &[position], Some(Value::Int(1)));
+    let shift = graph.add_constant(Value::Float(0.25));
+    let numerator = graph.add("add", &[x, shift], None);
+    graph.output = Some(graph.add("div", &[numerator, y], None));
+    let frame = EvaluationContext {
+        scope: FunctionScope::PixelProcessor,
+        position: [0.5; 2],
+        size: [8.0; 2],
+        images: &[],
+        image_formats: &[],
+        tile: true,
+        variables: &BTreeMap::new(),
+    };
+    let shader = compile_gpu_function(&graph, 0, &[], &frame, &[], &BTreeMap::new(), Some(false)).unwrap();
+    assert_eq!(shader.uniforms.len(), 257);
+    let bits: Vec<_> = shader.uniforms.last_chunk::<256>().unwrap().iter().map(|row| row.map(f32::to_bits)).collect();
+    let expected: Vec<_> =
+        gpu_reciprocal_coefficients().into_iter().chain(gpu_square_root_coefficients()).map(|[a, b, c]| [a as u32, b as u32, c as u32, 0]).collect();
+    assert_eq!(bits, expected);
+}
+
+#[test]
 fn sample_coordinates_must_fit_after_scaling_by_the_image_size() {
     let mut graph = FunctionGraph::input("uv", ValueType::Float2);
     graph.output = Some(graph.add("samplelum", &[graph.output.unwrap()], None));
@@ -163,6 +216,27 @@ fn sample_coordinates_must_fit_after_scaling_by_the_image_size() {
 
     assert!(lower([8, 8]).is_some());
     assert!(lower([32768, 1]).is_none());
+}
+
+#[test]
+fn cached_pixel_samples_check_the_signed_texel_range() {
+    let mut graph = FunctionGraph::input("uv", ValueType::Float2);
+    graph.output = Some(graph.add("samplelum", &[graph.output.unwrap()], Some(Value::Int2([0, 1]))));
+    let lower = |x| {
+        let frame = EvaluationContext {
+            scope: FunctionScope::PixelProcessor,
+            position: [0.5; 2],
+            size: [8.0; 2],
+            images: &[],
+            image_formats: &[OutputFormat::U16],
+            tile: true,
+            variables: &BTreeMap::from([("uv".into(), Value::Float2([x, 0.5]))]),
+        };
+        compile_gpu_function(&graph, 0, &[], &frame, &[Some(([8, 8], Kind::Gray))], &BTreeMap::new(), Some(false))
+    };
+
+    assert!(lower(0.5).is_some());
+    assert!(lower(2.0_f32.powi(29)).is_none());
 }
 
 #[test]
@@ -290,6 +364,29 @@ fn sampled_rounding_expands_magnitude_and_rejects_folded_underflow() {
         graph.output = Some(graph.add(op, &[product], None));
         assert!(lower(&graph).is_none());
     }
+}
+
+#[test]
+fn literal_square_root_declines_a_subnormal_product() {
+    let frame = EvaluationContext {
+        scope: FunctionScope::ValueProcessor,
+        position: [0.0; 2],
+        size: [8.0; 2],
+        images: &[],
+        image_formats: &[],
+        tile: true,
+        variables: &BTreeMap::new(),
+    };
+    let lower = |value| {
+        let mut graph = FunctionGraph::constant(Value::Float(value));
+        let half = graph.add_constant(Value::Float(0.5));
+        let product = graph.add("mul", &[graph.output.unwrap(), half], None);
+        graph.output = Some(graph.add("sqrt", &[product], None));
+        compile_gpu_function(&graph, 0, &[], &frame, &[], &BTreeMap::new(), None)
+    };
+
+    assert!(lower(4.0).is_some());
+    assert!(lower(f32::MIN_POSITIVE).is_none());
 }
 
 #[test]

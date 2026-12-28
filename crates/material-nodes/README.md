@@ -30,10 +30,11 @@ format has no shader that matches the CPU. Evaluate such a graph with `Program` 
 or a node parameter, a product of `lerp` or `dot` below the smallest normal `f32` is 0 in the shader, and
 `Program` keeps it.
 
-- `function::compile_gpu_function` compiles the function of a pixel processor or a value processor.
+- `function::compile_gpu_function` compiles the function of a pixel processor, a value processor or a node parameter.
 - `function::gpu_parameter` does the same for a `Program` that computes a node's parameter.
-- `function::compile_pixel_shader` compiles a gray pixel function that only compares and selects. Its
-  source declares `evaluate_pixel` and needs only `parameters` from the caller.
+- `function::compile_pixel_shader` compiles a gray pixel function whose position-dependent operations are swizzles,
+  comparisons, Boolean operations and choices. It evaluates the other operations on the CPU and passes their results
+  as uniforms. Its source declares `evaluate_pixel` and needs only `parameters` from the caller.
 
 A `GpuFunction` declares `evaluate_function`. The caller puts these declarations before its source and adds
 an entry point:

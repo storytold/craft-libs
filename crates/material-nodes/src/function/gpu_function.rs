@@ -47,7 +47,8 @@ pub struct GpuFunction {
     /// No component of the result has a larger absolute value. The bound does not cover a normalized vector whose
     /// squared length rounds to 0: the CPU also divides by zero for it.
     pub magnitude: f32,
-    /// The result depends on an entry in [`EvaluationContext::variables`]. Values in `resident` do not count.
+    /// The function reads an entry in [`EvaluationContext::variables`] that is not a literal input.
+    /// The read counts even if the value is in `resident` or does not change the result.
     pub reads_graph_parameter: bool,
     /// Fixed colors average their channels before scaling to gray
     pub fixed_uniform_color: bool,
@@ -100,7 +101,10 @@ pub fn compile_gpu_function(
     if !matches!(frame.scope, FunctionScope::Node | FunctionScope::ValueProcessor | FunctionScope::PixelProcessor) {
         return None;
     }
-    if resident.keys().any(|name| super::SystemVariable::named(name).is_some()) {
+    if pixel_color.is_some() && frame.scope != FunctionScope::PixelProcessor {
+        return None;
+    }
+    if resident.iter().any(|(name, &(_, bound))| bound < 0.0 || bound.is_nan() || super::SystemVariable::named(name).is_some()) {
         return None;
     }
 
@@ -146,7 +150,7 @@ fn bind_program(
         return None;
     }
 
-    // Some devices flush subnormal products or differences before a comparison or rounding
+    // Some devices flush subnormal products or differences before a comparison, rounding or square root
     // Reject the affected programs before looking up a previously compiled shader
     let value_processor = frame.scope == FunctionScope::ValueProcessor;
     let folded_arithmetic = program.instructions.iter().any(|op| {
@@ -156,7 +160,10 @@ fn bind_program(
     });
     if folded_arithmetic
         && (frame.scope == FunctionScope::Node
-            || program.instructions.iter().any(|op| matches!(op.definition.id, "gt" | "gteq" | "lr" | "lreq" | "eq" | "noteq" | "floor" | "ceil")))
+            || program.instructions.iter().any(|op| {
+                matches!(op.definition.id, "gt" | "gteq" | "lr" | "lreq" | "eq" | "noteq" | "floor" | "ceil")
+                    || op.literal && op.definition.id == "sqrt"
+            }))
     {
         return None;
     }
@@ -225,8 +232,8 @@ fn build(
             }
 
             let width = lanes(kind)?;
-            let vector = read(0)?;
-            // The CPU's dot product flushes the first product and every sum
+            let vector = format!("r{}", code.emit(kind, format!("value_flush{width}({})", read(0)?))?);
+            // The CPU's dot product also flushes the first product and every sum
             let mut sum = format!("value_flush1({vector}.y * {vector}.y)");
             for lane in ["x", "z", "w"].iter().take(width - 1) {
                 sum = format!("value_flush1(fma({vector}.{lane}, {vector}.{lane}, {sum}))");

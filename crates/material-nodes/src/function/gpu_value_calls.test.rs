@@ -1,5 +1,5 @@
 use super::*;
-use crate::function::{EvaluationContext, EvaluationState, FunctionScope, compile, compile_gpu_function};
+use crate::function::{EvaluationContext, EvaluationState, FunctionScope, compile, compile_gpu_function, gpu_parameter};
 use craft_material_document::{FunctionGraph, GraphInstance, GraphPort, ValueType};
 
 fn call(graph: &mut FunctionGraph, arguments: [u32; 2], body: FunctionGraph) -> u32 {
@@ -50,4 +50,41 @@ fn nested_calls_keep_argument_order_and_decline_unbound_reads_after_cache_hits()
     assert!(lower(&graph).is_some());
     graph.nodes.last_mut().unwrap().source = Some(Ok(Arc::new(FunctionGraph::input("outside", ValueType::Float))));
     assert!(lower(&graph).is_none());
+}
+
+#[test]
+fn nested_calls_respect_the_depth_and_operation_limits() {
+    let nested = |depth, additions| {
+        let mut body = FunctionGraph::input("x", ValueType::Float);
+        let step = body.add_constant(Value::Float(0.25));
+        for _ in 0..additions {
+            body.output = Some(body.add("add", &[body.output.unwrap(), step], None));
+        }
+        for _ in 0..depth {
+            let mut caller = FunctionGraph::input("x", ValueType::Float);
+            let x = caller.output.unwrap();
+            let y = caller.add_constant(Value::Float(0.0));
+            caller.output = Some(call(&mut caller, [x, y], body));
+            body = caller;
+        }
+        body
+    };
+    let frame = EvaluationContext {
+        scope: FunctionScope::ValueProcessor,
+        position: [0.0; 2],
+        size: [8.0; 2],
+        images: &[],
+        image_formats: &[],
+        tile: true,
+        variables: &BTreeMap::from([("x".into(), Value::Float(0.25))]),
+    };
+    let node = EvaluationContext { scope: FunctionScope::Node, ..frame };
+
+    // Each call adds three operations. The innermost body adds two before the sum.
+    for (depth, additions, fits) in [(8, 230, true), (8, 231, false), (9, 1, false)] {
+        let graph = nested(depth, additions);
+        let program = compile(&graph, 0).unwrap();
+        assert_eq!(compile_gpu_function(&graph, 0, &[], &frame, &[], &BTreeMap::new(), None).is_some(), fits);
+        assert_eq!(gpu_parameter(&program, &node).is_some(), fits);
+    }
 }

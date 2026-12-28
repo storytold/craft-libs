@@ -19,6 +19,9 @@ use pixel_program::PixelProgram;
 use register::Register;
 use source::Source;
 
+/// The shader returned by [`compile_pixel_shader`]. Its `source` declares `fn evaluate_pixel(pos: vec2f) -> f32`.
+/// Its `uniforms` are the rows of `parameters` starting at row 1. [`compile_pixel_shader`] always returns
+/// `grey` as true and an empty list of images.
 pub use craft_material_graph::func::PixelShader;
 
 /// Lower pure position-dependent grayscale programs to the shared WGSL compiler.
