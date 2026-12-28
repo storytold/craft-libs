@@ -953,6 +953,59 @@ fn a_gradient_or_pattern_page_background_keeps_its_fallback_in_odt() {
         "a pattern's tile picture is written as the page's bitmap: {styles}"
     );
     assert!(!styles.contains("draw:opacity="), "an opaque pattern gets no opacity: {styles}");
+
+    // An opaque one-stop gradient is the solid colour the DOCX writer reduces it to: it wins
+    // over an explicit page colour, while a multi-stop gradient keeps that colour as its fallback.
+    let mut d = Document::new();
+    d.settings.page_color = Some(Rgb(0x00, 0xFF, 0x00));
+    d.settings.page_gradient = Some(Gradient {
+        stops: vec![GradStop { pos: 0.0, color: Rgb(0xFF, 0x00, 0x00), transparency: 0.0 }],
+        kind: GradientKind::Linear { angle: 90.0, scaled: false },
+        tile: None,
+        rot_with_shape: false,
+        flip: GradientFlip::None,
+    });
+    let styles = crate::text::tests::entry(&export(&d).unwrap(), "styles.xml");
+    assert!(styles.contains(r##"fo:background-color="#ff0000""##) && !styles.contains(r##"fo:background-color="#00ff00""##), "{styles}");
+    d.settings.page_gradient = Some(Gradient {
+        stops: vec![
+            GradStop { pos: 0.0, color: Rgb(0xFF, 0x00, 0x00), transparency: 0.0 },
+            GradStop { pos: 100.0, color: Rgb(0x00, 0x00, 0xFF), transparency: 0.0 },
+        ],
+        kind: GradientKind::Linear { angle: 90.0, scaled: false },
+        tile: None,
+        rot_with_shape: false,
+        flip: GradientFlip::None,
+    });
+    let styles = crate::text::tests::entry(&export(&d).unwrap(), "styles.xml");
+    assert!(styles.contains(r##"fo:background-color="#00ff00""##), "a multi-stop gradient keeps the explicit page colour fallback: {styles}");
+
+    // A gradient takes precedence over a pattern's tile, as in DOCX.
+    let png = {
+        let img = image::RgbImage::from_pixel(8, 4, image::Rgb([200, 30, 30]));
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    };
+    let mut d = Document::new();
+    let media = d.add_media(png, "png");
+    d.settings.page_gradient = Some(Gradient {
+        stops: vec![
+            GradStop { pos: 0.0, color: Rgb(0x12, 0x34, 0x56), transparency: 0.0 },
+            GradStop { pos: 100.0, color: Rgb(0xAA, 0xBB, 0xCC), transparency: 0.0 },
+        ],
+        kind: GradientKind::Linear { angle: 90.0, scaled: false },
+        tile: None,
+        rot_with_shape: false,
+        flip: GradientFlip::None,
+    });
+    d.settings.page_pattern =
+        Some(PagePattern { preset: "Fancy weave".into(), fore: Rgb(0x33, 0x66, 0x99), back: Rgb(0xEE, 0xE8, 0xD8), transparency: 0.0, media });
+    let saved = export(&d).unwrap();
+    let styles = crate::text::tests::entry(&saved, "styles.xml");
+    assert!(styles.contains(r##"fo:background-color="#123456""##), "the gradient fallback is written: {styles}");
+    assert!(!styles.contains(r#"draw:fill="bitmap""#), "the pattern tile is not written over a gradient: {styles}");
+    assert!(!styles.contains("Pictures/page-background"), "no pattern picture is written over a gradient: {styles}");
 }
 
 /// A DOCX-style one-bit pattern tile is exported as a coloured bitmap: its set bits take the

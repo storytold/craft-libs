@@ -1399,11 +1399,19 @@ fn page_look(doc: &Document, sec: &SectionProps) -> String {
 
 /// The colour a page layout's `fo:background-color` carries: the page's own, or the fallback a
 /// gradient or a pattern stands for — a gradient's first stop colour, a pattern's background
-/// colour, as `craft-docx` writes in `w:background/@w:color` for older readers.
+/// colour, as `craft-docx` writes in `w:background/@w:color` for older readers. An opaque
+/// one-stop gradient is the solid colour `craft-docx` reduces it to, so it wins over the page
+/// colour like that writer does.
 fn page_fallback_color(doc: &Document) -> Option<craft_wordmodel::props::Rgb> {
-    doc.settings
-        .page_color
-        .or_else(|| doc.settings.page_gradient.as_ref().and_then(|g| g.stops.first()).map(|s| s.color))
+    let gradient = doc.settings.page_gradient.as_ref().and_then(craft_wordmodel::fill::Gradient::sanitized);
+    let solid = gradient.as_ref().and_then(|g| match g.stops.as_slice() {
+        [s] if s.transparency <= 0.0 => Some(s.color),
+        _ => None,
+    });
+    let gradient = if solid.is_some() { None } else { gradient };
+    solid
+        .or(doc.settings.page_color)
+        .or_else(|| gradient.as_ref().and_then(|g| g.stops.first()).map(|s| s.color))
         .or_else(|| doc.settings.page_pattern.as_ref().map(|p| p.back))
 }
 
@@ -1591,11 +1599,13 @@ fn coloured_pattern_tile(data: &[u8], fore: craft_wordmodel::props::Rgb, back: c
 fn page_background(doc: &Document, w: &mut Writer, mut styles: String) -> String {
     // The picture the page shows: its own, or a pattern's tile (Word keeps a pattern as its 8x8
     // one-bit tile picture, which the page layout carried as its bitmap before patterns were
-    // modelled); a one-bit tile is recoloured with the pattern's own two colours.
+    // modelled); a one-bit tile is recoloured with the pattern's own two colours. A gradient
+    // takes precedence over a pattern, as in `craft-docx`.
+    let gradient = doc.settings.page_gradient.as_ref().and_then(craft_wordmodel::fill::Gradient::sanitized);
     let mut recoloured: Option<Vec<u8>> = None;
     let (raw, fill_type, title, transparency) = match (doc.settings.page_picture.as_ref(), doc.settings.page_pattern.as_ref()) {
         (Some(pic), _) => (doc.media.get(&pic.media), pic.fill_type.as_str(), pic.title.as_str(), pic.transparency),
-        (None, Some(pat)) if !pat.media.is_empty() => {
+        (None, Some(pat)) if gradient.is_none() && !pat.media.is_empty() => {
             let raw = doc.media.get(&pat.media);
             recoloured = raw.and_then(|data| coloured_pattern_tile(data, pat.fore, pat.back));
             (raw, "tile", pat.preset.as_str(), pat.transparency)

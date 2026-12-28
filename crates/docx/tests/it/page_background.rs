@@ -404,6 +404,46 @@ fn solid_fill_color_overrides_the_parent_fillcolor() {
     assert_eq!(craft_docx::read(&craft_docx::write(&d).expect("write")).expect("read").settings.page_color, Some(Rgb(0x00, 0x00, 0xFF)));
 }
 
+/// A disabled fill (`v:fill/@on="f"` or a parent's `filled="f"`) is not an active page fill: it
+/// does not set a gradient, pattern or picture nor clear the page colour, and stays disabled
+/// through a save.
+#[test]
+fn a_disabled_page_fill_is_not_an_active_fill() {
+    for markup in [
+        r#"<w:background w:color="FFFFFF"><v:background><v:fill type="gradient" color="FF0000" color2="0000FF" angle="90" on="f"/></v:background></w:background>"#,
+        r#"<w:background w:color="FFFFFF"><v:background filled="f"><v:fill type="gradient" color="FF0000" color2="0000FF" angle="90"/></v:background></w:background>"#,
+        r##"<w:background w:color="FFFFFF"><v:background><v:fill type="pattern" o:title="Fancy weave" color2="#FFFFFF" on="f"/></v:background></w:background>"##,
+    ] {
+        let d = read_markup(markup);
+        assert!(d.settings.page_gradient.is_none() && d.settings.page_pattern.is_none() && d.settings.page_picture.is_none(), "{markup}");
+        assert_eq!(d.settings.page_color, Some(Rgb::WHITE), "the disabled fill does not clear the page colour: {markup}");
+        let again = rt(&d);
+        assert!(again.settings.page_gradient.is_none() && again.settings.page_pattern.is_none(), "the disabled fill stays disabled: {markup}");
+        assert_eq!(again.settings.page_color, Some(Rgb::WHITE), "{markup}");
+    }
+}
+
+/// A transparent solid fill has no page colour able to carry its opacity: it is kept as two equal
+/// gradient stops so a save does not make it opaque; an opaque solid still overrides the page colour.
+#[test]
+fn a_transparent_solid_page_fill_keeps_its_opacity() {
+    let markup = r##"<w:background w:color="FFFFFF"><v:background fillcolor="#FFFFFF"><v:fill type="solid" color="#FF0000" opacity="0"/></v:background></w:background>"##;
+    let d = read_markup(markup);
+    assert_eq!(d.settings.page_color, None, "a transparent solid is not stored as an opaque page colour");
+    let g = d.settings.page_gradient.as_ref().expect("the transparent solid is an opacity-capable gradient");
+    assert_eq!(
+        g.stops.iter().map(|s| (s.pos, s.color, s.transparency)).collect::<Vec<_>>(),
+        [(0.0, Rgb(0xFF, 0x00, 0x00), 100.0), (100.0, Rgb(0xFF, 0x00, 0x00), 100.0)]
+    );
+    let again = rt(&d);
+    let g = again.settings.page_gradient.expect("the transparent solid survives a save");
+    assert!(g.stops.iter().all(|s| s.color == Rgb(0xFF, 0x00, 0x00) && (s.transparency - 100.0).abs() < 0.01), "{:?}", g.stops);
+    let opaque = read_markup(
+        r##"<w:background w:color="FFFFFF"><v:background fillcolor="#FFFFFF"><v:fill type="solid" color="#00FF00"/></v:background></w:background>"##,
+    );
+    assert_eq!(opaque.settings.page_color, Some(Rgb(0x00, 0xFF, 0x00)));
+}
+
 /// VML's own `opacity2` is read as `o:opacity2`, kept out of the extras, and written back in the
 /// Office spelling.
 #[test]

@@ -500,15 +500,32 @@ fn read_page_background(r: &mut Reader<'_>, root: &El, rels: &Rels) {
         r.doc.settings.page_color = page_color();
         return;
     };
+    let off = |v: Option<&str>| {
+        v.is_some_and(|v| {
+            let t = v.trim();
+            t.eq_ignore_ascii_case("f") || t.eq_ignore_ascii_case("false") || t == "0"
+        })
+    };
+    // A disabled fill (`v:fill/@on` or the parent's `filled`) is not an active page fill; its
+    // markup is still kept as extras so a DOCX save can write the disabled fill back.
+    let disabled = off(fill.attr("on")) || off(fill.attr("filled")) || off(vbg.attr("filled"));
     // What the fill says beyond this model goes back on a save: its other attributes and its
     // child elements (Office's `o:fill` and a producer's own, [MS-ODRAWXML] §2.2). A relationship
     // attribute is not kept: its id names this file's relationships, and a save allocates its
     // own, so an id kept verbatim would dangle or name another part.
     let extra = &mut r.doc.settings.page_fill_extra;
     for (name, value) in &fill.attrs {
-        if !crate::page_vml::MODELED_FILL_ATTRS.contains(&name.as_str()) && !crate::xml::is_rel_attr(&fill.name, name) {
+        if !crate::xml::is_rel_attr(&fill.name, name) && (disabled || !crate::page_vml::MODELED_FILL_ATTRS.contains(&name.as_str())) {
             extra.push_attr(name, value);
         }
+    }
+    if disabled {
+        if !fill.attr("on").is_some_and(|v| off(Some(v))) && off(vbg.attr("filled")) {
+            // Keep the parent's disabling marker on the fill it disables.
+            extra.push_attr("on", "f");
+        }
+        r.doc.settings.page_color = page_color();
+        return;
     }
     // `push_child` takes only what it can keep, within the limits: a child `push_child` would
     // refuse (a name it cannot write) does not use up the child limit; its relationship attributes
@@ -568,6 +585,9 @@ fn read_page_background(r: &mut Reader<'_>, root: &El, rels: &Rels) {
             return;
         }
     }
+    // VML's `v:fill/@color` overrides the parent `v:background/@fillcolor`; no fill colour falls
+    // back to the page's own.
+    let color = fill.attr("color").and_then(shape_style::vml_color).or_else(page_color);
     // A picture or texture: `v:fill` with a relationship id.
     if let Some(media) = fill.attr("r:id").or_else(|| fill.attr("r:embed")).or_else(|| fill.attr("o:relid")).and_then(|id| r.media_for(rels, id)) {
         r.doc.settings.page_picture = Some(PagePicture {
@@ -576,10 +596,27 @@ fn read_page_background(r: &mut Reader<'_>, root: &El, rels: &Rels) {
             title: fill.attr("o:title").unwrap_or("").chars().take(MAX_FILL_TITLE).collect(),
             transparency: transparency_percent(fill.attr("opacity")),
         });
+        r.doc.settings.page_color = color;
+        return;
     }
-    // VML's `v:fill/@color` overrides the parent `v:background/@fillcolor`; no fill colour falls
-    // back to the page's own.
-    r.doc.settings.page_color = fill.attr("color").and_then(shape_style::vml_color).or_else(page_color);
+    // A transparent solid fill has no page colour able to carry its opacity: keep it as two equal
+    // stops that can. An opaque fill's colour overrides the page's own.
+    let transparency = transparency_percent(fill.attr("opacity"));
+    if transparency > 0.0
+        && let Some(color) = color
+    {
+        let stops = vec![GradStop { pos: 0.0, color, transparency }, GradStop { pos: 100.0, color, transparency }];
+        r.doc.settings.page_gradient = Some(Gradient {
+            stops,
+            kind: GradientKind::Linear { angle: 90.0, scaled: false },
+            tile: None,
+            rot_with_shape: false,
+            flip: GradientFlip::None,
+        });
+        r.doc.settings.page_color = None;
+    } else {
+        r.doc.settings.page_color = color;
+    }
 }
 
 /// A gradient page fill from its VML `v:fill`, or the solid fill it comes to with one stop.
