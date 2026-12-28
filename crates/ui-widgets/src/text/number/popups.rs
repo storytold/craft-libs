@@ -176,6 +176,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         self.slid = std::mem::take(&mut cx.memory::<AdoptedSliderGesture>().0);
         if (self.slid || session.arrow_held) && matches!(cx.gesture(), Some(GesturePhase::Begin | GesturePhase::Update)) {
             cx.commit_and_block_held_scrub();
+            self.arrow_dragged = session.arrow_held;
         }
         *cx.memory::<SliderStep<V>>() = SliderStep::default();
         cx.popup("slider").close_and_refresh(cx);
