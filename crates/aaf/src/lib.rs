@@ -22,6 +22,7 @@
 #![warn(missing_docs)]
 
 pub mod aaf;
+mod grouped;
 #[cfg(test)]
 mod growth_tests;
 pub mod model;
