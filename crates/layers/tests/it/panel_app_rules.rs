@@ -4,7 +4,7 @@ use craft_behavior::SelectionChange;
 use craft_layers::ui::filter::{FilterBy, LayerFilter};
 use craft_layers::ui::mock::{FakeLayers, effects};
 use craft_layers::ui::options::{LayersOptions, LayersSettings};
-use craft_layers::ui::panel::{CellMenu, LayerDrop, LayerMove, LayerPosition, LayersEvent, LayersPanel, RenameOn};
+use craft_layers::ui::panel::{CellMenu, LayerDrop, LayerMove, LayerPosition, LayerRowLook, LayersEvent, LayersPanel, RenameOn};
 use craft_layers::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerRowKey, LayerSelection, MaskInfo};
 use craft_ui::contract::{Bind, DragScope, Entry, MemoProps, MemoView, Outbox, Tracked};
 use craft_ui::list::{ThumbSize, TreeLeaves};
@@ -192,15 +192,19 @@ fn a_shift_range_starts_where_the_last_pick_did_until_the_app_selects_something_
     }
 }
 
-/// A row's description names the targeted part where there is one to tell apart: a picture the row shows, or a mask.
+/// A row's description names the targeted part where there is one to tell apart: a picture the row can mark, or a mask.
+/// The colour bar look marks no picture.
 #[trial]
 fn a_row_without_a_picture_or_a_mask_names_no_target() {
-    for (kind, size, thumbnail, mask, named) in [
-        (LayerKind::Pixel, ThumbSize::Medium, true, false, true),
-        (LayerKind::Pixel, ThumbSize::None, true, false, false),
-        (LayerKind::Pixel, ThumbSize::Medium, false, false, false),
-        (LayerKind::Pixel, ThumbSize::None, true, true, true),
-        (LayerKind::Frame, ThumbSize::None, true, false, true),
+    let (tiles, bar) = (LayerRowLook::default(), LayerRowLook::ColorBar);
+    for (kind, look, size, thumbnail, mask, named) in [
+        (LayerKind::Pixel, tiles, ThumbSize::Medium, true, false, true),
+        (LayerKind::Pixel, tiles, ThumbSize::None, true, false, false),
+        (LayerKind::Pixel, tiles, ThumbSize::Medium, false, false, false),
+        (LayerKind::Pixel, tiles, ThumbSize::None, true, true, true),
+        (LayerKind::Frame, tiles, ThumbSize::None, true, false, true),
+        (LayerKind::Pixel, bar, ThumbSize::Medium, true, false, false),
+        (LayerKind::Pixel, bar, ThumbSize::Medium, true, true, true),
     ] {
         let mut tree = FakeLayers::default();
         let mut info = LayerInfo::new("Art", kind);
@@ -215,24 +219,25 @@ fn a_row_without_a_picture_or_a_mask_names_no_target() {
         let mut settings = LayersSettings::default();
         settings.options = options;
         let tree = Tracked::new(tree);
-        let mut fixture = Fixture::new(move |ui| drop(LayersPanel::new(&tree).settings(&settings).show(ui)));
+        let mut fixture = Fixture::new(move |ui| drop(LayersPanel::new(&tree).settings(&settings).row_look(look).show(ui)));
         fixture.room(Vec2::new(420.0, 560.0));
         fixture.settle();
         let node = fixture.by_label("Art").expect("the row has a node").node;
         let said = fixture.tree().description_of(node).unwrap_or_default().to_owned();
-        assert_eq!(said.contains("targeted"), named, "{kind:?}, {size:?}, thumbnail {thumbnail}, mask {mask}: {said}");
+        assert_eq!(said.contains("targeted"), named, "{kind:?}, {look:?}, {size:?}, thumbnail {thumbnail}, mask {mask}: {said}");
     }
 }
 
-/// With the lock column on, a locked row shows its lock there only, with the app's hint in its name as the lock at the
-/// row's end has it. A spine has no cell in the column and keeps the lock at its end.
+/// With the lock column on, a locked row shows its lock there only, with the app's hint in its name. The cell is a
+/// switch, named "Lock …" and on while the layer is locked; the lock at the row's end is a button that unlocks. A spine
+/// has no cell in the column and keeps the lock at its end.
 #[trial]
 fn the_lock_column_replaces_the_lock_at_the_rows_end() {
     for (kind, column, hint, shown) in [
         (LayerKind::Layer, false, None, "Unlock Plate"),
         (LayerKind::Layer, true, None, "Lock Plate"),
         (LayerKind::Layer, false, Some("paintable"), "Unlock Plate: paintable"),
-        (LayerKind::Layer, true, Some("paintable"), "Unlock Plate: paintable"),
+        (LayerKind::Layer, true, Some("paintable"), "Lock Plate: paintable"),
         (LayerKind::Spine, true, None, "Unlock Plate"),
     ] {
         let mut tree = FakeLayers::default();
@@ -241,7 +246,7 @@ fn the_lock_column_replaces_the_lock_at_the_rows_end() {
         info.lock_hint = hint.map(String::from);
         tree.add(None, info, false);
         let (fixture, _) = rig(tree, move |panel| panel.lock_column(column));
-        for label in ["Unlock Plate", "Lock Plate", "Unlock Plate: paintable"] {
+        for label in ["Unlock Plate", "Lock Plate", "Unlock Plate: paintable", "Lock Plate: paintable"] {
             assert_eq!(fixture.by_label(label).is_some(), label == shown, "{kind:?}, column {column}, hint {hint:?}: {label}");
         }
     }

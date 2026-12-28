@@ -1126,10 +1126,15 @@ pub fn drop_modifiers(ctx: &Context) -> Mods {
 
 /// Runs `judge`, the acceptance of a stacking key's move, with [`drop_modifiers`] giving the key's modifiers `mods`.
 pub(crate) fn with_key_modifiers<R>(ctx: &Context, mods: Mods, judge: impl FnOnce() -> R) -> R {
-    let before = board(ctx, |board| board.key_mods.replace(mods));
-    let judged = judge();
-    board(ctx, |board| board.key_mods = before);
-    judged
+    struct Judging<'a>(&'a Context);
+    impl Drop for Judging<'_> {
+        fn drop(&mut self) {
+            board(self.0, |board| board.key_mods = None);
+        }
+    }
+    board(ctx, |board| board.key_mods = Some(mods));
+    let _judging = Judging(ctx);
+    judge()
 }
 
 /// The operation the release's modifiers pick over a target that copies with `copy`.
