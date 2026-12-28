@@ -818,7 +818,7 @@ fn a_held_printable_menu_focus_shortcut_does_not_type_in_the_document() {
 
     let typed = Rc::new(RefCell::new(String::new()));
     let seen = Rc::clone(&typed);
-    let editor = Id::new("menu_focus_document");
+    let editor = Id::unique("menu_focus_document");
     let mut fixture = Fixture::new(move |ui| {
         main_menu(&mut MainMenu {}, ui);
         widget(ui, editor);
