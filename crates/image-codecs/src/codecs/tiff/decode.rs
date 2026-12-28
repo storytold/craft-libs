@@ -939,12 +939,15 @@ fn refuse_oversized_jpeg_chunks(
     }
     // Only chunks the tables hold: `expected` comes from the declared size and can be huge.
     let held = offsets.count.min(sizes.count);
+    let mut room = f.b.len().saturating_mul(4);
     for i in 0..expected.min(held) {
         let (Some(at), Some(n)) = (f.uint(offsets, i), f.uint(sizes, i)) else { continue };
         let chunk = usize::try_from(at).ok().and_then(|at| f.b.get(at..)).map(|b| &b[..b.len().min(usize::try_from(n).unwrap_or(usize::MAX))]);
-        if let Some((jw, jh)) = chunk.and_then(jpeg_frame_size)
-            && (u64::from(jw) > cw.next_multiple_of(16) || u64::from(jh) > ch.next_multiple_of(16))
-        {
+        let bytes = chunk.ok_or_else(|| err("missing JPEG strip or tile"))?;
+        // Repeated offsets must not make the complete header walks multiply without bound.
+        room = room.checked_sub(bytes.len()).ok_or_else(|| err("too much JPEG strip or tile data"))?;
+        let (jw, jh) = jpeg_frame_size(bytes).ok_or_else(|| err("missing JPEG frame header in a strip or tile"))?;
+        if u64::from(jw) > cw.next_multiple_of(16) || u64::from(jh) > ch.next_multiple_of(16) {
             return Err(err(format!("a JPEG strip or tile of {jw}x{jh} in a {cw}x{ch} chunk layout")));
         }
     }
@@ -958,8 +961,8 @@ fn jpeg_frame_size(b: &[u8]) -> Option<(u32, u32)> {
         return None;
     }
     let mut at = 2usize;
-    // Header segments are few; a stream of nothing but padding is not walked to its end.
-    for _ in 0..256 {
+    // Every iteration consumes a segment. A valid frame can follow a long metadata header.
+    while at < b.len() {
         while b.get(at) == Some(&0xFF) && b.get(at + 1) == Some(&0xFF) {
             at += 1;
         }
@@ -989,6 +992,8 @@ mod tests {
         j.extend_from_slice(&[0xFF, 0xC0, 0x00, 0x0B, 8, 0x40, 0x00, 0x20, 0x00, 1, 1, 0x11, 0]);
         assert_eq!(jpeg_frame_size(&j), Some((0x2000, 0x4000)));
         assert_eq!(jpeg_frame_size(&j[..10]), None);
+        j.splice(2..2, [0xff, 0xe1, 0, 2].repeat(300));
+        assert_eq!(jpeg_frame_size(&j), Some((0x2000, 0x4000)));
         assert_eq!(jpeg_frame_size(b"not a jpeg"), None);
     }
     use crate::{EncodeOptions, ExtraSample, Format};

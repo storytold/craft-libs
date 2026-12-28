@@ -634,7 +634,7 @@ fn encode_ready(img: &Image, opts: &EncodeOptions) -> Result<Vec<u8>, CodecError
     for e in &img.meta.extra_samples {
         kinds.push(if e.kind <= 2 { e.kind } else { 0 });
     }
-    let photoshop_resources = img.meta.photoshop_resources.as_deref().map(|r| strip_resources(r, opts.embed_metadata, opts.embed_icc));
+    let photoshop_resources = img.meta.photoshop_resources.as_deref().map(|r| strip_resources(r, opts.embed_metadata, opts.embed_icc)).transpose()?;
     let tags = TagSet {
         icc: if opts.embed_icc { img.icc.as_deref() } else { None },
         exif: if opts.embed_metadata { img.meta.exif.as_deref().and_then(|e| tiff_exif::read(crate::orientation::tiff_body(e))) } else { None },
@@ -715,35 +715,41 @@ const METADATA_RESOURCES: [u16; 5] = [0x0404, 0x0422, 0x0423, 0x0424, 0x0425];
 const ICC_RESOURCE: u16 = 0x040F;
 
 /// `resources` (a run of `8BIM` image resources) without the blocks the caller asked not to write:
-/// IPTC, EXIF and XMP when `metadata` is off, the ICC profile when `icc` is off. A block that does
-/// not parse is dropped whole once either is off, since what it holds cannot be told.
-fn strip_resources(resources: &[u8], metadata: bool, icc: bool) -> Cow<'_, [u8]> {
+/// IPTC, EXIF and XMP when `metadata` is off, the ICC profile when `icc` is off. Refuse malformed
+/// framing rather than silently returning a prefix or keeping a profile the caller excluded.
+fn strip_resources(resources: &[u8], metadata: bool, icc: bool) -> Result<Cow<'_, [u8]>, CodecError> {
     if metadata && icc {
-        return Cow::Borrowed(resources);
+        return Ok(Cow::Borrowed(resources));
     }
     let mut out = Vec::with_capacity(resources.len());
     let mut at = 0usize;
     while at < resources.len() {
-        let Some(len) = resource_len(&resources[at..]) else { return Cow::Owned(out) };
-        let id = u16::from_be_bytes([resources[at + 4], resources[at + 5]]);
+        let tail = &resources[at..];
+        if tail.len() < 12 && tail.iter().all(|&b| b == 0) {
+            break;
+        }
+        let len = resource_len(tail).ok_or_else(|| CodecError::encode(F, "malformed TIFF image resources"))?;
+        let id = [tail[4], tail[5]];
+        let id = if tail.starts_with(b"MIB8") { u16::from_le_bytes(id) } else { u16::from_be_bytes(id) };
         let dropped = (!metadata && METADATA_RESOURCES.contains(&id)) || (!icc && id == ICC_RESOURCE);
         if !dropped {
             out.extend_from_slice(&resources[at..at + len]);
         }
         at += len;
     }
-    Cow::Owned(out)
+    Ok(Cow::Owned(out))
 }
 
 /// The byte length of the `8BIM` resource at the start of `r`, its padding included.
 fn resource_len(r: &[u8]) -> Option<usize> {
-    if r.get(..4)? != b"8BIM" {
+    if !matches!(r.get(..4)?, b"8BIM" | b"MIB8" | b"MeSa" | b"AgHg" | b"PHUT" | b"DCSR") {
         return None;
     }
     // Pascal-string name padded to an even length (the length byte included), then a 4-byte size.
     let name = (1 + usize::from(*r.get(6)?)).next_multiple_of(2);
     let size_at = 6 + name;
-    let size = u32::from_be_bytes(r.get(size_at..size_at + 4)?.try_into().ok()?) as usize;
+    let size = r.get(size_at..size_at + 4)?.try_into().ok()?;
+    let size = if r.starts_with(b"MIB8") { u32::from_le_bytes(size) } else { u32::from_be_bytes(size) } as usize;
     let data_end = (size_at + 4).checked_add(size)?;
     if data_end > r.len() {
         return None;
@@ -757,6 +763,17 @@ mod tests {
     use super::*;
     #[cfg(feature = "tiff")]
     use crate::{DecodeOptions, Format, TiffCompression};
+
+    #[test]
+    fn filtering_preserves_other_image_resources_in_both_byte_orders() {
+        let mut r = b"MIB8\xed\x03\0\0\x02\0\0\0abMeSa\x03\xed\0\0\0\0\0\0".to_vec();
+        let keep = r.clone();
+        r.extend_from_slice(b"MIB8\x0f\x04\0\0\x02\0\0\0ab");
+        assert_eq!(&*strip_resources(&r, true, false).unwrap(), keep.as_slice());
+        r.pop();
+        r.pop();
+        assert!(strip_resources(&r, true, false).is_err());
+    }
 
     /// Deterministic samples in `sample`'s width for a `w` x `h` image of `layout`; the float
     /// images carry NaN, infinity and negative zero, whose bit patterns must survive.

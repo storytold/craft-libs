@@ -30,6 +30,10 @@ fn extended_xmp_segments(bytes: &[u8]) -> usize {
     const SIGNATURE: &[u8] = b"http://ns.adobe.com/xmp/extension/\0";
     let (mut at, mut found) = (2usize, 0usize);
     while let Some(&[0xFF, marker, hi, lo]) = bytes.get(at..at + 4).and_then(|b| b.first_chunk::<4>()) {
+        if marker == 0xFF {
+            at += 1;
+            continue;
+        }
         if marker == 0xDA || marker == 0xD9 {
             break;
         }
@@ -206,14 +210,26 @@ mod tests {
     /// small each is, before `zune-jpeg` reassembles them again after every one.
     #[test]
     fn a_flood_of_extended_xmp_segments_is_refused_before_the_header_read() {
-        let mut segment = vec![0xFF, 0xE1, 0x00, 0x2D];
-        segment.extend_from_slice(b"http://ns.adobe.com/xmp/extension/\0");
-        segment.extend_from_slice(&[b'0'; 8]);
-        let mut jpeg = minimal_jpeg();
-        let at = 2;
-        let count = MAX_EXTENDED_XMP_SEGMENTS + 1;
-        jpeg.splice(at..at, segment.iter().copied().cycle().take(segment.len() * count));
-        assert_eq!(extended_xmp_segments(&jpeg), count);
+        let make = |count: usize| {
+            let mut jpeg = vec![0xFF, 0xD8, 0xFF]; // extra marker fill
+            for offset in 0..count {
+                let mut payload = b"http://ns.adobe.com/xmp/extension/\0".to_vec();
+                payload.extend_from_slice(&[b'0'; 32]);
+                payload.extend_from_slice(&(count as u32).to_be_bytes());
+                payload.extend_from_slice(&(offset as u32).to_be_bytes());
+                payload.push(b'x');
+                jpeg.extend_from_slice(&[0xFF, 0xE1]);
+                jpeg.extend_from_slice(&((payload.len() + 2) as u16).to_be_bytes());
+                jpeg.extend_from_slice(&payload);
+            }
+            jpeg.extend_from_slice(&minimal_jpeg()[2..]);
+            jpeg
+        };
+        let allowed = make(MAX_EXTENDED_XMP_SEGMENTS);
+        assert_eq!(extended_xmp_segments(&allowed), MAX_EXTENDED_XMP_SEGMENTS);
+        assert!(headers(&allowed).is_some());
+        let jpeg = make(MAX_EXTENDED_XMP_SEGMENTS + 1);
+        assert_eq!(extended_xmp_segments(&jpeg), MAX_EXTENDED_XMP_SEGMENTS + 1);
         assert!(headers(&jpeg).is_none());
         assert_eq!(extended_xmp_segments(&minimal_jpeg()), 0);
     }

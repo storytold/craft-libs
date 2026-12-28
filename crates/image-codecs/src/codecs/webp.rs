@@ -28,7 +28,10 @@ fn open<'a>(bytes: &'a [u8], limits: &Limits) -> Result<(Decoder<'a>, u32, u32, 
     let (w, h) = dec.dimensions();
     // `image-webp` allocates a still lossy picture's planes from the VP8 frame header (up to
     // 16383 x 16383) and compares with the canvas afterwards; compare first.
-    if !dec.is_animated() && chunks(bytes.get(12..).unwrap_or_default()).any(|(id, p)| id == b"VP8 " && vp8_size(p).is_some_and(|s| s != (w, h))) {
+    if !dec.is_animated()
+        && let Some((b"VP8 ", picture)) = chunks(bytes.get(12..).unwrap_or_default()).find(|(id, _)| matches!(*id, b"VP8 " | b"VP8L"))
+        && vp8_size(picture).is_some_and(|s| s != (w, h))
+    {
         return Err(err("the picture is not the size the canvas gives"));
     }
     let layout = if dec.has_alpha() { ChannelLayout::Rgba } else { ChannelLayout::Rgb };

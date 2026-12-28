@@ -490,8 +490,11 @@ pub(crate) fn decode_deep(meta: &MetaData, bytes: &[u8], limits: &Limits) -> Res
     }
     let total_samples = acc;
     let sample_bytes_total = total_samples.checked_mul(exr_types.len() as u64 * 4).ok_or_else(|| err("the sample buffer size overflows"))?;
-    if sample_bytes_total > limits.max_alloc {
-        return Err(CodecError::LimitExceeded(format!("deep samples need {sample_bytes_total} bytes, exceeding max_alloc {}", limits.max_alloc)));
+    if sample_bytes_total > limits.max_alloc.saturating_sub(tables) {
+        return Err(CodecError::LimitExceeded(format!(
+            "deep samples need {sample_bytes_total} bytes plus {tables} bytes of per-pixel tables, exceeding max_alloc {}",
+            limits.max_alloc
+        )));
     }
 
     let mut channels: Vec<DeepChannel> = header
