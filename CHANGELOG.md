@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-imaging, craft-ui-canvas: RAW Develop's zoom list has twelve levels
+
+- The list under the preview goes from 6.25 % to 1600 %, with 33.33, 66.67, 300 and 800 % among them. The other
+  full-window tools keep their six.
+- New `FullWindowZoomBar::levels` names the levels of the list.
+
 ### craft-automation, craft-control, craft-ipc, craft-agent: a closed connection ends while a child process runs
 
 - On Windows, a child process that an app started while a local connection was open got a copy of its socket and kept
