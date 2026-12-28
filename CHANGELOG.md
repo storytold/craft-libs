@@ -4,6 +4,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-aaf: an OMF file's reference lists are each read once
+
+- `omf::bento::Container::open` reads the reference list of every object, and `resolve` looks keys up in it. `resolve`
+  used to copy the object's whole list for every key, so the time to import an object grew with the square of its
+  references.
+- `Container::open` and `omf::read` refuse a file whose reference lists add up to more than the length of the file plus
+  16 MiB. A list outside the file is skipped and does not count. Only lists that repeat file bytes, within one list or
+  across lists, can exceed that limit.
+- A single reference list of more than 16 MiB is read when it fits that limit. Its keys used to be taken as object ids.
+
 ### craft-image-codecs: listing a TIFF with many directories takes memory in proportion to the file
 
 - `tiff_info` copies at most as many ExtraSamples values as the file has bytes, plus 4,194,304. A page whose values do
