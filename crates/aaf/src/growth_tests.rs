@@ -141,12 +141,14 @@ impl Omf {
         id
     }
 
+    /// Sets an object reference array property.
     pub(crate) fn list(&mut self, obj: u32, property: &str, targets: &[u32]) {
         let mut v = (targets.len() as u16).to_be_bytes().to_vec();
         v.extend(targets.iter().flat_map(|t| t.to_be_bytes()));
         self.w.set_with_references(obj, property, "omfi:ObjRefArray", &v, targets);
     }
 
+    /// A sequence with the given components and a declared length of 100 units.
     pub(crate) fn sequence(&mut self, components: &[u32]) -> u32 {
         let id = self.component(b"SEQU");
         self.list(id, "OMFI:SEQU:Components", components);

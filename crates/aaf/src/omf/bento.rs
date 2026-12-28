@@ -303,7 +303,7 @@ impl Writer {
     }
 
     /// Writes one reference list for all values of `obj` whose references have no list of their own, as
-    /// the version 1 layout has it. Only [`Container::resolve`] reads it; other programs do not.
+    /// the version 1 layout has it. [`Container::resolve`] and [`Container::resolver`] read it.
     #[deprecated(note = "use `set_with_references`")]
     pub fn set_references(&mut self, obj: u32, targets: &[u32]) {
         let pairs: Vec<u8> = targets.iter().flat_map(|id| [id.to_be_bytes(); 2]).flatten().collect();
@@ -336,8 +336,7 @@ impl Writer {
         self.entries.push(Entry::new(obj, p, entry.ty, vec![Seg::At(at + u64::from(skip), len - skip)]));
     }
 
-    /// Finishes the container and returns its bytes. The label has 32-bit fields, so a container of more
-    /// than 4 GiB cannot be read.
+    /// Finishes the container and returns its bytes. The container is limited to `u32::MAX` bytes.
     pub fn finish(mut self) -> Vec<u8> {
         let number = |n: u32| Seg::Imm(n.to_be_bytes().to_vec());
         let toc_at = self.data.len();

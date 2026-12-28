@@ -18,7 +18,7 @@ fn external_consumer_reads_named_values_and_references() {
     assert!(Container::open(&bytes[..bytes.len() - 1]).is_err());
 }
 
-/// The deprecated setter still writes a list that `resolve` reads.
+/// Writes a key and target pair through the deprecated setter.
 #[test]
 #[expect(deprecated)]
 fn one_reference_list_for_an_object_resolves() {
@@ -27,7 +27,11 @@ fn one_reference_list_for_an_object_resolves() {
     writer.set(first, "test:link", "test:reference", &second.to_be_bytes());
     writer.set_references(first, &[second]);
     let bytes = writer.finish();
-    assert_eq!(Container::open(&bytes).unwrap().resolve(first, second), second);
+    let pair = [second.to_be_bytes(); 2].concat();
+    assert!(bytes.windows(pair.len()).any(|window| window == pair.as_slice()));
+    let container = Container::open(&bytes).unwrap();
+    assert_eq!(container.resolve(first, second), second);
+    assert_eq!(container.resolver(first, "test:link")(second.to_be_bytes()), Some(second));
 }
 
 #[test]

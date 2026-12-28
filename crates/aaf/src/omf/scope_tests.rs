@@ -35,16 +35,26 @@ fn reference(omf: &mut Omf, scope: u32, slot: u32) -> u32 {
 
 /// A gain of one half on `input`.
 fn gain(omf: &mut Omf, input: u32) -> u32 {
+    gain_with_amplitude(omf, input, Some(&[1u32.to_be_bytes(), 2u32.to_be_bytes()].concat()))
+}
+
+fn gain_with_amplitude(omf: &mut Omf, input: u32, amplitude: Option<&[u8]>) -> u32 {
     let kind = omf.obj(b"EDEF");
     omf.w.set(kind, "OMFI:EDEF:EffectID", "omfi:UniqueName", b"omfi:effect:MonoAudioGain\0");
-    let level = omf.component(b"CVAL");
-    omf.w.set(level, "OMFI:CVAL:Value", "omfi:DataValue", &[1u32.to_be_bytes(), 2u32.to_be_bytes()].concat());
-    let slots = [(-1i32, input), (1, level)].map(|(argument, value)| {
-        let slot = omf.obj(b"ESLT");
-        omf.w.set(slot, "OMFI:ESLT:ArgID", "omfi:ArgIDType", &argument.to_be_bytes());
-        omf.w.set(slot, "OMFI:ESLT:ArgValue", "omfi:ObjRef", &value.to_be_bytes());
-        slot
+    let level = amplitude.map(|value| {
+        let level = omf.component(b"CVAL");
+        omf.w.set(level, "OMFI:CVAL:Value", "omfi:DataValue", value);
+        (1, level)
     });
+    let slots: Vec<_> = std::iter::once((-1i32, input))
+        .chain(level)
+        .map(|(argument, value)| {
+            let slot = omf.obj(b"ESLT");
+            omf.w.set(slot, "OMFI:ESLT:ArgID", "omfi:ArgIDType", &argument.to_be_bytes());
+            omf.w.set(slot, "OMFI:ESLT:ArgValue", "omfi:ObjRef", &value.to_be_bytes());
+            slot
+        })
+        .collect();
     let effect = omf.component(b"EFFE");
     omf.w.set(effect, "OMFI:EFFE:EffectKind", "omfi:ObjRef", &kind.to_be_bytes());
     omf.list(effect, "OMFI:EFFE:EffectSlots", &slots);
@@ -145,6 +155,25 @@ fn a_scope_reference_that_leads_nowhere_is_a_gap_with_a_warning() {
     }
 }
 
+#[test]
+fn a_scope_reference_with_a_missing_field_or_null_slot_is_a_gap() {
+    for (relative_scope, relative_slot, null) in [(None, Some(1u32), false), (Some(0u32), None, false), (Some(0), Some(1), true)] {
+        let (items, report) = track(|omf| {
+            let first = if null { 0 } else { clip(omf, 5) };
+            let last = omf.component(b"SREF");
+            for (property, value) in [("OMFI:SREF:RelativeScope", relative_scope), ("OMFI:SREF:RelativeSlot", relative_slot)] {
+                if let Some(value) = value {
+                    omf.w.set(last, property, "omfi:UInt32", &value.to_be_bytes());
+                }
+            }
+            omf.w.replace(last, "OMFI:CPNT:Length", &60u32.to_be_bytes());
+            nest(omf, &[first, last])
+        });
+        assert_eq!(items, [CItem::Filler(time(60)), CItem::Filler(time(40))]);
+        assert!(report.mentions("scope reference"), "{report}");
+    }
+}
+
 /// A reference stands for the same time of the slot that it names. Only one at the start of its slot is
 /// followed, so a later one does not play the start of the audio again.
 #[test]
@@ -217,19 +246,24 @@ fn a_composition_used_in_a_scope_is_not_imported_as_its_own() {
 /// or in the slot that the last one refers to.
 #[test]
 fn a_master_mob_with_a_scope_leads_to_its_file() {
-    for (references, effect, expected) in [
-        (&[][..], false, Some(6)),
-        (&[1], false, Some(6)),
-        (&[2], false, Some(5)),
-        (&[2, 1], false, Some(5)),
-        (&[0], false, None),
-        (&[3], false, None),
-        (&[], true, Some(6)),
-        (&[2, 1], true, Some(5)),
+    for (references, effect, sequence, expected) in [
+        (&[][..], false, false, Some(6)),
+        (&[1], false, false, Some(6)),
+        (&[2], false, false, Some(5)),
+        (&[2, 1], false, false, Some(5)),
+        (&[0], false, false, None),
+        (&[3], false, false, None),
+        (&[], true, false, Some(6)),
+        (&[2, 1], true, false, Some(5)),
+        (&[1], false, true, Some(5)),
+        (&[1], true, true, Some(5)),
     ] {
         let mut omf = Omf::new();
         let id = [3; 12];
-        let mut slots = vec![clip(&mut omf, 5), clip(&mut omf, 6)];
+        let mut slots = vec![clip(&mut omf, 5)];
+        if !sequence {
+            slots.push(clip(&mut omf, 6));
+        }
         for &slot in references {
             let input = reference(&mut omf, 0, slot);
             slots.push(if effect { gain(&mut omf, input) } else { input });
@@ -237,6 +271,10 @@ fn a_master_mob_with_a_scope_leads_to_its_file() {
         if effect && references.is_empty() {
             let input = slots.pop().unwrap();
             slots.push(gain(&mut omf, input));
+        }
+        if sequence {
+            let last = slots.last_mut().unwrap();
+            *last = omf.sequence(&[*last]);
         }
         let scope = nest(&mut omf, &slots);
         let master = omf.mob(b"MMOB", &id, &[scope]);
@@ -273,7 +311,77 @@ fn a_gain_on_a_scope_with_several_clips_gives_a_warning() {
         scope
     });
     assert_eq!(spans(&items), [(Some(5), 100), (Some(6), 100)]);
-    assert!(report.has_warnings() && report.mentions("around several clips"), "{report}");
+    assert!(report.mentions("audio gain around several clips was not imported"), "{report}");
+}
+
+#[test]
+fn an_effect_sets_the_position_of_the_next_clip() {
+    let (items, report) = track(|omf| {
+        let first = clip(omf, 5);
+        let effect = gain(omf, first);
+        omf.w.replace(effect, "OMFI:CPNT:Length", &50u32.to_be_bytes());
+        let last = clip(omf, 6);
+        omf.w.replace(last, "OMFI:CPNT:Length", &50u32.to_be_bytes());
+        omf.sequence(&[effect, last])
+    });
+    assert!(!report.has_warnings(), "{report}");
+    assert!(matches!(&items[..], [_, CItem::Clip(c)] if c.start == time(6)));
+    assert_eq!(CItem::total(&items[..1]), i128::from(time(50).0));
+}
+
+/// Components whose length cannot be read are as long as what is in them.
+#[test]
+fn a_length_that_cannot_be_read_does_not_cut_the_audio() {
+    let (items, _) = track(|omf| {
+        let first = clip(omf, 5);
+        let input = reference(omf, 0, 1);
+        let effect = gain(omf, input);
+        let scope = nest(omf, &[first, effect]);
+        for component in [input, effect, scope] {
+            omf.w.replace(component, "OMFI:CPNT:Length", &[1]);
+        }
+        scope
+    });
+    assert_eq!(spans(&items), [(Some(5), 100)]);
+}
+
+/// The gap that fills an effect up does not take the gain from its clip, and a gap needs no gain.
+#[test]
+fn a_gain_ignores_gaps() {
+    for class in [b"SCLP", b"FILL"] {
+        let (items, report) = track(|omf| {
+            let input = if class == b"SCLP" { clip(omf, 5) } else { omf.component(class) };
+            omf.w.replace(input, "OMFI:CPNT:Length", &60u32.to_be_bytes());
+            gain(omf, input)
+        });
+        assert!(!report.has_warnings(), "{report}");
+        assert_eq!(CItem::total(&items), i128::from(time(100).0));
+        let gain = items.iter().find_map(|item| if let CItem::Clip(c) = item { c.gain.clone() } else { None });
+        assert_eq!(gain, (class == b"SCLP").then_some(Gain::Constant(0.5)));
+    }
+}
+
+#[test]
+fn nested_constant_gains_multiply() {
+    let (items, report) = track(|omf| {
+        let input = clip(omf, 5);
+        let inner = gain(omf, input);
+        gain(omf, inner)
+    });
+    assert!(!report.has_warnings(), "{report}");
+    assert!(matches!(&items[..], [CItem::Clip(c)] if c.gain == Some(Gain::Constant(0.25))), "{items:?}");
+}
+
+#[test]
+fn a_gain_without_a_readable_amplitude_is_bypassed() {
+    for amplitude in [None, Some(&[0; 8][..])] {
+        let (items, report) = track(|omf| {
+            let input = clip(omf, 5);
+            gain_with_amplitude(omf, input, amplitude)
+        });
+        assert!(matches!(&items[..], [CItem::Clip(c)] if c.gain.is_none()), "{items:?}");
+        assert!(report.mentions("audio gain with an unreadable or missing amplitude was bypassed"), "{report}");
+    }
 }
 
 #[test]

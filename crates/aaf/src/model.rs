@@ -11,6 +11,8 @@ use std::sync::Arc;
 
 use craft_timeline::{FrameRate, TICKS_PER_SECOND, Tick};
 
+use crate::Report;
+
 /// Picture or sound.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CKind {
@@ -169,6 +171,43 @@ pub enum Gain {
         /// The gain at each offset.
         points: Vec<(Tick, f64)>,
     },
+}
+
+/// Applies a gain to the clip in `items`, which can have gaps after it. The clip keeps its own gain when
+/// the two cannot be combined. A gain on gaps alone has no effect.
+pub(crate) fn apply_gain(items: &mut [CItem], gain: Gain, report: &mut Report) {
+    let gaps = |items: &[CItem]| items.iter().all(|item| matches!(item, CItem::Filler(_)));
+    match items {
+        items if gaps(items) => {}
+        [CItem::Clip(clip), rest @ ..] if gaps(rest) => match &clip.gain {
+            None => clip.gain = Some(gain),
+            Some(inner) => match compose_gain(inner, &gain) {
+                Some(combined) => clip.gain = Some(combined),
+                None => report.warn("nested audio gains could not be combined; the inner gain was kept and the outer gain was bypassed"),
+            },
+        },
+        _ => report.warn("audio gain around several clips was not imported"),
+    }
+}
+
+/// Scaling every control point preserves both step and linear interpolation. The
+/// product of two varying envelopes is not in general representable by one curve.
+fn compose_gain(inner: &Gain, outer: &Gain) -> Option<Gain> {
+    let (gain, scale) = match (inner, outer) {
+        (gain, Gain::Constant(scale)) | (Gain::Constant(scale), gain) => (gain, scale),
+        _ => return None,
+    };
+    let scaled = |value: f64| {
+        let product = value * scale;
+        product.is_finite().then_some(product)
+    };
+    match gain {
+        Gain::Constant(value) => scaled(*value).map(Gain::Constant),
+        Gain::Varying { linear, points } => {
+            let points = points.iter().map(|(time, value)| Some((*time, scaled(*value)?))).collect::<Option<_>>()?;
+            Some(Gain::Varying { linear: *linear, points })
+        }
+    }
 }
 
 /// A transition between the segments before and after it.

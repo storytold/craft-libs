@@ -7,7 +7,7 @@ use super::bento::{self, Container};
 use super::testbento::{PROPERTY_NAME, Standard, TYPE_NAME};
 use super::*;
 use crate::growth_tests::Omf;
-use crate::model::CItem;
+use crate::model::{CItem, Gain};
 use crate::testdoc::{IDENTITY, pcm_ramp, sound_only};
 
 /// Every object of a class written has the properties the specification requires of it.
@@ -79,6 +79,9 @@ fn written_files_have_the_required_structure() {
     let head = by_class["HEAD"][0];
     assert_eq!(c.get(head, "OMFI:HEAD:Version"), Some(vec![2, 0]));
     assert_eq!(c.get(head, "OMFI:HEAD:ByteOrder"), Some(b"MM".to_vec()));
+    for &id in &by_class["IDNT"] {
+        assert_eq!(c.get(id, "OMFI:IDNT:IDByteOrder").map(|v| v.len()), Some(2));
+    }
     // object references resolve to objects of the right class
     let refs = |o: u32, p: &str| -> Vec<u32> {
         let v = c.get(o, p).unwrap();
@@ -116,6 +119,23 @@ fn written_files_have_the_required_structure() {
     assert_eq!(len(comps[2]), samples(55));
     assert_eq!(len(seq), samples(100));
     assert_eq!(c.get(one(comps[0], "OMFI:EFFE:EffectKind"), "OMFI:EDEF:EffectID"), Some(b"omfi:effect:MonoAudioGain\0".to_vec()));
+}
+
+#[test]
+fn varying_gain_writes_control_points_with_data_kind_and_edit_hint() {
+    let mut doc = sound_only(None);
+    let CItem::Clip(clip) = &mut doc.compositions[0].tracks[0].items[0] else { panic!("expected a clip") };
+    clip.gain = Some(Gain::Varying { linear: true, points: vec![(craft_timeline::Tick::ZERO, 0.5), (clip.len, 1.0)] });
+    let bytes = write(&doc, &IDENTITY, &mut Report::default()).unwrap();
+    let c = Container::open(&bytes).unwrap();
+    let points: Vec<_> = c.object_ids().filter(|&id| c.field(id, "OMFI:OOBJ:ObjClass") == Some(*b"CTLP")).collect();
+    assert_eq!(points.len(), 2);
+    for id in points {
+        let key = c.field(id, "OMFI:CTLP:DataKind").unwrap();
+        let kind = c.resolver(id, "OMFI:CTLP:DataKind")(key).unwrap();
+        assert_eq!(c.field(kind, "OMFI:OOBJ:ObjClass"), Some(*b"DDEF"));
+        assert_eq!(c.get(id, "OMFI:CTLP:EditHint").map(|v| v.len()), Some(2));
+    }
 }
 
 #[test]

@@ -7,7 +7,9 @@ use craft_timeline::{FrameRate, Tick};
 
 use super::ids::{cls, ddef, def, pid};
 use super::store::{self, Auid, Obj, Value, rational_of, utf16_len, utf16_of};
-use crate::model::{CClip, CItem, CKind, CMarker, CTrack, CTransition, Composition, Document, Gain, MAX_TIME, Source, length_of, units_to_ticks};
+use crate::model::{
+    CClip, CItem, CKind, CMarker, CTrack, CTransition, Composition, Document, Gain, MAX_TIME, Source, apply_gain, length_of, units_to_ticks,
+};
 use crate::names::Names;
 use crate::{Error, Report, Result};
 
@@ -64,26 +66,6 @@ fn indirect_f64(d: &[u8]) -> Option<f64> {
         8 => rational_of(v).filter(|r| r.1 != 0).map(|(n, d)| n as f64 / d as f64),
         4 => Some(i32::from_le_bytes(v.try_into().ok()?) as f64),
         _ => None,
-    }
-}
-
-/// Scaling every control point preserves both step and linear interpolation. The
-/// product of two varying envelopes is not in general representable by one curve.
-fn compose_gain(inner: &Gain, outer: &Gain) -> Option<Gain> {
-    let (gain, scale) = match (inner, outer) {
-        (gain, Gain::Constant(scale)) | (Gain::Constant(scale), gain) => (gain, scale),
-        _ => return None,
-    };
-    let scaled = |value: f64| {
-        let product = value * scale;
-        product.is_finite().then_some(product)
-    };
-    match gain {
-        Gain::Constant(value) => scaled(*value).map(Gain::Constant),
-        Gain::Varying { linear, points } => {
-            let points = points.iter().map(|(time, value)| Some((*time, scaled(*value)?))).collect::<Option<_>>()?;
-            Some(Gain::Varying { linear: *linear, points })
-        }
     }
 }
 
@@ -574,18 +556,7 @@ impl R<'_> {
                 // the operation's length rules
                 fit(&mut items, len, self.report);
                 if let Some(g) = gain {
-                    match items.as_mut_slice() {
-                        [CItem::Clip(cl)] => match &cl.gain {
-                            None => cl.gain = Some(g),
-                            Some(inner) => match compose_gain(inner, &g) {
-                                Some(combined) => cl.gain = Some(combined),
-                                None => self
-                                    .report
-                                    .warn("nested audio gains could not be combined; the inner gain was kept and the outer gain was bypassed"),
-                            },
-                        },
-                        _ => self.report.warn("audio gain around several clips was not imported"),
-                    }
+                    apply_gain(&mut items, g, self.report);
                 }
                 items
             }
@@ -929,27 +900,27 @@ impl R<'_> {
 }
 
 /// Drop `t` from the front of a track's items (slot origin).
-fn trim_front(items: &mut Vec<CItem>, mut t: Tick) {
-    while t > Tick::ZERO && !items.is_empty() {
-        let l = items[0].len();
-        if matches!(items[0], CItem::Transition(_)) {
-            items.remove(0);
-            continue;
-        }
-        if l <= t {
-            items.remove(0);
-            t -= l;
-        } else {
-            match &mut items[0] {
-                CItem::Filler(x) => *x -= t,
-                CItem::Clip(c) => {
-                    c.len -= t;
-                    c.start += t;
-                }
-                CItem::Transition(_) => {}
+fn trim_front(items: &mut Vec<CItem>, t: Tick) {
+    let mut left = i128::from(t.0);
+    while let Some(first) = items.first_mut() {
+        let len = i128::from(first.len().0);
+        match first {
+            // The next item starts earlier by the overlap.
+            CItem::Transition(_) => left += len,
+            _ if left <= 0 => break,
+            _ if len <= left => left -= len,
+            CItem::Filler(x) => {
+                *x -= Tick(left as i64);
+                break;
             }
-            t = Tick::ZERO;
+            CItem::Clip(c) => {
+                let cut = Tick(left as i64);
+                c.len -= cut;
+                c.start += cut;
+                break;
+            }
         }
+        items.remove(0);
     }
 }
 
@@ -1148,6 +1119,16 @@ mod fit_tests {
         let expected = (vec![clip(80)], false);
         assert_eq!(fitted(vec![clip(100), dissolve.clone(), clip(100)], 80), expected);
         assert_eq!(fitted(vec![clip(100), dissolve.clone(), clip(20), dissolve, clip(100)], 80), expected);
+    }
+
+    #[test]
+    fn trimming_past_a_transition_accounts_for_the_overlap() {
+        let clip = |start, len| CItem::Clip(CClip { len: Tick(len), source: 0, start: Tick(start), gain: None, name: String::new() });
+        for cut in [100, 107] {
+            let mut items = vec![clip(0, 100), transition(Tick(20)), clip(200, 100)];
+            trim_front(&mut items, Tick(cut));
+            assert_eq!(items, [clip(200 + cut - 80, 180 - cut)]);
+        }
     }
 }
 

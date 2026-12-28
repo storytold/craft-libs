@@ -15,7 +15,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `omf::read` follows nested scopes and the scope references in them. Clips there were imported as gaps, so files of some
   audio programs had no audio at all. A reference that starts later than the slot it names is still a gap.
 - `omf::read` reports a warning, not a note, when it imports a component as a gap because it does not know its class. An
-  effect without an input, a gain around several clips and components that are nested too deeply now give a warning too.
+  effect without an input, a gain around several clips, a gain without a readable level and components that are nested
+  too deeply now give a warning too.
+- `omf::read` makes the content of an effect as long as the effect, and multiplies gains inside each other. The inner
+  gain was lost before.
+- `aaf::read` and `omf::read` leave no transition at the start or the end of content that they cut, and the clip after a
+  transition that `aaf::read` cuts off starts at the right time. A gain on a clip with a gap after it is kept.
 - `omf::bento::Writer::set_with_references` sets a value together with the objects that the value refers to.
   `Writer::set_references` is deprecated, because other programs do not read the list it writes.
 
