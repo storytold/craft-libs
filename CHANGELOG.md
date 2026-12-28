@@ -969,6 +969,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   starts at the right edge is also laid out at the zoom once a paint instead of twice.
 - The mark under flagged text on a zoomed canvas lies under its letters as they are drawn at the zoom. Apps change
   nothing.
+- A `Link` in a sentence on a zoomed canvas takes the press, and tells a screen reader its place, where its words are
+  drawn. `PartsCx::painted_lines` gives the rows of a text as a layer paints them, for a component with parts on words.
 
 ### craft-ui-contract: right-to-left text keeps its first letter at the right edge
 

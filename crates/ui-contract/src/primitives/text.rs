@@ -1159,6 +1159,20 @@ impl TextLayout {
             .collect()
     }
 
+    /// [`row_lines`](Self::row_lines) as `layer` paints them, in the layer's points: at a zoom, letters and rows can lie
+    /// elsewhere than the layout has them ([`painted_on`](super::draw::painted_on)).
+    pub(crate) fn painted_lines(&self, ctx: &Context, layer: egui::LayerId) -> Vec<(String, egui::Rect, Vec<LayoutRun>)> {
+        let (galley, scale) = super::draw::painted_on(ctx, layer, self);
+        let mut lines = self.clone().with_galley(galley).row_lines();
+        for (_, rect, runs) in &mut lines {
+            *rect = *rect / scale;
+            for at in runs.iter_mut().flat_map(|run| run.positions.iter_mut().chain(&mut run.widths)) {
+                *at /= scale;
+            }
+        }
+        lines
+    }
+
     /// The galley size.
     pub fn size(&self) -> egui::Vec2 {
         self.galley.size()

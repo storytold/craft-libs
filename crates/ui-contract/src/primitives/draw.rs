@@ -80,6 +80,16 @@ const SHARP_SCALE_TOLERANCE: f32 = 1e-3;
 /// The galley of a layout as a layer paints it, and the factor on the layout's sizes it is laid out at.
 pub(crate) type Painted = (Arc<egui::Galley>, f32);
 
+/// The galley of `layout` as `layer` paints it, and the factor on the layout's sizes it is laid out at. On a zoomed
+/// layer the text is laid out at the size it shows at and shrunk back, so it stays sharp.
+pub(super) fn painted_on(ctx: &egui::Context, layer: egui::LayerId, layout: &TextLayout) -> Painted {
+    let scale = areas::layer_to_screen(ctx, layer).scaling;
+    (scale.is_finite() && scale > 0.0 && (scale - 1.0).abs() > SHARP_SCALE_TOLERANCE)
+        .then(|| super::text::galley_at_scale(ctx, &layout.galley, scale, layout.starts_right))
+        .flatten()
+        .map_or_else(|| (layout.galley.clone(), 1.0), |galley| (galley, scale))
+}
+
 /// What a swatch well shows.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
@@ -625,14 +635,9 @@ impl<'a> Draw<'a> {
         }
     }
 
-    /// The galley of `layout` as this layer paints it, and the factor on the layout's sizes it is laid out at. On a
-    /// zoomed layer the text is laid out at the size it shows at and shrunk back, so it stays sharp.
+    /// The galley of `layout` as this layer paints it ([`painted_on`]).
     fn sharp(&self, layout: &TextLayout) -> Painted {
-        let scale = areas::layer_to_screen(self.painter.ctx(), self.painter.layer_id()).scaling;
-        (scale.is_finite() && scale > 0.0 && (scale - 1.0).abs() > SHARP_SCALE_TOLERANCE)
-            .then(|| super::text::galley_at_scale(self.painter.ctx(), &layout.galley, scale, layout.starts_right))
-            .flatten()
-            .map_or_else(|| (layout.galley.clone(), 1.0), |galley| (galley, scale))
+        painted_on(self.painter.ctx(), self.painter.layer_id(), layout)
     }
 
     /// Paints a flag mark with the document stroke's colour and width, inheriting clipping and data opacity.
