@@ -4,6 +4,21 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui: value controls end steps, drags and wheel gestures where they should
+
+- A wheel gesture that begins in the frame in which another one ends is an edit of its own, also when it begins with
+  only part of a notch. An Escape in that frame or the next drops the notches of the first gesture only.
+  `Cx::in_press_gesture` says whether a press's gesture runs or ended in the pass, for which keys and the wheel wait.
+- A drag of the arrow that opens a number field's popup slider ends on the slider's track, where rounding could take the
+  value past it. `NumberOutput::arrow_dragged` says that the edit came from that drag, and `Scrub::part_write` gives one
+  part's drag its own write.
+- Keys and the wheel move a `ThumbRow` thumb from between two stops to the next stop in their direction. Before, they
+  could go past it. A row that wraps goes from its last stop to its start, also when its period is no multiple of the
+  step.
+- A refused field of a dialog with stacked sliders shows its reason under the slider.
+- A tooltip whose body needs more height than there is under the pointer gets the whole room at its control. Before, it
+  covered the pointer and still had only the smaller room.
+
 ### craft-owner-only, craft-win32, craft-ipc: private files on Windows are handled through the handle that is held
 
 - `create_private_file`, `create_private_file_unsynced` and `create_private_file_for_current_user` name, check and, after
