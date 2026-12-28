@@ -453,6 +453,10 @@ const GLYPH_INSET_RATIO: f32 = 0.1;
 pub const GLYPH_SCALE: TileZoom = TileZoom::bounded(0.5, 1.25, 0.125, 1.0);
 /// The font list and the style list, which share a line where both have room and else stand one under the other.
 const FONT_COLUMNS: [ColumnWidth; 2] = [ColumnWidth::fill(1.0), ColumnWidth::fill(1.0)];
+/// A font list and the style's name, where only the family has a list.
+const LIST_AND_NAME: [ColumnWidth; 2] = [ColumnWidth::fill(1.0), ColumnWidth::Content];
+/// The family's name and a style list, where only the style has a list.
+const NAME_AND_LIST: [ColumnWidth; 2] = [ColumnWidth::Content, ColumnWidth::fill(1.0)];
 /// The most columns the alternates popup lays its cells in.
 const ALTERNATE_COLUMNS: usize = 8;
 /// The icon of the cell's corner action.
@@ -1091,7 +1095,12 @@ impl<'a> GlyphsPanel<'a> {
             // The lists share a line only where each has a field's width, so that a font's name stays readable.
             let field = if env.size == ControlSize::Sm { fields.sm } else { fields.md };
             let share = ui.available_width() >= 2.0 * field + env.tokens.space.gap.row;
-            let font_columns = if share { &FONT_COLUMNS } else { &FONT_COLUMNS[..1] };
+            let font_columns: &[ColumnWidth] = match (families.is_empty(), styles.is_empty()) {
+                (true, false) => &NAME_AND_LIST,
+                (false, true) => &LIST_AND_NAME,
+                _ if share => &FONT_COLUMNS,
+                _ => &FONT_COLUMNS[..1],
+            };
             let picker_ids = ui.scope_id().with("glyph-pickers");
             let mut font_controls = |ui: &mut Ui| {
                 if families.is_empty() {

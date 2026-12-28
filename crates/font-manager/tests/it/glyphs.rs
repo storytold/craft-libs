@@ -8,8 +8,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use craft_behavior::PartKey;
 use craft_font_manager::glyphs::{CellInfo, FontType, GlyphCell, GlyphFont, GlyphSource, GlyphsPanel, GlyphsPanelSettings, GlyphsWords, RecentGlyph};
+use craft_theme::ControlSize;
 use craft_ui::contract::{Bind, MemoProps, MemoView, Role, Show as _, ShowContainer as _};
 use craft_ui::menu::{Menu, MenuItem};
+use craft_ui::runtime::env::{Env, with_env};
 use craft_ui::testing::pointer;
 use craft_ui::testing::{Fixture, Room, trial};
 use egui::{ColorImage, Event, Key, Modifiers, Shape};
@@ -1045,42 +1047,80 @@ fn the_font_style_and_category_pickers_fit_in_a_narrow_glyphs_panel() {
 
 #[trial]
 fn the_font_and_style_lists_fill_the_panels_width() {
-    let families = ["Plain".to_owned(), "A particularly long font family name".to_owned()];
-    let styles = ["Regular".to_owned(), "Bold".to_owned()];
-    let (mut family, mut style, mut settings) = ("Plain".to_owned(), "Regular".to_owned(), GlyphsPanelSettings::default());
-    let mut fx = Fixture::new(move |ui| {
-        GlyphsPanel::new("Glyphs", &Plain, Bind::bound(&mut family), Bind::bound(&mut style), Bind::bound(&mut settings))
-            .families(&families)
-            .styles(&styles)
-            .show(ui);
-    });
-    let mut lists_at = |width: f32| {
-        fx.room(egui::vec2(width, 520.0)).settle();
-        // The category list ends at the panel's end edge at every width, and its caption starts at the start edge.
-        ["Font", "Style", "Category", "Show:"].map(|label| fx.by_label(label).unwrap_or_else(|| panic!("missing {label}")).rect)
-    };
-    let near = |a: f32, b: f32| (a - b).abs() < 1.0;
-
-    let [font, style, category, caption] = lists_at(274.0);
+    let [font, style, start, end] = font_line(274.0, ControlSize::Md, true, true);
     assert!(font.bottom() <= style.top(), "no room for both: {font:?} {style:?}");
     for list in [font, style] {
-        assert!(near(list.left(), caption.left()) && near(list.right(), category.right()), "{list:?} between {caption:?} and {category:?}");
+        assert!(near(list.left(), start.left()) && near(list.right(), end.right()), "{list:?} between {start:?} and {end:?}");
     }
 
-    let [font, style, category, caption] = lists_at(700.0);
-    assert!(font.right() < style.left() && near(font.top(), style.top()), "one line: {font:?} {style:?}");
-    assert!(near(font.left(), caption.left()) && near(style.right(), category.right()), "the whole width: {font:?} {style:?}");
+    let [font, style, start, end] = font_line(700.0, ControlSize::Md, true, true);
+    assert!(beside(font, style), "one line: {font:?} {style:?}");
+    assert!(near(font.left(), start.left()) && near(style.right(), end.right()), "the whole width: {font:?} {style:?}");
+    assert!(near(font.width(), style.width()), "equal shares: {font:?} {style:?}");
 }
 
 #[trial]
-fn a_font_and_style_without_lists_follow_each_other_on_a_line() {
+fn small_font_and_style_lists_share_a_narrower_line_than_standard_ones() {
+    // Halfway between the widths at which two small lists and two standard ones fit.
+    let fit = Rc::new(Cell::new(0.0));
+    let seen = Rc::clone(&fit);
+    let mut fx = Fixture::new(move |ui| {
+        let env = Env::of(ui);
+        let field = env.tokens.size.length.field;
+        seen.set(field.sm + field.md + env.tokens.space.gap.row);
+    });
+    fx.in_room(Room::Window).settle();
+    let width = fit.get();
+    let [font, style, ..] = font_line(width, ControlSize::Sm, true, true);
+    assert!(beside(font, style), "small lists in {width}: {font:?} {style:?}");
+    let [font, style, ..] = font_line(width, ControlSize::Md, true, true);
+    assert!(font.bottom() <= style.top(), "standard lists in {width}: {font:?} {style:?}");
+}
+
+#[trial]
+fn a_font_or_style_without_a_list_takes_only_the_width_of_its_name() {
+    // Two names stay on a line where a standard list alone would not fit.
+    let [font, style, ..] = font_line(150.0, ControlSize::Md, false, false);
+    assert!(beside(font, style), "two names: {font:?} {style:?}");
+    let [font, style, start, end] = font_line(400.0, ControlSize::Md, true, false);
+    assert!(beside(font, style) && near(font.left(), start.left()) && near(style.right(), end.right()), "{font:?} {style:?}");
+    assert!(font.width() > 2.0 * style.width(), "the font list takes the rest: {font:?} {style:?}");
+    let [font, style, start, end] = font_line(400.0, ControlSize::Md, false, true);
+    assert!(beside(font, style) && near(font.left(), start.left()) && near(style.right(), end.right()), "{font:?} {style:?}");
+    assert!(style.width() > 2.0 * font.width(), "the style list takes the rest: {font:?} {style:?}");
+}
+
+/// Where a panel in a room of `width` with controls of `size` shows the font, the style, the category's caption and the
+/// category list. The caption starts at the panel's start edge and the list ends at its end edge. The font and the style
+/// are lists where `families` and `styles` are set, else names.
+fn font_line(width: f32, size: ControlSize, families: bool, styles: bool) -> [egui::Rect; 4] {
+    let family_list = ["Plain".to_owned(), "Other".to_owned()];
+    let style_list = ["Regular".to_owned(), "Bold".to_owned()];
     let (mut family, mut style, mut settings) = ("Plain".to_owned(), "Regular".to_owned(), GlyphsPanelSettings::default());
     let mut fx = Fixture::new(move |ui| {
-        GlyphsPanel::new("Glyphs", &Plain, Bind::bound(&mut family), Bind::bound(&mut style), Bind::bound(&mut settings)).show(ui);
+        with_env(
+            ui,
+            |scope| scope.size = Some(size),
+            |ui| {
+                GlyphsPanel::new("Glyphs", &Plain, Bind::bound(&mut family), Bind::bound(&mut style), Bind::bound(&mut settings))
+                    .families(if families { &family_list } else { &[] })
+                    .styles(if styles { &style_list } else { &[] })
+                    .show(ui);
+            },
+        );
     });
-    fx.room(egui::vec2(274.0, 520.0)).settle();
-    let [font, style] = ["Plain", "Regular"].map(|name| fx.by_label(name).unwrap_or_else(|| panic!("missing {name}")).rect);
-    assert!(font.right() < style.left() && font.y_range().intersects(style.y_range()), "one line: {font:?} {style:?}");
+    fx.room(egui::vec2(width, 520.0)).settle();
+    let (font, style) = (if families { "Font" } else { "Plain" }, if styles { "Style" } else { "Regular" });
+    [font, style, "Show:", "Category"].map(|label| fx.by_label(label).unwrap_or_else(|| panic!("missing {label}")).rect)
+}
+
+fn near(a: f32, b: f32) -> bool {
+    (a - b).abs() < 1.0
+}
+
+/// Whether `a` stands before `b` on one line.
+fn beside(a: egui::Rect, b: egui::Rect) -> bool {
+    a.right() < b.left() && a.y_range().intersects(b.y_range())
 }
 
 #[trial]
