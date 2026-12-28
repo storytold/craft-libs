@@ -376,3 +376,24 @@ fn a_new_labeled_row_whose_control_differs_lines_up_after_one_discard() {
     let (label, value) = (baseline_of(&fixture, "Row 3"), value_baseline(&fixture, 4.0));
     assert!((label - value).abs() <= SLACK, "the new row's label lines up with the number beside the dial: label {label}, value {value}");
 }
+
+/// A field containing a vertical scroll region whose contents fit still aligns the caption
+/// with the measured first control, just as an ordinary field does.
+#[trial]
+fn a_side_label_lines_up_with_a_control_in_a_nonoverflowing_scroll_stack() {
+    use craft_ui::contract::Scroll;
+    use craft_ui::layout_components::Stack;
+
+    let fixture = settled_in(|ui| {
+        Field::new("Angle").show(ui, |ui, _| {
+            Stack::new().scroll(Scroll::vertical()).room_height(200.0).show(ui, |ui, _| {
+                Row::new().show(ui, |ui, _| {
+                    AngleDial::new(Bind::given(45.0)).label("Angle").id_salt("dial").show(ui);
+                    NumberField::new("Angle in degrees", Bind::given(Some(45.0))).id_salt("field").show(ui);
+                });
+            });
+        });
+    });
+    let (label, field) = (baseline_of(&fixture, "Angle"), baseline_of(&fixture, "45"));
+    assert!((label - field).abs() <= SLACK, "the label lines up with the number in the fitting stack: label {label}, field {field}");
+}

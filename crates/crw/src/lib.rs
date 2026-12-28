@@ -595,7 +595,7 @@ fn black_from_borders(data: &[u16], w: usize, h: usize, active: Rect) -> BlackLe
                 cnt += 1;
             }
         }
-        (cnt > 0).then(|| sum / cnt as f64)
+        (cnt > 0).then_some(sum / cnt as f64)
     };
     let mut strips: Vec<(f64, std::ops::Range<usize>, std::ops::Range<usize>)> = Vec::new();
     let rows = active.y..active.y.saturating_add(active.height).min(h);

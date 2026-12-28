@@ -8,6 +8,7 @@ use craft_ui::contract::{Bind, ContainerProps, MemoProps, MemoView, Props as _, 
 use craft_ui::display::Text;
 use craft_ui::layout_components::{Grid, Row};
 use craft_ui::menu::{Menu, MenuItem};
+use craft_ui::popover::Popover;
 use craft_ui::runtime::env::RootEnv;
 use craft_ui::runtime::focus::{FocusTarget, request};
 use craft_ui::testing::layout::{Block, in_region, measured_block};
@@ -215,6 +216,71 @@ fn tab_reaches_the_control_of_a_child_out_of_view() {
     assert_eq!(frames.ctx.memory(|memory| memory.focused()), Some(next), "Tab moved focus to the next child's control");
     let (_, rect) = buttons[1].get();
     assert!(view.get().contains_rect(rect), "the body scrolled the control into view: {rect:?} in {:?}", view.get());
+}
+
+/// Where the control that leaves Page Down untaken stands in the scrolling body around it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Inner {
+    /// In a scrolling body whose content fits.
+    Fits,
+    /// In a scrolling body with content to scroll.
+    Overflows,
+    /// In a popover opened inside the body, whose content fits.
+    Popover,
+}
+
+/// Page Down goes past a scrolling body whose content fits to the one around it. A body with content to scroll takes
+/// it, and a popover's body never passes it to what lies behind the popover.
+#[trial]
+fn page_down_passes_a_scrolling_body_whose_content_fits() {
+    use craft_ui::contract::scroll_position;
+
+    for inner in [Inner::Fits, Inner::Overflows, Inner::Popover] {
+        let (outer_id, inner_id) = (Id::unique("page outer"), Id::unique("page inner"));
+        let button = Rc::new(Cell::new(Id::NULL));
+        let shown = Rc::clone(&button);
+        let mut fixture = Fixture::new(move |ui| {
+            let child = |ui: &mut Ui| {
+                let out = Button::new("Child").show(ui);
+                if !ui.is_sizing_pass() {
+                    shown.set(out.id);
+                }
+            };
+            in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+                Slab::new(ContainerProps::new().scroll(Scroll::vertical()).room_height(HUNDRED)).id(outer_id).show(ui, |ui, _| {
+                    if inner == Inner::Popover {
+                        Popover::new("Card", Bind::given(true)).show(ui, |ui, _| child(ui));
+                    } else {
+                        Slab::new(ContainerProps::new().room_height(HUNDRED / 2.0)).show(ui, |ui, _| {
+                            Slab::new(ContainerProps::new().scroll(Scroll::vertical())).id(inner_id).show(ui, |ui, _| {
+                                child(ui);
+                                if inner == Inner::Overflows {
+                                    Block::new(Vec2::new(LINE.x, 2.0 * VIEW.y)).show(ui);
+                                }
+                            });
+                        });
+                    }
+                    Block::new(Vec2::new(LINE.x, 2.0 * VIEW.y)).show(ui);
+                });
+            });
+        });
+        fixture.room(VIEW + ORIGIN.to_vec2() * 2.0).settle();
+        request(fixture.ctx(), FocusTarget::Id(button.get()));
+        fixture.settle();
+        fixture.key(egui::Key::PageDown, egui::Modifiers::NONE).settle();
+        let (outer_y, inner_y) = (scroll_position(fixture.ctx(), outer_id).y, scroll_position(fixture.ctx(), inner_id).y);
+        // One press moves the body around by one view, not by two.
+        let page = if inner == Inner::Fits { f64::from(HUNDRED) } else { 0.0 };
+        assert_eq!(outer_y, page, "{inner:?}: the place of the body around");
+        assert_eq!(inner_y > 0.0, inner == Inner::Overflows, "{inner:?}: the inner body is at {inner_y}");
+        if inner == Inner::Overflows {
+            fixture.key(egui::Key::End, egui::Modifiers::NONE).settle();
+            let end = scroll_position(fixture.ctx(), inner_id).y;
+            fixture.key(egui::Key::PageDown, egui::Modifiers::NONE).settle();
+            assert_eq!(scroll_position(fixture.ctx(), inner_id).y, end, "the inner body stays at its end");
+            assert_eq!(scroll_position(fixture.ctx(), outer_id).y, 0.0, "a body at its end keeps the key");
+        }
+    }
 }
 
 /// A scroll region inside another: focus arriving at a control out of the inner region's view, which lies itself out

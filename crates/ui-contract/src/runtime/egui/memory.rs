@@ -1,5 +1,6 @@
 //! Context data: `IdTypeMap` temp entries, the per-service state behind one lock each, and id minting.
 
+pub(crate) use egui::cache::CacheTrait;
 use egui::util::IdTypeMap;
 use egui::util::id_type_map::RawKey;
 use egui::{Context, Id};
@@ -110,6 +111,11 @@ fn contains(ctx: &Context, key: RawKey) -> bool {
 /// Runs `f` on the context's data under its lock; `f` runs no app code and makes no call that reaches the context.
 pub(crate) fn locked<R>(ctx: &Context, f: impl FnOnce(&mut Map) -> R) -> R {
     ctx.data_mut(f)
+}
+
+/// A cache maintained by egui at frame end. Like [`locked`], the closure must not call into the context.
+pub(crate) fn with_cache<C: CacheTrait + Default, R>(ctx: &Context, f: impl FnOnce(&mut C) -> R) -> R {
+    ctx.memory_mut(|memory| f(memory.caches.cache::<C>()))
 }
 
 /// The id derived from `source` alone, with no parent.

@@ -1,14 +1,21 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
-//! Compile resolved Unicode variation sequence mappings into the sorted records needed by
+//! The character mappings of OpenType fonts.
+//!
+//! [`CharacterMap`] reads a font's nominal mapping, including a font that has only a Mac Roman table.
+//!
+//! [`compile`] turns resolved Unicode variation sequence mappings into the sorted records needed by
 //! [OpenType cmap format 14](https://learn.microsoft.com/en-us/typography/opentype/spec/cmap#format-14-unicode-variation-sequences).
-//! Glyph outlines and identities belong to the authoring application. This crate operates after
+//! Glyph outlines and identities belong to the authoring application. It operates after
 //! glyph IDs are assigned, independently of the outline format or the caller's font writer.
 
 use std::collections::BTreeMap;
 
+mod character_map;
 #[cfg(test)]
 mod tests;
+
+pub use character_map::{CharacterMap, CharacterMappings};
 
 /// Unicode's `Variation_Selector` property, including Mongolian free variation selector four.
 /// See the [Unicode Character Database](https://www.unicode.org/Public/17.0.0/ucd/PropList.txt).

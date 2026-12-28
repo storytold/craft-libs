@@ -1,0 +1,128 @@
+diff --git a/src/graphics/mask.rs b/src/graphics/mask.rs
+index b526db9b86..fe9fa413e4 100644
+--- a/src/graphics/mask.rs
++++ b/src/graphics/mask.rs
+@@ -36,6 +36,8 @@ pub struct Mask {
+     backdrop: Option<RegularColor>,
+     /// `/TR`: the transfer function from group alpha or luminosity to mask value.
+     transfer: Option<TransferFunction>,
++    /// Whether the mask group draws only grayscale values (such as an opacity shading).
++    luma_group: bool,
+ }
+ 
+ impl Mask {
+@@ -48,6 +50,7 @@ impl Mask {
+             custom_bbox: None,
+             backdrop: None,
+             transfer: None,
++            luma_group: false,
+         }
+     }
+ 
+@@ -128,6 +131,7 @@ impl Mask {
+             custom_bbox: Some(bbox),
+             backdrop: None,
+             transfer: None,
++            luma_group: true,
+         })
+     }
+ }
+@@ -170,11 +174,15 @@ impl Cacheable for Mask {
+         chunk_container: &mut ChunkContainer,
+         root_ref: Ref,
+     ) {
+-        // Under RGB blending a mask source group is written like a content group, so
++        // Under RGB blending a non-luma mask source group is written like a content group, so
+         // keeping the content role there leaves object deduplication as it was.
+-        let role = match sc.serialize_settings().group_color_space {
+-            GroupColorSpace::Rgb => GroupRole::Content,
+-            GroupColorSpace::Cmyk => GroupRole::MaskSource,
++        let role = if self.luma_group {
++            GroupRole::GradientOpacity
++        } else {
++            match sc.serialize_settings().group_color_space {
++                GroupColorSpace::Rgb => GroupRole::Content,
++                GroupColorSpace::Cmyk => GroupRole::MaskSource,
++            }
+         };
+         let x_object = sc.register_cacheable(
+             chunk_container,
+@@ -186,10 +194,14 @@ impl Cacheable for Mask {
+             .filter(|_| self.mask_type == MaskType::Luminosity)
+             .map(|color| {
+                 let settings = sc.serialize_settings();
+-                match settings.group_color_space {
+-                    GroupColorSpace::Rgb => backdrop_rgb(color).to_vec(),
+-                    GroupColorSpace::Cmyk if settings.no_device_cs => vec![backdrop_gray(color)],
+-                    GroupColorSpace::Cmyk => backdrop_cmyk(color).to_vec(),
++                if self.luma_group {
++                    vec![backdrop_gray(color)]
++                } else {
++                    match settings.group_color_space {
++                        GroupColorSpace::Rgb => backdrop_rgb(color).to_vec(),
++                        GroupColorSpace::Cmyk if settings.no_device_cs => vec![backdrop_gray(color)],
++                        GroupColorSpace::Cmyk => backdrop_cmyk(color).to_vec(),
++                    }
+                 }
+             });
+ 
+diff --git a/src/graphics/xobject.rs b/src/graphics/xobject.rs
+index a8c9568770..a48262e860 100644
+--- a/src/graphics/xobject.rs
++++ b/src/graphics/xobject.rs
+@@ -8,7 +8,7 @@ use crate::chunk_container::ChunkContainer;
+ use crate::configure::ValidationError;
+ use crate::geom::Rect;
+ use crate::graphics::blend::GroupOptions;
+-use crate::graphics::color::{rgb, DEVICE_CMYK, DEVICE_RGB};
++use crate::graphics::color::{luma, rgb, DEVICE_CMYK, DEVICE_GRAY, DEVICE_RGB};
+ use crate::resource;
+ use crate::resource::{Resource, Resourceable};
+ use crate::serialize::{Cacheable, GroupColorSpace, MaybeDeviceColorSpace, SerializeContext};
+@@ -16,13 +16,16 @@ use crate::stream::{FilterStreamBuilder, Stream};
+ use crate::util::{NameExt, Prehashed};
+ 
+ /// What a group XObject is used for, which decides its `/CS` under
+-/// [`GroupColorSpace::Cmyk`].
++/// [`GroupColorSpace::Cmyk`], or `/DeviceGray` / sGrey for a luma mask source.
+ #[derive(Debug, Hash, Eq, PartialEq, Clone, Copy)]
+ pub(crate) enum GroupRole {
+     /// Drawn in a page or another form: inherits the parent's blending space.
+     Content,
+     /// The `/G` of a soft mask: has no parent, so it names its blending space.
+     MaskSource,
++    /// A luminosity mask containing a grayscale opacity shading: uses DeviceGray,
++    /// or sGrey when `no_device_cs` is set.
++    GradientOpacity,
+ }
+ 
+ #[derive(Debug, Hash, Eq, PartialEq)]
+@@ -161,6 +164,10 @@ impl Cacheable for XObject {
+             None
+         } else {
+             match (serialize_settings.group_color_space, self.0.role) {
++                (_, GroupRole::GradientOpacity) => Some(sc.register_colorspace(
++                    chunk_container,
++                    luma::color_space(serialize_settings.no_device_cs).into(),
++                )),
+                 (GroupColorSpace::Rgb, _) => Some(sc.register_colorspace(
+                     chunk_container,
+                     rgb::color_space(serialize_settings.no_device_cs).into(),
+@@ -217,15 +224,15 @@ impl Cacheable for XObject {
+     }
+ }
+ 
+-/// Write the `/CS` of a transparency group: DeviceRGB, DeviceCMYK, sRGB or the CMYK profile.
++/// Write the `/CS` of a transparency group: a device or ICC color space.
+ pub(crate) fn write_group_color_space(group: &mut Group<'_>, cs: MaybeDeviceColorSpace) {
+     let pdf_cs = group.insert(Name(b"CS"));
+ 
+     match cs {
+         MaybeDeviceColorSpace::DeviceRgb => pdf_cs.primitive(DEVICE_RGB.to_pdf_name()),
++        MaybeDeviceColorSpace::DeviceGray => pdf_cs.primitive(DEVICE_GRAY.to_pdf_name()),
+         MaybeDeviceColorSpace::DeviceCMYK => pdf_cs.primitive(DEVICE_CMYK.to_pdf_name()),
+         MaybeDeviceColorSpace::ColorSpace(cs) => pdf_cs.primitive(cs.get_ref()),
+-        _ => unreachable!(),
+     }
+ }
+ 

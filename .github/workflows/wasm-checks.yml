@@ -13,6 +13,7 @@ on:
       - 'crates/doc/**'
       - 'crates/ecproj-format/**'
       - 'crates/font-catalog/**'
+      - 'crates/font-manager/**'
       - 'crates/font-store/**'
       - 'crates/jpeg/**'
       - 'crates/pbr/**'
@@ -33,6 +34,7 @@ on:
       - 'crates/doc/**'
       - 'crates/ecproj-format/**'
       - 'crates/font-catalog/**'
+      - 'crates/font-manager/**'
       - 'crates/font-store/**'
       - 'crates/jpeg/**'
       - 'crates/pbr/**'
@@ -49,6 +51,14 @@ on:
 
 permissions:
   contents: read
+
+env:
+  # A stalled git download is dropped and tried again (scripts/test-git-downloads.py).
+  CARGO_NET_GIT_FETCH_WITH_CLI: "false"
+  CARGO_NET_RETRY: "5"
+  GIT_HTTP_LOW_SPEED_LIMIT: "10000"
+  GIT_HTTP_LOW_SPEED_TIME: "60"
+  HTTP_TIMEOUT: "30"
 
 concurrency:
   group: wasm-checks-${{ github.ref }}
@@ -83,6 +93,8 @@ jobs:
           python scripts/ci-deny-warnings.py cargo check --target wasm32-unknown-unknown --locked -p craft-jpeg
       - name: Check craft-doc (all features)
         run: python scripts/ci-deny-warnings.py cargo check -p craft-doc --all-features --locked --target wasm32-unknown-unknown
+      - name: Check craft-font-manager's panel
+        run: python scripts/ci-deny-warnings.py cargo check --target wasm32-unknown-unknown --locked -p craft-font-manager --features ui
 
   wasm-msrv:
     name: Format crates WASM (1.95)
@@ -117,6 +129,8 @@ jobs:
     runs-on: ubuntu-latest
     env:
       CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
+      # The same property test cases on every run (docs/development.md, "Property tests").
+      PROPTEST_RNG_SEED: "1592629887"
     steps:
       - name: Harden runner
         uses: step-security/harden-runner@v2.24.0
