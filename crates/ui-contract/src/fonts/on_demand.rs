@@ -6,6 +6,7 @@
 mod files;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
 use craft_host::Wake;
@@ -134,7 +135,7 @@ pub struct OnDemandFonts {
     /// A face was registered by the last pass; egui adds it at the start of the next one.
     adding: bool,
     /// The candidates were asked to wake the UI when their running lookup ends.
-    waiting: bool,
+    waiting: Arc<AtomicBool>,
     /// How rows treat the CJK faces it registers ([`OnDemandFonts::cjk_rows`]).
     cjk_rows: CjkRows,
 }
@@ -190,7 +191,7 @@ impl OnDemandFonts {
             face_counts: Vec::new(),
             skip_pass: false,
             adding: false,
-            waiting: false,
+            waiting: Arc::default(),
             cjk_rows: CjkRows::default(),
         }
     }
@@ -311,12 +312,15 @@ impl OnDemandFonts {
     fn next_face(&mut self, ctx: &Context, c: char, script: &'static str) -> Option<(PathBuf, FontData)> {
         let cjk = is_cjk(script);
         let pending = cjk && self.candidates.pending();
-        if pending && !self.waiting {
-            self.waiting = true;
+        // Paint and coverage queries share a subscription for this install. Only the
+        // callback knows when it ends: the next frame may already see another lookup.
+        if pending && !self.waiting.swap(true, Ordering::Relaxed) {
+            let waiting = Arc::clone(&self.waiting);
             let ctx = ctx.clone();
-            self.candidates.wake_when_ready(Wake::new(move || egui_fonts::wake(&ctx)));
-        } else if !pending {
-            self.waiting = false;
+            self.candidates.wake_when_ready(Wake::new(move || {
+                waiting.store(false, Ordering::Relaxed);
+                egui_fonts::wake(&ctx);
+            }));
         }
         let reads_before = self.reads_of(script);
         let region = match script {
@@ -372,7 +376,7 @@ impl OnDemandFonts {
 impl OnDemandFonts {
     /// A loader over the same candidates that has read nothing yet, as after an install.
     fn unread(&self) -> Self {
-        OnDemandFonts { waiting: self.waiting, ..OnDemandFonts::new(Arc::clone(&self.candidates), self.han) }
+        OnDemandFonts { waiting: Arc::clone(&self.waiting), ..OnDemandFonts::new(Arc::clone(&self.candidates), self.han) }
     }
 
     /// Whether this loader finds a face for each of `letters`. It goes through them as [`Self::scan`] does, one after the
@@ -450,13 +454,7 @@ fn with_loader(ctx: &Context, run: impl FnOnce(&mut OnDemandFonts)) {
 /// requested.
 pub(super) fn finds(ctx: &Context, letters: &[char]) -> bool {
     let Some(mut copy) = memory::with::<Loader, _>(ctx, |loader| loader.0.as_ref().map(OnDemandFonts::unread)) else { return false };
-    let found = copy.finds(ctx, letters);
-    memory::with::<Loader, _>(ctx, |loader| {
-        if let Some(loader) = loader.0.as_mut().filter(|loader| Arc::ptr_eq(&loader.candidates, &copy.candidates)) {
-            loader.waiting = copy.waiting;
-        }
-    });
-    found
+    copy.finds(ctx, letters)
 }
 
 /// Refits stale CJK copies before layout using the registered faces' baseline data, preserving their fallback order.

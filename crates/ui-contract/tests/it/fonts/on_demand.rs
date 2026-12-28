@@ -38,6 +38,7 @@ struct Files {
     by_script: Vec<(&'static str, Vec<PathBuf>)>,
     checks: AtomicUsize,
     pending: AtomicBool,
+    wakes: Mutex<Vec<craft_host::Wake>>,
     cover_all: AtomicBool,
     held: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
 }
@@ -45,7 +46,7 @@ struct Files {
 impl Files {
     fn new(by_script: Vec<(&'static str, Vec<PathBuf>)>) -> Arc<Self> {
         let (checks, pending, cover_all) = (AtomicUsize::new(0), AtomicBool::new(false), AtomicBool::new(false));
-        Arc::new(Files { by_script, checks, pending, cover_all, held: Mutex::new(None) })
+        Arc::new(Files { by_script, checks, pending, cover_all, wakes: Mutex::default(), held: Mutex::new(None) })
     }
 
     fn checks(&self) -> usize {
@@ -69,6 +70,10 @@ impl FontCandidates for Files {
             return Some(0);
         }
         SystemCandidates.covers(data, c)
+    }
+
+    fn wake_when_ready(&self, wake: craft_host::Wake) {
+        self.wakes.lock().expect("lock").push(wake);
     }
 
     fn pending(&self) -> bool {
@@ -339,6 +344,23 @@ fn unreadable_candidates_are_skipped_and_use_up_no_read_bound() {
     assert!(draws(&frames, 'ع'), "the candidate after the missing, empty, oversized, directory and non-font ones is reached");
     assert_eq!(registered(&frames), [(arabic, 0)]);
     assert_eq!(files.checks(), 1, "only a file that parses is checked for the character");
+}
+
+#[trial]
+fn paint_subscribes_to_the_lookup_after_a_language_query() {
+    let files = Files::new(vec![]);
+    let mut frames = Frames::new();
+    install(&frames, &files);
+    files.pending.store(true, Ordering::Relaxed);
+    assert!(!covers_language(&frames.ctx, "ja", true));
+    show(&mut frames, "日");
+    let mut first = std::mem::take(&mut *files.wakes.lock().expect("lock"));
+    assert_eq!(first.len(), 1, "paint and the question share one subscription");
+
+    // Another lookup starts before the next frame, so paint never sees an idle source.
+    first.pop().expect("first lookup").wake();
+    show(&mut frames, "日");
+    assert_eq!(files.wakes.lock().expect("lock").len(), 1, "the second lookup must wake paint too");
 }
 
 #[trial]
