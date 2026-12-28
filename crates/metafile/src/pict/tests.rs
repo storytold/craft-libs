@@ -159,7 +159,9 @@ fn a_bitmap_asks_for_room_for_both_its_rows_and_its_pixels() {
     let limits = Limits::for_chunks(std::num::NonZeroUsize::new(2).unwrap()).with_room(refuse);
     let setup = || {
         let mut q = Pict::new(Rect::new(0.0, 0.0, 100.0, 100.0), true);
-        q.used_bytes = MAX_BYTES - 64;
+        // The list of items has room for the image already.
+        q.items.reserve_exact(1);
+        q.used_bytes = MAX_BYTES - 64 - std::mem::size_of_val(q.items.spare_capacity_mut());
         assert!(q.has_room());
         q
     };
@@ -183,9 +185,9 @@ fn a_bitmap_asks_for_room_beside_the_flushed_line() {
     let line = [0, 0, 0, 0, 0, 10, 0, 10];
     let mut q = picture();
     play(&mut q, 0x20, &line);
-    let pending = std::mem::size_of_val(q.pending.elements());
+    let pending = limits::bytes_of::<PathEl>(q.pending.capacity());
     q.flush();
-    let kept = q.used_bytes + std::mem::size_of_val(q.items.as_slice());
+    let kept = q.used_bytes + limits::bytes_of::<(Raw, Option<Blend>)>(q.items.capacity());
     assert!(kept > pending);
 
     let limits = Limits::for_chunks(std::num::NonZeroUsize::new(2).unwrap()).with_room(refuse);
@@ -212,8 +214,8 @@ fn the_last_line_asks_for_room_after_it_is_flushed() {
     assert_eq!(parse(&file).unwrap().items.len(), 1);
     let limits = Limits::for_chunks(std::num::NonZeroUsize::new(2).unwrap()).with_room(refuse);
     let out = limits.run(|| {
-        // The outer picture leaves room for the pending move and line.
-        let pending = 2 * std::mem::size_of::<PathEl>();
+        // The outer picture leaves room for the list of the pending move and line.
+        let pending = limits::growth(&Vec::<PathEl>::new(), 2);
         assert!(limits::may_hold(MAX_BYTES - pending));
         crate::parse_nested(&file, 1)
     });
@@ -262,11 +264,77 @@ fn a_picture_without_room_stops() {
         let mut q = Pict::new(Rect::new(0.0, 0.0, 100.0, 100.0), true);
         q.used_bytes = MAX_BYTES;
         assert!(q.has_room());
-        // A line that is still being joined counts too.
-        play(&mut q, 0x20, &[0, 0, 0, 0, 0, 10, 0, 10]);
-        assert!(!q.pending.elements().is_empty() && !q.has_room());
+        // A line that is still being joined counts too, before its list is there.
+        assert_eq!(q.op(0x20, &mut Be::new(&[0, 0, 0, 0, 0, 10, 0, 10], 0)), None);
+        assert!(q.pending.is_empty() && !q.has_room());
     });
     assert_eq!(out.unwrap_err().kind(), io::ErrorKind::OutOfMemory);
+}
+
+/// Whether `read` is refused memory when a picture has room for `room` bytes and the caller gives no
+/// more.
+fn refused(room: usize, read: impl Fn(&mut Pict)) -> bool {
+    let limits = Limits::for_chunks(std::num::NonZeroUsize::new(2).unwrap()).with_room(|_| false);
+    let out = limits.run(|| {
+        let mut q = Pict::new(Rect::new(0.0, 0.0, 100.0, 100.0), true);
+        q.used_bytes = MAX_BYTES - room;
+        read(&mut q);
+    });
+    out.is_err_and(|e| e.kind() == io::ErrorKind::OutOfMemory)
+}
+
+#[test]
+fn the_lists_of_a_picture_count_with_their_unused_room() {
+    let of = limits::bytes_of::<PathEl>(9);
+    let ask = |q: &mut Pict| {
+        q.pending.reserve_exact(9);
+        assert_eq!(q.has_room(), !limits::refused());
+    };
+    assert!(!refused(of, ask));
+    assert!(refused(of - 1, ask));
+    let of = limits::bytes_of::<(Raw, Option<Blend>)>(9);
+    let ask = |q: &mut Pict| {
+        q.items.reserve_exact(9);
+        assert_eq!(q.has_room(), !limits::refused());
+    };
+    assert!(!refused(of, ask));
+    assert!(refused(of - 1, ask));
+    let of = limits::bytes_of::<Raw>(9);
+    let ask = |q: &mut Pict| {
+        q.paper.reserve_exact(9);
+        assert_eq!(q.has_room(), !limits::refused());
+    };
+    assert!(!refused(of, ask));
+    assert!(refused(of - 1, ask));
+}
+
+#[test]
+fn a_joined_line_asks_for_room_before_its_list_grows() {
+    // A move and three lines fill a list of four, which doubles for the fourth line.
+    let lines = |q: &mut Pict| {
+        for x in 1..5 {
+            let _ = q.op(0x21, &mut Be::new(&[0, 0, 0, x], 0));
+        }
+        assert_eq!(q.pending.len(), if limits::refused() { 4 } else { 5 });
+    };
+    let grown = limits::bytes_of::<PathEl>(8);
+    assert!(!refused(grown, lines));
+    assert!(refused(grown - 1, lines));
+}
+
+#[test]
+fn an_item_asks_for_room_before_its_list_grows() {
+    let push = |q: &mut Pict| {
+        q.items.reserve_exact(1);
+        for _ in 0..2 {
+            q.push(solid(Vec::new(), [0; 4], false, RawClip::default()), Mix::default());
+        }
+        assert_eq!(q.items.len(), if limits::refused() { 1 } else { 2 });
+    };
+    // An item without operations counts 64 bytes, and the list of one item grows to four.
+    let grown = 2 * 64 + limits::bytes_of::<(Raw, Option<Blend>)>(4);
+    assert!(!refused(grown, push));
+    assert!(refused(grown - 1, push));
 }
 
 #[test]

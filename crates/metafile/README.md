@@ -347,7 +347,7 @@ on the object, font and color tables, on nesting, and on `Picture::place`.
 
 `Limits::with_room(room)` checks the memory. The reader calls `room(bytes)` each time the picture
 grows past another 256 MiB, an image about to be decoded included, and `bytes` is 512 MiB for each of
-them. When `room` returns false, the
+them. A list of items or path points counts with the room it has allocated. When `room` returns false, the
 parse gives an `io::Error` of the kind `OutOfMemory` and no picture. Without `with_room`, no memory is
 checked. The methods of `Limits` return what those of `PartReader` do: an `io::Result` around the
 result of the function of the same name.
