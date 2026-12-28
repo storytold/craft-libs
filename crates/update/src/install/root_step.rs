@@ -116,3 +116,10 @@ pub fn unpack_into(app: &App, prefix: &Path, download: &Checked) -> Vec<OsString
     command.push(app.bundle_id().into());
     with_checked_copies(&command, &[target(download)])
 }
+
+/// Runs the command that installs the tree from a checked copy of `download`.
+#[cfg(any(target_os = "freebsd", test))]
+pub fn install_tree(app: &App, prefix: &Path, download: &Checked, run: &dyn Fn(&[&OsStr]) -> Result<(), String>) -> Result<(), String> {
+    let args = unpack_into(app, prefix, download);
+    run(&args.iter().map(OsString::as_os_str).collect::<Vec<_>>())
+}

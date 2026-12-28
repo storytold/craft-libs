@@ -93,7 +93,15 @@
 //!   So does an item under a `cfg` that only tests or a feature for tests turn on (`any(test, feature = "testing")`, not
 //!   `any(test, windows)`) or in a file that only such items declare, and so do build scripts and examples with the files
 //!   that only they declare. A name is followed through imports, the modules written out in the file, and `self`, `super`
-//!   and `crate` within the file.
+//!   and `crate` within the file;
+//! - `root/unchecked`: each place outside test code and test support that runs a command as root. A marker there says
+//!   why no file the command takes can change after its checksum was checked. In `craft-update`, `with_checked_copies`
+//!   builds a command that compares the SHA-256 again as root. The rule finds `run_as_root`, the field `run` of
+//!   `craft-update`'s `Root`, a call of `pkexec()` other than `pkexec().is_some()` and `pkexec().is_none()`, and a
+//!   string that is the name or the path of `pkexec`, `sudo`, `doas` or `run0`. Renamed imports of `run_as_root` and
+//!   `pkexec` in the same file are checked where the alias is used. The two functions that find and start `pkexec`,
+//!   in `craft-update`'s `src/install.rs`, pass. A shell script in a string and a macro whose arguments are not
+//!   expressions are not read.
 //!
 //! The five rules from `test/save-key` to `test/wheel-focus` go by names, so a helper, a closure or a rect can hide a
 //! finding on another one of the same name.
@@ -108,6 +116,7 @@
 
 mod held_folder;
 mod random_seed;
+mod root_command;
 mod system_unwrap;
 mod thread_spawn;
 mod ui_rules;
@@ -134,7 +143,7 @@ use syn::{Attribute, BinOp, Block, Expr, ExprCall, ExprMethodCall, Item, Lit, Ma
 use self::unflushed::AtomicWrites;
 use self::wheel_focus::WheelFocus;
 use crate::report::{Finding, Report};
-use crate::rules::{PARSE, is_test_attr};
+use crate::rules::{PARSE, is_test_attr, is_test_support_attr};
 use crate::time_bounds::{
     FileModules, FileUse, FunctionLines, Marker, MarkerForm, Purpose, Sources, Targets, apply_markers, bound_name, file_uses, function_lines,
     is_crate_root, is_developer_source, is_test_harness, markers, normalize, parse_finding, render_named_check,
@@ -173,13 +182,15 @@ pub const SYSTEM_UNWRAP: &str = "test/system-unwrap";
 pub const UNFLUSHED: &str = "atomic/unflushed";
 /// Rule id of a thread whose start panics when the system can start no more threads.
 pub const THREAD_SPAWN: &str = "thread/spawn";
+/// Rule id of a place that runs a command as root and has no marker that says why its files cannot change.
+pub const ROOT_UNCHECKED: &str = "root/unchecked";
 /// Rule id of a `// <rule>: allow(<reason>)` marker that has no reason, is malformed, or covers nothing.
 pub const TEST_MARKER: &str = "test/marker";
 
 /// The baseline `craft-design-lint test-lint` reads by default, relative to the root.
 pub const TEST_LINT_BASELINE: &str = "design/test-lint.toml";
 
-const FORMS: [MarkerForm; 16] = [
+const FORMS: [MarkerForm; 17] = [
     MarkerForm { prefix: "test/temp-path-text: allow", rule: TEST_MARKER, covers: "test/temp-path-text finding" },
     MarkerForm { prefix: "test/committed-text: allow", rule: TEST_MARKER, covers: "test/committed-text finding" },
     MarkerForm { prefix: "test/thread-jobs: allow", rule: TEST_MARKER, covers: "test/thread-jobs finding" },
@@ -196,9 +207,10 @@ const FORMS: [MarkerForm; 16] = [
     MarkerForm { prefix: "test/system-unwrap: allow", rule: TEST_MARKER, covers: "test/system-unwrap finding" },
     MarkerForm { prefix: "atomic/unflushed: allow", rule: TEST_MARKER, covers: "atomic/unflushed finding" },
     MarkerForm { prefix: "thread/spawn: allow", rule: TEST_MARKER, covers: "thread/spawn finding" },
+    MarkerForm { prefix: "root/unchecked: allow", rule: TEST_MARKER, covers: "root/unchecked finding" },
 ];
 /// The rule that each entry of [`FORMS`] exempts.
-const RULES: [&str; 16] = [
+const RULES: [&str; 17] = [
     TEMP_PATH_TEXT,
     COMMITTED_TEXT,
     THREAD_JOBS,
@@ -215,13 +227,15 @@ const RULES: [&str; 16] = [
     SYSTEM_UNWRAP,
     UNFLUSHED,
     THREAD_SPAWN,
+    ROOT_UNCHECKED,
 ];
 
 const USAGE: &str = "usage:
   craft-design-lint test-lint [--root <dir>] [--baseline <path> | --write-baseline <path> | --all]
       tests under <root>/crates that pass on one system or by luck of timing, or check nothing, atomic writes that
-      report a file in place as a failed save, threads whose start panics when the system can start no more, and font
-      store files used by path in a folder that is held open.
+      report a file in place as a failed save, threads whose start panics when the system can start no more, font
+      store files used by path in a folder that is held open, and commands that run as root and do not say in a
+      marker why they are safe.
       Fails when a file has more findings of a rule than its entry in the baseline (default
       <root>/design/test-lint.toml; none when that file is missing). --write-baseline records the current counts;
       --all lists every site and does not fail.";
@@ -407,7 +421,7 @@ struct FileScan {
     /// The `test/no-assertion` finding of each test that asserts nothing itself, with the names it uses.
     silent: Vec<(Finding, HashSet<String>)>,
     /// The markers of each of [`FORMS`].
-    markers: [Vec<Marker>; 16],
+    markers: [Vec<Marker>; 17],
     functions: Vec<FunctionLines>,
     /// The functions outside test code that hold a `thread/spawn` finding, for the markers of that rule.
     spawn_functions: Vec<FunctionLines>,
@@ -436,6 +450,9 @@ impl FileScan {
         // A file that a product module and a test both declare ships too.
         if file.ships && !is_kit(path) && src.contains("spawn") {
             outside_tests.extend(thread_spawn::check(tree, file.crate_root));
+        }
+        if file.ships && !is_kit(path) {
+            outside_tests.extend(root_command::check(src, tree, path));
         }
         let cx = Cx { path, converts };
         let mut walk = Walk {
@@ -1163,6 +1180,11 @@ fn cfg_names_a_system(attr: &Attribute) -> bool {
 /// `#[test]` and the attributes [`is_test_harness`] lists, and `#[trial]`, the test attribute of the UI test kit.
 fn is_test_fn(attrs: &[Attribute]) -> bool {
     attrs.iter().any(|a| is_test_harness(a) || a.path().segments.last().is_some_and(|s| s.ident == "trial"))
+}
+
+/// Whether the attributes make code test code or test support.
+fn for_tests(attrs: &[Attribute]) -> bool {
+    is_test_fn(attrs) || attrs.iter().any(is_test_support_attr)
 }
 
 /// Whether the attributes of an item or a function make it, and what is inside it, test code.

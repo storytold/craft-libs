@@ -386,39 +386,100 @@ exit "$code"
     assert!(!out.exists());
 }
 
+/// What installs a package format for all users.
+#[cfg(target_os = "linux")]
+enum SystemWide {
+    /// The system's package tool.
+    PackageTool,
+    /// `flatpak install --system`.
+    Bundle,
+    /// The unpacking into `/usr/local` on FreeBSD.
+    Tree,
+    /// No root command of this crate.
+    NoRootCommand,
+}
+
+/// A new package format that root installs belongs in one of the arms that
+/// [`every_system_wide_install_refuses_a_download_changed_during_the_password_prompt`] tests.
+#[cfg(target_os = "linux")]
+fn system_wide(kind: PackageKind) -> SystemWide {
+    match kind {
+        PackageKind::Deb | PackageKind::Rpm | PackageKind::ArchPkg => SystemWide::PackageTool,
+        PackageKind::Flatpak => SystemWide::Bundle,
+        PackageKind::TarGz => SystemWide::Tree,
+        PackageKind::Msi | PackageKind::PortableZip | PackageKind::Dmg | PackageKind::AppImage => SystemWide::NoRootCommand,
+    }
+}
+
+/// Writes the shell script `text` as the program `file`. `install` copies it there, because a file
+/// that another thread's child process still has open for writing can't be run.
+#[cfg(target_os = "linux")]
+fn program(file: &Path, text: &str) {
+    let script = file.with_extension("script");
+    std::fs::write(&script, format!("#!/bin/sh\n{text}\n")).unwrap();
+    assert!(std::process::Command::new("install").args(["-m", "755"]).args([script.as_path(), file]).status().unwrap().success());
+}
+
+/// Installs a download of `kind` with a stand-in for its package tool, and returns the result and
+/// what the tool installed. The download becomes `prompt` while the password prompt is open.
+#[cfg(target_os = "linux")]
+fn install_with_stand_in_tool(kind: PackageKind, prompt: Option<&str>) -> (Result<(), String>, Option<String>) {
+    let dir = tempfile::tempdir().unwrap();
+    let tools = dir.path().join("tools");
+    std::fs::create_dir(&tools).unwrap();
+    let copy = r#"for package; do :; done; cat "$package" > "${0%/*}/installed""#;
+    program(&tools.join(linux::install_command(kind).unwrap()[0]), copy);
+    let download = checked_download(dir.path().join("app.package"), "checked");
+    let run = |args: &[&std::ffi::OsStr]| {
+        if let Some(text) = prompt {
+            std::fs::write(&download.file, text).unwrap();
+        }
+        run_step(args)
+    };
+    let queue = crate::queue::Queue::new();
+    let flatpak = || std::process::Command::new("false");
+    let root = linux::Root { queue: &queue, run: &run, flatpak: &flatpak };
+    let programs = [tools.to_str().unwrap()];
+    let result = linux::install_package_with(&programs, &root, kind, &download, None, &Stop::default(), &mut |_| {});
+    (result, std::fs::read_to_string(tools.join("installed")).ok())
+}
+
 #[cfg(target_os = "linux")]
 #[trial]
-fn a_package_changed_while_the_password_prompt_is_open_is_not_installed() {
+fn every_system_wide_install_refuses_a_download_changed_during_the_password_prompt() {
+    let changed = root_outcome(Some(CHANGED));
     let dir = tempfile::tempdir().unwrap();
-    let (out, queue) = (dir.path().join("out"), crate::queue::Queue::new());
-    let file = dir.path().join("app.deb");
-    let flatpak = || std::process::Command::new("false");
-    let listing = listing(&out).map(|a| a.to_str().unwrap());
-    for prompt in [None, Some("changed")] {
-        let download = checked_download(file.clone(), "checked");
-        let run = |args: &[&std::ffi::OsStr]| {
-            if let Some(text) = prompt {
-                std::fs::write(&file, text).unwrap();
+    for kind in PackageKind::ALL {
+        match system_wide(kind) {
+            SystemWide::PackageTool => {
+                assert_eq!(install_with_stand_in_tool(kind, None), (Ok(()), Some("checked".into())), "{kind:?}");
+                assert_eq!(install_with_stand_in_tool(kind, Some("changed")), (changed.clone(), None), "{kind:?}");
             }
-            run_step(args)
-        };
-        let root = linux::Root { queue: &queue, run: &run, flatpak: &flatpak };
-        let _ = std::fs::remove_file(&out);
-        let result = linux::install_as_root(&root, &listing, &download, &Stop::default(), &mut |_| {});
-        assert_eq!(result, if prompt.is_some() { root_outcome(Some(CHANGED)) } else { Ok(()) });
-        assert_eq!(out.exists(), prompt.is_none());
-    }
-    // Every system package format goes through the same check.
-    let changed = Checked { sha256: "0".repeat(64), ..checked_download(file.clone(), "checked") };
-    let root = linux::Root { queue: &queue, run: &|args| run_step(args), flatpak: &flatpak };
-    for kind in [PackageKind::Deb, PackageKind::Rpm, PackageKind::ArchPkg] {
-        let program = linux::install_command(kind).unwrap()[0];
-        let expected = if find_in(&SYSTEM_BIN_DIRS, program.as_ref()).is_some() {
-            root_outcome(Some(CHANGED))
-        } else {
-            Err(format!("{program} isn't installed"))
-        };
-        assert_eq!(linux::install_package_via(&root, kind, &changed, None, &Stop::default(), &mut |_| {}), expected);
+            SystemWide::Bundle => {
+                let bundle = checked_download(dir.path().join("app.flatpak"), "checked");
+                let pkexec = dir.path().join("pkexec");
+                program(&pkexec, r#"printf changed > "${0%/*}/app.flatpak"; exec "$@""#);
+                let queue = crate::queue::Queue::new();
+                let root = linux::Root { queue: &queue, run: &|_| Ok(()), flatpak: &|| std::process::Command::new("false") };
+                let find_pkexec = || Ok(Some(pkexec.clone()));
+                let result = linux::install_flatpak_bundle_via(&root, &bundle, None, Some(&find_pkexec), &Stop::default(), &mut |_| {});
+                assert_eq!(result, changed, "{kind:?}");
+            }
+            SystemWide::Tree => {
+                let (file, other) = (dir.path().join("photocraft.tar.gz"), dir.path().join("other.tar.gz"));
+                tarball(&file, &["bin/photocraft"]);
+                tarball(&other, &["bin/photocraft", "bin/other"]);
+                let prefix = dir.path().join("local");
+                let download = checked(file);
+                let run = |args: &[&std::ffi::OsStr]| {
+                    std::fs::rename(&other, &download.file).unwrap();
+                    run_step(args)
+                };
+                assert_eq!(root_step::install_tree(&crate::suite::PHOTOCRAFT, &prefix, &download, &run), changed, "{kind:?}");
+                assert!(!prefix.exists(), "{kind:?}");
+            }
+            SystemWide::NoRootCommand => assert!(linux::install_command(kind).is_none(), "{kind:?}"),
+        }
     }
 }
 

@@ -9,8 +9,9 @@
 use std::path::{Path, PathBuf};
 
 use craft_design_lint::{
-    COMMITTED_TEXT, CONTROL_CLICK, HELD_FOLDER, NAME_COUNT, NO_ASSERTION, RANDOM_SEED, SAVE_KEY, SLEEP, SYSTEM_UNWRAP, TEMP_PATH_TEXT,
-    TEST_LINT_BASELINE, TEST_MARKER, THREAD_JOBS, THREAD_SPAWN, UNFLUSHED, VISIBLE_CENTER, WHEEL_FOCUS, WINDOW_OS, analyze_tests, check_tests,
+    COMMITTED_TEXT, CONTROL_CLICK, HELD_FOLDER, NAME_COUNT, NO_ASSERTION, RANDOM_SEED, ROOT_UNCHECKED, SAVE_KEY, SLEEP, SYSTEM_UNWRAP,
+    TEMP_PATH_TEXT, TEST_LINT_BASELINE, TEST_MARKER, THREAD_JOBS, THREAD_SPAWN, UNFLUSHED, VISIBLE_CENTER, WHEEL_FOCUS, WINDOW_OS, analyze_tests,
+    check_tests,
 };
 
 /// Each rule, its fixture's name, and the lines it reports in the reject fixture.
@@ -402,6 +403,34 @@ fn an_atomic_write_whose_flush_is_not_considered_is_checked() {
     assert_eq!(found("accept", "crates/x/src/lib.rs"), []);
     assert_eq!(found("reject", "crates/atomic/src/lib.rs"), []);
     assert_eq!(hits(&fixture("reject", "unflushed.rs"), &[]), []);
+}
+
+const UPDATER: &str = "crates/update/src/install/linux.rs";
+
+#[test]
+fn a_root_command_needs_a_marker() {
+    let expected = [5, 8, 12, 13, 17, 21, 25, 26, 27, 32, 37, 38].map(|line| (ROOT_UNCHECKED, line));
+    let rejected = fixture("reject", "root-command.rs");
+    assert_eq!(hits_at(UPDATER, &rejected), expected);
+    // Another crate can have a field `run` that starts something else.
+    let elsewhere: Vec<_> = expected.into_iter().filter(|(_, line)| !(25..=27).contains(line)).collect();
+    assert_eq!(hits_at("crates/x/src/lib.rs", &rejected), elsewhere);
+    assert_eq!(hits_at(UPDATER, &fixture("accept", "root-command.rs")), []);
+    assert_eq!(hits(&rejected, &[]), []);
+    let unused = "// root/unchecked: allow(it takes no file)\nfn f() {}\n";
+    assert_eq!(hits_at(UPDATER, unused), [(TEST_MARKER, 1)]);
+}
+
+/// The two functions that find and start `pkexec` are the ones the rule sends other code to.
+#[test]
+fn only_the_updaters_installer_may_start_pkexec() {
+    let src =
+        "fn pkexec() -> Option<PathBuf> {\n    find(\"pkexec\")\n}\nfn run_as_root(args: &[&OsStr]) {\n    start(pkexec().unwrap(), args);\n}\n";
+    assert_eq!(hits_at("crates/update/src/install.rs", src), []);
+    for path in [UPDATER, "crates/x/src/install.rs"] {
+        assert_eq!(hits_at(path, src), [(ROOT_UNCHECKED, 2), (ROOT_UNCHECKED, 5)], "{path}");
+    }
+    assert_eq!(hits_at("crates/update/src/install.rs", &format!("{src}fn f() {{\n    run_as_root(&[]);\n}}\n")), [(ROOT_UNCHECKED, 8)]);
 }
 
 /// The rule reads code outside tests, except build scripts and examples.
