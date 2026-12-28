@@ -378,6 +378,11 @@ fn unmeasured_room(
     memory: &mut LayerMemory,
 ) -> egui::Vec2 {
     if placed.anchor != request.anchor {
+        // It is laid out in the room there now, which is larger than the offered one once the rect takes less.
+        memory.off_avoided = memory.off_avoided.and_then(|offer| match offer.least {
+            Some(_) => Some(offer),
+            None => off_avoided().map(|room| OffAvoided { room, ..offer }),
+        });
         // A body that fits here keeps the room it takes.
         return rounded_along(placed.side, room).max(request.size.min(room));
     }
@@ -390,7 +395,10 @@ fn unmeasured_room(
         return room;
     };
     let holds = |length: f32| length <= along(placed.side, off) + ROUNDED;
+    let same = |offered: egui::Vec2| (offered - off).abs().max_elem() <= TOUCHING;
     let offered = match memory.off_avoided {
+        // The body was laid out in a room of another size: what it takes in this one is not known yet.
+        Some(OffAvoided { least: None, room: before, .. }) if !same(before) => None,
         // The body was laid out in the offered room last pass, so what it takes now is its least.
         Some(OffAvoided { least: None, .. }) if covers && !holds(taken) => Some(taken),
         Some(OffAvoided { least: None, .. }) => return off,
@@ -399,7 +407,7 @@ fn unmeasured_room(
         _ if taken < along(placed.side, room) - ROUNDED || !covers => return room,
         _ => None,
     };
-    memory.off_avoided = Some(OffAvoided { anchor: request.anchor, least: offered });
+    memory.off_avoided = Some(OffAvoided { anchor: request.anchor, room: off, least: offered });
     repaint::request_next_frame(ctx, pass::current_viewport(ctx));
     if offered.is_some() { room } else { off }
 }

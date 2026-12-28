@@ -84,6 +84,9 @@ pub(super) struct LayerMemory {
 pub(super) struct OffAvoided {
     /// The anchor the offer is for.
     pub(super) anchor: Rect,
+    /// The room off the rect that the body was last laid out in. A length it took there says nothing about a room of
+    /// another size.
+    pub(super) room: Vec2,
     /// The length the body took in that room, along the side of its anchor, when it was more than the room and still covers
     /// the rect: it has its whole room back until the room off the rect holds this length.
     pub(super) least: Option<f32>,
