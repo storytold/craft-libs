@@ -328,10 +328,12 @@ fn field(
     // (which takes focus from the field first) leaves the rows where they were until the release.
     let filter_id = id.with("filter");
     let popup_id = id.with("popup");
+    let row_focus_id = id.with("row-focus");
+    let row_focus_prev = ui.data(|d| d.get_temp::<bool>(row_focus_id)).unwrap_or(false);
     let mut open = ui.is_enabled() && ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
     // A pending edit outlives the focus change: egui moves focus at the start of the next pass, so
     // the frame that sees `lost_focus()` is no longer the one that was editing.
-    let edited = ui.data(|d| d.get_temp::<bool>(edited_id)).unwrap_or(false);
+    let mut edited = ui.data(|d| d.get_temp::<bool>(edited_id)).unwrap_or(false);
     let mut buf = if edited { ui.data(|d| d.get_temp::<String>(buf_id)).unwrap_or_else(|| shown.to_string()) } else { shown.to_string() };
 
     let chevron = Rect::from_min_max(pos2(rect.right() - CHEVRON_W, rect.top()), rect.max);
@@ -340,6 +342,14 @@ fn field(
     // control inside one asks the scroll area to reveal it when keyboard focus arrives.
     let text_reachable = crate::ribbon::control_reachable(ui, text_rect);
     let chevron_reachable = crate::ribbon::control_reachable(ui, chevron);
+    if !text_reachable && !ui.is_sizing_pass() {
+        // Clipping disabled the field: abandon what was being typed rather than letting the
+        // focus loss commit unconfirmed text on the frame the field disappears.
+        clear_pending(ui, buf_id, edited_id);
+        edited = false;
+        buf = shown.to_string();
+        open = false;
+    }
     // The fill goes under the text edit; the border is drawn over it below, once its state is known.
     ui.painter().rect_filled(rect, CornerRadius::same(style.radius), style.fill);
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(text_rect).layout(egui::Layout::left_to_right(Align::Center)));
@@ -442,6 +452,7 @@ fn field(
         });
     }
 
+    let mut row_focused_now = false;
     if open {
         // While typing, the list narrows to what matches; opened from the chevron it shows all.
         let filter = ui.data(|d| d.get_temp::<String>(filter_id)).filter(|f| f != shown).unwrap_or_default().to_lowercase();
@@ -455,7 +466,9 @@ fn field(
                     for (index, value) in list.iter().enumerate().filter(|(_, t)| filter.is_empty() || t.to_lowercase().contains(&filter)) {
                         let font = preview.and_then(|p| p(value)).unwrap_or(FontId::proportional(style.font));
                         let rt = egui::RichText::new(value).font(font);
-                        if ui.add(egui::Button::selectable(selected(index, value), rt).min_size(vec2(ui.available_width(), 0.0))).clicked() {
+                        let row = ui.add(egui::Button::selectable(selected(index, value), rt).min_size(vec2(ui.available_width(), 0.0)));
+                        row_focused_now |= row.has_focus();
+                        if row.clicked() {
                             committed = Some((value.clone(), Some(index)));
                         }
                     }
@@ -465,7 +478,9 @@ fn field(
         let clicked_outside = ui.input(|i| i.pointer.any_pressed())
             && ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| !area.response.rect.contains(p) && !rect.contains(p));
         let deferred = ui.data(|d| d.get_temp::<bool>(lost_id)).unwrap_or(false);
-        let owns_escape = escape && (edit.has_focus() || chev.has_focus() || edit.lost_focus() || chev.lost_focus());
+        // egui clears focus on Escape, so a row that held focus last frame is also an opener.
+        let row_focused = row_focused_now || (row_focus_prev && escape && ui.memory(|m| m.focused().is_none()));
+        let owns_escape = escape && (edit.has_focus() || chev.has_focus() || edit.lost_focus() || chev.lost_focus() || row_focused);
         if committed.is_some() || clicked_outside || escape {
             if owns_escape {
                 ui.input_mut(|i| {
@@ -493,6 +508,11 @@ fn field(
     }
     if !open {
         ui.data_mut(|d| d.remove::<String>(filter_id));
+    }
+    if open {
+        ui.data_mut(|d| d.insert_temp(row_focus_id, row_focused_now));
+    } else {
+        ui.data_mut(|d| d.remove::<bool>(row_focus_id));
     }
     ui.data_mut(|d| d.insert_temp(open_id, open));
     committed

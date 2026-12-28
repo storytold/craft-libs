@@ -156,7 +156,8 @@ impl<'a> ZoomBar<'a> {
             // slider so Tab follows that same order. The click is already known from this pass's
             // interaction snapshot, so the slider still draws the final value this frame.
             let (plus_id, plus_rect) = ui.allocate_space(vec2(BUTTON, BUTTON));
-            let plus_clicked = ui.ctx().read_response(plus_id).is_some_and(|r| r.clicked());
+            let plus_enabled = ui.is_enabled() && ui.clip_rect().intersect(plus_rect).is_positive();
+            let plus_clicked = plus_enabled && ui.ctx().read_response(plus_id).is_some_and(|r| r.clicked());
             if plus_clicked
                 && let Some(up_to) = up_to
                 && up_to != *percent

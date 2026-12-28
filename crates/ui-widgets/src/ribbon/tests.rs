@@ -650,6 +650,92 @@ fn a_horizontally_clipped_control_in_a_vertical_scroll_area_is_inert() {
     assert!(!clicked, "Enter cannot activate the unreachable control");
 }
 
+/// A zero-width or zero-height clip crossing a control makes it inert.
+#[test]
+fn an_empty_clip_makes_ribbon_controls_inert() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let style = RibbonStyle::from_visuals(&egui::Visuals::light());
+    let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(100.0, 100.0));
+    let run = |clip: Rect| -> (egui::FullOutput, bool) {
+        let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+        let mut clicked = false;
+        let mut full = ctx.run_ui(input, |ui| {
+            ui.set_clip_rect(clip);
+            clicked = toggle(ui, &style, false, "Bold", |_, _, _| {}).clicked();
+        });
+        full.textures_delta.clear();
+        (full, clicked)
+    };
+    for clip in [Rect::from_min_size(egui::pos2(0.0, 12.0), vec2(100.0, 0.0)), Rect::from_min_size(egui::pos2(12.0, 0.0), vec2(0.0, 100.0))] {
+        let (full, clicked) = run(clip);
+        let update = full.platform_output.accesskit_update.as_ref().expect("accesskit is on");
+        let node = update.nodes.iter().map(|(_, n)| n).find(|n| n.label() == Some("Bold")).expect("the toggle node");
+        assert!(node.is_disabled(), "an empty clip makes the control inert: {clip:?}");
+        assert!(!clicked, "an empty clip cannot be clicked");
+    }
+    let (full, _) = run(screen);
+    let update = full.platform_output.accesskit_update.as_ref().expect("accesskit is on");
+    let node = update.nodes.iter().map(|(_, n)| n).find(|n| n.label() == Some("Bold")).expect("the toggle node");
+    assert!(!node.is_disabled(), "a positive-area clip keeps the control reachable");
+}
+
+/// A caller-owned full-size horizontal scroll area still reveals controls scrolled out along
+/// its enabled axis.
+#[test]
+fn a_full_size_horizontal_scroll_area_keeps_scrolled_out_controls_reachable() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let style = RibbonStyle::from_visuals(&egui::Visuals::light());
+    let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(100.0, 100.0));
+    let frame = || -> egui::FullOutput {
+        let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+        let mut full = ctx.run_ui(input, |ui| {
+            egui::ScrollArea::horizontal().show(ui, |ui| {
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
+                    ui.add_space(200.0);
+                    toggle(ui, &style, false, "Italic", |_, _, _| {});
+                });
+            });
+        });
+        full.textures_delta.clear();
+        full
+    };
+    let _ = frame();
+    let full = frame();
+    let update = full.platform_output.accesskit_update.as_ref().expect("accesskit is on");
+    let node = update.nodes.iter().map(|(_, n)| n).find(|n| n.label() == Some("Italic")).expect("the toggle node");
+    assert!(!node.is_disabled(), "a full-size horizontal scroll area keeps its scrolled-out control reachable");
+}
+
+/// A caller-owned full-height vertical scroll area still reveals controls scrolled out along
+/// its enabled axis.
+#[test]
+fn a_full_height_vertical_scroll_area_keeps_scrolled_out_controls_reachable() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let style = RibbonStyle::from_visuals(&egui::Visuals::light());
+    let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(100.0, 100.0));
+    let frame = || -> egui::FullOutput {
+        let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+        let mut full = ctx.run_ui(input, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.add_space(200.0);
+                    toggle(ui, &style, false, "Italic", |_, _, _| {});
+                });
+            });
+        });
+        full.textures_delta.clear();
+        full
+    };
+    let _ = frame();
+    let full = frame();
+    let update = full.platform_output.accesskit_update.as_ref().expect("accesskit is on");
+    let node = update.nodes.iter().map(|(_, n)| n).find(|n| n.label() == Some("Italic")).expect("the toggle node");
+    assert!(!node.is_disabled(), "a full-height vertical scroll area keeps its scrolled-out control reachable");
+}
+
 /// Disabling the ribbon disables the contents of an already-open folded popup.
 #[test]
 fn disabling_the_ribbon_disables_an_open_folded_popup() {

@@ -806,3 +806,123 @@ fn a_scrolled_out_font_box_control_scrolls_into_view_on_focus() {
     let visible = viewport.intersect(control).width() >= control.width() - 0.5;
     assert!(visible, "focusing the scrolled-out control scrolls it into view: {control:?} vs {viewport:?}");
 }
+
+/// Clipping a field while its text is being edited discards the pending edit instead of
+/// committing it when the focus is lost.
+#[test]
+fn clipping_a_field_while_editing_discards_its_pending_text() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let style = FontBoxStyle::from_visuals(&egui::Visuals::light());
+    let labels =
+        FontBoxLabels { font: "Font", size: "Font Size", grow: "Increase Font Size", shrink: "Decrease Font Size", clear: "Clear Formatting" };
+    let families = vec!["Inter".to_string(), "Georgia".to_string()];
+    let (mut family, mut size) = ("Inter".to_string(), Some(11.0));
+    let clip_away = Rect::from_min_size(pos2(600.0, 600.0), vec2(10.0, 10.0));
+    let mut frame = |events: Vec<egui::Event>, clip: Option<Rect>| -> (FontBoxResponse, egui::FullOutput, Option<f32>) {
+        let input =
+            egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(500.0, 400.0))), events, ..Default::default() };
+        let mut out = FontBoxResponse::default();
+        let mut full = ctx.run_ui(input, |ui| {
+            if let Some(clip) = clip {
+                ui.set_clip_rect(clip);
+            }
+            out = FontBox::new(&mut family, &mut size, &families, &style, labels).show(ui);
+        });
+        full.textures_delta.clear();
+        (out, full, size)
+    };
+    let (_, full, _) = frame(vec![], None);
+    let chevron = centre(&full, "Font Size");
+    let field = egui::pos2(chevron.x - 20.0, chevron.y);
+    frame(vec![egui::Event::PointerMoved(field), click(field, true)], None);
+    frame(vec![click(field, false)], None);
+    frame(vec![egui::Event::Text("4".into())], None);
+    let (r, _, size_after) = frame(vec![], Some(clip_away));
+    assert!(!r.size_changed, "clipping the edited field does not commit its pending text");
+    assert_eq!(size_after, Some(11.0), "the model keeps its value");
+    let (r, _, size_after) = frame(vec![], Some(clip_away));
+    assert!(!r.size_changed, "the aborted edit never commits while clipped");
+    assert_eq!(size_after, Some(11.0), "the model still keeps its value");
+    let (r, _, size_after) = frame(vec![], None);
+    assert!(!r.size_changed, "the pending text was discarded, not restored when visible again");
+    assert_eq!(size_after, Some(11.0), "the model still keeps its value");
+    let tab = egui::Event::Key { key: Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+    let (r, _, size_after) = frame(vec![tab], None);
+    assert!(!r.size_changed, "leaving the restored field commits nothing");
+    assert_eq!(size_after, Some(11.0), "the model still keeps its value");
+}
+
+/// Escape from a focused list row closes the list, consumes Escape and returns focus to the
+/// chevron opener.
+#[test]
+fn escape_from_a_focused_list_row_returns_focus_to_the_opener() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let style = FontBoxStyle::from_visuals(&egui::Visuals::light());
+    let families = vec!["Inter".to_string(), "Georgia".to_string()];
+    let labels =
+        FontBoxLabels { font: "Font", size: "Font Size", grow: "Increase Font Size", shrink: "Decrease Font Size", clear: "Clear Formatting" };
+    let (mut family, mut size) = ("Inter".to_string(), Some(11.0));
+    let mut frame = |events: Vec<egui::Event>| {
+        let input =
+            egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(500.0, 400.0))), events, ..Default::default() };
+        let mut out = FontBoxResponse::default();
+        let mut full = ctx.run_ui(input, |ui| out = FontBox::new(&mut family, &mut size, &families, &style, labels).show(ui));
+        full.textures_delta.clear();
+        (out, full)
+    };
+    let listed = |full: &egui::FullOutput, label: &str| {
+        full.platform_output.accesskit_update.as_ref().is_some_and(|u| u.nodes.iter().any(|(_, n)| n.label() == Some(label)))
+    };
+    let focus_label = |full: &egui::FullOutput| -> Option<String> {
+        let focused = ctx.memory(|m| m.focused())?;
+        let update = full.platform_output.accesskit_update.as_ref()?;
+        update.nodes.iter().find(|(id, _)| *id == focused.accesskit_id()).and_then(|(_, n)| n.label().map(str::to_string))
+    };
+    let (_, full) = frame(vec![]);
+    let chevron_node = full
+        .platform_output
+        .accesskit_update
+        .as_ref()
+        .and_then(|u| u.nodes.iter().find(|(_, n)| n.label() == Some("Font Size") && n.role() == egui::accesskit::Role::ComboBox).map(|(id, _)| *id))
+        .expect("the size chevron is a node");
+    let tab = egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+    let mut opener = None;
+    for _ in 0..8 {
+        frame(vec![tab.clone()]);
+        frame(vec![]);
+        if let Some(id) = ctx.memory(|m| m.focused())
+            && id.accesskit_id() == chevron_node
+        {
+            opener = Some(id);
+            break;
+        }
+    }
+    let opener = opener.expect("Tab reaches the size chevron");
+    let enter = egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+    frame(vec![enter]);
+    let (_, full) = frame(vec![]);
+    assert!(listed(&full, "10.5"), "the size list is open with its presets");
+    let is_row = |label: &str| matches!(label, "8" | "9" | "10" | "10.5" | "11" | "12");
+    let mut row_focused = false;
+    for _ in 0..6 {
+        frame(vec![tab.clone()]);
+        let (_, full) = frame(vec![]);
+        if focus_label(&full).is_some_and(|label| is_row(&label)) {
+            row_focused = true;
+            break;
+        }
+    }
+    assert!(row_focused, "Tab moves focus to a list row");
+    for _ in 0..3 {
+        let (_, full) = frame(vec![]);
+        assert!(focus_label(&full).is_some_and(|label| is_row(&label)), "the row keeps focus across frames");
+    }
+    let esc = egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+    let (r, _) = frame(vec![esc]);
+    assert!(!r.family_changed && !r.size_changed, "Escape commits nothing");
+    let (_, full) = frame(vec![]);
+    assert_eq!(ctx.memory(|m| m.focused()), Some(opener), "focus returns to the chevron that opened the list");
+    assert!(!listed(&full, "10.5"), "the size list is closed");
+}

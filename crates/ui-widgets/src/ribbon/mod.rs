@@ -487,6 +487,9 @@ fn focus_ring(painter: &egui::Painter, style: &RibbonStyle, response: &Response,
 /// an axis an enclosing scroll area can actually scroll.
 pub(crate) fn control_reachable(ui: &Ui, rect: Rect) -> bool {
     let clip = ui.clip_rect();
+    if !clip.is_positive() {
+        return false;
+    }
     if clip.intersect(rect).is_positive() {
         return true;
     }
@@ -505,6 +508,14 @@ fn axis_scrolls(ui: &Ui, axis: usize) -> bool {
         }
         if let Some(axes) = ui.data(|d| d.get_temp::<[bool; 2]>(node.unique_id.with("scroll-axes"))) {
             return axes[axis];
+        }
+        // A caller-owned `ScrollArea` registers a scrollbar widget (`area.with(axis)`) only on
+        // an enabled axis. Its default id comes from the parent scope and `scroll_area`.
+        if let Some(parent) = &node.parent {
+            let area = parent.scope_id.with(egui::IdSalt::new("scroll_area"));
+            if ui.ctx().read_response(area.with(axis)).is_some() {
+                return true;
+            }
         }
         let parent_size = node.parent.as_ref().map_or(node.max_rect.size()[axis], |parent| parent.max_rect.size()[axis]);
         ui.clip_rect().size()[axis] + 0.5 < parent_size

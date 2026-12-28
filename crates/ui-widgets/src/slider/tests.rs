@@ -656,7 +656,7 @@ fn another_buttons_release_does_not_complete_the_field_drag() {
     assert!(after_move > before_other, "movement after the other release keeps updating the field: {before_other} -> {after_move}");
     let (_, commits_after_drag, committed_after_drag) = frame(vec![pointer(pos2(p.x + 40.0, p.y), false)]);
     assert_eq!(commits_after_drag, 1, "releasing the initiating button completes the drag once");
-    assert_ne!(committed_after_drag, 100.0, "the release applies the dragged value: {committed_after_drag}");
+    assert_eq!(committed_after_drag, after_move, "the release applies the value shown before release");
 }
 
 /// A drag initiated by the secondary button keeps that initiating button while primary is
@@ -1621,4 +1621,50 @@ fn zoom_bar_tab_order_matches_visual_order() {
         seen.push(node.label().unwrap_or_default().to_string());
     }
     assert_eq!(seen, ["Zoom Out", "Zoom", "Zoom In", "Zoom level"], "Tab follows the visual order");
+}
+
+/// A click reported for a previous enabled registration of `+` is ignored while the bar is
+/// disabled or clipped, and still works while it is enabled and visible.
+#[test]
+fn the_plus_button_ignores_a_stale_click_when_disabled_or_clipped() {
+    let ctx = Context::default();
+    ctx.enable_accesskit();
+    let style = ZoomBarStyle {
+        slider: SliderStyle::from_visuals(&egui::Visuals::light()),
+        icon: Color32::GRAY,
+        hover: Color32::LIGHT_GRAY,
+        text: Color32::GRAY,
+        font: 12.0,
+    };
+    let labels = ZoomBarLabels { zoom: "Zoom", zoom_in: "Zoom In", zoom_out: "Zoom Out" };
+    let mut p = 100.0;
+    let screen = Rect::from_min_size(Pos2::ZERO, vec2(600.0, 100.0));
+    let away = Rect::from_min_size(pos2(700.0, 0.0), vec2(50.0, 100.0));
+    let mut frame = |events: Vec<Event>, enabled: bool, clip: Rect| -> (FullOutput, f64) {
+        let input = RawInput { screen_rect: Some(screen), events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| {
+            ui.set_clip_rect(clip);
+            ui.add_enabled_ui(enabled, |ui| {
+                ZoomBar::new(&mut p, 10.0..=400.0, labels, &style).show(ui);
+            });
+        });
+        out.textures_delta.clear();
+        (out, p)
+    };
+    let (full, _) = frame(vec![], true, screen);
+    let update = full.platform_output.accesskit_update.as_ref().expect("accesskit is on");
+    let zoom_in = update.nodes.iter().find(|(_, n)| n.label() == Some("Zoom In")).map(|(id, _)| *id).expect("the zoom-in button");
+    let click = Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+        action: egui::accesskit::Action::Click,
+        target_node: zoom_in,
+        target_tree: egui::accesskit::TreeId::ROOT,
+        data: None,
+    });
+    let (_, p_disabled) = frame(vec![click.clone()], false, screen);
+    assert_eq!(p_disabled, 100.0, "a disabled Zoom In does not step the percentage");
+    let (_, p_clipped) = frame(vec![click.clone()], true, away);
+    assert_eq!(p_clipped, 100.0, "a fully clipped Zoom In does not step the percentage");
+    let (_, _) = frame(vec![], true, screen);
+    let (_, p_enabled) = frame(vec![click], true, screen);
+    assert_ne!(p_enabled, 100.0, "a visible enabled Zoom In still steps the percentage");
 }
