@@ -4,6 +4,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-design-lint: `server/waiting-places` and `test/wheel-focus` follow more code
+
+- `server/waiting-places` reports a loop that serves a connection after its place is gone in more cases: a `break` out
+  of a labeled block ended the code with the place, or that code gives the connection away only on one branch, on one arm,
+  in the body of a `while` or a `for`, or behind a further condition.
+- A `break` in the expression that an inner `for` loops over now leaves the accepting loop, so such a loop with a place is
+  no longer reported.
+- `test/wheel-focus` takes the control that a place function of the file finds, not the label that it gets. A wheel over
+  the focused field is no longer reported there, and a wheel over a field that the function names itself now is.
+- A label given to another function as `label.trim()`, `&label[..1]` or `format!("{}", label)` in the offset of a click
+  counts as a read, and `find` on the text of a control looks for no control. A function that gives its fixture to a local
+  of the same name still leaves its field focused.
+
 ### craft-testkit: `bin_path!` does not return another binary's file, and `wait_until` counts its limit from the call
 
 - When a package has both `cli-tool` and `cli_tool` and only `NEXTEST_BIN_EXE_cli_tool` is set, `bin_path!("cli-tool")`
@@ -109,11 +122,25 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `open_with_same_credentials` uses the limits the document was opened with. `reopen_after_save` raises them to allow
   for the rows and sections a save adds, and the returned document keeps the raised limits.
 - A file with more cross-reference sections than the limit (10,000 by default) is read from its object headers. Before,
-  the older sections were left out, and objects that only they located read as null.
+  the older sections were left out, and objects that only they located read as null. The next save of such a file writes
+  it whole instead of appending to it, so the signatures in a signed file do not hold after the save.
+- New `cos::Document::rebuilt_at_limit`: the file was read from its object headers because its cross-reference data goes
+  past the limit of sections or rows. An app can then open it again with higher limits. If the rest of that data is not
+  damaged, saves append to the file again. `reconstructed` tells of every file that is read from its object headers,
+  also one that was opened again: check it before you save a signed file, and warn when it is true.
 - A hybrid file whose cross-reference stream takes it past the row limit is read from its object headers as well,
   instead of without the objects of that stream.
 - An encrypted file that is read from its object headers keeps the objects in its object streams. Before, they were
   looked for without the key, and read as null.
+
+### craft-pdf: a damaged encrypted PDF opens when its catalog is in an object stream
+
+- A file that is read from its object headers and whose catalog is in an encrypted object stream now opens with its
+  password, and asks for one when none is given. Before, it failed with "no document catalog found".
+- A damaged encrypted file whose trailer names a missing catalog keeps its encryption: it asks for the password, and a
+  save stays encrypted. Before, it opened without a password and its text was unreadable.
+- When a catalog in an encrypted object stream belongs to a trailer whose `/Encrypt` is missing, is no dictionary or
+  is another one, the document keeps the `/Encrypt` and `/ID` of the key that decoded the catalog.
 
 ### craft-font-manager: the Glyphs panel's font and style lists fill the panel
 
@@ -126,6 +153,22 @@ All crates share the workspace version. See [the versioning policy](docs/version
   dialog's buttons. When the dialog's body is narrower than 3.75 medium fields (by default 720 points, 900 in the
   comfortable density), the settings now go below the panes and the body scrolls as one. In a wider dialog they stay
   beside the panes.
+
+### craft-ui-contract: a web screen reader hears places in a set, orientation and sort order
+
+- In the web build, an item of a list, a menu, a tab list or a radio group says its place in its set, and how many
+  items the set has when that is known. A slider, a separator, a toolbar and the containers of such items say their
+  orientation, and the header of the sorted column says how it is sorted. The levels of headings and tree rows are not
+  written yet.
+- A read-only component no longer offers a Click on its own node when it would refuse it, as it already did with Expand
+  and Collapse. A row of a collection, a component with text and one with parts that take the focus keep it. Focus is
+  offered as before.
+
+### craft-theme-editor: a restore says when it cannot read the drafts
+
+- `Drafts::restore` leaves a note for `Drafts::take_note` when the browser's storage cannot be listed, or when the
+  record of a draft cannot be read. Before, those drafts were left out without a word. They stay for a later restore.
+  A record that another window removed in the meantime is no failure and leaves no note.
 
 ### craft-ui-contract: page keys pass through a scrolling body whose content fits
 
@@ -194,6 +237,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `max_layer_name_chars` now has a warning, and so does one with an embedded document that a limit kept from being read
   as editable content. Text that a character limit cuts no longer has a second warning about invalid attribute ranges.
 - **Breaking:** code that names every field of `Limits` adds `..Limits::default()`.
+
+### craft-font-store: a WOFF2 font just under 128 MiB opens when its glyph offsets are short
+
+- `decode_woff2` opens a font whose rebuilt form is at most 128 MiB also when its glyph data has short offsets and is
+  larger than 128 KiB with each glyph at a four-byte boundary. Such a font is rebuilt with long offsets first, and was
+  refused when those took it past 128 MiB. The limit itself stays the same.
 
 ### craft-font-store, craft-metadata: Brotli's large-window extension is refused
 
@@ -264,7 +313,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the places for new connections with silent ones and checks that a client with the token is still served.
 - `test-lint` has the new rule `server/waiting-places`. Outside test code it reports a `for` loop over
   `listener.incoming()` that gives its connections no place of `craft_control_protocol::connections::Connections`.
-  A `// server/waiting-places: allow(<reason>)` marker exempts a loop.
+  A `// server/waiting-places: allow(<reason>)` marker exempts a loop. A place without a name, as in
+  `Ok(_) => log(&stream)`, does not count when the connection is served after that code.
 
 ### craft-ui-contract: keys sent to a dimmed or read-only field no longer hide its tooltip
 
@@ -958,6 +1008,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The scan-line and tile writers compress large blocks on the workers that did start, or on the calling thread when none
   did, when the system can't start another thread. The write failed with a "block writer panicked" error, and a program
   built with `panic = "abort"` ended.
+
+### craft-plotter: a nearly level line at a band edge is cut where it lies
+
+- `clip_band` took a line for level when half its height rounded to zero, which happens for a height next to the smallest
+  number above zero. It then left out a line that rises from a band's lower edge, or kept one that only touches a band
+  without height. A line is now level only when both its ends have the same y, and the points where such a line crosses
+  a band edge are measured without that rounding. Other lines are cut as before.
 
 ### craft-plotter: a long HP-GL path is written as several short instructions
 
@@ -2842,6 +2899,19 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   and that goes on to the app. `Fired::place` does not tell a hold from a tap: either binding can fire with or
   without a place.
 
+### winit: X11 window levels stay after a window is shown, and the pin's other fixes
+
+- Repinned winit at `b760984a9ed185e0ad3458b5f958f03a05a4cc61`, `craft::egui_fork::WINIT_REV`; egui stays. Apps that
+  patch winit set `rev` to this revision.
+- On X11, a window created hidden, or hidden and shown again, gets its window level when it is shown, so an
+  always-on-top window stays above the ordinary windows (storytold/winit#81).
+- Wayland and X11 gain an API to start a drag out of a window (storytold/winit#78).
+- On Windows, deleting the last character of an input method composition ends the composition (storytold/winit#41).
+- On macOS, Apple Korean key text that was dropped is committed (storytold/winit#87).
+- On macOS, the Space key types the character the keyboard layout gives, such as the zero-width non-joiner of
+  Shift+Space on the Persian layout (storytold/winit#82).
+- The pin also brings fixes for the Clippy lints of Rust 1.101 (storytold/winit#83).
+
 ### craft-suite-account: each service keeps its own account in use
 
 - `Store::shared_for_service`, `Store::sign_in_for_service` and `Store::set_active_for_service` work with the account of
@@ -3225,6 +3295,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - Files also go back without replacing anything on volumes that have no hard links, where the system has a rename that
   never replaces: on Windows, and on most file systems on Linux, Android and Apple systems. Elsewhere such a file stays
   in the folder that the error names.
+
+### craft-font-store: a removed Language pack's files stay until the removal is on the disk
+
+- When the record of a removal was saved but could not be flushed to the disk, the next operation on the store deleted
+  the pack's files all the same. After a power loss the earlier record could then list a pack without files. The files
+  are now deleted only after the record is flushed.
 
 ### craft-font-store: a Language pack can be removed from a store on a Windows network share
 
