@@ -340,22 +340,36 @@ fn get_with_scripts(locale: PackLocale) -> (Arc<AffixDict>, Option<PathBuf>, Arc
 fn load(locale: PackLocale) -> (Arc<AffixDict>, Option<PathBuf>, u64) {
     let names = names_with_aliases(locale);
     let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    load_candidates(locale, &names, crate::hunspell::candidates(&refs), crate::data::PACKS)
+}
+
+fn load_candidates(
+    locale: PackLocale,
+    names: &[String],
+    candidates: Vec<(PathBuf, PathBuf)>,
+    embedded: &[crate::packs::EmbeddedPack],
+) -> (Arc<AffixDict>, Option<PathBuf>, u64) {
     let key = names.first().map_or("", String::as_str);
-    let mut candidates = crate::hunspell::candidates(&refs).into_iter();
+    let mut candidates = candidates.into_iter();
     let Some((aff, dic)) = candidates.next() else {
-        return embedded_dictionary(crate::data::PACKS, &names, key).unwrap_or_else(|| (Arc::default(), None, 0));
+        return embedded_dictionary(embedded, names, key).unwrap_or_else(|| (Arc::default(), None, 0));
     };
-    let (aff, dic, dict) = match crate::hunspell::load(&aff, &dic) {
+    let primary = locale.primary();
+    let first_legacy = is_legacy_dictionary(&dic, primary);
+    let first = crate::hunspell::load(&aff, &dic)
+        .and_then(|dict| if first_legacy && dict.is_empty() { Err("dictionary contains no words".into()) } else { Ok(dict) });
+    let (aff, dic, dict) = match first {
         Ok(dict) => (aff, dic, dict),
         Err(error) => {
             // An alias that failed first must not hide a dictionary that was usable before aliases.
-            let primary = locale.primary();
-            let failed_legacy = is_legacy_dictionary(&dic, primary);
-            let fallback = candidates.filter(|(_, dic)| failed_legacy || is_legacy_dictionary(dic, primary)).find_map(|(aff, dic)| {
+            let fallback = candidates.filter(|(_, dic)| first_legacy || is_legacy_dictionary(dic, primary)).find_map(|(aff, dic)| {
                 let dict = crate::hunspell::load(&aff, &dic).ok().filter(|dict| !dict.is_empty())?;
                 Some((aff, dic, dict))
             });
             let Some(found) = fallback else {
+                if first_legacy && let Some(found) = embedded_dictionary(embedded, names, key) {
+                    return found;
+                }
                 log::warn!("{locale} spelling: {error}");
                 let _ = crate::hunspell::note_load::<()>(key, &dic, Err(error));
                 return (Arc::default(), None, 0);
@@ -752,5 +766,24 @@ mod tests {
     fn canonical_packs_keep_legacy_filename_candidates() {
         assert_eq!(names_with_aliases(l("he-IL")), ["he_IL", "he-IL", "iw_IL", "heb_IL", "iw-IL", "heb-IL", "he", "iw", "heb"]);
         assert_eq!(hyphenation_locales(l("he-IL")), ["he-il", "iw-il", "heb-il", "he", "iw", "heb"]);
+    }
+
+    #[test]
+    fn unusable_legacy_dictionaries_leave_embedded_spelling_available() {
+        let root = std::env::temp_dir().join(format!("craft-proof-legacy-embedded-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let (aff, dic) = (root.join("iw_XY.aff"), root.join("iw_XY.dic"));
+        let locale = l("he-XY");
+        let names = names_with_aliases(locale);
+        let embedded = [crate::packs::EmbeddedPack { locale: "he", aff: b"SET UTF-8\n", dic: b"1\nlegacyword\n", patterns: "", nonstandard: "" }];
+
+        for (affix, dictionary) in [("SET UTF-8\n", "0\n"), ("SET SHIFT_JIS\n", "1\nlegacyword\n")] {
+            std::fs::write(&aff, affix).unwrap();
+            std::fs::write(&dic, dictionary).unwrap();
+            let (loaded, file, _) = load_candidates(locale, &names, vec![(aff.clone(), dic.clone())], &embedded);
+            assert!(loaded.check("legacyword"), "{affix}");
+            assert!(file.is_none());
+        }
+        let _ = std::fs::remove_dir_all(root);
     }
 }
