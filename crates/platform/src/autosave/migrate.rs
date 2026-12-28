@@ -146,12 +146,18 @@ fn already_exists(path: &Path) -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::AlreadyExists, format!("{} already exists", path.display()))
 }
 
-/// A path beside `of`, named `.<name>.<pid>-<n><suffix>`, that no other call uses.
+/// A path beside `of`, named `.<name>.<pid>-<n><suffix>`, that no other call uses and that holds nothing: an ended
+/// process with the same id can have left an original there.
 fn side_path(of: &Path, suffix: &str) -> std::io::Result<PathBuf> {
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let parent = of.parent().ok_or_else(|| std::io::Error::other(format!("{} has no parent folder", of.display())))?;
     let name = of.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    Ok(parent.join(format!(".{name}.{}-{}{suffix}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))))
+    loop {
+        let path = parent.join(format!(".{name}.{}-{}{suffix}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        if std::fs::symlink_metadata(&path).is_err() {
+            return Ok(path);
+        }
+    }
 }
 
 /// The name `side` was made from, if it is a [`side_path`] name with `suffix`.
@@ -405,7 +411,22 @@ fn copy_file(from: &Path, to: &Path) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::copy_tree;
+    use super::{copy_tree, side_path};
+
+    #[test]
+    fn a_side_path_is_never_one_that_an_ended_process_left() {
+        let scratch = craft_testkit::temp::TempDir::new("recovery-side-path").unwrap();
+        let copy = scratch.path().join("a.pcraft");
+        let first = side_path(&copy, ".held").unwrap();
+        let name = first.file_name().unwrap().to_str().unwrap();
+        let (stem, number) = name.strip_suffix(".held").unwrap().rsplit_once('-').unwrap();
+        let number: u32 = number.parse().unwrap();
+        for left in number..number + 64 {
+            std::fs::write(scratch.path().join(format!("{stem}-{left}.held")), b"work").unwrap();
+        }
+        assert!(!side_path(&copy, ".held").unwrap().exists());
+    }
+
     #[cfg(unix)]
     use super::{HELD, STAGED, make_all_private, make_private, move_path, move_path_with};
 
