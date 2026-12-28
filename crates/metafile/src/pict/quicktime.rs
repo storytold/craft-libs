@@ -505,15 +505,15 @@ mod tests {
     #[test]
     fn indexed_quicktime_rows_display_the_default_colors() {
         dib::set_decode_budget(dib::MAX_DECODE_PIXELS);
-        let cases: [(u16, u16, &[u8], &[[u8; 3]]); 2] =
-            [(2, 4, &[0x1b, 0], &[[255; 3], [172; 3], [85; 3], [0; 3]]), (4, 4, &[0x1a, 0xef], &[[252, 243, 5], [86, 44, 5], [64; 3], [0; 3]])];
-        for (depth, width, data, expected) in cases {
+        let cases = [(2u16, [0x1b, 0], [[255u8; 3], [172; 3], [85; 3], [0; 3]]), (4, [0x1a, 0xef], [[252, 243, 5], [86, 44, 5], [64; 3], [0; 3]])];
+        for (depth, data, expected) in cases {
             let mut desc = [0; DESCRIPTION];
-            desc[32..34].copy_from_slice(&width.to_be_bytes());
+            desc[32..34].copy_from_slice(&4u16.to_be_bytes());
             desc[34..36].copy_from_slice(&1u16.to_be_bytes());
             desc[82..84].copy_from_slice(&depth.to_be_bytes());
             desc[84..86].copy_from_slice(&(-1i16).to_be_bytes());
-            let image = Compressed { codec: *b"raw ", xf: Affine::IDENTITY, mode: 0, src: Rect::ZERO, matte: false, mask: None, desc: &desc, data };
+            let image =
+                Compressed { codec: *b"raw ", xf: Affine::IDENTITY, mode: 0, src: Rect::ZERO, matte: false, mask: None, desc: &desc, data: &data };
             let row = image.image().unwrap().decode().unwrap();
             let expected: Vec<_> = expected.iter().flat_map(|&[r, g, b]| [r, g, b, 255]).collect();
             assert_eq!(row.px, expected, "{depth}-bit image");
