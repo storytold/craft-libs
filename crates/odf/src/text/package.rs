@@ -895,7 +895,10 @@ fn with_kept_files(
 ) {
     let Some(k) = kept else { return };
     let mut wanted = w.kept_files_used.clone();
-    super::kept::hrefs(styles, &mut wanted);
+    // Styles' references are collected separately: a body that fills the shared reference cap
+    // must not hide an image referenced only by a retained style or page layout.
+    let mut styles_wanted = std::collections::BTreeSet::new();
+    super::kept::hrefs(styles, &mut styles_wanted);
     let (changed, rewritten) = common_changes(doc, k);
     for (key, d) in &k.defs {
         // Page layouts and master pages are taken from the final styles (which may have been
@@ -923,7 +926,12 @@ fn with_kept_files(
         super::kept::hrefs(d, &mut wanted);
     }
     // A file linked, or one in a folder linked (an object's).
-    let linked = |p: &str| wanted.contains(p) || wanted.iter().any(|w| p.strip_prefix(w.trim_end_matches('/')).is_some_and(|r| r.starts_with('/')));
+    let linked = |p: &str| {
+        wanted.contains(p)
+            || styles_wanted.contains(p)
+            || wanted.iter().any(|w| p.strip_prefix(w.trim_end_matches('/')).is_some_and(|r| r.starts_with('/')))
+            || styles_wanted.iter().any(|w| p.strip_prefix(w.trim_end_matches('/')).is_some_and(|r| r.starts_with('/')))
+    };
     let entry = |manifest: &mut String, path: &str, mime: &str| {
         let e = format!("manifest:full-path=\"{}\"", x(path));
         if !manifest.contains(&e) {
@@ -1418,17 +1426,38 @@ fn page_fallback_color(doc: &Document) -> Option<craft_wordmodel::props::Rgb> {
         .or_else(|| doc.settings.page_pattern.as_ref().map(|p| p.back))
 }
 
-/// Copy an XML opening tag (`<name ...`, without `>`), replacing, adding or removing the named
-/// attributes regardless of attribute order, whitespace or quote style.
-fn set_tag_attributes(open: &str, updates: &[(&str, Option<&str>)]) -> String {
+const STYLE_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:style:1.0";
+const FO_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0";
+const DRAW_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0";
+
+fn known_ns(prefix: &str) -> Option<&'static str> {
+    match prefix {
+        "style" => Some(STYLE_NS),
+        "fo" => Some(FO_NS),
+        "draw" => Some(DRAW_NS),
+        _ => None,
+    }
+}
+
+fn attr_value(raw: &str) -> Option<String> {
+    let (_, value) = raw.split_once('=')?;
+    let value = value.trim();
+    if let Some(v) = value.strip_prefix('"').and_then(|v| v.strip_suffix('"')) {
+        return Some(v.to_string());
+    }
+    value.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')).map(str::to_string)
+}
+
+/// Scan the attributes of an opening tag: the end of the element name, and each attribute's
+/// `(start, end, name)` byte range within `open` (which excludes `>`/`/>`).
+fn scan_open_attrs(open: &str) -> (usize, Vec<(usize, usize, String)>) {
     let bytes = open.as_bytes();
     let mut i = 1usize;
     while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'>' && bytes[i] != b'/' {
         i += 1;
     }
-    let mut out = String::with_capacity(open.len() + 32);
-    out.push_str(&open[..i]);
-    let mut done = vec![false; updates.len()];
+    let name_end = i;
+    let mut attrs = Vec::new();
     while i < bytes.len() {
         while i < bytes.len() && bytes[i].is_ascii_whitespace() {
             i += 1;
@@ -1440,7 +1469,7 @@ fn set_tag_attributes(open: &str, updates: &[(&str, Option<&str>)]) -> String {
         while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'=' && bytes[i] != b'>' && bytes[i] != b'/' {
             i += 1;
         }
-        let name = &open[start..i];
+        let attr_name = open[start..i].to_string();
         let after_name = i;
         while i < bytes.len() && bytes[i].is_ascii_whitespace() {
             i += 1;
@@ -1467,18 +1496,67 @@ fn set_tag_attributes(open: &str, updates: &[(&str, Option<&str>)]) -> String {
         } else {
             i = after_name;
         }
-        if let Some(pos) = updates.iter().position(|(n, _)| *n == name) {
+        attrs.push((start, i, attr_name));
+    }
+    (name_end, attrs)
+}
+
+fn scope_with_tag_decls(
+    open: &str,
+    attrs: &[(usize, usize, String)],
+    scope: &std::collections::HashMap<String, String>,
+) -> std::collections::HashMap<String, String> {
+    let mut out = scope.clone();
+    for (start, end, name) in attrs {
+        if name == "xmlns" {
+            if let Some(value) = attr_value(&open[*start..*end]) {
+                out.insert(String::new(), value);
+            }
+        } else if let Some(prefix) = name.strip_prefix("xmlns:")
+            && let Some(value) = attr_value(&open[*start..*end])
+        {
+            out.insert(prefix.to_string(), value);
+        }
+    }
+    out
+}
+
+fn resolve_attr(name: &str, scope: &std::collections::HashMap<String, String>) -> (Option<String>, String) {
+    if let Some((prefix, local)) = name.split_once(':') {
+        let uri = scope.get(prefix).cloned().or_else(|| known_ns(prefix).map(str::to_string));
+        (uri, local.to_string())
+    } else {
+        (None, name.to_string())
+    }
+}
+
+fn set_tag_attributes(open: &str, updates: &[(&str, Option<&str>)], scope: &std::collections::HashMap<String, String>) -> String {
+    let (name_end, attrs) = scan_open_attrs(open);
+    let local = scope_with_tag_decls(open, &attrs, scope);
+    let targets: Vec<(Option<String>, String, Option<&str>)> = updates
+        .iter()
+        .map(|(name, value)| {
+            let (uri, local) = resolve_attr(name, &local);
+            (uri, local, *value)
+        })
+        .collect();
+    let mut out = String::with_capacity(open.len() + 32);
+    out.push_str(&open[..name_end]);
+    let mut done = vec![false; updates.len()];
+    for (start, end, name) in &attrs {
+        let (uri, local_name) = resolve_attr(name, &local);
+        if let Some(pos) = targets.iter().position(|(u, l, _)| *u == uri && *l == local_name) {
             done[pos] = true;
             if let Some(value) = updates[pos].1 {
                 out.push(' ');
-                out.push_str(name);
+                out.push_str(updates[pos].0);
                 out.push_str("=\"");
                 out.push_str(value);
                 out.push('"');
             }
         } else {
             out.push(' ');
-            out.push_str(&open[start..i]);
+            out.push_str(&open[*start..*end]);
         }
     }
     for (pos, (name, value)) in updates.iter().enumerate() {
@@ -1553,60 +1631,105 @@ fn tag_end(s: &str, from: usize) -> Option<usize> {
     None
 }
 
-/// The `style:page-layout-properties` elements of `styles`, as ordered, non-overlapping
-/// `(open_tag_span, closing_tag_span)` spans, matched by resolved ODF style namespace.
-fn layout_spans(styles: &str) -> Vec<((usize, usize), Option<(usize, usize)>)> {
-    const STYLE_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:style:1.0";
-    const LIMITS: craft_xml::Limits = craft_xml::Limits {
-        max_input: usize::MAX,
-        max_depth: usize::MAX,
-        max_nodes: usize::MAX,
-        max_elements: usize::MAX,
-        max_attrs: usize::MAX,
-        max_attrs_total: usize::MAX,
-    };
-    let canon = craft_xml::Canonical::new(&[("style", STYLE_NS)]);
-    let opts = craft_xml::Options { names: craft_xml::Names::Canonical(&canon), ..craft_xml::Options::default().with_limits(LIMITS) };
+#[derive(Debug)]
+struct LayoutSpan {
+    open: (usize, usize),
+    close: Option<(usize, usize)>,
+    scope: std::collections::HashMap<String, String>,
+}
+
+fn style_name(name: &str, local: &str, scope: &std::collections::HashMap<String, String>) -> bool {
+    let (prefix, tag_local) = name.split_once(':').unwrap_or(("", name));
+    tag_local == local && scope.get(prefix).is_some_and(|uri| uri == STYLE_NS)
+}
+
+fn attr_decls(attrs: &[(String, String)]) -> Vec<(String, Option<String>)> {
+    let mut changes = Vec::new();
+    for (name, value) in attrs {
+        if name == "xmlns" {
+            changes.push((String::new(), Some(value.clone())));
+        } else if let Some(prefix) = name.strip_prefix("xmlns:") {
+            changes.push((prefix.to_string(), Some(value.clone())));
+        }
+    }
+    changes
+}
+
+fn apply_decls(scope: &mut std::collections::HashMap<String, String>, attrs: &[(String, String)]) -> Vec<(String, Option<String>)> {
+    let mut old = Vec::new();
+    for (prefix, value) in attr_decls(attrs) {
+        let prev = scope.get(&prefix).cloned();
+        if let Some(value) = value {
+            scope.insert(prefix.clone(), value);
+        }
+        old.push((prefix, prev));
+    }
+    old
+}
+
+fn restore_decls(scope: &mut std::collections::HashMap<String, String>, old: Vec<(String, Option<String>)>) {
+    for (prefix, prev) in old.into_iter().rev() {
+        if let Some(prev) = prev {
+            scope.insert(prefix, prev);
+        } else {
+            scope.remove(&prefix);
+        }
+    }
+}
+
+/// The `style:page-layout-properties` elements of `styles`, as ordered, non-overlapping spans
+/// with the namespace bindings in scope on each element.
+fn layout_spans(styles: &str) -> Vec<LayoutSpan> {
     let mut out = Vec::new();
+    let mut scope = std::collections::HashMap::new();
+    let mut frames: Vec<Vec<(String, Option<String>)>> = Vec::new();
     let mut depth = 0usize;
-    let mut open: Option<(usize, usize)> = None;
-    let mut events = opts.events(styles.as_bytes());
-    while let Ok(Some(ev)) = events.next() {
-        let span = events.span();
-        let at = (span.start, span.end);
-        match ev {
-            craft_xml::Event::Start { name, .. } if name == "style:page-layout-properties" => {
-                let self_closing = styles.get(span.clone()).is_some_and(|raw| raw.trim_end().ends_with("/>"));
+    let mut open: Option<((usize, usize), std::collections::HashMap<String, String>)> = None;
+    super::xml::events_at(styles.as_bytes(), |ev, (start, end)| match ev {
+        super::xml::Ev::Start(name, attrs) => {
+            let old = apply_decls(&mut scope, &attrs);
+            let self_closing = styles.get(start..end).is_some_and(|raw| raw.trim_end().ends_with("/>"));
+            if style_name(&name, "page-layout-properties", &scope) {
                 if self_closing {
                     if depth == 0 {
-                        out.push((at, None));
+                        out.push(LayoutSpan { open: (start, end), close: None, scope: scope.clone() });
                     }
                 } else {
                     if depth == 0 {
-                        open = Some(at);
+                        open = Some(((start, end), scope.clone()));
                     }
                     depth = depth.saturating_add(1);
                 }
             }
-            craft_xml::Event::End { name } if name == "style:page-layout-properties" => {
-                // An empty element produces a synthetic end with the same `/>` span: it did not
-                // open the enclosing element, so it must not pop its depth.
-                if !styles.get(span).is_some_and(|raw| raw.trim_end().ends_with("/>")) && depth > 0 {
-                    depth -= 1;
-                    if depth == 0
-                        && let Some(open_span) = open.take()
-                    {
-                        out.push((open_span, Some(at)));
-                    }
+            if self_closing {
+                restore_decls(&mut scope, old);
+            } else {
+                frames.push(old);
+            }
+        }
+        super::xml::Ev::End(name) => {
+            let self_closing = styles.get(start..end).is_some_and(|raw| raw.trim_end().ends_with("/>"));
+            if self_closing {
+                return;
+            }
+            if style_name(&name, "page-layout-properties", &scope) && depth > 0 {
+                depth -= 1;
+                if depth == 0
+                    && let Some((open_span, open_scope)) = open.take()
+                {
+                    out.push(LayoutSpan { open: open_span, close: Some((start, end)), scope: open_scope });
                 }
             }
-            _ => {}
+            if let Some(old) = frames.pop() {
+                restore_decls(&mut scope, old);
+            }
         }
-    }
+        super::xml::Ev::Text(_) => {}
+    });
     out
 }
 
-fn update_open_tag(raw: &str, updates: &[(&str, Option<&str>)]) -> String {
+fn update_open_tag(raw: &str, updates: &[(&str, Option<&str>)], scope: &std::collections::HashMap<String, String>) -> String {
     let end = tag_end(raw, 0).unwrap_or_else(|| raw.len().saturating_sub(1));
     let bytes = raw.as_bytes();
     let mut slash = false;
@@ -1618,7 +1741,7 @@ fn update_open_tag(raw: &str, updates: &[(&str, Option<&str>)]) -> String {
         slash = true;
         j -= 1;
     }
-    let mut out = set_tag_attributes(raw[..j].trim_end(), updates);
+    let mut out = set_tag_attributes(raw[..j].trim_end(), updates, scope);
     out.push_str(if slash { "/>" } else { ">" });
     out
 }
@@ -1667,9 +1790,9 @@ fn clear_page_bitmap_markup(styles: String) -> String {
     let attrs = [("draw:fill", None), ("draw:fill-image-name", None), ("style:repeat", None), ("draw:opacity", None)];
     let mut out = String::with_capacity(styles.len());
     let mut last = 0usize;
-    for (open, close) in layouts {
+    for LayoutSpan { open, close, scope } in layouts {
         out.push_str(&styles[last..open.0]);
-        out.push_str(&update_open_tag(&styles[open.0..open.1], &attrs));
+        out.push_str(&update_open_tag(&styles[open.0..open.1], &attrs, &scope));
         if let Some(close) = close {
             out.push_str(&strip_background_images(&styles[open.1..close.0], &prefixes));
             out.push_str(&styles[close.0..close.1]);
@@ -1688,9 +1811,9 @@ fn set_page_background_color(styles: String, color: Option<craft_wordmodel::prop
     let layouts = layout_spans(&styles);
     let mut out = String::with_capacity(styles.len() + 64);
     let mut last = 0usize;
-    for (open, _) in layouts {
+    for LayoutSpan { open, scope, .. } in layouts {
         out.push_str(&styles[last..open.0]);
-        out.push_str(&update_open_tag(&styles[open.0..open.1], &[("fo:background-color", value.as_deref())]));
+        out.push_str(&update_open_tag(&styles[open.0..open.1], &[("fo:background-color", value.as_deref())], &scope));
         last = open.1;
     }
     out.push_str(&styles[last..]);
@@ -2032,7 +2155,7 @@ fn page_background(doc: &Document, w: &mut Writer, mut styles: String) -> String
     let layouts = layout_spans(&styles);
     let mut out = String::with_capacity(styles.len() + bg_el.len() * 4);
     let mut last = 0usize;
-    for (open, close) in layouts {
+    for LayoutSpan { open, close, scope } in layouts {
         out.push_str(&styles[last..open.0]);
         let raw = &styles[open.0..open.1];
         let self_closing = raw[..raw.len() - 1].trim_end().ends_with('/');
@@ -2042,7 +2165,7 @@ fn page_background(doc: &Document, w: &mut Writer, mut styles: String) -> String
             ("style:repeat", Some(repeat)),
             ("draw:opacity", None),
         ];
-        let updated = update_open_tag(raw, &attrs);
+        let updated = update_open_tag(raw, &attrs, &scope);
         if self_closing {
             out.push_str(&updated[..updated.len() - 2]);
             out.push('>');
@@ -2148,6 +2271,16 @@ mod setting_tests {
     /// Only a 40-byte-or-larger uncompressed 1-bit BMP is recoloured: a core header or compressed
     /// DIB has no fields there and is written as it is.
     #[test]
+    fn namespace_equivalent_attributes_are_replaced_and_foreign_ones_kept() {
+        let styles = r##"<office:document-styles xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:s="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:f="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" xmlns:ext="urn:ext"><office:automatic-styles><s:page-layout-properties f:background-color="#111111" ext:background-color="#222222"/></office:automatic-styles></office:document-styles>"##;
+        let out = super::set_page_background_color(styles.to_string(), Some(craft_wordmodel::props::Rgb(0x12, 0x34, 0x56)));
+        assert_eq!(out.matches("background-color").count(), 2, "one FO attribute plus the foreign one: {out}");
+        assert!(out.contains(r##"fo:background-color="#123456""##), "{out}");
+        assert!(out.contains(r##"ext:background-color="#222222""##), "{out}");
+        assert!(!out.contains("f:background-color"), "{out}");
+    }
+
+    #[test]
     fn layout_spans_resolve_alternate_prefix_and_ignore_nested_overlap() {
         let ns = r#"xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:s="urn:oasis:names:tc:opendocument:xmlns:style:1.0""#;
         let styles = format!(
@@ -2155,7 +2288,7 @@ mod setting_tests {
         );
         let spans = super::layout_spans(&styles);
         assert_eq!(spans.len(), 1, "only the outer layout span is emitted: {spans:?}");
-        assert!(spans[0].1.is_some(), "the span has a closing tag: {spans:?}");
+        assert!(spans[0].close.is_some(), "the span has a closing tag: {spans:?}");
         let rewritten = super::clear_page_bitmap_markup(styles);
         assert!(rewritten.contains(r#"fo:page-width="8.5in""#), "{rewritten}");
     }
