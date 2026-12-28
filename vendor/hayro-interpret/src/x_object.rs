@@ -298,6 +298,8 @@ fn draw_form_xobject_once<'a, 'b>(
 
     if !blended_in_cmyk {
         interpret_form_contents(&resources, x_object, context, device);
+        // A path that the form leaves without painting it is not the caller's.
+        context.path_mut().truncate(0);
     }
 
     if own_layer {

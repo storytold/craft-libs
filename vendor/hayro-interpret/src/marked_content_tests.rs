@@ -192,3 +192,12 @@ fn hidden_content_ends_with_its_knockout_group() {
     assert_eq!(marks.iter().filter(|mark| *mark == "path").count(), 1, "{marks:?}");
     assert_eq!(marks.last().map(String::as_str), Some("path"), "{marks:?}");
 }
+
+/// A path that a form's content leaves without painting it ends with the form.
+#[test]
+fn an_unpainted_path_ends_with_its_form() {
+    let open = "0 0 50 50 re";
+    assert_eq!(xobject_marks("/F Do S", "", open, ""), ["clip", "unclip"]);
+    let knockout = "/Group << /S /Transparency /K true >>";
+    assert_eq!(xobject_marks("/F Do S", knockout, open, ""), ["group", "clip", "unclip", "ungroup"]);
+}
