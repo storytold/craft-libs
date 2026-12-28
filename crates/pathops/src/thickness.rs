@@ -143,15 +143,16 @@ pub fn thinner_than_within(path: &PathData, rule: FillRule, width: f64, budget: 
 
 /// The points and handles of `bp`, in order.
 fn control_points(bp: &BezPath) -> Vec<Point> {
-    bp.elements()
-        .iter()
-        .flat_map(|el| match *el {
-            PathEl::MoveTo(p) | PathEl::LineTo(p) => vec![p],
-            PathEl::QuadTo(a, p) => vec![a, p],
-            PathEl::CurveTo(a, b, p) => vec![a, b, p],
-            PathEl::ClosePath => vec![],
-        })
-        .collect()
+    let mut points = Vec::new();
+    for &el in bp.elements() {
+        match el {
+            PathEl::MoveTo(p) | PathEl::LineTo(p) => points.push(p),
+            PathEl::QuadTo(a, p) => points.extend([a, p]),
+            PathEl::CurveTo(a, b, p) => points.extend([a, b, p]),
+            PathEl::ClosePath => {}
+        }
+    }
+    points
 }
 
 /// Does `bp`, one closed subpath, wind at most once around every point? Every line through a point
@@ -194,10 +195,11 @@ fn hull_width(bp: &BezPath) -> f64 {
     // Andrew's monotone chain: the lower hull, then the upper.
     let turn = |o: Point, a: Point, b: Point| (a - o).cross(b - o);
     let mut hull: Vec<Point> = Vec::with_capacity(pts.len() + 1);
-    for pass in [false, true] {
+    for reverse in [false, true] {
         let floor = hull.len();
-        let ordered: Box<dyn Iterator<Item = &Point>> = if pass { Box::new(pts.iter().rev()) } else { Box::new(pts.iter()) };
-        for &p in ordered {
+        let ordered = (0..pts.len()).map(|index| if reverse { pts.len() - 1 - index } else { index });
+        for index in ordered {
+            let p = pts[index];
             while hull.len() >= floor + 2 && hull.get(hull.len() - 2).zip(hull.last()).is_some_and(|(&o, &a)| turn(o, a, p) <= 0.0) {
                 hull.pop();
             }

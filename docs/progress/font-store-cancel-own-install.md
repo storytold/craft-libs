@@ -1,0 +1,1 @@
+Apps can cancel the install of a font they made. `FontStore::install_own_family_with_cancel` stops while it waits for another program to unlock the store and before each file it reads, compares or prepares. The build installed before stays whole, and nothing of the new one is left. `FontStore::replace_own_family` now stops between files too.

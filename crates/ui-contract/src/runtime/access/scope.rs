@@ -11,6 +11,7 @@ use crate::runtime::inspect::Finding;
 use crate::runtime::layout_memory;
 use crate::runtime::memory::{self, sub};
 use crate::runtime::pass_state;
+use crate::runtime::tip::Tooltip;
 use craft_behavior::PressState;
 use craft_theme::{Flags, variant::Tone};
 use egui::{Context, Id, Rect, Vec2};
@@ -55,6 +56,8 @@ pub struct FieldLabel {
     /// The label shows as a node of its own. A hidden label and one drawn inside its control have none: they name
     /// their control by their text alone.
     pub shown: bool,
+    /// The container's tooltip, which a control inside with none of its own reports as its hint.
+    pub tooltip: Option<Tooltip>,
 }
 
 impl FieldLabel {
@@ -73,6 +76,7 @@ impl FieldLabel {
             is_link: false,
             status: false,
             shown: true,
+            tooltip: None,
         }
     }
 
@@ -80,6 +84,13 @@ impl FieldLabel {
     #[must_use]
     pub fn shown(mut self, shown: bool) -> Self {
         self.shown = shown;
+        self
+    }
+
+    /// The container's tooltip, for the controls the label covers.
+    #[must_use]
+    pub fn tooltip(mut self, tooltip: Option<Tooltip>) -> Self {
+        self.tooltip = tooltip;
         self
     }
 
@@ -251,6 +262,18 @@ pub(crate) fn outside<R>(ctx: &Context, body: impl FnOnce() -> R) -> R {
     let out = body();
     pass_state::with::<Stack, _>(ctx, |stack| stack.0 = open);
     out
+}
+
+/// The nearest field around the running component that has a tooltip, and that tooltip. The field shows it under the
+/// pointer, but a control that takes the pointer covers the field, so a control inside with no tooltip of its own
+/// shows it there and reports it as its hint.
+pub(crate) fn field_tooltip(ctx: &Context) -> Option<(Id, Tooltip)> {
+    pass_state::with::<Stack, _>(ctx, |stack| {
+        stack.0.iter().rev().find_map(|scope| match &scope.kind {
+            Kind::Label(label) => label.tooltip.clone().map(|tooltip| (scope.container, tooltip)),
+            Kind::Merge => None,
+        })
+    })
 }
 
 /// Opens the scope of `container`; its body shows inside it.

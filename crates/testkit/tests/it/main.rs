@@ -5,6 +5,8 @@ mod bin;
 mod fonts;
 mod guards;
 mod oracle;
+#[cfg(target_os = "linux")]
+mod peak_memory;
 #[cfg(feature = "prop")]
 mod prop;
 mod source_limits;

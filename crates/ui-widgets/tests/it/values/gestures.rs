@@ -1,8 +1,8 @@
 //! Gestures: Escape restores, an app change or an undo cancels, a cancelled gesture stays cancelled under its press, a
 //! reset is one `Set`, a read-only component refuses edits and a composite adopts its children's edits.
 
-use super::kit::{APP_VALUE, AT, HELD, PlainStyle, Scrub, near};
-use craft_behavior::{EditEvent, Mixed, Sense};
+use super::kit::{APP_VALUE, AT, HELD, INITIAL, PlainStyle, Scrub, near};
+use craft_behavior::{CancelReason, EditEvent, Mixed, Sense};
 use craft_ui::buttons::ToggleButton;
 use craft_ui::contract::{Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, MeasureCx, PaintUi, Props as _, Role, Show as _};
 use craft_ui::style::StyleCx;
@@ -92,6 +92,61 @@ impl Component for Wrapper<'_> {
     fn finish(self, cx: Cx<'_, Self>) -> EditResponse<f32> {
         cx.edit_response()
     }
+}
+
+/// A host that turns the bound field mixed during a drag cancels it, and the moves and the release that follow under the
+/// same press leave the field mixed.
+#[trial]
+fn a_drag_does_not_write_over_a_host_that_turned_the_field_mixed() {
+    let mut frames = Frames::new();
+    let field = RefCell::new(Mixed::Same(INITIAL));
+    let seen = RefCell::new(Vec::new());
+    let mut show = |ui: &mut Ui| {
+        let out = Scrub::new(Bind::bound_mixed(&mut *field.borrow_mut())).show_at(ui, AT);
+        seen.borrow_mut().extend(out.events.iter().cloned());
+    };
+    dragging(&mut frames, &mut show);
+    assert!(matches!(*field.borrow(), Mixed::Same(value) if near(value, HELD)), "the drag writes through: {field:?}");
+    seen.borrow_mut().clear();
+    *field.borrow_mut() = Mixed::Mixed;
+    frames.frame(vec![moved(start() + Vec2::new(38.0, 0.0))], &mut show);
+    frames.frame(vec![moved(start() + Vec2::new(40.0, 0.0))], &mut show);
+    frames.frame(vec![release(start() + Vec2::new(40.0, 0.0))], &mut show);
+    frames.idle(2, &mut show);
+    let events = seen.take();
+    assert!(matches!(events.as_slice(), [EditEvent::Cancel { reason: CancelReason::HostChanged, before: None, .. }]), "one cancel: {events:?}");
+    assert_eq!(*field.borrow(), Mixed::Mixed, "the host's change stands");
+}
+
+/// A composite whose field the host turned mixed drops the rest of its child's drag, also when the child cannot tell:
+/// here the child is dragged to 0, the value the composite shows it for a mixed field. The next drag edits again.
+#[trial]
+fn a_childs_drag_does_not_write_over_a_host_that_turned_the_composite_mixed() {
+    let mut frames = Frames::new();
+    let field = RefCell::new(Mixed::Same(INITIAL));
+    let seen = RefCell::new(Vec::new());
+    let mut show = |ui: &mut Ui| {
+        let out = Wrapper { common: Common::new(), value: Bind::bound_mixed(&mut *field.borrow_mut()) }.id_salt("wrapper").show_at(ui, AT);
+        seen.borrow_mut().extend(out.events.iter().cloned());
+    };
+    let edge = Pos2::new(AT.left(), start().y);
+    dragging(&mut frames, &mut show);
+    frames.frame(vec![moved(edge)], &mut show);
+    frames.idle(1, &mut show);
+    assert_eq!(*field.borrow(), Mixed::Same(0.0), "the child's drag writes through");
+    seen.borrow_mut().clear();
+    *field.borrow_mut() = Mixed::Mixed;
+    frames.frame(vec![moved(edge + Vec2::new(20.0, 0.0))], &mut show);
+    frames.frame(vec![moved(edge + Vec2::new(25.0, 0.0))], &mut show);
+    frames.frame(vec![release(edge + Vec2::new(25.0, 0.0))], &mut show);
+    frames.idle(2, &mut show);
+    let events = seen.take();
+    assert!(matches!(events.as_slice(), [EditEvent::Cancel { reason: CancelReason::HostChanged, .. }]), "one cancel: {events:?}");
+    assert_eq!(*field.borrow(), Mixed::Mixed, "the host's change stands");
+    dragging(&mut frames, &mut show);
+    frames.frame(vec![release(start() + Vec2::new(35.0, 0.0))], &mut show);
+    frames.idle(2, &mut show);
+    assert!(matches!(*field.borrow(), Mixed::Same(value) if near(value, HELD)), "a new drag edits the field: {field:?}");
 }
 
 /// A composite whose value is mixed maps the child's edit onto the start value: one `Begin` and one `Commit` that
