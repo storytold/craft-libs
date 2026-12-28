@@ -192,7 +192,7 @@ fn a_tile_or_precinct_that_ends_past_the_reference_grid_is_refused() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_limit_of_the_memory_that_layers_take_refuses_the_image() {
-    use crate::common::peak_memory;
+    use craft_testkit::peak_memory;
 
     peak_memory::isolated("jp2_memory::a_limit_of_the_memory_that_layers_take_refuses_the_image", || {
         const SIDE: u32 = 1024;

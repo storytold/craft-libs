@@ -608,6 +608,37 @@ test binary again as a child process with that variable set.
 
 The tests use channel handshakes and contain no sleeps or time limits.
 
+## peak_memory
+
+`peak_memory` is Linux only. It measures the peak resident memory of a call, for a test that keeps a
+decoder within a memory limit.
+
+```rust
+#[cfg(target_os = "linux")]
+#[test]
+fn a_large_image_stays_within_the_limit() {
+    use craft_testkit::peak_memory;
+
+    peak_memory::isolated("a_large_image_stays_within_the_limit", || {
+        let Some((decoded, grown)) = peak_memory::growth(|| decode(FILE, LIMIT)) else { return };
+        assert!(decoded.is_ok());
+        assert!(grown < LIMIT, "decoding raised the peak by {grown} bytes");
+    });
+}
+```
+
+- `isolated(name, measure)` starts the test binary again with only the test `name` in it, and runs
+  `measure` there. The name includes the modules of the test, such as `tests::a_large_image`. The test
+  fails when the name is that of no test or of another test.
+- `measure` must be a closure written in the calling test. If two tests pass the same function,
+  `isolated` cannot tell them apart when one names the other.
+- `growth(run)` returns the result of `run` and how many bytes it raised the peak, memory that `run`
+  freed again included. Where the kernel does not let a process reset its peak, it prints a `SKIPPED:`
+  line and returns `None` without calling `run`, or fails the test when `CRAFT_TEST_REQUIRED` is
+  anything but unset or empty.
+- `run` must not call `growth` because that resets the peak.
+- Code pages that the process reads for the first time count too, so leave a few MiB of room.
+
 ## port
 
 `port` is native only. A test that needs a port number nothing listens on, or that closes a listener
@@ -769,6 +800,12 @@ PhotoCraft and DeckCraft. `holders_take_turns` waits on channels where the copie
 | Code | Repository | Path | SHA |
 |---|---|---|---|
 | The manifest rows and the digest check of `pinned` | storytold/craft-libs | `crates/affinity/tests/support/corpus.rs:18-35` | `75a654f4` |
+
+### peak_memory
+
+| Code | Repository | Path | Commit |
+|---|---|---|---|
+| `isolated`, `growth` | storytold/craft-libs | `crates/image-codecs/tests/it/common/peak_memory.rs` | `5aea2fa511` |
 
 ### skip
 
@@ -937,6 +974,13 @@ Each adoption keeps the variable names the repository uses today. Its required v
 | PhotoCraft | `crates/io/tests/it/corpus.rs` and `xtask/*-corpus.sha256` (two-space lists, to be converted to tabs) | Pending |
 | CADCraft | `crates/io/src/roundtrip/tests.rs` scans `CADCRAFT_CORPUS_DIR` without a checksum list | Pending: needs a pinned list first |
 | VectorCraft | `crates/affinity/tests/support/corpus.rs` reads a two-space list, to be converted to tabs | Pending |
+
+### peak_memory
+
+| Consumer | Code it replaces | State |
+|---|---|---|
+| craft-libs `image-codecs` | `tests/it/common/peak_memory.rs` | Done |
+| craft-libs `raster-codecs` | `peak_rss_bytes` in `tests/it/pnm.rs`, in an ignored test | Pending |
 
 ### skip
 

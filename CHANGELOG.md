@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-testkit: a test can measure the peak memory of a call
+
+- New `craft_testkit::peak_memory` (Linux only). `isolated` runs one test again in a process of its own, and `growth`
+  returns how many bytes a call raises the peak resident memory of that process.
+
 ### craft-jxl, craft-raw, craft-image-codecs: more JPEG XL buffers count toward the memory limit
 
 - `vendor/jxl-color`, `vendor/jxl-frame`, `vendor/jxl-render` and `vendor/jxl-oxide` are copies of the crates of

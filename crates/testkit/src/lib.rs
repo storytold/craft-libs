@@ -62,6 +62,9 @@
 //! test, which can listen on it, stop and listen again without another test or program getting the
 //! number in between.
 //!
+//! On Linux, `peak_memory::isolated` runs a test again in a process of its own, and
+//! `peak_memory::growth` returns how far a call raises the peak memory of that process.
+//!
 //! `skip` decides what a test does when something it needs is missing (a program, a corpus,
 //! the craft-fonts faces): it prints one `SKIPPED:` line and returns, or fails the test when the
 //! variable the caller names is `1`. A value other than unset, empty or `1` fails the test as a
@@ -130,6 +133,8 @@ pub mod log;
 pub mod mcp;
 #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
 pub mod oracle;
+#[cfg(target_os = "linux")]
+pub mod peak_memory;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod port;
 #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]

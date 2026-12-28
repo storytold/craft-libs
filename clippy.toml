@@ -4,6 +4,11 @@ allow-panic-in-tests = true
 allow-indexing-slicing-in-tests = true
 cognitive-complexity-threshold = 30
 disallowed-methods = [
+    { path = "jxl_oxide::JxlImageBuilder::build_uninit", reason = "decode with craft_jxl::decode: a decoder of its own needs an AllocTracker and the bytes of craft_jxl::pixel_boxes, because jxl-oxide stores and unpacks the other boxes of a file outside the tracker" },
+    { path = "jxl_oxide::JxlImageBuilder::read", reason = "decode with craft_jxl::decode: a decoder of its own needs an AllocTracker and the bytes of craft_jxl::pixel_boxes, because jxl-oxide stores and unpacks the other boxes of a file outside the tracker" },
+    { path = "jxl_oxide::JxlImageBuilder::open", reason = "decode with craft_jxl::decode: this gives jxl-oxide every box of the file, and it stores and unpacks them outside the AllocTracker" },
+    { path = "jxl_oxide::JxlImage::read_with_defaults", reason = "decode with craft_jxl::decode: this has no AllocTracker, and jxl-oxide stores and unpacks every box of the file" },
+    { path = "jxl_oxide::JxlImage::open_with_defaults", reason = "decode with craft_jxl::decode: this has no AllocTracker, and jxl-oxide stores and unpacks every box of the file" },
     { path = "jxl_oxide::Render::image_all_channels", reason = "read rows from Render::stream: this copies every extra channel into a buffer the AllocTracker does not count" },
     { path = "jxl_oxide::Render::image_planar", reason = "read rows from Render::stream: this copies every extra channel into buffers the AllocTracker does not count" },
 ]
