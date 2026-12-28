@@ -601,7 +601,7 @@ pub fn real_clock() -> DeadlineClock {
 /// passes without [`Self::authenticated`] being called, whatever the client sends meanwhile;
 /// after that only [`IO_TIMEOUT`] applies.
 pub struct AuthDeadlineStream {
-    inner: std::net::TcpStream,
+    inner: std::sync::Arc<std::net::TcpStream>,
     deadline: Option<std::time::Instant>,
     clock: DeadlineClock,
 }
@@ -613,16 +613,22 @@ impl std::fmt::Debug for AuthDeadlineStream {
 }
 
 impl AuthDeadlineStream {
-    /// Wraps `inner`; reads fail once `auth_deadline` has passed unauthenticated.
-    pub fn new(inner: std::net::TcpStream, auth_deadline: Duration) -> Self {
+    /// Wraps `inner`, a socket or an `Arc` of one; reads fail once `auth_deadline` has passed unauthenticated.
+    pub fn new(inner: impl Into<std::sync::Arc<std::net::TcpStream>>, auth_deadline: Duration) -> Self {
         Self::with_clock(inner, auth_deadline, real_clock())
     }
 
     /// [`Self::new`] with the deadline read against `clock` instead of the real clock.
-    pub fn with_clock(inner: std::net::TcpStream, auth_deadline: Duration, clock: DeadlineClock) -> Self {
+    pub fn with_clock(inner: impl Into<std::sync::Arc<std::net::TcpStream>>, auth_deadline: Duration, clock: DeadlineClock) -> Self {
         // A limit too large to represent expires at once rather than never.
         let now = clock();
-        Self { inner, deadline: Some(now.checked_add(auth_deadline).unwrap_or(now)), clock }
+        Self { inner: inner.into(), deadline: Some(now.checked_add(auth_deadline).unwrap_or(now)), clock }
+    }
+
+    /// The socket this reads, for writing replies through the same handle. A `try_clone` of it would be inheritable on
+    /// Windows (rust-lang/rust#70719), so child processes could hold the connection open.
+    pub fn get_ref(&self) -> &std::net::TcpStream {
+        &self.inner
     }
 
     /// The handshake succeeded: lift the deadline and restore the idle timeout.
@@ -642,7 +648,7 @@ impl std::io::Read for AuthDeadlineStream {
             // Wait no longer than what is left, so a silent client is dropped at the deadline too.
             self.inner.set_read_timeout(Some(left.min(IO_TIMEOUT)))?;
         }
-        self.inner.read(buf)
+        (&*self.inner).read(buf)
     }
 }
 

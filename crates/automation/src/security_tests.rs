@@ -298,7 +298,7 @@ fn the_authentication_deadline_holds_whatever_the_client_sends() {
     let at = std::sync::Arc::new(std::sync::Mutex::new(start));
     let read_at = std::sync::Arc::clone(&at);
     let clock: DeadlineClock = std::sync::Arc::new(move || *read_at.lock().unwrap());
-    let mut stream = AuthDeadlineStream::with_clock(server.try_clone().unwrap(), Duration::from_secs(10), clock);
+    let mut stream = AuthDeadlineStream::with_clock(server, Duration::from_secs(10), clock);
     let mut byte = [0];
     // Blank lines and partial frames, each read while the deadline is ahead.
     for (step, sent) in [b"\n", b" ", b"{", b"\n"].into_iter().enumerate() {
