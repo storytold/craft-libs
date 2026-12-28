@@ -6,13 +6,13 @@ use crate::contract::{
     ShowCollection as _, ShowContainer as _, Sizing, reset_scroll,
 };
 use crate::display::Divider;
-use crate::layout::fits_one_line;
+use crate::layout::{fits_one_line, measure_slot};
 use crate::layout_components::{Row, Stack};
 use crate::list::{List, ListRow};
 use crate::pickers::Select;
 use crate::runtime::env::{Env, Label};
-use crate::runtime::measure;
 use crate::runtime::memory::{Remember as _, with_session};
+use crate::runtime::{layout_memory, measure};
 use crate::style::SurfaceKind;
 use craft_behavior::{ItemSource, Selection, SelectionChange};
 use egui::Ui;
@@ -23,6 +23,10 @@ pub(crate) mod stories;
 
 /// What a section list draws under its list, in the list's column.
 type Foot<'a> = Box<dyn FnMut(&mut Ui) + 'a>;
+
+/// The room the list's column is measured in while it is not drawn: wider than any window, and the same in every run,
+/// so only the rows and the foot change the width it takes.
+const UNSEEN_ROOM: f32 = 16_384.0;
 
 /// The label of a section in the select that takes the list's place.
 type Title<'a, K> = Box<dyn Fn(&K) -> Label + 'a>;
@@ -117,7 +121,12 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> SectionList<'a, K> {
                             Stack::new().width(LeastWidth::DockColumn).show(ui, |_, _| {});
                         });
                     });
-                    if fits { parts.beside(ui, Some(home)) } else { parts.under_select(ui, home, &title) }
+                    if fits {
+                        parts.beside(ui, Some(home));
+                    } else {
+                        parts.note_sidebar_width(ui, cx.key("sidebar_width"));
+                        parts.under_select(ui, home, &title);
+                    }
                 });
             }
         }
@@ -165,6 +174,19 @@ where
             self.sidebar(ui, reveal);
             self.show_body(ui, body_id);
         });
+    }
+
+    /// Hands forward the width of the list's column under `id` while the select stands in its place. The column is not
+    /// drawn then, so nothing else tells the kept arrangement that a row became wider or narrower.
+    fn note_sidebar_width(&mut self, ui: &mut Ui, id: egui::Id) {
+        let ctx = ui.ctx().clone();
+        // A run of its own: no transcript of the bodies around it holds the rows, which the real run does not draw.
+        let took = measure::run(&ctx, || {
+            measure_slot(ui, UNSEEN_ROOM, |ui| {
+                self.columns().show(ui, |ui, _| self.sidebar(ui, false));
+            })
+        });
+        layout_memory::emit_width(&ctx, id, took.x);
     }
 
     /// The select in the list's place above the body, in a stack with the id `home`.

@@ -287,6 +287,33 @@ fn a_framed_section_list_moves_its_foot_between_the_select_and_the_body() {
     assert!(select.rect.bottom() <= foot.top() && foot.bottom() <= body.top(), "select, foot, body: {:?}, {foot:?}, {body:?}", select.rect);
 }
 
+/// The rows decide how wide the list is, also while the select stands in its place and shows other labels. At one width
+/// of the room, a longer row brings the select, and a shorter one brings the list back.
+#[trial]
+fn a_new_section_label_picks_the_arrangement_again_at_the_same_width() {
+    let long = "A section with a long name ".repeat(6);
+    let label = Rc::new(RefCell::new(long.clone()));
+    let named = Rc::clone(&label);
+    let mut fixture = Fixture::new(move |ui| {
+        let title = |key: &usize| if *key == 2 { Label::from(named.borrow().clone()) } else { Label::from(NAMES[*key]) };
+        let _ = SectionList::new("Sections", &Names, 0).select_when_narrow(|key| Label::from(NAMES[*key])).show(
+            ui,
+            |key| ListRow::new(title(key)),
+            |ui| {
+                Text::new("Body").show(ui);
+            },
+        );
+    });
+    fixture.room(Vec2::new(700.0, 300.0)).settle();
+    let role = |fixture: &Fixture| fixture.tree().role_of(fixture.by_label("Sections").expect("the list or the select").node);
+    assert_eq!(role(&fixture), Some(Role::COMBO_BOX), "the long label leaves the body too little room");
+    for (text, expected) in [("Marks".to_owned(), Role::LIST), (long, Role::COMBO_BOX), ("Marks".to_owned(), Role::LIST)] {
+        label.replace(text.clone());
+        fixture.settle();
+        assert_eq!(role(&fixture), Some(expected), "with the label {text:?}");
+    }
+}
+
 /// A section picked in the select while the list was away has its row in view when a wide room brings the list back.
 #[trial]
 fn the_list_returns_with_the_shown_row_in_view() {
