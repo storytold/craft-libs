@@ -12,13 +12,14 @@ use crate::pickers::Select;
 use crate::runtime::access::announce;
 use crate::runtime::env::{Env, ShellEntry, WindowKey};
 use crate::runtime::toast::{self, Toast};
+use crate::runtime::windows::WindowHost;
 use crate::runtime::words::CommonWords;
 use crate::text::TextField;
 use craft_behavior::IconId;
 use craft_platform::diagnostics;
 pub use craft_platform::diagnostics::{RuntimeDiagnostics, SystemDiagnostics};
 use craft_theme::{Variant, variant::Tone};
-use egui::{Context, Ui};
+use egui::{Context, Ui, ViewportId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -92,6 +93,8 @@ pub struct BugReportDialog {
     offer_system_details: bool,
     details_open: bool,
     held: HeldAnswer<BugReport>,
+    /// The viewport and the shell window the dialog last showed in, for an answer given outside a pass.
+    shown_in: Option<(ViewportId, WindowKey)>,
 }
 
 impl Default for BugReportDialog {
@@ -103,7 +106,13 @@ impl Default for BugReportDialog {
 impl BugReportDialog {
     /// A fresh report. Where collection is supported, its system details box starts unchecked.
     pub fn new() -> Self {
-        Self { draft: BugReport::default(), offer_system_details: diagnostics::available(), details_open: false, held: HeldAnswer::new() }
+        Self {
+            draft: BugReport::default(),
+            offer_system_details: diagnostics::available(),
+            details_open: false,
+            held: HeldAnswer::new(),
+            shown_in: None,
+        }
     }
 
     /// Shows or hides the unchecked consent box on builds that support collection.
@@ -137,17 +146,22 @@ impl BugReportDialog {
         ctx.request_repaint();
     }
 
-    /// Posts the sent toast to the shell window `env` is in, or the main window outside a shell.
-    fn post_sent(ctx: &Context, env: &Env) {
+    /// The running viewport and the shell window `env` is in, or the main window outside a shell.
+    fn window_of(ctx: &Context, env: &Env) -> (ViewportId, WindowKey) {
         let shell = env.get::<ShellEntry>().0;
-        let window = shell.map_or_else(WindowKey::main, |shell| shell.window().clone());
-        toast::post(ctx, &window, Toast::new(env.words::<BugReportWords>().sent.clone()).tone(Tone::Good));
+        (ctx.viewport_id(), shell.map_or_else(WindowKey::main, |shell| shell.window().clone()))
     }
 
-    /// [`StackDialog::confirm`] with the words and shell of `env`: finishes an accepted report, or files the draft.
-    fn confirm_with_env(&mut self, ctx: &Context, env: &Env) -> Option<()> {
+    /// Posts the sent toast, in the words of `env`, to `window`.
+    fn post_sent(ctx: &Context, env: &Env, (viewport, window): &(ViewportId, WindowKey)) {
+        toast::post_to(ctx, *viewport, window, Toast::new(env.words::<BugReportWords>().sent.clone()).tone(Tone::Good));
+    }
+
+    /// [`StackDialog::confirm`] with the words of `env`: finishes an accepted report, whose toast goes to `window`, or
+    /// files the draft.
+    fn confirm_with_env(&mut self, ctx: &Context, env: &Env, window: &(ViewportId, WindowKey)) -> Option<()> {
         if self.held.finish().is_some() {
-            Self::post_sent(ctx, env);
+            Self::post_sent(ctx, env, window);
             return Some(());
         }
         if !self.held.is_waiting() && !self.draft.description.trim().is_empty() {
@@ -172,6 +186,8 @@ impl StackDialog for BugReportDialog {
 
     fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<()>> {
         let env = Env::of(ui);
+        let window = Self::window_of(ui.ctx(), &env);
+        self.shown_in = Some(window.clone());
         let words = env.words::<BugReportWords>();
         let waiting = self.held.is_waiting();
         let mut open = true;
@@ -223,7 +239,7 @@ impl StackDialog for BugReportDialog {
         });
 
         if output.accepted.is_some() {
-            Self::post_sent(ui.ctx(), &env);
+            Self::post_sent(ui.ctx(), &env, &window);
             Some(DialogResult::Ok(()))
         } else {
             if !waiting && self.held.is_waiting() {
@@ -234,11 +250,17 @@ impl StackDialog for BugReportDialog {
     }
 
     fn confirm(&mut self, ctx: &Context) -> Option<()> {
-        self.confirm_with_env(ctx, &Env::of_root(ctx))
+        let env = Env::of_root(ctx);
+        // A window that closed while the report was under way shows no toast.
+        let shown_in = self.shown_in.clone().filter(|(viewport, _)| WindowHost::of(ctx).is_open(*viewport));
+        let window = shown_in.unwrap_or_else(|| Self::window_of(ctx, &env));
+        self.confirm_with_env(ctx, &env, &window)
     }
 
     fn confirm_in(&mut self, ui: &Ui) -> Option<()> {
-        self.confirm_with_env(ui.ctx(), &Env::of(ui))
+        let env = Env::of(ui);
+        let window = Self::window_of(ui.ctx(), &env);
+        self.confirm_with_env(ui.ctx(), &env, &window)
     }
 
     fn confirms_accepted(&self) -> bool {
