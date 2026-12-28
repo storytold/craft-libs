@@ -19,7 +19,7 @@ use crate::time_bounds::{bound_name, expr_attrs, item_attrs, stmt_attrs};
 const MODULES: [&str; 2] = ["owner_only", "craft_owner_only"];
 
 /// The functions of [`MODULES`] that give one, with what they give it to.
-const GUARDS: [(&str, Guards); 9] = [
+const GUARDS: [(&str, Guards); 10] = [
     ("create_private_dir", Guards { folder: true, file: false }),
     ("create_private_dir_where_kept", Guards { folder: true, file: false }),
     ("create_private_dir_all_where_kept", Guards { folder: true, file: false }),
@@ -29,6 +29,7 @@ const GUARDS: [(&str, Guards); 9] = [
     ("create_private_file_for_current_user", Guards { folder: false, file: true }),
     ("open_new_private_file", Guards { folder: false, file: true }),
     ("restrict_to_owner", Guards { folder: true, file: true }),
+    ("restrict_to_owner_where_kept", Guards { folder: true, file: true }),
 ];
 
 /// The bits of a mode for the owner, the group and others.

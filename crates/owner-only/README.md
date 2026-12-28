@@ -38,6 +38,7 @@ besides the mode bits. These functions are for macOS:
 | `create_private_dir_where_kept`, `create_private_dir_all_where_kept` | A folder with mode `0700` and no list, or a folder and its missing parents |
 | `open_new_file_without_list` | An empty file with mode `0600` and no list, open for writing |
 | `replace_if_listed` | Replaces a new, empty file that got a list with one that has none |
+| `restrict_to_owner_where_kept` | Makes an existing file or folder private: only its owner's mode bits, and no list |
 | `remove_access_list`, `remove_access_list_of` | Removes the whole list of a file or folder, by its path or while it is open |
 | `remove_access_list_opened_at` | Removes the whole list of an open file, by the path or link it was opened at |
 | `has_access_list` | Whether a file or folder has entries |

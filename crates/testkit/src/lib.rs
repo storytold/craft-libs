@@ -62,6 +62,10 @@
 //! test, which can listen on it, stop and listen again without another test or program getting the
 //! number in between.
 //!
+//! On Linux, `peak_memory::isolated` runs a test again in a process of its own, and
+//! `peak_memory::growth` returns how far a call raises the peak of the memory that process has
+//! allocated. The test binary installs `peak_memory::PeakAlloc`, which counts it.
+//!
 //! On targets other than `wasm32`, `waiting::fill_waiting_places` fills the places a local server has
 //! for connections that have not signed in and checks that a client with the token is served.
 //!
@@ -133,6 +137,8 @@ pub mod log;
 pub mod mcp;
 #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
 pub mod oracle;
+#[cfg(target_os = "linux")]
+pub mod peak_memory;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod port;
 #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]

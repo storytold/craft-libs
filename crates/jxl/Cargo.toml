@@ -35,3 +35,7 @@ required-features = ["decode", "encode"]
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 jixel = { workspace = true, optional = true }
+
+# `peak_memory` measures decodes on Linux only.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+craft-testkit = { workspace = true }

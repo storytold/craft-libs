@@ -267,15 +267,19 @@ pub(crate) fn story_runs(r: &mut Reader, story: ObjId, world: Affine) -> (Vec<Te
             }
         };
         let mut start = 0usize;
+        let mut max_index = 0usize;
         for run in attribute_runs {
             let Some(index) = s.int(run, b"Indx").and_then(|v| usize::try_from(v).ok()) else {
                 r.warn("invalid text attribute range (bounded; unassigned characters use defaults)");
                 continue;
             };
             let end = index.min(chars.len());
-            if index > chars.len() || end < start {
+            // A run can extend past a truncated block, but its stored end still has to be in order.
+            let invalid = if truncated { index < max_index } else { index > chars.len() || end < start };
+            if invalid {
                 r.warn("invalid text attribute range (bounded; unassigned characters use defaults)");
             }
+            max_index = max_index.max(index);
             if end <= start {
                 continue;
             }
