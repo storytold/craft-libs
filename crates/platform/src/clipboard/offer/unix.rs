@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::sync::Weak;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 #[cfg(target_os = "linux")]
 use craft_wayland::clipboard::{OfferRead, OfferReceipt, ReadError as WaylandReadError, WaylandClipboard, WriteError as WaylandWriteError};
@@ -27,7 +27,7 @@ use super::{Content, Plan};
 use crate::clipboard::backend::{SystemPaste, unix_copied_files};
 use crate::clipboard::convert::{FILE_LIST_BYTES, uri_list};
 use crate::clipboard::facade::hash_bytes;
-use crate::clipboard::reopen::{Asker, Reopen};
+use crate::clipboard::reopen::{Asker, FIRST_WAIT, MAX_WAIT, Reopen};
 use crate::clipboard::types::{
     BITMAP, ClipFormat, ClipboardError, ClipboardImage, EMF, EPS, GNOME_COPIED_FILES, HTML, MATHML, PDF, PNG, PORTAL_FILE_TRANSFER, RGBA8, RTF, SVG,
     TEXT, URI_LIST, is_app_type,
@@ -207,9 +207,54 @@ pub(super) struct State {
     offer_client: Option<Arc<WaylandClipboard>>,
     receipt_tracker: Option<Arc<x11_receipt::ReceiptTracker>>,
     data_control: Option<bool>,
+    data_control_retry: DataControlRetry,
     deferred: bool,
     #[cfg(test)]
     fake: Option<FakeOffer>,
+}
+
+/// When the paste probe may ask the compositor for data control again. Each question opens a connection, and one whose
+/// error does not tell whether there is data control ([`has_data_control`]) comes back as often as it is asked: from a
+/// `WAYLAND_DISPLAY` that nothing listens on, for one.
+#[derive(Default)]
+struct DataControlRetry {
+    /// When the probe's last question got such an error, or the user's first one, and how long the probe waits from
+    /// then on.
+    failed: Option<(Instant, Duration)>,
+    /// How many questions were asked.
+    #[cfg(test)]
+    asked: usize,
+}
+
+impl DataControlRetry {
+    /// The answer of `ask`, or `None` when `asker` is the probe and its wait is not over. The wait starts at
+    /// [`FIRST_WAIT`] and doubles each time the probe gets such an error, up to [`MAX_WAIT`]. A Copy or Paste of the
+    /// user's always asks, and such an error leaves a wait that is running as it is. Any other answer ends the wait.
+    fn ask(
+        &mut self,
+        asker: Asker,
+        now: impl Fn() -> Instant,
+        ask: impl FnOnce() -> Result<Vec<String>, paste::Error>,
+    ) -> Option<Result<Vec<String>, paste::Error>> {
+        if asker == Asker::Probe
+            && let Some((at, wait)) = self.failed
+            && now().saturating_duration_since(at) < wait
+        {
+            return None;
+        }
+        #[cfg(test)]
+        {
+            self.asked += 1;
+        }
+        let answer = ask();
+        let unclear = answer.as_ref().is_err_and(|error| has_data_control(error).is_none());
+        self.failed = unclear.then(|| match self.failed {
+            None => (now(), FIRST_WAIT),
+            Some((_, wait)) if asker == Asker::Probe => (now(), (wait * 2).min(MAX_WAIT)),
+            Some(failed) => failed,
+        });
+        Some(answer)
+    }
 }
 
 /// A stand-in for the OS clipboard in tests: the formats it lists, the bytes behind each, and how often it was listed.
@@ -238,6 +283,7 @@ impl State {
             offer_client: None,
             receipt_tracker: None,
             data_control: None,
+            data_control_retry: DataControlRetry::default(),
             deferred: false,
             #[cfg(test)]
             fake: None,
@@ -806,12 +852,13 @@ fn has_data_control(error: &paste::Error) -> Option<bool> {
     }
 }
 
-fn data_control_types(state: &mut State) -> Option<Vec<String>> {
+fn data_control_types(state: &mut State, asker: Asker) -> Option<Vec<String>> {
     std::env::var_os("WAYLAND_DISPLAY")?;
     if state.data_control == Some(false) {
         return None;
     }
-    match get_mime_types_ordered(ClipboardType::Regular, Seat::Unspecified) {
+    let ask = || get_mime_types_ordered(ClipboardType::Regular, Seat::Unspecified);
+    match state.data_control_retry.ask(asker, Instant::now, ask)? {
         Ok(types) => {
             state.data_control = Some(true);
             Some(limit_types(types))
@@ -835,7 +882,12 @@ fn data_control_types(state: &mut State) -> Option<Vec<String>> {
 }
 
 fn resolve_wayland(state: &mut State) -> Option<(WaylandBackend, Vec<String>)> {
-    if let Some(types) = data_control_types(state) {
+    resolve_wayland_for(state, Asker::User)
+}
+
+/// [`resolve_wayland`], where the paste probe asks for data control only once its wait is over ([`DataControlRetry`]).
+fn resolve_wayland_for(state: &mut State, asker: Asker) -> Option<(WaylandBackend, Vec<String>)> {
+    if let Some(types) = data_control_types(state, asker) {
         return Some((WaylandBackend::DataControl, types));
     }
     #[cfg(target_os = "linux")]
@@ -933,7 +985,7 @@ fn wayland_read(state: &mut State, mime: &str, limit: u64) -> Result<Option<Vec<
         return Ok(None);
     }
     #[cfg(target_os = "linux")]
-    if data_control_types(state).is_none()
+    if data_control_types(state, Asker::User).is_none()
         && let Some(wl) = state.wayland_clipboard()
     {
         return wl.read(mime, limit, end).map_err(|error| wayland_read_error(error, limit));
@@ -1416,7 +1468,7 @@ pub(super) fn wayland_offered(formats: Vec<String>, data_device: bool) -> Offere
 }
 
 fn offered_for(state: &mut State, asker: Asker) -> Offered {
-    if let Some((backend, formats)) = resolve_wayland(state) {
+    if let Some((backend, formats)) = resolve_wayland_for(state, asker) {
         return wayland_offered(formats, backend.is_data_device());
     }
     let (formats, whole) = state.targets_for(asker).map(x11::Targets::offered_and_whole).unwrap_or_default();
@@ -1441,7 +1493,7 @@ fn content_offered(state: &mut State) -> Offered {
     Offered { formats: state.content_targets().0, data_device: false, wayland: false, whole: false }
 }
 
-/// [`offered`] for the paste probe, which retries a failed X11 connection after the growing wait.
+/// [`offered`] for the paste probe, which retries a failed X11 or data-control connection after the growing wait.
 pub(super) fn probe_offered(state: &mut State) -> Offered {
     offered_for(state, Asker::Probe)
 }
@@ -1457,13 +1509,13 @@ pub(super) fn holds_encoded(state: &mut State, mime: &str) -> Option<bool> {
     holds_encoded_for(state, mime, Asker::User)
 }
 
-/// [`holds_encoded`] for the paste probe, which retries a failed X11 connection after the growing wait.
+/// [`holds_encoded`] for the paste probe, which retries as [`probe_offered`] does.
 pub(super) fn probe_holds_encoded(state: &mut State, mime: &str) -> Option<bool> {
     holds_encoded_for(state, mime, Asker::Probe)
 }
 
 fn holds_encoded_for(state: &mut State, mime: &str, asker: Asker) -> Option<bool> {
-    if !read_past_cut(mime) || wayland_types(state).is_some() {
+    if !read_past_cut(mime) || resolve_wayland_for(state, asker).is_some() {
         return None;
     }
     let (offered, cut) = state.targets_for(asker).map(x11::Targets::offered_and_cut).unwrap_or_default();
@@ -1528,7 +1580,8 @@ mod x11 {
     use crate::clipboard::reopen::{Asker, Reopen};
     use crate::clipboard::types::ClipboardError;
 
-    /// How long a `TARGETS` request waits for the owner. The probe's worker waits, not the UI.
+    /// How long a `TARGETS` request waits for the owner: on the probe's worker, and on the calling thread for a Copy
+    /// or Paste, which has to know what is on offer before it can leave the rest to a worker.
     pub(super) const ANSWER_WAIT: Duration = Duration::from_millis(250);
     /// How long a content read waits for the selection's owner to answer, and for each piece of a
     /// transfer sent in pieces.
