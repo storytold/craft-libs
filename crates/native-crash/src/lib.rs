@@ -6,7 +6,7 @@
 //! thread can hold a lock the writer needs.
 //!
 //! Native crash entries use the same first line format as panic entries. They go in the same file only when both
-//! `install` calls get the same folder.
+//! `install` calls get the same folder. An entry looks like this:
 //!
 //! ```text
 //! === VectorCraft 1.2.3 (unix 1790000000)
