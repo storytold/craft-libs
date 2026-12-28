@@ -793,6 +793,10 @@ struct HeldAtPress(Option<TimeView>);
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct PaneSpans(pub(super) [Option<Rangef>; 3]);
 
+/// Whether the running Alt wheel turn began over the headers, and so sizes a track.
+#[derive(Clone, Copy, Debug, Default)]
+struct HeaderTurn(bool);
+
 /// A step of an Alt wheel turn over the headers.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct HeaderWheel {
@@ -897,7 +901,7 @@ impl<'a> TimelineView<'a> {
     }
 
     /// Hands the Alt wheel over the headers to the body, through the overlay, in place of zooming with it: the full
-    /// panel sizes the track there. Without `tracks` in this pass a new turn zooms; the rows the body reported are those
+    /// panel sizes the track there. Without `tracks` in this pass it zooms; the rows the body reported are those
     /// of the pass before.
     pub(super) fn hand_header_wheel(mut self, tracks: bool) -> Self {
         self.hands_header_wheel = true;
@@ -1416,12 +1420,15 @@ impl Component for TimelineView<'_> {
             let headers = cx.flow.span(0.0, self.inset()).x_range();
             // The line between the two is the time area's.
             let over_headers = self.header_tracks && beside_rows && headers.contains(pointer.x) && !(left..span.right()).contains(&pointer.x);
-            // Only the header wheel marks the view's gesture, so a marked one began on a header and stays the panel's
-            // wherever the pointer and the rows have gone.
+            let steps = self.hands_header_wheel && wheel.mods.alt && !pinched(&wheel) && wheel.scroll.y != 0.0;
+            // The first step of an Alt turn says what the whole turn does: begun on a header it stays the panel's, begun
+            // elsewhere it stays the view's, wherever the pointer and the rows have gone. Without tracks every turn zooms.
             let turning = wheel.moved;
-            let sizes = (over_headers || turning) && wheel.mods.alt && !pinched(&wheel) && wheel.scroll.y != 0.0;
-            if let Some(overlay) = self.overlay.filter(|_| self.hands_header_wheel && sizes) {
+            if steps && !turning {
+                *cx.memory::<HeaderTurn>() = HeaderTurn(over_headers);
                 cx.mark_wheel_moved();
+            }
+            if let Some(overlay) = self.overlay.filter(|_| steps && self.header_tracks && cx.memory::<HeaderTurn>().0) {
                 overlay.header_wheel.set(Some(HeaderWheel { at: pointer, points: wheel.scroll.y, first: !turning }));
             } else {
                 let at = next.time_at(pointer.x.max(left), left);

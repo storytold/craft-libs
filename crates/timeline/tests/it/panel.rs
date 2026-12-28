@@ -930,6 +930,28 @@ fn an_alt_wheel_turn_over_the_clips_stays_a_zoom_past_the_panels_edge() {
     assert!(zoom_of(&panel) > before, "past the edge the turn still zooms in from {before}");
 }
 
+/// A turn that zooms over the clips goes on zooming when the pointer comes onto a track's header before it ends.
+#[trial]
+fn an_alt_wheel_turn_over_the_clips_stays_a_zoom_over_a_header() {
+    let mut panel = panel();
+    panel.set(|sequence| sequence.sizes_tracks = true);
+    let (over, header) = (panel.at(A1, 1.0), over_header(&panel, A1, panel.row("A1").center().y));
+    panel.clear();
+    panel.fixture.idle(TURN_PAUSE);
+    panel.fixture.hold(Modifiers::ALT);
+    panel.fixture.frame(vec![moved(over)]);
+    panel.fixture.frame(vec![wheel_by(Modifiers::ALT, WHEEL_STEP)]);
+    let before = zoom_of(&panel);
+    panel.fixture.frame(vec![moved(header)]);
+    panel.fixture.frame(vec![wheel_by(Modifiers::ALT, WHEEL_STEP)]);
+    panel.fixture.settle();
+    assert!(panel.wheel_heights().is_empty(), "the turn sizes no track it comes over: {:?}", panel.wheel_heights());
+    assert!(zoom_of(&panel) > before, "over the header the turn still zooms in from {before}");
+
+    turn_wheel(&mut panel, header, Modifiers::ALT, WHEEL_STEP);
+    assert!(!panel.wheel_heights().is_empty(), "the next turn, begun over the header, sizes its track");
+}
+
 /// A turn that begins in the very frame in which the last track is gone zooms: there is no track left to size.
 #[trial]
 fn an_alt_wheel_turn_zooms_as_soon_as_the_last_track_is_gone() {
@@ -944,6 +966,25 @@ fn an_alt_wheel_turn_zooms_as_soon_as_the_last_track_is_gone() {
     panel.fixture.frame(vec![wheel_by(Modifiers::ALT, WHEEL_STEP)]);
     panel.fixture.settle();
     assert!(zoom_of(&panel) > before, "the first step already zooms in from {before}");
+}
+
+/// A turn that sizes a track zooms from the frame in which the last track is gone on.
+#[trial]
+fn an_alt_wheel_turn_over_a_header_zooms_once_the_last_track_is_gone() {
+    let mut panel = panel();
+    panel.set(|sequence| sequence.sizes_tracks = true);
+    let header = over_header(&panel, A1, panel.row("A1").center().y);
+    panel.clear();
+    panel.fixture.idle(TURN_PAUSE);
+    panel.fixture.hold(Modifiers::ALT);
+    panel.fixture.frame(vec![moved(header)]);
+    let before = zoom_of(&panel);
+    panel.fixture.frame(vec![wheel_by(Modifiers::ALT, WHEEL_STEP)]);
+    assert!(!panel.wheel_heights().is_empty(), "the turn begins by sizing a track");
+    panel.sequence.borrow_mut().tracks.clear();
+    panel.fixture.frame(vec![wheel_by(Modifiers::ALT, WHEEL_STEP)]);
+    panel.fixture.settle();
+    assert!(zoom_of(&panel) > before, "the next step zooms in from {before}");
 }
 
 /// The Alt wheel over a caption track's header sizes it, as a drag of its edge does, and leaves the zoom.
