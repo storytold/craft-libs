@@ -1,0 +1,62 @@
+name: Advisories
+
+# Fails when a crate in Cargo.lock has a published RustSec advisory that deny.toml does not ignore.
+# It runs once a day on main and on pull requests that change a lock file, so a new advisory does not
+# fail the other pull requests.
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  pull_request:
+    paths:
+      - Cargo.lock
+      - crates/pdf/read-only-contract/Cargo.lock
+      - deny.toml
+      - .github/workflows/advisories.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # A newer push to a pull request cancels the run it supersedes; scheduled and manual runs always finish.
+  group: advisories-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # A stalled git download is dropped and tried again (scripts/test-git-downloads.py).
+  CARGO_NET_GIT_FETCH_WITH_CLI: "false"
+  CARGO_NET_RETRY: "5"
+  GIT_HTTP_LOW_SPEED_LIMIT: "10000"
+  GIT_HTTP_LOW_SPEED_TIME: "60"
+  HTTP_TIMEOUT: "30"
+
+jobs:
+  advisories:
+    name: No open advisories
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: step-security/dtolnay-rust-toolchain@v1.0.0
+        with:
+          toolchain: stable
+      - name: Install cargo-deny
+        uses: step-security/taiki-e-install-action@v2.90.11
+        with:
+          tool: cargo-deny@0.22.1
+          fallback: none
+      # `cargo tree -i <crate>` shows what depends on a crate that is reported here.
+      - name: Check Cargo.lock
+        run: cargo deny --locked --config deny.toml check --hide-inclusion-graph advisories
+      - name: Check the lock file of the read-only contract
+        # It is checked also when the first lock file has a finding.
+        if: ${{ !cancelled() }}
+        run: >-
+          cargo deny --manifest-path crates/pdf/read-only-contract/Cargo.toml --locked --config deny.toml
+          check --hide-inclusion-graph --allow advisory-not-detected advisories
