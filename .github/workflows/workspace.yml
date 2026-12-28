@@ -107,7 +107,11 @@ jobs:
 
   # The Linux leg keeps the compiled workspace crates between runs (`cache-workspace-crates`): each
   # main run saves a rolling cache entry of its own, every run restores the newest one, and Cargo
-  # rebuilds only the crates a change reaches. `cache-prune` keeps the newest entry. The midnight
+  # rebuilds only the crates a change reaches. `cache-prune` keeps the newest entry. The builds record
+  # the units they use (scripts/ci-workspace-tests.sh, `recorded`), so an entry holds one build and
+  # nothing of older Cargo.lock files. `cache-max-size` leaves out the largest test executables over
+  # 12 GB on disk, about 3 GB in the cache; the next run links those again. That leaves room for the
+  # macOS and Windows entries, also while an old and a new Linux entry are both there. The midnight
   # scheduled run builds from source (`cold-build`) and starts the entry afresh. The macOS and
   # Windows legs keep a dependency-only entry: their workspace crates would not fit the 10 GB cache
   # budget beside Linux's. The lint legs keep no cache (`lint-cache: false`) for the same reason; a
@@ -120,6 +124,7 @@ jobs:
     with:
       os: '["ubuntu-latest"]'
       cache-workspace-crates: true
+      cache-max-size: "12"
       cache-version: &cache-version v2-${{ needs.platforms.outputs.profile }}
       cold-build: ${{ github.event.schedule == '17 0 * * *' }}
       lint-cache: false

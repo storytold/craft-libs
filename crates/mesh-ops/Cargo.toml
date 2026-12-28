@@ -21,4 +21,6 @@ smallvec = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+# An app can turn on glam's assertions, so the tests run with them.
+glam = { version = "0.30", features = ["glam-assert"] }
 serde_json = { workspace = true }
