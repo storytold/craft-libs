@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-prepress, craft-pdf: repeated images take the memory of one, and deep JPEG 2000 indices keep their colors
+
+- The transparency flattener holds the samples of an image once, however many times a page draws it. The soft mask,
+  the JPEG data and stencil masks read as images are shared in the same way.
+- A JPEG 2000 image in an Indexed color space whose indices have more than 8 bits takes the palette colors its indices
+  name. Before, they were rounded to 8 bits first. The image's `/BitsPerComponent` no longer changes the indices, and
+  such an image is always decoded at full size because the average of two indices is another color.
+
 ### craft-ui-patterns: Save for Web puts its settings below the previews in a small window
 
 - In a narrow window the settings column left the preview panes a strip too small to use, and the panes began below the
