@@ -468,8 +468,7 @@ const MAX_SVG_CLIP_PIECES: usize = 100_000;
 /// Path segments kept across the whole document: `<use>` can repeat one large path many times.
 const MAX_SVG_SEGMENTS: usize = 4_000_000;
 /// Selector tests across the whole document: rules × elements styled, plus each parent, ancestor or
-/// sibling a combinator walks. `tree` counts those walks alone against it, and the rules × elements
-/// against a limit of their own.
+/// sibling a combinator walks. `tree` counts those walks alone against it.
 pub(crate) const MAX_CSS_SELECTOR_CHECKS: usize = 5_000_000;
 
 /// Reads the drawable geometry of an SVG document, in document order.
@@ -1333,6 +1332,19 @@ pub(crate) struct CssRule {
     declarations: StyleMap,
     important: std::collections::HashSet<String>,
     order: usize,
+}
+
+#[cfg(feature = "tree-core")]
+impl CssRule {
+    /// Whether matching one of its selectors can walk to a parent, ancestor or sibling.
+    pub(crate) fn has_combinator(&self) -> bool {
+        self.selectors.iter().any(|selector| !selector.combinators.is_empty())
+    }
+
+    /// The properties it sets, with their values.
+    pub(crate) fn declarations(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.declarations.iter().map(|(property, value)| (property.as_str(), value.as_str()))
+    }
 }
 
 #[derive(Clone)]

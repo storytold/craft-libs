@@ -280,27 +280,60 @@ fn a_style_sheet_of_another_type_takes_no_selector_tests() {
 }
 
 #[test]
-fn every_rule_counts_for_every_element() {
-    let drawing = |rules: usize, rects: usize| {
-        let css: String = (0..rules).map(|n| format!(".c{n}{{fill:red}}")).collect();
-        svg(&format!("<style>{css}</style>{}", "<rect/>".repeat(rects)))
-    };
-    // 6,012,000 tests are more than the combinators may take, and fit.
-    assert_eq!(preflight(&drawing(600, 10_018), &Limits::default()).map(|checked| checked.height), Ok(2));
-    // 10,000 rules on 50,001 elements, the root and the `<style>` among them: one element more than the limit has room for.
-    assert_eq!(preflight(&drawing(10_000, 49_999), &Limits::default()).err(), Some(too_large_for_elements()));
-    // Documents share it, and so does the caller's own sheet. Three rules on four elements are twelve.
-    let text = drawing(3, 2);
-    let xml = roxmltree::Document::parse(&text).unwrap();
-    let mut left = StyleAllowance::new();
-    left.selectors.tests = 30;
-    let measure = |left: &mut StyleAllowance| height_within(&xml, DEPTH, left).map_err(Error::from);
-    assert_eq!((measure(&mut left), left.selectors.tests), (Ok(Some(2)), 18));
-    assert_eq!((measure(&mut left), left.selectors.tests), (Ok(Some(2)), 6));
-    assert_eq!((measure(&mut left), left.selectors.tests), (Err(too_large_together()), 6));
-    assert_eq!(check_styles(&xml, Some("rect,a{b:c}"), Styles::Shared(&mut left)), Err(too_large_together()));
-    assert_eq!(check_styles(&xml, Some("rect{b:c}"), Styles::Shared(&mut left)), Ok(()));
-    assert_eq!(left.selectors.tests, 2);
+fn many_rules_on_many_elements_are_no_reason_to_refuse_a_drawing() {
+    // 10,000 rules on 50,001 elements, the root and the `<style>` among them.
+    let css: String = (0..10_000).map(|n| format!(".c{n}{{fill:red}}")).collect();
+    let drawing = svg(&format!("<style>{css}</style>{}", "<rect/>".repeat(49_999)));
+    assert_eq!(preflight(&drawing, &Limits::default()).map(|checked| checked.height), Ok(2));
+    // As many in the caller's own sheet.
+    assert_eq!(check_text(&drawing, &Limits::default(), Some(&css)), Ok(()));
+}
+
+#[test]
+fn the_depth_is_measured_with_the_rules_that_can_change_it() {
+    let pattern = "<pattern id='p'><g><g><rect/></g></g></pattern>";
+    let deep = |rect: &str| format!("{pattern}<rect id='r' class='a' {rect}/>");
+    for (body, css, kept, expected) in [
+        // Nothing names an element.
+        (deep(""), ".a{fill:red}.b{stroke:red}", 0, 5),
+        // An attribute, a `style` or another rule names one, and the rule for the same property takes its place.
+        (deep("fill='url(#p)'"), ".b{fill:red}.b{stroke:red}", 1, 6),
+        (deep("fill='url(#p)'"), ".a{fill:red}.b{stroke:red}", 1, 5),
+        (deep("style='stroke:red; FILL : url(#p)'"), ".a{fill:red !important}.b{stroke:red}", 1, 5),
+        (deep(""), ".a{fill:url(#p)}.b{stroke:red}", 1, 6),
+        (deep(""), ".a{fill:url(#p)}.b{stroke:red}#r{fill:red}", 2, 5),
+        // The steps of a combinator count, whatever its rule sets.
+        (deep(""), "g rect{stroke:red}.b{stroke:red}", 1, 5),
+    ] {
+        let text = svg(&format!("<style>{css}</style>{body}"));
+        let xml = roxmltree::Document::parse(&text).unwrap();
+        let mut rules = height_rules(&xml).unwrap();
+        let measure = |rules: &[CssRule]| {
+            let mut steps = 0;
+            (measure_height(&xml, DEPTH, rules, &mut steps), steps)
+        };
+        let all = measure(&rules);
+        drop_idle_rules(&xml, &mut rules);
+        assert_eq!((rules.len(), &all.0), (kept, &Ok(Some(expected))), "{css} on {body}");
+        assert_eq!(measure(&rules), all, "{css} on {body}");
+    }
+}
+
+#[test]
+fn only_a_selector_with_a_combinator_takes_steps() {
+    for (selector, expected) in [
+        ("*", false),
+        ("rect", false),
+        ("rect.a#b[c='d']:first-child", false),
+        ("a:hover", false),
+        ("g rect", true),
+        ("g > rect.a:first-child", true),
+        ("g + rect[c]", true),
+    ] {
+        let css = format!("{selector}{{fill:red}}");
+        let sheet = simplecss::StyleSheet::parse(&css);
+        assert_eq!(sheet.rules.iter().map(|rule| takes_steps(&rule.selector)).collect::<Vec<_>>(), [expected], "{selector}");
+    }
 }
 
 /// 1,000 rectangles in 19 groups. Each looks for a `q` in these and the root: 20,000 steps for each selector of
@@ -329,9 +362,6 @@ fn the_callers_own_style_sheet_takes_from_the_selector_tests() {
         let options = usvg::Options { style_sheet: Some(sheet), ..options() };
         assert_eq!(parse_text(text, &shallow(), &options).map(|_| ()), expected);
     }
-    // Each rule counts for each element, however many there are: 10,001 on 50,000 are 500,050,000.
-    let many = svg(&"<rect/>".repeat(49_999));
-    assert_eq!(check_text(&many, &Limits::default(), Some(&"a{b:c}".repeat(10_001))), Err(too_large_for_elements()));
 }
 
 #[test]

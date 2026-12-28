@@ -351,10 +351,6 @@ impl Preflight<'_> {
 /// declaration counted once for every selector of its rule.
 const MAX_STYLES: usize = 4_000_000;
 
-/// Selector tests of a rule on an element, for every rule that [`height`] reads and every element of a document. Room
-/// for 500 rules on a million elements.
-const MAX_RULE_TESTS: usize = 500_000_000;
-
 /// How many rules and declarations the style sheets of a drawing may have.
 ///
 /// `usvg::Options` in `vendor/usvg` has a method of this name, which goes before the one here. The crates.io package,
@@ -415,8 +411,7 @@ pub(crate) struct StyleAllowance {
 impl StyleAllowance {
     /// As much as one document may cost.
     pub(crate) fn new() -> Self {
-        let selectors = SelectorWork { steps: MAX_CSS_SELECTOR_CHECKS, tests: MAX_RULE_TESTS };
-        StyleAllowance { limit: MAX_STYLES, kept: 0, sorts: MAX_RULE_SORTS, selectors }
+        StyleAllowance { limit: MAX_STYLES, kept: 0, sorts: MAX_RULE_SORTS, selectors: SelectorWork { steps: MAX_CSS_SELECTOR_CHECKS } }
     }
 
     /// Whether documents have been read that leave no rule or declaration for another.
@@ -430,24 +425,9 @@ impl StyleAllowance {
 struct SelectorWork {
     /// Parents and siblings that combinators walk to, of [`MAX_CSS_SELECTOR_CHECKS`].
     steps: usize,
-    /// Rules tried on an element, of [`MAX_RULE_TESTS`].
-    tests: usize,
 }
 
 impl SelectorWork {
-    /// Takes the tests of `rules` rules on each of `elements` elements, before any is made.
-    fn take_tests(&mut self, rules: usize, elements: usize) -> Result<(), Refusal<Error>> {
-        let tests = rules.saturating_mul(elements);
-        if tests > MAX_RULE_TESTS {
-            return Err(Refusal::Own(too_large_for_elements()));
-        }
-        let Some(left) = self.tests.checked_sub(tests) else {
-            return Err(Refusal::Shared(too_large_together()));
-        };
-        self.tests = left;
-        Ok(())
-    }
-
     /// Runs `walk` with the count of the steps made so far, which it adds its own to and stops past
     /// [`MAX_CSS_SELECTOR_CHECKS`], and takes those from `steps`. An error of a walk that would have stayed within
     /// the limit on its own is a shared one.
@@ -512,15 +492,18 @@ fn check_styles(xml: &roxmltree::Document<'_>, injected: Option<&str>, mut style
     taken.map_err(|error| if shared { error } else { too_large_for_elements() })
 }
 
-/// Takes from `left` what usvg does to match the selectors of `sheet`, the caller's own, with every element of `xml`.
+/// Takes from `left` the steps usvg makes to match the selectors of `sheet`, the caller's own, with every element of
+/// `xml`.
 fn take_selectors(xml: &roxmltree::Document<'_>, sheet: &simplecss::StyleSheet<'_>, left: &mut SelectorWork) -> Result<(), Error> {
-    let elements = || xml.descendants().filter(|n| n.is_element());
-    left.take_tests(sheet.rules.len(), elements().count())?;
+    let walking: Vec<_> = sheet.rules.iter().map(|rule| &rule.selector).filter(|selector| takes_steps(selector)).collect();
+    if walking.is_empty() {
+        return Ok(());
+    }
     left.take_steps(|checks| {
         let steps = Cell::new(*checks);
-        for element in elements() {
-            for rule in &sheet.rules {
-                rule.selector.matches(&Walked { node: element, steps: &steps });
+        for element in xml.descendants().filter(|n| n.is_element()) {
+            for selector in &walking {
+                selector.matches(&Walked { node: element, steps: &steps });
             }
             if steps.get() > MAX_CSS_SELECTOR_CHECKS {
                 break;
@@ -530,6 +513,43 @@ fn take_selectors(xml: &roxmltree::Document<'_>, sheet: &simplecss::StyleSheet<'
         if *checks > MAX_CSS_SELECTOR_CHECKS { Err(Refusal::Own(too_large_for_elements())) } else { Ok(()) }
     })?;
     Ok(())
+}
+
+/// Whether `selector` has a combinator, so that matching it can walk to a parent or sibling.
+fn takes_steps(selector: &simplecss::Selector<'_>) -> bool {
+    let walked = Cell::new(false);
+    selector.matches(&Anything { walked: &walked });
+    walked.get()
+}
+
+/// An element that every selector without a combinator matches. It has no parent or sibling, and notes when it is
+/// asked for one.
+struct Anything<'a> {
+    walked: &'a Cell<bool>,
+}
+
+impl simplecss::Element for Anything<'_> {
+    fn parent_element(&self) -> Option<Self> {
+        self.walked.set(true);
+        None
+    }
+
+    fn prev_sibling_element(&self) -> Option<Self> {
+        self.walked.set(true);
+        None
+    }
+
+    fn has_local_name(&self, _: &str) -> bool {
+        true
+    }
+
+    fn attribute_matches(&self, _: &str, _: simplecss::AttributeOperator<'_>) -> bool {
+        true
+    }
+
+    fn pseudo_class_matches(&self, _: simplecss::PseudoClass<'_>) -> bool {
+        true
+    }
 }
 
 /// An element as usvg matches selectors with it. Each parent and sibling that a combinator walks to adds one to
@@ -876,9 +896,31 @@ pub fn height(xml: &roxmltree::Document<'_>, most: usize) -> Result<Option<usize
 
 /// [`height`], with the selector tests also taken from `left`, which other documents may share.
 fn height_within(xml: &roxmltree::Document<'_>, most: usize, left: &mut StyleAllowance) -> Result<Option<usize>, Refusal<Error>> {
-    let rules = height_rules(xml)?;
-    left.selectors.take_tests(rules.len(), xml.descendants().filter(|n| n.is_element()).count())?;
+    let mut rules = height_rules(xml)?;
+    drop_idle_rules(xml, &mut rules);
     left.selectors.take_steps(|checks| Ok(measure_height(xml, most, &rules, checks)?))
+}
+
+/// Leaves out the rules that change nothing in [`measure_height`], which tries each rule on each element: those without
+/// a combinator, which take no steps, that set no property with a `url()` anywhere in `xml` or its style sheets.
+fn drop_idle_rules(xml: &roxmltree::Document<'_>, rules: &mut Vec<CssRule>) {
+    if rules.is_empty() {
+        return;
+    }
+    let names = |value: &str| value.contains("url(");
+    let mut naming: HashSet<String> = HashSet::new();
+    for rule in rules.iter() {
+        naming.extend(rule.declarations().filter(|(_, value)| names(value)).map(|(property, _)| property.to_string()));
+    }
+    for attribute in xml.descendants().flat_map(|n| n.attributes()).filter(|a| names(a.value())) {
+        if attribute.name() == "style" {
+            let inline = attribute.value().split(';').filter(|declaration| names(declaration));
+            naming.extend(inline.filter_map(|declaration| declaration.split_once(':')).map(|(property, _)| property.trim().to_ascii_lowercase()));
+        } else if !naming.contains(attribute.name()) {
+            naming.insert(attribute.name().to_string());
+        }
+    }
+    rules.retain(|rule| rule.has_combinator() || rule.declarations().any(|(property, _)| naming.contains(property)));
 }
 
 /// The rules of the style sheets of `xml` that can make its elements nest deeper.
