@@ -177,7 +177,7 @@ pub(super) fn mark_for_host<R>(ui: &mut Ui, mark: Option<&Mark>, page: impl FnOn
 
 /// Draws the setting `key` of a custom page through `draw`. After a pick from the search's results
 /// ([`PreferencesState::pick_result`]) it scrolls into view and has the highlight around it, as a row of any other page,
-/// and after [`PreferencesState::focus_result`] its first control has the keyboard focus.
+/// and after [`PreferencesState::focus_result`] its first control that Tab reaches has the keyboard focus.
 pub fn setting_row<R>(ui: &mut Ui, key: &str, draw: impl FnOnce(&mut Ui) -> R) -> R {
     let mark = Env::of(ui).get::<HostMark>();
     show_marked(ui, mark.0.as_ref(), key, draw)

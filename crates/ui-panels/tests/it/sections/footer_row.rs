@@ -873,7 +873,13 @@ fn dialog_buttons_stay_whole_beside_leading_controls_that_wrap() {
         });
     }
     let mut bad = Vec::new();
-    for (labels, in_dialog) in [(&["Go"][..], true), (&["Cancel", "Go"], true), (&["Go"], false), (&["Cancel", "Go"], false)] {
+    for (labels, in_dialog, rtl) in [
+        (&["Go"][..], true, false),
+        (&["Go"], true, true),
+        (&["Cancel", "Go"], true, false),
+        (&["Go"], false, false),
+        (&["Cancel", "Go"], false, false),
+    ] {
         let mut fixture = Fixture::new(move |ui| {
             let roles = [DialogRole::Accept, DialogRole::Cancel];
             let buttons = labels.iter().rev().zip(roles).map(|(label, role)| FooterButton::new(*label, role));
@@ -885,6 +891,9 @@ fn dialog_buttons_stay_whole_beside_leading_controls_that_wrap() {
                 FooterBar::buttons(buttons).show_footer_leading(ui, |ui, _| leading(ui));
             }
         });
+        if rtl {
+            fixture.direction(craft_ui::runtime::env::Direction::Rtl);
+        }
         for width in [640.0, 480.0, 400.0, 360.0, 320.0, 290.0, 270.0, 240.0, 180.0] {
             fixture.window(Vec2::new(width, 400.0)).settle();
             fixture.advance(1.0).settle();
@@ -899,14 +908,17 @@ fn dialog_buttons_stay_whole_beside_leading_controls_that_wrap() {
                     bad.push((in_dialog, labels, width, button.rect, shown));
                 }
             }
+            let check = fixture.by_label(CHECK).expect(CHECK).rect;
+            let group = labels.iter().map(|label| fixture.by_label(label).expect(label).rect).fold(Rect::NOTHING, Rect::union);
+            let at = format!("{labels:?} at {width}, dialog {in_dialog}, rtl {rtl}: {group:?} with {check:?}");
             if labels.len() == 2 && width < 200.0 {
                 // The two buttons do not fit one line.
+                assert!(group.top() >= check.bottom() - 0.5, "below the leading controls, {at}");
                 continue;
             }
             // The dialog stands in the middle of the window, so the footer's two margins are equal.
-            let start = fixture.by_label(CHECK).expect(CHECK).rect.left();
-            let end = labels.iter().map(|label| fixture.by_label(label).expect(label).rect.right()).fold(0.0, f32::max);
-            assert!((width - end - start).abs() < 2.0, "{labels:?} at {width}, dialog {in_dialog}: from {start} to {end}, not the end edge");
+            let (start, end) = if rtl { (width - check.right(), group.left()) } else { (check.left(), width - group.right()) };
+            assert!((end - start).abs() < 2.0, "at the end edge, {at}");
         }
     }
     assert!(bad.is_empty(), "every button is whole: {bad:#?}");

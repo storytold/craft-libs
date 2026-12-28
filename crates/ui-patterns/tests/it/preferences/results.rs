@@ -262,6 +262,14 @@ fn an_app_moves_the_focus_to_a_setting_of_an_open_window() {
     key(&mut fixture, Key::Tab);
     fixture.idle(5);
     assert_eq!(focused(&fixture), "Grid 06", "a Tab in the pass after the focus moved keeps its place");
+    // The row is out of view, so the first pass does not draw it.
+    state.borrow_mut().focus_result("guides", "Grid 30");
+    fixture.idle(1);
+    state.borrow_mut().pick_result("guides", "Grid 30");
+    fixture.idle(60);
+    let row = fixture.by_label("Grid 30").expect("the row");
+    assert!(fixture.visible(&row).is_some(), "the page scrolled to the row");
+    assert_eq!(focused(&fixture), "Grid 06", "a pick that moves no focus replaces one that does");
 }
 
 /// An app opens its window at a setting: the focus goes to the setting's control and not to the search field.

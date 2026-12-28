@@ -213,7 +213,7 @@ impl DialogFields {
         }
     }
 
-    /// `Int`, or a whole `Number`.
+    /// `Int`, or a `Number` or JSON number without a fraction. One stored as a float reads as `None` past 2^53 - 1.
     pub fn int(&self, key: &str) -> Option<i64> {
         match self.values.get(key)? {
             FieldValue::Int(i) => Some(*i),
