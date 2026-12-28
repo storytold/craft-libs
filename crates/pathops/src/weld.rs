@@ -124,10 +124,18 @@ fn nearest<T>(grid: &HashMap<(i64, i64), Vec<T>>, size: (f64, f64), p: Point, at
         .min_by(|a, b| at(a).distance(p).total_cmp(&at(b).distance(p)))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The pieces of the arrangements [`Welds::of_topology`] went through on this thread.
+    pub(crate) static WELDED_PIECES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Welds {
     /// The spots of the arrangement `top`, swept with tolerance `eps`, for results refit to
     /// `precision`. `anchors` are the inputs' own.
     pub(crate) fn of_topology<W: WindingNumber>(top: &Topology<W>, eps: f64, precision: f64, anchors: &[Point]) -> Self {
+        #[cfg(test)]
+        WELDED_PIECES.with(|n| n.set(n.get() + top.segment_indices().count()));
         let edges = || top.segment_indices().map(|s| (s, [s.first_half(), s.second_half()].map(|h| top.point(h).to_kurbo())));
         let headed = |wanted: &dyn Fn(Point) -> bool, reach: f64| {
             let wanted: Vec<_> = edges().filter(|(_, ends)| ends.iter().any(|&p| wanted(p))).collect();

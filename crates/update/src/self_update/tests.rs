@@ -689,6 +689,20 @@ fn a_record_that_is_a_link_is_not_read() {
     assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), "v0.2.0");
 }
 
+#[cfg(unix)]
+#[trial]
+fn a_named_pipe_in_place_of_the_update_record_names_no_update() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::under(dir.path());
+    let release = Release { tag: "v0.2.0".into(), version: version::parse("0.2.0"), ..Release::default() };
+    mark_installed(&paths, &release);
+    assert!(just_updated_to(&paths, &release));
+    let record = marker(&paths);
+    let text = std::fs::read_to_string(&record).unwrap();
+    std::fs::remove_file(&record).unwrap();
+    assert!(!crate::paths::tests::with_pipe(&record, &text, || just_updated_to(&paths, &release)));
+}
+
 /// A release whose tag is not its version (an app may build its own `Release`) is recorded
 /// by its version, so the new version's first start still reports the update.
 #[trial]

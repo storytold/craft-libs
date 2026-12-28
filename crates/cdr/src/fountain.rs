@@ -7,6 +7,7 @@ use crate::layout::Profile;
 use crate::limits::Budget;
 use crate::model::{FountainFill, FountainKind, FountainStop, Geometry, Matrix, Pt};
 use crate::records;
+use crate::riff::push;
 use crate::tiles::reach;
 
 const HEADER_SIZE: usize = 42;
@@ -23,6 +24,8 @@ const LEGACY_PLACEMENT_SIZE: usize = PLACEMENT_HEADER_SIZE + 2 * STOP_ATTRIBUTES
 const AXIS_DRIFT: f64 = 1e-5;
 /// How far, in degrees, recorded ends may lie off the fill's angle (R101).
 const ANGLE_DRIFT: f64 = 0.5;
+/// How far, in degrees, a radial fill's first axis may differ from the header angle (R99).
+const RADIAL_ANGLE_PRECISION: f64 = 0.001;
 
 /// The fountain fill in `body`, with the placement that may follow it in `tail`. The error is the
 /// warning for a fill that is not read.
@@ -35,7 +38,7 @@ pub(crate) fn read(body: &[u8], tail: Rd<'_>, p: &Profile, budget: &mut Budget, 
     };
     let mut r = Rd::at(header, 18);
     let edge_offset = r.i16().ok_or(Warning::Damaged)?;
-    let angle = f64::from(r.i32().ok_or(Warning::Damaged)?) / 1_000_000.0;
+    let mut angle = f64::from(r.i32().ok_or(Warning::Damaged)?) / 1_000_000.0;
     let mut center_offset = [f64::from(r.i32().ok_or(Warning::Damaged)?) / 100.0, f64::from(r.i32().ok_or(Warning::Damaged)?) / 100.0];
     let mode = Rd::at(header, 34).u8().ok_or(Warning::Damaged)?;
     let midpoint = Rd::at(header, 38).u8().filter(|&m| m <= 100).ok_or(Warning::Damaged)?;
@@ -51,12 +54,16 @@ pub(crate) fn read(body: &[u8], tail: Rd<'_>, p: &Profile, budget: &mut Budget, 
     if mode != 0 && !(mode == 3 && count > 2) {
         return Err(Warning::UnsupportedFills);
     }
-    let (scale, frame, attributes) = match placement(tail, kind, count)? {
+    let (scale, frame, attributes, rows) = match placement(tail, kind, count)? {
         Some(placement) => {
             center_offset = placement.center_offset;
-            (placement.scale, placement.frame, placement.attributes)
+            // An ellipse turned by half a turn is the same ellipse.
+            if let Some(turn) = placement.turn.filter(|&turn| apart(turn, angle, 180.0) > RADIAL_ANGLE_PRECISION) {
+                angle = turn;
+            }
+            (placement.scale, placement.frame, placement.attributes, placement.rows)
         }
-        None => ([1.0, 1.0], None, None),
+        None => ([1.0, 1.0], None, None, Default::default()),
     };
     if !budget.take_fountain_stops(count) {
         return Err(Warning::TooDeep);
@@ -69,13 +76,17 @@ pub(crate) fn read(body: &[u8], tail: Rd<'_>, p: &Profile, budget: &mut Budget, 
         if let Some(row) = attributes.and_then(|a| a.get(i)) {
             stop.opacity = f32::from(row[0]) / 255.0;
         }
-        stops.push(stop);
+        stops.push((stop, rows.get(i).map_or(0, |row| row[3])));
     }
     if !padding(r) {
         return Err(Warning::Damaged);
     }
     // Stable ordering preserves a hard transition where two stops have the same position.
-    stops.sort_by(|a, b| a.offset.total_cmp(&b.offset));
+    stops.sort_by(|(a, _), (b, _)| a.offset.total_cmp(&b.offset));
+    let (stops, midpoints): (Vec<_>, Vec<_>) = stops.into_iter().unzip();
+    if own_midpoints(&midpoints, midpoint) {
+        push(warnings, Warning::UnsupportedFills);
+    }
     Ok(FountainFill { kind, angle, center_offset, scale, frame, midpoint, edge_offset, stops: stops.into_boxed_slice() })
 }
 
@@ -100,11 +111,34 @@ fn stop(body: &[u8], r: &mut Rd<'_>, p: &Profile, warnings: &mut Vec<Warning>) -
     Some(FountainStop { offset: f64::from(offset) / 100.0, color: records::property_color(properties, p, warnings)?, opacity: 1.0 })
 }
 
+/// Whether `stops`, the midpoint of each stop by position, hold some that the fill's own `midpoint`
+/// does not tell (R102): one other than it and 50, or, between three stops or more, midpoints that
+/// differ. 0 is none, and no stop follows the last one.
+fn own_midpoints(stops: &[u8], midpoint: u8) -> bool {
+    let between = stops.get(..stops.len().saturating_sub(1)).unwrap_or_default();
+    let mut given = between.iter().filter(|&&m| m != 0);
+    let first = given.next();
+    given.any(|m| Some(m) != first) || stops.iter().any(|&m| ![0, 50, midpoint].contains(&m))
+}
+
+/// How far the angles `a` and `b` lie from each other, in degrees, when a turn of `turn` degrees
+/// changes nothing.
+fn apart(a: f64, b: f64, turn: f64) -> f64 {
+    let off = (a - b).rem_euclid(turn);
+    off.min(turn - off)
+}
+
 struct Placement<'a> {
     center_offset: [f64; 2],
     scale: [f64; 2],
+    /// The direction of a radial fill's first axis, in degrees.
+    turn: Option<f64>,
     frame: Option<Matrix>,
+    /// The attributes whose opacities apply.
     attributes: Option<&'a [[u8; STOP_ATTRIBUTES_SIZE]]>,
+    /// The attributes, one row a stop, whether or not their opacities apply; empty when the record
+    /// is not as long as they make it.
+    rows: &'a [[u8; STOP_ATTRIBUTES_SIZE]],
 }
 
 /// Optional exact center offsets, placement and stop attributes (R99, R101, R102). Known records
@@ -121,15 +155,15 @@ fn placement(mut tail: Rd<'_>, kind: FountainKind, count: usize) -> Result<Optio
     }
     let count_size = PLACEMENT_HEADER_SIZE + count * STOP_ATTRIBUTES_SIZE;
     let marker = Rd::at(bytes, 64).u32().ok_or(Warning::Damaged)?;
+    let rows = bytes.get(PLACEMENT_HEADER_SIZE..).filter(|_| len == count_size).unwrap_or_default().as_chunks::<STOP_ATTRIBUTES_SIZE>().0;
     let attributes = match marker {
         0 if len == LEGACY_PLACEMENT_SIZE || len == count_size => None,
         1 if len == count_size => {
             let reserved = bytes.get(68..PLACEMENT_HEADER_SIZE).ok_or(Warning::Damaged)?;
-            let attributes = bytes.get(PLACEMENT_HEADER_SIZE..).ok_or(Warning::Damaged)?.as_chunks::<STOP_ATTRIBUTES_SIZE>().0;
-            if reserved != [0; 12] || attributes.iter().any(|row| row[1] != 0 || row[2] != 0 || row[4] != 0) {
+            if reserved != [0; 12] || rows.iter().any(|row| row[1] != 0 || row[2] != 0 || row[4] != 0) {
                 return Err(Warning::UnsupportedFills);
             }
-            Some(attributes)
+            Some(rows)
         }
         1 => return Err(Warning::Damaged),
         _ => return Err(Warning::UnsupportedFills),
@@ -148,14 +182,14 @@ fn placement(mut tail: Rd<'_>, kind: FountainKind, count: usize) -> Result<Optio
     if tx != 0.0 || ty != 0.0 || (ax * by - ay * bx).abs() <= 1e-9 {
         return Err(Warning::UnsupportedFills);
     }
-    let frame = if kind == FountainKind::Linear {
-        Some(Matrix([a, b, c, d, 0.0, 0.0]))
+    let (frame, turn) = if kind == FountainKind::Linear {
+        (Some(Matrix([a, b, c, d, 0.0, 0.0])), None)
     } else if (ax * bx + ay * by).abs() <= AXIS_DRIFT {
-        None
+        (None, Some(ay.atan2(ax).to_degrees()))
     } else {
         return Err(Warning::UnsupportedFills);
     };
-    Ok(Some(Placement { center_offset, scale: [sx, sy], frame, attributes }))
+    Ok(Some(Placement { center_offset, scale: [sx, sy], turn, frame, attributes, rows }))
 }
 
 /// Whether nothing is left of `r`, or only the zero bytes that may end a record.
@@ -225,10 +259,7 @@ fn mirrors(m: &Matrix) -> bool {
 /// object's own space, or on the page less the turn of the object's x axis.
 fn fits(angle: f64, [start, end]: [Pt; 2], m: &Matrix, middle: Pt, w: f64, h: f64) -> bool {
     let near = ((start.x + end.x) / 2.0 - middle.x).abs() <= w && ((start.y + end.y) / 2.0 - middle.y).abs() <= h;
-    let agrees = |a: f64, b: f64| {
-        let off = (a - b).rem_euclid(360.0);
-        off.min(360.0 - off) <= ANGLE_DRIFT
-    };
+    let agrees = |a: f64, b: f64| apart(a, b, 360.0) <= ANGLE_DRIFT;
     let (x, y) = (end.x - start.x, end.y - start.y);
     let own = y.atan2(x).to_degrees();
     let [a, b, c, d, _, _] = m.0;

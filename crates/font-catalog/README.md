@@ -102,7 +102,7 @@ Each face (`FaceInfo`) has its family and style, legacy family and style, family
 
 ## In an app
 
-`app::start(AppFonts { .. })` at launch sets the app's folders, starts the first scan on a background thread and polls the font store's folders every second, so a family the launcher installs shows at once. `app::on_activated()` on window activation rescans on a worker thread when any folder or font file changed or a font service turned a font on or off, with a full rescan at most every five minutes. `AppFonts::on_change` wakes the app after a change; the app then calls `app::changes_since` with the generation it last saw. A CLI calls `app::configure` instead, which neither scans in the background nor polls.
+`app::start(AppFonts { .. })` at launch sets the app's folders, starts the first scan on a background thread and follows the font store's folders, so a family the launcher installs shows without an activation. It waits for the system's notices as `watch` does, with `AppFonts::store_poll` (one second by default) as the `interval`. When notices are unavailable, it compares the folders' times every `store_poll`. On wasm32, `start` scans on the calling thread and watches nothing. `app::on_activated()` on window activation rescans on a worker thread when any folder or font file changed or a font service turned a font on or off, with a full rescan at most every five minutes. `AppFonts::on_change` wakes the app after a change; the app then calls `app::changes_since` with the generation it last saw. A CLI calls `app::configure` instead, which neither scans in the background nor watches the store.
 
 ## Shared collection for the UI and documents
 

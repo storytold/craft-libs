@@ -107,6 +107,79 @@ fn a_grid_whose_columns_do_not_fit_at_their_least_stacks_them() {
     assert!(first.right() <= room + SNAP && second.right() <= room + SNAP, "no cell runs past the room");
 }
 
+/// Two fill columns with a declared least stand beside each other where both leasts and the gap fit the room, and stack
+/// where they do not, though the fields in them would take less: fields that fill their columns, which narrow when the
+/// grid asks for their least, and fields of their own width, which fit their shares. Regression: the grid counted the
+/// fields alone, kept both columns at their declared least and ran the second one past the room.
+#[trial]
+fn fill_columns_whose_declared_leasts_do_not_fit_stack() {
+    const LEAST: f32 = 170.0;
+    const PAIR: &[ColumnWidth] = &[ColumnWidth::fill_at_least(1.0, LEAST), ColumnWidth::fill_at_least(1.0, LEAST)];
+    let fields = |room: f32, fill_grid: bool, fill_fields: bool| {
+        let seen = Cell::new((Rect::NOTHING, Rect::NOTHING));
+        let _ = in_room(room, |ui| {
+            let grid = Grid::new(PAIR);
+            let grid = if fill_grid { grid.fill_width() } else { grid };
+            grid.show(ui, |ui, _| {
+                let field = |ui: &mut Ui, name: &'static str| {
+                    let field = NumberField::new(name, Bind::given(Some(10.0)));
+                    let field = if fill_fields { field.sizing(Sizing::FillWidth) } else { field };
+                    field.show(ui).response.rect
+                };
+                seen.set((field(ui, "Width"), field(ui, "Height")));
+            });
+        });
+        seen.get()
+    };
+    for (fill_grid, fill_fields) in [(false, false), (false, true), (true, false), (true, true)] {
+        let what = format!("grid fills {fill_grid}, fields fill {fill_fields}");
+        // The two leasts alone fill this room but for a point, less than the gap between the columns.
+        let room = 2.0 * LEAST + 1.0;
+        let (first, second) = fields(room, fill_grid, fill_fields);
+        assert!(second.top() >= first.bottom() - SNAP, "{what}: the second field goes under the first: {first:?} {second:?}");
+        assert!(first.right() <= room + SNAP && second.right() <= room + SNAP, "{what}: no field runs past the room: {first:?} {second:?}");
+        let room = 2.5 * LEAST;
+        let (first, second) = fields(room, fill_grid, fill_fields);
+        assert!(second.top() < first.bottom() && second.left() >= first.right() - SNAP, "{what}: they share a line: {first:?} {second:?}");
+        assert!(second.right() <= room + SNAP, "{what}: both fit the wider room: {second:?}");
+    }
+}
+
+/// A content-sized grid reserves its last column's declared width, a least or a fixed width, past a content column that
+/// a later row widened, in both directions. Regression: it reserved what the last column's cell took, so that column
+/// ran past the grid.
+#[trial]
+fn a_content_sized_grid_is_as_wide_as_its_last_columns_declared_width() {
+    const WIDTH: f32 = 170.0;
+    const LEAST: &[ColumnWidth] = &[ColumnWidth::Content, ColumnWidth::fill_at_least(1.0, WIDTH)];
+    const FIXED: &[ColumnWidth] = &[ColumnWidth::Content, ColumnWidth::Fixed(WIDTH)];
+    for columns in [LEAST, FIXED] {
+        for direction in [Direction::Ltr, Direction::Rtl] {
+            let seen = Cell::new((Rect::NOTHING, Rect::NOTHING));
+            let _ = in_room(800.0, |ui| {
+                with_env(
+                    ui,
+                    |o| o.direction = Some(direction),
+                    |ui| {
+                        let mut field = Rect::NOTHING;
+                        let grid = Grid::new(columns).show(ui, |ui, _| {
+                            Text::new("X").show(ui);
+                            // It stands at its column's start edge.
+                            field = NumberField::new("X", Bind::given(Some(10.0))).show(ui).response.rect;
+                            Text::new(WORD).show(ui);
+                        });
+                        seen.set((field, grid.output.rect));
+                    },
+                );
+            });
+            let (field, grid) = seen.get();
+            let room = if direction == Direction::Rtl { field.right() - grid.left() } else { grid.right() - field.left() };
+            assert!(grid.expand(SNAP).contains_rect(field), "{columns:?}, {direction:?}: the field is inside the grid: {field:?} {grid:?}");
+            assert!(room >= WIDTH - SNAP, "{columns:?}, {direction:?}: the last column ends inside the grid: {field:?} {grid:?}");
+        }
+    }
+}
+
 #[trial]
 fn a_picture_takes_the_width_it_is_given() {
     let width = |room: f32| {

@@ -14,6 +14,8 @@ permissions:
 # A fraction of the proptest cases, as in the Workspace gate; nightly.yml runs them in full.
 env:
   PROPTEST_CASES: "64"
+  # The same property test cases on every run (docs/development.md, "Property tests").
+  PROPTEST_RNG_SEED: "1592629887"
 
 concurrency:
   # One group per pull request and per branch: a newer push cancels the run it supersedes, on main

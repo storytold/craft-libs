@@ -124,9 +124,11 @@ jobs:
       cold-build: ${{ github.event.schedule == '17 0 * * *' }}
       lint-cache: false
       # The vendored crates are on the workspace `exclude` list and craft-pdf's read-only contract is a
-      # workspace of its own (pdf.yml tests it), so unreached-rs has no module tree for them.
+      # workspace of its own (pdf.yml tests it), as is each crate's fuzz directory, whose Cargo.toml lists its
+      # targets. unreached-rs has no module tree for them.
       unreached-rs-allow: |
         **/fixtures/**
+        **/fuzz/fuzz_targets/**
         vendor/**
         crates/pdf/read-only-contract/**
       timeout-minutes: &timeout 120
@@ -141,12 +143,15 @@ jobs:
       # The fuzz-style tests run a fraction of their cases here: every hostile-input hammer and
       # sweep 1/8 (craft-testkit's CRAFT_HOSTILE_DIVISOR), every proptest without its own case
       # count 64 cases instead of 256. nightly.yml runs them all in full.
+      # PROPTEST_RNG_SEED gives every property test the same cases on every run, so none fails a change
+      # that has nothing to do with it (docs/development.md, "Property tests").
       # CRAFT_TESTS and CRAFT_TEST_FILTER are the `platforms` job's test selection, or every test
       # when that job did not succeed.
       env: &env |
         CRAFT_PRINT_REQUIRE_QUEUE=0
         CRAFT_HOSTILE_DIVISOR=8
         PROPTEST_CASES=64
+        PROPTEST_RNG_SEED=1592629887
         CRAFT_TESTS=${{ needs.platforms.result == 'success' && needs.platforms.outputs.tests || 'all' }}
         CRAFT_TEST_FILTER=${{ needs.platforms.result == 'success' && needs.platforms.outputs.filter || 'all()' }}
         CRAFT_IMAGE_CODECS=${{ needs.platforms.result == 'success' && needs.platforms.outputs.codecs || 'true' }}
@@ -162,8 +167,9 @@ jobs:
         crates/pdf/tests/fonts.json
       # A `lint (<os>)` leg beside each `gate (<os>)` leg, so clippy is off the tests' critical path.
       # The Linux leg also fails when a file's wall-clock bounds in test code outnumber its entry in
-      # design/time-bounds.toml (crates/design-lint/README.md, "Time bounds in tests"), and when a
-      # job tests a crate of .config/cargo-ci.toml without the gate's profile files.
+      # design/time-bounds.toml (crates/design-lint/README.md, "Time bounds in tests"), when a job
+      # tests a crate of .config/cargo-ci.toml without the gate's profile files, and when a job runs
+      # tests without the fixed seed of the property tests.
       lint-command: &lint |
         if [ "$RUNNER_OS" = Linux ]; then
           python3 scripts/test-workspace-concurrency.py
@@ -171,6 +177,7 @@ jobs:
           python3 scripts/test-workspace-tests.py
           python3 scripts/test-ci-deny-warnings.py
           python3 scripts/test-workflow-profiles.py
+          python3 scripts/test-property-seeds.py
           python3 scripts/test-fetch-test-data.py
           cargo run --locked -q -p craft-design-lint -- time-bounds
         fi
@@ -249,7 +256,9 @@ jobs:
       craft-fonts-ref: ""
       require-craft-fonts: false
       timeout-minutes: 30
-      env: CRAFT_FONT_STORE_REAL_INSTALL=1
+      env: |
+        CRAFT_FONT_STORE_REAL_INSTALL=1
+        PROPTEST_RNG_SEED=1592629887
       command: cargo nextest run -p craft-font-store --lib --locked --profile ci --run-ignored only -E 'test(/^store::own::tests::windows::/)'
 
   # Each main run's Linux leg saves a rolling cache entry of its own (`cache-workspace-crates`), and
