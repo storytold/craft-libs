@@ -18,6 +18,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - To get these changes, a workspace that takes craft-libs from git adds the four `[patch.crates-io]` entries in
   `vendor/README.craft-jxl.md`.
 
+### craft-cdr: the setting for the fills of open curves is read
+
+- New `Drawing::open_curves_filled` says whether a `.cdr` drawing shows the fills of its open curves. It is `None` for a
+  file without the setting. An open curve keeps its fill in `Shape::fill`, so an app that draws every fill checks the
+  setting to show such a curve as its file does.
+- `write` writes the setting for a drawing that has it. A `.cmx` file does not hold it, so `write_cmx` sets
+  `Written::left_out` for a filled open curve of a drawing that does not show such fills.
+- Code that builds a `Drawing` field by field adds `open_curves_filled`, with `None` to write the same file as before.
+
 ### craft-ai, craft-publish, craft-update, craft-platform: access tokens stay out of a trace log
 
 - The HTTP client writes whole requests to the log at trace level. While the app's log records them,
