@@ -38,6 +38,7 @@ use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 /// The root window and the palette overlap; the palette is the larger.
 const ROOT_AT: Rect = Rect { min: Pos2::new(100.0, 100.0), max: Pos2::new(300.0, 300.0) };
@@ -339,6 +340,8 @@ struct NativeDock {
     sent: Vec<(ViewportId, ViewportCommand)>,
     /// The windows AppKit put in front in the last frame.
     fronted: Vec<ViewportId>,
+    /// How soon the main window asked for its next frame in the last one.
+    root_repaint: Duration,
     /// Whether Auto-Collapse Iconic Panels is on in the frames of a collapsed palette.
     auto_collapse: bool,
     /// The panel the next frame asks the dock to raise (`DockArea::raise`).
@@ -394,6 +397,7 @@ impl NativeDock {
             painted: Vec::new(),
             sent: Vec::new(),
             fronted: Vec::new(),
+            root_repaint: Duration::MAX,
             auto_collapse: false,
             raise: None,
             cells,
@@ -451,6 +455,7 @@ impl NativeDock {
         self.painted = out.shapes;
         self.sent = out.commands.clone();
         self.fronted = out.fronted.clone();
+        self.root_repaint = out.root_repaint;
         for (_, builder) in out.builders.into_iter().filter(|(viewport, _)| Some(*viewport) == palette) {
             match self.builder.as_mut() {
                 Some(kept) => {
@@ -1352,6 +1357,67 @@ fn the_window_of_a_drop_mark_closes_as_the_drag_ends() {
             assert_eq!(open(), 0, "{os:?}, {end:?}: and it stays closed");
         }
         assert_eq!(docked, end == End::Drop, "{os:?}, {end:?}");
+    }
+}
+
+/// Runs a frame of the dock with `root` and `child` events, and then the frames the main window asks for at once, as the
+/// integration does when no more input arrives, until it asks for none. The palettes' requests don't count: the kit gives their
+/// windows an event in every frame, after which egui asks for another.
+fn run_asked_frames(dock: &mut NativeDock, root: Vec<Event>, child: Vec<Event>) {
+    dock.frame_with(root, child);
+    let mut frames = 1;
+    while dock.root_repaint.is_zero() {
+        assert!(frames < 200, "the main window stops asking for frames");
+        dock.frame(vec![]);
+        frames += 1;
+    }
+}
+
+/// On Windows and X11, Escape in a drag of a palette over a drop target leaves nothing of the mark once the frames the app asks
+/// for have run, with no input after the key: the target's window paints what it did before the drag, and the window of rects
+/// is closed. It does so whichever of the two shows the mark's lines, whichever window gets the key, over the main window and
+/// over another palette, whose pass runs before or after the dragged one's.
+#[trial]
+fn escape_leaves_no_drop_mark_without_further_input() {
+    /// Over the lower of the main window's two groups, whose mark begins at the splitter.
+    const LOWER: Pos2 = Pos2::new(550.0, 440.0);
+    let cases = [Os::Linux, Os::Windows]
+        .into_iter()
+        .flat_map(|os| [(LOWER, false), (OTHER_AT.center(), false), (OTHER_AT.center(), true)].map(|to| (os, to)));
+    let cases = cases.flat_map(|case| [(false, false), (false, true), (true, false), (true, true)].map(|how| (case, how)));
+    for ((os, (to, other_first)), (own_lines, key_to_root)) in cases {
+        let what = format!("{os:?}, over {to:?}, other first {other_first}, own lines {own_lines}, key to the main window {key_to_root}");
+        let system = Arc::new(FakeSystem::new());
+        let (mut dock, other) = dock_with_another(os, Arc::clone(&system), other_first);
+        let docked = Node::split(Axis::Y, SplitSize::Ratio(0.5), Node::tabs(vec![2], 0), Node::tabs(vec![4], 0));
+        dock.workspace = Arc::new(Workspace::new(Layout::new(Some(docked), dock.workspace.layout().floating.clone())));
+        system.refuse_rects(own_lines);
+        let target = if to == LOWER { ViewportId::ROOT } else { other };
+        let painted = |dock: &NativeDock| {
+            let shapes = dock.painted.iter().find(|(window, _)| *window == target).map(|(_, shapes)| shapes.clone());
+            shapes.expect("the target's window ran its pass")
+        };
+        run_asked_frames(&mut dock, vec![], vec![]);
+        let before = painted(&dock);
+
+        drag_over_group(&mut dock, &system, os, 1.0);
+        drag_on(&mut dock, &system, os, to - OVER_GROUP, 1.0);
+        for _ in 0..5 {
+            dock.frame(vec![]);
+        }
+        let mark = drag::mark(&dock.windows.ctx);
+        let Some(DropMark::Region { area, .. }) = mark else { panic!("{what}: the target marks a region: {mark:?}") };
+        let above = system.open_rects_windows().iter().flatten().count();
+        assert_eq!((paints_lines(&painted(&dock), area), above), (own_lines, usize::from(!own_lines)), "{what}: the source of the lines");
+
+        let escape = vec![key_press(Key::Escape, Modifiers::NONE)];
+        let (root, child) = if key_to_root { (escape, vec![]) } else { (vec![], escape) };
+        run_asked_frames(&mut dock, root, child);
+        assert_eq!(drag::mark(&dock.windows.ctx), None, "{what}: Escape ends the drag");
+        assert_eq!(system.open_rects_windows(), [], "{what}: the window of rects is closed");
+        let after = painted(&dock);
+        let left: Vec<_> = after.iter().filter(|shape| !before.contains(shape)).collect();
+        assert!(left.is_empty(), "{what}: the target's window paints as before the drag, and not {left:?}");
     }
 }
 
