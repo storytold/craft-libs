@@ -426,7 +426,7 @@ impl<'a, C: Component> ErasedPass<'a> for TypedPass<'_, 'a, C> {
         self.parts_value = self.cx.shown.clone();
         let id = self.cx.core.id;
         let state = self.shown_state();
-        let last = (state.hover.over, state.focus_visible);
+        let last = state.last_state;
         let measure = steps::measure_cx::<C>(input, self.cx.style, self.cx.core.resolved, self.cx.shown.as_deref());
         let geometry = self.hooks.geometry(self.comp, &measure, (rect, content_rect), rtl);
         let mut pcx = PartsCx {
