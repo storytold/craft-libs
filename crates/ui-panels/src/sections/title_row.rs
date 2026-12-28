@@ -819,6 +819,11 @@ impl Component for TitleRow<'_> {
         }
     }
 
+    /// The lead and the switch of a gate; the title takes its keys through the lead.
+    fn flips_on_activation(&self, _: &Cx<'_, Self>, part: Option<craft_behavior::PartRef>) -> bool {
+        part.is_some_and(|part| part.key == LEAD || part.key == GATE)
+    }
+
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let row_toggles = self.lead() == Lead::Disclosure && cx.part_activated(TITLE).is_some();
         if self.has_lead() && (cx.part_activated(LEAD).is_some() || row_toggles) {

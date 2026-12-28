@@ -74,6 +74,9 @@ bitflags! {
         /// With DRAG, keep the desktop click radius (at least six points) on a fine adjustment
         /// control. A drag that crosses it still measures its full travel from the press.
         const DESKTOP_DRAG = 4194304;
+        /// A middle press on this shape is not the shape's: it goes to the next shape under it without this bit. For a
+        /// control that covers a canvas and drags with the primary button only, so a middle drag still pans the view.
+        const PASSES_MIDDLE = 8388608;
         /// With `CLICK | DRAG`: a primary press held past `press::MAX_CLICK_TIME` starts the drag within slop, as soon as
         /// the pointer is off the press point, so a slow movement smaller than slop still moves the value. The release
         /// of that drag is no click; a press that stays still is a click however long it is held. For a part whose click
@@ -84,7 +87,7 @@ bitflags! {
         ///
         /// A part that senses no `CLICK`, or senses `SETS_ON_PRESS`, needs no bit: a long hold starts its drag, moved or
         /// not. On every other part a press within slop stays a click however long it is held.
-        const HOLD_DRAGS = 8388608;
+        const HOLD_DRAGS = 16777216;
     }
 }
 

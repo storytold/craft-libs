@@ -6,13 +6,13 @@ use craft_behavior::Axis;
 use craft_behavior::dock::{Layout, Node, SplitSize, Workspace};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, BodyCx, CommandSet, PlainData, Show as _, Tracked};
-use craft_ui::docking::{DockConfig, DockPanels, PanelSpec, PanelSpecs};
+use craft_ui::docking::{DockConfig, DockPanels, HeaderPlace, PanelSpec, PanelSpecs};
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::runtime::commands::{CommandRef, Commands as _};
 use craft_ui::runtime::focus::{FocusTarget, request};
 use craft_ui::runtime::frame::take_output;
 use craft_ui::testing::{Fixture, trial};
-use egui::{Id, Key, Modifiers, Ui, Vec2};
+use egui::{Id, Key, Modifiers, Rect, Ui, Vec2};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -105,6 +105,75 @@ fn a_panel_scoped_binding_fires_only_with_focus_in_its_panel() {
     assert!(seen.panel.get() == 1 && !app, "with focus in the scoped panel its binding fires, not the app's: app fired {app}");
     let app = press(&mut fixture, 2);
     assert!(seen.panel.get() == 1 && app, "with focus elsewhere the app's binding fires, not the panel's: app fired {app}");
+}
+
+/// Panels whose header tools sit after the tab strip, with the room each group's tools had in the last shown pass.
+struct EndTools {
+    count: Rc<Cell<usize>>,
+    room: [Rc<Cell<Rect>>; 2],
+}
+
+impl DockPanels<usize> for EndTools {
+    fn body(&mut self, _: &usize, _: &mut Ui, _: &mut BodyCx<'_>) {}
+
+    fn header_place(&self, _: &[usize], _: usize) -> HeaderPlace {
+        HeaderPlace::end(0.5)
+    }
+
+    fn group_header(&mut self, panels: &[usize], active: usize, ui: &mut Ui, _: &mut BodyCx<'_>) {
+        if !ui.is_sizing_pass() {
+            self.room[panels[active] - 1].set(ui.available_rect_before_wrap());
+        }
+        for tool in 0..self.count.get() {
+            Button::new(format!("Tool {}.{tool}", panels[active])).show(ui);
+        }
+    }
+}
+
+/// Tools after the tab strip have the rest of the line whether or not the panel names a scope, also when the host adds
+/// tools later, and a drag from the empty part of their room still moves the group.
+#[trial]
+fn a_scoped_panels_tools_after_the_tabs_have_the_rest_of_the_line() {
+    let root = Node::split(Axis::X, SplitSize::Ratio(0.5), Node::tabs(vec![1], 0), Node::tabs(vec![2], 0));
+    let mut workspace = Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())));
+    let (count, room) = (Rc::new(Cell::new(1)), [(); 2].map(|()| Rc::new(Cell::new(Rect::NOTHING))));
+    let (mut panels, specs) = (EndTools { count: Rc::clone(&count), room: room.clone() }, Tracked::new(Specs));
+    let order = Rc::new(Cell::new(Vec::new()));
+    let shown = Rc::clone(&order);
+    let mut fixture = Fixture::new(move |ui| {
+        DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut panels, DockConfig::default()).show(ui);
+        shown.set(workspace.layout().panels().into_iter().copied().collect());
+    });
+    fixture.room(Vec2::new(1000.0, 500.0)).settle();
+    for tools in 1..4 {
+        count.set(tools);
+        fixture.idle(3);
+        let [scoped, plain] = [&room[SCOPED - 1], &room[1]].map(|room| room.get().width());
+        // The two tab names differ by a digit's width.
+        assert!((scoped - plain).abs() < 8.0, "{tools} tools: {scoped} with a scope against {plain} with none");
+        let last = fixture.by_label(&format!("Tool {SCOPED}.{}", tools - 1)).expect("the last tool shows");
+        assert!(room[SCOPED - 1].get().contains_rect(last.rect), "{tools} tools: the last one is in the room: {:?}", last.rect);
+    }
+    let from = room[SCOPED - 1].get().right_center() - Vec2::new(12.0, 0.0);
+    let to = room[1].get().right_center() + Vec2::new(0.0, 200.0);
+    fixture.drag_at(from, to - from).settle();
+    assert_eq!(order.take(), [2, SCOPED], "the drag from the empty room moved the scoped panel's group");
+}
+
+/// In a centered titled header a scoped panel's tools take their content's width, so the title stays on their line.
+#[trial]
+fn a_scoped_panels_tools_leave_a_centered_title_on_their_line() {
+    let mut workspace = Arc::new(Workspace::new(Layout::new(Some(Node::tabs(vec![SCOPED], 0)), Vec::new())));
+    let room = [(); 2].map(|()| Rc::new(Cell::new(Rect::NOTHING)));
+    let (mut panels, specs) = (EndTools { count: Rc::new(Cell::new(1)), room }, Tracked::new(Specs));
+    let mut fixture = Fixture::new(move |ui| {
+        let config = DockConfig::default().titled_headers(true).centered_titled_headers(true);
+        DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut panels, config).show(ui);
+    });
+    fixture.room(Vec2::new(600.0, 400.0)).settle();
+    let tool = fixture.by_label(&format!("Tool {SCOPED}.0")).expect("the tool shows").rect;
+    let title = fixture.by_label(&format!("Panel {SCOPED}")).expect("the title shows").rect;
+    assert!(title.y_range().contains(tool.center().y), "the title {title:?} beside the tool {tool:?}");
 }
 
 /// A tool the scoped panel shows in its group's header is inside the panel's scope: with key focus on it the panel's

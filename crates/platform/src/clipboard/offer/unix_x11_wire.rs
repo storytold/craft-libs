@@ -175,6 +175,15 @@ fn connect_direct(end: Instant) -> Option<(Connection, usize)> {
     None
 }
 
+/// A connection over `stream` that is past its setup.
+#[cfg(test)]
+pub(super) fn connected(stream: std::os::unix::net::UnixStream) -> Connection {
+    let (stream, _) = DefaultStream::from_unix_stream(stream).unwrap();
+    let stream = DeadlineStream { io: RefCell::new(Some(Async::new_nonblocking(stream).unwrap())), end: Cell::new(Instant::now()) };
+    let setup = x11rb::protocol::xproto::Setup { resource_id_mask: 0x001f_ffff, ..Default::default() };
+    Connection::for_connected_stream(stream, setup).unwrap()
+}
+
 fn new_property() -> Option<String> {
     let mut nonce = [0; 16];
     getrandom::fill(&mut nonce).ok()?;

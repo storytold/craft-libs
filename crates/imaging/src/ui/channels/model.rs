@@ -122,8 +122,13 @@ pub struct ChannelRow<K> {
     /// number outside 1 to 9 shows none. The panel numbers the composite, colour, alpha and spot rows itself and
     /// ignores this on them.
     pub shortcut_number: Option<u8>,
-    /// On a Quick Mask row, disable Save Selection and let the footer's Delete report this row to the host.
+    /// On a Quick Mask row, disable Save Selection and let the footer's Delete and the panel menu's Delete Channel
+    /// report this row to the host.
     pub quick_mask_footer: bool,
+    /// The host refuses to delete this row, whatever its kind: the footer's Delete is disabled while the row is the
+    /// target and takes no drop of it (PhotoCraft: the only channel of a Multichannel document). Off by default. The
+    /// menus and the Delete key still report the row; the host answers there.
+    pub refuse_footer_delete: bool,
 }
 
 impl<K> ChannelRow<K> {
@@ -138,11 +143,16 @@ impl<K> ChannelRow<K> {
             allow_color_deletion: false,
             shortcut_number: None,
             quick_mask_footer: false,
+            refuse_footer_delete: false,
         }
     }
 
     pub(super) fn can_delete_color(&self) -> bool {
         self.kind == ChannelKind::Color && self.allow_color_deletion
+    }
+
+    pub(super) fn can_delete_quick_mask(&self) -> bool {
+        matches!(self.kind, ChannelKind::QuickMask(_)) && self.quick_mask_footer
     }
 }
 
