@@ -347,10 +347,12 @@ fn truncated_text_still_warns_about_run_ends_past_the_whole_text() {
     }
     assert!(invalid(utf8("é😀cdef"), 7));
     assert!(invalid(mixed(), 7));
-    // The lists of the two segments and of the field are scanned only within the work left.
+    // The lists of the two segments and of the field are scanned only within the work left. The least work reads the
+    // text without the list of the field: 1 more reads that too, and 3 more scan the segments and the field.
     let least = (0..100).find(|&work| warnings(mixed(), 3, work) == Ok((true, false))).unwrap();
     assert_eq!(warnings(mixed(), 7, least), Ok((true, false)));
-    assert_eq!(warnings(mixed(), 7, least + 3), Ok((true, true)));
+    assert_eq!(warnings(mixed(), 7, least + 3), Ok((true, false)));
+    assert_eq!(warnings(mixed(), 7, least + 4), Ok((true, true)));
 }
 
 /// Curve records of 18 bytes: x, y, a kind and a role (0 is an anchor).
