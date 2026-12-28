@@ -90,6 +90,7 @@ fn a_child_process_does_not_keep_a_closed_tcp_connection_open() {
     out.write_all(b"{\n").unwrap();
     assert_eq!(reply(&mut reader)["ok"], json!(false));
     let ended = end_arrives(&mut reader);
+    assert!(child.try_wait().unwrap().is_none(), "the child process ended first");
     drop(child.stdin.take());
     child.wait().unwrap();
     assert!(ended, "the server ended the connection, but the end did not reach the client while a child process ran");

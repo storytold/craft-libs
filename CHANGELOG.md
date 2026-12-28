@@ -11,8 +11,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   and the servers shut it down when the connection is over.
 - `craft_control_protocol::connections::Connections::admit_tcp` takes `&Arc<TcpStream>` in place of `&TcpStream`. Wrap
   the accepted stream in an `Arc`, and read and write through it.
-- `craft_control_protocol::serve_tcp` and `craft_control::server::Hub::serve` shut the socket down when they return, also
-  when the caller holds another handle to it.
+- `craft_control_protocol::serve_tcp` and `craft_control::server::Hub::serve` shut the socket down once they have
+  served the connection, also when the caller holds another handle to it.
 - `craft_automation::security::AuthDeadlineStream` accepts a `TcpStream` or an `Arc` of one, and the new `get_ref`
   returns the socket for the replies.
 - Clippy reports `TcpStream::try_clone` in this workspace.

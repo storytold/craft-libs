@@ -217,6 +217,7 @@ fn a_child_process_does_not_keep_a_dropped_client_connection_open() {
         .unwrap();
     drop(client);
     let closed = server.join().unwrap();
+    assert!(child.try_wait().unwrap().is_none(), "the child process ended first");
     drop(child.stdin.take());
     child.wait().unwrap();
     assert!(closed, "the dropped client's connection stayed open while a child process ran");

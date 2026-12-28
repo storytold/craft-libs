@@ -263,9 +263,12 @@ mod tests {
         // Only stops a hung test.
         peer.set_read_timeout(Some(std::time::Duration::from_secs(20))).unwrap();
         let stream = Arc::new(listener.accept().unwrap().0);
-        let _seat = Connections::new(1, 1).admit_tcp(&stream).ok().unwrap();
+        let connections = Connections::new(1, 1);
+        let _seat = connections.admit_tcp(&stream).ok().unwrap();
         drop(stream);
         assert_eq!(peer.read(&mut [0; 1]).unwrap(), 0);
+        let mut newer = connections.admit(|| {}).ok().unwrap();
+        assert_eq!(newer.sign_in(), Ok(()), "a newer connection takes the place of the dropped one");
     }
 
     #[test]

@@ -374,6 +374,7 @@ fn a_child_process_does_not_keep_a_closed_connection_open() {
     assert_eq!(read_json(&mut reader).expect("a refusal")["error"], "authentication required");
     ended.recv_timeout(HANG).expect("the connection ended");
     let refused = input_is_refused(&stream);
+    assert!(child.try_wait().expect("the child's state").is_none(), "the child process ended first");
     drop(child.stdin.take());
     child.wait().expect("the child exited");
     assert!(refused, "the closed connection still took input while a child process ran");

@@ -709,7 +709,8 @@ fn answer(mut out: &TcpStream, events: Option<&Subscription>, reply: &Value) -> 
 
 impl Hub {
     /// Serve one connection until it closes: the token first, then one request per line, each
-    /// sent to the window on `requests` and its reply written back.
+    /// sent to the window on `requests` and its reply written back. The socket is then shut down, so
+    /// the connection ends also when another handle to it exists.
     pub fn serve(&self, stream: TcpStream, token: &str, requests: Sender<ControlRequest>, patient: bool) {
         self.serve_seated(Arc::new(stream), token, requests, patient, None);
     }
@@ -1874,6 +1875,7 @@ mod tests {
             assert!(serde_json::from_str::<Value>(&l).is_ok_and(|r| r["error"].as_str().is_some_and(|e| e.starts_with("bad JSON"))), "{l}");
         }
         let ended = std::io::Read::read_to_end(&mut lines, &mut Vec::new());
+        assert!(child.try_wait().unwrap().is_none(), "the child process ended first");
         drop(child.stdin.take());
         child.wait().unwrap();
         assert!(ended.is_ok(), "the connection the server ended stayed open while a child process ran: {ended:?}");

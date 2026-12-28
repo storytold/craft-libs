@@ -314,6 +314,7 @@ fn a_child_process_does_not_keep_a_dropped_connection_open() {
     // `disconnect` closes the connection the same way, by dropping it.
     drop(c);
     let closed = app.join().unwrap();
+    assert!(child.try_wait().unwrap().is_none(), "the child process ended first");
     drop(child.stdin.take());
     child.wait().unwrap();
     assert!(closed, "the dropped connection stayed open while a child process ran");

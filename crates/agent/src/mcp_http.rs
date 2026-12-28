@@ -1250,6 +1250,7 @@ Content-Length: 0
             .expect("a child process");
         out.write_all(b"GET /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").expect("send");
         let ended = answers.read_to_end(&mut Vec::new());
+        assert!(child.try_wait().expect("the child's state").is_none(), "the child process ended first");
         drop(child.stdin.take());
         child.wait().expect("the child exited");
         assert!(ended.is_ok(), "the closed connection stayed open while a child process ran: {ended:?}");
