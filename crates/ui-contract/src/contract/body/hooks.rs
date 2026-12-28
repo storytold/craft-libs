@@ -2330,7 +2330,12 @@ impl BodyHooks<'_> {
         let footer_slot = footer_in_body(props)
             .then(|| FooterSlotOf { owner: id, size: if real { self.measured_footer } else { self.footer_size.unwrap_or(Vec2::ZERO) } });
         plan.body_env = Some(plan.line_env.derive_local(|scoped| {
-            self.scope_body(scoped, props, id, BodyScope { room, real, content_column, scroll, label_width, beside, layout: layout_id });
+            self.scope_body(
+                scoped,
+                props,
+                id,
+                BodyScope { room, real, content_column, scroll, label_width, caption: plan.caption, beside, layout: layout_id },
+            );
             // The body sees the panel around the container through the transform it is shown through.
             if let (Some(transform), Some(panel)) = (props.transform, scoped.panel) {
                 let body = areas::body_transform(plan.body_rect.min, transform.scale, transform.offset);

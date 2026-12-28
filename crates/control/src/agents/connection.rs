@@ -297,7 +297,11 @@ mod tests {
         assert_eq!(read_connection(dir.path()).unwrap(), Some(newer.clone()));
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "nothing stays aside");
 
-        // The newer window closed while its file was aside: the stale record is not put back.
+        // The newer window closed while its file was aside: the stale record is not put back. The
+        // probe connection is taken out of the queue first, as a queued one keeps the port
+        // answering on macOS after the listener is dropped.
+        live.set_nonblocking(true).unwrap();
+        while live.accept().is_ok() {}
         drop(live);
         assert!(replace_unreadable_connection(dir.path(), &mine).unwrap());
         assert_eq!(read_connection(dir.path()).unwrap(), Some(mine.clone()));
