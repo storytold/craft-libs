@@ -165,7 +165,8 @@ interpretation needs.
   and each repair is recorded (`repair_log`). Malformed input gives `CosError`, never a panic.
   A save of a rebuilt file (`reconstructed`) writes it whole, so its signatures do not hold any
   more, and an app warns before it saves a signed one. `rebuilt_at_limit` tells that the file was
-  rebuilt because it goes past `OpenLimits`: opened with higher ones, it can be appended to.
+  rebuilt because it goes past `OpenLimits`: opened with higher ones, it can be appended to unless
+  the rest of its cross-reference data is damaged, which `reconstructed` then tells.
 - Encryption on open and save through `crypt`: revisions 2 to 6, crypt filters, `/EFF` and
   `/EncryptMetadata`. `set_encryption` and `remove_encryption` change it.
 - `write_incremental` appends the edited objects with a cross-reference section in the style of

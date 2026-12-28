@@ -16,8 +16,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the older sections were left out, and objects that only they located read as null. The next save of such a file writes
   it whole instead of appending to it, so the signatures in a signed file do not hold after the save.
 - New `cos::Document::rebuilt_at_limit`: the file was read from its object headers because its cross-reference data goes
-  past the limit of sections or rows. An app can then open it again with higher limits, which keeps the saves that
-  append, or warn before it saves a signed file. `reconstructed` tells of every file that is read this way.
+  past the limit of sections or rows. An app can then open it again with higher limits. If the rest of that data is not
+  damaged, saves append to the file again. `reconstructed` tells of every file that is read from its object headers,
+  also one that was opened again: check it before you save a signed file, and warn when it is true.
 - A hybrid file whose cross-reference stream takes it past the row limit is read from its object headers as well,
   instead of without the objects of that stream.
 - An encrypted file that is read from its object headers keeps the objects in its object streams. Before, they were
