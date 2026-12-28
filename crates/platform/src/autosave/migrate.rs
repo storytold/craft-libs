@@ -104,8 +104,9 @@ fn adopt_locked(legacy: &Path, dir: &Path) -> PathBuf {
 }
 
 /// Puts back the parts that a per-copy move to `dir` set aside inside `legacy`. On a volume without hard links, that
-/// move can have left an empty file at the new name. `remove` removes it, since the part was held only because nothing
-/// had that name. While the empty file is there the part stays held, or a later launch would take the file for a copy.
+/// move can have left an empty file at the new name, and a return that was cut short one at the old name. `remove` removes
+/// it: a copy is written under another name first, so an empty file at its name is no copy. While the empty file is
+/// there the part stays held, or a later launch would take the file for a copy.
 fn put_back_parts(legacy: &Path, dir: &Path, remove: impl Fn(&Path) -> std::io::Result<()>) {
     let held_parts: Vec<(PathBuf, String)> = std::fs::read_dir(legacy)
         .into_iter()
@@ -114,27 +115,29 @@ fn put_back_parts(legacy: &Path, dir: &Path, remove: impl Fn(&Path) -> std::io::
         .filter_map(|e| e.file_name().to_str().and_then(|n| side_of(n, HELD)).map(|orig| (e.path(), orig.to_owned())))
         .collect();
     for (held, original) in held_parts {
-        let reserved = dir.join(&original);
-        if is_reserved(&held, &reserved) {
-            let _ = remove(&reserved);
-            if is_reserved(&held, &reserved) {
-                continue;
-            }
+        let names = [dir.join(&original), legacy.join(&original)];
+        for reserved in names.iter().filter(|name| is_reserved(&held, name)) {
+            let _ = remove(reserved);
         }
-        put_back(&held, &legacy.join(original));
+        if !names.iter().any(|name| is_reserved(&held, name)) {
+            put_back(&held, &legacy.join(original));
+        }
     }
 }
 
 /// Whether `to` is an empty file, as a move of the original `held` leaves when it is cut short on a volume without hard
 /// links. An original that is empty too needs no such check.
 fn is_reserved(held: &Path, to: &Path) -> bool {
-    let empty_file = |path: &Path| std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() == 0);
-    empty_file(to) && !empty_file(held)
+    is_empty_file(to) && !is_empty_file(held)
+}
+
+fn is_empty_file(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() == 0)
 }
 
 /// Moves each copy of `from` into `to` (both folders): the copy first, then its sidecar,
-/// skipped if `to` has any part. A sidecar whose copy is still held stays with it. Temp files of an interrupted write
-/// go along too.
+/// skipped if `to` has any part. A sidecar whose copy is still held stays with it, also when an empty file has the
+/// copy's name. Temp files of an interrupted write go along too.
 fn move_entries(from: &Path, to: &Path) {
     let Ok(entries) = std::fs::read_dir(from) else { return };
     let mut keys: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -152,7 +155,7 @@ fn move_entries(from: &Path, to: &Path) {
         }
     }
     for (key, mut parts) in keys {
-        let copy_is_held = held.contains(&key) && !parts.iter().any(|p| !p.ends_with(".json"));
+        let copy_is_held = held.contains(&key) && !parts.iter().any(|p| !p.ends_with(".json") && !is_empty_file(&from.join(p)));
         if copy_is_held || parts.iter().any(|p| std::fs::symlink_metadata(to.join(p)).is_ok()) {
             continue;
         }
@@ -264,17 +267,14 @@ fn move_path_with(
 /// an empty one otherwise.
 ///
 /// Where `fs` has no rename that fails for an existing name, a new private folder takes the name first and `from` is
-/// renamed over it. A process that ends between the two leaves that empty folder, and the next launch moves the copies
-/// into it. Where a rename over a folder is refused too, the new folder is removed right before the rename.
+/// renamed over it. When that is refused, or the process ends between the two, the new folder stays: the caller or the
+/// next launch moves the entries into it one by one, as with an error of kind [`std::io::ErrorKind::AlreadyExists`] for
+/// any other folder at `to`.
 fn rename_new_folder(fs: &dyn craft_atomic::AtomicFs, from: &Path, to: &Path) -> std::io::Result<()> {
     match fs.rename_exclusive(from, to) {
         Err(e) if e.kind() == std::io::ErrorKind::Unsupported => {
             super::recovery::create_new_private_dir(to)?;
-            fs.rename(from, to).or_else(|e| {
-                // Something in the folder by now is another program's, and stays.
-                std::fs::remove_dir(to).map_err(|_| e)?;
-                fs.rename(from, to)
-            })
+            fs.rename(from, to).map_err(|_| already_exists(to))
         }
         renamed => renamed,
     }
@@ -569,6 +569,41 @@ mod tests {
         assert!(!from.exists());
     }
 
+    /// Putting a copy back on a volume without hard links can end between the empty file and the rename over it.
+    #[test]
+    fn an_empty_file_at_the_old_name_does_not_move_for_the_held_copy() {
+        let scratch = craft_testkit::temp::TempDir::new("recovery-empty-old-name").unwrap();
+        let (from, to) = (scratch.path().join("from"), scratch.path().join("to"));
+        for dir in [&from, &to] {
+            std::fs::create_dir(dir).unwrap();
+        }
+        for (name, contents) in [(".a.pcraft.1-0.held", "work"), ("a.pcraft", ""), ("a.json", "side")] {
+            std::fs::write(from.join(name), contents).unwrap();
+        }
+        put_back_parts(&from, &to, |_| Err(std::io::ErrorKind::PermissionDenied.into()));
+        move_entries(&from, &to);
+        assert_eq!((names(&from).len(), names(&to).len()), (3, 0));
+        assert_eq!(adopt_locked(&from, &to), to);
+        assert_eq!(names(&to), ["a.json", "a.pcraft"]);
+        assert_eq!(std::fs::read_to_string(to.join("a.pcraft")).unwrap(), "work");
+        assert!(!from.exists());
+    }
+
+    /// The folder that took the name stays, and the entries can move into it.
+    #[test]
+    fn a_refused_rename_over_the_new_folder_leaves_both_folders() {
+        let scratch = craft_testkit::temp::TempDir::new("recovery-folder-refused").unwrap();
+        let (from, to) = (scratch.path().join("from"), scratch.path().join("to"));
+        std::fs::create_dir(&from).unwrap();
+        std::fs::write(from.join("a.pcraft"), b"work").unwrap();
+        let error = rename_new_folder(&NoHardLinks { replaces_folders: false }, &from, &to).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!((names(&from), names(&to).len()), (vec!["a.pcraft".to_owned()], 0));
+        assert_eq!(adopt_locked(&from, &to), to);
+        assert_eq!(names(&to), ["a.pcraft"]);
+        assert!(!from.exists());
+    }
+
     #[test]
     fn a_folder_is_not_moved_over_one_that_exists() {
         let scratch = craft_testkit::temp::TempDir::new("recovery-folder-exists").unwrap();
@@ -577,7 +612,11 @@ mod tests {
             std::fs::create_dir(dir).unwrap();
         }
         std::fs::write(from.join("a.pcraft"), b"work").unwrap();
-        let systems: [&dyn craft_atomic::AtomicFs; 2] = [&craft_atomic::RealFs, &NoHardLinks];
+        let mut systems: Vec<&dyn craft_atomic::AtomicFs> = vec![&craft_atomic::RealFs];
+        // Windows can refuse a rename over a folder.
+        if cfg!(unix) {
+            systems.push(&NoHardLinks { replaces_folders: true });
+        }
         for fs in systems {
             assert_eq!(rename_new_folder(fs, &from, &to).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
             assert_eq!((names(&from), names(&to).len()), (vec!["a.pcraft".to_owned()], 0));
@@ -727,7 +766,10 @@ mod tests {
     }
 
     /// A volume without hard links, such as one with exFAT.
-    struct NoHardLinks;
+    struct NoHardLinks {
+        /// Whether a rename can replace an empty folder.
+        replaces_folders: bool,
+    }
 
     impl craft_atomic::AtomicFs for NoHardLinks {
         fn create_new(&self, path: &std::path::Path, permissions: craft_atomic::NewFilePermissions) -> std::io::Result<std::fs::File> {
@@ -737,6 +779,9 @@ mod tests {
             craft_atomic::RealFs.sync(file)
         }
         fn rename(&self, from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+            if !self.replaces_folders && to.is_dir() {
+                return Err(std::io::ErrorKind::PermissionDenied.into());
+            }
             craft_atomic::RealFs.rename(from, to)
         }
         fn hard_link(&self, _: &std::path::Path, _: &std::path::Path) -> std::io::Result<()> {
@@ -765,7 +810,8 @@ mod tests {
             let (old, new) = (scratch.path().join("old.pcraft"), scratch.path().join("new.pcraft"));
             std::fs::write(&old, b"work").unwrap();
             let access = |_: &std::path::Path| if direct { Ok(()) } else { Err(std::io::ErrorKind::PermissionDenied.into()) };
-            let rename_new = |from: &std::path::Path, to: &std::path::Path| craft_atomic::rename_new_custom(&NoHardLinks, from, to);
+            let rename_new =
+                |from: &std::path::Path, to: &std::path::Path| craft_atomic::rename_new_custom(&NoHardLinks { replaces_folders: true }, from, to);
             move_path_with(&old, &new, access, rename_new).unwrap();
             assert!(!old.exists(), "direct: {direct}");
             assert_eq!(std::fs::read(&new).unwrap(), b"work", "direct: {direct}");

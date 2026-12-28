@@ -81,6 +81,10 @@ A `proptest!` test runs with inputs that proptest makes from a seed. CI for pull
 
 `scripts/test-property-seeds.py` fails when a workflow runs tests without the seed, and the lint rule `test/random-seed` when a test draws input that the seed does not reach ([craft-design-lint](../crates/design-lint/README.md)).
 
+## Git downloads in CI
+
+A git download that stalls would keep a job waiting until its time limit. Every workflow with a job that runs cargo in its own steps sets five variables in its top-level `env`, so that cargo drops the download after 30 seconds and tries again. `scripts/test-git-downloads.py` lists them with the reason for each, and fails when a workflow lacks one. The shared workflows of craft-common-actions set their own; a job that gives the shared gate a `setup-command` that runs cargo passes the two variables of `git` in the gate's `env` input.
+
 ## What not to run locally
 
 - `--all-features`: enables `snapshot`, `system_fonts`, `color_fonts`, text's `all-languages` and more, a set no loop uses; it rebuilt 206 dependency crates and every framework crate once. CI runs it.

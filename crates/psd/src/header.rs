@@ -187,9 +187,13 @@ impl Header {
 
 /// Bytes per row for `width` samples at `depth` bits.
 pub fn row_bytes(width: usize, depth: u16) -> usize {
+    checked_row_bytes(width, depth).unwrap_or(usize::MAX)
+}
+
+pub(crate) fn checked_row_bytes(width: usize, depth: u16) -> Option<usize> {
     match depth {
-        1 => width.div_ceil(8),
-        d => width.saturating_mul(usize::from(d / 8).max(1)),
+        1 => Some(width.div_ceil(8)),
+        d => width.checked_mul(usize::from(d / 8).max(1)),
     }
 }
 
