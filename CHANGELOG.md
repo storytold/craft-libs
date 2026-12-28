@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-platform: a recovery copy that may not survive a power loss is reported
+
+- `RecoveryStore::write` logs a warning when a copy and its sidecar are written, but the folder that holds them could not
+  be flushed. Before, nothing told of it. The copy still counts as written.
+- New `RecoveryStore::write_reported`, which returns that error to the caller and logs nothing.
+
 ### craft-platform: a Wayland compositor that never answers no longer blocks a Copy or Paste
 
 - On Linux and the BSDs, `SystemClipboard` waits up to 2 s for the compositor's answer about the data-control
