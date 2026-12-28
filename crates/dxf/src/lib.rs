@@ -3,7 +3,8 @@
 //! DXF is a sequence of (group code, value) pairs. This crate parses ASCII and binary DXF into a
 //! flat list of [`Tag`]s, splits them into sections and entities, and writes tags back. [`model`]
 //! reads the tags as a drawing (header variables, tables, blocks, entities, objects); mapping
-//! that onto an application's own document is left to the caller. [`drawing`] writes an ASCII
+//! that onto an application's own document is left to the caller. [`parts`] reads a large file
+//! piece by piece instead of as one list. [`drawing`] writes an ASCII
 //! file around a pre-built `ENTITIES` section (VectorCraft's writer). [`acis`] reads a REGION's
 //! solid-modeler data as its outline (moved from `vectorcraft-cad`: `crates/cad/src/import/acis.rs`,
 //! and `region_data` and `hex_bytes` in `reader.rs`). Written from Autodesk's published DXF
@@ -19,6 +20,7 @@ pub mod lin_pat;
 pub mod model;
 pub mod mtext;
 pub mod mtext_tokens;
+pub mod parts;
 pub mod paths;
 mod version;
 pub use version::Version;
@@ -557,6 +559,21 @@ fn unescape_invalid(code: i32, s: String) -> String {
     if becomes_valid_numeric { s } else { unescaped }
 }
 
+/// The value of a group from its line in an ASCII file.
+fn ascii_value(code: i32, line: &str) -> Value {
+    match typed(code, line) {
+        // Only text with a backslash can hold an escape; the rest moves in as it is.
+        Value::Str(s) => Value::Str(unescape_owned(s)),
+        Value::Invalid(s) => Value::Invalid(unescape_invalid(code, s)),
+        o => o,
+    }
+}
+
+/// Whether a group is the `EOF` record that ends a file.
+fn is_eof(code: i32, value: &Value) -> bool {
+    code == 0 && matches!(value, Value::Str(s) if s.trim_end() == "EOF")
+}
+
 /// The tags of ASCII DXF text. With `recover`, a line that is no group code, or a group code
 /// with no value after it, ends the reading instead of failing it: the tags before it are
 /// returned with the 1-based number of that line.
@@ -595,13 +612,8 @@ fn visit_ascii_tags(text: &str, max_tags: usize, recover: bool, mut visit: impl 
             }
             return Err(DxfError::Eof);
         };
-        let v = match typed(code, val) {
-            // Only text with a backslash can hold an escape; the rest moves in as it is.
-            Value::Str(s) => Value::Str(unescape_owned(s)),
-            Value::Invalid(s) => Value::Invalid(unescape_invalid(code, s)),
-            o => o,
-        };
-        let eof = code == 0 && matches!(&v, Value::Str(s) if s.trim_end() == "EOF");
+        let v = ascii_value(code, val);
+        let eof = is_eof(code, &v);
         visit(Tag { code, value: v })?;
         count += 1;
         if count > max_tags {
@@ -714,6 +726,31 @@ fn parse_binary_pass(b: &[u8], max_tags: usize, text: &mut codepage::BinaryText)
     Ok(tags)
 }
 
+/// The value of a binary group at `c`; `text` learns the file's code page from the header strings.
+fn binary_value(code: i32, c: &mut Cur, text: &mut codepage::BinaryText) -> Result<Value> {
+    Ok(match kind_of(code) {
+        Kind::Str => Value::Str(unescape_unicode(&text.string(code, c.cstr()?))),
+        Kind::Real => {
+            let r = c.f64()?;
+            if r.is_finite() { Value::Real(r) } else { Value::Invalid(r.to_string()) }
+        }
+        Kind::Int16 => Value::Int(i64::from(c.i16()?)),
+        Kind::Int32 => Value::Int(i64::from(c.i32()?)),
+        Kind::Int64 => Value::Int(c.i64()?),
+        Kind::Bool => Value::Bool(c.u8()? != 0),
+        Kind::Hex => {
+            let n = usize::from(c.u8()?);
+            let bytes = c.take(n)?;
+            let mut s = String::with_capacity(n * 2);
+            for &x in bytes {
+                s.push(char::from(HEX_DIGITS[usize::from(x >> 4)]));
+                s.push(char::from(HEX_DIGITS[usize::from(x & 15)]));
+            }
+            Value::Hex(s)
+        }
+    })
+}
+
 fn visit_binary_pass(b: &[u8], max_tags: usize, text: &mut codepage::BinaryText, mut visit: impl FnMut(Tag) -> Result<()>) -> Result<()> {
     let mut c = Cur { b, p: 0 };
     let mut count = 0;
@@ -728,28 +765,8 @@ fn visit_binary_pass(b: &[u8], max_tags: usize, text: &mut codepage::BinaryText,
         } else {
             i32::from(c.i16()?)
         };
-        let v = match kind_of(code) {
-            Kind::Str => Value::Str(unescape_unicode(&text.string(code, c.cstr()?))),
-            Kind::Real => {
-                let r = c.f64()?;
-                if r.is_finite() { Value::Real(r) } else { Value::Invalid(r.to_string()) }
-            }
-            Kind::Int16 => Value::Int(i64::from(c.i16()?)),
-            Kind::Int32 => Value::Int(i64::from(c.i32()?)),
-            Kind::Int64 => Value::Int(c.i64()?),
-            Kind::Bool => Value::Bool(c.u8()? != 0),
-            Kind::Hex => {
-                let n = usize::from(c.u8()?);
-                let bytes = c.take(n)?;
-                let mut s = String::with_capacity(n * 2);
-                for &x in bytes {
-                    s.push(char::from(HEX_DIGITS[usize::from(x >> 4)]));
-                    s.push(char::from(HEX_DIGITS[usize::from(x & 15)]));
-                }
-                Value::Hex(s)
-            }
-        };
-        let eof = code == 0 && matches!(&v, Value::Str(s) if s.trim_end() == "EOF");
+        let v = binary_value(code, &mut c, text)?;
+        let eof = is_eof(code, &v);
         visit(Tag { code, value: v })?;
         count += 1;
         if count > max_tags {
