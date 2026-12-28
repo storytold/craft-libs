@@ -228,6 +228,8 @@ pub use craft_heif as heif;
 pub use craft_host as host;
 #[cfg(feature = "html")]
 pub use craft_html as html;
+#[cfg(feature = "http-log")]
+pub use craft_http_log as http_log;
 #[cfg(feature = "http-server")]
 pub use craft_http_server as http_server;
 #[cfg(feature = "http-url")]
@@ -377,6 +379,8 @@ pub use craft_platform as platform;
 pub use craft_plist as plist;
 #[cfg(feature = "plotter")]
 pub use craft_plotter as plotter;
+#[cfg(feature = "plugin-ui")]
+pub use craft_plugin_ui as plugin_ui;
 #[cfg(feature = "png")]
 pub use craft_png as png;
 #[cfg(feature = "ppt-binary")]

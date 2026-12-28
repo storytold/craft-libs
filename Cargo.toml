@@ -26,6 +26,7 @@ craft-publish = { path = "crates/publish" }
 craft-score = { path = "crates/score" }
 craft-sqlite = { path = "crates/sqlite" }
 craft-shx = { path = "crates/shx" }
+craft-http-log = { path = "crates/http-log" }
 craft-http-url = { path = "crates/http-url" }
 craft-http-server = { path = "crates/http-server" }
 craft-usd = { path = "crates/usd" }
@@ -241,6 +242,7 @@ craft-pcraft-format = { path = "crates/pcraft-format" }
 craft-pcraft-bundle = { path = "crates/pcraft-bundle" }
 craft-pkcs7 = { path = "crates/pkcs7" }
 craft-plotter = { path = "crates/plotter" }
+craft-plugin-ui = { path = "crates/plugin-ui" }
 craft-prepress = { path = "crates/prepress" }
 craft-pages = { path = "crates/pages" }
 craft-press-print = { path = "crates/press-print" }

@@ -168,9 +168,11 @@ impl Http {
     /// to api.github.com. Blank means none.
     ///
     /// ureq's Debug logs list only an allow-list of safe headers and leave `Authorization` out,
-    /// but its Trace logs are the unredacted wire, this token's `Authorization: Bearer` among it:
-    /// an app that sets one should redact Bearer tokens in its logger, or keep `ureq` and
-    /// `ureq_proto` at Debug or quieter.
+    /// but its Trace logs are the unredacted wire, this token's `Authorization: Bearer` among it.
+    /// While the log records that, [`Self::get_api`] sends no request with the token and returns an
+    /// error. The level can be raised while an answer is on its way, so an app that sets a token
+    /// must also keep ureq's targets at Debug or quieter in its logger
+    /// (`craft_http_log::level_for`; the log of `craft-platform` does).
     #[must_use]
     pub fn with_github_token(mut self, token: Option<String>) -> Self {
         self.token = token.map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
@@ -187,6 +189,11 @@ impl Http {
         if let Some(token) = &self.token
             && url.starts_with("https://api.github.com/")
         {
+            if craft_http_log::records_bytes() {
+                return Err(
+                    "GitHub wasn't asked, because the log records network data and the request carries a token; turn off trace logging".into()
+                );
+            }
             req = req.header("Authorization", &format!("Bearer {token}"));
         }
         let mut resp = req.call().map_err(|e| format!("couldn't reach GitHub ({})", call_failed(&e)))?;
