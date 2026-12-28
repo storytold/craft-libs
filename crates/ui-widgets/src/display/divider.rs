@@ -22,6 +22,8 @@ pub struct DividerStyle {
     length: f32,
     /// A horizontal line in a menu, with its room.
     separator: SeparatorRule,
+    /// How far the line stops short of each end of its box: `space.gap.row` for an inset line, else none.
+    inset: f32,
 }
 
 /// A line between groups of items, in a menu (a horizontal [`Divider`]) or a list (`ListRow::separator`): the divider
@@ -53,18 +55,23 @@ enum Axis {
 /// A separator line in the divider colour, snapped to the pixel grid. A horizontal line takes the width it is
 /// offered (at least one control height; in a content-sized column it never widens the column) and a vertical one the height of its row, at least a control's height. In a bar it
 /// shows only with the member after it. Decoration: it is not in the AccessKit tree.
-#[derive(crate::contract::Component)]
+#[derive(crate::contract::Component, crate::contract::Props)]
 pub struct Divider {
     #[common]
     common: Common,
     axis: Axis,
     rule: RuleKind,
+    /// The line stops a row gap (`space.gap.row`) short of each end of the length it takes (a ribbon's group separator
+    /// stops short of the body's edges); the box it measures is unchanged.
+    #[style_key]
+    #[prop(flag)]
+    inset: bool,
 }
 
 impl Divider {
     /// A line across the width offered.
     pub fn horizontal() -> Self {
-        Divider { common: Common::new(), axis: Axis::Horizontal, rule: RuleKind::Divider }
+        Divider { common: Common::new(), axis: Axis::Horizontal, rule: RuleKind::Divider, inset: false }
     }
 
     /// A horizontal menu separator whose paint meets the non-text contrast minimum.
@@ -74,7 +81,7 @@ impl Divider {
 
     /// A line down the full height of its row.
     pub fn vertical() -> Self {
-        Divider { common: Common::new(), axis: Axis::Vertical, rule: RuleKind::Divider }
+        Divider { common: Common::new(), axis: Axis::Vertical, rule: RuleKind::Divider, inset: false }
     }
 }
 
@@ -89,13 +96,14 @@ impl Component for Divider {
     type Style = DividerStyle;
     type Output = Response;
 
-    fn style(cx: &StyleCx<'_>, _: DividerStyleKey) -> DividerStyle {
+    fn style(cx: &StyleCx<'_>, key: DividerStyleKey) -> DividerStyle {
         DividerStyle {
             metrics: Metrics::new(),
             width: cx.rule(RuleKind::Divider).width,
             slot: cx.tokens.space.gap.item,
             length: cx.control().height,
             separator: SeparatorRule::of(cx),
+            inset: if key.inset { cx.tokens.space.gap.row } else { 0.0 },
         }
     }
 
@@ -123,9 +131,14 @@ impl Component for Divider {
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let rect = cx.rect;
+        // Never inset past the middle, so that the ends never cross.
+        let inset = match self.axis {
+            Axis::Horizontal => cx.style.inset.min(rect.width() / 2.0),
+            Axis::Vertical => cx.style.inset.min(rect.height() / 2.0),
+        };
         let (from, to) = match self.axis {
-            Axis::Horizontal => (rect.left_center(), rect.right_center()),
-            Axis::Vertical => (rect.center_top(), rect.center_bottom()),
+            Axis::Horizontal => (rect.left_center() + egui::vec2(inset, 0.0), rect.right_center() - egui::vec2(inset, 0.0)),
+            Axis::Vertical => (rect.center_top() + egui::vec2(0.0, inset), rect.center_bottom() - egui::vec2(0.0, inset)),
         };
         ui.draw().rule(self.rule, from, to);
     }
