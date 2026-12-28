@@ -1499,18 +1499,22 @@ fn set_tag_attributes(open: &str, updates: &[(&str, Option<&str>)]) -> String {
 fn style_prefixes(styles: &str) -> Vec<String> {
     const STYLE_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:style:1.0";
     let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     super::xml::events_at(styles.as_bytes(), |ev, _| {
         if let super::xml::Ev::Start(_, attrs) = ev {
             for (name, value) in attrs {
                 if value != STYLE_NS {
                     continue;
                 }
-                if let Some(prefix) = name.strip_prefix("xmlns:") {
-                    if !out.iter().any(|p: &String| p == prefix) {
-                        out.push(prefix.to_string());
-                    }
-                } else if name == "xmlns" && !out.iter().any(String::is_empty) {
-                    out.push(String::new());
+                let prefix = if let Some(prefix) = name.strip_prefix("xmlns:") {
+                    prefix.to_string()
+                } else if name == "xmlns" {
+                    String::new()
+                } else {
+                    continue;
+                };
+                if seen.insert(prefix.clone()) {
+                    out.push(prefix);
                 }
             }
         }
@@ -1549,25 +1553,56 @@ fn tag_end(s: &str, from: usize) -> Option<usize> {
     None
 }
 
-/// The `style:page-layout-properties` elements of `styles`, as `(open_tag_span, closing_tag_span)`.
+/// The `style:page-layout-properties` elements of `styles`, as ordered, non-overlapping
+/// `(open_tag_span, closing_tag_span)` spans, matched by resolved ODF style namespace.
 fn layout_spans(styles: &str) -> Vec<((usize, usize), Option<(usize, usize)>)> {
+    const STYLE_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:style:1.0";
+    const LIMITS: craft_xml::Limits = craft_xml::Limits {
+        max_input: usize::MAX,
+        max_depth: usize::MAX,
+        max_nodes: usize::MAX,
+        max_elements: usize::MAX,
+        max_attrs: usize::MAX,
+        max_attrs_total: usize::MAX,
+    };
+    let canon = craft_xml::Canonical::new(&[("style", STYLE_NS)]);
+    let opts = craft_xml::Options { names: craft_xml::Names::Canonical(&canon), ..craft_xml::Options::default().with_limits(LIMITS) };
     let mut out = Vec::new();
+    let mut depth = 0usize;
     let mut open: Option<(usize, usize)> = None;
-    super::xml::events_at(styles.as_bytes(), |ev, (start, end)| match ev {
-        super::xml::Ev::Start(name, _) if name == "style:page-layout-properties" => {
-            if styles.get(start..end).is_some_and(|raw| raw.trim_end().ends_with("/>")) {
-                out.push(((start, end), None));
-            } else {
-                open = Some((start, end));
+    let mut events = opts.events(styles.as_bytes());
+    while let Ok(Some(ev)) = events.next() {
+        let span = events.span();
+        let at = (span.start, span.end);
+        match ev {
+            craft_xml::Event::Start { name, .. } if name == "style:page-layout-properties" => {
+                let self_closing = styles.get(span.clone()).is_some_and(|raw| raw.trim_end().ends_with("/>"));
+                if self_closing {
+                    if depth == 0 {
+                        out.push((at, None));
+                    }
+                } else {
+                    if depth == 0 {
+                        open = Some(at);
+                    }
+                    depth = depth.saturating_add(1);
+                }
             }
-        }
-        super::xml::Ev::End(name) if name == "style:page-layout-properties" => {
-            if let Some(open_span) = open.take() {
-                out.push((open_span, Some((start, end))));
+            craft_xml::Event::End { name } if name == "style:page-layout-properties" => {
+                // An empty element produces a synthetic end with the same `/>` span: it did not
+                // open the enclosing element, so it must not pop its depth.
+                if !styles.get(span).is_some_and(|raw| raw.trim_end().ends_with("/>")) && depth > 0 {
+                    depth -= 1;
+                    if depth == 0
+                        && let Some(open_span) = open.take()
+                    {
+                        out.push((open_span, Some(at)));
+                    }
+                }
             }
+            _ => {}
         }
-        _ => {}
-    });
+    }
     out
 }
 
@@ -2112,6 +2147,19 @@ mod setting_tests {
 
     /// Only a 40-byte-or-larger uncompressed 1-bit BMP is recoloured: a core header or compressed
     /// DIB has no fields there and is written as it is.
+    #[test]
+    fn layout_spans_resolve_alternate_prefix_and_ignore_nested_overlap() {
+        let ns = r#"xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:s="urn:oasis:names:tc:opendocument:xmlns:style:1.0""#;
+        let styles = format!(
+            r#"<office:document-styles {ns}><office:automatic-styles><s:page-layout-properties fo:page-width="8.5in"><s:page-layout-properties/></s:page-layout-properties></office:automatic-styles></office:document-styles>"#
+        );
+        let spans = super::layout_spans(&styles);
+        assert_eq!(spans.len(), 1, "only the outer layout span is emitted: {spans:?}");
+        assert!(spans[0].1.is_some(), "the span has a closing tag: {spans:?}");
+        let rewritten = super::clear_page_bitmap_markup(styles);
+        assert!(rewritten.contains(r#"fo:page-width="8.5in""#), "{rewritten}");
+    }
+
     #[test]
     fn a_core_header_or_compressed_pattern_tile_is_not_recoloured() {
         let mut tile = vec![0u8; 94];
