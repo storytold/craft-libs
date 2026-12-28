@@ -1,9 +1,22 @@
 //! AppKit checks that need the main thread.
 
+#[cfg(target_os = "macos")]
 fn main() {
-    #[cfg(target_os = "macos")]
+    // Answer cargo-nextest's `--list` (and nothing for `--ignored`), as every `harness = false`
+    // test must; `macos_sheet --exact` falls through to the test.
+    let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|arg| arg == "--list") {
+        if !args.iter().any(|arg| arg == "--ignored") {
+            println!("macos_sheet: test");
+        }
+        return;
+    }
+
     a_sheet_attaches_to_its_parent_and_ends();
 }
+
+#[cfg(not(target_os = "macos"))]
+fn main() {}
 
 /// `begin_sheet` attaches the window to its parent, once however often it runs, and `end_sheet` detaches it.
 #[cfg(target_os = "macos")]
