@@ -240,30 +240,32 @@ fn silent_tcp_connections_make_place_for_a_client_with_the_token() {
     // No silent peer reaches its auth deadline here, so the server closes one only for a newer one or to stop.
     let running = boot_with_limits(Some(0), Limits { auth_deadline: Duration::from_secs(600), ..Limits::default() });
     let port = running.server.tcp_port().expect("tcp port");
-    // One silent peer more than the cap. Each reports what the server sent once its connection is closed.
-    let (closed, answers) = std::sync::mpsc::channel();
-    for _ in 0..=craft_ipc::wire::MAX_UNAUTHENTICATED {
-        let mut peer = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-        let closed = closed.clone();
-        std::thread::spawn(move || {
-            let mut text = String::new();
-            let _ = peer.read_to_string(&mut text);
-            let _ = closed.send(text);
-        });
+    let silent_peer = || {
+        let peer = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        // Only stops a hung test.
+        peer.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        peer
+    };
+    let ask = |client: &mut craft_ipc::client::Client| {
+        client.call("link.hello", json!({"protocol": {"min": 1, "max": 1}})).expect("the client with the token is served");
+    };
+    let sign_in = || {
+        let mut client = craft_ipc::client::Client::connect_tcp(running.server.record()).expect("the client with the token signs in");
+        ask(&mut client);
+        client
+    };
+    let silent = craft_testkit::waiting::fill_waiting_places(craft_ipc::wire::MAX_UNAUTHENTICATED, silent_peer, sign_in, ask);
+    for sent in &silent.closed {
+        let sent = String::from_utf8_lossy(sent);
+        assert!(sent.contains(REFUSAL), "{sent}");
     }
-    drop(closed);
-    let made_place = || answers.recv_timeout(Duration::from_secs(20)).expect("no silent peer was closed");
-    // The last silent peer closed the first one, and every unauthenticated slot is taken.
-    let first = made_place();
-    assert!(first.contains(REFUSAL), "{first}");
-    let client = craft_ipc::client::Client::connect_tcp(running.server.record()).expect("the client with the token is served");
-    let second = made_place();
-    assert!(second.contains(REFUSAL), "{second}");
     running.server.shutdown().unwrap();
-    let waited: Vec<String> = answers.iter().collect();
-    assert_eq!(waited.len(), craft_ipc::wire::MAX_UNAUTHENTICATED - 1, "{waited:?}");
-    assert!(waited.iter().all(|text| !text.contains(REFUSAL)), "a peer was closed that did not have to make place: {waited:?}");
-    drop(client);
+    for mut peer in silent.waiting {
+        let mut sent = Vec::new();
+        peer.read_to_end(&mut sent).expect("a server that stops closes the peer");
+        let sent = String::from_utf8_lossy(&sent);
+        assert!(!sent.contains(REFUSAL), "a peer was closed that did not have to make place: {sent}");
+    }
 }
 
 #[test]
