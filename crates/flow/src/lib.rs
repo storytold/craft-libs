@@ -415,6 +415,8 @@ mod tests {
             Title(u8),
             /// A paragraph of this style with an item's level and this indent.
             Styled(&'static str, f32),
+            /// A `Styled` title with a page break in its text.
+            Broken(f32),
             Body,
             Table,
             /// No paragraph: a section kept as read opens before the next one.
@@ -422,7 +424,7 @@ mod tests {
             /// No paragraph: a section kept as read closes after the one before.
             Close,
         }
-        use Row::{Body, Close, Deep, Item, Joined, Last, Num, Open, Other, Styled, Table, Title};
+        use Row::{Body, Broken, Close, Deep, Item, Joined, Last, Num, Open, Other, Styled, Table, Title};
         // The membership of each `Item` paragraph of `rows`.
         let members = |rows: &[Row]| -> Vec<Option<u8>> {
             let mut doc = craft_wordmodel::Document::new();
@@ -458,6 +460,12 @@ mod tests {
                         }
                         Styled(style, left) => {
                             p.props.style = Some(style.into());
+                            p.props.list_item = Some(0);
+                            p.props.indent_left = Some(left);
+                        }
+                        Broken(left) => {
+                            p = craft_wordmodel::Paragraph::with_text("a\u{c}b", Default::default());
+                            p.props.style = Some("Title".into());
                             p.props.list_item = Some(0);
                             p.props.indent_left = Some(left);
                         }
@@ -590,6 +598,17 @@ mod tests {
         // Joined to the item's paragraph at a tracked deleted mark, it is part of that one.
         assert_eq!(members(&[Open, Num(0, 72.0), Item(0, 72.0), Styled("Title", 72.0), out, Close]), [Some(0), Some(0)]);
         assert_eq!(members(&[Open, Num(0, 72.0), Joined(0, 72.0), Styled("Title", 72.0), out, Close]), [Some(0), None]);
+        // Of a title with a page break in it, only the text before the break is. The rest is a title of
+        // its own, which ends the lists, at the item's text or moved out.
+        for left in [72.0, 36.0] {
+            let rows = |title: Row| members(&[Open, Num(0, 72.0), Joined(0, 72.0), title, out, out, Num(0, 36.0), Close]);
+            assert_eq!(rows(Broken(left)), [Some(0), Some(0), Some(0)], "at {left}");
+            assert_eq!(rows(Styled("Title", left)), [Some(0), None, None], "without a break at {left}");
+        }
+        // The same between a header and its list.
+        let header = |title: Row| members(&[Open, Num(0, 72.0), Table, Joined(0, 36.0), title, Num(0, 36.0), Close]);
+        assert_eq!(header(Styled("Title", 36.0)), [Some(0)]);
+        assert_eq!(header(Broken(36.0)), [None]);
         // A header ends the lists before it at every level: a deeper list after it has a header of
         // its own, wherever the text of the deeper items before the table was.
         let before = [Num(1, 72.0), Num(0, 72.0), Table, Item(0, 36.0), Item(1, 18.0), Num(1, 18.0), Num(0, 36.0)];

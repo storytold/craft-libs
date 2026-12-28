@@ -1263,6 +1263,13 @@ fn joins_next(bl: &Blocks, k: usize, opts: FlowOpts) -> bool {
     opts.tracked && bl.get(k).and_then(|b| b.as_para()).is_some_and(|p| p.mark.del.is_some())
 }
 
+/// Whether block `k` of `bl` is written as one with the paragraph before it. Of one that `splits` at a
+/// page break into several flow paragraphs, only the first is: the last one stands alone, and what
+/// follows comes after that.
+fn joined_whole(bl: &Blocks, k: usize, opts: FlowOpts, splits: impl FnOnce() -> bool) -> bool {
+    k.checked_sub(1).is_some_and(|before| joins_next(bl, before, opts)) && !splits()
+}
+
 /// Whether a section kept as read ([`Para::wrap`]) opens or closes between block `k` of `bl` and the
 /// one before it: a list written anew ends there. Paragraphs joined at tracked deleted marks are
 /// written as one, with the sections of the first.
@@ -1276,11 +1283,11 @@ fn at_kept_section(doc: &Document, bl: &Blocks, k: usize, opts: FlowOpts) -> boo
 /// The list that a paragraph of level `level` at block `i` of `bl` may be the header of: the one with
 /// the level's next numbered paragraph. Other paragraphs of the list's header and its deeper items may
 /// stand between, with headers of their own; body text (a heading [`flow_list`] leaves out of lists
-/// too, and a kind that [`continues_list`](super::continues_list) does), a paragraph moved out of a
-/// deeper item, a page break inside one, a table, the end of a section, the start or end of one kept
-/// as read, an item further out, one of another list and a list kept as read, which has its own
-/// header in it, end the search. The items before the paragraph don't count: when it is a header,
-/// their lists have ended at every level.
+/// too, and a kind that [`continues_list`](super::continues_list) does, unless it is written as one
+/// with the paragraph before it), a paragraph moved out of a deeper item, a page break inside one, a
+/// table, the end of a section, the start or end of one kept as read, an item further out, one of
+/// another list and a list kept as read, which has its own header in it, end the search. The items
+/// before the paragraph don't count: when it is a header, their lists have ended at every level.
 fn next_list(doc: &Document, bl: &Blocks, i: usize, level: u8, opts: FlowOpts) -> NextList {
     let (mut list, mut at) = (None, ItemText::default());
     // By level, the paragraphs before its first numbered one: their blocks and indents, points.
@@ -1298,9 +1305,10 @@ fn next_list(doc: &Document, bl: &Blocks, i: usize, level: u8, opts: FlowOpts) -
         }
         let (kind, info) = para_kind(doc, p);
         let rp = doc.styles.resolve_para(&p.props);
+        let splits = || p.text.contains(PAGE_BREAK) && flow_paras_in(doc, p, opts, &mut DrawingLinks::default()).len() > 1;
         let Some((l, text)) = numbered_text(doc, p, &rp) else {
             let item = p.props.list_item.filter(|l| *l >= level && at.holds(*l, rp.indent_left));
-            let Some(l) = item.filter(|_| continues_item(&kind)) else { return none(k) };
+            let Some(l) = item.filter(|_| continues_item(&kind) || joined_whole(bl, k, opts, splits)) else { return none(k) };
             if at.text(l).is_none()
                 && let Some(header) = headers.get_mut(usize::from(l))
             {
@@ -1331,7 +1339,7 @@ fn next_list(doc: &Document, bl: &Blocks, i: usize, level: u8, opts: FlowOpts) -
         }
         at.numbered(l, text);
         // The text after a page break in a deeper item is body text ([`flow_paras_in`]).
-        if p.text.contains(PAGE_BREAK) && flow_paras_in(doc, p, opts, &mut DrawingLinks::default()).len() > 1 {
+        if splits() {
             return none(k);
         }
     }
@@ -1359,8 +1367,7 @@ fn flow_paras_at(doc: &Document, (bl, i, p): (&Blocks, usize, &Paragraph), opts:
         let left = rp.indent_left;
         // A title, code or a rule is never in an item: it is body text wherever it is, unless it is
         // written as one with the paragraph before it.
-        let joined = i.checked_sub(1).is_some_and(|before| joins_next(bl, before, opts));
-        let in_item = joined || paras.iter().any(|q| continues_item(&q.kind));
+        let in_item = paras.iter().any(|q| continues_item(&q.kind)) || joined_whole(bl, i, opts, || paras.len() > 1);
         if !at.holds(l, left) {
             let new_list = at.past_table || at.moved_out.is_some_and(|m| (left - m).abs() > 0.5 || at_kept_section(doc, bl, i, opts));
             if new_list && at.heads_next_list(doc, bl, i, (l, left), opts) {
