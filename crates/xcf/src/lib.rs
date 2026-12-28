@@ -711,7 +711,9 @@ impl<'a> Xcf<'a> {
 
     /// Like [`Self::parse_with`], but retain layers with inconsistent floating
     /// attachments as metadata only. Check [`Self::unresolved_floating_layers`]
-    /// before treating the result as complete. Structural errors still fail.
+    /// before treating the result as complete. Truncated layer records still
+    /// fail during parsing. Only channel pointers are read at this stage,
+    /// so a truncated channel record can fail later in [`Self::channel`].
     /// This uses the default precision policy and never infers a transfer curve.
     pub fn parse_salvaging_attachments(bytes: &'a [u8], keep_going: &dyn Fn() -> bool) -> Result<Xcf<'a>> {
         Self::parse_inner(bytes, keep_going, false, true)

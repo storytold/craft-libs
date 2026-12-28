@@ -50,8 +50,10 @@ is not decided here. There is no writer, layer-effect evaluator or native text l
   `unresolved_floating_layers()` for zero-based indices. The recovery path
   checks same-model floating targets too. Affected layers keep their floating
   flag and bounded raw properties. Their pixel and mask reads fail before
-  spending pixel budget. Other layers remain readable. Truncated record
-  framing still fails parsing. The default parser has no recovery mode.
+  spending pixel budget. Healthy layers remain readable. Truncated layer
+  records still fail during parsing. The parser reads channel pointers up
+  front, so a truncated channel record can go undetected until a caller
+  reads that channel. The default parser has no recovery mode.
   Matching a pointer alone does not establish the transfer curve.
   Only `Xcf::parse_with_source_precision` accepts version 12 code 675
   (perceptual float). Use `source_precision().transfer` for colour interpretation.
