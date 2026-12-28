@@ -227,16 +227,19 @@ impl OnDemandFonts {
         self.skip_pass = true;
         memory::with::<Loader, _>(ctx, |loader| {
             // egui applies a queued insertion after the replacement definitions.
-            if let Some(mut old) = loader.0.take()
+            if let Some(mut old) = loader.active.take()
                 && old.adding
                 && let Some(face) = old.registered.pop()
-                && face.baseline.is_some()
-                && (self.cjk_rows == CjkRows::Fit || !face.rows.is_empty())
             {
-                self.registered.push(face);
-                self.adding = true;
+                if face.baseline.is_some() && (self.cjk_rows == CjkRows::Fit || !face.rows.is_empty()) {
+                    self.registered.push(face);
+                    self.adding = true;
+                } else {
+                    loader.discard.extend(face.copies);
+                }
             }
-            loader.0 = Some(self);
+            loader.disabled = false;
+            loader.active = Some(self);
         });
         egui_fonts::ensure_plugin(ctx);
     }
@@ -410,20 +413,51 @@ impl OnDemandFonts {
 
 /// The context's loader, if one is installed.
 #[derive(Default)]
-struct Loader(Option<OnDemandFonts>);
+struct Loader {
+    active: Option<OnDemandFonts>,
+    disabled: bool,
+    /// Copies queued by a retired loader that egui will insert after changing stacks.
+    discard: Vec<String>,
+}
+
+/// A new stack without candidates supersedes any loader the shell supplied.
+pub(super) fn uninstall(ctx: &Context) {
+    let old = memory::with::<Loader, _>(ctx, |loader| {
+        loader.disabled = true;
+        let old = loader.active.take();
+        if let Some(face) = old.as_ref().filter(|active| active.adding).and_then(|active| active.registered.last()) {
+            loader.discard.extend(face.copies.iter().cloned());
+        }
+        old
+    });
+    drop(old);
+}
 
 fn with_loader(ctx: &Context, run: impl FnOnce(&mut OnDemandFonts)) {
-    let Some(mut loader) = memory::with::<Loader, _>(ctx, |loader| loader.0.take()) else { return };
+    let Some(mut loader) = memory::with::<Loader, _>(ctx, |loader| loader.active.take()) else { return };
     run(&mut loader);
     memory::with::<Loader, _>(ctx, |slot| {
-        if slot.0.is_none() {
-            slot.0 = Some(loader);
+        if !slot.disabled && slot.active.is_none() {
+            slot.active = Some(loader);
         }
     });
 }
 
 /// Refits stale CJK copies before layout using the registered faces' baseline data, preserving their fallback order.
 pub(crate) fn before_pass(ctx: &Context) {
+    // egui has no cancellation API for add_font. Remove the retired copies as soon
+    // as egui installs them, before layout can use their previous row metrics.
+    let discard = memory::with::<Loader, _>(ctx, |slot| std::mem::take(&mut slot.discard));
+    if !discard.is_empty() {
+        let mut definitions = ctx.fonts(|fonts| fonts.definitions().clone());
+        for name in &discard {
+            definitions.font_data.remove(name);
+        }
+        for chain in definitions.families.values_mut() {
+            chain.retain(|name| !discard.contains(name));
+        }
+        egui_fonts::set_definitions(ctx, definitions);
+    }
     with_loader(ctx, |loader| {
         // egui applies queued insertions before the begin-pass hook.
         loader.adding = false;
@@ -465,7 +499,7 @@ pub(crate) fn after_pass(ctx: &Context, shapes: &[egui::epaint::ClippedShape]) {
 /// The proportional copy's name for the last registration if egui still has its insertion queued.
 pub(crate) fn queued_name(ctx: &Context) -> Option<String> {
     let name = memory::with::<Loader, _>(ctx, |slot| {
-        let loader = slot.0.as_ref().filter(|loader| loader.adding)?;
+        let loader = slot.active.as_ref().filter(|loader| loader.adding)?;
         loader.registered.last().map(|face| face.name.clone())
     })?;
     // egui can apply an insertion immediately when the pass has yet to lay out text.
@@ -476,7 +510,7 @@ pub(crate) fn queued_name(ctx: &Context) -> Option<String> {
 /// Copies for other families have no separate records.
 pub fn on_demand_registered(ctx: &Context) -> Vec<(String, PathBuf, u32)> {
     memory::with::<Loader, _>(ctx, |loader| {
-        loader.0.iter().flat_map(|loader| &loader.registered).map(|face| (face.name.clone(), face.path.clone(), face.index)).collect()
+        loader.active.iter().flat_map(|loader| &loader.registered).map(|face| (face.name.clone(), face.path.clone(), face.index)).collect()
     })
 }
 

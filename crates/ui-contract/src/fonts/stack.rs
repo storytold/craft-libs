@@ -406,6 +406,8 @@ impl<'a> UiFonts<'a> {
         stack.install(ctx);
         if let Some(candidates) = &self.candidates {
             OnDemandFonts::new(candidates.clone(), han_for_locale(&self.ui_language, self.os_locale.as_deref())).cjk_rows(self.cjk_rows).install(ctx);
+        } else {
+            super::on_demand::uninstall(ctx);
         }
         stack
     }

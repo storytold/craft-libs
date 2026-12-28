@@ -121,6 +121,71 @@ fn registered(frames: &Frames) -> Vec<(PathBuf, u32)> {
 }
 
 #[trial]
+fn a_stack_without_candidates_replaces_the_previous_loader() {
+    let files = Files::new(vec![("Arab", vec![write("arabic.ttf", ARABIC)])]);
+    let mut frames = Frames::new();
+    install(&frames, &files);
+    UiFonts::new(&I18nScripts)
+        .app_face("ui", egui_face("Ubuntu-Light"), &[FontRef::proportional()])
+        .system_fonts(SystemFonts::Off)
+        .install(&frames.ctx);
+
+    show(&mut frames, "ع");
+    assert!(registered(&frames).is_empty());
+    assert_eq!(files.checks(), 0);
+
+    install(&frames, &files);
+    show(&mut frames, "ع");
+    assert!(draws(&frames, 'ع'));
+    assert_eq!(files.checks(), 1);
+}
+
+#[trial]
+fn a_stack_without_candidates_discards_queued_fallback_copies() {
+    let files = Files::new(vec![("Hani", vec![write("retired-cjk.otf", CJK)])]);
+    let mut frames = Frames::new();
+    install(&frames, &files);
+    frames.frame(vec![], |_| {});
+    frames.frame(vec![], |ui| {
+        ui.label("中");
+    });
+    let (name, ..) = registered_names(&frames).pop().expect("the loader queued a CJK fallback");
+    assert!(!frames.ctx.fonts(|fonts| fonts.definitions().font_data.contains_key(&name)));
+    let mut replacement = egui_face("Ubuntu-Light");
+    replacement.tweak.scale = 0.5;
+    UiFonts::new(&I18nScripts).app_face("ui", replacement, &[FontRef::proportional()]).system_fonts(SystemFonts::Off).install(&frames.ctx);
+    frames.frame(vec![], |ui| {
+        ui.ctx().fonts(|fonts| {
+            assert!(!fonts.definitions().font_data.contains_key(&name));
+            assert!(fonts.definitions().families.values().all(|chain| !chain.contains(&name)));
+        });
+    });
+}
+
+#[trial]
+fn a_replaced_loader_retires_its_queued_arabic_face() {
+    let files = Files::new(vec![("Arab", vec![write("retired-arabic.ttf", ARABIC)])]);
+    let mut frames = Frames::new();
+    install(&frames, &files);
+    frames.frame(vec![], |_| {});
+    frames.frame(vec![], |ui| {
+        ui.label("ع");
+    });
+    let (name, ..) = registered_names(&frames).pop().expect("the loader queued an Arabic fallback");
+    assert!(!frames.ctx.fonts(|fonts| fonts.definitions().font_data.contains_key(&name)));
+    OnDemandFonts::new(files, None).install(&frames.ctx);
+    let mut replacement = egui_face("Ubuntu-Light");
+    replacement.tweak.scale = 0.5;
+    UiFonts::new(&I18nScripts).app_face("ui", replacement, &[FontRef::proportional()]).system_fonts(SystemFonts::Off).install(&frames.ctx);
+    frames.frame(vec![], |ui| {
+        ui.ctx().fonts(|fonts| {
+            assert!(!fonts.definitions().font_data.contains_key(&name));
+            assert!(fonts.definitions().families.values().all(|chain| !chain.contains(&name)));
+        });
+    });
+}
+
+#[trial]
 fn a_candidate_is_read_once_per_install() {
     // A file is read once and its bytes are shared with egui.
     let missing = std::env::temp_dir().join("craft-on-demand-missing.ttf");

@@ -24,16 +24,37 @@ use crate::runtime::frame;
 /// Gives egui `definitions`; the next pass lays text out with them. The first definitions bring the served faces'
 /// provider with them, so the served faces are found from the first pass that lays text out.
 pub(crate) fn set_definitions(ctx: &Context, definitions: FontDefinitions) {
-    let (served, providers) = memory::with::<Providers, _>(ctx, |providers| {
+    let (served, action) = memory::with::<Providers, _>(ctx, |providers| {
         let first = providers.served_since.is_none();
-        (Arc::clone(&providers.served), first.then(|| providers.all(ctx)))
+        let action = first.then(|| {
+            if providers.replaced {
+                ProviderAction::Replace(providers.all(ctx))
+            } else {
+                providers.mark_served(ctx);
+                ProviderAction::Append(Arc::clone(&providers.served) as Arc<dyn FontProvider>)
+            }
+        });
+        (Arc::clone(&providers.served), action)
     });
     refresh_system_rows(ctx, &definitions);
     let queued = crate::fonts::on_demand::queued_name(ctx);
     served.interface.write().unwrap_or_else(PoisonError::into_inner).seed(&definitions, queued.as_deref());
-    ctx.set_fonts(definitions);
-    if let Some(providers) = providers {
-        ctx.set_font_providers(providers);
+    // egui ignores an identical stack and applies a change immediately before
+    // layout. Only a change deferred until the next pass needs protection.
+    let pending = (ctx.cumulative_pass_nr() > 0 || frame::in_pass(ctx)) && ctx.fonts(|fonts| fonts.definitions() != &definitions);
+    if pending {
+        ensure_plugin(ctx);
+        let pass = if frame::in_pass(ctx) { ctx.cumulative_pass_nr() } else { u64::MAX };
+        memory::with::<Providers, _>(ctx, |providers| providers.pending_stack = Some(pass));
+        ctx.set_fonts(definitions.clone());
+        if ctx.fonts(|fonts| fonts.definitions() == &definitions) {
+            memory::with::<Providers, _>(ctx, |providers| providers.pending_stack = None);
+        }
+    } else {
+        ctx.set_fonts(definitions);
+    }
+    if let Some(action) = action {
+        apply_provider_action(ctx, action);
     }
 }
 
@@ -112,6 +133,44 @@ struct Providers {
     served: Arc<Served>,
     /// The root frame in which the served faces' provider was given to egui, and whether that was inside a pass.
     served_since: Option<(u64, bool)>,
+    /// Whether [`set_providers`] has taken ownership of the context's provider list. While false, pre-existing
+    /// context providers (such as eframe's system font provider) are preserved by appending instead of replacing.
+    replaced: bool,
+    /// A stack queued after layout will rebuild the provider cache at the next pass.
+    pending_stack: Option<u64>,
+}
+
+/// How to update egui's font providers on the context.
+enum ProviderAction {
+    Replace(Vec<Arc<dyn FontProvider>>),
+    Append(Arc<dyn FontProvider>),
+    Reload,
+}
+
+fn apply_provider_action(ctx: &Context, action: ProviderAction) {
+    match action {
+        ProviderAction::Replace(providers) => ctx.set_font_providers(providers),
+        ProviderAction::Append(provider) => ctx.add_font_provider(provider),
+        ProviderAction::Reload => {
+            // egui has no public provider-cache reset, and skips identical definitions.
+            // Before the first pass no face has been cached. Thereafter toggling one empty
+            // family schedules the rebuild for the next layout without replacing or
+            // extending the host's provider list.
+            // A pending replacement already invalidates the cache. Cloning the
+            // applied fonts here would overwrite that replacement in egui.
+            if (ctx.cumulative_pass_nr() > 0 || frame::in_pass(ctx))
+                && !memory::with::<Providers, _>(ctx, |providers| providers.pending_stack.is_some())
+            {
+                let mut definitions = ctx.fonts(|fonts| fonts.definitions().clone());
+                let marker = FontFamily::Name("craft_ui.internal.reload".into());
+                if definitions.families.remove(&marker).is_none() {
+                    definitions.families.insert(marker, Vec::new());
+                }
+                ctx.set_fonts(definitions);
+            }
+            ctx.request_repaint();
+        }
+    }
 }
 
 impl Providers {
@@ -139,6 +198,7 @@ struct Steps(Vec<fn(&Context)>);
 /// Sets the context's font providers and remembers them for [`reload_providers`].
 pub(crate) fn set_providers(ctx: &Context, providers: Vec<Arc<dyn FontProvider>>) {
     let all = memory::with::<Providers, _>(ctx, |kept| {
+        kept.replaced = true;
         kept.kept.clone_from(&providers);
         kept.all(ctx)
     });
@@ -147,18 +207,27 @@ pub(crate) fn set_providers(ctx: &Context, providers: Vec<Arc<dyn FontProvider>>
 
 /// Adds a font provider after the context's others.
 pub(crate) fn add_provider(ctx: &Context, provider: Arc<dyn FontProvider>) {
-    let all = memory::with::<Providers, _>(ctx, |kept| {
+    let action = memory::with::<Providers, _>(ctx, |kept| {
         kept.kept.push(Arc::clone(&provider));
-        kept.all(ctx)
+        if kept.replaced { ProviderAction::Replace(kept.all(ctx)) } else { ProviderAction::Append(provider) }
     });
-    ctx.set_font_providers(all);
+    apply_provider_action(ctx, action);
 }
 
 /// Sets the context's providers again, so egui forgets the characters they had no font for, drops the faces it
 /// parsed (the served faces no longer served among them) and repaints. Callable from any thread.
 pub(crate) fn reload_providers(ctx: &Context) {
-    let providers = memory::with::<Providers, _>(ctx, |kept| kept.all(ctx));
-    ctx.set_font_providers(providers);
+    let action = memory::with::<Providers, _>(ctx, |kept| {
+        if kept.replaced {
+            ProviderAction::Replace(kept.all(ctx))
+        } else if kept.served_since.is_none() {
+            kept.mark_served(ctx);
+            ProviderAction::Append(Arc::clone(&kept.served) as Arc<dyn FontProvider>)
+        } else {
+            ProviderAction::Reload
+        }
+    });
+    apply_provider_action(ctx, action);
 }
 
 /// Adds a face to every family using the name and data `place` gives for each family. In replacement definitions,
@@ -329,7 +398,21 @@ impl Plugin for FontsPlugin {
     }
 
     fn on_begin_pass(&mut self, ui: &mut Ui) {
-        crate::fonts::on_demand::before_pass(ui.ctx());
+        // Another begin-pass plugin can already have laid out text and queued a new
+        // stack. Wait for it to apply before cleaning retired copies or refitting.
+        let pass = ui.ctx().cumulative_pass_nr();
+        let deferred = memory::with::<Providers, _>(ui.ctx(), |providers| {
+            if providers.pending_stack == Some(pass) {
+                return true;
+            }
+            providers.pending_stack = None;
+            false
+        });
+        if deferred {
+            ui.ctx().request_repaint();
+        } else {
+            crate::fonts::on_demand::before_pass(ui.ctx());
+        }
         let steps = memory::with::<Steps, _>(ui.ctx(), |steps| steps.0.clone());
         for step in steps {
             step(ui.ctx());
