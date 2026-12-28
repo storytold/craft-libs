@@ -2,7 +2,7 @@
 
 use crate::fonts::StackFacts;
 use crate::runtime::egui::memory::{self, FastMap};
-use crate::runtime::egui::text_layout;
+use crate::runtime::egui::{LayerId, text_layout};
 pub use crate::style::Span;
 use crate::style::text_measure::{paragraph_job, span_format};
 use crate::style::{DataColor, LetterCase, StyleColor, TypeRole, UiTokens};
@@ -1045,7 +1045,7 @@ pub struct LayoutRun {
 }
 
 /// Records that the galley of `layout` was painted on `layer`, and its full text when the layout cut text.
-pub(crate) fn note_painted(ctx: &Context, layer: crate::runtime::egui::LayerId, layout: &TextLayout) {
+pub(crate) fn note_painted(ctx: &Context, layer: LayerId, layout: &TextLayout) {
     if layout.elided {
         crate::runtime::egui::painted::note_elided(ctx, layer, &layout.galley, layout.full());
     }
@@ -1161,7 +1161,7 @@ impl TextLayout {
 
     /// [`row_lines`](Self::row_lines) as `layer` paints them, in the layer's points: at a zoom, letters and rows can lie
     /// elsewhere than the layout has them ([`painted_on`](super::draw::painted_on)).
-    pub(crate) fn painted_lines(&self, ctx: &Context, layer: egui::LayerId) -> Vec<(String, egui::Rect, Vec<LayoutRun>)> {
+    pub(crate) fn painted_lines(&self, ctx: &Context, layer: LayerId) -> Vec<(String, egui::Rect, Vec<LayoutRun>)> {
         let (galley, scale) = super::draw::painted_on(ctx, layer, self);
         let mut lines = self.clone().with_galley(galley).row_lines();
         for (_, rect, runs) in &mut lines {

@@ -9,7 +9,7 @@ use super::text::{TextEnv, TextLayout, TextRun};
 use crate::fonts::document::DocumentFaces;
 use crate::fonts::stack_facts;
 use crate::fonts::{FaceBytes, FaceState, FontRef};
-use crate::runtime::egui::{areas, memory};
+use crate::runtime::egui::{LayerId, areas, memory};
 use crate::style::{Corners, DataColor, Ink, StyleColor, SurfaceKind, SurfaceStyle, TypeRole, UiTokens, ink_color, rule_look, surface_style};
 use craft_i18n::Direction;
 use craft_theme::Srgba;
@@ -82,7 +82,7 @@ pub(crate) type Painted = (Arc<egui::Galley>, f32);
 
 /// The galley of `layout` as `layer` paints it, and the factor on the layout's sizes it is laid out at. On a zoomed
 /// layer the text is laid out at the size it shows at and shrunk back, so it stays sharp.
-pub(super) fn painted_on(ctx: &egui::Context, layer: egui::LayerId, layout: &TextLayout) -> Painted {
+pub(super) fn painted_on(ctx: &egui::Context, layer: LayerId, layout: &TextLayout) -> Painted {
     let scale = areas::layer_to_screen(ctx, layer).scaling;
     (scale.is_finite() && scale > 0.0 && (scale - 1.0).abs() > SHARP_SCALE_TOLERANCE)
         .then(|| super::text::galley_at_scale(ctx, &layout.galley, scale, layout.starts_right))
