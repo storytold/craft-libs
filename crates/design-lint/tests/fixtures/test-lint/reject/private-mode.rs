@@ -562,3 +562,59 @@ impl<T, U> Triple<T, U, U> {
         File::create_new(path)
     }
 }
+
+/// The method of the type is not there for these arguments, so the call is one of the trait's.
+mod only_the_method_of_a_trait {
+    impl<T> Case<T> {
+        fn create(path: &Path) -> io::Result<File> {
+            crate::owner_only::open_new_private_file(path)
+        }
+    }
+
+    impl Create for Case<str> {
+        fn create(path: &Path) -> io::Result<File> {
+            File::create_new(path)
+        }
+    }
+
+    fn by_an_argument_without_a_size(path: &Path) -> io::Result<File> {
+        #[cfg(windows)]
+        return Case::<str>::create(path);
+        #[cfg(unix)]
+        OpenOptions::new().mode(0o600).open(path)
+    }
+
+    impl<T> Pair<T, T> {
+        fn create(path: &Path) -> io::Result<File> {
+            crate::owner_only::open_new_private_file(path)
+        }
+    }
+
+    impl<A, B> Create for Pair<A, B> {
+        fn create(path: &Path) -> io::Result<File> {
+            File::create_new(path)
+        }
+    }
+
+    fn by_two_arguments(path: &Path) -> io::Result<File> {
+        #[cfg(windows)]
+        return Pair::<u8, u16>::create(path);
+        #[cfg(unix)]
+        OpenOptions::new().mode(0o600).open(path)
+    }
+}
+
+/// Both are there for `Couple<First, Second>`.
+#[cfg(unix)]
+impl<T> Couple<T, Second> {
+    fn create(path: &Path) -> io::Result<File> {
+        OpenOptions::new().mode(0o600).open(path)
+    }
+}
+
+#[cfg(windows)]
+impl<T> Couple<First, T> {
+    fn create(path: &Path) -> io::Result<File> {
+        File::create_new(path)
+    }
+}

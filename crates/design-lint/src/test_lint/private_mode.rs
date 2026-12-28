@@ -473,10 +473,16 @@ impl Function {
 }
 
 /// The methods of the type itself, which a call means before those of its traits; all of `methods` when it has none, or
-/// when bounds can leave only the one of a trait for some arguments of the type.
+/// when bounds can leave only the one of a trait for some arguments of the type. A parameter alone is such a bound for a
+/// trait's method with an argument in its place, since that one can be a type without a size, such as `str`.
 fn inherent_or_all(methods: Vec<&Function>) -> Vec<&Function> {
-    let inherent: Vec<&Function> = methods.iter().copied().filter(|method| !method.is_of_trait()).collect();
-    if inherent.is_empty() || methods.iter().any(|method| method.has_bounds) { methods } else { inherent }
+    let (of_traits, inherent): (Vec<&Function>, Vec<&Function>) = methods.iter().copied().partition(|method| method.is_of_trait());
+    let args = |method: &Function| method.path.iter().rev().nth(1).map_or_else(Vec::new, |of| of.args.clone());
+    let can_lack_a_size = |of_trait: &&Function| {
+        let given = args(of_trait);
+        inherent.iter().any(|method| args(method).iter().zip(&given).any(|(arg, given)| is_placeholder(arg) && !is_placeholder(given)))
+    };
+    if inherent.is_empty() || methods.iter().any(|method| method.has_bounds) || of_traits.iter().any(can_lack_a_size) { methods } else { inherent }
 }
 
 /// Whether the parts of a function's path are the names of a call's path.
