@@ -552,3 +552,67 @@ fn second_shows(left: &Harness, right: &Harness, label: &str) {
     assert!(close(left.number("Width"), 2.0));
     assert!(right.fixture.by_label(&format!("{label}: 130")).is_some());
 }
+
+/// Another function finds the place to click, or a closure clicks the X that its function takes.
+#[trial]
+fn functions_that_click_the_focused_field_through_another_one() {
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    assert!(click_spot(&mut h, "X position"));
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    assert!(click_x_spot(&mut h));
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    assert!(click_in_a_closure(&mut h, "X position"));
+}
+
+fn spot(h: &Harness, label: &str) -> Pos2 {
+    let center = h.target(label).center();
+    center + vec2(2.0, 0.0)
+}
+
+fn x_spot(h: &Harness) -> Pos2 {
+    spot(h, "X position")
+}
+
+fn click_spot(h: &mut Harness, label: &str) -> bool {
+    let place = spot(h, label);
+    h.fixture.click_at(place);
+    h.fixture.settled()
+}
+
+fn click_x_spot(h: &mut Harness) -> bool {
+    h.fixture.click_at(x_spot(h));
+    h.fixture.settled()
+}
+
+fn click_in_a_closure(h: &mut Harness, label: &str) -> bool {
+    let mut click = || {
+        let mut again = || h.fixture.click(&h.target(label));
+        again();
+    };
+    click();
+    h.fixture.settled()
+}
+
+/// The size of the X field and the text of a macro's words are no value of it.
+#[trial]
+fn functions_that_use_the_focused_field_and_not_its_value() {
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    assert!(click_beside(&mut h, h.target("X position").rect()));
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    assert!(click_and_name(&mut h, "X position"));
+}
+
+fn click_beside(h: &mut Harness, bounds: Rect) -> bool {
+    h.fixture.click_at(bounds.center() + vec2(bounds.width() / 2.0, 0.0));
+    h.fixture.settled()
+}
+
+fn click_and_name(h: &mut Harness, label: &str) -> bool {
+    h.fixture.click(&h.target(label));
+    h.fixture.has(stringify!(label: &str))
+}
