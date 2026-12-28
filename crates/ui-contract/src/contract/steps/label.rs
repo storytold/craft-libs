@@ -20,6 +20,11 @@ fn scrub_sources(core: &CxCore<'_>) -> (bool, bool) {
     }
 }
 
+/// Whether the press that carries a scrub is on one of its `parts`, as `press_of` prefers it.
+pub(super) fn part_pressed(parts: &[(craft_behavior::PartRef, ValueDrag)], core: &CxCore<'_>) -> bool {
+    parts.iter().any(|(part, _)| core.results.get(&(part.key, part.index)).is_some_and(|result| result.press.phase.is_press()))
+}
+
 /// The press that carries a scrub and the drag it scrubs by: a scrub part's, the side label's, or the field's own
 /// while its text part leaves it the pointer.
 pub(super) fn press_of(scrub: &ScrubSources<'_>, core: &CxCore<'_>) -> Option<(craft_behavior::PressState, ValueDrag)> {

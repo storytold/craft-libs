@@ -19,6 +19,10 @@ struct WheelBlocked(Option<u64>);
 #[derive(Clone, Default)]
 struct WheelRunGesture(Option<u64>);
 
+/// The running or last wheel run. The gesture slot forgets that its gesture was one when it ends.
+#[derive(Clone, Default)]
+struct LastWheelRun(Option<craft_behavior::GestureId>);
+
 /// Blocks the rest of the wheel gesture that ran the canceled wheel run of the component `id`, so its later shares begin
 /// no run. A gesture that opened since is not blocked.
 pub(crate) fn block_canceled_wheel_run(memory: &mut MemoryStage, id: Id) {
@@ -48,7 +52,9 @@ impl CxCore<'_> {
     pub(super) fn wheel_blocked(&mut self) -> bool {
         let id = sub(self.id, "wheel_blocked");
         let Some(blocked) = self.memory.recall::<WheelBlocked>(id).0 else { return false };
-        let same = blocked == crate::runtime::wheel::share_gesture(&self.ctx, self.id);
+        // The share can hold the blocked gesture's last notches before those of the next one.
+        crate::runtime::wheel::drop_notches(&self.ctx, self.id, blocked);
+        let same = blocked == crate::runtime::wheel::read_gesture(&self.ctx, self.id);
         *self.memory.shown::<WheelBlocked>(id) = WheelBlocked(same.then_some(blocked));
         same
     }
@@ -610,7 +616,9 @@ impl<C: Component> Cx<'_, C> {
             let slot = self.gesture_slot();
             if slot.is_running() && !pressed {
                 slot.wheel = true;
-                let gesture = crate::runtime::wheel::share_gesture(&self.core.ctx, self.core.id);
+                let run = slot.id;
+                *self.core.memory.shown::<LastWheelRun>(sub(self.core.id, "last_wheel_run")) = LastWheelRun(Some(run));
+                let gesture = crate::runtime::wheel::read_gesture(&self.core.ctx, self.core.id);
                 *self.core.memory.shown::<WheelRunGesture>(sub(self.core.id, "wheel_run_gesture")) = WheelRunGesture(Some(gesture));
             }
         }
@@ -637,6 +645,15 @@ impl<C: Component> Cx<'_, C> {
         if self.vals().take_proposal(v) {
             self.gesture_slot().note = Some(GestureNote::new(note));
         }
+    }
+
+    /// Whether the gesture of this pass is a press's, for which keys and the wheel wait: one that runs, or that ended in
+    /// this pass. A wheel run is none, also in the pass that ends it: a key or a new wheel gesture of that pass is an
+    /// edit of its own.
+    pub fn in_press_gesture(&self) -> bool {
+        let last_run = || self.core.memory.recall::<LastWheelRun>(sub(self.core.id, "last_wheel_run")).0;
+        let wheels = self.events.last().and_then(EditEvent::id).is_some_and(|id| last_run() == Some(id));
+        self.gesture().is_some() && !self.in_wheel_run() && !wheels
     }
 
     /// Whether the running gesture is a wheel run.

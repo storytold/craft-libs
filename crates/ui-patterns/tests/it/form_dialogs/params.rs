@@ -3710,6 +3710,25 @@ fn an_extended_range_rounds_a_slider_stop_within_its_track() {
     }
 }
 
+/// A drag on the arrow of a popup slider ends on the track too: 1.9 would round to 2, which the row's wider range holds.
+#[trial]
+fn a_drag_on_a_popup_sliders_arrow_ends_within_its_track() {
+    let row = Param::new("offset", "Offset", ParamKind::range(0.6, 1.9, 1.0, SliderScale::Linear))
+        .arrow_step(1.0)
+        .decimals(0)
+        .typed_decimals(2)
+        .numeric_range(-10.0..=10.0)
+        .popup_slider();
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let mut fixture = rows(vec![row], &values);
+    let arrow = fixture.by_label("Slider").expect("the popup arrow").center();
+    let landed = |values: &Rc<RefCell<DialogFields>>| values.borrow().number("offset");
+    fixture.drag_hold_at(arrow, Vec2::new(400.0, 0.0));
+    assert_eq!(landed(&values), Some(1.9), "the drag stops at the track's end");
+    fixture.release_at(arrow + Vec2::new(400.0, 0.0)).settle();
+    assert_eq!(landed(&values), Some(1.9), "and its release stores that end");
+}
+
 /// A whole row stores an `Int` only where an `i64` holds the value: typing past that keeps the number, as automation does.
 #[trial]
 fn a_whole_extended_range_keeps_numbers_past_the_integer_storage() {
