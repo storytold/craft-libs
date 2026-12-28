@@ -131,14 +131,14 @@ fn apply_binding<V: Value>(
         }
         let event = &state.events[at];
         match event {
-            EditEvent::Begin { before: Mixed::Same(value), .. } => {
-                emitted = Some(value.clone());
+            EditEvent::Begin { before, .. } => {
+                emitted = Some(before.clone());
                 began = true;
             }
             EditEvent::Update { value, .. } => {
                 last_update = Some(value.clone());
                 if bind.writes(event) || bind.is_given() {
-                    emitted = Some(value.clone());
+                    emitted = Some(Mixed::Same(value.clone()));
                 }
             }
             _ => {}
@@ -167,14 +167,7 @@ fn apply_binding<V: Value>(
         at += 1;
     }
     // The given value of the pass a gesture began in, for step 4's host-change comparison next pass.
-    let given_now = if began && bind.is_given() {
-        match bind.get() {
-            Some(Mixed::Same(value)) => Some(value),
-            _ => None,
-        }
-    } else {
-        None
-    };
+    let given_now = if began && bind.is_given() { bind.get() } else { None };
     let gesture = core.memory.shown::<Gesture<V>>(slot);
     if let Some((id, before, _)) = begun
         && gesture.is_running()
