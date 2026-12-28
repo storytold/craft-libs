@@ -555,3 +555,60 @@ fn a_parameter_that_shares_a_fixture(h: &mut Harness, document: &Document) {
     h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
     assert!(close(document.number("X position"), 131.0));
 }
+
+/// The place that another function finds holds the value of X, and the closures read the X that their function takes.
+#[trial]
+fn functions_that_read_the_focused_field_through_another_one() {
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    assert!(click_the_end(&mut h, "X position"));
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    assert!(shows_in_a_closure(&h, "X position"));
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    assert!(click_and_match_in_a_closure(&mut h, "X position"));
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    assert!(click_the_value_in_a_closure(&mut h, "X position"));
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    h.fixture.frame(vec![moved(beside_width(&h))]);
+}
+
+fn x_offset(h: &Harness) -> f32 {
+    h.number("X position") as f32
+}
+
+fn beside_width(h: &Harness) -> Pos2 {
+    h.target("Width").center() + vec2(x_offset(h), 0.0)
+}
+
+fn end_of(h: &Harness, label: &str) -> Pos2 {
+    let field = h.target(label);
+    field.center() + vec2(field.value.len() as f32, 0.0)
+}
+
+fn click_the_end(h: &mut Harness, label: &str) -> bool {
+    h.fixture.click_at(end_of(h, label));
+    h.fixture.settled()
+}
+
+fn shows_in_a_closure(h: &Harness, label: &str) -> bool {
+    let shows = |text: &str| h.target(label).value == text;
+    shows("131")
+}
+
+fn click_and_match_in_a_closure(h: &mut Harness, label: &str) -> bool {
+    let mut click = |wide: bool| {
+        h.fixture.click(&h.target(label));
+        matches!(h.fixture.text_at(label), Some("131") if wide)
+    };
+    click(true)
+}
+
+fn click_the_value_in_a_closure(h: &mut Harness, label: &str) -> bool {
+    let mut click = || h.fixture.click_at(h.target(label).center() + vec2(scale(label), 0.0));
+    click();
+    h.fixture.settled()
+}
