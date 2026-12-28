@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-metafile: a CGM file that uses bundled attributes is noted
+
+- The new `CgmNotes::bundled_attributes` is set when the first picture or the metafile's defaults have ASPECT SOURCE
+  FLAGS, a bundle index or a bundle's representation. WebCGM prohibits them and `parse_cgm` does not apply them. The
+  picture is drawn in the individual attributes, as before.
+
 ### craft-native-crash: new crate that writes crashes without a panic to the crash log
 
 - `craft_native_crash::install(app, version, dir)` (in the facade, `craft::native_crash` with the feature
