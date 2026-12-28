@@ -163,21 +163,21 @@ impl Hub {
                     continue;
                 }
                 let id = shared.next.fetch_add(1, Ordering::Relaxed);
-                shared.serving_started();
+                let guard = ServingGuard::new(Arc::clone(&shared), id);
                 // The thread starts first and is then given the connection and its place, so when it
                 // can't start, the connection is still here to refuse and has closed no other one.
                 let (give, given) = channel::<(TcpStream, ConnectionSeat)>();
                 let serving = (Arc::clone(&hub), requests.clone(), Arc::clone(&token), Arc::clone(&shared));
                 let started = start_connection(Box::new(move || {
-                    let (hub, tx, token, shared) = serving;
+                    let (hub, tx, token, _shared) = serving;
+                    // Dropped when this thread ends, however it ends: removes the stream copy
+                    // and counts the serving thread as ended, even on a panic.
+                    let _guard = guard;
                     if let Ok((stream, mut seat)) = given.recv() {
                         hub.serve_seated(stream, &token, tx, patient, Some(&mut seat));
                     }
-                    shared.lock().retain(|(i, _)| *i != id);
-                    shared.serving_ended();
                 }));
                 if started.is_err() {
-                    shared.serving_ended();
                     refuse(stream, "no thread can start for this connection");
                     continue;
                 }
@@ -230,10 +230,6 @@ impl Accepted {
         }
     }
 
-    fn serving_started(&self) {
-        *self.serving.lock().unwrap_or_else(PoisonError::into_inner) += 1;
-    }
-
     fn serving_ended(&self) {
         let mut serving = self.serving.lock().unwrap_or_else(PoisonError::into_inner);
         *serving = serving.saturating_sub(1);
@@ -255,6 +251,29 @@ impl Accepted {
     }
 }
 
+/// One accepted connection's place among the serving threads: counted from acceptance until
+/// this guard drops, which removes its stream copy and wakes a stopping listener waiting for
+/// the last serving thread. Dropping runs on panic and on a thread that never started alike,
+/// so the count cannot leak.
+struct ServingGuard {
+    shared: Arc<Accepted>,
+    id: u64,
+}
+
+impl ServingGuard {
+    fn new(shared: Arc<Accepted>, id: u64) -> Self {
+        *shared.serving.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+        ServingGuard { shared, id }
+    }
+}
+
+impl Drop for ServingGuard {
+    fn drop(&mut self) {
+        self.shared.lock().retain(|(i, _)| *i != self.id);
+        self.shared.serving_ended();
+    }
+}
+
 /// Stops a listener started with [`Hub::listen_stoppable`].
 pub struct Stop {
     addr: std::net::SocketAddr,
@@ -269,8 +288,10 @@ impl Stop {
     }
 
     /// Stop accepting, close the port and end every connection it accepted. Returns once the
-    /// port is closed, so the same port can be bound again at once. When no connection can be
-    /// made to wake the listener, it waits at most two seconds for the port to close.
+    /// listener is closed and its serving threads have ended, so the same port can be bound
+    /// again at once. Each wait is bounded at two seconds: when no connection can be made to
+    /// wake the listener, or a request is still being answered elsewhere past the bound, it
+    /// returns anyway and the port may refuse a rebind until that connection ends.
     pub fn stop(self) {
         self.shared.stopped.store(true, Ordering::SeqCst);
         // The listener waits in `accept`: a connection of our own wakes it to see the flag. Once
@@ -662,6 +683,9 @@ struct Subscription {
     lines: Arc<Lines>,
     stop: Arc<AtomicBool>,
     seat: Arc<Seat>,
+    /// The events thread, joined when the subscription ends: it holds a cloned socket, so
+    /// leaving it detached would keep the connection's port held after the serving thread ends.
+    events: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Subscription {
@@ -685,10 +709,10 @@ impl Subscription {
         // does, so the next failed write to a closed client retires it even while the connection's
         // own thread is slow to see the end of the stream (#7226). The connection's own thread
         // leaves it too, so a closed connection stops counting at once (#8315).
-        std::thread::Builder::new().stack_size(64 * 1024).spawn(move || send_events(watch, event, &l, &s, seen, watch_seat)).ok()?;
+        let events = std::thread::Builder::new().stack_size(64 * 1024).spawn(move || send_events(watch, event, &l, &s, seen, watch_seat)).ok()?;
         let sent = send(&mut &lines.socket, reply);
         drop(first);
-        Some((Subscription { lines, stop, seat }, sent))
+        Some((Subscription { lines, stop, seat, events: Some(events) }, sent))
     }
 }
 
@@ -707,6 +731,12 @@ impl Drop for Subscription {
         // The socket closes now, not when the thread next looks; a line blocked on a client that
         // stopped reading ends too.
         close_tcp(&self.lines.socket);
+        // The events thread holds a cloned socket: joined here, so its socket is dropped before
+        // the serving thread ends and a stopped listener's port is actually free to rebind. Its
+        // watch wait is bounded and a blocked write ends on the close above.
+        if let Some(events) = self.events.take() {
+            let _ = events.join();
+        }
     }
 }
 
@@ -1815,7 +1845,12 @@ mod tests {
         std::thread::spawn(move || {
             let _requests_open = requests_open;
             for req in rx {
-                let _ = req.reply.send(json!({"ok": true, "result": req.method}));
+                let result = if req.method == "control.subscribe" {
+                    json!({"document_id": "d-1", "revision": 1})
+                } else {
+                    json!(req.method)
+                };
+                let _ = req.reply.send(json!({"ok": true, "result": result}));
             }
         });
         let stop = hub(Waits::default(), &DOCUMENT_WATCH).listen_stoppable(listener, token.into(), tx, false).unwrap();
@@ -1823,9 +1858,10 @@ mod tests {
         let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
         // Only stops a hung test.
         client.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-        // Once its first request is answered, the server holds the connection, so stopping has one
-        // to close. It has shown the token, so the token wait cannot end it: only stopping can.
-        writeln!(client, "{}", json!({"id": 1, "method": "ui.view", "token": token})).unwrap();
+        // Once its subscribe request is answered, the server holds the connection and its events
+        // thread holds a cloned socket, so stopping has both to close. It has shown the token,
+        // so the token wait cannot end it: only stopping can.
+        writeln!(client, "{}", json!({"id": 1, "method": "control.subscribe", "token": token})).unwrap();
         let mut l = String::new();
         BufReader::new(&client).read_line(&mut l).unwrap();
         assert!(serde_json::from_str::<Value>(&l).is_ok_and(|r| r["ok"] == true), "{l}");
