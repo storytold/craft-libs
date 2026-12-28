@@ -389,14 +389,48 @@ mod tests {
         assert_eq!(bytes, b"newer");
         let old = open_private(&path).unwrap();
         std::fs::remove_file(&path).unwrap();
-        let gone = without_access_list(&path, old.try_clone().unwrap(), 1);
-        assert!(matches!(gone, Err(LinkError::Io(_))));
 
         std::fs::write(&path, b"open to others").unwrap();
         std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o640)).unwrap();
         let open = without_access_list(&path, old, 1);
         assert!(matches!(&open, Err(LinkError::Refused { reason, .. }) if reason.contains("mode is 640")), "{open:?}");
         assert!(craft_owner_only::has_access_list(&path).unwrap());
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_replacement_loses_its_inherited_access_control_list_when_reopened() {
+        use std::io::Read;
+        let (home, path) = cached_with_list("acl-replaced-with-list");
+        let old = open_private(&path).unwrap();
+        let replacement = home.join("replacement.bin");
+        std::fs::write(&replacement, b"replacement").unwrap();
+        std::fs::set_permissions(&replacement, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::rename(&replacement, &path).unwrap();
+        assert!(craft_owner_only::has_access_list(&path).unwrap());
+
+        let mut bytes = Vec::new();
+        without_access_list(&path, old, 1).unwrap().read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, b"replacement");
+        assert!(!craft_owner_only::has_access_list(&path).unwrap());
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_removed_cache_path_returns_the_missing_file_error() {
+        let (home, path) = cached_with_list("acl-removed");
+        let old = open_private(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let missing = std::fs::symlink_metadata(&path).unwrap_err();
+        assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
+        let expected = LinkError::Io(missing.to_string());
+
+        for reopens in [0, 1] {
+            let err = without_access_list(&path, old.try_clone().unwrap(), reopens).unwrap_err();
+            assert_eq!(err, expected, "with {reopens} reopens");
+        }
         std::fs::remove_dir_all(&home).unwrap();
     }
 
