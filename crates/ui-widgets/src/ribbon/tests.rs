@@ -515,7 +515,7 @@ fn a_folded_popup_keeps_the_groups_content_ids() {
 fn a_focused_ribbon_control_shows_its_focus_ring() {
     let ctx = egui::Context::default();
     let style = RibbonStyle::from_visuals(&egui::Visuals::light());
-    let mut run = || {
+    let run = || {
         let mut id = None;
         let mut full = ctx.run_ui(egui::RawInput::default(), |ui| {
             id = Some(toggle(ui, &style, true, "Bold", |_, _, _| {}).id);
