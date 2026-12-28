@@ -1029,6 +1029,10 @@ impl<'s, 'a> Reader<'s, 'a> {
 }
 
 impl<'a> Device<'a> for Reader<'_, 'a> {
+    fn collects_type3_glyph_shapes(&self) -> bool {
+        self.glyph
+    }
+
     fn set_soft_mask(&mut self, mask: Option<SoftMask<'a>>) {
         self.soft_mask = mask;
     }
