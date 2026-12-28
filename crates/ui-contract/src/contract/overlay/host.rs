@@ -88,7 +88,9 @@ pub(super) struct OffAvoided {
     /// another size.
     pub(super) room: Vec2,
     /// The length the body took in that room, along the side of its anchor, when it was more than the room and still covers
-    /// the rect: it has its whole room back until the room off the rect holds this length.
+    /// the rect: it has its whole room back until the room off the rect holds this length. A body that fills its room takes
+    /// the same length there whatever its least one is, so a least length that gets smaller while the layer shows counts
+    /// once the anchor moves or the layer shows again.
     pub(super) least: Option<f32>,
 }
 

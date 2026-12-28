@@ -1,4 +1,5 @@
-//! Linux POSIX access ACLs: a replaced file's ACL is kept on its replacement.
+//! Linux POSIX access ACLs: a replaced file's ACL is kept on its replacement. macOS access control lists: a private file
+//! does not keep the entries it gets from its folder.
 
 use std::fs::File;
 use std::io;
@@ -198,6 +199,26 @@ fn open_verified(target: &Path, meta: &std::fs::Metadata) -> io::Result<rustix::
     Ok(fd)
 }
 
+/// The new, empty private file `file`, which `path` names seen from the open folder `dir`, or one that replaces it when
+/// its folder gave it an access control list. The entries of a list count besides the mode bits, so the accounts they
+/// name could read a file with mode `0600`. On failure `file` is removed.
+#[cfg(target_os = "macos")]
+pub(crate) fn without_folder_entries(dir: std::os::fd::BorrowedFd<'_>, path: &Path, file: File) -> io::Result<File> {
+    craft_owner_only::replace_if_listed(dir, path, file)
+        .map_err(|e| io::Error::new(e.kind(), format!("no new file without the access control list of its folder can be made: {e}")))
+}
+
+/// Whether `path` has an access control list, or it can't be told (macOS).
+pub(crate) fn may_have_entries(path: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    return craft_owner_only::has_access_list(path).unwrap_or(true);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        false
+    }
+}
+
 /// Other systems keep no POSIX access ACL apart from the file's mode.
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn drop_inherited_acl(_: &File, _: bool) -> io::Result<()> {
@@ -287,6 +308,30 @@ mod tests {
         atomic_write(&f, b"new").unwrap();
         assert_eq!(std::fs::read(&f).unwrap(), b"new");
         assert_eq!(read(&f, ACCESS), Ok(kept), "the access ACL is kept");
+    }
+
+    #[test]
+    fn a_private_replacement_drops_the_old_files_access_acl() {
+        use std::io::Write as _;
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let d = TempDir::new().unwrap();
+        let f = d.0.join("doc.txt");
+        let shared = acl(&[(0x01, 6, NO_ID), (0x02, 4, NOBODY), (0x04, 4, NO_ID), (0x10, 4, NO_ID), (0x20, 0, NO_ID)]);
+        let private = crate::WriteOptions::default().with_private_replacement(true);
+        for checked in [false, true] {
+            std::fs::write(&f, b"old").unwrap();
+            if !set_acl(&f, ACCESS, &shared).unwrap() {
+                return;
+            }
+            if checked {
+                private.atomic_write_checked(&f, |w| w.write_all(b"new"), |_| Ok(())).unwrap();
+            } else {
+                private.atomic_write(&f, b"new").unwrap();
+            }
+            assert_eq!(read(&f, ACCESS), Err(Errno::NODATA), "checked: {checked}");
+            assert_eq!(std::fs::metadata(&f).unwrap().permissions().mode() & 0o7777, 0o600, "checked: {checked}");
+        }
     }
 
     /// An ACL read after the replaced file's mode changed is refused, since the stage would get
