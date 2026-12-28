@@ -4,6 +4,21 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-pdf: knockout groups keep shape and opacity apart
+
+- An element of a transparency group with `/K true` that covers a pixel in part replaces that part of what is under it.
+  Nested groups, faded shadings and the smoothed edges of a faded color key used to take away too much.
+- The alpha source parameter (`AIS`) counts for paths, shadings, groups, stencils and images with an `/SMask`. When it is
+  false, the default, a soft mask or an opacity no longer holds back the replacement. When it is true, they bound it, and
+  the opacity of a nested group counts also when its content sets another one.
+- In a group that is not isolated, elements of several blend modes blend with what is under the group alone, also where
+  they cover a pixel in part.
+- A render that ends at `Options::max_coverage` no longer shows a hole where an element was to be drawn.
+- For an app with its own `hayro_interpret::Device`: `set_alpha_is_shape` and `push_knockout_over_backdrop` are new. The
+  methods for the clears and passes are gone: `knockout_shape`, `begin_knockout_erase`, `end_knockout_erase`,
+  `begin_knockout_pass`, `end_knockout_pass`, `begin_nested_content` and `end_nested_content`. `knockout_erase_wanted`
+  is still asked before each transparency group, and `true` now only gives the group a layer of its own.
+
 ### craft-aaf: lengths stay exact with very long items, and repeated names take limited memory
 
 - `aaf::read` gives a nested composition its true length when very long items and transitions cancel out. The sum used to

@@ -14,8 +14,8 @@ pub(crate) struct OcgState {
 }
 
 impl OcgState {
-    /// PdfCraft patch (67): the marked-content visibility now, to put back after content that
-    /// may leave it unbalanced is interpreted once more (`draw_knockout_passes`).
+    /// PdfCraft patch (67): the marked-content visibility now, to put back after a knockout group
+    /// whose content may leave it unbalanced.
     pub(crate) fn visibility(&self) -> Vec<bool> {
         self.visibility_stack.clone()
     }

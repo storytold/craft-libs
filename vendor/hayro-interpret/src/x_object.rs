@@ -172,10 +172,7 @@ pub(crate) fn draw_form_xobject<'a, 'b>(
     if !context.enter_form(id) {
         return;
     }
-    // Craft patch (skipped images): also around a form that the budget refuses.
-    device.begin_nested_content();
     draw_form_xobject_once(resources, x_object, context, device);
-    device.end_nested_content();
     context.leave_form(id);
 }
 
@@ -239,59 +236,24 @@ fn draw_form_xobject_once<'a, 'b>(
     let neutral = !x_object.is_isolated && !x_object.is_knockout && entered_plainly;
     // Knockout patch (pdfcraft #2974): a group drawn as an element of a knockout group replaces
     // what that group drew under its shape, the union of its own elements' shapes (pdfcraft #2971).
-    // The shape is cleared by drawing the group's content once in the device's erase mode; the
-    // group then composites over the cleared area in a layer of its own (also when it would
-    // otherwise be drawn straight onto its parent, where its elements would knock each other out).
+    // It gets a layer of its own (also when it would otherwise be drawn straight onto its parent,
+    // where its elements would knock each other out).
     let knockout_element = x_object.is_transparency_group && device.knockout_erase_wanted();
-    if knockout_element {
-        context.save_state();
-        device.begin_knockout_erase();
-        device.push_clip_path(&ClipPath {
-            path: context.get().ctm
-                * Rect::new(
-                    x_object.bbox[0] as f64,
-                    x_object.bbox[1] as f64,
-                    x_object.bbox[2] as f64,
-                    x_object.bbox[3] as f64,
-                )
-                .to_path(0.1),
-            fill: FillRule::NonZero,
-        });
-        interpret(
-            TypedIter::new(x_object.decoded.as_ref()),
-            &Resources::from_scope(x_object.resources.clone(), resources.clone()),
-            context,
-            device,
-        );
-        device.pop_clip_path();
-        device.end_knockout_erase();
-        context.restore_state(device);
-        context.path_mut().truncate(0);
-    }
+    let own_layer = x_object.is_transparency_group && (!neutral || knockout_element);
     // Knockout patch (pdfcraft #4898): a non-isolated knockout group entered the same way
     // composites each element with the backdrop already on the page, in the element's own blend
-    // mode (#870). A layer of its own starts transparent, where a blend mode has nothing to blend
-    // with, so the group is drawn in passes, one per blend mode, each composited onto the page in
-    // its mode (`Device::begin_knockout_pass`).
-    if x_object.is_transparency_group
+    // mode (#870). In a layer that starts transparent a blend mode has nothing to blend with.
+    let knocks_out_backdrop = own_layer
         && x_object.is_knockout
         && !x_object.is_isolated
         && entered_plainly
-        && !knockout_element
-    {
-        draw_knockout_passes(x_object, resources, context, device);
-        context.pop_root_transform();
-        context.restore_state(device);
-        if has_oc {
-            context.ocg_state.end_marked_content();
-            device.end_xobject_optional_content();
-        }
-        context.end_nested_interpretation();
-        return;
-    }
-    let own_layer = x_object.is_transparency_group && (!neutral || knockout_element);
+        && !knockout_element;
+    let over_backdrop = knocks_out_backdrop && device.push_knockout_over_backdrop();
+    // A `BDC` that the content leaves open ends with such a group.
+    let visibility = knocks_out_backdrop.then(|| context.ocg_state.visibility());
 
-    if own_layer {
+    if own_layer && !over_backdrop {
+        device.set_alpha_is_shape(context.get().graphics_state.alpha_is_shape);
         device.push_transparency_group(
             context.get().graphics_state.non_stroke_alpha,
             std::mem::take(&mut context.get_mut().graphics_state.soft_mask),
@@ -341,6 +303,9 @@ fn draw_form_xobject_once<'a, 'b>(
     if own_layer {
         device.pop_transparency_group();
     }
+    if let Some(visibility) = visibility {
+        context.ocg_state.set_visibility(visibility);
+    }
 
     context.pop_root_transform();
     context.restore_state(device);
@@ -385,63 +350,6 @@ pub(crate) fn interpret_form_contents<'a>(
     );
 
     device.pop_clip_path();
-}
-
-/// Knockout patch (pdfcraft #4898): draws a non-isolated knockout group entered at full opacity,
-/// without a soft mask and with Normal blending, once per blend mode its elements use. The
-/// Normal pass finds the other modes; there are at most as many passes as blend modes.
-fn draw_knockout_passes<'a>(
-    x_object: &FormXObject<'a>,
-    resources: &Resources<'a>,
-    context: &mut Context<'a>,
-    device: &mut impl Device<'a>,
-) {
-    let clip = ClipPath {
-        path: context.get().ctm
-            * Rect::new(
-                x_object.bbox[0] as f64,
-                x_object.bbox[1] as f64,
-                x_object.bbox[2] as f64,
-                x_object.bbox[3] as f64,
-            )
-            .to_path(0.1),
-        fill: FillRule::NonZero,
-    };
-    // Each pass starts from the same marked-content state, also after a stream that leaves a
-    // `BDC` open.
-    let visibility = context.ocg_state.visibility();
-    let mut modes = vec![BlendMode::Normal];
-    let mut pass = 0;
-    while let Some(&mode) = modes.get(pass) {
-        context.ocg_state.set_visibility(visibility.clone());
-        context.save_state();
-        device.push_transparency_group(1.0, None, mode);
-        device.set_knockout();
-        device.begin_knockout_pass(mode);
-        device.set_soft_mask(None);
-        device.set_blend_mode(BlendMode::Normal);
-        device.push_clip_path(&clip);
-        interpret(
-            TypedIter::new(x_object.decoded.as_ref()),
-            &Resources::from_scope(x_object.resources.clone(), resources.clone()),
-            context,
-            device,
-        );
-        device.pop_clip_path();
-        let others = device.end_knockout_pass();
-        device.pop_transparency_group();
-        context.restore_state(device);
-        context.path_mut().truncate(0);
-        if pass == 0 {
-            for other in others {
-                if !modes.contains(&other) {
-                    modes.push(other);
-                }
-            }
-        }
-        pass += 1;
-    }
-    context.ocg_state.set_visibility(visibility);
 }
 
 pub(crate) fn draw_image_xobject<'a, 'b>(
@@ -525,11 +433,10 @@ pub(crate) fn draw_image_xobject<'a, 'b>(
 
     // Knockout patch (pdfcraft #2974): an image without a mask covers its whole placement
     // rectangle, so in a knockout group it replaces what the group drew there (pdfcraft #2971). A
-    // stencil's or a masked image's shape is its mask; those composite as before (exact where the
-    // mask is opaque or transparent, which is what masks mostly are). Only an image the device
-    // draws clears: one that doesn't decode (over `MAX_IMAGE_PIXELS`, damaged data) or that it
-    // skips (a preview's tiny image) replaces nothing. The device decides, at its own draw size
-    // (review on #2974: a full-size decode here cost a second decode of every downscaled image).
+    // device that keeps no shapes (`Device::set_alpha_is_shape`) can clear that here. Only an image
+    // the device draws clears: one that doesn't decode (over `MAX_IMAGE_PIXELS`, damaged data) or
+    // that it skips (a preview's tiny image) replaces nothing. The device decides, at its own draw
+    // size (review on #2974: a full-size decode here cost a second decode of every downscaled image).
     // Craft patch (image masks and the soft mask): a colour keyed image, which may be faded by the
     // soft mask, replaces what is under the part its key leaves.
     if !x_object.is_mask && !replaces_soft_mask && device.in_knockout_group() {
@@ -538,6 +445,7 @@ pub(crate) fn draw_image_xobject<'a, 'b>(
         device.knockout_image_shape(&image, transform, opacity, soft_mask.as_ref(), blend_mode);
     }
 
+    device.set_alpha_is_shape(alpha_is_shape);
     device.push_transparency_group(
         context.get().graphics_state.non_stroke_alpha,
         std::mem::take(&mut soft_mask),
@@ -983,6 +891,12 @@ impl<'a> ImageXObject<'a> {
         let dict = self.stream.dict();
 
         self.selects_opacity_in_data() || dict.get::<Stream<'_>>(SMASK).is_some() || dict.get::<Stream<'_>>(MASK).is_some()
+    }
+
+    /// Craft patch (knockout groups): whether the image's own alpha is a soft mask: an `/SMask` or
+    /// opacity in the data, which both take the place of a `/Mask`.
+    pub(crate) fn has_soft_mask(&self) -> bool {
+        self.selects_opacity_in_data() || self.stream.dict().get::<Stream<'_>>(SMASK).is_some()
     }
 
     fn has_mask(&self) -> bool {

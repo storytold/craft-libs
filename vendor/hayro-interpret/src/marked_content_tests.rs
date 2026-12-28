@@ -176,9 +176,19 @@ fn an_xobject_with_a_group_of_its_own_reaches_the_device() {
 fn a_form_ends_after_its_clip_and_group() {
     let isolated = xobject_marks("/F Do", "/OC 5 0 R /Group << /S /Transparency /I true >>", SQUARE, "");
     assert_eq!(isolated, ["begin Form", "group", "clip", "path", "unclip", "ungroup", "end xobject"]);
-    // A clip the form's content sets, and one drawn in passes as a knockout group.
+    // A clip the form's content sets, and a knockout group.
     let clipped = xobject_marks("/F Do", "/OC 5 0 R", &format!("0 0 50 50 re W n {SQUARE}"), "");
     assert_eq!(clipped, ["begin Form", "clip", "clip", "path", "unclip", "unclip", "end xobject"]);
     let knockout = xobject_marks("/F Do", "/OC 5 0 R /Group << /S /Transparency /K true >>", SQUARE, "");
     assert_eq!(knockout, ["begin Form", "group", "clip", "path", "unclip", "ungroup", "end xobject"]);
+}
+
+/// Hidden content that a knockout group leaves open ends with the group, also on a device that can't
+/// start a group from what is under it.
+#[test]
+fn hidden_content_ends_with_its_knockout_group() {
+    let group = "/Group << /S /Transparency /K true >> /Resources << /Properties << /H 6 0 R >> >>";
+    let marks = xobject_marks(&format!("/F Do {SQUARE}"), group, &format!("/OC /H BDC {SQUARE}"), "");
+    assert_eq!(marks.iter().filter(|mark| *mark == "path").count(), 1, "{marks:?}");
+    assert_eq!(marks.last().map(String::as_str), Some("path"), "{marks:?}");
 }

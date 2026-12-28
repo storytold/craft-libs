@@ -203,6 +203,9 @@ fn a_render_budget_never_leaves_a_group_cleared_and_not_drawn() {
     // First the white page fits, then the red and then the group that replaces it.
     let red = format!("1 0 0 rg {FULL}");
     assert_eq!(steps("", ISOLATED, &format!("{red} /Faded Do")), [[0; 3], WHITE, RED, [127, 127, 255]]);
+    // A group that is drawn on canvases of its own.
+    let whole = pixel("", ISOLATED, &format!("{red} /Cmyk Do"));
+    assert_eq!(steps("", ISOLATED, &format!("{red} /Cmyk Do")), [[0; 3], WHITE, RED, whole]);
 }
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]

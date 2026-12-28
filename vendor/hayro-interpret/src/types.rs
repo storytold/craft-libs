@@ -145,6 +145,14 @@ impl RasterImage<'_> {
     pub fn is_color_keyed(&self) -> bool {
         self.0.has_colour_key_mask()
     }
+
+    /// Craft patch (knockout groups): whether the alpha of the image is part of its shape: that of an
+    /// explicit mask or a color key always is, and that of a soft mask only with
+    /// [`alpha_is_shape`](Self::alpha_is_shape) (ISO 32000-2 §11.6.5.3). `true` for an image without
+    /// a mask, whose alpha is 1.
+    pub fn own_alpha_is_shape(&self) -> bool {
+        self.1 || !self.0.has_soft_mask()
+    }
 }
 
 /// Craft patch (flatten): a raster image decoded into inks rather than RGB.
