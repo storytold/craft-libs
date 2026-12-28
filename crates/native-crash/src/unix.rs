@@ -98,12 +98,14 @@ fn give_signal_stack() -> io::Result<()> {
     if now.ss_flags & libc::SS_DISABLE == 0 {
         return Ok(());
     }
-    let stack = Box::leak(vec![0_u8; SIGNAL_STACK].into_boxed_slice());
+    let mut stack = vec![0_u8; SIGNAL_STACK];
     now.ss_sp = stack.as_mut_ptr().cast();
     now.ss_size = SIGNAL_STACK;
     now.ss_flags = 0;
-    // SAFETY: `now` describes memory of that size that is never freed or used for anything else.
-    check(unsafe { libc::sigaltstack(&raw const now, null_mut()) })
+    // SAFETY: `now` describes memory of that size. Once the system has it, it is never freed or used for anything else.
+    check(unsafe { libc::sigaltstack(&raw const now, null_mut()) })?;
+    std::mem::forget(stack);
+    Ok(())
 }
 
 fn catch_signals() -> io::Result<()> {

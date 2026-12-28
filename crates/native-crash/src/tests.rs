@@ -484,6 +484,60 @@ fn a_crash_after_one_that_a_filter_from_before_repaired_is_written_too() {
     assert!(log.contains("exception 0xe0000001 (at ") && log.contains("exception 0xc0000005"), "{log}");
 }
 
+// In a process of its own, where no other test can get a closed event's handle again.
+#[cfg(windows)]
+#[test]
+fn events_are_closed_when_the_writing_thread_does_not_start() {
+    use std::os::windows::io::{AsRawHandle as _, RawHandle};
+
+    use windows_sys::Win32::Foundation::GetHandleInformation;
+    /// Which of `events` are open handles.
+    fn open(events: [RawHandle; 3]) -> [bool; 3] {
+        let mut flags = 0;
+        // SAFETY: the call takes any value for a handle, and `flags` is a valid place to write to.
+        events.map(|event| unsafe { GetHandleInformation(event, &raw mut flags) } != 0)
+    }
+    let (out, log) = crash_output("events_are_closed_when_the_writing_thread_does_not_start", |dir| {
+        let mut events = [std::ptr::null_mut(); 3];
+        let failed = super::windows::start_writer(|made| {
+            events = made.each_ref().map(|event| event.as_raw_handle());
+            assert_eq!(open(events), [true; 3], "open while the thread starts");
+            Err(std::io::ErrorKind::OutOfMemory.into())
+        });
+        assert_eq!(failed.expect_err("no thread").kind(), std::io::ErrorKind::OutOfMemory);
+        assert_eq!(open(events), [false; 3], "closed after the failure");
+        println!("the events are closed");
+        install("CrashTest", "1", dir).expect("installed after a failure");
+        fault();
+    });
+    assert!(String::from_utf8_lossy(&out.stdout).contains("the events are closed"), "{out:?}");
+    assert_eq!(entries(&log), 1, "{log}");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_module_that_another_thread_unloads_stays_until_its_line_is_written() {
+    use windows_sys::Win32::Foundation::FreeLibrary;
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, LoadLibraryW};
+    // A small library of the system that nothing else here loads.
+    let library = "lz32.dll";
+    let wide: Vec<u16> = library.encode_utf16().chain([0]).collect();
+    // SAFETY: the name ends with a zero.
+    let loaded = || !unsafe { GetModuleHandleW(wide.as_ptr()) }.is_null();
+    assert!(!loaded(), "nothing else has loaded it");
+    // SAFETY: the name ends with a zero, and the library's start needs nothing.
+    let handle = unsafe { LoadLibraryW(wide.as_ptr()) };
+    assert!(!handle.is_null(), "{}", std::io::Error::last_os_error());
+    let mut text = super::entry::Text::new();
+    let module = super::windows::module(handle.addr() as u64, &mut [0; 1024], &mut text).expect("the library");
+    // SAFETY: the handle is the one that the call above gave.
+    assert_ne!(unsafe { FreeLibrary(handle) }, 0);
+    assert!(loaded(), "the lookup keeps it");
+    drop(module);
+    assert!(!loaded(), "nothing keeps it after the entry");
+    assert_eq!(String::from_utf8_lossy(text.bytes()).to_lowercase(), format!("in {library}+0x0\n"));
+}
+
 #[test]
 fn invalid_names_and_a_file_as_the_folder_are_errors() {
     let folder = tempfile::tempdir().expect("a folder");
