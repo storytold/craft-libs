@@ -174,6 +174,7 @@ fn a_content_sized_grid_is_as_wide_as_its_last_columns_declared_width() {
             });
             let (field, grid) = seen.get();
             let room = if direction == Direction::Rtl { field.right() - grid.left() } else { grid.right() - field.left() };
+            assert!(grid.expand(SNAP).contains_rect(field), "{columns:?}, {direction:?}: the field is inside the grid: {field:?} {grid:?}");
             assert!(room >= WIDTH - SNAP, "{columns:?}, {direction:?}: the last column ends inside the grid: {field:?} {grid:?}");
         }
     }
