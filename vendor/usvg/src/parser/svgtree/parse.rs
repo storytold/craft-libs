@@ -16,13 +16,16 @@ const XML_NAMESPACE_NS: &str = "http://www.w3.org/XML/1998/namespace";
 impl<'input> Document<'input> {
     // Craft patch (limit of a drawing)
     /// Parses a [`Document`] of at most `max_elements` elements from a [`roxmltree::Document`], as
-    /// [`Options::max_elements`](crate::Options::max_elements) counts them.
+    /// [`Options::max_elements`](crate::Options::max_elements) counts them, whose style sheets keep
+    /// at most `max_style_parts` rules and declarations, as
+    /// [`Options::max_style_parts`](crate::Options::max_style_parts) counts them.
     pub fn parse_tree(
         xml: &roxmltree::Document<'input>,
         injected_stylesheet: Option<&'input str>,
         max_elements: usize,
+        max_style_parts: usize,
     ) -> Result<Document<'input>, Error> {
-        parse(xml, injected_stylesheet, max_elements)
+        parse(xml, injected_stylesheet, max_elements, max_style_parts)
     }
 
     pub(crate) fn append(&mut self, parent_id: NodeId, kind: NodeKind) -> NodeId {
@@ -69,6 +72,7 @@ fn parse<'input>(
     xml: &roxmltree::Document<'input>,
     injected_stylesheet: Option<&'input str>,
     max_elements: usize,
+    max_style_parts: usize,
 ) -> Result<Document<'input>, Error> {
     let mut doc = Document {
         nodes: Vec::new(),
@@ -76,6 +80,7 @@ fn parse<'input>(
         links: HashMap::new(),
         // Half of the numbers a node id can hold, so the runs of text after the last element fit too.
         max_elements: max_elements.min(i32::MAX as usize),
+        styles_truncated: false,
     };
 
     // build a map of id -> node for resolve_href
@@ -96,7 +101,9 @@ fn parse<'input>(
         kind: NodeKind::Root,
     });
 
-    let style_sheet = resolve_css(xml, injected_stylesheet);
+    let style_sheet = resolve_css(xml, injected_stylesheet, max_style_parts);
+    // Craft patch (limit of a drawing)
+    doc.styles_truncated = style_sheet.truncated();
 
     parse_xml_node_children(
         xml.root(),
@@ -667,8 +674,10 @@ fn parse_svg_use_element<'input>(
 fn resolve_css<'a>(
     xml: &'a roxmltree::Document<'a>,
     style_sheet: Option<&'a str>,
+    max_style_parts: usize,
 ) -> simplecss::StyleSheet<'a> {
-    let mut sheet = simplecss::StyleSheet::new();
+    // Craft patch (limit of a drawing)
+    let mut sheet = simplecss::StyleSheet::with_limit(max_style_parts);
 
     // Injected style sheets do not override internal ones (we mimic the logic of rsvg-convert),
     // so we need to parse it first.
