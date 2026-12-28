@@ -1,0 +1,271 @@
+//! Access control lists on macOS.
+//!
+//! A folder can hold entries that every file and folder created in it gets, and those entries count besides the mode
+//! bits: a new file with mode `0600` can still be readable by the accounts they name.
+
+use std::ffi::OsString;
+use std::fs::{File, Metadata};
+use std::io;
+use std::os::fd::BorrowedFd;
+use std::os::unix::ffi::OsStringExt as _;
+use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use exacl::AclOption;
+use rustix::fs::{AtFlags, Mode, OFlags, fstat, mkdirat, openat, renameat, statat, unlinkat};
+use rustix::io::Errno;
+
+/// Whether the access control list of the file or folder `path` has entries. A link is read itself and not followed. On a
+/// volume that keeps no lists (exFAT, FAT32) the answer is no.
+pub fn has_access_list(path: &Path) -> io::Result<bool> {
+    match exacl::getfacl(path, AclOption::SYMLINK_ACL) {
+        Ok(entries) => Ok(!entries.is_empty()),
+        Err(e) if e.kind() == io::ErrorKind::Unsupported => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// Remove every entry of the access control list of the file or folder `path`, so its mode bits alone decide who can use
+/// it. One without a list, or on a volume that keeps none (exFAT, FAT32), stays as it is. Files already in a folder keep
+/// theirs. A link is an error of kind [`io::ErrorKind::InvalidInput`].
+pub fn remove_access_list(path: &Path) -> io::Result<()> {
+    let meta = std::fs::symlink_metadata(path)?;
+    if meta.is_symlink() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{} is a link", path.display())));
+    }
+    remove_from(path, &meta)
+}
+
+/// The path that the open file or folder `file` has now.
+fn path_of(file: &File) -> io::Result<PathBuf> {
+    Ok(PathBuf::from(OsString::from_vec(rustix::fs::getpath(file)?.into_bytes())))
+}
+
+/// Create the file `path`, which must not exist yet, with mode `0600`, without an access control list, and open it for
+/// writing. On a volume that keeps no lists it is a file with that mode.
+pub fn open_new_file_without_list(path: &Path) -> io::Result<File> {
+    let file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
+    replace_if_listed(rustix::fs::CWD, path, file)
+}
+
+/// Give back `file` when it has no access control list. Otherwise replace it with a new empty file with mode `0600` and
+/// without a list, and give that one back, open for writing. `file` must be the new, empty file that `path` names, seen
+/// from the open folder `dir`; a file that another program put there or wrote to is not replaced, and the call fails.
+///
+/// The new file never has a list, so nobody can have it open from before the list was gone. It is created in a private
+/// folder beside `path` and renamed over `file`. When that fails, `file` is removed.
+pub fn replace_if_listed(dir: BorrowedFd<'_>, path: &Path, file: File) -> io::Result<File> {
+    let ours = fstat(&file)?;
+    let meta = file.metadata()?;
+    let file_id = (meta.dev(), meta.ino());
+    // The list is read by name, so the name must hold `file` before and after that.
+    let listed = path_of(&file).and_then(|now| {
+        let holds_file = || std::fs::symlink_metadata(&now).is_ok_and(|meta| (meta.dev(), meta.ino()) == file_id);
+        Ok(!holds_file() || has_access_list(&now)? || !holds_file())
+    });
+    if !listed.unwrap_or(true) {
+        return Ok(file);
+    }
+    let still_empty = || {
+        let now = statat(dir, path, AtFlags::SYMLINK_NOFOLLOW)?;
+        if (now.st_dev, now.st_ino, now.st_size) == (ours.st_dev, ours.st_ino, 0) {
+            Ok(())
+        } else {
+            Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("another program wrote {} first", path.display())))
+        }
+    };
+    let replaced = create_beside(dir, path, still_empty);
+    if replaced.is_err() && still_empty().is_ok() {
+        let _ = unlinkat(dir, path, AtFlags::empty());
+    }
+    replaced
+}
+
+/// Creates an empty file in a new private folder beside `path` and renames it over `path` once `may_replace` agrees.
+fn create_beside(dir: BorrowedFd<'_>, path: &Path, may_replace: impl Fn() -> io::Result<()>) -> io::Result<File> {
+    /// The file's name in the private folder.
+    const NAME: &str = "new";
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let holder = loop {
+        let holder = path.with_file_name(format!(".craft-private-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        match mkdirat(dir, &holder, Mode::RWXU) {
+            // An ended process with the same id can have left one.
+            Err(Errno::EXIST) => {}
+            made => break made.map(|()| holder)?,
+        }
+    };
+    let placed = openat(dir, &holder, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty())
+        .map_err(io::Error::from)
+        .and_then(|folder| {
+            let folder = File::from(folder);
+            remove_from(&path_of(&folder)?, &folder.metadata()?)?;
+            let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+            let file = openat(&folder, NAME, flags, Mode::RUSR | Mode::WUSR)?;
+            let renamed = may_replace().and_then(|()| Ok(renameat(&folder, NAME, dir, path)?));
+            if renamed.is_err() {
+                let _ = unlinkat(&folder, NAME, AtFlags::empty());
+            }
+            renamed.map(|()| File::from(file))
+        });
+    let _ = unlinkat(dir, &holder, AtFlags::REMOVEDIR);
+    placed
+}
+
+/// Removes the list of `path`, which must be the file or folder that `meta` describes before and after the change.
+fn remove_from(path: &Path, meta: &Metadata) -> io::Result<()> {
+    let still_there = || {
+        let now = std::fs::symlink_metadata(path)?;
+        if (now.dev(), now.ino()) == (meta.dev(), meta.ino()) {
+            Ok(())
+        } else {
+            Err(io::Error::other(format!("{} was replaced while its access was changed", path.display())))
+        }
+    };
+    still_there()?;
+    // A list that can't be read is removed too.
+    if has_access_list(path).unwrap_or(true) {
+        exacl::setfacl(&[path], &[], AclOption::SYMLINK_ACL)?;
+    }
+    still_there()
+}
+
+/// Create the folder `dir`, which must not exist yet, with mode `0700` and without the access control list that its
+/// parent gives new folders. On a volume that keeps no lists it is a folder with that mode. A folder whose list can't be
+/// removed is removed again, and the call fails.
+pub fn create_private_dir_where_kept(dir: &Path) -> io::Result<()> {
+    std::fs::DirBuilder::new().mode(0o700).create(dir)?;
+    let private = remove_access_list(dir);
+    if private.is_err() {
+        let _ = std::fs::remove_dir(dir);
+    }
+    private
+}
+
+/// [`create_private_dir_where_kept`] for `dir` and each folder above it that does not exist yet, as
+/// [`std::fs::create_dir_all`] creates them. A folder that exists keeps the access control list it has.
+pub fn create_private_dir_all_where_kept(dir: &Path) -> io::Result<()> {
+    super::create_dir_all_with(dir, create_private_dir_where_kept)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    /// A new folder that gives the files and folders created in it an entry for every account.
+    fn shared_folder(tag: &str) -> craft_testkit::temp::TempDir {
+        let dir = craft_testkit::temp::TempDir::new(tag).unwrap();
+        let entry = "everyone allow read,execute,file_inherit,directory_inherit";
+        let chmod = std::process::Command::new("/bin/chmod").args(["+a", entry]).arg(dir.path()).output().unwrap();
+        assert!(chmod.status.success(), "{}", String::from_utf8_lossy(&chmod.stderr));
+        dir
+    }
+
+    fn shared(path: &Path) -> bool {
+        has_access_list(path).unwrap()
+    }
+
+    fn names(dir: &Path) -> usize {
+        std::fs::read_dir(dir).unwrap().count()
+    }
+
+    /// The file that had the list is another one, so a handle to it from before does not read what is written.
+    #[test]
+    fn a_new_file_with_a_list_is_replaced_by_one_without() {
+        use std::io::{Read as _, Write as _};
+        let root = shared_folder("access-list-new-file");
+        let path = root.path().join("file");
+        let listed = File::create(&path).unwrap();
+        assert!(shared(&path));
+        let mut early = File::open(&path).unwrap();
+        let mut file = replace_if_listed(rustix::fs::CWD, &path, listed).unwrap();
+        file.write_all(b"work").unwrap();
+        assert!(!shared(&path));
+        assert_eq!(std::fs::read(&path).unwrap(), b"work");
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(early.read_to_end(&mut Vec::new()).unwrap(), 0);
+        // One without a list is given back.
+        let before = file.metadata().unwrap().ino();
+        assert_eq!(replace_if_listed(rustix::fs::CWD, &path, file).unwrap().metadata().unwrap().ino(), before);
+
+        let made = root.path().join("made");
+        open_new_file_without_list(&made).unwrap().write_all(b"work").unwrap();
+        assert!(!shared(&made));
+        assert_eq!(open_new_file_without_list(&made).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&made).unwrap(), b"work");
+        assert_eq!(names(root.path()), 2, "the private folder is gone");
+    }
+
+    #[test]
+    fn a_new_file_that_another_program_wrote_or_replaced_stays() {
+        let root = shared_folder("access-list-taken");
+        let (written, replaced) = (root.path().join("written"), root.path().join("replaced"));
+        let file = File::create(&written).unwrap();
+        std::fs::write(&written, b"theirs").unwrap();
+        assert_eq!(replace_if_listed(rustix::fs::CWD, &written, file).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        let file = File::create(&replaced).unwrap();
+        std::fs::rename(&replaced, root.path().join("moved")).unwrap();
+        std::fs::write(&replaced, b"theirs").unwrap();
+        assert_eq!(replace_if_listed(rustix::fs::CWD, &replaced, file).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        for path in [&written, &replaced] {
+            assert_eq!(std::fs::read(path).unwrap(), b"theirs");
+        }
+        assert_eq!(names(root.path()), 3, "the private folder is gone");
+    }
+
+    #[test]
+    fn a_file_and_a_folder_lose_their_inherited_list_and_nothing_else_does() {
+        let root = shared_folder("access-list-removed");
+        let (file, folder, other) = (root.path().join("file"), root.path().join("folder"), root.path().join("other"));
+        std::fs::create_dir(&folder).unwrap();
+        for path in [&file, &other, &folder.join("inside")] {
+            std::fs::write(path, b"work").unwrap();
+        }
+        assert_eq!([&file, &folder, &other].map(|path| shared(path)), [true, true, true]);
+        remove_access_list(&file).unwrap();
+        remove_access_list(&folder).unwrap();
+        // One without a list stays as it is.
+        remove_access_list(&folder).unwrap();
+        assert_eq!([&file, &folder, &other, &folder.join("inside")].map(|path| shared(path)), [false, false, true, true]);
+        assert_eq!(std::fs::read(&file).unwrap(), b"work");
+        std::fs::write(folder.join("new"), b"").unwrap();
+        assert!(!shared(&folder.join("new")));
+    }
+
+    #[test]
+    fn a_link_is_refused_and_its_target_keeps_its_list() {
+        let root = shared_folder("access-list-link");
+        let (target, link) = (root.path().join("target"), root.path().join("link"));
+        std::fs::write(&target, b"work").unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert_eq!(remove_access_list(&link).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        assert!(shared(&target));
+    }
+
+    #[test]
+    fn another_file_at_the_path_keeps_its_list() {
+        let root = shared_folder("access-list-replaced");
+        let (file, other) = (root.path().join("file"), root.path().join("other"));
+        for path in [&file, &other] {
+            std::fs::write(path, b"work").unwrap();
+        }
+        let meta = std::fs::symlink_metadata(&file).unwrap();
+        assert!(remove_from(&other, &meta).is_err());
+        assert!(shared(&other));
+    }
+
+    #[test]
+    fn new_private_folders_have_no_list_and_the_one_that_exists_keeps_its_own() {
+        let root = shared_folder("access-list-folders");
+        let (app, copies) = (root.path().join("app"), root.path().join("app/copies"));
+        create_private_dir_all_where_kept(&copies).unwrap();
+        create_private_dir_all_where_kept(&copies).unwrap();
+        for dir in [&app, &copies] {
+            assert!(!shared(dir), "{}", dir.display());
+            assert_eq!(std::fs::metadata(dir).unwrap().permissions().mode() & 0o777, 0o700, "{}", dir.display());
+        }
+        assert!(shared(root.path()));
+        assert_eq!(create_private_dir_where_kept(&copies).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+    }
+}

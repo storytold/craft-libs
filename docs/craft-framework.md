@@ -1565,7 +1565,7 @@ Menus for macOS, Windows, Linux and the web, with shortcuts from `craft-keymap`.
 
 #### craft-owner-only
 
-Files and folders on Windows that only their user can use ([README](../crates/owner-only/README.md)). `craft-platform` exposes it as `owner_only`; `craft-atomic` creates its private files with it. One module at the root; exists.
+Files and folders that only their user can use, through access lists on Windows and macOS ([README](../crates/owner-only/README.md)). `craft-platform` exposes it as `owner_only`; `craft-atomic` creates its private files with it. One module at the root; exists.
 
 #### craft-pages
 

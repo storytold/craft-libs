@@ -381,9 +381,9 @@ fn remove_abandoned(dir: &Path) {
 /// Paths can hold the user's name: only the user can read the file, and a `dir` made here, except on a Windows volume
 /// that keeps no access lists.
 pub(crate) fn write(dir: &Path, bytes: &[u8]) -> io::Result<()> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     craft_owner_only::create_private_dir_all_where_kept(dir)?;
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let mut folder = std::fs::DirBuilder::new();
         folder.recursive(true);

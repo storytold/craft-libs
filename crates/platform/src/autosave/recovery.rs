@@ -64,7 +64,8 @@ pub fn recovery_dir(
 /// with a link in place of that file, nothing moves and `dir` is returned. Entries move through
 /// `.moving` and `.held` names so a half-done move is finished by the next launch. What moves
 /// becomes private, whatever access the older folder gave: the copies, their sidecars and, when it
-/// moves as a whole, the folder. On a Windows volume that keeps no access lists, it stays ordinary.
+/// moves as a whole, the folder. On macOS they also lose their access control list. On a Windows
+/// volume that keeps no access lists, it stays ordinary.
 /// On the same volume a symbolic link moves as a link, and the file it leads to keeps its access.
 // pc: apps/photocraft/src/app_dirs.rs:133 adopt_legacy_recovery, :138 adopt_legacy_recovery_waiting (MIGRATION_LOCK :115, MIGRATION_WAIT :118)
 #[cfg(not(target_arch = "wasm32"))]
@@ -393,15 +394,16 @@ pub(super) fn remove_key(dir: &Path, key: &str) -> std::io::Result<()> {
     result
 }
 
-/// Creates `dir`, and the folders above it that are missing, readable by its owner only (0o700 on Unix; on Windows an
-/// access list of the user and SYSTEM only, where the volume keeps access lists).
+/// Creates `dir`, and the folders above it that are missing, readable by its owner only (0o700 on Unix, without an
+/// inherited access control list on macOS; on Windows an access list of the user and SYSTEM only, where the volume keeps
+/// access lists).
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn create_private_dir(dir: &Path) -> std::io::Result<()> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
         crate::owner_only::create_private_dir_all_where_kept(dir)
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let mut builder = std::fs::DirBuilder::new();
         builder.recursive(true);
@@ -414,11 +416,11 @@ pub(super) fn create_private_dir(dir: &Path) -> std::io::Result<()> {
 /// Creates the folder `dir`, which must not exist yet, readable by its owner only, as [`create_private_dir`] does.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn create_new_private_dir(dir: &Path) -> std::io::Result<()> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
         crate::owner_only::create_private_dir_where_kept(dir)
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         #[cfg_attr(not(unix), allow(unused_mut))]
         let mut builder = std::fs::DirBuilder::new();

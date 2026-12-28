@@ -1,6 +1,6 @@
 [package]
 name = "craft-owner-only"
-description = "Files and folders on Windows that only their user can use, as modes 0600 and 0700 make them on Unix"
+description = "Files and folders that only their user can use: access lists on Windows and macOS"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -13,3 +13,12 @@ workspace = true
 [target.'cfg(windows)'.dependencies]
 # The Windows security functions behind a safe API.
 craft-win32 = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# The access control list of a file or folder (`acl_get_link_np`, `acl_set_link_np`) behind a safe API (MIT).
+exacl = "0.13"
+# The path of an open file (`F_GETPATH`), since `exacl` takes paths only.
+rustix = { version = "1.1.6", default-features = false, features = ["std", "fs"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+craft-testkit = { workspace = true }

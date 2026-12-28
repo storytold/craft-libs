@@ -83,7 +83,14 @@ fn adopt_locked(legacy: &Path, dir: &Path) -> PathBuf {
         .flatten()
         .filter_map(|e| e.file_name().to_str().and_then(|n| side_of(n, HELD)).map(|orig| (e.path(), orig.to_owned())))
         .collect();
+    let empty_file = |path: &Path| std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() == 0);
     for (held, original) in held_parts {
+        // On a volume without hard links, the interrupted move can have left an empty file at the new name. The part was
+        // held only because nothing had that name.
+        let reserved = dir.join(&original);
+        if empty_file(&reserved) && !empty_file(&held) {
+            let _ = std::fs::remove_file(&reserved);
+        }
         put_back(&held, &legacy.join(original));
     }
     for folder in [dir.parent(), Some(dir)].into_iter().flatten() {
@@ -182,15 +189,21 @@ fn side_entries(folder: &Path, of: &Path, suffix: &str) -> Vec<PathBuf> {
 }
 
 /// Moves `from` to `to` without replacing anything at `to`. On one volume a folder and its entries
-/// are made private before and after the rename. A file is renamed aside, made private, and linked
-/// to `to` before its held name is removed. A symbolic link moves as a link and its target keeps its access.
+/// are made private before and after the rename. A file is renamed aside, made private, and given the
+/// name `to` with [`craft_atomic::rename_new`]. A symbolic link moves as a link and its target keeps its access.
 /// When the direct move fails, [`move_across`] can move a private copy instead.
 fn move_path(from: &Path, to: &Path) -> std::io::Result<()> {
-    move_path_with(from, to, make_private)
+    move_path_with(from, to, make_private, craft_atomic::rename_new)
 }
 
-/// [`move_path`] with `make_private` for each file and folder that moves without a copy.
-fn move_path_with(from: &Path, to: &Path, make_private: impl Fn(&Path) -> std::io::Result<()>) -> std::io::Result<()> {
+/// [`move_path`] with `make_private` for each file and folder that moves without a copy, and `rename_new` to give a file
+/// its new name.
+fn move_path_with(
+    from: &Path,
+    to: &Path,
+    make_private: impl Fn(&Path) -> std::io::Result<()>,
+    rename_new: impl Fn(&Path, &Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     if std::fs::symlink_metadata(to).is_ok() {
         return Err(already_exists(to));
     }
@@ -205,25 +218,16 @@ fn move_path_with(from: &Path, to: &Path, make_private: impl Fn(&Path) -> std::i
     } else {
         side_path(from, HELD).and_then(|held| {
             std::fs::rename(from, &held)?;
-            let linked = std::fs::symlink_metadata(&held)
+            // If the held name can't be removed, the next launch can restore it as an extra copy in the old folder.
+            std::fs::symlink_metadata(&held)
                 .and_then(|meta| if meta.is_file() { make_private(&held) } else { Ok(()) })
-                .and_then(|()| std::fs::hard_link(&held, to));
-            match linked {
-                Ok(()) => {
-                    // If removal fails, the next launch can restore the held file as an extra copy in the old folder.
-                    let _ = std::fs::remove_file(&held);
-                    Ok(())
-                }
-                Err(e) => {
-                    put_back(&held, from);
-                    Err(e)
-                }
-            }
+                .and_then(|()| rename_new(&held, to))
+                .inspect_err(|_| put_back(&held, from))
         })
     };
     match moved {
         Err(e) if matches!(e.kind(), std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::DirectoryNotEmpty) => Err(e),
-        Err(_) => move_across(from, to),
+        Err(_) => move_across(from, to, rename_new),
         Ok(()) => Ok(()),
     }
 }
@@ -254,13 +258,16 @@ fn make_all_private(path: &Path, make_private: impl Fn(&Path) -> std::io::Result
 
 /// Takes the access of other users to the plain file or folder `path` away: on Unix the mode bits of the group and
 /// others, on Windows every entry of the access list but the user's and SYSTEM's, where the volume keeps access lists.
-/// It is the same file under every name it has, so a hard link to it elsewhere gets the same access. An access control
-/// list of macOS stays.
+/// On macOS the access control list goes too. It is the same file under every name it has, so a hard link to it elsewhere
+/// gets the same access.
 fn make_private(path: &Path) -> std::io::Result<()> {
     #[cfg(windows)]
     {
         crate::owner_only::restrict_to_owner_where_kept(path)
     }
+    // First, since an entry of the list can also keep the user from opening the file.
+    #[cfg(target_os = "macos")]
+    crate::owner_only::remove_access_list(path)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
@@ -286,11 +293,11 @@ fn make_private(path: &Path) -> std::io::Result<()> {
 /// Moves `from` to `to` by copying. `from` is first renamed aside on its own volume, so a
 /// process still writing to the old path starts a new `from` there instead of adding to what
 /// is copied. The held original is copied to a staged path, published without replacing
-/// anything, and only then removed. If the copy or publish fails, the original is put back.
-fn move_across(from: &Path, to: &Path) -> std::io::Result<()> {
+/// anything (a file with `rename_new`), and only then removed. If the copy or publish fails, the original is put back.
+fn move_across(from: &Path, to: &Path, rename_new: impl Fn(&Path, &Path) -> std::io::Result<()>) -> std::io::Result<()> {
     let held = side_path(from, HELD)?;
     std::fs::rename(from, &held)?;
-    match stage_copy(&held, to).and_then(|staged| publish(&staged, to)) {
+    match stage_copy(&held, to).and_then(|staged| publish(&staged, to, rename_new)) {
         Ok(()) => {
             if std::fs::symlink_metadata(&held)?.is_dir() {
                 std::fs::remove_dir_all(&held)
@@ -353,14 +360,14 @@ fn remove_stale_staging(folder: &Path) {
 
 /// Gives the staged copy its final name `to` without replacing anything there. On failure the
 /// staged copy is removed and `to` is untouched.
-fn publish(staged: &Path, to: &Path) -> std::io::Result<()> {
+fn publish(staged: &Path, to: &Path, rename_new: impl Fn(&Path, &Path) -> std::io::Result<()>) -> std::io::Result<()> {
     let is_dir = std::fs::symlink_metadata(staged)?.is_dir();
     let published = if std::fs::symlink_metadata(to).is_ok() {
         Err(already_exists(to))
     } else if is_dir {
         std::fs::rename(staged, to)
     } else {
-        std::fs::hard_link(staged, to).and_then(|()| std::fs::remove_file(staged))
+        rename_new(staged, to)
     };
     if published.is_err() {
         let _ = if is_dir { std::fs::remove_dir_all(staged) } else { std::fs::remove_file(staged) };
@@ -395,7 +402,9 @@ fn copy_file(from: &Path, to: &Path) -> std::io::Result<()> {
     let mut src = std::fs::File::open(from)?;
     #[cfg(windows)]
     let mut dst = crate::owner_only::open_new_private_file_where_kept(to, 0)?;
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    let mut dst = crate::owner_only::open_new_file_without_list(to)?;
+    #[cfg(not(any(windows, target_os = "macos")))]
     let mut dst = {
         let mut options = std::fs::OpenOptions::new();
         #[cfg(unix)]
@@ -411,7 +420,28 @@ fn copy_file(from: &Path, to: &Path) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{copy_tree, side_path};
+    use super::{adopt_locked, copy_tree, move_path_with, side_path};
+
+    /// Only `a` was held when the move ended. An empty copy that was there before stays.
+    #[test]
+    fn a_copy_moves_over_the_empty_file_of_an_interrupted_move_only() {
+        let scratch = craft_testkit::temp::TempDir::new("recovery-interrupted-move").unwrap();
+        let (from, to) = (scratch.path().join("from"), scratch.path().join("to"));
+        for dir in [&from, &to] {
+            std::fs::create_dir(dir).unwrap();
+        }
+        for name in ["a.pcraft", "a.json", "b.pcraft", "b.json"] {
+            std::fs::write(from.join(name), name).unwrap();
+        }
+        std::fs::rename(from.join("a.pcraft"), from.join(".a.pcraft.1-0.held")).unwrap();
+        std::fs::write(to.join("a.pcraft"), b"").unwrap();
+        std::fs::write(to.join("b.pcraft"), b"").unwrap();
+        adopt_locked(&from, &to);
+        let read = |path: std::path::PathBuf| std::fs::read_to_string(path).unwrap();
+        assert_eq!(["a.pcraft", "a.json", "b.pcraft"].map(|name| read(to.join(name))), ["a.pcraft", "a.json", ""]);
+        assert_eq!(["b.pcraft", "b.json"].map(|name| read(from.join(name))), ["b.pcraft", "b.json"]);
+        assert_eq!(std::fs::read_dir(&from).unwrap().count(), 2);
+    }
 
     #[test]
     fn a_side_path_is_never_one_that_an_ended_process_left() {
@@ -428,7 +458,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    use super::{HELD, STAGED, make_all_private, make_private, move_path, move_path_with};
+    use super::{HELD, STAGED, make_all_private, make_private, move_path};
 
     #[cfg(unix)]
     #[test]
@@ -465,7 +495,7 @@ mod tests {
             make_private(path)?;
             std::fs::write(&old, b"more")
         };
-        move_path_with(&old, &new, replacing).unwrap();
+        move_path_with(&old, &new, replacing, craft_atomic::rename_new).unwrap();
         assert_eq!(std::fs::read(&new).unwrap(), b"work");
         assert_eq!(std::fs::metadata(&new).unwrap().permissions().mode() & 0o777, 0o600);
         assert_eq!(std::fs::read(&old).unwrap(), b"more");
@@ -486,6 +516,55 @@ mod tests {
         assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o644);
     }
 
+    /// A volume without hard links, such as one with exFAT.
+    struct NoHardLinks;
+
+    impl craft_atomic::AtomicFs for NoHardLinks {
+        fn create_new(&self, path: &std::path::Path, permissions: craft_atomic::NewFilePermissions) -> std::io::Result<std::fs::File> {
+            craft_atomic::RealFs.create_new(path, permissions)
+        }
+        fn sync(&self, file: &std::fs::File) -> std::io::Result<()> {
+            craft_atomic::RealFs.sync(file)
+        }
+        fn rename(&self, from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+            craft_atomic::RealFs.rename(from, to)
+        }
+        fn hard_link(&self, _: &std::path::Path, _: &std::path::Path) -> std::io::Result<()> {
+            Err(std::io::ErrorKind::Unsupported.into())
+        }
+        fn remove(&self, path: &std::path::Path) -> std::io::Result<()> {
+            craft_atomic::RealFs.remove(path)
+        }
+        fn sync_dir(&self, dir: &std::path::Path) -> std::io::Result<()> {
+            craft_atomic::RealFs.sync_dir(dir)
+        }
+        fn set_permissions(&self, file: &std::fs::File, perms: std::fs::Permissions) -> std::io::Result<()> {
+            craft_atomic::RealFs.set_permissions(file, perms)
+        }
+        #[cfg(unix)]
+        fn set_group(&self, file: &std::fs::File, gid: u32) -> std::io::Result<()> {
+            craft_atomic::RealFs.set_group(file, gid)
+        }
+    }
+
+    /// A copy moves directly, and as a private copy when the direct move fails. Neither replaces a file.
+    #[test]
+    fn a_copy_moves_on_a_volume_without_hard_links() {
+        for direct in [true, false] {
+            let scratch = craft_testkit::temp::TempDir::new("recovery-no-links").unwrap();
+            let (old, new) = (scratch.path().join("old.pcraft"), scratch.path().join("new.pcraft"));
+            std::fs::write(&old, b"work").unwrap();
+            let access = |_: &std::path::Path| if direct { Ok(()) } else { Err(std::io::ErrorKind::PermissionDenied.into()) };
+            let rename_new = |from: &std::path::Path, to: &std::path::Path| craft_atomic::rename_new_custom(&NoHardLinks, from, to);
+            move_path_with(&old, &new, access, rename_new).unwrap();
+            assert_eq!(std::fs::read(&new).unwrap(), b"work", "direct: {direct}");
+            std::fs::write(&old, b"more").unwrap();
+            assert_eq!(move_path_with(&old, &new, access, rename_new).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+            assert_eq!((std::fs::read(&old).unwrap(), std::fs::read(&new).unwrap()), (b"more".to_vec(), b"work".to_vec()), "direct: {direct}");
+            assert_eq!(std::fs::read_dir(scratch.path()).unwrap().count(), 2, "direct: {direct}, no other file is left");
+        }
+    }
+
     /// The copy is the user's alone, and the original goes.
     #[cfg(unix)]
     #[test]
@@ -501,7 +580,7 @@ mod tests {
         let moved = scratch.path().join("new");
         std::fs::create_dir(&moved).unwrap();
         for (from, to, copy) in [(&file, moved.join("a.pcraft"), "a.pcraft"), (&folder, moved.join("folder"), "folder/b.pcraft")] {
-            move_path_with(from, &to, |_| Err(std::io::ErrorKind::PermissionDenied.into())).unwrap();
+            move_path_with(from, &to, |_| Err(std::io::ErrorKind::PermissionDenied.into()), craft_atomic::rename_new).unwrap();
             assert!(!from.exists());
             assert_eq!(std::fs::read(moved.join(copy)).unwrap(), b"work");
             for path in [&to, &moved.join(copy)] {

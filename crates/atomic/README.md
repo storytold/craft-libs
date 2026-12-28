@@ -167,6 +167,12 @@ into an existing file. An ordinary in-place copy keeps the existing file's acces
 is written with `craft-owner-only`, whose functions for a credential fail on a volume that can't
 protect it.
 
+On macOS, a folder's access control list can give every file created in it entries for other accounts, whatever the
+file's mode is. A `Private` file, a replacement included, gets no such list, and neither does one written with
+`private_replacement`. If its stage gets the list of the folder, an empty file without a list replaces the stage before
+anything is written. If that fails, so does the write. With `PlatformDefault`, new files and replacements keep the
+entries. `copy_when_refused` does not copy a `Private` save into an existing file that has a list: the save fails.
+
 On Unix, replacements still stage privately and restore the existing Unix mode after writing. When the
 stage already has that mode, no `chmod` is attempted. This lets replacements work on fixed-mode
 GVfs/SMB mounts and document portals that reject permission changes even when the reported mode
@@ -208,7 +214,8 @@ fn save_with_faults(fs: &dyn AtomicFs, path: &Path) -> std::io::Result<()> {
 ```
 
 Use `atomic_write_with_custom` for streaming replacements, or `write_new_custom` and
-`write_new_with_custom` for exclusive creation. The free `atomic_write_custom` and
+`write_new_with_custom` for exclusive creation. `rename_new_custom` is `rename_new`, which renames a
+file and fails when the new name exists, with the same injection. The free `atomic_write_custom` and
 `write_new_custom` functions select the default document policy.
 
 ## Guarantees & Doctrines

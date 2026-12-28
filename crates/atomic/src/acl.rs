@@ -1,4 +1,5 @@
-//! Linux POSIX access ACLs: a replaced file's ACL is kept on its replacement.
+//! Linux POSIX access ACLs: a replaced file's ACL is kept on its replacement. macOS access control lists: a private file
+//! does not keep the entries it gets from its folder.
 
 use std::fs::File;
 use std::io;
@@ -196,6 +197,26 @@ fn open_verified(target: &Path, meta: &std::fs::Metadata) -> io::Result<rustix::
         return Err(io::Error::other(format!("{} was replaced while saving", target.display())));
     }
     Ok(fd)
+}
+
+/// The new, empty private file `file`, which `path` names seen from the open folder `dir`, or one that replaces it when
+/// its folder gave it an access control list. The entries of a list count besides the mode bits, so the accounts they
+/// name could read a file with mode `0600`. On failure `file` is removed.
+#[cfg(target_os = "macos")]
+pub(crate) fn without_folder_entries(dir: std::os::fd::BorrowedFd<'_>, path: &Path, file: File) -> io::Result<File> {
+    craft_owner_only::replace_if_listed(dir, path, file)
+        .map_err(|e| io::Error::new(e.kind(), format!("no new file without the access control list of its folder can be made: {e}")))
+}
+
+/// Whether `path` has an access control list, or it can't be told (macOS).
+pub(crate) fn may_have_entries(path: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    return craft_owner_only::has_access_list(path).unwrap_or(true);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        false
+    }
 }
 
 /// Other systems keep no POSIX access ACL apart from the file's mode.

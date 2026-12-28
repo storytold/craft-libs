@@ -191,6 +191,27 @@ fn recovery_copies_and_sidecars_are_private_in_an_existing_folder() {
     }
 }
 
+/// In a folder whose access control list gives every new file and folder an entry, the recovery folder, the one above it
+/// and the copies get none. A recovery folder that exists keeps its list, and the copies in it get none either.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_recovery_folder_and_its_copies_get_no_access_control_list() {
+    use crate::owner_only::has_access_list;
+    let scratch = Scratch::new();
+    let (shared, dir) = (scratch.0.join("Shared"), scratch.0.join("Shared").join("App").join("Recovery"));
+    std::fs::create_dir(&shared).unwrap();
+    share(&shared);
+    for folder in [&dir, &shared] {
+        let store = RecoveryStore::open(folder).unwrap();
+        store.write(1, &meta("a.psd", 1), b"work").unwrap();
+        for extension in ["pcraft", "json"] {
+            assert!(is_private(&folder.join(format!("{}.{extension}", store.key(1)))), "{}", folder.display());
+        }
+    }
+    assert!(is_private(&dir) && is_private(&shared.join("App")));
+    assert!(has_access_list(&shared).unwrap());
+}
+
 /// Lets other users read `path`.
 #[cfg(any(unix, windows))]
 fn share(path: &std::path::Path) {
@@ -199,6 +220,12 @@ fn share(path: &std::path::Path) {
         use std::os::unix::fs::PermissionsExt as _;
         let mode = if path.is_dir() { 0o755 } else { 0o644 };
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let entry = if path.is_dir() { "everyone allow read,file_inherit,directory_inherit" } else { "everyone allow read" };
+        let chmod = std::process::Command::new("/bin/chmod").args(["+a", entry]).arg(path).output().unwrap();
+        assert!(chmod.status.success(), "{}", String::from_utf8_lossy(&chmod.stderr));
     }
     #[cfg(windows)]
     {
@@ -215,6 +242,10 @@ fn is_private(path: &std::path::Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
+        #[cfg(target_os = "macos")]
+        if crate::owner_only::has_access_list(path).unwrap() {
+            return false;
+        }
         std::fs::metadata(path).unwrap().permissions().mode() & 0o077 == 0
     }
     #[cfg(windows)]

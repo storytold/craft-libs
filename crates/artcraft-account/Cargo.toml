@@ -35,6 +35,10 @@ sha2 = { version = "0.10", optional = true }
 craft-owner-only = { workspace = true, optional = true }
 time = { version = "0.3.55", default-features = false, features = ["local-offset"], optional = true }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# The folders of the records, without an inherited access control list, with `generate`.
+craft-owner-only = { workspace = true, optional = true }
+
 [dev-dependencies]
 craft-testkit = { workspace = true }
 log = { workspace = true }

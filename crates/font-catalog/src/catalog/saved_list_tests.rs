@@ -564,6 +564,32 @@ fn only_the_user_can_read_the_list_on_windows() {
     assert_eq!(std::fs::read(&list).unwrap(), b"second");
 }
 
+/// In a folder whose access control list gives every new file and folder an entry, the folder of the list and the list get
+/// none, and a list that has one loses it when it is written again.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_list_and_its_folder_get_no_access_control_list() {
+    use craft_owner_only::has_access_list;
+    let root = temp("list-access-list");
+    let _remove = RemoveOnDrop(root.clone());
+    std::fs::create_dir_all(&root).unwrap();
+    let entry = "everyone allow read,file_inherit,directory_inherit";
+    let chmod = std::process::Command::new("/bin/chmod").args(["+a", entry]).arg(&root).output().unwrap();
+    assert!(chmod.status.success(), "{}", String::from_utf8_lossy(&chmod.stderr));
+    let dir = root.join("app").join("fonts");
+    saved::write(&dir, b"first").unwrap();
+    for path in [root.join("app"), dir.clone(), dir.join(saved::LIST_FILE)] {
+        assert!(!has_access_list(&path).unwrap(), "{}", path.display());
+    }
+
+    let list = root.join(saved::LIST_FILE);
+    std::fs::write(&list, b"first").unwrap();
+    assert!(has_access_list(&list).unwrap());
+    saved::write(&root, b"second").unwrap();
+    assert!(!has_access_list(&list).unwrap());
+    assert_eq!(std::fs::read(&list).unwrap(), b"second");
+}
+
 /// Another user of the folder can change what is in the list's place once the write has looked at it.
 #[cfg(unix)]
 #[test]

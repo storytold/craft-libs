@@ -1,10 +1,14 @@
 # craft-owner-only
 
-Files and folders on Windows that only their user can use, as the modes `0600` and `0700` make them on Unix. A file
-that Windows creates without an access list of its own gets the list of its folder, which can let other users read it.
-The functions here give Windows a list of the user and SYSTEM only in the call that creates the file or folder.
+Files and folders that only their user can use: on Windows as the modes `0600` and `0700` make them on Unix, and on
+macOS without the access control list that a folder gives new files.
 
 `craft_platform::owner_only` is this crate under another name.
+
+## Windows
+
+A file that Windows creates without an access list of its own gets the list of its folder, which can let other users
+read it. The functions here give Windows a list of the user and SYSTEM only in the call that creates the file or folder.
 
 | Function | What it does |
 |---|---|
@@ -23,3 +27,20 @@ FAT32 and exFAT keep no access lists. Only the `_where_kept` functions that crea
 ordinary one there. When creating a file or folder, they ask the volume whether it keeps access lists only if the
 new file or folder did not get its list. If the volume keeps access lists or gives no answer, the call fails and
 removes the new file or folder. Use the strict creation functions for credentials.
+
+## macOS
+
+A folder's access control list can give every file and folder created in it entries for other accounts, and those count
+besides the mode bits. These functions are for macOS:
+
+| Function | What it does |
+|---|---|
+| `create_private_dir_where_kept`, `create_private_dir_all_where_kept` | A folder with mode `0700` and no list, or a folder and its missing parents |
+| `open_new_file_without_list` | An empty file with mode `0600` and no list, open for writing |
+| `replace_if_listed` | Replaces a new, empty file that got a list with one that has none |
+| `remove_access_list` | Removes the whole list of a file or folder |
+| `has_access_list` | Whether a file or folder has entries |
+
+exFAT and FAT32 keep no lists, and these functions succeed there. `remove_access_list` does not change the mode bits,
+and a program that already has the file open can still read it. The two functions for a new file give it no list at any
+time.

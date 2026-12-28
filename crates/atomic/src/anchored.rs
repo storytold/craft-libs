@@ -53,6 +53,12 @@ pub(crate) fn replace_checked(
 
     let private = existed || options.new_file_permissions == NewFilePermissions::Private;
     let (tmp, mut file) = create_stage(&dir, &name, private).map_err(|e| write_error(e, path, &real, existed))?;
+    // Only a file that stays private: an ordinary replacement keeps the list a new file gets in its folder.
+    #[cfg(target_os = "macos")]
+    if options.new_file_permissions == NewFilePermissions::Private || (existed && options.private_replacement) {
+        use std::os::fd::AsFd as _;
+        file = super::acl::without_folder_entries(dir.as_fd(), Path::new(&tmp), file).map_err(|e| write_error(e, path, &real, existed))?;
+    }
     let staged = rustix::fs::fstat(&file).ok().map(|s| (s.st_dev, s.st_ino));
     let remove_tmp = || {
         // Best effort: the temporary file is all there is to clean up. The name is removed only when it

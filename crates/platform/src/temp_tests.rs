@@ -63,6 +63,27 @@ fn private_dir_is_owner_only_and_removed_on_drop() {
     std::fs::remove_dir_all(kept).unwrap();
 }
 
+/// In a base whose access control list gives every new file and folder an entry, the folder and its files get none.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_folder_in_a_shared_base_gets_no_access_control_list() {
+    use crate::owner_only::has_access_list;
+
+    let base = TempDir::new("craft-temp-shared").unwrap();
+    let entry = "everyone allow read,file_inherit,directory_inherit";
+    let chmod = std::process::Command::new("/bin/chmod").args(["+a", entry]).arg(base.path()).output().unwrap();
+    assert!(chmod.status.success(), "{}", String::from_utf8_lossy(&chmod.stderr));
+    let plain = base.path().join("plain.txt");
+    std::fs::write(&plain, b"shared").unwrap();
+    assert!(has_access_list(&plain).unwrap());
+
+    let dir = TempDir::new_in(base.path(), "private").unwrap();
+    let (created, _file) = dir.create("a.txt").unwrap();
+    for path in [dir.path(), &created] {
+        assert!(!has_access_list(path).unwrap(), "{}", path.display());
+    }
+}
+
 // In a shared base, TempDir gives the current user ownership and limits access to that user and
 // SYSTEM. Ordinary writes inside it inherit the access list.
 #[cfg(windows)]

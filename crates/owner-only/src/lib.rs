@@ -16,6 +16,12 @@
 //! ordinary one there. When creating a file or folder, they ask the volume whether it keeps access lists only if the
 //! new file or folder did not get its list. `restrict_to_owner_where_kept` leaves an existing file or folder there as it
 //! is. Use the strict creation functions for credentials.
+//!
+//! On macOS a folder's access control list can hold entries that a new file or folder in it gets, whatever its mode is.
+//! `has_access_list` tells whether a file or folder has entries, and `remove_access_list` takes the whole list away.
+//! `open_new_file_without_list` creates a file with mode 0600 and no list, `replace_if_listed` replaces a new, empty file
+//! that got one, and `create_private_dir_where_kept` and `create_private_dir_all_where_kept` create folders with mode 0700
+//! and no list.
 #![warn(missing_docs)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
@@ -26,6 +32,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 #[cfg(any(test, windows))]
 mod descriptor;
+#[cfg(target_os = "macos")]
+mod macos;
+
+#[cfg(target_os = "macos")]
+pub use macos::{
+    create_private_dir_all_where_kept, create_private_dir_where_kept, has_access_list, open_new_file_without_list, remove_access_list,
+    replace_if_listed,
+};
 
 /// Why the file whose security descriptor is `sddl` (`O:` owner and `D:` access list, in SDDL or
 /// as `read_with_sddl` writes it) can't be trusted as user `me`'s own: it is owned by someone else, it has no
@@ -355,7 +369,7 @@ pub fn create_private_dir_all_where_kept(dir: &std::path::Path) -> std::io::Resu
 }
 
 /// [`std::fs::create_dir_all`] with `create` for each folder that does not exist yet.
-#[cfg(any(test, windows))]
+#[cfg(any(test, windows, target_os = "macos"))]
 fn create_dir_all_with(dir: &std::path::Path, mut create: impl FnMut(&std::path::Path) -> std::io::Result<()>) -> std::io::Result<()> {
     // A relative path ends in an empty one, the current folder.
     let missing: Vec<_> = dir.ancestors().take_while(|dir| !dir.as_os_str().is_empty() && !dir.is_dir()).collect();

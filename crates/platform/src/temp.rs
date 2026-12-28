@@ -99,11 +99,16 @@ impl Drop for TempDir {
     }
 }
 
-/// Creates `path` with mode `0700` on Unix and an access list of the user and SYSTEM only on
+/// Creates `path` with mode `0700` on Unix (on macOS also without the access control list of its
+/// parent, so files created in it get none) and an access list of the user and SYSTEM only on
 /// Windows (plain create elsewhere), failing on an existing entry instead of following or reusing
 /// it.
 fn create_private_dir(path: &Path) -> std::io::Result<()> {
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
+    {
+        crate::owner_only::create_private_dir_where_kept(path)
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
     {
         use std::os::unix::fs::DirBuilderExt as _;
         std::fs::DirBuilder::new().mode(0o700).create(path)

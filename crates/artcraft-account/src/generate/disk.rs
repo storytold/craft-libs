@@ -932,11 +932,11 @@ fn read_up_to(file: &Path, limit: u64) -> io::Result<Option<Vec<u8>>> {
 
 /// Creates one folder for this person alone. On a Windows volume that keeps no access lists it is an ordinary one.
 fn create_one_private_folder(dir: &Path) -> io::Result<()> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
         craft_owner_only::create_private_dir_where_kept(dir)
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         #[cfg_attr(not(unix), allow(unused_mut))]
         let mut builder = fs::DirBuilder::new();

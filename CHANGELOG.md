@@ -4,6 +4,26 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-atomic, craft-platform, craft-owner-only: private files on macOS, and recovery copies on exFAT and FAT32
+
+- On macOS, a file written with `NewFilePermissions::Private` or `private_replacement` does not keep the entries that
+  the access control list of its folder gives new files. Its mode `0600` alone decides who can use it. Files written
+  without them keep the entries, as before. When a file without a list can't be made, the write fails. A `Private` save
+  with `copy_when_refused` does not copy into an existing file that has such a list: it fails and the file stays as it
+  was.
+- The new folders of the autosave recovery files, the saved font list, the ArtCraft generation records and
+  `temp::TempDir` get no such entries on macOS either. A folder that exists keeps its list.
+- `adopt_legacy_recovery` removes the access control list of the copies, sidecars and folder that it moves on macOS.
+- `adopt_legacy_recovery` moves recovery copies into an existing folder on a volume without hard links (exFAT, FAT32,
+  some network shares). Before, they stayed in the earlier folder and were not offered.
+- New `craft_atomic::rename_new` and `rename_new_custom` rename a file and fail when the new name exists, also on a
+  volume without hard links. exFAT and FAT32 on macOS have no single call for that: an empty file is created at the new
+  name and checked right before the rename over it.
+- New in `craft_owner_only` on macOS: `has_access_list`, `remove_access_list`, `open_new_file_without_list`,
+  `replace_if_listed`, `create_private_dir_where_kept` and `create_private_dir_all_where_kept`. The crate depends on
+  `exacl` there.
+- New `craft_atomic::AtomicFs::rename_exclusive`, with a default that reports `Unsupported`.
+
 ### craft-platform, craft-atomic, craft-owner-only: recovery copies from an earlier folder become private
 
 - `adopt_legacy_recovery` takes the access of other users away from the copies and sidecars it moves, and from the
