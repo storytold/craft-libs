@@ -117,7 +117,8 @@ pub fn cached(printer: Option<&str>) -> Option<bool> {
 /// Fails when `ps` is empty, when no default printer is found, when the printer's driver does not take PostScript or is
 /// not installed on this computer, and when the spooler refuses the job. If a job fails after it starts, the spooler
 /// is asked to delete it.
-/// The error tells when deletion failed. A printer set to print directly may already have printed part of the job.
+/// The error tells when the spooler did not accept that request. An accepted request does not confirm that printing
+/// stopped: a printer set to print directly may print part of the job.
 /// Always fails on systems other than Windows.
 pub fn submit(printer: Option<&str>, title: &str, ps: &[u8]) -> Result<String, Error> {
     if ps.is_empty() {

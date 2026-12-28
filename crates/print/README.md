@@ -124,8 +124,9 @@ captured output.
   or is not installed on this computer. `postscript::prefetch` asks ahead of time while a Print
   dialog is open, and `postscript::resolve` names the default printer for both calls. The program
   sets copies, paper, tray and duplex; the driver's settings do not apply. If a job fails after
-  it starts, the spooler is asked to delete it. The error tells when deletion failed. A printer
-  set to print directly may already have printed part of the job.
+  it starts, the spooler is asked to delete it. The error tells when the spooler did not accept that
+  request. An accepted request does not confirm that printing stopped: a printer set to print
+  directly may print part of the job.
 - **Browser/other targets:** discovery is empty and submission reports an unsupported
   platform; callers can offer PDF export instead.
 
