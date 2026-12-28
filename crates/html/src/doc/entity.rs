@@ -2,7 +2,7 @@
 
 /// The text of an entity body (`amp`, `#38`, `#x26`).
 pub fn decode_entity(name: &str) -> Option<String> {
-    crate::decode_entity(name).map(String::from)
+    crate::decode_entity_text(name)
 }
 
 pub use crate::unescape;
