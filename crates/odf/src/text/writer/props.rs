@@ -348,6 +348,12 @@ pub(in crate::text) fn border_attrs(b: Option<Borders>) -> String {
 /// wide as they are, as Word draws them.
 pub(in crate::text) const DOUBLE_LINES: f32 = 3.0;
 
+/// The width of the whole of border `b`, as ODF gives it: all of a double line, not one of its
+/// lines (see [`DOUBLE_LINES`]).
+pub(in crate::text) fn full_width(b: &Border) -> f32 {
+    b.width * if matches!(b.style, BorderStyle::Double | BorderStyle::Triple) { DOUBLE_LINES } else { 1.0 }
+}
+
 /// An ODF border value (ODF 1.3 §20.183) for `b`; `none` for no line. A drawn line of width 0
 /// (a DOCX table border without `w:sz`) goes out at [`Border::THINNEST`]: ODF has no border that
 /// is drawn and takes no room. A double line's width is all of it in ODF, and that of each of its
@@ -362,7 +368,7 @@ pub(in crate::text) fn odf_border(b: Option<Border>) -> String {
         _ => "solid",
     };
     let color = b.color.unwrap_or(Rgb(0, 0, 0)).hex().to_ascii_lowercase();
-    let width = b.width.clamp(0.05, 12.0) * if style == "double" { DOUBLE_LINES } else { 1.0 };
+    let width = full_width(&Border { width: b.width.clamp(0.0, 12.0), ..b }).max(0.05);
     format!("{} {style} #{color}", pt(width))
 }
 

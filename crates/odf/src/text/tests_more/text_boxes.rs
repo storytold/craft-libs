@@ -244,6 +244,16 @@ fn a_box_look_round_trips() {
     assert_eq!(boxes(&back), boxes(&d));
 }
 
+/// A box's line has no double style: a double border shows as one line as wide as all of it.
+#[test]
+fn a_boxs_double_border_keeps_its_whole_width() {
+    let content = format!(
+        r##"<office:document-content {NS_T} {NS_D}><office:automatic-styles><style:style style:name="fr1" style:family="graphic"><style:graphic-properties fo:border="3pt double #000000"/></style:style></office:automatic-styles><office:body><office:text><text:p><draw:frame draw:style-name="fr1" text:anchor-type="paragraph" svg:width="1in" svg:height="1in"><draw:text-box><text:p>x</text:p></draw:text-box></draw:frame></text:p></office:text></office:body></office:document-content>"##
+    );
+    let d = import(&package(&content, None)).unwrap();
+    assert_eq!(looks(&d)[0].1.map(|(_, width)| width), Some(3.0));
+}
+
 #[test]
 fn a_box_without_a_style_has_no_line_or_fill() {
     let content = format!(

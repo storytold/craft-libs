@@ -1586,7 +1586,7 @@ fn apply_layout(a: &Attrs, sec: &mut SectionProps) {
     let inset = |b: Option<craft_wordmodel::props::Border>, margin: &mut f32| {
         b.map(|b| {
             let edge = *margin;
-            *margin = (edge + b.width + b.space).min(limit);
+            *margin = (edge + super::writer::full_width(&b) + b.space).min(limit);
             craft_wordmodel::props::Border { space: edge, ..b }
         })
     };

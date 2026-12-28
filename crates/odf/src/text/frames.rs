@@ -147,11 +147,10 @@ impl Graphic {
             vpos: s("style:vertical-pos"),
             vrel: s("style:vertical-rel"),
             margins: [m("fo:margin-left"), m("fo:margin-right"), m("fo:margin-top"), m("fo:margin-bottom")],
-            line: ["fo:border", "fo:border-top", "fo:border-left"]
-                .iter()
-                .find_map(|k| get(a, k))
-                .and_then(parse_border)
-                .map(|b| (b.style != BorderStyle::None && b.width > 0.0).then(|| (b.color.unwrap_or(Rgb::BLACK), b.width.clamp(0.0, 12.0)))),
+            line: ["fo:border", "fo:border-top", "fo:border-left"].iter().find_map(|k| get(a, k)).and_then(parse_border).map(|b| {
+                (b.style != BorderStyle::None && b.width > 0.0)
+                    .then(|| (b.color.unwrap_or(Rgb::BLACK), super::writer::full_width(&b).clamp(0.0, 12.0)))
+            }),
             padding: ["left", "top", "right", "bottom"].map(|side| m(&format!("fo:padding-{side}")).or_else(|| m("fo:padding"))),
             fill: s("draw:fill"),
             fill_color: get(a, "draw:fill-color").and_then(parse_color),

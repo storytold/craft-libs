@@ -1411,7 +1411,7 @@ fn page_borders(b: Option<craft_wordmodel::props::Borders>, margins: [f32; 4]) -
         // A hostile margin (negative or not a number) leaves no room, so clamp cannot panic.
         let room = if m.is_finite() { m.max(0.0) } else { 0.0 };
         let at = if e.space.is_finite() { e.space.clamp(0.0, room) } else { 0.0 };
-        let pad = (*m - at - e.width).max(0.0);
+        let pad = (*m - at - super::writer::full_width(&e)).max(0.0);
         *m = at;
         attrs.push_str(&format!(" fo:border-{side}=\"{}\" fo:padding-{side}=\"{}\"", super::writer::odf_border(Some(e)), pt(pad)));
     }

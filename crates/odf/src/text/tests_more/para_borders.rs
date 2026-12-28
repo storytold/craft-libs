@@ -147,7 +147,11 @@ fn a_double_borders_width_is_that_of_its_two_lines_and_the_gap() {
         [b.top, b.bottom].map(|side| side.map(|l| (l.style, l.width)))
     };
     assert_eq!(of(&d), [Some((BorderStyle::Double, 0.5)), Some((BorderStyle::Single, 1.5))]);
-    let odt = export(&d).unwrap();
+    let odt = crate::text::tests::export_model(&d).unwrap();
     assert!(crate::text::tests::content_of(&odt).contains(r##"fo:border-top="1.5pt double #ff0000""##));
     assert_eq!(of(&import(&odt).unwrap()), of(&d));
+    // A thin one isn't made thicker: the thinnest width written is that of the whole border.
+    let thin = open(r##"fo:border-top="0.12pt double #ff0000""##, "Framed");
+    let odt = crate::text::tests::export_model(&thin).unwrap();
+    assert!(crate::text::tests::content_of(&odt).contains(r##"fo:border-top="0.12pt double #ff0000""##));
 }

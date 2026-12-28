@@ -80,6 +80,21 @@ fn the_text_starts_inside_a_page_border() {
     assert_eq!(d.last_section.margin_top, 72.0 + 0.5 + 10.0);
 }
 
+/// The whole of a double page border lies between the margin and the padding, not one of its lines.
+#[test]
+fn the_text_starts_inside_all_of_a_double_page_border() {
+    let styles = format!(
+        r##"<office:document-styles {NS_T}><office:automatic-styles><style:page-layout style:name="pm1"><style:page-layout-properties fo:margin-left="72pt" fo:border="3pt double #000000" fo:padding="10pt"/></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="Standard" style:page-layout-name="pm1"/></office:master-styles></office:document-styles>"##
+    );
+    let content = format!(
+        r#"<office:document-content {NS_T}><office:body><office:text><text:p>x</text:p></office:text></office:body></office:document-content>"#
+    );
+    let d = import(&package(&content, Some(&styles))).unwrap();
+    assert!((d.last_section.margin_left - 85.0).abs() < 0.01, "{:?}", d.last_section);
+    let written = crate::text::tests::styles_of(&crate::text::tests::export_model(&d).unwrap());
+    assert!(written.contains(r##"fo:border-left="3pt double #000000" fo:padding-left="10pt""##), "{written}");
+}
+
 #[test]
 fn page_settings_round_trip() {
     let d = open();
