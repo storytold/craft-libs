@@ -163,6 +163,11 @@ interpretation needs.
 - Reads every cross-reference form (tables, streams, hybrid `/XRefStm`) and object streams. A
   file whose cross-reference data is wrong or missing is rebuilt by scanning for object headers,
   and each repair is recorded (`repair_log`). Malformed input gives `CosError`, never a panic.
+  A save of a rebuilt file (`reconstructed`) writes it whole, so its signatures do not hold any
+  more, and an app warns before it saves a signed one. `rebuilt_at_limit` tells that the file was
+  rebuilt because it goes past `OpenLimits`: opened with higher ones, it can be appended to unless
+  other damage makes a rebuild necessary, which `reconstructed` then tells. Repairs that need no
+  rebuild are only in `repair_log`.
 - Encryption on open and save through `crypt`: revisions 2 to 6, crypt filters, `/EFF` and
   `/EncryptMetadata`. `set_encryption` and `remove_encryption` change it.
 - `write_incremental` appends the edited objects with a cross-reference section in the style of

@@ -103,6 +103,19 @@ impl Outline {
         a == b || matches!((a, b), (Some(a), Some(b)) if self.strokes.get(a) == self.strokes.get(b))
     }
 
+    /// Whether a segment of the boundary `segs` is outlined with the attributes at END FIGURE. A move
+    /// draws nothing.
+    pub(super) fn ends(&self, segs: &[Seg]) -> bool {
+        let mut runs = self.runs.iter().peekable();
+        let mut edge = Edge::AtEnd;
+        segs.iter().enumerate().any(|(i, seg)| {
+            while let Some(run) = runs.next_if(|run| run.0 <= i) {
+                edge = run.1;
+            }
+            edge == Edge::AtEnd && !matches!(seg, Seg::Move(..))
+        })
+    }
+
     /// Give `out` the outlined segments of the boundary `segs` in order, each with the place of its
     /// stroke in `strokes`. A stroke starts with a move. `end` is the edge at END FIGURE. Returns
     /// whether a part of the boundary is not outlined.
