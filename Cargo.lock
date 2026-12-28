@@ -4585,6 +4585,7 @@ dependencies = [
  "craft-testkit",
  "craft-theme",
  "craft-ui",
+ "craft-win32",
  "craft-winprint-gdi",
  "egui",
  "js-sys",
