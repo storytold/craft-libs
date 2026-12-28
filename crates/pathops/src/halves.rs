@@ -23,20 +23,29 @@ const HOLE_REACH: usize = 256;
 /// The contours of `bp` under the non-zero rule, swept with tolerance `eps`. `pairs` counts the
 /// segments of `bp` whose bounds overlap, two by two. `None` when `bp` is better swept at once:
 ///
-/// - few segments overlap, or there are few contours;
-/// - the winding of one part has another sign than that of another: the parts then cancel where they
-///   overlap, so their union is not the area;
-/// - the sweeps are given more than half of `pairs` in all, or one of them fails. So a path that is
-///   swept at once after all takes at most about half as much work again.
+/// - few segments overlap;
+/// - [`unite_within`] does not unite it within half of `pairs`. So a path that is swept at once after
+///   all takes at most about half as much work again.
 pub(crate) fn unite_in_halves(bp: &BezPath, eps: f64, pairs: usize) -> Option<Contours> {
     if pairs <= PAIRS_AT_ONCE.saturating_add(bp.segments().count().saturating_mul(4)) {
         return None;
     }
+    unite_within(bp, eps, pairs / 2)
+}
+
+/// The contours of `bp` under the non-zero rule, united a few at a time with tolerance `eps`. `None`
+/// when they can't be united that way:
+///
+/// - there are few contours;
+/// - the winding of one part has another sign than that of another: the parts then cancel where they
+///   overlap, so their union is not the area;
+/// - the sweeps are given more than `most` overlapping pairs of segments in all, or one of them fails.
+pub(crate) fn unite_within(bp: &BezPath, eps: f64, most: usize) -> Option<Contours> {
     let parts = parts(bp)?;
     if parts.len() < FEWEST_PARTS {
         return None;
     }
-    let mut left = pairs / 2;
+    let mut left = most;
     let (mut lo, mut hi) = (0, 0);
     let mut resolved = Vec::with_capacity(parts.len());
     for part in parts {
@@ -169,7 +178,8 @@ mod tests {
     use kurbo::{Affine, Circle};
 
     use super::*;
-    use crate::boolean::{MOST_SWEPT, eps_for, normalize_bez};
+    use crate::PathOpsError;
+    use crate::boolean::{MOST_SWEPT, eps_for, normalize_bez, normalize_bez_budgeted, normalize_bez_in_parts};
     use crate::budget::MAX_SEGMENT_PAIRS;
 
     const COPIES: usize = 32;
@@ -332,5 +342,50 @@ mod tests {
         let pairs = pairs_within([&bp], MAX_SEGMENT_PAIRS).unwrap();
         assert!(in_halves(&bp, pairs).is_none());
         assert!(in_halves(&bp, MAX_SEGMENT_PAIRS).is_some(), "the count of pairs decides");
+    }
+
+    /// Copies whose overlapping pairs pass the limit are united when the sweeps of the parts stay
+    /// within it.
+    #[test]
+    fn copies_past_the_limit_are_united_in_parts() {
+        let bp = copies(&circle(5.0));
+        let cap = pairs_within([&bp], MAX_SEGMENT_PAIRS).unwrap() / 2;
+        assert_eq!(normalize_bez_budgeted(&bp, FillRule::NonZero, cap).err(), Some(PathOpsError::TooComplex));
+        let united = normalize_bez_in_parts(&bp, FillRule::NonZero, cap).unwrap();
+        assert!((area(&united) - area(&at_once(&bp))).abs() < 1e-3);
+        assert_eq!(united.contours().count(), 1);
+    }
+
+    /// Past the limit, a path is refused when the union of its parts is not its area, or when the
+    /// sweeps of the parts pass the limit too.
+    #[test]
+    fn a_path_past_the_limit_that_parts_do_not_resolve_is_refused() {
+        let refused = |bp: &BezPath, rule, cap| normalize_bez_in_parts(bp, rule, cap).err() == Some(PathOpsError::TooComplex);
+        let bp = copies(&circle(5.0));
+        let cap = pairs_within([&bp], MAX_SEGMENT_PAIRS).unwrap() / 2;
+        assert!(refused(&bp, FillRule::EvenOdd, cap));
+        assert!(refused(&bp, FillRule::NonZero, bp.segments().count()));
+        let mut canceled = bp;
+        canceled.extend(Rect::new(-1.0, -20.0, 1.0, 20.0).to_path(0.1).reverse_subpaths().iter());
+        assert!(refused(&canceled, FillRule::NonZero, cap));
+    }
+
+    /// Small shapes inside copies of a ring take little to unite, but every curve of theirs in the
+    /// result is measured against the curves of every copy, which the limit holds for too.
+    #[test]
+    fn a_result_with_too_many_curves_over_those_of_the_path_is_refused() {
+        // Four curves each, so the bounds of a ring's curves reach its middle and hold the small discs.
+        let disc = |x: f64, y: f64, radius: f64| Circle::new((x, y), radius).to_path(0.1);
+        let mut bp = BezPath::new();
+        for _ in 0..64 {
+            bp.extend(disc(0.0, 0.0, 100.0).iter());
+            bp.extend(disc(0.0, 0.0, 90.0).reverse_subpaths().iter());
+        }
+        for i in 0..100 {
+            bp.extend(disc(f64::from(i % 10) * 10.0 - 45.0, f64::from(i / 10) * 10.0 - 45.0, 1.0).iter());
+        }
+        let cap = 40_000;
+        assert!(unite_within(&bp, eps_for([&bp]).unwrap(), cap).is_some());
+        assert_eq!(normalize_bez_in_parts(&bp, FillRule::NonZero, cap).err(), Some(PathOpsError::TooComplex));
     }
 }
