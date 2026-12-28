@@ -989,6 +989,34 @@ fn a_new_release_removes_the_kept_and_partial_download() {
     assert_eq!(std::fs::read_to_string(kept_download_record(&paths)).unwrap(), format!("{}\n200\n", new.name));
 }
 
+#[cfg(not(windows))]
+#[trial]
+fn a_failed_install_keeps_only_a_recorded_download() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::under(dir.path());
+    let downloads = paths.downloads();
+    std::fs::create_dir_all(&downloads).unwrap();
+    let asset = update_asset("artcraft-launcher-0.3.0-macos-universal.dmg", 5);
+    let file = downloads.join(&asset.name);
+    let record = kept_download_record(&paths);
+    std::fs::write(&file, b"image").unwrap();
+    let recorded = keep_download(&paths, &asset);
+    assert!(recorded);
+
+    let error: Result<(), String> = Err("couldn't open the disk image: Resource busy".into());
+    after_install(&paths, &file, recorded, &error);
+    assert!(file.exists());
+    assert!(record.exists());
+
+    after_install(&paths, &file, recorded, &Ok(()));
+    assert!(!file.exists());
+    assert!(!record.exists());
+
+    std::fs::write(&file, b"image").unwrap();
+    after_install(&paths, &file, false, &error);
+    assert!(!file.exists());
+}
+
 /// The record names a file in the download folder only: a name with a path in it removes
 /// nothing, and a kept file the user already deleted is no error.
 #[cfg(not(windows))]

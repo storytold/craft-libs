@@ -78,8 +78,7 @@ pub fn unpack(app: &App, download: &Checked, staging: &Path) -> Result<PathBuf, 
     std::fs::create_dir_all(staging).map_err(|e| format!("couldn't create {} ({e})", staging.display()))?;
     // Next to `staging` and not in it: some network drives show a removed file until it is closed.
     let beside = staging.parent().ok_or("the staging folder isn't in a folder")?;
-    let mut gz = tempfile::tempfile_in(beside).map_err(|e| format!("couldn't create a file in {} ({e})", beside.display()))?;
-    download.copy_into(&mut gz)?;
+    let mut gz = download.unnamed_copy(beside)?;
     check_metadata(&gz)?;
     gz.rewind().map_err(|e| e.to_string())?;
     // Never past what `check_metadata` read.

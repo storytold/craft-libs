@@ -216,10 +216,10 @@ const FLATPAK_ID: &str = "ai.storyteller.soundcraft";
 #[cfg(target_os = "linux")]
 const ALREADY_THERE: &str = "ai.storyteller.soundcraft already installed";
 #[cfg(target_os = "linux")]
-const INSTALL_CALL: &str = "install --user -y --noninteractive --reinstall --bundle /x.flatpak";
+const INSTALL_CALL: &str = "install --user -y --noninteractive --reinstall --bundle /proc/self/fd/0 checked";
 
-/// Runs `install` against a stand-in `flatpak` that logs its calls and fails its first `failures`
-/// installs with `why`. Returns the result and the calls.
+/// Runs `install` against a stand-in `flatpak` that logs its calls, an install with the text of its
+/// bundle, and fails its first `failures` installs with `why`. Returns the result and the calls.
 #[cfg(target_os = "linux")]
 fn with_fake_flatpak(
     flatpak_version: &str,
@@ -234,7 +234,9 @@ fn with_fake_flatpak(
     std::fs::write(
         &script,
         format!(
-            r#"echo "$*" >> "{log}"
+            r#"text=
+[ "$1" = install ] && text=" $(cat "$7")"
+echo "$*$text" >> "{log}"
 case "$1" in
 --version) echo "Flatpak {flatpak_version}" ;;
 uninstall) exit {uninstall_exit} ;;
@@ -254,13 +256,15 @@ esac
     };
     let queue = crate::queue::Queue::new();
     let root = linux::Root { queue: &queue, run: &|_| Ok(()), flatpak: &flatpak };
+    std::fs::write(&calls, "").unwrap();
     let result = install(&root);
     (result, std::fs::read_to_string(calls).unwrap().lines().map(str::to_string).collect())
 }
 
 #[cfg(target_os = "linux")]
 fn update_bundle(root: &linux::Root<'_>, system: bool) -> Result<(), String> {
-    let download = Checked { file: "/x.flatpak".into(), sha256: String::new(), size: 0 };
+    let dir = tempfile::tempdir().unwrap();
+    let download = checked_download(dir.path().join("app.flatpak"), "checked");
     linux::update_flatpak_bundle_via(root, &download, FLATPAK_ID, system, &Stop::default(), &mut |_| {})
 }
 
@@ -591,6 +595,34 @@ fn a_self_update_never_uninstalls_the_app_it_runs_from() {
         assert_eq!(result, Err(format!("Flatpak couldn't install the bundle: Failed to install bundle: {why}")));
         assert_eq!(calls, [INSTALL_CALL]);
     }
+}
+
+/// Both tries of a per-user install read the checked bundle when the download changes before each
+/// Flatpak command. A download that changed earlier stops the install before anything is uninstalled.
+#[cfg(target_os = "linux")]
+#[trial]
+fn a_per_user_bundle_changed_after_its_check_is_not_installed() {
+    let install = |changed_before: bool| {
+        with_fake_flatpak("1.14.6", 1, ALREADY_THERE, 0, |root| {
+            let dir = tempfile::tempdir().unwrap();
+            let download = checked_download(dir.path().join("app.flatpak"), "checked");
+            let change = || std::fs::write(&download.file, "changed").unwrap();
+            if changed_before {
+                change();
+            }
+            let flatpak = || {
+                change();
+                (root.flatpak)()
+            };
+            let root = linux::Root { queue: root.queue, run: root.run, flatpak: &flatpak };
+            let result = linux::install_package_via(&root, PackageKind::Flatpak, &download, Some(FLATPAK_ID), &Stop::default(), &mut |_| {});
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "the copy has no name");
+            result
+        })
+    };
+    let uninstall = format!("uninstall --user -y --noninteractive {FLATPAK_ID}");
+    assert_eq!(install(false), (Ok(()), [INSTALL_CALL, "--version", &uninstall, INSTALL_CALL].map(str::to_string).into()));
+    assert_eq!(install(true), (Err(CHANGED_ERROR.into()), Vec::new()));
 }
 
 /// [`try_flatpak_migration`] with a `flatpak` that is there. Returns the result and the calls.
@@ -1372,7 +1404,7 @@ pub(crate) mod macos_checks {
     /// [`macos::install_dmg`] for a job nobody cancels.
     fn install_dmg(
         app: &App,
-        dmg: &Path,
+        dmg: &Checked,
         existing: Option<&Installed>,
         destination: Option<&Path>,
         replace: bool,
@@ -1504,29 +1536,8 @@ pub(crate) mod macos_checks {
         }
     }
 
-    #[trial]
-    fn an_install_that_ended_partway_does_not_block_the_next() {
-        let dir = tempfile::tempdir().unwrap();
-        let apps = dir.path().join("Applications");
-        let current = bundle(&apps, "0.5.0");
-        let existing = Installed {
-            version: None,
-            source: InstallSource::MacApp,
-            location: current.display().to_string(),
-            package: None,
-            externally_managed: false,
-            origin: None,
-            installation: None,
-        };
-        let paths = Paths::under(dir.path());
-        let image = dmg(dir.path(), "0.6.0");
-
-        // What an install in a process that has ended left behind: its image still attached,
-        // and the copy it was making beside the app.
-        let mut ended = std::process::Command::new("/usr/bin/true").spawn().unwrap();
-        let pid = ended.id();
-        ended.wait().unwrap();
-        let mount = paths.cache.join(format!("mount-photocraft-{pid}-1"));
+    /// Attaches `image` at `mount` as an install does, until dropped.
+    fn attach(image: &Path, mount: PathBuf) -> Attached {
         std::fs::create_dir_all(&mount).unwrap();
         // One request at a time, as in `dmg`. A detach elsewhere can still keep the disk-image
         // helper busy, and it turns the attach away; the test's `hdiutil` helper then asks again.
@@ -1543,8 +1554,119 @@ pub(crate) mod macos_checks {
                 image.as_os_str(),
             ])
         };
-        let _attached = Attached(mount.clone());
+        let attached = Attached(mount);
         assert!(output.status.success(), "hdiutil attach failed: {}", String::from_utf8_lossy(&output.stderr).trim());
+        attached
+    }
+
+    /// The names in `cache` of the mount points and the disk image copies of installs.
+    fn left_in(cache: &Path) -> Vec<String> {
+        let names = std::fs::read_dir(cache).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap());
+        names.filter(|n| n.starts_with("mount-") || n.starts_with("image-")).collect()
+    }
+
+    /// The download is attached elsewhere, and `hdiutil` refuses to attach the same file twice, so
+    /// the install succeeds only from a copy.
+    #[trial]
+    fn a_disk_image_is_opened_from_a_checked_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let current = bundle(&dir.path().join("Applications"), "0.5.0");
+        let paths = Paths::under(dir.path());
+        let image = checked(dmg(dir.path(), "0.6.0"));
+        let _attached = attach(&image.file, dir.path().join("elsewhere"));
+        let expect = Expect { team: None, version: None, quit_first: false };
+        let install = |image: &Checked| install_dmg(photocraft(), image, Some(&found_at(&current)), None, false, &paths, &expect);
+
+        let other = Checked { sha256: "0".repeat(64), ..image.clone() };
+        assert_eq!(install(&other), Err(CHANGED_ERROR.into()));
+        assert_eq!(version_at(&current), "0.5.0");
+        assert_eq!(left_in(&paths.cache), [""; 0]);
+
+        assert_eq!(install(&image), Ok(current.clone()));
+        assert_eq!(version_at(&current), "0.6.0");
+        assert_eq!(left_in(&paths.cache), [""; 0]);
+    }
+
+    #[trial]
+    fn a_disk_image_copy_that_may_still_be_attached_stays_for_a_later_install() {
+        let dir = tempfile::tempdir().unwrap();
+        let failed = |detached: Result<(), String>| {
+            let copy = tempfile::NamedTempFile::new_in(dir.path()).unwrap().into_temp_path();
+            let path = copy.to_path_buf();
+            (macos::not_attached("no mountable file systems", copy, |_| detached.clone()), path.exists())
+        };
+        assert_eq!(failed(Ok(())), ("couldn't open the disk image: no mountable file systems".into(), false));
+        let (reason, kept) = failed(Err("Resource busy".into()));
+        assert_eq!(reason, "couldn't open the disk image: no mountable file systems; the disk image may still be attached (Resource busy)");
+        assert!(kept);
+    }
+
+    #[trial]
+    fn only_disk_image_copies_of_installs_that_ended_are_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ended, running, ours) = (4_000_001, 4_000_002, std::process::id());
+        let file = |name: String| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, "image").unwrap();
+            path
+        };
+        let left = file(format!("image-photocraft-{ended}-Ab12Cd.dmg"));
+        let kept = [
+            file(format!("image-photocraft-{running}-Ab12Cd.dmg")),
+            file(format!("image-photocraft-{ours}-Ab12Cd.dmg")),
+            file(format!("image-vectorcraft-{ended}-Ab12Cd.dmg")),
+            file(format!("image-photocraft-{ended}-Ab12Cd")),
+            file(format!("image-photocraft-{ended}-holiday.dmg")),
+        ];
+        let attached = file(format!("image-photocraft-{ended}-Zz99Zz.dmg"));
+        let asked = std::cell::RefCell::new(Vec::new());
+        macos::clear_images(
+            photocraft(),
+            dir.path(),
+            // This process counts as ended too; its copy stays all the same.
+            |pid| pid != running,
+            |image| {
+                assert!(image.exists(), "a copy is detached before it is removed");
+                asked.borrow_mut().push(image.to_path_buf());
+                if image == attached { Err("Permission denied".into()) } else { Ok(()) }
+            },
+        );
+        let mut asked = asked.into_inner();
+        asked.sort();
+        assert_eq!(asked, [left.clone(), attached.clone()]);
+        assert!(!left.exists());
+        for path in kept.iter().chain([&attached]) {
+            assert!(path.exists(), "{} was removed", path.display());
+        }
+    }
+
+    #[trial]
+    fn an_install_that_ended_partway_does_not_block_the_next() {
+        let dir = tempfile::tempdir().unwrap();
+        let apps = dir.path().join("Applications");
+        let current = bundle(&apps, "0.5.0");
+        let existing = Installed {
+            version: None,
+            source: InstallSource::MacApp,
+            location: current.display().to_string(),
+            package: None,
+            externally_managed: false,
+            origin: None,
+            installation: None,
+        };
+        let paths = Paths::under(dir.path());
+        let image = checked(dmg(dir.path(), "0.6.0"));
+
+        // What an install in a process that has ended left behind: its image still attached,
+        // the copy of the image, and the copy it was making beside the app.
+        let mut ended = std::process::Command::new("/usr/bin/true").spawn().unwrap();
+        let pid = ended.id();
+        ended.wait().unwrap();
+        let mount = paths.cache.join(format!("mount-photocraft-{pid}-1"));
+        std::fs::create_dir_all(&paths.cache).unwrap();
+        let copy = paths.cache.join(format!("image-photocraft-{pid}-Ab12Cd.dmg"));
+        std::fs::copy(&image.file, &copy).unwrap();
+        let _attached = attach(&copy, mount.clone());
         let staging = apps.join(format!(".artcraft-launcher-staging-{pid}-Ab12Cd"));
         bundle(&staging, "0.6.0");
         std::fs::write(staging.join(".artcraft-launcher-staging"), "").unwrap();
@@ -1558,8 +1680,7 @@ pub(crate) mod macos_checks {
             std::fs::read_dir(&apps).unwrap().map(|e| e.unwrap().file_name()).collect::<Vec<_>>(),
             [std::ffi::OsString::from("PhotoCraft.app")]
         );
-        let mounts = std::fs::read_dir(&paths.cache).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with("mount-"));
-        assert_eq!(mounts.count(), 0);
+        assert_eq!(left_in(&paths.cache), [""; 0]);
     }
 
     #[trial]

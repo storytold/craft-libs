@@ -252,8 +252,16 @@ pub fn prepare_update_with_options(
                     installation: None,
                 };
                 let wait = install::macos::CheckTurn { stop, phase: &mut *phase };
-                let placed =
-                    install::macos::install_dmg(app, &file, Some(&existing), None, false, paths, &install::macos::Expect::self_update(release), wait);
+                let placed = install::macos::install_dmg(
+                    app,
+                    &checked,
+                    Some(&existing),
+                    None,
+                    false,
+                    paths,
+                    &install::macos::Expect::self_update(release),
+                    wait,
+                );
                 after_install(paths, &file, recorded, &placed);
                 let placed = placed?;
                 Ok(relaunch_after_exit(app, pid, &[Path::new("/usr/bin/open").as_os_str(), placed.as_os_str()]))

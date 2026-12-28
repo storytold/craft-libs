@@ -238,8 +238,13 @@ pub(crate) fn update_flatpak_bundle_via(
     }
 }
 
+/// The bundle a per-user `flatpak install` gets on its standard input, as a path. `flatpak-spawn
+/// --host` passes standard input on, so the path also works for the host's Flatpak.
+pub(crate) const BUNDLE_ON_STDIN: &str = "/proc/self/fd/0";
+
 /// Installs a downloaded `.flatpak` bundle. `bundle` is the app id it holds, for a per-user install
-/// that may uninstall that app first.
+/// that may uninstall that app first. A per-user install reads a copy of the download that has no
+/// name and matched the SHA-256, and a system-wide one is checked again by the root step.
 fn install_flatpak_bundle_via(
     root: &Root<'_>,
     download: &Checked,
@@ -249,16 +254,18 @@ fn install_flatpak_bundle_via(
     phase: &mut dyn FnMut(JobPhase),
 ) -> Result<(), String> {
     let file = &download.file;
-    let install_one = || {
+    // `copy` is the bundle for a per-user install.
+    let install_one = |copy: Option<&std::fs::File>| {
         log::info!("executing flatpak install --reinstall --bundle for {}", file.display());
-        let mut cmd = if system {
-            system_bundle_command(download)?
-        } else {
-            // The C locale keeps the "already installed" error below readable.
-            let mut cmd = (root.flatpak)();
-            cmd.args(flatpak_bundle_flags(false));
-            cmd.arg(file);
-            cmd
+        let mut cmd = match copy {
+            None => system_bundle_command(download)?,
+            Some(copy) => {
+                let copy = copy.try_clone().map_err(|e| format!("couldn't pass {} to Flatpak ({e})", file.display()))?;
+                // The C locale keeps the "already installed" error below readable.
+                let mut cmd = (root.flatpak)();
+                cmd.args(flatpak_bundle_flags(false)).arg(BUNDLE_ON_STDIN).stdin(copy);
+                cmd
+            }
         };
         let output = cmd.output().map_err(|e| format!("couldn't start Flatpak ({e})"))?;
         if output.status.success() {
@@ -268,7 +275,9 @@ fn install_flatpak_bundle_via(
     };
     // Inside the queue: an uninstall racing another bundle install can drop its remote.
     let install = || {
-        let result = install_one();
+        // Made once, before anything is uninstalled: both tries read the same bytes.
+        let copy = if system { None } else { Some(download.unnamed_copy(file.parent().ok_or("the download isn't in a folder")?)?) };
+        let result = install_one(copy.as_ref());
         match bundle {
             Some(id) if result.as_ref().is_err_and(|e| already_installed(e, id)) && reinstall_by_hand(root) => {
                 log::info!("{id} is already installed and this Flatpak can't reinstall a bundle: uninstalling it first");
@@ -277,7 +286,7 @@ fn install_flatpak_bundle_via(
                     log::warn!("couldn't uninstall {id} to install its bundle again");
                     return result;
                 }
-                install_one()
+                install_one(copy.as_ref())
                     .map_err(|e| format!("{e} (It was uninstalled first. Its data is kept, and Install tries again with the same download.)"))
             }
             _ => result,
@@ -471,8 +480,10 @@ pub(crate) fn ignores_bundle_reinstall(flatpak_version: &str) -> bool {
 
 /// Installs or upgrades a package with the system's tools. `download` holds the file, the SHA-256
 /// it was checked against, and its size. The root step copies a .deb, .rpm, or Arch package and
-/// compares the copy's SHA-256 with the checked value. A per-user Flatpak install uses the
-/// original file. `bundle` is the app ID a Flatpak bundle holds.
+/// compares the copy's SHA-256 with the checked value. A per-user Flatpak install reads a copy
+/// without a name that was compared the same way. The copy is made in the download folder, so
+/// that folder must be writable and have room for the copy. `bundle` is the app ID a Flatpak
+/// bundle holds.
 pub fn install_package(
     kind: PackageKind,
     download: &Checked,

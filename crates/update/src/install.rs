@@ -135,7 +135,7 @@ pub fn install_at(
         #[cfg(target_os = "macos")]
         PackageKind::Dmg => {
             let wait = macos::CheckTurn { stop: job.stop, phase: &mut *job.phase };
-            macos::install_dmg(app, file, existing, destination.as_deref(), job.replace, job.paths, &macos::Expect::release(release), wait)
+            macos::install_dmg(app, &checked, existing, destination.as_deref(), job.replace, job.paths, &macos::Expect::release(release), wait)
                 .map(|path| Some(record(&version, kind, path, Vec::new(), false)))
         }
         #[cfg(windows)]
@@ -463,6 +463,15 @@ impl Checked {
             return Err(CHANGED_ERROR.into());
         }
         copy.rewind().map_err(failed)
+    }
+
+    /// A copy of the download that matched the SHA-256, as an open file in `folder` that has no
+    /// name. A change to the download afterwards has no effect on it. The errors are those of
+    /// [`Self::copy_into`], or name `folder` when no file can be made there.
+    pub(crate) fn unnamed_copy(&self, folder: &Path) -> Result<std::fs::File, String> {
+        let mut copy = tempfile::tempfile_in(folder).map_err(|e| format!("couldn't create a file in {} ({e})", folder.display()))?;
+        self.copy_into(&mut copy)?;
+        Ok(copy)
     }
 }
 

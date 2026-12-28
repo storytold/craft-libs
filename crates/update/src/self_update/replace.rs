@@ -63,28 +63,14 @@ pub(super) fn keep_download(paths: &Paths, asset: &crate::release::Asset) -> boo
     }
 }
 
-/// Keeps the download `file` for the next try when the install's `result` is a failure that
-/// [`keeps_download`] allows and [`keep_download`] `recorded` it; otherwise removes the file and
-/// its record. A download without a record is removed, since nothing would remove it later.
+/// Keeps the download `file` for the next try when the install's `result` is a failure and
+/// [`keep_download`] `recorded` it; otherwise removes the file and its record. A download without a
+/// record is removed, since nothing would remove it later.
 #[cfg(not(windows))]
 pub(super) fn after_install<T>(paths: &Paths, file: &Path, recorded: bool, result: &Result<T, String>) {
-    if !(recorded && keeps_download(result)) {
+    if !(recorded && result.is_err()) {
         let _ = std::fs::remove_file(file);
         let _ = std::fs::remove_file(kept_download_record(paths));
-    }
-}
-
-/// Whether the download stays for the next try after the install's `result`. A failed install
-/// keeps it, except on macOS when the disk image could not be opened: an image still attached
-/// from an install that ended part way makes hdiutil refuse every attach of the same file with
-/// "Resource busy", while a new download of it attaches.
-#[cfg(not(windows))]
-pub(super) fn keeps_download<T>(result: &Result<T, String>) -> bool {
-    match result {
-        Ok(_) => false,
-        #[cfg(target_os = "macos")]
-        Err(e) if e.starts_with(install::macos::IMAGE_NOT_OPENED) => false,
-        Err(_) => true,
     }
 }
 
