@@ -917,8 +917,14 @@ impl Scale {
             (false, false) => (at.floor(), -1.0),
         };
         let stop = first + on * (steps.max(1.0) - 1.0);
-        // The division can leave a period of whole steps a little above their count.
-        let stops = (period / step - 1e-9).ceil().max(1.0);
+        let mut stops = (period / step).ceil().max(1.0);
+        // Float rounding can leave a period of whole steps a little above their count. The last stop is then the end of the
+        // period, which is the start again.
+        // The most the rounding of the two bounds, the step and their arithmetic adds up to:
+        let rounding = f64::EPSILON * (self.min.abs() + 3.0 * period);
+        if stops > 1.0 && period - step * (stops - 1.0) <= rounding {
+            stops -= 1.0;
+        }
         self.min + step * stop.rem_euclid(stops) + period * (stop / stops).floor()
     }
 

@@ -383,7 +383,12 @@ fn unmeasured_room(
     }
     let covers = request.avoid.is_some_and(|avoid| avoid.intersect(placed.rect).size().min_elem() > TOUCHING);
     let taken = along(placed.side, request.size);
-    let Some(off) = off_avoided() else { return room };
+    let Some(off) = off_avoided() else {
+        // The body gets its whole room this pass, so the length it takes next is not its least in an offered one. A least
+        // length it already showed still holds.
+        memory.off_avoided = memory.off_avoided.filter(|offer| offer.least.is_some());
+        return room;
+    };
     let holds = |length: f32| length <= along(placed.side, off) + ROUNDED;
     let offered = match memory.off_avoided {
         // The body was laid out in the offered room last pass, so what it takes now is its least.

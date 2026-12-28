@@ -127,6 +127,31 @@ fn a_tooltip_with_a_least_height_moves_off_the_pointer_when_there_is_room() {
     assert!((off.bottom() - WINDOW.y).abs() < 1.0, "it fills that room: {off:?}");
 }
 
+/// A tooltip as tall as its room covers the pointer's picture while that leaves it less than half of the room, and moves
+/// off the picture again once it is smaller.
+#[trial]
+fn a_tooltip_as_tall_as_its_room_moves_off_the_pointer_again_after_a_larger_one() {
+    let button = button_at(Pos2::new(MIDDLE.x, 60.0));
+    let body = Rc::new(Cell::new(Rect::NOTHING));
+    let seen = Rc::clone(&body);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = Button::new("S").show_at_with_tip(ui, button, |ui| {
+            let size = Vec2::new(80.0, ui.available_height());
+            seen.set(allocate(ui, size));
+        });
+    });
+    let extent = |size| PointerExtent::new(size, Vec2::ZERO).expect("a pointer with a size");
+    let huge = Vec2::new(LARGE.x, 200.0);
+    fixture.window(WINDOW).root_value(extent(LARGE)).settle();
+    fixture.frame(vec![moved(button.center())]).advance(DELAY).settle();
+    let off = body.get();
+    assert!(!covered(off, button.center(), LARGE), "CONTROL: it stands under the pointer: {off:?}");
+    fixture.root_value(extent(huge)).settle();
+    assert!(covered(body.get(), button.center(), huge), "CONTROL: too little room is left under the pointer: {:?}", body.get());
+    fixture.root_value(extent(LARGE)).settle();
+    assert_eq!(body.get(), off, "it stands under the smaller pointer as before");
+}
+
 /// The body of a tooltip under the pointer has the room left there, not the room under the control, so one that grows
 /// is not laid out past the window's end.
 #[trial]

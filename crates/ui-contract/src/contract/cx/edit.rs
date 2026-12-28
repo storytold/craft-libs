@@ -18,9 +18,9 @@ struct WheelBlocked(Option<u64>);
 #[derive(Clone, Default)]
 struct WheelRunGesture(Option<u64>);
 
-/// The last wheel run an Escape cancelled.
+/// The running or last wheel run. The gesture slot forgets that its gesture was one when it ends.
 #[derive(Clone, Default)]
-struct EscapedWheelRun(Option<craft_behavior::GestureId>);
+struct LastWheelRun(Option<craft_behavior::GestureId>);
 
 impl CxCore<'_> {
     /// Blocks the rest of the wheel gesture this component owns when its edit target switches, so the gesture's later
@@ -375,7 +375,6 @@ impl<V: Value> ValueCx<'_, '_, V> {
         // As a press's gesture stays canceled until the release, a wheel run Escape ended stays so for the wheel gesture
         // that ran it. A gesture that opened since, in the pass the Escape came in, is not blocked.
         if running.wheel && reason == CancelReason::Escape {
-            *self.core.memory.shown::<EscapedWheelRun>(sub(self.core.id, "escaped_wheel_run")) = EscapedWheelRun(Some(running.id));
             let id = sub(self.core.id, "wheel_run_gesture");
             if let Some(gesture) = self.core.memory.recall::<WheelRunGesture>(id).0 {
                 self.core.block_wheel_gesture(gesture);
@@ -557,6 +556,8 @@ impl<C: Component> Cx<'_, C> {
             let slot = self.gesture_slot();
             if slot.is_running() && !pressed {
                 slot.wheel = true;
+                let run = slot.id;
+                *self.core.memory.shown::<LastWheelRun>(sub(self.core.id, "last_wheel_run")) = LastWheelRun(Some(run));
                 let gesture = crate::runtime::wheel::read_gesture(&self.core.ctx, self.core.id);
                 *self.core.memory.shown::<WheelRunGesture>(sub(self.core.id, "wheel_run_gesture")) = WheelRunGesture(Some(gesture));
             }
@@ -587,11 +588,11 @@ impl<C: Component> Cx<'_, C> {
     }
 
     /// Whether the gesture of this pass is a press's, for which keys and the wheel wait: one that runs, or that ended in
-    /// this pass. A wheel run is none, also in the pass an Escape cancels it: a key or a new wheel gesture of that pass
-    /// is an edit of its own.
+    /// this pass. A wheel run is none, also in the pass that ends it: a key or a new wheel gesture of that pass is an
+    /// edit of its own.
     pub fn in_press_gesture(&self) -> bool {
-        let escaped = || self.core.memory.recall::<EscapedWheelRun>(sub(self.core.id, "escaped_wheel_run")).0;
-        let wheels = matches!(self.events.last(), Some(EditEvent::Cancel { id, .. }) if escaped() == Some(*id));
+        let last_run = || self.core.memory.recall::<LastWheelRun>(sub(self.core.id, "last_wheel_run")).0;
+        let wheels = self.events.last().and_then(EditEvent::id).is_some_and(|id| last_run() == Some(id));
         self.gesture().is_some() && !self.in_wheel_run() && !wheels
     }
 

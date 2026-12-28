@@ -2363,9 +2363,11 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             scrub = scrub.part(SLIDER, ValueDrag::relative(rate, shown).modifiers(self.pointer_modifiers));
             // The field can hold a wider range than the slider's track: rounding a drag of the arrow stops at the track's end.
             // A whole track is cut to whole numbers above, and an exact f32 is not rounded to decimals. A track outside the
-            // field's range holds nothing, as the range comes first.
+            // field's range holds nothing, as the range comes first. The stored bounds decide that: two that differ can be the
+            // same number in the shown unit.
             let (low, high) = (range.start().min(*range.end()), range.start().max(*range.end()));
-            let on_track = low * scale <= rule.high && high * scale >= rule.low;
+            let stored = Rule::new(self.range.as_ref(), None);
+            let on_track = low <= stored.high && high >= stored.low;
             if !whole_only && !exact && on_track {
                 scrub = scrub.part_write(move |start, number| V::of_number(part_write(start, number).max(low).min(high)));
             }

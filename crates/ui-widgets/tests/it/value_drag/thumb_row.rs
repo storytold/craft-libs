@@ -94,6 +94,22 @@ fn a_thumb_steps_from_between_two_stops_to_the_next_one() {
         assert_eq!(moved, Mixed::each([expected]), "{mv:?} from {from} by {step}, wrapping {wrap}, fine {}", mods.fine);
     }
 
+    // A stop just before the end of the period counts, and the float rounding of a period of whole steps adds none.
+    for (range, step, from, mv, expected) in [
+        (0.0..=1.000_000_000_5, 1.0, 0.0, forward, 1.0),
+        (0.0..=1.000_000_000_5, 1.0, 0.0, back, 1.0),
+        (0.0..=1.000_000_000_5, 1.0, 1.0, forward, 0.0),
+        (1.0e15..=1.0e15 + 1.5, 1.0, 1.0e15, forward, 1.0e15 + 1.0),
+        (0.0..=0.3, 0.1, 0.2, forward, 0.0),
+        (1000.1..=1001.2, 0.1, 1001.1, forward, 1000.1),
+    ] {
+        let at = Mixed::each([from]);
+        let row = ThumbRow::new(Bind::given(at), range.clone()).step(step).thumbs([Thumb::new("a")]).wrap();
+        let [moved] = row.rules().apply(&RowOp::new(0, ThumbOp::Move(mv, plain)), &at);
+        let moved = moved.same().copied().expect("one value");
+        assert!((moved - expected).abs() < 1e-9, "{mv:?} from {from} by {step} in {range:?}: {moved}");
+    }
+
     let at = Mixed::each([36.0, 38.0]);
     let order = [Thumb::new("low").order(Order::between(None, Some(1), 0.0)), Thumb::new("high").order(Order::between(Some(0), None, 0.0))];
     let ordered = ThumbRow::new(Bind::given(at), 0.0..=360.0).step(10.0).thumbs(order);
