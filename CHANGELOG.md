@@ -8,8 +8,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - On Linux and the BSDs, `SystemClipboard` waits up to 2 s for the compositor's answer about the data-control
   clipboard. Before, a compositor that accepted the connection and never answered blocked the calling thread for good.
-- While that question has no answer, further ones fail at once, so repeated pastes add no threads or connections. A read
-  of text, HTML, a bitmap or copied files then gives `ClipboardError::Unavailable`, and `ClipboardProbe` waits before it
+- Questions from several threads are asked one after the other, and the 2 s count from the call. After a question got no
+  answer in time, further ones fail at once until it ends, so repeated pastes add no threads or connections. A read of
+  text, HTML, a bitmap or copied files then gives `ClipboardError::Unavailable`, and `ClipboardProbe` waits before it
   asks again, as after a failed connection.
 
 ### craft-platform: the paste check no longer opens a Wayland connection four times a second when none works

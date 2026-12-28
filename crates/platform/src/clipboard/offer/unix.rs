@@ -962,9 +962,10 @@ fn resolve_wayland_for(state: &mut State, asker: Asker) -> Option<(WaylandBacken
 }
 
 /// Whether the compositor owes the answer to an earlier question ([`questions::silent`]), unless it is known to have no
-/// data control: arboard's open handle is then X11's.
+/// data control: arboard's open handle is then X11's. Waits for a question another thread asks now as long as for one of
+/// its own.
 pub(super) fn compositor_silent(state: &State) -> bool {
-    state.data_control != Some(false) && questions::silent()
+    state.data_control != Some(false) && questions::silent(state.compositor_wait)
 }
 
 pub(super) fn uses_data_device(state: &mut State) -> bool {
@@ -1058,7 +1059,8 @@ fn data_control_pipe(mime: &str, wait: Duration) -> Result<Option<impl std::io::
 }
 
 /// One Wayland MIME type's bytes, at most `limit` of them, read by [`State::read_deadline`]; `Ok(None)` once that has
-/// passed, as on X11. A question the compositor leaves without an answer ends after its own wait.
+/// passed, as on X11. A question the compositor leaves without an answer ends after its own wait. On the BSDs a transfer
+/// that has started has no time limit.
 fn wayland_read(state: &mut State, mime: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
     let end = state.read_deadline();
     if Instant::now() >= end {
