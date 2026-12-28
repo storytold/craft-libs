@@ -98,6 +98,9 @@ pub struct TextOutcome<V> {
     /// Enter tried to commit a draft that is not a value, in this pass; the draft stays. A separator or a step key
     /// that meets such a draft is not reported.
     pub rejected: bool,
+    /// Enter met a draft that is not a value and the part let go of it (`TextOptions::cancel_rejected_submit`), in this
+    /// pass. Focus that leaves such a draft, with a press elsewhere or Tab, is not reported.
+    pub refused: bool,
     /// An IME composition is under way.
     pub composing: bool,
     /// The completion candidates the list shows; empty while it is closed.
@@ -119,6 +122,7 @@ impl<V> TextOutcome<V> {
             invalid: false,
             committed: None,
             rejected: false,
+            refused: false,
             composing: false,
             completions: Vec::new(),
             clicked: false,
@@ -276,6 +280,8 @@ pub(crate) struct Outcome {
     pub target: Option<Hit>,
     pub phase: Option<PressPhase>,
     pub dragging: bool,
+    /// The drag's last move came in the pass of its release (`PressMachine::final_move`).
+    final_move: bool,
     /// The press winner released as a click this pass.
     pub activated: Option<Hit>,
     /// The target of a secondary press made beside the open press that came up this pass, and where
@@ -1368,6 +1374,7 @@ fn outcome_in(ctx: &Context, read: &PassRead, arena: ArenaId, layer: Layer, enab
         release_held = machine.release_held();
         let open = machine.target();
         let dragging = step.dragging;
+        let final_move = machine.final_move();
         state.machine = machine;
         // While a press is open only its target hovers, and only while the pointer is over it or dragging.
         let hover = match open {
@@ -1384,6 +1391,7 @@ fn outcome_in(ctx: &Context, read: &PassRead, arena: ArenaId, layer: Layer, enab
             target: step.target,
             phase: step.phase,
             dragging,
+            final_move,
             activated: step.activated,
             aside,
             xf,
@@ -1655,7 +1663,9 @@ fn part_press_in(
     let captured = won.is_some() && outcome.dragging && phase.is_drag();
     let context = aside_at(outcome, mine);
     let dragged = won.is_some() && outcome.dragging && !matches!(phase, PressPhase::Release { .. });
-    let press = PressState::new(phase).mods(mods).sample(sample).captured(captured).context(context).with_dragged(dragged);
+    let final_move = won.is_some() && outcome.final_move;
+    let press =
+        PressState::new(phase).mods(mods).sample(sample).captured(captured).context(context).with_dragged(dragged).with_final_move(final_move);
     PartPress { press, hovered, hover_pos }
 }
 
@@ -1679,7 +1689,8 @@ fn shape_press_in(outcome: &Outcome, mods: Mods, sample: Option<PointerSample>, 
     let captured = won.is_some() && phase.is_drag();
     let context = aside_at(outcome, |hit| hit.owner == owner && hit.part.is_none());
     let dragged = won.is_some() && outcome.dragging && !matches!(phase, PressPhase::Release { .. });
-    PressState::new(phase).mods(mods).sample(sample).captured(captured).context(context).with_dragged(dragged)
+    let final_move = won.is_some() && outcome.final_move;
+    PressState::new(phase).mods(mods).sample(sample).captured(captured).context(context).with_dragged(dragged).with_final_move(final_move)
 }
 
 /// The cursor a hovered part of `decls` declares, if any: the sensing core's request for the cursor service.

@@ -22,8 +22,10 @@
 //! 16 MB or so, and a 1 MB stack takes a depth of about 34.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::cell::{Cell, RefCell};
 use std::collections::hash_map::Entry;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ops::Bound;
 #[cfg(feature = "tree")]
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 #[cfg(feature = "tree")]
@@ -31,7 +33,9 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 pub use usvg;
 
-use crate::paths::{MAX_CSS_SELECTOR_CHECKS, StyleMap, computed_style, parse_stylesheets};
+use crate::paths::{CssRule, IndexedRules, MAX_CSS_SELECTOR_CHECKS, StyleMap, computed_style, is_for_screen, parse_stylesheets};
+use crate::preflight::{Allowance, Refusal};
+use crate::selector_index::{Key, SelectorIndex};
 use crate::{guard, svgz};
 
 pub mod document;
@@ -56,16 +60,20 @@ pub struct Limits {
     /// clip paths, masks and markers (the root alone is 1). Choose this for the stack available
     /// to the parsing thread; usvg conversion recurses after this preflight.
     pub tree_depth: usize,
-    /// Bytes the document type's entity references may expand to in all.
+    /// Bytes the document type's entity references may expand to in all. The SVG documents embedded
+    /// in `<image>` data URLs may expand to as much again, all of them together. One left out after
+    /// its entities were expanded, such as for its [`Limits::tree_depth`], still counts.
     pub entity_bytes: usize,
     /// Refuse a document type that declares an entity holding markup, instead of counting what
     /// it expands to ([`guard::entity_holds_markup`]).
     pub refuse_entity_markup: bool,
     /// Attributes one element may have ([`guard::too_wide`]).
     pub attributes: usize,
-    /// The sum over all elements of their attribute count squared ([`guard::too_wide`]).
+    /// The sum over all elements of their attribute count squared ([`guard::too_wide`]). The SVG
+    /// documents embedded in `<image>` data URLs may come to as much again, all of them together.
     pub attribute_work: usize,
-    /// Nodes the XML may hold once entities are expanded.
+    /// Nodes the XML may hold once entities are expanded. The SVG documents embedded in `<image>`
+    /// data URLs may hold as many again, all of them together.
     pub xml_nodes: u32,
     /// Accept a document type declaration; `false` refuses any `<!DOCTYPE`.
     pub allow_dtd: bool,
@@ -105,7 +113,8 @@ pub enum Error {
     /// Too large, a damaged or nested SVGZ, or text in no encoding SVG files use.
     #[error(transparent)]
     Text(#[from] svgz::Error),
-    #[error("the SVG's entities expand to too much text")]
+    /// Entity references expand past the limit, or are too many for the entities declared.
+    #[error("the SVG's entities expand to too much text or are referred to too often")]
     Entities,
     #[error("the SVG's document type declares an entity holding markup, which isn't supported")]
     EntityMarkup,
@@ -116,7 +125,9 @@ pub enum Error {
     #[error("an element of the SVG has more than {0} attributes, or its elements have too many in all")]
     TooWide(usize),
     /// A style sheet that names other elements (`url(#…)`) and that this crate cannot read as
-    /// usvg will, so the nesting it makes cannot be measured.
+    /// usvg will, so the nesting it makes cannot be measured. Also style sheets that hold more rules
+    /// and declarations than usvg's parser keeps, or too many parts to put in order, also over all
+    /// the SVG documents embedded in one drawing.
     #[error("the SVG's style sheet can't be checked: {0}")]
     Stylesheet(String),
     #[error("invalid SVG: {0}")]
@@ -136,8 +147,16 @@ pub enum Error {
 /// hands usvg. For a caller that edits the text before it parses ([`parse_text`]).
 pub fn text<'a>(bytes: &'a [u8], limits: &Limits) -> Result<Cow<'a, str>, Error> {
     let text = svgz::text(bytes, limits.bytes)?;
-    preflight(&text, limits)?;
+    check_text(&text, limits, None)?;
     Ok(text)
+}
+
+/// The checks of [`text`] for SVG text the caller already holds and gives to usvg itself.
+/// The rules of `style_sheet`, the caller's own (`usvg::Options::style_sheet`), count with the drawing's.
+/// All of them may have 4,000,000 rules and declarations, also when the options of the caller's usvg set another limit.
+pub fn check_text(svg: &str, limits: &Limits, style_sheet: Option<&str>) -> Result<(), Error> {
+    let checked = preflight(svg, limits)?;
+    check_styles(&checked.xml, style_sheet, Styles::Alone(checked.styles_left(limits.style_parts_limit())))
 }
 
 /// The tree of an SVG or SVGZ file, within `limits`. `options` are usvg's: fonts, the default
@@ -193,9 +212,22 @@ pub struct Preflight<'s> {
     /// [`height`]: the nesting usvg converts, references followed.
     #[cfg_attr(not(feature = "tree"), expect(dead_code, reason = "only the embedded-image resolver reads it"))]
     height: usize,
+    /// What measuring the height left, for the selectors of the caller's own style sheet.
+    selectors: SelectorWork,
 }
 
 impl Preflight<'_> {
+    /// What the style sheets of this document on its own, with the caller's, may still cost when usvg keeps `limit`
+    /// rules and declarations.
+    fn styles_left(&self, limit: usize) -> StyleAllowance {
+        StyleAllowance { limit, selectors: self.selectors, ..StyleAllowance::new() }
+    }
+
+    /// The checked elements in document order, starting with the root, with their parsed attributes.
+    pub fn elements(&self) -> impl Iterator<Item = roxmltree::Node<'_, '_>> {
+        self.xml.descendants().filter(roxmltree::Node::is_element)
+    }
+
     /// The root `<svg>`'s element children in document order (text and comments skipped): `class` attribute, byte
     /// span, and `shared` for `defs` and `style`.
     pub fn top_level_parts(&self) -> Vec<TopLevelPart<'_>> {
@@ -241,9 +273,417 @@ impl Preflight<'_> {
     }
 
     /// Converts this already-checked XML into the configured usvg tree.
+    ///
+    /// [`Error::Stylesheet`] when its style sheets and the one in `options` hold more rules and declarations than the
+    /// parser keeps, instead of a tree with styles missing, or too many parts to put in order, or are too large for
+    /// this many elements. The parser keeps 4,000,000, or as many as the `max_style_parts` of `options` says in the
+    /// copy of usvg in `vendor/usvg`.
     pub fn parse(self, options: &usvg::Options<'_>) -> Result<usvg::Tree, Error> {
+        check_styles(&self.xml, options.style_sheet.as_deref(), Styles::Alone(self.styles_left(options.style_parts_limit())))?;
+        self.convert(options)
+    }
+
+    /// [`Preflight::parse`] once [`check_styles`] has passed.
+    fn convert(self, options: &usvg::Options<'_>) -> Result<usvg::Tree, Error> {
         usvg::Tree::from_xmltree(&self.xml, options).map_err(|e| Error::Parse(e.to_string()))
     }
+
+    /// [`Self::parse`] with each `stroke-width` attribute that is a plain number multiplied by `factor`.
+    ///
+    /// The style sheets are matched against the widths of the source, so a rule for `[stroke-width='2']` still takes
+    /// the elements it took. Widths with a unit, widths that a style sheet or a `style` attribute sets, and attributes
+    /// with a namespace prefix are not multiplied, and a width whose product is not a finite number stays as it is. The
+    /// limits hold for the source: the scaled drawing is not measured against [`Limits::bytes`] again.
+    pub fn parse_with_scaled_strokes(self, options: &usvg::Options<'_>, factor: f32) -> Result<usvg::Tree, Error> {
+        check_styles(&self.xml, options.style_sheet.as_deref(), Styles::Alone(self.styles_left(options.style_parts_limit())))?;
+        let scaled = self.scaled_strokes(factor);
+        // The checked text again with a few attributes more, so with the document type and the nodes it was allowed.
+        let reader = roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() };
+        let xml = roxmltree::Document::parse_with_options(&scaled, reader).map_err(|e| Error::Xml(e.to_string()))?;
+        usvg::Tree::from_xmltree(&xml, options).map_err(|e| Error::Parse(e.to_string()))
+    }
+
+    /// The source with the scaled width in each `stroke-width` attribute that is a plain number, and before it the
+    /// attribute of the source in a namespace of its own. A selector takes an element's first attribute of a local
+    /// name, whatever its namespace, and usvg reads no property from a namespace that is not SVG's.
+    fn scaled_strokes(&self, factor: f32) -> String {
+        let source = self.xml.input_text();
+        // A name that the source has neither as a prefix nor in the namespace of another `stroke-width`, which character
+        // references may spell.
+        let digits = |rest: &str| rest.split(|c: char| !c.is_ascii_digit()).next().and_then(|n| n.parse::<usize>().ok());
+        let mut taken: HashSet<usize> = source.split("source").skip(1).filter_map(digits).collect();
+        for attribute in self.xml.descendants().flat_map(|node| node.attributes()).filter(|a| a.name() == "stroke-width") {
+            taken.extend(attribute.namespace().and_then(|uri| uri.strip_prefix("urn:craft:source")).and_then(digits));
+        }
+        let name = format!("source{}", (0..).find(|n| !taken.contains(n)).unwrap_or_default());
+
+        // By place: the elements of an entity referred to twice are written once, and stand before the root.
+        let mut edits = BTreeMap::new();
+        // One declaration, after the root's tag name. On each element it would have the reader list every inherited
+        // namespace again there.
+        let root = self.xml.root_element().range().start;
+        let tag = source.get(root..).unwrap_or_default();
+        let declared = root + tag.find(|c: char| c.is_ascii_whitespace() || matches!(c, '/' | '>')).unwrap_or(tag.len());
+        edits.insert(declared, (declared, format!(" xmlns:{name}=\"urn:craft:{name}\"")));
+        for node in self.xml.descendants() {
+            let Some(attribute) = node.attributes().find(|a| a.name() == "stroke-width" && a.namespace().is_none()) else { continue };
+            let Ok(width) = attribute.value().trim().parse::<f32>() else { continue };
+            let scaled = width * factor;
+            let range = attribute.range();
+            let Some(written) = source.get(range.clone()).filter(|_| scaled.is_finite()) else { continue };
+            // The attribute's own quote: the element may stand in an entity's value, which is in quotes too.
+            let quote = if written.ends_with('\'') { '\'' } else { '"' };
+            edits.insert(range.start, (range.end, format!("{name}:{written} stroke-width={quote}{scaled}{quote}")));
+        }
+
+        let mut out = String::with_capacity(source.len());
+        let mut copied = 0;
+        for (start, (end, text)) in edits {
+            out.push_str(source.get(copied..start).unwrap_or_default());
+            out.push_str(&text);
+            copied = end;
+        }
+        out.push_str(source.get(copied..).unwrap_or_default());
+        out
+    }
+}
+
+/// The most rules and declarations usvg keeps of a drawing's style sheets unless its options say otherwise, each
+/// declaration counted once for every selector of its rule.
+const MAX_STYLES: usize = 4_000_000;
+
+/// How many rules and declarations the style sheets of a drawing may have.
+///
+/// `usvg::Options` in `vendor/usvg` has a method of this name, which goes before the one here. The crates.io package,
+/// which an app without the `[patch.crates-io]` entry builds with, has neither the method nor the option.
+trait StyleParts {
+    fn style_parts_limit(&self) -> usize {
+        MAX_STYLES
+    }
+}
+
+impl StyleParts for usvg::Options<'_> {}
+
+/// For a caller whose usvg is not the one here.
+impl StyleParts for Limits {}
+
+/// A style sheet with the limit that its version of simplecss sets, if any. `simplecss::StyleSheet` in
+/// `vendor/simplecss` has a function of this name that keeps `limit`, and it goes before the one here, as for
+/// [`StyleParts`].
+trait LimitedSheet {
+    fn with_limit(limit: usize) -> Self;
+}
+
+impl LimitedSheet for simplecss::StyleSheet<'_> {
+    fn with_limit(_: usize) -> Self {
+        Self::new()
+    }
+}
+
+/// The style sheet `text`, read as far as usvg reads it with a limit of `limit`. It keeps two parts at least, so that
+/// emptied it takes a rule again unless it was cut.
+fn parse_sheet(text: &str, limit: usize) -> simplecss::StyleSheet<'_> {
+    let mut sheet = if limit == MAX_STYLES {
+        // Every version of simplecss keeps this many.
+        <simplecss::StyleSheet as LimitedSheet>::with_limit(limit)
+    } else {
+        simplecss::StyleSheet::with_limit(limit.max(2))
+    };
+    sheet.parse_more(text);
+    sheet
+}
+
+/// The most rules, over all the style sheets of a drawing, that may be put in order again for a sheet with a rule
+/// that goes before some of them.
+const MAX_RULE_SORTS: usize = 100_000_000;
+
+/// What the style sheets of one or more documents may still cost, for `preflight::Allowance`.
+#[derive(Debug)]
+pub(crate) struct StyleAllowance {
+    /// The rules and declarations usvg keeps: [`MAX_STYLES`], or what the options of the conversion say.
+    limit: usize,
+    /// Rules and declarations read so far, of `limit`.
+    kept: usize,
+    /// Rules put in order again, of [`MAX_RULE_SORTS`].
+    sorts: usize,
+    selectors: SelectorWork,
+}
+
+impl StyleAllowance {
+    /// As much as one document may cost.
+    pub(crate) fn new() -> Self {
+        StyleAllowance { limit: MAX_STYLES, kept: 0, sorts: MAX_RULE_SORTS, selectors: SelectorWork { steps: MAX_CSS_SELECTOR_CHECKS } }
+    }
+
+    /// Whether documents have been read that leave no rule or declaration for another.
+    fn is_used_up(&self) -> bool {
+        self.kept > 0 && self.kept >= self.limit
+    }
+}
+
+/// What matching the selectors of style sheets may still cost.
+#[derive(Clone, Copy, Debug)]
+struct SelectorWork {
+    /// Parents and siblings that combinators walk to, of [`MAX_CSS_SELECTOR_CHECKS`].
+    steps: usize,
+}
+
+impl SelectorWork {
+    /// Runs `walk` with the count of the steps made so far, which it adds its own to and stops past
+    /// [`MAX_CSS_SELECTOR_CHECKS`], and takes those from `steps`. An error of a walk that would have stayed within
+    /// the limit on its own is a shared one.
+    fn take_steps<T>(&mut self, walk: impl FnOnce(&mut usize) -> Result<T, Refusal<Error>>) -> Result<T, Refusal<Error>> {
+        // The steps of the documents before this one count as made: the walk stops at the limit itself.
+        let before = MAX_CSS_SELECTOR_CHECKS.saturating_sub(self.steps);
+        let mut checks = before;
+        let result = walk(&mut checks);
+        self.steps = MAX_CSS_SELECTOR_CHECKS.saturating_sub(checks);
+        if result.is_err() && checks > MAX_CSS_SELECTOR_CHECKS && checks.saturating_sub(before) <= MAX_CSS_SELECTOR_CHECKS {
+            return Err(Refusal::Shared(too_large_together()));
+        }
+        result
+    }
+}
+
+fn too_large_for_elements() -> Error {
+    Error::Stylesheet("the style sheet is too large for this many elements".into())
+}
+
+fn too_large_together() -> Error {
+    Error::Stylesheet("the style sheets of the embedded SVGs are too large for this many elements".into())
+}
+
+/// Whose allowance the style sheets of a document are taken from.
+enum Styles<'a> {
+    /// That of a document on its own.
+    Alone(StyleAllowance),
+    /// What the documents embedded in one drawing may still cost, for one of them.
+    Shared(&'a mut StyleAllowance),
+}
+
+/// The `<style>` elements in `xml` that usvg reads, in its order.
+fn style_elements<'a, 'i>(xml: &'a roxmltree::Document<'i>) -> impl Iterator<Item = XNode<'a, 'i>> {
+    xml.descendants().filter(|n| n.has_tag_name("style") && matches!(n.attribute("type"), None | Some("text/css")))
+}
+
+/// The texts of the style sheets in `xml` that usvg reads, in its order.
+fn style_texts<'a>(xml: &'a roxmltree::Document<'_>) -> impl Iterator<Item = &'a str> {
+    style_elements(xml).filter_map(|n| n.text())
+}
+
+/// Whether the text of a style sheet can hold a declaration. Without a `{` or a `:` it has none, so no rule of it is kept.
+fn may_declare(text: &str) -> bool {
+    text.contains('{') && text.contains(':')
+}
+
+/// An error when usvg would leave out a rule of the style sheets of `xml` and of the caller's own, `injected`, or
+/// when putting their rules in order takes more than [`MAX_RULE_SORTS`], or matching the selectors of `injected` more
+/// than is left. Those of the document's own sheets are counted with its [`height`].
+///
+/// An embedded document that needs more rules and declarations than are left uses up the rest, as they have been read.
+fn check_styles(xml: &roxmltree::Document<'_>, injected: Option<&str>, mut styles: Styles<'_>) -> Result<(), Error> {
+    let (left, shared) = match &mut styles {
+        Styles::Alone(left) => (left, false),
+        Styles::Shared(left) => (&mut **left, true),
+    };
+    check_style_parts(xml, injected, left, shared)?;
+    let Some(sheet) = injected.filter(|text| may_declare(text)) else { return Ok(()) };
+    let taken = take_selectors(xml, &parse_sheet(sheet, left.limit), &mut left.selectors);
+    // Of a document on its own, `left` is what its own sheets left.
+    taken.map_err(|error| if shared { error } else { too_large_for_elements() })
+}
+
+/// Takes from `left` the steps usvg makes to match the selectors of `sheet`, the caller's own, with every element of
+/// `xml`.
+fn take_selectors(xml: &roxmltree::Document<'_>, sheet: &simplecss::StyleSheet<'_>, left: &mut SelectorWork) -> Result<(), Error> {
+    let walking: Vec<_> = sheet.rules.iter().map(|rule| &rule.selector).filter(|selector| takes_steps(selector)).collect();
+    if walking.is_empty() {
+        return Ok(());
+    }
+    // A selector that asks for something an element lacks takes no steps from it.
+    let mut index = SelectorIndex::default();
+    for (number, selector) in walking.iter().enumerate() {
+        index.add(selector_keys(selector), number);
+    }
+    left.take_steps(|checks| {
+        let steps = Cell::new(*checks);
+        for element in xml.descendants().filter(|n| n.is_element()) {
+            for selector in index.candidates(element).into_iter().filter_map(|number| walking.get(number)) {
+                selector.matches(&Walked { node: element, steps: &steps });
+            }
+            if steps.get() > MAX_CSS_SELECTOR_CHECKS {
+                break;
+            }
+        }
+        *checks = steps.get();
+        if *checks > MAX_CSS_SELECTOR_CHECKS { Err(Refusal::Own(too_large_for_elements())) } else { Ok(()) }
+    })?;
+    Ok(())
+}
+
+/// Whether `selector` has a combinator, so that matching it can walk to a parent or sibling.
+fn takes_steps(selector: &simplecss::Selector<'_>) -> bool {
+    let asked = Anything::default();
+    selector.matches(&asked);
+    asked.walked.get()
+}
+
+/// What `selector` asks of the element it styles, as far as [`SelectorIndex`] looks it up.
+fn selector_keys(selector: &simplecss::Selector<'_>) -> Vec<Key> {
+    let asked = Anything::default();
+    selector.matches(&asked);
+    asked.keys.into_inner()
+}
+
+/// An element that every selector without a combinator matches. It has no parent or sibling, and notes when it is
+/// asked for one, and what else it is asked for.
+#[derive(Default)]
+struct Anything {
+    walked: Cell<bool>,
+    keys: RefCell<Vec<Key>>,
+}
+
+impl simplecss::Element for Anything {
+    fn parent_element(&self) -> Option<Self> {
+        self.walked.set(true);
+        None
+    }
+
+    fn prev_sibling_element(&self) -> Option<Self> {
+        self.walked.set(true);
+        None
+    }
+
+    fn has_local_name(&self, name: &str) -> bool {
+        self.keys.borrow_mut().push(Key::Name(name.into()));
+        true
+    }
+
+    fn attribute_matches(&self, local_name: &str, operator: simplecss::AttributeOperator<'_>) -> bool {
+        let key = match operator {
+            simplecss::AttributeOperator::Matches(value) => Some(Key::Attribute(local_name.into(), value.into())),
+            // A word between spaces is one between white space too, unless it holds some or is empty.
+            simplecss::AttributeOperator::Contains(word) if local_name == "class" && word.split_ascii_whitespace().eq([word]) => {
+                Some(Key::Class(word.into()))
+            }
+            _ => None,
+        };
+        self.keys.borrow_mut().extend(key);
+        true
+    }
+
+    fn pseudo_class_matches(&self, _: simplecss::PseudoClass<'_>) -> bool {
+        true
+    }
+}
+
+/// An element as usvg matches selectors with it. Each parent and sibling that a combinator walks to adds one to
+/// `steps`, and past [`MAX_CSS_SELECTOR_CHECKS`] there are none to walk to.
+struct Walked<'a, 'i> {
+    node: XNode<'a, 'i>,
+    steps: &'a Cell<usize>,
+}
+
+impl<'a, 'i> Walked<'a, 'i> {
+    fn step(&self, to: Option<XNode<'a, 'i>>) -> Option<Self> {
+        let node = to.filter(|_| self.steps.get() <= MAX_CSS_SELECTOR_CHECKS)?;
+        self.steps.set(self.steps.get().saturating_add(1));
+        Some(Walked { node, steps: self.steps })
+    }
+}
+
+impl simplecss::Element for Walked<'_, '_> {
+    fn parent_element(&self) -> Option<Self> {
+        self.step(self.node.parent_element())
+    }
+
+    fn prev_sibling_element(&self) -> Option<Self> {
+        self.step(self.node.prev_sibling_element())
+    }
+
+    fn has_local_name(&self, name: &str) -> bool {
+        self.node.tag_name().name() == name
+    }
+
+    fn attribute_matches(&self, local_name: &str, operator: simplecss::AttributeOperator<'_>) -> bool {
+        self.node.attribute(local_name).is_some_and(|value| operator.matches(value))
+    }
+
+    fn pseudo_class_matches(&self, class: simplecss::PseudoClass<'_>) -> bool {
+        matches!(class, simplecss::PseudoClass::FirstChild) && self.node.prev_sibling_element().is_none()
+    }
+}
+
+/// The part of [`check_styles`] about how many rules and declarations there are, and their order.
+fn check_style_parts(xml: &roxmltree::Document<'_>, injected: Option<&str>, left: &mut StyleAllowance, shared: bool) -> Result<(), Error> {
+    let limit = left.limit;
+    let texts = || injected.into_iter().chain(style_texts(xml)).filter(|text| may_declare(text));
+    // A rule set ends at a `}` or at the end of its text and has one selector more than it has `,`, and a declaration
+    // has a `:`. With every declaration under every selector most sheets are still far below the limit, and need no
+    // parsing here.
+    let (mut selectors, mut declarations) = (0usize, 0usize);
+    for text in texts() {
+        selectors = selectors.saturating_add(1);
+        for byte in text.bytes() {
+            match byte {
+                b'}' | b',' => selectors = selectors.saturating_add(1),
+                b':' => declarations = declarations.saturating_add(1),
+                _ => {}
+            }
+        }
+    }
+    // That is too rough to take from an allowance that other documents share.
+    let most = selectors.saturating_mul(declarations.saturating_add(1));
+    // No more rules can move either: each of at most `selectors` rules, once for each sheet with a declaration.
+    if most == 0 || (!shared && most <= limit.min(MAX_RULE_SORTS)) {
+        return Ok(());
+    }
+    let too_many = || Err(Error::Stylesheet(format!("it holds more than {limit} rules and declarations")));
+    let too_many_shared = || Err(Error::Stylesheet(format!("the embedded SVGs hold more than {limit} rules and declarations in all")));
+    // Refused unread, also when the parser would keep no rule of it: reading is what the limit bounds.
+    if left.is_used_up() {
+        return too_many_shared();
+    }
+    let (mut styles, mut sorts) = (0usize, 0usize);
+    // How many rules there are of each specificity.
+    let mut rules = BTreeMap::<[u8; 3], usize>::new();
+    for text in texts() {
+        // Each text on its own, so that nothing is put in order again here.
+        let mut sheet = parse_sheet(text, limit);
+        let added = sheet.rules.iter().fold(0usize, |sum, rule| sum.saturating_add(rule.declarations.len()).saturating_add(1));
+        styles = styles.saturating_add(added);
+        left.kept = left.kept.saturating_add(added);
+        if left.kept > limit {
+            left.kept = usize::MAX;
+            return if styles > limit { too_many() } else { too_many_shared() };
+        }
+        // A sheet that left a rule out reads nothing more, also when it is empty. `StyleSheet::truncated` would tell
+        // too, but the crates.io package lacks it. Before the order is looked at: a refusal for that takes no more
+        // styles than were counted, and this one takes all.
+        let read = std::mem::take(&mut sheet.rules);
+        sheet.parse_more("a { b: c }");
+        if sheet.rules.is_empty() {
+            left.kept = usize::MAX;
+            return too_many();
+        }
+        if let Some(first) = read.first() {
+            // The rules so far that its first rule goes before.
+            for moved in rules.range((Bound::Excluded(first.selector.specificity()), Bound::Unbounded)).map(|(_, count)| count) {
+                sorts = sorts.saturating_add(*moved);
+            }
+        }
+        if sorts > MAX_RULE_SORTS {
+            return Err(Error::Stylesheet("it has too many parts to put in order".into()));
+        }
+        if sorts > left.sorts {
+            return Err(Error::Stylesheet("the embedded SVGs have too many parts to put in order in all".into()));
+        }
+        for rule in &read {
+            *rules.entry(rule.selector.specificity()).or_default() += 1;
+        }
+    }
+    left.sorts = left.sorts.saturating_sub(sorts);
+    Ok(())
 }
 
 /// Elements the parsed tree never holds: usvg reads static content only, and text needs fonts.
@@ -268,9 +708,12 @@ const UNSUPPORTED: &[&str] = &[
 
 /// Checks already-decoded SVG text once, retaining the parsed XML for both depth policy and tree conversion.
 pub fn preflight<'s>(svg: &'s str, limits: &Limits) -> Result<Preflight<'s>, Error> {
-    #[cfg(test)]
-    PREFLIGHT_PASSES.with(|count| count.set(count.get().saturating_add(1)));
-    let preflight_limits = crate::preflight::Limits {
+    preflight_within(svg, limits, &mut Allowance::new(&text_limits(limits))).map_err(Error::from)
+}
+
+/// The limits on the text and the XML of a document.
+fn text_limits(limits: &Limits) -> crate::preflight::Limits {
+    crate::preflight::Limits {
         bytes: limits.bytes,
         depth: limits.depth,
         entity_bytes: limits.entity_bytes,
@@ -279,17 +722,83 @@ pub fn preflight<'s>(svg: &'s str, limits: &Limits) -> Result<Preflight<'s>, Err
         attribute_work: limits.attribute_work,
         xml_nodes: limits.xml_nodes,
         allow_dtd: limits.allow_dtd,
-    };
-    let (xml, _, depth) = crate::preflight::parse_text_with_depth(svg, &preflight_limits).map_err(|e| match e {
+    }
+}
+
+/// The error of the checks on the text and the XML, as an error of this module.
+fn text_error(error: crate::preflight::Error) -> Error {
+    match error {
         crate::preflight::Error::Text(e) => Error::Text(e),
         crate::preflight::Error::Entities => Error::Entities,
         crate::preflight::Error::EntityMarkup => Error::EntityMarkup,
         crate::preflight::Error::TooDeep(depth) => Error::TooDeep(depth),
         crate::preflight::Error::TooWide(attributes) => Error::TooWide(attributes),
         crate::preflight::Error::Xml(msg) => Error::Xml(msg),
+    }
+}
+
+impl From<Refusal<Error>> for Error {
+    fn from(refusal: Refusal<Error>) -> Self {
+        match refusal {
+            Refusal::Own(error) | Refusal::Shared(error) => error,
+        }
+    }
+}
+
+impl From<Error> for Refusal<Error> {
+    fn from(error: Error) -> Self {
+        Refusal::Own(error)
+    }
+}
+
+/// What the SVG documents embedded in one drawing may still cost, all of them together, for a
+/// caller that resolves `<image>` data URLs itself, such as one with a usvg of another version. The
+/// resolvers of this module keep one of their own.
+#[derive(Debug)]
+pub struct EmbeddedAllowance {
+    limits: Limits,
+    left: Allowance,
+}
+
+impl EmbeddedAllowance {
+    /// The allowance for the documents in one drawing: together they may come to
+    /// [`Limits::entity_bytes`], [`Limits::attribute_work`] and [`Limits::xml_nodes`], and their
+    /// style sheets to the rules and declarations, the sorting and the selector tests of one
+    /// document: as much as the drawing itself. The rules and declarations are 4,000,000, also when
+    /// the options of the caller's usvg set another limit.
+    pub fn new(limits: Limits) -> Self {
+        EmbeddedAllowance { limits, left: Allowance::new(&text_limits(&limits)) }
+    }
+
+    /// [`check_text`] for the next embedded document, `svg`. It is also refused when it needs more
+    /// than the ones before it left. The rules and the selector tests of `style_sheet` count for each document.
+    /// [`Limits::embedded_bytes`] and [`Limits::embedded_depth`] are left to the caller.
+    pub fn check_text(&mut self, svg: &str, style_sheet: Option<&str>) -> Result<(), Error> {
+        let checked = preflight_within(svg, &self.limits, &mut self.left)?;
+        check_styles(&checked.xml, style_sheet, Styles::Shared(&mut self.left.styles))
+    }
+}
+
+/// [`preflight`], with what the reader does taken from `left`, which the embedded documents of one
+/// import share.
+fn preflight_within<'s>(svg: &'s str, limits: &Limits, left: &mut Allowance) -> Result<Preflight<'s>, Refusal<Error>> {
+    #[cfg(test)]
+    PREFLIGHT_PASSES.with(|count| count.set(count.get().saturating_add(1)));
+    let (xml, _, depth) = crate::preflight::parse_text_within(svg, &text_limits(limits), left).map_err(|refusal| match refusal {
+        Refusal::Own(error) => Refusal::Own(text_error(error)),
+        Refusal::Shared(error) => Refusal::Shared(text_error(error)),
     })?;
-    let Some(height) = height(&xml, limits.tree_depth)? else {
-        return Err(Error::TooDeep(limits.tree_depth));
+    // With no rules and declarations left, `check_styles` refuses a document whose style sheets may declare
+    // something. They are not read for its height either: its elements nest this deep whatever they say.
+    // References are not followed, `href` included: which of them close a loop, and so how deep the others
+    // go, can depend on those the style sheets add or take away.
+    let height = if left.styles.is_used_up() && style_texts(&xml).any(may_declare) {
+        Some(element_depth(&xml)).filter(|depth| *depth <= limits.tree_depth)
+    } else {
+        height_within(&xml, limits.tree_depth, &mut left.styles)?
+    };
+    let Some(height) = height else {
+        return Err(Refusal::Own(Error::TooDeep(limits.tree_depth)));
     };
     Ok(Preflight {
         #[cfg(feature = "tree-render")]
@@ -297,7 +806,25 @@ pub fn preflight<'s>(svg: &'s str, limits: &Limits) -> Result<Preflight<'s>, Err
         xml,
         depth,
         height,
+        selectors: left.styles.selectors,
     })
+}
+
+/// How deep the elements of `xml` nest (the root alone is 1), one that holds nothing included and no
+/// reference followed. Without recursion.
+fn element_depth(xml: &roxmltree::Document<'_>) -> usize {
+    // The children still to visit of each element the walk is inside of.
+    let mut open = vec![xml.root_element().children()];
+    let mut deepest = open.len();
+    while let Some(children) = open.last_mut() {
+        if let Some(child) = children.find(|child| child.is_element()) {
+            open.push(child.children());
+            deepest = deepest.max(open.len());
+        } else {
+            open.pop();
+        }
+    }
+    deepest
 }
 
 /// Dimensions of an SVG viewport in SVG user units.
@@ -389,20 +916,44 @@ type XNode<'a, 'i> = roxmltree::Node<'a, 'i>;
 /// selector or at-rule this crate's cascade does not apply, a sheet for another medium, a sheet
 /// past its size or work limits): the nesting such a sheet makes cannot be measured.
 pub fn height(xml: &roxmltree::Document<'_>, most: usize) -> Result<Option<usize>, Error> {
-    let elements = || xml.descendants().filter(|n| n.is_element());
-    // The first element of an id, as usvg resolves references: a later one of the same id would
-    // hide a deep target behind a shallow one.
-    let mut ids: HashMap<&str, XNode> = HashMap::new();
-    for n in elements() {
-        if let Some(id) = n.attribute("id") {
-            ids.entry(id).or_insert(n);
+    height_within(xml, most, &mut StyleAllowance::new()).map_err(Error::from)
+}
+
+/// [`height`], with the selector tests also taken from `left`, which other documents may share.
+fn height_within(xml: &roxmltree::Document<'_>, most: usize, left: &mut StyleAllowance) -> Result<Option<usize>, Refusal<Error>> {
+    let mut rules = height_rules(xml)?;
+    drop_idle_rules(xml, &mut rules);
+    left.selectors.take_steps(|checks| Ok(measure_height(xml, most, &rules, checks)?))
+}
+
+/// Leaves out the rules that change nothing in [`measure_height`]: those without a combinator, which take no steps, that
+/// set no property with a `url()` anywhere in `xml` or its style sheets.
+fn drop_idle_rules(xml: &roxmltree::Document<'_>, rules: &mut Vec<CssRule>) {
+    if rules.is_empty() {
+        return;
+    }
+    let names = |value: &str| value.contains("url(");
+    let mut naming: HashSet<String> = HashSet::new();
+    for rule in rules.iter() {
+        naming.extend(rule.declarations().filter(|(_, value)| names(value)).map(|(property, _)| property.to_string()));
+    }
+    for attribute in xml.descendants().flat_map(|n| n.attributes()).filter(|a| names(a.value())) {
+        if attribute.name() == "style" {
+            let inline = attribute.value().split(';').filter(|declaration| names(declaration));
+            naming.extend(inline.filter_map(|declaration| declaration.split_once(':')).map(|(property, _)| property.trim().to_ascii_lowercase()));
+        } else if !naming.contains(attribute.name()) {
+            naming.insert(attribute.name().to_string());
         }
     }
+    rules.retain(|rule| rule.has_combinator() || rule.declarations().any(|(property, _)| naming.contains(property)));
+}
+
+/// The rules of the style sheets of `xml` that can make its elements nest deeper.
+fn height_rules(xml: &roxmltree::Document<'_>) -> Result<Vec<CssRule>, Error> {
     let mut warnings = Vec::new();
-    let rules =
-        parse_stylesheets(xml.root_element(), &MARKERS, "", &mut warnings).map_err(|e| Error::Stylesheet(e.0.trim_start_matches(": ").to_string()));
-    let sheets = || elements().filter(|n| n.tag_name().name() == "style");
-    let names_elements = sheets().any(|n| n.text().is_some_and(|t| t.contains("url(")));
+    let sheets = style_elements(xml).filter(is_for_screen).filter_map(|n| n.text());
+    let rules = parse_stylesheets(sheets, &MARKERS, "", &mut warnings).map_err(|e| Error::Stylesheet(e.0.trim_start_matches(": ").to_string()));
+    let names_elements = style_texts(xml).any(|t| t.contains("url("));
     let rules = match rules {
         Ok(rules) => rules,
         // A sheet that names no element adds no nesting, whatever else is in it.
@@ -413,23 +964,38 @@ pub fn height(xml: &roxmltree::Document<'_>, most: usize) -> Result<Option<usize
         if let Some(w) = warnings.first() {
             return Err(Error::Stylesheet(w.clone()));
         }
-        if sheets().any(|n| n.attribute("media").is_some_and(|m| !matches!(m.trim(), "" | "all" | "screen"))) {
+        if !style_elements(xml).all(|n| is_for_screen(&n)) {
             return Err(Error::Stylesheet("a style sheet for another medium names elements".into()));
         }
     }
+    Ok(rules)
+}
+
+/// [`height`] with `rules`, adding the steps that their combinators walk to `checks`: an error past
+/// [`MAX_CSS_SELECTOR_CHECKS`].
+fn measure_height(xml: &roxmltree::Document<'_>, most: usize, rules: &[CssRule], checks: &mut usize) -> Result<Option<usize>, Error> {
+    let elements = || xml.descendants().filter(|n| n.is_element());
+    // The first element of an id, as usvg resolves references: a later one of the same id would
+    // hide a deep target behind a shallow one.
+    let mut ids: HashMap<&str, XNode> = HashMap::new();
+    for n in elements() {
+        if let Some(id) = n.attribute("id") {
+            ids.entry(id).or_insert(n);
+        }
+    }
     let nothing = StyleMap::new();
-    let mut checks = 0usize;
+    let rules = IndexedRules::new(rules);
     // The elements `n` refers to, each with whether `n`'s descendants use it too.
     let mut references = |n: XNode, out: &mut Vec<(roxmltree::NodeId, bool)>| -> Result<(), Error> {
         for a in n.attributes().filter(|a| a.name() == "href") {
             out.extend(a.value().trim().strip_prefix('#').and_then(|id| ids.get(id)).map(|t| (t.id(), false)));
         }
-        for (name, value) in computed_style(n, &nothing, &rules, &MARKERS, &mut checks) {
+        for (name, value) in computed_style(n, &nothing, &rules, &MARKERS, checks) {
             let inherited = INHERITED.contains(&name.as_str());
             out.extend(urls(&value).filter_map(|id| ids.get(id)).map(|t| (t.id(), inherited)));
         }
-        if checks > MAX_CSS_SELECTOR_CHECKS {
-            return Err(Error::Stylesheet("the style sheet is too large for this many elements".into()));
+        if *checks > MAX_CSS_SELECTOR_CHECKS {
+            return Err(too_large_for_elements());
         }
         Ok(())
     };
@@ -475,6 +1041,8 @@ pub fn height(xml: &roxmltree::Document<'_>, most: usize) -> Result<Option<usize
 /// What the embedded SVGs of one import have used so far.
 struct Used {
     bytes: AtomicUsize,
+    /// What reading them may still cost.
+    allowance: Mutex<Allowance>,
     depth: AtomicUsize,
     xml_depth: AtomicUsize,
     svg_count: AtomicUsize,
@@ -509,11 +1077,21 @@ pub struct ImageUsage {
     pub raster_limit_images: usize,
     /// Embedded SVG data that was invalid.
     pub invalid_svg_images: usize,
-    /// Embedded SVG data refused by byte or nesting limits.
+    /// Embedded SVG data refused by byte, nesting or style limits, or by what the embedded documents
+    /// before it left of the entity, attribute, node and style limits.
     pub svg_limit_images: usize,
-    /// Subset of `svg_limit_images` refused by unpacked byte or embedded-document-chain limits.
+    /// Subset of `svg_limit_images` refused by unpacked byte or embedded-document-chain limits, for
+    /// entity references, attribute work or XML nodes that come to more than the embedded documents
+    /// before it left (counted at each read: the validated context reads a document again when it
+    /// repairs an image URL in it), or for more styles than the parser keeps, over all the embedded
+    /// documents, or more sorting or selector tests than those before it left. Reading stops at the
+    /// nodes and the selector tests that are left, so a document with more counts here also when it is
+    /// over [`Limits::xml_nodes`], or takes too many selector tests, on its own.
     /// XML/tree-depth omissions and invalid or corrupt data do not set this counter. Consumers
     /// can reject resource overruns while still allowing an optional, over-deep child to be omitted.
+    /// Once no styles are left, the style sheets of a document are not read, and it is an over-deep
+    /// one only when its elements alone nest too deep: one whose references make it too deep counts
+    /// here.
     pub svg_resource_limit_images: usize,
 }
 
@@ -534,6 +1112,7 @@ impl ImageResolver {
             limits,
             used: Arc::new(Used {
                 bytes: AtomicUsize::new(0),
+                allowance: Mutex::new(Allowance::new(&text_limits(&limits))),
                 depth: AtomicUsize::new(0),
                 xml_depth: AtomicUsize::new(0),
                 svg_count: AtomicUsize::new(0),
@@ -716,16 +1295,21 @@ fn embedded_text<'a>(data: &'a [u8], room: usize, limits: &Limits) -> Result<Cow
 #[cfg(feature = "tree")]
 enum ChildRefusal {
     Depth,
-    Bytes,
+    /// More text than the limit, or more of the shared allowance than the documents before this one
+    /// left.
+    Resource,
     Invalid,
 }
 
 #[cfg(feature = "tree")]
-fn preflight_child<'a>(text: &'a str, limits: &Limits) -> Result<Preflight<'a>, ChildRefusal> {
-    preflight(text, limits).map_err(|error| match error {
-        Error::TooDeep(_) => ChildRefusal::Depth,
-        Error::Text(svgz::Error::TooLarge(_)) => ChildRefusal::Bytes,
-        _ => ChildRefusal::Invalid,
+/// The document `text`, checked with what is left for those embedded in one drawing. `options` are those of its
+/// conversion: how many styles the documents may have in all comes from there.
+fn preflight_child<'a>(text: &'a str, limits: &Limits, options: &usvg::Options<'_>, left: &mut Allowance) -> Result<Preflight<'a>, ChildRefusal> {
+    left.styles.limit = options.style_parts_limit();
+    preflight_within(text, limits, left).map_err(|refusal| match refusal {
+        Refusal::Own(Error::TooDeep(_)) => ChildRefusal::Depth,
+        Refusal::Own(Error::Text(svgz::Error::TooLarge(_))) | Refusal::Shared(_) => ChildRefusal::Resource,
+        Refusal::Own(_) => ChildRefusal::Invalid,
     })
 }
 
@@ -758,11 +1342,14 @@ fn embedded(used: &Used, limits: &Limits, data: &[u8], options: &usvg::Options<'
         }
     };
     used.bytes.fetch_add(text.len(), Ordering::Relaxed);
-    let checked = match preflight_child(&text, limits) {
+    // The lock is held for this check alone: an image inside this document takes from the same allowance.
+    let checked = preflight_child(&text, limits, options, &mut used.allowance.lock().unwrap_or_else(PoisonError::into_inner));
+    let checked = match checked {
         Ok(checked) => checked,
         // Decoding UTF-16 or Latin-1 can exceed the text cap after the
-        // raw/inflated bytes fitted. This is a resource refusal, not invalid XML.
-        Err(ChildRefusal::Bytes) => {
+        // raw/inflated bytes fitted, and other documents can have used up the
+        // shared allowance. This is a resource refusal, not invalid XML.
+        Err(ChildRefusal::Resource) => {
             used.svg_limit.fetch_add(1, Ordering::Relaxed);
             used.svg_resource_limit.fetch_add(1, Ordering::Relaxed);
             return None;
@@ -785,13 +1372,24 @@ fn embedded(used: &Used, limits: &Limits, data: &[u8], options: &usvg::Options<'
     let depth = used.depth.fetch_add(1, Ordering::Relaxed).saturating_add(1);
     used.svg_depth.fetch_max(depth, Ordering::Relaxed);
     account_invalid_data_urls(&checked.xml, used);
-    let tree = checked.parse(options);
+    // Unlocked again before the conversion, which can resolve images inside this document.
+    let styles = check_styles(
+        &checked.xml,
+        options.style_sheet.as_deref(),
+        Styles::Shared(&mut used.allowance.lock().unwrap_or_else(PoisonError::into_inner).styles),
+    );
+    let tree = styles.and_then(|()| checked.convert(options));
     used.xml_depth.store(previous_depth, Ordering::Relaxed);
     used.depth.fetch_sub(1, Ordering::Relaxed);
     match tree {
         Ok(tree) => {
             used.svg_count.fetch_add(1, Ordering::Relaxed);
             Some(usvg::ImageKind::SVG(tree))
+        }
+        Err(Error::Stylesheet(_)) => {
+            used.svg_limit.fetch_add(1, Ordering::Relaxed);
+            used.svg_resource_limit.fetch_add(1, Ordering::Relaxed);
+            None
         }
         Err(_) => {
             used.invalid_svg.fetch_add(1, Ordering::Relaxed);

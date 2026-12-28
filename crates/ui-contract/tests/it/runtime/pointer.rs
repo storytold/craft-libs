@@ -1624,3 +1624,29 @@ fn mixed_button_arrivals_keep_primary_focus_and_later_held_modifiers_separate() 
         "a later event-free prediction uses held modifiers instead of the retained Alt snapshot"
     );
 }
+
+/// A middle press goes past a part that senses `PASSES_MIDDLE`, to the shape below that drags; a primary press there
+/// stays the part's own, also when the pointer rested on the part before either press.
+#[trial]
+fn a_middle_press_passes_a_part_that_leaves_it_to_the_shape_below() {
+    let page = rect(100.0, 100.0, 400.0, 300.0);
+    let area = rect(150.0, 150.0, 60.0, 40.0);
+    let surface = ProbePart::new(SURFACE, page, Sense::CLICK | Sense::DRAG).level(HitLevel::Background, 0);
+    let control = ProbePart::new(LINK, area, Sense::CLICK | Sense::DRAG | Sense::PASSES_MIDDLE);
+    let page_root = ProbeRoot::new("page", page, Sense::empty()).part(surface);
+    let control_root = ProbeRoot::new("control", area, Sense::empty()).part(control);
+    let (mut show_frame, log) = scene(vec![page_root, control_root]);
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show_frame);
+    for (button, on_page, on_control) in [(egui::PointerButton::Middle, 1, 0), (egui::PointerButton::Primary, 0, 1)] {
+        log.borrow_mut().clear();
+        let (from, to) = (area.center(), area.center() + Vec2::new(40.0, 30.0));
+        let change = |pos, pressed| egui::Event::PointerButton { pos, button, pressed, modifiers: egui::Modifiers::NONE };
+        for event in [pointer::moved(from), change(from, true), pointer::moved(to), change(to, false)] {
+            frames.frame(vec![event], &mut show_frame);
+        }
+        let log = log.borrow();
+        assert_eq!(drags(&log.root_phases(0, Some(SURFACE))), on_page, "{button:?}: the page's drags");
+        assert_eq!(drags(&log.root_phases(1, Some(LINK))), on_control, "{button:?}: the control's drags");
+    }
+}

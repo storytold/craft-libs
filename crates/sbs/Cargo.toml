@@ -1,6 +1,6 @@
 [package]
 name = "craft-sbs"
-description = "Bounded SBS package/schema XML parsing, sniffing, embedded resource codecs, and envelope writing"
+description = "Bounded SBS package/schema XML parsing, compiled package reading, sniffing, embedded resource codecs, and envelope writing"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -17,6 +17,7 @@ base64 = "0.23"
 craft-mime = { workspace = true }
 craft-xml = { workspace = true }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+lzma-rust2 = { version = "=0.23.0", default-features = false, features = ["std"] }
 roxmltree = "0.21"
 thiserror = { workspace = true }
 

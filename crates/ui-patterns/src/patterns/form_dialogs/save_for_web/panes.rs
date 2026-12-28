@@ -67,6 +67,9 @@ pub(super) struct Panes<'p> {
     pub(super) browser: &'p BrowserPreview,
     /// The Download speed of the captions, in Kbps.
     pub(super) speed: f64,
+    /// How the pane grid takes its room: `Fill` for the height left below the zoom row, `FillWidth` for the height of
+    /// its panes in a body that scrolls as one.
+    pub(super) sizing: Sizing,
 }
 
 /// A click on a slice: its number and whether Shift was held (add to or remove from the selection).
@@ -165,11 +168,12 @@ fn zoom_row(ui: &mut Ui, panes: &Panes<'_>, live: &mut Live, pressed: &mut bool)
 }
 
 /// The panes of the view, two to a row, over the one shared view: the first view any pane reports is applied to all.
-/// The rows share the height the dialog has below the zoom row, and scroll when they do not fit it.
+/// With [`Panes::sizing`] `Fill` the rows share the height the dialog has below the zoom row, and scroll when they do not
+/// fit it.
 fn pane_grid(ui: &mut Ui, panes: &Panes<'_>, live: &mut Live, slice: &mut Option<SliceClick>) -> Option<VariantChoice> {
     let list = live.view.panes();
     let mut reported = Reported::default();
-    Stack::new().fill().gap(Gap::Stack).scroll(Scroll::vertical()).id_salt("panes").show(ui, |ui, _| {
+    Stack::new().sizing(panes.sizing).gap(Gap::Stack).scroll(Scroll::vertical()).id_salt("panes").show(ui, |ui, _| {
         for (line, row) in list.chunks(2).enumerate() {
             Row::new().fill().gap(Gap::Stack).id_salt(line).show(ui, |ui, _| {
                 for (at, pane) in row.iter().enumerate() {

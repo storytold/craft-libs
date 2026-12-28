@@ -122,6 +122,44 @@ fn where_an_x11_window_carries_the_text_size_it_counts_once_and_a_set_scale_hold
     assert_eq!(frames.ctx.zoom_factor(), 1.0, "a 250% text size the window carries shows once");
 }
 
+/// A scale set over the window's own (`RootEnv::scale_over_window`) multiplies it with the text size it carries, so an
+/// X11 window under GNOME or Cinnamon keeps the size it has without a reader. It holds through a change of the text size
+/// and of the display's scale, and wakes for no settle. The window's scale is followed meanwhile: a set scale taken up
+/// later is over the display's scale of that time.
+#[trial]
+fn a_scale_over_the_window_keeps_the_text_size_an_x11_window_carries() {
+    let mut frames = frames_on(linux_x11());
+    report_os_text_in_window(&frames.ctx, true);
+    report_os_text_scale(&frames.ctx, Some(1.25));
+    // A display at its own scale, the window's scale carrying the 125% text size.
+    frames.pixels_per_point(1.25);
+    frames.root(RootEnv::new().scale_over_window(Scale::new(1.0)));
+    frames.idle(2, |_| {});
+    assert_eq!(frames.ctx.zoom_factor(), 1.0, "100% of the window's own scale");
+
+    frames.root(RootEnv::new().scale_over_window(Scale::new(1.5)));
+    frames.idle(1, |_| {});
+    assert_eq!(frames.ctx.zoom_factor(), 1.5, "150% of the window's own scale");
+
+    // The text size grows: the window hears of it first.
+    frames.pixels_per_point(1.5);
+    frames.idle(1, |_| {});
+    assert_eq!(frames.ctx.zoom_factor(), 1.5, "the interface grows with the window");
+    report_os_text_scale(&frames.ctx, Some(1.5));
+    frames.idle(1, |_| {});
+    assert_eq!(frames.ctx.zoom_factor(), 1.5, "and does not change again once the reader has heard");
+
+    // The display's scale doubles.
+    frames.pixels_per_point(3.0);
+    frames.idle(2, |_| {});
+    assert_eq!(frames.ctx.zoom_factor(), 1.5, "a new display scale changes nothing either");
+    assert_eq!(frames.repaint_delay(), None, "nothing shown waits for the settle");
+    frames.advance(11.0);
+    frames.root(RootEnv::new().scale(Scale::new(1.0)));
+    frames.idle(2, |_| {});
+    assert_eq!(frames.ctx.pixels_per_point(), 2.0, "a set 100% is the display's new scale, already settled");
+}
+
 /// A window's scale carries the text size only on native X11 on Linux, and there only where the reader says so:
 /// everywhere else the interface follows the text size over the window's own scale.
 #[trial]
@@ -140,6 +178,12 @@ fn where_a_window_does_not_carry_the_text_size_it_applies_over_the_windows_scale
         frames.root(following());
         frames.idle(2, |_| {});
         assert_eq!(frames.ctx.zoom_factor(), 2.0, "{name}: the text size applies over the window's own scale");
+        for set in [RootEnv::new().scale(Scale::new(1.5)), RootEnv::new().scale_over_window(Scale::new(1.5))] {
+            let choice = set.scale_choice;
+            frames.root(set);
+            frames.idle(1, |_| {});
+            assert_eq!(frames.ctx.zoom_factor(), 1.5, "{name}, {choice:?}: a scale that is set is over the window's own");
+        }
     }
 }
 

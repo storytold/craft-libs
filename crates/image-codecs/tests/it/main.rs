@@ -1,5 +1,10 @@
 //! The crate's integration tests, linked into one test binary.
 
+/// Counts what the memory tests measure.
+#[cfg(target_os = "linux")]
+#[global_allocator]
+static ALLOCATOR: craft_testkit::peak_memory::PeakAlloc = craft_testkit::peak_memory::PeakAlloc;
+
 mod bmp_resolution;
 #[cfg(feature = "tiff")]
 mod camera_raw;
@@ -28,6 +33,8 @@ mod fidelity;
 mod gif_frames;
 mod heif;
 mod jp2_feature;
+#[cfg(feature = "jp2")]
+mod jp2_memory;
 mod jpeg_inks;
 mod jpeg_photoshop;
 #[cfg(feature = "jpegls")]

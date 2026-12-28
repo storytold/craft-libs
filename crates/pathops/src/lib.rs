@@ -13,6 +13,7 @@ mod boolean;
 mod budget;
 mod edit;
 mod fit;
+mod halves;
 mod offset;
 mod pathfinder;
 mod planar;
@@ -20,10 +21,11 @@ mod scanline;
 mod sweep_axis;
 mod thickness;
 mod trap;
+mod weld;
 
 pub use boolean::{
     BoolOp, DEFAULT_PRECISION, area, boolean, boolean_n, normalize, try_area, try_boolean, try_boolean_checked, try_boolean_n, try_normalize,
-    try_unite_all, try_unite_all_with, unite_all, unite_all_with,
+    try_normalize_in_parts, try_unite_all, try_unite_all_with, unite_all, unite_all_with,
 };
 pub use edit::{
     AverageAxis, MAX_GRID_CELLS, SIMPLIFY_LEVEL, SMOOTH_AUTO_LEVEL, START_SNAP, SimplifiedPart, SimplifyOptions, add_anchor_points,
@@ -34,8 +36,8 @@ pub use edit::{
 pub use fit::{fit_cubics, fit_cubics_through};
 pub use offset::{Cap, Join, MAX_OFFSET_SEGMENT_PAIRS, offset_path, outline_stroke, stroke_region, try_offset_path};
 pub use pathfinder::{
-    FaceMerger, PathfinderOp, Region, Shape, merge_regions, pathfinder, pathfinder_with, region_at, regions, regions_with, regions_within,
-    try_pathfinder_with,
+    FaceMerger, PathfinderOp, Raised, Region, Shape, Weave, WovenSplit, merge_regions, pathfinder, pathfinder_with, pathfinder_woven, region_at,
+    regions, regions_with, regions_within, regions_woven, try_pathfinder_with,
 };
 pub use planar::{
     Adjacency, BuilderArrangement, GapSearchReport, MapEdge, MapFace, MapOutline, SHAPE_BUILDER_MAX_GAP, SHAPE_BUILDER_MAX_MAP_EDGES,
