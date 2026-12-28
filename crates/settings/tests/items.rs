@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::presets::{PresetFolder, PresetFolderError};
+use crate::presets::{MAX_NAME_CHARS, PresetFolder, PresetFolderError};
 use crate::testing::{MemoryFiles, MemoryItems};
 use crate::{Items, LocalStorageFiles, LocalStorageSections, Location, OpenOptions, Settings, SettingsFiles, SettingsStore, SharedSettings, Source};
 use serde::{Deserialize, Serialize};
@@ -112,6 +112,42 @@ fn a_save_does_not_replace_a_kind_or_entry_of_the_wrong_type() {
         assert!(matches!(result, Err(PresetFolderError::Unreadable(_))), "{result:?}");
         assert_eq!(items.get(key).unwrap().as_deref(), Some(text));
     }
+}
+
+#[test]
+fn import_reserves_non_text_keys_without_treating_them_as_presets() {
+    let items = MemoryItems::new();
+    let key = "trial:section:presets";
+    items.set(key, "page.Draft = 3").unwrap();
+    let folder = presets(&items, "page");
+    let bytes = folder.to_bytes(&Web::default()).unwrap();
+
+    assert_eq!(folder.import("Draft.json", &bytes).unwrap(), "Draft 2");
+    assert_eq!(folder.import("draft.json", &bytes).unwrap(), "draft 3");
+    assert_eq!(folder.export("Draft 2").unwrap(), bytes);
+    assert!(matches!(folder.delete("Draft"), Err(PresetFolderError::NotFound)));
+    let section: toml::Table = toml::from_str(&items.get(key).unwrap().unwrap()).unwrap();
+    assert_eq!(section["page"]["Draft"].as_integer(), Some(3));
+}
+
+#[test]
+fn import_numbers_a_long_case_variant_of_a_non_text_key() {
+    let items = MemoryItems::new();
+    let key = "trial:section:presets";
+    let occupied = "é".repeat(MAX_NAME_CHARS - 1);
+    items.set(key, &format!("page.\"{occupied}\" = 3")).unwrap();
+    let folder = presets(&items, "page");
+    let bytes = folder.to_bytes(&Web::default()).unwrap();
+
+    // The whole stem and a number are one character too long together.
+    let start = "É".repeat(MAX_NAME_CHARS - 2);
+    for n in [2, 3] {
+        let name = folder.import(&format!("{start}É.json"), &bytes).unwrap();
+        assert_eq!(name, format!("{start} {n}"));
+        assert_eq!(folder.export(&name).unwrap(), bytes);
+    }
+    let section: toml::Table = toml::from_str(&items.get(key).unwrap().unwrap()).unwrap();
+    assert_eq!(section["page"][&occupied].as_integer(), Some(3));
 }
 
 struct Interrupted {

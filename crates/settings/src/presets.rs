@@ -217,15 +217,16 @@ impl<T: Serialize + DeserializeOwned> PresetFolder<T> {
     }
 
     /// Imports the bytes of a file the user picked: checks the size and the envelope's `format`,
-    /// takes `file_name`'s stem as the name, numbers a taken one, saves it, and returns the name.
+    /// takes `file_name`'s stem as the name, numbers a taken one (cutting a long stem to make
+    /// room), saves it, and returns the name.
     pub fn import(&self, file_name: &str, bytes: &[u8]) -> Result<String, PresetFolderError> {
         self.from_bytes(bytes)?;
         let stem = Path::new(file_name).file_stem().and_then(|s| s.to_str()).unwrap_or_default();
         let base = checked_entry_name(stem)?;
         let entries = self.entries()?;
-        let taken: Vec<String> = entries.entry_names().iter().map(|n| n.to_lowercase()).collect();
+        let taken = entries.reserved_import_names();
         let name = std::iter::once(base.clone())
-            .chain((2..).map(|n| format!("{base} {n}")))
+            .chain((2..).map(|n| numbered_name(&base, n)))
             .find(|candidate| !taken.contains(&candidate.to_lowercase()))
             .unwrap_or(base);
         entries.put(&name, bytes)?;
@@ -327,6 +328,15 @@ impl Entries<'_> {
                     .collect()
             }
             Self::Settings { table, .. } => table.iter().filter(|(_, v)| v.is_str()).map(|(k, _)| k.clone()).collect(),
+        }
+    }
+
+    /// Lowercase names to skip on import. A non-text setting occupies its key but is not a preset.
+    fn reserved_import_names(&self) -> Vec<String> {
+        match self {
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Folder(_) => self.entry_names().iter().map(|name| name.to_lowercase()).collect(),
+            Self::Settings { table, .. } => table.keys().map(|name| name.to_lowercase()).collect(),
         }
     }
 
@@ -434,6 +444,13 @@ fn unsupported() -> PresetFolderError {
 /// `name` trimmed, or `BadName` when it can't be a file name on every platform.
 fn checked_entry_name(name: &str) -> Result<String, PresetFolderError> {
     names::checked_name(name).map_err(|_| PresetFolderError::BadName)
+}
+
+/// `base` numbered `n`, its end cut where the number would take it past [`MAX_NAME_CHARS`].
+fn numbered_name(base: &str, n: usize) -> String {
+    let number = format!(" {n}");
+    let start: String = base.chars().take(MAX_NAME_CHARS - number.len()).collect();
+    format!("{}{number}", start.trim_end())
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
