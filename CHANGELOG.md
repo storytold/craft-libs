@@ -14,6 +14,34 @@ All crates share the workspace version. See [the versioning policy](docs/version
   counts too. All callers in the file can supply the check for a function or inherent method with no `pub`.
   The marker `// file/private-mode: allow(<reason>)` covers these findings.
 
+### craft-metafile: a CGM file that uses bundled attributes is noted
+
+- The new `CgmNotes::bundled_attributes` is set when the first picture or the metafile's defaults have ASPECT SOURCE
+  FLAGS, a bundle index or a bundle's representation. WebCGM prohibits them and `parse_cgm` does not apply them. The
+  picture is drawn in the individual attributes, as before.
+
+### craft-metafile: CGM figures outline only their visible edges
+
+- `parse_cgm` no longer outlines the edges that a polygon set in a figure flags as hidden. Its visible edges take the
+  edge attributes in effect at the polygon set.
+- The straight line over a gap between two lines of a figure, and the one that closes a region, only bound the fill.
+  They are outlined after CONNECTING EDGE, which used to be counted in `skipped_records`.
+- A figure whose boundary is not outlined all round in one style is now several items: its fill, then its edges.
+- The lines of a disjoint polyline in a figure bound one region together. Each used to be a region of its own.
+
+### craft-mesh-ops: narrow UV overlaps count, overlapping charts split into fewer pieces, `try_weld_ids`
+
+- `UvGBuffer::overlaps` counts a texel whose center lies on the edges or corners of two triangles that overlap there by
+  any width. An overlap narrower than 1e-7 radians was taken for a touch, and so was one between two corners whose edges
+  round to neighboring angles. `shared_surfaces` was true for these texels when the triangles do not share the edge or
+  corner, and is now true for all of them.
+- `unwrap::auto_unwrap` cuts a chart whose layers overlap into fewer charts when the faces of the layers are listed in
+  turn. It cut both layers into single faces.
+- When a chart's overlap search runs out of work, the parts that it already checked stay whole. Each of their faces became
+  a chart of its own.
+- `unwrap::try_weld_ids` returns `GeomError::OutOfMemory` when the memory cannot be reserved, and `auto_unwrap` uses it.
+  `unwrap::weld_ids` is deprecated and keeps its result.
+
 ### craft-platform: a Wayland compositor that never answers no longer blocks a Copy or Paste
 
 - On Linux and the BSDs, `SystemClipboard` waits up to 2 s for the compositor's answer about the data-control
@@ -397,6 +425,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   content fits its room. An inner body with content to scroll keeps the keys, also at its ends, and a layer's body never
   passes them on. A body that scrolls vertically counts its height, and one that scrolls only horizontally its width.
 
+### craft-ui-contract, craft-ui-patterns: the newest of a scroll reset and a reveal places the body
+
+- `reset_scroll` drops every request to scroll the body that was made before it: also one on its way through a scrolling
+  body inside, a component's own `reveal`, and focus asked for in an earlier pass, which still moves the focus. A request
+  made after the reset scrolls the body.
+- In a Preferences window with `descriptions`, Tab goes from a row to its description when the line cuts it. Page Up,
+  Page Down, Home and End scroll it, and the line keeps the text while it has the focus.
+
 ### craft-ui-contract: a rename that goes on after Shift+Enter reports its begin
 
 - After a Shift+Enter commit the rename field stays open. The next change of the name now reports
@@ -489,6 +525,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `use` elements copy included. The default is 1,000,000, the number that was fixed before. An app that opens larger
   drawings sets a higher number after it has checked the size of the drawing and the free memory.
 - Code that names every field of `usvg::Options` adds `..Default::default()`.
+
+### craft-pathops: `try_normalize_in_parts` resolves a path past the limit on overlapping segments
+
+- `try_normalize_in_parts` takes what `try_normalize` takes. A non-zero path that `try_normalize` refuses with
+  `TooComplex`, such as 1,000 copies of one shape, is united a few contours at a time, when those sweeps together stay
+  within the limit, and so do the pairs of a curve of the result and a curve of the path whose bounds overlap.
+  `try_normalize` still refuses such a path.
 
 ### craft-ui: an app sets the look of the rules in a bar and a tool rail
 
