@@ -114,7 +114,7 @@ fn a_stroked_path_touching_a_diagonal_clip_edge_keeps_its_close() {
     let path = Raw::Path {
         ops: rect(3.0, 1.0, 6.0, 3.0),
         fill: None,
-        stroke: Some([0, 0, 0, 255]),
+        stroke: Some(([0, 0, 0, 255], 1.0)),
         line: crate::LineStyle::default(),
         even_odd: true,
         region: Default::default(),
