@@ -594,13 +594,13 @@ pub fn regions_with(shapes: &[Shape], precision: f64) -> Vec<Region> {
 }
 
 /// [`regions_with`], or `None` when the sweep cuts the shapes into more than `max_edges` pieces
-/// (the faces are then not built).
+/// or when building the coverage masks exceeds the work or storage limit.
 pub(crate) fn regions_capped(shapes: &[Shape], precision: f64, max_edges: usize) -> Option<Vec<Region>> {
     let Some(a) = arrangement(shapes, precision) else { return Some(Vec::new()) };
     if a.top.segment_indices().nth(max_edges).is_some() {
         return None;
     }
-    Some(regions_of(&a))
+    regions_of_within(&a, usize::MAX)
 }
 
 /// [`regions_capped`], or `None` as well when an outline runs through one of the areas
@@ -610,7 +610,7 @@ pub(crate) fn undivided_regions(shapes: &[Shape], precision: f64, max_edges: usi
     if a.top.segment_indices().nth(max_edges).is_some() || own_edges_inside(&a) {
         return None;
     }
-    Some(regions_of(&a))
+    regions_of_within(&a, usize::MAX)
 }
 
 /// Does an edge of `arr` have the same shapes filling both its sides and a different winding of a
@@ -628,7 +628,7 @@ fn own_edges_inside(arr: &Arrangement) -> bool {
 }
 
 /// [`regions`] when there are at most `limit` of them; `None` when there are more, found as soon
-/// as the face past `limit` is built (the faces after it are not built).
+/// as the face past `limit` is built, or when the coverage masks exceed their limits.
 pub fn regions_within(shapes: &[Shape], limit: usize) -> Option<Vec<Region>> {
     match arrangement(shapes, DEFAULT_PRECISION) {
         Some(a) => regions_of_within(&a, limit),

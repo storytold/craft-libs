@@ -2182,7 +2182,7 @@ fn join_within(paths: &[PathData], tolerance: f64, max_work: usize) -> PathData 
         // pair at every merge is too much (cubic): the first one is joined to its nearest.
         const SEARCH_ALL: usize = 200;
         let first_only = open.len() > SEARCH_ALL;
-        let cost = if first_only { 4 * open.len() } else { 2 * open.len() * open.len() } + open[0].anchors.len();
+        let cost = if first_only { 4 * open.len() } else { 2 * open.len() * open.len() };
         let Some(left) = work.checked_sub(cost) else {
             // Out of work: the paths left are joined in the order given, each to the end of the one built.
             let mut rest = open.split_off(1).into_iter();
@@ -2212,6 +2212,13 @@ fn join_within(paths: &[PathData], tolerance: f64, max_work: usize) -> PathData 
             }
         }
         let (d, i, j, ei, ej) = best;
+        let turns = if ei { 0 } else { open[i].anchors.len() } + if ej { open[j].anchors.len() } else { 0 };
+        let Some(left) = work.checked_sub(turns) else {
+            // Take the same linear fallback on the next iteration, before disturbing the selection.
+            work = 0;
+            continue;
+        };
+        work = left;
         let b = open.remove(j);
         join_pair(&mut open[i], b, d, ei, ej, tolerance);
     }

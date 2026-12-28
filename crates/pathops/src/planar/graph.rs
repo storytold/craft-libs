@@ -31,12 +31,14 @@ impl Outlines {
 }
 
 /// The area an input's fill covers: its closed subpaths (open ones bound no face).
+#[cfg(test)]
 pub(super) struct Fill {
     path: BezPath,
     bounds: kurbo::Rect,
     rule: FillRule,
 }
 
+#[cfg(test)]
 impl Fill {
     pub(super) fn new(s: &Shape) -> Self {
         let mut path = BezPath::new();
@@ -57,7 +59,7 @@ pub(super) const MAX_FILL_WORK: usize = 1 << 27;
 /// The areas the inputs fill, found by the point inside them. A face is asked about every input, and the inputs
 /// whose bounds hold its point alone have their winding number taken.
 pub(super) struct Fills {
-    fills: Vec<Fill>,
+    fills: Vec<(FillRule, RectIndex<BezPath>)>,
     bounds: RectIndex<usize>,
     /// What is left of [`MAX_FILL_WORK`].
     left: std::cell::Cell<usize>,
@@ -69,8 +71,26 @@ impl Fills {
     }
 
     pub(super) fn with_work(shapes: &[Shape], work: usize) -> Self {
-        let fills: Vec<Fill> = shapes.iter().map(Fill::new).collect();
-        let bounds = RectIndex::new(fills.iter().enumerate().map(|(i, f)| (f.bounds, i)).collect());
+        // Index closed subpaths separately. A face in one island of a compound path need
+        // not pay for winding every unrelated island, but overlapping holes must all count.
+        let mut fills = Vec::with_capacity(shapes.len());
+        let mut bounds = Vec::new();
+        for (i, shape) in shapes.iter().enumerate() {
+            let mut parts = Vec::new();
+            let mut extent: Option<kurbo::Rect> = None;
+            for sp in shape.path.subpaths.iter().filter(|sp| sp.closed && sp.anchors.len() >= 2) {
+                let mut path = BezPath::new();
+                sp.to_bezpath_into(&mut path);
+                let rect = path.bounding_box();
+                extent = Some(extent.map_or(rect, |prev| prev.union(rect)));
+                parts.push((rect, path));
+            }
+            if let Some(rect) = extent {
+                bounds.push((rect, i));
+            }
+            fills.push((shape.rule, RectIndex::new(parts)));
+        }
+        let bounds = RectIndex::new(bounds);
         Self { fills, bounds, left: std::cell::Cell::new(work) }
     }
 
@@ -78,10 +98,15 @@ impl Fills {
     pub(super) fn covering(&self, p: Point) -> Result<Vec<usize>, TooManyPieces> {
         let mut out = Vec::new();
         for &i in self.bounds.at(p, 0.0) {
-            let Some(f) = self.fills.get(i) else { continue };
-            let left = self.left.get().checked_sub(f.path.elements().len() + 1).ok_or(TooManyPieces)?;
+            let Some((rule, paths)) = self.fills.get(i) else { continue };
+            let mut left = self.left.get().checked_sub(1).ok_or(TooManyPieces)?;
+            let mut winding = 0;
+            for path in paths.at(p, 0.0) {
+                left = left.checked_sub(path.elements().len()).ok_or(TooManyPieces)?;
+                winding += path.winding(p);
+            }
             self.left.set(left);
-            if f.contains(p) {
+            if crate::boolean::inside(*rule, winding) {
                 out.push(i);
             }
         }
