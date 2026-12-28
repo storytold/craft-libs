@@ -94,6 +94,13 @@ fn request(turn: &Turn<'_>) -> String {
 /// and a program may run helpers. On Windows its process tree is ended; elsewhere its process
 /// group, which it got of its own when it started ([`own_group`]), so nothing else is in it.
 pub(crate) fn stop(child: &mut Child) {
+    let _ = stop_and_wait(child);
+}
+
+/// [`stop`], returning the direct child's exit status from `wait()`. When the direct child has
+/// already exited as an unreaped zombie on Unix, signaling its process group still terminates
+/// remaining descendants while `wait()` preserves the child's original exit status.
+pub(crate) fn stop_and_wait(child: &mut Child) -> Option<std::process::ExitStatus> {
     #[cfg(windows)]
     {
         let taskkill = std::env::var_os("SystemRoot")
@@ -118,7 +125,7 @@ pub(crate) fn stop(child: &mut Child) {
             .status();
     }
     let _ = child.kill();
-    let _ = child.wait();
+    child.wait().ok()
 }
 
 /// Start the program in a process group of its own on Unix, so [`stop`] ends what it started and

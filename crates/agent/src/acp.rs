@@ -21,11 +21,13 @@ use serde_json::{Value, json};
 use crate::Usage;
 use crate::cli::{
     MAX_LINE, MAX_STDERR, Outcome, QUEUED_LINES, Turn, failure, hand_over, note_error, read_capped, read_lines, server_name, split_antigravity_model,
-    start_thread, stop, waiting_for,
+    start_thread, stop, stop_and_wait, waiting_for,
 };
 
 /// Maximum wait for ACP setup calls (`initialize`, `session/new`, `session/resume`, config updates).
 const SETUP_TIMEOUT: Duration = Duration::from_secs(30);
+/// Maximum wait for a full outgoing stdin queue to drain before treating the agent as stalled.
+const SEND_TIMEOUT: Duration = Duration::from_secs(5);
 /// Grace period for `agy acp` to exit after closing its `stdin`.
 const EXIT_GRACE: Duration = Duration::from_secs(2);
 
@@ -127,6 +129,33 @@ struct Callbacks<'a> {
     on_status: &'a mut dyn FnMut(&str),
 }
 
+/// Check whether an unreaped direct child has already exited (is a zombie) on Unix, without
+/// reaping it so we retain ownership of its PID and process group until cleanup completes.
+#[cfg(unix)]
+fn child_exited_unreaped(pid: u32) -> Option<bool> {
+    if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        && let Some((_, rest)) = stat.rsplit_once(')')
+        && let Some(state) = rest.split_whitespace().next()
+    {
+        return Some(state.starts_with('Z'));
+    }
+    let out = std::process::Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let state = String::from_utf8_lossy(&out.stdout);
+    let state = state.trim();
+    if state.is_empty() {
+        return None;
+    }
+    Some(state.starts_with('Z'))
+}
+
 struct Client {
     child: Option<Child>,
     in_tx: Option<SyncSender<String>>,
@@ -139,6 +168,7 @@ struct Client {
     needs_para: bool,
     last_status: String,
     cancel: Arc<AtomicBool>,
+    send_timeout: Duration,
 }
 
 impl Drop for Client {
@@ -156,22 +186,61 @@ enum CallResult {
     Stopped,
 }
 
+struct FinishResult {
+    status: Option<std::process::ExitStatus>,
+    stderr: String,
+    stopped: bool,
+}
+
 impl Client {
-    fn send(&mut self, msg: &Value) -> Result<(), String> {
-        if let Ok(err) = self.in_err_rx.try_recv() {
-            self.in_tx.take();
-            return Err(err);
+    fn try_send_best_effort(&mut self, msg: &Value) {
+        let Some(tx) = self.in_tx.as_ref() else { return };
+        if let Ok(line) = serde_json::to_string(msg) {
+            let _ = tx.try_send(line);
         }
-        let Some(tx) = self.in_tx.as_ref() else {
-            return Err("the agent's input pipe closed".into());
+    }
+
+    fn send_waiting(&mut self, msg: &Value, deadline: Option<Instant>, session_id: Option<&str>, method: &str) -> Result<(), CallResult> {
+        let mut line = match serde_json::to_string(msg) {
+            Ok(l) => l,
+            Err(e) => return Err(CallResult::Err(format!("can't encode ACP request: {e}"))),
         };
-        let line = serde_json::to_string(msg).map_err(|e| format!("can't encode ACP request: {e}"))?;
-        match tx.try_send(line) {
-            Ok(()) => Ok(()),
-            Err(std::sync::mpsc::TrySendError::Full(_)) => Err("the agent stopped reading its input".into()),
-            Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
+        let queue_deadline = Instant::now() + self.send_timeout;
+        loop {
+            if self.cancel.load(Ordering::Relaxed) {
+                self.cancel_and_stop(session_id);
+                return Err(CallResult::Stopped);
+            }
+            if let Ok(err) = self.in_err_rx.try_recv() {
                 self.in_tx.take();
-                Err(self.in_err_rx.try_recv().unwrap_or_else(|_| "the agent's input pipe closed".into()))
+                return Err(CallResult::Err(err));
+            }
+            let Some(tx) = self.in_tx.as_ref() else {
+                return Err(CallResult::Err("the agent's input pipe closed".into()));
+            };
+            match tx.try_send(line) {
+                Ok(()) => return Ok(()),
+                Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
+                    self.in_tx.take();
+                    let err = self.in_err_rx.try_recv().unwrap_or_else(|_| "the agent's input pipe closed".into());
+                    return Err(CallResult::Err(err));
+                }
+                Err(std::sync::mpsc::TrySendError::Full(unsent)) => {
+                    line = unsent;
+                    let now = Instant::now();
+                    if let Some(d) = deadline
+                        && now >= d
+                    {
+                        self.cancel_and_stop(session_id);
+                        return Err(CallResult::Err(format!("{method} timed out")));
+                    }
+                    if now >= queue_deadline {
+                        self.cancel_and_stop(session_id);
+                        return Err(CallResult::Err("the agent stopped reading its input".into()));
+                    }
+                    let until = deadline.map_or(queue_deadline, |d| d.min(queue_deadline));
+                    std::thread::sleep(until.saturating_duration_since(now).min(Duration::from_millis(5)));
+                }
             }
         }
     }
@@ -187,7 +256,7 @@ impl Client {
     fn cancel_and_stop(&mut self, session_id: Option<&str>) {
         if let Some(sid) = session_id {
             // Best-effort non-blocking cancel: never wait on a stalled pipe before terminating.
-            let _ = self.send(&json!({
+            self.try_send_best_effort(&json!({
                 "jsonrpc": "2.0",
                 "method": "session/cancel",
                 "params": {"sessionId": sid},
@@ -199,18 +268,16 @@ impl Client {
         }
     }
 
-    fn handle_server_request(&mut self, msg: &Value) {
+    fn handle_server_request(&mut self, msg: &Value, deadline: Option<Instant>, session_id: Option<&str>, method: &str) -> Result<(), CallResult> {
         let id = msg.get("id").cloned().unwrap_or(Value::Null);
-        let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
-        let reply = if method == "session/request_permission" {
+        let req_method = msg.get("method").and_then(Value::as_str).unwrap_or("");
+        let reply = if req_method == "session/request_permission" {
             let outcome = permission_outcome(&msg["params"], &self.app_server);
             json!({"jsonrpc": "2.0", "id": id, "result": outcome})
         } else {
-            json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": format!("unsupported method: {method}")}})
+            json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": format!("unsupported method: {req_method}")}})
         };
-        if let Err(e) = self.send(&reply) {
-            log::warn!("can't reply to ACP request `{method}`: {e}");
-        }
+        self.send_waiting(&reply, deadline, session_id, method)
     }
 
     fn handle_notification(&mut self, msg: &Value, callbacks: &mut Callbacks<'_>) {
@@ -258,20 +325,20 @@ impl Client {
         session_id: Option<&str>,
         callbacks: &mut Callbacks<'_>,
     ) -> CallResult {
-        if self.cancel.load(Ordering::Relaxed) {
-            self.cancel_and_stop(session_id);
-            return CallResult::Stopped;
-        }
+        let deadline = timeout.map(|d| Instant::now() + d);
         let id = self.next_id;
         self.next_id += 1;
-        if let Err(e) = self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})) {
-            return CallResult::Err(e);
+        if let Err(res) = self.send_waiting(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}), deadline, session_id, method) {
+            return res;
         }
-        let deadline = timeout.map(|d| Instant::now() + d);
         loop {
             if self.cancel.load(Ordering::Relaxed) {
                 self.cancel_and_stop(session_id);
                 return CallResult::Stopped;
+            }
+            if let Ok(err) = self.in_err_rx.try_recv() {
+                self.in_tx.take();
+                return CallResult::Err(err);
             }
             let wait = match deadline {
                 Some(d) => {
@@ -297,17 +364,14 @@ impl Client {
                         return CallResult::Ok(msg.get("result").cloned().unwrap_or(Value::Null));
                     }
                     if msg.get("method").is_some() && msg.get("id").is_some() {
-                        self.handle_server_request(&msg);
+                        if let Err(res) = self.handle_server_request(&msg, deadline, session_id, method) {
+                            return res;
+                        }
                     } else if msg.get("method").is_some() {
                         self.handle_notification(&msg, callbacks);
                     }
                 }
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                    if let Ok(err) = self.in_err_rx.try_recv() {
-                        self.in_tx.take();
-                        return CallResult::Err(err);
-                    }
-                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                     return CallResult::Err(format!("the agent closed its connection during {method}"));
                 }
@@ -315,24 +379,45 @@ impl Client {
         }
     }
 
-    fn finish(self) -> (Option<std::process::ExitStatus>, String) {
+    fn finish(self) -> FinishResult {
         self.finish_with(EXIT_GRACE, false)
     }
 
     fn finish_stopping(self) -> String {
-        self.finish_with(EXIT_GRACE, true).1
+        self.finish_with(EXIT_GRACE, true).stderr
     }
 
-    fn finish_with(mut self, grace: Duration, kill_group: bool) -> (Option<std::process::ExitStatus>, String) {
+    fn poll_exit(child: &mut Child, kill_group: bool) -> Option<Option<std::process::ExitStatus>> {
+        if kill_group {
+            return Some(stop_and_wait(child));
+        }
+        #[cfg(unix)]
+        match child_exited_unreaped(child.id()) {
+            // Direct child is already an unreaped zombie: terminating its process group kills any
+            // remaining same-group helpers (even stdio-redirected ones) without signaling a
+            // recycled PID, and `wait()` returns the child's original exit status.
+            Some(true) => return Some(stop_and_wait(child)),
+            Some(false) => return None,
+            None => {}
+        }
+        match child.try_wait() {
+            Ok(Some(s)) => Some(Some(s)),
+            Ok(None) => None,
+            Err(_) => Some(stop_and_wait(child)),
+        }
+    }
+
+    fn finish_with(mut self, grace: Duration, kill_group: bool) -> FinishResult {
         // Closing stdin tells `agy acp` to exit cleanly.
         self.in_tx.take();
         let Some(mut child) = self.child.take() else {
             let stderr = self.erx.recv_timeout(Duration::from_secs(1)).unwrap_or_default();
-            return (None, stderr);
+            return FinishResult { status: None, stderr, stopped: self.cancel.load(Ordering::Relaxed) };
         };
         let deadline = Instant::now() + grace;
         let mut stdout_done = false;
         let mut stderr: Option<String> = None;
+        let mut stopped = false;
         let status = loop {
             while !stdout_done {
                 match self.rx.try_recv() {
@@ -350,27 +435,22 @@ impl Client {
             }
             // Keep `child` unreaped while stdout or stderr is still open: a helper may still hold a
             // pipe after the direct child exits, and keeping the direct child unreaped preserves
-            // ownership of its process group so `stop` never signals a recycled PID.
-            if stdout_done && stderr.is_some() {
-                if kill_group {
-                    stop(&mut child);
-                    break None;
-                }
-                match child.try_wait() {
-                    Ok(Some(s)) => break Some(s),
-                    Ok(None) => {}
-                    Err(_) => {
-                        stop(&mut child);
-                        break None;
-                    }
-                }
+            // ownership of its process group so `stop_and_wait` never signals a recycled PID.
+            if stdout_done
+                && stderr.is_some()
+                && let Some(done) = Self::poll_exit(&mut child, kill_group)
+            {
+                break done;
             }
             let left = deadline.saturating_duration_since(Instant::now());
-            if self.cancel.load(Ordering::Relaxed) || left.is_zero() {
-                stop(&mut child);
-                break None;
+            if self.cancel.load(Ordering::Relaxed) {
+                stopped = true;
+                break stop_and_wait(&mut child);
             }
-            let step = left.min(Duration::from_millis(50));
+            if left.is_zero() {
+                break stop_and_wait(&mut child);
+            }
+            let step = left.min(Duration::from_millis(20));
             if !stdout_done {
                 match self.rx.recv_timeout(step) {
                     Ok(_) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
@@ -387,7 +467,7 @@ impl Client {
             }
         };
         let stderr = stderr.unwrap_or_else(|| self.erx.recv_timeout(Duration::from_secs(1)).unwrap_or_default());
-        (status, stderr)
+        FinishResult { status, stderr, stopped }
     }
 
     fn fail_with_stderr(self, name: &str, failed: &str) -> String {
@@ -494,6 +574,7 @@ pub(crate) fn run(turn: &Turn<'_>, on_text: &mut dyn FnMut(&str), on_status: &mu
         needs_para: false,
         last_status: String::new(),
         cancel: Arc::clone(cancel),
+        send_timeout: SEND_TIMEOUT,
     };
     let mut callbacks = Callbacks { on_text, on_status };
     let mut failed = String::new();
@@ -672,12 +753,21 @@ pub(crate) fn run(turn: &Turn<'_>, on_text: &mut dyn FnMut(&str), on_status: &mu
         let _ = client.finish_stopping();
         outcome.error = Some(format!("{name}: {failed}"));
     } else {
-        let (status, stderr) = client.finish();
-        if let Some(s) = status
-            && !s.success()
-        {
-            let tail = failure(&stderr);
-            outcome.error = Some(if tail.is_empty() { format!("{name} exited with {s}") } else { format!("{name}: {tail}") });
+        let finished = client.finish();
+        if finished.stopped {
+            outcome.stopped = true;
+        } else {
+            match finished.status {
+                Some(s) if s.success() => {}
+                Some(s) => {
+                    let tail = failure(&finished.stderr);
+                    outcome.error = Some(if tail.is_empty() { format!("{name} exited with {s}") } else { format!("{name}: {tail}") });
+                }
+                None => {
+                    let tail = failure(&finished.stderr);
+                    outcome.error = Some(if tail.is_empty() { format!("{name} failed to exit cleanly") } else { format!("{name}: {tail}") });
+                }
+            }
         }
     }
     outcome
@@ -874,6 +964,7 @@ mod tests {
             needs_para: false,
             last_status: String::new(),
             cancel: Arc::new(AtomicBool::new(false)),
+            send_timeout: SEND_TIMEOUT,
         };
         let mut text = String::new();
         let mut statuses = Vec::new();
@@ -922,6 +1013,7 @@ mod tests {
             needs_para: false,
             last_status: String::new(),
             cancel: Arc::new(AtomicBool::new(false)),
+            send_timeout: SEND_TIMEOUT,
         };
         let mut on_text = |_: &str| {};
         let mut on_status = |_: &str| {};
@@ -1045,6 +1137,7 @@ mod tests {
             needs_para: false,
             last_status: String::new(),
             cancel: Arc::new(AtomicBool::new(false)),
+            send_timeout: SEND_TIMEOUT,
         };
         let mut on_text = |_: &str| {};
         let mut on_status = |_: &str| {};
@@ -1136,6 +1229,257 @@ mod tests {
                 std::fs::canonicalize(child_pwd.trim()).expect("canon pwd"),
                 "{expected_method}: ACP cwd must match child process working directory"
             );
+        }
+    }
+
+    #[test]
+    fn callback_burst_past_queue_capacity_delivers_all_replies_when_writer_drains() {
+        let burst = QUEUED_LINES + 12;
+        let (in_tx, in_rx) = sync_channel::<String>(QUEUED_LINES);
+        let (_in_err_tx, in_err_rx) = channel::<String>();
+        let (out_tx, out_rx) = sync_channel::<String>(burst + 4);
+        let (_err_tx, err_rx) = channel::<String>();
+
+        for i in 1..=burst {
+            let cb = json!({
+                "jsonrpc": "2.0",
+                "id": 100 + i,
+                "method": "session/request_permission",
+                "params": {
+                    "toolCall": {"name": "call_mcp_tool", "args": {"ServerName": "figcraft"}},
+                    "options": [{"optionId": "allow", "kind": "allow_once"}]
+                }
+            });
+            out_tx.send(cb.to_string()).expect("send callback");
+        }
+        out_tx.send(r#"{"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}"#.into()).expect("send result");
+        drop(out_tx);
+
+        // Simulate a healthy writer that is briefly unscheduled while the burst fills the queue.
+        let drainer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            let mut got = Vec::new();
+            while let Ok(line) = in_rx.recv() {
+                got.push(line);
+            }
+            got
+        });
+
+        let mut client = Client {
+            child: None,
+            in_tx: Some(in_tx),
+            in_err_rx,
+            rx: out_rx,
+            erx: err_rx,
+            next_id: 1,
+            app_server: "figcraft".into(),
+            wrote_text: false,
+            needs_para: false,
+            last_status: String::new(),
+            cancel: Arc::new(AtomicBool::new(false)),
+            send_timeout: Duration::from_secs(2),
+        };
+        let mut on_text = |_: &str| {};
+        let mut on_status = |_: &str| {};
+        let mut callbacks = Callbacks { on_text: &mut on_text, on_status: &mut on_status };
+
+        let res = client.request("session/prompt", json!({"sessionId": "s1"}), Some(Duration::from_secs(5)), Some("s1"), &mut callbacks);
+        drop(client);
+        let sent: Vec<Value> = drainer.join().expect("drainer").into_iter().map(|l| serde_json::from_str(&l).expect("json")).collect();
+
+        match res {
+            CallResult::Ok(v) => assert_eq!(v, json!({"stopReason": "end_turn"})),
+            CallResult::Err(e) => panic!("expected Ok, got Err({e})"),
+            CallResult::Stopped => panic!("expected Ok, got Stopped"),
+        }
+        // Initial request plus every single callback reply in order; nothing dropped.
+        assert_eq!(sent.len(), burst + 1);
+        assert_eq!(sent[0]["method"], "session/prompt");
+        for (i, reply) in sent.iter().enumerate().skip(1) {
+            assert_eq!(reply["id"], json!(100 + i));
+            assert_eq!(reply["result"]["outcome"]["optionId"], "allow");
+        }
+    }
+
+    #[test]
+    fn callback_reply_propagates_error_and_cancel_when_writer_queue_stays_full() {
+        // Part A: queue stays full past `send_timeout` -> request fails instead of dropping reply.
+        let (in_tx, _in_rx) = sync_channel::<String>(1);
+        let (_in_err_tx, in_err_rx) = channel::<String>();
+        let (out_tx, out_rx) = sync_channel::<String>(4);
+        let (_err_tx, err_rx) = channel::<String>();
+        out_tx.send(r#"{"jsonrpc":"2.0","id":10,"method":"unknown/cb","params":{}}"#.into()).expect("cb");
+        let mut client = Client {
+            child: None,
+            in_tx: Some(in_tx),
+            in_err_rx,
+            rx: out_rx,
+            erx: err_rx,
+            next_id: 1,
+            app_server: "figcraft".into(),
+            wrote_text: false,
+            needs_para: false,
+            last_status: String::new(),
+            cancel: Arc::new(AtomicBool::new(false)),
+            send_timeout: Duration::from_millis(60),
+        };
+        let mut on_text = |_: &str| {};
+        let mut on_status = |_: &str| {};
+        let mut callbacks = Callbacks { on_text: &mut on_text, on_status: &mut on_status };
+        match client.request("session/prompt", json!({}), None, Some("s1"), &mut callbacks) {
+            CallResult::Err(e) => assert!(e.contains("stopped reading"), "{e}"),
+            CallResult::Ok(v) => panic!("expected Err, got Ok({v})"),
+            CallResult::Stopped => panic!("expected Err, got Stopped"),
+        }
+
+        // Part B: Stop while waiting on a full callback queue -> returns Stopped promptly.
+        let (in_tx, _in_rx) = sync_channel::<String>(1);
+        let (_in_err_tx, in_err_rx) = channel::<String>();
+        let (out_tx, out_rx) = sync_channel::<String>(4);
+        let (_err_tx, err_rx) = channel::<String>();
+        out_tx.send(r#"{"jsonrpc":"2.0","id":11,"method":"unknown/cb","params":{}}"#.into()).expect("cb");
+        let cancel = Arc::new(AtomicBool::new(false));
+        let trigger = Arc::clone(&cancel);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            trigger.store(true, Ordering::Relaxed);
+        });
+        let mut client = Client {
+            child: None,
+            in_tx: Some(in_tx),
+            in_err_rx,
+            rx: out_rx,
+            erx: err_rx,
+            next_id: 1,
+            app_server: "figcraft".into(),
+            wrote_text: false,
+            needs_para: false,
+            last_status: String::new(),
+            cancel,
+            send_timeout: Duration::from_secs(5),
+        };
+        match client.request("session/prompt", json!({}), None, Some("s1"), &mut callbacks) {
+            CallResult::Stopped => {}
+            CallResult::Ok(v) => panic!("expected Stopped, got Ok({v})"),
+            CallResult::Err(e) => panic!("expected Stopped, got Err({e})"),
+        }
+    }
+
+    #[test]
+    fn request_reports_stdin_write_error_promptly_while_stdout_streams() {
+        let (in_tx, _in_rx) = sync_channel::<String>(QUEUED_LINES);
+        let (in_err_tx, in_err_rx) = channel::<String>();
+        let (out_tx, out_rx) = sync_channel::<String>(QUEUED_LINES);
+        let (_err_tx, err_rx) = channel::<String>();
+
+        let stop_stream = Arc::new(AtomicBool::new(false));
+        let streaming = Arc::clone(&stop_stream);
+        // Continuously emit notifications faster than `recv_timeout(100ms)` so the timeout arm
+        // never runs; the writer error arrives after the first notification.
+        let producer = std::thread::spawn(move || {
+            let note = r#"{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_thought_chunk"}}}"#;
+            let mut sent = 0usize;
+            while !streaming.load(Ordering::Relaxed) {
+                if out_tx.send(note.to_string()).is_err() {
+                    break;
+                }
+                sent += 1;
+                if sent == 2 {
+                    let _ = in_err_tx.send("can't write to the agent: broken pipe".into());
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        });
+
+        let mut client = Client {
+            child: None,
+            in_tx: Some(in_tx),
+            in_err_rx,
+            rx: out_rx,
+            erx: err_rx,
+            next_id: 1,
+            app_server: "figcraft".into(),
+            wrote_text: false,
+            needs_para: false,
+            last_status: String::new(),
+            cancel: Arc::new(AtomicBool::new(false)),
+            send_timeout: SEND_TIMEOUT,
+        };
+        let mut on_text = |_: &str| {};
+        let mut on_status = |_: &str| {};
+        let mut callbacks = Callbacks { on_text: &mut on_text, on_status: &mut on_status };
+
+        let res = client.request("session/prompt", json!({"sessionId": "s1"}), None, Some("s1"), &mut callbacks);
+        stop_stream.store(true, Ordering::Relaxed);
+        drop(client);
+        producer.join().expect("producer");
+
+        match res {
+            CallResult::Err(e) => assert!(e.contains("broken pipe"), "{e}"),
+            CallResult::Ok(v) => panic!("expected Err, got Ok({v})"),
+            CallResult::Stopped => panic!("expected Err, got Stopped"),
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_zero_exit_with_helper_holding_stdio_reports_failure_and_kills_helper() {
+        let dir = CleanupDir(std::env::temp_dir().join(format!("craft-agent-acp-exit23-{}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&dir.0);
+        std::fs::create_dir_all(&dir.0).expect("dir");
+
+        let helper_pid_file = dir.0.join("helper.pid");
+        let program = dir.0.join("agy");
+        write_script(
+            &program,
+            &format!(
+                "#!/bin/sh\nwhile IFS= read -r line; do\n  case \"$line\" in\n    *'\"method\":\"initialize\"'*) printf '{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{\"protocolVersion\":1}}}}\\n' ;;\n    *'\"method\":\"session/new\"'*) printf '{{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{{\"sessionId\":\"ses-1\",\"configOptions\":[]}}}}\\n' ;;\n    *'\"method\":\"session/prompt\"'*)\n      sleep 30 &\n      echo $! > '{}'\n      printf '{{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{{\"stopReason\":\"end_turn\",\"usage\":{{\"inputTokens\":1,\"outputTokens\":1}}}}}}\\n'\n      exit 23\n      ;;\n  esac\ndone\n",
+                helper_pid_file.display()
+            ),
+        );
+
+        let mut turn = sample_turn(&dir.0, &[]);
+        turn.program = &program;
+        turn.model = "";
+        let outcome = run(&turn, &mut |_| {}, &mut |_| {}, &Arc::new(AtomicBool::new(false)));
+        let err = outcome.error.expect("non-zero exit must be reported as an error");
+        assert!(err.contains("23"), "{err}");
+
+        let helper_pid: u32 = std::fs::read_to_string(&helper_pid_file).expect("helper pid").trim().parse().expect("u32");
+        assert!(wait_until_dead(helper_pid), "helper {helper_pid} survived non-zero exit cleanup");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn normal_completion_cleans_up_stdio_redirected_helper_and_preserves_exit_status() {
+        let dir = CleanupDir(std::env::temp_dir().join(format!("craft-agent-acp-detached-helper-{}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&dir.0);
+        std::fs::create_dir_all(&dir.0).expect("dir");
+
+        for exit_code in [0u32, 23u32] {
+            let helper_pid_file = dir.0.join(format!("helper-{exit_code}.pid"));
+            let program = dir.0.join(format!("agy-{exit_code}"));
+            write_script(
+                &program,
+                &format!(
+                    "#!/bin/sh\nwhile IFS= read -r line; do\n  case \"$line\" in\n    *'\"method\":\"initialize\"'*) printf '{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{\"protocolVersion\":1}}}}\\n' ;;\n    *'\"method\":\"session/new\"'*) printf '{{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{{\"sessionId\":\"ses-1\",\"configOptions\":[]}}}}\\n' ;;\n    *'\"method\":\"session/prompt\"'*)\n      sleep 30 </dev/null >/dev/null 2>&1 &\n      echo $! > '{}'\n      printf '{{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{{\"stopReason\":\"end_turn\",\"usage\":{{\"inputTokens\":1,\"outputTokens\":1}}}}}}\\n'\n      exit {exit_code}\n      ;;\n  esac\ndone\n",
+                    helper_pid_file.display()
+                ),
+            );
+
+            let mut turn = sample_turn(&dir.0, &[]);
+            turn.program = &program;
+            turn.model = "";
+            let outcome = run(&turn, &mut |_| {}, &mut |_| {}, &Arc::new(AtomicBool::new(false)));
+            if exit_code == 0 {
+                assert_eq!(outcome.error, None, "exit 0 must stay a clean success");
+            } else {
+                let err = outcome.error.expect("non-zero exit must be reported");
+                assert!(err.contains(&exit_code.to_string()), "{err}");
+            }
+
+            let helper_pid: u32 = std::fs::read_to_string(&helper_pid_file).expect("helper pid").trim().parse().expect("u32");
+            assert!(wait_until_dead(helper_pid), "stdio-redirected helper {helper_pid} survived exit {exit_code}");
         }
     }
 }
