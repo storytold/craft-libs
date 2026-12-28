@@ -35,8 +35,8 @@ pub struct Opening {
     /// The height of the work area of the monitor an OS window opens on, in desktop points, when the window opens at
     /// a size its content sets ([`opening`]'s `shown`) and the platform lists that monitor. `None` otherwise.
     pub room: Option<f32>,
-    /// The scale of the placement an OS window with [`room`](Self::room) opens from: its pixels per desktop point.
-    /// `None` otherwise.
+    /// The scale of the points an OS window's [`rect`](Self::rect) is in: its placement's where it has a place on the
+    /// desktop, else the main window's. `None` in the app window, and while that scale is not known.
     pub scale: Option<f32>,
 }
 
@@ -82,22 +82,27 @@ pub fn in_app(ctx: &Context, desktop: Rect) -> Option<Rect> {
 /// main window's corner. For a new window that is in the main window's points; the rect of an open native window is
 /// kept in the points of its own scale ([`in_app`]), so a point to move it to is given with that scale, `placed`. A
 /// window that shows in the app window ([`allowed`]) is in the main window's points, also while it has a placement.
-/// `None` while one of the two windows has not reported its place.
+/// The point a drop is delivered at is taken where the window lay at the release. `None` while one of the two windows has
+/// not reported its place.
 #[doc(hidden)]
 pub fn to_main(ctx: &Context, at: Pos2, placed: Option<f32>) -> Option<Pos2> {
     let host = WindowHost::of(ctx);
     let (own, main) = (host.facts(ctx.viewport_id())?, host.facts(ViewportId::ROOT)?);
+    let at = drag::since_release(ctx, at);
     Some((own.inner.min + at.to_vec2()) * points_in(&host, own.scale, placed.or(main.scale)) - main.inner.min.to_vec2())
 }
 
-/// `bounds`, in the main window's points, where the floating layout keeps the rect of the OS window `viewport`
-/// ([`in_app`]): in that window's own points, from the main window's corner. The edge of `bounds` nearer such a rect is
-/// told there. `bounds` itself while one of the two windows has not reported its place.
+/// `bounds`, in the main window's points, for a rect the floating layout keeps in points of the scale `scale` ([`in_app`]),
+/// as it does an OS window's: in those points, from the main window's corner. The edge of `bounds` nearer such a rect is
+/// told there. `bounds` itself for a rect in the main window's points and while the main window has not reported its place.
 #[doc(hidden)]
-pub fn bounds_for(ctx: &Context, bounds: Rect, viewport: ViewportId) -> Rect {
+pub fn bounds_for(ctx: &Context, bounds: Rect, scale: Option<f32>) -> Rect {
     let host = WindowHost::of(ctx);
-    let (Some(own), Some(main)) = (host.facts(viewport), host.facts(ViewportId::ROOT)) else { return bounds };
-    let (ratio, corner) = (points_in(&host, main.scale, own.scale), main.inner.min.to_vec2());
+    let Some(main) = host.facts(ViewportId::ROOT) else { return bounds };
+    let (ratio, corner) = (points_in(&host, main.scale, scale), main.inner.min.to_vec2());
+    if ratio == 1.0 {
+        return bounds;
+    }
     let there = |at: Pos2| (at + corner) * ratio - corner;
     Rect::from_min_max(there(bounds.min), there(bounds.max))
 }
@@ -121,9 +126,8 @@ pub fn restore<P>(ctx: &Context, window: &Floating<P>) -> Rect {
 /// [`restore`], for a window that shows at `shown` when its content sets its size (a column with steps), else at
 /// its placement's size: placed for that size, and moved the least that puts it fully in the work area of the monitor
 /// it lands on. With the rect, that work area's height. A window taller than the work area keeps its top there.
-/// With `chosen_at`, the window lands where it would at that size instead, and shows at `shown` there. With the
-/// height, the placement's scale, where the window opens at a saved place. `group` is the id of the group that shows
-/// the window, under which a window with no saved place keeps the monitor it wrapped to fit.
+/// With `chosen_at`, the window lands where it would at that size instead, and shows at `shown` there. The last value is
+/// the scale of the rect's points ([`Opening::scale`]). `group` is the id of the group that shows the window, under which a window with no saved place keeps the monitor it wrapped to fit.
 fn restored<P>(
     ctx: &Context,
     window: &Floating<P>,
@@ -155,7 +159,8 @@ fn restored<P>(
     }
     let at = placed.position().map(Pos2::from).or_else(|| main.map(|facts| facts.inner.min + window.rect.min.to_vec2()));
     let rect = Rect::from_min_size(at.unwrap_or(window.rect.min), shown.unwrap_or(Vec2::from(placed.normal.size)));
-    let Some(size) = shown else { return (rect, None, None) };
+    let rect_scale = placed.position().map(|_| placed.scale).or_else(|| main.and_then(|facts| facts.scale));
+    let Some(size) = shown else { return (rect, None, rect_scale) };
     // The scale that takes the rect to a monitor's desktop pixels: a saved place's is the placement's scale. A place in
     // the main window's points is at the interface zoom and, on macOS, where points are shared desktop points, at that
     // monitor's own scale; elsewhere at the main window's scale. A placement with no place can name another monitor,
@@ -215,7 +220,7 @@ fn restored<P>(
     };
     let rewrap = chosen_at.is_some();
     let Some(on) = by_key.or_else(under_corner).or_else(kept).or_else(most) else {
-        return (rect, None, None);
+        return (rect, None, rect_scale);
     };
     if let Some(id) = kept_id.filter(|_| rewrap) {
         memory::with_session(ctx, id, |kept: &mut Option<MonitorKey>| *kept = Some(on.key.clone()));
@@ -229,7 +234,7 @@ fn restored<P>(
     let work = on.work_points_at(1.0);
     let spans = size * own;
     let min = corner.min(work.max - spans).max(work.min) / scale;
-    (Rect::from_min_size(min, size), Some(room), saved_place.then_some(placed.scale))
+    (Rect::from_min_size(min, size), Some(room), rect_scale)
 }
 
 /// How `window` shows: in an OS window where `config`, the platform and its panels allow one, else in the app window
@@ -281,7 +286,7 @@ pub fn rewrapped<P>(
         }
     }
     let recorded = viewport.and_then(|viewport| {
-        let rect_of = |native: &Placement| Some(Rect::from_min_size(Pos2::from(native.position()?), native.normal.size.into()));
+        let rect_of = |native: &Placement| Some((Rect::from_min_size(Pos2::from(native.position()?), native.normal.size.into()), Some(native.scale)));
         // The child's pass can start a move. Keep the mount at the runtime place until `recorded` can apply app edits.
         if let Some(drawn) = last_draw(ctx, viewport) {
             let read_differs = drawn.read.as_ref().is_some_and(|read| Some(read) != window.native.as_ref());
@@ -294,19 +299,20 @@ pub fn rewrapped<P>(
                 let state = shell_of(ctx, viewport).window.state;
                 let latest = drawn.latest().filter(|_| read_differs || state != WindowState::Normal);
                 let previous = latest.or(drawn.after.as_ref()).cloned();
-                return Some(drawn.placement(ctx, viewport, previous).as_ref().and_then(rect_of).unwrap_or(drawn.rect));
+                let placed = drawn.placement(ctx, viewport, previous).as_ref().and_then(rect_of);
+                return Some(placed.unwrap_or_else(|| (drawn.rect, host.facts(viewport).and_then(|facts| facts.scale))));
             }
         }
         window.native.as_ref().and_then(rect_of)
     });
     let (rect, room, scale) = match recorded {
-        Some(rect) => {
+        Some((rect, scale)) => {
             memory::with_session(ctx, wrapped_on_id(group), |kept: &mut Option<MonitorKey>| *kept = None);
-            (rect, None, None)
+            (rect, None, scale)
         }
         None => restored(ctx, window, shown, chosen_at, Some(group)),
     };
-    Opening { rect, spec: Some(spec_for(specs)), waits: false, room, scale: room.and(scale) }
+    Opening { rect, spec: Some(spec_for(specs)), waits: false, room, scale }
 }
 
 /// The session slot of the monitor that a window with no saved place, shown by the group `group`, wrapped to fit.

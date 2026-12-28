@@ -385,3 +385,82 @@ fn a_collapsed_palette_keeps_to_the_main_windows_nearer_edge_at_every_scale() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// A collapsed palette saved at a place of its own, with no edge kept, opens with its strip at the edge of the main window
+/// nearer it, and once its window reports itself the dock neither moves it nor keeps another edge, on monitors of any
+/// scales.
+#[trial]
+fn a_collapsed_palette_opens_at_its_saved_place_and_stays_there_at_every_scale() {
+    let mut wrong = Vec::new();
+    for os in SYSTEMS {
+        // The scales of the main window and the palette, and where its rect lies on the desktop.
+        for (main, scale, x) in [(1.0, 2.0, 700.0), (2.0, 1.0, 600.0), (1.0, 1.0, 700.0), (1.5, 1.0, 500.0)] {
+            let shell = ShellInfo::default().os(os).caps(Caps::native(os));
+            let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+            windows.root_info(at_scale(os, info(MAIN_AT), main));
+            let size = Vec2::new(250.0, 300.0);
+            let at = Pos2::new(x, 200.0) / points(os, scale);
+            let corner = MAIN_AT.min.to_vec2() / points(os, main);
+            let mut palette = Floating::single(100, vec![LEFT], 0, Rect::from_min_size(at - corner, size));
+            palette.column.iconic = true;
+            let mut native = Placement::new(size.into(), scale);
+            (native.normal.pos, native.position_px) = (at.into(), Some([(at.x * scale) as i32, (at.y * scale) as i32]));
+            palette.native = Some(native);
+            let workspace = Arc::new(Workspace::new(Layout::new(Some(Node::tabs(vec![DOCKED], 0)), vec![palette])));
+            let specs = Tracked::new(Specs { keeps_left: false });
+            let mut desk = Desk { windows, workspace, specs, left: ViewportId::ROOT, right: ViewportId::ROOT, main_reached: false };
+            let first = desk.frame(vec![]);
+            let (palette, builder) = first.builders.iter().find(|(viewport, _)| *viewport != ViewportId::ROOT).expect("the palette opens");
+            let strip = Rect::from_min_size(builder.position.expect("at a place"), builder.inner_size.expect("with a size"));
+            let middle = (at.x + size.x / 2.0) * points(os, scale) - MAIN_AT.min.x;
+            let left = if middle < 400.0 * points(os, main) { at.x } else { at.x + size.x - strip.width() };
+            let reported = ViewportInfo { native_pixels_per_point: Some(scale), ..info(strip) };
+            desk.windows.own_info(*palette, reported);
+            let mut moves = Vec::new();
+            for _ in 0..4 {
+                let commands = desk.frame(vec![]).commands.into_iter().filter(|(viewport, _)| viewport == palette);
+                moves.extend(commands.map(|(_, command)| command).filter(|command| matches!(command, ViewportCommand::OuterPosition(_))));
+            }
+            let edge = desk.left_floating().edge;
+            if (strip.left() - left).abs() > 1.0 || !moves.is_empty() || edge.is_some() {
+                wrong.push(format!(
+                    "{os:?}, main window at {main}, palette at {scale}: opens at {strip:?}, not at x {left}, then {moves:?}, {edge:?}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A lone panel let go over another palette's title row floats where the button went up, though that palette's window moves
+/// before the drop is delivered.
+#[trial]
+fn a_tab_let_go_over_a_palette_that_then_moves_floats_where_it_was_let_go() {
+    let at = Pos2::new(RIGHT_AT.center().x, RIGHT_AT.min.y + 6.0);
+    let mut wrong = Vec::new();
+    for os in SYSTEMS {
+        for scales in [Scales::ONE, Scales { right: 2.0, ..Scales::ONE }] {
+            let float = |moves: bool| {
+                let mut desk = Desk::scaled(os, info(RIGHT_AT), scales);
+                let from = desk.tab_of(desk.left).center();
+                let to = Pos2::ZERO + (at - LEFT_AT.min);
+                for events in [vec![moved(from)], vec![press(from)], vec![moved(from.lerp(to, 0.5))], vec![moved(to)], vec![], vec![release(to)]] {
+                    desk.frame(events);
+                }
+                if moves {
+                    let there = RIGHT_AT.translate(Vec2::new(80.0, 60.0));
+                    desk.windows.own_info(desk.right, at_scale(os, info(there), scales.right));
+                }
+                for _ in 0..3 {
+                    desk.frame(vec![]);
+                }
+                desk.left_floating().rect
+            };
+            let (still, moving) = (float(false), float(true));
+            if (still.min - moving.min).length() > 0.5 {
+                wrong.push(format!("{os:?}, {scales:?}: at {moving:?}, not {still:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

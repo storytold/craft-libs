@@ -4801,9 +4801,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             // The window's rect in the app window: for an OS window, where it would sit there.
             let in_app = opening.spec.as_ref().and_then(|_| native::in_app(&ctx, opening.rect)).unwrap_or(opening.rect);
             let (began_rect, began_edge) = began.map_or((in_app, window.edge), |began| (scene.origin.shown_rect(began.rect), began.edge));
-            // The dock's bounds where the window's rect is: an OS window's is in its own points.
-            let own_window = opening.spec.as_ref().and_then(|_| WindowHost::of(&ctx).viewport_of(group_id));
-            let bounds = own_window.map_or(scene.bounds, |viewport| native::bounds_for(&ctx, scene.bounds, viewport));
+            // An OS window's rect is in points of its own scale.
+            let bounds = if opening.spec.is_some() { native::bounds_for(&ctx, scene.bounds, opening.scale) } else { scene.bounds };
             let edge = began_edge.unwrap_or_else(|| WindowColumn::nearer_edge(began_rect, bounds, scene.rtl));
             let shape = self.window_shape(ui, &window.column, edge, width, content);
             // The host's keys of the window's move band and resize grips, resolved here: the window's body step, which
@@ -4935,7 +4934,10 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                         && let Some(change) = output.placed.filter(|change| change.phase == GesturePhase::Commit)
                         && let Some(rect) = native::in_app(&ctx, change.rect)
                     {
-                        // A resize of a collapsed window keeps its edge; a move ends where its strip was dropped.
+                        // A resize of a collapsed window keeps its edge; a move ends where its strip was dropped, on a monitor
+                        // whose scale the window now has.
+                        let scale = WindowHost::of(&ctx).facts(viewport).and_then(|facts| facts.scale);
+                        let bounds = native::bounds_for(&ctx, scene.bounds, scale);
                         let (rect, keeps) =
                             if output.collapsed_width.is_some() { (rect, Some(edge)) } else { shape.dropped(rect, bounds, scene.rtl) };
                         kept.edge = keeps.unwrap_or(kept.edge);
