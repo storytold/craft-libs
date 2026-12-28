@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use craft_update::http::{Fetched, Http};
 
 /// A plain-HTTP server on loopback that answers every request with `{}`; counts the requests.
+#[expect(clippy::disallowed_methods, reason = "a test server that starts no child process")]
 fn serve() -> (String, Arc<AtomicUsize>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());

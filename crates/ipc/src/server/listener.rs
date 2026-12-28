@@ -296,17 +296,41 @@ fn accept_tcp(mut stream: std::net::TcpStream, hub: &Arc<Hub>, wrap: impl FnOnce
         }
     };
     let _ = stream.set_read_timeout(Some(READ_POLL));
-    let (Ok(writer_stream), Ok(ended)) = (stream.try_clone(), stream.try_clone()) else {
-        return;
-    };
-    let reader: Box<dyn Read + Send> = Box::new(stream);
-    let writer: Box<dyn Write + Send> = Box::new(Stoppable { inner: writer_stream, stop: HubStop(Arc::clone(hub)) });
+    // The reader and the writer share the accepted socket. A `try_clone` would be a second handle,
+    // inheritable on Windows (rust-lang/rust#70719): every child process the app started while the
+    // connection was open would hold it open after the server closed it.
+    let socket = Arc::new(stream);
+    let reader: Box<dyn Read + Send> = Box::new(SharedTcp(Arc::clone(&socket)));
+    let writer: Box<dyn Write + Send> = Box::new(Stoppable { inner: SharedTcp(Arc::clone(&socket)), stop: HubStop(Arc::clone(hub)) });
     // Runs after the last reply, so input left unread does not reset the connection before the peer reads it.
-    spawn(slot, Arc::clone(hub), wrap(reader), Arc::new(std::sync::Mutex::new(writer)), move || discard_received(&ended));
+    spawn(slot, Arc::clone(hub), wrap(reader), Arc::new(std::sync::Mutex::new(writer)), move || {
+        discard_received(&socket);
+        let _ = socket.shutdown(std::net::Shutdown::Both);
+    });
 }
 
 fn refusal_line(refused: Refused) -> Value {
     serde_json::json!({"ok": false, "error": refusal_text(refused)})
+}
+
+/// An accepted TCP socket, read by its connection's thread and written under the writer's lock,
+/// both through `&TcpStream`.
+struct SharedTcp(Arc<std::net::TcpStream>);
+
+impl Read for SharedTcp {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        (&*self.0).read(buf)
+    }
+}
+
+impl Write for SharedTcp {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        (&*self.0).write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        (&*self.0).flush()
+    }
 }
 
 fn refuse(stream: &mut impl Write, refused: Refused) {

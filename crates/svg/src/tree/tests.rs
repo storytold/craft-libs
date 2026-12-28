@@ -289,6 +289,46 @@ fn many_rules_on_many_elements_are_no_reason_to_refuse_a_drawing() {
     assert_eq!(check_text(&drawing, &Limits::default(), Some(&css)), Ok(()));
 }
 
+/// The selectors that `work` tries.
+fn tried(work: impl FnOnce()) -> usize {
+    use crate::selector_index::FOUND;
+    FOUND.with(|count| count.set(0));
+    work();
+    FOUND.with(Cell::get)
+}
+
+#[test]
+fn an_element_is_tried_only_with_the_selectors_that_ask_for_what_it_has() {
+    // 2,000 rules that name an element, and 2,000 with a combinator, on 2,000 rectangles with a class each.
+    let rects: String = (0..2000).map(|n| format!("<rect class='c{n}'/>")).collect();
+    let plain: String = (0..2000).map(|n| format!(".c{n}{{fill:url(#p)}}")).collect();
+    let nested: String = (0..2000).map(|n| format!("g > .c{n}{{fill:red}}")).collect();
+    let drawing = svg(&format!("<style>{plain}{nested}</style><pattern id='p'/>{rects}"));
+    // Every rule on every element would be 8,012,000.
+    assert_eq!(tried(|| assert_eq!(preflight(&drawing, &Limits::default()).map(|checked| checked.height), Ok(3))), 4000);
+    // The 2,000 with a combinator again, now of the caller's own sheet.
+    let checked = preflight(&drawing, &Limits::default()).unwrap();
+    let own = || Styles::Alone(checked.styles_left(MAX_STYLES));
+    assert_eq!(tried(|| assert_eq!(check_styles(&checked.xml, Some(&nested), own()), Ok(()))), 2000);
+}
+
+#[test]
+fn rules_that_repeat_a_selector_are_tried_once() {
+    let drawing = svg(&format!("<style>{}</style><g id='p'/>{}", "rect{fill:url(#p)}".repeat(1000), "<rect/>".repeat(1000)));
+    assert_eq!(tried(|| assert_eq!(preflight(&drawing, &Limits::default()).map(|checked| checked.height), Ok(3))), 1000);
+}
+
+#[test]
+fn a_drawing_with_more_rules_than_the_depth_check_reads_still_opens() {
+    // The depth check stops at 10,000 rules, and no rule here names an element. usvg applies them all.
+    let css: String = (0..10_001).map(|n| format!("g .c{n}{{display:none}}")).collect();
+    let rects: String = (9_000..10_002).map(|n| format!("<rect class='c{n}' width='1' height='1'/>")).collect();
+    let tree = try_parse(&svg(&format!("<style>{css}</style><g>{rects}</g>")), &shallow()).unwrap();
+    // The last rectangle is the only one without a rule.
+    let usvg::Node::Group(group) = &tree.root().children()[0] else { panic!("no group") };
+    assert_eq!(group.children().len(), 1);
+}
+
 #[test]
 fn the_depth_is_measured_with_the_rules_that_can_change_it() {
     let pattern = "<pattern id='p'><g><g><rect/></g></g></pattern>";
