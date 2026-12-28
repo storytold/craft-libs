@@ -141,6 +141,30 @@ fn corrupt_data_is_fetched_again_and_never_kept() {
 }
 
 #[trial]
+fn a_stopped_job_does_not_go_on_with_a_kept_download() {
+    let (body, sha) = body();
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("file.bin");
+    std::fs::write(&dest, &body).unwrap();
+    let http = Http::build(crate::TEST_AGENT, true).unwrap();
+    let size = body.len() as u64;
+    // The link refuses to connect, so only the kept file can answer.
+    let run = |stop: &Stop| {
+        let mut seen = Vec::new();
+        let result = http.download("http://example.invalid/file.bin", &dest, size, &sha, stop, &mut |t| seen.push(t));
+        (result, seen)
+    };
+    let (paused, canceled) = (Stop::default(), Stop::default());
+    paused.pause();
+    canceled.cancel();
+    assert_eq!(run(&paused), (Err(PAUSED.into()), vec![]));
+    assert_eq!(run(&canceled), (Err(CANCELLED.into()), vec![]));
+    // The file is still there for the next try.
+    assert_eq!(run(&Stop::default()), (Ok(()), vec![Transfer::Bytes { done: size, total: size }]));
+    assert_eq!(std::fs::read(&dest).unwrap(), body);
+}
+
+#[trial]
 fn a_gzip_bomb_answer_is_refused_before_parsing() {
     // A few hundred bytes on the wire that decode to more than MAX_SMALL. ureq's own limit
     // sits below the transparent gzip decoder, so only a cap on the decoded stream (CWE-409)

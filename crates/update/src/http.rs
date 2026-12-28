@@ -288,7 +288,8 @@ impl Http {
     /// requests) with backoff; a paused download, or one left by an earlier run, continues from
     /// its partial file; a file that fails its checksum is fetched once more from scratch before
     /// giving up. When the connection stays down, the download ends paused (`PAUSED`), never
-    /// losing what it has. `stop` pauses or cancels it between reads.
+    /// losing what it has. `stop` pauses or cancels it between reads, and also when a finished copy
+    /// from an earlier attempt needs no transfer; that copy is kept.
     pub fn download(&self, url: &str, dest: &Path, size: u64, sha256: &str, stop: &Stop, progress: &mut dyn FnMut(Transfer)) -> Result<(), String> {
         if sha256.len() != 64 || !sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err("the release publishes no valid checksum for this file, so it wasn't downloaded".into());
@@ -299,6 +300,7 @@ impl Http {
         // A finished copy from an earlier attempt that never got installed. Marking it as just
         // used, before checking it, keeps `clean_downloads` away from it while it's installed.
         if dest.is_file() && touch(dest) && matches_published(dest, sha256) {
+            stop.check()?;
             progress(Transfer::Bytes { done: size, total: size });
             return Ok(());
         }
