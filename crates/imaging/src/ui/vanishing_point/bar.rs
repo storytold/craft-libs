@@ -143,7 +143,7 @@ fn number(ui: &mut Ui, key: &'static str, caption: &Label, value: f64, range: Ra
             }
             let alert = ui.ctx().data(|data| data.get_temp::<craft_ui::text::RangeAlert>(id));
             if let Some(alert) = alert
-                && craft_ui::dialog::Alert::range(caption.clone(), &alert, &Env::of(ui)).show(ui).closed.is_some()
+                && craft_ui::dialog::Alert::range(caption.clone(), &alert, &Env::of(ui)).opened(Bind::given(true)).show(ui).closed.is_some()
             {
                 ui.ctx().data_mut(|data| data.remove::<craft_ui::text::RangeAlert>(id));
             }
