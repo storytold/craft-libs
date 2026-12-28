@@ -25,7 +25,8 @@ ROOT = Path(__file__).resolve().parent.parent
 GATE = ROOT / "scripts/ci-workspace-tests.sh"
 MARKER = re.compile(r"\s*#\s*gate-profiles:\s*(.*?)\s*$")
 ALLOW = re.compile(r"allow\((.*\S.*)\)")
-KEY = re.compile(r"(?P<lead>\s*(?:- +)*)(?P<quote>[\"']?)(?P<key>[\w-]+)(?P=quote): +(?:&[\w-]+ +)?(?P<value>\S.*)$")
+# `key: value`, where the key and the value can each have an anchor, as in `- &step run: &command cargo test`.
+KEY = re.compile(r"(?P<lead>\s*(?:- +)*)(?:&[\w-]+ +)?(?P<quote>[\"']?)(?P<key>[\w-]+)(?P=quote) *: +(?:&[\w-]+ +)?(?P<value>\S.*)$")
 BLOCK = re.compile(r"(?P<style>[|>])[-+]?(?P<indent>[1-9]?)[-+]?\s*(?:#.*)?$")
 # A quoted value, with the comment after it.
 QUOTED = re.compile(r"""(?P<text>"(?:[^"\\]|\\.)*"|'(?:[^']|'')*')(?:\s+#.*)?""", re.S)
@@ -592,6 +593,8 @@ class WorkflowProfiles(unittest.TestCase):
 
     def test_a_command_over_several_lines_is_one_command(self):
         for form in ("      - run: |\n          cargo test -p craft-audio \\\n            {0}\n",
+                     "      - &step run: |\n          cargo test -p craft-audio \\\n            {0}\n",
+                     "      - run : |\n          cargo test -p craft-audio \\\n            {0}\n",
                      "      - run: |\n          cargo test -p craft-audio `\n            {0}\n",
                      "      - run: |\n          cargo test -p craft-audio `\n          `\n            {0}\n",
                      # A word goes on after a backslash, and the indentation of the next line ends it.
