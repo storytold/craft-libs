@@ -101,6 +101,15 @@ impl<'a> Alert<'a> {
         Alert::new(title, range_sentence(alert, env, sentences))
     }
 
+    /// The alert that reports an invalid entry the field replaced with the closest value it takes, as a typed fraction
+    /// cut to its whole number ("Invalid numeric entry. ... Closest value inserted."), worded and written as
+    /// [`Alert::range`] words its range.
+    pub fn invalid_closest(title: impl Into<Label>, alert: &crate::text::RangeAlert, env: &Env) -> Alert<'static> {
+        let words = env.words::<crate::text::TextWords>();
+        let sentences = [&words.invalid_closest_integer, &words.invalid_closest_value, &words.invalid_closest_number];
+        Alert::new(title, range_sentence(alert, env, sentences))
+    }
+
     /// The alert that reports an entry a strict field refused, the field keeping the number in front of the fault
     /// ("Invalid numeric entry. A number between ... is required. Restored last valid value."), its range worded and
     /// written as [`Alert::range`] writes it.
