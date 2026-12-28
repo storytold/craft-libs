@@ -4802,6 +4802,7 @@ dependencies = [
  "quick-xml 0.41.0",
  "resvg 0.48.1",
  "roxmltree 0.21.2",
+ "svgtypes",
  "thiserror 2.0.21",
  "toml",
  "usvg 0.48.1",

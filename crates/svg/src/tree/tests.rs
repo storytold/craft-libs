@@ -737,3 +737,17 @@ fn only_instantiated_markers_spend_expansion_work_at_each_vertex() {
     assert!(check(&format!("<g marker-end='url(#m)'>{line}</g>")).is_err());
     assert!(check(&format!("<polyline points='{points}' marker-mid='url(#m)'/>")).is_err());
 }
+
+#[test]
+fn markers_follow_use_inheritance_and_flat_path_vertices() {
+    let many = "<rect width='1' height='1'/>".repeat(9_000);
+    let marker = format!("<defs><marker id='m'>{many}</marker></defs>");
+    let line = "<line x2='1'/>".repeat(1_000);
+    let check = |body: &str| height(&roxmltree::Document::parse(&svg(&format!("{marker}{body}"))).unwrap(), DEPTH);
+    assert!(check(&format!("<defs><g id='g'>{line}</g></defs><use href='#g' marker-end='url(#m)'/>")).is_err());
+    let moves = "M0 0L1 1".repeat(1_000);
+    assert!(check(&format!("<path d='{moves}' marker-mid='url(#m)'/>")).is_err());
+    let segments = "L1 1".repeat(100_001);
+    assert!(check(&format!("<path d='M0 0{segments}' marker-end='url(#m)'/>")).is_ok());
+    assert!(check(&format!("<g style='marker:url(#m);marker-start:none;marker-end:none'>{line}</g>")).is_ok());
+}

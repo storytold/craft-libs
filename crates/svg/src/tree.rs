@@ -392,67 +392,82 @@ fn own_work(n: XNode) -> u64 {
 
 const WORK_LIMIT: &str = "the SVG's references expand past the limit on path data and elements";
 
-/// A marker is drawn at each matching vertex, not once per reference. Parse only shapes
-/// with markers, and cap temporary geometry independently of the number of copies.
+/// Stream the same simplified segments usvg uses. The start and end apply to the
+/// entire path. Interior moves count as vertices, including between subpaths.
 fn marker_counts(n: XNode) -> (u64, u64) {
-    use crate::prefix_path::{MAX_PATH_ELEMENTS, numbers_bounded, parse_path_data_bounded};
     match n.tag_name().name() {
         "line" => (1, 0),
         "polyline" | "polygon" => {
-            let (coords, cut) = numbers_bounded(n.attribute("points").unwrap_or_default(), 2 * MAX_PATH_ELEMENTS);
-            if cut {
-                return (1, MAX_EXPANDED_WORK);
-            }
-            let points = coords.len() / 2 + usize::from(n.tag_name().name() == "polygon");
-            (1, points.saturating_sub(2) as u64)
+            let points = svgtypes::PointsParser::from(n.attribute("points").unwrap_or_default()).count();
+            let segments = points + usize::from(n.tag_name().name() == "polygon");
+            (1, segments.saturating_sub(2) as u64)
         }
         "path" => {
-            let (path, cut) = parse_path_data_bounded(n.attribute("d").unwrap_or_default(), MAX_PATH_ELEMENTS);
-            if cut {
-                return (MAX_EXPANDED_WORK, MAX_EXPANDED_WORK);
-            }
-            let mut ends = 0u64;
-            let mut mids = 0u64;
-            let mut edges = 0usize;
-            for el in path.elements() {
-                if matches!(el, kurbo::PathEl::MoveTo(_)) {
-                    ends += 1;
-                    edges = 0;
-                } else {
-                    mids += u64::from(edges > 0);
-                    edges += 1;
+            let mut segments = svgtypes::SimplifyingPathParser::from(n.attribute("d").unwrap_or_default()).map_while(Result::ok);
+            let Some(mut previous) = segments.nth(1) else { return (0, 0) };
+            let mut interior = 0;
+            for segment in segments {
+                if !matches!(previous, svgtypes::SimplePathSegment::ClosePath) {
+                    interior += 1;
                 }
+                previous = segment;
             }
-            (ends, mids)
+            (1, interior)
         }
         _ => (0, 0),
     }
 }
 
 type Id = roxmltree::NodeId;
-type RefCounts = Vec<(Id, u64)>;
+// Fill, stroke, marker-start, marker-mid, marker-end. An absent declaration
+// inherits. An explicit none overrides the inherited target or shorthand.
+type Paints = [Option<Id>; 5];
+type Declarations = [Option<Option<Id>>; 6];
+
+fn resolve(mut paints: Paints, declarations: &Declarations) -> Paints {
+    let [fill, stroke, marker, start, mid, end] = *declarations;
+    for (slot, value) in paints.iter_mut().zip([fill, stroke, start.or(marker), mid.or(marker), end.or(marker)]) {
+        if let Some(target) = value {
+            *slot = target;
+        }
+    }
+    paints
+}
+
+#[derive(Default)]
+struct References {
+    /// A use passes its effective paints to the target. Other references use
+    /// the target's own context, including the styles of its original parents.
+    links: Vec<(Id, bool)>,
+    local: Declarations,
+    parent: Paints,
+}
 
 /// Measure only rendered content, with a separate active set for the current reference chain.
 /// A back edge is omitted in that chain alone. Never reuse a total that depended on such a cut.
-fn expanded_work(xml: &roxmltree::Document<'_>, references: &HashMap<Id, RefCounts>) -> Result<(), Error> {
+fn expanded_work(xml: &roxmltree::Document<'_>, references: &HashMap<Id, References>) -> Result<(), Error> {
     enum Visit {
-        Enter(Id, u64),
-        Leave(Id, u64),
+        Enter(Id, u64, Paints),
+        Leave(Id, u64, Paints),
     }
-    let mut memo = HashMap::<Id, u64>::new();
+    let mut memo = HashMap::<(Id, Paints), u64>::new();
+    let mut geometry = HashMap::new();
+    let original = |id: Id| references.get(&id).map_or([None; 5], |r| r.parent);
     let mut active = std::collections::HashSet::new();
-    let mut stack = vec![Visit::Enter(xml.root_element().id(), 1)];
+    let mut stack = vec![Visit::Enter(xml.root_element().id(), 1, [None; 5])];
     let mut sums = vec![(0u64, true)];
     while let Some(visit) = stack.pop() {
         let (cost, complete) = match visit {
-            Visit::Enter(id, copies) => {
-                if let Some(&cost) = memo.get(&id) {
+            Visit::Enter(id, copies, parent) => {
+                let refs = references.get(&id);
+                let paints = refs.map_or(parent, |r| resolve(parent, &r.local));
+                if let Some(&cost) = memo.get(&(id, paints)) {
                     (cost.saturating_mul(copies), true)
                 } else if !active.insert(id) {
                     (0, false)
                 } else {
                     let Some(n) = xml.get_node(id) else { continue };
-                    stack.push(Visit::Leave(id, copies));
+                    stack.push(Visit::Leave(id, copies, paints));
                     sums.push((own_work(n), true));
                     stack.extend(
                         n.children()
@@ -460,19 +475,37 @@ fn expanded_work(xml: &roxmltree::Document<'_>, references: &HashMap<Id, RefCoun
                                 c.is_element()
                                     && !matches!(c.tag_name().name(), "defs" | "marker" | "symbol" | "clipPath" | "mask" | "pattern" | "filter")
                             })
-                            .map(|c| Visit::Enter(c.id(), 1)),
+                            .map(|c| Visit::Enter(c.id(), 1, paints)),
                     );
-                    if let Some(refs) = references.get(&id) {
-                        stack.extend(refs.iter().map(|&(target, count)| Visit::Enter(target, count)));
+                    if let Some(refs) = refs {
+                        stack.extend(
+                            refs.links.iter().map(|&(target, inherit)| Visit::Enter(target, 1, if inherit { paints } else { original(target) })),
+                        );
+                    }
+                    let [fill, stroke, start, mid, end] = paints;
+                    for target in [fill, stroke].into_iter().flatten() {
+                        stack.push(Visit::Enter(target, 1, original(target)));
+                    }
+                    if start.is_some() || mid.is_some() || end.is_some() {
+                        let (ends, mids) = *geometry.entry(id).or_insert_with(|| marker_counts(n));
+                        for (target, count) in [(start, ends), (mid, mids), (end, ends)] {
+                            if let Some(target) = target
+                                && count != 0
+                            {
+                                stack.push(Visit::Enter(target, count, original(target)));
+                            }
+                        }
                     }
                     continue;
                 }
             }
-            Visit::Leave(id, copies) => {
+            Visit::Leave(id, copies, paints) => {
                 active.remove(&id);
                 let Some((total, complete)) = sums.pop() else { continue };
-                if complete {
-                    memo.insert(id, total);
+                // A use can supply a different style for every visit to a shared
+                // subtree. Limit cache space independently of rendered work.
+                if complete && memo.len() < 262_144 {
+                    memo.insert((id, paints), total);
                 }
                 (total.saturating_mul(copies), complete)
             }
@@ -536,19 +569,19 @@ pub fn height(xml: &roxmltree::Document<'_>, most: usize) -> Result<Option<usize
     let mut checks = 0usize;
     // Keep depth and work separate: depth includes uninstantiated definitions. Work follows
     // inherited paints and markers to each consumer, retaining only target ids rather than style text.
-    let mut inherited = HashMap::<Id, [Option<Id>; 6]>::new();
-    let mut costs = HashMap::<Id, RefCounts>::new();
+    let mut inherited = HashMap::<Id, Paints>::new();
+    let mut costs = HashMap::<Id, References>::new();
     let mut references = HashMap::new();
     for n in elements() {
         let mut refs = Vec::new();
-        let mut uses = Vec::new();
-        let mut effective = n.parent().and_then(|p| inherited.get(&p.id())).copied().unwrap_or_default();
+        let parent = n.parent().and_then(|p| inherited.get(&p.id())).copied().unwrap_or_default();
+        let mut uses = References { parent, ..References::default() };
         for a in n.attributes().filter(|a| a.name() == "href") {
             if let Some(t) = a.value().trim().strip_prefix('#').and_then(|id| ids.get(id))
                 && !refs.contains(&(t.id(), false))
             {
                 refs.push((t.id(), false));
-                uses.push((t.id(), 1));
+                uses.links.push((t.id(), n.tag_name().name() == "use"));
             }
         }
         for (name, value) in computed_style(n, &nothing, &rules, &MARKERS, &mut checks) {
@@ -556,37 +589,26 @@ pub fn height(xml: &roxmltree::Document<'_>, most: usize) -> Result<Option<usize
             if let Some(index) = slot
                 && value.trim() != "inherit"
             {
-                effective[index] = urls(&value).find_map(|id| ids.get(id)).map(|n| n.id());
+                uses.local[index] = Some(urls(&value).find_map(|id| ids.get(id)).map(|n| n.id()));
             }
             for target in urls(&value).filter_map(|id| ids.get(id)) {
                 refs.push((target.id(), slot.is_some()));
                 if slot.is_none() {
-                    uses.push((target.id(), 1));
+                    uses.links.push((target.id(), false));
                 }
             }
         }
         if checks > MAX_CSS_SELECTOR_CHECKS {
             return Err(Error::Stylesheet("the style sheet is too large for this many elements".into()));
         }
+        let effective = resolve(parent, &uses.local);
         if effective.iter().any(Option::is_some) {
             inherited.insert(n.id(), effective);
-            let [fill, stroke, marker, start, mid, end] = effective;
-            uses.extend([fill, stroke].into_iter().flatten().map(|id| (id, 1)));
-            if marker.is_some() || start.is_some() || mid.is_some() || end.is_some() {
-                let (ends, mids) = marker_counts(n);
-                for (target, count) in [(start.or(marker), ends), (mid.or(marker), mids), (end.or(marker), ends)] {
-                    if let Some(target) = target
-                        && count != 0
-                    {
-                        uses.push((target, count));
-                    }
-                }
-            }
         }
         if !refs.is_empty() {
             references.insert(n.id(), refs);
         }
-        if !uses.is_empty() {
+        if !uses.links.is_empty() || uses.local.iter().any(Option::is_some) || parent.iter().any(Option::is_some) {
             costs.insert(n.id(), uses);
         }
     }
