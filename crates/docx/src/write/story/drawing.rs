@@ -31,11 +31,23 @@ impl Writer<'_> {
         Some(rels.add(rt::HYPERLINK, url, true))
     }
 
-    /// A picture's `pic:pic` (the image in `media/{file}`), at `off` in its group (or 0, 0).
+    /// The file name of a picture: in `media/`, or of the file outside it links to. `None` when
+    /// there is nothing to write.
+    pub(super) fn picture_file(&self, media: &str) -> Option<String> {
+        crate::linked::target(media).map(crate::linked::file_name).or_else(|| self.media_files.get(media).cloned())
+    }
+
+    /// A picture's `pic:pic` (the image in `media/{file}`, or the one it links to), at `off` in
+    /// its group (or 0, 0).
     pub(super) fn pic(&mut self, w: &mut W, o: &InlineObject, file: &str, member: MemberInfo<'_>, rels: &mut PartRels) {
         let InlineObject::Image { media, w: iw, h: ih, alt, crop, float, fx, .. } = o else { return };
-        let rid = rels.add(rt::IMAGE, &format!("media/{file}"), false);
-        self.used_media.insert(media.clone());
+        let (source, rid) = match crate::linked::target(media) {
+            Some(target) => ("r:link", rels.add(rt::IMAGE, target, true)),
+            None => {
+                self.used_media.insert(media.clone());
+                ("r:embed", rels.add(rt::IMAGE, &format!("media/{file}"), false))
+            }
+        };
         w.open("pic:pic", &[]);
         w.open("pic:nvPicPr", &[]);
         nv_props(w, "pic:cNvPr", (member.id.unwrap_or("0"), file), alt, &float.alt, float.hidden, member.link);
@@ -48,9 +60,9 @@ impl Writer<'_> {
         // §20.1.8.13 CT_Blip: an unbounded choice of effects, in any order).
         let fx = fx.clamped();
         if !fx.changes_pixels() && fx.transparency == 0 {
-            w.empty("a:blip", &[("r:embed", &rid)]);
+            w.empty("a:blip", &[(source, &rid)]);
         } else {
-            w.open("a:blip", &[("r:embed", &rid)]);
+            w.open("a:blip", &[(source, &rid)]);
             if fx.transparency != 0 {
                 w.empty("a:alphaModFix", &[("amt", &n(i64::from(100_000 - fx.transparency)))]);
             }

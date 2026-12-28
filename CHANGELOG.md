@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-docx: a picture that links to a file outside the document is kept
+
+- Opening a document left out every picture stored outside it (`r:link`, an external `r:embed` target or VML `r:href`), so
+  saving it deleted them. They now keep their place and are saved with their link. The link is still never followed, and
+  the pictures are still listed in `Document::missing_pictures`.
+
 ### craft-ui-patterns: Save for Web puts its settings below the previews in a small window
 
 - In a narrow window the settings column left the preview panes a strip too small to use, and the panes began below the

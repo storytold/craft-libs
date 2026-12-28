@@ -68,7 +68,7 @@ fn pictures(d: &Document) -> usize {
 }
 
 #[test]
-fn external_missing_and_link_only_pictures_are_recorded_and_still_dropped() {
+fn external_missing_and_link_only_pictures_are_recorded() {
     let body = [blip(r#"r:embed="rIdExt""#), blip(r#"r:embed="rIdGone""#), blip(r#"r:link="rIdLink""#), blip(r#"r:embed="rIdNone""#)].concat();
     let rels = [
         image_rel("rIdExt", "http://127.0.0.1:9/never-fetched.png", true),
@@ -77,7 +77,8 @@ fn external_missing_and_link_only_pictures_are_recorded_and_still_dropped() {
     ]
     .concat();
     let d = craft_docx::read(&package(&body, &rels, None, &[])).unwrap();
-    assert_eq!(pictures(&d), 0, "nothing is drawn for them, as before");
+    assert_eq!(pictures(&d), 2, "the two outside the file keep their place");
+    assert!(d.media.is_empty(), "nothing is fetched");
     assert_eq!(
         missing(&d),
         [
@@ -160,4 +161,29 @@ fn the_notes_of_a_part_share_one_copy_of_its_name() {
     assert!(names.len() >= 3, "{names:?}");
     assert!(names.iter().all(|n| &***n == "word/footnotes.xml"));
     assert!(names.windows(2).all(|w| std::sync::Arc::ptr_eq(w[0], w[1])), "each note holds its own copy of the part name");
+}
+
+/// A picture outside the file used to be left out at open, so the next save lost it.
+#[test]
+fn pictures_outside_the_file_are_saved_with_their_link() {
+    let vml = r#"<w:r><w:pict><v:shape id="s" style="width:50pt;height:50pt"><v:imagedata r:href="rIdHref"/></v:shape></w:pict></w:r>"#;
+    let body = [blip(r#"r:link="rIdLink""#).as_str(), &blip(r#"r:embed="rIdExt""#), vml].concat();
+    let links = ["file:///C:/pics/a%20b.png", "https://example.invalid/b.png?x=1&amp;y=2", "https://example.invalid/c.png"];
+    let rels = [image_rel("rIdLink", links[0], true), image_rel("rIdExt", links[1], true), image_rel("rIdHref", links[2], true)].concat();
+    let mut d = craft_docx::read(&package(&body, &rels, None, &[])).unwrap();
+    for _ in 0..2 {
+        assert_eq!(pictures(&d), 3);
+        assert!(d.media.is_empty(), "nothing is fetched");
+        let saved = craft_docx::write(&d).unwrap();
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&saved)).unwrap();
+        let mut part = |name: &str| std::io::read_to_string(zip.by_name(name).unwrap()).unwrap();
+        let (xml, rels) = (part("word/document.xml"), part("word/_rels/document.xml.rels"));
+        assert_eq!(xml.matches("r:link=").count(), 3, "{xml}");
+        assert!(!xml.contains("r:embed="), "{xml}");
+        for link in links {
+            let rel = rels.split('<').find(|r| r.contains(&format!("Target=\"{link}\""))).unwrap_or_else(|| panic!("{link}: {rels}"));
+            assert!(rel.contains(r#"TargetMode="External""#), "{rel}");
+        }
+        d = craft_docx::read(&saved).unwrap();
+    }
 }
