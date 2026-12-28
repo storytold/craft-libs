@@ -384,12 +384,12 @@ pub(super) fn remove_stage(path: &Path) -> io::Result<()> {
 }
 
 /// Deletes the folders in the folder of temporary folders at `path` that `old` is true for, and
-/// nothing when a link is in its place.
-pub(super) fn sweep_stages(path: &Path, old: impl Fn(&Metadata) -> bool) {
+/// nothing when a link is in its place. `old` gets that folder, the name in it and what is there.
+pub(super) fn sweep_stages(path: &Path, old: impl Fn(&Dir, &Path, &Metadata) -> bool) {
     let Ok(staging) = open_folder(path, STAGE_NAMES - 1) else { return };
     for name in staging.names().unwrap_or_default() {
         let name = Path::new(&name);
-        if staging.find(name).is_ok_and(|there| old(&there)) {
+        if staging.find(name).is_ok_and(|there| old(&staging, name, &there)) {
             let _ = staging.remove_dir_all(name);
         }
     }

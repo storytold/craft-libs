@@ -927,6 +927,11 @@ impl FontStore {
     fn share(&self, source: &str, name: &str, only_listed: bool, cancel: Option<&Cancel>) -> Result<Vec<PathBuf>, Error> {
         let folder = self.os_fonts.as_ref().map_err(|reason| Error::Unsupported(reason.clone()));
         let ready = folder.and_then(|folder| {
+            // `system_conflicts` looks at the scanned fonts with the store locked. The first scan runs the
+            // app's callbacks, which may lock the store themselves, so it comes before that.
+            if self.catalog.as_ref().is_some_and(|catalog| !catalog.is_ready()) {
+                self.rescan();
+            }
             // Without a store folder there is no family to share, and none is made.
             let lock = self.lock_existing(cancel)?.ok_or_else(|| Error::NotInstalled(name.to_string()))?;
             Ok((folder, lock))
