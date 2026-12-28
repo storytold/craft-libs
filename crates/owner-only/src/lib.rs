@@ -254,13 +254,20 @@ pub fn restrict_to_owner(path: &std::path::Path, me: &str) -> std::io::Result<()
 /// [`std::io::ErrorKind::InvalidInput`].
 #[cfg(windows)]
 pub fn restrict_to_owner_where_kept(path: &std::path::Path) -> std::io::Result<()> {
-    restrict_where_kept(path, &current_user_sid()?, keeps_lists)
+    let me = current_user_sid()?;
+    restrict_where_kept(path, &me, &me, keeps_lists)
 }
 
-/// [`restrict_to_owner_where_kept`] for the user with SID `me`, with `keeps_lists` to say whether the volume keeps
-/// access lists.
+/// [`restrict_to_owner_where_kept`] that gives `path` to the user with SID `owner` and checks that it is private to the
+/// one with SID `me`, with `keeps_lists` to say whether the volume keeps access lists. The two differ only in tests, for
+/// a check that fails.
 #[cfg(windows)]
-fn restrict_where_kept(path: &std::path::Path, me: &str, keeps_lists: impl FnOnce(&std::fs::File) -> std::io::Result<bool>) -> std::io::Result<()> {
+fn restrict_where_kept(
+    path: &std::path::Path,
+    owner: &str,
+    me: &str,
+    keeps_lists: impl FnOnce(&std::fs::File) -> std::io::Result<bool>,
+) -> std::io::Result<()> {
     use std::os::windows::fs::OpenOptionsExt as _;
     /// `FILE_READ_DATA`, without which the share mode has no effect.
     const READ_DATA: u32 = 0x1;
@@ -283,7 +290,7 @@ fn restrict_where_kept(path: &std::path::Path, me: &str, keeps_lists: impl FnOnc
     if private().is_ok() {
         return Ok(());
     }
-    let own = owner_descriptor(me, is_dir)?;
+    let own = owner_descriptor(owner, is_dir)?;
     let restricted = security::set_access_list(path, &own).and_then(|()| security::set_owner(path, &own)).and_then(|()| private());
     private_or_unkept(restricted, || keeps_lists(&entry))
 }
@@ -750,39 +757,43 @@ mod tests {
         std::fs::write(&file, b"work").unwrap();
         assert!(sddl_of(&folder).unwrap().contains(";S-1-5-32-545)") && sddl_of(&file).unwrap().contains(";S-1-5-32-545)"));
 
-        // `ME` is not the user, so the check fails, as it does on FAT32 and exFAT.
+        // The files go to the user and `ME` is not the user, so the check fails, as it does on FAT32 and exFAT. They can't go
+        // to `ME`: a process with `SeRestorePrivilege` on, as an administrator's can have, may give a file to any account.
         for name in ["kept", "silent"] {
             let other = dir.path().join(name);
             std::fs::write(&other, b"work").unwrap();
             let probe = |_: &std::fs::File| if name == "kept" { Ok(true) } else { Err(std::io::Error::other("no answer")) };
-            let err = restrict_where_kept(&other, ME, probe).unwrap_err();
-            assert!(!err.to_string().contains("no answer"), "{err}");
+            let restricted = restrict_where_kept(&other, &me, ME, probe);
+            let sddl = sddl_of(&other).unwrap();
+            assert!(restricted.as_ref().is_err_and(|e| e.to_string().contains("owned by another account")), "{name}: {restricted:?}, {sddl}");
         }
         let unkept = dir.path().join("unkept");
         std::fs::write(&unkept, b"work").unwrap();
         let probed = std::cell::Cell::new(false);
-        restrict_where_kept(&unkept, ME, |_| {
+        restrict_where_kept(&unkept, &me, ME, |_| {
             probed.set(true);
             Ok(false)
         })
         .unwrap();
-        assert!(probed.get());
+        assert!(probed.get(), "the check of {} did not fail", sddl_of(&unkept).unwrap());
         assert_eq!(std::fs::symlink_metadata(&unkept).unwrap().len(), 4);
 
         restrict_to_owner_where_kept(&folder).unwrap();
-        assert!(!sddl_of(&file).unwrap().contains(";S-1-5-32-545)"));
-        assert_eq!(foreign_folder_access(&sddl_of(&folder).unwrap(), &me), None);
+        let (sddl, file_sddl) = (sddl_of(&folder).unwrap(), sddl_of(&file).unwrap());
+        assert!(!file_sddl.contains(";S-1-5-32-545)"), "{file_sddl}");
+        assert_eq!(foreign_folder_access(&sddl, &me), None, "{sddl}");
         let granted = std::process::Command::new("icacls").arg(&file).args(["/grant", "*S-1-5-32-545:R"]).output().unwrap();
         assert!(granted.status.success(), "{}", String::from_utf8_lossy(&granted.stderr));
         let before = sddl_of(&file).unwrap();
-        assert!(before.contains(";S-1-5-32-545)"));
+        assert!(before.contains(";S-1-5-32-545)"), "{before}");
         let exclusive = std::fs::OpenOptions::new().read(true).share_mode(0).open(&file).unwrap();
         assert!(restrict_to_owner_where_kept(&file).is_err());
         drop(exclusive);
         assert_eq!(sddl_of(&file).unwrap(), before);
         restrict_to_owner_where_kept(&file).unwrap();
-        assert_eq!(foreign_access(&sddl_of(&file).unwrap(), &me), None);
-        restrict_where_kept(&file, &me, |_| panic!("a private file does not need a volume probe")).unwrap();
+        let sddl = sddl_of(&file).unwrap();
+        assert_eq!(foreign_access(&sddl, &me), None, "{sddl}");
+        restrict_where_kept(&file, &me, &me, |_| panic!("a private file does not need a volume probe")).unwrap();
         assert_eq!(std::fs::read(&file).unwrap(), b"work");
         let later = folder.join("later.pcraft");
         std::fs::write(&later, b"more").unwrap();
