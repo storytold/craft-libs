@@ -22,6 +22,7 @@
 //! `remove_access_list_of` and `remove_access_list_opened_at` do that for an open file, and `remove_access_list_if_private`
 //! for an open file whose mode lets only its owner use it. `remove_access_list_that_allows` leaves a list whose entries only
 //! refuse.
+//! `restrict_to_owner_where_kept` also takes the group's and others' mode bits of an existing file or folder away.
 //! `open_new_file_without_list` creates a file with mode 0600 and no list, `replace_if_listed` replaces a new, empty file
 //! that got one, and `create_private_dir_where_kept` and `create_private_dir_all_where_kept` create folders with mode 0700
 //! and no list. On FAT32 and exFAT these succeed, and the volume keeps no permissions for the file or folder.
@@ -42,6 +43,7 @@ mod macos;
 pub use macos::{
     create_private_dir_all_where_kept, create_private_dir_where_kept, has_access_list, open_new_file_without_list, remove_access_list,
     remove_access_list_if_private, remove_access_list_of, remove_access_list_opened_at, remove_access_list_that_allows, replace_if_listed,
+    restrict_to_owner_where_kept,
 };
 
 /// Why the file whose security descriptor is `sddl` (`O:` owner and `D:` access list, in SDDL or
@@ -268,7 +270,8 @@ pub fn restrict_to_owner(path: &std::path::Path, me: &str) -> std::io::Result<()
 /// One that is private already is not changed. A folder gets the list that [`create_private_dir`] gives a new one, which
 /// files created in it inherit; Windows also takes the entries that files in it inherited from the old list away. A
 /// file with an entry of its own keeps that entry until it is restricted itself. A link is an error of kind
-/// [`std::io::ErrorKind::InvalidInput`].
+/// [`std::io::ErrorKind::InvalidInput`]. The user must be able to read the file or list the folder: where an entry
+/// refuses that, the call fails and nothing is changed.
 #[cfg(windows)]
 pub fn restrict_to_owner_where_kept(path: &std::path::Path) -> std::io::Result<()> {
     let me = current_user_sid()?;

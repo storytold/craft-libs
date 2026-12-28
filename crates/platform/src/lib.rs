@@ -54,7 +54,7 @@ mod open_tests;
 ///
 /// macOS provides `create_private_dir_where_kept`, `create_private_dir_all_where_kept`, `has_access_list`,
 /// `remove_access_list`, `remove_access_list_if_private`, `remove_access_list_of`, `remove_access_list_opened_at`,
-/// `remove_access_list_that_allows`, `open_new_file_without_list` and `replace_if_listed`.
+/// `remove_access_list_that_allows`, `restrict_to_owner_where_kept`, `open_new_file_without_list` and `replace_if_listed`.
 pub use craft_owner_only as owner_only;
 pub mod pacer;
 #[cfg(test)]

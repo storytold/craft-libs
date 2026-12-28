@@ -632,7 +632,8 @@ fn check_token(token_file: &Path, expected: &str) -> Result<(), String> {
 /// older app wrote with its folder's access list on Windows, open to Administrators, or a damaged
 /// token) is replaced with a new token, once: the token is only this link's secret, and a client
 /// reads the new one from the file. Kept, its refusal would keep agents out until someone deleted
-/// the file. Anything else in the way (a folder, a link) is reported, not removed.
+/// the file. Anything else in the way (a folder, a link) is reported, not removed. When the file was
+/// missing and could not be made, one that is there now is another process's: it is read once and never removed.
 fn fresh_token(token_file: &Path) -> Result<String, LinkProblem> {
     fresh_token_with(token_file, || security::server_token_classified(token_file))
 }
@@ -646,11 +647,13 @@ fn token_problem(error: security::TokenFileError) -> LinkProblem {
 }
 
 fn fresh_token_with(token_file: &Path, mut read: impl FnMut() -> Result<String, security::TokenFileError>) -> Result<String, LinkProblem> {
-    let mut read = || read().map_err(token_problem);
-    let problem = match read() {
+    let error = match read() {
         Ok(token) => return Ok(token),
-        Err(problem) => problem,
+        Err(error) => error,
     };
+    let creating = error.creating;
+    let problem = token_problem(error);
+    let mut read = || read().map_err(token_problem);
     // A slow check says nothing about whether the token is usable. Do not replace it or run
     // another potentially blocking check immediately; the link schedules a later retry.
     if matches!(problem, LinkProblem::TokenFileTimeout(_)) {
@@ -658,6 +661,9 @@ fn fresh_token_with(token_file: &Path, mut read: impl FnMut() -> Result<String, 
     }
     if !std::fs::symlink_metadata(token_file).is_ok_and(|meta| meta.is_file()) {
         return Err(problem);
+    }
+    if creating {
+        return read();
     }
     log::warn!("{problem}; writing a new token file");
     std::fs::remove_file(token_file).map_err(|e| LinkProblem::TokenFile(format!("{}: {e}", token_file.display())))?;
@@ -672,7 +678,7 @@ pub(crate) mod tests {
     use crate::agents::TOKEN_FILE;
 
     fn token_error(kind: std::io::ErrorKind) -> security::TokenFileError {
-        security::TokenFileError { error: security::AutomationError::Io("token check failed".into()), kind: Some(kind) }
+        security::TokenFileError { error: security::AutomationError::Io("token check failed".into()), kind: Some(kind), creating: false }
     }
 
     #[trial]
@@ -708,6 +714,25 @@ pub(crate) mod tests {
         });
         assert_eq!(calls.get(), 1, "a slow owner-only check waits for the scheduled retry");
         assert!(matches!(result, Err(LinkProblem::TokenFileTimeout(_))));
+        assert_eq!(std::fs::read(&path).expect("the token was not removed"), b"first\n");
+    }
+
+    /// The file at the path is the one another process made while this create failed.
+    #[trial]
+    fn a_failed_create_does_not_remove_another_processs_token_file() {
+        let (_dir, path) = token_file();
+        let failed = || security::TokenFileError { creating: true, ..token_error(std::io::ErrorKind::PermissionDenied) };
+        let mut answers = vec![Ok("first".to_owned()), Err(failed())];
+        let result = fresh_token_with(&path, || answers.pop().expect("two reads"));
+        assert!(matches!(result.as_deref(), Ok("first")), "the token of the other process is used");
+        assert_eq!(std::fs::read(&path).expect("the token was not removed"), b"first\n");
+        let mut calls = 0;
+        let result = fresh_token_with(&path, || {
+            calls += 1;
+            Err(failed())
+        });
+        assert!(matches!(result, Err(LinkProblem::TokenFile(_))));
+        assert_eq!(calls, 2);
         assert_eq!(std::fs::read(&path).expect("the token was not removed"), b"first\n");
     }
 

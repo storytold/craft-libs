@@ -337,8 +337,8 @@ const MAX_RECORD_BYTES: u64 = 4 * 1024 * 1024;
 const TAKE_TRIES: u32 = 20;
 const TAKE_PAUSE: Duration = Duration::from_millis(10);
 
-/// How often [`settle`] opens a lock file, and `without_access_list` a record, that is replaced meanwhile. The next scan
-/// does the rest.
+/// How often [`settle`] opens a lock file, and `without_access_list` a record again, that is replaced meanwhile. The
+/// next scan does the rest.
 const SETTLE_TRIES: u32 = 3;
 
 fn lock_options() -> OpenOptions {
@@ -545,10 +545,20 @@ fn read_live(json_path: &Path) -> Result<Option<InstanceRecord>, LinkError> {
 /// its owner use it. When the file was replaced or removed since, what is at the path now is read and used instead, a
 /// limited number of times. A list that can't be removed stays: an error would hide the other instances from the scan.
 #[cfg(target_os = "macos")]
-fn without_access_list(json_path: &Path, mut found: Option<(File, InstanceRecord)>) -> Result<Option<(File, InstanceRecord)>, LinkError> {
-    for _ in 0..SETTLE_TRIES {
+fn without_access_list(json_path: &Path, found: Option<(File, InstanceRecord)>) -> Result<Option<(File, InstanceRecord)>, LinkError> {
+    without_access_list_with(json_path, found, |file| craft_owner_only::remove_access_list_if_private(json_path, file))
+}
+
+/// [`without_access_list`] with `remove` for each record it opens, the last one included.
+#[cfg(target_os = "macos")]
+fn without_access_list_with(
+    json_path: &Path,
+    mut found: Option<(File, InstanceRecord)>,
+    mut remove: impl FnMut(&File) -> std::io::Result<()>,
+) -> Result<Option<(File, InstanceRecord)>, LinkError> {
+    for opens_left in (0..=SETTLE_TRIES).rev() {
         let Some((file, _)) = &found else { return Ok(None) };
-        if craft_owner_only::remove_access_list_if_private(json_path, file).is_ok() || craft_atomic::is_named_by(json_path, file) {
+        if remove(file).is_ok() || opens_left == 0 || craft_atomic::is_named_by(json_path, file) {
             break;
         }
         found = open_record(json_path)?;
@@ -862,6 +872,21 @@ mod tests {
         let old = open_record(&json).unwrap();
         std::fs::remove_file(&json).unwrap();
         assert!(without_access_list(&json, old).unwrap().is_none());
+
+        // A record that is replaced at every try: the one that is returned had its try too.
+        let replace = || write_atomic(dir.path(), "filmcraft-5154", &serde_json::to_vec(&newer).unwrap()).unwrap();
+        let file_number = |file: &File| std::os::unix::fs::MetadataExt::ino(&file.metadata().unwrap());
+        replace();
+        let mut tried = Vec::new();
+        let (last, _) = without_access_list_with(&json, open_record(&json).unwrap(), |file| {
+            tried.push(file_number(file));
+            replace();
+            Err(ErrorKind::PermissionDenied.into())
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(tried.len(), SETTLE_TRIES as usize + 1);
+        assert_eq!(tried.last(), Some(&file_number(&last)));
 
         let invalid = InstanceRecord { v: 0, ..newer };
         for bytes in [b"{".to_vec(), serde_json::to_vec(&invalid).unwrap()] {

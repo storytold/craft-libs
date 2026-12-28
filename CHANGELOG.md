@@ -65,9 +65,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - New `craft_atomic::rename_new` and `rename_new_custom` rename a file and fail when the new name exists, also on a
   volume without hard links. exFAT and FAT32 on macOS have no single call for that: an empty file is created at the new
   name and checked right before the rename over it.
-- New in `craft_owner_only` on macOS: `has_access_list`, `remove_access_list`, `open_new_file_without_list`,
-  `replace_if_listed`, `create_private_dir_where_kept` and `create_private_dir_all_where_kept`. The crate depends on
-  `exacl` there.
+- `adopt_legacy_recovery` keeps the recovery copy it chose when another program makes a file or folder of the same name
+  during the move. That file or folder stays, within the limits of `craft_atomic::rename_new`. No files move through a
+  symbolic link that was set aside.
+- `adopt_legacy_recovery` leaves a recovery copy that an unfinished move set aside in the earlier folder when it can't
+  be put back yet, and moves the other copies one by one. Before, the whole folder could move with that copy in it, and
+  it was not offered again.
+- New in `craft_owner_only` on macOS: `has_access_list`, `remove_access_list`, `restrict_to_owner_where_kept`,
+  `open_new_file_without_list`, `replace_if_listed`, `create_private_dir_where_kept` and
+  `create_private_dir_all_where_kept`. The crate depends on `exacl` there.
 - New `craft_atomic::AtomicFs::rename_exclusive`, with a default that reports `Unsupported`.
 
 ### craft-platform, craft-atomic, craft-owner-only: recovery copies from an earlier folder become private
@@ -99,6 +105,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - On Windows, `WriteOptions::copy_when_refused` does not copy `Private` content into a file that exists: when its folder
   refuses the staging file or the rename, the save fails and the file stays as it was.
 - New `craft_win32::security::create_shared_file_with_attributes` and `volume_keeps_access_lists`.
+
+### craft-ui-patterns: Save for Web puts its settings below the previews in a small window
+
+- In a narrow window the settings column left the preview panes a strip too small to use, and the panes began below the
+  dialog's buttons. When the dialog's body is narrower than 3.75 medium fields (by default 720 points, 900 in the
+  comfortable density), the settings now go below the panes and the body scrolls as one. In a wider dialog they stay
+  beside the panes.
+
+### craft-ui-contract: page keys pass through a scrolling body whose content fits
+
+- Page Up, Page Down, Home and End that a control does not use now reach the scrolling body around an inner one whose
+  content fits its room. An inner body with content to scroll keeps the keys, also at its ends, and a layer's body never
+  passes them on. A body that scrolls vertically counts its height, and one that scrolls only horizontally its width.
 
 ### craft-psd: an app sets the decoded-byte, pixel and pattern limits
 
@@ -325,6 +344,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `InstallPrompt` (`ui` feature) asks before a plug-in is installed. Its OK waits half a second, and an automation client
   cannot press it. The texts of the plug-in's manifest show their hidden characters.
 - The `craft` facade has it as `craft::plugin_ui` with the feature `plugin-ui`.
+
+### craft-color-ui: the Color panel's default button shows the default fill over the default stroke
+
+- In the `FillStroke` layout of `ColorPanel`, the glyph of the default button is a white square over a black one. It was
+  black over white.
+- `ColorPanel::default_colors` sets the two colors, the fill first. `None` draws a No Color mark.
 
 ### craft-ui: a `Select` can say what its pick is for
 
