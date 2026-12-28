@@ -122,3 +122,125 @@ fn jpeg_xl_rejects_one_pixel_images_without_panicking() {
     let image = Image::from_u8(1, 1, ChannelLayout::Rgb, vec![42, 100, 255]).unwrap();
     assert!(matches!(encode(&image, Format::Jxl, &EncodeOptions::default()), Err(CodecError::Encode { format: Format::Jxl, .. })));
 }
+
+#[cfg(feature = "jxl-encode")]
+#[test]
+fn jpeg_xl_options_keep_defaults_and_refuse_invalid_requests() {
+    use craft_image_codecs::{JxlOptions, encode_jxl};
+    let img = Image::from_u8(3, 3, ChannelLayout::Rgb, vec![90; 27]).unwrap();
+    let opts = EncodeOptions::default();
+    let mut settings = JxlOptions::default();
+    let write = |settings: &JxlOptions| encode_jxl(&img, &opts, settings);
+    assert_eq!(write(&settings).unwrap(), encode(&img, Format::Jxl, &opts).unwrap());
+    for quality in [0, 101] {
+        settings.quality = quality;
+        assert!(matches!(write(&settings), Err(CodecError::Unsupported { .. })));
+    }
+    settings.quality = 90;
+    settings.cancelled = Some(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)));
+    assert!(matches!(write(&settings), Err(CodecError::Encode { .. })));
+    settings.cancelled = None;
+    settings.limits.max_pixels = 8;
+    assert!(matches!(write(&settings), Err(CodecError::LimitExceeded(_))));
+    #[cfg(any(not(feature = "jxl-encode-options"), target_arch = "wasm32"))]
+    for i in 0..3 {
+        settings = JxlOptions::default();
+        match i {
+            0 => settings.lossless = false,
+            1 => settings.progressive = true,
+            _ => settings.effort = Some(craft_image_codecs::JxlEffort::Fast),
+        }
+        assert!(
+            matches!(write(&settings), Err(CodecError::Unsupported{reason,..}) if reason.contains("jxl-encode-options") || reason.contains("wasm32"))
+        );
+    }
+}
+
+#[cfg(all(feature = "jxl-encode-options", not(target_arch = "wasm32")))]
+mod native {
+    use super::*;
+    use craft_image_codecs::{JxlEffort, JxlOptions, encode_jxl, exif_orientation, exif_resolution};
+
+    #[expect(clippy::disallowed_methods, reason = "independent decoder reads only our small in-memory encodes")]
+    fn read(bytes: &[u8]) -> jxl_oxide::JxlImage {
+        jxl_oxide::JxlImage::builder().read(bytes).unwrap()
+    }
+
+    // Generated samples and hand-built little-endian IFD0 with orientation 6.
+    #[test]
+    fn tiny_images_keep_samples_alpha_and_upright_metadata() {
+        let mut settings = JxlOptions::default();
+        settings.effort = Some(JxlEffort::Fast);
+        let profile = craft_cms::Builtin::DisplayP3.profile().to_bytes();
+        for (w, h) in [(1, 1), (2, 3), (7, 5)] {
+            for layout in [ChannelLayout::Gray, ChannelLayout::GrayA, ChannelLayout::Rgb, ChannelLayout::Rgba] {
+                for depth in [SampleType::U8, SampleType::U16] {
+                    let samples: Vec<_> = (0..w * h).flat_map(|i| [52000u16, 28000, 12000, [0, 17321, 65535][i as usize % 3]]).collect();
+                    let mut img = Image::from_u16(w, h, ChannelLayout::Rgba, &samples).unwrap().convert(layout, depth);
+                    if layout.is_rgb() {
+                        img.icc = Some(profile.as_ref().clone());
+                    }
+                    img.meta.dpi = Some((150., 300.));
+                    img.meta.exif = Some(b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0".to_vec());
+                    img.meta.xmp = Some("<x>test</x>".into());
+                    for lossless in [true, false] {
+                        settings.lossless = lossless;
+                        settings.progressive = w == 7;
+                        let bytes = encode_jxl(&img, &EncodeOptions::default(), &settings).unwrap();
+                        let decoder = read(&bytes);
+                        assert_eq!((decoder.width(), decoder.height()), (w, h));
+                        let exif = decoder.aux_boxes().first_exif().unwrap().unwrap();
+                        assert_eq!(exif_orientation(exif.payload()), 1);
+                        assert_eq!(exif_resolution(exif.payload()), img.meta.dpi);
+                        assert_eq!(decoder.aux_boxes().first_xml().unwrap(), b"<x>test</x>");
+                        let render = decoder.render_frame(0).unwrap();
+                        let mut stream = render.stream();
+                        let n = if layout.has_alpha() { 4 } else { 3 };
+                        let mut out = vec![0u16; (w * h) as usize * n];
+                        assert_eq!(stream.write_to_buffer(&mut out), out.len());
+                        if lossless {
+                            assert_eq!(decoder.original_icc(), img.icc.as_deref());
+                            assert_eq!(
+                                out,
+                                img.convert(if n == 4 { ChannelLayout::Rgba } else { ChannelLayout::Rgb }, SampleType::U16).to_u16_samples().unwrap()
+                            );
+                        } else {
+                            for (p, src) in out.chunks_exact(n).zip(img.to_rgba16().as_chunks::<4>().0) {
+                                if n == 4 {
+                                    assert_eq!(p[3], src[3], "{w} {layout:?} {depth:?}");
+                                }
+                                if layout.is_rgb() {
+                                    // This P3 orange becomes redder and less blue in sRGB.
+                                    assert!(p[0] > src[0] && p[2] < src[2] && p[0] > p[1] && p[1] > p[2], "{p:?} vs {src:?}");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn higher_quality_reduces_colour_error_and_keeps_alpha() {
+        let data: Vec<_> = (0..63 * 49).flat_map(|i| [(i % 63 * 4) as u8, (i / 63 * 5) as u8, (i * 17) as u8, (i * 3) as u8]).collect();
+        let image = Image::from_u8(63, 49, ChannelLayout::Rgba, data).unwrap();
+        let measure = |quality| {
+            let mut jxl = JxlOptions::default();
+            jxl.lossless = false;
+            jxl.progressive = true;
+            jxl.quality = quality;
+            let bytes = encode_jxl(&image, &EncodeOptions::default(), &jxl).unwrap();
+            let decoder = read(&bytes);
+            let render = decoder.render_frame(0).unwrap();
+            let mut out = vec![0u8; image.data().len()];
+            assert_eq!(render.stream().write_to_buffer(&mut out), out.len());
+            assert!(out.iter().skip(3).step_by(4).eq(image.data().iter().skip(3).step_by(4)));
+            let error: u64 = out.iter().zip(image.data()).map(|(&a, &b)| u64::from(a.abs_diff(b))).sum();
+            (error, bytes.len())
+        };
+        let low = measure(20);
+        let high = measure(95);
+        assert!(high.0 < low.0 && high.1 >= low.1, "{low:?} {high:?}");
+    }
+}

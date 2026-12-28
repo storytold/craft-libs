@@ -1,9 +1,5 @@
-//! Pure-Rust lossless JPEG XL (Modular) writer.
-//!
-//! Currently writes a bare JPEG XL codestream. The encoder accepts 8- or 16-bit
-//! gray, RGB and RGBA samples, but does not write ICC/EXIF/XMP boxes.
-//! Gray+alpha sources are expanded losslessly to RGBA by the export plan.
-//! The flat export pipeline converts tagged RGB documents to sRGB first.
+//! JPEG XL export. The default writer emits the historical bare Modular codestream.
+//! Explicit native options use craft-jxl, independently of decoder support.
 
 #[cfg(feature = "jxl-encode")]
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -22,6 +18,74 @@ use crate::image::Image;
 use crate::image::{ChannelLayout, SampleType};
 
 const F: Format = Format::Jxl;
+
+/// Search effort for the native JPEG XL encoder.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum JxlEffort {
+    Fast,
+    Normal,
+}
+
+/// Settings for [`encode_jxl`]. The default uses the same bare lossless stream as [`crate::encode`].
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct JxlOptions {
+    pub lossless: bool,
+    /// 1 through 100. Validated even for lossless output.
+    pub quality: u8,
+    /// Select an explicit effort to use the native writer even for non-progressive lossless output.
+    /// None selects normal effort for lossy or progressive output.
+    pub effort: Option<JxlEffort>,
+    pub progressive: bool,
+    /// Bounds each pixel buffer, not total encoder working memory.
+    pub limits: crate::Limits,
+    /// Set to true to cancel. The underlying writers run synchronously, so a
+    /// cancellation during compression discards the result when they return.
+    pub cancelled: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+}
+
+impl Default for JxlOptions {
+    fn default() -> Self {
+        Self { lossless: true, quality: 90, effort: None, progressive: false, limits: crate::Limits::default(), cancelled: None }
+    }
+}
+
+/// Encode JPEG XL with optional native controls (`jxl-encode-options`, unavailable on wasm32).
+/// The native writer widens gray to RGB, omits opaque alpha and honors `embed_metadata`
+/// for upright Exif, resolution and XMP. It embeds RGB ICC in lossless mode when requested,
+/// and converts tagged lossy RGB to sRGB. Float input follows the usual integer export plan.
+pub fn encode_jxl(image: &Image, opts: &crate::EncodeOptions, jxl: &JxlOptions) -> Result<Vec<u8>, CodecError> {
+    let check_cancelled = || {
+        if jxl.cancelled.as_ref().is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
+            return Err(CodecError::encode(F, "JPEG XL export cancelled"));
+        }
+        Ok(())
+    };
+    check_cancelled()?;
+    let bytes = encode_with_options(image, opts, jxl)?;
+    check_cancelled()?;
+    Ok(bytes)
+}
+
+fn encode_with_options(image: &Image, opts: &crate::EncodeOptions, jxl: &JxlOptions) -> Result<Vec<u8>, CodecError> {
+    if !(1..=100).contains(&jxl.quality) {
+        return Err(CodecError::unsupported(F, "JPEG XL quality must be between 1 and 100"));
+    }
+    let plan = crate::encode_plan(image, F, opts)?;
+    jxl.limits.check(image.width(), image.height(), plan.layout, plan.sample)?;
+    if jxl.lossless && !jxl.progressive && jxl.effort.is_none() {
+        return crate::encode(image, F, opts);
+    }
+    #[cfg(all(feature = "jxl-encode-options", not(target_arch = "wasm32")))]
+    return native::encode(image, plan, opts, jxl);
+    #[cfg(target_arch = "wasm32")]
+    return Err(CodecError::unsupported(F, "JPEG XL encoder options are unavailable on wasm32"));
+    #[cfg(all(not(feature = "jxl-encode-options"), not(target_arch = "wasm32")))]
+    Err(CodecError::feature_missing(F, "jxl-encode-options"))
+}
+
+#[cfg(all(feature = "jxl-encode-options", not(target_arch = "wasm32")))]
+mod native;
 
 // zune-jpegxl 0.5.2 emits ExtraChannelInfo(all_default=true) for every alpha
 // channel. In JPEG XL that flag means *8-bit* alpha, even when the modular
