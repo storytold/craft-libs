@@ -12,7 +12,7 @@ use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use exacl::AclOption;
+use exacl::{AclEntry, AclOption};
 use rustix::fs::{AtFlags, Mode, OFlags, fstat, mkdirat, openat, renameat, statat, unlinkat};
 use rustix::io::Errno;
 
@@ -31,10 +31,35 @@ pub fn has_access_list(path: &Path) -> io::Result<bool> {
 /// theirs. A link is an error of kind [`io::ErrorKind::InvalidInput`].
 pub fn remove_access_list(path: &Path) -> io::Result<()> {
     let meta = std::fs::symlink_metadata(path)?;
+    not_a_link(path, &meta)?;
+    remove_from(path, &meta)
+}
+
+/// [`remove_access_list`] where an entry of the list allows an account something. The whole list is removed then. A list
+/// whose entries only refuse, such as the `everyone deny delete` of the folders in a home folder, gives nobody access and
+/// stays. A list that can't be read is removed too. On a volume that keeps no lists (exFAT, FAT32), the file or folder
+/// stays as it is. The mode bits do not change.
+///
+/// `meta` is what [`std::fs::symlink_metadata`] gave for `path` when the caller checked its owner and mode. The call fails
+/// when `path` names another file or folder before or after the change.
+pub fn remove_access_list_that_allows(path: &Path, meta: &Metadata) -> io::Result<()> {
+    not_a_link(path, meta)?;
+    remove_where(path, meta, |file| should_remove_access_list(exacl::getfacl(file, AclOption::SYMLINK_ACL)))
+}
+
+fn should_remove_access_list(list: io::Result<Vec<AclEntry>>) -> bool {
+    match list {
+        Ok(entries) => entries.iter().any(|entry| entry.allow),
+        Err(e) => e.kind() != io::ErrorKind::Unsupported,
+    }
+}
+
+/// An error of kind [`io::ErrorKind::InvalidInput`] when `meta`, which describes `path`, is that of a link.
+fn not_a_link(path: &Path, meta: &Metadata) -> io::Result<()> {
     if meta.is_symlink() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{} is a link", path.display())));
     }
-    remove_from(path, &meta)
+    Ok(())
 }
 
 /// [`remove_access_list`] for the open file or folder `file`, wherever it was moved to. The list is changed by the name
@@ -159,13 +184,18 @@ fn create_beside(dir: BorrowedFd<'_>, path: &Path, may_replace: impl Fn() -> io:
 
 /// Removes the list of `path`, which must be the file or folder that `meta` describes before and after the change.
 fn remove_from(path: &Path, meta: &Metadata) -> io::Result<()> {
+    // A list that can't be read is removed too.
+    remove_where(path, meta, |file| has_access_list(file).unwrap_or(true))
+}
+
+/// [`remove_from`] where `unwanted` says so. It gets a path that leads to the file or folder that `meta` describes.
+fn remove_where(path: &Path, meta: &Metadata, unwanted: impl Fn(&Path) -> bool) -> io::Result<()> {
     let still_there = || {
         if is_at(path, meta) { Ok(()) } else { Err(io::Error::other(format!("{} was replaced while its access was changed", path.display()))) }
     };
     still_there()?;
     let file = by_id(path, meta);
-    // A list that can't be read is removed too.
-    if has_access_list(&file).unwrap_or(true) {
+    if unwanted(&file) {
         exacl::setfacl(&[&file], &[], AclOption::SYMLINK_ACL)?;
     }
     still_there()
@@ -364,7 +394,51 @@ mod tests {
         std::fs::write(&target, b"work").unwrap();
         std::os::unix::fs::symlink(&target, &link).unwrap();
         assert_eq!(remove_access_list(&link).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        let meta = std::fs::symlink_metadata(&link).unwrap();
+        assert_eq!(remove_access_list_that_allows(&link, &meta).unwrap_err().kind(), io::ErrorKind::InvalidInput);
         assert!(shared(&target));
+    }
+
+    #[test]
+    fn a_folder_loses_a_list_that_allows_something_and_keeps_one_that_only_refuses() {
+        let root = craft_testkit::temp::TempDir::new("access-list-allows").unwrap();
+        let dir = root.path().join("folder");
+        std::fs::create_dir(&dir).unwrap();
+        let add = |entry: &str| {
+            let chmod = std::process::Command::new("/bin/chmod").args(["+a", entry]).arg(&dir).output().unwrap();
+            assert!(chmod.status.success(), "{}", String::from_utf8_lossy(&chmod.stderr));
+        };
+        let meta = std::fs::symlink_metadata(&dir).unwrap();
+        remove_access_list_that_allows(&dir, &meta).unwrap();
+        add("everyone deny delete");
+        remove_access_list_that_allows(&dir, &meta).unwrap();
+        assert!(shared(&dir));
+        add("everyone allow add_file,delete_child");
+        // Another folder than the one that was checked keeps its list.
+        let other = std::fs::symlink_metadata(root.path()).unwrap();
+        assert!(remove_access_list_that_allows(&dir, &other).is_err());
+        assert!(shared(&dir));
+        remove_access_list_that_allows(&dir, &meta).unwrap();
+        assert!(!shared(&dir));
+    }
+
+    #[test]
+    fn an_unreadable_list_is_removed_on_a_volume_that_keeps_lists() {
+        assert!(!should_remove_access_list(Err(io::ErrorKind::Unsupported.into())));
+        assert!(should_remove_access_list(Err(io::ErrorKind::PermissionDenied.into())));
+    }
+
+    #[test]
+    fn a_folder_moved_while_its_list_is_checked_is_refused_even_if_the_list_can_stay() {
+        let root = craft_testkit::temp::TempDir::new("access-list-check-moved").unwrap();
+        let dir = root.path().join("folder");
+        std::fs::create_dir(&dir).unwrap();
+        let meta = std::fs::symlink_metadata(&dir).unwrap();
+        let result = remove_where(&dir, &meta, |_| {
+            std::fs::rename(&dir, root.path().join("moved")).unwrap();
+            false
+        });
+        assert!(result.is_err());
     }
 
     /// The path by id leads to the file itself, also while its name holds a file without a list.

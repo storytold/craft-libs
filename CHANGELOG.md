@@ -10,7 +10,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   keep the entries that the access control list of the folder above gives new files and folders: instance records,
   lock files, sockets and cached files, control and server token files, saved conversations and the files of an agent's
   run, and the account list. When a file or folder without a list can't be made, the call fails.
-- A folder that exists keeps its list.
+- On macOS, the runtime and cache folders of `craft-ipc` and the folder of the control token file lose an access control
+  list that allows an account something or can't be read, also when the folder exists. That includes a folder that
+  `CONTROL_DIR` or `CRAFT_LINK_CACHE_DIR` names. A list whose entries only refuse stays. When the list can't be removed,
+  `craft-ipc` refuses the folder and `write_token_file` and `write_current_port` fail. Other folders that exist keep their list.
+- On macOS and Linux, `write_token_file` and `write_current_port` make the folder private before they remove the existing
+  file, so the file stays when that fails.
+- New `craft_owner_only::remove_access_list_that_allows` on macOS removes the list of a file or folder when an entry
+  allows an account something or the list can't be read. On a volume that keeps no lists, the file or folder stays as it is.
 - On macOS, a token or cache file that exists loses its access control list when it is read: by the token functions of
   `craft-automation`, `load_or_create_token` of `craft-http-server`, `craft_control::agents::find_window` and
   `craft_ipc::cache::read_private`. When the list can't be removed, the call fails and the error gives the reason.

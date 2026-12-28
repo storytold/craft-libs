@@ -41,6 +41,7 @@ besides the mode bits. These functions are for macOS:
 | `remove_access_list`, `remove_access_list_of` | Removes the whole list of a file or folder, by its path or while it is open |
 | `remove_access_list_opened_at` | Removes the whole list of an open file, by the path or link it was opened at |
 | `remove_access_list_if_private` | The same for a file whose mode lets only its owner use it. Another file keeps its list, which can refuse an account what the mode allows |
+| `remove_access_list_that_allows` | Removes the whole list of a file or folder, by its path, when an entry allows an account something or the list can't be read. A list whose entries only refuse stays. On a volume that keeps no lists, the file or folder stays as it is |
 | `has_access_list` | Whether a file or folder has entries |
 
 exFAT and FAT32 keep no lists, and these functions succeed there. `remove_access_list` does not change the mode bits,

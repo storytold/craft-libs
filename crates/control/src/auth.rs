@@ -151,7 +151,8 @@ impl App {
     }
 
     /// Write `token` to `path`, readable and writable only by the user: the folder is made `0700`
-    /// and the file `0600` on Unix; on Windows the file is created with an access list of the user
+    /// and the file `0600` on Unix; on macOS the folder also loses an access control list that allows
+    /// an account something, and the call fails when that list can't be removed; on Windows the file is created with an access list of the user
     /// and SYSTEM only and the token is written through the handle that created it
     /// (`create_for_user`), so the file never has its folder's access list. The caller waits up to
     /// 10 seconds for Windows to create the private file. If that wait expires, the call fails with
@@ -345,19 +346,41 @@ pub use craft_control_protocol::tokens_match;
 fn write_token_file_with(path: &Path, token: &str, replace: bool, create: impl FnOnce(&Path, &[u8]) -> Result<()>) -> Result<()> {
     let dir = path.parent().ok_or_else(|| Error::new(ErrorKind::InvalidInput, "no folder"))?;
     create_token_dir(dir)?;
+    #[cfg(unix)]
+    make_dir_private(dir)?;
+    // Only once the folder is private, so an error there leaves the existing file.
     if !replace {
         let _ = std::fs::remove_file(path);
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
     }
     create(path, format!("{token}\n").as_bytes())?;
     let pid = std::process::id();
     let line = process_start(pid).map_or_else(|| format!("{pid}\n"), |start| format!("{pid} {start}\n"));
     let _ = std::fs::write(pid_path(path), line);
     Ok(())
+}
+
+/// Give the token file's folder `dir`, or the folder that a link there leads to, mode `0700`. On macOS
+/// it also loses an access control list that allows an account something.
+#[cfg(unix)]
+fn make_dir_private(dir: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    // The link is followed once, so both changes are made to the same folder.
+    let dir = std::fs::canonicalize(dir)?;
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+    #[cfg(target_os = "macos")]
+    remove_dir_access_list(&dir)?;
+    Ok(())
+}
+
+/// Remove the access control list of the folder `dir`, which is not a link, when it allows an account
+/// something. A list that only refuses stays.
+#[cfg(target_os = "macos")]
+fn remove_dir_access_list(dir: &Path) -> Result<()> {
+    let removed = std::fs::symlink_metadata(dir).and_then(|meta| craft_owner_only::remove_access_list_that_allows(dir, &meta));
+    removed.map_err(|e| {
+        let text = format!("{}: its access control list can't be removed ({e}); remove it with chmod -N", dir.display());
+        Error::new(e.kind(), text)
+    })
 }
 
 /// Create the token file's folder `dir`, and the folders above it, where they don't exist yet. On
@@ -930,26 +953,81 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
+    fn writing_the_current_port_removes_the_access_control_list_of_its_folder() {
+        use craft_owner_only::has_access_list;
+        static CONTROL_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        const FILE_APP: App = App { env: |name| (name == "CONTROL_DIR").then(|| CONTROL_DIR.get().unwrap().clone().into_os_string()), ..TEST };
+        let dir = craft_testkit::temp::TempDir::new("control-current-port-list").unwrap();
+        craft_testkit::temp::share_new_entries(dir.path()).unwrap();
+        assert!(has_access_list(dir.path()).unwrap());
+        CONTROL_DIR.set(dir.path().to_owned()).unwrap();
+
+        let port = TEST.default_port;
+        assert_eq!(FILE_APP.write_current_port(port).unwrap(), dir.path().join("current.port"));
+        assert_eq!(FILE_APP.read_current_port(), Some(port));
+        assert!(!has_access_list(dir.path()).unwrap());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
     fn the_token_file_and_its_new_folder_get_no_access_control_list() {
         use craft_owner_only::has_access_list;
         let root = craft_testkit::temp::TempDir::new("control-token-list").unwrap();
         craft_testkit::temp::share_new_entries(root.path()).unwrap();
-        let (new, existing) = (root.path().join("app/control"), root.path().join("existing"));
-        std::fs::create_dir(&existing).unwrap();
-        for dir in [&new, &existing] {
-            let path = dir.join("7878.token");
-            TEST.write_token_file(&path, "0123456789abcdef0123456789abcdef").unwrap();
-            assert!(!has_access_list(&path).unwrap(), "{}", path.display());
-            assert_eq!(read_token(&path).as_deref(), Some("0123456789abcdef0123456789abcdef"));
-        }
-        assert!(!has_access_list(&new).unwrap());
+        let new = root.path().join("app/control");
+        let path = new.join("7878.token");
+        TEST.write_token_file(&path, "0123456789abcdef0123456789abcdef").unwrap();
+        assert_eq!(read_token(&path).as_deref(), Some("0123456789abcdef0123456789abcdef"));
+        assert!(!has_access_list(&path).unwrap() && !has_access_list(&new).unwrap());
         // Only the folder for the tokens is private.
-        assert!(has_access_list(&root.path().join("app")).unwrap() && has_access_list(&existing).unwrap());
+        assert!(has_access_list(&root.path().join("app")).unwrap());
 
         let file = root.path().join("file");
         std::fs::write(&file, b"theirs").unwrap();
         assert_eq!(create_token_dir(&file).unwrap_err().kind(), ErrorKind::AlreadyExists);
         assert_eq!(std::fs::read(&file).unwrap(), b"theirs");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_existing_token_folder_loses_an_access_control_list_that_allows_something() {
+        use craft_owner_only::has_access_list;
+        let root = craft_testkit::temp::TempDir::new("control-folder-list").unwrap();
+        let run = |program: &str, args: &[&str], path: &Path| {
+            assert!(std::process::Command::new(program).args(args).arg(path).status().unwrap().success(), "{program} {args:?}");
+        };
+        let [plain, linked, refusing, locked] = ["plain", "linked", "refusing", "locked"].map(|name| root.path().join(name));
+        for dir in [&plain, &linked, &refusing, &locked] {
+            std::fs::create_dir(dir).unwrap();
+            let entry = if dir == &refusing { "everyone deny delete" } else { "everyone allow search,add_file,delete_child,file_inherit" };
+            run("/bin/chmod", &["+a", entry], dir);
+        }
+        let link = root.path().join("link");
+        std::os::unix::fs::symlink(&linked, &link).unwrap();
+        for dir in [&plain, &link, &refusing] {
+            let path = dir.join("7878.token");
+            TEST.write_token_file(&path, "0123456789abcdef0123456789abcdef").unwrap();
+            assert_eq!(read_token(&path).as_deref(), Some("0123456789abcdef0123456789abcdef"));
+            assert!(!has_access_list(&path).unwrap() && !has_access_list(&pid_path(&path)).unwrap(), "{}", dir.display());
+        }
+        assert!(!has_access_list(&plain).unwrap() && !has_access_list(&linked).unwrap());
+        assert!(has_access_list(&refusing).unwrap(), "a list that only refuses stays");
+        // `everyone deny delete` would keep the folder from being removed after the test.
+        run("/bin/chmod", &["-N"], &refusing);
+
+        run("/usr/bin/chflags", &["uchg"], &locked);
+        let refused = remove_dir_access_list(&locked);
+        let mut create_called = false;
+        let written = write_token_file_with(&locked.join("7878.token"), "secret-token", false, |_, _| {
+            create_called = true;
+            Ok(())
+        });
+        run("/usr/bin/chflags", &["nouchg"], &locked);
+        assert!(written.is_err());
+        assert!(!create_called);
+        let refused = refused.unwrap_err().to_string();
+        assert!(refused.contains("access control list can't be removed") && refused.contains("locked"), "{refused}");
+        assert!(has_access_list(&locked).unwrap());
     }
 
     /// The token file is the user's alone, and a client reads it back.

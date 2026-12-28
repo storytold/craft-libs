@@ -355,6 +355,35 @@ mod tests {
         std::fs::remove_dir_all(&home).unwrap();
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_existing_cache_override_must_lose_its_allowing_access_control_list() {
+        use craft_owner_only::has_access_list;
+        let root = scratch("acl-override");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        {
+            let _no_lock = crate::SPAWN_GUARD.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+            craft_testkit::temp::share_new_entries(&root).unwrap();
+        }
+        assert!(has_access_list(&root).unwrap());
+        let env = env(&[(CACHE_DIR_ENV, &root)]);
+        let flag = |flag: &str| {
+            let _no_lock = crate::SPAWN_GUARD.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+            std::process::Command::new("/usr/bin/chflags").arg(flag).arg(&root).status()
+        };
+        let locked = flag("uchg");
+        let refused = cache_dir_with(&env, "prepared");
+        let unlocked = flag("nouchg");
+        assert!(locked.unwrap().success());
+        assert!(unlocked.unwrap().success());
+        assert!(matches!(&refused, Err(LinkError::Refused { reason, .. }) if reason.contains("access control list")), "{refused:?}");
+        assert!(has_access_list(&root).unwrap());
+        assert_eq!(cache_dir_with(&env, "prepared").unwrap(), root.join("prepared"));
+        assert!(!has_access_list(&root).unwrap());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     /// A folder whose new files get an access control list, and the file `a.bin` in it with one and mode 0600.
     #[cfg(target_os = "macos")]
     fn cached_with_list(label: &str) -> (PathBuf, PathBuf) {

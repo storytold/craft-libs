@@ -30,7 +30,8 @@ impl RuntimeDir {
     /// Use `path` as the runtime directory. Tests use this so they do not touch
     /// the real `$XDG_RUNTIME_DIR/craft`. A missing directory is created for this user only. One that
     /// exists is refused on Unix unless it is this user's with mode `0700`, and used as it is on
-    /// Windows, where the files written in it have an access list of their own.
+    /// Windows, where the files written in it have an access list of their own. On macOS it also loses
+    /// an access control list that allows an account something, and is refused when that fails.
     pub fn at(path: impl Into<PathBuf>) -> Result<Self, LinkError> {
         let path = path.into();
         ensure_private_dir(&path)?;
@@ -177,6 +178,9 @@ fn macos_runtime_path(tmpdir: Option<&std::ffi::OsStr>, euid: u32) -> PathBuf {
     PathBuf::from(format!("/tmp/craft-{euid}"))
 }
 
+/// Create the directory `path` for this user only, or check the one that exists: on Unix it must be
+/// this user's with mode `0700`. On macOS one that exists loses an access control list that allows an
+/// account something, and is refused when that fails. The files in it keep theirs.
 pub(crate) fn ensure_private_dir(path: &Path) -> Result<(), LinkError> {
     if is_symlink(path) {
         return Err(LinkError::Refused { path: path.display().to_string(), reason: "runtime directory is a symlink".into() });
@@ -294,6 +298,8 @@ fn is_symlink(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
 }
 
+/// Refuse `path` unless it is a directory of this user with mode `0700`. On macOS that directory
+/// loses an access control list that allows an account something, and is refused when that fails.
 #[cfg(unix)]
 fn verify_unix_dir(path: &Path) -> Result<(), LinkError> {
     use std::os::unix::fs::MetadataExt;
@@ -309,6 +315,11 @@ fn verify_unix_dir(path: &Path) -> Result<(), LinkError> {
     if mode != 0o700 {
         return Err(LinkError::Refused { path: path.display().to_string(), reason: format!("mode is {mode:o}, want 700") });
     }
+    #[cfg(target_os = "macos")]
+    craft_owner_only::remove_access_list_that_allows(path, &meta).map_err(|err| LinkError::Refused {
+        path: path.display().to_string(),
+        reason: format!("its access control list can't be removed ({err}); remove it with chmod -N"),
+    })?;
     Ok(())
 }
 
@@ -341,6 +352,33 @@ mod tests {
             let _ = std::fs::remove_dir_all(&loose);
         }
         let _ = std::fs::remove_dir_all(&path);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_existing_dir_loses_an_access_control_list_that_allows_something_or_is_refused() {
+        use craft_owner_only::has_access_list;
+        let path = scratch("listed");
+        RuntimeDir::at(&path).unwrap();
+        let run = |program: &str, args: &[&str]| {
+            let _no_lock = crate::SPAWN_GUARD.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+            assert!(std::process::Command::new(program).args(args).arg(&path).status().unwrap().success(), "{program} {args:?}");
+        };
+        run("/bin/chmod", &["+a", "everyone deny delete"]);
+        RuntimeDir::at(&path).unwrap();
+        assert!(has_access_list(&path).unwrap(), "a list that only refuses stays");
+
+        run("/bin/chmod", &["+a", "everyone allow search,add_file,delete_child"]);
+        run("/usr/bin/chflags", &["uchg"]);
+        let refused = RuntimeDir::at(&path);
+        run("/usr/bin/chflags", &["nouchg"]);
+        let refused = refused.unwrap_err();
+        assert!(matches!(&refused, LinkError::Refused { reason, .. } if reason.contains("access control list")), "{refused}");
+        assert!(has_access_list(&path).unwrap());
+
+        RuntimeDir::at(&path).unwrap();
+        assert!(!has_access_list(&path).unwrap());
+        std::fs::remove_dir_all(&path).unwrap();
     }
 
     #[cfg(unix)]
