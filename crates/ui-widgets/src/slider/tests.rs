@@ -448,6 +448,152 @@ fn a_clipped_field_drag_still_completes_on_release() {
     assert_ne!(committed, 100.0, "the release applies the dragged value: {committed}");
 }
 
+/// Editing a pending draft back to the unchanged model value retires the saved draft instead of
+/// restoring the earlier edit and committing it on focus loss.
+#[test]
+fn editing_a_pending_draft_back_to_the_model_value_clears_it() {
+    let ctx = Context::default();
+    ctx.enable_accesskit();
+    let style = SliderStyle::from_visuals(&egui::Visuals::light());
+    let mut value = 100.0;
+    let mut response = None;
+    let mut frame = |events: Vec<Event>| {
+        let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 100.0))), events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| {
+            response = Some(Slider::new(&mut value, 0.0..=400.0, "Zoom", &style).width(200.0).step(10.0).editable(0, "").show(ui));
+        });
+        out.textures_delta.clear();
+        (response.take().unwrap(), out)
+    };
+    let (_, full) = frame(vec![]);
+    let update = full.platform_output.accesskit_update.as_ref().expect("accesskit is on");
+    let b = update
+        .nodes
+        .iter()
+        .find(|(_, n)| n.role() == egui::accesskit::Role::SpinButton)
+        .and_then(|(_, n)| n.bounds())
+        .expect("the editable field bounds");
+    let p = pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32);
+    frame(vec![Event::PointerMoved(p), pointer(p, true)]);
+    frame(vec![pointer(p, false)]);
+    for digit in ["1", "2", "3"] {
+        frame(vec![Event::Text(digit.into())]);
+    }
+    // Replace the typed 123 with the model value 100: the pending draft is gone, not restored.
+    frame(vec![Event::Key { key: Key::A, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND }]);
+    for digit in ["1", "0", "0"] {
+        frame(vec![Event::Text(digit.into())]);
+    }
+    frame(vec![]);
+    let tab = Event::Key { key: Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+    let mut changed = false;
+    for events in [vec![tab], vec![]] {
+        let (r, _) = frame(events);
+        changed |= r.changed();
+    }
+    assert!(!changed, "leaving the field after returning to the model value is no change");
+    assert_eq!(value, 100.0, "the stale draft must not commit 120");
+}
+
+/// Disabling an editable slider mid-drag retires the saved field drag: releasing the pointer
+/// while disabled does not write the dragged value or report drag-stopped.
+#[test]
+fn a_saved_field_drag_is_retired_when_the_slider_is_disabled() {
+    let ctx = Context::default();
+    ctx.enable_accesskit();
+    let style = SliderStyle::from_visuals(&egui::Visuals::light());
+    let mut model = 100.0;
+    let mut commits = 0;
+    let mut committed = 100.0;
+    let mut frame = |events: Vec<Event>, enabled: bool| -> (FullOutput, usize, f64) {
+        let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 100.0))), events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| {
+            let mut local = model;
+            let resp = if enabled {
+                Slider::new(&mut local, 0.0..=400.0, "Zoom", &style).width(200.0).step(10.0).editable(0, "").show(ui)
+            } else {
+                ui.add_enabled_ui(false, |ui| Slider::new(&mut local, 0.0..=400.0, "Zoom", &style).width(200.0).step(10.0).editable(0, "").show(ui))
+                    .inner
+            };
+            if resp.drag_stopped() {
+                model = local;
+                committed = local;
+                commits += 1;
+            }
+        });
+        out.textures_delta.clear();
+        (out, commits, committed)
+    };
+    let (full, _, _) = frame(vec![], true);
+    let update = full.platform_output.accesskit_update.as_ref().expect("accesskit is on");
+    let b = update
+        .nodes
+        .iter()
+        .find(|(_, n)| n.role() == egui::accesskit::Role::SpinButton)
+        .and_then(|(_, n)| n.bounds())
+        .expect("the editable field bounds");
+    let p = pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32);
+    frame(vec![Event::PointerMoved(p), pointer(p, true)], true);
+    for dx in [5.0, 10.0, 15.0, 20.0] {
+        frame(vec![Event::PointerMoved(pos2(p.x + dx, p.y))], true);
+    }
+    frame(vec![], false);
+    let (_, commits, committed) = frame(vec![pointer(pos2(p.x + 20.0, p.y), false)], false);
+    assert_eq!(commits, 0, "a disabled slider does not complete the field drag");
+    assert_eq!(committed, 100.0, "the model stays at its own value: {committed}");
+}
+
+/// A field drag saved under one range is retired by its release under another: when the first
+/// range comes back, an unrelated pointer release must not replay the old drag.
+#[test]
+fn a_saved_field_drag_does_not_replay_when_the_range_returns() {
+    let ctx = Context::default();
+    ctx.enable_accesskit();
+    let style = SliderStyle::from_visuals(&egui::Visuals::light());
+    let mut model = 100.0;
+    let mut range = 0.0..=400.0;
+    let mut commits = 0;
+    let mut committed = 100.0;
+    let mut frame = |events: Vec<Event>, range: std::ops::RangeInclusive<f64>| -> (FullOutput, usize, f64) {
+        let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 100.0))), events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| {
+            let mut local = model;
+            let r = range.clone();
+            let resp = Slider::new(&mut local, r, "Zoom", &style).width(200.0).step(10.0).editable(0, "").show(ui);
+            if resp.drag_stopped() {
+                model = local;
+                committed = local;
+                commits += 1;
+            }
+        });
+        out.textures_delta.clear();
+        (out, commits, committed)
+    };
+    let (full, _, _) = frame(vec![], range.clone());
+    let update = full.platform_output.accesskit_update.as_ref().expect("accesskit is on");
+    let b = update
+        .nodes
+        .iter()
+        .find(|(_, n)| n.role() == egui::accesskit::Role::SpinButton)
+        .and_then(|(_, n)| n.bounds())
+        .expect("the editable field bounds");
+    let p = pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32);
+    frame(vec![Event::PointerMoved(p), pointer(p, true)], range.clone());
+    for dx in [5.0, 10.0, 15.0, 20.0] {
+        frame(vec![Event::PointerMoved(pos2(p.x + dx, p.y))], range.clone());
+    }
+    range = 0.0..=120.0;
+    let (_, commits_after_change, committed_after_change) = frame(vec![pointer(pos2(p.x + 20.0, p.y), false)], range.clone());
+    // The first range returns, and an unrelated press/release happens elsewhere.
+    range = 0.0..=400.0;
+    frame(vec![], range.clone());
+    let away = pos2(20.0, 90.0);
+    frame(vec![Event::PointerMoved(away), pointer(away, true)], range.clone());
+    let (_, commits, committed) = frame(vec![pointer(away, false)], range.clone());
+    assert_eq!(commits, commits_after_change, "the retired drag must not fire on an unrelated release");
+    assert_eq!(committed, committed_after_change, "the model value must not change on an unrelated release: {committed}");
+}
+
 /// The field is measured with DragValue's own text style, not Body, so a larger drag-value font
 /// still fits its widest value.
 #[test]

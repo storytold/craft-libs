@@ -209,19 +209,22 @@ impl<'a> FontBox<'a> {
                 // The lists are only built while a popup is open, not every frame.
                 let families = self.families;
                 let family_list = || families.to_vec();
+                let family_selected = |_: usize, value: &str| value == shown.as_str();
                 if let Some((v, _)) =
-                    field(ui, id.with("family"), &style, self.family_width, &shown, self.labels.font, &family_list, Some(&shown), self.preview)
+                    field(ui, id.with("family"), &style, self.family_width, &shown, self.labels.font, &family_list, &family_selected, self.preview)
                     && !v.trim().is_empty()
                     && v.trim() != self.family.as_str()
                 {
                     *self.family = v.trim().to_string();
                     out.family_changed = true;
                 }
+                let current_size = *self.size;
                 let shown = self.size.or(hint.map(|(_, size)| size)).map(format_size).unwrap_or_default();
                 let sizes = self.sizes;
                 let size_list = || sizes.iter().map(|s| format_size(*s)).collect();
+                let size_selected = |index: usize, _: &str| current_size.is_some_and(|size| sizes.get(index).is_some_and(|preset| *preset == size));
                 if let Some((v, picked)) =
-                    field(ui, id.with("size"), &style, self.size_width, &shown, self.labels.size, &size_list, Some(&shown), None)
+                    field(ui, id.with("size"), &style, self.size_width, &shown, self.labels.size, &size_list, &size_selected, None)
                     // A picked preset keeps its own numeric value, even off a half point; only typed
                     // text rounds to the nearest half point and Word's limits.
                     // A picked row keeps that row's own numeric value, even off the half-point grid
@@ -311,7 +314,7 @@ fn field(
     shown: &str,
     label: &str,
     list: &dyn Fn() -> Vec<String>,
-    current: Option<&str>,
+    selected: &dyn Fn(usize, &str) -> bool,
     preview: Option<Preview<'_>>,
 ) -> Option<Committed> {
     let (rect, _) = ui.allocate_exact_size(vec2(width, style.height), Sense::hover());
@@ -438,7 +441,7 @@ fn field(
                     for (index, value) in list.iter().enumerate().filter(|(_, t)| filter.is_empty() || t.to_lowercase().contains(&filter)) {
                         let font = preview.and_then(|p| p(value)).unwrap_or(FontId::proportional(style.font));
                         let rt = egui::RichText::new(value).font(font);
-                        if ui.add(egui::Button::selectable(current == Some(value.as_str()), rt).min_size(vec2(ui.available_width(), 0.0))).clicked() {
+                        if ui.add(egui::Button::selectable(selected(index, value), rt).min_size(vec2(ui.available_width(), 0.0))).clicked() {
                             committed = Some((value.clone(), Some(index)));
                         }
                     }

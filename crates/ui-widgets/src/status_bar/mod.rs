@@ -79,16 +79,21 @@ impl<'a> StatusBar<'a> {
         // Never inverted: in a window too narrow for the right-hand controls the left zone is
         // simply empty.
         let rest = Rect::from_min_max(inner.min, pos2((row.min_rect().left() - GAP * 2.0).max(inner.min.x), inner.bottom()));
-        row.scope_builder(egui::UiBuilder::new().max_rect(rest).layout(Layout::left_to_right(Align::Center)), |ui| {
-            ui.shrink_clip_rect(rest);
-            ui.spacing_mut().item_spacing = vec2(GAP * 3.0, 0.0);
-            // No room left by the right-hand controls: the zone is disabled, not just clipped. A
-            // control that kept keyboard focus would otherwise still take Enter while invisible.
-            if rest.width() <= 0.0 {
-                ui.disable();
-            }
-            left(ui);
-        });
+        // Explicit identity: left-zone controls keep their ids (and keyboard focus) when the
+        // right zone adds or removes controls, instead of shifting with the row's allocation.
+        row.scope_builder(
+            egui::UiBuilder::new().scope_id(response.id.with("left")).max_rect(rest).layout(Layout::left_to_right(Align::Center)),
+            |ui| {
+                ui.shrink_clip_rect(rest);
+                ui.spacing_mut().item_spacing = vec2(GAP * 3.0, 0.0);
+                // No room left by the right-hand controls: the zone is disabled, not just clipped. A
+                // control that kept keyboard focus would otherwise still take Enter while invisible.
+                if rest.width() <= 0.0 {
+                    ui.disable();
+                }
+                left(ui);
+            },
+        );
         response
     }
 }
@@ -316,5 +321,39 @@ mod tests {
         full.textures_delta.clear();
         assert!(parent.width() <= bar.width() + 0.01, "the bar grew its parent: {parent:?} for {bar:?}");
         assert!(next.top() >= bar.bottom() - 0.01, "the next widget overlaps the bar: {next:?} {bar:?}");
+    }
+
+    /// A focused left-zone control keeps its identity and focus when the right zone gains or loses
+    /// a control: left-zone ids do not depend on right-zone allocations.
+    #[test]
+    fn a_left_zone_control_keeps_its_id_and_focus_when_the_right_zone_changes() {
+        let ctx = egui::Context::default();
+        let style = StatusBarStyle::from_visuals(&egui::Visuals::light());
+        let frame = |right_buttons: usize, events: Vec<egui::Event>| -> egui::Id {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 40.0))), events, ..Default::default() };
+            let mut left_id = egui::Id::NULL;
+            let mut full = ctx.run_ui(input, |ui| {
+                StatusBar::new(&style).show(
+                    ui,
+                    |ui| left_id = item(ui, &style, "Ready").id,
+                    |ui| {
+                        for label in ["First", "Second"].into_iter().take(right_buttons) {
+                            view_button(ui, &style, false, label, |_, _, _| {});
+                        }
+                    },
+                );
+            });
+            full.textures_delta.clear();
+            left_id
+        };
+        let first = frame(1, vec![]);
+        frame(1, vec![]);
+        ctx.memory_mut(|m| m.request_focus(first));
+        frame(1, vec![]);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(first), "the left item takes focus");
+        let changed = frame(2, vec![]);
+        assert_eq!(changed, first, "the left item keeps its id when a right control is added");
+        frame(2, vec![]);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(first), "the left item keeps focus while the right zone changes");
     }
 }

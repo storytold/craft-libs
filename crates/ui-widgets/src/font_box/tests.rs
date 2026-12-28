@@ -179,6 +179,51 @@ fn a_picked_size_preset_with_a_shared_display_keeps_its_own_value() {
     assert_eq!(size, Some(10.34), "the clicked row's own value, not the first 10.3");
 }
 
+/// Rows are selected by the numeric size, not the formatted text: two presets that both read
+/// "10.3" select only the matching one, and a size matching no preset selects none.
+#[test]
+fn size_rows_are_selected_by_numeric_identity() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let style = FontBoxStyle::from_visuals(&egui::Visuals::light());
+    let families = vec!["Inter".to_string()];
+    let labels =
+        FontBoxLabels { font: "Font", size: "Font Size", grow: "Increase Font Size", shrink: "Decrease Font Size", clear: "Clear Formatting" };
+    let sizes = [10.31_f32, 10.34];
+    let (mut family, mut size) = ("Inter".to_string(), Some(10.34));
+    let mut frame = |events: Vec<egui::Event>, size: &mut Option<f32>| {
+        let input =
+            egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(500.0, 400.0))), events, ..Default::default() };
+        let mut out = FontBoxResponse::default();
+        let mut full = ctx.run_ui(input, |ui| out = FontBox::new(&mut family, size, &families, &style, labels).sizes(&sizes).show(ui));
+        full.textures_delta.clear();
+        (out, full)
+    };
+    let (_, full) = frame(vec![], &mut size);
+    let chevron = centre(&full, "Font Size");
+    frame(vec![egui::Event::PointerMoved(chevron), click(chevron, true)], &mut size);
+    frame(vec![click(chevron, false)], &mut size);
+    let (_, full) = frame(vec![], &mut size);
+    let rows = |full: &egui::FullOutput| -> Vec<bool> {
+        let update = full.platform_output.accesskit_update.as_ref().expect("accesskit is on");
+        let mut rows: Vec<(f32, bool)> = update
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.label() == Some("10.3"))
+            .filter_map(|(_, n)| n.bounds().map(|b| (((b.y0 + b.y1) / 2.0) as f32, n.toggled() == Some(egui::accesskit::Toggled::True))))
+            .collect();
+        rows.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        rows.into_iter().map(|(_, selected)| selected).collect()
+    };
+    assert_eq!(rows(&full), vec![false, true], "only the 10.34 preset row is selected");
+    size = Some(10.31);
+    let (_, full) = frame(vec![], &mut size);
+    assert_eq!(rows(&full), vec![true, false], "only the 10.31 preset row is selected");
+    size = Some(10.32);
+    let (_, full) = frame(vec![], &mut size);
+    assert_eq!(rows(&full), vec![false, false], "a size matching no preset selects no row");
+}
+
 /// A keyboard user who opens the size list from the focused chevron and presses Escape gets the
 /// list closed with focus back on that same chevron, not on the field or another widget, and
 /// nothing committed.

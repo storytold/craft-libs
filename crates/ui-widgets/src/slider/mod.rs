@@ -142,14 +142,14 @@ fn apply_field_value(ui: &mut Ui, field: &Response, response: &mut Response, val
             if increment {
                 // Keyboard and accessibility increments publish their snapped result immediately,
                 // even when the current value was off the step grid.
-                ui.data_mut(|d| d.remove::<f64>(draft_id));
+                ui.data_mut(|d| d.remove::<(f64, f64)>(draft_id));
                 if snapped != *value {
                     *value = snapped;
                     response.mark_changed();
                     applied = true;
                 }
             } else if snapped == v {
-                ui.data_mut(|d| d.remove::<f64>(draft_id));
+                ui.data_mut(|d| d.remove::<(f64, f64)>(draft_id));
                 if v != *value {
                     *value = v;
                     response.mark_changed();
@@ -159,7 +159,7 @@ fn apply_field_value(ui: &mut Ui, field: &Response, response: &mut Response, val
                 ui.data_mut(|d| d.insert_temp(draft_id, (*value, v)));
             }
         } else if field.lost_focus() && draft.is_some() {
-            ui.data_mut(|d| d.remove::<f64>(draft_id));
+            ui.data_mut(|d| d.remove::<(f64, f64)>(draft_id));
             if snapped != *value {
                 *value = snapped;
                 response.mark_changed();
@@ -171,18 +171,22 @@ fn apply_field_value(ui: &mut Ui, field: &Response, response: &mut Response, val
             applied = true;
         }
     } else {
-        ui.data_mut(|d| d.remove::<f64>(draft_id));
+        ui.data_mut(|d| d.remove::<(f64, f64)>(draft_id));
     }
     if field.lost_focus() {
-        ui.data_mut(|d| d.remove::<f64>(draft_id));
+        ui.data_mut(|d| d.remove::<(f64, f64)>(draft_id));
     }
     // Replay a value-field drag on the release frame for a release-only caller, just as the
     // track path does with its saved fraction. A release after the field was clipped still
-    // completes the gesture that began while visible.
-    let saved = ui.data(|d| d.get_temp::<f64>(field_drag_id));
+    // completes the gesture that began while visible; a release after the slider was disabled or
+    // its target setting changed does not. The saved entry carries its target, so a drag left
+    // under an earlier range cannot fire on an unrelated release when that range comes back.
+    let saved = ui.data(|d| d.get_temp::<(Id, f64)>(field_drag_id));
     let released = ui.input(|i| i.pointer.any_released());
-    if field.drag_stopped() || (saved.is_some() && released) {
-        if let Some(saved) = ui.data_mut(|d| d.remove_temp::<f64>(field_drag_id))
+    if ui.is_enabled() && (field.drag_stopped() || (saved.is_some() && released)) {
+        ui.data_mut(|d| d.remove::<(Id, f64)>(field_drag_id));
+        if let Some((target, saved)) = saved
+            && target == draft_id
             && saved != *value
         {
             *value = saved;
@@ -190,10 +194,12 @@ fn apply_field_value(ui: &mut Ui, field: &Response, response: &mut Response, val
             response.flags.insert(egui::response::Flags::DRAG_STOPPED);
             applied = true;
         }
+    } else if !ui.is_enabled() {
+        ui.data_mut(|d| d.remove::<(Id, f64)>(field_drag_id));
     } else if field.dragged() && field.changed() {
-        ui.data_mut(|d| d.insert_temp(field_drag_id, *value));
+        ui.data_mut(|d| d.insert_temp(field_drag_id, (draft_id, *value)));
     } else if !field.dragged() && !ui.input(|i| i.pointer.any_down()) {
-        ui.data_mut(|d| d.remove::<f64>(field_drag_id));
+        ui.data_mut(|d| d.remove::<(Id, f64)>(field_drag_id));
     }
     applied
 }
@@ -489,7 +495,7 @@ impl<'a> Slider<'a> {
                 }
                 None => None,
             };
-            let field_drag_id = draft_id.with("drag");
+            let field_drag_id = response.id.with("field-drag");
             let mut v = draft.unwrap_or(*self.value);
             let drag_speed = self.step.unwrap_or(1.0).abs().max(f64::EPSILON);
             let cursor = ui.cursor();

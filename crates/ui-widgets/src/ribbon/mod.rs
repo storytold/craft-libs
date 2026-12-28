@@ -468,6 +468,11 @@ impl<'a> RibbonGroup<'a> {
 /// The keyboard focus ring a ribbon control draws while it has focus, independent of hover.
 fn focus_ring(painter: &egui::Painter, style: &RibbonStyle, response: &Response, rect: Rect, radius: u8) {
     if response.has_focus() {
+        // egui does not reveal a focused widget by itself: a control focused by Tab while scrolled
+        // out of its row asks the enclosing scroll area to bring it into view.
+        if response.gained_focus() {
+            response.scroll_to_me(None);
+        }
         painter.rect_stroke(rect, CornerRadius::same(radius), Stroke::new(1.5, style.selected_stroke), StrokeKind::Inside);
     }
 }

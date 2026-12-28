@@ -675,6 +675,44 @@ fn a_focused_ribbon_control_shows_its_focus_ring() {
     assert!(ring, "the focused toggle shows a focus ring");
 }
 
+/// A ribbon control scrolled out of its row is revealed when keyboard focus reaches it.
+#[test]
+fn a_scrolled_out_ribbon_control_is_revealed_on_keyboard_focus() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let style = RibbonStyle::from_visuals(&egui::Visuals::light());
+    let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(200.0, 100.0));
+    let frame = |events: Vec<egui::Event>| -> (egui::Id, Rect, Rect) {
+        let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+        let (mut target, mut control, mut viewport) = (egui::Id::NULL, Rect::NOTHING, Rect::NOTHING);
+        let mut full = ctx.run_ui(input, |ui| {
+            egui::ScrollArea::horizontal().max_width(40.0).min_scrolled_width(0.0).animated(false).show(ui, |ui| {
+                ui.with_layout(Layout::left_to_right(Align::Min), |ui| {
+                    ui.add_space(100.0);
+                    let r = toggle(ui, &style, false, "Italic", |_, _, _| {});
+                    target = r.id;
+                    control = r.rect;
+                    viewport = ui.clip_rect();
+                });
+            });
+        });
+        full.textures_delta.clear();
+        (target, control, viewport)
+    };
+    let (target, mut control, mut viewport) = frame(vec![]);
+    assert!(control.left() >= viewport.right(), "the control starts scrolled out: {control:?} vs {viewport:?}");
+    let tab = egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+    frame(vec![tab]);
+    assert_eq!(ctx.memory(|m| m.focused()), Some(target), "Tab reaches the scrolled-out control");
+    for _ in 0..3 {
+        let (_, c, v) = frame(vec![]);
+        control = c;
+        viewport = v;
+    }
+    let visible = viewport.intersect(control).width() >= control.width() - 0.5;
+    assert!(visible, "focusing the scrolled-out control scrolls it into view: {control:?} vs {viewport:?}");
+}
+
 #[test]
 fn a_ribbon_without_measurements_draws_every_group_in_its_rows() {
     let ctx = egui::Context::default();
