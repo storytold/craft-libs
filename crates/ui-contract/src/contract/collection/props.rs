@@ -407,7 +407,8 @@ pub struct CollectionProps {
     /// middle press picks nothing. Off, every button's press picks the item under it.
     pub primary_picks: bool,
     /// A secondary click moves the lead to the item whose menu it opens, so keys pressed afterwards act on that item. Off,
-    /// only a primary press moves the lead, so after a secondary or middle one they act from where it was.
+    /// only a primary press moves the lead, so after a secondary or middle one they act from where it was. Meant for use
+    /// with `primary_picks`: without it such a press still picks its item, and the keys then act from another one.
     pub menu_moves_lead: bool,
     /// Flip the direction of middle-button pan and auto-scroll.
     pub invert_middle: bool,

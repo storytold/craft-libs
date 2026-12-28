@@ -770,8 +770,10 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
 
     /// Changes the default row of each layer and sub-row: `change` gets which row it is and the row as the panel built it,
     /// with every other option applied, and returns the row to show. Change that row and return it: a new [`ListRow`] has
-    /// none of what the panel gave the row, such as its cells, its selected look and its place in the tree. It runs for each row in view in every pass the
-    /// panel runs, so it should ask the app for nothing slow.
+    /// none of what the panel gave the row, such as its cells, its selected look and its place in the tree.
+    ///
+    /// It runs at least once for each row in view in every pass the panel runs, and often twice, because the list also
+    /// builds a row to measure it. So it should ask the app for nothing slow and change nothing outside the row.
     ///
     /// **In a memoized view.** When the app wraps the panel in a [`MemoView`], everything `change` reads must be in that
     /// view's props, best as a [`Tracked`] value. The view does not run while its props stay the same, so a change of
