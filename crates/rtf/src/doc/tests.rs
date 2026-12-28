@@ -72,6 +72,25 @@ fn notes_keep_their_numbering() {
 }
 
 #[test]
+fn note_words_in_other_text_are_not_the_documents() {
+    let words = r"\ftnstart7\aftnnruc\sftnstart8\saftnrestart ";
+    let inside = [
+        format!(r"{{\header{words}head\par}}"),
+        format!(r"{{\super\chftn}}{{\footnote{words}note\par}}"),
+        format!(r"{{\shp{{\*\shpinst{{\sp{{\sn shapeType}}{{\sv 202}}}}{{\shptxt{words}box\par}}}}}}"),
+    ];
+    let numbering = |inside: &str| {
+        let d = import(format!(r"{{\rtf1\ansi\ftnstart2\sectd\sftnnalc {inside}body\par}}").as_bytes()).unwrap();
+        (d.note_options(&d.last_section, false), d.note_options(&d.last_section, true))
+    };
+    let plain = numbering("");
+    assert_ne!(numbering(words), plain, "the words count in the body");
+    for inside in inside {
+        assert_eq!(numbering(&inside), plain, "{inside}");
+    }
+}
+
+#[test]
 fn note_export_declares_mixed_mode_only_when_both_types_are_written() {
     use craft_wordmodel::para::NoteKind;
     use craft_wordmodel::{PartKind, StoryRef};
