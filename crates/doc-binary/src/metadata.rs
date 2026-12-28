@@ -100,29 +100,20 @@ fn filetime_iso(value: &[u8]) -> Option<String> {
     let unix_secs = i64::try_from(unix_100ns / 10_000_000).ok()?;
     let (days, sod) = (unix_secs.div_euclid(86_400), unix_secs.rem_euclid(86_400));
     let (h, mi, s) = (sod / 3600, sod / 60 % 60, sod % 60);
-    let (y, m, d) = civil(days);
-    // `{y:04}` rather than `%Y`, which writes a `+` before years past 9999.
+    let (y, m, d) = civil(days)?;
+    // A year past 9999 has no `+` before it.
     Some(format!("{y:04}-{m:02}-{d:02}T{h:02}:{mi:02}:{s:02}Z"))
 }
 
 /// Days since 1970-01-01 → proleptic Gregorian (year, month, day).
 ///
-/// A FILETIME can land past `NaiveDate`'s ±262143-year range, where the old hand-rolled converter
-/// still produced a date; dropping to `None` there would change the output. The Gregorian calendar
-/// repeats every 400 years (146_097 days), so chrono converts the day within one cycle and whole
-/// cycles go back into the year (an `i128` so the extremes can't overflow), keeping chrono as the
-/// only calendar logic and reproducing the old result exactly. 1970-01-01 is `num_days_from_ce` 719_163.
-fn civil(days: i64) -> (i64, u32, u32) {
-    use chrono::Datelike;
+/// jiff's years end at 9999, and a FILETIME reaches the year 60056. The Gregorian calendar repeats
+/// every 400 years (146_097 days), so jiff converts the day within the cycle that starts in 1970 and
+/// whole cycles go back into the year. Every `i64` count has a day.
+fn civil(days: i64) -> Option<(i64, i8, i8)> {
     let (cycles, rest) = (days.div_euclid(146_097), days.rem_euclid(146_097));
-    // `rest + 719_163` is 719_163..865_259, always a valid CE day.
-    match i32::try_from(rest + 719_163).ok().and_then(chrono::NaiveDate::from_num_days_from_ce_opt) {
-        Some(d) => {
-            let y = i128::from(d.year()) + i128::from(cycles) * 400;
-            (i64::try_from(y).unwrap_or(if y < 0 { i64::MIN } else { i64::MAX }), d.month(), d.day())
-        }
-        None => (1970, 1, 1), // unreachable
-    }
+    let day = jiff::civil::date(1970, 1, 1).checked_add(jiff::SignedDuration::from_hours(rest * 24)).ok()?;
+    Some((i64::from(day.year()) + cycles * 400, day.month(), day.day()))
 }
 
 fn text(value: &[u8], codepage: u16) -> Option<String> {
@@ -173,16 +164,33 @@ mod tests {
         // 2020-01-01T00:00:00Z and the same day at 13:45:09.
         assert_eq!(filetime_iso(&value(132_223_104_000_000_000)).as_deref(), Some("2020-01-01T00:00:00Z"));
         assert_eq!(filetime_iso(&value(132_223_599_090_000_000)).as_deref(), Some("2020-01-01T13:45:09Z"));
-        // Year 10000 keeps the plain zero-padded year (no leading `+` that chrono's `%Y` would add).
+        // Year 10000 keeps the plain year (no leading `+`).
         assert_eq!(filetime_iso(&value(2_650_467_744_000_000_000)).as_deref(), Some("10000-01-01T00:00:00Z"));
-        // The largest FILETIME (u64::MAX) lands in year 60056: past year 9999 (so the plain year
-        // matters) and the old `civil` converted it without ever dropping to the epoch. chrono's
-        // own range (year 262143) isn't reachable here — a u64 FILETIME caps at unix seconds
-        // ~1.83e12 — but the 400-year cycle keeps the result exact regardless.
+        // The largest FILETIME (u64::MAX) lands in year 60056, far past the years jiff holds.
         assert_eq!(filetime_iso(&value(u64::MAX)).as_deref(), Some("60056-05-28T05:36:10Z"));
         // Zero, a non-FILETIME kind and times before the 1601 epoch are rejected, not a panic.
         assert_eq!(filetime_iso(&value(0)), None);
         assert_eq!(filetime_iso(&[2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), None);
         assert_eq!(filetime_iso(&value(1)), None);
+    }
+
+    /// Both sides of leap days, of 1970, of a 400-year cycle that starts in 1970 and of the end of 9999.
+    #[test]
+    fn filetimes_at_the_edges_of_the_calendar() {
+        for (ft, iso) in [
+            (116_444_736_000_000_000 - 1, None),
+            (116_444_736_000_000_000, Some("1970-01-01T00:00:00Z")),
+            (125_962_560_000_000_000, Some("2000-02-29T00:00:00Z")),
+            (125_963_424_000_000_000, Some("2000-03-01T00:00:00Z")),
+            (157_520_159_990_000_000, Some("2100-02-28T23:59:59Z")),
+            (157_520_160_000_000_000, Some("2100-03-01T00:00:00Z")),
+            (242_672_543_990_000_000, Some("2369-12-31T23:59:59Z")),
+            (242_672_544_000_000_000, Some("2370-01-01T00:00:00Z")),
+            (2_650_467_743_999_999_999, Some("9999-12-31T23:59:59Z")),
+            (2_650_518_720_000_000_000, Some("10000-02-29T00:00:00Z")),
+            (9_223_372_036_854_775_807, Some("30828-09-14T02:48:05Z")),
+        ] {
+            assert_eq!(filetime_iso(&value(ft)).as_deref(), iso, "{ft}");
+        }
     }
 }

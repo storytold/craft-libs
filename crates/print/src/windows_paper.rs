@@ -29,6 +29,26 @@ pub struct WindowsPaper {
     pub margins: Option<[f64; 4]>,
 }
 
+/// One paper size a Windows driver lists ([`windows_paper_sizes`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct WindowsPaperSize {
+    /// The local part of the Print Schema option name (for example `ISOA4`), at most 256
+    /// characters; empty when the driver names no option.
+    pub key: String,
+    /// The driver's display name, else the key, else the size in points; at most 256 characters.
+    pub name: String,
+    /// Sheet width in micrometres, in the driver's orientation.
+    pub width: u32,
+    /// Sheet height in micrometres, in the driver's orientation.
+    pub height: u32,
+    /// Whether this is a custom size of the driver's, whose sides are settings. It has the size of
+    /// the paper in the user's default settings (Printing Preferences, or the printer's defaults
+    /// when Windows gives none for the user): the size set there for this paper, or the size of
+    /// another paper when the settings choose that one.
+    pub custom: bool,
+}
+
 impl WindowsPaper {
     /// Whether the Windows spooler's size tolerance admits both papers for the same sheet.
     pub fn same_size(&self, other: &Self) -> bool {
@@ -147,6 +167,28 @@ pub fn windows_paper_catalog(printer: &str) -> Option<WindowsPaperCatalog> {
     #[cfg(windows)]
     {
         crate::windows::paper_catalog(printer)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = printer;
+        None
+    }
+}
+
+/// List the paper sizes of one Windows queue's driver, in the driver's order and with repeats:
+/// sides under 1 inch are included, and no margins are read. A custom size
+/// ([`WindowsPaperSize::custom`]) has the size the user's default settings give, so it takes a
+/// second query of the driver; it is left out when the driver gives no usable size for those
+/// settings. A roll, which fixes one side, is left out when the settings' paper does not have that
+/// side. Left out as well are papers with a side that is missing, zero, negative or over 200
+/// inches, and papers past the first 1024.
+/// This is synchronous. Call it off the UI thread, since a driver can hold the query.
+/// Returns `None` on other platforms or when the queue or its capabilities are unavailable, and an
+/// empty list when the driver lists no paper or every one is left out.
+pub fn windows_paper_sizes(printer: &str) -> Option<Vec<WindowsPaperSize>> {
+    #[cfg(windows)]
+    {
+        crate::windows::paper_sizes(printer)
     }
     #[cfg(not(windows))]
     {

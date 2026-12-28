@@ -46,7 +46,8 @@ use std::sync::Arc;
 
 use super::picker::TWO_COLUMNS;
 use super::{
-    ColorPicker, ColorPickerLayout, ColorPickerWords, ColorWarning, CompareSwatch, Gamut, HeldInput, PickedColor, ScreenPickGesture, SwatchPalette,
+    ColorPicker, ColorPickerLayout, ColorPickerWords, ColorWarning, CompareSwatch, Gamut, HeldInput, PaletteCell, PickedColor, ScreenPickGesture,
+    SwatchPalette,
 };
 use crate::system_panel::{self, Answer, Shown};
 use crate::{AreaMode, CmykModel, not_web_safe, web_safe};
@@ -137,7 +138,8 @@ impl PickerSwatches {
 /// palette keep one width, a dialog paragraph's line (`LeastWidth::Palette`), so the palette wraps its swatches into
 /// rows of that width whatever the library holds. The dialog's buttons stand in the cell after it, as they head the Full
 /// picker's second column. `selected`, the swatch the colour was picked from, is the marked cell when its library is
-/// shown. Returns the swatch clicked this pass, also one with the colour already held, whose colour `held` then takes.
+/// shown. `drawn` gives the color a cell draws in place of its own. Returns the swatch clicked this pass, also one with
+/// the colour already held, whose colour `held` then takes.
 fn show_swatches(
     ui: &mut Ui,
     view: &PickerSwatches,
@@ -145,6 +147,7 @@ fn show_swatches(
     held: &mut Mixed<PickedColor>,
     selected: Option<PickedSwatch>,
     library_label: &Label,
+    drawn: Option<&DrawnSwatch>,
 ) -> Option<PickedSwatch> {
     let mut chosen = (*library).min(view.libraries.len().saturating_sub(1));
     let mut clicked = None;
@@ -163,10 +166,16 @@ fn show_swatches(
                     // A colour that is not set marks no cell of a library without it; black stands for "none yet".
                     let color = held.same().map_or(Srgba::BLACK, |picked| picked.color);
                     let marked = selected.filter(|s| s.library == chosen).map(|s| s.index);
-                    let shown = SwatchPalette::new(lib.name.clone(), Bind::given(color), &lib.swatches)
+                    let mut palette = SwatchPalette::new(lib.name.clone(), Bind::given(color), &lib.swatches)
                         .spacing(SwatchSpacing::Spaced)
-                        .selected_swatch(marked)
-                        .show(ui);
+                        .selected_swatch(marked);
+                    if let Some(drawn) = drawn {
+                        palette = palette.drawn(move |cell| match cell {
+                            PaletteCell::Swatch(index) => drawn(PickedSwatch { library: chosen, index }),
+                            PaletteCell::Recent(_) => None,
+                        });
+                    }
+                    let shown = palette.show(ui);
                     if let Some(picked) = shown.edit.as_ref().and_then(|edit| edit.value()).copied() {
                         *held = Mixed::Same(PickedColor::rgb(picked));
                     }
@@ -203,6 +212,9 @@ impl PickedSwatch {
         PickedSwatch { library, index }
     }
 }
+
+/// The color a swatch of the Color Swatches view draws in place of its own ([`ColorPickerDialog::swatches_drawn`]).
+type DrawnSwatch = Box<dyn Fn(PickedSwatch) -> Option<Srgba> + Send + Sync>;
 
 /// The remembered scope of [`ColorPickerMemory`].
 const MEMORY_SCOPE: &str = "colorPicker.memory";
@@ -301,6 +313,8 @@ pub struct ColorPickerDialog {
     working_rgb: Option<Box<dyn ColorModel + Send + Sync>>,
     gamut: Option<Gamut<'static>>,
     swatches: Option<PickerSwatches>,
+    /// [`swatches_drawn`](Self::swatches_drawn).
+    swatches_drawn: Option<DrawnSwatch>,
     /// The swatch the current colour was picked from, while no other change has followed the click.
     picked_swatch: Option<PickedSwatch>,
     restored_swatch: bool,
@@ -502,6 +516,7 @@ impl ColorPickerDialog {
             working_rgb: None,
             gamut: None,
             swatches: None,
+            swatches_drawn: None,
             picked_swatch: None,
             restored_swatch: false,
             eyedropper: true,
@@ -538,6 +553,16 @@ impl ColorPickerDialog {
     pub fn swatch_view(mut self, swatches: PickerSwatches) -> ColorPickerDialog {
         self.swatches = Some(swatches);
         self.picked_swatch = None;
+        self
+    }
+
+    /// The color each swatch of the [`swatch_view`](Self::swatch_view) draws in place of its own, for a host that
+    /// previews how a color comes out (its nearest printable one). It is asked for the shown library's swatches while
+    /// the view shows; `None` draws the swatch's own color. Display only: a pick, the marked cell, the names and the
+    /// accessible values keep the colors of the view.
+    #[must_use]
+    pub fn swatches_drawn(mut self, drawn: impl Fn(PickedSwatch) -> Option<Srgba> + Send + Sync + 'static) -> ColorPickerDialog {
+        self.swatches_drawn = Some(Box::new(drawn));
         self
     }
 
@@ -1236,6 +1261,7 @@ impl StackDialog for ColorPickerDialog {
             layout,
             standard,
             swatches: view,
+            swatches_drawn,
             picked_swatch,
             working_rgb,
             placement,
@@ -1252,7 +1278,8 @@ impl StackDialog for ColorPickerDialog {
         let mut clicked = None;
         let mut restored = false;
         let mut sample_processed = false;
-        let dialog = Dialog::new(title.clone());
+        // The body has one size, so no edge is a grip: a press beside the title moves the dialog.
+        let dialog = Dialog::new(title.clone()).resizable(false);
         let picker_dialog = match placement {
             Some(key) => dialog.remember(key.clone()),
             None => dialog,
@@ -1289,7 +1316,7 @@ impl StackDialog for ColorPickerDialog {
                 // PLAN: the swatch view should keep the value fields and replace only the area and strip, which the picker body
                 // (picker/mod.rs, not in this set) lays out; here it replaces the whole picker body.
                 if let Some(view) = view.as_ref().filter(|_| memory.swatches) {
-                    clicked = show_swatches(ui, view, &mut memory.library, &mut held, *picked_swatch, &words.library);
+                    clicked = show_swatches(ui, view, &mut memory.library, &mut held, *picked_swatch, &words.library, swatches_drawn.as_ref());
                     return;
                 }
                 let mut models = models_with(working_rgb, |on| on.full);

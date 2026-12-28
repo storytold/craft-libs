@@ -13,7 +13,7 @@ use craft_cms::convert::CmykConverter;
 use craft_keymap::Mods;
 use craft_theme::Srgba;
 use craft_ui::buttons::{Button, PopupMark};
-use craft_ui::choice::{ChoiceWords, RingWell, Segmented, Swatch, SwatchStyle, paint_ring, paint_ring_edges};
+use craft_ui::choice::{ChoiceWords, RingWell, Segmented, Swatch, SwatchStyle, paint_mixed_ring, paint_mixed_ring_in, paint_ring, paint_ring_edges};
 use craft_ui::contract::{
     Access, Activation, Bind, Common, Component, Cx, DisabledLook, Edit as _, EditResponse, Entry, Meta as _, Outcome, Overlay, OverlayUi,
     Overlays as _, Pages, PaintUi, PartsCx, Pointer as _, PopupKind, Props as _, Remember as _, Role, Show as _, ShowContainer as _, Validity,
@@ -55,6 +55,9 @@ const WELL: PartKey = PartKey::new("well");
 /// The swatch list takes its content height up to this many small control heights, then scrolls, as the gradient
 /// palette in the Gradient tab does.
 const SWATCH_ROWS: f32 = 5.0;
+/// On the No Color page, which has no picker, the swatch list takes this many more rows: about the picker's height, so
+/// the popover stays as tall as with a solid paint.
+const PICKER_ROWS: f32 = 12.0;
 
 craft_ui::words! {
     /// The words of [`PaintChip`] and [`PaintList`], English by default.
@@ -313,6 +316,49 @@ struct Shown {
     full_picker: bool,
 }
 
+/// The recent colours and the swatches the popover lists, for a solid paint and for No Color.
+struct ColorLibrary<'b, 'a> {
+    words: &'b PaintWords,
+    recent: &'a [Srgba],
+    swatches: &'b mut Option<(&'a [SwatchGroup], Bind<'a, PresetState<SwatchKey>>)>,
+    cmyk: &'b CmykConverter,
+    none_allowed: bool,
+}
+
+impl ColorLibrary<'_, '_> {
+    /// Shows the lists under a paint of `color`, `None` for No Color, and reports a pick in `shown`.
+    fn show(&mut self, ui: &mut Ui, color: Option<Srgba>, shown: &mut Shown) {
+        let words = self.words;
+        if !self.recent.is_empty() {
+            // A palette of no swatches: the recent row alone, under its caption.
+            let mut chosen = color;
+            let row = SwatchPalette::optional(words.recent.clone(), Bind::bound(&mut chosen), &[]).recent(words.recent.clone(), self.recent).show(ui);
+            shown.picked = row.picked;
+        }
+        let Some((groups, state)) = self.swatches.as_mut() else { return };
+        let source = swatch_source_with_none(groups, self.cmyk, self.none_allowed);
+        let rows = if color.is_some() { SWATCH_ROWS } else { SWATCH_ROWS + PICKER_ROWS };
+        let out = PresetBrowser::new(words.swatches.clone(), state.reborrowed(), &source)
+            .toolbar(false)
+            .row_menu(PresetRowMenu::Off)
+            .default_open(DefaultOpen::None)
+            .room_height(Env::of(ui).tokens.size.control.sm * rows)
+            .show(ui);
+        for event in out.events {
+            let PresetEvent::Select { key: SwatchKey::Swatch(name), .. } = event else { continue };
+            // The last listed entry of a name is picked, as its thumbnail draws it.
+            if let Some(entry) = groups.iter().flat_map(|g| visible_entries(g, self.none_allowed)).filter(|e| e.name == name).last() {
+                if let Some(color) = entry.color() {
+                    shown.picked = Some(color.to_srgb(self.cmyk));
+                    shown.swatch_color = Some(*color);
+                } else if matches!(entry.paint, SwatchPaint::None) {
+                    shown.none = true;
+                }
+            }
+        }
+    }
+}
+
 /// What a paint chip reports.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -364,7 +410,7 @@ pub(crate) struct WellLook {
 /// is filled with the surface the well sits on, and the band gets a solid ring's outlines. The No Color diagonal runs
 /// across the whole well, the ring's hole included.
 pub(crate) fn paint_well(ui: &mut PaintUi<'_>, cx: &Cx<'_, impl craft_ui::contract::ContentPainter>, well: Rect, paint: &Paint, style: &WellLook) {
-    let rest = StateSet::new(State::Rest, Flags::empty(), StateMix::new(0.0, 0.0, 0.0));
+    let rest = still(State::Rest);
     if let (true, Paint::Solid(color)) = (style.ring, paint) {
         paint_ring(&ui.draw(), well, *color, &style.swatch, &rest, style.radius);
         return;
@@ -425,6 +471,22 @@ pub(crate) fn paint_well(ui: &mut PaintUi<'_>, cx: &Cx<'_, impl craft_ui::contra
     }
 }
 
+/// The mixed well of `PaintChip` and `SwatchPair` with `ring(true)`: a neutral ring with `mark` in its open middle
+/// ([`paint_mixed_ring`]), or in the part of the middle in `room`, in `state`: `Disabled` for a component that is disabled
+/// and not faded as a whole.
+pub(crate) fn paint_mixed_ring_well(ui: &PaintUi<'_>, well: Rect, mark: MixedMark, room: Option<Rect>, style: &WellLook, state: State) {
+    let (draw, state) = (ui.draw(), still(state));
+    match room {
+        Some(room) => paint_mixed_ring_in(&draw, well, mark, room, &style.swatch, &state, style.radius),
+        None => paint_mixed_ring(&draw, well, mark, &style.swatch, &state, style.radius),
+    }
+}
+
+/// `state` with nothing animated, for a well's outlines: a well shows its paint the same whatever the pointer does.
+fn still(state: State) -> StateSet {
+    StateSet::new(state, Flags::empty(), StateMix::new(0.0, 0.0, 0.0))
+}
+
 /// A paint chip as large as its [`chip_size`](Self::chip_size) (by default a control high and 1.5 times as wide), with the
 /// room of its [`popup_mark`](Self::popup_mark) after it.
 ///
@@ -434,8 +496,9 @@ pub(crate) fn paint_well(ui: &mut PaintUi<'_>, cx: &Cx<'_, impl craft_ui::contra
 /// - Click, Enter or Space opens a popover under the chip: a segmented No Color / Solid / Gradient / Pattern /
 ///   Picture switch (No Color unless [`none_allowed`](Self::none_allowed) is off; Gradient, Pattern and Picture only
 ///   when the host gave their editor), then the Compact `ColorPicker` (Solid, with the screen eyedropper) or the
-///   host's editor. Switching to Solid starts from the last solid colour (or the fallback), to Gradient, Pattern
-///   or Picture from the host's default.
+///   host's editor. No Color and Solid both list the [`recent`](Self::recent) colours and the
+///   [`swatches`](Self::swatches); picking one from No Color switches to Solid with that colour. Switching to Solid
+///   starts from the last solid colour (or the fallback), to Gradient, Pattern or Picture from the host's default.
 /// - Edits: a switch is a `Set`; picker gestures report as the picker does. A screen sample keeps alpha.
 /// - AccessKit: a colour well named by the label, its value the hex or "No Color", "Gradient", the pattern's or
 ///   picture's name.
@@ -473,7 +536,8 @@ pub struct PaintChip<'a> {
     popover: bool,
     /// The chip only shows its paint; set with [`display_only`](Self::display_only).
     display_only: bool,
-    /// The chip draws as a stroke ring through the one ring painter.
+    /// The chip draws as a stroke ring through the one ring painter. A mixed paint is a neutral ring with its mark in the
+    /// open middle, so a mixed stroke chip is told apart from a mixed fill chip.
     #[prop]
     ring: bool,
     /// The mark after the well that tells the chip opens more than it shows: [`PopupMark::Menu`] draws the shared
@@ -725,6 +789,10 @@ impl Component for PaintChip<'_> {
         Some(self.paint.reborrow())
     }
 
+    fn flips_on_activation(&self, _: &Cx<'_, Self>, part: Option<craft_behavior::PartRef>) -> bool {
+        part.is_none() && self.opens()
+    }
+
     /// A click, Enter or Space toggles the popover; the last solid colour is kept for a switch back to Solid.
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         if let Some(Paint::Solid(color)) = cx.value() {
@@ -774,7 +842,6 @@ impl Component for PaintChip<'_> {
         let solid = cx.memory::<LastSolid>().0.unwrap_or(self.fallback);
         let current = FillKind::of(&paint);
         let sampled = self.sampled;
-        let recent = self.recent;
         let full_picker = self.full_picker;
         let cmyk = self.cmyk.unwrap_or_else(|| CmykConverter::coated());
         let solid_now = if let Paint::Solid(color) = &paint { Some(*color) } else { None };
@@ -785,7 +852,8 @@ impl Component for PaintChip<'_> {
         // Each tab's page shows the paint a switch to it would set, so a hidden page measures as it will show.
         let page_paints: Vec<(FillKind, Paint)> =
             kinds.iter().map(|kind| (*kind, if *kind == current { paint.clone() } else { self.switched(*kind, solid) })).collect();
-        let (gradient, pattern, picture, swatches) = (&mut self.gradient, &mut self.pattern, &mut self.picture, &mut self.swatches);
+        let (gradient, pattern, picture) = (&mut self.gradient, &mut self.pattern, &mut self.picture);
+        let mut library = ColorLibrary { words: &words, recent: self.recent, swatches: &mut self.swatches, cmyk, none_allowed };
         let shown = ui.show(popup, Overlay::popover(), |ui, _| {
             let mut kind = current;
             let mut full_picker_pressed = false;
@@ -800,7 +868,7 @@ impl Component for PaintChip<'_> {
                 let mut shown = Shown::default();
                 let Some((_, paint)) = page_paints.iter().find(|(kind, _)| kind == page) else { return shown };
                 match paint {
-                    Paint::None => {}
+                    Paint::None => library.show(ui, None, &mut shown),
                     Paint::Solid(color) => {
                         // The host stores the sRGB paint. Keep the picker's model coordinates when the
                         // host echoes that paint so a round trip through sRGB cannot interrupt a drag.
@@ -808,34 +876,7 @@ impl Component for PaintChip<'_> {
                         let picked = compact_picker(name.clone(), Bind::given(value), sampled).alpha(true).eyedropper(true).show(ui);
                         shown.edit = picked.events;
                         shown.screen_pick = picked.screen_pick;
-                        if !recent.is_empty() {
-                            // A palette of no swatches: the recent row alone, under its caption.
-                            let mut chosen = *color;
-                            let row =
-                                SwatchPalette::new(words.recent.clone(), Bind::bound(&mut chosen), &[]).recent(words.recent.clone(), recent).show(ui);
-                            shown.picked = row.picked;
-                        }
-                        if let Some((groups, state)) = swatches.as_mut() {
-                            let source = swatch_source_with_none(groups, cmyk, none_allowed);
-                            let out = PresetBrowser::new(words.swatches.clone(), state.reborrowed(), &source)
-                                .toolbar(false)
-                                .row_menu(PresetRowMenu::Off)
-                                .default_open(DefaultOpen::None)
-                                .room_height(Env::of(ui).tokens.size.control.sm * SWATCH_ROWS)
-                                .show(ui);
-                            for event in out.events {
-                                let PresetEvent::Select { key: SwatchKey::Swatch(name), .. } = event else { continue };
-                                // The last listed entry of a name is picked, as its thumbnail draws it.
-                                if let Some(entry) = groups.iter().flat_map(|g| visible_entries(g, none_allowed)).filter(|e| e.name == name).last() {
-                                    if let Some(color) = entry.color() {
-                                        shown.picked = Some(color.to_srgb(cmyk));
-                                        shown.swatch_color = Some(*color);
-                                    } else if matches!(entry.paint, SwatchPaint::None) {
-                                        shown.none = true;
-                                    }
-                                }
-                            }
-                        }
+                        library.show(ui, Some(*color), &mut shown);
                     }
                     Paint::Gradient(_) => shown.gradient = gradient.as_mut().and_then(|(_, editor)| editor.show(ui)),
                     Paint::Pattern(_) => shown.pattern = pattern.as_mut().and_then(|(_, editor)| editor.show(ui)),
@@ -846,7 +887,8 @@ impl Component for PaintChip<'_> {
             if shown.none {
                 kind = FillKind::None;
             }
-            shown.kind = (kind != current).then_some(kind);
+            // A None swatch reports its pick from the No Color page too, so the popover closes and a mixed paint is set.
+            shown.kind = (kind != current || shown.none).then_some(kind);
             shown.full_picker = full_picker_pressed;
             shown
         });
@@ -872,11 +914,12 @@ impl Component for PaintChip<'_> {
             {
                 popup.close(cx);
             }
-        } else if let (Some(rgb), Some(current)) = (shown.picked, solid_now) {
+        } else if let Some(rgb) = shown.picked {
             cx.memory::<LastPickerColor>().0 = None;
             self.swatch_color = shown.swatch_color;
-            // A recent colour or a swatch keeps the paint's alpha.
-            cx.set(Paint::Solid(Srgba { a: current.a, ..rgb }));
+            // A recent colour or a swatch keeps the paint's alpha; from No Color, that of the colour a switch to Solid
+            // starts from.
+            cx.set(Paint::Solid(Srgba { a: solid_now.unwrap_or(solid).a, ..rgb }));
         } else {
             for event in &shown.edit {
                 match event {
@@ -921,11 +964,15 @@ impl Component for PaintChip<'_> {
             arrow.color = Some(cx.style.arrow_color);
             ui.draw().icon(Rect::from_center_size(mark.center(), vec2(cx.style.arrow, cx.style.arrow)), &arrow);
         }
+        let mut look = cx.style.well_look(self.ring);
         let Some(paint) = cx.value().cloned() else {
-            ui.face(WELL, Swatch::new(cx.resolved.label.to_owned(), Mixed::<Srgba>::Mixed).mixed_mark(self.mixed_mark));
+            if self.ring {
+                paint_mixed_ring_well(ui, well, self.mixed_mark, None, &look, State::Rest);
+            } else {
+                ui.face(WELL, Swatch::new(cx.resolved.label.to_owned(), Mixed::<Srgba>::Mixed).mixed_mark(self.mixed_mark));
+            }
             return;
         };
-        let mut look = cx.style.well_look(self.ring);
         if self.chip_size == PaintChipSize::Swatch {
             // A swatch chip grows with its row: the None diagonal's inset follows the well it is drawn in.
             look.height = well.height();

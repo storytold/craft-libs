@@ -108,6 +108,11 @@ pub trait ItemLayout {
         false
     }
 
+    /// Identifies the sizing settings that affect cached auto-item heights.
+    fn height_cache_key(&self) -> Option<u64> {
+        None
+    }
+
     /// Takes the measured heights of the auto items: `heights(at)` is `None` before the item's first measure.
     fn measured(&mut self, _heights: &dyn Fn(usize) -> Option<f32>) {}
 
@@ -859,12 +864,25 @@ pub struct TileLayout {
     pub fixed_columns: Option<usize>,
     /// The number of tiles the content keeps height for, when there are fewer.
     pub room_for: usize,
+    /// Where the arrows go at the row ends and at the first and last rows.
+    pub nav: TileNav,
+}
+
+/// How the arrows move over a [`TileLayout`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TileNav {
+    /// Left and Right wrap to the row before or after: tiles read as one flowing list.
+    #[default]
+    Wrapped,
+    /// The arrows stop at the row ends and at the first and last rows: a fixed grid such as a pad bank.
+    Bounded,
 }
 
 impl TileLayout {
     /// One tile of `tile` per entry of `source`, `gap` apart, wrapping at `width`.
     pub fn new<K>(source: &dyn DisplayOrder<K>, width: f32, tile: Vec2, gap: f32) -> Self {
-        Self { tile, gap, count: source.len(), width, fixed_columns: None, room_for: 0 }
+        Self { tile, gap, count: source.len(), width, fixed_columns: None, room_for: 0, nav: TileNav::Wrapped }
     }
 
     /// Keeps the content as tall as the rows of `tiles` tiles, so it does not grow while a shorter list fills up.
@@ -876,6 +894,12 @@ impl TileLayout {
     /// Exactly `columns` tiles per row, whatever the width (a user setting; at least one).
     pub fn in_columns(mut self, columns: usize) -> Self {
         self.fixed_columns = Some(columns.max(1));
+        self
+    }
+
+    /// How the arrows move over the tiles.
+    pub fn nav(mut self, nav: TileNav) -> Self {
+        self.nav = nav;
         self
     }
 
@@ -932,7 +956,10 @@ impl ItemLayout for TileLayout {
     }
 
     fn nav(&self) -> NavShape {
-        NavShape::wrapped_grid(self.columns())
+        match self.nav {
+            TileNav::Wrapped => NavShape::wrapped_grid(self.columns()),
+            TileNav::Bounded => NavShape::bounded_grid(self.columns()),
+        }
     }
 }
 

@@ -355,7 +355,8 @@ pub(crate) fn footer_in(
         }
         None => buttons,
     };
-    let shown = if record_labels { buttons.iter().map(|button| button.label().clone()).collect() } else { Vec::new() };
+    let shown =
+        if record_labels { buttons.iter().filter(|button| button.is_shown()).map(|button| button.label().clone()).collect() } else { Vec::new() };
     let mut close = None;
     let show_content = |ui: &mut Ui, cx: &mut BodyCx<'_>, content: &mut Option<FooterFn<'_>>, close: &mut Option<CloseReason>| {
         if let Some(content) = content.as_mut() {
@@ -366,7 +367,7 @@ pub(crate) fn footer_in(
             bar.show(ui, |ui, bar| content(ui, &mut FooterCx { bar, dialog: cx, close }));
         }
     };
-    if buttons.is_empty() {
+    if buttons.iter().all(|button| !button.is_shown()) {
         show_content(ui, cx, content, &mut close);
     } else {
         let mut bar = FooterBar::buttons(buttons.iter().cloned()).id(cx.resolved.id.with("footer buttons")).enter_activates(enter);
