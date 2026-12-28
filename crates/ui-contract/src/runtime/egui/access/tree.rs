@@ -311,14 +311,21 @@ impl AccessTree {
 
     /// The place of the node of `id` in its set: its zero-based index and the size of the set.
     pub fn position(&self, id: Id) -> Option<(usize, usize)> {
-        let node = self.node(id)?;
-        Some((node.position_in_set()?, node.size_of_set()?))
+        self.position_of(NodeKey::of(id))
     }
 
     /// [`AccessTree::position`] for a node by key.
     pub fn position_of(&self, key: NodeKey) -> Option<(usize, usize)> {
         let node = self.lookup(NodeId(key.0))?;
-        Some((node.position_in_set()?, node.size_of_set()?))
+        let index = node.position_in_set()?;
+        // The node that holds the set has the size; items it holds that state different ones keep theirs.
+        let held = self.parent_of_key(key).and_then(|holder| self.set_size_of(holder));
+        Some((index, held.or_else(|| node.size_of_set())?))
+    }
+
+    /// The size of the set whose items the node of `key` holds.
+    pub fn set_size_of(&self, key: NodeKey) -> Option<usize> {
+        self.lookup(NodeId(key.0))?.size_of_set()
     }
 
     /// The row and column indexes and counts of a node by key.
@@ -473,7 +480,8 @@ impl AccessTree {
         self.lookup(NodeId(key.0)).and_then(Node::aria_current).is_some_and(|current| current != accesskit::AriaCurrent::False)
     }
 
-    /// The level a node by key states: a heading's outline level, a list item's list level, a tree item's depth.
+    /// The level a node by key states, counted from zero as AccessKit does: a heading's outline level, a list item's
+    /// list level, a tree item's depth.
     pub fn level_of(&self, key: NodeKey) -> Option<usize> {
         self.lookup(NodeId(key.0))?.level()
     }

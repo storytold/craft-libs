@@ -5912,8 +5912,9 @@ fn a_heading_in_a_list_with_a_row_menu_shows_no_menu_button() {
     });
     fixture.room(Vec2::new(300.0, 200.0));
     fixture.settle();
-    let heading = fixture.by_label(ROWS[0]).expect("the heading shows").rect;
-    let end = heading.right_center() - Vec2::new(12.0, 0.0);
+    let heading = fixture.by_label(ROWS[0]).expect("the heading shows");
+    assert_eq!(fixture.tree().level_of(heading.node), Some(0), "a group's title is a top-level heading, 0 as AccessKit counts");
+    let end = heading.rect.right_center() - Vec2::new(12.0, 0.0);
     fixture.frame(vec![craft_ui::testing::pointer::moved(end)]);
     assert!(fixture.by_label(&format!("More ({})", ROWS[0])).is_none(), "a hovered heading exposes no menu button");
     assert_eq!(drawn_at(&fixture.frame_shapes(), end), 0, "a hovered heading paints no menu button");

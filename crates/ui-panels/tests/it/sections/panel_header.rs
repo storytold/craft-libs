@@ -5,6 +5,29 @@ use craft_ui::contract::{Role, ShowContainer as _};
 use craft_ui::sections::Panel;
 use craft_ui::testing::{Fixture, trial};
 
+/// A screen reader says a dialog's title as level 1, a title row of its own as 2 and the header of a section or a group
+/// box as 3. AccessKit counts them from zero.
+#[trial]
+fn titles_state_the_level_of_what_they_head() {
+    use craft_ui::contract::{Bind, Show as _};
+    use craft_ui::dialog::Dialog;
+    use craft_ui::sections::{GroupBox, Section, TitleRow};
+    let mut fixture = Fixture::new(|ui| {
+        let mut open = true;
+        Dialog::new("Grid").opened(Bind::bound(&mut open)).show(ui, |ui, _| {
+            TitleRow::new("Lines").show(ui);
+            Section::new("Spacing").show(ui, |_, _| {});
+            GroupBox::new("Color", None).show(ui, |_, _| {});
+        });
+    });
+    fixture.settle();
+    let tree = fixture.tree();
+    let mut titles: Vec<_> = fixture.by_role(Role::HEADING).iter().map(|title| (tree.name_of(title.node), tree.level_of(title.node))).collect();
+    titles.sort_unstable();
+    let title = |name: &'static str, level: usize| (Some(name), Some(level));
+    assert_eq!(titles, [title("Color", 2), title("Grid", 0), title("Lines", 1), title("Spacing", 2)]);
+}
+
 #[trial]
 fn title_note_remains_accessible_when_the_row_is_narrow() {
     use craft_ui::contract::Show as _;

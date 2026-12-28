@@ -185,6 +185,7 @@ One row per name in the author table (Overview) and per `pub` item a component a
 | One press per pass | The input hook's rule (H0) | `craft_ui::runtime::egui` (input) | 1.8, 8.3 |
 | `Opener` | The component that opens a free-standing popup | `craft_ui::contract` | 15.4 |
 | `Outcome` | The trait every `Output` implements | `craft_ui::contract` | 10.2 |
+| `OutlineLevel` | The level of a heading, a list item or a tree item, made from a count that starts at one or at zero | `craft_ui::runtime::access` | 12.1 |
 | `OpenEntry` | One shown egui layer in the layer stack | `craft_ui::runtime` (layer stack) | 15.2 |
 | `Overlay` | Data describing an egui layer | `craft_ui::contract` | 15.4 |
 | `Overrides` | The values an env scope changes | `craft_ui::runtime::env` | 2.3 |
