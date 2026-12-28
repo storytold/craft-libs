@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-draw: the stroke editor's dash and gap fields have tooltips
+
+- Each dash and gap field of `StrokeEditor` has a tooltip that says which dash or gap of the pattern it sets. While the
+  pattern has an odd number of lengths, a second line says how it repeats and which gap is blank. The tooltip is also the
+  field's accessible description. Four new `StrokeWords` hold the English text.
+- A pattern of 9, 15, 21 or 27 lengths shows the blank gap after its last dash in a further row.
+
 ### craft-plugin-ui: the panels of plug-ins, and the question before one is installed
 
 - New crate. `PanelState` takes the list of items a plug-in answers with as JSON, checks its sliders and keeps the values
