@@ -63,20 +63,85 @@
 //!   A function that hands the name to another lookup function of the file or to a closure counts as a reader of the field.
 //!   After a click on another control, only `number(..)` and an assertion read it, until the test types into it again. A
 //!   read on one branch counts for a wheel before the branches, and not for a wheel on another one. A read of another
-//!   fixture does not count when the function built both fixtures in locals and drove both;
+//!   fixture does not count when the function built both fixtures in locals and drove both, when it built the one that it
+//!   reads from no other local, or when it takes both as parameters of one type and one of them as `&mut`. A local for a
+//!   control (`let field = right.target("Width")`) reads the fixture that the control is in, and a function of the file that
+//!   takes several fixtures reads the one whose parameter it uses;
 //! - `test/random-seed`: test code that uses a generator of `rand` seeded by the system (`thread_rng()`, `rand::rng()`,
 //!   `rand::random()`, `from_entropy()`, `from_os_rng()`, `OsRng`), whose test gets other input on every run, or a
 //!   `TestRunner` with a seed or generator that `PROPTEST_RNG_SEED` does not replace: `TestRunner::deterministic()`,
 //!   `TestRunner::new_with_rng(..)`, or `rng_seed: ..` in a function that makes a runner and does not read the variable.
 //!   In `proptest!` the variable replaces the config's seed, so any config passes there. `getrandom` passes too, since the
 //!   tests use it for names of folders and sockets;
+//! - `test/system-unwrap`: `unwrap`, `unwrap_err`, `expect`, `expect_err` or `panic!` under a `cfg` with `test` inside
+//!   `all(..)` that also names a system, such as `#[cfg(all(test, unix))]`. The settings of clippy that allow them in tests
+//!   do not see that `test`, so clippy refuses them, and only on that system. A `#[test]` function passes, and so does code
+//!   with a `#[cfg(test)]` of its own around it, with an `allow` of the clippy lint or of `clippy::restriction` in the
+//!   file, or in the value of a constant, where clippy allows it. A file that such an item declares is not read, and
+//!   neither are integration tests and the lint levels of the crate's root;
 //! - `atomic/unflushed`: a call of an atomic write of `craft_atomic` outside test code, in a function that names neither
 //!   `written_but_not_flushed` nor a helper with `unflushed` or `not_flushed` in its name. Such a write also fails when the
 //!   file is in place and only its folder could not be flushed, so its caller reports a failed save. `let _ = ..` passes,
 //!   and so do a write that is passed on as a value and the code of `craft_atomic` itself. A method named `write_new`
 //!   counts only when its receiver names `WriteOptions`, since other types have one too. A function that considers the
 //!   flush for one of its writes passes for all of them, and an import outside test code counts in the whole
-//!   file.
+//!   file;
+//! - `thread/spawn`: `std::thread::spawn` or `Scope::spawn` outside test code, called or passed on as a value. Both panic
+//!   when the system can start no more threads, and the `spawn` and `spawn_scoped` of `std::thread::Builder` return the
+//!   error. A scope is the parameter of the closure that `std::thread::scope(..)` runs, or a parameter of the type
+//!   `std::thread::Scope`, also through a `let`; one in a field is not followed. The `spawn` of another library passes.
+//!   So does an item under a `cfg` that only tests or a feature for tests turn on (`any(test, feature = "testing")`, not
+//!   `any(test, windows)`) or in a file that only such items declare, and so do build scripts and examples with the files
+//!   that only they declare. A name is followed through imports, the modules written out in the file, and `self`, `super`
+//!   and `crate` within the file;
+//! - `root/unchecked`: each place outside test code and test support that runs a command as root. A marker there says
+//!   why no file the command takes can change after its checksum was checked. In `craft-update`, `with_checked_copies`
+//!   builds a command that compares the SHA-256 again as root. The rule finds `run_as_root`, the field `run` of
+//!   `Root` (only in `craft-update` files), a call of `pkexec()` other than `pkexec().is_some()` and `pkexec().is_none()`,
+//!   and a string that is the name or the path of `pkexec`, `sudo`, `doas` or `run0`. The rule goes by names, so it also
+//!   reports uses of another function named `run_as_root` or, in `craft-update`, another field named `run`.
+//!   Renamed imports of `run_as_root` and `pkexec` in the same file are checked where the alias is used. The two functions
+//!   that find and start `pkexec`, in `craft-update`'s `src/install.rs`, pass. A shell script in a string and a macro whose
+//!   arguments are not expressions are not read;
+//! - `http/logged-credential`: outside test code, in a file that names `ureq`, a credential that is added to a request in a
+//!   function that does not ask `craft_http_log::records_bytes()`. A credential is a `.header(..)` or `.header_raw(..)`,
+//!   or an `insert` or `append` on `headers_mut()` (including through `?`, `.unwrap()`, `.expect(..)` and parentheses),
+//!   whose name says so (`Authorization`, `Cookie`, `X-Api-Key`, a name with the word `token`) or comes from the caller,
+//!   and a field such as `client_secret` or `refresh_token` in `.send_form(..)`, `.query(..)`, `.query_pairs(..)`,
+//!   `.query_raw(..)` or `.query_pairs_raw(..)`. Local bindings follow scope, including patterns, constants of
+//!   a function and names bound to string literals or to other locals. An assignment inside a branch, loop, closure or
+//!   `cfg` part keeps a possible credential, and so does a `let` under a `cfg`. Headers on responses built from
+//!   `Response` or returned by `call`, `send*` or `run` are skipped. A credential in a query needs `records_addresses()` too. A function also passes
+//!   when it calls one of the file that asks and adds no credential, and a private one passes when every other
+//!   function of the file that names it passes. Calls of methods are followed on `self`, a local for it and a parameter of
+//!   the type. A call of an `async` function that asks counts even when nothing awaits it. A question in a closure, an
+//!   async block, or a statement, match arm or struct field value under a `cfg` covers only what that part sends.
+//!   Checks come from `craft_http_log`, `craft::http_log`, or imports from those paths. An import counts in its whole module, and a question in the
+//!   closure of `is_some_and`, `and_then`, `map_or` or `map_or_else` counts for the function. A function of another file
+//!   is not followed, and neither are a user name and password in an address, a secret in a JSON body, and a map of
+//!   headers kept in a local. The code that `thread/spawn` leaves out for tests, build scripts and examples passes;
+//! - `random/source`: a random value outside test code that another run can have too, or random numbers whose error is
+//!   dropped. It reports the time (`SystemTime::now()`, `unix_now()`) or `process::id()` in a value whose name has the word
+//!   `entropy`, `guid`, `id`, `key`, `nonce`, `salt`, `secret`, `seed`, `token` or `uuid` (a local, a field, a static, the
+//!   argument of a function, or what a function returns) or in what a hash reads, also through the locals of the function.
+//!   In a call like `set_key(unix_now())`, the rule uses the called function's name regardless of the parameter's name.
+//!   It reports the standard library's `RandomState::new()` and `::default()`, whose keys are the same on every page
+//!   load in a browser. It also reports `getrandom::fill(..)`, `getrandom::u64()` and `try_fill_bytes(..)` under
+//!   `let _ =`, `.ok();`, `drop(..)`, `.unwrap_or_default()`, `.or(Ok(..))` or `.or_else(|_| Ok(..))`, including
+//!   when a local holds the result. A name with the word `pid`, `process` or `thread` passes, and so does the hasher
+//!   of `with_hasher(..)`. The rule does not follow the time into another function or a field, read `Instant::now()`
+//!   or macros whose arguments are not expressions, or find an error that a `match` or an `if` drops. It skips
+//!   assignments that take a tuple apart and `Hasher` and `Default` methods called by the trait's name. It reads
+//!   the files that `thread/spawn` reads;
+//! - `server/waiting-places`: in files whose source contains `Listener` (such as `TcpListener` or `UnixListener`), checks
+//!   `for` loops over `listener.incoming()` outside test code for a place from `admit` or `admit_tcp`, the methods of
+//!   `craft_control_protocol::connections::Connections`. A call in a closure in the loop body counts. Immediately
+//!   discarding the place does not count; a `match` or an `if let` keeps it until its own code ends. A server that counts the connections that have not signed in together with
+//!   its clients lets them keep a client with the token out.
+//!   In those files, a loop over another type's `incoming()` is also reported and takes a
+//!   `// server/waiting-places: allow(<reason>)` marker.
+//!   A loop around `listener.accept()`, an iterator kept in a local and a call of `admit` in another function are not followed.
+//!   `self.incoming()` passes, and so does the code that `thread/spawn` leaves out for tests, build scripts and examples.
 //!
 //! The five rules from `test/save-key` to `test/wheel-focus` go by names, so a helper, a closure or a rect can hide a
 //! finding on another one of the same name.
@@ -84,14 +149,22 @@
 //! Test code is what [`check_time_bounds`](crate::check_time_bounds) takes as test code.
 //!
 //! The marker `// <rule>: allow(<reason>)`, such as `// test/sleep: allow(the pause is what the test measures)`, covers
-//! the findings of that rule on its line, or on the next code line when it stands alone. Alone above a function in test
-//! code, or above one with an `atomic/unflushed` finding, it covers the whole function. `test/marker` reports a marker
-//! that has no reason or covers nothing.
+//! the findings of that rule on its line, or on the next code line when it stands alone. An `http/logged-credential` or
+//! `root/unchecked` marker covers nothing else. A `thread/spawn` or `random/source` marker alone above a function with a
+//! finding of that rule covers the whole function for that rule. Other markers alone above a function in test code, or
+//! above one with an `atomic/unflushed` finding, cover the whole function. `test/marker` reports a marker that has no
+//! reason or covers nothing.
 
 mod held_folder;
+mod logged_credential;
 mod random_seed;
+mod random_source;
+mod root_command;
+mod system_unwrap;
+mod thread_spawn;
 mod ui_rules;
 mod unflushed;
+mod waiting_places;
 mod wheel_focus;
 mod window_os;
 
@@ -114,10 +187,10 @@ use syn::{Attribute, BinOp, Block, Expr, ExprCall, ExprMethodCall, Item, Lit, Ma
 use self::unflushed::AtomicWrites;
 use self::wheel_focus::WheelFocus;
 use crate::report::{Finding, Report};
-use crate::rules::{PARSE, is_test_attr};
+use crate::rules::{PARSE, is_test_attr, is_test_support_attr};
 use crate::time_bounds::{
-    FileModules, FunctionLines, Marker, MarkerForm, Sources, apply_markers, bound_name, function_lines, is_test_harness, markers, normalize,
-    parse_finding, render_named_check, test_files,
+    FileModules, FileUse, FunctionLines, Marker, MarkerForm, Purpose, Sources, Targets, apply_markers, bound_name, file_uses, function_lines,
+    is_crate_root, is_developer_source, is_test_harness, markers, normalize, parse_finding, render_named_check,
 };
 use crate::{Baseline, Error};
 
@@ -147,15 +220,27 @@ pub const WINDOW_OS: &str = "test/window-os";
 pub const WHEEL_FOCUS: &str = "test/wheel-focus";
 /// Rule id of test input that differs on every run, or that `PROPTEST_RNG_SEED` cannot reach.
 pub const RANDOM_SEED: &str = "test/random-seed";
+/// Rule id of an `unwrap` that clippy refuses in the tests of one system alone.
+pub const SYSTEM_UNWRAP: &str = "test/system-unwrap";
 /// Rule id of an atomic write whose caller takes a failed folder flush for a failed write.
 pub const UNFLUSHED: &str = "atomic/unflushed";
+/// Rule id of a thread whose start panics when the system can start no more threads.
+pub const THREAD_SPAWN: &str = "thread/spawn";
+/// Rule id of a place that runs a command as root and has no marker that says why its files cannot change.
+pub const ROOT_UNCHECKED: &str = "root/unchecked";
+/// Rule id of a credential sent through `ureq` without asking whether the log records requests.
+pub const LOGGED_CREDENTIAL: &str = "http/logged-credential";
+/// Rule id of a random value that another run can have too, or of random numbers whose error is dropped.
+pub const RANDOM_SOURCE: &str = "random/source";
+/// Rule id of a server that does not count the connections that have not signed in apart.
+pub const WAITING_PLACES: &str = "server/waiting-places";
 /// Rule id of a `// <rule>: allow(<reason>)` marker that has no reason, is malformed, or covers nothing.
 pub const TEST_MARKER: &str = "test/marker";
 
 /// The baseline `craft-design-lint test-lint` reads by default, relative to the root.
 pub const TEST_LINT_BASELINE: &str = "design/test-lint.toml";
 
-const FORMS: [MarkerForm; 14] = [
+const FORMS: [MarkerForm; 20] = [
     MarkerForm { prefix: "test/temp-path-text: allow", rule: TEST_MARKER, covers: "test/temp-path-text finding" },
     MarkerForm { prefix: "test/committed-text: allow", rule: TEST_MARKER, covers: "test/committed-text finding" },
     MarkerForm { prefix: "test/thread-jobs: allow", rule: TEST_MARKER, covers: "test/thread-jobs finding" },
@@ -169,10 +254,16 @@ const FORMS: [MarkerForm; 14] = [
     MarkerForm { prefix: "test/window-os: allow", rule: TEST_MARKER, covers: "test/window-os finding" },
     MarkerForm { prefix: "test/wheel-focus: allow", rule: TEST_MARKER, covers: "test/wheel-focus finding" },
     MarkerForm { prefix: "test/random-seed: allow", rule: TEST_MARKER, covers: "test/random-seed finding" },
+    MarkerForm { prefix: "test/system-unwrap: allow", rule: TEST_MARKER, covers: "test/system-unwrap finding" },
     MarkerForm { prefix: "atomic/unflushed: allow", rule: TEST_MARKER, covers: "atomic/unflushed finding" },
+    MarkerForm { prefix: "thread/spawn: allow", rule: TEST_MARKER, covers: "thread/spawn finding" },
+    MarkerForm { prefix: "root/unchecked: allow", rule: TEST_MARKER, covers: "root/unchecked finding" },
+    MarkerForm { prefix: "http/logged-credential: allow", rule: TEST_MARKER, covers: "http/logged-credential finding" },
+    MarkerForm { prefix: "random/source: allow", rule: TEST_MARKER, covers: "random/source finding" },
+    MarkerForm { prefix: "server/waiting-places: allow", rule: TEST_MARKER, covers: "server/waiting-places finding" },
 ];
 /// The rule that each entry of [`FORMS`] exempts.
-const RULES: [&str; 14] = [
+const RULES: [&str; 20] = [
     TEMP_PATH_TEXT,
     COMMITTED_TEXT,
     THREAD_JOBS,
@@ -186,13 +277,22 @@ const RULES: [&str; 14] = [
     WINDOW_OS,
     WHEEL_FOCUS,
     RANDOM_SEED,
+    SYSTEM_UNWRAP,
     UNFLUSHED,
+    THREAD_SPAWN,
+    ROOT_UNCHECKED,
+    LOGGED_CREDENTIAL,
+    RANDOM_SOURCE,
+    WAITING_PLACES,
 ];
 
 const USAGE: &str = "usage:
   craft-design-lint test-lint [--root <dir>] [--baseline <path> | --write-baseline <path> | --all]
       tests under <root>/crates that pass on one system or by luck of timing, or check nothing, atomic writes that
-      report a file in place as a failed save, and font store files used by path in a folder that is held open.
+      report a file in place as a failed save, threads whose start panics when the system can start no more, credentials
+      sent without asking whether the log records them, random values made from the time or the process id, servers that
+      do not count the connections that have not signed in apart, font store files used by path in a folder that is held
+      open, and commands that run as root and do not say in a marker why they are safe.
       Fails when a file has more findings of a rule than its entry in the baseline (default
       <root>/design/test-lint.toml; none when that file is missing). --write-baseline records the current counts;
       --all lists every site and does not fail.";
@@ -280,7 +380,7 @@ pub fn check_tests(root: &Path) -> Result<Report, Error> {
 /// declarations of every file have told which files are test code.
 fn scan_files(
     texts: &[(PathBuf, String)],
-    targets: &HashMap<PathBuf, bool>,
+    targets: &Targets,
     converts: &(dyn Fn(&Path) -> bool + Sync),
     report: &mut Report,
 ) -> std::io::Result<Vec<FileScan>> {
@@ -292,7 +392,7 @@ fn scan_files(
         let mut workers = Vec::new();
         for _ in 0..threads {
             let (send_modules, modules) = channel::<Vec<(usize, Result<FileModules, Finding>)>>();
-            let (send_tests, tests) = channel::<Arc<HashSet<usize>>>();
+            let (send_uses, uses) = channel::<Arc<HashMap<usize, FileUse>>>();
             let next = &next;
             let worker = std::thread::Builder::new().stack_size(STACK).spawn_scoped(scope, move || {
                 let mut trees = Vec::new();
@@ -313,10 +413,11 @@ fn scan_files(
                 if send_modules.send(modules).is_err() {
                     return Vec::new();
                 }
-                let Ok(tests) = tests.recv() else { return Vec::new() };
-                trees.iter().map(|(i, tree)| FileScan::of(&texts[*i].1, tree, tests.contains(i), &texts[*i].0, converts)).collect()
+                let Ok(uses) = uses.recv() else { return Vec::new() };
+                let file = |i| uses.get(i).copied().unwrap_or_default();
+                trees.iter().map(|(i, tree)| FileScan::of(&texts[*i].1, tree, file(i), &texts[*i].0, converts)).collect()
             })?;
-            workers.push((worker, modules, send_tests));
+            workers.push((worker, modules, send_uses));
         }
         let mut modules = Vec::new();
         for (_, receive, _) in &workers {
@@ -329,11 +430,14 @@ fn scan_files(
         }
         modules.sort_by_key(|(i, _)| *i);
         let files: Vec<_> = modules.iter().map(|(_, file)| file).collect();
-        let tests = modules.iter().zip(test_files(&files, targets)).filter(|(_, test)| *test).map(|((i, _), _)| *i).collect();
-        let tests = Arc::new(tests);
+        // The files of test support do not ship, but only `cfg(test)` makes a file test code.
+        let tests = file_uses(&files, targets, Purpose::Test);
+        let support = file_uses(&files, targets, Purpose::TestSupport);
+        let uses = tests.into_iter().zip(support).map(|(file, support)| FileUse { ships: support.ships, ..file });
+        let uses: Arc<HashMap<usize, FileUse>> = Arc::new(modules.iter().map(|(i, _)| *i).zip(uses).collect());
         for (_, _, send) in &workers {
             // A worker that panicked has no receiver; its `join` below reports it.
-            let _ = send.send(Arc::clone(&tests));
+            let _ = send.send(Arc::clone(&uses));
         }
         let mut scans = Vec::new();
         for (worker, ..) in workers {
@@ -352,7 +456,9 @@ fn scan_files(
 pub fn analyze_tests(src: &str, path: &Path, test_file: bool, converts: &dyn Fn(&Path) -> bool) -> Vec<Finding> {
     match syn::parse_file(src) {
         Ok(tree) => {
-            let mut scan = FileScan::of(src, &tree, test_file, path, converts);
+            let crate_root = is_crate_root(path, &Targets::default());
+            let file = FileUse { test: test_file, ships: !test_file && !is_developer_source(path), crate_root };
+            let mut scan = FileScan::of(src, &tree, file, path, converts);
             let asserting = Asserting::of(std::iter::once((path, std::mem::take(&mut scan.bodies))));
             scan.finish(&asserting)
         }
@@ -372,16 +478,29 @@ struct FileScan {
     /// The `test/no-assertion` finding of each test that asserts nothing itself, with the names it uses.
     silent: Vec<(Finding, HashSet<String>)>,
     /// The markers of each of [`FORMS`].
-    markers: [Vec<Marker>; 14],
+    markers: [Vec<Marker>; 20],
     functions: Vec<FunctionLines>,
+    /// The functions with a finding of each rule of [`SHIPPED`], for the markers of that rule.
+    shipped: [ShippedFunctions; 2],
     /// The functions and macros of test code, by name.
     bodies: Vec<(String, Body)>,
 }
 
+/// The rules for code that ships whose marker above a function covers the function's findings of that rule.
+const SHIPPED: [&str; 2] = [THREAD_SPAWN, RANDOM_SOURCE];
+
+/// The functions with a finding of one rule of [`SHIPPED`], also in a file that is test code and ships.
+#[derive(Default)]
+struct ShippedFunctions {
+    /// The lines of the rule's findings.
+    lines: BTreeSet<usize>,
+    functions: Vec<FunctionLines>,
+}
+
 impl FileScan {
-    fn of(src: &str, tree: &syn::File, test_file: bool, path: &Path, converts: &dyn Fn(&Path) -> bool) -> Self {
+    fn of(src: &str, tree: &syn::File, file: FileUse, path: &Path, converts: &dyn Fn(&Path) -> bool) -> Self {
         let lines: Vec<&str> = src.lines().collect();
-        let test = usize::from(test_file || is_kit(path) || tree.attrs.iter().any(is_test_attr));
+        let test = usize::from(file.test || is_kit(path) || tree.attrs.iter().any(is_test_attr));
         let mut facts = FileFacts::of(tree, src.contains("texture_id"));
         // Both rules follow locals, so they read only the files that can hold a finding.
         facts.ui_rules = ["name_of", "label", "center"].iter().any(|name| src.contains(name)).then(|| ui_rules::name_counters(tree));
@@ -391,6 +510,27 @@ impl FileScan {
         if test == 0 && held_folder::applies(path) {
             outside_tests.extend(held_folder::check(tree));
         }
+        // Clippy knows that a file is test code when `#[cfg(test)]` declares it. A file of a `tests` folder belongs to another
+        // crate than the library, whose root has the `deny` of these lints.
+        if !file.test && src.contains("cfg") {
+            outside_tests.extend(system_unwrap::check(tree));
+        }
+        // A file that a product module and a test both declare ships too.
+        if file.ships && !is_kit(path) && src.contains("spawn") {
+            outside_tests.extend(thread_spawn::check(tree, file.crate_root));
+        }
+        if file.ships && !is_kit(path) {
+            outside_tests.extend(root_command::check(src, tree, path));
+        }
+        if file.ships && !is_kit(path) && src.contains("ureq") {
+            outside_tests.extend(logged_credential::check(tree, file.crate_root));
+        }
+        if file.ships && !is_kit(path) && random_source::applies(src) {
+            outside_tests.extend(random_source::check(tree));
+        }
+        if file.ships && !is_kit(path) && src.contains("incoming") && src.contains("Listener") {
+            outside_tests.extend(waiting_places::check(tree));
+        }
         let cx = Cx { path, converts };
         let mut walk = Walk {
             cx: &cx,
@@ -399,6 +539,10 @@ impl FileScan {
             test_trait: false,
             system: usize::from(tree.attrs.iter().any(cfg_names_a_system)),
             owner: None,
+            shipped: SHIPPED.map(|rule| ShippedFunctions {
+                lines: outside_tests.iter().filter(|f| f.rule == rule).map(|f| f.line).collect(),
+                functions: Vec::new(),
+            }),
             findings: outside_tests,
             silent: Vec::new(),
             functions: Vec::new(),
@@ -407,14 +551,14 @@ impl FileScan {
             wheel_focus: ["wheel", "MouseWheel", "trackpad"].iter().any(|word| src.contains(word)).then(|| WheelFocus::of(tree)),
         };
         walk.visit_file(tree);
-        let Walk { mut findings, silent, mut functions, bodies, window_uses, wheel_focus, .. } = walk;
+        let Walk { mut findings, silent, mut functions, shipped, bodies, window_uses, wheel_focus, .. } = walk;
         findings.extend(window_uses.iter().flat_map(|uses| window_os::check(uses)));
         findings.extend(wheel_focus.into_iter().flat_map(WheelFocus::findings));
         let (random, properties) = random_seed::check(src, tree, test > 0);
         findings.extend(random);
         functions.extend(properties);
         let markers = FORMS.each_ref().map(|form| markers(form, src, &lines));
-        Self { path: path.to_owned(), findings, silent, markers, functions, bodies }
+        Self { path: path.to_owned(), findings, silent, markers, functions, shipped, bodies }
     }
 
     /// The findings after the markers, when `asserting` names the helpers that assert.
@@ -426,7 +570,13 @@ impl FileScan {
         let mut out = Vec::new();
         for ((form, rule), markers) in FORMS.iter().zip(RULES).zip(&self.markers) {
             let of_rule = findings.iter().filter(|f| f.rule == rule).cloned().collect();
-            out.extend(apply_markers(form, markers, of_rule, &self.functions));
+            let shipped = SHIPPED.iter().zip(&self.shipped).find(|(shipped, _)| **shipped == rule);
+            let functions = match shipped {
+                Some((_, shipped)) => shipped.functions.as_slice(),
+                None if matches!(rule, LOGGED_CREDENTIAL | ROOT_UNCHECKED) => &[],
+                None => self.functions.as_slice(),
+            };
+            out.extend(apply_markers(form, markers, of_rule, functions));
         }
         out.sort_by_key(|f| (f.line, f.column));
         out
@@ -703,6 +853,33 @@ fn chain_has_jobs(mut expr: &Expr) -> bool {
 /// The arguments of a macro that takes expressions, such as `assert_eq!`.
 fn macro_args(mac: &Macro) -> Vec<Expr> {
     mac.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated).map(|args| args.into_iter().collect()).unwrap_or_default()
+}
+
+/// The expressions a macro evaluates.
+fn evaluated_macro_args(mac: &Macro) -> Vec<Expr> {
+    let Some(name) = mac.path.segments.last().map(|name| &name.ident) else { return Vec::new() };
+    if ["stringify", "quote", "quote_spanned"].iter().any(|tokens| name == tokens) {
+        return Vec::new();
+    }
+    // `vec![value; count]`
+    let repeated = mac.parse_body_with(|input: syn::parse::ParseStream| {
+        let value: Expr = input.parse()?;
+        input.parse::<Token![;]>()?;
+        Ok(vec![value, input.parse()?])
+    });
+    repeated.unwrap_or_else(|_| if name == "matches" { mac.parse_body_with(matched).unwrap_or_default() } else { macro_args(mac) })
+}
+
+/// The expressions in the arguments of `matches!(value, pattern if guard)`.
+fn matched(input: syn::parse::ParseStream) -> syn::Result<Vec<Expr>> {
+    let mut args = vec![input.parse()?];
+    input.parse::<Token![,]>()?;
+    Pat::parse_multi_with_leading_vert(input)?;
+    if input.parse::<Option<Token![if]>>()?.is_some() {
+        args.push(input.parse()?);
+    }
+    input.parse::<Option<Token![,]>>()?;
+    Ok(args)
 }
 
 /// The names of the functions that a test uses, for each test that settles or idles a fixture and reads
@@ -1017,6 +1194,8 @@ struct Walk<'a> {
     findings: Vec<Finding>,
     silent: Vec<(Finding, HashSet<String>)>,
     functions: Vec<FunctionLines>,
+    /// What each rule of [`SHIPPED`] found, and in which functions.
+    shipped: [ShippedFunctions; 2],
     bodies: Vec<(String, Body)>,
     /// What each function does with windows; `None` when the file cannot break `test/window-os`.
     window_uses: Option<Vec<window_os::WindowUse>>,
@@ -1049,6 +1228,7 @@ impl<'ast> Visit<'ast> for Walk<'_> {
     }
 
     fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
+        self.shipped_function(&f.attrs, &f.vis, &f.sig, f.span());
         self.function(&f.attrs, &f.vis, &f.sig, f.span(), &f.block);
         let test = usize::from(is_test_code(&f.attrs));
         self.test += test;
@@ -1057,6 +1237,7 @@ impl<'ast> Visit<'ast> for Walk<'_> {
     }
 
     fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
+        self.shipped_function(&f.attrs, &f.vis, &f.sig, f.span());
         self.function(&f.attrs, &f.vis, &f.sig, f.span(), &f.block);
         let test = usize::from(is_test_code(&f.attrs));
         self.test += test;
@@ -1072,6 +1253,7 @@ impl<'ast> Visit<'ast> for Walk<'_> {
     }
 
     fn visit_trait_item_fn(&mut self, f: &'ast syn::TraitItemFn) {
+        self.shipped_function(&f.attrs, &Visibility::Inherited, &f.sig, f.span());
         // The rules for tests do not read the default methods of a trait.
         if let Some(block) = f.default.as_ref().filter(|_| self.test == 0 && !self.test_trait) {
             self.function(&f.attrs, &Visibility::Inherited, &f.sig, f.span(), block);
@@ -1110,12 +1292,26 @@ fn is_test_fn(attrs: &[Attribute]) -> bool {
     attrs.iter().any(|a| is_test_harness(a) || a.path().segments.last().is_some_and(|s| s.ident == "trial"))
 }
 
+/// Whether the attributes make code test code or test support.
+fn for_tests(attrs: &[Attribute]) -> bool {
+    is_test_fn(attrs) || attrs.iter().any(is_test_support_attr)
+}
+
 /// Whether the attributes of an item or a function make it, and what is inside it, test code.
 fn is_test_code(attrs: &[Attribute]) -> bool {
     is_test_fn(attrs) || attrs.iter().any(is_test_attr)
 }
 
 impl Walk<'_> {
+    /// Notes the lines of a function for each rule of [`SHIPPED`] with a finding in it.
+    fn shipped_function(&mut self, attrs: &[Attribute], vis: &Visibility, sig: &Signature, span: Span) {
+        for shipped in &mut self.shipped {
+            if shipped.lines.range(span.start().line..=span.end().line).next().is_some() {
+                shipped.functions.push(function_lines(attrs, vis, sig, span));
+            }
+        }
+    }
+
     fn function(&mut self, attrs: &[Attribute], vis: &Visibility, sig: &Signature, span: Span, block: &Block) {
         let is_test = is_test_fn(attrs);
         if self.test == 0 && !is_test_code(attrs) {

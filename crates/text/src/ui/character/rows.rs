@@ -134,6 +134,8 @@ pub(super) struct RowLook {
     pub(super) reports_text: bool,
     /// Shift+Up and Shift+Down add ten to the value as it is ([`NumberField::shift_adds_ten`]).
     pub(super) shift_adds_ten: bool,
+    /// Up and Down add this much to the value as it is, in the shown unit ([`NumberField::arrow_step`]).
+    pub(super) arrow_step: Option<f64>,
     /// The field holds no number and reads this word in parentheses, "(Auto)" (an automatic leading over several font
     /// sizes), as [`Lengths::row_shown`] shows it.
     pub(super) auto: Option<Label>,
@@ -253,7 +255,7 @@ impl Lengths<'_> {
         mode: RowMode,
         look: RowLook,
     ) -> Option<NumberOutput> {
-        let RowLook { preview, reports_text, shift_adds_ten, auto, blank } = look;
+        let RowLook { preview, reports_text, shift_adds_ten, arrow_step, auto, blank } = look;
         let LengthRow { label, side, value, range, presets, disabled } = spec;
         let points = if auto.is_some() || (blank && value.is_none()) { Mixed::Same(None) } else { plain(value) };
         // The hint of a glyph label shows over the value too: the glyph is only part of what the pointer rests on.
@@ -274,6 +276,10 @@ impl Lengths<'_> {
             let field = self.targeted(field);
             let field = if reports_text { field.invalid_entries() } else { field };
             let field = if shift_adds_ten { field.shift_adds_ten() } else { field };
+            let field = match arrow_step {
+                Some(step) => field.arrow_step(step),
+                None => field,
+            };
             let field = match mode {
                 RowMode::Panel => field,
                 RowMode::StrictPanel => field.strict_decimal().cancel_rejected_submit().commit_typed(true),

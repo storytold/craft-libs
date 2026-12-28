@@ -735,7 +735,7 @@ The dock model: the tree of splits over panel frames, the side of a group a drop
 - `craft_behavior::dock::WorkspaceChrome`: `pub struct WorkspaceChrome { pub menu_bar: bool, pub tool_rail: bool, pub options_bar: bool, pub status_bar: bool }`. Chrome a workspace remembers beside the dock layout: which bars show.
 - `craft_behavior::dock::WorkspaceDeletes`: `pub enum WorkspaceDeletes { NotCurrent, Current }`. Which saved workspaces Delete removes.
 - `craft_behavior::dock::WorkspaceEdits`: `pub enum WorkspaceEdits { Kept, UntilSaved }`. How long a workspace keeps the edits made to its layout.
-- `craft_behavior::dock::WorkspaceError`: `pub enum WorkspaceError { UnknownId, NameTaken, EmptyName, CurrentCannotBeDeleted, BuiltinKeepsName }`. Why a [`WorkspaceSet`] edit was refused.
+- `craft_behavior::dock::WorkspaceError`: `pub enum WorkspaceError { UnknownId, NameTaken, EmptyName, SpecialCharacters, Period, CurrentCannotBeDeleted, BuiltinKeepsName }`. Why a [`WorkspaceSet`] edit was refused.
 - `craft_behavior::dock::WorkspaceKeeps`: `pub struct WorkspaceKeeps { pub shortcuts: bool, pub menus: bool, pub toolbar: bool }`. What a saved workspace captures beside the panel layout (the Capture boxes of New Workspace).
   - `pub const NONE: WorkspaceKeeps`. Captures nothing beside the layout.
   - `pub const ALL: WorkspaceKeeps`. Captures shortcuts, menus and toolbar.
@@ -755,8 +755,9 @@ The dock model: the tree of splits over panel frames, the side of a group a drop
   - `pub fn find(&self, id: &str) -> Option<&NamedWorkspace<P>>`. The workspace with this id.
   - `pub fn layout(&self) -> Option<&Workspace<P>>`. The layout the current workspace shows: what it was left with, else a built-in's override, else its stored one.
   - `pub fn select(&mut self, id: &str, live: &mut Workspace<P>) -> Result<(), WorkspaceError>`. Switch to `id` and replace `live` with the layout it shows.
-  - `pub fn check_name<'n>(&self, name: &'n str) -> Result<(&'n str, Option<&str>), WorkspaceError>`. Whether `name` can be saved: the trimmed name, and the id of the saved workspace it would replace (any case), if any.
+  - `pub fn check_name<'n>(&self, name: &'n str) -> Result<(&'n str, Option<&str>), WorkspaceError>`. Whether `name` can be saved: the name with the spaces around it but no line break or tab there, and the id of the saved workspace it would replace (any case), if any.
   - `pub fn save(&mut self, name: &str, live: Workspace<P>, chrome: WorkspaceChrome, keeps: WorkspaceKeeps) -> Result<String, WorkspaceError>`. Save `live` under `name`, capturing `keeps`, and make it current; [`check_name`] refuses the name or names the saved workspace it replaces.
+  - `pub fn save_stored(&mut self, name: &str, live: Workspace<P>, chrome: WorkspaceChrome, keeps: WorkspaceKeeps) -> Result<String, WorkspaceError>`. [`save`] for a workspace an earlier version of the app stored: it keeps a name whose characters [`check_name`] refuses today, and a [`reserved`] one.
   - `pub fn delete(&mut self, id: &str) -> Result<(), WorkspaceError>`. Delete a saved workspace other than the current one; the current one can't be deleted (Photoshop greys it), whatever [`WorkspaceDeletes`] says. [`delete_live`] follows [`WorkspaceDeletes::Current`].
   - `pub fn delete_live(&mut self, id: &str, live: &mut Workspace<P>) -> Result<(), WorkspaceError>`. Delete a saved workspace.
   - `pub fn reset(&mut self, live: &mut Workspace<P>) -> Result<(), WorkspaceError>`. Reset the current workspace: drop what it was left with and replace `live` with the layout saved over it (a built-in's override), else its stored layout (a built-in's code layout, or the layout it was saved with).
@@ -1243,7 +1244,7 @@ The `Grid` cursor: columns resolved from last pass's measurements, and the cell 
   - `pub fn unbounded(flow: Flow, columns: &[ColumnWidth], gap: Vec2) -> Self`. A cursor for the sweep that asks each column for its least: the cells of every `Content` and `Fill` column measure in no bound along x, so each column measures its widest cell.
   - `pub fn with_cull_rows(mut self, heights: &[f32]) -> Self`. Use the ordinary row heights for visibility while measuring minimum widths.
   - `pub fn each_alone(mut self) -> Self`. The cursor with each `Content` column measuring in the room the other columns leave at their least, whatever the columns before it took: each column asks for what it would take alone, so `short` tells whether the columns fit beside each other.
-  - `pub fn short(&self) -> bool`. Whether the columns, as this sweep measured them, do not fit beside each other: the columns that do not share the room left take more than the room, or a cell of a `Fill` column took more than its share.
+  - `pub fn short(&self) -> bool`. Whether the columns, as this sweep measured them, do not fit beside each other: the columns that do not share the room left take more than the room, the widths the app declared (a `Fixed` width, a `Fill` column's least) do not fit the room beside the others, or a cell of a `Fill` column took more than its share.
   - `pub fn cell(&mut self, size: Vec2) -> Rect`. The cell of the next child, whose measured size is `size`.
   - `pub fn next_cell(&self, size: Vec2) -> Rect`. The cell `cell` gives the next child, whose measured size is `size`, without taking it: the cursor does not move.
   - `pub fn room(&self) -> Vec2`. The room the next child measures in: as wide as its column, or for a `Content` column as wide as the columns that do not fill leave, and as tall as the grid below its row's top.
@@ -5041,6 +5042,7 @@ The IME engine (18.4): who owns the IME this frame, the composing flag, preedit 
   - `pub const fn text(text: &'a str, cursor: usize, anchor: usize) -> Self`. The text around the caret, with byte offsets of the cursor and the selection anchor into `text`.
   - `pub const fn unavailable(revision: Option<u64>) -> Self`. No text to report, at `revision` if the editor keeps one.
 - `craft_ui::runtime::ime::adopt_composition`: `pub fn adopt_composition(ctx: &Context, id: Id, key: PartKey, marked: &str)`. Declares the existing marked text of component `id`'s editor part `key` before it reads this pass's input.
+- `craft_ui::runtime::ime::is_composing`: `pub fn is_composing(ctx: &Context) -> bool`. Whether the editor that owns the input method in this viewport is composing. Call it after the owning editor has run in the pass.
 
 ## `craft_ui::runtime::inspect`
 

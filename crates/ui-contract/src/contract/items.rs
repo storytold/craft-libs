@@ -98,6 +98,7 @@ pub use members::{item_node, item_node_in};
 mod output;
 mod press;
 mod rename;
+mod retained;
 mod reveal;
 
 /// The rows the item step builds in a pass and where it puts them: what `PartsCx::rect_of`, `offset` and `rows_view`
@@ -315,6 +316,9 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     /// run, the width in every run except the real run of a collection held in a content-sized column, which shows
     /// across the width the column settles on.
     from_content: (bool, bool),
+    /// The largest row and the rows side by side as this run measured them, for a probe, which reads no record
+    /// (`ItemsHooks::largest`).
+    rows_measured: Option<(Vec2, super::collection::Line)>,
     scrolls: bool,
     /// The collection senses the wheel itself (a tab strip stepping its tabs): the wheel is its own, not the rows'
     /// scroll.
@@ -447,6 +451,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             room: Vec2::ZERO,
             indent_step: 0.0,
             from_content: (false, false),
+            rows_measured: None,
             scrolls: true,
             own_wheel: false,
             in_view: false,

@@ -9,8 +9,9 @@
 use std::path::{Path, PathBuf};
 
 use craft_design_lint::{
-    COMMITTED_TEXT, CONTROL_CLICK, HELD_FOLDER, NAME_COUNT, NO_ASSERTION, RANDOM_SEED, SAVE_KEY, SLEEP, TEMP_PATH_TEXT, TEST_LINT_BASELINE,
-    TEST_MARKER, THREAD_JOBS, UNFLUSHED, VISIBLE_CENTER, WHEEL_FOCUS, WINDOW_OS, analyze_tests, check_tests,
+    COMMITTED_TEXT, CONTROL_CLICK, HELD_FOLDER, LOGGED_CREDENTIAL, NAME_COUNT, NO_ASSERTION, RANDOM_SEED, RANDOM_SOURCE, ROOT_UNCHECKED, SAVE_KEY,
+    SLEEP, SYSTEM_UNWRAP, TEMP_PATH_TEXT, TEST_LINT_BASELINE, TEST_MARKER, THREAD_JOBS, THREAD_SPAWN, UNFLUSHED, VISIBLE_CENTER, WAITING_PLACES,
+    WHEEL_FOCUS, WINDOW_OS, analyze_tests, check_tests,
 };
 
 /// Each rule, its fixture's name, and the lines it reports in the reject fixture.
@@ -30,7 +31,7 @@ const RULES: [(&str, &str, &[usize]); 12] = [
         "wheel-focus.rs",
         &[
             10, 22, 32, 40, 50, 82, 106, 119, 122, 137, 142, 153, 191, 201, 216, 227, 237, 251, 261, 270, 273, 294, 297, 301, 324, 328, 332, 346,
-            351, 356, 372, 383, 393, 396, 417, 436, 441,
+            351, 356, 372, 383, 393, 396, 417, 436, 441, 457, 461, 466, 478, 481, 484, 488, 514, 523, 527, 543, 547,
         ],
     ),
     (RANDOM_SEED, "random-seed.rs", &[7, 8, 9, 10, 11, 11, 18, 19, 20, 21, 27, 33, 35, 42, 43, 51, 62, 62, 63, 69, 79, 87, 96, 106, 118, 131, 140]),
@@ -138,6 +139,17 @@ fn a_property_outside_test_code_is_checked() {
     let src = "pub fn key() -> u8 {\n    rand::random()\n}\n\nproptest! {\n    #[test]\n    fn t(v in 0..9) {\n        prop_assert!(accepts(v, rand::random()));\n    }\n}\n";
     assert_eq!(hits_at("crates/x/src/lib.rs", src), [(RANDOM_SEED, 8)]);
     assert_eq!(hits_at("crates/x/src/lib.rs", &src.replace("proptest!", "keys!")), []);
+}
+
+/// Clippy sees a `#[cfg(test)]` and not the `test` in `#[cfg(all(test, unix))]`, which only a run on Unix shows.
+#[test]
+fn an_unwrap_that_clippy_refuses_on_one_system_is_found() {
+    let expected = [5, 6, 12, 15, 28, 34, 43, 49, 56, 63, 68, 68, 74, 79, 84, 87, 90, 98].map(|line| (SYSTEM_UNWRAP, line));
+    let rejected = fixture("reject", "system-unwrap.rs");
+    assert_eq!(hits_at("crates/x/src/lib.rs", &rejected), expected);
+    assert_eq!(hits_at("crates/x/src/lib.rs", &fixture("accept", "system-unwrap.rs")), []);
+    // A `#[cfg(test)]` in another file declares this one.
+    assert_eq!(hits(&rejected, &[]), []);
 }
 
 const OWN: &str = "crates/font-store/src/store/own.rs";
@@ -370,6 +382,17 @@ fn a_held_folder_marker_needs_a_reason() {
     assert_eq!(hits_at(OWN, &src("// test/held-folder: allow()")), [(TEST_MARKER, 2), (HELD_FOLDER, 3)]);
 }
 
+#[test]
+fn a_thread_spawn_does_not_extend_a_held_folder_marker() {
+    let src = r#"// test/held-folder: allow(the system reads fonts by path)
+fn f(held: &Dir) {
+    std::thread::spawn(read);
+    std::fs::read(held.path().join("a"));
+}
+"#;
+    assert_eq!(hits_at(OWN, src), [(TEST_MARKER, 1), (THREAD_SPAWN, 3), (HELD_FOLDER, 4)]);
+}
+
 /// The rule reads code outside tests, except that of `craft_atomic` itself.
 #[test]
 fn an_atomic_write_whose_flush_is_not_considered_is_checked() {
@@ -380,6 +403,763 @@ fn an_atomic_write_whose_flush_is_not_considered_is_checked() {
     assert_eq!(found("accept", "crates/x/src/lib.rs"), []);
     assert_eq!(found("reject", "crates/atomic/src/lib.rs"), []);
     assert_eq!(hits(&fixture("reject", "unflushed.rs"), &[]), []);
+}
+
+const UPDATER: &str = "crates/update/src/install/linux.rs";
+
+#[test]
+fn a_root_command_needs_a_marker() {
+    let expected = [5, 8, 12, 13, 14, 18, 22, 26, 27, 28, 33, 38, 39, 48, 55, 59, 67, 68, 76, 87, 88, 93].map(|line| (ROOT_UNCHECKED, line));
+    let rejected = fixture("reject", "root-command.rs");
+    assert_eq!(hits_at(UPDATER, &rejected), expected);
+    // Another crate can have a field `run` that starts something else.
+    let elsewhere: Vec<_> = expected.into_iter().filter(|(_, line)| !(26..=28).contains(line)).collect();
+    assert_eq!(hits_at("crates/x/src/lib.rs", &rejected), elsewhere);
+    assert_eq!(hits_at(UPDATER, &fixture("accept", "root-command.rs")), []);
+    assert_eq!(hits(&rejected, &[]), []);
+    let unused = "// root/unchecked: allow(it takes no file)\nfn f() {}\n";
+    assert_eq!(hits_at(UPDATER, unused), [(TEST_MARKER, 1)]);
+    let both = r#"// root/unchecked: allow(it takes no file)
+fn f(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    run_as_root(&[]);
+    craft_atomic::atomic_write(path, bytes).map_err(|e| e.to_string())
+}
+"#;
+    assert_eq!(hits_at(UPDATER, both), [(TEST_MARKER, 1), (ROOT_UNCHECKED, 3), (UNFLUSHED, 4)]);
+}
+
+/// The two functions that find and start `pkexec` are the ones the rule sends other code to.
+#[test]
+fn only_the_updaters_installer_may_start_pkexec() {
+    let src =
+        "fn pkexec() -> Option<PathBuf> {\n    find(\"pkexec\")\n}\nfn run_as_root(args: &[&OsStr]) {\n    start(pkexec().unwrap(), args);\n}\n";
+    assert_eq!(hits_at("crates/update/src/install.rs", src), []);
+    for path in [UPDATER, "crates/x/src/install.rs"] {
+        assert_eq!(hits_at(path, src), [(ROOT_UNCHECKED, 2), (ROOT_UNCHECKED, 5)], "{path}");
+    }
+    assert_eq!(hits_at("crates/update/src/install.rs", &format!("{src}fn f() {{\n    run_as_root(&[]);\n}}\n")), [(ROOT_UNCHECKED, 8)]);
+}
+
+/// The rule reads code outside tests, except build scripts and examples.
+#[test]
+fn a_thread_whose_start_can_panic_is_checked() {
+    let found = |dir: &str, path: &str| -> Vec<_> {
+        analyze_tests(&fixture(dir, "thread-spawn.rs"), Path::new(path), false, &|_| true).into_iter().map(|f| (f.rule, f.line)).collect()
+    };
+    let lines = [7, 8, 9, 13, 19, 21, 22, 26, 28, 32, 38, 39, 40, 43, 49, 55, 69, 74, 82, 95, 105, 106, 117, 122, 126, 131, 137, 144];
+    assert_eq!(found("reject", "crates/x/src/lib.rs"), lines.map(|line| (THREAD_SPAWN, line)));
+    assert_eq!(found("reject", "crates/x/src/affix/build.rs"), lines.map(|line| (THREAD_SPAWN, line)));
+    assert_eq!(found("accept", "crates/x/src/lib.rs"), []);
+    for path in ["crates/x/build.rs", "crates/x/examples/load.rs", "crates/x-testkit/src/lib.rs"] {
+        assert_eq!(found("reject", path), [], "{path}");
+    }
+    assert_eq!(hits(&fixture("reject", "thread-spawn.rs"), &[]), []);
+}
+
+/// The rule reads code outside tests, except build scripts, examples and test kits.
+#[test]
+fn a_random_value_that_can_repeat_is_checked() {
+    let found = |dir: &str, path: &str| -> Vec<_> {
+        analyze_tests(&fixture(dir, "random-source.rs"), Path::new(path), false, &|_| true).into_iter().map(|f| (f.rule, f.line)).collect()
+    };
+    let lines = [
+        8, 11, 15, 21, 27, 33, 35, 40, 41, 42, 43, 49, 50, 51, 56, 57, 58, 59, 60, 61, 62, 71, 73, 80, 88, 89, 105, 106, 107, 112, 118, 122, 127,
+        138, 146, 147, 151, 153, 158, 159, 160, 169, 178, 184, 189, 198, 203, 208, 214, 215,
+    ];
+    assert_eq!(found("reject", "crates/x/src/lib.rs"), lines.map(|line| (RANDOM_SOURCE, line)));
+    assert_eq!(found("accept", "crates/x/src/lib.rs"), []);
+    for path in ["crates/x/build.rs", "crates/x/examples/load.rs", "crates/x-testkit/src/lib.rs"] {
+        assert_eq!(found("reject", path), [], "{path}");
+    }
+    assert_eq!(hits(&fixture("reject", "random-source.rs"), &[]), []);
+}
+
+/// The rule reads the same code as `thread/spawn`.
+#[test]
+fn a_server_without_places_for_waiting_connections_is_found() {
+    let found = |dir: &str, path: &str| -> Vec<_> {
+        analyze_tests(&fixture(dir, "waiting-places.rs"), Path::new(path), false, &|_| true).into_iter().map(|f| (f.rule, f.line)).collect()
+    };
+    let lines = [
+        6, 13, 23, 31, 40, 46, 58, 62, 66, 70, 74, 78, 82, 86, 90, 94, 98, 102, 108, 118, 122, 128, 132, 139, 147, 151, 158, 162, 169, 176, 183, 190,
+        197,
+    ];
+    assert_eq!(found("reject", "crates/x/src/lib.rs"), lines.map(|line| (WAITING_PLACES, line)));
+    assert_eq!(found("accept", "crates/x/src/lib.rs"), []);
+    assert_eq!(hits_at("crates/x/src/lib.rs", "fn f(service: &Service) { for r in service.incoming() { answer(r); } }"), []);
+    for path in ["crates/x/build.rs", "crates/x/examples/load.rs", "crates/x-testkit/src/lib.rs"] {
+        assert_eq!(found("reject", path), [], "{path}");
+    }
+    assert_eq!(hits(&fixture("reject", "waiting-places.rs"), &[]), []);
+}
+
+/// The rule reads the same code as `thread/spawn`, in files that name the HTTP client.
+#[test]
+fn a_credential_sent_without_a_question_about_the_log_is_found() {
+    let found = |dir: &str, path: &str| analyze_tests(&fixture(dir, "logged-credential.rs"), Path::new(path), false, &|_| true);
+    let lines = [
+        8, 12, 13, 13, 19, 25, 30, 34, 43, 59, 70, 83, 89, 97, 103, 112, 118, 124, 138, 143, 146, 158, 164, 165, 170, 171, 172, 178, 179, 180, 190,
+        195, 213, 222, 232, 241, 248, 256, 261, 261, 265, 278, 294, 301, 308, 313, 322, 328, 335, 340, 358, 374, 383,
+    ];
+    let rejected = found("reject", "crates/x/src/lib.rs");
+    assert_eq!(rejected.iter().map(|f| (f.rule, f.line)).collect::<Vec<_>>(), lines.map(|line| (LOGGED_CREDENTIAL, line)));
+    for (line, field, checks) in [
+        (34, "access_token", "`craft_http_log::records_bytes()` and `records_addresses()`"),
+        (97, "token", "`craft_http_log::records_addresses()`"),
+        (248, "access_token", "`craft_http_log::records_bytes()`"),
+    ] {
+        let query = rejected.iter().find(|f| f.line == line).unwrap();
+        assert_eq!(
+            query.message,
+            format!(
+                "the credential in the field `{field}` is sent without asking {checks} first; \
+                 at trace level the HTTP client writes the bytes of requests to the log"
+            )
+        );
+    }
+    assert!(found("accept", "crates/x/src/lib.rs").is_empty());
+    for path in ["crates/x/build.rs", "crates/x/examples/load.rs", "crates/x-testkit/src/lib.rs"] {
+        assert!(found("reject", path).is_empty(), "{path}");
+    }
+    assert_eq!(hits(&fixture("reject", "logged-credential.rs"), &[]), []);
+    let another_client = "// Not sent by ureq.\nfn f(request: Request) -> Request { request.header(\"Authorization\", TOKEN) }\n";
+    assert_eq!(hits_at("crates/x/src/lib.rs", another_client), []);
+}
+
+#[test]
+fn a_logged_credential_marker_needs_a_reason_and_a_finding() {
+    let function = |check: &str, marker: &str| {
+        format!(
+            "fn f(agent: &ureq::Agent) {{\n{check}\n// http/logged-credential: allow({marker})\nagent.get(URL).header(\"Cookie\", ID).call();\n}}\n"
+        )
+    };
+    let found = |check: &str, marker: &str| hits_at("crates/x/src/lib.rs", &function(check, marker));
+    assert_eq!(found("", "the server is on this computer"), []);
+    assert_eq!(found("", ""), [(TEST_MARKER, 3), (LOGGED_CREDENTIAL, 4)]);
+    assert_eq!(found("if craft_http_log::records_bytes() { return; }", "the server is on this computer"), [(TEST_MARKER, 3)]);
+}
+
+#[test]
+fn a_logged_credential_marker_above_a_function_covers_no_body() {
+    let src = r#"// http/logged-credential: allow(the server is on this computer)
+fn f(agent: &ureq::Agent, path: &std::path::Path) -> std::io::Result<()> {
+    agent.get(URL).header("Cookie", ID).call();
+    craft_atomic::atomic_write(path, b"")
+}
+"#;
+    assert_eq!(hits_at("crates/x/src/lib.rs", src), [(TEST_MARKER, 1), (LOGGED_CREDENTIAL, 3), (UNFLUSHED, 4)]);
+}
+
+/// Files that test support declares are left out of the `thread/spawn` and `http/logged-credential` rules. The rules for
+/// tests still check test functions declared by test support.
+#[test]
+fn a_file_of_test_support_may_start_threads_and_send_credentials() {
+    let src = "pub fn start(agent: &ureq::Agent) {
+    std::thread::spawn(read);
+    std::thread::sleep(WAIT);
+    agent.get(URL).header(\"Authorization\", TOKEN).call();
+}
+";
+    let tree = Tree::new(
+        "test-support",
+        &[
+            (
+                "crates/a/src/lib.rs",
+                "#[cfg(any(test, feature = \"testing\"))]\npub mod kit;\n#[cfg(any(test, windows))]\nmod windows;\nmod worker;\n",
+            ),
+            ("crates/a/src/kit.rs", &format!("mod deep;\n#[cfg(test)]\nmod checks;\n{src}")),
+            ("crates/a/src/kit/deep.rs", src),
+            ("crates/a/src/kit/checks.rs", "#[test]\nfn t() {\n    std::thread::sleep(WAIT);\n    assert!(done());\n}\n"),
+            ("crates/a/src/windows.rs", src),
+            ("crates/a/src/worker.rs", src),
+        ],
+    );
+    let report = check_tests(&tree.0).unwrap();
+    let found: Vec<_> = report.findings.iter().map(|f| (f.path.to_string_lossy().replace('\\', "/"), f.rule, f.line)).collect();
+    assert_eq!(
+        found,
+        [
+            ("crates/a/src/kit/checks.rs".to_owned(), SLEEP, 3),
+            ("crates/a/src/windows.rs".to_owned(), THREAD_SPAWN, 2),
+            ("crates/a/src/windows.rs".to_owned(), LOGGED_CREDENTIAL, 4),
+            ("crates/a/src/worker.rs".to_owned(), THREAD_SPAWN, 2),
+            ("crates/a/src/worker.rs".to_owned(), LOGGED_CREDENTIAL, 4),
+        ]
+    );
+}
+
+#[test]
+fn a_file_of_test_support_may_drop_a_random_error() {
+    let src = "pub fn draw() -> u64 {\n    getrandom::u64().unwrap_or_default()\n}\n";
+    let tree = Tree::new(
+        "random-test-support",
+        &[
+            ("crates/a/src/lib.rs", "#[cfg(test)]\nmod kit;\nmod worker;\n"),
+            ("crates/a/src/kit.rs", "mod helper;\n"),
+            ("crates/a/src/kit/helper.rs", src),
+            ("crates/a/src/worker.rs", src),
+        ],
+    );
+    let report = check_tests(&tree.0).unwrap();
+    let found: Vec<_> = report.findings.iter().map(|f| (f.path.to_string_lossy().replace('\\', "/"), f.rule, f.line)).collect();
+    assert_eq!(found, [("crates/a/src/worker.rs".to_owned(), RANDOM_SOURCE, 2)]);
+}
+
+/// The paths and lines of the `thread/spawn` findings in a tree. Each file holds nothing else to find.
+fn thread_spawns(tree: &Tree) -> Vec<(String, usize)> {
+    let report = check_tests(&tree.0).unwrap();
+    let found = report.findings.iter().map(|f| {
+        assert_eq!(f.rule, THREAD_SPAWN, "{f}");
+        (f.path.to_string_lossy().replace('\\', "/"), f.line)
+    });
+    found.collect()
+}
+
+#[test]
+fn a_file_that_ships_is_checked_when_a_test_declares_it_too() {
+    let plain = "pub fn start(agent: &ureq::Agent) {
+    std::thread::spawn(read);
+    agent.get(URL).header(\"Authorization\", TOKEN).call();
+}
+";
+    let worker = [
+        plain,
+        "// thread/spawn: allow(the caller catches the panic)
+pub fn run() {
+    std::thread::spawn(read);
+    std::thread::spawn(read);
+}
+trait Runs {
+    // thread/spawn: allow(the caller catches the panic)
+    fn run(&self) {
+        std::thread::spawn(read);
+        std::thread::spawn(read);
+    }
+}
+",
+    ]
+    .concat();
+    let tree = Tree::new(
+        "shared-file",
+        &[
+            (
+                "crates/a/Cargo.toml",
+                "[package]\nname = 'a'\n[[bin]]\nname = 'run'\npath = 'tools/run.rs'\n[[test]]\nname = 'run'\npath = 'tools/run.rs'\n",
+            ),
+            ("crates/a/tools/run.rs", plain),
+            (
+                "crates/a/src/lib.rs",
+                "mod worker;\n#[cfg(test)]\n#[path = \"worker.rs\"]\nmod test_worker;\nmod shared;\n#[cfg(test)]\nmod helper;\n#[path = \"../tests/server.rs\"]\nmod server;\n",
+            ),
+            ("crates/a/tests/server.rs", plain),
+            ("crates/a/src/worker.rs", &worker),
+            ("crates/a/src/shared.rs", "mod inner;\n"),
+            ("crates/a/src/shared/inner.rs", &worker),
+            ("crates/a/src/inner.rs", plain),
+            ("crates/a/src/helper.rs", plain),
+            ("crates/a/tests/it.rs", "#[path = \"../src/shared.rs\"]\nmod shared;\n#[path = \"../src/helper.rs\"]\nmod helper;\n"),
+        ],
+    );
+    let found = ["crates/a/src/shared/inner.rs", "crates/a/src/worker.rs", "crates/a/tests/server.rs", "crates/a/tools/run.rs"];
+    let report = check_tests(&tree.0).unwrap();
+    let actual: Vec<_> = report.findings.iter().map(|f| (f.path.to_string_lossy().replace('\\', "/"), f.rule, f.line)).collect();
+    let expected: Vec<_> = found.into_iter().flat_map(|path| [(path.to_owned(), THREAD_SPAWN, 2), (path.to_owned(), LOGGED_CREDENTIAL, 3)]).collect();
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn a_target_that_cargo_finds_itself_ships_when_a_test_names_its_file() {
+    let src = "pub fn start() {\n    std::thread::spawn(read);\n}\n";
+    let helper = "#[path = \"../src/lib.rs\"]\nmod helper;\n#[path = \"../src/main.rs\"]\nmod program;\n#[path = \"../src/bin/run.rs\"]\nmod run;\n";
+    let tests = "[[test]]\nname = 'lib'\npath = 'src/lib.rs'\n[[test]]\nname = 'main'\npath = 'src/main.rs'\n[[test]]\nname = 'run'\npath = 'src/bin/run.rs'\n";
+    let tree = Tree::new(
+        "found-targets",
+        &[
+            ("crates/a/Cargo.toml", &format!("[package]\nname = 'a'\n{tests}")),
+            ("crates/a/src/lib.rs", src),
+            ("crates/a/src/main.rs", src),
+            ("crates/a/src/bin/run.rs", src),
+            // Only a test uses the files at the usual places.
+            ("crates/b/Cargo.toml", "[package]\nname = 'b'\nautobins = false\n[lib]\npath = 'code/lib.rs'\n"),
+            ("crates/b/code/lib.rs", src),
+            ("crates/b/src/lib.rs", src),
+            ("crates/b/src/main.rs", src),
+            ("crates/b/src/bin/run.rs", src),
+            ("crates/b/tests/it.rs", helper),
+            // The manifest names them without a path.
+            (
+                "crates/c/Cargo.toml",
+                "[package]\nname = 'c'\nautolib = false\nautobins = false\n[lib]\nname = 'c'\n[[bin]]\nname = 'c'\n[[bin]]\nname = 'run'\n",
+            ),
+            ("crates/c/src/lib.rs", src),
+            ("crates/c/src/main.rs", src),
+            ("crates/c/src/bin/run.rs", src),
+            ("crates/c/tests/it.rs", helper),
+            ("crates/d/Cargo.toml", "[package]\nname = 'd'\nautolib = false\n"),
+            ("crates/d/src/lib.rs", src),
+            ("crates/d/src/main.rs", src),
+            ("crates/d/tests/it.rs", helper),
+        ],
+    );
+    let found = [
+        "crates/a/src/bin/run.rs",
+        "crates/a/src/lib.rs",
+        "crates/a/src/main.rs",
+        "crates/b/code/lib.rs",
+        "crates/c/src/bin/run.rs",
+        "crates/c/src/lib.rs",
+        "crates/c/src/main.rs",
+        "crates/d/src/main.rs",
+    ];
+    assert_eq!(thread_spawns(&tree), found.map(|path| (path.to_owned(), 2)));
+}
+
+#[test]
+fn build_scripts_and_examples_may_start_threads_with_the_files_they_declare() {
+    let src = "pub fn start() {\n    std::thread::spawn(read);\n}\n";
+    let with = |modules: &str| format!("{src}{modules}");
+    let tree = Tree::new(
+        "developer-files",
+        &[
+            (
+                "crates/a/Cargo.toml",
+                "[package]\nname = 'a'\nbuild = 'tools/codegen.rs'\n[[bin]]\nname = 'tool'\npath = 'examples/tool.rs'\n[[example]]\nname = 'demo'\npath = 'src/demo.rs'\n",
+            ),
+            ("crates/a/tools/codegen.rs", &with("mod tables;\n#[path = \"../src/both.rs\"]\nmod both;\n")),
+            ("crates/a/tools/tables.rs", src),
+            ("crates/a/examples/tool.rs", src),
+            ("crates/a/examples/load/src/main.rs", src),
+            ("crates/a/src/lib.rs", "mod both;\nmod examples;\n"),
+            ("crates/a/src/both.rs", src),
+            ("crates/a/src/demo.rs", src),
+            ("crates/a/src/examples/mod.rs", src),
+            ("crates/a/examples/package/Cargo.toml", "[package]\nname = 'b'\n[[bin]]\nname = 'run'\npath = 'run.rs'\n"),
+            ("crates/a/examples/package/run.rs", src),
+            // The example is the library's file.
+            ("crates/c/Cargo.toml", "[package]\nname = 'c'\n[[example]]\nname = 'whole'\npath = 'src/lib.rs'\n"),
+            ("crates/c/src/lib.rs", src),
+            ("crates/c/build.rs", &with("mod tables;\n")),
+            ("crates/c/tables.rs", src),
+        ],
+    );
+    let found = ["crates/a/examples/tool.rs", "crates/a/src/both.rs", "crates/a/src/examples/mod.rs", "crates/c/src/lib.rs"];
+    assert_eq!(thread_spawns(&tree), found.map(|path| (path.to_owned(), 2)));
+}
+
+const NO_LINES: [usize; 0] = [];
+
+/// Which lines of a crate's `lib.rs` hold a `thread/spawn` finding.
+fn spawn_lines(src: &str) -> Vec<usize> {
+    let found = hits_at("crates/x/src/lib.rs", src);
+    assert!(found.iter().all(|(rule, _)| *rule == THREAD_SPAWN), "{found:?}\n{src}");
+    found.into_iter().map(|(_, line)| line).collect()
+}
+
+#[test]
+fn a_negated_condition_of_a_thread_spawn_is_read() {
+    let lines = |condition: &str| spawn_lines(&format!("#[cfg({condition})]\nfn f() {{\n    std::thread::spawn(read);\n}}\n"));
+    for tests_only in ["not(not(test))", "not(any(not(test), windows))", "all(unix, not(not(feature = \"testing\")))"] {
+        assert_eq!(lines(tests_only), NO_LINES, "{tests_only}");
+    }
+    for ships in ["not(test)", "any(test, windows)", "not(all(not(test), windows))", "not(any(test, windows))", "not(not(windows))"] {
+        assert_eq!(lines(ships), [3], "{ships}");
+    }
+}
+
+#[test]
+fn a_thread_spawn_is_followed_through_the_modules_of_the_file() {
+    let cases: &[(&str, &[usize])] = &[
+        // More renames than a person would write.
+        ("use std::thread as a;\nuse a as b;\nuse b as c;\nuse c as d;\nuse d as e;\nuse e as g;\nfn f() {\n    g::spawn(read);\n}\n", &[8]),
+        // Imports that name each other lead nowhere.
+        ("use self::b as a;\nuse self::a as b;\nfn f() {\n    a::spawn(read);\n}\n", &[]),
+        ("use std::thread;\nmod child {\n    use super::thread;\n    fn f() {\n        thread::spawn(read);\n    }\n}\n", &[5]),
+        (
+            "use std::thread;\nmod child {\n    fn f() {\n        super::thread::spawn(read);\n        crate::thread::spawn(read);\n        thread::spawn(read);\n    }\n}\n",
+            &[4, 5],
+        ),
+        (
+            "use std::thread;\nmod child {\n    use super::*;\n    mod inner {\n        use super::super::*;\n        fn f() {\n            thread::spawn(read);\n        }\n    }\n    fn f() {\n        thread::spawn(read);\n    }\n}\n",
+            &[7, 11],
+        ),
+        (
+            "mod pool {\n    pub use std::thread::spawn;\n}\nuse pool::*;\nfn f() {\n    pool::spawn(read);\n    spawn(read);\n    self::spawn(read);\n}\n",
+            &[6, 7, 8],
+        ),
+        ("use std::*;\nfn f() {\n    thread::spawn(read);\n}\n", &[3]),
+        ("extern crate std as base;\nuse base::thread;\nfn f() {\n    thread::spawn(read);\n}\n", &[4]),
+        ("#[cfg(windows)]\nuse pool::start;\n#[cfg(unix)]\nuse thread::spawn as start;\nuse std::thread;\nfn f() {\n    start(read);\n}\n", &[7]),
+        // The second glob starts from a name that the first one brings.
+        ("mod exports {\n    pub use std::thread;\n}\nuse exports::*;\nuse thread::*;\nfn f() {\n    spawn(read);\n}\n", &[7]),
+        // On other systems the name is the one of the glob.
+        ("use std::thread::*;\n#[cfg(windows)]\nconst spawn: fn(fn()) = |work| work();\nfn f() {\n    spawn(read);\n}\n", &[5]),
+        (
+            "struct std;\nuse ::std::thread;\nfn f() {\n    ::std::thread::spawn(read);\n    thread::spawn(read);\n    std::thread::spawn(read);\n}\n",
+            &[4, 5],
+        ),
+        (
+            "use std::thread::spawn;\nmod pool {\n    pub fn spawn(work: fn()) {}\n}\nfn f() {\n    #[cfg(windows)]\n    use pool::*;\n    spawn(read);\n}\n",
+            &[8],
+        ),
+        // The glob leaves the private function out.
+        ("use std::thread::spawn;\nmod pool {\n    fn spawn(work: fn()) {}\n}\nfn f() {\n    use pool::*;\n    spawn(read);\n}\n", &[7]),
+        ("mod pool {\n    pub use crate::pool as alias;\n    pub use std::thread::spawn;\n}\nfn f() {\n    pool::alias::spawn(read);\n}\n", &[6]),
+        // A module does not see the imports of the one around it.
+        (
+            "use std::thread::spawn;\nmod pool {\n    pub fn spawn(work: fn()) {}\n}\nmod child {\n    use crate::pool::*;\n    fn f() {\n        spawn(read);\n    }\n}\n",
+            &[],
+        ),
+    ];
+    for (src, lines) in cases {
+        assert_eq!(spawn_lines(src), *lines, "{src}");
+    }
+    // Each name has two meanings, so the ways to the last one double with each.
+    let steps = (0..40).map(|i| format!("#[cfg(windows)]\nuse t{i} as t{};\n#[cfg(not(windows))]\nuse t{i} as t{0};\n", i + 1));
+    let chain: String = steps.collect();
+    assert_eq!(spawn_lines(&format!("fn f() {{ t40::spawn(read); }}\nuse std::thread as t0;\n{chain}")), [1]);
+    // A chain too long to follow is reported.
+    let chain: String = (0..5000).map(|i| format!("use t{i} as t{};\n", i + 1)).collect();
+    assert_eq!(spawn_lines(&format!("fn f() {{ t5000::spawn(read); }}\nuse std::thread as t0;\n{chain}")), [1]);
+    // `crate` names another file there.
+    let module = "use std::thread;\nfn f() {\n    crate::thread::spawn(read);\n    self::thread::spawn(read);\n    super::thread::spawn(read);\n}\n";
+    assert_eq!(hits_at("crates/x/src/worker.rs", module), [(THREAD_SPAWN, 4)]);
+}
+
+#[test]
+fn a_name_of_the_file_hides_one_of_std_thread() {
+    for item in [
+        "const spawn: fn(fn()) = |work| work();",
+        "static spawn: fn(fn()) = |work| work();",
+        "struct spawn(fn());",
+        "extern \"C\" { fn spawn(work: fn()); }",
+    ] {
+        assert_eq!(spawn_lines(&format!("use std::thread::spawn;\nfn f() {{\n    {item}\n    spawn(read);\n}}\n")), NO_LINES, "{item}");
+    }
+    // A type and a function can share a name, and a test's constant is not there in a program.
+    for item in [
+        "struct spawn {}",
+        "#[cfg(test)] const spawn: fn(fn()) = |work| work();",
+        "#[cfg(test)] use pool::spawn;",
+        "extern \"C\" { #[cfg(test)] fn spawn(work: fn()); }",
+    ] {
+        assert_eq!(spawn_lines(&format!("use std::thread::spawn;\nfn f() {{\n    {item}\n    spawn(read);\n}}\n")), [4], "{item}");
+    }
+    let hidden = [
+        "fn f<Scope: Pool>(s: &Scope) { s.spawn(read); }",
+        "impl<Scope: Pool> Jobs<Scope> { fn f(s: &Scope) { s.spawn(read); } }",
+        "trait Jobs<Scope: Pool> { fn f(s: &Scope) { Scope::spawn(s, read); } }",
+        "mod own { struct Scope; fn f(s: &Scope) { s.spawn(read); } }",
+        "fn f() { enum Scope {} let g = |s: &Scope| s.spawn(read); }",
+    ];
+    for code in hidden {
+        assert_eq!(spawn_lines(&format!("use std::thread::Scope;\n{code}\n")), NO_LINES, "{code}");
+    }
+    assert_eq!(spawn_lines("use std::thread::Scope;\nfn f<T: Pool>(s: &Scope, t: &T) { t.spawn(read); s.spawn(read); }\n"), [2]);
+}
+
+#[test]
+fn a_local_under_a_cfg_does_not_hide_a_thread_spawn() {
+    let lines = |params: &str, body: &str| spawn_lines(&format!("use std::thread::spawn;\nfn f({params}) {{\n    {body}\n}}\n"));
+    for (params, body) in [
+        ("", "#[cfg(windows)] let spawn = |work: fn()| work(); spawn(read);"),
+        ("#[cfg(windows)] spawn: fn(fn())", "spawn(read);"),
+        ("#[cfg(test)] spawn: fn(fn())", "spawn(read);"),
+        ("jobs: Jobs", "let Jobs { #[cfg(windows)] spawn, .. } = jobs; spawn(read);"),
+        ("jobs: Jobs", "let Jobs { #[cfg(test)] spawn, .. } = jobs; spawn(read);"),
+        ("", "let run = |#[cfg(windows)] spawn: fn(fn())| spawn(read);"),
+        ("s: &std::thread::Scope", "#[cfg(windows)] let s = pool(); s.spawn(read);"),
+    ] {
+        assert_eq!(lines(params, body), [3], "{params} {body}");
+    }
+    for (params, body) in [
+        ("", "let spawn = |work: fn()| work(); spawn(read);"),
+        ("spawn: fn(fn())", "#[cfg(windows)] let spawn = |work: fn()| work(); spawn(read);"),
+        ("", "#[cfg(windows)] let spawn = |work: fn()| work(); let spawn = |work: fn()| work(); spawn(read);"),
+        ("jobs: Jobs", "let Jobs { spawn, #[cfg(windows)] other, .. } = jobs; spawn(read);"),
+        ("s: &std::thread::Scope", "let s = pool(); #[cfg(windows)] let s = pool(); s.spawn(read);"),
+    ] {
+        assert_eq!(lines(params, body), NO_LINES, "{params} {body}");
+    }
+    assert_eq!(spawn_lines("use std::thread::Scope;\nfn f<#[cfg(windows)] Scope: Pool>(s: &Scope) { s.spawn(read); }\n"), [2]);
+}
+
+#[test]
+fn an_import_hides_only_a_name_of_the_kind_it_brings() {
+    let lines = |pool: &str, import: &str| {
+        spawn_lines(&format!("use std::thread::spawn;\nmod pool {{\n    {pool}\n}}\nfn f() {{\n    {import}\n    spawn(read);\n}}\n"))
+    };
+    for pool in ["pub struct spawn {}", "pub mod spawn {}", "pub mod inner { pub enum spawn {} } pub use inner::spawn;"] {
+        assert_eq!(lines(pool, "use pool::spawn;"), [7], "{pool}");
+        assert_eq!(lines(pool, "use pool::*;"), [7], "{pool}");
+    }
+    for pool in [
+        "pub fn spawn(work: fn()) {}",
+        "pub struct spawn(pub fn());",
+        "pub struct spawn {} pub fn spawn(work: fn()) {}",
+        "#[cfg(windows)] pub fn spawn(work: fn()) {} #[cfg(unix)] pub fn spawn(work: fn()) {}",
+        "pub use other::spawn;",
+        // What the macro declares is unknown.
+        "declare!(spawn);",
+    ] {
+        assert_eq!(lines(pool, "use pool::spawn;"), NO_LINES, "{pool}");
+    }
+}
+
+#[test]
+fn a_module_imported_under_the_name_of_a_function_does_not_hide_it() {
+    let lines = |outer: &str| spawn_lines(&format!("use std::thread::spawn;\n{outer}\nfn f() {{\n    use pool as spawn;\n    spawn(read);\n}}\n"));
+    for outer in [
+        "mod pool {}",
+        "mod pool;",
+        "enum pool {}",
+        "mod other { pub mod pool {} } use other::pool;",
+        "use std::thread as pool;",
+        "#[cfg(windows)] mod pool {}",
+    ] {
+        assert_eq!(lines(outer), [5], "{outer}");
+    }
+    // The last two names can be functions.
+    for outer in ["fn pool(work: fn()) {}", "mod pool {} fn pool(work: fn()) {}", "use other::pool;", ""] {
+        assert_eq!(lines(outer), NO_LINES, "{outer}");
+    }
+}
+
+#[test]
+fn the_innermost_of_a_local_and_an_item_is_the_one_a_thread_spawn_names() {
+    let lines = |params: &str, body: &str| spawn_lines(&format!("use std::thread::Scope;\nfn f({params}) {{\n    {body}\n}}\n"));
+    let own = "spawn: fn(fn())";
+    for (params, body) in [
+        (own, "{ use std::thread::spawn; spawn(read); }"),
+        (own, "{ use std::thread::*; spawn(read); }"),
+        (own, "{ #[cfg(windows)] use std::thread::spawn; spawn(read); }"),
+        ("", "let spawn = pool(); { use std::thread::spawn; spawn(read); }"),
+        ("", "let run = |spawn: fn(fn())| { use std::thread::spawn; spawn(read); };"),
+        // Items do not see the locals of the function around them.
+        (own, "use std::thread::spawn; const START: fn() = || { spawn(read); };"),
+        ("s: &Scope", "{ struct s {} s.spawn(read); }"),
+        ("s: &Scope", "{ #[cfg(windows)] static s: Pool = Pool; s.spawn(read); }"),
+    ] {
+        assert_eq!(lines(params, body), [3], "{params} {body}");
+    }
+    for (params, body) in [
+        (own, "{ use std::thread::spawn; } spawn(read);"),
+        (own, "{ use std::thread::spawn; let spawn = pool(); spawn(read); }"),
+        (own, "use std::thread::spawn; { let spawn = pool(); { spawn(read); } }"),
+        (own, "use std::thread::spawn; { let spawn = pool(); { #[cfg(windows)] fn spawn(work: fn()) {} spawn(read); } }"),
+        ("s: &Scope", "{ static s: Pool = Pool; s.spawn(read); }"),
+        ("s: &Scope", "{ use pool::s; s.spawn(read); }"),
+        ("s: &Scope", "static START: fn() = || { s.spawn(read); };"),
+    ] {
+        assert_eq!(lines(params, body), NO_LINES, "{params} {body}");
+    }
+}
+
+#[test]
+fn a_raw_identifier_names_the_same_thread_spawn() {
+    for code in [
+        "fn f() { std::thread::r#spawn(read); }",
+        "fn f() { r#std::r#thread::spawn(read); }",
+        "use std::r#thread; fn f() { thread::spawn(read); }",
+        "use std::thread::spawn as r#start; fn f() { start(read); }",
+        "extern crate r#std as base; fn f() { base::thread::spawn(read); }",
+        "mod r#pool { pub use std::thread::spawn; } fn f() { pool::spawn(read); }",
+        "fn f(r#s: &std::thread::Scope) { s.spawn(read); }",
+        "fn f(s: &std::thread::Scope) { r#s.r#spawn(read); }",
+        "fn f(s: &std::thread::Scope) { std::thread::r#Scope::r#spawn(s, read); }",
+        "fn f(s: &std::thread::Scope) { <std::thread::Scope<'_, '_>>::r#spawn(s, read); }",
+    ] {
+        assert_eq!(spawn_lines(code), [1], "{code}");
+    }
+    for code in [
+        "fn f() { fn r#spawn(work: fn()) {} spawn(read); }",
+        "fn f() { let r#spawn = pool(); spawn(read); }",
+        "fn f(jobs: Jobs) { let Jobs { r#spawn, .. } = jobs; spawn(read); }",
+        "fn f() { use pool::r#spawn; spawn(read); }",
+        "fn f() { r#stringify!(std::thread::spawn(read)); }",
+    ] {
+        assert_eq!(spawn_lines(&format!("use std::thread::spawn; {code}")), NO_LINES, "{code}");
+    }
+}
+
+#[test]
+fn a_macro_named_like_one_that_quotes_can_start_a_thread() {
+    let lines = |outer: &str, call: &str| spawn_lines(&format!("{outer}\nfn f() {{\n    {call}(std::thread::spawn(read));\n}}\n"));
+    let own = "macro_rules! stringify { ($($t:tt)*) => { $($t)* } }";
+    for (outer, call) in [
+        (own, "stringify!"),
+        ("macro_rules! r#quote { ($($t:tt)*) => { $($t)* } }", "quote!"),
+        ("use pool::run as quote_spanned;", "quote_spanned!"),
+        ("use pool::quote;", "quote!"),
+        ("", "pool::stringify!"),
+        ("", "crate::quote!"),
+        ("use pool as quote;", "quote::quote!"),
+        ("mod quote { pub use pool::quote; }", "quote::quote!"),
+    ] {
+        assert_eq!(lines(outer, call), [3], "{outer} {call}");
+    }
+    for (outer, call) in [
+        ("", "stringify!"),
+        (own, "std::stringify!"),
+        ("", "::core::stringify!"),
+        ("use quote::{quote, quote_spanned as stringify};", "quote!"),
+        ("use quote::{quote, quote_spanned as stringify};", "stringify!"),
+        ("use quote;", "quote::quote_spanned!"),
+        ("use quote::quote;", "quote::quote!"),
+        ("use std as base;", "base::stringify!"),
+        ("use quote::{self};", "quote!"),
+        ("use proc_macro::quote;", "quote!"),
+        ("#[cfg(test)] use pool::quote;", "quote!"),
+        ("#[cfg(test)] macro_rules! stringify { ($($t:tt)*) => { $($t)* } }", "stringify!"),
+    ] {
+        assert_eq!(lines(outer, call), NO_LINES, "{outer} {call}");
+    }
+}
+
+#[test]
+fn a_macro_in_test_code_leaves_the_quoting_ones_as_they_are() {
+    let own = "macro_rules! stringify { ($($t:tt)*) => { $($t)* } }";
+    let lines = |outer: &str| spawn_lines(&format!("{outer}\nfn f() {{\n    stringify!(std::thread::spawn(read));\n}}\n"));
+    for (before, after) in [
+        ("fn g() {", "{ OWN } }"),
+        ("fn g() {", "let v = { OWN 1 }; }"),
+        ("struct S; impl S {", "fn g() { OWN } }"),
+        ("struct S; impl S {", "const C: u8 = { OWN 1 }; }"),
+        ("trait T {", "fn g() { OWN } }"),
+        ("trait T {", "const C: u8 = { OWN 1 }; }"),
+        ("fn g(v: u8) { match v {", "1 => { OWN } _ => {} } }"),
+        ("fn g() -> S { S {", "v: { OWN 1 } } }"),
+    ] {
+        let after = after.replace("OWN", own);
+        let (test, product) = (format!("{before} #[cfg(test)] {after}"), format!("{before} {after}"));
+        assert_eq!(lines(&test), NO_LINES, "{test}");
+        assert_eq!(lines(&product), [3], "{product}");
+    }
+}
+
+#[test]
+fn a_renamed_macro_of_the_file_can_start_a_thread() {
+    let run = "#[macro_export] macro_rules! run { ($($t:tt)*) => { $($t)* } }";
+    let lines = |outer: &str, call: &str| spawn_lines(&format!("{outer}\nfn f() {{\n    {call}(std::thread::spawn(read));\n}}\n"));
+    for (outer, call) in [
+        (format!("{run} use run as stringify;"), "stringify!"),
+        (format!("use run as stringify; {run}"), "stringify!"),
+        (format!("{run} use walk as quote; use r#run as walk;"), "quote!"),
+        ("use pool::run; use run as stringify;".to_owned(), "stringify!"),
+    ] {
+        assert_eq!(lines(&outer, call), [3], "{outer} {call}");
+    }
+    for (outer, call) in [
+        (format!("{run} use run as walk;"), "stringify!"),
+        (format!("#[cfg(test)] {run} use run as stringify;"), "stringify!"),
+        (format!("{run} #[cfg(test)] use run as stringify;"), "stringify!"),
+        ("use quote::quote as run; use run as stringify;".to_owned(), "stringify!"),
+        ("use quote as stringify;".to_owned(), "stringify!"),
+        ("use ::quote; use proc_macro::quote;".to_owned(), "quote!"),
+    ] {
+        assert_eq!(lines(&outer, call), NO_LINES, "{outer} {call}");
+    }
+}
+
+#[test]
+fn a_glob_import_brings_and_hides_only_the_names_it_reaches() {
+    let own = "fn spawn(work: fn()) {}";
+    let std = "use std::thread::spawn;";
+    let lines =
+        |outer: &str, pool: &str| spawn_lines(&format!("{outer}\nmod pool {{ {pool} }}\nfn f() {{\n    use pool::*;\n    spawn(read);\n}}\n"));
+    // The function outside is called.
+    for pool in [
+        "use std::thread::spawn;",
+        "pub(self) use std::thread::spawn;",
+        "use std::thread::*;",
+        "pub use std::thread::*; fn spawn(work: fn()) {}",
+        "pub mod inner { pub(super) use std::thread::spawn; } pub use inner::*;",
+        "pub mod inner { pub(in crate::pool) use std::thread::spawn; } pub use inner::*;",
+    ] {
+        assert_eq!(lines(own, pool), NO_LINES, "{pool}");
+    }
+    for pool in [
+        "pub(crate) use std::thread::spawn;",
+        "pub(super) use std::thread::spawn;",
+        "pub(in crate) use std::thread::spawn;",
+        "pub use std::thread::*;",
+        "mod inner { pub use std::thread::spawn; } pub use inner::*;",
+    ] {
+        assert_eq!(lines(own, pool), [5], "{pool}");
+    }
+    // The function of the module is called.
+    for pool in ["pub fn spawn(work: fn()) {}", "pub struct spawn(pub fn());", "mod inner { pub fn spawn(work: fn()) {} } pub use inner::*;"] {
+        assert_eq!(lines(std, pool), NO_LINES, "{pool}");
+    }
+    for pool in [
+        "pub struct spawn(fn());",
+        "#[cfg(windows)] pub fn spawn(work: fn()) {}",
+        "mod inner { pub fn spawn(work: fn()) {} } use inner::*;",
+        "mod inner { pub fn spawn(work: fn()) {} } #[cfg(windows)] pub use inner::*;",
+    ] {
+        assert_eq!(lines(std, pool), [5], "{pool}");
+    }
+    // On other systems the glob starts from an enum, whose names are not read.
+    let either = "use std::thread::spawn;\nmod pool { pub fn spawn(work: fn()) {} }\nenum Pool {}\nfn f() {\n    #[cfg(windows)]\n    use pool as Pool;\n    use Pool::*;\n    spawn(read);\n}\n";
+    assert_eq!(spawn_lines(either), [8]);
+    // A module sees the private names of those around it, also by a path from the start of the file.
+    let child = "mod pool {\n    use std::thread::spawn;\n    mod child {\n        use crate::pool::*;\n        fn f() {\n            spawn(read);\n        }\n    }\n}\n";
+    assert_eq!(spawn_lines(child), [6]);
+}
+
+#[test]
+fn the_guard_of_a_matches_macro_can_start_a_thread() {
+    let lines = |code: &str| spawn_lines(&format!("use std::thread::spawn;\nfn f(v: Option<fn(fn())>) {{\n    {code};\n}}\n"));
+    for code in [
+        "matches!(v, Some(_) if { spawn(read); true })",
+        "matches!(spawn(read).join(), Ok(_) | Err(_))",
+        "assert_matches!(v, Some(_) if ready(), \"{:?}\", spawn(read))",
+    ] {
+        assert_eq!(lines(code), [3], "{code}");
+    }
+    for code in ["matches!(v, Some(spawn) if { spawn(read); true })", "matches!(v, Some(_) if quoted(stringify!(spawn(read))))"] {
+        assert_eq!(lines(code), NO_LINES, "{code}");
+    }
+}
+
+#[test]
+fn a_thread_spawn_marker_needs_a_reason_and_a_finding() {
+    let found = |src: &str| -> Vec<_> {
+        analyze_tests(src, Path::new("crates/x/src/lib.rs"), false, &|_| true).into_iter().map(|f| (f.rule, f.line)).collect()
+    };
+    assert_eq!(found("fn f() {\n    // thread/spawn: allow()\n    std::thread::spawn(read);\n}\n"), [(TEST_MARKER, 2), (THREAD_SPAWN, 3)]);
+    assert_eq!(found("fn f() {\n    // thread/spawn: allow(nothing starts here)\n    read();\n}\n"), [(TEST_MARKER, 2)]);
+}
+
+#[test]
+fn a_waiting_places_marker_needs_a_reason_and_a_finding() {
+    let found = |src: &str| hits_at("crates/x/src/lib.rs", src);
+    let empty = concat!(
+        "fn f(listener: &TcpListener) {\n",
+        "    // server/waiting-places: allow()\n",
+        "    for stream in listener.incoming() { serve(stream); }\n",
+        "}\n",
+    );
+    assert_eq!(found(empty), [(TEST_MARKER, 2), (WAITING_PLACES, 3)]);
+    let unused = concat!(
+        "fn f(listener: &TcpListener, connections: &Connections) {\n",
+        "    // server/waiting-places: allow(one connection is served at a time)\n",
+        "    for stream in listener.incoming().flatten() {\n",
+        "        let Ok(seat) = connections.admit_tcp(&stream) else { continue };\n",
+        "        serve((stream, seat));\n",
+        "    }\n",
+        "}\n",
+    );
+    assert_eq!(found(unused), [(TEST_MARKER, 2)]);
+}
+
+#[test]
+fn a_glob_import_names_the_items_of_std_thread() {
+    let src = "use std::thread::*;\nfn f() {\n    spawn(read);\n    scope(|s| {\n        s.spawn(read);\n    });\n}\nfn g(s: &Scope) {\n    s.spawn(read);\n}\n";
+    let found = |src: &str| -> Vec<_> {
+        analyze_tests(src, Path::new("crates/x/src/lib.rs"), false, &|_| true).into_iter().map(|f| (f.rule, f.line)).collect()
+    };
+    assert_eq!(found(src), [3, 5, 9].map(|line| (THREAD_SPAWN, line)));
+    assert_eq!(found(&src.replace("std::thread", "pool")), []);
 }
 
 #[test]

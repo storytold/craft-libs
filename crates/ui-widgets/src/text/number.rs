@@ -117,7 +117,9 @@ pub enum PopupSliderPlace {
     #[default]
     FieldAligned,
     /// An unframed strip below the chevron, with the thumb under it at the value shown when the slider opened. The strip
-    /// stays there while the value changes.
+    /// stays there while the value changes. When the field has no finite number, the middle of the range is under
+    /// the chevron and the strip has no thumb. The strip stays on screen, so near an edge the middle or the thumb
+    /// can be offset from the chevron.
     UnderThumb,
 }
 
@@ -375,6 +377,14 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// The change per point of scrub, in shown units. An omitted, non-positive or non-finite rate uses the field step.
     #[prop(quantity = "step")]
     scrub_step: Option<f64>,
+    /// What Up and Down add to the value as it is, in the shown unit; Shift+Up and Shift+Down add ten times that. Both
+    /// stay in the range: by 0.05, 40 goes to 40.05 and with Shift to 40.5. Every other way to step, and an arrow with
+    /// Alt or Ctrl, keeps the field's own step; so does a Shift arrow that
+    /// [`shift_fine_arrows`](Self::shift_fine_arrows) makes fine. A whole-only field with a popup slider rounds what it
+    /// adds to a whole number, at least 1. A step that is not a positive number changes nothing, and so does any step on
+    /// a field with a stepper of its own.
+    #[prop(quantity = "step")]
+    arrow_step: Option<f64>,
     /// The decimal precision of a scrub, in the shown unit, when the field needs different precision
     /// for its displayed text. The default uses the display and step precision.
     #[prop]
@@ -451,7 +461,9 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     #[prop]
     preset_click: PresetClick,
     /// A chevron after the field opens a slider over `range` below it; pressing the chevron and dragging moves the
-    /// value at once, as far as the slider would, and the release closes the slider.
+    /// value at once, as far as the slider would, and the release closes the slider. While the field has no finite
+    /// number (mixed, blank or a name) the slider has no thumb, and its first arrow or wheel step counts from the
+    /// middle of `range`, kept within the field's own range.
     #[prop]
     popup_slider: Option<RangeInclusive<f64>>,
     /// Where the popup slider opens: aligned to the field (the default) or as a strip with its opening thumb under
@@ -468,12 +480,13 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// back the value from before it opened ([`PopupSliderEscape::Restore`]).
     #[prop]
     popup_slider_escape: PopupSliderEscape,
-    /// The tooltip of the popup slider's thumb; none by default.
+    /// The tooltip of the popup slider's thumb; none by default. A slider without a thumb shows no tooltip.
     #[prop(into)]
     popup_slider_tooltip: Option<Tooltip>,
     /// Escape in the popup slider closes it and puts back the value from before the last drag or arrow step on the
     /// slider, keeping the steps before it; with no step since it opened the value stays. Without it, Escape keeps
-    /// every step. Only for a slider that keeps the last value ([`PopupSliderEscape::KeepLast`]).
+    /// every step. A finished step that gave a mixed field its value stays too, because an edit cannot make the value
+    /// mixed again. Only for a slider that keeps the last value ([`PopupSliderEscape::KeepLast`]).
     #[prop(flag)]
     popup_slider_escape_undoes_step: bool,
     /// The popup slider's chevron is a focus stop of its own after the field, named after the field ("Opacity slider"),
@@ -517,8 +530,8 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     #[prop(flag)]
     step_keeps_decimals: bool,
     /// Where the field can show fine steps, Shift+Up and Shift+Down step finely like Alt,
-    /// and Ctrl+Up and Ctrl+Down (Command on macOS) take large steps.
-    /// Defaults to false. Page keys retain the coarse step. Dialog and options bar keys,
+    /// and Ctrl+Up and Ctrl+Down (Command on macOS) take large steps. Both are of the field's own step, also with an
+    /// [`arrow_step`](Self::arrow_step). Defaults to false. Page keys retain the coarse step. Dialog and options bar keys,
     /// step buttons, the wheel and assistive steps keep their own bindings.
     #[prop]
     shift_fine_arrows: bool,
@@ -869,6 +882,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             picked: None,
             bar_steps: false,
             shift_adds_ten: false,
+            arrow_step: None,
             label_scrub_only: false,
             preset_preview: Preview::Unchanged,
             stepped: false,
@@ -1880,14 +1894,24 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             if bar && bar_skips(mv, ctrl) {
                 continue;
             }
-            let Some((notches, scale)) = self.move_step(mv, mods, keyed, key_fine) else { continue };
+            let Some((notches, mut scale)) = self.move_step(mv, mods, keyed, key_fine) else { continue };
+            let plain = vertical && !(mods.fine || ctrl);
+            // A stepper reads the scale as the modifiers gave it, so the override leaves its field alone.
+            let own = self.arrow_step.filter(|step| plain && self.stepper.is_none() && step.is_finite() && *step > 0.0);
+            if let Some(step) = own {
+                // The scale is a share of the step `step_by` takes it of: a whole-only popup has a whole one.
+                let whole_popup = self.whole_only && self.popup_slider.is_some() && !self.step_keeps_decimals;
+                let of = self.rule().step;
+                let of = if whole_popup { whole_step(of) } else { of };
+                scale = step * if mods.extend { LARGE_STEPS } else { 1.0 } / of;
+            }
             if from_typed && invalid {
                 // The typing run's edit keeps what it applied (a number typed before the text that is no number), so
                 // dropping the draft below ends the run without putting back the value from before it.
                 cx.commit();
             }
-            let adds_ten = self.shift_adds_ten && mods.extend && !(mods.fine || ctrl);
-            let as_is = (bar || self.dialog_step_keys || adds_ten) && vertical;
+            let adds_ten = self.shift_adds_ten && mods.extend && plain;
+            let as_is = ((bar || self.dialog_step_keys) && vertical) || adds_ten || own.is_some();
             let stepped = self.step_by(cx, notches, scale, from_typed && invalid && empty, as_is);
             if from_typed {
                 // A draft that is no value goes: the step starts from blank or the applied value, and its text

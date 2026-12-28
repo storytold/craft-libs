@@ -448,6 +448,28 @@ fn files_stay_while_nobody_can_say_whether_their_job_is_worked_on() {
     assert!(!left.exists() && !record.exists());
 }
 
+#[cfg(unix)]
+#[test]
+fn a_named_pipe_in_place_of_a_job_lock_is_not_waited_for() {
+    let desk = Desk::new(|_| {});
+    desk.ready();
+    let record = desk.files("json").remove(0);
+    let lock = record.with_file_name(format!("{}.lock", "a".repeat(32)));
+    let left = record.with_file_name(craft_atomic::temp_name(&format!("{}.json", "a".repeat(32))));
+    fs::write(&left, "A red fox").unwrap();
+    assert!(std::process::Command::new("mkfifo").arg(&lock).status().unwrap().success());
+    // The calls run in a thread, so that an open that waits fails the test instead of holding up the run.
+    let (sender, erased) = std::sync::mpsc::channel();
+    let at = folders(desk.folder.path());
+    std::thread::spawn(move || {
+        let records = Records::open(&at, &mira()).unwrap();
+        let _ = sender.send(records.erase().map_err(|error| error.kind));
+    });
+    let erased = erased.recv_timeout(Duration::from_secs(60)).expect("the open waited for the named pipe");
+    assert_eq!(erased.unwrap_err(), ErrorKind::Storage);
+    assert!(left.exists());
+}
+
 #[test]
 fn what_a_stopped_write_left_is_deleted() {
     let desk = Desk::new(|_| {});

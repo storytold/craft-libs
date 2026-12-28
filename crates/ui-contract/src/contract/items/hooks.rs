@@ -5,7 +5,7 @@ use super::geometry::{OVERFLOW_TOLERANCE, bar_track};
 use super::header::HeaderMemory;
 use super::members::Member;
 use super::{Held, ITEM_NODE, ItemsHooks, LastLayout, Lead, LeftEnd, Placement, Renaming, Rows, SCROLL, SCROLL_X, Scrolled, Source, section_part};
-use super::{request, rows};
+use super::{request, retained, rows};
 use crate::contract::ValueOf;
 use crate::contract::collection::{
     BarZoom, CollectionEvent, CollectionProps, ColumnLayout, DropAt, Gestures, HoverLead, ItemsOut, PendingDrop, Rename, RenameTab, RowState,
@@ -612,6 +612,9 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let striped = comp.items().striped;
         let mut stripe: Option<(usize, usize)> = None;
         let transform = comp.props(Internal::new()).transform;
+        let batch = transform.is_some() && comp.batch_transformed_items();
+        let members_mode = C::MEMBERS || batch;
+        let mut lead_is_member = members_mode;
         let (parent, clip) = (ui.layer_id(), rect.intersect(ui.clip_rect()));
         // The collection's rect in the rows' space, where the rows' `Ui`s and clips lie: through a transform, its body
         // layer's.
@@ -676,13 +679,15 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             crate::primitives::sensing::place_body_parts(ui, id, false);
             comp.paint_body_under(&mut crate::contract::run::paint_ui(ui, env, &*cx.core, cx.style), &*cx);
             // The items of a collection whose items are members of its run share one `Ui` under the collection's env.
-            let members_ui = C::MEMBERS.then(|| {
+            let mut members_ui = members_mode.then(|| {
                 let builder = UiBuilder::new().max_rect(rows_rect).layout(child::column_layout(rtl)).scope_id(sub(id, "members"));
                 let members_ui = alloc::child(ui, builder);
                 let installed = Env::install_for(&members_ui, base_env.derive_local(|scoped| scoped.sweep_group = None));
                 (members_ui, installed)
             });
             let mut members = Vec::new();
+            let mut idle = None;
+            let mut routed = None;
             for (place, at) in order.into_iter().enumerate() {
                 if self.source.section_stop(at) {
                     let key = self.source.key(at);
@@ -742,6 +747,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 let toggle_keys: Vec<craft_behavior::ColumnKey> = self.header.toggle_columns().map(|(key, _)| key).collect();
                 let closed_toggles: Vec<craft_behavior::ColumnKey> = toggle_keys.iter().filter(|key| !self.toggle_open(at, key)).cloned().collect();
                 let mut icx = ItemCx {
+                    static_leaf: None,
                     key: &key,
                     at: self.source.caller_at(at, Some(&key)),
                     rect: row,
@@ -766,6 +772,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 crate::runtime::measure::count_row_build(&ctx, item_id);
                 let item = (self.item)(&key, &mut icx);
                 let mut item = comp.dress(item, &state);
+                let static_leaf = icx.static_leaf.take();
                 let tip = icx.tip.take();
                 let detail = icx.take_detail(layout.is_auto(at));
                 let openers = std::mem::take(&mut icx.openers);
@@ -774,35 +781,73 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 // A scrolled row slides under the frozen rows: it never paints into their band.
                 let below_frozen = Rect::from_min_max(Pos2::new(shown_rect.min.x, shown_rect.min.y + layout.frozen_band(at)), shown_rect.max);
                 let clip = below_frozen.intersect(ui.clip_rect());
-                let row_ui = match &members_ui {
-                    Some(_) => None,
-                    None => {
-                        let builder = UiBuilder::new().max_rect(row).layout(child::column_layout(rtl)).scope_id(sub(item_id, "row"));
-                        let builder = if node { access::with_parent(builder, id) } else { builder };
-                        let mut row_ui = alloc::child(ui, builder);
-                        row_ui.set_clip_rect(clip);
-                        let facts = ItemFacts {
-                            item: item_id,
-                            flags,
-                            position,
-                            columns: column_keys,
-                            toggles: toggle_keys,
-                            toggle_keys: self.header.toggle_keys(),
-                            closed_toggles,
-                            aligns: aligns.clone(),
-                            pressed: state.pressed.clone(),
-                            menu_open: state.menu_open,
-                            view: below_frozen,
-                        };
-                        let installed = Env::install_for(&row_ui, row_env(&base_env, row_group, facts));
-                        Some((row_ui, installed))
+                let retained = static_leaf.filter(|_| {
+                    !members_mode
+                        && !peek
+                        && cx.core.resolved.enabled
+                        && tip.is_none()
+                        && detail.is_none()
+                        && openers.is_empty()
+                        && shown_cells.is_empty()
+                        && !layout.is_auto(at)
+                        && !layout.auto_widths()
+                        && state == RowState::default()
+                        && *idle.get_or_insert_with(|| retained::idle(ui))
+                });
+                let pass = retained.map_or(retained::Pass::Live, |generation| {
+                    let place = retained::Place {
+                        layer: ui.layer_id(),
+                        rect: row,
+                        clip,
+                        view: below_frozen,
+                        position,
+                        read_only: cx.core.resolved.read_only,
+                        accessible: crate::runtime::egui::access::builds_nodes(&ctx),
+                    };
+                    let targets = routed.get_or_insert_with(|| keys::routed_to(&ctx));
+                    place.begin(&ctx, item_id, generation, targets)
+                });
+                if matches!(pass, retained::Pass::Replayed) {
+                    shown_rows.push(ShownRow::new(key, item_id, row, clip, shown_cells));
+                    continue;
+                }
+                let member = members_mode && tip.is_none() && detail.is_none();
+                if state.lead {
+                    lead_is_member = member;
+                }
+                let row_ui = (!member).then(|| {
+                    // Finish preceding cards before the independent row to preserve paint and access order.
+                    if let Some((shared, _)) = &mut members_ui
+                        && !members.is_empty()
+                    {
+                        self.show_members(comp, shared, cx, ((&ctx, id, rtl), &base_env), std::mem::take(&mut members), &mut shown_rows);
                     }
-                };
+                    let builder = UiBuilder::new().max_rect(row).layout(child::column_layout(rtl)).scope_id(sub(item_id, "row"));
+                    let builder = if node { access::with_parent(builder, id) } else { builder };
+                    let mut row_ui = alloc::child(ui, builder);
+                    row_ui.set_clip_rect(clip);
+                    let facts = ItemFacts {
+                        item: item_id,
+                        flags,
+                        position,
+                        columns: column_keys,
+                        toggles: toggle_keys,
+                        toggle_keys: self.header.toggle_keys(),
+                        closed_toggles,
+                        aligns: aligns.clone(),
+                        pressed: state.pressed.clone(),
+                        menu_open: state.menu_open,
+                        view: below_frozen,
+                    };
+                    let installed = Env::install_for(&row_ui, row_env(&base_env, row_group, facts));
+                    (row_ui, installed)
+                });
                 // The height of the leaf of a row with a detail body; the slot is the leaf and the body.
                 let mut leaf_height: Option<f32> = None;
                 // A member measured here is the item its scope shows, as in the pass's own measure, so it ignores
                 // `Component::inert` while the components it measures read it.
-                let member_facts = members_ui.as_ref().map(|(members_ui, _)| install_member_facts(members_ui, item_id, flags, position));
+                let member_facts =
+                    members_ui.as_ref().filter(|_| member).map(|(members_ui, _)| install_member_facts(members_ui, item_id, flags, position));
                 // A row is a run or a member, so one of the two is there.
                 if let Some((measure_ui, _)) = row_ui.as_ref().or(members_ui.as_ref()) {
                     // A row this pass measured is placed by that measure. A row it did not measure (one the reveal's
@@ -850,12 +895,13 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 member_facts.into_iter().for_each(|installed| Env::restore(&ctx, installed));
                 let leaf = leaf_height.map_or(row, |height| Rect::from_min_size(row.min, Vec2::new(row.width(), height)));
                 // A member has no node of its own: it reports as a sub-node of the collection's.
-                let row_node = if C::MEMBERS { super::members::shown_item_node(&ctx, id, &key) } else { item_id };
+                let row_node = if member { super::members::shown_item_node(&ctx, id, &key) } else { item_id };
                 shown_rows.push(ShownRow::new(key.clone(), row_node, leaf, clip, shown_cells.clone()).with_hover(state.hovered));
                 let Some((mut row_ui, installed)) = row_ui else {
                     debug_assert!(tip.is_none() && detail.is_none(), "a member of a collection's run takes no rich tooltip and no detail body");
                     let shown = shown_rows.len() - 1;
-                    members.push(Member { at, key, item, row, clip, flags, position, renaming: state.renaming, openers, shown });
+                    let body_view = batch.then_some(below_frozen);
+                    members.push(Member { at, key, item, row, clip, body_view, flags, position, renaming: state.renaming, openers, shown });
                     continue;
                 };
                 // Read before the row is shown, which takes the item: its toggle cells are keyed under it.
@@ -903,6 +949,8 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                     self.rename_row(comp, &mut row_ui, (&ctx, id, rtl), (at, &key), label);
                 }
                 Env::restore(&ctx, installed);
+                drop(row_ui);
+                pass.finish(&ctx, item_id);
             }
             if let Some((mut members_ui, installed)) = members_ui {
                 let base = (&ctx, id, rtl);
@@ -990,7 +1038,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             if self.source.section_stop(at) {
                 access::set_focus(&ctx, crate::runtime::access::sub_node_id(id, section_part(&key)));
             } else {
-                if C::MEMBERS {
+                if lead_is_member {
                     access::set_focus(&ctx, super::members::shown_item_node(&ctx, id, &key));
                 } else {
                     let item_id = super::members::item_id(&ctx, id, &key);
@@ -2011,7 +2059,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         self.header.measure(scx, comp.column_lead(scx));
         self.header.read_content(ui.ctx(), id);
         let bounded = room.x.is_finite();
-        let item = comp.measures_items().then(|| layout_memory::measured(ui.ctx(), sub(id, "largest")).map(|measured| measured.took)).flatten();
+        let item = comp.measures_items().then(|| self.largest(ui.ctx(), id)).flatten();
         // Under a body that does not give the width, the measuring run lays the rows out at the width the collection
         // asks for, so the height it reports is the one it has at that width (a grid's rows at its columns).
         let from_content = self.from_content.0 && !self.content_sized(comp);
@@ -2020,7 +2068,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             // Unwrapped rows are as wide as the widest row (`record_largest` measures it for them), so a long row runs
             // past the room and the collection scrolls sideways to it.
             (true, false) if comp.items().unwrapped_rows => {
-                let widest = layout_memory::measured(ui.ctx(), sub(id, "largest")).map_or(0.0, |measured| measured.took.x);
+                let widest = self.largest(ui.ctx(), id).map_or(0.0, |largest| largest.x);
                 asked.unwrap_or(room.x).max(widest)
             }
             (true, false) => asked.unwrap_or(room.x),
@@ -2039,11 +2087,11 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             // An unbounded room (a horizontally scrolling body) takes the widest row, as a content-sized collection does.
             (_, _) => {
                 let floor = env.get::<crate::contract::overlay::LayerFloor>().0;
-                let widest = layout_memory::measured(ui.ctx(), sub(id, "largest")).map_or(0.0, |measured| measured.took.x);
+                let widest = self.largest(ui.ctx(), id).map_or(0.0, |largest| largest.x);
                 // Columns side by side at their own widths: a `Content` column takes its widest cell, not the share of
                 // the widest row it would get.
                 let columns = if self.header.has_columns() { self.header.content_width() } else { 0.0 };
-                widest.max(columns).max(comp.ideal_width(item, Self::line(ui.ctx(), id), scx)).max(floor).min(room.x)
+                widest.max(columns).max(comp.ideal_width(item, self.line(ui.ctx(), id), scx)).max(floor).min(room.x)
             }
         };
         let previous = self

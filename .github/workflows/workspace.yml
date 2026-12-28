@@ -124,9 +124,11 @@ jobs:
       cold-build: ${{ github.event.schedule == '17 0 * * *' }}
       lint-cache: false
       # The vendored crates are on the workspace `exclude` list and craft-pdf's read-only contract is a
-      # workspace of its own (pdf.yml tests it), so unreached-rs has no module tree for them.
+      # workspace of its own (pdf.yml tests it), as is each crate's fuzz directory, whose Cargo.toml lists its
+      # targets. unreached-rs has no module tree for them.
       unreached-rs-allow: |
         **/fixtures/**
+        **/fuzz/fuzz_targets/**
         vendor/**
         crates/pdf/read-only-contract/**
       timeout-minutes: &timeout 120
@@ -145,7 +147,11 @@ jobs:
       # that has nothing to do with it (docs/development.md, "Property tests").
       # CRAFT_TESTS and CRAFT_TEST_FILTER are the `platforms` job's test selection, or every test
       # when that job did not succeed.
+      # With the two GIT_HTTP variables a stalled git download of the setup fails, and the setup tries it
+      # again (scripts/test-git-downloads.py).
       env: &env |
+        GIT_HTTP_LOW_SPEED_LIMIT=1000
+        GIT_HTTP_LOW_SPEED_TIME=30
         CRAFT_PRINT_REQUIRE_QUEUE=0
         CRAFT_HOSTILE_DIVISOR=8
         PROPTEST_CASES=64
@@ -166,8 +172,9 @@ jobs:
       # A `lint (<os>)` leg beside each `gate (<os>)` leg, so clippy is off the tests' critical path.
       # The Linux leg also fails when a file's wall-clock bounds in test code outnumber its entry in
       # design/time-bounds.toml (crates/design-lint/README.md, "Time bounds in tests"), when a job
-      # tests a crate of .config/cargo-ci.toml without the gate's profile files, and when a job runs
-      # tests without the fixed seed of the property tests.
+      # tests a crate of .config/cargo-ci.toml without the gate's profile files, when a job runs
+      # tests without the fixed seed of the property tests, and when a job runs cargo without the
+      # settings that drop a stalled git download.
       lint-command: &lint |
         if [ "$RUNNER_OS" = Linux ]; then
           python3 scripts/test-workspace-concurrency.py
@@ -176,6 +183,7 @@ jobs:
           python3 scripts/test-ci-deny-warnings.py
           python3 scripts/test-workflow-profiles.py
           python3 scripts/test-property-seeds.py
+          python3 scripts/test-git-downloads.py
           python3 scripts/test-fetch-test-data.py
           cargo run --locked -q -p craft-design-lint -- time-bounds
         fi
