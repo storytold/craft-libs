@@ -448,7 +448,8 @@ mod tests {
 
     #[test]
     fn sampling_spreads_over_a_long_stroke() {
-        // Only the last point is inside; sampling 64 points of 6,400 must still see it.
+        // One inside point at the end of a 6,400-point stroke: a single inside sample of 64 is
+        // 1.5 %, below the 60 % selection threshold, so the stroke is not selected.
         let lasso = square();
         let mut points = vec![[50.0, 50.0]; 6_399];
         points.push([5.0, 5.0]);
