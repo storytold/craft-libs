@@ -135,8 +135,16 @@ fn refuses(pat: &Pat) -> bool {
 }
 
 /// The names of the values that code uses while it runs. A `move` closure and an `async` block can run later.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Names(HashSet<String>);
+
+impl Names {
+    fn of_block(block: &Block) -> Self {
+        let mut names = Self::default();
+        names.visit_block(block);
+        names
+    }
+}
 
 impl<'ast> Visit<'ast> for Names {
     fn visit_stmt(&mut self, stmt: &'ast Stmt) {
@@ -226,7 +234,7 @@ fn admits(body: &Block) -> bool {
                 Expr::Try(tried) => self.visit_discarded(&tried.expr),
                 Expr::Block(block) => self.visit_discarded_block(&block.block),
                 Expr::If(e) => {
-                    self.visit_condition(&e.cond, &e.then_branch);
+                    self.visit_condition(&e.cond, Names::of_block(&e.then_branch));
                     self.visit_discarded_block(&e.then_branch);
                     if let Some((_, other)) = &e.else_branch {
                         self.visit_discarded(other);
@@ -260,17 +268,18 @@ fn admits(body: &Block) -> bool {
             }
         }
 
-        /// Visits the condition of an `if` whose block is `then`.
-        fn visit_condition(&mut self, cond: &Expr, then: &Block) {
+        /// Visits the condition of an `if`. `later` has the names in the code that runs after it: the later conditions
+        /// and the block.
+        fn visit_condition(&mut self, cond: &Expr, later: Names) {
             match peel(cond) {
                 Expr::Binary(both) if matches!(both.op, BinOp::And(_)) => {
-                    self.visit_condition(&both.left, then);
-                    self.visit_condition(&both.right, then);
+                    let mut after_left = later.clone();
+                    after_left.visit_expr(&both.right);
+                    self.visit_condition(&both.left, after_left);
+                    self.visit_condition(&both.right, later);
                 }
                 Expr::Let(e) => {
-                    let mut names = Names::default();
-                    names.visit_block(then);
-                    if lives(&e.pat, &e.expr, &names) {
+                    if lives(&e.pat, &e.expr, &later) {
                         self.visit_expr(&e.expr);
                     } else {
                         self.visit_expr_let(e);
@@ -285,6 +294,9 @@ fn admits(body: &Block) -> bool {
         fn visit_matched(&mut self, e: &ExprMatch) {
             let used = |arm: &Arm| {
                 let mut names = Names::default();
+                if let Some((_, guard)) = &arm.guard {
+                    names.visit_expr(guard);
+                }
                 names.visit_expr(&arm.body);
                 lives(&arm.pat, &e.expr, &names)
             };
@@ -342,7 +354,7 @@ fn admits(body: &Block) -> bool {
         }
 
         fn visit_expr_if(&mut self, e: &'ast ExprIf) {
-            self.visit_condition(&e.cond, &e.then_branch);
+            self.visit_condition(&e.cond, Names::of_block(&e.then_branch));
             self.visit_block(&e.then_branch);
             if let Some((_, other)) = &e.else_branch {
                 self.visit_expr(other);
