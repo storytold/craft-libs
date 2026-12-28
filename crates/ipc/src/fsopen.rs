@@ -10,7 +10,8 @@ use std::path::Path;
 
 /// Open `path` for reading without waiting on a FIFO. On Unix `follow` false also refuses a
 /// symlink in the last component (the error is not specific, so a caller that must tell a symlink
-/// apart looks at `symlink_metadata` after a failed open). Other platforms open as `File::open`.
+/// apart looks at `symlink_metadata` after a failed open). On Windows `follow` false opens the
+/// link itself. Other platforms open as `File::open`.
 pub(crate) fn open_read(path: &Path, follow: bool) -> std::io::Result<File> {
     #[cfg(unix)]
     {
@@ -18,7 +19,14 @@ pub(crate) fn open_read(path: &Path, follow: bool) -> std::io::Result<File> {
         let flags = if follow { libc::O_NONBLOCK } else { libc::O_NONBLOCK | libc::O_NOFOLLOW };
         std::fs::OpenOptions::new().read(true).custom_flags(flags).open(path)
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        let flags = if follow { 0 } else { FILE_FLAG_OPEN_REPARSE_POINT };
+        std::fs::OpenOptions::new().read(true).custom_flags(flags).open(path)
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = follow;
         File::open(path)

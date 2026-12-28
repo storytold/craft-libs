@@ -20,7 +20,10 @@ use windows_sys::Win32::Security::{
     OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_INFORMATION_CLASS,
     TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER, TokenIntegrityLevel, TokenUser,
 };
-use windows_sys::Win32::Storage::FileSystem::{CREATE_NEW, CreateDirectoryW, CreateFileW, FILE_ATTRIBUTE_NORMAL, MoveFileExW, READ_CONTROL};
+use windows_sys::Win32::Storage::FileSystem::{
+    CREATE_NEW, CreateDirectoryW, CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_DELETE, FILE_SHARE_MODE, FILE_SHARE_NONE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, MoveFileExW, READ_CONTROL,
+};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 /// Memory Windows allocated with `LocalAlloc` for the caller to free. Dropping it frees it, once.
@@ -218,11 +221,23 @@ unsafe fn sid_text(sid: PSID) -> io::Result<String> {
 /// reading its descriptor. No other handle can be opened on it meanwhile. An existing `path` is an error of kind
 /// [`io::ErrorKind::AlreadyExists`].
 pub fn create_file(path: &Path, descriptor: &SecurityDescriptor) -> io::Result<File> {
+    create_file_sharing(path, descriptor, FILE_SHARE_NONE)
+}
+
+/// [`create_file`], but the file can be opened, renamed and deleted through other handles meanwhile, as one that
+/// [`File::create_new`] opens can.
+pub fn create_shared_file(path: &Path, descriptor: &SecurityDescriptor) -> io::Result<File> {
+    create_file_sharing(path, descriptor, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+}
+
+/// [`create_file`] with what `share` lets other handles do.
+fn create_file_sharing(path: &Path, descriptor: &SecurityDescriptor, share: FILE_SHARE_MODE) -> io::Result<File> {
     let path = wide_path(path)?;
     let attributes = descriptor.attributes();
     // SAFETY: `path` ends in a null, and it, `attributes` and the descriptor it points to live through the call. The
     // template handle is optional.
-    let handle = unsafe { CreateFileW(path.as_ptr(), GENERIC_WRITE | READ_CONTROL, 0, &attributes, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, null_mut()) };
+    let handle =
+        unsafe { CreateFileW(path.as_ptr(), GENERIC_WRITE | READ_CONTROL, share, &attributes, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, null_mut()) };
     if handle == INVALID_HANDLE_VALUE {
         return Err(io::Error::last_os_error());
     }

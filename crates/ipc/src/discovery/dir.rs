@@ -28,7 +28,9 @@ impl RuntimeDir {
     }
 
     /// Use `path` as the runtime directory. Tests use this so they do not touch
-    /// the real `$XDG_RUNTIME_DIR/craft`.
+    /// the real `$XDG_RUNTIME_DIR/craft`. A missing directory is created for this user only. One that
+    /// exists is refused on Unix unless it is this user's with mode `0700`, and used as it is on
+    /// Windows, where the files written in it have an access list of their own.
     pub fn at(path: impl Into<PathBuf>) -> Result<Self, LinkError> {
         let path = path.into();
         ensure_private_dir(&path)?;
@@ -200,16 +202,77 @@ pub(crate) fn ensure_private_dir(path: &Path) -> Result<(), LinkError> {
     Ok(())
 }
 
-fn create_dir(path: &Path) -> std::io::Result<()> {
+/// Create the directory `path`, which must not exist, for this user only: mode `0700` on Unix, an
+/// access list of the user and SYSTEM only on Windows, which the files created in it inherit.
+pub(crate) fn create_dir(path: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
         std::fs::DirBuilder::new().mode(0o700).create(path)
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use craft_platform::owner_only;
+        owner_only::create_private_dir(path, &owner_only::current_user_sid()?)
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         std::fs::create_dir(path)
     }
+}
+
+/// Create the file `path`, which must not exist, for this user only, whatever its directory gives
+/// others, and open it for writing: mode `0600` on Unix, an access list of the user and SYSTEM only
+/// on Windows. A symlink at `path` is not followed.
+pub(crate) fn create_file(path: &Path) -> std::io::Result<std::fs::File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)
+    }
+    #[cfg(windows)]
+    {
+        craft_platform::owner_only::open_new_private_file(path)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        std::fs::OpenOptions::new().write(true).create_new(true).open(path)
+    }
+}
+
+/// Why another account can use the open `file`, or `None` when only this user and SYSTEM can and the
+/// user owns it. The file handle needs `READ_CONTROL`.
+#[cfg(windows)]
+pub(crate) fn why_open_to_others(file: &std::fs::File) -> std::io::Result<Option<String>> {
+    use craft_platform::owner_only;
+    Ok(owner_only::foreign_access(&owner_only::sddl_of_file(file)?, &owner_only::current_user_sid()?))
+}
+
+/// Create the directory `path` and let the Users group read it and, by inheritance, all that is
+/// created in it.
+#[cfg(test)]
+#[cfg(windows)]
+pub(crate) fn create_shared_dir(path: &Path) {
+    std::fs::create_dir_all(path).unwrap();
+    share_with_users(path);
+}
+
+/// Let the Users group read an existing file or directory, with inheritance for a directory.
+#[cfg(test)]
+#[cfg(windows)]
+pub(crate) fn share_with_users(path: &Path) {
+    let grant = if path.is_dir() { "*S-1-5-32-545:(OI)(CI)R" } else { "*S-1-5-32-545:R" };
+    let _spawning = crate::SPAWN_GUARD.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let ok = std::process::Command::new("icacls").arg(path).arg("/grant").arg(grant).output().unwrap();
+    assert!(ok.status.success(), "{}", String::from_utf8_lossy(&ok.stderr));
+}
+
+/// Why another account can use the file or directory at `path`, or `None` when it is this user's alone.
+#[cfg(test)]
+#[cfg(windows)]
+pub(crate) fn open_to_others(path: &Path) -> Option<String> {
+    use craft_platform::owner_only;
+    owner_only::foreign_access(&owner_only::sddl_of(path).unwrap(), &owner_only::current_user_sid().unwrap())
 }
 
 fn is_symlink(path: &Path) -> bool {
@@ -335,6 +398,25 @@ mod tests {
         let dir = RuntimeDir::from_resolved_path(path.clone()).unwrap();
         assert_eq!(dir.path(), path);
         assert!(base.join("Craft").is_dir());
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_new_runtime_directory_in_a_shared_folder_is_the_users_alone() {
+        let base = scratch("shared-base");
+        create_shared_dir(&base);
+        let plain = base.join("plain");
+        std::fs::create_dir(&plain).unwrap();
+        assert!(open_to_others(&plain).is_some(), "the shared folder hands its access list down");
+        let path = base.join("Craft").join("run");
+        RuntimeDir::from_resolved_path(path.clone()).unwrap();
+        for dir in [&base.join("Craft"), &path] {
+            assert_eq!(open_to_others(dir), None, "{}", dir.display());
+        }
+        // A directory that is there already is used as it is.
+        assert_eq!(RuntimeDir::at(&plain).unwrap().path(), plain);
+        assert!(open_to_others(&plain).is_some());
         std::fs::remove_dir_all(base).unwrap();
     }
 

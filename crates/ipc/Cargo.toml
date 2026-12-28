@@ -28,6 +28,8 @@ sha2 = "0.10.9"
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
+# The record, lock and cache files and their folders, for the user and SYSTEM only.
+craft-platform.workspace = true
 widestring = "1"
 
 [dev-dependencies]

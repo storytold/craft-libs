@@ -289,6 +289,31 @@ pub fn create_private_file_for_current_user(path: &std::path::Path, contents: &[
     create_private_file(path, &current_user_sid()?, contents)
 }
 
+/// Create the empty file `path`, which must not exist yet, with the current user as its owner and
+/// an access list of that user and SYSTEM only, given to Windows in the call that creates the file,
+/// and open it for writing. For a caller that writes under a temporary name and renames the file
+/// itself, or for a lock file. The user's other programs can open the file meanwhile, as they can
+/// one that [`std::fs::File::create_new`] opens. The access list is checked through the returned
+/// handle before the call returns, and the file is removed again when the check fails, as it does
+/// on a volume that keeps no access lists. An existing `path`, a link included, is an error of kind
+/// [`std::io::ErrorKind::AlreadyExists`] and is left as it is.
+#[cfg(windows)]
+pub fn open_new_private_file(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    let me = current_user_sid()?;
+    open_new_private_file_with(path, &me, &owner_descriptor(&me, false)?)
+}
+
+/// Create a file with `descriptor`, then check that it is private to the user with SID `me`.
+#[cfg(windows)]
+fn open_new_private_file_with(path: &std::path::Path, me: &str, descriptor: &SecurityDescriptor) -> std::io::Result<std::fs::File> {
+    let file = security::create_shared_file(path, descriptor)?;
+    let checked = sddl_of_file(&file).and_then(|sddl| still_foreign(&sddl, me));
+    if checked.is_err() {
+        let _ = std::fs::remove_file(path);
+    }
+    checked.map(|()| file)
+}
+
 /// Numbers the staged files of this process.
 #[cfg(windows)]
 static STAGED_FILE_COUNT: AtomicU64 = AtomicU64::new(0);
@@ -305,7 +330,6 @@ fn create_private_file_with(
     count: &AtomicU64,
     write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
-    use std::os::windows::io::AsHandle as _;
     if std::fs::symlink_metadata(path).is_ok() {
         return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "the file already exists"));
     }
@@ -318,10 +342,7 @@ fn create_private_file_with(
             Err(e) => return Err(e),
         };
         // From here on the staged file is this call's own, so removing it never removes another's.
-        let written = SecurityDescriptor::of_file(file.as_handle())
-            .and_then(|descriptor| described(&descriptor))
-            .and_then(|sddl| still_foreign(&sddl, me))
-            .and_then(|()| write(&mut file));
+        let written = sddl_of_file(&file).and_then(|sddl| still_foreign(&sddl, me)).and_then(|()| write(&mut file));
         drop(file);
         if let Err(e) = written.and_then(|()| security::rename_new(&staged, path)) {
             let _ = std::fs::remove_file(&staged);
@@ -366,11 +387,11 @@ fn described(descriptor: &SecurityDescriptor) -> std::io::Result<String> {
 #[cfg(windows)]
 pub fn read_with_sddl(path: &std::path::Path, max: u64) -> std::io::Result<(String, Vec<u8>)> {
     use std::io::Read as _;
-    use std::os::windows::{fs::OpenOptionsExt as _, io::AsHandle as _};
+    use std::os::windows::fs::OpenOptionsExt as _;
     /// `FILE_SHARE_READ`: no `FILE_SHARE_WRITE` and no `FILE_SHARE_DELETE`.
     const SHARE_READ: u32 = 0x1;
     let file = std::fs::OpenOptions::new().read(true).share_mode(SHARE_READ).open(path)?;
-    let sddl = described(&SecurityDescriptor::of_file(file.as_handle())?)?;
+    let sddl = sddl_of_file(&file)?;
     let mut bytes = Vec::new();
     // Bounded so the bytes held stay few; a token file is far below this.
     file.take(max.min(1 << 20) + 1).read_to_end(&mut bytes)?;
@@ -383,6 +404,15 @@ pub fn read_with_sddl(path: &std::path::Path, max: u64) -> std::io::Result<(Stri
 #[cfg(windows)]
 pub fn sddl_of(path: &std::path::Path) -> std::io::Result<String> {
     described(&SecurityDescriptor::of_path(path)?)
+}
+
+/// The security descriptor of the open `file` as [`read_with_sddl`] writes it, for a file whose
+/// contents are read through the same handle and may be larger than [`read_with_sddl`] reads.
+/// The handle needs `READ_CONTROL`, which a file opened for reading has.
+#[cfg(windows)]
+pub fn sddl_of_file(file: &std::fs::File) -> std::io::Result<String> {
+    use std::os::windows::io::AsHandle as _;
+    described(&SecurityDescriptor::of_file(file.as_handle())?)
 }
 
 #[cfg(test)]
@@ -804,6 +834,51 @@ $n = [CraftProbe.Console]::GetConsoleProcessList($ids, 256)
         assert_eq!(again.kind(), std::io::ErrorKind::AlreadyExists, "{again}");
         assert_eq!(std::fs::read(&file).unwrap(), b"secret\n");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file opened by `open_new_private_file` in a folder that lets Users read what's in it is the
+    /// user's alone while it is written and after a rename, and an existing file is left as it is.
+    #[cfg(windows)]
+    #[test]
+    fn a_new_private_file_keeps_its_list_when_the_caller_renames_it() {
+        use std::io::Write as _;
+
+        let dir = std::env::temp_dir().join(format!("craft-owner-only-open-new-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let ok = std::process::Command::new("icacls").arg(&dir).arg("/grant").arg("*S-1-5-32-545:(OI)(CI)R").output().unwrap();
+        assert!(ok.status.success(), "{}", String::from_utf8_lossy(&ok.stderr));
+        let me = user();
+        let (tmp, file) = (dir.join("record.tmp"), dir.join("record.json"));
+        std::fs::write(&file, b"earlier").unwrap();
+        assert!(foreign_access(&sddl_of(&file).unwrap(), &me).is_some(), "the folder hands its access list down");
+        let mut open = open_new_private_file(&tmp).unwrap();
+        assert_eq!(foreign_access(&sddl_of_file(&open).unwrap(), &me), None);
+        assert!(std::fs::File::open(&tmp).is_ok(), "the user's other programs can open it meanwhile");
+        open.write_all(b"secret").unwrap();
+        drop(open);
+        let again = open_new_private_file(&tmp).unwrap_err();
+        assert_eq!(again.kind(), std::io::ErrorKind::AlreadyExists, "{again}");
+        std::fs::rename(&tmp, &file).unwrap();
+        let read = std::fs::File::open(&file).unwrap();
+        assert_eq!(foreign_access(&sddl_of_file(&read).unwrap(), &me), None);
+        assert_eq!(std::fs::read(&file).unwrap(), b"secret");
+        drop(read);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_new_file_that_fails_the_access_check_is_removed() {
+        let dir = std::env::temp_dir().join(format!("craft-owner-only-open-refused-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("record.tmp");
+        let descriptor = owner_descriptor(&user(), false).unwrap();
+        let err = open_new_private_file_with(&path, ME, &descriptor).unwrap_err();
+        assert!(err.to_string().contains("owned by another account"), "{err}");
+        assert_eq!(std::fs::symlink_metadata(&path).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[cfg(windows)]

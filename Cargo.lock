@@ -3645,6 +3645,7 @@ version = "0.1.0"
 dependencies = [
  "craft-atomic",
  "craft-control-protocol",
+ "craft-platform",
  "getrandom 0.2.17",
  "interprocess",
  "jiff",

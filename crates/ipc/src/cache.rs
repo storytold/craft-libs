@@ -2,8 +2,9 @@
 //!
 //! Prepared media and other link caches must not sit in a directory that another user can create
 //! first. This module picks the directory, creates it `0700`, refuses a symlink, a wrong owner or a
-//! loose mode, and writes files `0600` through a temp name and a rename. It never falls back to
-//! `$TMPDIR` or `/tmp`: with no home and no override it returns an error.
+//! loose mode, and writes files `0600` through a temp name and a rename. On Windows new directories
+//! and files get an access list of the user and SYSTEM only, and an existing directory is used as it
+//! is. It never falls back to `$TMPDIR` or `/tmp`: with no home and no override it returns an error.
 //!
 //! Order: `CRAFT_LINK_CACHE_DIR` (absolute), `$XDG_CACHE_HOME/artcraft/link`, then
 //! `$HOME/.cache/artcraft/link`. A leaf name `sub` is added under the chosen directory.
@@ -58,23 +59,38 @@ fn base_and_rest(env: &BTreeMap<String, String>) -> Result<(PathBuf, Vec<String>
     Err(refused(Path::new(""), "no cache directory: set CRAFT_LINK_CACHE_DIR, XDG_CACHE_HOME or HOME (a shared temp directory is not used)"))
 }
 
-/// Create `path` and missing parents `0700`. An existing directory is left as it is: it is the
-/// user's own `~/.cache` or the parent of the override.
+/// Create `path` and missing parents for this user only (`0700` on Unix). An existing directory is
+/// left as it is: it is the user's own `~/.cache` or the parent of the override.
 fn create_base(path: &Path) -> Result<(), LinkError> {
-    let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
+    #[cfg(not(windows))]
     {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(path)?;
     }
-    builder.create(path)?;
+    #[cfg(windows)]
+    {
+        let missing: Vec<&Path> = path.ancestors().take_while(|dir| !dir.is_dir()).collect();
+        for dir in missing.into_iter().rev() {
+            match crate::discovery::create_dir(dir) {
+                // Another process can create it meanwhile.
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists && dir.is_dir() => {}
+                made => made?,
+            }
+        }
+    }
     Ok(())
 }
 
-/// Write `bytes` to `<dir>/<name>` with mode `0600`. The file is made under a temp name with
-/// `create_new` (which does not follow a symlink or reuse a file) and renamed into place, so a
-/// reader never sees half a file and a planted symlink at `name` is replaced, not followed.
+/// Write `bytes` to `<dir>/<name>` with mode `0600`, on Windows with an access list of the user and
+/// SYSTEM only, whatever `dir` gives others. The file is made under a new temp name (which does not
+/// follow a symlink or reuse a file) and renamed into place, so a reader never sees half a file and
+/// a planted symlink at `name` is replaced, not followed.
 pub fn write_private(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), LinkError> {
     if name.is_empty() || name.contains(['/', '\\', '\0']) || name.starts_with('.') {
         return Err(refused(&dir.join(name), "file name must be one plain component"));
@@ -82,14 +98,7 @@ pub fn write_private(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), LinkErr
     let mut rand = [0u8; 8];
     getrandom::getrandom(&mut rand).map_err(LinkError::io)?;
     let tmp = dir.join(format!(".{name}.{}.tmp", crate::auth::encode_hex(&rand)));
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(&tmp)?;
+    let mut file = crate::discovery::create_file(&tmp)?;
     let written = file.write_all(bytes).and_then(|()| file.sync_all());
     drop(file);
     if let Err(err) = written.and_then(|()| std::fs::rename(&tmp, dir.join(name))) {
@@ -100,10 +109,14 @@ pub fn write_private(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), LinkErr
 }
 
 /// Read `<dir>/<name>` when it is a regular file (not a symlink) that this user owns and no one
-/// else can access. Anything else is `Refused`. A missing file is an I/O error.
+/// else can access. A completed check that fails returns `Refused`. If the check cannot be
+/// completed because the file is missing, the open fails, or the owner or access list cannot be
+/// read, the result is an I/O error.
 ///
-/// On Unix the open refuses a symlink and does not wait on a FIFO, and the checks and the read use
-/// that one handle, so the entry cannot change between the check and the read.
+/// On Unix the open refuses a symlink and does not wait on a FIFO. On Windows the open does not
+/// follow a symlink. On both platforms the file type, permissions and bytes come from the same
+/// handle. A Windows file whose inherited access list allows other accounts is `Refused` until
+/// [`write_private`] writes it again with access for the user and SYSTEM only.
 pub fn read_private(dir: &Path, name: &str) -> Result<Vec<u8>, LinkError> {
     let path = dir.join(name);
     #[cfg(unix)]
@@ -129,22 +142,87 @@ pub fn read_private(dir: &Path, name: &str) -> Result<Vec<u8>, LinkError> {
         if meta.mode() & 0o077 != 0 {
             return Err(refused(&path, &format!("mode is {:o}, group and others must have no access", meta.mode() & 0o777)));
         }
-        let mut bytes = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
+        // `read_to_end` reserves the file's size, and a failed reservation is an error.
+        let mut bytes = Vec::new();
         file.read_to_end(&mut bytes)?;
         Ok(bytes)
     }
     #[cfg(not(unix))]
     {
+        use std::io::Read;
         let meta = std::fs::symlink_metadata(&path)?;
         if !meta.file_type().is_file() {
             return Err(refused(&path, "not a regular file (a symlink is not followed)"));
         }
-        Ok(std::fs::read(&path)?)
+        let mut file = crate::fsopen::open_read(&path, false)?;
+        if !file.metadata()?.is_file() {
+            return Err(refused(&path, "not a regular file"));
+        }
+        #[cfg(windows)]
+        if let Some(why) = crate::discovery::why_open_to_others(&file)? {
+            return Err(refused(&path, &why));
+        }
+        // `read_to_end` reserves the file's size, and a failed reservation is an error.
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        Ok(bytes)
     }
 }
 
 fn refused(path: &Path, reason: &str) -> LinkError {
     LinkError::Refused { path: path.display().to_string(), reason: reason.to_string() }
+}
+
+#[cfg(test)]
+#[cfg(windows)]
+mod windows_tests {
+    use super::*;
+    use crate::discovery::{create_shared_dir, open_to_others, share_with_users};
+
+    #[test]
+    fn cache_directories_and_files_in_a_shared_folder_are_the_users_alone() {
+        let mut rand = [0u8; 4];
+        getrandom::getrandom(&mut rand).unwrap();
+        let shared = std::env::temp_dir().join(format!("cl-cache-shared-{}", crate::auth::encode_hex(&rand)));
+        create_shared_dir(&shared);
+        let home = shared.join("home");
+        let env: BTreeMap<_, _> = [("HOME".to_string(), home.display().to_string())].into();
+        let dir = cache_dir_with(&env, "prepared").unwrap();
+        assert_eq!(cache_dir_with(&env, "prepared").unwrap(), dir);
+        for made in dir.ancestors().take_while(|made| *made != shared) {
+            assert_eq!(open_to_others(made), None, "{}", made.display());
+        }
+
+        // A file that has the folder's access list is refused, and written again it is the user's alone.
+        let file = shared.join("a.bin");
+        std::fs::write(&file, b"one").unwrap();
+        assert!(open_to_others(&file).is_some(), "the shared folder hands its access list down");
+        let err = read_private(&shared, "a.bin").unwrap_err();
+        assert!(matches!(err, LinkError::Refused { .. }), "{err:?}");
+        write_private(&shared, "a.bin", b"two").unwrap();
+        assert_eq!(open_to_others(&file), None);
+        assert_eq!(read_private(&shared, "a.bin").unwrap(), b"two");
+        share_with_users(&file);
+        let err = read_private(&shared, "a.bin").unwrap_err();
+        assert!(matches!(err, LinkError::Refused { .. }), "{err:?}");
+        assert_eq!(std::fs::read_dir(&shared).unwrap().count(), 2, "no temp file is left");
+        std::fs::remove_dir_all(&shared).unwrap();
+    }
+
+    #[test]
+    fn read_private_refuses_a_directory_and_a_symlink_to_a_private_file() {
+        let tmp = craft_platform::temp::TempDir::new("cl-cache-file-type").unwrap();
+        let dir = tmp.path();
+        std::fs::create_dir(dir.join("folder")).unwrap();
+        assert!(matches!(read_private(dir, "folder"), Err(LinkError::Refused { .. })));
+
+        write_private(dir, "private.bin", b"private").unwrap();
+        if let Err(e) = std::os::windows::fs::symlink_file(dir.join("private.bin"), dir.join("link.bin")) {
+            eprintln!("skipped the link case: creating a symbolic link needs Developer Mode or administrator rights ({e})");
+            return;
+        }
+        assert!(matches!(read_private(dir, "link.bin"), Err(LinkError::Refused { .. })));
+    }
 }
 
 #[cfg(all(test, unix))]

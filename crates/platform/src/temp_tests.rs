@@ -62,3 +62,33 @@ fn private_dir_is_owner_only_and_removed_on_drop() {
     assert!(kept.is_dir());
     std::fs::remove_dir_all(kept).unwrap();
 }
+
+// In a shared base, TempDir gives the current user ownership and limits access to that user and
+// SYSTEM. Ordinary writes inside it inherit the access list.
+#[cfg(windows)]
+#[test]
+fn a_folder_in_a_shared_base_is_the_users_alone() {
+    use crate::owner_only::{current_user_sid, foreign_access, sddl_of};
+
+    let base = TempDir::new("craft-temp-shared").unwrap();
+    let ok = std::process::Command::new("icacls").arg(base.path()).arg("/grant").arg("*S-1-5-32-545:(OI)(CI)R").output().unwrap();
+    assert!(ok.status.success(), "{}", String::from_utf8_lossy(&ok.stderr));
+    let me = current_user_sid().unwrap();
+    // Ordinary writes can use Administrators as the default owner, so check only their access lists.
+    let open_to = |path: &std::path::Path| {
+        let sddl = sddl_of(path).unwrap();
+        foreign_access(&format!("O:{me}{}", &sddl[sddl.find("D:").unwrap()..]), &me)
+    };
+    let plain = base.path().join("plain.txt");
+    std::fs::write(&plain, b"shared").unwrap();
+    assert!(open_to(&plain).is_some(), "the base folder hands its access list down");
+
+    let dir = TempDir::new_in(base.path(), "private").unwrap();
+    let (created, _file) = dir.create("a.txt").unwrap();
+    let written = dir.path().join("b.txt");
+    std::fs::write(&written, b"preview").unwrap();
+    for path in [dir.path(), &created] {
+        assert_eq!(foreign_access(&sddl_of(path).unwrap(), &me), None, "{}", path.display());
+    }
+    assert_eq!(open_to(&written), None, "{}", written.display());
+}
