@@ -327,8 +327,9 @@ impl<B: ClipboardBackend + ?Sized> ClipboardBackend for Box<B> {
 /// answers [`ClipboardError::Unavailable`] and [`unreadable`](Self::unreadable) turns true; a read of
 /// copied files that finds no list on offer is one of them. After a failure the handle is opened
 /// again at most once a second ([`Reopen`], asked as [`Asker::User`]), and the outage is logged once
-/// for every `SystemClipboard` in the process. A Wayland compositor that never answers a read counts as no backend after
-/// 2 s, and until it answers, further reads don't ask it again. On Wayland a
+/// for every `SystemClipboard` in the process. When a Wayland compositor leaves a question
+/// without an answer for 2 s, the calls that need the handle answer [`ClipboardError::Unavailable`] until it answers,
+/// and ask it nothing more. On Wayland a
 /// bitmap arboard can't read (it asks for `image/png` only; a screenshot tool may offer only
 /// `image/jpeg` or `image/bmp`, storytold/photocraft#2546) reads as `None`.
 ///

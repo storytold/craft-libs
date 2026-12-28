@@ -17,6 +17,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - On Linux and the BSDs, when the compositor `WAYLAND_DISPLAY` names can't be reached or drops the connection,
   `ClipboardProbe` asks it again after 1 s, then after a wait that doubles up to a minute, as for X11. Before, each
   check opened one or two connections. A Copy or Paste still asks at once.
+
 ### craft-memory, craft-dwg, craft-platform: mapped files count once in the memory a process can have on Linux
 
 - New `craft_memory::held_beyond_available()`: the part of the memory a process holds to add to `available()`. On Linux
