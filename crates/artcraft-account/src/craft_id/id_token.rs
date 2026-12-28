@@ -36,6 +36,7 @@ fn check(token: &str, keys: &Value, expected: &Expected<'_>) -> Option<()> {
     let claims = json(claims)?;
     let text = |name: &str| claims.get(name).and_then(Value::as_str);
     must(text("iss")? == expected.issuer && text("nonce")? == expected.nonce && !text("sub")?.is_empty())?;
+    must(claims.get("iat")?.is_number())?;
     let client = expected.client_id;
     let others = match claims.get("aud")? {
         Value::String(one) => {
@@ -43,7 +44,7 @@ fn check(token: &str, keys: &Value, expected: &Expected<'_>) -> Option<()> {
             false
         }
         Value::Array(all) => {
-            must(all.iter().any(|one| one == client))?;
+            must(all.iter().all(Value::is_string) && all.iter().any(|one| one == client))?;
             all.len() > 1
         }
         _ => return None,

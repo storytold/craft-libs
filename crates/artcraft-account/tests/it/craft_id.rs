@@ -21,11 +21,15 @@ use std::time::Duration;
 
 const CLIENT: &str = "test-app";
 const CODE: &str = "needle-code";
-const TOKEN: &str = "/realm/token";
+pub(super) const TOKEN: &str = "/realm/token";
 const REVOKE: &str = "/realm/revoke";
 const DISCOVERY: &str = "/realm/.well-known/openid-configuration";
 /// The stand-in's own time, which is the one a [`TestClock`] starts with.
 const DATE: &str = "Wed, 23 Dec 2026 10:00:00 GMT";
+const SAVED: &str = concat!(
+    r#"craft-id:{"format":1,"id":"one","client":"test-app","resource":"https://artcraft.test/api","#,
+    r#""access":"needle-access-0","refresh":"needle-refresh-0","refresh_state":"ready","turn":0,"from":1,"ends":2}"#,
+);
 
 static KEY: LazyLock<RsaKeyPair> = LazyLock::new(|| RsaKeyPair::generate(KeySize::Rsa2048).unwrap());
 
@@ -46,9 +50,11 @@ struct State {
     id_token: Option<Change<String>>,
     /// The next answer of the token or the revocation endpoint.
     instead: Option<Reply>,
+    discovery: Option<Reply>,
+    before_code: Option<Box<dyn FnOnce() + Send>>,
 }
 
-struct Id {
+pub(super) struct Id {
     server: Server,
     clock: Arc<TestClock>,
     store: Arc<TestStore>,
@@ -56,7 +62,7 @@ struct Id {
 }
 
 impl Id {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self::with(TestStore::default())
     }
 
@@ -72,10 +78,15 @@ impl Id {
         self.app_with(way, |_| {})
     }
 
-    fn app_with(&self, way: SignInWay, change: impl FnOnce(&mut CraftIdClient)) -> ArtCraftAccount {
+    pub(super) fn client(&self) -> CraftIdClient {
         let mut client = CraftIdClient::new("Test <App>", CLIENT, "/back/here", "https://artcraft.test/api", self.store.clone());
         client.issuer = format!("{}/realm", self.server.url);
         client.scopes = vec!["pictures".to_owned()];
+        client
+    }
+
+    fn app_with(&self, way: SignInWay, change: impl FnOnce(&mut CraftIdClient)) -> ArtCraftAccount {
+        let mut client = self.client();
         change(&mut client);
         let mut config = AccountConfig::new(self.server.url.as_str());
         config.clock = self.clock.clone();
@@ -87,13 +98,19 @@ impl Id {
     /// Signs in with a browser that approves.
     fn sign_in(&self) -> Result<UnconfirmedSignIn, SignInEnded> {
         let request = self.app(SignInWay::CraftId).start_sign_in().unwrap();
-        self.come_back(request, |state, issuer| form(&[("code", CODE), ("state", state), ("iss", issuer)])).0
+        self.come_back(request, approve).0
     }
 
     /// Goes on with `request` while a browser comes back with the query that `query` makes of the
     /// state and the issuer. Gives the page too.
     fn come_back(&self, request: PendingSignIn, query: impl Fn(&str, &str) -> String) -> (Result<UnconfirmedSignIn, SignInEnded>, String) {
-        let asked = Asked::read(&request);
+        let browser = self.browser(&request, query);
+        let ended = request.wait(&CancelToken::new(), &mut |_| {});
+        (ended, browser.join().unwrap())
+    }
+
+    fn browser(&self, request: &PendingSignIn, query: impl Fn(&str, &str) -> String) -> std::thread::JoinHandle<String> {
+        let asked = Asked::read(request);
         {
             let mut state = self.state.lock().unwrap();
             state.challenge = asked.get("code_challenge");
@@ -101,18 +118,16 @@ impl Id {
         }
         let query = query(&asked.get("state"), &format!("{}/realm", self.server.url));
         let redirect = asked.get("redirect_uri");
-        let browser = std::thread::spawn(move || browse(&redirect, &query));
-        let ended = request.wait(&CancelToken::new(), &mut |_| {});
-        (ended, browser.join().unwrap())
+        std::thread::spawn(move || browse(&redirect, &query))
     }
 
     /// A saved Craft ID session, and the app that has it.
-    fn signed_in(&self) -> (ArtCraftAccount, Session) {
+    pub(super) fn signed_in(&self) -> (ArtCraftAccount, Session) {
         self.sign_in().unwrap().confirm(&*self.store).unwrap();
         (self.app(SignInWay::CraftId), Session::load(&*self.store).unwrap().unwrap())
     }
 
-    fn asked(&self, path: &str) -> usize {
+    pub(super) fn asked(&self, path: &str) -> usize {
         self.server.recorded().iter().filter(|request| request.path == path).count()
     }
 
@@ -125,9 +140,13 @@ impl Id {
         self.clock.pause(Duration::from_secs(360), None);
     }
 
-    fn next_answer(&self, reply: Reply) {
+    pub(super) fn next_answer(&self, reply: Reply) {
         self.state.lock().unwrap().instead = Some(reply);
     }
+}
+
+fn approve(state: &str, issuer: &str) -> String {
+    form(&[("code", CODE), ("state", state), ("iss", issuer)])
 }
 
 /// The fields of the link that the browser opens.
@@ -166,16 +185,18 @@ fn answer(request: &Recorded, state: &mut State) -> Reply {
         return reply;
     }
     match request.path.as_str() {
-        DISCOVERY => json(
-            &value!({
-                "issuer": issuer,
-                "authorization_endpoint": format!("{issuer}/auth"),
-                "token_endpoint": format!("{issuer}/token"),
-                "revocation_endpoint": format!("{issuer}/revoke"),
-                "jwks_uri": format!("{issuer}/certs"),
-            })
-            .to_string(),
-        ),
+        DISCOVERY => state.discovery.take().unwrap_or_else(|| {
+            json(
+                &value!({
+                    "issuer": issuer,
+                    "authorization_endpoint": format!("{issuer}/auth"),
+                    "token_endpoint": format!("{issuer}/token"),
+                    "revocation_endpoint": format!("{issuer}/revoke"),
+                    "jwks_uri": format!("{issuer}/certs"),
+                })
+                .to_string(),
+            )
+        }),
         "/realm/certs" => {
             // The DER form of a 2048-bit key: a sequence of the 256 bytes of n, and e, which is 65537.
             let key = KEY.public_key().as_ref();
@@ -185,6 +206,9 @@ fn answer(request: &Recorded, state: &mut State) -> Reply {
         }
         TOKEN if field("client_id") == Some(CLIENT) && field("resource") == Some("https://artcraft.test/api") => match field("grant_type") {
             Some("authorization_code") if field("code") == Some(CODE) && proves(field("code_verifier"), &state.challenge) => {
+                if let Some(before) = state.before_code.take() {
+                    before();
+                }
                 state.open = Some(0);
                 tokens(0, state.life, Some(id_token(&issuer, state)))
             }
@@ -228,7 +252,7 @@ fn tokens(turn: u32, life: Option<u64>, id_token: Option<String>) -> Reply {
 }
 
 fn id_token(issuer: &str, state: &State) -> String {
-    let mut claims = value!({"iss": issuer, "aud": CLIENT, "sub": "person-1", "nonce": state.nonce, "exp": START + 300});
+    let mut claims = value!({"iss": issuer, "aud": CLIENT, "sub": "person-1", "nonce": state.nonce, "iat": START, "exp": START + 300});
     if let Some(change) = &state.claims {
         change(&mut claims);
     }
@@ -343,6 +367,36 @@ fn a_test_service_and_the_real_craft_id_are_not_used_together() {
 }
 
 #[test]
+fn a_registration_with_a_bad_client_id_resource_or_scope_is_refused() {
+    let id = Id::new();
+    let changes: [fn(&mut CraftIdClient); 3] = [
+        |client| client.client_id = String::new(),
+        |client| client.resource = "one\ntwo".to_owned(),
+        |client| client.scopes = vec!["one two".to_owned()],
+    ];
+    for change in changes {
+        let mut config = AccountConfig::new(id.server.url.as_str());
+        let mut client = id.client();
+        change(&mut client);
+        config.craft_id = Some(client);
+        assert_eq!(ArtCraftAccount::new(config).unwrap_err().kind, ErrorKind::InvalidRequest);
+    }
+    assert_eq!(id.server.count(), 0);
+}
+
+#[test]
+fn failed_discovery_can_be_tried_again() {
+    for reply in [status(404), json("{")] {
+        let id = Id::new();
+        id.state.lock().unwrap().discovery = Some(reply);
+        let app = id.app(SignInWay::CraftId);
+        assert_eq!(app.start_sign_in().unwrap_err().kind, ErrorKind::Provider);
+        assert!(app.start_sign_in().is_ok());
+        assert_eq!(id.asked(DISCOVERY), 2);
+    }
+}
+
+#[test]
 fn an_access_token_that_ended_is_renewed_once_for_all_apps() {
     let id = Id::new();
     let (app, session) = id.signed_in();
@@ -385,7 +439,7 @@ fn a_renewal_that_cannot_be_saved_does_not_spend_a_token_twice() {
         let asked = id.asked(TOKEN);
         let loaded = Session::load(&*id.store).unwrap().unwrap();
         let second_app = id.app(SignInWay::Website);
-        assert_eq!(second_app.check_session(&loaded).unwrap(), SessionCheck::SignedOut);
+        assert_eq!(second_app.check_session(&loaded).unwrap_err().kind, ErrorKind::Storage);
         assert_eq!(id.asked(TOKEN), asked);
         let failed = second_app.sign_out(&*id.store).unwrap_err();
         assert_eq!((failed.ended, failed.error.kind), (false, ErrorKind::Storage));
@@ -399,6 +453,17 @@ fn a_renewal_that_cannot_be_saved_does_not_spend_a_token_twice() {
         app.sign_out(&*id.store).unwrap();
         assert!(!id.is_open() && id.store.held().is_none());
     }
+}
+
+#[test]
+fn renewal_sends_nothing_when_the_mark_cannot_be_read_back() {
+    let mut store = TestStore::default();
+    store.shadow = Some(SAVED);
+    let id = Id::with(store);
+    let session = Session::load(&*id.store).unwrap().unwrap();
+    let app = id.app(SignInWay::CraftId);
+    assert_eq!(app.credits(&session).unwrap_err().kind, ErrorKind::Storage);
+    assert_eq!(id.asked(TOKEN), 0);
 }
 
 /// A store that repeats one token, not the whole text it was given.
@@ -507,6 +572,50 @@ fn a_cut_off_renewal_leaves_sign_out_unsure_and_can_be_retried() {
 }
 
 #[test]
+fn an_unreadable_renewal_success_leaves_sign_out_unsure() {
+    for answer in ["{}", "{"] {
+        let id = Id::new();
+        let (app, session) = id.signed_in();
+        id.six_minutes_later();
+        id.state.lock().unwrap().open = Some(1);
+        id.next_answer(json(answer));
+        assert_eq!(app.credits(&session).unwrap_err().kind, ErrorKind::Provider);
+        assert_eq!(saved_body(&id.store.held().unwrap())["refresh_state"], "unsure");
+        let failed = app.sign_out(&*id.store).unwrap_err();
+        assert_eq!((failed.ended, failed.error.kind), (false, ErrorKind::Storage));
+        assert!(id.is_open() && id.store.held().is_some());
+    }
+}
+
+fn saved_body(saved: &str) -> Value {
+    serde_json::from_str(saved.strip_prefix("craft-id:").unwrap()).unwrap()
+}
+
+#[test]
+fn only_an_absent_refresh_token_keeps_the_one_before() {
+    for refresh in [None, Some(value!("")), Some(Value::Null)] {
+        let id = Id::new();
+        let (app, session) = id.signed_in();
+        id.six_minutes_later();
+        let mut answer = value!({"access_token": "needle-access-0", "token_type": "Bearer"});
+        if let Some(ref refresh) = refresh {
+            answer["refresh_token"] = refresh.clone();
+        }
+        id.next_answer(json(&answer.to_string()));
+        let renewed = app.credits(&session);
+        let saved = saved_body(&id.store.held().unwrap());
+        assert_eq!(saved["refresh"], "needle-refresh-0");
+        if refresh.is_none() {
+            assert_eq!(renewed.unwrap().total, 512);
+            assert_eq!(saved["turn"], 1);
+        } else {
+            assert_eq!(renewed.unwrap_err().kind, ErrorKind::Provider);
+            assert_eq!(saved["turn"], 0);
+        }
+    }
+}
+
+#[test]
 fn a_sign_out_ends_the_newest_token_and_a_failed_one_keeps_the_sign_in() {
     let id = Id::new();
     let (app, session) = id.signed_in();
@@ -518,6 +627,46 @@ fn a_sign_out_ends_the_newest_token_and_a_failed_one_keeps_the_sign_in() {
 
     app.sign_out(&*id.store).unwrap();
     assert!(!id.is_open() && id.store.held().is_none());
+}
+
+#[test]
+fn sign_out_reports_an_ended_session_when_the_store_cannot_delete_it() {
+    let id = Id::with(TestStore::default().writes(&[false, true]));
+    let (app, _) = id.signed_in();
+    let failed = app.sign_out(&*id.store).unwrap_err();
+    assert_eq!((failed.ended, failed.error.kind), (true, ErrorKind::Storage));
+    assert!(!id.is_open() && id.store.held().is_some());
+}
+
+#[test]
+fn a_failed_forget_hides_the_tokens_another_app_saved() {
+    let id = Id::with(TestStore::default().writes(&[false, false, false, true]));
+    let (app, old) = id.signed_in();
+    let current = Session::load(&*id.store).unwrap().unwrap();
+    id.six_minutes_later();
+    app.credits(&current).unwrap();
+    assert!(id.store.held().unwrap().contains("needle-refresh-1"));
+    let error = ArtCraftAccount::forget(&old, &*id.store).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Storage);
+    assert!(!error.message.contains("needle"), "{error}");
+}
+
+#[test]
+fn a_damaged_craft_id_sign_in_can_be_forgotten() {
+    let saved = saved_body(SAVED);
+    for (field, replacement) in [("format", Some(value!(2))), ("refresh_state", Some(value!("unknown"))), ("access", None)] {
+        let mut damaged = saved.clone();
+        if let Some(replacement) = replacement {
+            damaged[field] = replacement;
+        } else {
+            damaged.as_object_mut().unwrap().remove(field);
+        }
+        let store = TestStore::holding(Some(&format!("craft-id:{damaged}")));
+        let error = Session::load(&store).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Damaged, "{field}");
+        ArtCraftAccount::forget_unreadable(&error, &store).unwrap();
+        assert!(store.held().is_none());
+    }
 }
 
 #[test]
@@ -539,6 +688,11 @@ fn an_id_token_for_something_else_ends_the_session() {
         claim("azp", value!("another-app")),
         claim("nonce", value!("another-sign-in")),
         claim("exp", value!(START - 3600)),
+        claim("iat", value!("now")),
+        Box::new(|claims| {
+            claims["aud"] = value!([CLIENT, 1]);
+            claims["azp"] = value!(CLIENT);
+        }),
         claim("sub", value!("")),
     ];
     for change in wrong {
@@ -585,12 +739,16 @@ fn a_computer_with_a_wrong_date_can_sign_in() {
 
 #[test]
 fn an_answer_without_the_access_that_was_asked_for_ends_the_session() {
-    let id = Id::new();
-    let granted = value!({"access_token": "a", "refresh_token": "needle-refresh-0", "token_type": "Bearer", "scope": "openid"});
-    id.state.lock().unwrap().open = Some(0);
-    id.next_answer(json(&granted.to_string()));
-    assert_eq!(failed_kind(&id.sign_in().unwrap_err()), Some(ErrorKind::Provider));
-    assert!(!id.is_open());
+    for scope in [value!("openid"), value!(null)] {
+        let id = Id::new();
+        let granted = value!({"access_token": "a", "refresh_token": "needle-refresh-0", "token_type": "Bearer", "scope": scope});
+        id.state.lock().unwrap().open = Some(0);
+        id.next_answer(json(&granted.to_string()));
+        let ended = id.sign_in().unwrap_err();
+        assert_eq!(failed_kind(&ended), Some(ErrorKind::Provider));
+        assert_eq!(id.asked("/realm/certs"), 0);
+        assert!(!id.is_open());
+    }
 }
 
 #[test]
@@ -646,4 +804,31 @@ fn a_cancel_and_the_end_of_the_time_stop_the_wait_for_the_browser() {
     id.clock.pause(request.time_left(), None);
     assert_eq!(request.wait(&CancelToken::new(), &mut |_| {}).unwrap_err().reason, EndReason::Expired);
     assert_eq!(id.asked(TOKEN), 0);
+}
+
+#[test]
+fn a_cancel_during_the_code_request_ends_the_session() {
+    let id = Id::new();
+    let request = id.app(SignInWay::CraftId).start_sign_in().unwrap();
+    let (arrived, request_sent) = std::sync::mpsc::channel();
+    let (cancelled, can_answer) = std::sync::mpsc::channel();
+    let limit = Duration::from_secs(5);
+    id.state.lock().unwrap().before_code = Some(Box::new(move || {
+        arrived.send(()).unwrap();
+        can_answer.recv_timeout(limit).unwrap();
+    }));
+    let cancel = CancelToken::new();
+    let stop = cancel.clone();
+    let person = std::thread::spawn(move || {
+        request_sent.recv_timeout(limit).unwrap();
+        stop.cancel();
+        cancelled.send(()).unwrap();
+    });
+    let browser = id.browser(&request, approve);
+    let ended = request.wait(&cancel, &mut |_| {}).unwrap_err();
+    person.join().unwrap();
+    browser.join().unwrap();
+    assert_eq!(ended.reason, EndReason::Cancelled);
+    assert!(!id.is_open() && ended.still_open.is_none());
+    assert_eq!(id.asked(REVOKE), 1);
 }

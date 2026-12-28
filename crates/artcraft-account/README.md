@@ -127,11 +127,13 @@ that limit, `confirm` reports that the sign-in could not be saved and ends it.
 
 ### Tokens
 
-- The access token of Craft ID lasts a few minutes. A call that finds it ended renews it first and saves the new
-  tokens in `CraftIdClient::store`, which has to be the store the sign-in was confirmed in. One app renews at a time.
+- The access token of Craft ID lasts a few minutes. A call renews it first if it has less than 30 seconds left or
+  the clock was set back. It saves the new tokens in `CraftIdClient::store`, which has to be the store the sign-in
+  was confirmed in. One app renews at a time.
   The store marks the refresh token `sent` before the request. When the new tokens cannot be saved, the running app
   keeps them for the next renewal or sign-out, even if it loads the session again. Other apps skip renewal with a
-  `sent` token. The person has to sign in again if the app quits with the store still showing `sent`.
+  `sent` token. Once the access token ends, other apps report a storage error until the renewed sign-in is saved
+  or the person signs in again.
 - A lost renewal answer leaves the token `unsure`. The next renewal tries it again. If Craft ID already renewed it,
   using it again ends the session there. Other failures restore the earlier state, and `invalid_grant` restores
   `ready` because the session has ended. A sign-out with a `sent` or `unsure` token asks Craft ID to revoke it and
@@ -280,8 +282,8 @@ match generator.submit(approval, &cancel)? {
 folder and the session in the operating system's keychain. An ArtCraft sign-in or sign-out leaves the account
 of every other service, such as cloud storage, as it is, and the reverse.
 
-A Craft ID sign-in has an entry of its own in that list. Apps with an earlier version of this crate do not see it: they
-show that nobody is signed in. When such an app then signs in through the website, that later sign-in counts for all.
+A Craft ID sign-in has an entry of its own in that list. Apps with an earlier version of this crate only read website
+sign-ins. When such an app signs in through the website, that later sign-in counts for all.
 
 A portable folder has its own sign-in, which its apps share. Signing in or out there leaves the installed apps
 as they are, also with the same account. There are two exceptions:

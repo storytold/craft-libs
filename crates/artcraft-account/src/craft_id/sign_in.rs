@@ -155,8 +155,9 @@ impl BrowserReturn {
         let client = &craft_id.client;
         let text = |field: &str| answer.get(field).and_then(Value::as_str);
         // An answer without scopes means that all were given.
-        let given = |scope: &String| text("scope").is_none_or(|all| all.split(' ').any(|one| one == scope));
-        if !client.scopes.iter().all(given) {
+        if let Some(scope) = answer.get("scope")
+            && !scope.as_str().is_some_and(|all| client.scopes.iter().all(|scope| all.split(' ').any(|one| one == scope)))
+        {
             return Err(Error::new(ErrorKind::Provider, "Craft ID did not give this app access to ArtCraft"));
         }
         let keys = core.retry(|| {

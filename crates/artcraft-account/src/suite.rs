@@ -118,10 +118,13 @@ impl<S: TokenStore> SignInStore for SuiteStore<S> {
             let found = self.accounts.shared_for_service(service).map_err(refused)?;
             // Another app may have signed in the other way since the list was read, which removes this
             // account.
-            match (&found, self.service()?) {
-                (Shared::None, now) if now != service => self.accounts.shared_for_service(now).map_err(refused),
-                _ => Ok(found),
+            if matches!(found, Shared::None) {
+                let now = self.service()?;
+                if now != service {
+                    return self.accounts.shared_for_service(now).map_err(refused);
+                }
             }
+            Ok(found)
         };
         // The entry on the list is wrong for good, or what the keychain holds is not a session.
         // Otherwise the keychain refused for now, and it can ask the person a second time here.

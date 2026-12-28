@@ -6,7 +6,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use craft_publish::PublishError;
 use craft_publish::http::UreqTransport;
-use craft_publish::oauth::{ClientConfig, Loopback, Received, SignIn};
+use craft_publish::oauth::{ClientConfig, Loopback, Received, SignIn, parse_query};
 use craft_publish::youtube::UPLOAD_SCOPE;
 use sha2::{Digest, Sha256};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -116,6 +116,15 @@ fn browser_returns(sign_in: &SignIn, query: impl FnOnce(&str) -> String + Send +
 
 /// A client registered with a path gets the requests on that path only, and its text is escaped.
 #[test]
+fn a_query_skips_empty_parts_and_decodes_keys_without_values() {
+    assert_eq!(parse_query("&a%20b&&c=d&"), Some(vec![("a b".into(), String::new()), ("c".into(), "d".into())]));
+    assert_eq!(parse_query("a=%ZZ"), None);
+    let full = "a=b&".repeat(32);
+    assert_eq!(parse_query(&full).unwrap().len(), 32);
+    assert_eq!(parse_query(&(full + "last")), None);
+}
+
+#[test]
 fn a_redirect_address_with_a_path_takes_only_its_own_requests() {
     for refused in ["back", "/back?x", "/there/../back", "/./back", "/back/.."] {
         assert!(matches!(Loopback::bind_at("App", refused), Err(PublishError::Config(_))), "{refused}");
@@ -165,7 +174,7 @@ fn signs_in_through_the_browser_and_exchanges_the_code() {
     let code = loopback.wait(&sign_in, &AtomicBool::new(false), Duration::from_secs(20)).unwrap();
     let (favicon, page) = browser.join().unwrap();
     assert!(favicon.starts_with("HTTP/1.1 404"), "{favicon}");
-    assert!(page.starts_with("HTTP/1.1 200") && page.contains("Test &lt;App&gt; is signed in"), "{page}");
+    assert!(page.starts_with("HTTP/1.1 200") && page.contains("Go back to Test &lt;App&gt; to finish signing in. You can close this tab."), "{page}");
     assert_eq!(code, CODE);
 
     let tokens = sign_in.exchange(&UreqTransport::new("TestApp/1.0"), &client, &code).unwrap();
@@ -239,7 +248,7 @@ fn a_request_of_another_sign_in_does_not_end_this_one() {
     for s in stray {
         assert!(s.starts_with("HTTP/1.1 400") && s.contains("still waiting"), "{s}");
     }
-    assert!(page.contains("Test &lt;App&gt; is signed in"), "{page}");
+    assert!(page.contains("Go back to Test &lt;App&gt; to finish signing in. You can close this tab."), "{page}");
 }
 
 /// The browser's answer still counts when the rest of its request head is long (cookies other
@@ -263,7 +272,7 @@ fn a_long_or_odd_request_head_does_not_drop_the_answer() {
     let code = loopback.wait(&sign_in, &AtomicBool::new(false), Duration::from_secs(20)).unwrap();
     assert_eq!(code, CODE);
     let page = browser.join().unwrap();
-    assert!(page.starts_with("HTTP/1.1 200") && page.contains("is signed in"), "{page}");
+    assert!(page.starts_with("HTTP/1.1 200") && page.contains("to finish signing in. You can close this tab."), "{page}");
 }
 
 /// The browser's answer gets through after a connection closes with an unfinished request line
@@ -284,7 +293,7 @@ fn silent_connections_do_not_hold_up_the_answer() {
     let code = loopback.wait(&sign_in, &AtomicBool::new(false), Duration::from_secs(20)).unwrap();
     assert_eq!(code, CODE);
     let page = browser.join().unwrap();
-    assert!(page.contains("is signed in"), "{page}");
+    assert!(page.contains("to finish signing in. You can close this tab."), "{page}");
 }
 
 /// Extra bytes in the same write as a complete head don't delay the response. Five requests
@@ -311,7 +320,7 @@ fn extra_bytes_after_the_head_do_not_delay_the_response() {
     let code = loopback.wait(&sign_in, &AtomicBool::new(false), Duration::from_secs(20)).unwrap();
     assert_eq!(code, CODE);
     let page = browser.join().unwrap();
-    assert!(page.contains("is signed in"), "{page}");
+    assert!(page.contains("to finish signing in. You can close this tab."), "{page}");
 }
 
 /// An answer whose request line is in still counts when the rest of its head never comes: at the

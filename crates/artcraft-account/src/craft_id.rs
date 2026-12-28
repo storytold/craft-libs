@@ -91,8 +91,13 @@ impl CraftIdClient {
     pub(crate) fn check(&self, local: bool) -> Result<(), Error> {
         let here = self.issuer.strip_prefix("http://").and_then(|rest| rest.split('/').next()).is_some_and(is_this_computer);
         let fits = if local { here } else { self.issuer == ISSUER };
-        let message = "the Craft ID address does not go with the ArtCraft account address";
-        fits.then_some(()).ok_or_else(|| Error::new(ErrorKind::InvalidRequest, message))
+        if !fits {
+            return Err(Error::new(ErrorKind::InvalidRequest, "the Craft ID address does not go with the ArtCraft account address"));
+        }
+        if !is_token(&self.client_id) || !is_token(&self.resource) || !self.scopes.iter().all(|scope| is_token(scope)) {
+            return Err(Error::new(ErrorKind::InvalidRequest, "the Craft ID client ID, resource, or scopes are invalid"));
+        }
+        Ok(())
     }
 }
 
@@ -142,7 +147,11 @@ impl Tokens {
         let token = |field: &str| body.get(field).and_then(Value::as_str).filter(|text| is_token(text)).map(Secret::new);
         let refresh = if body.get("refresh_token").is_some() { token("refresh_token") } else { old.cloned() };
         body.get("token_type").and_then(Value::as_str).filter(|kind| kind.eq_ignore_ascii_case("bearer"))?;
-        let life = body.get("expires_in").and_then(Value::as_u64).unwrap_or(USUAL_LIFE).min(LONGEST_LIFE);
+        let life = match body.get("expires_in") {
+            Some(life) => life.as_u64().filter(|life| *life > 0)?,
+            None => USUAL_LIFE,
+        }
+        .min(LONGEST_LIFE);
         Some(Self {
             access: token("access_token")?,
             refresh: refresh?,
@@ -351,10 +360,16 @@ impl CraftId {
             return Ok(());
         }
         if own.refresh_state == RefreshState::Sent {
-            return if own.lasts(now) { Ok(()) } else { Err(Fail::refused_here(ended())) };
+            let message = "another app has to save the renewed ArtCraft sign-in, or you have to sign in again";
+            return if own.lasts(now) { Ok(()) } else { Err(Fail::refused_here(Error::new(ErrorKind::Storage, message))) };
         }
+        let not_saved = |kind| Error::new(kind, "the renewed ArtCraft sign-in could not be saved");
         let mut save = |tokens: &Tokens| {
-            store.set(&SavedSignIn::new(account.clone(), grant.saved_with(tokens)))?;
+            let saved = SavedSignIn::new(account.clone(), grant.saved_with(tokens));
+            store.set(&saved)?;
+            if store::read(store)?.as_ref() != Some(&saved) {
+                return Err(not_saved(ErrorKind::Storage));
+            }
             let _ = unsaved.take_if(|(id, _)| *id == grant.id);
             Ok::<(), Error>(())
         };
@@ -363,7 +378,7 @@ impl CraftId {
         let marked = Tokens { refresh_state: RefreshState::Sent, ..own.clone() };
         if let Err(error) = save(&marked) {
             let _ = save(own);
-            return Err(Fail::refused_here(Error::new(error.kind, "the renewed ArtCraft sign-in could not be saved")));
+            return Err(Fail::refused_here(not_saved(error.kind)));
         }
         *own = marked;
         let body = form(&[
@@ -374,9 +389,7 @@ impl CraftId {
         ]);
         // After a lost answer the next call sends the same token again. When Craft ID did renew it,
         // the new tokens are out of reach, and the second request ends the session there.
-        let renewed = self
-            .ask_for_tokens(http, endpoints, &body)
-            .and_then(|answer| Tokens::read(&answer, Some(&own.refresh), own.turn.saturating_add(1), now).ok_or_else(Fail::unexpected));
+        let renewed = self.ask_for_tokens(http, endpoints, &body, own, now);
         let renewed = match renewed {
             Ok(tokens) => tokens,
             Err(fail) => {
@@ -403,11 +416,14 @@ impl CraftId {
         Ok(())
     }
 
-    /// The body of a successful answer of the token endpoint.
-    fn ask_for_tokens(&self, http: &Http, endpoints: &Endpoints, body: &str) -> Result<Value, Fail> {
+    /// Renews the tokens. An unreadable success can still spend the refresh token.
+    fn ask_for_tokens(&self, http: &Http, endpoints: &Endpoints, body: &str, old: &Tokens, now: u64) -> Result<Tokens, Fail> {
         let reply = http.craft_id_request(&endpoints.token, Some(body))?;
         if reply.status == 200 {
-            return reply.body;
+            return reply
+                .body
+                .and_then(|answer| Tokens::read(&answer, Some(&old.refresh), old.turn.saturating_add(1), now).ok_or_else(Fail::unexpected))
+                .map_err(|fail| Fail { lost: true, ..fail });
         }
         let over = reply.body.is_ok_and(|body| body.get("error").and_then(Value::as_str) == Some("invalid_grant"));
         Err(Fail::refused_here(if over { ended() } else { Error::new(ErrorKind::Provider, "Craft ID did not accept the request") }))
@@ -471,5 +487,16 @@ mod tests {
         assert!(tokens.is_fresh(1_000));
         assert!(!tokens.is_fresh(1_299), "it ends while the request is on its way");
         assert!(!tokens.is_fresh(900), "the clock was set back");
+    }
+
+    #[test]
+    fn only_an_absent_lifetime_uses_the_usual_one() {
+        let mut answer = json!({"access_token": "a", "refresh_token": "r", "token_type": "Bearer"});
+        let from = 1_000;
+        assert_eq!(Tokens::read(&answer, None, 0, from).unwrap().ends, from + USUAL_LIFE);
+        for life in [json!(null), json!("300"), json!(true), json!(0), json!(-1), json!(1.5)] {
+            answer["expires_in"] = life;
+            assert!(Tokens::read(&answer, None, 0, from).is_none(), "{answer}");
+        }
     }
 }

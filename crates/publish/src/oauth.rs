@@ -351,7 +351,8 @@ pub(crate) fn decode(s: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-/// `k=v&…` decoded; `None` when a part is malformed or there are more than 32 parameters.
+/// Decodes `k=v&…` and skips empty parts. A part without `=` is a key with an empty value.
+/// Returns `None` when a part is malformed or there are more than 32 parameters.
 pub fn parse_query(query: &str) -> Option<Vec<(String, String)>> {
     let params: Vec<_> = query.split('&').filter(|p| !p.is_empty()).collect();
     if params.len() > 32 {
@@ -398,9 +399,17 @@ mod loopback {
     pub enum Received<T> {
         /// It does not belong to this sign-in. The browser gets an error page with this text, and the
         /// wait goes on.
-        NotOurs { page: String },
-        /// The answer the wait is for. The browser gets this text.
-        Answer { page: String, value: T },
+        NotOurs {
+            /// The text shown in the browser.
+            page: String,
+        },
+        /// The answer the wait is for.
+        Answer {
+            /// The text shown in the browser.
+            page: String,
+            /// The value returned to the caller.
+            value: T,
+        },
     }
 
     impl Loopback {
@@ -444,7 +453,7 @@ mod loopback {
                 }
                 let value = sign_in.code_from_callback(target);
                 let page = match &value {
-                    Ok(_) => format!("{app} is signed in. You can close this tab and go back to {app}."),
+                    Ok(_) => format!("Go back to {app} to finish signing in. You can close this tab."),
                     Err(e) => format!("Sign-in didn't finish: {e}. You can close this tab and try again in {app}."),
                 };
                 Received::Answer { page, value }

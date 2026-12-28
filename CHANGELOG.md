@@ -18,6 +18,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `Loopback::bind_at` listens for a redirect address with a path, and `Loopback::receive` hands each request there to
   the caller. `Pkce::verifier`, `random_text`, `form` and `parse_query` are public.
+- After receiving a code, `Loopback::wait` tells the person to return to the app to finish signing in.
 
 ### craft-platform: a Wayland compositor that never answers no longer blocks a Copy or Paste
 

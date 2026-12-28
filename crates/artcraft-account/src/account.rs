@@ -107,7 +107,8 @@ impl ArtCraftAccount {
     ///
     /// # Errors
     /// Refuses an address that is neither the ArtCraft service nor on this computer, and a Craft ID
-    /// address that is not the real one when the other is, or the reverse.
+    /// address that is not the real one when the other is, or the reverse. The Craft ID client ID,
+    /// resource, and each scope must have 1 to 4,096 visible ASCII characters without spaces.
     pub fn new(config: AccountConfig) -> Result<Self, Error> {
         let local = config.is_local()?;
         if let Some(client) = &config.craft_id {
@@ -240,10 +241,10 @@ const NOT_REMOVED: &str = "the ArtCraft sign-in could not be removed from this c
 
 /// Removes this session from the store, unless the store holds another one by now.
 fn remove(session: &Session, store: &dyn SignInStore) -> Result<(), Error> {
-    if !session.is_saved(store)? {
+    let Some(saved) = session.saved_in(store)? else {
         return Ok(());
-    }
-    store.delete().map_err(|error| hidden(error, &session.to_saved()))?;
+    };
+    store.delete().map_err(|error| hidden(hidden(error, &saved.session), &session.to_saved()))?;
     // A store made of several can leave a place it is not allowed to write to.
-    if session.is_saved(store)? { Err(Error::new(ErrorKind::Storage, NOT_REMOVED)) } else { Ok(()) }
+    if session.saved_in(store)?.is_some() { Err(Error::new(ErrorKind::Storage, NOT_REMOVED)) } else { Ok(()) }
 }

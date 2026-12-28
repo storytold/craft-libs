@@ -3,7 +3,7 @@ use crate::{
     craft_id::{self, Grant, SignInWay},
     error::{Error, ErrorKind},
     service::Core,
-    store::{self, SignInStore},
+    store::{self, SavedSignIn, SignInStore},
 };
 use craft_suite_account::Secret;
 use std::{fmt, sync::Arc};
@@ -81,10 +81,9 @@ impl Session {
         }
     }
 
-    /// Whether the store gives back this session.
-    pub(crate) fn is_saved(&self, store: &dyn SignInStore) -> Result<bool, Error> {
-        let saved = store::read(store)?.and_then(|saved| Self::read(saved.session.expose()));
-        Ok(saved.is_some_and(|saved| self.is(&saved)))
+    /// The store's copy of this session, with its current tokens.
+    pub(crate) fn saved_in(&self, store: &dyn SignInStore) -> Result<Option<SavedSignIn>, Error> {
+        Ok(store::read(store)?.filter(|saved| Self::read(saved.session.expose()).is_some_and(|saved| self.is(&saved))))
     }
 }
 
