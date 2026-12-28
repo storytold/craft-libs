@@ -1,7 +1,7 @@
 //! `PanelRules`: the look of the rules between the parts of a panel, where it applies and what room it takes.
 
 use craft_ui::bars::{Bar, BarKind};
-use craft_ui::contract::{Bind, Gap, PanelRules, SectionRhythm, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Gap, InBar, PanelRules, SectionRhythm, Show as _, ShowContainer as _};
 use craft_ui::display::{Divider, Text};
 use craft_ui::layout_components::Stack;
 use craft_ui::menu::Menu;
@@ -10,7 +10,7 @@ use craft_ui::runtime::env::{Env, RootEnv, with_values};
 use craft_ui::sections::Section;
 use craft_ui::style::{RULE_GLOW_REACH, RuleKind, StyleCx, panel_rule_look};
 use craft_ui::testing::{Fixture, Frames, trial};
-use egui::{Color32, Rect, Shape, Stroke, Ui};
+use egui::{Color32, Rect, Shape, Stroke, Ui, vec2};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -151,6 +151,86 @@ fn an_inline_menu_keeps_the_themes_divider() {
         })
         .collect();
     assert_eq!(strokes, [expected], "the inline menu's separator uses the theme's divider");
+}
+
+/// The rule above a section's header keeps the theme's divider in an inline menu and in a bar's scope under AccentGlow.
+#[trial]
+fn a_section_in_a_menu_or_a_bar_keeps_the_themes_rule() {
+    for in_menu in [true, false] {
+        let mut frames = Frames::new();
+        let mut root = RootEnv::default();
+        root.values.set(PanelRules::AccentGlow);
+        frames.root(root);
+        let mut expected = Stroke::NONE;
+        let mut show = |ui: &mut Ui| {
+            let env = Env::of(ui);
+            let look = StyleCx::of_env(ui.ctx(), &env).rule(RuleKind::Divider);
+            expected = Stroke::new(look.width.points(ui.ctx().pixels_per_point()), look.color);
+            let content = |ui: &mut Ui| {
+                Stack::new().show(ui, |ui, _| {
+                    Text::new("Fill").show(ui);
+                    Section::fixed("Stroke").show(ui, |ui, _| {
+                        Text::new("Width").show(ui);
+                    });
+                });
+            };
+            if in_menu {
+                Menu::inline("Options").show(ui, |ui, _| content(ui));
+            } else {
+                with_values(
+                    ui,
+                    |values| {
+                        values.set(InBar(true));
+                    },
+                    content,
+                );
+            }
+        };
+        frames.idle(2, &mut show);
+        let shapes = frames.frame_shapes(&mut show);
+        let strokes: Vec<_> = shapes
+            .into_iter()
+            .filter_map(|shape| match shape {
+                Shape::LineSegment { stroke, .. } => Some(stroke),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(strokes, [expected], "in a menu {in_menu}: the section's rule is the theme's divider");
+    }
+}
+
+/// A divider and a section that a stack's body places at rects against the text above them have no glow: the stack left
+/// no gap before them.
+#[trial]
+fn a_rule_at_a_given_rect_has_no_glow() {
+    let mut frames = Frames::new();
+    let mut root = RootEnv::default();
+    root.values.set(SectionRhythm::Spaced);
+    root.values.set(PanelRules::AccentGlow);
+    frames.root(root);
+    let mut line_width = 0.0;
+    let mut show = |ui: &mut Ui| {
+        let env = Env::of(ui);
+        line_width = StyleCx::of_env(ui.ctx(), &env).rule(RuleKind::Divider).width.points(ui.ctx().pixels_per_point());
+        Stack::new().gap(Gap::Section).show(ui, |ui, _| {
+            let above = Text::new("Fill").show(ui).rect;
+            Divider::horizontal().show_at(ui, Rect::from_min_size(above.left_bottom(), vec2(120.0, line_width)));
+            let above = Text::new("Opacity").show(ui).rect;
+            Section::fixed("Stroke").show_at(ui, Rect::from_min_size(above.left_bottom(), vec2(120.0, 80.0)), |ui, _| {
+                Text::new("Width").show(ui);
+            });
+        });
+    };
+    frames.idle(2, &mut show);
+    let shapes = frames.frame_shapes(&mut show);
+    let heights: Vec<f32> = shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            Shape::Mesh(mesh) => Some(mesh.calc_bounds().height()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(heights, [line_width; 2], "the divider's line and the section's rule");
 }
 
 /// Whether `shapes` hold a line of `color`.

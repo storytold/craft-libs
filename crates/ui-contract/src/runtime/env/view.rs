@@ -44,12 +44,6 @@ impl<'a> EnvView<'a> {
         self.scoped.control(size)
     }
 
-    /// The gap the enclosing `Stack` leaves before each of its children after the first; none outside a `Stack`'s flow.
-    #[doc(hidden)]
-    pub fn flow_gap(&self) -> Option<f32> {
-        self.scoped.flow_gap()
-    }
-
     /// Whether an enclosing body is measuring the smallest width its children can use.
     #[doc(hidden)]
     pub fn measuring_least_width(&self) -> bool {

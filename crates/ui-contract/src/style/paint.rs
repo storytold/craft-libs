@@ -92,9 +92,11 @@ pub const RULE_GLOW_REACH: f32 = 3.0;
 /// The least contrast of a `PanelRules` line against the panel.
 const PANEL_RULE_CONTRAST: f64 = 1.4;
 
-/// The least contrast of a glow's ink against the panel. The line shows at most 80% of the ink, which then has about
-/// [`PANEL_RULE_CONTRAST`].
+/// The least contrast of a glow's ink against the panel.
 const GLOW_INK_CONTRAST: f64 = 1.6;
+
+/// The share of the ink in the middle of a glowing line, before the line is moved to [`PANEL_RULE_CONTRAST`].
+const GLOW_LINE_SHARE: f32 = 0.8;
 
 /// The line between two parts of a panel, and its glow.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -110,8 +112,11 @@ pub struct PanelRuleLook {
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct RuleGlow {
-    /// The accent, which the line and the glow show at a share that falls toward the line's ends.
+    /// The accent, which the glow shows at a share that falls outward and toward the line's ends.
     pub ink: Color32,
+    /// The line at its middle: the ink toned toward the panel, with the least contrast of a panel's rule. It fades into
+    /// `panel` toward the line's ends.
+    pub line: Color32,
     /// The panel under the line.
     pub panel: Color32,
 }
@@ -136,7 +141,8 @@ pub fn panel_rule_look(tokens: &UiTokens, rules: PanelRules) -> PanelRuleLook {
         PanelRules::Accent => PanelRuleLook { line: accent(), glow: None },
         PanelRules::AccentGlow => {
             let ink = ensure_contrast(c.accent.indicator, panel, GLOW_INK_CONTRAST);
-            PanelRuleLook { line: accent(), glow: Some(RuleGlow { ink: color(ink), panel: color(panel) }) }
+            let glow = RuleGlow { ink: color(ink), line: toned(ink, GLOW_LINE_SHARE).color, panel: color(panel) };
+            PanelRuleLook { line: accent(), glow: Some(glow) }
         }
     }
 }

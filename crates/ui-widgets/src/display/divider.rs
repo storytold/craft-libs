@@ -136,7 +136,7 @@ impl Component for Divider {
         };
         match self.rule {
             RuleKind::Divider if !cx.env.get::<InMenu>().0 => {
-                ui.draw().panel_rule(&cx.style.panel, from, to, cx.env.flow_gap().unwrap_or(0.0));
+                ui.draw().panel_rule(&cx.style.panel, from, to, cx.flow_gap.unwrap_or(0.0));
             }
             rule => ui.draw().rule(rule, from, to),
         }

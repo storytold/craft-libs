@@ -87,7 +87,8 @@ impl Rule {
         let y = snap(from.y, physical, pixels_per_point);
         let reach = room.clamp(0.0, RULE_GLOW_REACH);
         let mut mesh = Mesh::default();
-        // Each band runs between two edges, with the ink's share at the line's middle and how much of it the ends keep.
+        // Each band runs between two edges, with the share of its color at the line's middle and how much of it the ends
+        // keep: the ink's in the glow, and the line's own color over the panel, `base`, in the line.
         let mut band = |[near, far]: [f32; 2], [near_share, far_share]: [f32; 2], ends: f32, base: Option<Color32>| {
             let first = mesh.vertices.len() as u32;
             for stop in 0..=GLOW_STOPS {
@@ -97,7 +98,7 @@ impl Rule {
                 for (y, share) in [(near, near_share), (far, far_share)] {
                     let share = share * (ends + (1.0 - ends) * middle);
                     let color = match base {
-                        Some(base) => base.lerp_to_gamma(glow.ink, share),
+                        Some(base) => base.lerp_to_gamma(glow.line, share),
                         None => glow.ink.gamma_multiply(share),
                     };
                     mesh.colored_vertex(Pos2::new(x, y), color);
@@ -118,7 +119,7 @@ impl Rule {
                 }
             }
         }
-        band([y - half, y + half], [0.8, 0.8], 0.3125, Some(glow.panel));
+        band([y - half, y + half], [1.0, 1.0], 0.3125, Some(glow.panel));
         vec![Shape::mesh(mesh)]
     }
 

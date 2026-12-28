@@ -4,7 +4,9 @@ use super::BodyHooks;
 use super::scroll::scroll_of;
 use super::view::ContainerView;
 use crate::contract::cx::BodyCx;
-use crate::contract::{BandFill, ContainerProps, FooterPlace, Gap, HeaderParts, LeastWidth, Mount, Pad, PadEdges, PanelRules, SectionRhythm, Sizing};
+use crate::contract::{
+    BandFill, ContainerProps, FooterPlace, Gap, HeaderParts, InBar, InMenu, LeastWidth, Mount, Pad, PadEdges, PanelRules, SectionRhythm, Sizing,
+};
 use crate::layout::{ColumnGroup, Columns, Reached};
 use crate::primitives::{RectSide, Rule};
 use crate::runtime::access::{self};
@@ -313,16 +315,18 @@ pub(super) fn paint_edge_rule(ui: &mut Ui, props: &ContainerProps, env: &Env, re
 }
 
 /// The divider rules above and under the header, beside the footer and beside the end region, each in its band. The rule
-/// above the header separates two parts of a panel, so it has the look of the scope's [`PanelRules`]. Its glow keeps to
-/// the smaller of the rooms above and below the rule. The room above holds the gap the flow leaves before the
-/// container, so the glow may paint that far above the container, within `clip`, the clip of the place it is in.
-pub(super) fn paint_rules(ui: &mut Ui, env: &Env, regions: &Regions, bands: &RuleBands, clip: Rect) {
+/// above the header separates two parts of a panel, so it has the look of the scope's [`PanelRules`], and in a bar or a
+/// menu the theme's. Its glow keeps to the smaller of the rooms above and below the rule. The room above holds
+/// `flow_gap`, the gap the flow leaves before the container (`CxCore::flow_gap`), so the glow may paint that far above
+/// the container, within `clip`, the clip of the place it is in.
+pub(super) fn paint_rules(ui: &mut Ui, env: &Env, regions: &Regions, bands: &RuleBands, flow_gap: Option<f32>, clip: Rect) {
     let rule = rule_look(&env.tokens, RuleKind::Divider);
     let ppp = ui.ctx().pixels_per_point();
     let [above, rest @ ..] = &regions.rules;
     if let Some((band, _)) = above {
-        let look = panel_rule_look(&env.tokens, env.get::<PanelRules>());
-        let room = (bands.lead + env.flow_gap().unwrap_or(0.0)).min(bands.trail);
+        let themed = env.get::<InBar>().0 || env.get::<InMenu>().0;
+        let look = panel_rule_look(&env.tokens, if themed { PanelRules::Theme } else { env.get::<PanelRules>() });
+        let room = (bands.lead + flow_gap.unwrap_or(0.0)).min(bands.trail);
         let mut painter = ui.painter().clone();
         if look.glow.is_some() {
             let mut own = painter.clip_rect();

@@ -467,7 +467,7 @@ pub enum SectionRhythm {
 }
 
 /// The look of the rules between the parts of a panel: the rule above a header ([`HeaderRegion::rule_above`]) and a
-/// `Divider` outside bars and menus. An app sets it around a panel's body (`with_values`); a layer opened from there (a
+/// `Divider`. In bars and menus both keep `Theme`. An app sets it around a panel's body (`with_values`); a layer opened from there (a
 /// menu, a popover, a dialog) starts with `Theme`. The colors come from the theme's panel, text and accent colors. With
 /// the high contrast setting every look is `Theme`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
@@ -484,7 +484,8 @@ pub enum PanelRules {
     Accent,
     /// A line in the accent that is strongest in its middle, with a soft glow above and below it. The glow takes no room
     /// of its own and stays within the gap the line stands in: a line with no gap beside it, such as the rule above a
-    /// header under `SectionRhythm::Tight`, has no glow. An upright line looks as with `Accent`.
+    /// header under `SectionRhythm::Tight` or a `Divider` shown at a rect (`show_at`), has no glow. An upright line looks
+    /// as with `Accent`.
     AccentGlow,
 }
 

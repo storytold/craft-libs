@@ -1,12 +1,19 @@
 //! `PanelRules`: the colors of the rules between the parts of a panel.
 
-use craft_theme::{Contrast, ControlSize, Mode, Rgba, Variant, contrast_ratio, relative_luminance};
-use craft_ui::contract::PanelRules;
+use craft_theme::{
+    Appearance, Contrast, ControlSize, Mode, Rgba, Size, TextSize, Variant, contrast_ratio, format, over, relative_luminance, resolve,
+};
+use craft_ui::contract::{
+    ContainerProps, Gap, HeaderRegion, InBar, InMenu, Mount, PanelRules, Props as _, SectionRhythm, ShellPane, ShowContainer as _,
+};
 use craft_ui::primitives::Rule;
-use craft_ui::style::{RULE_GLOW_REACH, RuleKind, panel_rule_look};
+use craft_ui::runtime::env::{Env, RootEnv};
+use craft_ui::style::{RULE_GLOW_REACH, RuleKind, StyleCx, UiTokens, panel_rule_look};
 use craft_ui::testing::style::{themes_at, tokens, with_cx};
-use craft_ui::testing::trial;
-use egui::{Context, Shape, pos2};
+use craft_ui::testing::{Frames, trial};
+use craft_ui_test_kit::body::Slab;
+use egui::{Context, Rect, Shape, Ui, pos2, vec2};
+use std::sync::Arc;
 
 const CHOICES: [PanelRules; 3] = [PanelRules::Neutral, PanelRules::Accent, PanelRules::AccentGlow];
 
@@ -31,6 +38,35 @@ fn panel_rules_stand_out_from_the_panel_in_every_theme() {
     }
 }
 
+/// Where a theme pins a panel and an accent whose mix is almost as light as the panel, the middle of the glowing line
+/// still stands out from the panel.
+#[trial]
+fn the_middle_of_a_glowing_line_stands_out_where_the_mixed_color_does_not() {
+    let theme = br##"{
+        "schema": "craft-design-theme", "schema_version": 1,
+        "id": "trial.pinned", "name": "Pinned",
+        "seeds": {
+            "neutral": "#535353", "accent": "#78ADF6",
+            "status": { "good": "#85DC6A", "warn": "#E8B046", "bad": "#FF8080", "info": "#78ADF6" }
+        },
+        "dark": { "surface.panel": "#FF0000", "accent.indicator": "#00B9B9" }
+    }"##;
+    let theme = format::parse(theme).expect("the trial's theme parses").theme;
+    let appearance =
+        Appearance { mode: Mode::Dark, contrast: Contrast::Standard, size: Size::Compact, text_size: TextSize::Small, reduced_motion: false };
+    let tokens = UiTokens::new(Arc::new(resolve(&theme, appearance, None).tokens), Mode::Dark, Contrast::Standard, Size::Compact);
+    let (panel, accent) = (tokens.color.surface.panel, tokens.color.accent.indicator);
+    assert_eq!((panel, accent), (Rgba([255, 0, 0, 255]), Rgba([0, 185, 185, 255])), "the theme keeps its pins");
+    let mixed = contrast_ratio(over(accent.with_alpha(204), panel), panel);
+    assert!(mixed < 1.2, "80% of the accent over the panel has {mixed:.2}:1");
+    let shapes = Rule::panel(&panel_rule_look(&tokens, PanelRules::AccentGlow), pos2(0.0, 10.5), pos2(200.0, 10.5), 0.0, 1.0);
+    let [Shape::Mesh(mesh)] = shapes.as_slice() else { panic!("one glowing mesh: {shapes:?}") };
+    let middle: Vec<f64> =
+        mesh.vertices.iter().filter(|vertex| vertex.pos.x == 100.0).map(|vertex| contrast_ratio(Rgba::from(vertex.color), panel)).collect();
+    assert_eq!(middle.len(), 2, "the line's two edges at its middle");
+    assert!(middle.iter().all(|ratio| *ratio >= 1.4), "the middle of the glowing line: {middle:?}");
+}
+
 /// A level rule's glow stays within the available room and its maximum reach.
 #[trial]
 fn a_glow_reaches_only_as_far_as_it_has_room() {
@@ -48,6 +84,73 @@ fn a_glow_reaches_only_as_far_as_it_has_room() {
         let (above, below) = (line_top - bounds.top(), bounds.bottom() - line_bottom);
         assert!(above <= limit && below <= limit, "room {room}: reaches {above} above and {below} below the line");
         assert_eq!(bounds.height() > stroke.width, room > 0.0, "room {room}: mesh height {}, line width {}", bounds.height(), stroke.width);
+    }
+}
+
+/// Where a container with a rule above its header stands in the trial below.
+#[derive(Clone, Copy, Debug)]
+enum Stands {
+    /// In the stack's flow, after the stack's gap.
+    Flow,
+    /// At a rect its caller gives.
+    Rect,
+    /// In a pane at a rect of the window.
+    Pane,
+    /// In the stack's flow, in a bar.
+    Bar,
+    /// In the stack's flow, in a menu.
+    Menu,
+}
+
+/// The heights of the glowing lines, and the line's width, where a container that `stands` in a stack has a rule above
+/// its header.
+fn glowing_lines(stands: Stands) -> (Vec<f32>, f32) {
+    let mut frames = Frames::new();
+    let mut root = RootEnv::default();
+    root.values.set(SectionRhythm::Spaced);
+    root.values.set(PanelRules::AccentGlow);
+    root.values.set(InBar(matches!(stands, Stands::Bar)));
+    root.values.set(InMenu(matches!(stands, Stands::Menu)));
+    frames.root(root);
+    let mut line_width = 0.0;
+    let mut show = |ui: &mut Ui| {
+        let env = Env::of(ui);
+        line_width = StyleCx::of_env(ui.ctx(), &env).rule(RuleKind::Divider).width.points(ui.ctx().pixels_per_point());
+        Slab::new(ContainerProps::new().body_gap(Gap::Section)).id_salt("stack").show(ui, |ui, _| {
+            Slab::new(ContainerProps::new().header(HeaderRegion::new())).id_salt("first").show(ui, |_, _| ());
+            let rect = Rect::from_min_size(pos2(40.0, 200.0), vec2(120.0, 80.0));
+            let props = ContainerProps::new().header(HeaderRegion::new().rule_above(true));
+            let props = if matches!(stands, Stands::Pane) { props.mount(Mount::Pane(ShellPane::new("side").at(rect))) } else { props };
+            let second = Slab::new(props).id_salt("second");
+            if matches!(stands, Stands::Rect) {
+                second.show_at(ui, rect, |_, _| ());
+            } else {
+                second.show(ui, |_, _| ());
+            }
+        });
+    };
+    frames.idle(2, &mut show);
+    let shapes = frames.frame_shapes(&mut show);
+    let heights = shapes.iter().filter_map(|shape| match shape {
+        Shape::Mesh(mesh) => Some(mesh.calc_bounds().height()),
+        _ => None,
+    });
+    (heights.collect(), line_width)
+}
+
+/// The rule above a header glows only into a gap the container has: one at a given rect or in a pane does not take the
+/// gap of the stack around it. In a bar and in a menu the rule is the theme's.
+#[trial]
+fn a_rule_above_a_header_glows_only_in_a_gap_of_its_own() {
+    let (heights, line_width) = glowing_lines(Stands::Flow);
+    let [height] = heights[..] else { panic!("one glowing rule in the flow: {heights:?}") };
+    assert!(height > line_width, "the rule in the flow glows past its line: {height}");
+    for stands in [Stands::Rect, Stands::Pane] {
+        let (heights, line_width) = glowing_lines(stands);
+        assert_eq!(heights, [line_width], "{stands:?}: only the line");
+    }
+    for stands in [Stands::Bar, Stands::Menu] {
+        assert_eq!(glowing_lines(stands).0, [0.0; 0], "{stands:?}: the theme's line");
     }
 }
 

@@ -36,7 +36,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `contract::PanelRules` sets the look of the rules above section headers and of `Divider`s in the scope it is set for,
   such as a panel's body: `Theme` (the default, `line.divider` as before), `Neutral` (a gray line that stands out from
   the panel), `Accent` (a line toned with the accent) and `AccentGlow` (a line in the accent with a soft glow above and
-  below it). The colors come from the theme's panel, text and accent colors.
+  below it). The colors come from the theme's panel, text and accent colors. A `Divider` that an app places with
+  `show_at` has the glowing line without the glow around it.
 - No look changes a panel's layout. Bars, menus and layers opened from the panel keep the theme's divider, and so does
   every rule with high contrast.
 - `style::panel_rule_look`, `primitives::Rule::panel` and `Draw::panel_rule` give and paint the same look in a
