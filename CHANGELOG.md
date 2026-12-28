@@ -4,6 +4,23 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-plugin-ui: the panels of plug-ins, and the question before one is installed
+
+- New crate. `PanelState` takes the list of items a plug-in answers with as JSON, checks its sliders and keeps the values
+  of its fields. With the `ui` feature, `PluginPanel` draws the items with the framework's components and reports clicks,
+  changes and the file item that was clicked.
+- `InstallPrompt` (`ui` feature) asks before a plug-in is installed. Its OK waits half a second, and an automation client
+  cannot press it. The texts of the plug-in's manifest show their hidden characters.
+- The `craft` facade has it as `craft::plugin_ui` with the feature `plugin-ui`.
+
+### craft-ui: a `Select` can say what its pick is for
+
+- `Select::edit_target` takes a key for the object the pick is for, as `ComboBox::edit_target` does. When the key
+  changes, the open list closes and the entry the keys or the wheel previewed is not committed to the new object. The
+  field keeps its focus. Without a key nothing changes.
+- `Cx::drop_edit` does this for a component of an app's own: it cancels the running edit, blocks the rest of the wheel
+  gesture and reads the binding again.
+
 ### craft-cutout: transparent pixels, and the traced shapes at another size
 
 - `trace_covered` extends shapes into transparent pixels, which count for no shape's color, area, or shared borders.
