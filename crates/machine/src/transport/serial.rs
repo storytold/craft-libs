@@ -16,7 +16,8 @@ const STALL_LIMIT: Duration = Duration::from_secs(120);
 /// would not come back from a device that holds the sender off.
 const CHUNK: usize = 256;
 
-/// Writes all of `data`, giving up after `stall` without the port taking a byte.
+/// Writes all of `data`, giving up after `stall` without the port taking a byte. With no `stall`,
+/// the port's first timeout is the error.
 fn write_through<W: std::io::Write + ?Sized>(port: &mut W, data: &[u8], stall: Duration) -> std::io::Result<()> {
     use std::io::ErrorKind::{Interrupted, TimedOut, WouldBlock};
     let mut rest = data;
@@ -29,8 +30,9 @@ fn write_through<W: std::io::Write + ?Sized>(port: &mut W, data: &[u8], stall: D
                 continue;
             }
             Ok(_) => std::thread::sleep(Duration::from_millis(10)),
+            Err(e) if e.kind() == Interrupted => continue,
             // Held off by flow control: the port's timeout is shorter than a long cut.
-            Err(e) if matches!(e.kind(), TimedOut | Interrupted | WouldBlock) => {}
+            Err(e) if !stall.is_zero() && matches!(e.kind(), TimedOut | WouldBlock) => {}
             Err(e) => return Err(e),
         }
         if progress.elapsed() >= stall {
@@ -55,6 +57,7 @@ pub enum SerialFlow {
 pub struct SerialTransport {
     port: Box<dyn serialport::SerialPort>,
     name: String,
+    stall: Duration,
 }
 
 impl SerialTransport {
@@ -80,13 +83,16 @@ impl SerialTransport {
         if flow != SerialFlow::Hardware {
             let _ = port.write_request_to_send(true);
         }
-        Ok(SerialTransport { port, name: format!("serial:{path}@{baud}") })
+        // With nobody to hold the sender off, a write that times out is a fault. Reporting it at once
+        // also keeps the stop and tool-off commands of a G-code device from waiting.
+        let stall = if flow == SerialFlow::None { Duration::ZERO } else { STALL_LIMIT };
+        Ok(SerialTransport { port, name: format!("serial:{path}@{baud}"), stall })
     }
 }
 
 impl Transport for SerialTransport {
     fn write(&mut self, data: &[u8]) -> Result<usize, MachineError> {
-        write_through(&mut *self.port, data, STALL_LIMIT).map_err(|e| MachineError::Transport(format!("{}: {e}", self.name)))?;
+        write_through(&mut *self.port, data, self.stall).map_err(|e| MachineError::Transport(format!("{}: {e}", self.name)))?;
         Ok(data.len())
     }
 
