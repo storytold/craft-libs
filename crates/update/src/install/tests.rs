@@ -265,7 +265,7 @@ fn update_bundle(root: &linux::Root<'_>, system: bool) -> Result<(), String> {
 }
 
 /// `text` written to `file`, as a download that passed its checksum.
-#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[cfg(any(target_os = "linux", target_os = "freebsd", windows))]
 fn checked_download(file: PathBuf, text: &str) -> Checked {
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(&file, text).unwrap();
@@ -273,7 +273,7 @@ fn checked_download(file: PathBuf, text: &str) -> Checked {
 }
 
 /// `file` as a download that passed its checksum.
-#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[cfg(any(target_os = "linux", target_os = "freebsd", windows))]
 fn checked(file: PathBuf) -> Checked {
     let sha256 = crate::http::sha256_file(&file).unwrap();
     let size = std::fs::metadata(&file).unwrap().len();
@@ -1678,4 +1678,55 @@ fn only_a_dismissed_password_prompt_counts_as_a_cancel() {
     assert!(refused.contains("polkit authentication agent"), "{refused}");
     assert_eq!(root_outcome(Some(CHANGED)), Err("a download changed after it was checked, so nothing was installed".into()));
     assert_eq!(root_outcome(Some(NOT_COPIED)), Err("a download couldn't be copied into /var/tmp to install it, so nothing was installed".into()));
+}
+
+/// The file Windows Installer opens is the one that was checked: it can't be changed, moved or
+/// removed while it is held, and its path doesn't go through a junction that could be changed.
+#[cfg(windows)]
+#[trial]
+fn a_checked_msi_stays_the_same_file_while_it_is_held() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("downloads");
+    let download = checked_download(folder.join("app.msi"), "package");
+    let link = dir.path().join("junction");
+    let made = std::process::Command::new("cmd.exe").args(["/C", "mklink", "/J"]).arg(&link).arg(&folder).status().unwrap();
+    assert!(made.success());
+    let msi = windows::HeldMsi::open(&link.join("app.msi"), &download.sha256).unwrap();
+    assert_eq!(msi.path(), msi_path(&download.file).unwrap());
+    assert_eq!(std::fs::read(&download.file).unwrap(), b"package");
+    assert!(std::fs::write(&download.file, "other").is_err());
+    assert!(std::fs::remove_file(&download.file).is_err());
+    assert!(std::fs::rename(&download.file, folder.join("old.msi")).is_err());
+    assert!(std::fs::rename(&folder, dir.path().join("moved")).is_err());
+    drop(msi);
+    std::fs::write(&download.file, "other").unwrap();
+    assert_eq!(windows::HeldMsi::open(&download.file, &download.sha256).unwrap_err(), CHANGED_ERROR);
+}
+
+#[cfg(windows)]
+#[trial]
+fn an_msi_changed_after_its_check_is_not_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let download = checked_download(dir.path().join("app.msi"), "package");
+    std::fs::write(&download.file, "other").unwrap();
+    assert_eq!(windows::run_msi(&download, None, &Stop::default(), &mut |_| {}), Err(CHANGED_ERROR.into()));
+    assert!(!msi_log(&download.file).exists(), "the installer writes its log when it starts");
+}
+
+/// Windows Installer can open a package that is held. The file isn't a real package, which is error
+/// 1620; a package it can't open is another error.
+#[cfg(windows)]
+#[trial]
+fn windows_installer_opens_a_held_msi() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const NOT_A_PACKAGE: i32 = 1620;
+    let dir = tempfile::tempdir().unwrap();
+    let download = checked_download(dir.path().join("app.msi"), "package");
+    let msi = windows::HeldMsi::open(&download.file, &download.sha256).unwrap();
+    let error = windows::reinstall_with_ui(&msi, &[], None, true).unwrap_err();
+    assert!(error.contains(&format!("error {NOT_A_PACKAGE}")), "{error}");
+    drop(msi);
+    let _unshared = std::fs::File::options().read(true).share_mode(0).open(&download.file).unwrap();
+    let status = reinstall_command_ui(Path::new("msiexec.exe"), &download.file, &[], true).unwrap().status().unwrap();
+    assert_ne!(status.code(), Some(NOT_A_PACKAGE));
 }

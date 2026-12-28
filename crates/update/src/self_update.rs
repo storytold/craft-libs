@@ -287,7 +287,7 @@ pub fn prepare_update_with_options(
                 relaunch_flatpak_after_exit(app)
             }
             #[cfg(windows)]
-            Install::Msi(exe) => windows_helper(app, paths, release, pid, exe, &msi_finish(&file, options.quiet_msi)?),
+            Install::Msi(exe) => windows_helper(app, paths, release, pid, exe, &msi_finish(&checked, options.quiet_msi)?),
             #[cfg(windows)]
             Install::Portable(exe) => {
                 exe.parent().ok_or_else(|| format!("{} isn't in a folder", app.name))?;

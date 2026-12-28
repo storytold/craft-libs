@@ -18,11 +18,12 @@ use craft_ui::testing::trial;
 #[trial]
 fn the_update_helper_reads_back_its_arguments() {
     let exe = Path::new(r"C:\Users\O'Brien\AppData\Local\Programs\ArtCraft Launcher\artcraft-launcher.exe");
-    let msi = Finish::Msi(PathBuf::from(r"C:\Users\O'Brien\AppData\Local\ArtCraft Launcher\cache\artcraft-launcher-0.7.0-windows-x64.msi"));
+    let msi = |path: &str, quiet| Finish::Msi { msi: path.into(), sha256: "a1".repeat(32), quiet };
+    let visible = msi(r"C:\Users\O'Brien\AppData\Local\ArtCraft Launcher\cache\artcraft-launcher-0.7.0-windows-x64.msi", false);
     let portable =
         Finish::Portable { zip: PathBuf::from(r"D:\Tools\x 1.zip"), tmp: PathBuf::from(r"D:\Tools\ArtCraftLauncherData\cache\launcher-update") };
-    let quiet = Finish::QuietMsi(PathBuf::from(r"C:\Updates\a b.msi"));
-    for finish in [msi, quiet, portable] {
+    let quiet = msi(r"C:\Updates\a b.msi", true);
+    for finish in [visible, quiet, portable] {
         let args = helper_args(4242, exe, &finish);
         assert_eq!(args.first().map(OsString::as_os_str), Some(std::ffi::OsStr::new(FINISH_FLAG)));
         assert_eq!(parse_helper_args(&args), Some((4242, exe.to_path_buf(), finish)));
@@ -33,11 +34,13 @@ fn the_update_helper_reads_back_its_arguments() {
         os(&["--hidden"]),
         os(&[FINISH_FLAG, "4242", "launcher.exe"]),
         os(&[FINISH_FLAG, "4242", "launcher.exe", "msi"]),
-        os(&[FINISH_FLAG, "4242", "launcher.exe", "msi", "a.msi", "extra"]),
+        os(&[FINISH_FLAG, "4242", "launcher.exe", "msi", "a.msi"]),
+        os(&[FINISH_FLAG, "4242", "launcher.exe", "msi-quiet", "a.msi"]),
+        os(&[FINISH_FLAG, "4242", "launcher.exe", "msi", "a.msi", "a1", "extra"]),
         os(&[FINISH_FLAG, "4242", "launcher.exe", "portable", "a.zip"]),
-        os(&[FINISH_FLAG, "not a pid", "launcher.exe", "msi", "a.msi"]),
+        os(&[FINISH_FLAG, "not a pid", "launcher.exe", "msi", "a.msi", "a1"]),
         os(&[FINISH_FLAG, "4242", "launcher.exe", "script", "Remove-Item C:\\"]),
-        os(&["--finish", "4242", "launcher.exe", "msi", "a.msi"]),
+        os(&["--finish", "4242", "launcher.exe", "msi", "a.msi", "a1"]),
     ] {
         assert_eq!(parse_helper_args(&bad), None, "{bad:?}");
     }
@@ -72,6 +75,7 @@ fn the_update_helper_refuses_anything_but_the_launchers_own_update() {
     std::fs::write(&other_app, "another Craft app").unwrap();
     let staging = cache.join(PORTABLE_STAGING);
     let portable = |zip: &Path, tmp: &Path| Finish::Portable { zip: zip.to_path_buf(), tmp: tmp.to_path_buf() };
+    let msi = Finish::Msi { msi: zip.clone(), sha256: crate::http::sha256_file(&zip).unwrap(), quiet: false };
 
     assert_eq!(check_helper(&crate::suite::LAUNCHER, &me, &paths, &exe, &portable(&zip, &staging)), Ok(()));
     // A helper that isn't in the installation's cache.
@@ -88,14 +92,14 @@ fn the_update_helper_refuses_anything_but_the_launchers_own_update() {
     assert!(check_helper(&crate::suite::LAUNCHER, &me, &paths, &exe, &portable(&zip, &dir.path().join(PORTABLE_STAGING))).is_err());
     assert!(check_helper(&crate::suite::LAUNCHER, &me, &paths, &exe, &portable(&zip, &paths.downloads())).is_err());
     // An MSI for a portable installation.
-    assert!(check_helper(&crate::suite::LAUNCHER, &me, &paths, &exe, &Finish::Msi(zip.clone())).is_err());
+    assert!(check_helper(&crate::suite::LAUNCHER, &me, &paths, &exe, &msi).is_err());
     // Without portable.txt it is a standalone executable, which updates from the same zip.
     std::fs::remove_file(folder.join("portable.txt")).unwrap();
     assert_eq!(check_helper(&crate::suite::LAUNCHER, &me, &paths, &exe, &portable(&zip, &staging)), Ok(()));
     // A foreign executable is not a standalone launcher either.
     assert!(check_helper(&crate::suite::LAUNCHER, &me, &paths, &other_in_folder, &portable(&zip, &staging)).is_err());
     // An MSI is for an MSI installation only.
-    assert!(check_helper(&crate::suite::LAUNCHER, &me, &paths, &exe, &Finish::Msi(zip.clone())).is_err());
+    assert!(check_helper(&crate::suite::LAUNCHER, &me, &paths, &exe, &msi).is_err());
 }
 
 #[cfg(windows)]
@@ -134,6 +138,26 @@ fn exited_pid() -> u32 {
     let mut gone = std::process::Command::new("cmd").args(["/C", "exit"]).spawn().unwrap();
     gone.wait().unwrap();
     gone.id()
+}
+
+/// The helper runs an MSI only when it is still the file the app checked, and signed by the app's publisher.
+#[cfg(windows)]
+#[trial]
+fn an_msi_update_requires_the_checked_file_and_a_signature() {
+    let dir = tempfile::tempdir().unwrap();
+    let msi = dir.path().join("update.msi");
+    let update = |content: &str| {
+        std::fs::write(&msi, content).unwrap();
+        let step = Finish::Msi { msi: msi.clone(), sha256: format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest("checked")), quiet: true };
+        let exe = dir.path().join("artcraft-launcher.exe");
+        let wait = std::time::Duration::from_secs(5);
+        let error = run_step(&crate::suite::LAUNCHER, &system_program("cmd.exe"), exited_pid(), &exe, &step, wait).unwrap_err();
+        assert!(!msi.exists(), "the download goes either way");
+        error
+    };
+    assert_eq!(update("changed"), install::CHANGED_ERROR);
+    let unsigned = update("checked");
+    assert!(unsigned.contains("isn't signed"), "{unsigned}");
 }
 
 /// A missing or malformed executable must be rejected before any installed file is changed.

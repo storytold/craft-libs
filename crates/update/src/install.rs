@@ -139,7 +139,7 @@ pub fn install_at(
                 .map(|path| Some(record(&version, kind, path, Vec::new(), false)))
         }
         #[cfg(windows)]
-        PackageKind::Msi => windows::run_msi(file, destination.as_deref(), job.stop, &mut *job.phase).map(|_| None),
+        PackageKind::Msi => windows::run_msi(&checked, destination.as_deref(), job.stop, &mut *job.phase).map(|_| None),
         #[cfg(windows)]
         PackageKind::PortableZip => {
             crate::portable::install(app, file, &version, previous, job.paths, destination.as_deref(), job.replace, &mut |record| {
@@ -819,6 +819,9 @@ fn run_as_root(args: &[&std::ffi::OsStr]) -> Result<(), String> {
     root_outcome(status.code())
 }
 
+/// The error for a download that is no longer the file that was checked when it is about to be installed.
+#[cfg(any(target_os = "linux", target_os = "freebsd", windows, test))]
+pub(crate) const CHANGED_ERROR: &str = "a download changed after it was checked, so nothing was installed";
 /// Exit code of the root step (`root_step`) when its copy isn't the file that was checked.
 #[cfg(any(target_os = "linux", target_os = "freebsd", test))]
 const CHANGED: i32 = 65;
@@ -835,7 +838,7 @@ fn root_outcome(code: Option<i32>) -> Result<(), String> {
         Some(126) => Err(CANCELLED.into()),
         // pkexec: 127 = not authorized, no authentication agent to show the prompt, or another pkexec error.
         Some(127) => Err("the system installer stopped with error 127 (usually refused permission or no polkit authentication agent)".into()),
-        Some(CHANGED) => Err("a download changed after it was checked, so nothing was installed".into()),
+        Some(CHANGED) => Err(CHANGED_ERROR.into()),
         Some(NOT_COPIED) => Err("a download couldn't be copied into /var/tmp to install it, so nothing was installed".into()),
         Some(c) => Err(format!("the system installer stopped with error {c}")),
         None => Err("the system installer was interrupted".into()),
