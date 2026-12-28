@@ -1891,11 +1891,16 @@ fn write_program(path: &Path, script: &str) {
     assert!(status.success());
 }
 
-/// Runs a repo script with `args` and without a private session bus: the stand-ins need none.
-/// Returns its exit code and output.
+/// Runs a repo script with `args`, without a private session bus (the stand-ins need none) and
+/// without awk, which a minimal openSUSE lacks. Returns its exit code and output.
 #[cfg(target_os = "linux")]
 fn run_repo_script(script: &str, args: &[&str]) -> (Option<i32>, String) {
-    let output = std::process::Command::new("/bin/sh").arg("-c").arg(script).arg("sh").args(args).env("ARTCRAFT_BUS", "none").output().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    write_program(&bin.path().join("awk"), "exit 127");
+    let path = format!("{}:{}", bin.path().display(), std::env::var("PATH").unwrap());
+    let mut command = std::process::Command::new("/bin/sh");
+    command.arg("-c").arg(script).arg("sh").args(args).env("ARTCRAFT_BUS", "none").env("PATH", path);
+    let output = command.output().unwrap();
     (output.status.code(), String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
@@ -1944,6 +1949,8 @@ esac"#,
         );
         machine.tool("dnf", r#"mkdir -p "$root/var/cache/libdnf5/artcraft-1/pubring""#);
         machine.tool("zypper", "exit 0");
+        // A minimal openSUSE has no awk.
+        machine.tool("awk", "exit 127");
         machine.tool("pacman-key", "exit 0");
         machine.tool(
             "pacman-conf",
@@ -2161,6 +2168,60 @@ esac"#,
         assert!(marker.exists(), "{similar}");
         assert_eq!(machine.read("lock-changes"), "add texturecraft\n");
     }
+}
+
+#[cfg(target_os = "linux")]
+#[trial]
+fn zypper_holds_match_the_package_name_and_keep_locks_made_by_hand() {
+    let table = |name: &str| {
+        format!("\n# | Name | Type | Repository | Comment\n--+------+------+------------+--------\n1 | {name} | package | (any) | texturecraft\n\n")
+    };
+    for (locked, by_hand) in [("texturecraft", true), ("texturecraft-tools", false), ("my-texturecraft", false)] {
+        let machine = Machine::new("ID=\"opensuse-tumbleweed\"\nID_LIKE=\"opensuse suse\"\n");
+        machine.tool("rpm", "echo texturecraft");
+        machine.tool(
+            "zypper",
+            r#"case "$3" in
+locks) cat "$root/locks" ;;
+addlock|removelock) echo "$3 $4" >> "$root/lock-changes" ;;
+*) exit 1 ;;
+esac"#,
+        );
+        std::fs::write(machine.path("lock-changes"), "").unwrap();
+        std::fs::write(machine.path("locks"), table(locked)).unwrap();
+        let install = |want| machine.run(&["rpm", "stay", want, "true", "/x/texturecraft.rpm"]);
+        assert_eq!(install("hold"), 0);
+        assert_eq!(install("free"), 0);
+        let expected = if by_hand { "" } else { "addlock texturecraft\nremovelock texturecraft\n" };
+        assert_eq!(machine.read("lock-changes"), expected, "{locked}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[trial]
+fn the_arch_repository_gets_a_line_of_its_own() {
+    for (conf, kept) in [("", ""), ("[options]", "[options]\n"), ("[options]\n", "[options]\n")] {
+        let machine = Machine::new(FEDORA);
+        std::fs::write(machine.path("etc/pacman.conf"), conf).unwrap();
+        assert_eq!(machine.run(&["arch", "move", "free", "true"]), 0);
+        let include = format!("Include = {}\n", machine.path("etc/pacman.d/artcraft.conf").display());
+        assert_eq!(machine.read("etc/pacman.conf"), format!("{kept}{include}"), "{conf:?}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[trial]
+fn a_hold_on_arch_adds_one_line_and_takes_only_that_one_out() {
+    let machine = Machine::new(FEDORA);
+    machine.tool("pacman", "echo ai.storyteller.texturecraft");
+    let install = |want| machine.run(&["arch", "stay", want, "true", "/x/texturecraft.pkg.tar.zst"]);
+    let conf = "#[options]\n[options]\nIgnorePkg = ai-storyteller-texturecraft\n[core]\nInclude = mirrorlist\n[options]\n";
+    std::fs::write(machine.path("etc/pacman.conf"), conf).unwrap();
+    assert_eq!(install("hold"), 0);
+    let held = conf.replacen("\n[options]\n", "\n[options]\nIgnorePkg = ai.storyteller.texturecraft\n", 1);
+    assert_eq!(machine.read("etc/pacman.conf"), held);
+    assert_eq!(install("free"), 0);
+    assert_eq!(machine.read("etc/pacman.conf"), conf);
 }
 
 #[cfg(target_os = "linux")]

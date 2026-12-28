@@ -140,6 +140,9 @@ dnf -y -q upgrade texturecraft >/dev/null 2>&1 || true
 rpm -q --qf "%{VERSION}" texturecraft | grep -qx "$OLDER" || fail "upgraded"
 setup rpm move free rpm -U --nodeps /tmp/t.rpm
 lacks texturecraft dnf -q versionlock list && rpm -q --qf "%{VERSION}" texturecraft | grep -qx "$VERSION" || fail "still held"; pass "back on stable, the hold is released"
+# Picking a version finds the lock that is there, so going back to stable does not release it.
+dnf -q versionlock add texturecraft >/dev/null 2>&1; setup rpm move hold true /tmp/t.rpm; setup rpm move free true /tmp/t.rpm
+dnf -q versionlock list | grep -q texturecraft || fail "released"; pass "a hold made by hand stays"
 '
 
 zypper_check='
@@ -161,14 +164,21 @@ setup rpm move free true; same /etc/zypp/repos.d/artcraft.repo "$before"; pass "
 curl -fsSLo /tmp/old.rpm "$OLD_RELEASE.rpm"
 setup rpm move free zypper --non-interactive install --allow-unsigned-rpm --oldpackage /tmp/old.rpm >/dev/null
 zypper -n list-updates --all -r artcraft | grep -q texturecraft || fail "no upgrade for an older version"
-# The same upgrade twice: without a hold it replaces the package, with one it does not.
-upgrade() { out=$(zypper -n up --allow-vendor-change texturecraft 2>&1) || fail "zypper ended with $?: $out"; }
+# The same upgrade twice: without a hold it replaces the package, with one it does not. It names no
+# package, as an update of the whole system: asked for a locked package by name, zypper reports a
+# conflict and ends with 4. -r leaves out the packages of the image (see the header), and the vendor
+# change is allowed because of the index (see above).
+upgrade() { out=$(zypper -n up --allow-vendor-change -r artcraft 2>&1) || fail "zypper ended with $?: $out"; }
 upgrade; rpm -q --qf "%{VERSION}" texturecraft | grep -qx "$VERSION" || fail "not upgraded without a hold: $out"
 setup rpm move hold zypper --non-interactive install --allow-unsigned-rpm --oldpackage /tmp/old.rpm >/dev/null
 zypper -n locks 2>/dev/null | grep -q texturecraft || fail "not held"; pass "a picked older version is held"
 upgrade; rpm -q --qf "%{VERSION}" texturecraft | grep -qx "$OLDER" || fail "upgraded"; pass "the system upgrade kept the picked version"
+out=$(zypper -n up --dry-run 2>&1) || fail "zypper ended with $?: $out"; pass "the hold does not stop an update of the whole system"
 setup rpm move free zypper --non-interactive install --allow-unsigned-rpm --oldpackage /tmp/t.rpm >/dev/null
 lacks texturecraft zypper -n locks && rpm -q --qf "%{VERSION}" texturecraft | grep -qx "$VERSION" || fail "still held"; pass "back on stable, the hold is released"
+# Picking a version finds the lock that is there, so going back to stable does not release it.
+zypper -n addlock texturecraft >/dev/null; setup rpm move hold true /tmp/t.rpm; setup rpm move free true /tmp/t.rpm
+zypper -n locks | grep -q texturecraft || fail "released"; pass "a hold made by hand stays"
 '
 
 arch_check='

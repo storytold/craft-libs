@@ -1,7 +1,7 @@
-# shellcheck shell=sh disable=SC2015,SC2016,SC2329
+# shellcheck shell=sh disable=SC2015,SC2329
 # SC2329: the setup functions are called by name ("artcraft_add_$format"). SC2015: in every
 # `a && b || cleanup` here, cleanup is meant to run when either a or b fails.
-# SC2016: the awk programs are single-quoted on purpose.
+# No awk here: a minimal openSUSE has none, and a lock someone made by hand would go unnoticed.
 # Runs as root through pkexec, after the variables `repo::SETUP_SCRIPT` puts in front of it:
 #   sh -c "$script" sh <deb|rpm|arch> <move|stay> <hold|free|remove> <command...>
 # It runs the command, and when that succeeds and `move` is given it points the package manager at
@@ -106,14 +106,17 @@ artcraft_trust_dnf() {
     timeout 30 dnf -y -q makecache --repo artcraft >/dev/null 2>&1 || true
 }
 
-# Applies an awk program to pacman.conf. The result replaces the file only when pacman still reads
-# it, with the repository $3 in it when given, and when nobody changed the file in the meantime.
-artcraft_edit_pacman_conf() { # program package [repository]
+# Runs pacman.conf through a command. The result replaces the file only when pacman still reads it,
+# with the given repository in it unless that is empty, and when nobody changed the file in the
+# meantime.
+artcraft_edit_pacman_conf() { # repository command...
+    expected=$1
+    shift
     before=$(sha256sum < /etc/pacman.conf) || return 1
     conf=$(mktemp /etc/pacman.conf.XXXXXX) || return 1
-    awk -v pkg="$2" "$1" /etc/pacman.conf > "$conf" && chmod 644 "$conf" \
+    "$@" < /etc/pacman.conf > "$conf" && chmod 644 "$conf" \
         && repositories=$(pacman-conf --config "$conf" --repo-list 2>/dev/null) \
-        && { [ -z "${3:-}" ] || printf '%s\n' "$repositories" | grep -qx "$3"; } \
+        && { [ -z "$expected" ] || printf '%s\n' "$repositories" | grep -qx "$expected"; } \
         && [ "$(sha256sum < /etc/pacman.conf)" = "$before" ] \
         && mv -f "$conf" /etc/pacman.conf || { rm -f "$conf"; return 1; }
 }
@@ -124,6 +127,9 @@ artcraft_pending=$artcraft_state/pacman-setup-pending
 artcraft_has_arch() {
     pacman-conf --repo-list 2>/dev/null | grep -qx artcraft && return 0
     [ ! -e "$artcraft_pending" ] && artcraft_mentions 'getartcraft\.com/arch' /etc/pacman.conf /etc/pacman.d/*.conf
+}
+artcraft_with_include() { # grep ends the last line when the file doesn't, and gives 1 for an empty file
+    { grep '' || [ $? -eq 1 ]; } && echo 'Include = /etc/pacman.d/artcraft.conf'
 }
 artcraft_add_arch() {
     [ -f /etc/pacman.conf ] && command -v pacman-key >/dev/null 2>&1 || return 3
@@ -137,7 +143,7 @@ artcraft_add_arch() {
     mkdir -p "$artcraft_state" && : > "$artcraft_pending" || return 1
     artcraft_put /etc/pacman.d/artcraft.conf "$ARTCRAFT_PACMAN_CONF" || return 1
     [ -e /etc/pacman.conf.artcraft-backup ] || cp -p /etc/pacman.conf /etc/pacman.conf.artcraft-backup || return 1
-    artcraft_edit_pacman_conf '{ print } END { print "Include = /etc/pacman.d/artcraft.conf" }' '' artcraft
+    artcraft_edit_pacman_conf artcraft artcraft_with_include
 }
 
 artcraft_set_up() {
@@ -171,19 +177,19 @@ artcraft_hold_deb() {
 }
 artcraft_free_deb() { apt-mark unhold "$1" >/dev/null; }
 artcraft_hold_rpm() {
+    name=$(printf '%s' "$1" | sed 's/[.+]/[&]/g') || return 1
     if artcraft_zypper; then
         locks=$(zypper -n -q locks) || return 1
-        printf '%s\n' "$locks" | awk -F '|' -v pkg="$1" '{ gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); if ($2 == pkg) found=1 } END { exit !found }' && return 2
+        # A table: number | name | type | repository | comment.
+        printf '%s\n' "$locks" | grep -Eq "^[^|]*[|][[:space:]]*${name}[[:space:]]*([|]|\$)" && return 2
         zypper -n -q addlock "$1" >/dev/null
     else
         locks=$(dnf -q versionlock list 2>/dev/null) || return 1
         # DNF 4 lists name-epoch:version-release.arch. DNF 5 lists a package name
-        # followed by its conditions. Strip only the NEVRA suffix, never a sibling name.
-        printf '%s\n' "$locks" | awk -v pkg="$1" '
-            { name=$1; sub(/-[^-]+-[^-]+[.][^.]+$/, "", name) }
-            $1 == pkg || name == pkg || ($1 == "Package" && $2 == "name:" && $3 == pkg) { found=1 }
-            END { exit !found }
-        ' && return 2
+        # followed by its conditions. Only that suffix may follow, never the rest of a sibling's name.
+        printf '%s\n' "$locks" | grep -Eq \
+            -e "^[[:space:]]*$name(-[^-[:space:]]+-[^-[:space:]]+[.][^-.[:space:]]+)?([[:space:]]|\$)" \
+            -e "^[[:space:]]*Package[[:space:]]+name:[[:space:]]+$name([[:space:]]|\$)" && return 2
         dnf -q versionlock add "$1" >/dev/null 2>&1
     fi
 }
@@ -193,10 +199,11 @@ artcraft_free_rpm() {
 artcraft_hold_arch() {
     held=$(pacman-conf IgnorePkg) || return 1
     printf '%s\n' "$held" | grep -Fxq -- "$1" && return 2
-    artcraft_edit_pacman_conf '{ print } /^\[options\]/ && !done { print "IgnorePkg = " pkg; done = 1 }' "$1" \
+    # Below the first [options] line only.
+    artcraft_edit_pacman_conf '' sed -e '0,/^\[options\]/{/^\[options\]/a IgnorePkg = '"$1" -e '}' \
         && grep -Fqx "IgnorePkg = $1" /etc/pacman.conf
 }
-artcraft_free_arch() { artcraft_edit_pacman_conf '$0 != "IgnorePkg = " pkg' "$1"; }
+artcraft_free_arch() { artcraft_edit_pacman_conf '' grep -vxF -- "IgnorePkg = $1"; }
 
 artcraft_packages() { # command...: the names of the packages it installs, or may remove
     for arg do

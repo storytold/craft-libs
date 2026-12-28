@@ -6,6 +6,7 @@
 # exact version, and otherwise installs the downloaded bundle as before. The bundle is the copy
 # the root step made and checked.
 # If someone removes the remote, a later bundle move adds it again.
+# No awk here: a minimal openSUSE has none, and the app would silently stay on its bundle.
 self=$1
 shift
 flatpak=$1 scope=$2 ref=$3 version=$4 id=$5 bundle=$6
@@ -30,7 +31,8 @@ fi
 artcraft_finish() { # status: end the script, and the authenticator of the private bus with it
     if [ "${ARTCRAFT_BUS:-}" = private ]; then
         pid=$(dbus-send --session --print-reply=literal --dest=org.freedesktop.DBus / \
-            org.freedesktop.DBus.GetConnectionUnixProcessID string:org.flatpak.Authenticator.Oci 2>/dev/null | awk '{ print $2 }')
+            org.freedesktop.DBus.GetConnectionUnixProcessID string:org.flatpak.Authenticator.Oci 2>/dev/null \
+            | sed -n 's/^[[:space:]]*uint32[[:space:]]\{1,\}\([0-9]\{1,\}\)[[:space:]]*$/\1/p')
         case "$pid" in '' | *[!0-9]*) ;; *) kill "$pid" 2>/dev/null ;; esac
     fi
     exit "$1"
@@ -41,16 +43,37 @@ artcraft_finish() { # status: end the script, and the authenticator of the priva
 # an older one, as in `checks_oci_signatures`.
 artcraft_checks_signatures() {
     release=$("$flatpak" --version) || return 1
-    printf '%s\n' "$release" | awk '
-        /^Flatpak [0-9]+[.][0-9]+[.][0-9]+$/ { split($2, v, "."); new = v[1] > 1 || (v[1] == 1 && (v[2] > 17 || (v[2] == 17 && v[3] >= 1))) }
-        END { exit !(NR == 1 && new) }'
+    # Nothing unless the output is that one line.
+    numbers=$(printf '%s\n' "$release" | sed -n '1{$s/^Flatpak \([0-9]\{1,\}\)[.]\([0-9]\{1,\}\)[.]\([0-9]\{1,\}\)$/\1 \2 \3/p;}')
+    [ -n "$numbers" ] || return 1
+    read -r major minor patch <<EOF
+$numbers
+EOF
+    [ "$major" -eq 1 ] || { [ "$major" -gt 1 ]; return; }
+    [ "$minor" -eq 17 ] || { [ "$minor" -gt 17 ]; return; }
+    [ "$patch" -ge 1 ]
 }
+
+tab=$(printf '\t')
 
 # The ArtCraft remote's name, under whatever name it was added. A bundle's own remote is named
 # <app>-origin, and an app on a remote with such a name counts as a bundle install.
 artcraft_remote() {
-    printf '%s\n' "$remotes" | awk -F '\t' '
-        ($2 == "oci+https://getartcraft.com" || $2 == "oci+https://getartcraft.com/") && $1 !~ /-origin$/ { print $1; exit }'
+    printf '%s\n' "$remotes" | while IFS=$tab read -r name url _; do
+        case "$name" in *-origin) continue ;; esac
+        case "$url" in
+            oci+https://getartcraft.com | oci+https://getartcraft.com/) printf '%s\n' "$name"; break ;;
+        esac
+    done
+}
+
+artcraft_listed_commit() { # the commit the remote's listing has for this app and version
+    printf '%s\n' "$listing" | while IFS=$tab read -r listed number digest _; do
+        if [ "$listed" = "$ref" ] && [ "$number" = "$version" ]; then
+            printf '%s\n' "$digest"
+            break
+        fi
+    done
 }
 
 artcraft_migrate() {
@@ -76,16 +99,14 @@ artcraft_migrate() {
     # remote-ls only lists versions after the remote's AppStream catalog has been fetched.
     "$flatpak" "$scope" update --appstream "$remote" >&2 || return 1
     listing=$("$flatpak" "$scope" remote-ls --app --columns=ref,version,commit:full "$remote") || return 1
-    commit=$(printf '%s\n' "$listing" | awk -F '\t' -v ref="$ref" -v version="$version" '$1 == ref && "v" $2 == "v" version { print $3; exit }')
+    commit=$(artcraft_listed_commit)
     case "$commit" in *[!a-fA-F0-9]*) return 1 ;; esac
     [ "${#commit}" -ge 12 ] || return 1
     "$flatpak" "$scope" install --reinstall -y --noninteractive "$remote" "$ref" >&2 || return 1
     # For an OCI remote that commit is the image's digest. `info` prints it as the Alt-id, and the
     # commit Flatpak made from the image is another one. The labels are translated.
     installed=$("$flatpak" "$scope" info "$id") || return 1
-    printf '%s\n' "$installed" | awk -v commit="$commit" '
-        { for (i = 1; i <= NF; i++) if (index($i, commit) == 1) found = 1 }
-        END { exit !found }' || return 1
+    printf '%s\n' "$installed" | grep -Eq "(^|[[:space:]])$commit" || return 1
     [ "$("$flatpak" "$scope" info --show-origin "$id")" = "$remote" ]
 }
 
