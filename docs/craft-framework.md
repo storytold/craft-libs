@@ -283,7 +283,7 @@ Native-only modules use `#[cfg(not(target_arch = "wasm32"))]`. A crate that cann
 | --- | --- | --- |
 | Facade | One dependency for apps | `craft` |
 | UI library | Shared UI infrastructure ([3.2](#32-the-ui-library-crates)) | `craft-ui` (facade), `craft-ui-contract`, `craft-ui-widgets`, `craft-ui-panels`, `craft-ui-canvas`, `craft-ui-patterns`, `craft-ui-shell`, `craft-ui-macros`, `craft-behavior` |
-| Domain families | Features with core logic and egui UI | `craft-artcraft-ui`, `craft-color-ui`, `craft-draw`, `craft-imaging`, `craft-layers`, `craft-browse`, `craft-text`, `craft-font-manager`, `craft-pages`, `craft-review`, `craft-table`, `craft-timeline`; planned: `craft-code` |
+| Domain families | Features with core logic and egui UI | `craft-artcraft-ui`, `craft-color-ui`, `craft-draw`, `craft-imaging`, `craft-layers`, `craft-browse`, `craft-text`, `craft-font-manager`, `craft-pages`, `craft-plugin-ui`, `craft-review`, `craft-table`, `craft-timeline`; planned: `craft-code` |
 | Infrastructure services | Egui-free logic that families and apps share | `craft-theme`, `craft-theme-store`, `craft-host`, `craft-i18n`, `craft-settings`, `craft-keymap`, `craft-menu`, `craft-automation`, `craft-update`, `craft-cms`, `craft-ai-core`, `craft-atomic`, `craft-docpath`, `craft-font-catalog`, `craft-font-marks`, `craft-font-store`, `craft-font-subset`, `craft-pdf`, `craft-prepress`, `craft-proof` |
 | Formats and codecs | Clean-room readers and writers | `craft-audio`, `craft-barcode`, `craft-crw`, `craft-jpeg`, `craft-media`, `craft-doc`, `craft-ecproj-format`, `craft-pcraft-format`, `craft-vectorcraft-format` |
 | Platform adapters | One operating-system, window-system or browser service each | `craft-platform`, `craft-dialogs`, `craft-window`, `craft-win32`, `craft-font-os-fontconfig`, `craft-font-os-windows`, `craft-quit`, `craft-print`, `craft-web-api`, `craft-web-host`; next: `craft-gpu` |
@@ -1633,6 +1633,16 @@ Small platform lifecycle services, one cargo feature per service. No craft-ui.
 | `temp` | Private temp files | exists |
 | `usage` | Resource usage readout | exists |
 | `watch` | File and folder change watcher | exists |
+
+#### craft-plugin-ui
+
+The panels of plug-ins and the question before a plug-in is installed. The app runs the plug-in, sends it the events, checks its commands and keeps the permissions granted.
+
+| Module | Holds | State |
+| --- | --- | --- |
+| `items` | The items of a panel, their checks, the values of their fields and the events | exists |
+| `shown` | A manifest's text with its hidden characters written out | exists |
+| `ui` | The panel; the install question | exists |
 
 #### craft-prepress
 

@@ -43,6 +43,8 @@ fn crates() -> Vec<(&'static str, Registered)> {
     crates.push(("craft-menu", craft_menu::testing::register));
     #[cfg(feature = "pages")]
     crates.push(("craft-pages", craft_pages::testing::register));
+    #[cfg(feature = "plugin-ui")]
+    crates.push(("craft-plugin-ui", craft_plugin_ui::testing::register));
     #[cfg(feature = "print")]
     crates.push(("craft-print", craft_print::testing::register));
     #[cfg(feature = "review")]
