@@ -3246,50 +3246,44 @@ fn run_grid<R>(
         let placed = GridMeasure::new(measured.columns.clone(), Vec::new()).with_least(last.least.clone());
         GridCursor::new(Flow::new(at, rtl), columns, gap, &placed).narrows(&measured.columns).then_some((at, placed))
     };
-    let (mut inner, mut measured, rect, unsettled, again) = crate::contract::keeping_ids(&ctx, || {
-        let (out, kept) = layout_memory::draft(
-            &ctx,
-            || {
-                let mut child = laid_out_child(ui, layout);
-                let (inner, measured, _, unsettled) = sweep(&mut child, env, None, columns, &|flow| cursor(columns, &last, flow).settling());
-                let rect = child.min_rect();
-                let again = narrowed(&measured, rect.width());
-                (inner, measured, rect, unsettled, again)
-            },
-            |out| out.4.is_none(),
-        );
-        (out, !kept)
-    });
-    match again {
-        None => ui.advance_cursor_after_rect(rect),
-        Some((at, placed)) => {
-            let mut sweep_at = |seed, retry| {
-                crate::contract::draft(
-                    &ctx,
-                    || {
-                        let mut child = alloc::child(ui, egui::UiBuilder::new().layout(layout).max_rect(at));
-                        let (inner, measured, _, unsettled) =
-                            sweep(&mut child, env, seed, columns, &|flow| GridCursor::new(flow, columns, gap, &placed).settling());
-                        // The body takes the width these heights were measured at.
-                        if content_run {
-                            child.expand_to_include_x(if rtl { at.left() } else { at.right() });
-                        }
-                        (inner, measured, child.min_rect(), unsettled)
-                    },
-                    |out| retry || out.3.is_none(),
-                )
-                .0
-            };
-            let mut swept = sweep_at(unsettled, false);
-            if let Some(widths) = swept.3.take() {
-                swept = sweep_at(Some(widths), true);
-            }
-            ui.advance_cursor_after_rect(swept.2);
-            inner = swept.0;
-            // The real run shares the room out from the widths that gave these heights.
-            measured = GridMeasure::new(placed.columns, swept.1.rows);
+    let ((mut inner, mut measured, mut rect, unsettled, again), _) = crate::contract::draft(
+        &ctx,
+        || {
+            let mut child = laid_out_child(ui, layout);
+            let (inner, measured, _, unsettled) = sweep(&mut child, env, None, columns, &|flow| cursor(columns, &last, flow).settling());
+            let rect = child.min_rect();
+            let again = narrowed(&measured, rect.width());
+            (inner, measured, rect, unsettled, again)
+        },
+        |out| out.4.is_none(),
+    );
+    if let Some((at, placed)) = again {
+        let mut sweep_at = |seed, retry| {
+            crate::contract::draft(
+                &ctx,
+                || {
+                    let mut child = alloc::child(ui, egui::UiBuilder::new().layout(layout).max_rect(at));
+                    let (inner, measured, _, unsettled) =
+                        sweep(&mut child, env, seed, columns, &|flow| GridCursor::new(flow, columns, gap, &placed).settling());
+                    // The body takes the width these heights were measured at.
+                    if content_run {
+                        child.expand_to_include_x(if rtl { at.left() } else { at.right() });
+                    }
+                    (inner, measured, child.min_rect(), unsettled)
+                },
+                |out| retry || out.3.is_none(),
+            )
+            .0
+        };
+        let mut swept = sweep_at(unsettled, false);
+        if let Some(widths) = swept.3.take() {
+            swept = sweep_at(Some(widths), true);
         }
+        (inner, rect) = (swept.0, swept.2);
+        // The real run shares the room out from the widths that gave these heights.
+        measured = GridMeasure::new(placed.columns, swept.1.rows);
     }
+    ui.advance_cursor_after_rect(rect);
     record(&measured, &last.least, stacked, ui.available_rect_before_wrap().size());
     inner
 }

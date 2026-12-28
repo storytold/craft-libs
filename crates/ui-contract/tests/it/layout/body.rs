@@ -1,12 +1,12 @@
 //! `BodyLayout` under direction: the physical layouts, measured `Row` placement and the `Grid` cursor; a content-sized
 //! column's held children, a spread row's room and the end region's line.
 
-use craft_behavior::{ColumnWidth, Insets, Metrics, Proposal, Sense};
+use craft_behavior::{ColumnKey, ColumnWidth, Insets, Metrics, Proposal, Sense};
 use craft_ui::contract::{
     BodyCx, Common, Component, Container, ContainerProps, Cx, EndRegion, HeaderRegion, LeastWidth, MeasureCx, MemoProps, MemoView, Props as _, Role,
     Show as _, ShowContainer as _, Sizing,
 };
-use craft_ui::layout::{BodyLayout, RowAlign};
+use craft_ui::layout::{BodyLayout, RowAlign, ambient_width};
 use craft_ui::runtime::env::{Direction, with_env};
 use craft_ui::style::{ComponentStyle, StyleCx};
 use craft_ui::testing::layout::{Block, body};
@@ -198,11 +198,16 @@ struct Wrap<'a> {
     common: Common,
     seen: &'a RefCell<Seen>,
     measures: &'a Measures,
+    marks: Option<f32>,
 }
+
+/// The column a `Wrap` with `marks` reports that width in where it breaks its text. It takes one more line where the
+/// column has a width.
+const MARKS: ColumnKey = ColumnKey::new("marks");
 
 impl<'a> Wrap<'a> {
     fn new(seen: &'a RefCell<Seen>, measures: &'a Measures) -> Self {
-        Wrap { common: Common::new(), seen, measures }
+        Wrap { common: Common::new(), seen, measures, marks: None }
     }
 }
 
@@ -226,7 +231,9 @@ impl Component for Wrap<'_> {
         match cx.room {
             Some(room) => {
                 let width = room.clamp(WORD, TEXT);
-                Vec2::new(width, LINE * (TEXT / width).ceil())
+                let column = self.marks.filter(|_| width < TEXT).and_then(|marks| ambient_width(cx.ui.ctx(), &MARKS, marks));
+                let marked = if column.is_some_and(|column| column > 0.0) { 1.0 } else { 0.0 };
+                Vec2::new(width, LINE * ((TEXT / width).ceil() + marked))
             }
             None => Vec2::new(TEXT / 2.0, 2.0 * LINE),
         }
@@ -335,33 +342,23 @@ fn the_rows_of_a_content_sized_grid_are_measured_at_the_width_it_shows_at() {
 /// that column too, so the next row starts below it.
 #[trial]
 fn the_narrow_grid_sweep_settles_its_column_groups() {
-    use craft_behavior::ColumnKey;
-    use craft_ui::layout::ambient_width;
-
-    static HALVES: [ColumnWidth; 2] = [ColumnWidth::fill(1.0), ColumnWidth::fill(1.0)];
-    const MARKS: ColumnKey = ColumnKey::new("marks");
+    // The second column's texts take more than the quarter of the width the column shows at, and break there.
+    static QUARTER: [ColumnWidth; 2] = [ColumnWidth::fill(3.0), ColumnWidth::fill(1.0)];
     let seen: Rc<[RefCell<Seen>; 2]> = Rc::new(Default::default());
     let shown = Rc::clone(&seen);
     let mut fixture = Fixture::new(move |ui| {
-        let (wrap, measures) = (RefCell::new(Seen::default()), Measures::default());
-        Panel::new().layout(BodyLayout::grid(&HALVES)).id_salt("grid").show(ui, |ui, _| {
-            Wrap::new(&wrap, &measures).id_salt("wrap").show(ui);
-            Panel::new().id_salt("reader").show(ui, |ui, _| {
-                let marks = ambient_width(ui.ctx(), &MARKS, 0.0).unwrap_or_default();
-                let height = if marks > 0.0 { 4.0 * LINE } else { LINE };
-                Probe::new(&shown[0]).size(Vec2::new(20.0, height)).id_salt("first").show(ui);
-            });
-            Probe::new(&shown[1]).size(Vec2::new(20.0, LINE)).id_salt("second").show(ui);
-            Panel::new().id_salt("reporter").show(ui, |ui, body| {
-                let marks = if body.rect.width() < TEXT { 20.0 } else { 0.0 };
-                let _ = ambient_width(ui.ctx(), &MARKS, marks);
-                ui.allocate_space(Vec2::new(20.0, LINE));
-            });
+        let (wide, measures) = ([0, 1].map(|_| RefCell::new(Seen::default())), Measures::default());
+        Panel::new().layout(BodyLayout::grid(&QUARTER)).id_salt("grid").show(ui, |ui, _| {
+            for (row, marks) in [0.0, 20.0].into_iter().enumerate() {
+                Wrap::new(&wide[row], &measures).id_salt(("wide", row)).show(ui);
+                Wrap { marks: Some(marks), ..Wrap::new(&shown[row], &measures) }.id_salt(("narrow", row)).show(ui);
+            }
         });
     });
     fixture.room(Vec2::new(800.0, 400.0)).settle();
     let [first, second] = seen.each_ref().map(|seen| seen.borrow().rect);
-    assert!(first.height() > 2.0 * LINE, "the first cell reads the wider column: {first:?}");
+    assert!((first.height() - second.height()).abs() < SLACK, "the first cell reads the wider column: {first:?}, {second:?}");
+    assert!(first.height() > 2.0 * LINE + SLACK, "both cells break their text and take the column's line: {first:?}");
     assert!(second.top() >= first.bottom() - SLACK, "the next row starts below the taller cell: {first:?}, {second:?}");
 }
 

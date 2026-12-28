@@ -304,8 +304,8 @@ fn what_runs_past_the_cells_of_a_content_sized_grid_counts_whole() {
     }
 }
 
-/// A fill-width grid over `columns` of two long texts and a word, with a row of words under it, in a popover sized from
-/// it, or straight in a room when it is `given` its width. Returns where the texts of the three cells of the first row
+/// A fill-width grid over `columns` of two long texts and a word, with a row of words under it, in an egui scroll area of
+/// a popover sized from it, or straight in a room when it is `given` its width. Returns where the texts of the three cells of the first row
 /// and of the second are painted, and the popover's rect.
 fn wrapped_rows(columns: &'static [ColumnWidth], given: bool, direction: Direction) -> ([Rect; 3], [Rect; 3], Option<Rect>) {
     const MOST: f32 = 420.0;
@@ -328,7 +328,9 @@ fn wrapped_rows(columns: &'static [ColumnWidth], given: bool, direction: Directi
                     Stack::new().fill().show_at(ui, room, |ui, _| grid(ui));
                 }
                 false => {
-                    Popover::new("Print", Bind::given(true)).at_point(egui::pos2(10.0, 10.0)).show(ui, |ui, _| grid(ui));
+                    Popover::new("Print", Bind::given(true)).at_point(egui::pos2(10.0, 10.0)).show(ui, |ui, _| {
+                        egui::ScrollArea::vertical().id_salt("jobs").max_height(500.0).show(ui, grid);
+                    });
                 }
             },
         );
