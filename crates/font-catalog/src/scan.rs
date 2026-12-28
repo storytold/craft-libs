@@ -345,6 +345,9 @@ impl NameEntry<'_> {
     /// GBK record). A record in any other encoding, or with bytes its encoding doesn't allow,
     /// reads as empty.
     fn text(&self) -> String {
+        if usize::from(self.record.length()) > MAX_NAME_RECORD_BYTES {
+            return String::new();
+        }
         match legacy_encoding(self.record.platform_id(), self.record.encoding_id()) {
             Some(encoding) => {
                 record_bytes(&self.table, &self.record).map(|bytes| decode_legacy(bytes, self.record.platform_id(), encoding)).unwrap_or_default()
@@ -438,6 +441,9 @@ fn decode_legacy(bytes: &[u8], platform: u16, encoding: &'static encoding_rs::En
 const MAX_NAME_RECORDS: usize = 512;
 /// Distinct strings, with their language, kept per name ID.
 const MAX_NAMES: usize = 128;
+/// Bound both a single name and the set copied into each named instance.
+const MAX_NAME_RECORD_BYTES: usize = 1024;
+const MAX_NAME_TEXT_BYTES: usize = 16 * 1024;
 /// Distinct legacy family and style pairs kept per face. The pairs are a product of two name
 /// lists, so they get a budget of their own. Pairs past the cap are dropped in record order, so a
 /// legacy family name that appears only in them gets no alias (intended: bounded work on hostile fonts).
@@ -447,8 +453,11 @@ const MAX_LEGACY_PAIRS: usize = 256;
 /// [`MAX_NAMES`], from the first [`MAX_NAME_RECORDS`] records).
 fn localized(font: &skrifa::FontRef<'_>, id: StringId) -> Vec<(Option<String>, String)> {
     let mut out: Vec<(Option<String>, String)> = Vec::new();
+    let mut left = MAX_NAME_TEXT_BYTES;
     for entry in name_records(font, id).take(MAX_NAME_RECORDS) {
         if !entry.1.is_empty() && !out.contains(&entry) {
+            let Some(next) = left.checked_sub(entry.1.len() + entry.0.as_ref().map_or(0, String::len)) else { break };
+            left = next;
             out.push(entry);
             if out.len() == MAX_NAMES {
                 break;
@@ -462,8 +471,11 @@ fn localized(font: &skrifa::FontRef<'_>, id: StringId) -> Vec<(Option<String>, S
 /// first [`MAX_NAME_RECORDS`] records), so many language tags sharing one text cannot crowd out another.
 fn all_names(font: &skrifa::FontRef<'_>, id: StringId) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
+    let mut left = MAX_NAME_TEXT_BYTES;
     for (_, text) in name_records(font, id).take(MAX_NAME_RECORDS) {
         if !text.is_empty() && !out.contains(&text) {
+            let Some(next) = left.checked_sub(text.len()) else { break };
+            left = next;
             out.push(text);
             if out.len() == MAX_NAMES {
                 break;
@@ -722,6 +734,9 @@ pub(crate) fn file_faces(path: &Path, max_read: u64, source: Source) -> Vec<Face
                 face.info.index = resource;
                 face.info.file_bytes = file_bytes;
                 faces.push(face);
+                if faces.len() == MAX_FILE_FACES {
+                    return faces;
+                }
             }
         }
         return faces;
