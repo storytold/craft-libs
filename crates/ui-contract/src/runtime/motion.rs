@@ -434,9 +434,9 @@ impl Driver<'_> {
         shown
     }
 
-    /// A button face has no shown record. Its group owns the tweens keyed by the face id, so removing
+    /// A face or member has no shown record. Its group owns the tweens keyed by the child id, so removing
     /// the group also drops them. Stable buttons only read their slot, and sizing never changes it.
-    pub(crate) fn button_face(&self, targets: [bool; 4], immediate: bool, open: bool) -> [f32; 4] {
+    pub(crate) fn child_feedback(&self, targets: [bool; 4], immediate: bool, open: bool) -> [f32; 4] {
         let ctx = self.stage.ctx();
         let before = store::peek_copy::<StateTweens>(ctx, self.base);
         let mut tweens = before;

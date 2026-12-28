@@ -512,6 +512,11 @@ impl<'a, C: Component> ErasedPass<'a> for TypedPass<'_, 'a, C> {
     }
 
     #[inline(never)]
+    fn feedback_role(&self) -> Role {
+        self.comp.feedback_role()
+    }
+
+    #[inline(never)]
     fn value_flags(&self) -> Flags {
         steps::value_flags(self.comp, self.cx)
     }
@@ -1027,7 +1032,7 @@ pub(crate) fn paint_face<C: Show>(
     let state = if let Some(stage) = source.button_stage.filter(|_| C::ROLE == Role::BUTTON) {
         let driver = crate::runtime::motion::Driver { stage, base: id, policy: env.motion };
         let targets = [source.result.hovered, source.result.pressed() || flags.contains(Flags::OPEN), on, source.focus.is_some()];
-        let [hover, press, checked, focus] = driver.button_face(targets, part_state.is_disabled() || source.faded, flags.contains(Flags::OPEN));
+        let [hover, press, checked, focus] = driver.child_feedback(targets, part_state.is_disabled() || source.faded, flags.contains(Flags::OPEN));
         StateSet::new(part_state.state, flags, crate::style::StateMix::new(hover, press, checked)).with_focus_mix(focus)
     } else {
         StateSet::new(part_state.state, flags, crate::style::StateMix::new(part_state.t.hover, part_state.t.press, f32::from(u8::from(on))))
@@ -1200,6 +1205,7 @@ pub(crate) fn member_show<C: Show>(
     prep: MemberPrep<C>,
     sensed: crate::primitives::sensing::MemberResult,
     node: &MemberNode,
+    collection: &MemoryStage,
 ) -> MemberShown<C::Output> {
     let ctx = ui.ctx().clone();
     let MemberPrep { mut item, common, step1, style, shown, mixed, decls, sense, tooltip } = prep;
@@ -1254,8 +1260,18 @@ pub(crate) fn member_show<C: Show>(
         shown_before_edits: None,
     };
     let flags = part_state.flags | steps::value_flags(&item, &cx);
-    let on = f32::from(u8::from(flags.intersects(Flags::ON)));
-    let state = StateSet::new(part_state.state, flags, crate::style::StateMix::new(part_state.t.hover, part_state.t.press, on));
+    let on = flags.intersects(Flags::ON);
+    let mix = if env.motion.controls.is_some() && C::ROLE == Role::LIST_ITEM {
+        let immediate = !enabled
+            || item.feedback_role() != Role::LIST_ITEM
+            || env.get::<crate::runtime::env::ListItemMotion>() == crate::runtime::env::ListItemMotion::Immediate;
+        let driver = crate::runtime::motion::Driver { stage: collection, base: id, policy: env.motion };
+        let [hover, press, checked, _] = driver.child_feedback([hovered, result.pressed(), on, false], immediate, false);
+        crate::style::StateMix::new(hover, press, checked)
+    } else {
+        crate::style::StateMix::new(part_state.t.hover, part_state.t.press, f32::from(u8::from(on)))
+    };
+    let state = StateSet::new(part_state.state, flags, mix);
     cx.core.state = state;
     cx.core.stated = true;
     cx.core.ink = steps::surface_ink(StyleView::surface(&*style), &state, env.ink);

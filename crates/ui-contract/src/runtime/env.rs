@@ -945,6 +945,7 @@ impl Scoped {
             }
             key.feed_hash(&(
                 std::mem::discriminant(&self.motion.mode),
+                self.motion.controls,
                 self.canvas_pattern,
                 self.tab_toggles_chrome,
                 self.escape_leaves_fields,

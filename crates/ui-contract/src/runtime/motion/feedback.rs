@@ -7,7 +7,7 @@ use egui::Context;
 
 /// A duration in milliseconds and the two control points of a unit cubic Bézier, in percentages.
 /// The endpoints are (0, 0) and (1, 1). Coordinates outside the unit square are clamped.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Transition {
     millis: u16,
     points: [u8; 4],
@@ -47,7 +47,7 @@ impl Transition {
 }
 
 /// Paint timing for controls and overlays. An absent profile preserves the theme's motion tokens.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct ControlMotion {
     /// Timing for gaining a state.

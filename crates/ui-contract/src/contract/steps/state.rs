@@ -143,8 +143,13 @@ pub(crate) fn state(p: &mut dyn ErasedPass<'_>, style: &dyn StyleView, open: boo
         || matches!(role, Role::MENU_ITEM | Role::MENU_ITEM_CHECK_BOX | Role::MENU_ITEM_RADIO | Role::LIST_BOX_OPTION)
         || role == Role::LIST_ITEM && p.core().env.get::<ListItemMotion>() == ListItemMotion::Immediate;
     let (t, focus) = ease(p, [hovered, pressed || open, flags.intersects(Flags::ON) || on_look, focused], immediate, open);
+    if focused || focus == 0.0 {
+        let part = p.core().active;
+        p.shown_state().focus_paint = (focused && visible, part);
+    }
+    let paint = p.shown_state().focus_paint;
     let core = p.core();
-    core.state = StateSet::new(state, flags, t).with_focus_mix(focus);
+    core.state = StateSet::new(state, flags, t).focus_paint(focus, paint);
     core.ink = surface_ink(style.surface(), &core.state, inherited);
     core.stated = true;
 }

@@ -296,7 +296,9 @@ fn paint_in_region(ctx: &Context, region: cursor::CursorRegion, art: &Art, at: P
 /// or beside what the target keeps clear.
 fn paint_drag(ctx: &Context, env: &Env, painter: &egui::Painter, session: &drag::Ghost) {
     if let Some((drag::Marked { mark, beside }, tokens)) = &session.mark {
-        paint_mark(painter, tokens, *mark);
+        if !session.custom_outline {
+            paint_mark(painter, tokens, *mark);
+        }
         if let DragPreview::Named(name) = &session.preview {
             let record = RefCell::new(PaintRecord::default());
             let flag_mark = env.get::<crate::primitives::FlagMark>();

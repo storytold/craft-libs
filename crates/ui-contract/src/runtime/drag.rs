@@ -1835,6 +1835,8 @@ pub(crate) struct Ghost {
     pub env: Option<Env>,
     /// What the target that would take a drop shows, and the tokens of the target's region.
     pub mark: Option<(Marked, Arc<UiTokens>)>,
+    /// The source paints the outline, while the ghost still needs the target for its preview.
+    pub custom_outline: bool,
     /// A drop here would be taken: the verdict the cursor shows, which the item ghost's mark shows too.
     pub would_take: bool,
 }
@@ -1859,11 +1861,8 @@ pub(crate) fn ghost(ctx: &Context) -> Option<Ghost> {
             )
         })
     })?;
+    let custom_outline = env.as_ref().is_some_and(|env| env.view().get::<CustomDropMark>().0 == Some(payload));
     let mark = mark.and_then(|mark| {
-        if env.as_ref().is_some_and(|env| env.view().get::<CustomDropMark>().0 == Some(payload)) {
-            return None;
-        }
-
         let shown = if mark.viewport == viewport {
             mark.shown
         } else if moves_this {
@@ -1875,5 +1874,5 @@ pub(crate) fn ghost(ctx: &Context) -> Option<Ghost> {
         };
         Some((shown, mark.tokens))
     });
-    Some(Ghost { preview, env, mark, would_take })
+    Some(Ghost { preview, env, mark, custom_outline, would_take })
 }

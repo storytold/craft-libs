@@ -652,6 +652,7 @@ pub(crate) trait ErasedPass<'a> {
     fn apply_values(&mut self) -> steps::ValueEdit;
     fn register_reset(&mut self);
     fn value_flags(&self) -> crate::style::Flags;
+    fn feedback_role(&self) -> Role;
     /// The shown value when it is a `bool`.
     fn shown_bool(&self) -> Option<bool>;
     fn content_env(&self, values: &mut AppValues);
@@ -1590,7 +1591,8 @@ fn state_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &HostStep) {
     // A control shows open while one of its own popups shows, or while a container hung from it is open.
     let open = (facts.overlays && overlay::popup_shown(&h.ctx, h.id)) || crate::contract::overlay::container_open::shows_open(&h.ctx, h.id);
     let expanded = e.expanded() == Some(true);
-    steps::state(e, style, open, expanded, env.ink, facts.role);
+    let feedback_role = e.feedback_role();
+    steps::state(e, style, open, expanded, env.ink, feedback_role);
     if e.core_ref().state.flags.contains(crate::style::Flags::FOCUSED) {
         commands::note_focus(&h.ctx, h.id, &env.commands);
     }

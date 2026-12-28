@@ -610,11 +610,9 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         // A pointer click gives the collection focus too. On animated rows the lead's
         // fixed fill would hide the selection transition. Keep the lead for keyboard
         // focus and leave the actual active descendant and selection unchanged.
-        let animated_items = <C::Item<'_> as crate::contract::Component>::ROLE == Role::LIST_ITEM
-            && base_env.motion.controls.is_some()
+        let animated_items = base_env.motion.controls.is_some()
             && base_env.motion.mode == craft_behavior::MotionMode::Full
             && base_env.get::<ListItemMotion>() == ListItemMotion::Control;
-        let show_lead = focused && (!animated_items || focus.visible);
         let lead = self.lead.key.clone();
         focus::registration::record_lead(&ctx, id, lead.as_ref().is_some_and(|key| self.index_of(key).is_some()));
         let mut lead_child = None;
@@ -738,8 +736,6 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 }
                 let child = if state.lead { rows::child_focus(&ctx, row_group) } else { None };
                 lead_child = lead_child.or(child);
-                // A list that never takes key focus (a popup list: the host forwards its keys) shows its lead always.
-                flags.set(crate::style::Flags::LEAD, state.lead && (show_lead || child.is_some() || !comp.items().focus_on_press));
                 flags.set(crate::style::Flags::DRAGGING, state.dragging);
                 flags.set(crate::style::Flags::DROP_TARGET, state.drop_target);
                 let position = self.row_position(at, columns.len(), tree);
@@ -781,6 +777,10 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 crate::runtime::measure::count_row_build(&ctx, item_id);
                 let item = (self.item)(&key, &mut icx);
                 let mut item = comp.dress(item, &state);
+                let animated = animated_items && crate::contract::Component::feedback_role(&item) == Role::LIST_ITEM;
+                let show_lead = focused && (!animated || focus.visible);
+                // A popup list whose host forwards keys always shows its lead.
+                flags.set(crate::style::Flags::LEAD, state.lead && (show_lead || child.is_some() || !comp.items().focus_on_press));
                 let static_leaf = icx.static_leaf.take();
                 let tip = icx.tip.take();
                 let detail = icx.take_detail(layout.is_auto(at));

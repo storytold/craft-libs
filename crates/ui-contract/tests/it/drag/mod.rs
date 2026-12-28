@@ -178,6 +178,25 @@ fn a_custom_drop_mark_replaces_only_the_matching_payloads_outline() {
     }
 }
 
+#[trial]
+fn custom_drop_outlines_keep_named_and_badge_previews() {
+    for preview in [DragPreview::Named(Label::Static(NAME)), DragPreview::Badge(Label::Static(BADGE))] {
+        let mut root = RootEnv::default();
+        root.values.set(drag::CustomDropMark::for_payload::<Payload>());
+        let mut frames = Frames::new();
+        frames.root(root);
+        let seen = RefCell::new(Seen::default());
+        let mut show = |ui: &mut Ui| {
+            Chip { common: Common::new(), seen: &seen, preview: preview.clone() }.id_salt("chip").show_at(ui, CHIP);
+            Slot { common: Common::new(), seen: &seen, mark: DropMark::region(SLOT) }.id_salt("slot").show_at(ui, SLOT);
+        };
+        drag_chip_to(&mut frames, SLOT.center(), &mut show);
+        let labels = texts(&frames.frame_shapes(&mut show));
+        assert!(!labels.is_empty());
+        assert!(matches!(drag::mark(&frames.ctx), Some(DropMark::Region { .. })));
+    }
+}
+
 /// A drag whose preview names its payload shows nothing away from every target, and its name once, inside the region a
 /// target marks.
 #[trial]

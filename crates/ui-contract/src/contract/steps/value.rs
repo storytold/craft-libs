@@ -22,6 +22,8 @@ pub(crate) struct Shown<V> {
 #[derive(Clone, Default)]
 pub(crate) struct ShownState {
     pub last_state: (bool, bool),
+    /// Keep the keyboard indication and its part while painted focus fades out.
+    pub focus_paint: (bool, Option<craft_behavior::PartRef>),
     /// A pointer click on the control, while the pointer has stayed over it since.
     pub clicked_over: bool,
     /// Whether the component was enabled; `None` before its first pass.
