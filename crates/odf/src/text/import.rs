@@ -1169,6 +1169,7 @@ pub fn import_on(bytes: &[u8], page: &SectionProps) -> Result<Document, String> 
     if let Some(t) = track {
         doc.settings.track_changes = t;
     }
+    super::equation_align::read(&mut doc);
     // The markup kept for paragraphs nothing changed while reading, filed for the writer.
     if doc.kept.get().is_none() {
         doc.kept = craft_wordmodel::kept::Kept::new(Default::default());

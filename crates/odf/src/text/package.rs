@@ -1107,6 +1107,9 @@ pub fn export_template(doc: &Document) -> Result<Vec<u8>, String> {
 }
 
 fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
+    // A display equation is placed by its paragraph's alignment here.
+    let aligned = super::equation_align::aligned(doc);
+    let doc = aligned.as_ref().unwrap_or(doc);
     let flow = model::from_doc_with(
         doc,
         // ODT numbers its headings through the outline levels they carry, so a heading numbered
