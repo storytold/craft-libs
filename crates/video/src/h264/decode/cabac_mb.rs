@@ -4,7 +4,7 @@
 use crate::h264::decode::cabac::Cabac;
 use crate::h264::decode::error::{Result, ensure, invalid};
 use crate::h264::decode::mbtypes::{MbTypeInfo, Part, SubMbInfo, b_mb_type, b_sub_mb_type, intra_mb_type, p_mb_type, p_sub_mb_type};
-use crate::h264::decode::picture::MbKind;
+use crate::h264::decode::picture::{MbKind, MbState};
 use crate::h264::decode::pixel::Pixel;
 use crate::h264::decode::slice::SliceType;
 use crate::h264::decode::slicedec::{MbCur, SliceDecoder};
@@ -38,12 +38,90 @@ const CHROMA_DC_CTX: [u8; 4] = [0, 1, 2, 2];
 /// The same for 4:2:2 chroma DC (NumC8x8 = 2), 9-24.
 const CHROMA_DC_CTX_422: [u8; 8] = [0, 0, 1, 1, 2, 2, 2, 2];
 
-/// Table 9-40 ctxIdxBlockCatOffset for ctxBlockCat 0..=5: (coded_block_flag, significant/last, abs level).
-const CAT_OFFSET: [(usize, usize, usize); 6] = [(0, 0, 0), (4, 15, 10), (8, 29, 20), (12, 44, 30), (16, 47, 39), (0, 0, 0)];
+/// The ctxIdx bases of one ctxBlockCat (Tables 9-34 and 9-40, frame macroblocks) and its
+/// maxNumCoeff.
+struct CatCtx {
+    coded_block_flag: usize,
+    significant: usize,
+    last: usize,
+    abs_level: usize,
+    max_num: usize,
+}
 
-/// [`SliceDecoder::residual_block_cabac`]'s `CAT` for 4:2:2 chroma DC: ctxBlockCat 3 with
+/// By ctxBlockCat: 0..=4 luma and chroma of 4:2:0 / 4:2:2, 5 luma 8x8, 6..=9 Cb and 10..=13 Cr of
+/// 4:4:4, and [`CAT_CHROMA_DC_422`].
+#[rustfmt::skip]
+const CAT_CTX: [CatCtx; 15] = [
+    CatCtx { coded_block_flag: 85, significant: 105, last: 166, abs_level: 227, max_num: 16 },
+    CatCtx { coded_block_flag: 89, significant: 120, last: 181, abs_level: 237, max_num: 15 },
+    CatCtx { coded_block_flag: 93, significant: 134, last: 195, abs_level: 247, max_num: 16 },
+    CatCtx { coded_block_flag: 97, significant: 149, last: 210, abs_level: 257, max_num: 4 },
+    CatCtx { coded_block_flag: 101, significant: 152, last: 213, abs_level: 266, max_num: 15 },
+    CatCtx { coded_block_flag: 1012, significant: 402, last: 417, abs_level: 426, max_num: 64 },
+    CatCtx { coded_block_flag: 460, significant: 484, last: 572, abs_level: 952, max_num: 16 },
+    CatCtx { coded_block_flag: 464, significant: 499, last: 587, abs_level: 962, max_num: 15 },
+    CatCtx { coded_block_flag: 468, significant: 513, last: 601, abs_level: 972, max_num: 16 },
+    CatCtx { coded_block_flag: 1016, significant: 660, last: 690, abs_level: 708, max_num: 64 },
+    CatCtx { coded_block_flag: 472, significant: 528, last: 616, abs_level: 982, max_num: 16 },
+    CatCtx { coded_block_flag: 476, significant: 543, last: 631, abs_level: 992, max_num: 15 },
+    CatCtx { coded_block_flag: 480, significant: 557, last: 645, abs_level: 1002, max_num: 16 },
+    CatCtx { coded_block_flag: 1020, significant: 718, last: 748, abs_level: 766, max_num: 64 },
+    CatCtx { coded_block_flag: 97, significant: 149, last: 210, abs_level: 257, max_num: 8 },
+];
+
+/// A ctxBlockCat (an index into [`CAT_CTX`]) as a type.
+trait BlockCat {
+    const CAT: usize;
+}
+
+struct Cat<const N: usize>;
+
+impl<const N: usize> BlockCat for Cat<N> {
+    const CAT: usize = N;
+}
+
+/// A component coded with residual_luma() (7.3.5.3), and the ctxBlockCat of its Intra16x16 DC,
+/// Intra16x16 AC, 4x4 and 8x8 blocks.
+trait Component {
+    /// 0 Y, 1 Cb, 2 Cr.
+    const COMP: usize;
+    type Dc: BlockCat;
+    type Ac: BlockCat;
+    type Block4: BlockCat;
+    type Block8: BlockCat;
+}
+
+struct Luma;
+struct Cb;
+struct Cr;
+
+impl Component for Luma {
+    const COMP: usize = 0;
+    type Dc = Cat<0>;
+    type Ac = Cat<1>;
+    type Block4 = Cat<2>;
+    type Block8 = Cat<5>;
+}
+
+impl Component for Cb {
+    const COMP: usize = 1;
+    type Dc = Cat<6>;
+    type Ac = Cat<7>;
+    type Block4 = Cat<8>;
+    type Block8 = Cat<9>;
+}
+
+impl Component for Cr {
+    const COMP: usize = 2;
+    type Dc = Cat<10>;
+    type Ac = Cat<11>;
+    type Block4 = Cat<12>;
+    type Block8 = Cat<13>;
+}
+
+/// [`SliceDecoder::residual_block_cabac`]'s category for 4:2:2 chroma DC: ctxBlockCat 3 with
 /// 4 * NumC8x8 = 8 coefficients.
-const CAT_CHROMA_DC_422: usize = 6;
+const CAT_CHROMA_DC_422: usize = 14;
 
 impl<T: Pixel> SliceDecoder<'_, T> {
     /// Decode slice_data() with CABAC. `rbsp` is the whole slice RBSP.
@@ -302,6 +380,10 @@ impl<T: Pixel> SliceDecoder<'_, T> {
             let bin = c.decode_decision(73 + ca + 2 * cb);
             luma |= (bin as u8) << b8;
         }
+        if self.fmt.is_444() {
+            // no chroma part (9.3.2.6: ChromaArrayType 0 or 3)
+            return luma;
+        }
         let cond = |n: Option<usize>, bin: usize| -> usize {
             let Some(m) = n else { return 0 };
             let st = &self.pic.mbs[m];
@@ -353,16 +435,30 @@ impl<T: Pixel> SliceDecoder<'_, T> {
         Ok(if k % 2 == 1 { v } else { -v })
     }
 
-    /// coded_block_flag ctxIdxInc condition for a neighbouring luma 4x4 block (cat 0..2) or chroma.
-    fn cbf_luma_cond(&self, bx: i32, by: i32, intra_cur: bool) -> usize {
+    /// The 4x4 block holding the neighbour (bx, by) of a block of the current macroblock: its
+    /// macroblock and raster index, `None` if that macroblock is unavailable. A negative `bx`
+    /// (`by`) takes column (row) `edge` of the macroblock to the left (above).
+    fn cbf_neighbour(&self, bx: i32, by: i32, edge: usize) -> Option<(&MbState, usize)> {
         if bx >= 0 && by >= 0 {
-            return (self.mb().nnz[(by * 4 + bx) as usize] != 0) as usize;
+            return Some((self.mb(), (by * 4 + bx) as usize));
         }
         let n = if bx < 0 { self.nb[0] } else { self.nb[1] };
-        let Some(m) = n else { return intra_cur as usize };
-        let st = &self.pic.mbs[m];
-        let (x, y) = if bx < 0 { (3, by as usize) } else { (bx as usize, 3) };
-        (st.nnz[y * 4 + x] != 0) as usize
+        let (x, y) = if bx < 0 { (edge, by as usize) } else { (bx as usize, edge) };
+        Some((&self.pic.mbs[n?], y * 4 + x))
+    }
+
+    /// coded_block_flag ctxIdxInc condition for the 4x4 block left of or above (bx, by) of luma,
+    /// or of Cb / Cr in 4:4:4 (9.3.3.1.1.9).
+    fn cbf_4x4_cond(&self, comp: usize, bx: i32, by: i32, intra_cur: bool) -> usize {
+        self.cbf_neighbour(bx, by, 3).map_or(intra_cur as usize, |(st, r)| (st.nnz(comp)[r] != 0) as usize)
+    }
+
+    /// The same for an 8x8 block in 4:4:4 (cat 5, 9, 13): a neighbouring macroblock without the
+    /// 8x8 transform counts as not coded, whatever its 4x4 blocks hold. (The current macroblock
+    /// has the 8x8 transform and is not I_PCM here.)
+    fn cbf_8x8_cond(&self, comp: usize, bx: i32, by: i32, intra_cur: bool) -> usize {
+        let Some((st, r)) = self.cbf_neighbour(bx, by, 2) else { return intra_cur as usize };
+        (st.kind == MbKind::IPcm || (st.transform_8x8 && st.nnz(comp)[r] != 0)) as usize
     }
 
     fn cbf_dc_cond(&self, n: Option<usize>, bit: u8, intra_cur: bool) -> usize {
@@ -386,22 +482,21 @@ impl<T: Pixel> SliceDecoder<'_, T> {
         (st.nnz_c[comp][y * 2 + x] != 0) as usize
     }
 
-    /// residual_block_cabac for ctxBlockCat `CAT` (0..=5, or [`CAT_CHROMA_DC_422`]). Each non-zero
+    /// residual_block_cabac for ctxBlockCat `B::CAT` (0..=13, or [`CAT_CHROMA_DC_422`]). Each non-zero
     /// coefficient is passed to `put` as (index in the coefficient list, level); the others are
-    /// zero. `cbf_inc` is the coded_block_flag ctxIdxInc (ignored for cat 5). Returns the number of
-    /// non-zero coefficients.
-    fn residual_block_cabac<const CAT: usize>(c: &mut Cabac, cbf_inc: usize, mut put: impl FnMut(usize, i32)) -> u8 {
-        let cat = if CAT == CAT_CHROMA_DC_422 { 3 } else { CAT };
-        if cat != 5 && c.decode_decision(85 + CAT_OFFSET[cat].0 + cbf_inc) == 0 {
+    /// zero. `cbf_inc` is the coded_block_flag ctxIdxInc, or `None` when the flag is not coded
+    /// (8x8 blocks outside 4:4:4). Returns the number of non-zero coefficients.
+    fn residual_block_cabac<B: BlockCat>(c: &mut Cabac, cbf_inc: Option<usize>, mut put: impl FnMut(usize, i32)) -> u8 {
+        let CatCtx { coded_block_flag: cbf_base, significant: sig_base, last: last_base, abs_level: abs_base, max_num } = CAT_CTX[B::CAT];
+        if let Some(inc) = cbf_inc
+            && c.decode_decision(cbf_base + inc) == 0
+        {
             return 0;
         }
-        let max_num = [16, 15, 16, 4, 15, 64, 8][CAT];
-        let (sig_base, last_base, abs_base) =
-            if cat == 5 { (402, 417, 426) } else { (105 + CAT_OFFSET[cat].1, 166 + CAT_OFFSET[cat].1, 227 + CAT_OFFSET[cat].2) };
-        let (sig_tab, last_tab): (&[u8], &[u8]) = match CAT {
+        let (sig_tab, last_tab): (&[u8], &[u8]) = match B::CAT {
             3 => (&CHROMA_DC_CTX, &CHROMA_DC_CTX),
             CAT_CHROMA_DC_422 => (&CHROMA_DC_CTX_422, &CHROMA_DC_CTX_422),
-            5 => (&SIG8_FRAME, &LAST8),
+            5 | 9 | 13 => (&SIG8_FRAME, &LAST8),
             _ => (&IDENT_CTX, &IDENT_CTX),
         };
         // significance map: positions of the significant coefficients in scan order
@@ -425,7 +520,7 @@ impl<T: Pixel> SliceDecoder<'_, T> {
         }
         let mut eq1 = 0usize;
         let mut gt1 = 0usize;
-        let gt1_cap = if cat == 3 { 3 } else { 4 };
+        let gt1_cap = if B::CAT == 3 || B::CAT == CAT_CHROMA_DC_422 { 3 } else { 4 };
         for &p in pos[..n].iter().rev() {
             let inc0 = if gt1 != 0 { 0 } else { (1 + eq1).min(4) };
             let mut abs = 1i32;
@@ -461,16 +556,18 @@ impl<T: Pixel> SliceDecoder<'_, T> {
         n as u8
     }
 
-    fn residual_cabac(&mut self, c: &mut Cabac, cbp: u8) -> Result<()> {
+    /// residual_luma() (7.3.5.3) of component `C`: luma, then Cb and Cr in 4:4:4.
+    fn residual_luma_cabac<C: Component>(&mut self, c: &mut Cabac, cbp: u8) {
         let kind = self.mb().kind;
         let intra = kind.is_intra();
         let t8 = self.mb().transform_8x8;
         if kind == MbKind::I16x16 {
-            let inc = self.cbf_dc_cond(self.nb[0], 0, intra) + 2 * self.cbf_dc_cond(self.nb[1], 0, intra);
+            let bit = C::COMP as u8;
+            let inc = self.cbf_dc_cond(self.nb[0], bit, intra) + 2 * self.cbf_dc_cond(self.nb[1], bit, intra);
             let mut lv = [0i32; 16];
-            if Self::residual_block_cabac::<0>(c, inc, |k, v| lv[k] = v) > 0 {
-                self.mb_mut().cbf_dc |= 1;
-                self.put_luma_dc(&lv);
+            if Self::residual_block_cabac::<C::Dc>(c, Some(inc), |k, v| lv[k] = v) > 0 {
+                self.mb_mut().cbf_dc |= 1 << bit;
+                self.put_i16x16_dc(C::COMP, &lv);
             }
         }
         for b8 in 0..4 {
@@ -479,44 +576,61 @@ impl<T: Pixel> SliceDecoder<'_, T> {
                 continue;
             }
             if t8 {
-                let (blk, ls, dq) = self.luma8_dst(b8);
+                let inc = self.fmt.is_444().then(|| {
+                    let (x, y) = (bx8 as i32, by8 as i32);
+                    self.cbf_8x8_cond(C::COMP, x - 1, y, intra) + 2 * self.cbf_8x8_cond(C::COMP, x, y - 1, intra)
+                });
+                let (blk, ls, dq) = self.block8_dst(C::COMP, b8);
                 let mut ac = false;
-                Self::residual_block_cabac::<5>(c, 0, |k, v| {
+                let n = Self::residual_block_cabac::<C::Block8>(c, inc, |k, v| {
                     let p = ZIGZAG8[k] as usize;
                     ac |= p != 0;
                     blk[p] = dq.apply(v, ls[p]);
                 });
-                self.mark_luma8(b8, ac);
-                let st = self.mb_mut();
+                if n == 0 {
+                    continue;
+                }
+                self.mark_block8(C::COMP, b8, ac);
+                let nnz = self.mb_mut().nnz_mut(C::COMP);
                 for r in [by8 * 4 + bx8, by8 * 4 + bx8 + 1, (by8 + 1) * 4 + bx8, (by8 + 1) * 4 + bx8 + 1] {
-                    st.nnz[r] = 1;
+                    nnz[r] = 1;
                 }
             } else {
                 for i4 in 0..4 {
                     let (bx, by) = (bx8 + (i4 & 1), by8 + (i4 >> 1));
                     let raster = by * 4 + bx;
-                    let inc = self.cbf_luma_cond(bx as i32 - 1, by as i32, intra) + 2 * self.cbf_luma_cond(bx as i32, by as i32 - 1, intra);
-                    let (blk, ls, dq) = self.luma4_dst(raster);
+                    let inc =
+                        self.cbf_4x4_cond(C::COMP, bx as i32 - 1, by as i32, intra) + 2 * self.cbf_4x4_cond(C::COMP, bx as i32, by as i32 - 1, intra);
+                    let (blk, ls, dq) = self.block4_dst(C::COMP, raster);
                     let mut ac = false;
                     let n = if kind == MbKind::I16x16 {
-                        Self::residual_block_cabac::<1>(c, inc, |k, v| {
+                        Self::residual_block_cabac::<C::Ac>(c, Some(inc), |k, v| {
                             let p = ZIGZAG4[k + 1] as usize;
                             ac = true;
                             blk[p] = dq.apply(v, ls[p]);
                         })
                     } else {
-                        Self::residual_block_cabac::<2>(c, inc, |k, v| {
+                        Self::residual_block_cabac::<C::Block4>(c, Some(inc), |k, v| {
                             let p = ZIGZAG4[k] as usize;
                             ac |= p != 0;
                             blk[p] = dq.apply(v, ls[p]);
                         })
                     };
-                    self.mb_mut().nnz[raster] = n;
+                    self.mb_mut().nnz_mut(C::COMP)[raster] = n;
                     if n > 0 {
-                        self.mark_luma4(raster, ac);
+                        self.mark_block4(C::COMP, raster, ac);
                     }
                 }
             }
+        }
+    }
+
+    fn residual_cabac(&mut self, c: &mut Cabac, cbp: u8) -> Result<()> {
+        let intra = self.mb().kind.is_intra();
+        self.residual_luma_cabac::<Luma>(c, cbp);
+        if self.fmt.is_444() {
+            self.residual_luma_cabac::<Cb>(c, cbp);
+            self.residual_luma_cabac::<Cr>(c, cbp);
         }
         let cbp_c = cbp >> 4;
         if cbp_c != 0 {
@@ -524,10 +638,10 @@ impl<T: Pixel> SliceDecoder<'_, T> {
                 let bit = 1 + comp as u8;
                 let inc = self.cbf_dc_cond(self.nb[0], bit, intra) + 2 * self.cbf_dc_cond(self.nb[1], bit, intra);
                 let mut lv = [0i32; 8];
-                let n = if self.fmt.c422 {
-                    Self::residual_block_cabac::<CAT_CHROMA_DC_422>(c, inc, |k, v| lv[k] = v)
+                let n = if self.fmt.is_422() {
+                    Self::residual_block_cabac::<Cat<CAT_CHROMA_DC_422>>(c, Some(inc), |k, v| lv[k] = v)
                 } else {
-                    Self::residual_block_cabac::<3>(c, inc, |k, v| lv[k] = v)
+                    Self::residual_block_cabac::<Cat<3>>(c, Some(inc), |k, v| lv[k] = v)
                 };
                 if n > 0 {
                     self.mb_mut().cbf_dc |= 1 << bit;
@@ -536,13 +650,13 @@ impl<T: Pixel> SliceDecoder<'_, T> {
             }
         }
         if cbp_c == 2 {
-            let blocks = if self.fmt.c422 { 8 } else { 4 };
+            let blocks = if self.fmt.is_422() { 8 } else { 4 };
             for comp in 0..2 {
                 for b in 0..blocks {
                     let (bx, by) = ((b & 1) as i32, (b >> 1) as i32);
                     let inc = self.cbf_chroma_ac_cond(comp, bx - 1, by, intra) + 2 * self.cbf_chroma_ac_cond(comp, bx, by - 1, intra);
                     let (blk, ls, dq) = self.chroma_ac_dst(comp, b);
-                    let n = Self::residual_block_cabac::<4>(c, inc, |k, v| {
+                    let n = Self::residual_block_cabac::<Cat<4>>(c, Some(inc), |k, v| {
                         let p = ZIGZAG4[k + 1] as usize;
                         blk[p] = dq.apply(v, ls[p]);
                     });
@@ -596,13 +710,9 @@ impl<T: Pixel> SliceDecoder<'_, T> {
                     };
                 }
                 self.derive_intra_modes(info.kind == MbKind::I8x8);
-                let m = self.decode_chroma_mode(c);
-                self.mb_mut().intra_chroma_mode = m;
+                self.read_chroma_mode_cabac(c);
             }
-            MbKind::I16x16 => {
-                let m = self.decode_chroma_mode(c);
-                self.mb_mut().intra_chroma_mode = m;
-            }
+            MbKind::I16x16 => self.read_chroma_mode_cabac(c),
             MbKind::BDirect16x16 => {
                 self.mb_mut().direct8x8 = 0xf;
             }
@@ -670,7 +780,7 @@ impl<T: Pixel> SliceDecoder<'_, T> {
                 }
             }
         }
-        let cbp = if info.kind == MbKind::I16x16 { info.i16_cbp } else { self.decode_cbp(c) };
+        let cbp = if info.kind == MbKind::I16x16 { self.check_i16_cbp(info.i16_cbp)? } else { self.decode_cbp(c) };
         self.cur.cbp = cbp;
         self.mb_mut().cbp = cbp;
         if !intra && cbp & 15 != 0 && self.pps.transform_8x8_mode && self.no_sub_8x8_lt() {
@@ -703,6 +813,14 @@ impl<T: Pixel> SliceDecoder<'_, T> {
         let cond = |n: Option<usize>| n.map(|m| self.pic.mbs[m].transform_8x8).unwrap_or(false) as usize;
         let inc = cond(self.nb[0]) + cond(self.nb[1]);
         c.decode_decision(399 + inc) == 1
+    }
+
+    /// intra_chroma_pred_mode, absent in 4:4:4 (7.3.5.1).
+    fn read_chroma_mode_cabac(&mut self, c: &mut Cabac) {
+        if !self.fmt.is_444() {
+            let m = self.decode_chroma_mode(c);
+            self.mb_mut().intra_chroma_mode = m;
+        }
     }
 
     fn decode_chroma_mode(&mut self, c: &mut Cabac) -> u8 {

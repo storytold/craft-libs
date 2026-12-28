@@ -18,7 +18,7 @@ pub struct Fixture {
     pub filter: &'static str,
     /// 10 (yuv420p10le) or 8.
     pub bit_depth: u32,
-    /// 4:2:0 or 4:2:2.
+    /// 4:2:0, 4:2:2 or 4:4:4.
     pub chroma: ChromaFormat,
     /// Encoder arguments (libx265 unless `-c:v` is given).
     pub args: &'static [&'static str],
@@ -32,6 +32,9 @@ macro_rules! fx {
     };
     ($name:expr, $src:expr, $w:expr, $h:expr, $n:expr, $filter:expr, $bd:expr, 422, [$($a:expr),* $(,)?]) => {
         Fixture { name: $name, source: $src, width: $w, height: $h, frames: $n, filter: $filter, bit_depth: $bd, chroma: ChromaFormat::C422, args: &[$($a),*] }
+    };
+    ($name:expr, $src:expr, $w:expr, $h:expr, $n:expr, $filter:expr, $bd:expr, 444, [$($a:expr),* $(,)?]) => {
+        Fixture { name: $name, source: $src, width: $w, height: $h, frames: $n, filter: $filter, bit_depth: $bd, chroma: ChromaFormat::C444, args: &[$($a),*] }
     };
 }
 
@@ -111,6 +114,54 @@ pub const FIXTURES: &[Fixture] = &[
     fx!("slices4_422_10", "testsrc2", 352, 288, 8, NOISE, 10, 422, ["-x265-params", "slices=4:log-level=error"]),
     fx!("odd_1918x1078_422_10", "testsrc2", 1918, 1078, 3, NOISE, 10, 422, ["-preset", "veryfast", "-x265-params", "log-level=error"]),
     fx!("uhd_4k_422_10", "testsrc2", 3840, 2160, 2, "", 10, 422, ["-preset", "ultrafast", "-x265-params", "log-level=error"]),
+    // 4:4:4 (RExt profile without range-extension tools: libx265 with yuv444p / yuv444p10le).
+    // `nvenc_like_444` has the tools of hardware screen recordings: transform skip, AMP, chroma
+    // QP offsets, no WPP, no TMVP.
+    fx!("intra_444", "testsrc2", 352, 288, 3, NOISE, 8, 444, ["-x265-params", "keyint=1:log-level=error"]),
+    fx!("intra_444_10", "testsrc2", 352, 288, 3, NOISE, 10, 444, ["-x265-params", "keyint=1:log-level=error"]),
+    fx!("intra_444_nosao_nodbk", "testsrc2", 352, 288, 2, NOISE, 8, 444, ["-x265-params", "keyint=1:no-sao=1:no-deblock=1:log-level=error"]),
+    fx!("intra_444_smooth", "testsrc2", 352, 288, 4, "gblur=sigma=6,noise=alls=2:allf=t+u", 8, 444, ["-x265-params", "log-level=error"]),
+    fx!("medium_444", "testsrc2", 352, 288, 20, NOISE, 8, 444, ["-preset", "medium", "-x265-params", "log-level=error"]),
+    fx!("medium_444_10", "testsrc2", 352, 288, 20, NOISE, 10, 444, ["-preset", "medium", "-x265-params", "log-level=error"]),
+    fx!("slow_444", "mandelbrot", 352, 288, 12, NOISE, 8, 444, ["-preset", "slow", "-x265-params", "log-level=error"]),
+    fx!("p_only_444", "testsrc2", 352, 288, 20, NOISE, 8, 444, ["-x265-params", "bframes=0:log-level=error"]),
+    fx!("bframes_444", "testsrc2", 352, 288, 30, NOISE, 8, 444, ["-x265-params", "bframes=8:b-pyramid=1:ref=4:log-level=error"]),
+    fx!("no_wpp_444", "testsrc2", 352, 288, 12, NOISE, 8, 444, ["-x265-params", "no-wpp=1:log-level=error"]),
+    fx!(
+        "nvenc_like_444",
+        "testsrc2",
+        352,
+        288,
+        20,
+        NOISE,
+        8,
+        444,
+        ["-x265-params", "tskip=1:amp=1:rect=1:cbqpoffs=6:crqpoffs=6:no-wpp=1:no-temporal-mvp=1:log-level=error"]
+    ),
+    fx!("rect_amp_444", "mandelbrot", 352, 288, 12, NOISE, 10, 444, ["-x265-params", "rect=1:amp=1:log-level=error"]),
+    fx!("tskip_444", "testsrc2", 352, 288, 12, NOISE, 8, 444, ["-x265-params", "tskip=1:log-level=error"]),
+    fx!(
+        "ctu32_tu4_444",
+        "testsrc2",
+        352,
+        288,
+        12,
+        NOISE,
+        8,
+        444,
+        ["-x265-params", "ctu=32:tu-intra-depth=4:tu-inter-depth=4:max-tu-size=16:log-level=error"]
+    ),
+    fx!("ctu64_tu4_444_10", "mandelbrot", 352, 288, 8, NOISE, 10, 444, ["-x265-params", "tu-intra-depth=4:tu-inter-depth=4:log-level=error"]),
+    fx!("ctu16_444", "testsrc2", 352, 288, 8, NOISE, 8, 444, ["-x265-params", "ctu=16:log-level=error"]),
+    fx!("scaling_list_444", "testsrc2", 352, 288, 8, NOISE, 8, 444, ["-x265-params", "scaling-list=default:log-level=error"]),
+    fx!("constrained_intra_444", "testsrc2", 352, 288, 8, NOISE, 8, 444, ["-x265-params", "constrained-intra=1:log-level=error"]),
+    fx!("slices4_444", "testsrc2", 352, 288, 8, NOISE, 8, 444, ["-x265-params", "slices=4:log-level=error"]),
+    fx!("weightp_444", "testsrc2", 352, 288, 20, "fade=in:0:18", 8, 444, ["-x265-params", "weightp=1:weightb=1:log-level=error"]),
+    fx!("crf0_444", "mandelbrot", 176, 144, 4, NOISE, 8, 444, ["-crf", "0", "-x265-params", "log-level=error"]),
+    fx!("crf51_444", "testsrc2", 352, 288, 8, NOISE, 8, 444, ["-crf", "51", "-x265-params", "log-level=error"]),
+    fx!("lossless_444", "testsrc2", 176, 144, 4, NOISE, 8, 444, ["-x265-params", "lossless=1:log-level=error"]),
+    fx!("odd_1917x1077_444", "testsrc2", 1917, 1077, 3, NOISE, 8, 444, ["-preset", "veryfast", "-x265-params", "log-level=error"]),
+    fx!("uhd_4k_444_10", "testsrc2", 3840, 2160, 2, "", 10, 444, ["-preset", "ultrafast", "-x265-params", "log-level=error"]),
     // performance reference streams (tests/it/perf.rs)
     fx!("bench_1080p", "testsrc2", 1920, 1080, 60, "noise=alls=3:allf=t", 8, ["-preset", "medium", "-crf", "24", "-x265-params", "log-level=error"]),
     fx!("bench_4k", "testsrc2", 3840, 2160, 20, "noise=alls=3:allf=t", 10, ["-preset", "fast", "-crf", "26", "-x265-params", "log-level=error"]),
@@ -152,6 +203,9 @@ pub fn pix_fmt(bd: u32, chroma: ChromaFormat) -> &'static str {
         (ChromaFormat::C420, true) => "yuv420p10le",
         (ChromaFormat::C422, false) => "yuv422p",
         (ChromaFormat::C422, true) => "yuv422p10le",
+        (ChromaFormat::C444, false) => "yuv444p",
+        (ChromaFormat::C444, true) => "yuv444p10le",
+        other => panic!("no ffmpeg pixel format for {other:?}"),
     }
 }
 
@@ -313,8 +367,8 @@ pub fn decode_file_with_decoder(path: &Path, mut dec: Decoder) -> Result<(Vec<Pi
     Ok((out, dec.stats()))
 }
 
-/// Compare decoded pictures with a raw planar reference (yuv420p / yuv420p10le / yuv422p /
-/// yuv422p10le); returns a diagnostic on the first mismatch (frame, plane, sample position, CTB
+/// Compare decoded pictures with a raw planar reference (yuv420p / yuv422p / yuv444p and their
+/// 10-bit forms); returns a diagnostic on the first mismatch (frame, plane, sample position, CTB
 /// (64x64) and 8x8 block).
 pub fn compare(pics: &[Picture], reference: &[u8], w: usize, h: usize, bd: u32, chroma: ChromaFormat) -> Result<(), String> {
     let bps = if bd > 8 { 2 } else { 1 };

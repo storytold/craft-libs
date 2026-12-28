@@ -597,7 +597,8 @@ pub struct SliceDecoder<'a, S> {
     // current CU
     pub cu_transquant_bypass: bool,
     pub cu_intra: bool,
-    pub intra_chroma_mode: u32,
+    /// IntraPredModeC of each quadrant of the CU (four different ones only for NxN in 4:4:4).
+    pub intra_chroma_modes: [u32; 4],
     pub max_trafo_depth: u32,
     pub intra_split: bool,
     pub cu_part: PartMode,
@@ -736,7 +737,7 @@ impl<'a, S: Sample> SliceDecoder<'a, S> {
             qp_cr: 0,
             cu_transquant_bypass: false,
             cu_intra: false,
-            intra_chroma_mode: 0,
+            intra_chroma_modes: [0; 4],
             max_trafo_depth: 0,
             intra_split: false,
             cu_part: PartMode::P2Nx2N,

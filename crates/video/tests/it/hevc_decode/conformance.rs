@@ -82,6 +82,31 @@ fixture_tests!(
     slices4_422_10,
     odd_1918x1078_422_10,
     uhd_4k_422_10,
+    intra_444,
+    intra_444_10,
+    intra_444_nosao_nodbk,
+    intra_444_smooth,
+    medium_444,
+    medium_444_10,
+    slow_444,
+    p_only_444,
+    bframes_444,
+    no_wpp_444,
+    nvenc_like_444,
+    rect_amp_444,
+    tskip_444,
+    ctu32_tu4_444,
+    ctu64_tu4_444_10,
+    ctu16_444,
+    scaling_list_444,
+    constrained_intra_444,
+    slices4_444,
+    weightp_444,
+    crf0_444,
+    crf51_444,
+    lossless_444,
+    odd_1917x1077_444,
+    uhd_4k_444_10,
 );
 
 /// Draft mode: sub-layer non-reference pictures skip deblocking and SAO and are flagged; every
@@ -89,7 +114,7 @@ fixture_tests!(
 #[test]
 fn draft_mode_changes_only_flagged_non_reference_pictures() {
     let mut checked = 0;
-    for name in ["bframes", "medium", "slow", "weightp_main10", "bframes_422_10"] {
+    for name in ["bframes", "medium", "slow", "weightp_main10", "bframes_422_10", "bframes_444"] {
         let f = common::fixture(name);
         let Some((hevc, yuv)) = common::ensure(f) else {
             eprintln!("skipped {name}");
@@ -178,6 +203,10 @@ fn intra_picture_parallel_matches_single_thread() {
         ("medium_422_10", true),
         ("slices4_422_10", true),
         ("bframes_422_10", true),
+        ("medium_444_10", true),
+        ("slices4_444", true),
+        ("bframes_444", true),
+        ("nvenc_like_444", false),
     ] {
         let f = common::fixture(name);
         let Some((hevc, _)) = common::ensure(f) else {

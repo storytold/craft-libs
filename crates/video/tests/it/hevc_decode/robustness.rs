@@ -78,7 +78,7 @@ fn xorshift(seed: &mut u64) -> u64 {
 /// Damaged streams must never panic or hang; errors are fine.
 #[test]
 fn corrupted_streams_do_not_panic() {
-    for name in ["medium", "bframes", "intra_main10", "rect_amp", "weightp", "no_wpp", "slices4"] {
+    for name in ["medium", "bframes", "intra_main10", "rect_amp", "weightp", "no_wpp", "slices4", "intra_444", "nvenc_like_444", "slices4_444"] {
         let f = common::fixture(name);
         let Some((hevc, _)) = common::ensure(f) else { return };
         let data = std::fs::read(hevc).unwrap();
@@ -109,7 +109,7 @@ fn corrupted_streams_do_not_panic() {
 /// or hang, also when pictures are split over threads by their entry points.
 #[test]
 fn corrupted_slice_headers_do_not_panic() {
-    for name in ["medium", "slices4", "no_wpp"] {
+    for name in ["medium", "slices4", "no_wpp", "bframes_444", "slices4_444"] {
         let f = common::fixture(name);
         let Some((hevc, _)) = common::ensure(f) else { return };
         let data = std::fs::read(hevc).unwrap();

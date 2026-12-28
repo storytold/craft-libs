@@ -1,7 +1,8 @@
 //! Clean-room pure-Rust H.265 / HEVC decoder, implemented from ITU-T Rec. H.265 (ISO/IEC 23008-2).
 //!
-//! Supported: Main, Main 10 and Main 4:2:2 10 profiles (4:2:0 and 4:2:2, 8/10-bit; up to 12-bit
-//! without range-extension tools), all coding tools of those profiles: CABAC, coding / transform quadtrees, AMP, PCM,
+//! Supported: Main, Main 10, Main 4:2:2 10 and the 4:4:4 range-extension profiles (4:2:0, 4:2:2
+//! and 4:4:4; up to 12-bit), all without the range-extension coding tools: monochrome and separate
+//! colour planes are refused. All coding tools of Main: CABAC, coding / transform quadtrees, AMP, PCM,
 //! transform skip, scaling lists, sign data hiding, 35 intra modes with strong intra smoothing,
 //! merge / AMVP / TMVP, weighted prediction, deblocking, SAO, tiles, wavefront parallel processing,
 //! dependent slice segments, short- and long-term reference picture sets. With the `threads`
@@ -58,14 +59,17 @@ pub struct ColorInfo {
     pub matrix: u8,
 }
 
-/// Chroma sampling of a decoded picture (`chroma_format_idc`; 4:4:4 and monochrome are not
-/// decoded).
+/// Chroma sampling of a decoded picture (`chroma_format_idc`; monochrome and separate colour
+/// planes are not decoded).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ChromaFormat {
     /// 4:2:0: chroma planes are half the luma width and height.
     C420,
     /// 4:2:2: chroma planes are half the luma width and the full luma height.
     C422,
+    /// 4:4:4: chroma planes have the luma width and height.
+    C444,
 }
 
 impl ChromaFormat {
@@ -74,6 +78,7 @@ impl ChromaFormat {
         match idc {
             1 => Some(ChromaFormat::C420),
             2 => Some(ChromaFormat::C422),
+            3 => Some(ChromaFormat::C444),
             _ => None,
         }
     }
@@ -83,7 +88,12 @@ impl ChromaFormat {
         match self {
             ChromaFormat::C420 => (1, 1),
             ChromaFormat::C422 => (1, 0),
+            ChromaFormat::C444 => (0, 0),
         }
+    }
+    #[inline(always)]
+    pub(crate) fn is_444(self) -> bool {
+        self == ChromaFormat::C444
     }
     /// SubWidthC.
     #[inline(always)]
@@ -143,7 +153,7 @@ impl Plane {
     }
 }
 
-/// A decoded, cropped picture in planar 4:2:0 or 4:2:2 ([`Picture::chroma`]).
+/// A decoded, cropped picture in planar 4:2:0, 4:2:2 or 4:4:4 ([`Picture::chroma`]).
 #[derive(Clone, Debug)]
 pub struct Picture {
     /// Cropped luma width.

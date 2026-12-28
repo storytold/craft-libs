@@ -570,19 +570,28 @@ fn poc_type1_reordering() {
 /// A stream this decoder does not implement fails as unsupported whatever its slice headers hold
 /// (#626). A 10-bit slice may code a QP below 0 (down to -12); checked against the 8-bit range
 /// first, it failed as invalid, so the media pool took it for a damaged frame and rendered black
-/// instead of the unreadable slate. 4:4:4 here, which stays unsupported after High 10 and 4:2:2.
+/// instead of the unreadable slate. 4:4:4 with separate colour planes here, which stays unsupported.
 #[test]
 fn unsupported_stream_fails_as_unsupported_at_any_slice_qp() {
+    // separate_colour_plane_flag, qpprime_y_zero_transform_bypass_flag, the reason reported
+    for (separate, bypass, reason) in
+        [(true, false, "chroma_format_idc 3 with separate_colour_plane_flag"), (false, true, "qpprime_y_zero_transform_bypass")]
+    {
+        unsupported_at_any_slice_qp(separate, bypass, reason);
+    }
+}
+
+fn unsupported_at_any_slice_qp(separate: bool, bypass: bool, reason: &str) {
     let mut w = BitWriter::new();
     w.write_bits(244, 8); // High 4:4:4 Predictive
     w.write_bits(0, 8);
     w.write_bits(30, 8);
     w.write_ue(0); // sps id
     w.write_ue(3); // chroma_format_idc: 4:4:4
-    w.write_bit(false); // separate_colour_plane
+    w.write_bit(separate); // separate_colour_plane
     w.write_ue(2); // bit_depth_luma - 8
     w.write_ue(2); // bit_depth_chroma - 8
-    w.write_bit(false); // qpprime_y_zero_transform_bypass
+    w.write_bit(bypass); // qpprime_y_zero_transform_bypass
     w.write_bit(false); // seq_scaling_matrix_present
     w.write_ue(0); // log2_max_frame_num - 4
     w.write_ue(2); // pic_order_cnt_type
@@ -613,13 +622,44 @@ fn unsupported_stream_fails_as_unsupported_at_any_slice_qp() {
         stream.extend(pps(false, false));
         stream.extend(nal(3, 5, &w.finish()));
         for threads in [1, 2] {
-            let r = Decoder::with_threads(threads).decode(&stream, 0).map(|pics| pics.len());
-            assert!(
-                matches!(&r, Err(crate::h264::decode::Error::Unsupported(m)) if m.contains("chroma_format_idc 3")),
-                "slice_qp_delta {qp_delta}: {r:?}"
-            );
+            let narrow = Decoder::with_threads(threads).decode(&stream, 0).map(|pics| pics.len());
+            let any = Decoder::with_threads(threads).decode_pictures(&stream, 0).map(|pics| pics.len());
+            for r in [narrow, any] {
+                assert!(
+                    matches!(&r, Err(crate::h264::decode::Error::Unsupported(m)) if m.contains(reason)),
+                    "{reason}, slice_qp_delta {qp_delta}: {r:?}"
+                );
+            }
         }
     }
+}
+
+/// 4:4:4 has no separate chroma residual, so an Intra16x16 mb_type with a chroma
+/// coded_block_pattern is refused as invalid instead of reading residual that is not there.
+#[test]
+fn a_chroma_coded_block_pattern_in_4_4_4_is_invalid() {
+    let fmt = Wide { chroma: ChromaFormat::C444, bits_y: 8, bits_c: 8 };
+    let mut w = BitWriter::new();
+    w.write_ue(0); // first_mb
+    w.write_ue(7); // I slice
+    w.write_ue(0); // pps id
+    w.write_bits(0, 4); // frame_num
+    w.write_ue(0); // idr_pic_id
+    w.write_bits(0, 4); // pic_order_cnt_lsb
+    w.write_bit(false); // no_output_of_prior_pics
+    w.write_bit(false); // long_term_reference
+    w.write_se(0); // slice_qp_delta
+    w.write_ue(1); // disable_deblocking_filter_idc
+    w.write_ue(5); // mb_type: I_16x16_0_1_0, CodedBlockPatternChroma 1
+    w.rbsp_trailing();
+    let mut stream = wide_sps(fmt);
+    stream.extend(pps(false, false));
+    stream.extend(nal(3, 5, &w.finish()));
+    let mut dec = Decoder::with_threads(1);
+    let r = dec.decode_pictures(&stream, 0).map(|pics| pics.len());
+    dec.flush_pictures();
+    let e = r.err().or_else(|| dec.take_error());
+    assert!(matches!(&e, Some(crate::h264::decode::Error::Invalid(m)) if m.contains("chroma coded_block_pattern")), "{e:?}");
 }
 
 #[test]
@@ -803,7 +843,7 @@ fn a_held_frame_is_charged_at_its_own_size() {
     use crate::h264::decode::pixel::PicFormat;
     let f = Frame::new(0, 0, 2, 3, PicFormat::default());
     assert_eq!(f.bytes(), (2 * 3 * 256 + 2 * 2 * 3 * 64) as u64);
-    let f = Frame::new(0, 0, 2, 3, PicFormat { c422: true, bit_depth_luma: 10, bit_depth_chroma: 10 });
+    let f = Frame::new(0, 0, 2, 3, PicFormat { chroma: ChromaFormat::C422, bit_depth_luma: 10, bit_depth_chroma: 10 });
     assert_eq!(f.bytes(), 2 * (2 * 3 * 256 + 2 * 2 * 3 * 128) as u64);
 }
 
@@ -832,35 +872,43 @@ fn slice_qp_addition_does_not_overflow() {
 }
 
 // ------------------------------------------------------------------------------------------------
-// High 4:2:2 and High 10: I_PCM samples of 8 to 10 bits
+// High 4:2:2, High 10 and High 4:4:4 Predictive: I_PCM samples of 8 to 10 bits
 // ------------------------------------------------------------------------------------------------
 //
 // The same I_PCM / skip construction in the sample formats `Decoder::decode_pictures` adds:
-// I_PCM carries BitDepthY / BitDepthC bits a sample (7.3.5) and 16 chroma lines a macroblock in
-// 4:2:2, a skipped macroblock copies its reference, and deblocking cannot change these pictures.
+// I_PCM carries BitDepthY / BitDepthC bits a sample (7.3.5), 16 chroma lines a macroblock in
+// 4:2:2 and 256 samples a chroma component in 4:4:4, a skipped macroblock copies its reference, and deblocking cannot change these pictures.
 
-/// The sample format of a synthetic High 4:2:2 or High 10 stream.
+/// The sample format of a synthetic High 4:2:2, High 10 or High 4:4:4 stream.
 #[derive(Clone, Copy, Debug)]
 struct Wide {
-    c422: bool,
+    chroma: ChromaFormat,
     bits_y: u32,
     bits_c: u32,
 }
 
 impl Wide {
+    /// Chroma samples a macroblock line (MbWidthC).
+    fn mbwc(self) -> usize {
+        if self.chroma == ChromaFormat::C444 { 16 } else { 8 }
+    }
     /// Chroma lines a macroblock (MbHeightC).
     fn mbhc(self) -> usize {
-        if self.c422 { 16 } else { 8 }
+        if self.chroma == ChromaFormat::C420 { 8 } else { 16 }
     }
     /// ffmpeg's raw pixel format of this layout, if it has one.
     fn pix_fmt(self) -> Option<&'static str> {
-        match (self.c422, self.bits_y, self.bits_c) {
-            (true, 8, 8) => Some("yuv422p"),
-            (true, 9, 9) => Some("yuv422p9le"),
-            (true, 10, 10) => Some("yuv422p10le"),
-            (false, 8, 8) => Some("yuv420p"),
-            (false, 9, 9) => Some("yuv420p9le"),
-            (false, 10, 10) => Some("yuv420p10le"),
+        use ChromaFormat::{C420, C422, C444};
+        match (self.chroma, self.bits_y, self.bits_c) {
+            (C422, 8, 8) => Some("yuv422p"),
+            (C422, 9, 9) => Some("yuv422p9le"),
+            (C422, 10, 10) => Some("yuv422p10le"),
+            (C420, 8, 8) => Some("yuv420p"),
+            (C420, 9, 9) => Some("yuv420p9le"),
+            (C420, 10, 10) => Some("yuv420p10le"),
+            (C444, 8, 8) => Some("yuv444p"),
+            (C444, 9, 9) => Some("yuv444p9le"),
+            (C444, 10, 10) => Some("yuv444p10le"),
             _ => None,
         }
     }
@@ -873,15 +921,23 @@ impl Wide {
 /// Planes (Y, Cb, Cr) of a synthetic picture.
 type Wide3 = (Vec<u16>, Vec<u16>, Vec<u16>);
 
-/// SPS of High 4:2:2 (profile_idc 122) or High 10 (110) in format `fmt`: POC type 0 with a 4-bit
+/// SPS of High 4:2:2 (profile_idc 122), High 10 (110) or High 4:4:4 Predictive (244) in format `fmt`: POC type 0 with a 4-bit
 /// lsb, 4 reference frames, MB_W x MB_H macroblocks.
 fn wide_sps(fmt: Wide) -> Vec<u8> {
     let mut w = BitWriter::new();
-    w.write_bits(if fmt.c422 { 122 } else { 110 }, 8);
+    let (profile, chroma_format_idc) = match fmt.chroma {
+        ChromaFormat::C444 => (244, 3),
+        ChromaFormat::C422 => (122, 2),
+        _ => (110, 1),
+    };
+    w.write_bits(profile, 8);
     w.write_bits(0, 8);
     w.write_bits(30, 8);
     w.write_ue(0); // sps id
-    w.write_ue(if fmt.c422 { 2 } else { 1 }); // chroma_format_idc
+    w.write_ue(chroma_format_idc);
+    if chroma_format_idc == 3 {
+        w.write_bit(false); // separate_colour_plane_flag
+    }
     w.write_ue(fmt.bits_y - 8); // bit_depth_luma_minus8
     w.write_ue(fmt.bits_c - 8); // bit_depth_chroma_minus8
     w.write_bit(false); // qpprime_y_zero_transform_bypass_flag
@@ -905,7 +961,7 @@ fn wide_sps(fmt: Wide) -> Vec<u8> {
 /// coded (`bits_y` / `bits_c` bits each; a whole number of bytes for these formats).
 fn wide_pcm_mb(fmt: Wide, seed: &mut u32) -> Vec<u8> {
     let mut w = BitWriter::new();
-    for i in 0..256 + 2 * 8 * fmt.mbhc() {
+    for i in 0..256 + 2 * fmt.mbwc() * fmt.mbhc() {
         *seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
         let bits = if i < 256 { fmt.bits_y } else { fmt.bits_c };
         w.write_bits(*seed >> (32 - bits), bits);
@@ -925,15 +981,16 @@ fn wide_pcm_samples(fmt: Wide, packed: &[u8]) -> (Vec<u16>, Vec<u16>, Vec<u16>) 
         v
     };
     let y = (0..256).map(|_| read(fmt.bits_y)).collect();
-    let cb = (0..8 * fmt.mbhc()).map(|_| read(fmt.bits_c)).collect();
-    let cr = (0..8 * fmt.mbhc()).map(|_| read(fmt.bits_c)).collect();
+    let cb = (0..fmt.mbwc() * fmt.mbhc()).map(|_| read(fmt.bits_c)).collect();
+    let cr = (0..fmt.mbwc() * fmt.mbhc()).map(|_| read(fmt.bits_c)).collect();
     (y, cb, cr)
 }
 
 /// Planes of a picture `mb_w` x `mb_h` macroblocks: its I_PCM macroblocks over `reference` (zero
 /// planes without one).
 fn render_wide(fmt: Wide, mbs: &[Option<Vec<u8>>], mb_w: usize, mb_h: usize, reference: Option<&Wide3>) -> Wide3 {
-    let (w, cw, ch) = (mb_w * 16, mb_w * 8, mb_h * fmt.mbhc());
+    let (mbwc, mbhc) = (fmt.mbwc(), fmt.mbhc());
+    let (w, cw, ch) = (mb_w * 16, mb_w * mbwc, mb_h * mbhc);
     let (mut y, mut u, mut v) = reference.cloned().unwrap_or_else(|| (vec![0; w * mb_h * 16], vec![0; cw * ch], vec![0; cw * ch]));
     for (i, mb) in mbs.iter().enumerate() {
         let Some(packed) = mb else { continue };
@@ -942,11 +999,11 @@ fn render_wide(fmt: Wide, mbs: &[Option<Vec<u8>>], mb_w: usize, mb_h: usize, ref
         for r in 0..16 {
             y[(y0 + r) * w + x0..][..16].copy_from_slice(&sy[r * 16..][..16]);
         }
-        let cy0 = (i / mb_w) * fmt.mbhc();
-        for r in 0..fmt.mbhc() {
-            let o = (cy0 + r) * cw + x0 / 2;
-            u[o..o + 8].copy_from_slice(&su[r * 8..][..8]);
-            v[o..o + 8].copy_from_slice(&sv[r * 8..][..8]);
+        let cy0 = (i / mb_w) * mbhc;
+        for r in 0..mbhc {
+            let o = (cy0 + r) * cw + (i % mb_w) * mbwc;
+            u[o..o + mbwc].copy_from_slice(&su[r * mbwc..][..mbwc]);
+            v[o..o + mbwc].copy_from_slice(&sv[r * mbwc..][..mbwc]);
         }
     }
     (y, u, v)
@@ -970,10 +1027,9 @@ fn check_wide(fmt: Wide, stream: &[u8], expected: &[Wide3], mb_h: usize, name: O
         assert!(dec.take_error().is_none(), "{fmt:?} threads={threads}");
         assert_eq!(out.len(), expected.len(), "{fmt:?} threads={threads}");
         for (i, (p, e)) in out.iter().zip(expected).enumerate() {
-            let chroma = if fmt.c422 { ChromaFormat::C422 } else { ChromaFormat::C420 };
             assert_eq!(
                 (p.width, p.height, p.chroma_width, p.chroma_height, p.chroma, p.bit_depth, p.bit_depth_chroma),
-                ((MB_W * 16) as u32, (mb_h * 16) as u32, (MB_W * 8) as u32, (mb_h * fmt.mbhc()) as u32, chroma, fmt.bits_y, fmt.bits_c),
+                ((MB_W * 16) as u32, (mb_h * 16) as u32, (MB_W * fmt.mbwc()) as u32, (mb_h * fmt.mbhc()) as u32, fmt.chroma, fmt.bits_y, fmt.bits_c),
                 "{fmt:?} picture {i}"
             );
             assert!(p.y == fmt.plane(&e.0), "{fmt:?} picture {i}: luma differs (threads={threads})");
@@ -992,20 +1048,24 @@ fn check_wide(fmt: Wide, stream: &[u8], expected: &[Wide3], mb_h: usize, name: O
     }
 }
 
-const WIDE_FORMATS: [Wide; 6] = [
-    Wide { c422: true, bits_y: 8, bits_c: 8 },
-    Wide { c422: true, bits_y: 9, bits_c: 9 },
-    Wide { c422: true, bits_y: 10, bits_c: 10 },
-    Wide { c422: false, bits_y: 10, bits_c: 10 },
+const WIDE_FORMATS: [Wide; 10] = [
+    Wide { chroma: ChromaFormat::C422, bits_y: 8, bits_c: 8 },
+    Wide { chroma: ChromaFormat::C422, bits_y: 9, bits_c: 9 },
+    Wide { chroma: ChromaFormat::C422, bits_y: 10, bits_c: 10 },
+    Wide { chroma: ChromaFormat::C420, bits_y: 10, bits_c: 10 },
     // luma and chroma of different bit depths (ffmpeg has no such raw format)
-    Wide { c422: true, bits_y: 10, bits_c: 9 },
-    Wide { c422: false, bits_y: 8, bits_c: 10 },
+    Wide { chroma: ChromaFormat::C422, bits_y: 10, bits_c: 9 },
+    Wide { chroma: ChromaFormat::C420, bits_y: 8, bits_c: 10 },
+    Wide { chroma: ChromaFormat::C444, bits_y: 8, bits_c: 8 },
+    Wide { chroma: ChromaFormat::C444, bits_y: 9, bits_c: 9 },
+    Wide { chroma: ChromaFormat::C444, bits_y: 10, bits_c: 10 },
+    Wide { chroma: ChromaFormat::C444, bits_y: 10, bits_c: 9 },
 ];
 
-/// I_PCM macroblocks of 8, 9 and 10 bits in 4:2:2 and 4:2:0, in an I picture and between skipped
+/// I_PCM macroblocks of 8, 9 and 10 bits in 4:2:0, 4:2:2 and 4:4:4, in an I picture and between skipped
 /// macroblocks of P pictures, CAVLC and CABAC.
 #[test]
-fn pcm_of_4_2_2_and_high_bit_depths() {
+fn pcm_of_wide_formats() {
     for fmt in WIDE_FORMATS {
         for cabac in [false, true] {
             let mut seed = 21 + fmt.bits_y + 3 * fmt.bits_c;
@@ -1023,8 +1083,17 @@ fn pcm_of_4_2_2_and_high_bit_depths() {
             }
             let p0 = render_wide(fmt, &all, MB_W, MB_H, None);
             let p1 = render_wide(fmt, &mixed, MB_W, MB_H, Some(&p0));
-            let name =
-                format!("synth_pcm_{}_{}_{}_{}", if fmt.c422 { 422 } else { 420 }, fmt.bits_y, fmt.bits_c, if cabac { "cabac" } else { "cavlc" });
+            let name = format!(
+                "synth_pcm_{}_{}_{}_{}",
+                match fmt.chroma {
+                    ChromaFormat::C444 => 444,
+                    ChromaFormat::C422 => 422,
+                    _ => 420,
+                },
+                fmt.bits_y,
+                fmt.bits_c,
+                if cabac { "cabac" } else { "cavlc" }
+            );
             check_wide(fmt, &stream, &[p0, p1.clone(), p1], MB_H, Some(&name));
         }
     }
@@ -1046,8 +1115,8 @@ fn wide_period(fmt: Wide, seed: &mut u32) -> (Vec<u8>, Wide3) {
     (stream, render_wide(fmt, &all, MB_W, MB_H, None))
 }
 
-const PLAIN: Wide = Wide { c422: false, bits_y: 8, bits_c: 8 };
-const DEEP: Wide = Wide { c422: true, bits_y: 10, bits_c: 10 };
+const PLAIN: Wide = Wide { chroma: ChromaFormat::C420, bits_y: 8, bits_c: 8 };
+const DEEP: Wide = Wide { chroma: ChromaFormat::C422, bits_y: 10, bits_c: 10 };
 
 /// `decode` and `flush` return 8-bit 4:2:0 pictures only. Pictures of another format that
 /// `decode_pictures` left queued are not returned there, and that is reported as unsupported

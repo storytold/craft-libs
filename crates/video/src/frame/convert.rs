@@ -11,6 +11,20 @@ fn depth(bits: u32) -> Result<u8, FrameError> {
     u8::try_from(bits).map_err(|_| FrameError::Plane("bit depth does not fit the sample storage"))
 }
 
+/// The colour family of an H.264 or HEVC picture, whose Y, Cb, Cr planes it puts in
+/// [`VideoFrame`] order. A 4:4:4 picture with the identity matrix (`matrix_coefficients` 0) codes
+/// G, B, R in them and becomes R, G, B. A subsampled picture tagged with it cannot be RGB and stays
+/// as coded.
+#[cfg(any(feature = "h264-decode", feature = "hevc-decode"))]
+fn identity_matrix_family(planes: &mut [Plane], matrix: u8, sub: Subsampling) -> ColorFamily {
+    if matrix == 0 && sub == Subsampling::S444 {
+        planes.rotate_right(1);
+        ColorFamily::Rgb
+    } else {
+        ColorFamily::YCbCr
+    }
+}
+
 /// A sample aspect ratio with 0 meaning not signalled.
 #[cfg(any(feature = "h264-decode", feature = "hevc-decode", feature = "mpeg2-decode", feature = "dnx", feature = "theora-decode"))]
 fn sar(num: u32, den: u32) -> Option<(u32, u32)> {
@@ -125,10 +139,12 @@ impl TryFrom<crate::h264::decode::Picture> for VideoFrame {
 impl TryFrom<crate::h264::decode::DecodedPicture> for VideoFrame {
     type Error = FrameError;
 
-    /// A 4:2:0 or 4:2:2 frame. The storage follows the planes of the picture: 8-bit when both
-    /// luma and chroma are 8-bit, 16-bit for all planes when either depth is above 8 (so luma of
-    /// bit depth 8 can have 16-bit storage next to deeper chroma). The chroma planes carry the
-    /// stream's chroma bit depth, which may differ from the luma depth.
+    /// A 4:2:0, 4:2:2 or 4:4:4 frame, or an RGB one for a 4:4:4 stream with the identity matrix
+    /// (`matrix_coefficients` 0), whose coded G, B, R planes are reordered to R, G, B. The storage
+    /// follows the planes of the picture: 8-bit when both luma and chroma are 8-bit, 16-bit for all
+    /// planes when either depth is above 8 (so luma of bit depth 8 can have 16-bit storage next to
+    /// deeper chroma). The chroma planes carry the stream's chroma bit depth, which may differ from
+    /// the luma depth.
     fn try_from(p: crate::h264::decode::DecodedPicture) -> Result<Self, FrameError> {
         use crate::h264::decode::{ChromaFormat, Plane as P};
         let bits = depth(p.bit_depth)?;
@@ -145,8 +161,11 @@ impl TryFrom<crate::h264::decode::DecodedPicture> for VideoFrame {
         let sub = match p.chroma {
             ChromaFormat::C420 => Subsampling::S420,
             ChromaFormat::C422 => Subsampling::S422,
+            ChromaFormat::C444 => Subsampling::S444,
         };
-        let mut f = VideoFrame::new(p.width, p.height, ColorFamily::YCbCr, sub, planes, None)?;
+        let mut planes = planes;
+        let family = identity_matrix_family(&mut planes, p.color.matrix, sub);
+        let mut f = VideoFrame::new(p.width, p.height, family, sub, planes, None)?;
         f.color = ColorTags { primaries: p.color.primaries, transfer: p.color.transfer, matrix: p.color.matrix, full_range: p.color.full_range };
         f.pts = Some(p.pts);
         f.sar = sar(p.sar.0.into(), p.sar.1.into());
@@ -185,8 +204,10 @@ impl TryFrom<crate::hap::Image> for VideoFrame {
 impl TryFrom<crate::hevc::decode::Picture> for VideoFrame {
     type Error = FrameError;
 
-    /// A 4:2:0 or 4:2:2 frame, 8-bit storage at bit depth 8 and 16-bit above. The chroma planes
-    /// carry the stream's chroma bit depth, which may differ from the luma depth.
+    /// A 4:2:0, 4:2:2 or 4:4:4 frame, 8-bit storage at bit depth 8 and 16-bit above. The chroma
+    /// planes carry the stream's chroma bit depth, which may differ from the luma depth. A 4:4:4
+    /// stream with the identity matrix (`matrix_coefficients` 0) is an RGB frame, its coded G, B,
+    /// R planes reordered to R, G, B.
     fn try_from(p: crate::hevc::decode::Picture) -> Result<Self, FrameError> {
         use crate::hevc::decode::{ChromaFormat, Plane as P};
         let bits = depth(p.bit_depth)?;
@@ -195,7 +216,7 @@ impl TryFrom<crate::hevc::decode::Picture> for VideoFrame {
             P::U8(v) => Samples::U8(v),
             P::U16(v) => Samples::U16(v),
         };
-        let planes = vec![
+        let mut planes = vec![
             Plane::new(p.width, p.height, p.y_stride, bits, samples(p.y))?,
             Plane::new(p.chroma_width, p.chroma_height, p.uv_stride, chroma_bits, samples(p.u))?,
             Plane::new(p.chroma_width, p.chroma_height, p.uv_stride, chroma_bits, samples(p.v))?,
@@ -203,8 +224,10 @@ impl TryFrom<crate::hevc::decode::Picture> for VideoFrame {
         let sub = match p.chroma {
             ChromaFormat::C420 => Subsampling::S420,
             ChromaFormat::C422 => Subsampling::S422,
+            ChromaFormat::C444 => Subsampling::S444,
         };
-        let mut f = VideoFrame::new(p.width, p.height, ColorFamily::YCbCr, sub, planes, None)?;
+        let family = identity_matrix_family(&mut planes, p.color.matrix, sub);
+        let mut f = VideoFrame::new(p.width, p.height, family, sub, planes, None)?;
         f.color = ColorTags { primaries: p.color.primaries, transfer: p.color.transfer, matrix: p.color.matrix, full_range: p.color.full_range };
         f.pts = Some(p.pts);
         f.sar = sar(p.sar.0.into(), p.sar.1.into());

@@ -573,7 +573,14 @@ mod tests {
     fn storage_type_follows_the_bit_depth_and_crops_exactly() {
         let (w, h) = (40usize, 36usize);
         let crop = (2usize, 4usize, 33usize, 27usize);
-        for (bd, chroma) in [(8u32, ChromaFormat::C420), (10, ChromaFormat::C420), (8, ChromaFormat::C422), (10, ChromaFormat::C422)] {
+        for (bd, chroma) in [
+            (8u32, ChromaFormat::C420),
+            (10, ChromaFormat::C420),
+            (8, ChromaFormat::C422),
+            (10, ChromaFormat::C422),
+            (8, ChromaFormat::C444),
+            (10, ChromaFormat::C444),
+        ] {
             let (sw, sh) = (chroma.sub_width(), chroma.sub_height());
             let (y, cb, cr) = planes(w, h, chroma, bd, 0x9e37_79b9_7f4a_7c15 + bd as u64);
             let like = Frame::new(0, 0, w, h, chroma, 4, bd, bd);

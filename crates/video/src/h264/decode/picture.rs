@@ -3,7 +3,7 @@
 use crate::h264::decode::pixel::{PicFormat, Pixel, RowBuf};
 use std::sync::{Arc, OnceLock};
 
-/// Planar sample buffers (MB-aligned dimensions, stride == width) of a 4:2:0 or 4:2:2 picture.
+/// Planar sample buffers (MB-aligned dimensions, stride == width).
 #[derive(Clone)]
 pub struct Planes<T> {
     pub y: Vec<T>,
@@ -18,7 +18,8 @@ pub struct Planes<T> {
 impl<T: Pixel> Planes<T> {
     /// Luma 0, chroma at the middle of its range.
     pub fn new(width: usize, height: usize, fmt: PicFormat) -> Self {
-        let (cw, ch) = (width / 2, if fmt.c422 { height } else { height / 2 });
+        let (sx, sy) = fmt.chroma.shifts();
+        let (cw, ch) = (width >> sx, height >> sy);
         let mid = T::from_i32(1 << (fmt.bit_depth_chroma - 1));
         Planes { y: vec![T::default(); width * height], cb: vec![mid; cw * ch], cr: vec![mid; cw * ch], width, height, cwidth: cw, fmt }
     }
@@ -27,6 +28,23 @@ impl<T: Pixel> Planes<T> {
         let mut p = Self::new(width, height, fmt);
         p.y.fill(T::from_i32(1 << (fmt.bit_depth_luma - 1)));
         p
+    }
+
+    /// Component `comp` (Y, Cb, Cr), its stride in samples.
+    #[inline]
+    pub fn plane_mut(&mut self, comp: usize) -> (&mut [T], usize) {
+        let stride = if comp == 0 { self.width } else { self.cwidth };
+        (component(comp, [&mut self.y, &mut self.cb, &mut self.cr]), stride)
+    }
+}
+
+/// The one of `[y, cb, cr]` for component `comp` (0, 1, 2).
+#[inline]
+fn component<P>(comp: usize, [y, cb, cr]: [P; 3]) -> P {
+    match comp {
+        0 => y,
+        1 => cb,
+        _ => cr,
     }
 }
 
@@ -71,9 +89,11 @@ pub struct MbState {
     pub intra_modes: [u8; 16],
     /// CAVLC: TotalCoeff per luma 4x4 block (raster). CABAC: coded_block_flag.
     pub nnz: [u8; 16],
-    /// Same for chroma AC blocks [Cb, Cr][chroma4x4BlkIdx: raster 2x2 (4:2:0) or 2x4 (4:2:2)].
-    pub nnz_c: [[u8; 8]; 2],
-    /// CABAC coded_block_flag of DC blocks: bit0 luma (I16x16), bit1 Cb, bit2 Cr.
+    /// Same for Cb and Cr: chroma AC blocks by chroma4x4BlkIdx (raster 2x2 in 4:2:0, 2x4 in 4:2:2),
+    /// in 4:4:4 4x4 blocks in the raster order of `nnz`.
+    pub nnz_c: [[u8; 16]; 2],
+    /// CABAC coded_block_flag of DC blocks: bit0 luma (I16x16), bit1 Cb, bit2 Cr (chroma DC, or
+    /// the Intra16x16 DC of Cb / Cr in 4:4:4).
     pub cbf_dc: u8,
     /// Luma 4x4 blocks (raster bit) with non-zero coefficients, for deblocking bS = 2.
     pub nz_mask: u16,
@@ -87,6 +107,15 @@ pub struct MbState {
 }
 
 impl MbState {
+    /// `nnz` of component `comp` (Y, Cb, Cr).
+    #[inline]
+    pub fn nnz(&self, comp: usize) -> &[u8; 16] {
+        if comp == 0 { &self.nnz } else { &self.nnz_c[comp - 1] }
+    }
+    #[inline]
+    pub fn nnz_mut(&mut self, comp: usize) -> &mut [u8; 16] {
+        if comp == 0 { &mut self.nnz } else { &mut self.nnz_c[comp - 1] }
+    }
     #[inline]
     pub fn kind_is_skip(&self) -> bool {
         matches!(self.kind, MbKind::PSkip | MbKind::BSkip)
@@ -105,7 +134,7 @@ impl Default for MbState {
             intra_chroma_mode: 0,
             intra_modes: [2; 16],
             nnz: [0; 16],
-            nnz_c: [[0; 8]; 2],
+            nnz_c: [[0; 16]; 2],
             cbf_dc: 0,
             nz_mask: 0,
             ref_idx: [[-1; 4]; 2],
@@ -156,7 +185,7 @@ impl Frame {
             poc,
             width: mb_w * 16,
             height: mb_h * 16,
-            cwidth: mb_w * 8,
+            cwidth: mb_w * fmt.mbwc(),
             cheight: mb_h * fmt.mbhc(),
             mb_w,
             fmt,
@@ -277,14 +306,16 @@ impl Frame {
         f
     }
 
-    /// Copy the w x h luma window at (x0, y0) (clamped to the picture) into `out` (stride `os`).
+    /// Copy the w x h window of component `comp` at (x0, y0) (clamped to the picture) into `out`
+    /// (stride `os`). For luma, and for Cb / Cr of 4:4:4 (which have the luma size).
     #[inline]
-    pub fn luma_window<T: Pixel>(&self, (x0, y0): (i32, i32), w: usize, h: usize, out: &mut [T], os: usize) {
+    pub fn full_res_window<T: Pixel>(&self, comp: usize, (x0, y0): (i32, i32), w: usize, h: usize, out: &mut [T], os: usize) {
         let (width, height) = (self.width, self.height);
         for r in 0..h {
             let yy = (y0 + r as i32).clamp(0, height as i32 - 1) as usize;
             let row = self.row(yy >> 4);
-            let line = T::buf(&row.y).get((yy & 15) * width..(yy & 15) * width + width).unwrap_or(&[]);
+            let plane = T::buf(component(comp, [&row.y, &row.cb, &row.cr]));
+            let line = plane.get((yy & 15) * width..(yy & 15) * width + width).unwrap_or(&[]);
             copy_line::<T, 24>(line, x0, &mut out[r * os..], w);
         }
     }
@@ -328,7 +359,8 @@ impl Frame {
 
 /// The chroma rectangle (x, y, width, height) of luma crop rectangle `crop`.
 pub fn chroma_crop((cx, cy, cw, ch): (usize, usize, usize, usize), fmt: PicFormat) -> (usize, usize, usize, usize) {
-    if fmt.c422 { (cx / 2, cy, cw.div_ceil(2), ch) } else { (cx / 2, cy / 2, cw.div_ceil(2), ch.div_ceil(2)) }
+    let (sx, sy) = fmt.chroma.shifts();
+    (cx >> sx, cy >> sy, cw.div_ceil(1 << sx), ch.div_ceil(1 << sy))
 }
 
 static PLANE_ALLOCATOR: std::sync::OnceLock<fn(usize) -> Vec<u8>> = std::sync::OnceLock::new();
@@ -411,7 +443,7 @@ mod row_tests {
         let (y, cb, cr) = (u8::buf(&row.y), u8::buf(&row.cb), u8::buf(&row.cr));
         assert!(y.iter().chain(cb.iter()).chain(cr.iter()).all(|&s| s == 128));
         assert_eq!((y.len(), cb.len(), row.mv[0].len(), row.ref_idx[1].len(), row.intra.len()), (32 * 16, 16 * 8, 32, 8, 2));
-        let f = Frame::new(0, 0, 2, 2, PicFormat { c422: true, bit_depth_luma: 10, bit_depth_chroma: 9 });
+        let f = Frame::new(0, 0, 2, 2, PicFormat { chroma: crate::h264::decode::ChromaFormat::C422, bit_depth_luma: 10, bit_depth_chroma: 9 });
         let row = f.row(1);
         assert!(u16::buf(&row.y).iter().all(|&s| s == 512) && u16::buf(&row.cr).iter().all(|&s| s == 256));
         assert_eq!((u16::buf(&row.y).len(), u16::buf(&row.cb).len(), u8::buf(&row.cb).len()), (32 * 16, 16 * 16, 0));

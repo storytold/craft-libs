@@ -1,12 +1,13 @@
 //! Clean-room pure-Rust H.264 / AVC decoder, implemented from ITU-T Rec. H.264 (ISO/IEC 14496-10).
 //!
-//! Supported: progressive (frame) coding, 4:2:0 and 4:2:2 at 8 to 10 bits, Baseline / Main / High /
-//! High 10 / High 4:2:2 profiles — CAVLC and CABAC, I/P/B slices, 8x8 transform, custom scaling matrices,
+//! Supported: progressive (frame) coding, 4:2:0, 4:2:2 and 4:4:4 at 8 to 10 bits, Baseline / Main /
+//! High / High 10 / High 4:2:2 / High 4:4:4 Predictive (not lossless) profiles — CAVLC and CABAC, I/P/B slices, 8x8 transform, custom scaling matrices,
 //! weighted prediction, spatial/temporal direct, multiple slices, long-term references and all MMCOs,
 //! deblocking.
 //!
 //! [`Decoder::decode`] returns 8-bit 4:2:0 [`Picture`]s. [`Decoder::decode_pictures`] also decodes
-//! the High 10 and High 4:2:2 profiles (4:2:0 and 4:2:2, 8 to 10 bits) into [`DecodedPicture`]s.
+//! the High 10, High 4:2:2 and High 4:4:4 Predictive profiles (8 to 10 bits) into
+//! [`DecodedPicture`]s.
 //!
 //! ```no_run
 //! let mut dec = craft_video::h264::decode::Decoder::new();
@@ -59,8 +60,7 @@ pub struct ColorInfo {
     pub matrix: u8,
 }
 
-/// Chroma sampling of a [`DecodedPicture`] (`chroma_format_idc`; 4:4:4 and monochrome are not
-/// decoded).
+/// Chroma sampling of a [`DecodedPicture`] (`chroma_format_idc`; monochrome is not decoded).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ChromaFormat {
@@ -68,6 +68,8 @@ pub enum ChromaFormat {
     C420,
     /// 4:2:2: chroma planes are half the luma width and the full luma height.
     C422,
+    /// 4:4:4: chroma planes have the luma width and height.
+    C444,
 }
 
 impl ChromaFormat {
@@ -76,6 +78,7 @@ impl ChromaFormat {
         match self {
             ChromaFormat::C420 => (1, 1),
             ChromaFormat::C422 => (1, 0),
+            ChromaFormat::C444 => (0, 0),
         }
     }
 }
@@ -131,7 +134,7 @@ impl Plane {
 }
 
 /// A decoded, cropped picture of any format the decoder handles ([`Decoder::decode_pictures`]):
-/// 4:2:0 or 4:2:2, 8 to 10 bits.
+/// 4:2:0, 4:2:2 or 4:4:4, 8 to 10 bits.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct DecodedPicture {

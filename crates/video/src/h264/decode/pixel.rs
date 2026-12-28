@@ -1,8 +1,9 @@
 //! Sample storage: pictures with 8-bit luma and chroma keep `u8` samples and the 8-bit kernels;
-//! higher bit depths (High 10, High 4:2:2 up to 10 bits) keep `u16` samples. The decoding code is
+//! higher bit depths (High 10, High 4:2:2 and High 4:4:4 up to 10 bits) keep `u16` samples. The decoding code is
 //! generic over [`Pixel`]; the kernels whose 8-bit forms pack samples or use 16-bit
 //! intermediates have their own wide forms.
 
+use crate::h264::decode::ChromaFormat;
 use crate::h264::decode::deblock::{self, EdgeParams};
 use crate::h264::decode::inter::{self, McBlock, Weight};
 
@@ -147,15 +148,15 @@ impl Pixel for u16 {
 /// How the samples of a picture are laid out: chroma format and bit depths.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PicFormat {
-    /// 4:2:2 (ChromaArrayType 2): chroma has the full luma height.
-    pub c422: bool,
+    /// ChromaArrayType 1, 2 or 3.
+    pub chroma: ChromaFormat,
     pub bit_depth_luma: u8,
     pub bit_depth_chroma: u8,
 }
 
 impl Default for PicFormat {
     fn default() -> Self {
-        PicFormat { c422: false, bit_depth_luma: 8, bit_depth_chroma: 8 }
+        PicFormat { chroma: ChromaFormat::C420, bit_depth_luma: 8, bit_depth_chroma: 8 }
     }
 }
 
@@ -165,15 +166,35 @@ impl PicFormat {
     pub fn wide(self) -> bool {
         self.bit_depth_luma > 8 || self.bit_depth_chroma > 8
     }
+    /// ChromaArrayType 2: chroma is 8x16 a macroblock.
+    #[inline]
+    pub fn is_422(self) -> bool {
+        self.chroma == ChromaFormat::C422
+    }
+    /// ChromaArrayType 3: Cb and Cr are coded like luma.
+    #[inline]
+    pub fn is_444(self) -> bool {
+        self.chroma == ChromaFormat::C444
+    }
+    /// MbWidthC: chroma samples per macroblock line.
+    #[inline]
+    pub fn mbwc(self) -> usize {
+        if self.is_444() { 16 } else { 8 }
+    }
     /// MbHeightC: chroma lines per macroblock.
     #[inline]
     pub fn mbhc(self) -> usize {
-        if self.c422 { 16 } else { 8 }
+        if self.chroma == ChromaFormat::C420 { 8 } else { 16 }
     }
     /// log2(MbHeightC).
     #[inline]
     pub fn cshift(self) -> u32 {
-        if self.c422 { 4 } else { 3 }
+        if self.chroma == ChromaFormat::C420 { 3 } else { 4 }
+    }
+    /// Components coded like luma: 3 in 4:4:4, else 1.
+    #[inline]
+    pub fn luma_coded_components(self) -> usize {
+        if self.is_444() { 3 } else { 1 }
     }
     /// Largest luma / chroma sample value.
     #[inline]

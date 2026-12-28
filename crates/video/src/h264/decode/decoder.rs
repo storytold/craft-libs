@@ -292,7 +292,7 @@ impl Decoder {
     /// this access unit through reordering.
     ///
     /// Only 8-bit 4:2:0 streams decode here; others fail as [`Error::Unsupported`]
-    /// ([`Decoder::decode_pictures`] decodes 4:2:2 and higher bit depths too). Do not mix the two
+    /// ([`Decoder::decode_pictures`] decodes 4:2:2, 4:4:4 and higher bit depths too). Do not mix the two
     /// entry points on one stream: a picture of another format that an earlier
     /// `decode_pictures` call left queued (in the reorder buffer or the output queue) cannot be
     /// returned here. It is left out and reported as [`Error::Unsupported`] through
@@ -302,8 +302,8 @@ impl Decoder {
         self.decode_with(data, pts, make_picture)
     }
 
-    /// [`Decoder::decode`] for any format the decoder handles: 4:2:0 and 4:2:2 (High 10, High
-    /// 4:2:2 and the 8-bit profiles), 8 to 10 bits. 8-bit pictures (luma and chroma) have
+    /// [`Decoder::decode`] for any format the decoder handles: 4:2:0, 4:2:2 and 4:4:4 (High 10,
+    /// High 4:2:2, High 4:4:4 Predictive and the 8-bit profiles), 8 to 10 bits. 8-bit pictures (luma and chroma) have
     /// [`Plane::U8`](super::Plane::U8) planes, others [`Plane::U16`](super::Plane::U16).
     pub fn decode_pictures(&mut self, data: &[u8], pts: i64) -> Result<Vec<DecodedPicture>> {
         self.any_format = true;
@@ -717,7 +717,11 @@ impl Decoder {
 /// The sample layout of the pictures of `sps`.
 fn pic_format(sps: &Sps) -> PicFormat {
     PicFormat {
-        c422: sps.chroma_array_type() == 2,
+        chroma: match sps.chroma_array_type() {
+            2 => ChromaFormat::C422,
+            3 => ChromaFormat::C444,
+            _ => ChromaFormat::C420,
+        },
         bit_depth_luma: sps.bit_depth_luma.clamp(8, 14) as u8,
         bit_depth_chroma: sps.bit_depth_chroma.clamp(8, 14) as u8,
     }
@@ -907,7 +911,7 @@ fn make_decoded_picture(o: &Output<FrameRef>) -> DecodedPicture {
         height: ch,
         chroma_width: ccw as u32,
         chroma_height: cch as u32,
-        chroma: if fmt.c422 { ChromaFormat::C422 } else { ChromaFormat::C420 },
+        chroma: fmt.chroma,
         bit_depth: u32::from(fmt.bit_depth_luma),
         bit_depth_chroma: u32::from(fmt.bit_depth_chroma),
         y,

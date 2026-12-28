@@ -453,6 +453,247 @@ pub const WIDE_FIXTURES: &[(Fixture, &str)] = &[
         },
         "yuv420p10le",
     ),
+    // High 4:4:4 Predictive: Cb and Cr coded like luma
+    (
+        Fixture {
+            name: "high444_intra_cavlc",
+            source: "testsrc2",
+            width: 176,
+            height: 144,
+            frames: 4,
+            filter: NOISE,
+            args: &["-profile:v", "high444", "-x264-params", "cabac=0:keyint=1:8x8dct=0:no-deblock=1"],
+        },
+        "yuv444p",
+    ),
+    (
+        Fixture {
+            name: "high444_intra_cavlc_8x8",
+            source: "testsrc2",
+            width: 176,
+            height: 144,
+            frames: 4,
+            filter: NOISE,
+            args: &["-profile:v", "high444", "-x264-params", "cabac=0:keyint=1"],
+        },
+        "yuv444p",
+    ),
+    (
+        Fixture {
+            name: "high444_intra_no8x8",
+            source: "mandelbrot",
+            width: 176,
+            height: 144,
+            frames: 4,
+            filter: NOISE,
+            args: &["-profile:v", "high444", "-x264-params", "keyint=1:8x8dct=0"],
+        },
+        "yuv444p",
+    ),
+    (
+        Fixture {
+            name: "high444_intra_8x8",
+            source: "mandelbrot",
+            width: 352,
+            height: 288,
+            frames: 4,
+            filter: NOISE,
+            args: &["-profile:v", "high444", "-x264-params", "keyint=1"],
+        },
+        "yuv444p",
+    ),
+    (
+        Fixture {
+            name: "high444_cavlc_no8x8",
+            source: "testsrc2",
+            width: 352,
+            height: 288,
+            frames: 12,
+            filter: NOISE,
+            args: &["-profile:v", "high444", "-x264-params", "cabac=0:8x8dct=0:bframes=3"],
+        },
+        "yuv444p",
+    ),
+    (
+        Fixture {
+            name: "high444_cavlc_b",
+            source: "testsrc2",
+            width: 352,
+            height: 288,
+            frames: 16,
+            filter: NOISE,
+            args: &["-profile:v", "high444", "-x264-params", "cabac=0:bframes=3"],
+        },
+        "yuv444p",
+    ),
+    (
+        Fixture {
+            name: "high444_no8x8",
+            source: "testsrc2",
+            width: 352,
+            height: 288,
+            frames: 12,
+            filter: NOISE,
+            args: &["-profile:v", "high444", "-x264-params", "8x8dct=0:bframes=3"],
+        },
+        "yuv444p",
+    ),
+    (
+        Fixture {
+            name: "high444_bpyramid",
+            source: "testsrc2",
+            width: 352,
+            height: 288,
+            frames: 20,
+            filter: NOISE,
+            args: &["-profile:v", "high444", "-x264-params", "bframes=3:b-pyramid=normal:ref=3"],
+        },
+        "yuv444p",
+    ),
+    (
+        Fixture {
+            name: "high444_cqm",
+            source: "mandelbrot",
+            width: 352,
+            height: 288,
+            frames: 8,
+            filter: NOISE,
+            args: &["-profile:v", "high444", "-x264-params", "cqm=jvt:bframes=2"],
+        },
+        "yuv444p",
+    ),
+    (
+        Fixture {
+            name: "high444_cqm_cavlc",
+            source: "testsrc2",
+            width: 352,
+            height: 288,
+            frames: 8,
+            filter: NOISE,
+            args: &["-profile:v", "high444", "-x264-params", "cqm=jvt:cabac=0:bframes=2"],
+        },
+        "yuv444p",
+    ),
+    (
+        Fixture {
+            name: "high444_weightp",
+            source: "testsrc2",
+            width: 352,
+            height: 288,
+            frames: 20,
+            filter: "fade=in:0:16",
+            args: &["-profile:v", "high444", "-x264-params", "weightp=2:weightb=1:bframes=2"],
+        },
+        "yuv444p",
+    ),
+    (
+        Fixture {
+            name: "high444_slices_deblock",
+            source: "testsrc2",
+            width: 352,
+            height: 288,
+            frames: 12,
+            filter: NOISE,
+            args: &["-profile:v", "high444", "-x264-params", "slices=4:deblock=3,3:chroma-qp-offset=-4:constrained-intra=1"],
+        },
+        "yuv444p",
+    ),
+    (
+        Fixture {
+            name: "high444_crop_351x285",
+            source: "testsrc2",
+            width: 351,
+            height: 285,
+            frames: 4,
+            filter: NOISE,
+            args: &["-profile:v", "high444", "-x264-params", "bframes=1"],
+        },
+        "yuv444p",
+    ),
+    (
+        Fixture {
+            name: "high444_10_bpyramid",
+            source: "testsrc2",
+            width: 352,
+            height: 288,
+            frames: 20,
+            filter: NOISE,
+            args: &["-profile:v", "high444", "-x264-params", "bframes=3:b-pyramid=normal:weightb=1"],
+        },
+        "yuv444p10le",
+    ),
+    (
+        Fixture {
+            name: "high444_10_cavlc_temporal",
+            source: "mandelbrot",
+            width: 352,
+            height: 288,
+            frames: 12,
+            filter: NOISE,
+            args: &["-profile:v", "high444", "-x264-params", "cabac=0:direct=temporal:bframes=3"],
+        },
+        "yuv444p10le",
+    ),
+    (
+        Fixture {
+            name: "high444_10_weightp",
+            source: "testsrc2",
+            width: 352,
+            height: 288,
+            frames: 20,
+            filter: "fade=in:0:16",
+            args: &["-profile:v", "high444", "-x264-params", "weightp=2:bframes=2"],
+        },
+        "yuv444p10le",
+    ),
+    (
+        Fixture {
+            name: "high444_10_cqm_slices",
+            source: "testsrc2",
+            width: 352,
+            height: 288,
+            frames: 8,
+            filter: NOISE,
+            args: &["-profile:v", "high444", "-x264-params", "cqm=jvt:slices=3:chroma-qp-offset=5:bframes=2"],
+        },
+        "yuv444p10le",
+    ),
+    (
+        Fixture {
+            name: "high444_10_qp_low_cavlc",
+            source: "mandelbrot",
+            width: 176,
+            height: 144,
+            frames: 6,
+            filter: NOISE,
+            args: &["-profile:v", "high444", "-qp", "1", "-x264-params", "cabac=0:bframes=1"],
+        },
+        "yuv444p10le",
+    ),
+    (
+        Fixture {
+            name: "high444_10_qp_high",
+            source: "testsrc2",
+            width: 352,
+            height: 288,
+            frames: 8,
+            filter: NOISE,
+            args: &["-profile:v", "high444", "-qp", "63", "-x264-params", "bframes=1:chroma-qp-offset=6"],
+        },
+        "yuv444p10le",
+    ),
+    (
+        Fixture {
+            name: "high444_10_crop_351x285",
+            source: "testsrc2",
+            width: 351,
+            height: 285,
+            frames: 4,
+            filter: NOISE,
+            args: &["-profile:v", "high444", "-x264-params", "bframes=1"],
+        },
+        "yuv444p10le",
+    ),
 ];
 
 pub fn fixture(name: &str) -> &'static Fixture {
@@ -733,11 +974,13 @@ pub fn decode_file_pictures(path: &Path, threads: usize) -> Result<Vec<DecodedPi
     Ok(out)
 }
 
-/// The layout of raw video in ffmpeg pixel format `pix_fmt` (yuv420p, yuv422p and their 10-bit
-/// little-endian forms): chroma format, bit depth, chroma plane size of a `w` x `h` picture.
+/// The layout of raw video in ffmpeg pixel format `pix_fmt` (yuv420p, yuv422p, yuv444p and their
+/// 10-bit little-endian forms): chroma format, bit depth, chroma plane size of a `w` x `h` picture.
 pub fn raw_layout(pix_fmt: &str, w: usize, h: usize) -> (ChromaFormat, u32, (usize, usize)) {
     let bits = if pix_fmt.ends_with("10le") { 10 } else { 8 };
-    if pix_fmt.starts_with("yuv422p") {
+    if pix_fmt.starts_with("yuv444p") {
+        (ChromaFormat::C444, bits, (w, h))
+    } else if pix_fmt.starts_with("yuv422p") {
         (ChromaFormat::C422, bits, (w.div_ceil(2), h))
     } else {
         (ChromaFormat::C420, bits, (w.div_ceil(2), h.div_ceil(2)))
@@ -751,7 +994,11 @@ pub fn compare_pictures(pics: &[DecodedPicture], reference: &[u8], w: usize, h: 
     let bytes = if bits > 8 { 2 } else { 1 };
     let fsize = (w * h + 2 * cw * ch) * bytes;
     let nref = reference.len() / fsize;
-    let mb_h = if chroma == ChromaFormat::C422 { 16 } else { 8 };
+    let (mb_cw, mb_ch) = match chroma {
+        ChromaFormat::C444 => (16, 16),
+        ChromaFormat::C422 => (8, 16),
+        _ => (8, 8),
+    };
     for (i, p) in pics.iter().enumerate() {
         if i >= nref {
             return Err(format!("decoder produced {} frames, reference has {}", pics.len(), nref));
@@ -763,7 +1010,8 @@ pub fn compare_pictures(pics: &[DecodedPicture], reference: &[u8], w: usize, h: 
         }
         let f = &reference[i * fsize..(i + 1) * fsize];
         let (yb, cb) = (w * h * bytes, cw * ch * bytes);
-        let planes = [("Y", &p.y, &f[..yb], w, (16, 16)), ("U", &p.u, &f[yb..yb + cb], cw, (8, mb_h)), ("V", &p.v, &f[yb + cb..], cw, (8, mb_h))];
+        let planes =
+            [("Y", &p.y, &f[..yb], w, (16, 16)), ("U", &p.u, &f[yb..yb + cb], cw, (mb_cw, mb_ch)), ("V", &p.v, &f[yb + cb..], cw, (mb_cw, mb_ch))];
         for (name, got, want, pw, (mbw, mbh)) in planes {
             let got = got.to_le_bytes();
             if got != want {
