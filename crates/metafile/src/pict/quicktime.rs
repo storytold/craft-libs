@@ -13,8 +13,8 @@ use image::ImageFormat;
 use kurbo::{Affine, Rect};
 
 use super::{Be, PixMap, ROW_SLACK, color_table};
-use crate::MAX_BITMAP_SIDE;
 use crate::dib::{self, Rgba};
+use crate::{MAX_BITMAP_SIDE, MAX_PIXELS};
 
 /// The size of an image description without a color table.
 const DESCRIPTION: usize = 86;
@@ -105,7 +105,7 @@ impl Compressed<'_> {
             Some(_) => return None,
             None => (usize::from(self.field(32)?), usize::from(self.field(34)?)),
         };
-        if w == 0 || h == 0 || w.max(h) > MAX_BITMAP_SIDE as usize {
+        if w == 0 || h == 0 || w.max(h) > MAX_BITMAP_SIDE as usize || w.saturating_mul(h) > MAX_PIXELS {
             return None;
         }
         let cost = if file.is_some() { dib::decode_cost(self.data, w, h)? } else { (w as u64).saturating_mul(h as u64) };
