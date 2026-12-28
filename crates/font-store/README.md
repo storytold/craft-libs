@@ -23,7 +23,9 @@ A source the user adds is an index file at an https URL (`.json` or `.json.gz`).
 - its ID is prefixed with `user:<host>/`, so it can't stand in for a built-in source;
 - the sha256 of the file first fetched is kept, and a different file later shows as `FontSource::changed`;
 - only an app's own interface can add one (`add_user_source`) or change its address (`replace_user_source`); an agent gets `Error::NotAllowed`;
-- an address that is already in the list is `Error::SourceListed`, and one more than the list holds (64) is `Error::TooManySources`.
+- adding a listed address or replacing an address with one another source has returns `Error::SourceListed`;
+- replacing a listed address with itself changes nothing and returns `Ok(())`;
+- adding one more than the list holds (64) returns `Error::TooManySources`.
 
 A source the build's host gives is for a build that has no font store folder of its own, a web build in a browser tab or a headless engine on a server, whose host page or service has the fonts its users' documents need ([RFC-0034](https://github.com/storytold/craft-libs/issues/2331)). `Index::from_host_bytes(bytes, id)` reads it (JSON or gzipped JSON) by the rules a user's source is read by, with one exception, and:
 

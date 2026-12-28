@@ -54,6 +54,8 @@ craft_ui::words! {
         remove: "fontSources.remove" = "Remove";
         /// `{source}`.
         remove_source: template "fontSources.removeSource" = "Remove {source}";
+        /// `{source}`, `{address}`.
+        remove_named_source: template "fontSources.removeNamedSource" = "Remove {source} at {address}";
         /// The accessible name of the address of a source without a name, which edits it. `{address}`.
         edit_address: template "fontSources.editAddress" = "{address}, edit address";
         /// The accessible name of a source's address, which edits it. `{address}`, `{source}`.
@@ -339,6 +341,7 @@ impl<'a> FontSources<'a> {
         }
         if add {
             let url = panel.source_url.trim().to_owned();
+            panel.sources_unread = false;
             match panel.installer.add_user_source(&url) {
                 Ok(()) => {
                     panel.source_url.clear();
@@ -360,6 +363,10 @@ impl<'a> FontSources<'a> {
 fn source_row(ui: &mut Ui, words: &FontSourcesWords, row: &mut SourceRow, source: Option<&FontSource>, acts: &mut Vec<(RowAct, u64)>) {
     let name = source.map(|src| src.name.as_str()).filter(|name| !name.trim().is_empty() && *name != row.url);
     let url = row.url.clone();
+    let remove = match name {
+        Some(name) => words.remove_named_source.fill(&[("source", name), ("address", &url)]),
+        None => words.remove_source.fill(&[("source", &url)]),
+    };
     let name = match row.edit.as_mut().map(|edit| *edit.heads.get_or_insert(name.is_none())) {
         Some(true) => None,
         Some(false) => Some(name.unwrap_or(&url)),
@@ -374,8 +381,7 @@ fn source_row(ui: &mut Ui, words: &FontSourcesWords, row: &mut SourceRow, source
             }
             None => address(ui, words, row, &called, true, acts),
         }
-        let button =
-            Button::new(words.remove.clone()).description(words.remove_source.fill(&[("source", &called)])).variant(Variant::DANGER).show(ui);
+        let button = Button::new(words.remove.clone()).description(remove.clone()).variant(Variant::DANGER).show(ui);
         if clicked(&button) {
             acts.push((RowAct::Remove, row.key));
         }
@@ -470,6 +476,7 @@ fn save_address(panel: &mut FontsPanel, ui: &Ui, words: &FontSourcesWords, host:
     row.edit = None;
     row.refocus = keyed;
     if changed {
+        panel.sources_unread = false;
         panel.source_message = None;
         panel.sources_changed(host, true);
     }
@@ -477,6 +484,7 @@ fn save_address(panel: &mut FontsPanel, ui: &Ui, words: &FontSourcesWords, host:
 
 fn remove_source(panel: &mut FontsPanel, ui: &Ui, words: &FontSourcesWords, host: Option<&Arc<Host>>, key: u64) {
     let Some(url) = panel.source_rows.row(key).map(|row| row.url.clone()) else { return };
+    panel.sources_unread = false;
     match panel.installer.remove_user_source(&url) {
         Ok(()) => {
             panel.source_message = None;

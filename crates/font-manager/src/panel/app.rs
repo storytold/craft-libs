@@ -555,7 +555,7 @@ pub struct FontsPanel {
     sources_next: Option<SourcesRequest>,
     /// The read to do when the download after a change of the sources fails, so that the list follows the change.
     sources_reread: Option<SourcesRequest>,
-    /// The last read of the indexes on this computer failed: the list can be older than the sources.
+    /// The source message is from a failed read: the list can be older than the sources.
     pub(crate) sources_unread: bool,
     /// What the Sources settings show: the URL being typed, and the last problem.
     pub(crate) source_url: String,
@@ -800,7 +800,22 @@ impl FontsPanel {
 
     /// Shows `index` (after the host fetched the sources, say). The details close and no card is selected, as family
     /// positions change.
+    ///
+    /// The result of a running read or update is dropped, and a running update starts again.
     pub fn set_index(&mut self, index: Result<Index, String>) {
+        if let Some(job) = &mut self.sources_job
+            && !std::mem::replace(&mut job.stale, true)
+            && let Some(download) = job.repeat.take()
+        {
+            self.request_sources(download);
+        }
+        self.apply_index(index);
+    }
+
+    fn apply_index(&mut self, index: Result<Index, String>) {
+        if index.is_ok() && std::mem::take(&mut self.sources_unread) {
+            self.source_message = None;
+        }
         if let Ok(old) = &self.catalogue {
             self.pending_language_id = self.query.language.and_then(|i| old.index.languages().get(i)).map(|language| language.id.clone());
         }
@@ -824,22 +839,16 @@ impl FontsPanel {
     }
 
     /// Reads the indexes again without a request, on the calling thread: after the host added or removed a source, or
-    /// when the list on this computer couldn't be read. The panel itself reads them on a worker thread.
+    /// when the list on this computer couldn't be read. The panel's own reads run in a job of the host, which some hosts
+    /// run at once on the calling thread.
     ///
     /// The result of a read or an update that is running is of the older sources and is dropped; an update starts again.
     pub fn reload_index(&mut self) {
-        if let Some(job) = &mut self.sources_job
-            && !std::mem::replace(&mut job.stale, true)
-            && let Some(download) = job.repeat.take()
-        {
-            self.request_sources(download);
-        }
-        self.sources_unread = false;
         let index = self.installer.indexes().map_err(|e| e.0);
         self.set_index(index);
     }
 
-    /// Reads the indexes on this computer again on a worker thread, without a request.
+    /// Reads the indexes on this computer again in a job of the host, without a request.
     pub(crate) fn read_sources(&mut self, host: Option<&Arc<Host>>) {
         self.request_sources(SourcesRequest { host: host.cloned(), work: SourcesWork::Read, injected: self.injected });
     }
@@ -921,8 +930,8 @@ impl FontsPanel {
         self.jobs.is_busy() || self.reading_sources()
     }
 
-    /// Takes the end of a read or an update of the sources. Returns true when the panel's font list changed or the
-    /// reason it has no list changed.
+    /// Takes the end of a read or an update of the sources. Returns true when it applied a new list or a new reason
+    /// for having none.
     /// [`FontSources`](crate::FontSources) and [`FontsPanelView`] call it in each pass; a host that shows neither calls it
     /// while [`FontsPanel::is_busy`] is true, so the list follows an update that ends after both were closed.
     pub fn poll_sources(&mut self) -> bool {
@@ -949,21 +958,20 @@ impl FontsPanel {
         }
         match answer {
             Some(Ok(index)) => {
-                if work == SourcesWork::Download || std::mem::take(&mut self.sources_unread) {
+                if work == SourcesWork::Download {
                     self.source_message = None;
                 }
-                self.sources_unread = false;
-                self.set_index(Ok(index));
+                self.apply_index(Ok(index));
                 true
             }
             // Without a list the panel says why where the list would be; a list it has stays.
             Some(Err(e)) if work == SourcesWork::Read && self.catalogue.is_err() => {
-                self.set_index(Err(e.0));
+                self.apply_index(Err(e.0));
                 true
             }
             Some(Err(e)) => {
                 self.source_message = Some((true, e.0));
-                self.sources_unread |= work == SourcesWork::Read;
+                self.sources_unread = work == SourcesWork::Read;
                 false
             }
             None => {

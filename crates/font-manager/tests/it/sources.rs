@@ -261,6 +261,26 @@ fn adding_a_listed_address_keeps_the_draft_and_shows_the_reason() {
 }
 
 #[trial]
+fn fake_sources_trim_addresses_and_keep_an_unchanged_download() {
+    let store = store(&[]);
+    store.add_user_source(&format!(" {FIRST} ")).unwrap();
+    store.allow_downloads(true).unwrap();
+    store.fetch_indexes().unwrap();
+    assert!(store.add_user_source("https:///index.json").is_err());
+    assert!(store.replace_user_source(FIRST, "https://:443/index.json").is_err());
+    store.replace_user_source(FIRST, &format!(" {FIRST} ")).unwrap();
+    assert!(store.indexes().unwrap().sources().iter().any(|source| source.user_url.as_deref() == Some(FIRST)));
+    for n in 1..64 {
+        store.add_user_source(&format!("https://example.com/{n}.json")).unwrap();
+    }
+    assert!(store.add_user_source(SECOND).is_err());
+    store.replace_user_source(FIRST, &format!(" {SECOND} ")).unwrap();
+    let sources = store.user_sources();
+    assert_eq!(sources.len(), 64);
+    assert_eq!(sources[0].url, SECOND);
+}
+
+#[trial]
 fn a_refused_removal_keeps_the_row_and_shows_the_reason() {
     let jobs = Arc::new(ManualJobs::new());
     let mut rig = setup(store(&[FIRST]), jobs.clone());
@@ -271,6 +291,12 @@ fn a_refused_removal_keeps_the_row_and_shows_the_reason() {
     assert!(rig.says("The source couldn't be removed") && rig.says("the settings are read-only"), "{:?}", rig.texts());
     assert_eq!(jobs.waiting(), 0);
     assert!(!rig.panel.borrow().is_busy());
+    rig.panel.borrow_mut().reload_index();
+    rig.fx.settle();
+    assert!(rig.says("the settings are read-only"));
+    rig.panel.borrow_mut().set_index(rig.store.indexes().map_err(|e| e.0));
+    rig.fx.settle();
+    assert!(rig.says("the settings are read-only"));
 }
 
 /// Injected input neither opens an address nor has its text saved by the user leaving the field.
@@ -294,7 +320,31 @@ fn injected_input_changes_no_address() {
     assert_eq!(rig.urls(), [FIRST]);
 }
 
-/// Adding, changing and removing a source read the indexes in a job of the host, never in the pass of the press.
+#[trial]
+fn an_injected_update_checks_permission_when_its_job_runs() {
+    let store = store(&[FIRST]);
+    store.allow_downloads(true).unwrap();
+    let jobs = Arc::new(ManualJobs::new());
+    let mut rig = setup(store, jobs.clone());
+    let fetched = Arc::new(AtomicBool::new(false));
+    let called = Arc::clone(&fetched);
+    rig.store.after_next_fetch(move || called.store(true, Ordering::SeqCst));
+    let at = rig.control("Update sources").rect.center();
+    let windows = WindowHost::of(rig.fx.ctx());
+    windows.inject_click(ViewportId::ROOT, at, craft_behavior::PointerButton::Primary, 1, Default::default(), false);
+    rig.fx.run_injected().settle();
+    assert_eq!(jobs.waiting(), 1);
+    assert!(rig.panel.borrow().is_busy());
+
+    rig.panel.borrow_mut().allow_injected_installs(false);
+    assert!(jobs.run_next());
+    rig.fx.settle();
+    assert!(!fetched.load(Ordering::SeqCst));
+    assert!(rig.says(ONLY_THE_USER), "{:?}", rig.texts());
+    assert!(!rig.panel.borrow().is_busy());
+}
+
+/// Adding, changing and removing a source read the indexes in a job of the host.
 #[trial]
 fn a_change_of_the_sources_reads_the_indexes_in_a_job() {
     let jobs = Arc::new(ManualJobs::new());
@@ -443,25 +493,44 @@ fn the_focus_stays_when_the_source_gets_a_name() {
     assert!(rig.focused(&link_name_of(LONG, LONG_NAME)), "the address keeps the focus under the name");
 }
 
-/// A host that changed the sources itself and reads them with `reload_index` keeps that list when an older read ends, and
-/// an update that was running starts over.
+/// The host's list stays when an older update ends, and the update starts over.
 #[trial]
-fn a_reload_by_the_host_drops_an_older_result() {
-    let store = store(&[FIRST]);
-    store.allow_downloads(true).unwrap();
+fn an_index_from_the_host_drops_an_older_update() {
+    let replace: [fn(&Rig); 2] =
+        [|rig| rig.panel.borrow_mut().reload_index(), |rig| rig.panel.borrow_mut().set_index(rig.store.indexes().map_err(|e| e.0))];
+    for replace in replace {
+        let store = store(&[FIRST]);
+        store.allow_downloads(true).unwrap();
+        let jobs = Arc::new(ManualJobs::new());
+        let mut rig = setup(store, jobs.clone());
+        let users = |rig: &Rig| rig.panel.borrow().source_counts().iter().filter(|source| source.id.starts_with("user:")).count();
+        rig.click("Update sources");
+        assert!(jobs.run_next());
+        rig.store.remove_user_source(FIRST).unwrap();
+        replace(&rig);
+        rig.fx.settle();
+        assert_eq!(users(&rig), 0, "the update's list is of the older sources");
+        assert!(rig.panel.borrow().fetching_sources());
+        jobs.run_all();
+        rig.fx.settle();
+        assert!(users(&rig) == 0 && !rig.panel.borrow().is_busy());
+    }
+}
+
+#[trial]
+fn an_index_from_the_host_drops_a_waiting_read() {
     let jobs = Arc::new(ManualJobs::new());
-    let mut rig = setup(store, jobs.clone());
-    let users = |rig: &Rig| rig.panel.borrow().source_counts().iter().filter(|source| source.id.starts_with("user:")).count();
-    rig.click("Update sources");
-    jobs.run_all();
-    rig.store.remove_user_source(FIRST).unwrap();
-    rig.panel.borrow_mut().reload_index();
+    let mut rig = setup(store(&[]), jobs.clone());
+    rig.panel.borrow_mut().set_index(Err("the file is damaged".into()));
     rig.fx.settle();
-    assert_eq!(users(&rig), 0, "the update's list is of the older sources");
-    assert!(rig.panel.borrow().fetching_sources());
-    jobs.run_all();
+    rig.click("Try Again");
+    assert_eq!(jobs.waiting(), 1);
+
+    rig.panel.borrow_mut().set_index(Err("the host could not read the list".into()));
+    assert!(jobs.run_next());
     rig.fx.settle();
-    assert!(users(&rig) == 0 && !rig.panel.borrow().is_busy());
+    assert!(rig.says("the host could not read the list"));
+    assert!(!rig.panel.borrow().is_busy());
 }
 
 /// Drops the jobs it is given while `off` is set, as a host whose thread can't start does.
@@ -481,20 +550,29 @@ impl Jobs for Unreliable {
 /// A read that failed after a removal leaves the older list with the reason and Try Again, also while downloads are off.
 #[trial]
 fn a_failed_read_after_a_removal_can_be_repeated() {
-    let store = store(&[FIRST]);
-    store.allow_downloads(true).unwrap();
-    store.fetch_indexes().unwrap();
-    store.allow_downloads(false).unwrap();
-    let jobs = Arc::new(Unreliable::default());
-    let mut rig = setup(store, jobs.clone());
-    let users = |rig: &Rig| rig.panel.borrow().source_counts().iter().filter(|source| source.id.starts_with("user:")).count();
-    jobs.off.store(true, Ordering::SeqCst);
-    rig.click("Remove");
-    assert!(rig.urls().is_empty() && users(&rig) == 1);
-    jobs.off.store(false, Ordering::SeqCst);
-    rig.click("Try Again");
-    assert_eq!(users(&rig), 0);
-    assert!(!rig.shows("Try Again"), "{:?}", rig.texts());
+    let recover: [fn(&mut Rig); 3] = [
+        |rig| rig.click("Try Again"),
+        |rig| rig.panel.borrow_mut().reload_index(),
+        |rig| rig.panel.borrow_mut().set_index(rig.store.indexes().map_err(|e| e.0)),
+    ];
+    for recover in recover {
+        let store = store(&[FIRST]);
+        store.allow_downloads(true).unwrap();
+        store.fetch_indexes().unwrap();
+        store.allow_downloads(false).unwrap();
+        let jobs = Arc::new(Unreliable::default());
+        let mut rig = setup(store, jobs.clone());
+        let users = |rig: &Rig| rig.panel.borrow().source_counts().iter().filter(|source| source.id.starts_with("user:")).count();
+        jobs.off.store(true, Ordering::SeqCst);
+        rig.click("Remove");
+        assert!(rig.urls().is_empty() && users(&rig) == 1);
+        assert!(rig.says("the background job couldn't start") && rig.shows("Try Again"), "{:?}", rig.texts());
+        jobs.off.store(false, Ordering::SeqCst);
+        recover(&mut rig);
+        rig.fx.settle();
+        assert_eq!(users(&rig), 0);
+        assert!(!rig.says("the background job couldn't start") && !rig.shows("Try Again"), "{:?}", rig.texts());
+    }
 }
 
 /// A host that closed both views takes the end of an update with `poll_sources`.
@@ -600,4 +678,27 @@ fn a_source_without_a_name_shows_its_address_once() {
     let said = rig.fx.tree().description_of(link.node).unwrap_or_default();
     assert!(said.contains(SECOND) && said.contains("edit"), "{said:?}");
     assert_eq!(rig.fx.tree().role_of(link.node), Some(Role::LINK));
+}
+
+#[trial]
+fn remove_descriptions_distinguish_sources_with_the_same_name() {
+    let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("sources");
+    let store = Arc::new(
+        FakeStore::new(folder, HashMap::new())
+            .serving_index(FIRST, named("studio/first", "Studio Fonts"))
+            .serving_index(SECOND, named("studio/second", "Studio Fonts")),
+    );
+    for url in [FIRST, SECOND] {
+        store.add_user_source(url).unwrap();
+    }
+    store.allow_downloads(true).unwrap();
+    store.fetch_indexes().unwrap();
+    let rig = setup(store, Arc::new(InlineJobs));
+    let removes = rig.removes();
+    assert_eq!(removes.len(), 2);
+    let tree = rig.fx.tree();
+    for (button, url) in removes.iter().zip([FIRST, SECOND]) {
+        let said = tree.description_of(button.node).unwrap_or_default();
+        assert!(said.starts_with("Remove") && said.contains("Studio Fonts") && said.contains(url), "{said:?}");
+    }
 }

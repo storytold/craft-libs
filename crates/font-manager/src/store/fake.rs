@@ -11,6 +11,7 @@ use super::{LegalText, PreviewServiceSource, PreviewStore};
 
 /// How often a held download looks at its cancel flag.
 const CANCEL_POLL: Duration = Duration::from_millis(5);
+const MAX_USER_SOURCES: usize = 64;
 
 type Failure = Box<dyn FnOnce() -> String + Send>;
 
@@ -36,6 +37,7 @@ pub enum Call {
 /// and installs write them into a folder as the real store does: `<dir>/<family>/<file>` for
 /// Google Fonts, `<dir>/<family's folder>/<file>` for other sources. It records the source of each
 /// family it installed, and refuses to download while downloads are off, like the real one.
+/// For source addresses it checks the HTTPS scheme and a nonempty host.
 pub struct FakeStore {
     dir: PathBuf,
     files: HashMap<String, Vec<u8>>,
@@ -411,12 +413,16 @@ impl FakeStore {
     }
 }
 
-/// Refuses what the real store refuses of an address for the list `user`: one that isn't https, or is in it already.
-fn check_new_address(user: &[UserSource], url: &str) -> Result<(), StoreError> {
-    if !url.starts_with("https://") {
+/// Checks the scheme, that there is a host, and that no other source has the address.
+fn check_new_address(user: &[UserSource], url: &str, replacing: Option<&str>) -> Result<(), StoreError> {
+    let Some(rest) = url.strip_prefix("https://") else {
         return Err(StoreError("an index address starts with https://".into()));
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if host.is_empty() || host.starts_with(':') || url.chars().any(|c| c.is_control() || c.is_whitespace() || c == '\\') {
+        return Err(StoreError(format!("{url} is not a valid HTTPS address")));
     }
-    if user.iter().any(|s| s.url == url) {
+    if replacing != Some(url) && user.iter().any(|s| s.url == url) {
         return Err(StoreError(format!("{url} is already in the list")));
     }
     Ok(())
@@ -601,16 +607,24 @@ impl Installer for FakeStore {
     }
 
     fn add_user_source(&self, url: &str) -> Result<(), StoreError> {
+        let url = url.trim();
         let mut user = self.user.lock().map_err(err)?;
-        check_new_address(&user, url)?;
+        check_new_address(&user, url, None)?;
+        if user.len() >= MAX_USER_SOURCES {
+            return Err(StoreError(format!("the list already has {MAX_USER_SOURCES} sources")));
+        }
         user.push(UserSource { url: url.to_owned(), added_at: 0, last_sha256: None });
         Ok(())
     }
 
     fn replace_user_source(&self, url: &str, new_url: &str) -> Result<(), StoreError> {
+        let new_url = new_url.trim();
         let mut user = self.user.lock().map_err(err)?;
-        check_new_address(&user, new_url)?;
+        check_new_address(&user, new_url, Some(url))?;
         let source = user.iter_mut().find(|s| s.url == url).ok_or_else(|| StoreError(format!("{url} is no longer in the list")))?;
+        if new_url == url {
+            return Ok(());
+        }
         self.forget_source(url)?;
         *source = UserSource { url: new_url.to_owned(), added_at: 0, last_sha256: None };
         Ok(())

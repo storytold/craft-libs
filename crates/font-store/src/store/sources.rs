@@ -405,6 +405,9 @@ impl FontStore {
         }
         let _lock = self.lock_with_cancel(Some(cancel))?;
         let mut settings = self.settings();
+        if settings.unreadable {
+            return Err(io("reading settings.json")(std::io::Error::new(std::io::ErrorKind::InvalidData, "the settings file is unreadable")));
+        }
         // Skip a download whose address left the list.
         let Some(saved) = settings.user_sources.iter_mut().find(|u| u.url == user.url) else { return Ok(None) };
         let (bytes, index) = fetched?;
@@ -419,7 +422,7 @@ impl FontStore {
     }
 }
 
-/// Checks the host and any explicit port using the downloader's URI parser.
+/// Checks the host, port and escapes in a source address.
 fn has_source_authority(url: &str) -> bool {
     let Ok(uri) = url.parse::<ureq::http::Uri>() else { return false };
     let Some(authority) = uri.authority() else { return false };
@@ -427,9 +430,12 @@ fn has_source_authority(url: &str) -> bool {
     if host.is_empty() {
         return false;
     }
-    if let Some(ip) = host.strip_prefix('[').and_then(|host| host.strip_suffix(']'))
-        && ip.parse::<std::net::Ipv6Addr>().is_err()
+    if host.contains(['[', ']'])
+        && !host.strip_prefix('[').and_then(|host| host.strip_suffix(']')).is_some_and(|ip| ip.parse::<std::net::Ipv6Addr>().is_ok())
     {
+        return false;
+    }
+    if url.split('%').skip(1).any(|rest| !rest.as_bytes().get(..2).is_some_and(|hex| hex.iter().all(u8::is_ascii_hexdigit))) {
         return false;
     }
     match authority.as_str().strip_prefix(host) {

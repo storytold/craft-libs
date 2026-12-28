@@ -13,10 +13,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
   beside them, and the address's tooltip has all of it. A source without a name shows its address once.
 - `FontsPanel::poll_sources` is public: a host that shows neither the panel nor the sources calls it while `is_busy` is
   true, so the font list follows an update that ends after both were closed.
-- Adding, changing or removing a source and Try Again read the indexes in a job of the host. They used to read them on
-  the interface thread. `is_busy` counts that job. A new address is downloaded at once when downloads are allowed.
-- A source removed or changed during an update no longer comes back with the update's result. `reload_index` also drops
-  the result of a read that was running, and starts a running update again.
+- Adding, changing or removing a source and Try Again read the indexes in a job of the host. Some hosts run the job at
+  once on the calling thread. `is_busy` counts that job. A new address is downloaded at once when downloads are allowed.
+- A source removed or changed during an update no longer comes back with the update's result. `reload_index` and
+  `set_index` drop the result of a running read or update and start a running update again.
 - `FontSources` says when the built-in list could not be updated or read, with Try Again for a list that can't be read.
 - New `Installer::replace_user_source`, with a default that refuses.
 
