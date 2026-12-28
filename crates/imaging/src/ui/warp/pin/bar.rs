@@ -48,7 +48,7 @@ const EXPANSION: std::ops::RangeInclusive<f64> = -20.0..=100.0;
 const ROTATION: std::ops::RangeInclusive<f64> = -360.0..=360.0;
 
 /// Puppet Warp's options bar, in Tab order: Mode select (Rigid, Normal, Distort), Density select (Fewer Points,
-/// Normal, More Points), Expansion field (−50 to 100 px), the Show Mesh check; the refused-remesh notice; with a
+/// Normal, More Points), Expansion field (−20 to 100 px), the Show Mesh check; the refused-remesh notice; with a
 /// selected pin, Pin Depth + and − buttons, the Rotate select (Auto, Fixed) and, when Fixed, its degrees field
 /// (−360 to 360); Remove All Pins; then cancel and commit at the reading end. With several pins selected the depth
 /// and rotation act on the first. The bar never changes the session: it reports edits for
@@ -141,7 +141,7 @@ fn body(ui: &mut Ui, session: &PinWarpSession, words: &PinWarpBarWords, notice: 
         }
         let alert = ui.ctx().data(|data| data.get_temp::<craft_ui::text::RangeAlert>(id));
         if let Some(alert) = alert
-            && craft_ui::dialog::Alert::range(words.expansion.clone(), &alert, &Env::of(ui)).show(ui).closed.is_some()
+            && craft_ui::dialog::Alert::range(words.expansion.clone(), &alert, &Env::of(ui)).opened(Bind::given(true)).show(ui).closed.is_some()
         {
             ui.ctx().data_mut(|data| data.remove::<craft_ui::text::RangeAlert>(id));
         }
