@@ -53,6 +53,12 @@
 //! description of the menus and reports the chosen items by id. On other platforms it does nothing.
 //! [`color_panel`] manages sessions on the system colour panel where supported.
 //!
+//! # Full screen
+//!
+//! `full_screen` (feature `ui`; plain text, as the module is absent without it) takes an egui app's
+//! window to OS full screen and back, with the Windows workarounds for a maximized window and the OS
+//! animations; what shows in full screen stays the app's.
+//!
 //! # Window restore
 //!
 //! [`restore`] (no egui) decides where a window opens, from the last session's geometry and the
@@ -64,6 +70,8 @@ mod borderless;
 pub mod capture;
 pub mod color_panel;
 pub mod desktop;
+#[cfg(feature = "ui")]
+pub mod full_screen;
 mod layout;
 mod list;
 mod lock_state;
