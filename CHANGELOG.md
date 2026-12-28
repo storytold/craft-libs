@@ -10,7 +10,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   cross-reference data, the rows that are looked up in place, the references followed in a rebuilt file, and the bytes
   one object stream decodes to. The defaults are the numbers that were fixed before. An app that opens larger files
   raises them after it has checked the size of the file and the free memory.
-- `reopen_after_save` and `open_with_same_credentials` use the limits the document was opened with.
+- `open_with_same_credentials` uses the limits the document was opened with. `reopen_after_save` raises them to allow
+  for the rows and sections a save adds, and the returned document keeps the raised limits.
 - A file with more cross-reference sections than the limit (10,000 by default) is read from its object headers. Before,
   the older sections were left out, and objects that only they located read as null.
 - A hybrid file whose cross-reference stream takes it past the row limit is read from its object headers as well,

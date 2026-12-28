@@ -390,7 +390,7 @@ impl Document {
             let ((sect_trailer, is_stream), header_relative) =
                 match self.read_section(off as usize, &mut sect, &mut odd, &mut merged_rows, row_limit, log) {
                     Ok(v) => (v, false),
-                    Err(e) if self.header_offset > 0 => {
+                    Err(e) if self.header_offset > 0 && merged_rows <= row_limit => {
                         log.push(format!("xref at {off} unreadable ({e}); retrying relative to the header"));
                         sect.clear();
                         odd.clear();

@@ -186,6 +186,16 @@ impl XrefIndex {
         Self::Materialized(Arc::new(BTreeMap::new()), Arc::default())
     }
 
+    /// The rows the sections list, repeated ones included, or the entries of a map.
+    pub(super) fn row_count(&self) -> usize {
+        match self {
+            Self::Compact { revisions, .. } => revisions.iter().fold(0, |rows, revision| {
+                rows.saturating_add(revision.primary.row_count).saturating_add(revision.hybrid.as_ref().map_or(0, |hybrid| hybrid.row_count))
+            }),
+            Self::Materialized(entries, _) => entries.len(),
+        }
+    }
+
     pub(super) fn lookup(&self, num: u32, file: &[u8]) -> Option<XrefEntry> {
         match self {
             Self::Compact { revisions, .. } => revisions.iter().find_map(|revision| revision.lookup(num, file)),

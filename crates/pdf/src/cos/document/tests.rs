@@ -2520,6 +2520,30 @@ fn the_chain_row_limit_counts_disjoint_and_relisted_rows() {
     }
 }
 
+#[test]
+fn an_xref_section_past_the_row_limit_is_not_retried_relative_to_the_header() {
+    let mut bytes = b"junk".to_vec();
+    bytes.resize(128, b' ');
+    let header = bytes.len();
+    bytes.extend_from_slice(b"%PDF-1.7\n");
+    let root = bytes.len();
+    bytes.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+    let pages = bytes.len();
+    bytes.extend_from_slice(b"2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n");
+    let xref = bytes.len();
+    bytes.extend_from_slice(b"xref\n3 3\n0000000000 00000 f \n0000000000 00000 f \n0000000000 00000 f \ntrailer << /Size 6 /Root 1 0 R >>\n");
+    bytes.resize(xref + header, b' ');
+    bytes.extend_from_slice(
+        format!("xref\n1 2\n{root:010} 00000 n \n{pages:010} 00000 n \ntrailer << /Size 3 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
+    );
+    let limits = OpenLimits { xref_rows: 2, ..OpenLimits::default() };
+    let doc = Document::open_with_limits(Arc::new(bytes), None, &limits).unwrap();
+    let log = doc.repair_log();
+    assert!(doc.reconstructed(), "{log:?}");
+    assert!(log.iter().any(|l| l.contains("more than 2 entries")), "{log:?}");
+    assert!(!log.iter().any(|l| l.contains("retrying relative to the header")), "{log:?}");
+}
+
 /// Opening with the same credentials preserves the row limit. Reopening after a full rewrite
 /// allows the rows the writer added.
 #[test]
@@ -2574,14 +2598,34 @@ fn a_caller_sets_how_many_cross_reference_sections_a_file_may_have() {
     }
 }
 
+#[test]
+fn reopening_after_a_linearized_save_allows_both_cross_reference_sections() {
+    let source = Document::open(Arc::new(scanned_page())).unwrap();
+    let opts = crate::cos::SaveOptions::default();
+    let bytes = crate::cos::write_linearized(&source, &opts).unwrap();
+    let limits = OpenLimits { xref_sections: 1, ..OpenLimits::default() };
+    let doc = Document::open_with_limits(Arc::new(bytes), None, &limits).unwrap();
+    assert!(doc.reconstructed(), "{:?}", doc.repair_log());
+    let saved = crate::cos::write_linearized(&doc, &opts).unwrap();
+    let reopened = doc.reopen_after_save(Arc::new(saved)).unwrap();
+    assert!(!reopened.reconstructed(), "{:?}", reopened.repair_log());
+    assert_eq!(reopened.revisions().len(), 2);
+}
+
 /// The byte a PNG predictor puts before each row is no part of the rows: a compressed stream with
 /// exactly as many rows as the caller allows is read, and one row fewer refuses it.
 #[test]
 fn a_predictor_takes_nothing_from_the_row_limit() {
-    let bytes = Arc::new(crate::cos::write_full(&Document::new_empty(), &crate::cos::SaveOptions::default()).unwrap());
+    let mut source = Document::new_empty();
+    let members = Object::Array((0..20_000).map(|n| Object::Ref(source.add(Object::Int(n)))).collect());
+    source.update_dict(source.root().unwrap(), |d| d.set(b"Held".to_vec(), members)).unwrap();
+    let bytes = Arc::new(crate::cos::write_full(&source, &crate::cos::SaveOptions::default()).unwrap());
     let doc = Document::open(bytes.clone()).unwrap();
     let XrefIndex::Compact { revisions, .. } = &*doc.entries else { panic!("a compact index") };
-    let rows = revisions[0].primary.row_count;
+    let section = &revisions[0].primary;
+    let xref::XrefSectionData::Stream { widths, .. } = &section.data else { panic!("a cross-reference stream") };
+    let rows = section.row_count;
+    assert!(rows * (widths.iter().sum::<usize>() + 1) > 64 * 1024);
     assert!(String::from_utf8_lossy(&bytes).contains("/Predictor"), "the stream has a predictor");
     for compact_xref_rows in [rows, 0] {
         let open = |xref_rows| {

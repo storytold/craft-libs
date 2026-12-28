@@ -139,6 +139,7 @@ use craft_pdf::cos::{Document, ObjRef, Object, OpenLimits, SaveOptions, write_fu
 
 let doc = Document::open(bytes)?;                              // Arc<Vec<u8>>
 let doc = Document::open_with_password(bytes, Some("owner"))?; // encrypted files
+let limits = OpenLimits { xref_rows: 20_000_000, ..OpenLimits::default() };
 let doc = Document::open_with_limits(bytes, None, &limits)?;   // OpenLimits, for larger files
 let obj = doc.get(ObjRef::new(12, 0));                         // loaded on first use, cached
 let data = stream.decoded()?;                                  // filters applied on demand

@@ -71,8 +71,9 @@ impl Document {
 
     /// [`open_with_password`](Self::open_with_password) with the caller's limits instead of the
     /// default ones: an app that opens larger files raises them with the size of the file.
-    /// [`open_with_same_credentials`](Self::open_with_same_credentials) and
-    /// [`reopen_after_save`](Self::reopen_after_save) use the same limits.
+    /// [`open_with_same_credentials`](Self::open_with_same_credentials) uses the same limits.
+    /// [`reopen_after_save`](Self::reopen_after_save) gives those limits room for the rows and
+    /// sections a save adds. The returned document keeps the raised limits.
     pub fn open_with_limits(data: Arc<Vec<u8>>, password: Option<&str>, limits: &OpenLimits) -> Result<Self, CosError> {
         Self::open_as(data, Credentials::Password(password), limits)
     }
