@@ -9,6 +9,21 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Text marked as not to be checked is written in no language (`fo:language="zxx"`), as other applications do, and text in
   no language is read as not checked. Before, saving as ODT dropped the mark.
 
+### craft-pdf: an app sets the limits for the cross-reference data of a PDF
+
+- `cos::Document::open_with_limits` opens a file with the caller's `cos::OpenLimits`: the rows and the sections of its
+  cross-reference data, the rows that are looked up in place, the references followed in a rebuilt file, and the bytes
+  one object stream decodes to. The defaults are the numbers that were fixed before. An app that opens larger files
+  raises them after it has checked the size of the file and the free memory.
+- `open_with_same_credentials` uses the limits the document was opened with. `reopen_after_save` raises them to allow
+  for the rows and sections a save adds, and the returned document keeps the raised limits.
+- A file with more cross-reference sections than the limit (10,000 by default) is read from its object headers. Before,
+  the older sections were left out, and objects that only they located read as null.
+- A hybrid file whose cross-reference stream takes it past the row limit is read from its object headers as well,
+  instead of without the objects of that stream.
+- An encrypted file that is read from its object headers keeps the objects in its object streams. Before, they were
+  looked for without the key, and read as null.
+
 ### craft-ui-patterns: Save for Web puts its settings below the previews in a small window
 
 - In a narrow window the settings column left the preview panes a strip too small to use, and the panes began below the
@@ -39,6 +54,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
   depth other than 1, 8, 16 and 32.
 - The defaults and the functions that existed before keep their limits. The texts of these `PsdError::LimitExceeded`
   errors no longer name a constant.
+
+### craft-memory, craft-dwg, craft-platform: the free memory is read on macOS and Windows
+
+- New crate `craft-memory` (`craft` feature `memory`): `available()` is the physical memory that a program can still
+  take, and `held()` is the memory that this process holds, on Linux, macOS and Windows.
+- `craft_dwg::free_memory`, `LimitOptions::for_machine` and `LimitOptions::for_saving` read the free memory on macOS and
+  Windows too. There, the DXF of a DWG was held to 1 GiB unless `CADCRAFT_MEMORY_GB` was set. Now it follows the memory,
+  as on Linux: up to 8 GiB for opening, and without that cap for saving.
+- `craft_platform::usage::sample` reads through `craft-memory`. On macOS, its `available` figure no longer counts the
+  memory that other programs are using, so it is lower than before. On Windows, the free memory in it is no more than
+  the memory that the process can still commit.
 
 ### craft-testkit: a test can measure the peak memory of a call
 

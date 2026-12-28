@@ -11,6 +11,7 @@ mod quicktime;
 mod tests;
 
 use std::collections::HashMap;
+use std::io;
 use std::sync::Arc;
 
 use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape, Vec2};
@@ -23,7 +24,7 @@ use crate::dib::Rgba;
 use crate::geom::Op;
 use crate::parts::{Body, Input};
 use crate::text::{Font, HAlign, Text, VAlign};
-use crate::{Cap, Error, Frame, Join, LineStyle, MAX_BITMAP_SIDE, MAX_BYTES, MAX_ITEMS, MAX_PIXELS, Picture, clip, dib, f};
+use crate::{Cap, Error, Frame, Join, Limits, LineStyle, MAX_BITMAP_SIDE, MAX_BYTES, MAX_ITEMS, MAX_PIXELS, Picture, clip, dib, f, limits};
 
 /// Why a picture's decode stopped early.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,15 +35,17 @@ pub enum TruncationReason {
 
 /// The application data before the picture in a PICT file.
 const FILE_HEADER: usize = 512;
-/// Most opcodes one picture plays (a small file can't keep the reader busy for minutes).
+/// Most opcodes played for each chunk of a file ([`Limits`]; a small file can't keep the reader busy
+/// for minutes).
 pub const MAX_OPS: usize = 1 << 22;
 /// Most rectangles one region breaks into.
 const MAX_RECTS: usize = 1 << 16;
-/// Steps the regions of one picture may take to read (each inversion point and band costs some).
+/// Steps the regions of each chunk of a file may take to read (each inversion point and band costs
+/// some).
 const MAX_REGION_WORK: u64 = 1 << 28;
 /// Most bytes the unpacked rows of one image may hold.
 const MAX_ROW_BYTES: u64 = 1 << 28;
-/// Most bytes the unpacked rows of one picture's images and patterns may hold together.
+/// Most bytes the unpacked rows of the images and patterns may hold together for each chunk of a file.
 const MAX_FILE_ROW_BYTES: u64 = 1 << 30;
 /// Most bytes a row may hold past what its pixels need.
 const ROW_SLACK: usize = 64;
@@ -534,6 +537,9 @@ impl PixMap {
     }
 
     fn rows(&self, r: &mut Be, w: usize, h: usize, keep: bool) -> Option<(Vec<u8>, bool)> {
+        if limits::refused() {
+            return None;
+        }
         let len = self.row_len(w);
         let unit = if self.packing() == 3 { 2 } else { 1 };
         let mut out = vec![];
@@ -736,9 +742,9 @@ impl Pict {
             text_loc: Point::ZERO,
             names: HashMap::new(),
             last: [Rect::ZERO; 4],
-            region_work: MAX_REGION_WORK,
-            row_bytes_left: MAX_FILE_ROW_BYTES,
-            pixels_left: MAX_PIXELS as u64,
+            region_work: limits::total(MAX_REGION_WORK),
+            row_bytes_left: limits::total(MAX_FILE_ROW_BYTES),
+            pixels_left: limits::total(MAX_PIXELS as u64),
             clip: None,
             pending: BezPath::new(),
             pending_pen: None,
@@ -789,7 +795,14 @@ impl Pict {
     }
 
     fn full(&self) -> bool {
-        self.items.len() + self.paper.len() >= MAX_ITEMS
+        self.items.len() + self.paper.len() >= limits::count(MAX_ITEMS)
+    }
+
+    /// Whether the caller has room for what the picture and the line being joined hold.
+    fn has_room(&self) -> bool {
+        let items = (self.items.len() + self.paper.len()).saturating_mul(std::mem::size_of::<(Raw, Option<Blend>)>());
+        let line = std::mem::size_of_val(self.pending.elements());
+        limits::may_hold(self.used_bytes.saturating_add(items).saturating_add(line))
     }
 
     /// Takes the bytes the parts of one drawing hold from the picture's budget. When they do not
@@ -797,7 +810,7 @@ impl Pict {
     fn fits(&mut self, parts: &[Option<&Raw>]) -> bool {
         let count = parts.iter().flatten().count();
         let used = parts.iter().flatten().fold(self.used_bytes, |used, raw| used.saturating_add(Self::held(raw)));
-        if self.items.len() + self.paper.len() + count > MAX_ITEMS || used > MAX_BYTES {
+        if self.items.len() + self.paper.len() + count > limits::count(MAX_ITEMS) || used > limits::count(MAX_BYTES) {
             self.truncated = true;
             return false;
         }
@@ -824,25 +837,29 @@ impl Pict {
     }
 
     fn charge(&mut self, pm: &PixMap, w: usize, h: usize) -> bool {
-        let bytes = (pm.row_len(w) as u64).saturating_mul(h as u64);
-        let Some(rows_left) = self.row_bytes_left.checked_sub(bytes) else { return false };
-        if !self.take_pixels(w, h) {
+        let bytes = pm.row_len(w).saturating_mul(h);
+        let Some(rows_left) = self.row_bytes_left.checked_sub(bytes as u64) else { return false };
+        if !self.take_pixels(w, h, bytes) {
             return false;
         }
         self.row_bytes_left = rows_left;
         true
     }
 
-    /// Takes the pixels of an image from the picture's budget, before they are decoded.
-    fn take_pixels(&mut self, w: usize, h: usize) -> bool {
+    /// Takes the pixels of an image from the picture's budget, before they are decoded. False when
+    /// they are not there or the caller has no room for the pixels and unpacked rows together.
+    fn take_pixels(&mut self, w: usize, h: usize, row_bytes: usize) -> bool {
         let left = self.pixels_left.checked_sub((w as u64).saturating_mul(h as u64));
         self.pixels_left = left.unwrap_or(self.pixels_left);
-        left.is_some()
+        left.is_some() && limits::may_add(w.saturating_mul(h).saturating_mul(4).saturating_add(row_bytes))
     }
 
     fn op(&mut self, op: u16, r: &mut Be) -> Option<()> {
         if !matches!(op, 0x20..=0x23) {
             self.flush();
+            if !self.has_room() {
+                return None;
+            }
         }
         let done = self.play(op, r);
         // `HiliteMode` is for the next drawing only.
@@ -1544,7 +1561,7 @@ impl Pict {
         // An image that the file's budget refuses takes nothing from the picture's.
         let image = q.image().filter(|i| i.cost <= dib::decode_left())?;
         let before = self.pixels_left;
-        if !self.take_pixels(image.w, image.h) {
+        if !self.take_pixels(image.w, image.h, 0) {
             return None;
         }
         let out = image.decode();
@@ -1591,30 +1608,24 @@ pub struct Blended {
 /// a transfer mode that needs a [`Blend`] is drawn opaque and counted in
 /// [`Picture::unplayed_raster_ops`].
 pub fn parse(bytes: &[u8]) -> Result<Picture, Error> {
-    parse_input(Input::memory(bytes))
+    // Memory is refused only by `Limits::with_room`.
+    Limits::default().parse_pict(bytes).unwrap_or(Err(Error::NoRecords))
 }
 
-/// [`parse`] for a file in memory or read in parts.
-pub(crate) fn parse_input(input: Input<'_>) -> Result<Picture, Error> {
-    start_budgets();
-    parse_nested(input)
+/// [`Limits::parse_pict`] for a file in memory or read in parts.
+pub(crate) fn parse_input(input: Input<'_>, limits: Limits) -> io::Result<Result<Picture, Error>> {
+    limits.run(|| parse_nested(input))
 }
 
 /// Read a QuickDraw picture with the blends its transfer modes need.
 pub fn parse_blended(bytes: &[u8]) -> Result<Blended, Error> {
-    parse_blended_input(Input::memory(bytes))
+    // Memory is refused only by `Limits::with_room`.
+    Limits::default().parse_pict_blended(bytes).unwrap_or(Err(Error::NoRecords))
 }
 
-/// [`parse_blended`] for a file in memory or read in parts.
-pub(crate) fn parse_blended_input(input: Input<'_>) -> Result<Blended, Error> {
-    start_budgets();
-    play(input, true)
-}
-
-/// Starts the decode and work budgets of a picture that is a file of its own.
-fn start_budgets() {
-    dib::set_decode_budget(dib::MAX_DECODE_PIXELS);
-    crate::budget::start(crate::budget::MAX_WORK);
+/// [`Limits::parse_pict_blended`] for a file in memory or read in parts.
+pub(crate) fn parse_blended_input(input: Input<'_>, limits: Limits) -> io::Result<Result<Blended, Error>> {
+    limits.run(|| play(input, true))
 }
 
 /// [`parse`] for a picture inside the metafile being parsed: it draws on the outer file's decode and work budgets.
@@ -1629,7 +1640,10 @@ fn play(input: Input<'_>, blends: bool) -> Result<Blended, Error> {
     let mut reached_end = false;
     let mut halted_for_record_error = false;
     let mut reason = None;
-    for _ in 0..MAX_OPS {
+    for _ in 0..limits::count(MAX_OPS) {
+        if !q.has_room() {
+            return Err(Error::NoRecords);
+        }
         if h.v2 && r.pos % 2 == 1 && r.skip(1).is_none() {
             reason = Some(TruncationReason::PrematureEof);
             break;
@@ -1642,7 +1656,11 @@ fn play(input: Input<'_>, blends: bool) -> Result<Blended, Error> {
             reached_end = true;
             break;
         }
-        if q.op(op, &mut r).is_none() {
+        let played = q.op(op, &mut r);
+        if limits::refused() {
+            return Err(Error::NoRecords);
+        }
+        if played.is_none() {
             if r.eof {
                 reason = Some(TruncationReason::PrematureEof);
             } else {
@@ -1663,6 +1681,10 @@ fn play(input: Input<'_>, blends: bool) -> Result<Blended, Error> {
         q.truncation_reason = reason;
     }
     q.flush();
+    if !q.has_room() {
+        // The file gives no picture, so none is built.
+        return Err(Error::NoRecords);
+    }
     let size = (h.frame.width(), h.frame.height());
     let (raw, all): (Vec<Raw>, Vec<Option<Blend>>) = q.paper.into_iter().map(|raw| (raw, None)).chain(q.items).unzip();
     let mut blends = Vec::with_capacity(all.len());
