@@ -62,7 +62,8 @@ pub fn recovery_dir(
 /// doesn't exist and nothing can be moving (the move failed, or its lock can't be made). Two
 /// launches at once are kept apart by `recovery-migration.lock` beside `dir`, waiting at most 5 s;
 /// with a link in place of that file, nothing moves and `dir` is returned. Entries move through
-/// `.moving` and `.held` names so a half-done move is finished by the next launch. What moves
+/// `.moving` and `.held` names, and an empty file in the way through a `.checked` name, so a half-done
+/// move is finished by the next launch. What moves
 /// becomes private, whatever access the older folder gave: the copies, their sidecars and, when it
 /// moves as a whole, the folder. On macOS they also lose their access control list. On a Windows
 /// volume that keeps no access lists, it stays ordinary.
@@ -71,8 +72,13 @@ pub fn recovery_dir(
 /// without hard links, [`craft_atomic::rename_new`] first makes an empty file at the name, and its
 /// documentation says what another program can lose there. An empty file at the name of a copy that a
 /// move left unfinished is taken for that one and removed, unless it changed less than a minute ago:
-/// then another program can be about to write to it. While it stays, or another file has the
-/// name, that copy stays in `legacy` for a later launch and the other copies move one by one.
+/// then another program can be about to write to it. While it stays, that copy stays in `legacy` for a
+/// later launch and the other copies move one by one. When another program wrote a newer copy at the
+/// old name meanwhile, the one that was moving gets the key `<key>-1`, or the next free number, and no sidecar. So does
+/// one that a later launch finds set aside beside a copy of its key with another extension, unless the sidecar is its own.
+/// A copy also stays in `legacy` while `dir` has one of the same key with another extension, and nothing moves one by one
+/// while the names in one of the folders can't be read. A copy left under a `.checked` name in `dir` is put back by a
+/// later launch, also when `legacy` is gone by then.
 // pc: apps/photocraft/src/app_dirs.rs:133 adopt_legacy_recovery, :138 adopt_legacy_recovery_waiting (MIGRATION_LOCK :115, MIGRATION_WAIT :118)
 #[cfg(not(target_arch = "wasm32"))]
 pub fn adopt_legacy_recovery(legacy: &Path, dir: &Path) -> PathBuf {
@@ -385,7 +391,7 @@ fn lock_instance(dir: &Path, mut opened: impl FnMut(&Path)) -> std::io::Result<I
 #[derive(Serialize, Deserialize)]
 pub(super) struct Sidecar {
     #[serde(flatten)]
-    meta: RecoveryMeta,
+    pub(super) meta: RecoveryMeta,
     #[serde(default)]
     instance: Option<String>,
 }
