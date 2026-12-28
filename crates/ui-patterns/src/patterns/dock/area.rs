@@ -19,9 +19,9 @@ use crate::docking::{
 use crate::docking::{
     ColumnArrow, ColumnBar, DividerKind, DockColumn, DockCommandNames, DockCommandWords, DockCommands, DockConfig, DockDropTarget, DockDropped,
     DockEvent, DockGroup, DockGroupOutput, DockPanels, DockRoot, DockScene, DockSizes, DockSource, DockSpot, DockTargets, DockTo, DockWords,
-    DragUnit, FloatSpace, FloatingGroup, FlyoutResize, GroupAt, GroupDrag, GroupGrip, HidePanels, IconicColumn, IconicMode, IconicSizes, PanelDrag,
-    PanelKey, PanelSpec, PanelSpecs, PanelTitle, Placing, SourceKind, SpecSource, SplitArea, SplitAreaOutput, Titles, WindowColumn, actions,
-    column_scrolls, dock_states, fit_widths, frame, group_rects, move_actions, stacked_height, stacked_saved_height,
+    DragUnit, FloatSpace, FloatingGroup, FlyoutResize, GroupAt, GroupDrag, GroupGrip, HeaderPlace, HidePanels, IconicColumn, IconicMode, IconicSizes,
+    PanelDrag, PanelKey, PanelSpec, PanelSpecs, PanelTitle, Placing, SourceKind, SpecSource, SplitArea, SplitAreaOutput, Titles, WindowColumn,
+    actions, column_scrolls, dock_states, fit_widths, frame, group_rects, move_actions, stacked_height, stacked_saved_height,
 };
 use crate::layout_components::{Row, Stack};
 use crate::menu::{GroupItem, MenuWords, PanelMenu, PanelRow};
@@ -3025,12 +3025,22 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 (host.header_place(members, at), host.menu_key(panel), host.menu_rows_key(panel), host.panel_key(panel))
             };
             // The shown panel's header tools are an instance of its command scope, as its body is: a tool that takes key
-            // focus keeps the panel's bindings, and the panel's commands reach the tools.
+            // focus keeps the panel's bindings, and the panel's commands reach the tools. Tools after the tab strip have
+            // the rest of the line, as they do with no scope around them; before it, or in a titled header, they take
+            // their content's width.
             let scope = scene.spec(&members[at]).command_scope;
+            let tools = match place {
+                HeaderPlace::End { .. } if !scene.config.titled_headers => Sizing::FillWidth,
+                _ => Sizing::Content,
+            };
             let mut group = DockGroup::new(anchor.clone(), titles.clone(), PanelKey::of(&members[at]))
                 .extra(move |ui, body| match scope {
                     Some(scope) => {
-                        Row::new().gap(Gap::Item).command_scope(scope).show(ui, |ui, inner| panels.borrow_mut().group_header(members, at, ui, inner));
+                        Row::new()
+                            .sizing(tools)
+                            .gap(Gap::Item)
+                            .command_scope(scope)
+                            .show(ui, |ui, inner| panels.borrow_mut().group_header(members, at, ui, inner));
                     }
                     None => panels.borrow_mut().group_header(members, at, ui, body),
                 })

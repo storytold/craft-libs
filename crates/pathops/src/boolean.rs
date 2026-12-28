@@ -588,6 +588,11 @@ impl Seg {
     pub(crate) fn line(a: Point, b: Point) -> Self {
         Self { c: CubicBez::new(a, a, b, b), line: true }
     }
+
+    /// The segment from its end to its start.
+    pub(crate) fn reversed(&self) -> Self {
+        Self { c: CubicBez::new(self.c.p3, self.c.p2, self.c.p1, self.c.p0), line: self.line }
+    }
 }
 
 pub(crate) fn to_seg(s: PathSeg) -> Seg {

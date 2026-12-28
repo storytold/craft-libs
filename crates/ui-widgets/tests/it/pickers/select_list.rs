@@ -206,6 +206,49 @@ fn tab_in_the_open_list_chooses_the_row_the_keys_reached_and_moves_on() {
     assert_ne!(fixture.focused_stop(), on_select, "and the focus moved on");
 }
 
+/// A select reused for a second object with the same value drops the row the keys reached for the first one when its edit
+/// target changes: the list closes, the field keeps the focus and Tab commits nothing. Without an edit target the list
+/// stays open and Tab commits the row.
+#[trial]
+fn changing_a_select_edit_target_closes_its_list_without_a_pick_or_a_move_of_the_focus() {
+    use std::cell::RefCell;
+    for configured in [true, false] {
+        let target = Rc::new(Cell::new(0usize));
+        let values = Rc::new(RefCell::new([1u8, 1]));
+        let (shown_target, shown_values) = (target.clone(), values.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let entries = [Entry::new(1u8, "One"), Entry::new(2u8, "Two")];
+            let current = shown_target.get();
+            let mut values = shown_values.borrow_mut();
+            let field = Select::new("Pick", Bind::given(values[current]), &entries);
+            let field = if configured { field.edit_target(current) } else { field };
+            if let Some(value) = field.show(ui).events.committed() {
+                values[current] = *value;
+            }
+            // Tab leaves the select for the button.
+            Button::new("Next").show(ui);
+        });
+        fixture.settle();
+        fixture.key(Key::Tab, Modifiers::NONE).key(Key::ArrowDown, Modifiers::ALT).settle();
+        fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+        let focus = fixture.focused_stop();
+        assert!(focus.is_some() && list_open(&mut fixture), "the focused field has its list open");
+        target.set(1);
+        fixture.settle();
+        assert_eq!(fixture.focused_stop(), focus, "the field keeps the focus");
+        assert_eq!(list_open(&mut fixture), !configured);
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        assert_eq!(*values.borrow(), if configured { [1, 1] } else { [1, 2] });
+        // The next pick is the new target's.
+        if configured {
+            let field = fixture.by_label("Pick").expect("the select");
+            fixture.click(&field).settle();
+            fixture.key(Key::ArrowDown, Modifiers::NONE).key(Key::Enter, Modifiers::NONE).settle();
+            assert_eq!(*values.borrow(), [1, 2]);
+        }
+    }
+}
+
 /// Regression (L-208): a click on a row of the list closed it with nothing focused, so Enter after the pick never
 /// reached the dialog's footer. The pick gives the focus back to the field, by the pointer and by the accessibility
 /// action alike.

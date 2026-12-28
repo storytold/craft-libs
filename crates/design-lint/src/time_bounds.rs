@@ -2940,24 +2940,40 @@ pub(crate) fn stmt_attrs(stmt: &syn::Stmt) -> &[Attribute] {
         syn::Stmt::Local(local) => &local.attrs,
         syn::Stmt::Macro(mac) => &mac.attrs,
         syn::Stmt::Item(_) => &[],
-        syn::Stmt::Expr(expr, _) => match expr {
-            Expr::Assign(e) => &e.attrs,
-            Expr::Binary(e) => &e.attrs,
-            Expr::Block(e) => &e.attrs,
-            Expr::Break(e) => &e.attrs,
-            Expr::Call(e) => &e.attrs,
-            Expr::Continue(e) => &e.attrs,
-            Expr::ForLoop(e) => &e.attrs,
-            Expr::If(e) => &e.attrs,
-            Expr::Loop(e) => &e.attrs,
-            Expr::Macro(e) => &e.attrs,
-            Expr::Match(e) => &e.attrs,
-            Expr::MethodCall(e) => &e.attrs,
-            Expr::Return(e) => &e.attrs,
-            Expr::Unsafe(e) => &e.attrs,
-            Expr::While(e) => &e.attrs,
-            _ => &[],
-        },
+        syn::Stmt::Expr(expr, _) => expr_attrs(expr),
+    }
+}
+
+/// The attributes of an expression that can hold a call or end a path.
+pub(crate) fn expr_attrs(expr: &Expr) -> &[Attribute] {
+    match expr {
+        Expr::Array(e) => &e.attrs,
+        Expr::Assign(e) => &e.attrs,
+        Expr::Await(e) => &e.attrs,
+        Expr::Binary(e) => &e.attrs,
+        Expr::Block(e) => &e.attrs,
+        Expr::Break(e) => &e.attrs,
+        Expr::Call(e) => &e.attrs,
+        Expr::Closure(e) => &e.attrs,
+        Expr::Continue(e) => &e.attrs,
+        Expr::Field(e) => &e.attrs,
+        Expr::ForLoop(e) => &e.attrs,
+        Expr::If(e) => &e.attrs,
+        Expr::Index(e) => &e.attrs,
+        Expr::Loop(e) => &e.attrs,
+        Expr::Macro(e) => &e.attrs,
+        Expr::Match(e) => &e.attrs,
+        Expr::MethodCall(e) => &e.attrs,
+        Expr::Paren(e) => &e.attrs,
+        Expr::Reference(e) => &e.attrs,
+        Expr::Return(e) => &e.attrs,
+        Expr::Struct(e) => &e.attrs,
+        Expr::Try(e) => &e.attrs,
+        Expr::Tuple(e) => &e.attrs,
+        Expr::Unary(e) => &e.attrs,
+        Expr::Unsafe(e) => &e.attrs,
+        Expr::While(e) => &e.attrs,
+        _ => &[],
     }
 }
 

@@ -41,7 +41,7 @@ Other settings:
 
 | Setting | Effect |
 | --- | --- |
-| `Dialog::prompt` | A prompt: centred, content capped, fixed in place, not remembered. |
+| `Dialog::prompt` | A centred prompt with capped content. It moves by its title band and does not remember its position. |
 | `modeless` | A tool window: no modal layer and no backdrop. |
 | `viewport` | Shows the dialog in its own OS window, with the layer as the fallback where windows are unavailable. |
 | `resizable` | A `Dialog::new` has grips on its sides and bottom and a least size of 240x120 by default. `resizable(true)` puts grips on every edge, drops that default least size and saves the size with `remember`; `resizable(false)` keeps the size its content gives. |
@@ -53,6 +53,18 @@ Other settings:
 | `theme` | A `ThemeScope` for the frame, body, footer and every layer opened from it: another accent, mode, contrast, density or theme, e.g. an app's brand accent on its update prompt. |
 
 A modal dialog blocks input below it in every window, and a press outside does nothing.
+
+### Default placement
+
+Dialogs normally open on a layer inside the app. To let users move them outside the main window, set the placement in the app's root environment. This also applies to form dialogs and prompts that create a `Dialog` internally.
+
+```rust
+root.values.set(craft_ui::dialog::DialogPlacement::Viewport);
+```
+
+Set `DialogPlacement::Layer` in a narrower scope to use the default there. The scope showing the dialog decides, even if a different scope measured it first. Explicit `viewport()` and `viewport_with(...)` requests take precedence. The last explicit window spec applies even if you call `viewport()` again.
+
+Where a separate window is unavailable, the dialog keeps its original layer. If a preferred window fails to open, the dialog stays on its opener’s layer until answered and tries a separate window again next time. A windowless root has no visible layer for this recovery.
 
 ## DialogHost
 
@@ -77,7 +89,7 @@ A dialog on the host is a `StackDialog`: the app builds the value, `open`s it, a
 
 Rules of the host:
 
-- One modal at a time: the newest open dialog takes the input. `open_child` opens a dialog over its parent; it closes with the parent. Over a parent in an OS window of its own (`viewport`), it shows in that window.
+- One modal at a time: the newest open dialog takes the input. `open_child` opens a dialog over its parent; it closes with the parent. Over a parent in an OS window of its own (`viewport`), it shows in that window unless the child explicitly requests its own viewport.
 - One open dialog per type and `StackDialog::instance`. Opening a second one cancels the first and drops its untaken result. `open_unless_open` refuses while one is open.
 - A result stays until it is taken or a dialog of the same type and instance opens.
 - `enqueue` queues a startup modal by `StartupStage` (recovery, first-launch offer, warning, update). Each opens when no modal dialog is open, one at a time; a modeless dialog stays open beside it.

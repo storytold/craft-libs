@@ -348,7 +348,7 @@ fn versions_1_and_2_read_their_sample() {
         let file = synth::wl_sample(marker);
         assert!(file.starts_with(b"WL") && craft_cdr::is_cdr(&file));
         let d = read(&file, Limits::default()).unwrap();
-        assert_eq!(d.version, version);
+        assert_eq!((d.version, d.open_curves_filled), (version, None));
         let (w, h) = d.page_size.unwrap();
         assert!((w - 612.0).abs() < 0.1 && (h - 792.0).abs() < 0.1, "{w} {h}");
         // The text is left out, and the group record holds nothing.
@@ -4302,5 +4302,83 @@ fn text_on_a_path_reads_as_straight_text() {
             .unwrap();
         assert_eq!(texts(&d)[0].paragraphs[0].runs[0].text, "curve", "{version}");
         assert_eq!(d.warnings, [Warning::UnsupportedObjects], "{version}");
+    }
+}
+
+/// The setting that shows the fills of open curves is read from the document's preferences, in the
+/// `doc` list and in a data stream. A file without it gives none, and so does one with another
+/// value, with the damage warning.
+#[test]
+fn the_setting_for_open_curves_is_read_from_the_preferences() {
+    const KEY: &str = "Display Settings/FillOpenCurve";
+    for (pairs, filled, warnings) in [
+        (format!("A\0\0{KEY}\x000\0Display Settings/GridVisible\x001\0"), Some(false), vec![]),
+        (format!("{KEY}\x001\0"), Some(true), vec![]),
+        // The last text without its NUL.
+        (format!("{KEY}\x001"), Some(true), vec![]),
+        // The key as a value, as the start of a longer key, and without a value.
+        (format!("A\0{KEY}\x001\0"), None, vec![]),
+        (format!("{KEY}s\x001\0"), None, vec![]),
+        (KEY.to_owned(), None, vec![]),
+        (String::new(), None, vec![]),
+        (format!("{KEY}\x002\0"), None, vec![Warning::Damaged]),
+        (format!("{KEY}\0\0"), None, vec![Warning::Damaged]),
+    ] {
+        let mut pref = utf16(&pairs);
+        let doc = [list(b"doc ", vec![chunk(b"pref", pref.clone())])];
+        let d = read(&synth::riff(1500, &doc), Limits::default()).unwrap();
+        assert_eq!((d.open_curves_filled, &d.warnings), (filled, &warnings), "{pairs:?}");
+        // An odd byte at the end is passed over.
+        pref.push(0);
+        let n = pref.len() as u32;
+        let d = read(&raw_package(&doc_of(&[redirect(b"pref", 0, n, 0)]), &pref, b"data1.dat"), Limits::default()).unwrap();
+        assert_eq!((d.open_curves_filled, &d.warnings), (filled, &warnings), "{pairs:?}");
+    }
+}
+
+fn utf16(text: &str) -> Vec<u8> {
+    text.encode_utf16().flat_map(u16::to_le_bytes).collect()
+}
+
+/// The first preferences outside the pages count.
+#[test]
+fn preferences_in_a_page_and_later_ones_are_passed_over() {
+    let pref = |value: &str| chunk(b"pref", utf16(&format!("Display Settings/FillOpenCurve\0{value}\0")));
+    let file = synth::riff(1500, &[list(b"page", vec![pref("0")]), list(b"doc ", vec![pref("1"), pref("0")])]);
+    assert_eq!(read(&file, Limits::default()).unwrap().open_curves_filled, Some(true));
+}
+
+/// Preferences in a data stream of their own that the inflate limit has no room for are left out,
+/// and the drawing keeps the fill that another stream holds.
+#[test]
+fn preferences_past_the_inflate_limit_do_not_cost_the_drawing_its_fills() {
+    let v = V(1700);
+    let mut fill = v.fill(1, &synth::color(5, [0, 0, 255, 0]));
+    let mut pref = utf16("Display Settings/FillOpenCurve\x001\0");
+    let (fill_len, pref_len) = (fill.len() as u32, pref.len() as u32);
+    fill.resize(1 << 20, 0);
+    pref.resize(1 << 20, 0);
+    let square = synth::object(v, 1, &[(30, v.rect(100.0, 50.0, 0.0)), (20, 1u32.to_le_bytes().to_vec())], None);
+    let page = synth::riff(1700, &[synth::page(false, vec![synth::layer(v, [0, 0, 0, 0x98], "L", vec![square])])]);
+    let mut root = b"CDRH".to_vec();
+    root.extend(doc_of(&[redirect(b"pref", 1, pref_len, 0), redirect(b"fild", 0, fill_len, 0)]));
+    root.extend(&page[12..]);
+    let mut riff = b"RIFF".to_vec();
+    riff.extend((root.len() as u32).to_le_bytes());
+    riff.extend(root);
+    let m = |name: &str, data: Vec<u8>, deflate: bool| synth::Member { name: name.into(), data, deflate };
+    let file = synth::zip(
+        &[
+            m("content/root.dat", riff, false),
+            m("content/dataFileList.dat", b"data1.dat\ndata2.dat".to_vec(), false),
+            m("content/data/data1.dat", fill, true),
+            m("content/data/data2.dat", pref, true),
+        ],
+        b"",
+    );
+    for (inflated, filled, warnings) in [(3 << 20, Some(true), vec![]), (3 << 19, None, vec![Warning::TooDeep])] {
+        let d = read(&file, Limits { inflated, ..Limits::default() }).unwrap();
+        assert_eq!(shapes(&d.pages[0].layers[0].objects)[0].fill, Some(Color::Rgb([1.0, 0.0, 0.0])), "{inflated}");
+        assert_eq!((d.open_curves_filled, d.warnings), (filled, warnings), "{inflated}");
     }
 }

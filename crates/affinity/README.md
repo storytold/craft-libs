@@ -14,6 +14,11 @@ match craft_affinity::read(bytes, craft_affinity::Limits::default()) {
 }
 ```
 
+`read_from`, `preview_from` and `container::Archive::open_from` take a `craft_media::ByteSource`
+(exported as `craft_affinity::ByteSource`), such as a file on disk, in place of the bytes of the whole
+file. The source must be `Sync`. They read the header, the tables and the entries the document uses, or only the preview. A
+source that can't be read gives `Error::Io`.
+
 `is_affinity` recognises the container by its signature. `Document::warnings` lists what was
 left out or approximated, one line per kind with a count.
 

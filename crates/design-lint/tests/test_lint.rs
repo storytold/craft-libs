@@ -9,8 +9,9 @@
 use std::path::{Path, PathBuf};
 
 use craft_design_lint::{
-    COMMITTED_TEXT, CONTROL_CLICK, HELD_FOLDER, NAME_COUNT, NO_ASSERTION, RANDOM_SEED, SAVE_KEY, SLEEP, TEMP_PATH_TEXT, TEST_LINT_BASELINE,
-    TEST_MARKER, THREAD_JOBS, THREAD_SPAWN, UNFLUSHED, VISIBLE_CENTER, WHEEL_FOCUS, WINDOW_OS, analyze_tests, check_tests,
+    COMMITTED_TEXT, CONTROL_CLICK, HELD_FOLDER, NAME_COUNT, NO_ASSERTION, RANDOM_SEED, RANDOM_SOURCE, SAVE_KEY, SLEEP, SYSTEM_UNWRAP, TEMP_PATH_TEXT,
+    TEST_LINT_BASELINE, TEST_MARKER, THREAD_JOBS, THREAD_SPAWN, UNFLUSHED, VISIBLE_CENTER, WAITING_PLACES, WHEEL_FOCUS, WINDOW_OS, analyze_tests,
+    check_tests,
 };
 
 /// Each rule, its fixture's name, and the lines it reports in the reject fixture.
@@ -30,7 +31,7 @@ const RULES: [(&str, &str, &[usize]); 12] = [
         "wheel-focus.rs",
         &[
             10, 22, 32, 40, 50, 82, 106, 119, 122, 137, 142, 153, 191, 201, 216, 227, 237, 251, 261, 270, 273, 294, 297, 301, 324, 328, 332, 346,
-            351, 356, 372, 383, 393, 396, 417, 436, 441,
+            351, 356, 372, 383, 393, 396, 417, 436, 441, 457, 461, 466, 478, 481, 484, 488, 514, 523, 527, 543, 547,
         ],
     ),
     (RANDOM_SEED, "random-seed.rs", &[7, 8, 9, 10, 11, 11, 18, 19, 20, 21, 27, 33, 35, 42, 43, 51, 62, 62, 63, 69, 79, 87, 96, 106, 118, 131, 140]),
@@ -138,6 +139,17 @@ fn a_property_outside_test_code_is_checked() {
     let src = "pub fn key() -> u8 {\n    rand::random()\n}\n\nproptest! {\n    #[test]\n    fn t(v in 0..9) {\n        prop_assert!(accepts(v, rand::random()));\n    }\n}\n";
     assert_eq!(hits_at("crates/x/src/lib.rs", src), [(RANDOM_SEED, 8)]);
     assert_eq!(hits_at("crates/x/src/lib.rs", &src.replace("proptest!", "keys!")), []);
+}
+
+/// Clippy sees a `#[cfg(test)]` and not the `test` in `#[cfg(all(test, unix))]`, which only a run on Unix shows.
+#[test]
+fn an_unwrap_that_clippy_refuses_on_one_system_is_found() {
+    let expected = [5, 6, 12, 15, 28, 34, 43, 49, 56, 63, 68, 68, 74, 79, 84, 87, 90, 98].map(|line| (SYSTEM_UNWRAP, line));
+    let rejected = fixture("reject", "system-unwrap.rs");
+    assert_eq!(hits_at("crates/x/src/lib.rs", &rejected), expected);
+    assert_eq!(hits_at("crates/x/src/lib.rs", &fixture("accept", "system-unwrap.rs")), []);
+    // A `#[cfg(test)]` in another file declares this one.
+    assert_eq!(hits(&rejected, &[]), []);
 }
 
 const OWN: &str = "crates/font-store/src/store/own.rs";
@@ -409,7 +421,41 @@ fn a_thread_whose_start_can_panic_is_checked() {
     assert_eq!(hits(&fixture("reject", "thread-spawn.rs"), &[]), []);
 }
 
-/// Files that test support declares are left out of this rule alone: the rules for tests still take them as product code.
+/// The rule reads code outside tests, except build scripts, examples and test kits.
+#[test]
+fn a_random_value_that_can_repeat_is_checked() {
+    let found = |dir: &str, path: &str| -> Vec<_> {
+        analyze_tests(&fixture(dir, "random-source.rs"), Path::new(path), false, &|_| true).into_iter().map(|f| (f.rule, f.line)).collect()
+    };
+    let lines = [
+        8, 11, 15, 21, 27, 33, 35, 40, 41, 42, 43, 49, 50, 51, 56, 57, 58, 59, 60, 61, 62, 71, 73, 80, 88, 89, 105, 106, 107, 112, 118, 122, 127,
+        138, 146, 147, 151, 153, 158, 159, 160, 169, 178, 184, 189, 198, 203,
+    ];
+    assert_eq!(found("reject", "crates/x/src/lib.rs"), lines.map(|line| (RANDOM_SOURCE, line)));
+    assert_eq!(found("accept", "crates/x/src/lib.rs"), []);
+    for path in ["crates/x/build.rs", "crates/x/examples/load.rs", "crates/x-testkit/src/lib.rs"] {
+        assert_eq!(found("reject", path), [], "{path}");
+    }
+    assert_eq!(hits(&fixture("reject", "random-source.rs"), &[]), []);
+}
+
+/// The rule reads the same code as `thread/spawn`.
+#[test]
+fn a_server_without_places_for_waiting_connections_is_found() {
+    let found = |dir: &str, path: &str| -> Vec<_> {
+        analyze_tests(&fixture(dir, "waiting-places.rs"), Path::new(path), false, &|_| true).into_iter().map(|f| (f.rule, f.line)).collect()
+    };
+    let lines = [6, 13, 23, 31, 40, 46, 58, 62, 66, 70, 74, 78, 82, 86, 90, 94, 98, 102, 108, 118, 122, 128, 132, 139];
+    assert_eq!(found("reject", "crates/x/src/lib.rs"), lines.map(|line| (WAITING_PLACES, line)));
+    assert_eq!(found("accept", "crates/x/src/lib.rs"), []);
+    assert_eq!(hits_at("crates/x/src/lib.rs", "fn f(service: &Service) { for r in service.incoming() { answer(r); } }"), []);
+    for path in ["crates/x/build.rs", "crates/x/examples/load.rs", "crates/x-testkit/src/lib.rs"] {
+        assert_eq!(found("reject", path), [], "{path}");
+    }
+    assert_eq!(hits(&fixture("reject", "waiting-places.rs"), &[]), []);
+}
+
+/// Files that test support declares are left out of the `thread/spawn` rule: the rules for tests still take them as product code.
 #[test]
 fn a_file_of_test_support_may_start_threads() {
     let src = "pub fn start() {\n    std::thread::spawn(read);\n    std::thread::sleep(WAIT);\n}\n";
@@ -437,6 +483,23 @@ fn a_file_of_test_support_may_start_threads() {
             ("crates/a/src/worker.rs".to_owned(), THREAD_SPAWN, 2),
         ]
     );
+}
+
+#[test]
+fn a_file_of_test_support_may_drop_a_random_error() {
+    let src = "pub fn draw() -> u64 {\n    getrandom::u64().unwrap_or_default()\n}\n";
+    let tree = Tree::new(
+        "random-test-support",
+        &[
+            ("crates/a/src/lib.rs", "#[cfg(test)]\nmod kit;\nmod worker;\n"),
+            ("crates/a/src/kit.rs", "mod helper;\n"),
+            ("crates/a/src/kit/helper.rs", src),
+            ("crates/a/src/worker.rs", src),
+        ],
+    );
+    let report = check_tests(&tree.0).unwrap();
+    let found: Vec<_> = report.findings.iter().map(|f| (f.path.to_string_lossy().replace('\\', "/"), f.rule, f.line)).collect();
+    assert_eq!(found, [("crates/a/src/worker.rs".to_owned(), RANDOM_SOURCE, 2)]);
 }
 
 /// The paths and lines of the `thread/spawn` findings in a tree. Each file holds nothing else to find.
@@ -954,6 +1017,28 @@ fn a_thread_spawn_marker_needs_a_reason_and_a_finding() {
     };
     assert_eq!(found("fn f() {\n    // thread/spawn: allow()\n    std::thread::spawn(read);\n}\n"), [(TEST_MARKER, 2), (THREAD_SPAWN, 3)]);
     assert_eq!(found("fn f() {\n    // thread/spawn: allow(nothing starts here)\n    read();\n}\n"), [(TEST_MARKER, 2)]);
+}
+
+#[test]
+fn a_waiting_places_marker_needs_a_reason_and_a_finding() {
+    let found = |src: &str| hits_at("crates/x/src/lib.rs", src);
+    let empty = concat!(
+        "fn f(listener: &TcpListener) {\n",
+        "    // server/waiting-places: allow()\n",
+        "    for stream in listener.incoming() { serve(stream); }\n",
+        "}\n",
+    );
+    assert_eq!(found(empty), [(TEST_MARKER, 2), (WAITING_PLACES, 3)]);
+    let unused = concat!(
+        "fn f(listener: &TcpListener, connections: &Connections) {\n",
+        "    // server/waiting-places: allow(one connection is served at a time)\n",
+        "    for stream in listener.incoming().flatten() {\n",
+        "        let Ok(seat) = connections.admit_tcp(&stream) else { continue };\n",
+        "        serve((stream, seat));\n",
+        "    }\n",
+        "}\n",
+    );
+    assert_eq!(found(unused), [(TEST_MARKER, 2)]);
 }
 
 #[test]

@@ -62,8 +62,10 @@ pub(super) fn compressed(d: &[u8]) -> Option<Compressed<'_>> {
     b.skip(4)?;
     let mask = usize::try_from(b.u32()?).ok()?;
     skip_matte(&mut b, matte)?;
-    let mask = if mask > 0 { Some(b.bytes(mask)?) } else { None };
+    let mask_at = b.pos;
+    b.skip(mask)?;
     let start = b.pos;
+    let mask = if mask > 0 { Some(d.get(mask_at..start)?) } else { None };
     let id_size = usize::try_from(b.u32()?).ok()?;
     let codec = b.array::<4>()?;
     b.skip(36)?;

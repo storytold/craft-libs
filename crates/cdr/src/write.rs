@@ -17,6 +17,7 @@ use crate::model::{
     Arrowheads, Blend, Cap, Color, Drawing, Flags, Geometry, Guideline, Join, LayerKind, Matrix, Object, Outline, Page, Path, Pt, Segment, Shape,
     SubPath,
 };
+use crate::prefs;
 
 /// Why a drawing can't be written.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -96,7 +97,8 @@ const GUIDE_STEPS: i32 = 128;
 /// and flags, groups, clipping containers with the objects they clip, curves, rectangles with
 /// their corners, ellipses, uniform fills, outlines, the nonzero fill rule and uniform
 /// transparency with its blend mode are written. Every other page names the master page's guides,
-/// desktop and grid layers by their layer ids, and not its drawing layers. The drawing's `version`
+/// desktop and grid layers by their layer ids, and not its drawing layers. A drawing that says
+/// whether it shows the fills of open curves is written with that setting. The drawing's `version`
 /// and `warnings` are not written, and the written file reads back with these changes:
 ///
 /// - Groups that hold no shape or container are left out, and a container whose objects hold none
@@ -138,8 +140,8 @@ pub fn write(drawing: &Drawing, limits: Limits) -> Result<Vec<u8>, Error> {
     }
     let mut w = Writer::new(limits);
     // The chunks the `doc` list always holds count from the start: `vrsn`, `doc `, `filt` and
-    // `otlt`, and `mcfg` with a page size.
-    w.counted.set(4 + usize::from(drawing.page_size.is_some()));
+    // `otlt`, `mcfg` with a page size, and `pref` with the setting for open curves.
+    w.counted.set(4 + usize::from(drawing.page_size.is_some()) + usize::from(drawing.open_curves_filled.is_some()));
     let mut pages = Out::new(0, limits, w.total.clone(), w.counted.clone());
     w.master_page(&mut pages, drawing)?;
     if drawing.pages.is_empty() {
@@ -162,6 +164,7 @@ pub fn write(drawing: &Drawing, limits: Limits) -> Result<Vec<u8>, Error> {
     // different drawings get different ids and the same drawing the same ones (R70).
     // A CRC-32 and a 64-bit FNV-1a hash of the same bytes.
     let config = drawing.page_size.map(mcfg).transpose()?;
+    let pref = drawing.open_curves_filled.map(prefs::with_open_curves_filled);
     let (mut crc, mut fnv) = (crc32fast::Hasher::new(), 0xcbf2_9ce4_8422_2325_u64);
     let mut hash = |part: &[u8]| {
         crc.update(part);
@@ -169,7 +172,8 @@ pub fn write(drawing: &Drawing, limits: Limits) -> Result<Vec<u8>, Error> {
             fnv = (fnv ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3);
         }
     };
-    for part in [&pages.buf[..], clips.as_ref().map_or(&[][..], |c| &c.buf), config.as_deref().unwrap_or_default()] {
+    let settings = [config.as_deref().unwrap_or_default(), pref.as_deref().unwrap_or_default()];
+    for part in [&pages.buf[..], clips.as_ref().map_or(&[][..], |c| &c.buf)].into_iter().chain(settings) {
         hash(part);
     }
     // Each record as its chunk holds it: the id, then the body.
@@ -195,6 +199,9 @@ pub fn write(drawing: &Drawing, limits: Limits) -> Result<Vec<u8>, Error> {
     doc.open(b"doc ")?;
     if let Some(config) = &config {
         doc.chunk(b"mcfg", config)?;
+    }
+    if let Some(pref) = &pref {
+        doc.chunk(b"pref", pref)?;
     }
     // Each fill record in a `LIST filc` of its own (R72).
     doc.open(b"filt")?;

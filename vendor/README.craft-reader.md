@@ -69,6 +69,7 @@ where noted below.
 | [#2770](https://github.com/storytold/pdfcraft/pull/2770) | Guillem Hermida (guillehr2) | [6fcf2a4](https://github.com/guillehr2/pdfcraft/commit/6fcf2a4aca29e943e28cb69017ff8f87d00656c6) | hayro-interpret `color.rs`, `interpret/mod.rs`, `interpret/path.rs`, `interpret/state.rs`, `pattern.rs`, `shading.rs`, `soft_mask.rs`, `x_object.rs` | Patches 35 and 36, plate mode: `InterpreterSettings::plate` draws one ink's separation as a gray film (`color::Plate`, `ColorSpace::ink_use`/`ink_tint`); the graphics state reads `OP`, `op` and `OPM` and an overprinting paint that doesn't specify the plate's ink leaves the plate as it is (ISO 32000-2 §8.6.7); `InterpreterSettings::ink_sink` reports spot inks; `color::CmykSimulation` converts process color to an output intent's CMYK. Only the vendored interpreter part is ported; PdfCraft's `separations.rs` and Output Preview UI are not |
 | [#2974](https://github.com/storytold/pdfcraft/pull/2974) | mtlcl410 | [bae6981](https://github.com/mtlcl410/pdfcraft/commit/bae69819594a6385a027fec1f67e6b3c36c259b4) | hayro-interpret `device.rs`, `x_object.rs`; hayro `renderer.rs` | Knockout groups (`/K true`) knock out: while one is innermost, fills, strokes, glyph outlines and shadings are drawn with `Compose::Copy` (weighted by coverage); an unmasked image's rectangle (`Device::knockout_image`) and a nested group's shape (an erase pass between `Device::begin_knockout_erase` and `end_knockout_erase`) are cleared before their layer composites; a transparency group drawn in a knockout group always gets a layer of its own. Masked images and stencils composite as before |
 | [#4898](https://github.com/storytold/pdfcraft/pull/4898) | KenM76 | [6a76d28](https://github.com/KenM76/pdfcraft/commit/6a76d280168ebad42198de184d03ac11bf31f647) | hayro-interpret `device.rs`, `ocg.rs`, `x_object.rs`; hayro `renderer.rs` | A non-isolated knockout group entered at full opacity, without a soft mask and with Normal blending, composites each element with the backdrop in the element's own blend mode: the group is drawn once per blend mode its elements use (`Device::begin_knockout_pass`, `end_knockout_pass`), each pass a layer composited in its mode, in which elements of other modes clear their shape; a shading in a knockout group clears only where it paints (`Compose::DestOut`), so a mesh or a `/BBox` no longer clears its whole path |
+| [#7292](https://github.com/storytold/pdfcraft/pull/7292) | jayzed80 | [209e73c](https://github.com/jayzed80/pdfcraft/commit/209e73cb47444c47f3b7a7b222049f3b33a24d5b) | hayro-interpret `x_object.rs`; hayro-syntax `filter/jpx.rs`, `object/stream.rs` | A JPX image with `/SMaskInData 2` (PdfCraft #7250) takes its opacity channel as its soft mask, and its color samples are divided by it again in their own color space, before `/Decode`, the transfer function and the color conversion. Opacity in the data replaces the image's `/SMask` and its `/Matte` |
 | [#7665](https://github.com/storytold/pdfcraft/pull/7665) | alehel | [6276f86](https://github.com/alehel/pdfcraft/commit/6276f8665c87f830c3f950aa47f5af41f25f9558) | hayro-interpret `font/cid.rs` | Patch 107, vertical forms (PdfCraft #7167): for a font of an Adobe CJK collection (Japan1, GB1, CNS1, Korea1) that the PDF doesn't embed, a CID that is its character's vertical form draws the substitute's vertical glyph. A CID counts when the collection's UTF-16 `-V` CMap gives it for its character and the `-H` CMap gives another, or, for the few vertical forms only they name (Adobe-Japan1 CIDs 8270, 8279 and 8281), the UCS-2 `-V` and `-H` CMaps do. The glyph comes from the substitute's GSUB `vert` lookups (`vrt2` when it has no `vert`): single substitutions, directly or through an extension lookup, from the collection's script (`kana`, `hani`, `hang`), else `DFLT`, including a language system's required feature. A face without vertical forms draws the ordinary glyph; embedded fonts and text extraction are unchanged |
 | [#7291](https://github.com/storytold/pdfcraft/pull/7291) | jayzed80 | [e3fe7a7](https://github.com/jayzed80/pdfcraft/commit/e3fe7a7dc96a1ba223474869c958d3d4f6732f01) | hayro-interpret `color.rs`, `x_object.rs` | Matte in the source space (PdfCraft #7251): a soft mask's `/Matte` preblending is removed from the image's own decoded components before they are converted (ISO 32000-1 §11.6.5.3), not from the converted RGB, for every space but DeviceGray, DeviceRGB and Indexed (`unpremultiply_components`, each component kept within its range); a matted Separation or DeviceN image converts each distinct colour once (`get_rgb_data_converted_once`, at most 4096 kept), as patch 28's table did. An ICC `/Lab` space reads its `/Range`: decoded components in the profile's unit encoding are scaled to the physical L\*a\*b\* `ICCProfile::convert_f32` takes, the matte with them, and a physical `/Range` takes the image off the byte path |
 
@@ -83,6 +84,54 @@ object where two objects overlap. The erase pass resolves the group's resources 
 `Knockout patch (pdfcraft #4898)`, beside #2974's. `crates/pdf/tests/knockout_backdrop.rs`
 adapts its tests; a plate-mode test in `crates/pdf/tests/plates.rs` checks the case of craft-libs
 #870, a Multiply knockout group over a yellow page.
+
+#7292 was open in PdfCraft when it was ported, at 209e73c. PdfCraft numbers it hayro-interpret patch 107 and
+hayro-syntax patch 48; here `PdfCraft patch (107)` already labels #7665, so its comments are
+labeled `JPX opacity patch (pdfcraft #7292)` instead. Its renderer tests are adapted at the
+interpreter in `jpx_opacity_tests.rs` in hayro-interpret, which checks the decoded color and
+opacity instead of the composited page. Changes that are not in #7292:
+
+- hayro-syntax's `filter::jpx::decode` divides the 8-bit samples of a stream with `/SMaskInData 2`,
+  so the drawn colors and the inks of `RasterImage::with_inks` are recovered alike. The
+  indices of an Indexed image are not divided.
+- Color recovery for a CIELab JPEG 2000 image with `/SMaskInData 2` is approximate because the
+  decoder converts it to RGB before dividing by opacity.
+- `/SMaskInData 1` also replaces an `/SMask` with a `/Matte`, and `/SMaskInData` on data without
+  opacity leaves the image its `/SMask` or `/Mask`.
+- A JP2 channel definition box that names one premultiplied opacity channel for the whole image is
+  read as one with opacity. The decoder ignores the original box, so the filter passes it a copy
+  with opacity type 1, and the decoder applies the channel order. For images without a palette,
+  if `/BitsPerComponent` is absent, the colors keep the bit depth of the first color channel even
+  when opacity comes before it. Test:
+  `filter::jpx::tests::premultiplied_opacity_is_split_off_in_the_order_of_its_box`.
+- Without channel definitions, an image with as many components as its `/ColorSpace` has no opacity.
+  The decoder takes the fourth component of a raw codestream for opacity, so a DeviceCMYK image was
+  drawn from three of its four components. Test:
+  `filter::jpx::tests::components_that_match_the_color_space_are_not_opacity`.
+- The opacity of a file with a palette is kept when the `/ColorSpace` takes the palette indices,
+  from a component of its own or from a palette column. For indices of more than 8 bits the
+  decoder runs a second time, with a palette of the opacity alone, because it writes the indices
+  themselves in 8 bits. When that fails, as for an index past the 65535 rows a palette can have,
+  the image is refused. Tests:
+  `filter::jpx::tests::palette_indices_are_drawn_without_the_other_components`,
+  `filter::jpx::tests::a_palette_column_gives_the_opacity_of_indices`,
+  `filter::jpx::tests::the_opacity_of_palette_indices_deeper_than_8_bits_is_read_at_their_depth` and
+  `filter::jpx::tests::indices_that_pass_the_output_limit_with_their_opacity_are_refused`.
+- A color-key `/Mask` is matched against the samples before `/Decode` for the drawn image as for its
+  inks. An inverted `/Decode` array of an 8-bit image was applied first, for every image format.
+  Test: `jpx_opacity_tests::a_color_key_is_matched_before_the_decode_array`.
+- An image whose JBIG2 mask a limit refuses has no inks, as it is not drawn. `with_inks` gave it
+  opaque inks, for every image format. Test:
+  `jpx_opacity_tests::a_mask_that_a_limit_refuses_takes_the_image_and_its_inks`.
+- The samples of a JBIG2 stream that decoded are kept, one bit each and at most 66 MiB for a
+  document (`DecodedImageCache::jbig2_samples` in `cache.rs`), so neither the inks, a plate nor
+  another draw of the image spends the page's JBIG2 allowance on it again. An image that was still
+  drawn from the decoded-image cache lost its inks once other images had spent the allowance, and
+  one drawn again on a plate was left out. Samples dropped for that limit are decoded again, from
+  the page's allowance. Tests:
+  `jpx_opacity_tests::an_image_drawn_past_the_jbig2_allowance_keeps_its_inks`,
+  `jpx_opacity_tests::an_image_drawn_past_the_jbig2_allowance_stays_on_its_plate` and
+  `cache::jbig2_samples_tests`.
 
 #7665 was open in PdfCraft when it was ported. Its comments keep the label `PdfCraft patch (107)`.
 Its tests are adapted in `crates/pdf/tests/interpretation/vertical_forms.rs`, with the fonts-build
@@ -792,6 +841,12 @@ Ported from approved PdfCraft head `8b1d5f96a8f293e7280169b2d57fbbc8d93c7e41` (M
 The interpreter expands complete, unmasked one-bit DeviceGray rows directly to grayscale samples for the default or inverted Decode array. It avoids the intermediate component and RGB buffers. Images with masks, transfer functions, other Decode arrays or incomplete samples keep their existing decoding path. A synthetic PDF regression in `crates/pdf/tests/interpretation.rs` exercises the actual interpreter and checks row padding, inversion and the existing masked and truncated cases.
 
 If the grayscale buffer cannot be reserved, the interpreter reports an image decoding failure and permits a later request to retry. Vendor unit tests exercise the warning and the successful retry followed by a cache hit using a deterministic reservation failure.
+
+## Image masks and the soft mask of the graphics state
+
+A craft-libs patch, labeled `Craft patch (image masks and the soft mask)` in code comments (storytold/vectorcraft#14502, craft-libs #11556). An image with a color key `/Mask` is drawn through the soft mask of the graphics state as well. ISO 32000-1 §11.6.4.3 has either form of mask in the image dictionary replace that soft mask, but Ghostscript, PDFium, MuPDF and Poppler apply both for a color key. An image's `/SMask`, the opacity in JPEG 2000 data that `/SMaskInData` 1 or 2 selects, and a stencil `/Mask` still replace it. `/SMaskInData 0`, the default, no longer counts as a mask, and neither does the key on data that is not JPEG 2000 (Table 89). In these cases, an image with no other mask keeps the graphics state's soft mask and replaces the artwork beneath it in a knockout group.
+
+In a knockout group, a color keyed image that is faded by the soft mask or the fill opacity replaces the artwork beneath the part its key leaves, and keeps the artwork beneath the rest. With `/AIS true` the soft mask and the fill opacity are shape as well, so an unmasked or color keyed image keeps the artwork where they hide it. `Device::knockout_image_shape` receives the opacity, soft mask and blend mode for this, and `RasterImage::is_color_keyed` tells the two kinds of image apart. A device that has only `knockout_image` still gets the unmasked images there. An image or a group in a knockout group no longer blends with what the group drew before it. Partial coverage stays approximate. In a nested group, where such a mask is neither 0 nor 1, and at the smoothed edges of a faded color key, the artwork is fainter than it should be: the clear and the layer drawn over it each apply the coverage. In a group that mixes blend modes, an image that covers a pixel in part blends there with the artwork that remains. The clear also leaves out the opacity of the nested group itself when its content sets another one. Before the clear, `hayro`'s renderer resets the soft mask that the last path was drawn with. An image or a shading in a knockout group is left out, and clears nothing, when `RenderSettings::max_coverage` has no room for both the clear and the draw; `vello_cpu`'s `RenderContext::room_to_draw_twice` tells, counting the whole 4 × 4 tiles in which coverage is stored. Every later path is then left out too, unless the shape of the image or shading covers nothing inside the current clip and the canvas, which its strips show. Masks and layers are not looked at. The clear of a nested group, or of an element that a later blend-mode pass paints, does not check that the later draw has room. Tests: `crates/pdf/tests/image_soft_masks.rs`.
 
 ## Images the renderer leaves out
 
