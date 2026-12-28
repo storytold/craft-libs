@@ -10,6 +10,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `craft-metadata` leaves out a compressed metadata box of a JPEG XL file that uses it. This applies to every window
   size the extension declares. Standard Brotli windows, which go up to 16 MiB, are read as before.
 
+### vendor/usvg: an app sets how many elements a drawing may have
+
+- The copy of usvg has a new option, `usvg::Options::max_elements`: the most elements a drawing may have, those that
+  `use` elements copy included. The default is 1,000,000, the number that was fixed before. An app that opens larger
+  drawings sets a higher number after it has checked the size of the drawing and the free memory.
+- Code that names every field of `usvg::Options` adds `..Default::default()`.
+
 ### craft-design-lint: `root/unchecked` reports commands that run as root without a reason
 
 - Outside test code, `test-lint` reports each place that starts a command as root: `run_as_root`, a call of `pkexec()`
@@ -126,6 +133,24 @@ All crates share the workspace version. See [the versioning policy](docs/version
   container, where Windows keeps new files under `%APPDATA%` in the client's package.
 - `agents::launcher` itself is unchanged.
 
+### craft-aaf: OMF 2.0 files that other programs wrote open
+
+- `omf::read` and `omf::bento::Container::open` read version 2 Bento containers, big-endian and little-endian. They used
+  to read only the layout that this crate writes, so an OMF 2.0 file from another program ended in an error.
+- A reference is looked up in the list that its value names with a ReferenceListID entry. The new
+  `Container::resolver` does this for one property of an object. `Container::resolve` still looks only in the list that
+  an object has for all its values, where `Writer` puts it. `omf::read` leaves out a reference that is not in the list
+  its value names, or whose object is not in the file, and reports a warning. In a sequence, the rest from that component on is a gap.
+- `omf::read` reports a warning when it skips embedded audio that is over 16 MiB or outside the file.
+- `omf::read` takes embedded audio from `OMFI:WAVE:AudioData` and `OMFI:AIFC:AudioData`, the names that other programs
+  use, as well as from the names that this crate writes. A name in the file ends at its first NUL.
+- `omf::read` reads up to 4,000,000 effect slots and gain points of a document and reports a warning when there are more.
+  A small file that names one long effect from many places could take very much time and memory.
+- The gap that stands for the rest of a sequence is never longer than the time limit of other items. `omf::read` reports a
+  warning when it cuts the gap to that limit.
+- The error for an unsupported container version, such as a little-endian OMF 1.0 file, shows the label's version bytes.
+- Files that this crate wrote read as before, and what it writes is unchanged.
+
 ### craft-aaf: an OMF file's reference lists are each read once
 
 - `omf::bento::Container::open` reads the reference list of every object, and `resolve` looks keys up in it. `resolve`
@@ -135,6 +160,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
   16 MiB. A list outside the file is skipped and does not count. Only lists that repeat file bytes, within one list or
   across lists, can exceed that limit.
 - A single reference list of more than 16 MiB is read when it fits that limit. Its keys used to be taken as object ids.
+
+### craft-aaf: importing many clips of one source takes less time
+
+- `aaf::read` reads the markers of a master mob once for each source. It used to read them again for every clip of that
+  source, so the time to import a file grew with the number of clips times the number of markers.
+- `omf::read` keeps the slots of the mobs that clips refer to, up to 1,048,576 slots. It used to read a mob's slot list
+  again for every clip. It looks up the timecode of a tape once for all sources on that tape.
+- `omf::read` reads up to 4,000,000 slots for the clips of a document. When it would need more, it reports a warning, and
+  a clip can become a gap or lose its source timecode.
 
 ### craft-draw: the stroke editor's dash and gap fields have tooltips
 
@@ -615,6 +649,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `authored_names::windows_language` gives the language tag of a numeric Windows ID in a naming table, and
   `authored_names::windows_language_id` gives the ID of a tag. Both use the list that `write_name_table` and
   `write_name_records` write with, so a name read by its ID goes back under the same ID.
+
+### craft-ui: a panel's dividers can be gray, in the accent, or glow
+
+- `contract::PanelRules` sets the look of the rules above section headers and of `Divider`s in the scope it is set for,
+  such as a panel's body: `Theme` (the default, `line.divider` as before), `Neutral` (a gray line that stands out from
+  the panel), `Accent` (a line toned with the accent) and `AccentGlow` (a line in the accent with a soft glow above and
+  below it). The colors come from the theme's panel, text and accent colors. A `Divider` that an app places with
+  `show_at` has the glowing line without the glow around it.
+- No look changes a panel's layout. Bars, menus and layers opened from the panel keep the theme's divider, and so does
+  every rule with high contrast.
+- `style::panel_rule_look`, `primitives::Rule::panel` and `Draw::panel_rule` give and paint the same look in a
+  component of an app.
 
 ### craft-dwg: a conversion reports an error when the worker's pipe threads can't start
 
