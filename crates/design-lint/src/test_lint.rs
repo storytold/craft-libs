@@ -107,6 +107,15 @@
 //!   choice, or integer literals in any radix with `&`, `|`, `^` and `!`. An import or a constant outside test code counts
 //!   in the whole file. A mode set with `set_permissions(..)` is not read, and neither is a function of another file or
 //!   one named by a path that starts with `crate`. The rule reads the files that `thread/spawn` reads;
+//! - `root/unchecked`: each place outside test code and test support that runs a command as root. A marker there says
+//!   why no file the command takes can change after its checksum was checked. In `craft-update`, `with_checked_copies`
+//!   builds a command that compares the SHA-256 again as root. The rule finds `run_as_root`, the field `run` of
+//!   `Root` (only in `craft-update` files), a call of `pkexec()` other than `pkexec().is_some()` and `pkexec().is_none()`,
+//!   and a string that is the name or the path of `pkexec`, `sudo`, `doas` or `run0`. The rule goes by names, so it also
+//!   reports uses of another function named `run_as_root` or, in `craft-update`, another field named `run`.
+//!   Renamed imports of `run_as_root` and `pkexec` in the same file are checked where the alias is used. The two functions
+//!   that find and start `pkexec`, in `craft-update`'s `src/install.rs`, pass. A shell script in a string and a macro whose
+//!   arguments are not expressions are not read;
 //! - `http/logged-credential`: outside test code, in a file that names `ureq`, a credential that is added to a request in a
 //!   function that does not ask `craft_http_log::records_bytes()`. A credential is a `.header(..)` or `.header_raw(..)`,
 //!   or an `insert` or `append` on `headers_mut()` (including through `?`, `.unwrap()`, `.expect(..)` and parentheses),
@@ -140,7 +149,7 @@
 //! - `server/waiting-places`: in files whose source contains `Listener` (such as `TcpListener` or `UnixListener`), checks
 //!   `for` loops over `listener.incoming()` outside test code for a place from `admit` or `admit_tcp`, the methods of
 //!   `craft_control_protocol::connections::Connections`. A call in a closure in the loop body counts. Immediately
-//!   discarding the place does not count. A server that counts the connections that have not signed in together with
+//!   discarding the place does not count; a `match` or an `if let` keeps it until its own code ends. A server that counts the connections that have not signed in together with
 //!   its clients lets them keep a client with the token out.
 //!   In those files, a loop over another type's `incoming()` is also reported and takes a
 //!   `// server/waiting-places: allow(<reason>)` marker.
@@ -153,17 +162,18 @@
 //! Test code is what [`check_time_bounds`](crate::check_time_bounds) takes as test code.
 //!
 //! The marker `// <rule>: allow(<reason>)`, such as `// test/sleep: allow(the pause is what the test measures)`, covers
-//! the findings of that rule on its line, or on the next code line when it stands alone. Alone above a function in test
-//! code, or above one with an `atomic/unflushed` finding, it covers the whole function. A `thread/spawn` or
-//! `random/source` marker alone above a function with a finding of that rule covers the whole function for that rule.
-//! An `http/logged-credential` marker covers only its line or the next code line. `test/marker` reports a marker that has
-//! no reason or covers nothing.
+//! the findings of that rule on its line, or on the next code line when it stands alone. An `http/logged-credential` or
+//! `root/unchecked` marker covers nothing else. A `thread/spawn` or `random/source` marker alone above a function with a
+//! finding of that rule covers the whole function for that rule. Other markers alone above a function in test code, or
+//! above one with an `atomic/unflushed` finding, cover the whole function. `test/marker` reports a marker that has no
+//! reason or covers nothing.
 
 mod held_folder;
 mod logged_credential;
 mod private_mode;
 mod random_seed;
 mod random_source;
+mod root_command;
 mod system_unwrap;
 mod thread_spawn;
 mod ui_rules;
@@ -191,7 +201,7 @@ use syn::{Attribute, BinOp, Block, Expr, ExprCall, ExprMethodCall, Item, Lit, Ma
 use self::unflushed::AtomicWrites;
 use self::wheel_focus::WheelFocus;
 use crate::report::{Finding, Report};
-use crate::rules::{PARSE, is_test_attr};
+use crate::rules::{PARSE, is_test_attr, is_test_support_attr};
 use crate::time_bounds::{
     FileModules, FileUse, FunctionLines, Marker, MarkerForm, Purpose, Sources, Targets, apply_markers, bound_name, file_uses, function_lines,
     is_crate_root, is_developer_source, is_test_harness, markers, normalize, parse_finding, render_named_check,
@@ -232,6 +242,8 @@ pub const UNFLUSHED: &str = "atomic/unflushed";
 pub const THREAD_SPAWN: &str = "thread/spawn";
 /// Rule id of a file or folder that is made for its user alone on Unix and not on Windows.
 pub const PRIVATE_MODE: &str = "file/private-mode";
+/// Rule id of a place that runs a command as root and has no marker that says why its files cannot change.
+pub const ROOT_UNCHECKED: &str = "root/unchecked";
 /// Rule id of a credential sent through `ureq` without asking whether the log records requests.
 pub const LOGGED_CREDENTIAL: &str = "http/logged-credential";
 /// Rule id of a random value that another run can have too, or of random numbers whose error is dropped.
@@ -244,7 +256,7 @@ pub const TEST_MARKER: &str = "test/marker";
 /// The baseline `craft-design-lint test-lint` reads by default, relative to the root.
 pub const TEST_LINT_BASELINE: &str = "design/test-lint.toml";
 
-const FORMS: [MarkerForm; 20] = [
+const FORMS: [MarkerForm; 21] = [
     MarkerForm { prefix: "test/temp-path-text: allow", rule: TEST_MARKER, covers: "test/temp-path-text finding" },
     MarkerForm { prefix: "test/committed-text: allow", rule: TEST_MARKER, covers: "test/committed-text finding" },
     MarkerForm { prefix: "test/thread-jobs: allow", rule: TEST_MARKER, covers: "test/thread-jobs finding" },
@@ -262,12 +274,13 @@ const FORMS: [MarkerForm; 20] = [
     MarkerForm { prefix: "atomic/unflushed: allow", rule: TEST_MARKER, covers: "atomic/unflushed finding" },
     MarkerForm { prefix: "thread/spawn: allow", rule: TEST_MARKER, covers: "thread/spawn finding" },
     MarkerForm { prefix: "file/private-mode: allow", rule: TEST_MARKER, covers: "file/private-mode finding" },
+    MarkerForm { prefix: "root/unchecked: allow", rule: TEST_MARKER, covers: "root/unchecked finding" },
     MarkerForm { prefix: "http/logged-credential: allow", rule: TEST_MARKER, covers: "http/logged-credential finding" },
     MarkerForm { prefix: "random/source: allow", rule: TEST_MARKER, covers: "random/source finding" },
     MarkerForm { prefix: "server/waiting-places: allow", rule: TEST_MARKER, covers: "server/waiting-places finding" },
 ];
 /// The rule that each entry of [`FORMS`] exempts.
-const RULES: [&str; 20] = [
+const RULES: [&str; 21] = [
     TEMP_PATH_TEXT,
     COMMITTED_TEXT,
     THREAD_JOBS,
@@ -285,6 +298,7 @@ const RULES: [&str; 20] = [
     UNFLUSHED,
     THREAD_SPAWN,
     PRIVATE_MODE,
+    ROOT_UNCHECKED,
     LOGGED_CREDENTIAL,
     RANDOM_SOURCE,
     WAITING_PLACES,
@@ -296,7 +310,8 @@ const USAGE: &str = "usage:
       report a file in place as a failed save, threads whose start panics when the system can start no more, files made
       for their user alone on Unix and not on Windows, credentials sent without asking whether the log records them,
       random values made from the time or the process id, servers that do not count the connections that have not signed
-      in apart, and font store files used by path in a folder that is held open.
+      in apart, font store files used by path in a folder that is held open, and commands that run as root and do not say
+      in a marker why they are safe.
       Fails when a file has more findings of a rule than its entry in the baseline (default
       <root>/design/test-lint.toml; none when that file is missing). --write-baseline records the current counts;
       --all lists every site and does not fail.";
@@ -526,6 +541,9 @@ impl FileScan {
         if file.ships && !is_kit(path) && private_mode::applies(src) {
             outside_tests.extend(private_mode::check(tree));
         }
+        if file.ships && !is_kit(path) {
+            outside_tests.extend(root_command::check(src, tree, path));
+        }
         if file.ships && !is_kit(path) && src.contains("ureq") {
             outside_tests.extend(logged_credential::check(tree, file.crate_root));
         }
@@ -577,7 +595,7 @@ impl FileScan {
             let shipped = SHIPPED.iter().zip(&self.shipped).find(|(shipped, _)| **shipped == rule);
             let functions = match shipped {
                 Some((_, shipped)) => shipped.functions.as_slice(),
-                None if rule == LOGGED_CREDENTIAL => &[],
+                None if matches!(rule, LOGGED_CREDENTIAL | ROOT_UNCHECKED) => &[],
                 None => self.functions.as_slice(),
             };
             out.extend(apply_markers(form, markers, of_rule, functions));
@@ -857,6 +875,33 @@ fn chain_has_jobs(mut expr: &Expr) -> bool {
 /// The arguments of a macro that takes expressions, such as `assert_eq!`.
 fn macro_args(mac: &Macro) -> Vec<Expr> {
     mac.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated).map(|args| args.into_iter().collect()).unwrap_or_default()
+}
+
+/// The expressions a macro evaluates.
+fn evaluated_macro_args(mac: &Macro) -> Vec<Expr> {
+    let Some(name) = mac.path.segments.last().map(|name| &name.ident) else { return Vec::new() };
+    if ["stringify", "quote", "quote_spanned"].iter().any(|tokens| name == tokens) {
+        return Vec::new();
+    }
+    // `vec![value; count]`
+    let repeated = mac.parse_body_with(|input: syn::parse::ParseStream| {
+        let value: Expr = input.parse()?;
+        input.parse::<Token![;]>()?;
+        Ok(vec![value, input.parse()?])
+    });
+    repeated.unwrap_or_else(|_| if name == "matches" { mac.parse_body_with(matched).unwrap_or_default() } else { macro_args(mac) })
+}
+
+/// The expressions in the arguments of `matches!(value, pattern if guard)`.
+fn matched(input: syn::parse::ParseStream) -> syn::Result<Vec<Expr>> {
+    let mut args = vec![input.parse()?];
+    input.parse::<Token![,]>()?;
+    Pat::parse_multi_with_leading_vert(input)?;
+    if input.parse::<Option<Token![if]>>()?.is_some() {
+        args.push(input.parse()?);
+    }
+    input.parse::<Option<Token![,]>>()?;
+    Ok(args)
 }
 
 /// The names of the functions that a test uses, for each test that settles or idles a fixture and reads
@@ -1267,6 +1312,11 @@ fn cfg_names_a_system(attr: &Attribute) -> bool {
 /// `#[test]` and the attributes [`is_test_harness`] lists, and `#[trial]`, the test attribute of the UI test kit.
 fn is_test_fn(attrs: &[Attribute]) -> bool {
     attrs.iter().any(|a| is_test_harness(a) || a.path().segments.last().is_some_and(|s| s.ident == "trial"))
+}
+
+/// Whether the attributes make code test code or test support.
+fn for_tests(attrs: &[Attribute]) -> bool {
+    is_test_fn(attrs) || attrs.iter().any(is_test_support_attr)
 }
 
 /// Whether the attributes of an item or a function make it, and what is inside it, test code.

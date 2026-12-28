@@ -9,9 +9,9 @@
 use std::path::{Path, PathBuf};
 
 use craft_design_lint::{
-    COMMITTED_TEXT, CONTROL_CLICK, HELD_FOLDER, LOGGED_CREDENTIAL, NAME_COUNT, NO_ASSERTION, PRIVATE_MODE, RANDOM_SEED, RANDOM_SOURCE, SAVE_KEY,
-    SLEEP, SYSTEM_UNWRAP, TEMP_PATH_TEXT, TEST_LINT_BASELINE, TEST_MARKER, THREAD_JOBS, THREAD_SPAWN, UNFLUSHED, VISIBLE_CENTER, WAITING_PLACES,
-    WHEEL_FOCUS, WINDOW_OS, analyze_tests, check_tests,
+    COMMITTED_TEXT, CONTROL_CLICK, HELD_FOLDER, LOGGED_CREDENTIAL, NAME_COUNT, NO_ASSERTION, PRIVATE_MODE, RANDOM_SEED, RANDOM_SOURCE,
+    ROOT_UNCHECKED, SAVE_KEY, SLEEP, SYSTEM_UNWRAP, TEMP_PATH_TEXT, TEST_LINT_BASELINE, TEST_MARKER, THREAD_JOBS, THREAD_SPAWN, UNFLUSHED,
+    VISIBLE_CENTER, WAITING_PLACES, WHEEL_FOCUS, WINDOW_OS, analyze_tests, check_tests,
 };
 
 /// Each rule, its fixture's name, and the lines it reports in the reject fixture.
@@ -426,6 +426,41 @@ fn a_file_that_is_private_on_unix_alone_is_checked() {
     assert_eq!(found(&marked.replace("the file is empty", ""), "crates/x/src/lib.rs"), [(TEST_MARKER, 3), (PRIVATE_MODE, 4)]);
 }
 
+const UPDATER: &str = "crates/update/src/install/linux.rs";
+
+#[test]
+fn a_root_command_needs_a_marker() {
+    let expected = [5, 8, 12, 13, 14, 18, 22, 26, 27, 28, 33, 38, 39, 48, 55, 59, 67, 68, 76, 87, 88, 93].map(|line| (ROOT_UNCHECKED, line));
+    let rejected = fixture("reject", "root-command.rs");
+    assert_eq!(hits_at(UPDATER, &rejected), expected);
+    // Another crate can have a field `run` that starts something else.
+    let elsewhere: Vec<_> = expected.into_iter().filter(|(_, line)| !(26..=28).contains(line)).collect();
+    assert_eq!(hits_at("crates/x/src/lib.rs", &rejected), elsewhere);
+    assert_eq!(hits_at(UPDATER, &fixture("accept", "root-command.rs")), []);
+    assert_eq!(hits(&rejected, &[]), []);
+    let unused = "// root/unchecked: allow(it takes no file)\nfn f() {}\n";
+    assert_eq!(hits_at(UPDATER, unused), [(TEST_MARKER, 1)]);
+    let both = r#"// root/unchecked: allow(it takes no file)
+fn f(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    run_as_root(&[]);
+    craft_atomic::atomic_write(path, bytes).map_err(|e| e.to_string())
+}
+"#;
+    assert_eq!(hits_at(UPDATER, both), [(TEST_MARKER, 1), (ROOT_UNCHECKED, 3), (UNFLUSHED, 4)]);
+}
+
+/// The two functions that find and start `pkexec` are the ones the rule sends other code to.
+#[test]
+fn only_the_updaters_installer_may_start_pkexec() {
+    let src =
+        "fn pkexec() -> Option<PathBuf> {\n    find(\"pkexec\")\n}\nfn run_as_root(args: &[&OsStr]) {\n    start(pkexec().unwrap(), args);\n}\n";
+    assert_eq!(hits_at("crates/update/src/install.rs", src), []);
+    for path in [UPDATER, "crates/x/src/install.rs"] {
+        assert_eq!(hits_at(path, src), [(ROOT_UNCHECKED, 2), (ROOT_UNCHECKED, 5)], "{path}");
+    }
+    assert_eq!(hits_at("crates/update/src/install.rs", &format!("{src}fn f() {{\n    run_as_root(&[]);\n}}\n")), [(ROOT_UNCHECKED, 8)]);
+}
+
 /// The rule reads code outside tests, except build scripts and examples.
 #[test]
 fn a_thread_whose_start_can_panic_is_checked() {
@@ -450,7 +485,7 @@ fn a_random_value_that_can_repeat_is_checked() {
     };
     let lines = [
         8, 11, 15, 21, 27, 33, 35, 40, 41, 42, 43, 49, 50, 51, 56, 57, 58, 59, 60, 61, 62, 71, 73, 80, 88, 89, 105, 106, 107, 112, 118, 122, 127,
-        138, 146, 147, 151, 153, 158, 159, 160, 169, 178, 184, 189, 198, 203,
+        138, 146, 147, 151, 153, 158, 159, 160, 169, 178, 184, 189, 198, 203, 208, 214, 215,
     ];
     assert_eq!(found("reject", "crates/x/src/lib.rs"), lines.map(|line| (RANDOM_SOURCE, line)));
     assert_eq!(found("accept", "crates/x/src/lib.rs"), []);
@@ -466,7 +501,10 @@ fn a_server_without_places_for_waiting_connections_is_found() {
     let found = |dir: &str, path: &str| -> Vec<_> {
         analyze_tests(&fixture(dir, "waiting-places.rs"), Path::new(path), false, &|_| true).into_iter().map(|f| (f.rule, f.line)).collect()
     };
-    let lines = [6, 13, 23, 31, 40, 46, 58, 62, 66, 70, 74, 78, 82, 86, 90, 94, 98, 102, 108, 118, 122, 128, 132, 139];
+    let lines = [
+        6, 13, 23, 31, 40, 46, 58, 62, 66, 70, 74, 78, 82, 86, 90, 94, 98, 102, 108, 118, 122, 128, 132, 139, 147, 151, 158, 162, 169, 176, 183, 190,
+        197,
+    ];
     assert_eq!(found("reject", "crates/x/src/lib.rs"), lines.map(|line| (WAITING_PLACES, line)));
     assert_eq!(found("accept", "crates/x/src/lib.rs"), []);
     assert_eq!(hits_at("crates/x/src/lib.rs", "fn f(service: &Service) { for r in service.incoming() { answer(r); } }"), []);
