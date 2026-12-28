@@ -12,6 +12,12 @@ permissions:
   contents: read
 
 env:
+  # A stalled git download is dropped and tried again (scripts/test-git-downloads.py).
+  CARGO_NET_GIT_FETCH_WITH_CLI: "false"
+  CARGO_NET_RETRY: "5"
+  GIT_HTTP_LOW_SPEED_LIMIT: "10000"
+  GIT_HTTP_LOW_SPEED_TIME: "60"
+  HTTP_TIMEOUT: "30"
   # The same property test cases on every run (docs/development.md, "Property tests").
   PROPTEST_RNG_SEED: "1592629887"
 
@@ -44,3 +50,29 @@ jobs:
           components: clippy
       - run: cargo clippy -p craft-update --all-targets --locked --features ui -- -D warnings
       - run: cargo test -p craft-update --locked --features ui -- --nocapture
+
+  # Runs the root scripts that add the package repositories, in clean distribution containers and
+  # against the live repositories.
+  containers:
+    name: Repository containers (${{ matrix.target }})
+    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [debian, ubuntu, fedora, opensuse, arch, flatpak-old, flatpak]
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@v7.0.1
+        with:
+          # cargo runs build scripts and proc macros from dependencies: see the job above.
+          persist-credentials: false
+      - uses: step-security/dtolnay-rust-toolchain@v1.0.0
+        with:
+          toolchain: stable
+      - run: crates/update/tests/repo-containers.sh "$TARGET"
+        env:
+          TARGET: ${{ matrix.target }}

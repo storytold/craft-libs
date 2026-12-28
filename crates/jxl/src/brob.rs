@@ -28,16 +28,22 @@ fn window_is_small(compressed: &[u8]) -> bool {
 
 /// Inflates `compressed`. `Err` carries how many bytes were produced before it was refused
 /// (broken stream, over `cap`, or a large window), so the caller can charge the work to its budget.
+#[expect(clippy::disallowed_methods, reason = "`take` stops the read one byte past `cap`")]
 fn inflate_capped(compressed: &[u8], cap: usize) -> Result<Vec<u8>, usize> {
     if !window_is_small(compressed) {
         return Err(0);
     }
+    let limit = cap.checked_add(1).ok_or(0_usize)?;
     let mut out = Vec::new();
-    let limit = u64::try_from(cap).ok().and_then(|c| c.checked_add(1)).ok_or(0_usize)?;
-    let read = brotli_decompressor::Decompressor::new(compressed, 4096).take(limit).read_to_end(&mut out);
+    // One reservation for all the output: a list that grows past 8 MiB holds a buffer of 8 MiB and one
+    // of 16 MiB while it moves, beside the decoder's window.
+    out.try_reserve_exact(limit).map_err(|_| 0_usize)?;
+    let read = brotli_decompressor::Decompressor::new(compressed, 4096).take(limit as u64).read_to_end(&mut out);
     if read.is_err() || out.len() > cap {
         return Err(out.len());
     }
+    // A packet of a few KB does not keep the reservation.
+    out.shrink_to_fit();
     Ok(out)
 }
 
@@ -150,6 +156,13 @@ mod tests {
         assert_eq!(inflate_capped(&EXIF_BR, BROB_CAP).as_deref(), Ok(EXIF));
         assert!(inflate_capped(&BOMB_BR, BROB_CAP).is_err());
         assert!(inflate_capped(&BOMB_BR[..20], BROB_CAP).is_err(), "a cut stream is not a result");
+    }
+
+    #[test]
+    fn a_packet_does_not_keep_the_memory_reserved_for_the_cap() {
+        let packet = inflate_capped(&EXIF_BR, BROB_CAP).unwrap();
+        assert_eq!(packet, EXIF);
+        assert!(packet.capacity() < 1 << 10, "{} bytes are held for {}", packet.capacity(), packet.len());
     }
 
     #[test]

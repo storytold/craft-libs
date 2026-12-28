@@ -135,10 +135,12 @@ incrementally (the original bytes untouched) or as a full, garbage-collected rew
 `crypt` and `filters`; the reader (`read`) and writer (`write`) are separate and do not use it.
 
 ```rust
-use craft_pdf::cos::{Document, ObjRef, Object, SaveOptions, write_full, write_full_to, write_incremental, write_linearized};
+use craft_pdf::cos::{Document, ObjRef, Object, OpenLimits, SaveOptions, write_full, write_full_to, write_incremental, write_linearized};
 
 let doc = Document::open(bytes)?;                              // Arc<Vec<u8>>
 let doc = Document::open_with_password(bytes, Some("owner"))?; // encrypted files
+let limits = OpenLimits { xref_rows: 20_000_000, ..OpenLimits::default() };
+let doc = Document::open_with_limits(bytes, None, &limits)?;   // OpenLimits, for larger files
 let obj = doc.get(ObjRef::new(12, 0));                         // loaded on first use, cached
 let data = stream.decoded()?;                                  // filters applied on demand
 doc.set(r, Object::Dict(d));                                   // edits land in the overlay
@@ -161,6 +163,11 @@ interpretation needs.
 - Reads every cross-reference form (tables, streams, hybrid `/XRefStm`) and object streams. A
   file whose cross-reference data is wrong or missing is rebuilt by scanning for object headers,
   and each repair is recorded (`repair_log`). Malformed input gives `CosError`, never a panic.
+  A save of a rebuilt file (`reconstructed`) writes it whole, so its signatures do not hold any
+  more, and an app warns before it saves a signed one. `rebuilt_at_limit` tells that the file was
+  rebuilt because it goes past `OpenLimits`: opened with higher ones, it can be appended to unless
+  other damage makes a rebuild necessary, which `reconstructed` then tells. Repairs that need no
+  rebuild are only in `repair_log`.
 - Encryption on open and save through `crypt`: revisions 2 to 6, crypt filters, `/EFF` and
   `/EncryptMetadata`. `set_encryption` and `remove_encryption` change it.
 - `write_incremental` appends the edited objects with a cross-reference section in the style of

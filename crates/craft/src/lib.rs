@@ -311,6 +311,8 @@ pub use craft_media as media;
 pub use craft_media_catalog as media_catalog;
 #[cfg(feature = "media-source")]
 pub use craft_media_source as media_source;
+#[cfg(feature = "memory")]
+pub use craft_memory as memory;
 #[cfg(feature = "menu")]
 pub use craft_menu as menu;
 #[cfg(feature = "mesh")]
