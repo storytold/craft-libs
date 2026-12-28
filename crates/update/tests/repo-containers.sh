@@ -232,7 +232,8 @@ rm -r /etc/zypp/repos.d/artcraft.repo /var/lib/artcraft
 setup rpm "move:texturecraft cadcraft" free true; [ -e /etc/zypp/repos.d/artcraft.repo ] || fail "no repository"
 zypper -n locks | grep -q texturecraft && lacks cadcraft zypper -n locks || fail "other holds than for the installed package"
 upgrade; rpm -q --qf "%{VERSION}" texturecraft | grep -qx "$OLDER" || fail "upgraded: $out"; pass "an app pinned earlier is held when the repository is added"
-setup rpm move free rpm -U --oldpackage --replacepkgs --nodeps /tmp/old.rpm
+# --force, as zypper itself runs rpm: the package and the image both own /usr/share/mime.
+setup rpm move free rpm -U --force --nodeps /tmp/old.rpm
 lacks texturecraft zypper -n locks || fail "still held"; pass "an update releases the hold of an app that is not pinned any more"
 upgrade; rpm -q --qf "%{VERSION}" texturecraft | grep -qx "$VERSION" || fail "not upgraded without a hold: $out"
 setup rpm move hold zypper --non-interactive install --allow-unsigned-rpm --oldpackage /tmp/old.rpm >/dev/null
