@@ -52,6 +52,7 @@ craft-jpeg = { workspace = true, optional = true }
 craft-keymap = { workspace = true, optional = true }
 craft-layers = { workspace = true, optional = true }
 craft-media = { workspace = true, optional = true }
+craft-memory = { workspace = true, optional = true }
 craft-menu = { workspace = true, optional = true }
 craft-pcraft-format = { workspace = true, optional = true }
 craft-pdf = { workspace = true, optional = true }
@@ -837,6 +838,8 @@ media-catalog = ["dep:craft-media-catalog"]
 
 media-source = ["dep:craft-media-source"]
 media-source-y4m = ["media-source", "craft-media-source/y4m"]
+
+memory = ["dep:craft-memory"]
 
 menu = ["dep:craft-menu"]
 

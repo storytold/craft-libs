@@ -850,6 +850,29 @@ fn cell_name(words: &GlyphsWords, cell: GlyphCell, info: &CellInfo) -> String {
     }
 }
 
+/// Lays out the font control and the style control that `controls` shows, over the panel's width. `family_name` and
+/// `style_name` are the names shown as text in place of a list, `None` where there is a list.
+fn show_font_controls(ui: &mut Ui, env: &Env, id: egui::Id, family_name: Option<&str>, style_name: Option<&str>, mut controls: impl FnMut(&mut Ui)) {
+    let fields = env.tokens.size.length.field;
+    let width = ui.available_width();
+    let field = if env.size == ControlSize::Sm { fields.sm } else { fields.md };
+    let gap = env.tokens.space.gap.row;
+    let name_fits = |name: &str| width >= StyleCx::of_env(ui.ctx(), env).text_width(TypeRole::Body, name) + field + gap;
+    let list = ColumnWidth::fill_at_least(1.0, field);
+    let grid = match (family_name, style_name) {
+        (Some(_), Some(_)) => {
+            // Two names with no list to pick from follow each other.
+            Row::new().id(id).fill_width().wrap(true).show(ui, |ui, _| controls(ui));
+            return;
+        }
+        (Some(name), None) if name_fits(name) => Grid::of_columns(vec![ColumnWidth::Content, list]),
+        (None, Some(name)) if name_fits(name) => Grid::of_columns(vec![list, ColumnWidth::Content]),
+        (None, None) if width >= 2.0 * field + gap => Grid::new(&FONT_COLUMNS),
+        _ => Grid::new(&FONT_COLUMNS[..1]),
+    };
+    grid.id(id).fill_width().show(ui, |ui, _| controls(ui));
+}
+
 /// The Glyphs panel body. The family comes from the text selection while editing (the panel follows the caret),
 /// else from the panel's own picker.
 ///
@@ -1086,21 +1109,9 @@ impl<'a> GlyphsPanel<'a> {
             let used_in_row = activated.is_some();
             let mut from_recent = used_in_row;
 
-            let fields = env.tokens.size.length.field;
-            let width = ui.available_width();
-            let compact = width < fields.md;
-            let field = if env.size == ControlSize::Sm { fields.sm } else { fields.md };
-            let gap = env.tokens.space.gap.row;
-            let name_fits = |name: &str| width >= StyleCx::of_env(ui.ctx(), &env).text_width(TypeRole::Body, name) + field + gap;
-            let list = ColumnWidth::fill_at_least(1.0, field);
-            let font_grid = match (families.is_empty(), styles.is_empty()) {
-                (true, false) if name_fits(&held_family) => Grid::of_columns(vec![ColumnWidth::Content, list]),
-                (false, true) if name_fits(&held_style) => Grid::of_columns(vec![list, ColumnWidth::Content]),
-                (false, false) if width >= 2.0 * field + gap => Grid::new(&FONT_COLUMNS),
-                _ => Grid::new(&FONT_COLUMNS[..1]),
-            };
+            let compact = ui.available_width() < env.tokens.size.length.field.md;
             let picker_ids = ui.scope_id().with("glyph-pickers");
-            let mut font_controls = |ui: &mut Ui| {
+            let font_controls = |ui: &mut Ui| {
                 if families.is_empty() {
                     Text::new(face_family.clone()).show(ui);
                 } else {
@@ -1144,12 +1155,9 @@ impl<'a> GlyphsPanel<'a> {
                     picker.show(ui);
                 }
             };
-            if families.is_empty() && styles.is_empty() {
-                // Two names with no list to pick from follow each other.
-                Row::new().id(picker_ids.with("font-controls")).fill_width().wrap(true).show(ui, |ui, _| font_controls(ui));
-            } else {
-                font_grid.id(picker_ids.with("font-controls")).fill_width().show(ui, |ui, _| font_controls(ui));
-            }
+            let family_name = families.is_empty().then_some(held_family.as_str());
+            let style_name = styles.is_empty().then_some(held_style.as_str());
+            show_font_controls(ui, &env, picker_ids.with("font-controls"), family_name, style_name, font_controls);
             if face_family != held_family {
                 write_bind(&mut family, cx, face_family.clone(), "Glyphs font");
             }
