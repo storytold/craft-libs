@@ -38,6 +38,7 @@ mod linked;
 mod links;
 pub mod model;
 mod package;
+mod prefs;
 mod preview;
 mod records;
 mod riff;
