@@ -1,7 +1,7 @@
 //! Save for Web on a `DialogHost`: slice selection, palette edits and the animation clock.
 
 use craft_behavior::PixelSize;
-use craft_theme::Srgba;
+use craft_theme::{Size, Srgba};
 use craft_ui::contract::Bind;
 use craft_ui::dialog::{DialogHost, DialogResult, StackDialog};
 use craft_ui::patterns::form_dialogs::{
@@ -1448,6 +1448,95 @@ fn the_zoom_field_reads_the_fitted_scale() {
         let text = fixture.texts().iter().find(|run| field.contains(run.rect.center())).expect("the zoom shows").text.clone();
         let read: f32 = text.trim_end_matches('%').trim().parse().expect("a percentage");
         assert!((read - fitted).abs() < 1.0, "{kind}: the field reads {text} over a fit of {fitted}%");
+    }
+}
+
+/// The settings rows whose place the small-window trials read: the first, the widest and the last.
+const SETTINGS_ROWS: [&str; 5] = ["Format", "New…", "Width", "Unit", "Resample method"];
+
+fn row_rect(fixture: &Fixture, label: &str) -> Rect {
+    fixture.by_label(label).unwrap_or_else(|| panic!("{label} shows")).rect
+}
+
+/// Asserts that the first pane starts above the dialog's buttons, and that every pane and every settings row keeps
+/// within the width between the dialog's margin and the edge of its buttons, with the settings `below` or beside the
+/// panes.
+fn assert_columns(fixture: &Fixture, case: &str, below: bool) {
+    let footer = row_rect(fixture, "Save…");
+    let panes = pane_rects(fixture);
+    let first = panes.iter().copied().reduce(|a, b| if b.top() < a.top() { b } else { a }).expect("a pane shows");
+    assert!(first.top() < footer.top(), "{case}: the first pane {first:?} starts above the buttons {footer:?}");
+    let all = panes.iter().copied().reduce(|a, b| a.union(b)).expect("a pane shows");
+    for label in SETTINGS_ROWS {
+        let row = row_rect(fixture, label);
+        assert!(row.left() >= all.left() - 0.5 && row.right() <= footer.right() + 0.5, "{case}: {label} {row:?} is cut at the side");
+        if below {
+            assert!(row.top() >= all.bottom(), "{case}: {label} {row:?} is below the panes {all:?}");
+        } else {
+            assert!(row.left() >= all.right(), "{case}: {label} {row:?} is beside the panes {all:?}");
+        }
+    }
+}
+
+/// In a window too narrow for both columns the settings go below the panes in every view and one scroll reaches them
+/// all; with room again they return beside the panes, whichever view was shown before (photocraft#9965).
+#[trial]
+fn the_settings_go_below_the_panes_in_a_small_window() {
+    for room in [vec2(480.0, 360.0), vec2(640.0, 400.0)] {
+        for view in ["Original", "Optimized", "2-Up", "4-Up"] {
+            let case = format!("{room:?} {view}");
+            let (_, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8)));
+            fixture.window(room).idle(4);
+            // The zoom field, the dialog's first field, takes the wheel while it has the focus.
+            fixture.key(Key::Tab, Modifiers::NONE).idle(2);
+            let tab = fixture.by_label(view).expect("the view tab");
+            fixture.click(&tab).idle(4);
+            assert_columns(&fixture, &case, true);
+
+            let footer = row_rect(&fixture, "Save…");
+            let last = row_rect(&fixture, "Resample method");
+            assert!(last.top() > footer.top(), "{case}: the last row starts out of view");
+            let tabs = row_rect(&fixture, view);
+            // The tabs' line has no field that takes the wheel.
+            for _ in 0..8 {
+                wheel_at(&mut fixture, pos2(footer.right() - 40.0, tabs.center().y), -240.0);
+            }
+            let last = row_rect(&fixture, "Resample method");
+            assert!(last.bottom() < footer.top(), "{case}: the wheel brings the last row {last:?} above the buttons {footer:?}");
+
+            fixture.window(vec2(800.0, 500.0)).idle(4);
+            assert_columns(&fixture, &format!("{case}, then 800 by 500"), false);
+        }
+    }
+}
+
+/// The focused field keeps the focus when a change of the window's width moves the settings below the panes or back.
+#[trial]
+fn a_field_keeps_the_focus_when_the_settings_move() {
+    for label in ["Zoom", "Width"] {
+        let (_, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()));
+        let field = fixture.by_label(label).expect("the field");
+        fixture.click(&field).idle(2);
+        let focused = fixture.focused();
+        assert!(focused.is_some(), "a click focuses {label}");
+        for (room, below) in [(vec2(640.0, 400.0), true), (vec2(1000.0, 700.0), false)] {
+            fixture.window(room).idle(4);
+            let case = format!("{label} at {room:?}");
+            assert_columns(&fixture, &case, below);
+            assert_eq!(fixture.focused(), focused, "{case}: the focus stays");
+            assert_eq!(fixture.by_label(label).map(|field| field.node), Some(field.node), "{case}: the field keeps its id");
+        }
+    }
+}
+
+/// The comfortable density has wider rows, so in the same window its settings go below the panes where the compact
+/// density keeps them beside.
+#[trial]
+fn the_width_that_moves_the_settings_follows_the_density() {
+    for (density, below) in [(Size::Compact, false), (Size::Comfortable, true)] {
+        let (_, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8)));
+        fixture.density(density).window(vec2(800.0, 500.0)).idle(4);
+        assert_columns(&fixture, &format!("{density:?}"), below);
     }
 }
 

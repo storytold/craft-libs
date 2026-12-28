@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-patterns: Save for Web puts its settings below the previews in a small window
+
+- In a narrow window the settings column left the preview panes a strip too small to use, and the panes began below the
+  dialog's buttons. When the dialog's body is narrower than 720 points (900 in the comfortable density), the settings
+  now go below the panes and the body scrolls as one. In a wider dialog they stay beside the panes.
+
 ### craft-control-protocol, craft-control, craft-win32: closing a connection on Windows ends its waiting reads and writes
 
 - On Windows, a connection that a server closed for a newer one, or because it stopped, kept its thread until its read
