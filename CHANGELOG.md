@@ -6,7 +6,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### craft-cutout: transparent pixels, and the traced shapes at another size
 
-- `trace_covered` traces a picture with transparent pixels: they count for no shape's color or area.
+- `trace_covered` extends shapes into transparent pixels, which count for no shape's color, area, or shared borders.
 - `Traced::scaled` gives the shapes traced on a small copy of a picture at the full picture's size, with sharp edges. An
   app that traces at a fixed resolution draws the same shapes at every resolution.
 

@@ -1,21 +1,26 @@
 //! Regions: connected areas of one tone band, and the merge of small ones into their neighbours.
 
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::{BinaryHeap, HashMap, VecDeque};
 use std::hash::BuildHasherDefault;
 
 use super::util::{FxHasher, find};
 use super::{Px, Settings};
 
-/// 4-connected components of equal labels, numbered in raster order of their first pixel.
-pub(super) fn components(labels: &[u8], w: usize, h: usize) -> (Vec<u32>, usize) {
-    let mut comp = vec![0u32; w * h];
+const UNASSIGNED: u32 = u32::MAX;
+
+/// 4-connected components of equal labels, numbered by their first covered pixel in raster order.
+pub(super) fn components(labels: &[u8], covered: Option<&[bool]>, w: usize, h: usize) -> (Vec<u32>, usize) {
+    let mut comp = vec![UNASSIGNED; w * h];
     let mut parent: Vec<u32> = Vec::new();
     for y in 0..h {
         for x in 0..w {
             let i = y * w + x;
-            let up = (y > 0 && labels[i - w] == labels[i]).then(|| comp[i - w]);
-            let left = (x > 0 && labels[i - 1] == labels[i]).then(|| comp[i - 1]);
+            if covered.is_some_and(|v| !v[i]) {
+                continue;
+            }
+            let up = (y > 0 && comp[i - w] != UNASSIGNED && labels[i - w] == labels[i]).then(|| comp[i - w]);
+            let left = (x > 0 && comp[i - 1] != UNASSIGNED && labels[i - 1] == labels[i]).then(|| comp[i - 1]);
             comp[i] = match (up, left) {
                 (Some(a), Some(b)) => {
                     let (ra, rb) = (find(&mut parent, a), find(&mut parent, b));
@@ -31,9 +36,13 @@ pub(super) fn components(labels: &[u8], w: usize, h: usize) -> (Vec<u32>, usize)
             };
         }
     }
+    if parent.is_empty() && !comp.is_empty() {
+        comp.fill(0);
+        return (comp, 1);
+    }
     let mut index = vec![u32::MAX; parent.len()];
     let mut n = 0u32;
-    for c in comp.iter_mut() {
+    for c in comp.iter_mut().filter(|c| **c != UNASSIGNED) {
         let root = find(&mut parent, *c) as usize;
         if index[root] == u32::MAX {
             index[root] = n;
@@ -41,22 +50,39 @@ pub(super) fn components(labels: &[u8], w: usize, h: usize) -> (Vec<u32>, usize)
         }
         *c = index[root];
     }
+    if covered.is_some() && comp.contains(&UNASSIGNED) {
+        spread_components(&mut comp, w);
+    }
     (comp, n as usize)
 }
 
-/// Merges components smaller than the Edge Simplicity area into the neighbour they share the most
-/// border with. Returns each pixel's region and each region's mean colour. Of the pixels `c`, only those
-/// true in `covered`, when there is one, count for areas and colours.
+/// Extends components into unassigned pixels in order of distance from the covered pixels.
+fn spread_components(comp: &mut [u32], w: usize) {
+    let len = comp.len();
+    let neighbors = |i: usize| {
+        let x = i % w;
+        [(x > 0).then(|| i - 1), (x + 1 < w).then_some(i + 1), i.checked_sub(w), Some(i + w).filter(|&j| j < len)].into_iter().flatten()
+    };
+    let mut next: VecDeque<usize> = (0..len).filter(|&i| comp[i] != UNASSIGNED && neighbors(i).any(|j| comp[j] == UNASSIGNED)).collect();
+    while let Some(i) = next.pop_front() {
+        for j in neighbors(i) {
+            if comp[j] == UNASSIGNED {
+                comp[j] = comp[i];
+                next.push_back(j);
+            }
+        }
+    }
+}
+
+/// Merges small components into the neighbor they share the most covered border with.
+/// Only covered pixels count for areas and colours.
 pub(super) fn merge_regions(comp: &[u32], n: usize, (c, covered): (&[Px], Option<&[bool]>), w: usize, h: usize, s: &Settings) -> (Vec<u32>, Vec<Px>) {
     let mut area = vec![0u32; n];
-    // All its pixels, covered or not. Of components of equal area the smaller merges first, so that one
-    // with many neighbours and no covered pixel is not merged into them one after another.
-    let mut size = vec![0u32; n];
+    let is_covered = |i: usize| covered.is_none_or(|v| v[i]);
     let mut sum = vec![[0.0f64; 3]; n];
     for (i, (&k, p)) in comp.iter().zip(c).enumerate() {
         let k = k as usize;
-        size[k] += 1;
-        if covered.is_some_and(|v| !v[i]) {
+        if !is_covered(i) {
             continue;
         }
         area[k] += 1;
@@ -66,9 +92,13 @@ pub(super) fn merge_regions(comp: &[u32], n: usize, (c, covered): (&[Px], Option
     let mut shared: HashMap<u64, u32, BuildHasherDefault<FxHasher>> = HashMap::default();
     for y in 0..h {
         for x in 0..w {
-            let a = comp[y * w + x];
+            let i = y * w + x;
+            if !is_covered(i) {
+                continue;
+            }
+            let a = comp[i];
             for (nx, ny) in [(x + 1, y), (x, y + 1)] {
-                if nx < w && ny < h {
+                if nx < w && ny < h && is_covered(ny * w + nx) {
                     let b = comp[ny * w + nx];
                     if a != b {
                         *shared.entry((u64::from(a.min(b)) << 32) | u64::from(a.max(b))).or_insert(0) += 1;
@@ -88,11 +118,11 @@ pub(super) fn merge_regions(comp: &[u32], n: usize, (c, covered): (&[Px], Option
     let min_area = s.min_area();
     let mergeable = |a: u32| a < min_area;
     let mut parent: Vec<u32> = (0..n as u32).collect();
-    let mut heap: BinaryHeap<Reverse<(u32, u32, u32)>> =
-        (0..n).filter(|&i| mergeable(area[i])).map(|i| Reverse((area[i], size[i], i as u32))).collect();
-    while let Some(Reverse((a, z, id))) = heap.pop() {
+    let mut heap: BinaryHeap<Reverse<(u32, u32)>> =
+        (0..n).filter(|&i| !adj[i].is_empty() && mergeable(area[i])).map(|i| Reverse((area[i], i as u32))).collect();
+    while let Some(Reverse((a, id))) = heap.pop() {
         let i = id as usize;
-        if find(&mut parent, id) != id || (area[i], size[i]) != (a, z) || !mergeable(a) {
+        if find(&mut parent, id) != id || area[i] != a || !mergeable(a) {
             continue;
         }
         // The neighbours as they are now, with their total shared border.
@@ -114,12 +144,11 @@ pub(super) fn merge_regions(comp: &[u32], n: usize, (c, covered): (&[Px], Option
         let ti = t as usize;
         parent[i] = t;
         area[ti] += area[i];
-        size[ti] += size[i];
         sum[ti] = [sum[ti][0] + sum[i][0], sum[ti][1] + sum[i][1], sum[ti][2] + sum[i][2]];
         // Appended as they are; resolved and summed when `t` itself merges.
         adj[ti].extend(nb.into_iter().filter(|&(k, _)| k != t));
         if mergeable(area[ti]) {
-            heap.push(Reverse((area[ti], size[ti], t)));
+            heap.push(Reverse((area[ti], t)));
         }
     }
     let mut index = vec![u32::MAX; n];
@@ -153,14 +182,14 @@ mod tests {
     #[test]
     fn components_are_four_connected_and_numbered_in_raster_order() {
         let (l, w, h) = labels(&["aab", "abb", "bba"]);
-        let (comp, n) = components(&l, w, h);
+        let (comp, n) = components(&l, None, w, h);
         // The top-left `a`s, the `b`s (one area), then the lone `a` (touching the first only
         // diagonally), in the order their first pixels come.
         assert_eq!(n, 3);
         assert_eq!(comp, vec![0, 0, 1, 0, 1, 1, 1, 1, 2]);
         // A U shape: both arms are found as separate runs first and joined further down.
         let (l, w, h) = labels(&["a.a", "a.a", "aaa"]);
-        let (comp, n) = components(&l, w, h);
+        let (comp, n) = components(&l, None, w, h);
         assert_eq!(n, 2);
         assert_eq!(comp[0], comp[2]);
     }
@@ -169,7 +198,7 @@ mod tests {
     fn merged(rows: &[&str], simplicity: f32) -> (Vec<u32>, Vec<Px>) {
         let (l, w, h) = labels(rows);
         let c: Vec<Px> = l.iter().map(|&b| [f32::from(b - b'a') / 4.0; 3]).collect();
-        let (comp, n) = components(&l, w, h);
+        let (comp, n) = components(&l, None, w, h);
         merge_regions(&comp, n, (&c, None), w, h, &settings(simplicity))
     }
 
@@ -189,24 +218,28 @@ mod tests {
         assert_eq!(merged(&rows, 4.0).1.len(), 1);
     }
 
-    /// Regions with no covered pixel merge into one that has some, and into one black region when none has.
     #[test]
-    fn uncovered_regions_merge() {
-        let (l, w, h) = labels(&["aaaaaaaaaaaa", "aaaaacccccca", "aaaaaccbccca", "aaaaacccccca"]);
-        let c = vec![[0.5; 3]; l.len()];
-        let (comp, n) = components(&l, w, h);
-        // Every pixel transparent but one of the `a`s: all is one region in its colour.
-        let covered: Vec<bool> = (0..l.len()).map(|i| i == 0).collect();
+    fn components_merge_only_across_covered_borders() {
+        let (l, w, h) = labels(&["abbbaa", "abbbba"]);
+        let covered = [true, true, false, false, false, true, true, true, false, false, false, true];
+        let (comp, n) = components(&l, Some(&covered), w, h);
+        assert_eq!(n, 3);
+        assert_eq!(&comp[..w], &[0, 1, 1, 1, 2, 2]);
+        let c = [[0.5; 3]; 12];
         let (reg, colours) = merge_regions(&comp, n, (&c, Some(&covered)), w, h, &settings(0.0));
-        assert!(reg.iter().all(|r| *r == 0));
-        assert_eq!(colours, [[0.5; 3]]);
-        // Many islands in one background, none of it covered, end as one region without a scan of all of
-        // them for each.
+        assert_eq!(colours.len(), 2);
+        assert_eq!(reg[0], reg[1]);
+        assert_ne!(reg[1], reg[5]);
+    }
+
+    #[test]
+    fn uncovered_islands_are_one_black_region() {
         let (w, h) = (1200, 1200);
         let l: Vec<u8> = (0..w * h).map(|i| u8::from(i % w % 2 == 1 && i / w % 2 == 1)).collect();
-        let (comp, n) = components(&l, w, h);
-        assert_eq!(n, 360_001);
+        let covered = vec![false; l.len()];
+        let (comp, n) = components(&l, Some(&covered), w, h);
+        assert_eq!(n, 1);
         let c = vec![[0.5; 3]; l.len()];
-        assert_eq!(merge_regions(&comp, n, (&c, Some(&vec![false; l.len()])), w, h, &settings(0.0)).1, [[0.0; 3]]);
+        assert_eq!(merge_regions(&comp, n, (&c, Some(&covered)), w, h, &settings(0.0)).1, [[0.0; 3]]);
     }
 }

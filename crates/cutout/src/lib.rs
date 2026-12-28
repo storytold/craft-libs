@@ -204,10 +204,9 @@ pub fn trace(c: &[[f32; 3]], r: Rect, s: &Settings) -> Traced {
 }
 
 /// [`trace`] for a picture with transparent pixels: those that are false in `covered`, row by row like
-/// `c`. The app gives them the colours the shapes run on over, such as those of the nearest pixels that
-/// are covered. They count neither for a shape's colour nor for its area, so a shape with none that are
-/// covered merges. Where no pixel is covered the shape is black. A `covered` of another length than `c`
-/// traces to nothing.
+/// `c`. Shapes start from covered pixels and extend to nearby transparent pixels. Transparent pixels
+/// count for no shape's colour, area, or shared borders. If no pixel is covered, the result is one black
+/// region. A `covered` of another length than `c` traces to nothing.
 pub fn trace_covered(c: &[[f32; 3]], covered: &[bool], r: Rect, s: &Settings) -> Traced {
     trace_pixels(c, Some(covered), r, s)
 }
@@ -234,7 +233,7 @@ fn trace_pixels(c: &[[f32; 3]], covered: Option<&[bool]>, r: Rect, s: &Settings)
             *o = band(*p, levels);
         }
     });
-    let (comp, n) = components(&labels, w, h);
+    let (comp, n) = components(&labels, covered, w, h);
     let (reg, colours) = merge_regions(&comp, n, (c, covered), w, h, s);
     let (chains, sides) = follow_edges(&reg, &colours, c, w, h);
     let chains: Vec<Vec<Pt>> = par::map(chains.len(), |i| fit(&chains[i].0, chains[i].1, s));
@@ -519,6 +518,29 @@ mod tests {
         assert_eq!(trace_covered(&c, &vec![true; w * h], r, &settings(4, 0.0, 2.0)).render(r), trace(&c, r, &settings(4, 0.0, 2.0)).render(r));
         assert_eq!(trace(&c, r, &settings(4, 0.0, 2.0)).regions.len(), 2);
         assert!(trace_covered(&c, &covered[1..], r, &settings(4, 0.0, 2.0)).regions.is_empty());
+    }
+
+    #[test]
+    fn transparent_pixels_do_not_join_the_arms_of_a_u() {
+        let (w, h) = (32, 32);
+        let (red, blue, light) = ([0.5, 0.1, 0.1], [0.1, 0.1, 0.5], [0.9; 3]);
+        let c: Vec<Px> = (0..w * h)
+            .map(|i| {
+                if i / w >= 24 {
+                    light
+                } else if i % w < w / 2 {
+                    red
+                } else {
+                    blue
+                }
+            })
+            .collect();
+        let covered: Vec<bool> = (0..w * h).map(|i| i / w >= 24 || !(8..24).contains(&(i % w))).collect();
+        let r = Rect::new(0, 0, w as i32, h as i32);
+        let out = trace_covered(&c, &covered, r, &Settings::default()).render(r);
+        for (i, colour) in [(12 * w + 4, red), (12 * w + 28, blue), (28 * w + 16, light)] {
+            assert!(dist2(out[i], colour) < 1e-6, "{:?}", out[i]);
+        }
     }
 
     #[test]
