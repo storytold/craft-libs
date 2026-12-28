@@ -40,7 +40,9 @@ craft-ui = { workspace = true, optional = true }
 craft-theme = { workspace = true, optional = true }
 # `Host::app`: the name the update dialogs show; `AppIconSource`: the updater's app's icon as `AppIcon` draws it.
 craft-host = { workspace = true, features = ["ui"], optional = true }
-serde = { workspace = true }
+# Whether the log records requests, asked before one that carries the GitHub token.
+craft-http-log = { workspace = true }
+serde ={ workspace = true }
 serde_json = { workspace = true }
 log = "0.4"
 tempfile = "3"
@@ -53,7 +55,7 @@ jiff = { workspace = true }
 semver = { version = "1", features = ["serde"] }
 
 [dev-dependencies]
-craft-testkit = { workspace = true }
+craft-testkit = { workspace = true, features = ["log"] }
 # PNG icons for the dialog trials.
 image = { version = "0.25", default-features = false, features = ["png"] }
 craft-ui = { workspace = true, features = ["suite"] }
@@ -62,12 +64,10 @@ flate2 = "1"
 [target.'cfg(unix)'.dependencies]
 flate2 = "1"
 tar = { version = "0.4", default-features = false }
+rustix = { version = "1.1", default-features = false, features = ["std", "fs", "process"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 plist = "1"
-
-[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
-rustix = { version = "1.1", default-features = false, features = ["std", "fs", "process"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 winreg = "0.55"

@@ -394,7 +394,24 @@ impl Arrangement {
         Self::new_budgeted(paths, crate::budget::MAX_SEGMENT_PAIRS)
     }
 
+    /// [`Self::new`], or `Ok(None)` when the sweep cuts the paths into more than `max_edges` pieces.
+    /// The points of the pieces are then not gathered into [`Welds`], which takes time and memory in
+    /// proportion to the pieces.
+    pub(crate) fn new_within(mut paths: Vec<(BezPath, FillRule)>, max_edges: usize) -> Result<Option<Self>, PathOpsError> {
+        let (top, eps) = Self::sweep(&mut paths, crate::budget::MAX_SEGMENT_PAIRS)?;
+        if top.segment_indices().nth(max_edges).is_some() {
+            return Ok(None);
+        }
+        Ok(Some(Self::of_sweep(top, eps, &paths)))
+    }
+
     pub(crate) fn new_budgeted(mut paths: Vec<(BezPath, FillRule)>, cap: usize) -> Result<Self, PathOpsError> {
+        let (top, eps) = Self::sweep(&mut paths, cap)?;
+        Ok(Self::of_sweep(top, eps, &paths))
+    }
+
+    /// Snaps `paths` and sweeps them: what the sweep found, and the tolerance it ran with.
+    fn sweep(paths: &mut [(BezPath, FillRule)], cap: usize) -> Result<(Topology<Multi>, f64), PathOpsError> {
         let eps = eps_for(paths.iter().map(|p| &p.0))?;
         snap_horizontals(&mut paths.iter_mut().map(|p| &mut p.0).collect::<Vec<_>>(), eps);
         // Counted on the snapped geometry, which is what the sweep sees: snapping can bring boxes into contact.
@@ -407,9 +424,14 @@ impl Arrangement {
             Topology::<Multi>::from_paths(paths.iter().enumerate().map(|(i, (p, _))| (p, i)), eps)
         }));
         let top = sweep.map_err(|_| PathOpsError::Degenerate)?.map_err(|_| PathOpsError::OpenPath)?;
+        Ok((top, eps))
+    }
+
+    /// The arrangement of `paths`, which [`Self::sweep`] snapped and swept into `top` and `eps`.
+    fn of_sweep(top: Topology<Multi>, eps: f64, paths: &[(BezPath, FillRule)]) -> Self {
         let mut tidy = Tidy::keeping(DEFAULT_PRECISION, paths.iter().map(|p| &p.0));
         tidy.welds = Some(Welds::of_topology(&top, eps, tidy.precision, &tidy.keep));
-        Ok(Self { top, rules: paths.iter().map(|p| p.1).collect(), tidy, eps })
+        Self { top, rules: paths.iter().map(|p| p.1).collect(), tidy, eps }
     }
 
     /// Refit the results to `precision` instead of [`DEFAULT_PRECISION`].
@@ -565,6 +587,11 @@ pub(crate) struct Seg {
 impl Seg {
     pub(crate) fn line(a: Point, b: Point) -> Self {
         Self { c: CubicBez::new(a, a, b, b), line: true }
+    }
+
+    /// The segment from its end to its start.
+    pub(crate) fn reversed(&self) -> Self {
+        Self { c: CubicBez::new(self.c.p3, self.c.p2, self.c.p1, self.c.p0), line: self.line }
     }
 }
 

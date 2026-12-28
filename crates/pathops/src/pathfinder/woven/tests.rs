@@ -332,7 +332,11 @@ fn divide_counts_the_edges_that_areas_make() {
         let few = [weave(0, 2, (0..pieces).flat_map(|i| strips(x(i), 2)).collect())];
         assert!(pathfinder_woven(Op::Divide, &shapes, &few, 0.01).iter().any(|s| s.key == 1), "{pieces} pieces");
         let many = [weave(0, 2, (0..pieces).flat_map(|i| strips(x(i), n)).collect())];
+        crate::weld::WELDED_PIECES.with(|n| n.set(0));
         assert_eq!(pathfinder_woven(Op::Divide, &shapes, &many, 0.01), plain, "{pieces} pieces");
+        // The points of a sweep past the limit are not gathered.
+        let welded = crate::weld::WELDED_PIECES.with(std::cell::Cell::get);
+        assert!(welded <= crate::SHAPE_BUILDER_MAX_MAP_EDGES, "{pieces} pieces: {welded} edges");
     }
 }
 

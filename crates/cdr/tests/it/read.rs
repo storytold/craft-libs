@@ -348,7 +348,7 @@ fn versions_1_and_2_read_their_sample() {
         let file = synth::wl_sample(marker);
         assert!(file.starts_with(b"WL") && craft_cdr::is_cdr(&file));
         let d = read(&file, Limits::default()).unwrap();
-        assert_eq!(d.version, version);
+        assert_eq!((d.version, d.open_curves_filled), (version, None));
         let (w, h) = d.page_size.unwrap();
         assert!((w - 612.0).abs() < 0.1 && (h - 792.0).abs() < 0.1, "{w} {h}");
         // The text is left out, and the group record holds nothing.
@@ -3400,6 +3400,35 @@ fn paragraph_text_opens_in_its_frame() {
     }
 }
 
+/// Paragraph text in several columns opens as one column in its whole frame, with the
+/// unsupported-objects warning. A frame that counts one column gives no warning (R81).
+#[test]
+fn paragraph_text_in_several_columns_opens_as_one() {
+    use synth::{TxPara, TxText};
+    let told = [Warning::UnsupportedObjects].as_slice();
+    let cases = [
+        ([(2_000_000, 0)].as_slice(), [].as_slice()),
+        (&[(900_000, 200_000), (900_000, 0)], told),
+        (&[(500_000, 200_000), (700_000, 100_000), (500_000, 0)], told),
+    ];
+    for (version, frame_34) in TEXT_VERSIONS.iter().map(|v| (*v, false)).chain([(800, true)]) {
+        let v = V(version);
+        let t = TxText { frame: 9, artistic: false, on_path: false, frame_34, paras: vec![TxPara::plain(0x30, "one"), TxPara::plain(0x30, "two")] };
+        for (columns, expect) in cases {
+            let of = format!("{version} {frame_34} {}", columns.len());
+            let object = synth::text_object(v, 6, &[(200, 0x30u32.to_le_bytes().to_vec()), synth::frame_arg(v, 200.0, 100.0)], None, &t);
+            let object = synth::map_chunk(object, b"txsm", |_| synth::txsm_columns(v, &t, columns));
+            let d = read(&text_drawing(version, vec![object]), Limits::default()).unwrap_or_else(|e| panic!("{of}: {e}"));
+            assert_eq!((d.warnings.as_slice(), d.left_out.text), (expect, 0), "{of}");
+            let [text] = texts(&d)[..] else { panic!("{of}: {:?}", d.pages[0].layers[0].objects) };
+            let (w, h) = text.frame.unwrap();
+            assert!((w - 200.0).abs() < 0.01 && (h - 100.0).abs() < 0.01, "{of}: {w} {h}");
+            let words: Vec<&str> = text.paragraphs.iter().flat_map(|p| p.runs.iter().map(|r| r.text.as_str())).collect();
+            assert_eq!(words, ["one", "two"], "{of}");
+        }
+    }
+}
+
 /// The versions whose version 16 and later text layouts differ (R108): the JSON in UTF-16, in
 /// UTF-8, and with the trailing word.
 const TEXT16_VERSIONS: [u16; 5] = [1600, 1700, 2100, 2200, 2400];
@@ -3482,6 +3511,35 @@ fn json_styled_paragraph_text_has_its_frame() {
         assert!((w - 200.0).abs() < 0.01 && (h - 100.0).abs() < 0.01, "{version}: {w} {h}");
         let run = &text.paragraphs[0].runs[0];
         assert_eq!((run.text.as_str(), run.font.as_deref(), run.weight), ("one", Some("Face One"), 400), "{version}");
+    }
+}
+
+/// Several columns and a vertical alignment, which the frame of version 16 and later paragraph text
+/// sets, are told, and the text is read. A frame of one column at the top, or one that says nothing,
+/// gives no warning (R118).
+#[test]
+fn json_styled_frames_tell_columns_and_vertical_alignment() {
+    let told = [Warning::UnsupportedObjects].as_slice();
+    let cases = [
+        ("", [].as_slice()),
+        ("\"columns\":\"1000,0\",\"equalWidthColumns\":\"1\",\"rtlColumns\":\"0\",\"v_justify\":\"0\"", &[]),
+        ("\"columns\":\"1000,50\"", &[]),
+        ("\"columns\":\"450,100,450,0\",\"equalWidthColumns\":\"1\"", told),
+        ("\"columns\":{}", told),
+        ("\"columns\":\"1000,0\",\"v_justify\":\"1\"", told),
+        ("\"v_justify\":\"x\"", told),
+    ];
+    let t = synth::Tx16Text::plain("one", false);
+    for version in TEXT16_VERSIONS {
+        let v = V(version);
+        for (frame, expect) in cases {
+            let object = synth::text_object16(v, 6, &[synth::frame_arg(v, 200.0, 100.0)], None, &t);
+            let object = synth::map_chunk(object, b"txsm", |_| synth::txsm16_framed(v, &t, frame));
+            let d = read(&text_drawing(version, vec![object]), Limits::default()).unwrap_or_else(|e| panic!("{version} {frame}: {e}"));
+            assert_eq!(d.warnings, expect, "{version} {frame}");
+            let [text] = texts(&d)[..] else { panic!("{version} {frame}: {:?}", d.pages[0].layers[0].objects) };
+            assert_eq!((text.paragraphs[0].runs[0].text.as_str(), d.left_out.text), ("one", 0), "{version} {frame}");
+        }
     }
 }
 
@@ -4244,5 +4302,83 @@ fn text_on_a_path_reads_as_straight_text() {
             .unwrap();
         assert_eq!(texts(&d)[0].paragraphs[0].runs[0].text, "curve", "{version}");
         assert_eq!(d.warnings, [Warning::UnsupportedObjects], "{version}");
+    }
+}
+
+/// The setting that shows the fills of open curves is read from the document's preferences, in the
+/// `doc` list and in a data stream. A file without it gives none, and so does one with another
+/// value, with the damage warning.
+#[test]
+fn the_setting_for_open_curves_is_read_from_the_preferences() {
+    const KEY: &str = "Display Settings/FillOpenCurve";
+    for (pairs, filled, warnings) in [
+        (format!("A\0\0{KEY}\x000\0Display Settings/GridVisible\x001\0"), Some(false), vec![]),
+        (format!("{KEY}\x001\0"), Some(true), vec![]),
+        // The last text without its NUL.
+        (format!("{KEY}\x001"), Some(true), vec![]),
+        // The key as a value, as the start of a longer key, and without a value.
+        (format!("A\0{KEY}\x001\0"), None, vec![]),
+        (format!("{KEY}s\x001\0"), None, vec![]),
+        (KEY.to_owned(), None, vec![]),
+        (String::new(), None, vec![]),
+        (format!("{KEY}\x002\0"), None, vec![Warning::Damaged]),
+        (format!("{KEY}\0\0"), None, vec![Warning::Damaged]),
+    ] {
+        let mut pref = utf16(&pairs);
+        let doc = [list(b"doc ", vec![chunk(b"pref", pref.clone())])];
+        let d = read(&synth::riff(1500, &doc), Limits::default()).unwrap();
+        assert_eq!((d.open_curves_filled, &d.warnings), (filled, &warnings), "{pairs:?}");
+        // An odd byte at the end is passed over.
+        pref.push(0);
+        let n = pref.len() as u32;
+        let d = read(&raw_package(&doc_of(&[redirect(b"pref", 0, n, 0)]), &pref, b"data1.dat"), Limits::default()).unwrap();
+        assert_eq!((d.open_curves_filled, &d.warnings), (filled, &warnings), "{pairs:?}");
+    }
+}
+
+fn utf16(text: &str) -> Vec<u8> {
+    text.encode_utf16().flat_map(u16::to_le_bytes).collect()
+}
+
+/// The first preferences outside the pages count.
+#[test]
+fn preferences_in_a_page_and_later_ones_are_passed_over() {
+    let pref = |value: &str| chunk(b"pref", utf16(&format!("Display Settings/FillOpenCurve\0{value}\0")));
+    let file = synth::riff(1500, &[list(b"page", vec![pref("0")]), list(b"doc ", vec![pref("1"), pref("0")])]);
+    assert_eq!(read(&file, Limits::default()).unwrap().open_curves_filled, Some(true));
+}
+
+/// Preferences in a data stream of their own that the inflate limit has no room for are left out,
+/// and the drawing keeps the fill that another stream holds.
+#[test]
+fn preferences_past_the_inflate_limit_do_not_cost_the_drawing_its_fills() {
+    let v = V(1700);
+    let mut fill = v.fill(1, &synth::color(5, [0, 0, 255, 0]));
+    let mut pref = utf16("Display Settings/FillOpenCurve\x001\0");
+    let (fill_len, pref_len) = (fill.len() as u32, pref.len() as u32);
+    fill.resize(1 << 20, 0);
+    pref.resize(1 << 20, 0);
+    let square = synth::object(v, 1, &[(30, v.rect(100.0, 50.0, 0.0)), (20, 1u32.to_le_bytes().to_vec())], None);
+    let page = synth::riff(1700, &[synth::page(false, vec![synth::layer(v, [0, 0, 0, 0x98], "L", vec![square])])]);
+    let mut root = b"CDRH".to_vec();
+    root.extend(doc_of(&[redirect(b"pref", 1, pref_len, 0), redirect(b"fild", 0, fill_len, 0)]));
+    root.extend(&page[12..]);
+    let mut riff = b"RIFF".to_vec();
+    riff.extend((root.len() as u32).to_le_bytes());
+    riff.extend(root);
+    let m = |name: &str, data: Vec<u8>, deflate: bool| synth::Member { name: name.into(), data, deflate };
+    let file = synth::zip(
+        &[
+            m("content/root.dat", riff, false),
+            m("content/dataFileList.dat", b"data1.dat\ndata2.dat".to_vec(), false),
+            m("content/data/data1.dat", fill, true),
+            m("content/data/data2.dat", pref, true),
+        ],
+        b"",
+    );
+    for (inflated, filled, warnings) in [(3 << 20, Some(true), vec![]), (3 << 19, None, vec![Warning::TooDeep])] {
+        let d = read(&file, Limits { inflated, ..Limits::default() }).unwrap();
+        assert_eq!(shapes(&d.pages[0].layers[0].objects)[0].fill, Some(Color::Rgb([1.0, 0.0, 0.0])), "{inflated}");
+        assert_eq!((d.open_curves_filled, d.warnings), (filled, warnings), "{inflated}");
     }
 }

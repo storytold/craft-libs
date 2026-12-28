@@ -738,8 +738,11 @@ pub enum Warning {
     /// 16 and later the spacing between characters and words, indents, bullets, drop caps,
     /// hyphenation, tab characters, dashed text outlines and text colors with a palette or tint are
     /// not read either, and East Asian letters in a style that gives them a size of their own, in
-    /// another language than theirs, read in the size of the Latin ones (R110). The case (all capitals, small capitals) and paragraph spacing in versions
-    /// 7 to 15 are not read, and give no warning.
+    /// another language than theirs, read in the size of the Latin ones (R110). A frame's columns
+    /// and vertical alignment there are not read, and its text is one column from the top (R118).
+    /// The case (all capitals, small capitals) and paragraph spacing in versions
+    /// 7 to 15 are not read, and give no warning. Paragraph text of those versions in several
+    /// columns reads as one column (R81).
     /// [`Drawing::left_out`] counts the objects left out by kind, including text from version 16
     /// on in more than one frame or with a nonzero value after its paragraphs.
     UnsupportedObjects,
@@ -843,6 +846,12 @@ pub struct Drawing {
     pub version: u16,
     /// Page size from the document settings, in points.
     pub page_size: Option<(f64, f64)>,
+    /// Whether the drawing shows the fills of open curves, from the document settings (R119).
+    /// `None` when the file does not hold the setting, and with [`Warning::Damaged`] when its value
+    /// is not one the reader knows. The sample files hold it from version 15; a `.cmx` file never
+    /// does. An open curve keeps the fill its record names whatever the setting is, and the
+    /// application decides what to draw.
+    pub open_curves_filled: Option<bool>,
     pub pages: Vec<Page>,
     /// Layers every page shows, from the master page.
     pub master: Vec<Layer>,

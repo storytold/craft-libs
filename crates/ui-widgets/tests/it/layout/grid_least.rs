@@ -9,8 +9,9 @@ use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _,
 use craft_ui::display::Text;
 use craft_ui::layout_components::{Grid, Stack};
 use craft_ui::pickers::ComboBox;
+use craft_ui::popover::Popover;
 use craft_ui::runtime::env::{Direction, with_env};
-use craft_ui::testing::{Frames, shrink_least_runs, trial};
+use craft_ui::testing::{Fixture, Frames, shrink_least_runs, trial};
 use craft_ui::text::{NumberField, TextField};
 use craft_ui::value_drag::PointPicker;
 use egui::{Rect, Ui, Vec2};
@@ -18,6 +19,7 @@ use std::cell::Cell;
 
 const SNAP: f32 = 1.0;
 const LONG: &str = "A sentence that wraps at whatever width its column is offered, however wide that is";
+const OTHER: &str = "A second sentence that is long enough to wrap in the column beside the first one";
 const WORD: &str = "Brightness";
 const HALVES: &[ColumnWidth] = &[ColumnWidth::Content, ColumnWidth::Content];
 const SIDE_AND_MAIN: &[ColumnWidth] = &[ColumnWidth::Content, ColumnWidth::fill(1.0)];
@@ -105,6 +107,79 @@ fn a_grid_whose_columns_do_not_fit_at_their_least_stacks_them() {
     let (first, second, _) = cells(HALVES, room, WORD);
     assert!(second.top() >= first.bottom() - SNAP, "the second cell goes under the first");
     assert!(first.right() <= room + SNAP && second.right() <= room + SNAP, "no cell runs past the room");
+}
+
+/// Two fill columns with a declared least stand beside each other where both leasts and the gap fit the room, and stack
+/// where they do not, though the fields in them would take less: fields that fill their columns, which narrow when the
+/// grid asks for their least, and fields of their own width, which fit their shares. Regression: the grid counted the
+/// fields alone, kept both columns at their declared least and ran the second one past the room.
+#[trial]
+fn fill_columns_whose_declared_leasts_do_not_fit_stack() {
+    const LEAST: f32 = 170.0;
+    const PAIR: &[ColumnWidth] = &[ColumnWidth::fill_at_least(1.0, LEAST), ColumnWidth::fill_at_least(1.0, LEAST)];
+    let fields = |room: f32, fill_grid: bool, fill_fields: bool| {
+        let seen = Cell::new((Rect::NOTHING, Rect::NOTHING));
+        let _ = in_room(room, |ui| {
+            let grid = Grid::new(PAIR);
+            let grid = if fill_grid { grid.fill_width() } else { grid };
+            grid.show(ui, |ui, _| {
+                let field = |ui: &mut Ui, name: &'static str| {
+                    let field = NumberField::new(name, Bind::given(Some(10.0)));
+                    let field = if fill_fields { field.sizing(Sizing::FillWidth) } else { field };
+                    field.show(ui).response.rect
+                };
+                seen.set((field(ui, "Width"), field(ui, "Height")));
+            });
+        });
+        seen.get()
+    };
+    for (fill_grid, fill_fields) in [(false, false), (false, true), (true, false), (true, true)] {
+        let what = format!("grid fills {fill_grid}, fields fill {fill_fields}");
+        // The two leasts alone fill this room but for a point, less than the gap between the columns.
+        let room = 2.0 * LEAST + 1.0;
+        let (first, second) = fields(room, fill_grid, fill_fields);
+        assert!(second.top() >= first.bottom() - SNAP, "{what}: the second field goes under the first: {first:?} {second:?}");
+        assert!(first.right() <= room + SNAP && second.right() <= room + SNAP, "{what}: no field runs past the room: {first:?} {second:?}");
+        let room = 2.5 * LEAST;
+        let (first, second) = fields(room, fill_grid, fill_fields);
+        assert!(second.top() < first.bottom() && second.left() >= first.right() - SNAP, "{what}: they share a line: {first:?} {second:?}");
+        assert!(second.right() <= room + SNAP, "{what}: both fit the wider room: {second:?}");
+    }
+}
+
+/// A content-sized grid reserves its last column's declared width, a least or a fixed width, past a content column that
+/// a later row widened, in both directions. Regression: it reserved what the last column's cell took, so that column
+/// ran past the grid.
+#[trial]
+fn a_content_sized_grid_is_as_wide_as_its_last_columns_declared_width() {
+    const WIDTH: f32 = 170.0;
+    const LEAST: &[ColumnWidth] = &[ColumnWidth::Content, ColumnWidth::fill_at_least(1.0, WIDTH)];
+    const FIXED: &[ColumnWidth] = &[ColumnWidth::Content, ColumnWidth::Fixed(WIDTH)];
+    for columns in [LEAST, FIXED] {
+        for direction in [Direction::Ltr, Direction::Rtl] {
+            let seen = Cell::new((Rect::NOTHING, Rect::NOTHING));
+            let _ = in_room(800.0, |ui| {
+                with_env(
+                    ui,
+                    |o| o.direction = Some(direction),
+                    |ui| {
+                        let mut field = Rect::NOTHING;
+                        let grid = Grid::new(columns).show(ui, |ui, _| {
+                            Text::new("X").show(ui);
+                            // It stands at its column's start edge.
+                            field = NumberField::new("X", Bind::given(Some(10.0))).show(ui).response.rect;
+                            Text::new(WORD).show(ui);
+                        });
+                        seen.set((field, grid.output.rect));
+                    },
+                );
+            });
+            let (field, grid) = seen.get();
+            let room = if direction == Direction::Rtl { field.right() - grid.left() } else { grid.right() - field.left() };
+            assert!(grid.expand(SNAP).contains_rect(field), "{columns:?}, {direction:?}: the field is inside the grid: {field:?} {grid:?}");
+            assert!(room >= WIDTH - SNAP, "{columns:?}, {direction:?}: the last column ends inside the grid: {field:?} {grid:?}");
+        }
+    }
 }
 
 #[trial]
@@ -225,6 +300,75 @@ fn what_runs_past_the_cells_of_a_content_sized_grid_counts_whole() {
             assert!((button.width() - wide).abs() <= SNAP, "{what}, {direction:?}: the button is as wide as the block: {button:?}");
             let start = if direction == Direction::Rtl { button.right() - room.right() } else { button.left() - room.left() };
             assert!(start.abs() <= SNAP, "{what}, {direction:?}: the button starts at the start of the room {room:?}: {button:?}");
+        }
+    }
+}
+
+/// A fill-width grid over `columns` of two long texts and a word, with a row of words under it, in an egui scroll area of
+/// a popover sized from it, or straight in a room when it is `given` its width. Returns where the texts of the three cells of the first row
+/// and of the second are painted, and the popover's rect.
+fn wrapped_rows(columns: &'static [ColumnWidth], given: bool, direction: Direction) -> ([Rect; 3], [Rect; 3], Option<Rect>) {
+    const MOST: f32 = 420.0;
+    const FIRST: [&str; 3] = [LONG, OTHER, "Copies"];
+    const SECOND: [&str; 3] = ["Name", "Paper", "Tray"];
+    let mut fixture = Fixture::new(move |ui| {
+        let grid = |ui: &mut Ui| {
+            Grid::new(columns).fill_width().show(ui, |ui, _| {
+                for text in FIRST.into_iter().chain(SECOND) {
+                    Text::new(text).show(ui);
+                }
+            });
+        };
+        with_env(
+            ui,
+            |o| o.direction = Some(direction),
+            |ui| match given {
+                true => {
+                    let room = Rect::from_min_size(ui.available_rect_before_wrap().min, Vec2::new(MOST, 600.0));
+                    Stack::new().fill().show_at(ui, room, |ui, _| grid(ui));
+                }
+                false => {
+                    Popover::new("Print", Bind::given(true)).at_point(egui::pos2(10.0, 10.0)).show(ui, |ui, _| {
+                        egui::ScrollArea::vertical().id_salt("jobs").max_height(500.0).show(ui, grid);
+                    });
+                }
+            },
+        );
+    });
+    fixture.room(Vec2::new(MOST + 20.0, 800.0)).record_paint();
+    fixture.settle();
+    let popover = fixture.by_role(craft_ui::contract::Role::DIALOG).first().map(|target| target.rect);
+    let texts = fixture.texts();
+    let painted = |text: &str| texts.iter().find(|run| run.text == text).map(|run| run.rect).expect("the text is painted");
+    (FIRST.map(painted), SECOND.map(painted), popover)
+}
+
+/// A row is as tall as its texts are at the widths its columns show at, in a body sized from its content and in one
+/// given its width: no text runs into the row under it or out of the popover. Regression: the row kept the height its
+/// texts had at the wider widths the columns measured at, and their last lines were cut.
+#[trial]
+fn a_row_holds_every_line_of_a_text_a_fill_column_wraps() {
+    const FILL: ColumnWidth = ColumnWidth::fill(1.0);
+    const PLAIN: &[ColumnWidth] = &[FILL, FILL, ColumnWidth::Content];
+    const GIVING: &[ColumnWidth] = &[FILL.giving_way(), FILL.giving_way(), ColumnWidth::Content];
+    const CONTENT_FIRST: &[ColumnWidth] = &[ColumnWidth::Content, ColumnWidth::fill_at_least(1.0, 90.0), ColumnWidth::Content];
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        for (what, columns, given) in [
+            ("fill columns in a popover", PLAIN, false),
+            ("columns that give way in a popover", GIVING, false),
+            ("a wrapping content column beside a fill column", CONTENT_FIRST, true),
+        ] {
+            let (first, second, popover) = wrapped_rows(columns, given, direction);
+            assert!(first[1].height() > first[2].height() * 1.5, "{what}, {direction:?}: the second text wraps: {first:?}");
+            for text in first {
+                for under in second {
+                    assert!(text.bottom() <= under.top() + SNAP, "{what}, {direction:?}: {text:?} ends above the next row's {under:?}");
+                }
+            }
+            assert_eq!(popover.is_none(), given, "{what}: only the content-sized body is a popover");
+            if let Some(popover) = popover {
+                assert!(second.iter().all(|text| popover.contains_rect(*text)), "{what}, {direction:?}: {popover:?} holds the last row {second:?}");
+            }
         }
     }
 }

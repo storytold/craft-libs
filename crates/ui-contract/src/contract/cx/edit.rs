@@ -511,6 +511,23 @@ impl<C: Component> Cx<'_, C> {
 }
 
 impl<C: Component> Cx<'_, C> {
+    /// Ends the running edit of a control whose edit target changed and shows the new target's value: the gesture is
+    /// cancelled without a value to put back, the rest of a wheel gesture over the control changes nothing, and the
+    /// binding is read again. Call it before the component reads this pass's input.
+    pub fn drop_edit(&mut self, comp: &mut C) {
+        self.core.block_wheel_run();
+        self.cancel(CancelReason::HostChanged);
+        // Step 4 may already have cancelled the gesture. Keep its reason, but never restore the old target's value.
+        for event in &mut self.events {
+            if let EditEvent::Cancel { before, .. } = event {
+                *before = None;
+            }
+        }
+        let value = crate::contract::steps::value(comp, self.core.memory, self.core.id, self.core.command.as_deref());
+        self.shown = value.value;
+        self.mixed = value.mixed;
+    }
+
     /// Advances the component's wheel run, one edit gesture through the gesture slot: a notch with `Some(next)`
     /// proposes it (the first notch begins the run), and a `WheelPhase::End` share, which the runtime hands a value
     /// control when the wheel gesture ends, commits a running run. A `WheelPhase::Start` share, which the runtime

@@ -22,6 +22,7 @@ const FAMILIES: &[&str] = &[
     "layers",
     "menu",
     "pages",
+    "plugin-ui",
     "print",
     "review",
     "table",

@@ -4,9 +4,11 @@
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Read as _;
+use std::io::{self, Read as _};
+use std::ops::Range;
 
 use crate::bytes::{Rd, u32_at};
+use crate::input::{Bytes, Cached};
 use crate::layout;
 use crate::limits::Budget;
 use crate::package::{Reads, Streams};
@@ -54,7 +56,7 @@ impl Chunk {
 
 /// Every chunk of a file, and the bytes they point into.
 pub(crate) struct Index<'a> {
-    input: &'a [u8],
+    input: Cached<'a>,
     inflated: Vec<u8>,
     chunks: Vec<Chunk>,
     /// The version the form type names: hundreds, as `vrsn` stores it (0 when the `vrsn` chunk
@@ -146,17 +148,26 @@ pub(crate) fn form_version(form: [u8; 4]) -> Option<u16> {
     }
 }
 
+/// The bytes of the RIFF header with its form type, which [`is_cdr_riff`] tells a drawing from.
+pub(crate) const HEAD: usize = 12;
+
 /// Does `bytes` start like a RIFF `.cdr` drawing (not the `CDRX` exchange variant)?
 pub(crate) fn is_cdr_riff(bytes: &[u8]) -> bool {
     bytes.get(..4) == Some(b"RIFF") && bytes.get(8..12).and_then(|f| f.try_into().ok()).and_then(form_version).is_some()
 }
 
 impl<'a> Index<'a> {
-    pub(crate) fn build(input: &'a [u8], streams: Option<Streams<'a>>, budget: &mut Budget, warn: &mut Vec<Warning>) -> Result<Self, Error> {
+    pub(crate) fn build(
+        input: impl Into<Bytes<'a>>,
+        streams: Option<Streams<'a>>,
+        budget: &mut Budget,
+        warn: &mut Vec<Warning>,
+    ) -> Result<Self, Error> {
+        let input = Cached::new(input);
         if input.len() > budget.limits.input {
             return Err(Error::Limit("input size"));
         }
-        let mut r = Rd::new(input);
+        let mut r = Rd::new(input.get(0..HEAD).ok_or(Error::NotCdr)?);
         if r.fourcc() != Some(*b"RIFF") {
             return Err(Error::NotCdr);
         }
@@ -226,6 +237,24 @@ impl<'a> Index<'a> {
     /// The payload of `c`, empty when it can't be read.
     pub(crate) fn data(&self, c: &Chunk) -> &[u8] {
         self.data_for(Reads::Drawing, c)
+    }
+
+    /// The ID at the start of a record.
+    pub(crate) fn record_id(&self, c: &Chunk) -> Option<u32> {
+        self.prefix(Reads::Drawing, c).map(u32::from_le_bytes)
+    }
+
+    /// The first `N` bytes of a chunk. Package data streams are read and charged on first use.
+    pub(crate) fn prefix<const N: usize>(&self, reads: Reads, c: &Chunk) -> Option<[u8; N]> {
+        if c.in_stream() {
+            return self.data_for(reads, c).get(..N)?.try_into().ok();
+        }
+        if (c.len as usize) < N {
+            return None;
+        }
+        let start = c.start as usize;
+        let end = start.checked_add(N)?;
+        if end <= self.input.len() { self.input.array(start) } else { self.span(0, start, end)?.try_into().ok() }
     }
 
     /// [`Index::data`], with what `reads` may inflate for a data stream.
@@ -528,30 +557,48 @@ impl<'a> Index<'a> {
     /// Inflate the two blocks of a `LIST cmpr` body at `start..end` of `src` (R3) → the chunk
     /// stream and the size pool, as ranges of source 0.
     fn inflate_cmpr(&mut self, src: u32, start: usize, end: usize) -> Result<(usize, usize, (usize, usize)), Error> {
-        let body = self.span(src, start, end).ok_or(Error::Damaged("compressed list"))?;
-        let mut r = Rd::new(body);
-        let c1 = r.u32().ok_or(Error::Damaged("compressed list"))? as usize;
-        r.skip(4).ok_or(Error::Damaged("compressed list"))?;
-        let c2 = r.u32().ok_or(Error::Damaged("compressed list"))? as usize;
-        let block = |at: usize, len: usize| -> Result<&[u8], Error> {
-            let b = body.get(at..at.checked_add(len).ok_or(Error::Damaged("compressed list"))?).ok_or(Error::Damaged("compressed list"))?;
-            let mut h = Rd::new(b);
-            if h.fourcc() != Some(CPNG) || h.fourcc() != Some(CPNG_HEAD) {
+        let base = self.input.len();
+        let [first, second] = self.packed_blocks(src, start, end)?;
+        let stream = self.inflate(src, first)?;
+        let pool = self.inflate(src, second)?;
+        Ok((base + stream.0, base + stream.1, (base + pool.0, base + pool.1)))
+    }
+
+    /// Where the zlib streams of the two blocks are in the `LIST cmpr` body at `start..end` of `src`
+    /// (R3).
+    fn packed_blocks(&self, src: u32, start: usize, end: usize) -> Result<[Range<usize>; 2], Error> {
+        let list = || Error::Damaged("compressed list");
+        let head_end = start.checked_add(12).filter(|&at| at <= end).ok_or_else(list)?;
+        let mut r = Rd::new(self.span(src, start, head_end).ok_or_else(list)?);
+        let c1 = r.u32().ok_or_else(list)? as usize;
+        r.skip(4).ok_or_else(list)?;
+        let c2 = r.u32().ok_or_else(list)? as usize;
+        let block = |at: usize, len: usize| -> Result<Range<usize>, Error> {
+            let stop = at.checked_add(len).filter(|&stop| stop <= end).ok_or_else(list)?;
+            let magic = at.checked_add(8).filter(|&from| from <= stop).and_then(|from| self.span(src, at, from));
+            if magic.is_none_or(|b| b != [CPNG, CPNG_HEAD].concat()) {
                 return Err(Error::Damaged("compressed block"));
             }
-            Ok(b.get(8..).unwrap_or_default())
+            Ok(at + 8..stop)
         };
-        let second_at = c1.checked_add(16).ok_or(Error::Damaged("compressed list"))?;
-        let (first, second) = (block(16, c1)?.to_vec(), block(second_at, c2)?.to_vec());
-        let base = self.input.len();
-        let stream = self.inflate(&first)?;
-        let pool = self.inflate(&second)?;
-        Ok((base + stream.0, base + stream.1, (base + pool.0, base + pool.1)))
+        let first = block(start.checked_add(16).ok_or_else(list)?, c1)?;
+        let second = block(first.end, c2)?;
+        Ok([first, second])
+    }
+
+    /// Inflate the bytes at `at` of `src`. Bytes in the input are read as the decoder needs them.
+    fn inflate(&mut self, src: u32, at: Range<usize>) -> Result<(usize, usize), Error> {
+        let damaged = Error::Damaged("compressed list");
+        if src == 0 && at.end <= self.input.len() {
+            return self.inflate_from(self.input.uncached().part(at).ok_or(damaged)?);
+        }
+        let data = self.span(src, at.start, at.end).ok_or(damaged)?.to_vec();
+        self.inflate_from(data.as_slice())
     }
 
     /// Inflate zlib `data` onto the end of the inflated bytes, within what is left → its range
     /// there.
-    fn inflate(&mut self, data: &[u8]) -> Result<(usize, usize), Error> {
+    fn inflate_from(&mut self, data: impl io::Read) -> Result<(usize, usize), Error> {
         let at = self.inflated.len();
         let left = self.left.get();
         let reader = flate2::read::ZlibDecoder::new(data);

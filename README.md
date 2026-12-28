@@ -122,6 +122,8 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   black and white levels and as-shot white balance. The complete derivation record (plan, sources
   log, scripts, verification) is in `crates/crw/clean-room/`. Colour stays in each app.
 - [`craft-csv`](crates/csv/README.md): delimited text (CSV, TSV) and SYLK: encoding detection (UTF-8, UTF-16, Windows-1252 or Windows-1256), delimiter sniffing, a record parser with a cap on fields per record, field quoting for writers, and a SYLK (`.slk`) reader with R1C1 formulas rewritten to A1.
+- [`craft-cutout`](crates/cutout/README.md): an image as flat sheets of cut paper: tone bands traced
+  into regions with shared, simplified, anti-aliased outlines. From PhotoCraft.
 - [`craft-dds`](crates/dds/README.md): DirectDraw Surface (DDS) textures, read and written: the
   top mip level of uncompressed, BC1 to BC3 (DXT1/3/5) and BC4/BC5 (grayscale data and normal
   maps) textures, legacy and DX10 headers, and our own block encoder with optional mip chains. No dependencies (rayon behind `parallel`), so an
@@ -168,14 +170,16 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   binary DXF as (group code, value) tags, split into sections and entities, with pre-2007 code
   pages and version detection, and written back; and `model`, the drawing above the tags (header
   variables, tables, blocks, layouts, entities) and its writer (R12 to 2018), merged from CADCraft's and VectorCraft's readers;
-  and `acis`, a REGION's solid-modeler data (SAT text or SAB binary) read as a filled outline, from VectorCraft. Bounded
+  and `acis`, a REGION's solid-modeler data (SAT text or SAB binary) read as a filled outline, from VectorCraft;
+  and `parts`, a large file read from any source that can seek, in batches of blocks and entities. Bounded
   on hostile input. Mapping the model onto a document stays in each app.
 - [`craft-deckcraft-format`](crates/deckcraft-format/README.md): the DeckCraft `.deckcraft` package:
   identity and sniffing, the `presentation.json` envelope with the presentation as a type
   parameter, NaN-safe JSON and the reader for older files with `null` numbers, member names and
   compression, and bounded, budgeted member reads. The presentation model and its mapping stay in DeckCraft.
 - [`craft-dwg`](crates/dwg/README.md): bounded byte-level DWG↔DXF conversion with diagnostics,
-  capped output and an optional child-process worker; the `acadrust` dependency remains isolated
+  capped output and an optional child-process worker, and the DXF of a large DWG written out as it
+  is made; the `acadrust` dependency remains isolated
   behind bytes and is unavailable on wasm32 and FreeBSD/aarch64.
 - [`craft-ecproj-format`](crates/ecproj-format/README.md): the envelope of EffectCraft `.ecproj`
   project files: `savedBy`, the schema version and its check, and the file object with the
@@ -404,10 +408,20 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   annotations: container, bit-level primitives, schema, tessellations and the product tree as
   placed, coloured triangle meshes and a model tree. Bounded on hostile input. From PdfCraft;
   rendering stays in the app.
+- [`craft-material-document`](crates/material-document/README.md): the document model of a procedural
+  material: packages, graphs, nodes, connections, exposed inputs and typed parameters, with
+  cycle-checked editing, output size rules and serde support. It reads no files and evaluates no
+  graphs. From MaterialCraft.
+- [`craft-material-nodes`](crates/material-nodes/README.md): the function graphs of a procedural material,
+  compiled and evaluated on the CPU with limits on repeated calls and steps, and the image sampling
+  and resizing they use. It has no image or pattern nodes. From MaterialCraft.
 - [`craft-material-source`](crates/material-source/src/lib.rs): a read-only client for the ambientCG
   catalog of CC0 materials: bounded search, exact-ID lookup, previews and texture archive downloads,
   with each request and redirect limited to the provider's HTTPS endpoints. The HTTPS client is behind
   the `net` feature; when to contact the service and where to install a material stay in the app.
+- [`craft-http-log`](crates/http-log/README.md): the log targets under which the HTTP client writes
+  request bytes and whole addresses, whether the app's log records them, and the level a logger gives
+  them. Crates that send a token ask it before each request.
 - [`craft-publish`](crates/publish/README.md): publishing media to video platforms: YouTube uploads
   that resume after a dropped connection or a restart, YouTube's metadata limits, and Google sign-in
   for installed apps (OAuth with PKCE and a loopback redirect). The HTTPS client is behind the `net`
@@ -439,6 +453,9 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
 - [`craft-plotter`](crates/plotter/README.md): cutter and pen-plotter command languages: HP-GL,
   DMPL and GP-GL (plain and the Silhouette dialect, three generations, registration marks) from a
   job in millimetres, plus the Silhouette device queries and reply parsers. No I/O.
+- [`craft-plugin-ui`](crates/plugin-ui/README.md): the panels of plug-ins, which the app draws from the list of items
+  a plug-in returns as JSON, with the checks and the values of their fields, and the question before a plug-in is
+  installed (`ui` feature).
 - [`craft-ppt-binary`](crates/ppt-binary/README.md): the PowerPoint 97-2003 binary format (`.ppt`, `.pot`, `.pps`;
   [MS-PPT], [MS-ODRAW]) read into `craft-pptx`, on `craft-cfb`. Import only. DeckCraft's reader.
 - [`craft-pptx`](crates/pptx/README.md): PresentationML, the model of a `.pptx` presentation:
@@ -465,7 +482,8 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   (`CloseGuard`). The prompt and the saving stay in each app.
 - [`craft-raster3d`](crates/raster3d/README.md): a CPU renderer for a prepared 3D scene, from
   EffectCraft: clipping, rasterization with a top-left fill rule, physically based shading,
-  shadow maps, a box resolve of supersampled output and sRGB encoding. Scenes and sizes are
+  shadow maps, a box resolve of supersampled output and sRGB encoding. The `ray-trace` feature adds
+  a ray-traced render of the same scene with soft shadows. Scenes and sizes are
   checked before the target is allocated. `Limits` bounds sizes and coverage work. Preparation can
   allocate clipping and triangle buffers before a work-limit error. Building the scene stays in each app.
 - [`craft-rtf`](crates/rtf/README.md): Rich Text Format: a tokenizer, text decoding in the file's code pages

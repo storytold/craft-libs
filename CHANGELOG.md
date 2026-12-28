@@ -4,6 +4,366 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract: keys sent to a dimmed or read-only field no longer hide its tooltip
+
+- A key pressed in a focused field that takes no text opened a typing run, although the text stayed as it was. The run
+  hid the field's tooltip, which can say why the field is dimmed. Such a field now opens no typing run. Typing into a
+  field that takes text still hides its tooltip.
+
+### craft-pathops: large curves keep every piece of their outline in the planar map
+
+- When Live Paint, Shape Builder and the gap search test whether a point lies on a curve, the accuracy of the nearest point
+  now follows the curve's size and the distance tested. On curves of about 16,000 pt and longer the distance could be off by
+  more than the map allows. A closed curve could then lose a piece of its outline, and the areas it divides came out as one.
+
+### craft-jxl, craft-raw, craft-image-codecs: more JPEG XL buffers count toward the memory limit
+
+- `vendor/jxl-color`, `vendor/jxl-frame`, `vendor/jxl-render` and `vendor/jxl-oxide` are copies of the crates of
+  jxl-oxide 0.12.6. They count the ICC profile, the splines, the patches and the noise lists of a file toward the
+  allocation limit the caller sets. A file whose buffers do not fit returns an error.
+- In `craft-jxl`, a buffer that does not fit in `DecodeLimits::max_tracked_bytes` returns `Error::LimitExceeded`. It
+  returned `Error::Malformed`. This includes a buffer of a reference frame that several frames read.
+- Each spline control point coordinate must be less than 2^23 in magnitude. A curve allows at most
+  `floor(2 × length) + 16` samples.
+- An ICC tag count or tag range that does not fit in 32 bits marks the profile as malformed. It could previously
+  cause a panic. The renderer substitutes sRGB or gray sRGB for a malformed embedded profile.
+- To get these changes, a workspace that takes craft-libs from git adds the four `[patch.crates-io]` entries in
+  `vendor/README.craft-jxl.md`.
+
+### craft-cdr: the setting for the fills of open curves is read
+
+- New `Drawing::open_curves_filled` says whether a `.cdr` drawing shows the fills of its open curves. It is `None` for a
+  file without the setting. An open curve keeps its fill in `Shape::fill`, so an app that draws every fill checks the
+  setting to show such a curve as its file does.
+- `write` writes the setting for a drawing that has it. A `.cmx` file does not hold it, so `write_cmx` sets
+  `Written::left_out` for a filled open curve of a drawing that does not show such fills.
+- Code that builds a `Drawing` field by field adds `open_curves_filled`, with `None` to write the same file as before.
+
+### craft-ai, craft-publish, craft-update, craft-platform: access tokens stay out of a trace log
+
+- The HTTP client writes whole requests to the log at trace level. While the app's log records them,
+  `OpenAiCompat` sends no request with a token or with a user name or password in the endpoint and returns
+  `AiError::Http`, `Http::get_api` sends no request with the GitHub token and returns an error, and `UreqTransport`
+  sends nothing. An upload, a token exchange or a token refresh then ends at once with the new
+  `PublishError::LogRecordsRequests`.
+- `craft_platform::logs::Filter` holds the targets `ureq_proto::util` and `ureq::util` at `debug` or lower. This also
+  covers a filter that names them, such as `RUST_LOG=ureq=trace`. An app that installs `craft_platform::logs` needs no
+  change.
+- An app with a logger of its own caps the level of each target with `level_for` of the new crate `craft-http-log`
+  (feature `http-log` of `craft`), because a level raised during a request is not seen before the next one.
+
+### craft-control: an app started by its CLI gets the environment variables the app names
+
+- New `agents::launcher_with_env` is `agents::launcher` with a list of variable names. The started app gets the CLI's
+  value of each one that is set. An app whose settings folder can be moved by a variable passes that variable's name.
+  When the CLI runs with such a variable, it must pass the value to an app started through the host of a Flatpak or by
+  Explorer. If the CLI does not pass the value, the app uses the settings folder it would use without the variable
+  (the default or a portable folder). The CLI waits for a connection file in the folder the variable names until it
+  times out.
+- The value of a folder variable has to be an absolute path, and in a Flatpak a folder that the sandboxes of the CLI and
+  the app both see there.
+- In a Flatpak the values are command-line arguments, which other programs of the user can read, so do not name a
+  variable that holds a secret.
+- On Windows the CLI starts the app directly when a named variable is set, because Explorer does not pass it on. A client
+  that ends the CLI's process tree then ends the app too. Under a Microsoft Store client the app runs in the client's
+  container, where Windows keeps new files under `%APPDATA%` in the client's package.
+- `agents::launcher` itself is unchanged.
+
+### craft-aaf: an OMF file's reference lists are each read once
+
+- `omf::bento::Container::open` reads the reference list of every object, and `resolve` looks keys up in it. `resolve`
+  used to copy the object's whole list for every key, so the time to import an object grew with the square of its
+  references.
+- `Container::open` and `omf::read` refuse a file whose reference lists add up to more than the length of the file plus
+  16 MiB. A list outside the file is skipped and does not count. Only lists that repeat file bytes, within one list or
+  across lists, can exceed that limit.
+- A single reference list of more than 16 MiB is read when it fits that limit. Its keys used to be taken as object ids.
+
+### craft-draw: the stroke editor's dash and gap fields have tooltips
+
+- Each dash and gap field of `StrokeEditor` has a tooltip that says which dash or gap of the pattern it sets. While the
+  pattern has an odd number of lengths, a second line says how it repeats and which gap is blank. The tooltip is also the
+  field's accessible description. Four new `StrokeWords` hold the English text.
+- A pattern of 9, 15, 21 or 27 lengths shows the blank gap after its last dash in a further row.
+
+### craft-plugin-ui: the panels of plug-ins, and the question before one is installed
+
+- New crate. `PanelState` takes the list of items a plug-in answers with as JSON, checks its sliders and keeps the values
+  of its fields. With the `ui` feature, `PluginPanel` draws the items with the framework's components and reports clicks,
+  changes and the file item that was clicked.
+- `InstallPrompt` (`ui` feature) asks before a plug-in is installed. Its OK waits half a second, and an automation client
+  cannot press it. The texts of the plug-in's manifest show their hidden characters.
+- The `craft` facade has it as `craft::plugin_ui` with the feature `plugin-ui`.
+
+### craft-ui: a `Select` can say what its pick is for
+
+- `Select::edit_target` takes a key for the object the pick is for, as `ComboBox::edit_target` does. When the key
+  changes, the open list closes and the entry the keys or the wheel previewed is not committed to the new object. The
+  field keeps its focus. Without a key nothing changes.
+- `Cx::drop_edit` does this for a component of an app's own: it cancels the running edit, blocks the rest of the wheel
+  gesture and reads the binding again.
+
+### craft-ui: a mixed slider shows no thumb
+
+- A mixed `Slider`, `SliderField`, or `ThumbnailSlider` shows the track without a thumb. The track follows its
+  configured press policy.
+- A keyed mixed `Slider` has no `<key>.thumb` node. A script uses `<key>.track` until the `<key>.thumb` node appears.
+- `Slider` does not declare its `Slider::THUMB` part while the value is mixed. Read it with `Pointer::part_if_declared`.
+
+### craft-cutout: transparent pixels, and the traced shapes at another size
+
+- `trace_covered` extends shapes into transparent pixels, which count for no shape's color, area, or shared borders.
+- `Traced::scaled` gives the shapes traced on a small copy of a picture at the full picture's size, with sharp edges. An
+  app that traces at a fixed resolution draws the same shapes at every resolution.
+
+### craft-image-codecs: listing a TIFF with many directories takes memory in proportion to the file
+
+- `tiff_info` copies at most as many ExtraSamples values as the file has bytes, plus 4,194,304. A page whose values do
+  not fit in what is left of that limit is still listed, with an empty `extra_samples`, and `complete` is `false`.
+  Thousands of directories can point at one array of 65,535 values, so listing a file of a few hundred kilobytes used to
+  take gigabytes.
+- `decode`, `decode_tiff_page`, `TiffBands`, `probe_size`, `inspect_raster` and `has_unretained_source_data` no longer
+  copy the ExtraSamples of every page. `probe_size`, `inspect_raster` and `tiff_orientation` list no page after the one
+  they need.
+- `tiff_default_page` gives the index and directory offset of a file's default page without listing the pages after it.
+  `tiff_directory_resolution` reads the resolution of the directory at an offset, in pixels per inch.
+
+### craft-ui-contract, craft-window: focus and window order of windows that run their own passes
+
+- On Windows a palette that is shown again no longer gives the focus back to the window that had it when another window
+  has taken the focus since the palette's last pass. The new `WindowSystem::window_focused` asks the system, and
+  `FakeSystem::set_window_focused` sets the answer in a test. Other platforms do not tell.
+- A deferred window that takes the focus and in the same pass sends itself to the bottom and back, or raises another
+  window, is listed behind that window. The main window's next pass listed it in front.
+- A size limit counts at the scale it was sent at, as the backend keeps it in pixels. After a change of the interface
+  zoom, a window that the app sized past the limit no longer counts as resized by the user. Nor does one that comes to a
+  size or a corner the app sent right after the change.
+- A deferred window under a modal that loses and regains the focus between two of its passes hands it to the modal's
+  window again. A window system of an app's own needs no change.
+
+### craft-design-lint: `test/wheel-focus` knows which fixture a test reads, and `test/system-unwrap` is new
+
+- `test/wheel-focus` no longer takes a read of another fixture for a check of the wheel when the read goes through a local
+  for a control, when a function takes both fixtures, or when the test or the function builds the other fixture and only
+  reads it.
+- `test-lint` reports an `unwrap`, `expect` or `panic!` under a `cfg` such as `#[cfg(all(test, unix))]`, which clippy
+  refuses on that system alone. Write `#[cfg(test)]` and `#[cfg(unix)]` as two attributes.
+
+### craft-automation, craft-control, craft-agent, craft-ipc: a client with the token connects while others that never sign in stay open
+
+- The control servers, the agent's tool endpoint and the app link count signed-in clients and connections that have not
+  signed in yet apart. When every place for the latter is taken, a new connection closes the one that has waited
+  longest. It is refused only while as many closed connections have not ended yet. Before, connections that never sent
+  the token could take every place, and a client with the token was refused until they ran into the sign-in deadline.
+  The agent's endpoint had no such deadline and kept a silent connection for 15 minutes; a connection to it now has 10
+  seconds to start the request that shows the token.
+- `MAX_CONNECTIONS` in each crate now limits signed-in clients. Beside them, 16 connections may wait to sign in, or 4 in
+  craft-ipc (`Limits::max_unauthenticated`), where they were part of the 16 before.
+- craft-ipc's client returns `LinkError::Busy` when the server has no free slot for it. It returned `LinkError::Auth`, as
+  for a wrong token.
+- craft-automation releases held input when the last authenticated client leaves, also while a connection that never
+  authenticated is still open.
+- craft-control-protocol has the new module `connections` with `Connections`, `Seat`, `Refused` and `discard_received`,
+  for a server that accepts connections itself.
+
+### craft-control: an app's CLI starts the closed app from inside a Flatpak
+
+- `agents::launcher` starts the app through `flatpak-spawn --host flatpak run` when the app file is beside the CLI in a
+  Flatpak's `/app`, using the CLI's architecture and branch. It names the user's or the system's installation when the
+  CLI runs from its usual folder. For another installation, Flatpak looks for the app. If it finds a different copy
+  than the CLI's in any of these cases, the call returns an error asking the caller to open the app by hand. An agent's
+  call used to fail with "this install can't start it from here".
+- The package needs `--talk-name=org.freedesktop.Flatpak`, which the shared updater needs too. Without it, without
+  `flatpak-spawn`, or when the host doesn't have the app, the call's error gives the reason.
+  The CLI and app run in separate sandboxes, so the package also needs `--share=network` for the CLI to reach the app's
+  loopback port.
+- A CLI on the host that inherited `FLATPAK_ID` from the program that started it now starts the app beside it.
+  It used to start nothing.
+
+### craft-cdr: drawings are read from disk in ranges
+
+- `read_from`, `read_with_blends_from`, `read_with_effects_from` and `read_cmx_from` read a file through the new trait
+  `ReadAt`, which hands over the ranges it is asked for. They give the same drawing as `read`, `read_with_blends`,
+  `read_with_effects` and `read_cmx` give for the whole file in memory. The preview and other large parts that the drawing
+  does not need are left out, except the bytes of them within 16 KiB of a part that is needed or in the last 64 KiB of a
+  zipped drawing. A package member that the drawing needs is read whole. A `.cmx` page is read whole, including its images.
+  Version 1 and 2 files are read whole. Damaged RIFF or `.cmx` files with overlapping chunks may also be read whole.
+- `is_cdr_from` recognizes a drawing the same way. The directory of a zipped drawing is at the end of the file, so the first
+  bytes of one are not enough for `is_cdr`.
+- `ReadError` tells an error of the source from a file that is not a drawing the crate reads.
+
+### craft-dxf and craft-dwg: large drawings are read in parts
+
+- New `craft_dxf::parts::PartReader` reads a DXF file, ASCII or binary, from any source that can seek. It returns the
+  header, classes, tables and objects first, then the blocks and then the entities in batches, so the whole tag list is
+  never in memory. `PartOptions` sets the size of a batch and the most one part may take. The file as a whole has no
+  limit. A closure is told the progress and can cancel the read.
+- New `craft_dwg::decode_to` reads a DWG from a `Read + Seek + Send` source and writes its DXF to a writer as
+  the worker makes it. Neither process holds the DXF, so `StreamLimits` allows 8 GiB of it, where `decode` stops at 1 GiB
+  by default. It reports progress, and canceling it stops the worker. `decode` and its limits do not change.
+- The worker's messages have a new version. An app that starts another program as its worker needs both built from the
+  same craft-dwg.
+
+### craft-affinity and craft-doc: files are read by ranges
+
+- `craft_affinity::read_from`, `preview_from` and `container::Archive::open_from` read an Affinity file from a
+  `craft_media::ByteSource`: the header, the tables and the entries the document uses, not the whole file.
+  `preview_from` returns the new `OwnedPreview`.
+- `craft_doc::PcraftBundle` opens a `.pcraft` bundle from a `ByteSource` once and reads its document, previews, layers
+  and color profile from it. Entries that are not asked for are not read, except bytes of them in about the last 64 KiB
+  of a file that ends with a ZIP comment, and near the entries' headers when the ZIP central directory is missing or
+  damaged.
+- A source that can't be read gives the new `craft_affinity::Error::Io` or `craft_doc::Error::Read`. **Breaking:**
+  `craft_affinity::Error` is not `#[non_exhaustive]`, so a `match` that lists its variants needs an arm for `Io`.
+- The functions that take bytes read as before. Compressed entries are decoded as they are read.
+
+### craft-ui-panels: dialog buttons keep their size when the footer shows a message
+
+- The buttons of a dialog keep their size when a message appears in the footer. After a refused Apply in the
+  preferences window, OK, Cancel and Apply were not painted and took no clicks.
+
+### craft-ui-contract: the window under a point after a user move that follows a raise or a sent size
+
+- A focused window shown inside a deferred window's pass is listed in front of a window raised over it as soon as the
+  user moves or resizes it. A move right after the raise left it listed behind.
+- A size that the app sent a window still counts as the app's when it arrives up to half a second after the user began to
+  move the window without resizing it. So does a corner after the user began to resize the window from an edge that
+  leaves its corner in place. A window raised in between stays in front.
+- A size limit sent while an earlier size is on its way also counts as the app's when it resizes the window from the size
+  it has. The earlier size then has half a second more to arrive, also when the limit resizes the window by less than
+  half a unit.
+- An app that sends a window the same place in every frame no longer keeps a size it sent before on its way, so a
+  resize by the user to that size puts the window in front.
+- A corner and a size sent together can arrive one after the other when one of them is a unit from the window's own. The
+  second no longer counts as the user's.
+- Small steps by which the user moves a window add up also while a size the app sent arrives or is given up. Apps change
+  nothing.
+
+### craft-ipc: looking for running and installed apps never waits for a named pipe
+
+- On Unix, a named pipe in place of an instance record made `Discovery::scan` and `Discovery::publish` wait until another
+  program opened it. They remove it now without reading it, once they hold the instance's lock.
+- A named pipe in place of the launcher's `installed.json` is skipped when an app looks for another one to start.
+- An instance record or an `installed.json` of more than 4 MiB is not read. `Discovery::publish` returns
+  `LinkError::Invalid` for such a record.
+
+### craft-update: a named pipe in place of one of its files is not waited for
+
+- `Manifest::load`, `Pins::load` and `GitHubSource::new` read only a regular file, on Unix without waiting for a named
+  pipe, and up to a size: 64 MiB for the manifest and the saved release answers, 1 MiB for the version choices. Anything
+  else reads as a missing file does, with a warning in the log. `Manifest::save` and `Pins::save` return an error for
+  more than that and keep the file that is there.
+- The record of the last self-update (4 KiB) and the menu entries on Linux and FreeBSD (1 MiB) are read the same way.
+- `sha256_file` returns an error for anything but a regular file.
+
+### craft-mesh-ops: additional UV layouts, welded normals, quad tangents and free camera rotation
+
+- `Mesh::extra_uvs` holds the UV layouts after the first one. `append`, `subdivided`, `try_flat_normals`,
+  `compute_tangents_split` and `unwrap::auto_unwrap` carry them along. `uv_set_count` counts the layouts, and
+  `remapped_extra_uvs` copies them for vertices a caller duplicates.
+- `Mesh`, `OrbitCamera` and `UvGBuffer` have new public fields. A `Mesh` or `OrbitCamera` written as a literal needs them
+  or `..Default::default()`; a `UvGBuffer` literal needs `shared_surfaces`.
+- `Mesh::smooth_normals` and `compute_smooth_normals` smooth over UV and material seams and keep the two sides of a card
+  apart.
+- `Mesh::compute_tangents` and `compute_tangents_split` give MikkTSpace a quad marked in `diagonals` as one face with four
+  corners. The tangents of a mesh with marked quads, the built-in ones included, change slightly.
+- `Mesh::missing_seam_edges`, `uv_density`, `bounds_of_material` and `same_paint_geometry` are new.
+- `Mesh::validate`, `from_parts`, `map_material_uvs` and `try_flat_normals` return an error for a UV beyond `MAX_UV` (1e6).
+  `unwrap::auto_unwrap` returns one for a UV beyond it in an additional layout, and replaces the first layout whatever it
+  holds. `from_parts` returns an error for a normal that is not finite, also when it replaces the array.
+- `OrbitCamera` ignores angles, turns and zoom amounts that are not finite, and `project` returns no coordinate that is
+  not finite.
+- `OrbitCamera` has free rotation: `set_free`, `set_angles`, `up` and the fields `free` and `orient`, which a stored camera
+  can lack. `OrbitCamera::project_with_view_projection` projects points with a matrix the caller keeps.
+- `UvGBuffer::shared_surfaces` tells whether a texel belongs to more than one surface. `UvGBuffer::new` takes less time per
+  texel inside a triangle and skips the texels of a row outside it.
+
+### craft-mesh-ops: the check before MikkTSpace takes less exact arithmetic
+
+- `Mesh::compute_tangents` and `compute_tangents_split` check each triangle before MikkTSpace gets it. That check computes
+  the exact UV gradients only where rounding could change a direction. An ordinary triangle takes no exact sum there. The
+  tangents are the same.
+
+### craft-mesh-ops: best-effort extrusion, and shapes without tangents
+
+- `outline::extrude_best_effort` and `outline::extrude_surfaces_best_effort` build a mesh from outlines that
+  `outline::extrude` rejects: contours that cross, touch or repeat points, and bevels too wide for the outline, such as
+  those of small text. `triangulate::triangulate_best_effort` does the same for one polygon. Where the strict functions
+  succeed, the result is the same. The limits on points, contours and output size and the checks for finite values still
+  apply. Past the work limit, caps become fans of triangles instead of an error.
+- `outline::group_contours_best_effort` groups overlapping contours by the first point of each, and groups many
+  overlapping contours that take `outline::group_largest_contours` past the work limit.
+- `primitives::try_shape_with` takes `primitives::ShapeOptions`: `without_tangents` skips the tangents, which take most of
+  the time of a shape, and `allow_degenerate` accepts sizes of 0 and a torus tube as wide as its radius or wider.
+
+### craft-atomic: opening a lock file never waits
+
+- On Unix, a named pipe in place of a lock file no longer holds up the app. craft-artcraft-account waited for one when it
+  looked whether a picture is being worked on. craft-ipc and craft-platform checked the type before the open, so a pipe
+  put there in between made them wait.
+- New `craft_atomic::open_existing_lock_file` opens a lock file that is there, without creating it, and refuses anything
+  but a file. The three crates look at a lock with it.
+- `open_lock_file` and `open_lock_file_with` open without waiting on every Unix system. On those other than Apple's,
+  Linux, Android and FreeBSD they checked the name first and could wait.
+- New `craft_atomic::is_named_by` says whether a name still leads to an open lock file.
+- craft-ipc: `Discovery::scan` deletes the files of an instance only while it holds that instance's lock. It could delete
+  the record and the socket of an instance that started at that moment. `Server` takes the lock before it binds its
+  socket, and `Discovery::publish` tries a held lock again for a moment before it returns `Busy`.
+- craft-platform: `RecoveryStore::open` takes another lock file when a second run removed its new one. The second run
+  later offered the copies of the running one as leftovers.
+- craft-platform: the log of a side-by-side instance stays when its lock file cannot be opened for lack of permission.
+
+### craft-draw: a flat transform box keeps its mirrored side when the app turns it, and opens after an undo
+
+- `TransformFields` keeps a negative W or H on its own side when the app turns a box left at a W or H of 0 past a quarter
+  turn. A box mirrored in W could read as mirrored in H, with the angle half a turn off.
+- An app that keeps only `state` and `skew_v` can move, turn or scale a flat box, show another box, and then undo back to
+  the flat one: a new W or H opens it there. The fields used to forget where the app had moved it. An app that keeps the
+  whole `TransformRow` had this already.
+- `TransformSession::parts` reads a box left at a W or H of 0 as the fields show it. After a turn past a quarter turn, it
+  could give the other side as mirrored, with the angle half a turn off.
+
+### craft-metafile: CGM text is drawn for orientation vectors of any length in any extent
+
+- `parse_cgm` draws text whose CHARACTER ORIENTATION vectors have a length in points that is too large or too small for
+  a number. The text was dropped and counted as damaged, though its width was in range.
+- Text whose characters have a width that rounds to 0 is dropped and counted in `damaged_elements`, as text wider than
+  the largest number is. It was kept with a transform that drew nothing.
+
+### craft-material-nodes: function graphs of procedural materials
+
+- New crate that compiles and evaluates the function graphs of a `craft-material-document` material on the CPU, and
+  samples and resizes the images they read. Moved from MaterialCraft with its tests.
+
+### craft-pathops: filled areas past the edge limit are given up sooner
+
+- Shape Builder and Divide check the edge limit of the filled areas right after the sweep. They gathered the points of
+  all the pieces first, only to drop them. Results are the same.
+
+### craft-cdr: a warning for columns in text of version 16 and later
+
+- Paragraph text of version 16 and later whose frame has several columns or a vertical alignment gives
+  `Warning::UnsupportedObjects`. It opened as one column from the top without a warning, and still opens that way.
+- New `synth::txsm16_framed` writes a test drawing's text with the members of the frame's own style.
+
+### craft-material-document: a shared model for procedural materials
+
+- New crate with the packages, graphs, nodes, connections, exposed inputs and typed parameters of a procedural material,
+  moved from MaterialCraft with its tests. It reads no files and evaluates no graphs.
+- Graphs keep their per-axis pixel size and its inheritance mode. Older documents inherit the parent scale unchanged.
+  Code constructing or matching `GraphData` exhaustively needs the new `pixel_size` and `pixel_size_mode` fields.
+  `Graph::new` supplies both defaults. Graph and node scales share the limit `BaseParameters::MAX_PIXEL_SIZE`.
+  Saving a graph whose scale is beyond that limit or not finite fails, because reading it back would be refused.
+
+### craft-sbs: read compiled packages
+
+- `sbsar::Package::read` opens a compiled SBS package (`.sbsar`) and gives its graphs with their labels, categories,
+  keywords, icons, inputs, outputs and presets. It also gives the bytes of every file in the archive, the compiled graphs
+  included. It does not evaluate them.
+- `sbsar::Limits` bounds the file size, the number of files, the unpacked size, the expansion and the size of the XML
+  description. An encrypted or oversized archive gives an error, and so does damage that breaks a checksum or the
+  structure of the archive. Changed bytes in a stored block without a checksum are not detected.
+
 ### craft-cdr: fonts by script in text of versions 7 to 15
 
 - In text of versions 7 to 15, Hebrew and Arabic letters take the font, size, weight and italic that the paragraph's style
@@ -11,6 +371,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
   Latin ones, without a warning. What is set on the characters themselves applies as before. A letter stored as one byte
   keeps the Latin font when the other font is of another character set.
 - New `synth::stlt_scripts` writes a test drawing's style table with a font for each script.
+
+### craft-ui-contract: Tab still enters a text-field flyout after a press that moved no focus
+
+- When a press and a request to focus the flyout's icon come in the same pass, the focus stays on the icon, and the next
+  Tab goes into the flyout. It went to the next panel's icon.
+
+### craft-cdr: text in several columns of versions 7 to 15
+
+- Paragraph text of versions 7 to 15 in several columns opens as one column from the top of its frame, with
+  `Warning::UnsupportedObjects`. It was left out with `Warning::Damaged`.
+- New `synth::txsm_columns` writes a test drawing's text with the columns of its frame.
 
 ### craft-image-codecs: a PNG is written when no worker thread can start
 
@@ -32,6 +403,39 @@ All crates share the workspace version. See [the versioning policy](docs/version
   back. Narrow parts of the crop between 16 even samples were missed.
 - The outline around a whole bitmap, which crops nothing, no longer takes points from `Limits::coordinates`.
 
+### craft-raster3d: a ray-traced render of a prepared scene
+
+- With the new `ray-trace` feature (`raster3d-ray-trace` in `craft`), `try_ray_trace` renders a `Scene` with rays into
+  the `Target` that `try_render` gives. Shadows of every light come from rays, so `try_shadow_maps` is not needed.
+  `RayTraceOptions` sets the samples per pixel, the size of the lights for soft shadows, how far casters darken ambient
+  light, and the seed. A callback reports progress and can cancel the render.
+- `RenderError` has the new variants `BadRayTraceOption` and `Canceled`, and `Limits` the new field `max_ray_work`.
+- The rasterizer's output is unchanged.
+
+### craft-mesh-ops: a tree can be stored and read back
+
+- `Bvh::write_to` writes a tree to a stream, and `Bvh::read_for` reads it back for the same mesh, so an app can keep it
+  with its files.
+- `Bvh::write_to` can write a tree with no triangles or only part of a mesh. `Bvh::read_for` refuses those trees and
+  requires every triangle that `Bvh::new` keeps for the given mesh to appear exactly once, inside the tree's boxes.
+  `Bvh::stored_len` gives the number of bytes.
+- `Bvh::depth` gives the number of levels of a tree, or `None` for a tree without triangles.
+- Ray casts are faster and find the same hits. A triangle that `f32` arithmetic shows to be missed skips the `f64` test.
+  A box whose interval ends behind the origin skips the subnormal retry in `f64`.
+- `Bvh::nearest` is faster. Certified `f32` bounds leave out most triangles before the `f64`
+  test. Boxes are now ordered by a distance computed in `f32`, or in `f64` when that overflows. When several triangles
+  are exactly as near, the index and weights can come from another one of them than before. The same holds for a query
+  that finds more than `MAX_NEAREST_CONTENDERS` triangles too close to tell apart in `f64`, where the distance can change
+  within that rounding.
+
+### craft-mesh-ops: a tree over loose triangles
+
+- `Bvh::try_from_triangles` builds a tree without a `Mesh` and returns `GeomError::OutOfMemory` when memory for it cannot
+  be reserved. `Bvh::closest_where` and `Bvh::occluded_where` pass a `WideHit` with a double-precision ray parameter
+  and barycentric weights to the caller for acceptance, and let the caller count or stop the search.
+- `signed_volume` tells on which side of a triangle's plane a point lies, with an exact sign. `plane_order` tells which
+  of two triangles' planes a line meets first, exactly.
+
 ### craft-cdr: opt-in reading of drop shadows
 
 - `read_with_effects` returns the drawing, its blend chains and its live drop shadows from version 13: the object that
@@ -51,6 +455,22 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the leftover piece counted as a second gap; the gap count for such an outline is now one, and open outlines chain
   before closed ones, so loop order changes where an outline is open. A chain that reaches a vertex where an open
   outline ends stops there, so a closed loop sharing that vertex stays a separate loop. Closed outlines are unchanged.
+
+### craft-jxl, craft-raw: JPEG XL container boxes and extra channels no longer take memory outside the decoder's limit
+
+- `craft_jxl::decode` and `decode_with_color` give the decoder only the container signature and codestream boxes.
+  The file type, level, JPEG reconstruction data, and other boxes are left out to avoid untracked allocations.
+- `Metadata` holds the first Exif and XMP boxes that fit, wherever they are in the file. Plain and inflated payloads
+  share a separate per-file budget equal to the tracked decoder allocation limit. A box that exceeds either applicable
+  budget is skipped. Inflated bytes from skipped boxes count toward the shared 8 MiB Brotli budget, and a later
+  compressed box is read only if some of that budget remains.
+- The rendered frame is read a row at a time and holds the color channels and the first alpha channel. A copy of every
+  extra channel used to be made next to the result.
+- craft-raw passes only the JPEG XL signature and codestream boxes to the decoder in `decode` and the header probes.
+  Only `decode` reads rendered rows.
+- `craft_jxl::pixel_boxes` streams the container signature and codestream boxes to a decoder that accepts
+  a container without `ftyp`, such as jxl-oxide. Do not save this stream as a JPEG XL file. The new
+  `container` feature provides this API without building a decoder.
 
 ### craft-image-codecs: a small JPEG 2000 file can no longer take memory past `max_alloc`
 
@@ -99,6 +519,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `test-lint` reports a generator of `rand` that the system seeds in test code, and a `TestRunner` whose seed
   `PROPTEST_RNG_SEED` does not replace. `// test/random-seed: allow(<reason>)` exempts a test that needs one.
 
+### craft-mesh-ops: a triangle with a far corner keeps its normal in every corner order
+
+- `auto_unwrap` and `Mesh::compute_normals` took a triangle's normal from the edges at its first corner. When that corner
+  was very far from the other two, both edges rounded to one direction, so the unwrap projected the triangle along +Z and
+  its smooth normal was +Y. They now use the triangle's own normal. Triangles whose smallest angle is
+  above about 1e-9 radians give the same bits as before.
+
 ### craft-font-catalog: fonts a font manager turns on or off are noticed while an app runs
 
 - `Catalog::watch` hears from the system when fonts change, so a font that a font manager turns on or off without
@@ -120,11 +547,24 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The `system` feature depends on `notify`, and on macOS on `craft-appkit`, whose new `fonts` module has
   `available_font_files` and `observe_font_changes`. `craft-font-os-windows` has `watch_font_changes`.
 
+### craft-font-info: the numeric Windows IDs of languages convert to tags and back
+
+- `authored_names::windows_language` gives the language tag of a numeric Windows ID in a naming table, and
+  `authored_names::windows_language_id` gives the ID of a tag. Both use the list that `write_name_table` and
+  `write_name_records` write with, so a name read by its ID goes back under the same ID.
+
 ### craft-dwg: a conversion reports an error when the worker's pipe threads can't start
 
 - `decode`, `encode_as` and the other calls that use the worker stop it and return the "could not start" error when the
   system can't start a thread to write its request or read its reply. They panicked, and a worker that was already being
   sent a large file could hold the call up until it ended.
+
+### craft-metafile: files are read in parts
+
+- New `PartReader` reads EMF, WMF, QuickDraw PICT and binary CGM files from any source that can seek. It takes one record
+  at a time, so the file is not held in memory whole. Its methods give what `parse`, `parse_pict`, `parse_pict_blended`,
+  `parse_cgm`, `unit_facts`, `ends_early` and `sniff` give for the same bytes. An error of the source ends the read and is
+  returned, so a caller can cancel a read. The functions that take a slice do not change.
 
 ### craft-ui: an item's `at` is its position in the app's source under a filter, groups or another order
 
@@ -288,6 +728,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `FullWindowCanvas::cancel` ends the gesture on a full-window canvas, with the momentary tools the canvas keeps. An app
   that calls `ToolHost::cancel` with the id of a `FullWindowCanvas` should call it instead.
 
+### craft-texture: offsets that lay artwork on a photographed surface
+
+- `relief::SurfaceOffsets::from_height` reads a depth picture and `from_shading` the light and dark of a photo. The
+  result says how far each point of flat artwork moves to follow the surface. `place` gives a matching point where
+  the artwork lands, possibly outside the photo, or `None` if no point matches or an input is not finite. This is
+  PhotoCraft's mockup surface mapping, for any app that maps artwork onto a photo.
+
 ### craft-ui-contract: right-to-left text keeps its first letter at the right edge
 
 - In a right-to-left interface, text as wide as its column could lose its first letter at the right edge: the longest
@@ -333,6 +780,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
   reference point along it. It used to stay flat.
 - After an undo or a redo to any of the last 32 boxes left flat, the box opens with its own size and angle. The fields
   remembered the last one only.
+
+### craft-markdown: a quoted sublist stays in its item
+
+- Markdown export: a quoted sublist of an item outside the quote had its quote at the margin and its indent inside it,
+  so it was read back as indented code after the list. The quote is now at the item's text, and the sublist starts at the
+  quote's edge.
+- An item whose parent item is missing, or is in a quote that has ended, was indented for its level and read back as code
+  too. It is now a list item at the edge of what it is in.
+- An empty sublist item right under its parent's text was read back as part of that text, and a bullet made the text a
+  heading. An empty line now keeps them apart.
 
 ### craft-markdown, craft-flow, craft-html, craft-odf: a quoted list item keeps its further paragraphs
 
@@ -3688,6 +4145,21 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   straight edges. 3:2, 4:3 and square sources get `base_detail_radius` unchanged. It is opt-in: `plane_sigmas` and
   `tone_base_detail` are unchanged, so existing edits render as before until a consumer takes it under a new rendering
   process.
+
+### craft-behavior, craft-ui-patterns, craft-ui-contract: characters a workspace name cannot have
+
+- `WorkspaceSet::check_name` refuses a name with `&`, `/`, `:` or `\` (`WorkspaceError::SpecialCharacters`) or a period
+  (`WorkspaceError::Period`), so `save` and `rename` do too. New Workspace says why under the name.
+- A name keeps the spaces around it. A name of only spaces is still refused.
+- `WorkspaceSet::save_stored` saves a workspace from old settings under a name `check_name` would refuse today.
+- `ListManager::exact_names` and `HostedListManager::exact_names` tell names apart that differ by more than case, such
+  as in accents or the spaces around them, and keep those spaces in a rename. Edit Workspaces uses it.
+- The `name` field of the hosted Delete Workspace and Edit Workspaces takes the workspace with exactly that name before
+  one with that id (Edit Workspaces: then a title, then an id), since a name with spaces around it can hold another's id.
+- New `craft_ui::runtime::ime::is_composing(ctx)` says whether the editor that owns the input method in the viewport is
+  composing. A text field drops a select-all asked for during a composition.
+- New Workspace, when the app judges the name, waits for a composition in the name field to end before it selects a
+  refused name, so typing replaces the name.
 
 ### craft-ui-shell: a docked options bar's grip stands on the controls' line
 

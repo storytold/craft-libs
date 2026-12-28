@@ -2,6 +2,7 @@
 //!
 //! Per the DNG 1.7 specification a JPEG XL chunk holds N-bit unsigned integers (8 ≤ N ≤ 16) or 16-bit
 //! floats, in 1 or 3 planes, as either a bare codestream or an ISO-BMFF container; jxl-oxide reads both.
+//! It is given only the boxes of a container that pixels are decoded from.
 //!
 //! jxl-oxide renders every channel as `f32`: integer samples come out as `value / (2^bits − 1)` with
 //! `bits` the codestream's own declared bit depth, so scaling back by that maximum and rounding gives the
@@ -218,7 +219,8 @@ fn open(src: &[u8], cw: usize, ch: usize, vw: usize, vh: usize, cpp: usize, bits
         .pool(JxlThreadPool::none()) // chunks are already decoded in parallel
         .force_wide_buffers(true) // see the module documentation
         .alloc_tracker(tracker.clone())
-        .read(std::io::Cursor::new(src))
+        // the decoder would store and unpack the other boxes of a container outside that budget
+        .read(craft_jxl::pixel_boxes(src))
         .map_err(corrupt)?;
     // lossy (VarDCT) decoding always works on three colour channels, even for a grey tile
     if cpp == 1 && img.frame_header(0).is_some_and(|f| f.encoding == Encoding::VarDct) {
@@ -262,18 +264,26 @@ pub(crate) fn check(src: &[u8], cw: usize, ch: usize, vw: usize, vh: usize, cpp:
 /// in-image size `vw × vh` fills the top-left of that, the rest stays 0.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn decode(src: &[u8], cw: usize, ch: usize, vw: usize, vh: usize, cpp: usize, bits: u32, float: bool) -> Result<ChunkPx> {
-    let (img, max, output) = open(src, cw, ch, vw, vh, cpp, bits, float)?;
+    let (mut img, max, output) = open(src, cw, ch, vw, vh, cpp, bits, float)?;
     if img.num_loaded_keyframes() == 0 {
         return Err(corrupt("no complete frame"));
     }
+    // a spot colour is an extra channel, not part of the raw planes
+    img.set_render_spot_color(false);
     let render = img.render_frame(0).map_err(corrupt)?;
-    let fb = render.image_all_channels();
-    let (jw, jh, fc) = (fb.width(), fb.height(), fb.channels());
+    // the colour planes (then alpha) a row at a time: an interleaved copy of every channel is outside
+    // the decoder's budget
+    let mut stream = render.stream();
+    let (jw, jh, fc) = (stream.width() as usize, stream.height() as usize, stream.channels() as usize);
     if jw == 0 || jh == 0 || jw > cw || jh > ch || fc < cpp {
         return Err(corrupt(format!("rendered {jw}×{jh}×{fc}, expected {cw}×{ch}×{cpp}")));
     }
     let n = cw.saturating_mul(ch).saturating_mul(cpp);
-    let rows = fb.buf().chunks_exact(jw * fc);
+    let mut row = vec![0f32; jw * fc];
+    let mut read_row = |row: &mut [f32]| match stream.write_to_buffer(row) {
+        n if n == row.len() => Ok(()),
+        _ => Err(corrupt("too few samples")),
+    };
     // lossy data: restore the declared primaries and transfer curve (see the module documentation)
     let (matrix, curve) = match output {
         Output::FromXyb { matrix, curve } => (matrix, curve),
@@ -294,8 +304,9 @@ pub(crate) fn decode(src: &[u8], cw: usize, ch: usize, vw: usize, vh: usize, cpp
     };
     Ok(if float {
         let mut out = vec![0f32; n];
-        for (dst, src) in out.chunks_exact_mut(cw * cpp).zip(rows) {
-            for (d, s) in dst.chunks_exact_mut(cpp).zip(src.chunks_exact(fc)) {
+        for dst in out.chunks_exact_mut(cw * cpp).take(jh) {
+            read_row(&mut row)?;
+            for (d, s) in dst.chunks_exact_mut(cpp).zip(row.chunks_exact(fc)) {
                 restore(s, d);
             }
         }
@@ -303,8 +314,9 @@ pub(crate) fn decode(src: &[u8], cw: usize, ch: usize, vw: usize, vh: usize, cpp
     } else {
         let mut out = vec![0u16; n];
         let mut px = [0f32; 3];
-        for (dst, src) in out.chunks_exact_mut(cw * cpp).zip(rows) {
-            for (d, s) in dst.chunks_exact_mut(cpp).zip(src.chunks_exact(fc)) {
+        for dst in out.chunks_exact_mut(cw * cpp).take(jh) {
+            read_row(&mut row)?;
+            for (d, s) in dst.chunks_exact_mut(cpp).zip(row.chunks_exact(fc)) {
                 restore(s, &mut px[..cpp]);
                 // `as` saturates (NaN → 0): lossy overshoot clips to the integer range
                 d.iter_mut().zip(&px).for_each(|(d, s)| *d = (s * max).round() as u16);
@@ -318,6 +330,23 @@ pub(crate) fn decode(src: &[u8], cw: usize, ch: usize, vw: usize, vh: usize, cpp
 mod tests {
     use super::*;
     use jxl_oxide::color::Customxy;
+
+    #[test]
+    fn integer_tiles_decode_as_normalized_floats_with_zero_padding() {
+        use zune_core::bit_depth::BitDepth;
+        use zune_core::colorspace::ColorSpace;
+        use zune_core::options::EncoderOptions;
+
+        let samples = [1_u16, 1234, 65535, 4096, 32768, 64000];
+        let bytes: Vec<u8> = samples.iter().flat_map(|v| v.to_ne_bytes()).collect();
+        let options = EncoderOptions::new(3, 2, ColorSpace::Luma, BitDepth::Sixteen);
+        let mut tile = Vec::new();
+        zune_jpegxl::JxlSimpleEncoder::new(&bytes, options).encode(&mut tile).unwrap();
+
+        let ChunkPx::F32(px) = decode(&tile, 4, 3, 3, 2, 1, 16, true).unwrap() else { panic!("expected float samples") };
+        let [a, b, c, d, e, f] = samples.map(|v| f32::from(v) / 65535.0);
+        assert_eq!(px, [a, b, c, 0.0, d, e, f, 0.0, 0.0, 0.0, 0.0, 0.0]);
+    }
 
     fn linear(primaries: Primaries) -> ColourEncoding {
         ColourEncoding::Enum(EnumColourEncoding {
@@ -515,7 +544,22 @@ mod tests {
         bits.as_chunks::<8>().0.iter().map(|b| b.iter().enumerate().fold(0, |a, (i, v)| a | v << i)).collect()
     }
 
+    /// Neither box holds valid data, so the decoder fails on it when it is given one.
     #[test]
+    fn boxes_that_hold_no_pixels_are_not_given_to_the_decoder() {
+        let boxed = |kind: &[u8; 4], data: &[u8]| [(data.len() as u32 + 8).to_be_bytes().as_slice(), kind, data].concat();
+        for extra in [boxed(b"jbrd", b"\0"), boxed(b"brob", b"Exif\xff\xff\xff")] {
+            let tile = [b"\0\0\0\x0cJXL \r\n\x87\n".as_slice(), &boxed(b"ftyp", b"jxl \0\0\0\0jxl "), &extra, &boxed(b"jxlc", SRGB_TILE)].concat();
+            assert!(JxlImage::builder().read(tile.as_slice()).is_err(), "the decoder reads the box");
+            check(&tile, 16, 16, 16, 16, 3, 16, false).unwrap();
+            let ChunkPx::U16(px) = decode(&tile, 16, 16, 16, 16, 3, 16, false).unwrap() else { panic!("integer samples") };
+            let ChunkPx::U16(bare) = decode(SRGB_TILE, 16, 16, 16, 16, 3, 16, false).unwrap() else { panic!("integer samples") };
+            assert_eq!(px, bare);
+        }
+    }
+
+    #[test]
+    #[expect(clippy::disallowed_methods, reason = "the test looks at every rendered channel of a 16 × 16 tile")]
     fn lossy_grey_tiles_decode_to_the_luminance_of_their_colour() {
         let srgb_eotf = |v: f32| if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
         let y = rgb_to_xyz(BT2100)[1].map(|v| v as f32);
