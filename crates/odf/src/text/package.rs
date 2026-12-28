@@ -895,10 +895,12 @@ fn with_kept_files(
 ) {
     let Some(k) = kept else { return };
     let mut wanted = w.kept_files_used.clone();
-    let pages_kept = k.pages_as_read(doc);
+    super::kept::hrefs(styles, &mut wanted);
     let (changed, rewritten) = common_changes(doc, k);
     for (key, d) in &k.defs {
-        if !pages_kept && (key.starts_with("sauto:") || key.starts_with("master:")) {
+        // Page layouts and master pages are taken from the final styles (which may have been
+        // rewritten by page-fill edits), not from the file's original definitions.
+        if key.starts_with("sauto:") || key.starts_with("master:") {
             continue;
         }
         if key.starts_with("common:") {
@@ -1310,6 +1312,18 @@ fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
         Some(k) => super::kept::with_kept_meta(meta, &k.defs, &k.order),
         None => meta,
     };
+    // Each font declared, for readers without it (§16.21), then the final styles: kept styles
+    // and page setup, with page-fill edits applied before retained media is selected.
+    let (content, styles) = (with_font_faces(&content), with_font_faces(&styles));
+    let styles = styles_as_read(doc, kept, styles, &mut w.kept_used);
+    let styles = match kept.filter(|k| k.pages_as_read(doc)) {
+        Some(k) => {
+            let styles = super::kept::with_pages_as_read(&styles, &k.defs, &k.order);
+            if k.fills_as_read(doc) { styles } else { page_fill_styles(doc, &mut w, styles) }
+        }
+        None => styles,
+    };
+    let (content, styles) = with_kept_defs(content, styles, &w.kept_used, &w.kept_defs);
     let mut manifest = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\" manifest:version=\"1.3\">\n<manifest:file-entry manifest:full-path=\"/\" manifest:version=\"1.3\" manifest:media-type=\"{mime}\"/>\n<manifest:file-entry manifest:full-path=\"content.xml\" manifest:media-type=\"text/xml\"/>\n<manifest:file-entry manifest:full-path=\"styles.xml\" manifest:media-type=\"text/xml\"/>\n<manifest:file-entry manifest:full-path=\"meta.xml\" manifest:media-type=\"text/xml\"/>\n<manifest:file-entry manifest:full-path=\"settings.xml\" manifest:media-type=\"text/xml\"/>\n",
     );
@@ -1345,20 +1359,6 @@ fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
 
     let mut z = crate::PackageWriter::new(mime);
     z.manifest_xml(manifest);
-    // Each font declared, for readers without it (§16.21).
-    let (content, styles) = (with_font_faces(&content), with_font_faces(&styles));
-    // What the paragraphs written as read need, as read (see `super::kept`).
-    // Style definitions as read while nobody changed them: the file's own `office:styles`.
-    let styles = styles_as_read(doc, kept, styles, &mut w.kept_used);
-    // Page setup as read while nobody changed it: the file's own page layouts and master pages.
-    let styles = match kept.filter(|k| k.pages_as_read(doc)) {
-        Some(k) => {
-            let styles = super::kept::with_pages_as_read(&styles, &k.defs, &k.order);
-            if k.fills_as_read(doc) { styles } else { page_fill_styles(doc, &mut w, styles) }
-        }
-        None => styles,
-    };
-    let (content, styles) = with_kept_defs(content, styles, &w.kept_used, &w.kept_defs);
     // Choose the gap from everything actually written, including unknown retained
     // drawings and master pages. Remapping modeled frames alone can alias an order
     // present only in retained XML. Values are spliced without reserializing XML.
@@ -1495,33 +1495,26 @@ fn set_tag_attributes(open: &str, updates: &[(&str, Option<&str>)]) -> String {
     out
 }
 
-/// The prefixes bound to the ODF `style` namespace in `styles`.
+/// The prefixes (including the default `""`) bound to the ODF `style` namespace in `styles`.
 fn style_prefixes(styles: &str) -> Vec<String> {
     const STYLE_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:style:1.0";
     let mut out = Vec::new();
-    let bytes = styles.as_bytes();
-    let mut i = 0usize;
-    while let Some(at) = styles[i..].find("xmlns:") {
-        let start = i + at + "xmlns:".len();
-        let Some(eq) = styles[start..].find('=') else { break };
-        let prefix = styles[start..start + eq].trim();
-        let mut value_at = start + eq + 1;
-        while value_at < bytes.len() && bytes[value_at].is_ascii_whitespace() {
-            value_at += 1;
-        }
-        if value_at < bytes.len() && (bytes[value_at] == b'"' || bytes[value_at] == b'\'') {
-            let quote = bytes[value_at];
-            value_at += 1;
-            if let Some(end) = styles[value_at..].find(quote as char) {
-                if &styles[value_at..value_at + end] == STYLE_NS {
-                    out.push(prefix.to_string());
+    super::xml::events_at(styles.as_bytes(), |ev, _| {
+        if let super::xml::Ev::Start(_, attrs) = ev {
+            for (name, value) in attrs {
+                if value != STYLE_NS {
+                    continue;
                 }
-                i = value_at + end + 1;
-                continue;
+                if let Some(prefix) = name.strip_prefix("xmlns:") {
+                    if !out.iter().any(|p: &String| p == prefix) {
+                        out.push(prefix.to_string());
+                    }
+                } else if name == "xmlns" && !out.iter().any(String::is_empty) {
+                    out.push(String::new());
+                }
             }
         }
-        i = start;
-    }
+    });
     if out.is_empty() {
         out.push("style".to_string());
     }
@@ -1556,27 +1549,43 @@ fn tag_end(s: &str, from: usize) -> Option<usize> {
     None
 }
 
-/// Locate the closing `</...page-layout-properties>` tag after `from`, allowing whitespace
-/// before `>`; returns `(content_end, after_tag)`.
-fn find_layout_close(s: &str, from: usize, prefixes: &[String]) -> Option<(usize, usize)> {
-    let bytes = s.as_bytes();
-    let mut i = from;
-    while let Some(at) = s[i..].find("</") {
-        let start = i + at;
-        let name_start = start + 2;
-        let mut name_end = name_start;
-        while name_end < bytes.len() && !bytes[name_end].is_ascii_whitespace() && bytes[name_end] != b'>' {
-            name_end += 1;
+/// The `style:page-layout-properties` elements of `styles`, as `(open_tag_span, closing_tag_span)`.
+fn layout_spans(styles: &str) -> Vec<((usize, usize), Option<(usize, usize)>)> {
+    let mut out = Vec::new();
+    let mut open: Option<(usize, usize)> = None;
+    super::xml::events_at(styles.as_bytes(), |ev, (start, end)| match ev {
+        super::xml::Ev::Start(name, _) if name == "style:page-layout-properties" => {
+            if styles.get(start..end).is_some_and(|raw| raw.trim_end().ends_with("/>")) {
+                out.push(((start, end), None));
+            } else {
+                open = Some((start, end));
+            }
         }
-        if name_end < bytes.len()
-            && is_style_name(&s[name_start..name_end], "page-layout-properties", prefixes)
-            && let Some(gt) = s[name_end..].find('>')
-        {
-            return Some((start, name_end + gt + 1));
+        super::xml::Ev::End(name) if name == "style:page-layout-properties" => {
+            if let Some(open_span) = open.take() {
+                out.push((open_span, Some((start, end))));
+            }
         }
-        i = start + 2;
+        _ => {}
+    });
+    out
+}
+
+fn update_open_tag(raw: &str, updates: &[(&str, Option<&str>)]) -> String {
+    let end = tag_end(raw, 0).unwrap_or_else(|| raw.len().saturating_sub(1));
+    let bytes = raw.as_bytes();
+    let mut slash = false;
+    let mut j = end;
+    while j > 0 && bytes[j - 1].is_ascii_whitespace() {
+        j -= 1;
     }
-    None
+    if j > 0 && bytes[j - 1] == b'/' {
+        slash = true;
+        j -= 1;
+    }
+    let mut out = set_tag_attributes(raw[..j].trim_end(), updates);
+    out.push_str(if slash { "/>" } else { ">" });
+    out
 }
 
 /// Remove any ODF `style:background-image` children from a page layout properties body.
@@ -1619,59 +1628,37 @@ fn strip_background_images(body: &str, prefixes: &[String]) -> String {
 /// layout, for a non-bitmap fill that takes precedence over an imported bitmap.
 fn clear_page_bitmap_markup(styles: String) -> String {
     let prefixes = style_prefixes(&styles);
+    let layouts = layout_spans(&styles);
+    let attrs = [("draw:fill", None), ("draw:fill-image-name", None), ("style:repeat", None), ("draw:opacity", None)];
     let mut out = String::with_capacity(styles.len());
-    let mut rest = styles.as_str();
-    while let Some(at) = rest.find("<style:page-layout-properties") {
-        out.push_str(&rest[..at]);
-        let tail = &rest[at..];
-        let Some(end) = tag_end(tail, 0) else {
-            out.push_str(tail);
-            return out;
-        };
-        let raw = &tail[..end + 1];
-        let self_closing = raw[..raw.len() - 1].trim_end().ends_with('/');
-        let close = if self_closing { "/>" } else { ">" };
-        let open = &raw[..raw.len() - close.len()];
-        let attrs = [("draw:fill", None), ("draw:fill-image-name", None), ("style:repeat", None), ("draw:opacity", None)];
-        out.push_str(&set_tag_attributes(open, &attrs));
-        out.push_str(close);
-        if self_closing {
-            rest = &tail[end + 1..];
+    let mut last = 0usize;
+    for (open, close) in layouts {
+        out.push_str(&styles[last..open.0]);
+        out.push_str(&update_open_tag(&styles[open.0..open.1], &attrs));
+        if let Some(close) = close {
+            out.push_str(&strip_background_images(&styles[open.1..close.0], &prefixes));
+            out.push_str(&styles[close.0..close.1]);
+            last = close.1;
         } else {
-            let after = &tail[end + 1..];
-            if let Some((content_end, after_tag)) = find_layout_close(after, 0, &prefixes) {
-                out.push_str(&strip_background_images(&after[..content_end], &prefixes));
-                out.push_str(&after[content_end..after_tag]);
-                rest = &after[after_tag..];
-            } else {
-                rest = after;
-            }
+            last = open.1;
         }
     }
-    out.push_str(rest);
+    out.push_str(&styles[last..]);
     out
 }
 
 /// Set (or remove) `fo:background-color` on every `style:page-layout-properties` tag in `styles`.
 fn set_page_background_color(styles: String, color: Option<craft_wordmodel::props::Rgb>) -> String {
     let value = color.map(|c| format!("#{}", c.hex().to_ascii_lowercase()));
+    let layouts = layout_spans(&styles);
     let mut out = String::with_capacity(styles.len() + 64);
-    let mut rest = styles.as_str();
-    while let Some(at) = rest.find("<style:page-layout-properties") {
-        out.push_str(&rest[..at]);
-        let tail = &rest[at..];
-        let Some(end) = tag_end(tail, 0) else {
-            out.push_str(tail);
-            return out;
-        };
-        let raw = &tail[..end + 1];
-        let close = if raw[..raw.len() - 1].trim_end().ends_with('/') { "/>" } else { ">" };
-        let open = &raw[..raw.len() - close.len()];
-        out.push_str(&set_tag_attributes(open, &[("fo:background-color", value.as_deref())]));
-        out.push_str(close);
-        rest = &tail[end + 1..];
+    let mut last = 0usize;
+    for (open, _) in layouts {
+        out.push_str(&styles[last..open.0]);
+        out.push_str(&update_open_tag(&styles[open.0..open.1], &[("fo:background-color", value.as_deref())]));
+        last = open.1;
     }
-    out.push_str(rest);
+    out.push_str(&styles[last..]);
     out
 }
 
@@ -2007,45 +1994,39 @@ fn page_background(doc: &Document, w: &mut Writer, mut styles: String) -> String
     // Replace or add the bitmap attributes and background child on every layout, preserving
     // unrelated properties and keeping only one background declaration.
     let prefixes = style_prefixes(&styles);
+    let layouts = layout_spans(&styles);
     let mut out = String::with_capacity(styles.len() + bg_el.len() * 4);
-    let mut rest = styles.as_str();
-    while let Some(at) = rest.find("<style:page-layout-properties") {
-        out.push_str(&rest[..at]);
-        let tail = &rest[at..];
-        let Some(end) = tag_end(tail, 0) else {
-            out.push_str(tail);
-            return out;
-        };
-        let raw = &tail[..end + 1];
+    let mut last = 0usize;
+    for (open, close) in layouts {
+        out.push_str(&styles[last..open.0]);
+        let raw = &styles[open.0..open.1];
         let self_closing = raw[..raw.len() - 1].trim_end().ends_with('/');
-        let close = if self_closing { "/>" } else { ">" };
-        let open = &raw[..raw.len() - close.len()];
         let attrs = [
             ("draw:fill", Some("bitmap")),
             ("draw:fill-image-name", Some(fill_name.as_str())),
             ("style:repeat", Some(repeat)),
             ("draw:opacity", None),
         ];
-        out.push_str(&set_tag_attributes(open, &attrs));
+        let updated = update_open_tag(raw, &attrs);
         if self_closing {
+            out.push_str(&updated[..updated.len() - 2]);
             out.push('>');
             out.push_str(&bg_el);
             out.push_str("</style:page-layout-properties>");
-            rest = &tail[end + 1..];
+            last = open.1;
         } else {
-            out.push('>');
+            out.push_str(&updated);
             out.push_str(&bg_el);
-            let after = &tail[end + 1..];
-            if let Some((content_end, after_tag)) = find_layout_close(after, 0, &prefixes) {
-                out.push_str(&strip_background_images(&after[..content_end], &prefixes));
-                out.push_str(&after[content_end..after_tag]);
-                rest = &after[after_tag..];
+            if let Some(close) = close {
+                out.push_str(&strip_background_images(&styles[open.1..close.0], &prefixes));
+                out.push_str(&styles[close.0..close.1]);
+                last = close.1;
             } else {
-                rest = after;
+                last = open.1;
             }
         }
     }
-    out.push_str(rest);
+    out.push_str(&styles[last..]);
     out
 }
 
