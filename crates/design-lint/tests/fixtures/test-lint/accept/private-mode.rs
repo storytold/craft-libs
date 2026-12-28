@@ -386,3 +386,48 @@ mod names_of_locals {
         open(path)
     }
 }
+
+/// A call names the type of the method with its arguments, without them or as `Self`.
+mod generic_types {
+    struct Shelf<T>(T);
+
+    impl<T> Shelf<T> {
+        fn private(path: &Path) -> io::Result<File> {
+            crate::owner_only::open_new_private_file(path)
+        }
+
+        fn with_the_argument(path: &Path) -> io::Result<File> {
+            #[cfg(windows)]
+            return Shelf::<T>::private(path);
+            #[cfg(unix)]
+            OpenOptions::new().mode(0o600).open(path)
+        }
+
+        fn by_self(path: &Path) -> io::Result<File> {
+            #[cfg(windows)]
+            return Self::private(path);
+            #[cfg(unix)]
+            OpenOptions::new().mode(0o600).open(path)
+        }
+    }
+
+    impl Shelf<Secret> {
+        fn secret(path: &Path) -> io::Result<File> {
+            crate::owner_only::open_new_private_file(path)
+        }
+    }
+
+    fn with_the_same_argument(path: &Path) -> io::Result<File> {
+        #[cfg(windows)]
+        return Shelf::<Secret>::secret(path);
+        #[cfg(unix)]
+        OpenOptions::new().mode(0o600).open(path)
+    }
+
+    fn without_the_argument(path: &Path) -> io::Result<File> {
+        #[cfg(windows)]
+        return Shelf::private(path);
+        #[cfg(unix)]
+        OpenOptions::new().mode(0o600).open(path)
+    }
+}

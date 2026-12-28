@@ -163,7 +163,8 @@ fn adopt_locked_with(legacy: &Path, dir: &Path, remove: impl Fn(&Path) -> std::i
 /// Puts back the parts that a per-copy move to `dir` set aside inside `legacy`. On a volume without hard links, that
 /// move can have left an empty file at the new name, and a return that was cut short one at the old name. `remove` removes
 /// it: a copy is written under another name first, so an empty file at its name is no copy. While the empty file is
-/// there the part stays held, or a later launch would take the file for a copy. Returns whether a part is still held.
+/// there the part stays held, or a later launch would take the file for a copy. A copy with a newer one at its old name
+/// gets a free key. Returns whether a part is still held.
 fn put_back_parts(legacy: &Path, dir: &Path, remove: impl Fn(&Path) -> std::io::Result<()>) -> bool {
     let held_parts = side_parts(legacy, HELD);
     let names_of = |original: &str| [dir.join(original), legacy.join(original)];
@@ -176,17 +177,61 @@ fn put_back_parts(legacy: &Path, dir: &Path, remove: impl Fn(&Path) -> std::io::
     // held part, so it gets the name first.
     for folder in [legacy, dir] {
         for (aside, original) in side_parts(folder, CHECKED) {
-            let _ = remove_checked(&aside, &folder.join(original), SystemTime::now());
+            let original = folder.join(original);
+            let _ = remove_checked(&aside, &original, SystemTime::now());
+            rename_to_free_key(&aside, &original, [legacy, dir]);
         }
     }
     let mut still_held = false;
     for (held, original) in held_parts {
         if !names_of(&original).iter().any(|name| is_reserved(&held, name)) {
-            put_back(&held, &legacy.join(original));
+            let original = legacy.join(original);
+            put_back(&held, &original);
+            rename_to_free_key(&held, &original, [legacy, dir]);
         }
         still_held |= std::fs::symlink_metadata(&held).is_ok();
     }
     still_held
+}
+
+/// Gives `kept`, a copy set aside from `original`, a key that no file in `folders` has, when `original` is another copy
+/// by now. Both then move and are offered. A copy that can't get one stays set aside.
+fn rename_to_free_key(kept: &Path, original: &Path, folders: [&Path; 2]) {
+    if is_outdone(kept, original)
+        && let Ok(name) = free_name(original, folders)
+    {
+        let _ = craft_atomic::rename_new(kept, &original.with_file_name(name));
+    }
+}
+
+/// Whether the copy `kept` has contents and something else than an empty file has its name `original`. A return that
+/// could not remove the name `kept` leaves the same file at both, which is no other copy.
+fn is_outdone(kept: &Path, original: &Path) -> bool {
+    let has_contents = std::fs::symlink_metadata(kept).is_ok_and(|meta| meta.is_file() && meta.len() > 0);
+    has_contents
+        && std::fs::symlink_metadata(original).is_ok()
+        && !is_empty_file(original)
+        && std::fs::File::open(kept).is_ok_and(|file| !craft_atomic::is_named_by(original, &file))
+}
+
+/// The name of the copy `original` with the first of the keys `<key>-1`, `<key>-2` and so on that no file in `folders`
+/// has, one set aside included. An error for a sidecar, which describes nothing without its copy, and for a temporary
+/// file.
+fn free_name(original: &Path, folders: [&Path; 2]) -> std::io::Result<String> {
+    let name = original.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+    let Some((key, extension)) = name.split_once('.').filter(|(key, extension)| !key.is_empty() && *extension != "json") else {
+        return Err(std::io::Error::other(format!("{} is not the name of a recovery copy", original.display())));
+    };
+    // Without a difference of upper and lower case, as on most volumes of Windows and macOS.
+    let mut taken = BTreeSet::new();
+    for entry in folders.into_iter().filter_map(|folder| std::fs::read_dir(folder).ok()).flatten().flatten() {
+        if let Some(name) = entry.file_name().to_str() {
+            let name = [HELD, CHECKED].iter().find_map(|suffix| side_of(name, suffix)).unwrap_or(name);
+            taken.insert(name.split_once('.').map_or(name, |(key, _)| key).to_lowercase());
+        }
+    }
+    let free = (1_u32..).map(|n| format!("{key}-{n}")).find(|key| !taken.contains(&key.to_lowercase()));
+    free.map(|key| format!("{key}.{extension}")).ok_or_else(|| already_exists(original))
 }
 
 /// Whether `to` is an empty file, as a move of the original `held` leaves when it is cut short on a volume without hard
@@ -200,19 +245,23 @@ pub(super) fn is_empty_file(path: &Path) -> bool {
 }
 
 /// Moves each copy of `from` into `to` (both folders): the copy first, then its sidecar,
-/// skipped if `to` has any part. A sidecar whose copy is still held stays with it, also when an empty file has the
-/// copy's name. Temp files of an interrupted write go along too. Returns whether no move of a copy or sidecar failed; a
-/// skipped one is no failure.
+/// skipped if `to` has any part. The parts of a key stay together while one of them is held and its name is free or an
+/// empty file, also when the key has a copy with another extension. Temp files of an interrupted write go along too.
+/// Returns whether no move of a copy or sidecar failed; a skipped one is no failure.
 fn move_entries(from: &Path, to: &Path) -> bool {
     let Ok(entries) = std::fs::read_dir(from) else { return false };
     let mut all_moved = true;
     let mut keys: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    // The keys with a held part that has no other file with contents at its name.
     let mut held = BTreeSet::new();
     let mut temps = Vec::new();
     for name in entries.flatten().filter_map(|e| e.file_name().into_string().ok()) {
         if name.starts_with('.') {
-            if let Some((stem, _)) = side_of(&name, HELD).and_then(|original| original.split_once('.')) {
-                held.insert(stem.to_owned());
+            if let Some((original, (stem, _))) = side_of(&name, HELD).and_then(|original| Some((original, original.split_once('.')?))) {
+                let original = from.join(original);
+                if std::fs::symlink_metadata(&original).is_err() || is_empty_file(&original) {
+                    held.insert(stem.to_owned());
+                }
             } else if name.ends_with(".craft_tmp") {
                 temps.push(name);
             }
@@ -221,8 +270,7 @@ fn move_entries(from: &Path, to: &Path) -> bool {
         }
     }
     for (key, mut parts) in keys {
-        let copy_is_held = held.contains(&key) && !parts.iter().any(|p| !p.ends_with(".json") && !is_empty_file(&from.join(p)));
-        if copy_is_held || parts.iter().any(|p| std::fs::symlink_metadata(to.join(p)).is_ok()) {
+        if held.contains(&key) || parts.iter().any(|p| std::fs::symlink_metadata(to.join(p)).is_ok()) {
             continue;
         }
         // A sidecar must never move without its copy.
@@ -334,7 +382,7 @@ fn move_path_with(
         // If the held name can't be removed, the next launch can restore it as an extra copy in the old folder.
         Ok(()) => Ok(()),
         Err(e) if is_taken(&e) || is_reserved(&held, to) => {
-            put_back_after(&e, &held, from, to);
+            put_back_after(&e, &held, from, to, rename_new);
             Err(e)
         }
         Err(_) => move_across(&held, from, to, rename_new),
@@ -416,11 +464,12 @@ fn make_private(path: &Path) -> std::io::Result<()> {
 /// Moves `held`, the original renamed aside from `from`, to `to` by copying. It is held on its own volume, so a
 /// process still writing to the old path starts a new `from` there instead of adding to what
 /// is copied. The held original is copied to a staged path, published without replacing
-/// anything (a file with `rename_new`), and only then removed. If the copy or publish fails, the original is put back.
+/// anything (a file with `rename_new`), and only then removed. If the copy or publish fails, the original goes back as
+/// [`put_back_or_publish`] says.
 fn move_across(held: &Path, from: &Path, to: &Path, rename_new: impl Fn(&Path, &Path) -> std::io::Result<()>) -> std::io::Result<()> {
     // An empty file at `to` before the publish is another program's.
-    let staged = stage_copy(held, to).inspect_err(|_| put_back(held, from))?;
-    match publish(&staged, to, rename_new) {
+    let staged = stage_copy(held, to).inspect_err(|_| put_back_or_publish(held, from, to, &rename_new))?;
+    match publish(&staged, to, &rename_new) {
         Ok(()) => {
             if std::fs::symlink_metadata(held)?.is_dir() {
                 std::fs::remove_dir_all(held)
@@ -429,18 +478,43 @@ fn move_across(held: &Path, from: &Path, to: &Path, rename_new: impl Fn(&Path, &
             }
         }
         Err(e) => {
-            put_back_after(&e, held, from, to);
+            put_back_after(&e, held, from, to, rename_new);
             Err(e)
         }
     }
 }
 
-/// Puts `held` back at `from` after its move to `to` failed with `error`. When that move left its own empty file at `to`,
-/// the original stays held, and the next launch removes the file and tries again.
-fn put_back_after(error: &std::io::Error, held: &Path, from: &Path, to: &Path) {
+/// Puts `held` back at `from` after its move to `to` failed with `error`, as [`put_back_or_publish`] does. When that move
+/// left its own empty file at `to`, the original stays held, and the next launch removes the file and tries again.
+fn put_back_after(error: &std::io::Error, held: &Path, from: &Path, to: &Path, rename_new: impl Fn(&Path, &Path) -> std::io::Result<()>) {
     // With `AlreadyExists` the file at `to` is another program's.
     if error.kind() == std::io::ErrorKind::AlreadyExists || !is_reserved(held, to) {
-        put_back(held, from);
+        put_back_or_publish(held, from, to, rename_new);
+    }
+}
+
+/// Puts `held` back at `from`. When another program wrote a newer copy there meanwhile, a private copy of `held` gets a
+/// free key beside `to` instead, so that both are offered. It has no sidecar, because the one in the old folder describes
+/// the newer copy. When that fails too, `held` stays, and the next launch gives it a free key in the old folder.
+fn put_back_or_publish(held: &Path, from: &Path, to: &Path, rename_new: impl Fn(&Path, &Path) -> std::io::Result<()>) {
+    put_back(held, from);
+    let (Some(old), Some(new)) = (from.parent(), to.parent()) else { return };
+    if !is_outdone(held, from) {
+        return;
+    }
+    let published = free_name(from, [old, new]).and_then(|name| {
+        let free = to.with_file_name(name);
+        let staged = stage_copy(held, &free)?;
+        // Without a sidecar, this is the time that the copy is offered with.
+        if let (Ok(file), Ok(written)) =
+            (std::fs::File::options().write(true).open(&staged), std::fs::metadata(held).and_then(|meta| meta.modified()))
+        {
+            let _ = file.set_modified(written);
+        }
+        publish(&staged, &free, rename_new)
+    });
+    if published.is_ok() {
+        let _ = std::fs::remove_file(held);
     }
 }
 
@@ -646,8 +720,18 @@ mod tests {
             }
             assert_eq!(adopt_locked(&from, &to), to);
             let copies = ["a.pcraft", "b.pcraft", "c.pcraft"];
-            assert_eq!(names(&to), copies, "in the old folder: {in_old_folder}");
             assert_eq!(copies.map(|name| std::fs::read(to.join(name)).unwrap()), [b"copy", b"work", b"copy"]);
+            // The held originals are older. In the old folder they get a key of their own beside the copy.
+            let (moved, stay) = if in_old_folder {
+                (vec!["a-1.pcraft", "a.pcraft", "b.pcraft", "c-1.pcraft", "c.pcraft"], None)
+            } else {
+                (copies.to_vec(), Some(vec!["a.pcraft".to_owned(), "c.pcraft".to_owned()]))
+            };
+            assert_eq!(names(&to), moved, "in the old folder: {in_old_folder}");
+            assert_eq!(from.exists().then(|| names(&from)), stay, "in the old folder: {in_old_folder}");
+            for name in moved.iter().filter(|name| name.contains('-')) {
+                assert_eq!(std::fs::read(to.join(name)).unwrap(), b"work", "{name}");
+            }
         }
     }
 
@@ -806,21 +890,117 @@ mod tests {
         assert_eq!(names(scratch.path()), ["to"]);
     }
 
-    /// The newer copy moves, and the held one returns to its name in the old folder at the next launch.
+    /// Both move, the held one under a key that no other file has. A held sidecar has no copy of its own and stays.
     #[test]
     fn a_held_copy_with_a_newer_one_at_its_name_is_not_hidden_in_the_new_folder() {
-        let scratch = craft_testkit::temp::TempDir::new("recovery-held-newer").unwrap();
+        for new_folder_exists in [false, true] {
+            let scratch = craft_testkit::temp::TempDir::new("recovery-held-newer").unwrap();
+            let (from, to) = (scratch.path().join("from"), scratch.path().join("to"));
+            std::fs::create_dir(&from).unwrap();
+            let old =
+                [(".a.pcraft.1-0.held", "work"), ("a.pcraft", "more"), ("a.json", "side"), (".a.json.1-1.held", "old side"), ("A-1.json", "other")];
+            for (name, contents) in old {
+                std::fs::write(from.join(name), contents).unwrap();
+            }
+            if new_folder_exists {
+                std::fs::create_dir(&to).unwrap();
+                std::fs::write(to.join("a-2.pcraft"), "third").unwrap();
+            }
+            assert_eq!(adopt_locked(&from, &to), to);
+            let mut moved = vec!["A-1.json", "a-2.pcraft", "a.json", "a.pcraft"];
+            if new_folder_exists {
+                moved.insert(2, "a-3.pcraft");
+            }
+            assert_eq!((names(&from), names(&to)), (vec![".a.json.1-1.held".to_owned()], moved.iter().map(|name| (*name).to_owned()).collect()));
+            let read = |name: &str| std::fs::read_to_string(to.join(name)).unwrap();
+            assert_eq!([read("a.pcraft"), read("a.json"), read("A-1.json")], ["more", "side", "other"]);
+            assert_eq!(read(if new_folder_exists { "a-3.pcraft" } else { "a-2.pcraft" }), "work");
+        }
+    }
+
+    /// Another program writes a file at the new name and a newer copy at the old one during the move. The store of the
+    /// next start then offers the original too, with the time it was written, also when it had to be copied.
+    #[test]
+    fn an_original_whose_two_names_are_taken_is_offered_under_another_key() {
+        for direct in [true, false] {
+            let scratch = craft_testkit::temp::TempDir::new("recovery-both-names").unwrap();
+            let (from, to) = (scratch.path().join("from"), scratch.path().join("to"));
+            for dir in [&from, &to] {
+                std::fs::create_dir(dir).unwrap();
+            }
+            let (old, new) = (from.join("a.pcraft"), to.join("a.pcraft"));
+            std::fs::write(&old, b"work").unwrap();
+            let written = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+            std::fs::File::options().write(true).open(&old).unwrap().set_modified(written).unwrap();
+            let taking = |_: &std::path::Path| {
+                std::fs::write(&old, b"more")?;
+                std::fs::write(&new, b"theirs")?;
+                if direct { Ok(()) } else { Err(std::io::ErrorKind::PermissionDenied.into()) }
+            };
+            let error = move_path_with(&old, &new, taking, craft_atomic::rename_new).unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+            assert_eq!((names(&from), names(&to)), (vec!["a.pcraft".to_owned()], vec!["a-1.pcraft".to_owned(), "a.pcraft".to_owned()]));
+            assert_eq!((std::fs::read(&old).unwrap(), std::fs::read(&new).unwrap()), (b"more".to_vec(), b"theirs".to_vec()));
+            let offered = crate::autosave::RecoveryStore::open(&to).unwrap().leftovers();
+            let original = offered.iter().find(|entry| entry.key == "a-1").unwrap();
+            assert_eq!((offered.len(), original.saved), (2, written), "direct: {direct}");
+            assert_eq!(std::fs::read(&original.path).unwrap(), b"work");
+        }
+    }
+
+    /// The copy went back to its name, but the held name could not be removed.
+    #[test]
+    fn a_held_name_of_the_same_file_makes_no_second_copy() {
+        let scratch = craft_testkit::temp::TempDir::new("recovery-same-file").unwrap();
         let (from, to) = (scratch.path().join("from"), scratch.path().join("to"));
         std::fs::create_dir(&from).unwrap();
-        for (name, contents) in [(".a.pcraft.1-0.held", "work"), ("a.pcraft", "more")] {
+        std::fs::write(from.join("a.pcraft"), b"work").unwrap();
+        std::fs::hard_link(from.join("a.pcraft"), from.join(".a.pcraft.1-0.held")).unwrap();
+        assert_eq!(adopt_locked(&from, &to), to);
+        assert_eq!((names(&from), names(&to)), (vec![".a.pcraft.1-0.held".to_owned()], vec!["a.pcraft".to_owned()]));
+        assert_eq!(std::fs::read(to.join("a.pcraft")).unwrap(), b"work");
+    }
+
+    /// The first move could publish nothing, so the original is still held at the next launch.
+    #[test]
+    fn an_original_that_could_not_be_published_moves_at_the_next_launch() {
+        let scratch = craft_testkit::temp::TempDir::new("recovery-next-launch").unwrap();
+        let (from, to) = (scratch.path().join("from"), scratch.path().join("to"));
+        for dir in [&from, &to] {
+            std::fs::create_dir(dir).unwrap();
+        }
+        let old = from.join("a.pcraft");
+        std::fs::write(&old, b"work").unwrap();
+        let writing = |_: &std::path::Path| std::fs::write(&old, b"more");
+        let no_name = |_: &std::path::Path, _: &std::path::Path| Err(std::io::ErrorKind::PermissionDenied.into());
+        let refused = move_path_with(&old, &to.join("a.pcraft"), writing, no_name);
+        assert_eq!(refused.unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
+        assert_eq!((names(&from).len(), names(&to).len()), (2, 0));
+        assert_eq!(adopt_locked(&from, &to), to);
+        assert_eq!(names(&to), ["a-1.pcraft", "a.pcraft"]);
+        assert_eq!(["a-1.pcraft", "a.pcraft"].map(|name| std::fs::read(to.join(name)).unwrap()), [b"work", b"more"]);
+        assert!(!from.exists());
+    }
+
+    /// The copy with another extension has contents, but the sidecar names the held one.
+    #[test]
+    fn a_copy_with_another_extension_does_not_release_the_parts_of_a_held_one() {
+        let scratch = craft_testkit::temp::TempDir::new("recovery-held-extension").unwrap();
+        let (from, to) = (scratch.path().join("from"), scratch.path().join("to"));
+        for dir in [&from, &to] {
+            std::fs::create_dir(dir).unwrap();
+        }
+        let parts = [(".a.pcraft.1-0.held", "work"), ("a.json", "side"), ("a.pcraft", ""), ("a.png", "image")];
+        for (name, contents) in parts {
             std::fs::write(from.join(name), contents).unwrap();
         }
-        for left in [".a.pcraft.1-0.held", "a.pcraft"] {
-            assert_eq!(adopt_locked(&from, &to), to);
-            assert_eq!((names(&from), names(&to)), (vec![left.to_owned()], vec!["a.pcraft".to_owned()]));
-            assert_eq!(std::fs::read_to_string(from.join(left)).unwrap(), "work");
-            assert_eq!(std::fs::read_to_string(to.join("a.pcraft")).unwrap(), "more");
-        }
+        let refusing = |_: &std::path::Path| Err(std::io::ErrorKind::PermissionDenied.into());
+        assert_eq!(adopt_locked_with(&from, &to, refusing), to);
+        assert_eq!((names(&from), names(&to).len()), (parts.map(|(name, _)| name.to_owned()).to_vec(), 0));
+        assert_eq!(adopt_later(&from, &to), to);
+        assert_eq!(names(&to), ["a.json", "a.pcraft", "a.png"]);
+        assert_eq!(std::fs::read_to_string(to.join("a.pcraft")).unwrap(), "work");
+        assert!(!from.exists());
     }
 
     /// The folder that took the name stays, and the entries can move into it.

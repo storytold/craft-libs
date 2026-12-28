@@ -240,3 +240,28 @@ mod shadowed {
         OpenOptions::new().mode(0o600).open(path)
     }
 }
+
+/// The method here is for one argument. Another file can have it for others.
+mod generic_types {
+    struct Shelf<T>(T);
+
+    impl Shelf<Secret> {
+        fn create(path: &Path) -> io::Result<File> {
+            crate::owner_only::open_new_private_file(path)
+        }
+    }
+
+    fn by_another_argument(path: &Path) -> io::Result<File> {
+        #[cfg(windows)]
+        return Shelf::<Plain>::create(path);
+        #[cfg(unix)]
+        OpenOptions::new().mode(0o600).open(path)
+    }
+
+    fn by_an_inferred_argument(path: &Path) -> io::Result<File> {
+        #[cfg(windows)]
+        return Shelf::create(path);
+        #[cfg(unix)]
+        OpenOptions::new().mode(0o600).open(path)
+    }
+}

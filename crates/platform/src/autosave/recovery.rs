@@ -72,8 +72,9 @@ pub fn recovery_dir(
 /// without hard links, [`craft_atomic::rename_new`] first makes an empty file at the name, and its
 /// documentation says what another program can lose there. An empty file at the name of a copy that a
 /// move left unfinished is taken for that one and removed, unless it changed less than a minute ago:
-/// then another program can be about to write to it. While it stays, or another file has the
-/// name, that copy stays in `legacy` for a later launch and the other copies move one by one.
+/// then another program can be about to write to it. While it stays, that copy stays in `legacy` for a
+/// later launch and the other copies move one by one. When another program wrote a newer copy at the
+/// old name meanwhile, the one that was moving gets the key `<key>-1`, or the next free number, and no sidecar.
 // pc: apps/photocraft/src/app_dirs.rs:133 adopt_legacy_recovery, :138 adopt_legacy_recovery_waiting (MIGRATION_LOCK :115, MIGRATION_WAIT :118)
 #[cfg(not(target_arch = "wasm32"))]
 pub fn adopt_legacy_recovery(legacy: &Path, dir: &Path) -> PathBuf {
