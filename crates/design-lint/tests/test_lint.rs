@@ -482,7 +482,7 @@ fn a_server_without_places_for_waiting_connections_is_found() {
     };
     let lines = [
         6, 13, 23, 31, 40, 46, 58, 62, 66, 70, 74, 78, 82, 86, 90, 94, 98, 102, 108, 118, 122, 128, 132, 139, 147, 151, 158, 162, 169, 176, 183, 190,
-        197,
+        197, 207, 214, 220, 227, 234, 245, 251, 260, 267, 277, 283, 288, 294, 301, 311, 320,
     ];
     assert_eq!(found("reject", "crates/x/src/lib.rs"), lines.map(|line| (WAITING_PLACES, line)));
     assert_eq!(found("accept", "crates/x/src/lib.rs"), []);
