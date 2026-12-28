@@ -147,6 +147,22 @@ All crates share the workspace version. See [the versioning policy](docs/version
   counts as a read, and `find` on the text of a control looks for no control. A function that gives its fixture to a local
   of the same name still leaves its field focused.
 
+### craft-ui: screen readers get the right level and the size of a set
+
+- Headings, tree rows and list rows are no longer one level too deep in UI Automation. AccessKit counts levels from zero
+  and its Windows adapter adds one, while the rows and section rows of a collection, `ListRow::caption_head`, a centered
+  `Notice`, the group headers of `TileGrid`, `TitleRow`, `Section`, `GroupBox` and the dialog titles wrote them from one.
+- The size of a set is on the node that holds the set, where AccessKit's Windows and AT-SPI adapters read it, so
+  a screen reader can say "2 of 5". It was on each item, where neither adapter looks.
+- The web build's accessibility elements say `aria-level` on headings, list items and tree items, and `aria-setsize`
+  follows the set when it grows while the item stays the same.
+- **Breaking:** `Access::level`, `SubNode::level`, `SetPosition::level` and `TitleRow::level` take an `OutlineLevel`.
+  Replace `level(2)` for a level 2 heading with `level(OutlineLevel::from_one(2))`, and give a depth that counts from
+  zero to `OutlineLevel::from_zero`. A test that compares `AccessTree::level_of` with a number counts from zero.
+- `AccessTree::set_size_of` reads the size of the set a node holds, and `position` and `position_of` take it from there.
+- A list that an app gave a size with AccessKit itself keeps it. Items in it that state another size keep theirs, and
+  `position`, `position_of` and `aria-setsize` say it.
+
 ### craft-testkit: `bin_path!` does not return another binary's file, and `wait_until` counts its limit from the call
 
 - When a package has both `cli-tool` and `cli_tool` and only `NEXTEST_BIN_EXE_cli_tool` is set, `bin_path!("cli-tool")`
