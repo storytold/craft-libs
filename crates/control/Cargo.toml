@@ -46,6 +46,10 @@ tempfile = "3"
 # Reserve an unused control port without opening a listener, including between assertions.
 socket2 = "0.6.5"
 
+[target.'cfg(windows)'.dev-dependencies]
+# Tells a test that a read waits on a socket (MIT OR Apache-2.0, ours).
+craft-win32 = { workspace = true }
+
 [[test]]
 name = "agents"
 required-features = ["agents"]

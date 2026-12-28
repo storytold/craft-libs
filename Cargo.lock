@@ -2526,6 +2526,7 @@ dependencies = [
  "craft-flags",
  "craft-platform",
  "craft-testkit",
+ "craft-win32",
  "dirs",
  "log",
  "proptest",

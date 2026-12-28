@@ -1855,25 +1855,25 @@ mod tests {
         let token = "0123456789abcdef0123456789abcdef";
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        // Both requests in one write: the server has read the second one before the window gets the first.
-        let request = |id: u64| json!({"id": id, "method": "ui.view", "token": token});
-        client.write_all(format!("{}\n{}\n", request(1), request(2)).as_bytes()).unwrap();
+        writeln!(client, "{}", json!({"id": 1, "method": "ui.view", "token": token})).unwrap();
         let (stream, _) = listener.accept().unwrap();
-        let mut other = stream.try_clone().unwrap();
+        let other = Arc::new(stream.try_clone().unwrap());
         let (tx, window) = channel::<ControlRequest>();
         let app = std::thread::spawn(move || {
-            let first = window.recv().unwrap();
+            let request = window.recv().unwrap();
             // Only stops a hung test. Set here, because the first request clears the limit of the socket.
             other.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
-            let (starts, started) = channel();
-            let read = std::thread::spawn(move || {
-                starts.send(()).unwrap();
-                std::io::Read::read(&mut other, &mut [0; 1])
-            });
-            started.recv().unwrap();
-            // The app is gone, so the second request ends the connection.
-            drop(window);
-            first.reply.send(json!({"ok": true})).unwrap();
+            let reads = Arc::clone(&other);
+            let read = std::thread::spawn(move || std::io::Read::read(&mut &*reads, &mut [0; 1]));
+            // Canceling finds the read once it waits, and leaves it waiting while the socket is open.
+            #[cfg(windows)]
+            while !craft_win32::socket::cancel_io(&*other) {
+                assert!(!read.is_finished(), "the read waits for input");
+                std::thread::yield_now();
+            }
+            // The reply can't be sent, which ends the connection.
+            other.shutdown(std::net::Shutdown::Write).unwrap();
+            request.reply.send(json!({"ok": true})).unwrap();
             read.join().unwrap()
         });
         hub(Waits::default(), &DOCUMENT_WATCH).serve(stream, token, tx, false);
