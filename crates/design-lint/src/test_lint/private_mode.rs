@@ -157,8 +157,10 @@ impl Function {
         };
         let found = match call {
             Call::Own(name) => {
-                let around = self.path.iter().rev().nth(1).map(|part| type_of(part));
-                reach(&|path| matches!(path, [.., of, last] if last == name && Some(type_of(of)) == around))
+                let [around @ .., own, _] = self.path.as_slice() else { return Guards::default() };
+                let method = |path: &[String]| matches!(path, [.., of, last] if last == name && type_of(of) == type_of(own));
+                // The type's own module first. A child module can add methods to the type, and another type can have its name.
+                reach(&|path| method(path) && path.len() == self.path.len() && path.starts_with(around)).or_else(|| reach(&method))
             }
             // The first match from the innermost scope out.
             Call::Path(names) => {
@@ -306,7 +308,8 @@ impl<'ast> Visit<'ast> for Names {
 
     fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
         for (parent, name, local) in imports(&item.tree, "") {
-            if name == MODULE {
+            // `use owner_only::{self as private}` gives the module a name too.
+            if name == MODULE || (parent == MODULE && name == "self" && local != "self") {
                 self.modules.insert(local);
             } else if parent == MODULE {
                 self.functions.insert(local, name);
@@ -317,6 +320,22 @@ impl<'ast> Visit<'ast> for Names {
     fn visit_item_const(&mut self, item: &'ast syn::ItemConst) {
         self.constants.push((item.ident.to_string(), (*item.expr).clone()));
         visit::visit_item_const(self, item);
+    }
+
+    fn visit_impl_item_const(&mut self, item: &'ast syn::ImplItemConst) {
+        if !for_tests(&item.attrs) {
+            self.constants.push((item.ident.to_string(), item.expr.clone()));
+            visit::visit_impl_item_const(self, item);
+        }
+    }
+
+    fn visit_trait_item_const(&mut self, item: &'ast syn::TraitItemConst) {
+        if let Some((_, value)) = &item.default
+            && !for_tests(&item.attrs)
+        {
+            self.constants.push((item.ident.to_string(), value.clone()));
+            visit::visit_trait_item_const(self, item);
+        }
     }
 }
 
