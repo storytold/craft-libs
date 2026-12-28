@@ -145,6 +145,26 @@ pub(crate) fn count(limit: usize) -> usize {
     limit.saturating_mul(FILE.get().limits.chunks.get()).min(usize::MAX - 1)
 }
 
+/// How many items `list` has room for once it holds `more` of them. A list without room for them
+/// moves to a buffer of twice the size, or of the size they need. The old buffer is a temporary copy,
+/// for which each share the caller gives has room.
+pub(crate) fn grown<T>(list: &Vec<T>, more: usize) -> usize {
+    /// The items of the smallest buffer of a list that is filled one by one.
+    const FIRST: usize = 4;
+    let (needed, room) = (list.len().saturating_add(more), list.capacity());
+    if needed <= room { room } else { needed.max(room.saturating_mul(2)).max(FIRST) }
+}
+
+/// The bytes `list` takes more once it holds `more` items more.
+pub(crate) fn growth<T>(list: &Vec<T>, more: usize) -> usize {
+    bytes_of::<T>(grown(list, more).saturating_sub(list.capacity()))
+}
+
+/// The bytes that `count` items take.
+pub(crate) const fn bytes_of<T>(count: usize) -> usize {
+    count.saturating_mul(std::mem::size_of::<T>())
+}
+
 /// Whether the caller refused memory for the file being parsed, which then gives no picture.
 pub(crate) fn refused() -> bool {
     FILE.get().refused

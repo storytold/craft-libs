@@ -926,10 +926,12 @@ impl Path {
     }
 
     /// The segments, or an empty path; an error means a coordinate did not fit in f32.
-    fn done(self) -> Result<Option<Vec<Seg>>, ()> {
+    fn done(mut self) -> Result<Option<Vec<Seg>>, ()> {
         if self.bad {
             return Err(());
         }
+        // An item counts the segments it has, so it does not keep room for more.
+        self.segs.shrink_to_fit();
         Ok((self.segs.len() > 1).then_some(self.segs))
     }
 }
@@ -1296,7 +1298,9 @@ impl Player {
         let over = self.pic.items.len() >= limits::count(MAX_ITEMS)
             || self.segs.saturating_add(n) > limits::count(MAX_SEGS)
             || self.kept.saturating_add(bytes) > limits::count(MAX_BYTES);
-        if over || !self.has_room_for_bytes(bytes) {
+        // The item itself goes into the list, which can have to grow for it.
+        let taken = bytes.saturating_sub(held).saturating_add(limits::growth(&self.pic.items, 1));
+        if over || !self.has_room_for_bytes(taken) {
             self.cut(TruncationReason::OpcodeLimitExceeded);
             return false;
         }
@@ -1317,13 +1321,15 @@ impl Player {
     /// Whether the caller has room for `segs` segments more, beside the items kept and the figure
     /// being built.
     fn has_room(&self, segs: usize) -> bool {
-        self.has_room_for_bytes(segs.saturating_mul(std::mem::size_of::<Seg>()))
+        self.has_room_for_bytes(limits::bytes_of::<Seg>(segs))
     }
 
+    /// [`Player::has_room`] for `bytes` more. The figure and the list of items count with the room they
+    /// have allocated, also where nothing is in it yet.
     fn has_room_for_bytes(&self, bytes: usize) -> bool {
-        let figure = self.figure.as_ref().map_or(0, |f| f.segs.len());
-        let held = self.kept.saturating_add(figure.saturating_mul(std::mem::size_of::<Seg>()));
-        limits::may_hold(held.saturating_add(bytes))
+        let figure = self.figure.as_ref().map_or(0, |f| limits::bytes_of::<Seg>(f.segs.capacity()));
+        let unused = limits::bytes_of::<Item>(self.pic.items.capacity().saturating_sub(self.pic.items.len()));
+        limits::may_hold(self.kept.saturating_add(unused).saturating_add(figure).saturating_add(bytes))
     }
 
     /// Stop before expanding a point list past the picture's remaining budget.
@@ -1481,9 +1487,13 @@ impl Player {
         // NEW REGION closes it, so its closing edge is outlined too.
         let closes = !join && self.figure.as_ref().is_some_and(|f| f.segs.last().is_some_and(|s| !matches!(s, Seg::Close)));
         let more = segs.len() + usize::from(closes);
-        if more > self.remaining_segs() || !self.has_room(more) {
+        let growth = self.figure.as_ref().map_or(0, |f| limits::growth(&f.segs, more));
+        if more > self.remaining_segs() || !self.has_room_for_bytes(growth) {
             self.segment_limit();
             return;
+        }
+        if let Some(fig) = self.figure.as_mut() {
+            fig.segs.reserve(more);
         }
         if closes {
             self.new_region();
@@ -1521,9 +1531,12 @@ impl Player {
     }
 
     fn new_region(&mut self) {
-        if let Some(fig) = &mut self.figure
-            && fig.segs.last().is_some_and(|s| !matches!(s, Seg::Close))
-        {
+        let Some(fig) = self.figure.as_ref().filter(|f| f.segs.last().is_some_and(|s| !matches!(s, Seg::Close))) else { return };
+        let growth = limits::growth(&fig.segs, 1);
+        if growth > 0 && !self.has_room_for_bytes(growth) {
+            self.segment_limit();
+        }
+        if let Some(fig) = &mut self.figure {
             fig.close();
         }
     }
@@ -1570,7 +1583,11 @@ impl Player {
         let points = |player: &mut Self, p: &mut Params, min: usize, limit: usize| {
             let mut v = Vec::new();
             while p.left() > 0 {
-                if v.len() >= limit || !player.has_room(v.len()) {
+                // The path made of the points grows as this list does. A polygon's has one segment more,
+                // and that of curves takes less than their points.
+                let grown = limits::grown(&v, 1 + usize::from(id == 7));
+                let room = if id == 26 { limits::bytes_of::<[f64; 2]>(grown) } else { limits::bytes_of::<Seg>(grown) };
+                if v.len() >= limit || !player.has_room_for_bytes(room) {
                     player.segment_limit();
                     return None;
                 }
@@ -1760,14 +1777,15 @@ impl Player {
             let closing = usize::from(matches!(prev, Some((_, 2 | 3))));
             let edge = if draw_edges && matches!(prev, Some((_, 1 | 3))) { 1 + usize::from(!edge_open) } else { 0 };
             let needed = fill.segs.len() + edges.segs.len() + 2 + closing + edge;
-            if needed > budget || !self.has_room(needed) {
+            if needed > budget {
                 self.segment_limit();
                 return None;
             }
             let (pt, flag) = (p.point(st)?, p.e()?);
             let connected = matches!(prev, Some((_, 1))) && draw_edges;
             let last_edge = if draw_edges && matches!(flag, 1 | 3) { 1 + usize::from(!connected) } else { 0 };
-            if needed + last_edge > budget {
+            let room = limits::grown(&fill.segs, 2 + closing).saturating_add(limits::grown(&edges.segs, edge + last_edge));
+            if needed + last_edge > budget || !self.has_room(room) {
                 self.segment_limit();
                 return None;
             }
@@ -2816,6 +2834,8 @@ mod tests {
             figure.line_to([10.0, 10.0]);
             figure.close();
             player.figure = Some(figure);
+            // The list of items does not grow, so an item takes the bytes that `kept` counts.
+            player.pic.items.reserve_exact(1);
             player
         };
         let mut marker = setup();
@@ -2845,7 +2865,7 @@ mod tests {
     #[test]
     fn a_picture_without_room_stops_before_a_primitive_is_built() {
         let limits = Limits::for_chunks(2usize.try_into().unwrap()).with_room(|_| false);
-        // A polyline, a polygon set and a rectangle in a figure. The first point still fits.
+        // A polyline, a polygon set and a rectangle in a figure.
         let set = [0, 0, 1, 10, 0, 1, 10, 10, 3];
         for (id, params, figure) in [(1, ints(&[0, 0, 10, 0, 20, 0]), false), (8, ints(&set), false), (11, ints(&[0, 0, 10, 10]), true)] {
             let out = limits.run(|| {
@@ -2858,6 +2878,114 @@ mod tests {
             });
             assert_eq!(out.unwrap_err().kind(), io::ErrorKind::OutOfMemory, "{id}");
         }
+    }
+
+    /// Whether `read` is refused memory when a picture has room for `room` bytes and the caller gives
+    /// no more. The figure being built has one segment and an allocated list for `allocated` of them.
+    fn refused(room: usize, allocated: usize, read: impl Fn(&mut Player)) -> bool {
+        let limits = Limits::for_chunks(2usize.try_into().unwrap()).with_room(|_| false);
+        let out = limits.run(|| {
+            let mut player = Player::new(576.0);
+            player.begin_body();
+            player.kept = MAX_BYTES - room;
+            let mut figure = Path { segs: Vec::with_capacity(allocated), bad: false };
+            figure.move_to([0.0, 0.0]);
+            player.figure = Some(figure);
+            read(&mut player);
+        });
+        out.is_err_and(|e| e.kind() == io::ErrorKind::OutOfMemory)
+    }
+
+    #[test]
+    fn an_open_figure_counts_the_segments_it_has_room_for() {
+        let seg = std::mem::size_of::<Seg>();
+        let ask = |player: &mut Player| assert_eq!(player.has_room(1), !limits::refused());
+        assert!(!refused(65 * seg, 64, ask));
+        assert!(refused(65 * seg - 1, 64, ask));
+    }
+
+    #[test]
+    fn a_figure_counts_the_growth_of_its_segments() {
+        let seg = std::mem::size_of::<Seg>();
+        // The list of four segments doubles for the fifth one.
+        let add = |player: &mut Player| player.add_to_figure(vec![Seg::Line(1.0, 1.0); 4], true);
+        assert!(!refused(8 * seg, 4, add));
+        assert!(refused(8 * seg - 1, 4, add));
+        // It has room for all of them at once.
+        let add = |player: &mut Player| player.add_to_figure(vec![Seg::Line(1.0, 1.0); 99], true);
+        assert!(!refused(100 * seg, 4, add));
+        assert!(refused(100 * seg - 1, 4, add));
+    }
+
+    #[test]
+    fn a_primitive_being_read_counts_the_growth_of_its_path() {
+        let seg = std::mem::size_of::<Seg>();
+        // Five points of a polyline, and a polygon and a polygon set of four points and a closing
+        // segment. The list of each grows from four segments to eight, and the figure has room for them.
+        // Three joined curves have ten points, in a list that grows to sixteen.
+        let points = 16 * std::mem::size_of::<[f64; 2]>();
+        let curves = [2, 0, 0, 1, 1, 2, 1, 3, 0, 4, 1, 5, 1, 6, 0, 7, 1, 8, 1, 9, 0];
+        for (id, params, room) in [
+            (1, ints(&[0, 0, 10, 0, 20, 0, 30, 0, 40, 0]), 8 * seg),
+            (7, ints(&[0, 0, 10, 0, 10, 10, 0, 10]), 8 * seg),
+            (8, ints(&[0, 0, 1, 10, 0, 1, 10, 10, 1, 0, 10, 3]), 8 * seg),
+            (26, ints(&curves), points),
+        ] {
+            let play = |player: &mut Player| player.primitive(id, &params, &[]);
+            assert!(!refused(64 * seg + room, 64, play), "{id}");
+            assert!(refused(64 * seg + room - 1, 64, play), "{id}");
+        }
+    }
+
+    #[test]
+    fn the_visible_edges_of_a_polygon_set_count_the_growth_of_their_path() {
+        // Four points: the fill takes five segments, in a list that grows to eight. So do the edges,
+        // which take four when the one back to the first point is hidden.
+        for (last, segs) in [(3, 8 + 8), (2, 8 + 4)] {
+            let set = ints(&[0, 0, 1, 10, 0, 1, 10, 10, 1, 0, 10, last]);
+            let play = |player: &mut Player| {
+                player.figure = None;
+                player.st.edge_visible = true;
+                player.pic.items.reserve_exact(1);
+                player.primitive(8, &set, &[]);
+            };
+            let room = std::mem::size_of::<Item>() + segs * std::mem::size_of::<Seg>();
+            assert!(!refused(room, 1, play), "{last}");
+            assert!(refused(room - 1, 1, play), "{last}");
+        }
+    }
+
+    #[test]
+    fn closing_a_figure_asks_for_room_before_its_list_grows() {
+        let close = |player: &mut Player| {
+            player.add_to_figure(vec![Seg::Line(1.0, 1.0); 3], true);
+            player.new_region();
+            assert_eq!(player.figure.is_some(), !limits::refused());
+        };
+        let seg = std::mem::size_of::<Seg>();
+        assert!(!refused(8 * seg, 4, close));
+        assert!(refused(8 * seg - 1, 4, close));
+    }
+
+    #[test]
+    fn the_list_of_items_counts_with_its_unused_room() {
+        let item = std::mem::size_of::<Item>();
+        let ask = |player: &mut Player| {
+            player.figure = None;
+            player.pic.items.reserve_exact(3);
+            assert_eq!(player.has_room(0), !limits::refused());
+        };
+        assert!(!refused(3 * item, 1, ask));
+        assert!(refused(3 * item - 1, 1, ask));
+    }
+
+    #[test]
+    fn a_kept_path_has_no_room_for_more_segments() {
+        let mut player = Player::new(576.0);
+        player.begin_body();
+        player.primitive(1, &ints(&[0, 0, 10, 0, 20, 0, 30, 0, 40, 0]), &[]);
+        let [Item::Path { segs, .. }] = player.pic.items.as_slice() else { panic!("expected one path") };
+        assert_eq!((segs.len(), segs.capacity()), (5, 5));
     }
 
     #[test]
