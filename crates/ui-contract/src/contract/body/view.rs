@@ -4,7 +4,7 @@
 use crate::contract::cx::{BodyCx, BodyOwner, CxCore};
 use crate::contract::overlay::PlacementChange;
 use crate::contract::run::Measuring;
-use crate::contract::{BindMut, Component, Container, ContainerProps, Cx, HeaderParts, Internal, PartBuilder, PartsCx, ValueOf};
+use crate::contract::{BindMut, Component, Container, ContainerProps, Cx, HeaderParts, Internal, PartBuilder, PartsCx, Resolved, ValueOf};
 use crate::runtime::access::Role;
 use crate::runtime::env::{AppValues, Env, EnvView, Label};
 use crate::runtime::memory::MemoryStage;
@@ -263,6 +263,7 @@ pub(super) struct PartsAt<'a> {
     pub(super) env: EnvView<'a>,
     /// The env `env` views.
     pub(super) scope: &'a Env,
+    pub(super) resolved: &'a Resolved<'a>,
     pub(super) flow: Flow,
     pub(super) content_rect: Rect,
 }
@@ -286,6 +287,7 @@ impl<'a, C: Component> BodyParts<'a> for PartsCx<'a, C> {
             tokens: measure.tokens,
             env: measure.env,
             scope: measure.scope,
+            resolved: measure.resolved,
             flow: self.flow,
             content_rect: self.content_rect,
         }

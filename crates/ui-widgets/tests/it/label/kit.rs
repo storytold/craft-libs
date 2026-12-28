@@ -142,6 +142,42 @@ impl Component for Field {
 
 impl Container for Field {}
 
+/// A control with one width, which it neither shrinks from nor grows past.
+#[derive(Component)]
+pub struct Fixed {
+    #[common]
+    common: Common,
+    width: f32,
+}
+
+impl Fixed {
+    pub fn new(width: f32) -> Self {
+        Fixed { common: Common::new(), width }
+    }
+}
+
+impl Component for Fixed {
+    const ROLE: Role = Role::GROUP;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: FixedStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
+        Vec2::new(self.width, SIZE.y)
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::HOVER
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
 /// A control that fills the width it is offered and can shrink to `WIDE_MIN`.
 #[derive(Component)]
 pub struct Wide {

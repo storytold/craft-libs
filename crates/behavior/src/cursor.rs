@@ -126,6 +126,8 @@ pub enum RingTone {
     Dark,
     /// A white core with a faint dark halo: for a dark backdrop.
     Light,
+    /// A black core with an opaque white halo: for any backdrop, in every theme.
+    BlackOnWhite,
 }
 
 /// How thick a brush tip's ring is drawn, in hairlines (the theme's thin stroke) across: 1, 2, 2.5 and 3. The ring
@@ -221,7 +223,7 @@ pub enum PaintedCursor {
         /// The strokes.
         strokes: Vec<Vec<Pos2>>,
     },
-    /// An open hand, closed into a fist while the primary or middle button is down.
+    /// An open hand, also while the primary button drags the view; closed into a fist while the middle button is down.
     Hand,
     /// The Rotate View hand with a curved arrow above it, open both at rest and during a drag.
     RotateView,
@@ -244,7 +246,8 @@ pub enum PaintedCursor {
         /// Zooming out.
         out: bool,
     },
-    /// A tool's icon.
+    /// A tool's icon in the pointer's mark color over its halo. In an icon drawn in white and a dark or strong
+    /// color, the white parts (a page behind its lines) take the halo's color.
     #[non_exhaustive]
     Tool {
         /// The icon.
@@ -297,6 +300,8 @@ pub enum PaintedCursor {
         hollow: bool,
         /// The art turns about its hotspot to point along this direction; `None` is the base art.
         toward: Option<Vec2>,
+        /// A mark at the base art's lower right, in the arrow's colours and never over it.
+        badge: Option<CursorBadge>,
     },
     /// A hollow arrow with the anchor square beside it.
     #[non_exhaustive]
@@ -306,6 +311,13 @@ pub enum PaintedCursor {
     },
     /// A black arrow with a white outline and its tip on the hotspot, independent of the theme.
     BlackArrow,
+    /// The [`BlackArrow`](PaintedCursor::BlackArrow) with a mark at its lower right, black on white as well and never
+    /// over the arrow: one drawn pointer, where [`Badged`](PaintedCursor::Badged) leaves the arrow to the system.
+    #[non_exhaustive]
+    BadgedArrow {
+        /// The mark.
+        badge: CursorBadge,
+    },
     /// An I-beam across a path with a filled triangle toward each grabbable side.
     #[non_exhaustive]
     PathText {
@@ -315,7 +327,7 @@ pub enum PaintedCursor {
         end: bool,
     },
     /// A pointer with the tool's icon below and right of it: a crosshair (Perspective Crop), or an arrow with its tip
-    /// on the hotspot (Paint Bucket, Ruler, the lassos).
+    /// on the hotspot (Paint Bucket, Ruler, the lassos). The icon is drawn as [`PaintedCursor::Tool`] draws one.
     #[non_exhaustive]
     PointerTool {
         /// The pointer the icon rides beside.
@@ -324,6 +336,23 @@ pub enum PaintedCursor {
         icon: IconId,
         /// A mark at the icon's lower right.
         badge: Option<CursorBadge>,
+    },
+    /// An app's own pointer, drawn as its icon is drawn: the dark parts in the mark color and the white parts in the
+    /// halo's color, with no halo added round it. The white lies under the whole drawing, so draw a dark part on a white
+    /// one; an icon with a single ink takes the mark color. The icon brings its own outline and never flips with the reading
+    /// direction. With a `pointer`, the icon is only the marks beside that pointer, which goes on top.
+    /// A missing icon, an invalid side or a hotspot outside the box leaves the supplied pointer by itself, or shows a solid
+    /// arrow if no pointer was supplied.
+    #[non_exhaustive]
+    Drawn {
+        /// The icon.
+        icon: IconId,
+        /// The side of the icon's square box, in points. A valid side is at least 8 and at most 256.
+        side: f32,
+        /// The point of the box that sits on the pointer, in points from its top left. It lies in the box or on its edge.
+        hotspot: Vec2,
+        /// The pointer the icon's marks belong to, its own point on the hotspot.
+        pointer: Option<PointerGlyph>,
     },
     /// No cursor at all.
     Hidden,
@@ -439,7 +468,12 @@ impl PaintedCursor {
 
     /// An arrow with its tip on the hotspot, hollow when `hollow`.
     pub const fn arrow(hollow: bool) -> Self {
-        PaintedCursor::Arrow { hollow, toward: None }
+        PaintedCursor::Arrow { hollow, toward: None, badge: None }
+    }
+
+    /// A hollow arrow with its tip on the hotspot and a mark at its lower right.
+    pub const fn hollow_arrow_badged(badge: CursorBadge) -> Self {
+        PaintedCursor::Arrow { hollow: true, toward: None, badge: Some(badge) }
     }
 
     /// A hollow arrow with a filled square for a selected anchor, or an outlined square otherwise.
@@ -449,7 +483,7 @@ impl PaintedCursor {
 
     /// A solid arrow turned about its hotspot to point along `dir`.
     pub const fn arrow_toward(dir: Vec2) -> Self {
-        PaintedCursor::Arrow { hollow: false, toward: Some(dir) }
+        PaintedCursor::Arrow { hollow: false, toward: Some(dir), badge: None }
     }
 
     /// An I-beam across the path with a triangle toward each grabbable side.
@@ -467,13 +501,28 @@ impl PaintedCursor {
         PaintedCursor::PointerTool { pointer, icon, badge }
     }
 
+    /// The pointer `icon` draws whole in a box of `side` points, with the box's point `hotspot` on the pointer.
+    pub const fn drawn(icon: IconId, side: f32, hotspot: Vec2) -> Self {
+        PaintedCursor::Drawn { icon, side, hotspot, pointer: None }
+    }
+
+    /// `pointer` with the marks `icon` draws round it in a box of `side` points, whose point `hotspot` is the pointer's.
+    pub const fn drawn_beside(pointer: PointerGlyph, icon: IconId, side: f32, hotspot: Vec2) -> Self {
+        PaintedCursor::Drawn { icon, side, hotspot, pointer: Some(pointer) }
+    }
+
     /// A system cursor with a mark.
     pub const fn badged(base: CursorIcon, badge: CursorBadge) -> Self {
         PaintedCursor::Badged { base, badge }
     }
+
+    /// The black arrow with a mark at its lower right.
+    pub const fn badged_arrow(badge: CursorBadge) -> Self {
+        PaintedCursor::BadgedArrow { badge }
+    }
 }
 
-/// The pointer of a [`PaintedCursor::PointerTool`].
+/// The pointer of a [`PaintedCursor::PointerTool`] or a [`PaintedCursor::Drawn`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum PointerGlyph {
@@ -481,6 +530,8 @@ pub enum PointerGlyph {
     Crosshair,
     /// The solid arrow with its tip on the hotspot.
     Arrow,
+    /// The hollow arrow with its tip on the hotspot.
+    HollowArrow,
 }
 
 /// What a cursor request names.

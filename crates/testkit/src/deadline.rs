@@ -186,14 +186,25 @@ pub fn with_deadline<'a, T: Send + 'static>(limit: impl Into<DeadlineLimit<'a>>,
 #[allow(clippy::panic)]
 #[track_caller]
 pub fn wait_until<'a>(limit: impl Into<DeadlineLimit<'a>>, what: &str, signal: &Signal, mut cond: impl FnMut() -> bool) {
-    let limit = limit.into();
-    let resolved = match resolve(&limit, read_variable, Instant::now()) {
-        Ok(resolved) => resolved,
-        Err(error) => panic!("waiting for {what}: {error}"),
-    };
-    if let Err(message) = wait_for_signal(&resolved, what, signal, &mut cond, Instant::now, wait_for_raise) {
+    if let Err(message) = wait_until_with(limit, what, signal, &mut cond, read_variable, Instant::now, wait_for_raise) {
         panic!("{message}");
     }
+}
+
+/// [`wait_until`] with the variable lookup, the clock and the wait for a raise passed in. The limit
+/// counts from the first reading of the clock, before the variable is read.
+fn wait_until_with<'a>(
+    limit: impl Into<DeadlineLimit<'a>>,
+    what: &str,
+    signal: &Signal,
+    cond: &mut dyn FnMut() -> bool,
+    lookup: impl FnOnce(&str) -> Option<OsString>,
+    now: impl Fn() -> Instant,
+    wait: impl for<'g> Fn(&Condvar, MutexGuard<'g, u64>, u64, Duration) -> (MutexGuard<'g, u64>, bool),
+) -> Result<(), String> {
+    let start = now();
+    let resolved = resolve(&limit.into(), lookup, start).map_err(|error| format!("waiting for {what}: {error}"))?;
+    wait_for_signal(&resolved, start, what, signal, cond, now, wait)
 }
 
 /// A limit after reading its variable.
@@ -358,16 +369,16 @@ fn wait_for_raise<'g>(changed: &Condvar, raised: MutexGuard<'g, u64>, seen: u64,
 
 /// The loop of [`wait_until`], with the clock and the wait for a raise passed in. The raise count is
 /// read before each call of `cond`, so a raise during the call ends the next wait at once. The limit
-/// counts from the start of the loop, and each wait lasts at most the time left.
+/// counts from `start`, and each wait lasts at most the time left.
 fn wait_for_signal(
     resolved: &Resolved<'_>,
+    start: Instant,
     what: &str,
     signal: &Signal,
     cond: &mut dyn FnMut() -> bool,
     now: impl Fn() -> Instant,
     wait: impl for<'g> Fn(&Condvar, MutexGuard<'g, u64>, u64, Duration) -> (MutexGuard<'g, u64>, bool),
 ) -> Result<(), String> {
-    let start = now();
     let mut seen = *signal.lock();
     loop {
         if cond() {
@@ -671,10 +682,20 @@ mod tests {
             }
             calls == 2
         };
-        let result = wait_for_signal(&fake_resolved(Duration::from_secs(600)), "a raise", &signal, &mut cond, Instant::now, |_, raised, seen, _| {
-            assert_ne!(*raised, seen, "the raise made during the condition was lost");
-            (raised, false)
-        });
+        let start = Instant::now();
+        let resolved = fake_resolved(Duration::from_secs(600));
+        let result = wait_for_signal(
+            &resolved,
+            start,
+            "a raise",
+            &signal,
+            &mut cond,
+            || start,
+            |_, raised, seen, _| {
+                assert_ne!(*raised, seen, "the raise made during the condition was lost");
+                (raised, false)
+            },
+        );
         assert_eq!(result, Ok(()));
         assert_eq!(calls, 2);
     }
@@ -686,12 +707,42 @@ mod tests {
             calls += 1;
             false
         };
+        // The clock stands still, so only the wait can report that the limit passed.
+        let start = Instant::now();
         let resolved = fake_resolved(Duration::from_millis(50));
-        let text = wait_for_signal(&resolved, "the export to finish", &Signal::new(), &mut cond, Instant::now, |_, raised, _, _| (raised, true))
+        let text = wait_for_signal(&resolved, start, "the export to finish", &Signal::new(), &mut cond, || start, |_, raised, _, _| (raised, true))
             .unwrap_err();
         assert!(text.starts_with("timed out waiting for the export to finish within 50ms"), "{text}");
         assert!(text.ends_with("the signal was not raised after the last check"), "{text}");
         assert_eq!(calls, 1);
+    }
+
+    /// Reading the variable takes 40 s of a 60 s limit here, which leaves 20 s for the wait.
+    #[test]
+    fn time_spent_before_the_first_check_counts_toward_the_limit() {
+        let start = Instant::now();
+        let time = std::cell::Cell::new(start);
+        let lookup = |_: &str| {
+            time.set(start + Duration::from_secs(40));
+            None
+        };
+        let waited = std::cell::Cell::new(None);
+        let limit = DeadlineLimit::new(Duration::from_secs(60)).with_variable(UNSET);
+        let result = wait_until_with(
+            limit,
+            "a slow start",
+            &Signal::new(),
+            &mut || false,
+            lookup,
+            || time.get(),
+            |_, raised, _, left| {
+                waited.set(Some(left));
+                (raised, true)
+            },
+        );
+        assert_eq!(waited.get(), Some(Duration::from_secs(20)));
+        let text = result.unwrap_err();
+        assert!(text.starts_with("timed out waiting for a slow start within 60s"), "{text}");
     }
 
     #[test]
@@ -710,7 +761,7 @@ mod tests {
             false
         };
         let resolved = fake_resolved(Duration::from_secs(60));
-        let text = wait_for_signal(&resolved, "a progress tick", &Signal::new(), &mut cond, now, |_, mut raised, _, _| {
+        let text = wait_for_signal(&resolved, now(), "a progress tick", &Signal::new(), &mut cond, now, |_, mut raised, _, _| {
             *raised = raised.wrapping_add(1);
             (raised, false)
         })

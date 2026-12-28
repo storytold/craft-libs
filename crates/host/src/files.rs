@@ -522,14 +522,24 @@ struct ScriptState {
 }
 
 impl ScriptState {
-    /// Files `picked` as ticket `id`'s answer; a save's bytes go to the path it chose, which counts as a write.
-    fn settle(&mut self, id: PickId, request: PickRequest, picked: Picked) {
-        if let Some(bytes) = self.saves.remove(&id)
-            && let Picked::Saved { path, .. } = &picked
-        {
-            self.files.insert(path.clone(), bytes);
-            self.written.push(path.clone());
+    /// Keeps `bytes` at `path` and lists the write, unless `path` refuses writes.
+    fn store(&mut self, path: &Path, bytes: impl Into<Vec<u8>>) -> Result<(), FileError> {
+        if self.refused.contains(path) {
+            return Err(FileError::PermissionDenied(path.to_owned()));
         }
+        self.files.insert(path.to_owned(), bytes.into());
+        self.written.push(path.to_owned());
+        Ok(())
+    }
+
+    /// Files `picked` as ticket `id`'s answer; a save's bytes go to the path it chose, which counts as a write. A save
+    /// to a path that refuses writes answers `Failed`.
+    fn settle(&mut self, id: PickId, request: PickRequest, picked: Picked) {
+        let stored = match (self.saves.remove(&id), &picked) {
+            (Some(bytes), Picked::Saved { path, .. }) => self.store(path, bytes),
+            _ => Ok(()),
+        };
+        let picked = stored.map_or_else(|e| Picked::Failed(e.to_string()), |()| picked);
         let picked = match picked {
             Picked::Saved { path, .. } if request.kind != PickKind::Save => Picked::Paths(vec![path]),
             picked => picked,
@@ -594,8 +604,9 @@ impl ScriptedFiles {
         self
     }
 
-    /// Refuses every write to `path`: [`Files::write`] returns [`FileError::PermissionDenied`] for it and keeps the
-    /// bytes it had. Other paths write as before.
+    /// Refuses every write to `path`: [`Files::write`] returns [`FileError::PermissionDenied`] for it, a
+    /// [`save`](Files::save) that chooses it answers [`Picked::Failed`] with that error's message, and the path keeps
+    /// the bytes it had. Other paths write as before.
     #[must_use]
     pub fn failing_writes(self, path: impl Into<PathBuf>) -> Self {
         self.state().refused.insert(path.into());
@@ -723,13 +734,7 @@ impl Files for ScriptedFiles {
 
     // Kept in memory whatever the intent; no page takes the bytes.
     fn write(&self, path: &Path, bytes: &[u8], _intent: WriteIntent) -> Result<bool, FileError> {
-        let mut state = self.state();
-        if state.refused.contains(path) {
-            return Err(FileError::PermissionDenied(path.to_owned()));
-        }
-        state.files.insert(path.to_owned(), bytes.to_vec());
-        state.written.push(path.to_owned());
-        Ok(false)
+        self.state().store(path, bytes).map(|()| false)
     }
 
     fn exists(&self, path: &Path) -> bool {

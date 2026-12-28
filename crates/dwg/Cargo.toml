@@ -16,3 +16,6 @@ workspace = true
 acadrust = { workspace = true }
 craft-dxf = { workspace = true }
 log = { workspace = true }
+
+[dependencies]
+craft-memory = { workspace = true }

@@ -146,6 +146,13 @@ impl<K: NumberName> NumberValue for NamedOr<K> {
 pub struct NumberOutput<V: NumberValue = Option<f64>> {
     /// The edit response of the value.
     pub edit: EditResponse<V>,
+    /// An arrow or Page key, a step button or an assistive step ran this pass, so a one-step value in `edit` is a step
+    /// from the value and not text entered again. False for the wheel, a scrub, typed text and a value set whole, also
+    /// one set after a step of the same pass.
+    pub stepped: bool,
+    /// The popup slider made this pass's edit. False for typed text, a step, the wheel, a preset and a scrub, also a
+    /// scrub by the slider's chevron, and when Escape puts back the value from before a finished slider step.
+    pub slid: bool,
     /// The presets row the user picked this pass.
     pub preset: Option<NumberPick>,
     /// The hovered preset's preview, when enabled. A number uses the value a pick would store after rounding,
