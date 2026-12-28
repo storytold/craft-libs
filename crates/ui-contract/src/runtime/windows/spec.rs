@@ -91,7 +91,7 @@ impl WindowLevel {
     /// it stays above its owner, and behind the windows of another app the user activates. Raising a modal's window does
     /// not put that window above a palette it owns, directly or through other owned windows, so a modal layer over such
     /// a palette shows in a window above it (`lift_layer`), or the palette hides (`show_viewport`).
-    pub(super) fn standing(self, modal_lowers: bool, app: AppState, os: Os, at_owner_level: bool) -> Standing {
+    pub(super) fn standing(self, viewport: ViewportId, modal_lowers: bool, app: AppState, os: Os, at_owner_level: bool) -> Standing {
         let palette = self == WindowLevel::Palette;
         let lowered = palette && modal_lowers;
         let level = match self {

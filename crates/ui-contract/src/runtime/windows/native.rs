@@ -266,7 +266,7 @@ fn standing(ctx: &Context, viewport: ViewportId, level: WindowLevel) -> Standing
     let os = os_of(ctx);
     let app = shared(ctx, |shared| shared.app);
     let at_owner_level = PerViewport::<Record>::with(ctx, viewport, |record| record.stands_at_owner_level(os, app.away));
-    level.standing(app.modal_lowers(ctx, viewport), app, os, at_owner_level)
+    level.standing(viewport, app.modal_lowers(ctx, viewport), app, os, at_owner_level)
 }
 
 /// Applies `opacity` to the OS window. A faded window is told again in every pass, because the window system's own
