@@ -174,6 +174,7 @@ fn decode_within(
         let color_depth = || component_depth(source, channel_boxes.first_color(written)?);
         dictionary_bpc.or_else(color_depth).unwrap_or_else(|| image.original_bit_depth())
     };
+    let bpc = if params.is_indexed { bpc.min(MAX_INDEX_DEPTH) } else { bpc };
     let mut cs = match image.color_space() {
         ColorSpace::Gray => ImageColorSpace::Gray,
         ColorSpace::RGB => ImageColorSpace::Rgb,
@@ -573,12 +574,17 @@ fn opacity_of_deep_indices(codestream: &[u8], component: usize, levels: &[u8], p
     map_deep_samples(codestream, component, |index| [levels.get(usize::from(index)).copied().unwrap_or(last)], pixels)
 }
 
+/// Craft patch: the most bits given for a palette index. The interpreter reads samples of at most 16
+/// bits, and an index that [`map_deep_samples`] can read has no more.
+const MAX_INDEX_DEPTH: u8 = 16;
+
 /// Craft patch: the samples of component `component` of raw codestream or JP2 file `data`, a `size`
-/// image of palette indices of more than 8 bits, packed at their own depth in rows of whole bytes (ISO
-/// 32000-2 8.9.5.2). `None` when they can't be decoded ([`map_deep_samples`]) or would take more than
-/// `limit` bytes; the caller then has the indices rounded to 8 bits.
+/// image of palette indices of more than 8 bits, packed at their own depth, or at [`MAX_INDEX_DEPTH`]
+/// when it is more, in rows of whole bytes (ISO 32000-2 8.9.5.2). `None` when they can't be decoded
+/// ([`map_deep_samples`]) or would take more than `limit` bytes; the caller then has the indices
+/// rounded to 8 bits.
 fn indices_at_full_depth(data: &[u8], component: usize, size: (u32, u32), limit: usize) -> Option<Vec<u8>> {
-    let depth = component_depth(data, component)?;
+    let depth = component_depth(data, component)?.min(MAX_INDEX_DEPTH);
     let (width, height) = (size.0 as usize, size.1 as usize);
     let pixels = width.checked_mul(height)?;
     if pixels.checked_mul(2)? > limit {
@@ -2264,6 +2270,24 @@ mod tests {
         let params = ImageDecodeParams { num_components: Some(1), bpc: Some(8), ..ImageDecodeParams::default() };
         let result = decode(&file, &params, usize::MAX, 1 << 28).unwrap();
         assert_eq!((result.image_data.unwrap().bits_per_component, &result.data[..]), (8, &[132; 16][..]));
+    }
+
+    /// The interpreter reads samples of at most 16 bits, so indices of 17 bits are given in 16, whether
+    /// they are read at their own depth or rounded. Only the depth in the SIZ marker segment changes in
+    /// the data, which adds 32768 to each sample (ISO 15444-1 G.1.2).
+    #[test]
+    fn indices_deeper_than_16_bits_are_given_in_16() {
+        let deeper = |file: &[u8]| {
+            let mut file = file.to_vec();
+            assert_eq!(file[42], 15);
+            file[42] = 16;
+            file
+        };
+        let rounded = alloc::vec![64, 64, 191, 191, 64, 64, 64, 64];
+        for bpc in [None, Some(8), Some(16)] {
+            assert_eq!(indexed(&deeper(SIXTEEN_BIT_INDICES), bpc), (16, 2, alloc::vec![128, 100, 128, 101, 128, 7, 128, 250]), "{bpc:?}");
+            assert_eq!(indexed(&deeper(INDEX_PAST_THE_PALETTE), bpc), (16, 2, rounded.clone()), "{bpc:?}");
+        }
     }
 
     /// An index that no palette can have a row for leaves all of them rounded to 8 bits, as does an

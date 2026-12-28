@@ -122,8 +122,10 @@ opacity instead of the composited page. Changes that are not in #7292:
   the decoder's 8-bit samples, so neighboring indices became one. When the second decode fails, as for
   an index of 65535, they stay rounded and the log has a warning. `/BitsPerComponent` does not scale
   indices of any depth, as JPXDecode ignores it (ISO 32000-2 §7.4.9), and an Indexed image is not
-  decoded at a reduced resolution, which averages indices. Tests:
+  decoded at a reduced resolution, which averages indices. Indices of more than 16 bits are given in
+  16, the most that the interpreter reads. Tests:
   `filter::jpx::tests::indices_deeper_than_8_bits_keep_their_values`,
+  `filter::jpx::tests::indices_deeper_than_16_bits_are_given_in_16`,
   `filter::jpx::tests::a_dictionary_depth_does_not_scale_indices`,
   `filter::jpx::tests::deep_indices_that_cannot_be_read_stay_rounded` and
   `jpx_opacity_tests::palette_indices_deeper_than_8_bits_choose_their_own_color`.

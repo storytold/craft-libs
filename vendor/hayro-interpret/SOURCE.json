@@ -386,7 +386,7 @@
       "path": "src/jpx_opacity_tests.rs",
       "source_sha256": null,
       "source_git_blob": null,
-      "sha256": "097081474dd884af0ad67130cfbb25fe911960db3d69dd785f7988ed817a5f26"
+      "sha256": "d3932efab101cbf41c68a697d313aff907faaf48f07c84c5640cccc470e84569"
     },
     {
       "path": "src/lib.rs",
