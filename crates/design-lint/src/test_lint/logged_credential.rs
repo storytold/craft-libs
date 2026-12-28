@@ -293,17 +293,15 @@ impl Walk {
         let slot = self.locals[scope].entry(name).or_default();
         if self.branching {
             match (&mut *slot, value) {
-                (Some(Local::Fields(_)), _) => return,
                 (Some(Local::Text(before)), Some(Local::Text(after))) => {
                     for text in after {
                         if !before.contains(&text) {
                             before.push(text);
                         }
                     }
-                    return;
                 }
                 (Some(Local::Text(before)), None) if !before.contains(&None) => before.push(None),
-                (Some(Local::Text(_)), None) => {}
+                (Some(Local::Fields(_)), _) | (Some(Local::Text(_)), None) => {}
                 (None, Some(Local::Text(mut after))) => {
                     after.push(None);
                     *slot = Some(Local::Text(after));
