@@ -74,6 +74,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
   configured press policy.
 - A keyed mixed `Slider` has no `<key>.thumb` node. A script uses `<key>.track` until the `<key>.thumb` node appears.
 - `Slider` does not declare its `Slider::THUMB` part while the value is mixed. Read it with `Pointer::part_if_declared`.
+- The popup slider of a `NumberField` with no number (mixed, blank or a name) has no thumb. It showed one in the middle
+  of the range. The first arrow or wheel step still counts from the middle.
+- With `popup_slider_escape_undoes_step`, Escape after the first step from a mixed value keeps that step. It wrote the
+  middle of the range before. Escape during a drag still puts the mixed value back.
 
 ### craft-cutout: transparent pixels, and the traced shapes at another size
 
