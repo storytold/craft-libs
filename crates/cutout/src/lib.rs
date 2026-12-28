@@ -235,7 +235,7 @@ fn trace_pixels(c: &[[f32; 3]], covered: Option<&[bool]>, r: Rect, s: &Settings)
     });
     let (comp, n) = components(&labels, covered, w, h);
     let (reg, colours) = merge_regions(&comp, n, (c, covered), w, h, s);
-    let (chains, sides) = follow_edges(&reg, &colours, c, w, h);
+    let (chains, sides) = follow_edges(&reg, &colours, (c, covered), w, h);
     let chains: Vec<Vec<Pt>> = par::map(chains.len(), |i| fit(&chains[i].0, chains[i].1, s));
     let chain_boxes: Vec<[f32; 4]> = chains.iter().map(|ch| bounds(ch)).collect();
     let mut regions: Vec<Region> = colours.into_iter().map(|colour| Region { colour, bbox: NOWHERE, edges: Vec::new() }).collect();
@@ -268,10 +268,6 @@ impl Traced {
         // The box around all outlines, or the origin where there are none.
         let all = self.chain_boxes.iter().copied().reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]);
         let [x0, y0, x1, y1] = all.unwrap_or([0.0; 4]).map(f64::from);
-        // Whole pixels: rounding to an `f32` can store the widest picture a part of a pixel wider.
-        if ((x1 - x0).max(y1 - y0) * scale).floor() > WIDEST {
-            return None;
-        }
         let place = |v: f64, axis: usize| v * scale + from[axis];
         let low = [place(x0, 0), place(y0, 1)];
         if ![low[0], low[1], place(x1, 0), place(y1, 1)].iter().all(|v| range.contains(v)) {
@@ -280,7 +276,14 @@ impl Traced {
         // Outlines stay relative to the whole pixel at the start of their box, so they keep their
         // precision far out, and however often they are scaled.
         let origin = low.map(f64::floor);
-        let point = |p: &Pt| [0, 1].map(|axis| (place(f64::from(p[axis]), axis) - origin[axis]) as f32);
+        let stored = |v: f64, axis: usize| (place(v, axis) - origin[axis]) as f32;
+        // The size as it is stored, in whole pixels: rounding to an `f32` can make the widest picture a
+        // part of a pixel wider, and one just below the next whole pixel that pixel wider.
+        let span = |lo: f64, hi: f64, axis: usize| f64::from(stored(hi, axis)) - f64::from(stored(lo, axis));
+        if span(x0, x1, 0).max(span(y0, y1, 1)).floor() > WIDEST {
+            return None;
+        }
+        let point = |p: &Pt| [0, 1].map(|axis| stored(f64::from(p[axis]), axis));
         let chains: Vec<Vec<Pt>> = self.chains.iter().map(|chain| chain.iter().map(point).collect()).collect();
         let chain_boxes: Vec<[f32; 4]> = chains.iter().map(|chain| bounds(chain)).collect();
         let regions =
@@ -525,6 +528,26 @@ mod tests {
         assert!(trace_covered(&c, &covered[1..], r, &settings(4, 0.0, 2.0)).regions.is_empty());
     }
 
+    /// Dark and light side by side, with the lower part of the dark side transparent: the shapes meet
+    /// between two transparent pixels and between a transparent and a covered one.
+    #[test]
+    fn the_colour_of_transparent_pixels_moves_no_outline() {
+        let (w, h) = (24usize, 24usize);
+        let r = Rect::new(0, 0, w as i32, h as i32);
+        let covered: Vec<bool> = (0..w * h).map(|i| i % w >= 12 || i / w < 8).collect();
+        let outlines = |hidden: f32| {
+            let shade = |i: usize| if i % w < 12 { 0.1 } else { 0.9 };
+            let c: Vec<Px> = (0..w * h).map(|i| [if covered[i] { shade(i) } else { hidden }; 3]).collect();
+            let t = trace_covered(&c, &covered, r, &settings(4, 0.0, 3.0));
+            assert_eq!(t.regions.len(), 2);
+            t.chains
+        };
+        let dark = outlines(0.1);
+        for hidden in [0.0, 0.3, 0.9] {
+            assert_eq!(outlines(hidden), dark, "{hidden}");
+        }
+    }
+
     #[test]
     fn transparent_pixels_do_not_join_the_arms_of_a_u() {
         let (w, h) = (32, 32);
@@ -589,6 +612,20 @@ mod tests {
             let widest = t.scaled(WIDEST / 2.0, [offset; 2]).unwrap();
             assert!(widest.scaled(1.0, [0.0; 2]).is_some(), "{offset}");
             assert!(t.scaled(WIDEST / 2.0 + 1.0, [offset; 2]).is_none(), "{offset}");
+        }
+    }
+
+    /// Half a pixel over the widest is stored as it is. A fiftieth of a pixel below the next whole one is
+    /// stored as that one, which is too wide.
+    #[test]
+    fn a_picture_that_is_stored_too_wide_is_refused() {
+        let half = WIDEST / 2.0;
+        // As wide as high, then only wide, then only high.
+        for (w, h) in [(2, 2), (2, 1), (1, 2)] {
+            let t = trace(&vec![[0.5; 3]; w * h], Rect::new(0, 0, w as i32, h as i32), &Settings::default());
+            let fits = t.scaled(half + 0.25, [0.0; 2]).unwrap();
+            assert!(fits.scaled(1.0, [0.0; 2]).is_some(), "{w}x{h}");
+            assert!(t.scaled(half + 0.49, [0.0; 2]).is_none(), "{w}x{h}");
         }
     }
 
