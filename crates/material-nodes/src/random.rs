@@ -30,6 +30,10 @@ impl FunctionRandom {
         self.state = self.state.wrapping_mul(self.multiplier).wrapping_add(self.increment) & 0x00ff_ffff;
         if self.uniform { self.state as f32 / 16_777_216.0 } else { (self.state >> 1) as f32 / 8_388_608.0 }
     }
+
+    pub(crate) fn parameters(self) -> [u32; 3] {
+        [self.multiplier, self.increment, u32::from(self.uniform)]
+    }
 }
 
 impl Default for FunctionRandom {

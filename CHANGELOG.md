@@ -250,6 +250,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - New crate that compiles and evaluates the function graphs of a `craft-material-document` material on the CPU, and
   samples and resizes the images they read. Moved from MaterialCraft with its tests.
+- `function::compile_gpu_function`, `gpu_parameter` and `compile_pixel_shader` turn a function graph into WGSL that
+  gives the CPU result, and return `None` for a graph that needs the CPU. The README lists the declarations that the
+  caller supplies with the shader. The crate now depends on `craft-material-graph`.
 
 ### craft-pathops: filled areas past the edge limit are given up sooner
 

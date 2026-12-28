@@ -1,6 +1,6 @@
 [package]
 name = "craft-material-nodes"
-description = "Function graphs and texture sampling of procedural materials, evaluated on the CPU"
+description = "Function graphs and texture sampling of procedural materials, evaluated on the CPU or compiled to WGSL"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,9 +12,20 @@ workspace = true
 
 [dependencies]
 craft-material-document = { workspace = true }
+# Emits the WGSL of gray pixel functions.
+craft-material-graph = { workspace = true }
 craft-texture = { workspace = true, features = ["parallel"] }
 # Half-float storage of sampled images (MIT OR Apache-2.0).
 half = "2"
 rayon = { workspace = true }
 # Grows the stack for nested function calls (MIT OR Apache-2.0).
 stacker = "0.1.25"
+
+[dev-dependencies]
+# Parses and validates the generated WGSL (MIT OR Apache-2.0).
+naga = { version = "30.0.1", features = ["wgsl-in"] }
+
+# The comparison of the shaders with the CPU (src/function/gpu_device.test.rs) opens a native adapter.
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+pollster = { workspace = true }
+wgpu = { workspace = true, features = ["dx12", "metal", "vulkan"] }

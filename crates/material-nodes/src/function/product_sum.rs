@@ -27,6 +27,18 @@ pub(super) struct ProductSum {
 }
 
 impl ProductSum {
+    /// Direct operands for a fused multiply-add in a pixel shader.
+    /// Retained call state and partial vector rounding need the full evaluator.
+    pub(super) fn shader_factors(&self, subtract: bool) -> Option<[(usize, bool); 3]> {
+        if self.retained.is_some() || self.rounded_components != 0 || !matches!(self.operation, "mul" | "mulscalar") {
+            return None;
+        }
+
+        let &[x, y, z] = self.inputs.as_slice() else { return None };
+        let [a, b, c] = if self.product_on_right { [y, z, x] } else { [x, y, z] };
+        Some([(a, self.negated ^ (subtract && self.product_on_right)), (b, false), (c, subtract && !self.product_on_right)])
+    }
+
     /// Evaluate the original call and vector arguments before reading the factors they used.
     pub(super) fn returned(inputs: &[usize], terms: super::returned_product::Sum) -> Self {
         Self {

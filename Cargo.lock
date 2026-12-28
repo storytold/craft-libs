@@ -3855,10 +3855,14 @@ name = "craft-material-nodes"
 version = "0.1.0"
 dependencies = [
  "craft-material-document",
+ "craft-material-graph",
  "craft-texture",
  "half",
+ "naga",
+ "pollster 0.4.0",
  "rayon",
  "stacker",
+ "wgpu",
 ]
 
 [[package]]

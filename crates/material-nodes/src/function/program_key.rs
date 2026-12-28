@@ -96,6 +96,72 @@ impl ProgramKey {
         }
     }
 
+    /// Key the straight-line lowering passes by the instructions they consume.
+    /// Constant values are rebound each cook. Swizzles and sampler settings affect code.
+    pub(super) fn shader(
+        program: &super::Program,
+        pixel: bool,
+        resident: &BTreeMap<&str, (craft_material_document::ValueType, f32)>,
+    ) -> Option<Self> {
+        let mut slots = BTreeMap::new();
+        let mut key = Self::default();
+        key.length(program.output)?;
+        key.length(program.instructions.len())?;
+        for op in &program.instructions {
+            if op.call.is_some()
+                || !op.control_registers.is_empty()
+                || pixel && (op.pixel_product_sum.is_some() || op.pixel_interval.is_some() || op.reciprocal_factor.is_some())
+            {
+                return None;
+            }
+
+            // Uniform values are read from the current program on every bind. Device values
+            // need the same alias layout, but the names of their input pins can change
+            let id = op.definition.id;
+            if op.inputs.is_empty() && (id.starts_with("get_") || id.starts_with("const_")) {
+                let name = match &op.value {
+                    Some(Value::Text(name)) if id.starts_with("get_") => name.as_str(),
+                    _ => "",
+                };
+                if let Some(&(kind, _)) = resident.get(name).filter(|_| id.starts_with("get_")) {
+                    if kind as u32 != op.type_code {
+                        return None;
+                    }
+
+                    let next = slots.len();
+                    key.index(1)?;
+                    key.index(op.type_code)?;
+                    key.length(*slots.entry(name).or_insert(next))?;
+                    continue;
+                }
+                if !(pixel && id == "get_float2" && name == "$pos") {
+                    key.index(0)?;
+                    key.index(op.type_code)?;
+                    continue;
+                }
+            }
+
+            key.index(2)?;
+            key.text(id)?;
+            key.index(op.type_code)?;
+            key.index(u32::from(op.literal))?;
+            if pixel && id == "div" {
+                key.index(u32::from(op.literal_divisor))?;
+            }
+            key.length(op.inputs.len())?;
+            for &input in &op.inputs {
+                key.length(input)?;
+            }
+            if !op.definition.id.starts_with("const_") {
+                key.index(u32::from(op.value.is_some()))?;
+                if let Some(value) = &op.value {
+                    key.value(value)?;
+                }
+            }
+        }
+        Some(key)
+    }
+
     pub(super) fn function(graph: &FunctionGraph, literal_inputs: &[String], pixel: Option<&EvaluationContext<'_>>) -> Option<Self> {
         let mut key = Self::default();
 

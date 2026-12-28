@@ -21,7 +21,47 @@ resizes the images they read.
   `sample_uniform` reads one filtered value from it. `output_precision::apply` rounds an image to an
   8-bit, 16-bit or half-float format.
 
-This crate has no image nodes or pattern nodes, and it does not generate shaders.
+This crate has no image nodes or pattern nodes, and it does not run shaders.
+
+## Shaders
+
+Three functions turn a function graph into WGSL. Each returns `None` when an operation, a value or an image
+format has no shader that matches the CPU. Evaluate such a graph with `Program` instead. In a value processor
+or a node parameter, a product of `lerp` or `dot` below the smallest normal `f32` is 0 in the shader, and
+`Program` keeps it.
+
+- `function::compile_gpu_function` compiles the function of a pixel processor or a value processor.
+- `function::gpu_parameter` does the same for a `Program` that computes a node's parameter.
+- `function::compile_pixel_shader` compiles a gray pixel function that only compares and selects. Its
+  source declares `evaluate_pixel` and needs only `parameters` from the caller.
+
+A `GpuFunction` declares `evaluate_function`. The caller puts these declarations before its source and adds
+an entry point:
+
+- `@group(0) @binding(0) var<storage, read> parameters: array<vec4f>`: one row for the caller, then
+  `GpuFunction::uniforms`.
+- `unorm16: array<f32>`, for a function that reads an image: 65,536 entries, `n / 65535.0` at `n`.
+- The buffers of `GpuFunction::bindings`, which start at binding 3. The source declares them itself.
+- For the pixels of an image, `function_divide` and `function_sqrt`, which match the CPU's division and
+  square root. A function that uses them has the rows of `gpu_reciprocal_coefficients` and
+  `gpu_square_root_coefficients` as the last 256 rows of its uniforms, as integers in the bits of the floats.
+- For a pixel function that reads an image, `pixel_axis`, `address`, `axis` and `pixel_filter`, which match
+  the CPU's texture addresses and its 8-bit filter weights.
+
+```wgsl
+fn function_divide(numerator: f32, denominator: f32) -> f32
+fn function_sqrt(value: f32) -> f32
+fn pixel_axis(value: f32, repeat: bool) -> f32
+fn address(i: i32, extent: u32, repeat: bool) -> u32
+fn axis(uv: f32, extent: u32, repeat: bool) -> vec3<u32>
+fn pixel_filter(a: vec4f, b: vec4f, c: vec4f, d: vec4f, dx: u32, dy: u32) -> vec4f
+```
+
+`pixel_axis` replaces a coordinate that is not finite. `address` wraps or clamps a texel index. `axis` returns
+the two texel indices and the weight of the second one in 256ths. `pixel_filter` blends four texels with those
+weights.
+
+## Example
 
 ```rust
 use craft_material_document::{FunctionGraph, Value, ValueType};
