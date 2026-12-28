@@ -265,6 +265,9 @@ impl AgentPanelState {
     /// Save the conversation in `folder` from now on (the document's chat), reading back the one
     /// saved there with the program and model it ran; `None` keeps it in memory only. A running
     /// turn is stopped.
+    ///
+    /// On macOS a transcript whose mode lets only its owner use it loses its access control list.
+    /// The transcript is still restored if the list can't be removed.
     pub fn set_folder(&mut self, folder: Option<PathBuf>) {
         self.leave_turn();
         self.save();
@@ -274,10 +277,11 @@ impl AgentPanelState {
         self.usage = Usage::default();
         let mut connection = None;
         if let Some(path) = self.transcript_path()
-            && let Ok(bytes) = std::fs::read(&path)
+            && let Ok((saved, bytes)) = crate::open_and_read(&path)
         {
             match serde_json::from_slice::<TranscriptFile>(&bytes) {
                 Ok(file) if file.version == 1 => {
+                    crate::drop_access_list(&path, &saved);
                     self.entries = file.entries;
                     connection = Some(file.connection);
                 }
@@ -970,13 +974,41 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         s.set_folder(Some(dir.clone()));
         s.entries.push(Entry::User("hello".into()));
-        s.connection = Connection::new(CliKind::Codex, "");
+        s.connection = Connection::new(CliKind::Codex, "saved-model");
         s.save();
         let mut t = state();
+        #[cfg(target_os = "macos")]
+        {
+            let path = dir.join("transcript.json");
+            crate::tests::share_file(&path);
+            let flag = |flag: &str| std::process::Command::new("/usr/bin/chflags").arg(flag).arg(&path).status().expect("chflags").success();
+            let mut locked = state();
+            assert!(flag("uchg"));
+            locked.set_folder(Some(dir.clone()));
+            assert!(flag("nouchg"));
+            assert_eq!(locked.entries(), s.entries());
+            assert_eq!(locked.connection(), s.connection());
+            // Dropping the panel would save the chat to a new file without a list.
+            locked.folder = None;
+            drop(locked);
+            assert!(craft_owner_only::has_access_list(&path).expect("access control list"));
+        }
         t.set_folder(Some(dir.clone()));
+        #[cfg(target_os = "macos")]
+        crate::tests::assert_private(&dir.join("transcript.json"));
         assert_eq!(t.entries(), s.entries());
-        assert_eq!(t.connection().kind, CliKind::Codex);
+        assert_eq!(t.connection(), s.connection());
         assert_ne!(t.models, state().models, "the models offered are the restored program's");
+        #[cfg(target_os = "macos")]
+        for text in ["{", r#"{"version":9,"entries":[{"User":"hello"}]}"#] {
+            let path = dir.join("transcript.json");
+            std::fs::write(&path, text).expect("write");
+            crate::tests::share_file(&path);
+            let mut rejected = state();
+            rejected.set_folder(Some(dir.clone()));
+            assert!(rejected.entries().is_empty());
+            assert!(craft_owner_only::has_access_list(&path).expect("access control list"));
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -363,7 +363,8 @@ impl<W: Clone, H: Clone> Live<W, H> {
 }
 
 /// The window accepting agents with its settings in `dir`, with the token from its token file;
-/// `None` when no app accepts agents there. `app_name` names the app in errors.
+/// `None` when no app accepts agents there. `app_name` names the app in errors. On macOS the call
+/// removes the token file's access control list, and it returns an error when that fails.
 pub fn find_window(dir: &Path, app_name: &str) -> Result<Option<Window>, String> {
     let Some(c): Option<Connection> = read_connection(dir).map_err(|e| e.to_string())? else { return Ok(None) };
     if !probe(c.port, PROBE_TIMEOUT) {
@@ -379,7 +380,8 @@ const MAX_TOKEN_FILE: u64 = 4096;
 /// The token in the token file at `path`, trimmed and otherwise as written: the app's server
 /// compares it exactly ([`crate::auth::tokens_match`]). The file must be a regular file of at most
 /// [`MAX_TOKEN_FILE`] bytes holding one token (no spaces or control characters in it), and on Unix
-/// readable by its owner only: a token others could read is refused rather than used.
+/// readable by its owner only: a token others could read is refused rather than used. On macOS the
+/// access control list of a file that holds a token is removed, and the token is refused when that fails.
 fn read_token(path: &Path) -> Result<String, String> {
     use std::io::Read;
     let shown = |e: &dyn fmt::Display| format!("{}: {e}", path.display());
@@ -400,7 +402,7 @@ fn read_token(path: &Path) -> Result<String, String> {
         }
     }
     let mut text = String::new();
-    file.take(MAX_TOKEN_FILE + 1).read_to_string(&mut text).map_err(|e| shown(&e))?;
+    (&file).take(MAX_TOKEN_FILE + 1).read_to_string(&mut text).map_err(|e| shown(&e))?;
     if text.len() as u64 > MAX_TOKEN_FILE {
         return Err(shown(&format!("larger than {MAX_TOKEN_FILE} bytes")));
     }
@@ -408,6 +410,10 @@ fn read_token(path: &Path) -> Result<String, String> {
     if token.is_empty() || token.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return Err(shown(&"not a control token"));
     }
+    // An earlier version could leave the file with the access control list of its folder.
+    #[cfg(target_os = "macos")]
+    craft_owner_only::remove_access_list_opened_at(path, &file)
+        .map_err(|e| shown(&format!("its access control list can't be removed ({e}); remove it with chmod -N")))?;
     Ok(token.to_owned())
 }
 
@@ -916,6 +922,34 @@ fn detach(c: &mut std::process::Command) {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_existing_token_file_loses_its_access_control_list_or_is_refused() {
+        use craft_owner_only::has_access_list;
+        use std::os::unix::fs::PermissionsExt;
+        let dir = craft_testkit::temp::TempDir::new("agent-token-list").unwrap();
+        craft_testkit::temp::share_new_entries(dir.path()).unwrap();
+        let [read, locked] = ["read", "locked"].map(|name| dir.path().join(name));
+        for path in [&read, &locked] {
+            std::fs::write(path, "secret-token\n").unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+            assert!(has_access_list(path).unwrap());
+        }
+        assert_eq!(read_token(&read).unwrap(), "secret-token");
+        assert!(!has_access_list(&read).unwrap());
+
+        let flag = |flag: &str| std::process::Command::new("/usr/bin/chflags").arg(flag).arg(&locked).status().unwrap().success();
+        assert!(flag("uchg"));
+        let refused = read_token(&locked);
+        assert!(flag("nouchg"));
+        assert!(refused.unwrap_err().contains("access control list can't be removed"));
+
+        // A file that holds no token is left as it is.
+        std::fs::write(&locked, "two words").unwrap();
+        assert!(read_token(&locked).unwrap_err().contains("not a control token"));
+        assert!(has_access_list(&locked).unwrap());
+    }
 
     fn plan(
         cli: &str,

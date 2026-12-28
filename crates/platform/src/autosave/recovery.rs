@@ -1,5 +1,7 @@
 //! Where recovery copies go and the folder of copies: sidecars, orphans and removal.
 
+#[cfg(not(target_arch = "wasm32"))]
+use craft_atomic::{NewFilePermissions, WriteOptions, written_but_not_flushed};
 use serde::{Deserialize, Serialize};
 #[cfg(not(target_arch = "wasm32"))]
 use std::collections::HashMap;
@@ -60,7 +62,17 @@ pub fn recovery_dir(
 /// doesn't exist and nothing can be moving (the move failed, or its lock can't be made). Two
 /// launches at once are kept apart by `recovery-migration.lock` beside `dir`, waiting at most 5 s;
 /// with a link in place of that file, nothing moves and `dir` is returned. Entries move through
-/// `.moving` and `.held` names so a half-done move is finished by the next launch.
+/// `.moving` and `.held` names so a half-done move is finished by the next launch. What moves
+/// becomes private, whatever access the older folder gave: the copies, their sidecars and, when it
+/// moves as a whole, the folder. On macOS they also lose their access control list. On a Windows
+/// volume that keeps no access lists, it stays ordinary.
+/// On the same volume a symbolic link moves as a link, and the file it leads to keeps its access.
+/// A file or folder that another program makes at a new or old name during the move stays. On a volume
+/// without hard links, [`craft_atomic::rename_new`] first makes an empty file at the name, and its
+/// documentation says what another program can lose there. An empty file at the name of a copy that a
+/// move left unfinished is taken for that one and removed, unless it changed less than a minute ago:
+/// then another program can be about to write to it. While it stays, or another file has the
+/// name, that copy stays in `legacy` for a later launch and the other copies move one by one.
 // pc: apps/photocraft/src/app_dirs.rs:133 adopt_legacy_recovery, :138 adopt_legacy_recovery_waiting (MIGRATION_LOCK :115, MIGRATION_WAIT :118)
 #[cfg(not(target_arch = "wasm32"))]
 pub fn adopt_legacy_recovery(legacy: &Path, dir: &Path) -> PathBuf {
@@ -105,9 +117,10 @@ pub struct RecoveryEntry {
 /// before the next autosave loses nothing. Keys are sanitized ([`sanitize_key`]).
 ///
 /// Every method takes `&self`, so the app keeps one store in an `Arc` and shares it with its
-/// autosave jobs. The folder is created owner-only (0o700 on Unix). [`open`](Self::open) takes an exclusive
-/// `instance-<session>-<pid>-<n>.lock`, so [`leftovers`](Self::leftovers) offers only copies whose run is
-/// gone, never those of another instance still running (PdfCraft).
+/// autosave jobs. New folders and copies are private, also a copy that replaces one that others could
+/// read, and an existing folder keeps its permissions. On a Windows volume that keeps no access lists, new folders and copies are ordinary.
+/// [`open`](Self::open) takes an exclusive `instance-<session>-<pid>-<n>.lock`, so
+/// [`leftovers`](Self::leftovers) offers only copies whose run has ended.
 #[cfg(not(target_arch = "wasm32"))]
 pub struct RecoveryStore {
     dir: PathBuf,
@@ -160,11 +173,12 @@ impl RecoveryStore {
         let mut meta = meta.clone();
         meta.extension = sanitize_extension(&meta.extension);
         let copy = self.dir.join(format!("{key}.{}", meta.extension));
-        craft_atomic::atomic_write(&copy, bytes).or_else(|e| if craft_atomic::written_but_not_flushed(&e) { Ok(()) } else { Err(e) })?;
+        // An adopted copy can come from a folder where others could read it.
+        let private = WriteOptions::default().with_new_file_permissions(NewFilePermissions::Private).with_private_replacement(true);
+        private.atomic_write(&copy, bytes).or_else(|e| if written_but_not_flushed(&e) { Ok(()) } else { Err(e) })?;
         let sidecar = Sidecar { meta, instance: Some(self.instance.clone()) };
         let json = serde_json::to_vec(&sidecar).map_err(std::io::Error::other)?;
-        craft_atomic::atomic_write(&self.dir.join(format!("{key}.json")), &json)
-            .or_else(|e| if craft_atomic::written_but_not_flushed(&e) { Ok(()) } else { Err(e) })
+        private.atomic_write(&self.dir.join(format!("{key}.json")), &json).or_else(|e| if written_but_not_flushed(&e) { Ok(()) } else { Err(e) })
     }
 
     /// Removes document `id`'s copy (saved or closed). After an error the document keeps the copy it adopted, so
@@ -177,7 +191,7 @@ impl RecoveryStore {
     }
 
     /// Copies of runs that are gone, newest first; a copy without a readable sidecar is listed
-    /// under its key with what the file system knows.
+    /// under its key with what the file system knows, unless it is empty.
     // pc: crates/format/src/autosave.rs:361 recover
     pub fn leftovers(&self) -> Vec<RecoveryEntry> {
         let Ok(read) = std::fs::read_dir(&self.dir) else { return Vec::new() };
@@ -214,7 +228,8 @@ impl RecoveryStore {
                 // No sidecar: the copy may be a first write in progress. It is a leftover only
                 // when it is not this run's and no other instance is alive to be writing it.
                 None if self.owns_key(&key) || self.other_instance_alive() => None,
-                None => copies.first().map(|(ext, path)| {
+                // An empty file is no copy: `write` and `adopt_legacy_recovery` can leave one only when they are cut short.
+                None => copies.iter().find(|(_, path)| !migrate::is_empty_file(path)).map(|(ext, path)| {
                     let saved = std::fs::metadata(path).and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
                     let meta = RecoveryMeta { name: key.clone(), original: None, extension: ext.clone(), revision: 0, protected: false };
                     RecoveryEntry { key: key.clone(), meta, saved, path: path.clone() }
@@ -386,14 +401,40 @@ pub(super) fn remove_key(dir: &Path, key: &str) -> std::io::Result<()> {
     result
 }
 
-/// Creates `dir` readable by its owner only (0o700 on Unix).
+/// Creates `dir`, and the folders above it that are missing, readable by its owner only (0o700 on Unix, without an
+/// inherited access control list on macOS; on Windows an access list of the user and SYSTEM only, where the volume keeps
+/// access lists).
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn create_private_dir(dir: &Path) -> std::io::Result<()> {
-    let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(dir)
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        crate::owner_only::create_private_dir_all_where_kept(dir)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.create(dir)
+    }
+}
+
+/// Creates the folder `dir`, which must not exist yet, readable by its owner only, as [`create_private_dir`] does.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn create_new_private_dir(dir: &Path) -> std::io::Result<()> {
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        crate::owner_only::create_private_dir_where_kept(dir)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.create(dir)
+    }
 }
 
 /// Removes temp files of an interrupted atomic write that were last touched `min_age` ago.

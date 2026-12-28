@@ -108,17 +108,16 @@ struct Files {
     /// The token the server of the last successful start answers to.
     serving: String,
     /// The token file as the last check that accepted it found it. Recovery ([`Work::check`])
-    /// checks the file's permissions again only when its size, time, mode or attributes, or
-    /// contents differ. On Windows a change to the file's access list alone is checked at the next
-    /// start.
+    /// checks the file's permissions again only when its size, time, mode or attributes, access
+    /// list, or contents differ.
     token_verified: Option<TokenStamp>,
     /// The token file as the last recovery check that refused it found it, the refusal, and when
     /// that check ran; recovery checks that unchanged file again after `Check::refused_recheck`. Kept apart
-    /// from [`Self::token_verified`], so a refused file is never published. The later check sees a
-    /// change to a Windows access list alone. On Unix a file open to group or others has no stamp
-    /// (see [`stamped`]), so recovery checks it at each retry; that check reads the file's mode
-    /// only. A check that failed for a passing reason (another program had the file open) holds the
-    /// refusal for at most that time as well.
+    /// from [`Self::token_verified`], so a refused file is never published. On Unix a file open to
+    /// group or others has no stamp, nor has one with an access control list on macOS (see
+    /// [`stamped`]), so recovery checks it at each retry; that check starts no process. A check that
+    /// failed for a passing reason (another program had the file open) holds the refusal for at most
+    /// that time as well.
     token_refused: Option<(TokenStamp, String, Instant)>,
     /// How many times recovery checked the token file's permissions, for tests.
     token_checks: u32,
