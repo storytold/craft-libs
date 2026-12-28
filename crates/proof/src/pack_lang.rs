@@ -13,7 +13,7 @@
 //! script alone. A word in the dictionary's script is always checked, whatever its letters.
 
 use std::cell::Cell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 
@@ -244,6 +244,50 @@ pub(crate) fn names(locale: PackLocale) -> Vec<String> {
     out
 }
 
+/// Look up each canonical name then its legacy forms, before falling back to a less specific locale.
+pub(crate) fn names_with_aliases(locale: PackLocale) -> Vec<String> {
+    let canonical = names(locale);
+    let primary = locale.primary();
+    let legacy_primaries = crate::lang::legacy_pack_primaries(primary);
+    if legacy_primaries.is_empty() {
+        return canonical;
+    }
+    let mut out = Vec::new();
+    let dash = |byte| if byte == b'_' { b'-' } else { byte };
+    for group in canonical.chunk_by(|a, b| a.bytes().map(dash).eq(b.bytes().map(dash))) {
+        out.extend(group.iter().cloned());
+        for name in group {
+            let suffix = name.strip_prefix(primary).unwrap_or_default();
+            out.extend(legacy_primaries.iter().map(|legacy| format!("{legacy}{suffix}")));
+        }
+        if matches!(primary, "nb" | "nn") {
+            let tag = group[0].replace('_', "-");
+            let suffix = tag.strip_prefix(primary).unwrap_or_default();
+            for &(legacy, written_form) in crate::lang::NORWEGIAN_PACK_PREFIX_ALIASES {
+                if written_form == primary {
+                    let alias = format!("{legacy}{suffix}");
+                    let lowercase = alias.to_ascii_lowercase();
+                    for name in [alias.replace('-', "_"), alias, lowercase] {
+                        if !out.contains(&name) {
+                            out.push(name);
+                        }
+                    }
+                }
+            }
+            for &(legacy, written_form) in crate::lang::NORWEGIAN_PACK_TAG_ALIASES {
+                if tag.eq_ignore_ascii_case(written_form) {
+                    for alias in [legacy.replace('-', "_"), legacy.to_string()] {
+                        if !out.contains(&alias) {
+                            out.push(alias);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 /// `locale`'s dictionary, loaded on first use; an empty one when there is none.
 fn get(locale: PackLocale) -> (Arc<AffixDict>, Option<PathBuf>) {
     let (d, file, _) = get_with_scripts(locale);
@@ -294,21 +338,46 @@ fn get_with_scripts(locale: PackLocale) -> (Arc<AffixDict>, Option<PathBuf>, Arc
 
 /// Load `locale`'s dictionary, with its estimated memory.
 fn load(locale: PackLocale) -> (Arc<AffixDict>, Option<PathBuf>, u64) {
-    let names = names(locale);
+    let names = names_with_aliases(locale);
     let refs: Vec<&str> = names.iter().map(String::as_str).collect();
     let key = names.first().map_or("", String::as_str);
-    let Some((aff, dic)) = crate::hunspell::find(&refs) else {
+    let mut candidates = crate::hunspell::candidates(&refs).into_iter();
+    let Some((aff, dic)) = candidates.next() else {
         return embedded_dictionary(crate::data::PACKS, &names, key).unwrap_or_else(|| (Arc::default(), None, 0));
     };
-    let size = |p: &std::path::Path| std::fs::metadata(p).map_or(0, |m| m.len());
-    let bytes = size(&aff).saturating_add(size(&dic)).saturating_mul(BYTES_PER_FILE_BYTE).max(1);
-    match crate::hunspell::note_load(key, &dic, crate::hunspell::load(&aff, &dic)) {
-        Ok(d) => (Arc::new(d), Some(dic), bytes),
-        Err(e) => {
-            log::warn!("{locale} spelling: {e}");
-            (Arc::default(), None, 0)
+    let (aff, dic, dict) = match crate::hunspell::load(&aff, &dic) {
+        Ok(dict) => (aff, dic, dict),
+        Err(error) => {
+            // An alias that failed first must not hide a dictionary that was usable before aliases.
+            let primary = locale.primary();
+            let failed_legacy = is_legacy_dictionary(&dic, primary);
+            let fallback = candidates.filter(|(_, dic)| failed_legacy || is_legacy_dictionary(dic, primary)).find_map(|(aff, dic)| {
+                let dict = crate::hunspell::load(&aff, &dic).ok().filter(|dict| !dict.is_empty())?;
+                Some((aff, dic, dict))
+            });
+            let Some(found) = fallback else {
+                log::warn!("{locale} spelling: {error}");
+                let _ = crate::hunspell::note_load::<()>(key, &dic, Err(error));
+                return (Arc::default(), None, 0);
+            };
+            found
         }
-    }
+    };
+    let _ = crate::hunspell::note_load(key, &dic, Ok(()));
+    let size = |p: &Path| std::fs::metadata(p).map_or(0, |m| m.len());
+    let bytes = size(&aff).saturating_add(size(&dic)).saturating_mul(BYTES_PER_FILE_BYTE).max(1);
+    (Arc::new(dict), Some(dic), bytes)
+}
+
+/// An installed pack names its dictionary `spelling.dic` and puts the locale in the folder name.
+fn is_legacy_dictionary(dic: &Path, primary: &str) -> bool {
+    let name = dic.file_stem().and_then(|stem| stem.to_str());
+    let name = if name == Some(crate::packs::SPELLING) { dic.parent().and_then(Path::file_name).and_then(|name| name.to_str()) } else { name };
+    name.is_some_and(|name| {
+        let normalized = name.to_ascii_lowercase().replace('_', "-");
+        let canonical = crate::lang::resource_locale(&normalized);
+        canonical != normalized && canonical.split('-').next() == Some(primary)
+    })
 }
 
 /// Select an embedded dictionary with the same regional fallback as installed packs.
@@ -489,7 +558,9 @@ pub(crate) fn hyphenation_locales(locale: PackLocale) -> Vec<String> {
     if locale.as_str() == crate::lang::LITURGICAL_LATIN {
         return vec![locale.as_str().to_string()];
     }
-    names(locale).into_iter().filter(|n| !n.contains('_')).map(|n| n.to_ascii_lowercase()).collect()
+    let mut names: Vec<_> = names_with_aliases(locale).into_iter().filter(|n| !n.contains('_')).map(|n| n.to_ascii_lowercase()).collect();
+    names.dedup();
+    names
 }
 
 #[cfg(test)]
@@ -672,8 +743,14 @@ mod tests {
         assert!(n.contains(&"sr_1994".to_string()), "{n:?}");
         assert!(n.iter().position(|x| x == "sr_1994") < n.iter().position(|x| x == "sr_RS"), "{n:?}");
         assert_eq!(hyphenation_locales(l("ca-ES-valencia")), ["ca-es-valencia", "ca-valencia", "ca-es", "ca"]);
-        assert_eq!(hyphenation_locales(l("fr-CA")), ["fr-ca", "fr"]);
+        assert_eq!(hyphenation_locales(l("fr-CA")), ["fr-ca", "fra-ca", "fre-ca", "fr", "fra", "fre"]);
         assert_eq!(hyphenation_locales(l("sr-Latn")), ["sr-latn"]);
         assert_eq!(hyphenation_locales(l("sr-Cyrl")), ["sr-cyrl", "sr"]);
+    }
+
+    #[test]
+    fn canonical_packs_keep_legacy_filename_candidates() {
+        assert_eq!(names_with_aliases(l("he-IL")), ["he_IL", "he-IL", "iw_IL", "heb_IL", "iw-IL", "heb-IL", "he", "iw", "heb"]);
+        assert_eq!(hyphenation_locales(l("he-IL")), ["he-il", "iw-il", "heb-il", "he", "iw", "heb"]);
     }
 }
