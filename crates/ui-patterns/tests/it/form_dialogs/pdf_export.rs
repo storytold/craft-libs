@@ -535,3 +535,31 @@ fn summary_text_writes_lf_whatever_the_values_hold() {
     assert!(text.ends_with('\n') && !text.ends_with("\n\n"), "one final LF in {text:?}");
     assert!(text.contains("first\nsecond\nthird"), "{text:?}");
 }
+
+/// A preset or settings with tags, saved elsewhere, never ask an app that writes none for them, whether the dialog has
+/// been drawn or not. An app that writes tags gets them from the same preset.
+#[trial]
+fn a_tagged_preset_asks_only_an_app_that_writes_tags() {
+    let mut tagged = mine();
+    tagged.settings.tagged = true;
+    for (tagging, drawn, pick) in [(false, false, false), (false, false, true), (false, true, false), (false, true, true), (true, true, true)] {
+        let case = format!("tagging {tagging}, drawn {drawn}, pick {pick}");
+        let opened = HostedPdfExport::new("VectorCraft", tagged.settings.clone()).saved_presets(vec![tagged.clone()]).preset("Mine");
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let id = host.borrow_mut().open(opened.tagging(tagging));
+        let shown = Rc::clone(&host);
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+        fixture.room(Vec2::new(1400.0, 1000.0));
+        if drawn {
+            fixture.idle(10);
+            assert_eq!(host.borrow_mut().get_mut::<HostedPdfExport>().expect("open").settings().tagged, tagging, "{case}: the settings shown");
+        }
+        if pick {
+            assert_eq!(write_field(&mut host.borrow_mut(), fixture.ctx(), id, "preset", json!("Mine")), Ok(()), "{case}");
+        }
+        host.borrow_mut().confirm_by_id(fixture.ctx(), id);
+        let answer = host.borrow_mut().get_mut::<HostedPdfExport>().expect("OK waits for the app").take_ok().expect("OK answers");
+        assert_eq!(answer.result.options.tagged, tagging, "{case}");
+        assert!(answer.result.options.marks.trim, "{case}: the rest of the preset is kept");
+    }
+}

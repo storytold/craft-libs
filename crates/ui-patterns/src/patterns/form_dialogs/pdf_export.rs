@@ -470,6 +470,10 @@ impl<'a> PdfExportDialog<'a> {
         let mut presets = builtin_presets(&app);
         let built_in: Vec<String> = presets.iter().map(|preset| preset.name.clone()).collect();
         presets.extend(saved_presets.iter().cloned());
+        // An app that writes no tags is never asked for them, by a preset saved elsewhere included.
+        if !tagging {
+            presets.iter_mut().for_each(|preset| preset.settings.tagged = false);
+        }
         let default_name = default_preset_name(&app);
 
         // The bound values are read and written outside the body, which runs again for a measuring pass.
@@ -515,6 +519,7 @@ impl<'a> PdfExportDialog<'a> {
         let mut latest: Option<PdfSettings> = None;
         let shown = form.show(ui, |ui, cx, work| {
             events.clear();
+            work.tagged &= tagging;
             let mut live = cx.memory::<Live>().clone();
             if cx.first() {
                 live.artboards = opening_choice(&artboards);

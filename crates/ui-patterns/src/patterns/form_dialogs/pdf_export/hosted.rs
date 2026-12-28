@@ -208,7 +208,7 @@ impl HostedPdfExport {
     }
 
     /// Whether the app writes tagged PDFs ([`PdfSettings::tagged`]): General then has a row that asks for one, and
-    /// automation lists and sets `tagged`.
+    /// automation lists and sets `tagged`. Without it the answer never asks for tags, whatever a preset holds.
     #[must_use]
     pub fn tagging(mut self, on: bool) -> Self {
         self.tagging = on;
@@ -280,10 +280,13 @@ impl HostedPdfExport {
         }
     }
 
-    /// The built-in presets, then the saved ones.
+    /// The built-in presets, then the saved ones, without tags in an app that writes none.
     fn presets(&self) -> Vec<PdfPreset> {
         let mut presets = builtin_presets(&self.app);
         presets.extend(self.saved_presets.iter().cloned());
+        if !self.tagging {
+            presets.iter_mut().for_each(|preset| preset.settings.tagged = false);
+        }
         presets
     }
 
@@ -307,7 +310,8 @@ impl HostedPdfExport {
     }
 
     /// The answer OK files.
-    fn answer(&self, options: PdfSettings, artboards: PdfArtboards) -> PdfExportAnswer {
+    fn answer(&self, mut options: PdfSettings, artboards: PdfArtboards) -> PdfExportAnswer {
+        options.tagged &= self.tagging;
         PdfExportAnswer {
             result: PdfExportResult { options, artboards },
             draft: (self.mode == PdfExportMode::PresetEditor).then(|| self.draft.clone()),
