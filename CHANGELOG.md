@@ -563,6 +563,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   now follows the curve's size and the distance tested. On curves of about 16,000 pt and longer the distance could be off by
   more than the map allows. A closed curve could then lose a piece of its outline, and the areas it divides came out as one.
 
+### craft-pathops: the faces of a deep stack are found in less time
+
+- `regions`, `regions_within`, `regions_woven`, `merge_regions` and the Pathfinder operations that split a stack into faces
+  list the shapes over each face once for each side of an edge. Before, every pass over the edges listed them again, and a
+  stack of many overlapping shapes takes many passes. The faces do not change.
+- The copy of linesweeper has two new functions, `Topology::map_sides` and `Topology::contours_by_side`.
+
 ### craft-jxl, craft-raw, craft-image-codecs: more JPEG XL buffers count toward the memory limit
 
 - `vendor/jxl-color`, `vendor/jxl-frame`, `vendor/jxl-render` and `vendor/jxl-oxide` are copies of the crates of
