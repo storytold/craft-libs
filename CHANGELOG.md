@@ -243,6 +243,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   cannot press it. The texts of the plug-in's manifest show their hidden characters.
 - The `craft` facade has it as `craft::plugin_ui` with the feature `plugin-ui`.
 
+### craft-color-ui: the Color panel's default button shows the default fill over the default stroke
+
+- In the `FillStroke` layout of `ColorPanel`, the glyph of the default button is a white square over a black one. It was
+  black over white.
+- `ColorPanel::default_colors` sets the two colors, the fill first. `None` draws a No Color mark.
+
 ### craft-ui: a `Select` can say what its pick is for
 
 - `Select::edit_target` takes a key for the object the pick is for, as `ComboBox::edit_target` does. When the key
