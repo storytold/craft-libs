@@ -54,33 +54,40 @@ pub(super) struct Annotation {
     blocks: Vec<FBlock>,
 }
 
-/// A list being written.
+/// A list being written, and where its numbering is, as a reader of its definition counts it.
 #[derive(Default)]
 pub(super) struct OpenList {
     /// Its number in the list table (`\ls`); 0 before its first item.
     ls: usize,
-    counter: model::ListCounter,
-    /// The levels an item has shown the kind of.
-    seen: [bool; 9],
+    /// Per level: whether it is numbered, its first number and its last one, as far as items have
+    /// shown them. An item restarts the deeper levels.
+    ordered: [Option<bool>; 9],
+    start: [Option<u32>; 9],
+    last: [Option<u32>; 9],
 }
 
 impl OpenList {
-    /// The `\ls` number and the label of the list's next item, whose list `lists` gets with its
-    /// first one.
-    fn item(&mut self, li: model::ListInfo, lists: &mut Vec<[bool; 9]>) -> (usize, String) {
-        if self.ls == 0 {
-            // Levels nobody uses follow the first item's kind.
-            lists.push([li.ordered; 9]);
-            self.ls = lists.len();
+    /// Whether the definition gives an item at `level` the number `n`.
+    fn takes(&self, level: usize, ordered: bool, n: u32) -> bool {
+        let at = |v: &[Option<u32>; 9]| v.get(level).copied().flatten();
+        let next = at(&self.last).map(|v| v.saturating_add(1)).or(at(&self.start));
+        self.ordered.get(level).copied().flatten().is_none_or(|o| o == ordered) && (!ordered || next.is_none_or(|v| v == n))
+    }
+
+    /// Counts an item at `level`, `values` being its list's numbers.
+    fn count(&mut self, level: usize, ordered: bool, values: &[u32; 9]) {
+        if let Some(o) = self.ordered.get_mut(level) {
+            *o = Some(ordered);
         }
-        let level = usize::from(li.level.min(8));
-        if let Some(seen) = self.seen.get_mut(level)
-            && !std::mem::replace(seen, true)
-            && let Some(kind) = lists.get_mut(self.ls - 1).and_then(|kinds| kinds.get_mut(level))
-        {
-            *kind = li.ordered;
+        for (k, ((start, last), v)) in self.start.iter_mut().zip(&mut self.last).zip(values).enumerate() {
+            if k > level {
+                *last = None;
+            } else if k == level || last.is_none() {
+                // A level above that had no item yet counts its first number here.
+                start.get_or_insert(*v);
+                *last = Some(*v);
+            }
         }
-        (self.ls, self.counter.label(li))
     }
 }
 
@@ -91,10 +98,13 @@ pub(super) struct Writer {
     pub(super) t: Tables,
     /// The document's styles: a run's own character style is written as the run's formatting.
     pub(super) styles: std::sync::Arc<craft_wordmodel::styles::StyleSheet>,
-    /// List definitions: per list, the ordered flag per level.
-    pub(super) lists: Vec<[bool; 9]>,
-    /// The document's lists written so far, by [`ListInfo::list`](model::ListInfo::list): each
-    /// goes on wherever its next item is.
+    /// List definitions: per list, whether each level is numbered and its first number.
+    pub(super) lists: Vec<[(bool, u32); 9]>,
+    pub(super) numbering: std::sync::Arc<craft_wordmodel::Numbering>,
+    /// The document's own count of its lists, which the labels show.
+    pub(super) counters: craft_wordmodel::numbering::Counters,
+    /// The document's lists written so far, by abstract list: each goes on wherever its next item
+    /// is, in a new definition when the last one would number the item otherwise.
     pub(super) open_lists: std::collections::HashMap<u32, OpenList>,
     /// Authors of tracked changes (`\revtbl` entries after "Unknown"), when the text has any.
     pub(super) authors: Option<Interned<String, String>>,
@@ -842,10 +852,31 @@ impl Writer {
         out
     }
 
+    /// The `\ls` number and the label of the next list item.
+    fn list_item(&mut self, li: model::ListInfo) -> (usize, String) {
+        let level = usize::from(li.level.min(8));
+        self.counters.next_label(&self.numbering, li.num, li.level);
+        let values = self.counters.values(&self.numbering, li.num).unwrap_or([1; 9]);
+        let n = values.get(level).copied().unwrap_or(1);
+        let open = self.open_lists.entry(self.numbering.abstract_of(li.num).map_or(0, |a| a.id)).or_default();
+        if !open.takes(level, li.ordered, n) {
+            *open = OpenList::default();
+        }
+        if open.ls == 0 {
+            // Levels nobody uses follow the first item's kind.
+            self.lists.push([(li.ordered, 1); 9]);
+            open.ls = self.lists.len();
+        }
+        open.count(level, li.ordered, &values);
+        if let Some(def) = self.lists.get_mut(open.ls - 1) {
+            for ((def, ordered), start) in def.iter_mut().zip(&open.ordered).zip(&open.start) {
+                *def = (ordered.unwrap_or(def.0), start.unwrap_or(def.1));
+            }
+        }
+        (open.ls, list_label(li.ordered, level, n))
+    }
+
     fn blocks(&mut self, blocks: &[FBlock], intbl: bool, last_end: &str, out: &mut String, depth: usize) {
-        // The list of items the source gives no number: a run of them.
-        let mut run = OpenList::default();
-        let mut top_ordered = false;
         let n = blocks.len();
         for (i, b) in blocks.iter().enumerate() {
             let mut end = if i + 1 == n { last_end.to_string() } else { "\\par".to_string() };
@@ -860,26 +891,13 @@ impl Writer {
                             end.push_str("\\pard\\plain \\par");
                         }
                     }
-                    let ls = p.list.map(|li| {
-                        if li.list != 0 {
-                            return self.open_lists.entry(li.list).or_default().item(li, &mut self.lists);
-                        }
-                        if li.level == 0 {
-                            // A top-level item of the other kind starts a new list.
-                            if top_ordered != li.ordered {
-                                run = OpenList::default();
-                            }
-                            top_ordered = li.ordered;
-                        }
-                        run.item(li, &mut self.lists)
-                    });
-                    if p.list.is_none_or(|li| li.list != 0) {
-                        run = OpenList::default();
-                    }
+                    let ls = p.list.map(|li| self.list_item(li));
                     self.para(p, intbl, ls, &end, out);
+                    if p.section.is_some() && !intbl && depth == 0 {
+                        self.counters.section_break(&self.numbering);
+                    }
                 }
                 FBlock::Table(t) => {
-                    run = OpenList::default();
                     if intbl || depth > 0 {
                         // Nested table: its cells' paragraphs flow into this cell.
                         let inner: Vec<FBlock> = t.rows.iter().flatten().flat_map(|c| c.blocks.clone()).collect();
@@ -970,15 +988,31 @@ impl Writer {
     }
 }
 
-fn level_def(ordered: bool, l: usize) -> String {
+/// The label [`level_def`]'s level `l` shows for the number `n`.
+fn list_label(ordered: bool, l: usize, n: u32) -> String {
+    use craft_wordmodel::section::{letters, roman};
+    match (ordered, l % 3) {
+        (false, _) => level_bullet(l).to_string(),
+        (_, 0) => format!("{n}."),
+        (_, 1) => format!("{}.", letters(n)),
+        _ => format!("{}.", roman(n)),
+    }
+}
+
+fn level_bullet(l: usize) -> char {
+    ['\u{2022}', '\u{25E6}', '\u{25AA}'].get(l % 3).copied().unwrap_or('\u{2022}')
+}
+
+fn level_def((ordered, start): (bool, u32), l: usize) -> String {
     let indent = 720 * (l + 1);
     if ordered {
         let nfc = [0, 4, 2].get(l % 3).copied().unwrap_or(0);
+        let start = start.min(i32::MAX as u32);
         format!(
-            "{{\\listlevel\\levelnfc{nfc}\\levelnfcn{nfc}\\leveljc0\\leveljcn0\\levelfollow0\\levelstartat1\\levelspace0\\levelindent0{{\\leveltext\\'02\\'{l:02x}.;}}{{\\levelnumbers\\'01;}}\\fi-360\\li{indent}\\lin{indent}}}"
+            "{{\\listlevel\\levelnfc{nfc}\\levelnfcn{nfc}\\leveljc0\\leveljcn0\\levelfollow0\\levelstartat{start}\\levelspace0\\levelindent0{{\\leveltext\\'02\\'{l:02x}.;}}{{\\levelnumbers\\'01;}}\\fi-360\\li{indent}\\lin{indent}}}"
         )
     } else {
-        let ch = ['\u{2022}', '\u{25E6}', '\u{25AA}'].get(l % 3).copied().unwrap_or('\u{2022}');
+        let ch = level_bullet(l);
         format!(
             "{{\\listlevel\\levelnfc23\\levelnfcn23\\leveljc0\\leveljcn0\\levelfollow0\\levelstartat1\\levelspace0\\levelindent0{{\\leveltext\\'01\\u{}?;}}{{\\levelnumbers;}}\\fi-360\\li{indent}\\lin{indent}}}",
             ch as u32 as i16
@@ -1015,7 +1049,10 @@ pub fn export_with_generator(doc: &Document, generator: &str) -> String {
     });
     let doc = shown.as_ref().unwrap_or(doc);
     // `chars` keeps hidden text (`\v`) in the run's extra properties for the writer.
-    let flow = model::from_doc_with(doc, model::FlowOpts { tracked: true, chars: true, lists: true, numbered_headings: true, ..Default::default() });
+    let flow = model::from_doc_with(
+        doc,
+        model::FlowOpts { tracked: true, chars: true, lists: true, numbered_headings: true, numbering: true, ..Default::default() },
+    );
     let base_font = doc.styles.default_chr.font.clone().unwrap_or_else(|| craft_wordmodel::styles::BODY_FONT.to_string());
     let mut w = Writer {
         styles: doc.styles.clone(),
@@ -1023,6 +1060,8 @@ pub fn export_with_generator(doc: &Document, generator: &str) -> String {
         notes_written: [false; 2],
         t: Tables::new(base_font),
         lists: Vec::new(),
+        numbering: doc.numbering.clone(),
+        counters: Default::default(),
         open_lists: Default::default(),
         authors: None,
         base: Fmt::default(),

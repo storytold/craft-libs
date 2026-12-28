@@ -8,6 +8,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - Export: the items of a numbered list after a normal paragraph or a table were written as a new list, which started at 1. They now stay in their list, also in table cells.
 - Export: two lists with nothing between them are written as two lists.
+- Export: items have the numbers the document gives them where a list restarts, starts at another number or shares its numbers with another, and the list definitions state where each level starts.
 
 ### craft-pathops: a point inside a thin curved wall
 

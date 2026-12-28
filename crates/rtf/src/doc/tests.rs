@@ -1703,6 +1703,8 @@ fn old_formatting_in_a_code_paragraph_has_the_code_font() {
         t: Tables::new("Aptos".into()),
         styles: std::sync::Arc::new(craft_wordmodel::styles::StyleSheet::empty()),
         lists: Vec::new(),
+        numbering: Default::default(),
+        counters: Default::default(),
         open_lists: Default::default(),
         authors: None,
         base: Fmt::default(),
@@ -1736,6 +1738,8 @@ fn many_distinct_fonts_colours_and_authors_take_constant_steps_each() {
         t: Tables::new("Aptos".into()),
         styles: std::sync::Arc::new(craft_wordmodel::styles::StyleSheet::empty()),
         lists: Vec::new(),
+        numbering: Default::default(),
+        counters: Default::default(),
         open_lists: Default::default(),
         authors: None,
         base: Fmt::default(),
@@ -3237,6 +3241,13 @@ fn nosupersub_clears_an_exact_baseline_shift() {
     assert_eq!(props("Back").position, None, "{:?}", props("Back"));
 }
 
+/// The list (`\ls`) of the item `text` and the label written for programs that don't number it.
+fn list_item(rtf: &str, text: &str) -> (String, String) {
+    let before = rtf.split_once(&format!("\\tab}}{text}")).unwrap_or_else(|| panic!("no {text:?}: {rtf}")).0;
+    let list = before.rsplit_once("\\ls").unwrap().1.split('\\').next().unwrap().to_string();
+    (list, before.rsplit(' ').next().unwrap().to_string())
+}
+
 /// A numbered list goes on after other text and in a table, but the items after either were in a
 /// new list, which started at 1. Two lists with nothing between them were one.
 #[test]
@@ -3262,16 +3273,68 @@ fn a_saved_list_goes_on_after_other_text() {
         para("other", Some((other, 0))),
     ];
     let rtf = export(&d);
-    // Each item's list (`\ls`) and the label written for programs that don't number it.
-    let item = |text: &str| -> (String, String) {
-        let before = rtf.split_once(&format!("\\tab}}{text}")).unwrap_or_else(|| panic!("no {text:?}: {rtf}")).0;
-        let list = before.rsplit_once("\\ls").unwrap().1.split('\\').next().unwrap().to_string();
-        (list, before.rsplit(' ').next().unwrap().to_string())
-    };
+    let item = |text: &str| list_item(&rtf, text);
     let list = item("one").0;
     for (text, label) in [("one", "1."), ("two", "2."), ("inner", "a."), ("in a cell", "3."), ("four", "4.")] {
         assert_eq!(item(text), (list.clone(), label.to_string()), "{text}: {rtf}");
     }
     assert_ne!(item("other").0, list);
     assert_eq!(item("other").1, "1.");
+}
+
+/// Numbering instances that share a list's numbers and change some of its levels, and a list that
+/// starts over after a section: the labels are the document's, and the definitions number as they do.
+#[test]
+fn saved_list_definitions_number_as_the_document_does() {
+    use craft_wordmodel::numbering::Num;
+    let para = |text: &str, num: u32, level: u8| {
+        let mut p = craft_wordmodel::Paragraph::with_text(text, Default::default());
+        p.props.numbering = Some(craft_wordmodel::props::NumRef { num, level });
+        p
+    };
+    let mut d = Document::new();
+    let numbering = Arc::make_mut(&mut d.numbering);
+    let one = numbering.add_list(craft_wordmodel::ListKind::Numbered);
+    let abstract_id = numbering.num(one).unwrap().abstract_id;
+    let first = numbering.level(one, 0).unwrap().clone();
+    let mut other = |start_overrides, level_overrides| {
+        let id = numbering.nums.iter().map(|n| n.id).max().unwrap() + 1;
+        numbering.nums.push(Num { id, abstract_id, start_overrides, level_overrides });
+        id
+    };
+    let inner = other(vec![(1, 1)], Vec::new());
+    let from_five = other(vec![(0, 5)], Vec::new());
+    let bullet = other(
+        Vec::new(),
+        vec![(0, craft_wordmodel::numbering::Level { format: craft_wordmodel::section::NumFormat::Bullet, text: "\u{2022}".into(), ..first })],
+    );
+    numbering.abstracts.iter_mut().find(|a| a.id == abstract_id).unwrap().restart_after_section_break = true;
+    let mut ends = craft_wordmodel::Paragraph::with_text("end", Default::default());
+    ends.section = Some(Box::default());
+    d.body = [
+        para("A", one, 0),
+        para("B", one, 0),
+        para("C", inner, 1),
+        para("D", one, 1),
+        para("E", from_five, 0),
+        para("F", bullet, 0),
+        para("G", one, 0),
+        ends,
+        para("H", one, 1),
+        para("I", one, 0),
+    ]
+    .map(craft_wordmodel::para_block)
+    .to_vec();
+    let rtf = export(&d);
+    let labels = [("A", "1."), ("B", "2."), ("C", "a."), ("D", "b."), ("E", "5."), ("G", "7."), ("H", "a."), ("I", "2.")];
+    for (text, label) in labels {
+        assert_eq!(list_item(&rtf, text).1, label, "{text}: {rtf}");
+    }
+    assert_ne!(list_item(&rtf, "F").0, list_item(&rtf, "E").0, "a bullet isn't in a numbered level");
+    // Where a number doesn't follow the last one, a definition of its own starts there.
+    let start = |text: &str| {
+        let def = rtf.split_once(&format!("\\listtemplateid{}\\", list_item(&rtf, text).0)).unwrap().1;
+        def.split_once("\\levelstartat").unwrap().1.split('\\').next().unwrap().to_string()
+    };
+    assert_eq!(["B", "E", "G", "I"].map(start), ["1", "5", "7", "2"], "{rtf}");
 }
