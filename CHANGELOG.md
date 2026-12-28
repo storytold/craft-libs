@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-cdr: limits and losses of vector patterns are reported where they happen
+
+- When a limit stops the reader while it looks for a page after stray bytes, the drawing now has the limit warning
+  (`Warning::TooDeep`), in `.cmx` files and in the vector patterns of `.cdr` files. A pattern whose first page is lost
+  this way is left out for the limit. Before, it was read as an empty page and reported as damage.
+- `Drawing::left_out` counts the objects that a vector pattern lost only when a shape shows the pattern. Before, it
+  counted them also when the place of the shape's linked group left the shape without the pattern's tiles.
+
 ### craft-pdf: an app sets the limits for the cross-reference data of a PDF
 
 - `cos::Document::open_with_limits` opens a file with the caller's `cos::OpenLimits`: the rows and the sections of its
