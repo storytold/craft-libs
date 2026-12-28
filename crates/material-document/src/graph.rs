@@ -74,7 +74,7 @@ pub struct GraphData {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seed_function: Option<crate::FunctionGraph>,
     /// Per-axis sampling scale applied before the scale of each node.
-    #[serde(default = "BaseParameters::default_pixel_size", deserialize_with = "deserialize_pixel_size")]
+    #[serde(default = "BaseParameters::default_pixel_size", deserialize_with = "deserialize_pixel_size", serialize_with = "serialize_pixel_size")]
     pub pixel_size: [f32; 2],
     /// Whether the scale is absolute or multiplies an inherited pixel size.
     #[serde(default = "default_pixel_size_mode")]
@@ -431,6 +431,12 @@ fn deserialize_pixel_size<'de, D: serde::Deserializer<'de>>(deserializer: D) -> 
     BaseParameters::checked_pixel_size(Deserialize::deserialize(deserializer)?).map_err(serde::de::Error::custom)
 }
 
+// Saving refuses a scale that loading would refuse, so a saved package always reopens.
+fn serialize_pixel_size<S: serde::Serializer>(size: &[f32; 2], serializer: S) -> std::result::Result<S::Ok, S::Error> {
+    BaseParameters::checked_pixel_size(*size).map_err(serde::ser::Error::custom)?;
+    size.serialize(serializer)
+}
+
 fn default_tiling() -> [bool; 2] {
     [true, true]
 }
@@ -512,6 +518,20 @@ mod tests {
             assert!(BaseParameter::PixelSize.set_value(&mut base, &Value::Float2(invalid)).is_err());
             assert_eq!(base.pixel_size, valid);
         }
+    }
+
+    #[test]
+    fn a_graph_pixel_size_that_loading_refuses_is_not_saved() {
+        let limit = BaseParameters::MAX_PIXEL_SIZE;
+        let mut graph = Graph::new("g");
+        for invalid in [[limit.next_up(), 1.0], [1.0, -limit.next_up()], [f32::NAN, 1.0], [1.0, f32::INFINITY]] {
+            graph.pixel_size = invalid;
+            assert!(serde_json::to_value(&graph).is_err());
+        }
+
+        graph.pixel_size = [-limit, limit];
+        let saved = serde_json::to_value(&graph).unwrap();
+        assert_eq!(serde_json::from_value::<Graph>(saved).unwrap().pixel_size, graph.pixel_size);
     }
 
     #[test]
