@@ -16,7 +16,8 @@
 //! language-packs.json  which Language packs are installed, from which index entry
 //! .staging/            downloads being installed; nothing a font scan picks up
 //! .removing/           staged font removals, and what a failed one or a failed install couldn't put
-//!                      back; never swept
+//!                      back; swept only for a removal that ended before it was through or before all
+//!                      its files could be deleted
 //! .lock                held while the store changes
 //! ```
 
@@ -59,7 +60,7 @@ pub use follow::CHECK_INTERVAL;
 pub use os_fonts::{OsFontFolder, OsFontLayout};
 pub use own::{MAX_OWN_FAMILY_BYTES, MAX_OWN_FILES, OwnFontError, OwnInstallError, own_source};
 pub(crate) use transaction::Stage;
-use transaction::{Commit, LEDGER_BACKUP, Removal, TakenOut, merge_entry};
+use transaction::{Commit, LEDGER_BACKUP, Removal, TakenOut, WHOLE, forget, merge_entry};
 
 const SETTINGS: &str = "settings.json";
 const MANIFEST: &str = "manifest.json";
@@ -68,7 +69,9 @@ const PREVIEWS: &str = "previews";
 const SOURCES_CACHE: &str = "sources.json";
 const STAGING: &str = ".staging";
 /// Where a removal moves files, or a link in the place of an app family's folder, and where a failed
-/// install leaves a file it can't put back. Unlike [`STAGING`], nothing sweeps it.
+/// install leaves a file it can't put back. Unlike in [`STAGING`], only the folder of a removal that ended
+/// before it was through, or before all its files could be deleted, is cleared
+/// (`FontStore::settle_unfinished_removals`).
 const REMOVING: &str = ".removing";
 const LOCK: &str = ".lock";
 const MAX_MANIFEST_BYTES: u64 = 16 << 20;
@@ -236,6 +239,10 @@ pub struct InstalledFamily {
 struct Manifest {
     version: u32,
     families: Vec<InstalledFamily>,
+    /// The temporary folders in [`REMOVING`] of removals that were saved, each until it is gone: what is left
+    /// there never goes back. A new removal takes none of these names.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    removed: Vec<String>,
 }
 
 fn google_fonts() -> String {
@@ -726,10 +733,12 @@ impl FontStore {
         self.check_withdrawal(source, name, None)?;
         let entry = manifest.families.remove(pos);
         let folder = self.dir.join(&entry.dir);
-        let stage = Stage::in_dir(&self.dir.join(REMOVING))?;
+        let stage = Stage::in_dir_excluding(&self.dir.join(REMOVING), &manifest.removed)?;
         let store = Folder::ByPath(self.dir.clone());
-        let moving = [(folder, stage.dir.join("removed"))];
-        self.commit_removal(stage, &store, &moving, &Removal { manifest: &manifest, source, name, copies: None }, &go_on)
+        let moving = [(folder, stage.dir.join(WHOLE))];
+        let unlisted: Vec<String> = entry.files.into_iter().map(|f| f.name).collect();
+        let removal = Removal { manifest: &manifest, source, name, dir: &entry.dir, unlisted: &unlisted, copies: None };
+        self.commit_removal(stage, &store, &moving, &removal, &go_on)
     }
 
     /// Withdraws copies left by an interrupted removal of a family missing from the manifest.
@@ -778,12 +787,14 @@ impl FontStore {
         let name = removal.name;
         let aside = self.dir.join(REMOVING);
         // Never deleted with what is in it, which may not be the store's.
-        let stage = Stage::in_dir(&aside)?.keep_for_recovery();
+        let stage = Stage::in_dir_excluding(&aside, &removal.manifest.removed)?.keep_for_recovery();
         let dir = stage.dir.clone();
-        let moved = dir.join("removed");
+        let moved = dir.join(WHOLE);
         let store = Folder::ByPath(self.dir.clone());
         let mut taken = TakenOut::new(&store, &stage)?;
-        let result = taken.take(&[(link.clone(), moved.clone())], before).and_then(|()| {
+        let moving = [(link.clone(), moved.clone())];
+        let record = self.note_removal(removal, &moving, &taken.stage, &dir)?;
+        let result = taken.take(&moving, before).and_then(|()| {
             let gone_or_link = match find_staged(&taken.stage, &moved) {
                 Ok(there) => there.is_symlink(),
                 Err(e) => e.kind() == std::io::ErrorKind::NotFound,
@@ -801,10 +812,13 @@ impl FontStore {
             })
         });
         let result = if taken.kept {
-            if result.is_ok() && find_staged(&taken.stage, &moved).is_ok_and(|there| there.is_symlink()) {
-                let _ = remove_staged(&taken.stage, &moved);
+            if result.is_ok() {
+                // A link that can't be deleted now stays with the record, and the next call tries again.
+                record.finish(&taken.stage, &dir);
+            } else {
+                let _ = remove_staged(&taken.stage, &dir.join(LEDGER_BACKUP));
+                forget(&taken.stage, &dir);
             }
-            let _ = remove_staged(&taken.stage, &dir.join(LEDGER_BACKUP));
             // Closes the stage, which is deleted below.
             drop(taken);
             result
@@ -836,7 +850,8 @@ impl FontStore {
         let last = entry.files.is_empty();
         let copies = copies.as_deref().filter(|_| !last);
         self.check_withdrawal(source, name, copies)?;
-        let folder = self.dir.join(&entry.dir);
+        let dir = entry.dir.clone();
+        let folder = self.dir.join(&dir);
         // The files a link leads to aren't the store's.
         let linked = own::is_own_source(source) && own::is_link(&folder);
         if linked && !last {
@@ -844,12 +859,13 @@ impl FontStore {
         }
         if linked {
             manifest.families.remove(pos);
-            return self.take_link_out(&Removal { manifest: &manifest, source, name, copies: None }, folder, before);
+            let removal = Removal { manifest: &manifest, source, name, dir: &dir, unlisted: &removing, copies: None };
+            return self.take_link_out(&removal, folder, before);
         }
         // Files are read and move through the folder held here, also when a link takes its place later.
         let own = own::is_own_source(source);
         let held = if own { Folder::hold(&folder).map_err(io(format!("removing {name}")))? } else { Folder::ByPath(folder.clone()) };
-        let stage = Stage::in_dir(&self.dir.join(REMOVING))?;
+        let stage = Stage::in_dir_excluding(&self.dir.join(REMOVING), &manifest.removed)?;
         let taking = |n: &OsStr| (folder.join(n), stage.dir.join(n));
         let mut moving: Vec<(PathBuf, PathBuf)> = removing.iter().map(|f| taking(f.as_ref())).collect();
         if own {
@@ -873,7 +889,8 @@ impl FontStore {
         }
         // A folder with a file's name isn't the store's.
         moving.retain(|(from, _)| !held.has_folder(from));
-        self.commit_removal(stage, &held, &moving, &Removal { manifest: &manifest, source, name, copies }, before)?;
+        let removal = Removal { manifest: &manifest, source, name, dir: &dir, unlisted: &removing, copies };
+        self.commit_removal(stage, &held, &moving, &removal, before)?;
         if last {
             held.remove_if_empty();
         }

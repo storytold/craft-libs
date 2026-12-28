@@ -797,20 +797,32 @@ impl FontStore {
     /// Takes the family's copies out of the OS user font folder, from the user's own action. Only
     /// files the ledger lists go, and only while unchanged: returns the ones left in place because
     /// they changed since (or were moved or linked elsewhere). [`Error::NotAllowed`] for an agent,
-    /// [`Error::Io`] when a copy can't be read or deleted.
+    /// [`Error::Io`] when a copy can't be read or deleted. It is also returned after the copies went
+    /// when a removal of the family by an agent that was cut short could still list its references to
+    /// system files again: withdraw the family once more when the folder the error names can be changed.
+    /// Such an error also names the copies left in place, which that next call no longer returns.
     /// It blocks: call it off the UI thread.
     pub fn withdraw(&self, source: &str, name: &str) -> Result<Vec<PathBuf>, Error> {
         if self.caller != Caller::User {
             return Err(Error::NotAllowed);
         }
         let folder = self.os_fonts.as_ref().map_err(|reason| Error::Unsupported(reason.clone()))?;
-        let kept = {
+        let (kept, forgotten) = {
             let _lock = self.lock()?;
-            self.unshare_locked(folder, source, name, None)?
+            let kept = self.unshare_locked(folder, source, name, None)?;
+            (kept, self.forget_ledger_backups(source, name))
         };
+        // The copies are gone also when the withdrawal can't be kept from being undone.
         folder.refresh();
         self.rescan();
-        Ok(kept)
+        match forgotten {
+            // The caller gets no list with an error, and the next call doesn't know these copies any more.
+            Err(Error::Io { what, source }) if !kept.is_empty() => {
+                let kept: Vec<_> = kept.iter().map(|path| path.display().to_string()).collect();
+                Err(Error::Io { what: format!("{what} (left in place because they changed: {})", kept.join(", ")), source })
+            }
+            forgotten => forgotten.map(|()| kept),
+        }
     }
 
     /// After the user's install: copies new styles of an available family and brings its copies
@@ -869,6 +881,27 @@ impl FontStore {
         }
         ledger.families.retain(|f| !f.files.is_empty());
         Ok(Some(ledger))
+    }
+
+    /// Lists again the files of the family that `backup`, the bytes of the ledger before
+    /// [`FontStore::without_references`], lists and the ledger doesn't, but only the store files that
+    /// `is_back` holds for. A backup that can't be parsed was not whole yet when the removal stopped,
+    /// so the ledger was not replaced.
+    pub(super) fn relist_in_ledger(&self, backup: &[u8], source: &str, name: &str, is_back: &dyn Fn(&String) -> bool) -> Result<(), Error> {
+        let Ok(backup) = serde_json::from_slice::<Ledger>(backup) else { return Ok(()) };
+        let Some(earlier) = backup.family(source, name).filter(|_| backup.version == LEDGER_VERSION) else { return Ok(()) };
+        let mut ledger = self.read_ledger()?;
+        let listed: HashSet<&String> = ledger.family(source, name).into_iter().flat_map(|f| &f.files).map(|f| &f.store_file).collect();
+        let is_missing = |f: &&LedgerFile| !listed.contains(&f.store_file) && is_back(&f.store_file);
+        let missing: Vec<LedgerFile> = earlier.files.iter().filter(is_missing).cloned().collect();
+        if missing.is_empty() {
+            return Ok(());
+        }
+        match ledger.families.iter_mut().find(|f| f.is(source, name)) {
+            Some(family) => family.files.extend(missing),
+            None => ledger.families.push(LedgerFamily { files: missing, ..earlier.clone() }),
+        }
+        self.write_ledger(&ledger)
     }
 
     /// While the store is locked, as the family (`files` only, by their store names, when given)
