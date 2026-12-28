@@ -115,6 +115,8 @@ pub struct SliderFieldStyle {
 /// the order they are read: the field then the slider when stacked, the slider then the field when inline. Clicking
 /// the label focuses the number field in either layout. A log, power, table or custom scale curves only the track:
 /// field, typing and steps stay in model units.
+///
+/// A mixed value shows the track without a thumb until an edit gives it a value.
 #[derive(crate::contract::Component, crate::contract::Props)]
 pub struct SliderField<'a> {
     #[common]

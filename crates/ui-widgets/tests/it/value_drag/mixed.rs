@@ -85,6 +85,20 @@ fn a_press_at_the_start_of_a_mixed_track_sets_the_value_on_down() {
 }
 
 #[trial]
+fn a_mixed_track_with_a_drag_only_policy_sets_a_value_on_drag() {
+    for policy in [TrackPress::DragOnly, TrackPress::DesktopDragOnly] {
+        let value = Rc::new(RefCell::new(Mixed::Mixed));
+        let (mut fixture, _) = slider(&value, move |slider| slider.track_press(policy));
+        let at = FIELD.center();
+        fixture.click_at(at).settle();
+        assert_eq!(*value.borrow(), Mixed::Mixed, "{policy:?}: a click leaves the value mixed");
+
+        fixture.drag_at(at, Vec2::new(40.0, 0.0)).settle();
+        assert!(value.borrow().same().is_some(), "{policy:?}: a drag sets a value");
+    }
+}
+
+#[trial]
 fn a_keyed_mixed_slider_names_its_track_and_no_thumb() {
     let value = Rc::new(RefCell::new(Mixed::Mixed));
     let (mut fixture, _) = slider(&value, |slider| slider);
@@ -146,12 +160,12 @@ fn a_press_on_the_thumb_still_drags_when_the_host_turns_the_value_mixed_before_i
     fixture.idle(1);
     assert_eq!(marks(&fixture, FIELD), 0, "the held slider shows the mixed value");
     fixture.frame(vec![pointer::moved(to)]);
-    if let Some(&node) = fixture.tree().find_key("opacity.thumb").first() {
-        let thumb = fixture.target(node).expect("the thumb's bounds").rect;
-        assert!(thumb.contains(to), "the thumb's node is where the thumb is drawn: {thumb:?}");
-    }
+    assert!(value.borrow().same().is_some_and(|value| *value > 50.0), "the drag sets a value before release");
+    fixture.idle(1);
+    let node = *fixture.tree().find_key("opacity.thumb").first().expect("the thumb node");
+    let thumb = fixture.target(node).expect("the thumb's bounds").rect;
+    assert!(thumb.contains(to), "the thumb's node is where the thumb is drawn: {thumb:?}");
     fixture.release_at(to).settle();
-    assert!(value.borrow().same().is_some_and(|value| *value > 50.0), "the drag gives the value under the pointer");
     assert!(fixture.part_rect(id, Slider::THUMB).is_some_and(|thumb| thumb.contains(to)));
 }
 

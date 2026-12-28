@@ -72,7 +72,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - A mixed `Slider`, `SliderField`, or `ThumbnailSlider` shows the track without a thumb. The track follows its
   configured press policy.
-- A keyed mixed `Slider` has no `<key>.thumb` node. A script uses `<key>.track` until the slider has a value.
+- A keyed mixed `Slider` has no `<key>.thumb` node. A script uses `<key>.track` until the `<key>.thumb` node appears.
 - `Slider` does not declare its `Slider::THUMB` part while the value is mixed. Read it with `Pointer::part_if_declared`.
 
 ### craft-cutout: transparent pixels, and the traced shapes at another size
