@@ -322,8 +322,8 @@ pub struct WriteOptions {
     /// [`NewFilePermissions::Private`] makes a new one. On Unix it does not get the mode, group,
     /// or access ACL of the file it replaces. A mode the streaming callback selects is kept when
     /// the new file is renamed into place. If the old file disappears and `copy_when_refused`
-    /// creates a file in its place, that file is owner-only. The fallback cannot copy into an
-    /// existing file with this option. Off by default.
+    /// creates a file in its place, that file can be owner-only instead. The fallback cannot copy
+    /// into an existing file with this option. Off by default.
     pub private_replacement: bool,
 }
 

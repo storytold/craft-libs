@@ -735,6 +735,8 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn an_existing_file_or_folder_that_users_can_read_is_made_private() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+
         let dir = shared_dir("craft-owner-only-restrict-kept");
         let me = user();
         let (folder, link) = (dir.path().join("recovery"), dir.path().join("link"));
@@ -767,7 +769,12 @@ mod tests {
         assert_eq!(foreign_folder_access(&sddl_of(&folder).unwrap(), &me), None);
         let granted = std::process::Command::new("icacls").arg(&file).args(["/grant", "*S-1-5-32-545:R"]).output().unwrap();
         assert!(granted.status.success(), "{}", String::from_utf8_lossy(&granted.stderr));
-        assert!(sddl_of(&file).unwrap().contains(";S-1-5-32-545)"));
+        let before = sddl_of(&file).unwrap();
+        assert!(before.contains(";S-1-5-32-545)"));
+        let exclusive = std::fs::OpenOptions::new().read(true).share_mode(0).open(&file).unwrap();
+        assert!(restrict_to_owner_where_kept(&file).is_err());
+        drop(exclusive);
+        assert_eq!(sddl_of(&file).unwrap(), before);
         restrict_to_owner_where_kept(&file).unwrap();
         assert_eq!(foreign_access(&sddl_of(&file).unwrap(), &me), None);
         restrict_where_kept(&file, &me, |_| panic!("a private file does not need a volume probe")).unwrap();

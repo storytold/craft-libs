@@ -11,11 +11,11 @@ const LOCK: &str = "recovery-migration.lock";
 /// How long a launch waits for another one's move.
 pub(super) const WAIT: Duration = Duration::from_secs(5);
 
-/// Suffix of a copy or link staged for publishing. The original still exists.
+/// Suffix of a copy staged for publishing: disposable, the original still exists.
 const STAGED: &str = ".moving";
 
-/// Suffix of an original set aside while it is copied to another volume: it may be the only
-/// copy, so it is put back, never thrown away, if the move doesn't finish.
+/// Suffix of an original set aside before linking or copying it. If left behind, it is put back
+/// because it may be the only copy.
 const HELD: &str = ".held";
 
 /// How deep [`copy_tree`] follows folders.
@@ -175,9 +175,9 @@ fn side_entries(folder: &Path, of: &Path, suffix: &str) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Moves `from` to `to` without replacing anything at `to`. On one volume a folder is made
-/// private and renamed. A file is made private, linked to a staging name, and checked there
-/// before publication and removal of `from`. Symbolic links keep their targets' access unchanged.
+/// Moves `from` to `to` without replacing anything at `to`. On one volume a folder and its entries
+/// are made private before and after the rename. A file is renamed aside, made private, and linked
+/// to `to` before its held name is removed. A symbolic link moves as a link and its target keeps its access.
 /// When the direct move fails, [`move_across`] can move a private copy instead.
 fn move_path(from: &Path, to: &Path) -> std::io::Result<()> {
     move_path_with(from, to, make_private)
@@ -189,25 +189,32 @@ fn move_path_with(from: &Path, to: &Path, make_private: impl Fn(&Path) -> std::i
         return Err(already_exists(to));
     }
     let is_dir = std::fs::symlink_metadata(from)?.is_dir();
-    let moved = make_all_private(from, &make_private).and_then(|()| {
-        if is_dir {
+    let moved = if is_dir {
+        make_all_private(from, &make_private).and_then(|()| {
             std::fs::rename(from, to)?;
             // The folder is already private, so other users cannot reach entries an earlier version replaced.
             let _ = make_all_private(to, &make_private);
-        } else {
-            // The staging name is disposable until publication because `from` is still there.
-            let staged = side_path(to, STAGED)?;
-            std::fs::hard_link(from, &staged)?;
-            let checked = std::fs::symlink_metadata(&staged).and_then(|meta| if meta.is_file() { make_private(&staged) } else { Ok(()) });
-            if let Err(e) = checked {
-                let _ = std::fs::remove_file(&staged);
-                return Err(e);
+            Ok(())
+        })
+    } else {
+        side_path(from, HELD).and_then(|held| {
+            std::fs::rename(from, &held)?;
+            let linked = std::fs::symlink_metadata(&held)
+                .and_then(|meta| if meta.is_file() { make_private(&held) } else { Ok(()) })
+                .and_then(|()| std::fs::hard_link(&held, to));
+            match linked {
+                Ok(()) => {
+                    // If removal fails, the next launch can restore the held file as an extra copy in the old folder.
+                    let _ = std::fs::remove_file(&held);
+                    Ok(())
+                }
+                Err(e) => {
+                    put_back(&held, from);
+                    Err(e)
+                }
             }
-            publish(&staged, to)?;
-            std::fs::remove_file(from)?;
-        }
-        Ok(())
-    });
+        })
+    };
     match moved {
         Err(e) if matches!(e.kind(), std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::DirectoryNotEmpty) => Err(e),
         Err(_) => move_across(from, to),
@@ -322,7 +329,7 @@ fn stage_copy(from: &Path, to: &Path) -> std::io::Result<PathBuf> {
     Ok(staged)
 }
 
-/// Removes entries a process left staged in `folder` when it ended mid-move: disposable, since
+/// Removes copies a process left staged in `folder` when it ended mid-move: disposable, since
 /// the original is still in place or held aside. Links are never followed.
 fn remove_stale_staging(folder: &Path) {
     let Ok(entries) = std::fs::read_dir(folder) else { return };
@@ -332,7 +339,7 @@ fn remove_stale_staging(folder: &Path) {
         }
         let _ = match entry.file_type() {
             Ok(t) if t.is_dir() => std::fs::remove_dir_all(entry.path()),
-            Ok(t) if t.is_file() || t.is_symlink() => std::fs::remove_file(entry.path()),
+            Ok(t) if t.is_file() => std::fs::remove_file(entry.path()),
             _ => continue,
         };
     }
@@ -400,7 +407,7 @@ fn copy_file(from: &Path, to: &Path) -> std::io::Result<()> {
 mod tests {
     use super::copy_tree;
     #[cfg(unix)]
-    use super::{make_all_private, make_private, move_path_with};
+    use super::{HELD, STAGED, make_all_private, make_private, move_path, move_path_with};
 
     #[cfg(unix)]
     #[test]
@@ -427,21 +434,35 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_copy_replaced_during_its_move_is_private() {
+    fn moving_a_copy_keeps_a_newer_copy_at_the_old_name() {
         use std::os::unix::fs::PermissionsExt as _;
         let scratch = craft_testkit::temp::TempDir::new("recovery-replaced").unwrap();
-        let (old, newer, new) = (scratch.path().join("a.pcraft"), scratch.path().join("newer"), scratch.path().join("moved.pcraft"));
-        for (path, content) in [(&old, b"work"), (&newer, b"more")] {
-            std::fs::write(path, content).unwrap();
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644)).unwrap();
-        }
+        let (old, new) = (scratch.path().join("a.pcraft"), scratch.path().join("moved.pcraft"));
+        std::fs::write(&old, b"work").unwrap();
+        std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o644)).unwrap();
         let replacing = |path: &std::path::Path| {
             make_private(path)?;
-            if newer.exists() { std::fs::rename(&newer, path) } else { Ok(()) }
+            std::fs::write(&old, b"more")
         };
         move_path_with(&old, &new, replacing).unwrap();
-        assert_eq!(std::fs::read(&new).unwrap(), b"more");
+        assert_eq!(std::fs::read(&new).unwrap(), b"work");
         assert_eq!(std::fs::metadata(&new).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::read(&old).unwrap(), b"more");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_moves_as_a_single_entry_and_its_target_keeps_its_mode() {
+        use std::os::unix::fs::{PermissionsExt as _, symlink};
+        let scratch = craft_testkit::temp::TempDir::new("recovery-link").unwrap();
+        let (old, new, target) = (scratch.path().join("old"), scratch.path().join("new"), scratch.path().join("target"));
+        std::fs::write(&target, b"work").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
+        symlink(&target, &old).unwrap();
+        move_path(&old, &new).unwrap();
+        assert_eq!(std::fs::symlink_metadata(&old).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        assert_eq!(std::fs::read_link(&new).unwrap(), target);
+        assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o644);
     }
 
     /// The copy is the user's alone, and the original goes.
@@ -459,11 +480,18 @@ mod tests {
         let moved = scratch.path().join("new");
         std::fs::create_dir(&moved).unwrap();
         for (from, to, copy) in [(&file, moved.join("a.pcraft"), "a.pcraft"), (&folder, moved.join("folder"), "folder/b.pcraft")] {
-            move_path_with(from, &to, |path| if path == file { Ok(()) } else { Err(std::io::ErrorKind::PermissionDenied.into()) }).unwrap();
+            move_path_with(from, &to, |_| Err(std::io::ErrorKind::PermissionDenied.into())).unwrap();
             assert!(!from.exists());
             assert_eq!(std::fs::read(moved.join(copy)).unwrap(), b"work");
             for path in [&to, &moved.join(copy)] {
                 assert_eq!(std::fs::metadata(path).unwrap().permissions().mode() & 0o077, 0, "{}", path.display());
+            }
+        }
+        for dir in [scratch.path(), &moved, &moved.join("folder")] {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let name = entry.unwrap().file_name();
+                let name = name.to_string_lossy();
+                assert!(!name.ends_with(HELD) && !name.ends_with(STAGED), "{name}");
             }
         }
     }

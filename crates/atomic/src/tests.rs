@@ -3149,10 +3149,12 @@ fn a_private_replacement_does_not_take_the_old_files_mode() {
         assert_eq!(std::fs::read(&path).unwrap(), b"new");
     }
 
-    shared();
     let selected = |f: &mut File| f.set_permissions(std::fs::Permissions::from_mode(0o640));
-    private.atomic_write_with(&path, selected).unwrap();
-    assert_eq!(mode(std::fs::metadata(&path).unwrap()), 0o640);
+    for checked in [false, true] {
+        shared();
+        if checked { private.atomic_write_checked(&path, selected, under(&root)) } else { private.atomic_write_with(&path, selected) }.unwrap();
+        assert_eq!(mode(std::fs::metadata(&path).unwrap()), 0o640, "checked: {checked}");
+    }
 
     for refusing in [Faulty { refuse_renames: true, ..Default::default() }, Faulty { refuse_stage_in: Some(root.clone()), ..Default::default() }] {
         shared();
