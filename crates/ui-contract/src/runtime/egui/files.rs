@@ -4,8 +4,9 @@
 use super::memory::Service;
 use super::pass;
 use crate::runtime::drag::OsFile;
-use egui::{Context, DroppedFileHandle, ViewportId};
-use std::collections::HashMap;
+use crate::runtime::frame::PerViewport;
+use egui::{Context, DroppedFileHandle, Pos2, ViewportId};
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 
 /// What the OS reported for the running pass.
@@ -15,8 +16,21 @@ pub(crate) struct Seen {
     /// The files dropped on the window this pass. Their media type is empty: egui reports it only while the files hover,
     /// and the drag step carries it over. A file without a path carries its bytes.
     pub dropped: Vec<OsFile>,
+    /// Where the window received these files, in the owner's points.
+    pub dropped_at: Option<Pos2>,
     /// Files dropped on the window are still being read: the drop happened, and its files arrive whole in a later pass.
     pub reading: bool,
+    /// Another drop is queued for a later pass.
+    pub pending: bool,
+}
+
+#[derive(Default)]
+struct Drops(VecDeque<(Option<Pos2>, Vec<DroppedFileHandle>)>);
+impl crate::runtime::frame::Stored for Drops {}
+
+/// Retain each lifted drop as one batch in the owner's points, in arrival order.
+pub(crate) fn note_lifted_drop(ctx: &Context, owner: ViewportId, at: Pos2, files: Vec<DroppedFileHandle>) {
+    PerViewport::<Drops>::with(ctx, owner, |drops| drops.0.push_back((Some(at), files)));
 }
 
 /// The dropped files of each viewport whose bytes are read after the drop: the web reads a pathless file only
@@ -36,6 +50,8 @@ struct Reads {
     open: usize,
     /// The drop's files read so far, and those it had at hand, in the order the OS listed them.
     files: Vec<OsFile>,
+    /// Where the window received this batch before its contents were read.
+    at: Option<Pos2>,
 }
 
 /// Opens `count` reads of files dropped on `viewport`, in the pass of the drop: the drop waits for them.
@@ -57,24 +73,24 @@ pub(crate) fn post(ctx: &Context, viewport: ViewportId, file: Option<OsFile>) {
 }
 
 /// The files of `viewport`'s drop once its last read ended, taken; and whether a read is still open.
-fn take_read(ctx: &Context, viewport: ViewportId) -> (Vec<OsFile>, bool) {
+fn take_read(ctx: &Context, viewport: ViewportId, can_take: bool) -> (Vec<OsFile>, bool, Option<Pos2>) {
     Service::<Inbox>::run(ctx, |inbox| {
-        let Some(reads) = inbox.0.get_mut(&viewport) else { return (Vec::new(), false) };
-        if reads.open > 0 {
-            return (Vec::new(), true);
+        let Some(reads) = inbox.0.get(&viewport) else { return (Vec::new(), false, None) };
+        if reads.open > 0 || !can_take {
+            return (Vec::new(), true, None);
         }
-        let files = inbox.0.remove(&viewport).map(|reads| reads.files).unwrap_or_default();
-        (files, false)
+        let reads = inbox.0.remove(&viewport).unwrap_or_default();
+        (reads.files, false, reads.at)
     })
 }
 
 /// The hovered and dropped files of the running pass. egui hands a frame's dropped files to its first pass only, so a
 /// second pass of the frame sees none, and the inbox is drained by the pass that finds its drop complete.
-pub(crate) fn seen(ctx: &Context) -> Seen {
+pub(crate) fn seen(ctx: &Context, position: Option<Pos2>, can_take: bool) -> Seen {
     let viewport = pass::current_viewport(ctx);
     #[cfg(target_arch = "wasm32")]
     let by_reference = Service::<Inbox>::run(ctx, |inbox| inbox.1);
-    let (hovered, dropped) = ctx.input(|input| {
+    let (hovered, direct) = ctx.input(|input| {
         let hovered = input
             .raw
             .hovered_files
@@ -89,7 +105,18 @@ pub(crate) fn seen(ctx: &Context) -> Seen {
             .collect::<Vec<_>>();
         (hovered, input.raw.dropped_files.clone())
     });
-    let mut at_hand = Vec::new();
+    let (mut at_hand, mut reading, read_at) = take_read(ctx, viewport, can_take);
+    let discard = crate::runtime::frame::window_input(ctx) == crate::runtime::frame::WindowInput::Dropped;
+    let ((at, dropped), pending) = PerViewport::<Drops>::with(ctx, viewport, |drops| {
+        if discard {
+            drops.0.clear();
+        }
+        if !direct.is_empty() {
+            drops.0.push_back((position, direct));
+        }
+        let drop = (can_take && !reading && at_hand.is_empty()).then(|| drops.0.pop_front()).flatten().unwrap_or_default();
+        (drop, !drops.0.is_empty())
+    });
     let mut later = Vec::new();
     for file in dropped {
         #[cfg(target_arch = "wasm32")]
@@ -108,16 +135,42 @@ pub(crate) fn seen(ctx: &Context) -> Seen {
     }
     if !later.is_empty() {
         // The drop arrives whole: the files at hand wait in the inbox for those still being read.
-        Service::<Inbox>::run(ctx, |inbox| inbox.0.entry(viewport).or_default().files.append(&mut at_hand));
+        Service::<Inbox>::run(ctx, |inbox| {
+            let reads = inbox.0.entry(viewport).or_default();
+            reads.at = at;
+            reads.files.append(&mut at_hand);
+        });
         read_later(ctx, viewport, later);
+        reading = true;
     }
-    let (read, reading) = take_read(ctx, viewport);
-    at_hand.extend(read);
+    let (hovered, at_hand) = without_claimed(ctx, viewport, hovered, at_hand);
     // The app reads the drop after this pass's components ran: the focused field's typed text commits first.
     if !at_hand.is_empty() {
         crate::runtime::focus::commit_focused(ctx);
     }
-    Seen { hovered, dropped: at_hand, reading }
+    let dropped_at = if at_hand.is_empty() { None } else { read_at.or(at) };
+    Seen { hovered, dropped: at_hand, dropped_at, reading, pending }
+}
+
+/// `hovered` and `dropped` without the files whose extension the host claimed: the dropped ones go to the frame's
+/// output, with a repaint so the host takes them in the next frame.
+fn without_claimed(ctx: &Context, viewport: ViewportId, hovered: Vec<OsFile>, dropped: Vec<OsFile>) -> (Vec<OsFile>, Vec<OsFile>) {
+    if hovered.is_empty() && dropped.is_empty() {
+        return (hovered, dropped);
+    }
+    let extensions = crate::runtime::frame::claimed_extensions(ctx);
+    if extensions.is_empty() {
+        return (hovered, dropped);
+    }
+    let claimed =
+        |file: &OsFile| Path::new(&file.name).extension().is_some_and(|ext| extensions.iter().any(|claimed| ext.eq_ignore_ascii_case(claimed)));
+    let hovered = hovered.into_iter().filter(|file| !claimed(file)).collect();
+    let (taken, dropped): (Vec<OsFile>, Vec<OsFile>) = dropped.into_iter().partition(claimed);
+    if !taken.is_empty() {
+        crate::runtime::frame::push_claimed(ctx, viewport, taken);
+        super::repaint::request(ctx);
+    }
+    (hovered, dropped)
 }
 
 /// `file` as the drop delivers it at once: its path when that is absolute, or else its bytes. A browser hands a file

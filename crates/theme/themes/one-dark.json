@@ -19,8 +19,8 @@
   "shape": null,
   "dark": {
     "accent.border": "#61afef78",
+    "accent.indicator": "#61afef",
     "accent.soft": "#61afef2e",
-    "accent.solid": "#61afef",
     "caption.close_hover": "#be5046",
     "caption.close_text": "#d7dae0",
     "data.scope": "#21252b",

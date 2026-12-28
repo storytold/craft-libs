@@ -162,6 +162,8 @@ pub(crate) fn utf16z(s: &str) -> Vec<u8> {
 }
 
 pub(crate) fn utf16_of(d: &[u8]) -> String {
+    #[cfg(test)]
+    crate::growth_tests::count(d.len());
     let u: Vec<u16> = d.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
     String::from_utf16_lossy(&u)
 }
@@ -411,10 +413,9 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Obj, String> {
 
 /// External-audio profile. It only needs descriptors and editorial metadata, so data streams
 /// stay unread; the result also holds the embedded essence MobIDs.
-pub(super) fn read_turnover(bytes: &[u8]) -> Result<(Obj, std::collections::HashMap<[u8; 32], usize>), String> {
-    let cf = CompoundFile::open_with(bytes, craft_cfb::Limits { max_dir_entries: 400_000, max_stream_size: 32 << 20 }).map_err(|e| e.to_string())?;
+pub(super) fn read_turnover(cf: &CompoundFile<'_>) -> Result<(Obj, std::collections::HashMap<[u8; 32], usize>), String> {
     let mut found = Vec::new();
-    let root = read_tree_within(&cf, Some(&mut found), 128 << 20)?;
+    let root = read_tree_within(cf, Some(&mut found), 128 << 20)?;
     let ancestors = super::classes::built_in_ancestors(&root);
     let essence = essence_streams(found, |c| ancestors.get(c).copied().unwrap_or(*c))?;
     Ok((root, essence))
@@ -478,6 +479,8 @@ impl R<'_, '_> {
             .checked_add(data.len())
             .filter(|&n| n <= self.budget)
             .ok_or_else(|| bad("AAF materialized stream data exceeds the memory limit"))?;
+        #[cfg(test)]
+        crate::growth_tests::count(data.len());
         Ok(data)
     }
 
@@ -488,6 +491,8 @@ impl R<'_, '_> {
         if self.path_bytes > MAX_PATH_BYTES {
             return Err(bad("weak reference paths exceed the memory limit"));
         }
+        #[cfg(test)]
+        crate::growth_tests::count(path.len() * 2);
         Ok(path)
     }
 

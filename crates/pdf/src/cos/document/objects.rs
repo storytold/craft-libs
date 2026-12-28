@@ -141,17 +141,22 @@ impl Document {
         self.note_object(num, |notes| &mut notes.unreadable, reason);
     }
 
-    fn note_spaced_key(&self, num: u32) {
-        self.note_object(num, |notes| &mut notes.repaired, || "a dictionary key written with spaces was read as one key".into());
+    /// Record `num` as repaired by the syntax repairs `repairs` (see
+    /// [`crate::cos::parser::swap_syntax_repairs`]); none records nothing.
+    fn note_syntax_repairs(&self, num: u32, repairs: u8) {
+        if repairs != 0 {
+            self.note_object(num, |notes| &mut notes.repaired, || crate::cos::parser::syntax_repair_reasons(repairs));
+        }
     }
 
-    /// [`Self::scan_for`] counted as a read of `num` of its own: a spaced key it joins is noted
+    /// [`Self::scan_for`] counted as a read of `num` of its own: a syntax repair it makes is noted
     /// under `num`, not under the object whose read called it.
     fn scan_for_noting(&self, num: u32) -> Option<(ObjRef, Object)> {
-        let outer = crate::cos::parser::swap_spaced_keys(0);
+        let outer = crate::cos::parser::swap_syntax_repairs(0);
         let found = self.scan_for(num);
-        if crate::cos::parser::swap_spaced_keys(outer) > 0 && found.is_some() {
-            self.note_spaced_key(num);
+        let repairs = crate::cos::parser::swap_syntax_repairs(outer);
+        if found.is_some() {
+            self.note_syntax_repairs(num, repairs);
         }
         found
     }
@@ -629,17 +634,18 @@ impl Document {
             LoadGuard::enter(num).ok_or_else(|| CosError::Syntax { offset: 0, detail: format!("reference cycle while loading object {num}") })?;
         let _scope = crate::cos::security::FollowScope::enter();
         let edits_read = overlay_reads();
-        // Counts every attempt `load` makes, so an object found only at a second offset is listed
-        // if an abandoned copy had a spaced key: a rare false report, never a missed one.
-        let outer = crate::cos::parser::swap_spaced_keys(0);
+        // Takes the repairs of every attempt `load` makes, so an object found only at a second offset is
+        // listed if an abandoned copy needed a syntax repair: a rare false report, never a missed one.
+        let outer = crate::cos::parser::swap_syntax_repairs(0);
         let frame = ReadFrame::enter();
         let loaded = self.load(num, 0).map(Arc::new);
         let reads = frame.reads();
         drop(frame);
         // The notes are shared by clones, so a load that read this document's edits (an edited
         // object stream) is not noted, as it is not cached below.
-        if crate::cos::parser::swap_spaced_keys(outer) > 0 && loaded.is_ok() && overlay_reads() == edits_read {
-            self.note_spaced_key(num);
+        let repairs = crate::cos::parser::swap_syntax_repairs(outer);
+        if loaded.is_ok() && overlay_reads() == edits_read {
+            self.note_syntax_repairs(num, repairs);
         }
         if let Err(e) = &loaded
             && !matches!(e, CosError::Poisoned)
@@ -747,9 +753,9 @@ impl Document {
         })
     }
 
-    /// Opened with a tighter stream limit than editing uses ([`Document::open_with_stream_limit`]).
+    /// Opened with a tighter stream limit than editing uses ([`OpenLimits::stream_bytes`](super::OpenLimits::stream_bytes)).
     pub(crate) fn stream_limited(&self) -> bool {
-        self.stream_limit < crate::cos::object::MAX_DECODED
+        self.limits.stream_bytes < crate::cos::object::MAX_DECODED
     }
 
     pub(crate) fn object_reader(&self) -> ObjectReader {
@@ -838,7 +844,7 @@ impl Document {
         let readable = crate::cos::security::following(Cow::Borrowed(s), || self.with_direct_parms(s));
         #[cfg(test)]
         super::tests::OBJSTM_DECODES.with(|decodes| decodes.set(decodes.get() + 1));
-        let data = readable.decoded_within(self.stream_limit)?;
+        let data = readable.decoded_within(self.limits.stream_bytes)?;
         let mut lx = Lexer::new(&data, 0);
         let mut index = Vec::with_capacity(n);
         for _ in 0..n {
@@ -1135,8 +1141,21 @@ impl Document {
 
     /// Rebase this document on bytes written by the writer (after a save): edits become part of
     /// the file and the overlay is cleared, so the next incremental save appends only new edits.
+    /// The limits this document was opened with hold for the new one as well, with room for the
+    /// cross-reference sections and rows written by a save. The returned document keeps the
+    /// raised limits.
     pub fn reopen_after_save(&self, bytes: Arc<Vec<u8>>) -> Result<Self, CosError> {
-        Document::open(bytes)
+        // A linearized save writes two sections.
+        let xref_sections = self.limits.xref_sections.max(self.revisions.len().saturating_add(1)).max(2);
+        // A row for each edit, and one each for the information dictionary a save dates, object 0
+        // and the cross-reference stream itself.
+        let added = self.overlay.len().saturating_add(3);
+        let append_rows = self.limits.xref_rows.saturating_add(added);
+        // A full save can add an information dictionary and one object stream per written object.
+        // Object 0 and the cross-reference stream each take one more row.
+        let full_save_rows = self.entries.row_count().saturating_add(self.overlay.len()).saturating_add(1).saturating_mul(2).saturating_add(2);
+        let xref_rows = append_rows.max(full_save_rows);
+        Document::open_with_limits(bytes, None, &super::OpenLimits { xref_sections, xref_rows, ..self.limits })
     }
 
     // ── cross-reference parsing ─────────────────────────────────────────────────────────────

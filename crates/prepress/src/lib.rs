@@ -7,6 +7,7 @@
 pub mod cms;
 pub mod composite;
 pub mod coverage;
+pub mod density;
 #[cfg(feature = "flatten")]
 pub mod flatten;
 pub mod ink;
@@ -18,6 +19,7 @@ pub mod plates;
 
 pub use cms::{CmsConversion, ProfileError};
 pub use coverage::{Above, Coverage, InkStats, MAX_REGIONS, Region, Stats};
+pub use density::{MAX_NEUTRAL_DENSITY, MIN_NEUTRAL_DENSITY, checked_neutral_density, neutral_density_from_l};
 pub use ink::{Alternate, Ink, InkColor, InkId, InkSet, Overprint, Process, Spot, normalize_name, to_pdf_color};
 pub use marks::{MarkOptions, Marks, MarksError};
 pub use output::{Output, OutputError};

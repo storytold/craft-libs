@@ -8,7 +8,7 @@ use crate::contract::{
 use crate::runtime::env::{Label, UnitKind, Units};
 use crate::style::{ComponentStyle, StyleCx};
 use crate::text::{NumberField, RangeAlert};
-use craft_behavior::{EditEvents, Flow, Metrics, Mixed, NumberCodec, Proposal, Sense};
+use craft_behavior::{EditEvents, Flow, Metrics, Mixed, NumberCodec, Proposal, Reader, Sense};
 use egui::{Rect, Response, Vec2, pos2};
 use std::ops::{Deref, RangeInclusive};
 
@@ -39,6 +39,10 @@ pub struct UnitSelectOutput {
     /// A typed number the field clamped to its range, in the pass it committed (the number field's own
     /// `out_of_range`): the app shows the range alert.
     pub out_of_range: Option<RangeAlert>,
+    /// Text that is no number, given up in this pass, from a unit select with
+    /// [`invalid_entries`](UnitSelect::invalid_entries) (the number field's own `invalid_entry`): the number is the
+    /// one from before the edit, and the app shows the alert that says so.
+    pub invalid_entry: Option<RangeAlert>,
 }
 
 impl Deref for UnitSelectOutput {
@@ -88,13 +92,37 @@ pub struct UnitSelect<'a> {
     /// Whether the number field takes edits; the unit select stays as the component's own enabled state leaves it.
     #[prop]
     number_enabled: Option<bool>,
+    /// Tab goes from the number to the next field of the dialog, and reaches the unit select after the dialog's other
+    /// fields ([`Select::tab_last`]). Off by default: the unit select follows its number.
+    #[prop]
+    unit_tab_last: bool,
     /// The number field is one number cell wide at every sizing, and the select takes the room after it.
     #[prop]
     cell_number: bool,
+    /// The target of the number field's edit ([`NumberField::edit_target`]), set by [`edit_target`](Self::edit_target).
+    edit_target: Option<egui::IdSalt>,
+    /// The number field takes no typed decimal separator ([`NumberField::refuse_typed_decimal`]); pasted text keeps its
+    /// separator. Off by default.
+    #[prop]
+    refuse_typed_decimal: bool,
+    /// The number field refuses a typed or pasted letter that none of its unit spellings has
+    /// ([`NumberCodec::refuse_letters_but_units`]): "12 cm" still types, a `q` never reaches the text. Off by default.
+    #[prop]
+    refuse_letters: bool,
+    /// The reader of typed text, its numbers in the shown unit, instead of the unit kind's own: for a unit that needs
+    /// the document to convert, as pixels do ("3 cm" in a pixel field, `Units::document_reader`).
+    #[prop]
+    reader: Option<Reader>,
+    /// Text that is no number is reported in [`UnitSelectOutput::invalid_entry`] when Enter or a lost focus gives it
+    /// up ([`NumberField::invalid_entries`]). Off by default.
+    #[prop]
+    invalid_entries: bool,
     /// The unit child's event of this pass, kept from `paint` to `finish`.
     unit_event: EditEvents<UnitKind>,
     /// The number child's range alert of this pass, kept from `paint` to `finish`.
     out_of_range: Option<RangeAlert>,
+    /// The number child's invalid entry of this pass, kept from `paint` to `finish`.
+    invalid_entry: Option<RangeAlert>,
 }
 
 impl<'a> UnitSelect<'a> {
@@ -108,15 +136,34 @@ impl<'a> UnitSelect<'a> {
             range: None,
             unit_label: None,
             number_enabled: None,
+            unit_tab_last: false,
             cell_number: false,
+            edit_target: None,
+            refuse_typed_decimal: false,
+            refuse_letters: false,
+            reader: None,
+            invalid_entries: false,
             unit_event: EditEvents::new(),
             out_of_range: None,
+            invalid_entry: None,
         }
         .label(label)
     }
 
+    /// Identifies the target of the number field's edit ([`NumberField::edit_target`]): changing the key discards a
+    /// value typed and not yet committed, with the field's editor Undo history.
+    #[must_use]
+    pub fn edit_target(mut self, key: impl egui::AsIdSalt) -> Self {
+        self.edit_target = Some(egui::IdSalt::new(key));
+        self
+    }
+
     fn number(&self, name: Label, value: Mixed<Option<f64>>, kind: Option<(UnitKind, &Units)>) -> NumberField<'static> {
         let field = NumberField::new(name, Bind::given(value));
+        let field = match self.edit_target {
+            Some(target) => field.edit_target(target),
+            None => field,
+        };
         let field = match self.number_enabled {
             Some(on) => field.enabled(on),
             None => field,
@@ -125,9 +172,15 @@ impl<'a> UnitSelect<'a> {
             Some(range) => field.range(range.clone()),
             None => field,
         };
+        let field = if self.refuse_typed_decimal { field.refuse_typed_decimal(true) } else { field };
+        let field = if self.invalid_entries { field.invalid_entries() } else { field };
         match kind {
-            Some((kind, units)) => field.codec(NumberCodec::new(units.reader(Some(kind)), *kind.decimals().end())).step(kind.step()),
-            None => field,
+            Some((kind, units)) => {
+                let codec = NumberCodec::new(self.reader.clone().unwrap_or_else(|| units.reader(Some(kind))), *kind.decimals().end());
+                let codec = if self.refuse_letters { codec.refuse_letters_but_units() } else { codec };
+                field.codec(codec).step(kind.step())
+            }
+            None => field.refuse_letters(self.refuse_letters),
         }
     }
 
@@ -189,12 +242,13 @@ impl Component for UnitSelect<'_> {
         let number = ui.child("number", place(number_rect), self.number(group.clone(), shown, kind.map(|kind| (kind, &units))));
         cx.adopt(&number, &start, |value, mine| *mine = *value);
         self.out_of_range = number.out_of_range;
+        self.invalid_entry = number.invalid_entry;
         let select = sized(Select::new(self.select_name(&group), self.unit.reborrowed(), self.units), cx.resolved);
-        self.unit_event = ui.child("unit", place(select_rect), select).events;
+        self.unit_event = ui.child("unit", place(select_rect), select.tab_last(self.unit_tab_last)).events;
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> UnitSelectOutput {
-        UnitSelectOutput { edit: cx.edit_response(), unit: self.unit_event, out_of_range: self.out_of_range }
+        UnitSelectOutput { edit: cx.edit_response(), unit: self.unit_event, out_of_range: self.out_of_range, invalid_entry: self.invalid_entry }
     }
 }
 

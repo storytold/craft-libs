@@ -1,6 +1,7 @@
 //! WCAG 2.x contrast and lightness-based contrast repair.
 
 use super::color::{Oklch, Rgba};
+use super::derive::over;
 use super::theme::Contrast;
 use super::values;
 
@@ -33,18 +34,28 @@ pub fn contrast_ratio(a: Rgba, b: Rgba) -> f64 {
     (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
 }
 
-/// Returns `fg` unchanged if it already has at least `min` contrast on `bg`. Otherwise moves its
-/// OKLCH lightness away from `bg`, keeping hue and chroma (re-gamut-mapped), and returns the
-/// closest colour that passes. If neither direction can reach `min`, returns the extreme
-/// (black or white) with the higher ratio. Alpha is kept.
+/// White or black, whichever contrasts more with every colour of `bgs` (the better of the two worst ratios), white
+/// on a tie: the text a theme derives on a solid fill, and the ink on a colour the user or the data chose.
+pub fn extreme_ink(bgs: impl IntoIterator<Item = Rgba>) -> Rgba {
+    let (white, black) = bgs
+        .into_iter()
+        .fold((f64::INFINITY, f64::INFINITY), |(w, b), bg| (w.min(contrast_ratio(Rgba::WHITE, bg)), b.min(contrast_ratio(Rgba::BLACK, bg))));
+    if white >= black { Rgba::WHITE } else { Rgba::BLACK }
+}
+
+/// Returns `fg` unchanged if it already has at least `min` contrast on `bg`, a translucent `fg` as it
+/// shows over `bg`. Otherwise moves its OKLCH lightness away from `bg`, keeping hue and chroma
+/// (re-gamut-mapped), and returns the closest colour that passes. If neither direction can reach
+/// `min`, returns the extreme (black or white) with the higher ratio. A moved colour is opaque: a
+/// translucent `fg` moves from the colour it shows as, so a quiet ink stays as quiet as `min` allows.
+/// A fully transparent `fg` draws nothing and is returned unchanged.
 pub fn ensure_contrast(fg: Rgba, bg: Rgba, min: f64) -> Rgba {
-    if contrast_ratio(fg, bg) >= min {
+    let shown = over(fg, bg).with_alpha(u8::MAX);
+    if fg.a() == 0 || contrast_ratio(shown, bg) >= min {
         return fg;
     }
-    let start = fg.to_oklch();
-    let alpha = fg.a();
-    let black = Rgba::BLACK.with_alpha(alpha);
-    let white = Rgba::WHITE.with_alpha(alpha);
+    let start = shown.to_oklch();
+    let (black, white) = (Rgba::BLACK, Rgba::WHITE);
     let (rb, rw) = (contrast_ratio(black, bg), contrast_ratio(white, bg));
     let goes_lighter = match (rb >= min, rw >= min) {
         (true, true) => start.l >= bg.to_oklch().l,
@@ -53,7 +64,7 @@ pub fn ensure_contrast(fg: Rgba, bg: Rgba, min: f64) -> Rgba {
         (false, false) => return if rw >= rb { white } else { black },
     };
     let target = if goes_lighter { 1.0 } else { 0.0 };
-    let at = |l: f64| Oklch { l, ..start }.to_rgba().with_alpha(alpha);
+    let at = |l: f64| Oklch { l, ..start }.to_rgba();
     // Invariant: `lo` fails, `hi` passes (the extreme passes by the check above).
     let (mut lo, mut hi) = (start.l, target);
     for _ in 0..40 {

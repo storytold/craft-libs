@@ -102,7 +102,7 @@ impl Component for CommandSearch {
 
     /// The chord's room is kept at the least width too: the placeholder is cut first.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        let size = face::measure(cx, &self.spec(cx.resolved.label));
+        let size = face::measure(cx, &self.spec(cx.resolved.label), cx.style.icon.side);
         let chord = cx.face(Kbd::command(self.chord.clone())).x;
         if chord > 0.0 { Vec2::new(size.x + cx.style.face.gap + chord, size.y) } else { size }
     }

@@ -15,8 +15,9 @@ pub fn start_part(root: &Part) -> Option<&Part> {
 }
 
 /// The leaves of a message by `Content-ID` and by `Content-Location`, for the references of a
-/// page to its pictures. The first part of each id and of each location wins. Locations are
-/// compared without regard to ASCII letter case.
+/// page to its pictures. The first part of each id and of each location wins. HTTP(S) locations
+/// compare scheme and host without regard to ASCII letter case and keep the rest as written.
+/// Other locations keep the legacy ASCII case-insensitive comparison.
 #[derive(Clone, Debug, Default)]
 pub struct Resources<'a> {
     by_id: HashMap<&'a str, &'a Part>,
@@ -32,7 +33,7 @@ impl<'a> Resources<'a> {
                 resources.by_id.entry(id).or_insert(part);
             }
             if let Some(location) = part.content_location() {
-                resources.by_location.entry(location.to_ascii_lowercase()).or_insert(part);
+                resources.by_location.entry(location_key(location)).or_insert(part);
             }
         }
         resources
@@ -45,7 +46,7 @@ impl<'a> Resources<'a> {
 
     /// The part with this `Content-Location`, as written.
     pub fn by_location(&self, location: &str) -> Option<&'a Part> {
-        self.by_location.get(&location.to_ascii_lowercase()).copied()
+        self.by_location.get(&location_key(location)).copied()
     }
 
     /// The part a reference in a page names. A `cid:` URL is percent-decoded before the
@@ -60,6 +61,33 @@ impl<'a> Resources<'a> {
             None => self.by_location(reference).or_else(|| self.by_location(&resolve_location(base, reference))),
         }
     }
+}
+
+/// Compare HTTP(S) scheme and host case-insensitively (RFC 3986 §6.2.2.1) without
+/// rewriting the archive's URI spelling. Bare paths and file-like locations keep
+/// their existing lookup behavior.
+fn location_key(location: &str) -> String {
+    let Some((scheme, rest)) = location.split_once("://") else {
+        return location.to_ascii_lowercase();
+    };
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return location.to_ascii_lowercase();
+    }
+
+    // Some archives spell a path separator with a literal backslash.
+    let authority = rest.split(['/', '\\', '?', '#']).next().unwrap_or(rest);
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    let host_end = if let Some(literal) = host_port.strip_prefix('[') {
+        // The IPv6 address folds, while any zone identifier keeps its spelling.
+        literal.find(['%', ']']).map_or(host_port.len(), |end| end + 1)
+    } else {
+        host_port.find(':').unwrap_or(host_port.len())
+    };
+    let host_start = scheme.len() + 3 + authority.len() - host_port.len();
+    let mut key = location.to_owned();
+    key[..scheme.len()].make_ascii_lowercase();
+    key[host_start..host_start + host_end].make_ascii_lowercase();
+    key
 }
 
 /// `reference` resolved against the page's location `base`, as RFC 2557 §5 asks (RFC 3986
@@ -183,7 +211,7 @@ mod tests {
             "./../images/./logo.png",
             "//example.test/images/logo.png",
             "https://example.test/images/logo.png",
-            " HTTPS://EXAMPLE.TEST/images/LOGO.png ",
+            " HTTPS://EXAMPLE.TEST/images/logo.png ",
             // Nothing past the root: `..` there stays at the root.
             "../../../images/logo.png",
         ] {
@@ -191,9 +219,81 @@ mod tests {
             assert_eq!(part.map(|p| p.media_type()), Some("image/png"), "{src}");
             assert!(part.is_some_and(|p| p.data().starts_with(b"\x89PNG")));
         }
+        assert!(resources.find("HTTPS://EXAMPLE.TEST/images/LOGO.png", base).is_none());
         assert!(resources.find("images/logo.png", base).is_none());
         assert!(resources.find("cid:logo", base).is_none());
         assert!(resources.by_location("https://example.test/reports/page.html").is_some());
+    }
+
+    fn resource_archive(parts: &[(&str, &str)]) -> crate::Message {
+        let mut message = String::from("Content-Type: multipart/related; boundary=b\r\n\r\n");
+        for (id, location) in parts {
+            message.push_str(&format!("--b\r\nContent-ID: <{id}>\r\nContent-Location: {location}\r\n\r\n{id}\r\n"));
+        }
+        message.push_str("--b--\r\n");
+        parse(message.as_bytes(), &Limits::DEFAULT)
+    }
+
+    #[test]
+    fn http_path_case_selects_distinct_parts_with_either_attachment_order() {
+        let upper = ("upper", "HTTPS://Example.test/assets/Item.png");
+        let lower = ("lower", "https://EXAMPLE.TEST/assets/item.png");
+        // A competing attachment under the MIME root must only win when it is the base.
+        let sibling = ("sibling", "https://example.test/reports/Item.png");
+        let root = "https://example.test/reports/index.html";
+        let html_base = resolve_location(root, "../assets/");
+        for parts in [[upper, lower, sibling], [lower, upper, sibling]] {
+            let message = resource_archive(&parts);
+            let resources = Resources::of(&message.root);
+            for (reference, expected) in [
+                ("Item.png", "upper"),
+                ("item.png", "lower"),
+                ("https://EXAMPLE.TEST/assets/Item.png", "upper"),
+                ("HTTPS://example.test/assets/item.png", "lower"),
+            ] {
+                assert_eq!(resources.find(reference, &html_base).and_then(Part::content_id), Some(expected), "{reference}");
+            }
+            assert_eq!(resources.find("Item.png", root).and_then(Part::content_id), Some("sibling"));
+        }
+    }
+
+    #[test]
+    fn http_location_lookup_preserves_uri_spelling_beyond_scheme_and_host() {
+        let message = resource_archive(&[
+            ("ip", "HTTP://User@[2001:DB8::A]:80/P%2Fa?q=Mixed#Anchor"),
+            ("duplicate", "http://User@[2001:db8::a]:80/P%2Fa?q=Mixed#Anchor"),
+            ("backslash", r"https://Example.test\Item.png"),
+        ]);
+        let resources = Resources::of(&message.root);
+        assert_eq!(resources.by_location("http://User@[2001:db8::a]:80/P%2Fa?q=Mixed#Anchor").and_then(Part::content_id), Some("ip"));
+        assert_eq!(resources.by_location(r"HTTPS://EXAMPLE.TEST\Item.png").and_then(Part::content_id), Some("backslash"));
+        for different in [
+            "http://user@[2001:db8::a]:80/P%2Fa?q=Mixed#Anchor",
+            "http://User@[2001:db8::a]/P%2Fa?q=Mixed#Anchor",
+            "http://User@[2001:db8::a]:80/P%2fa?q=Mixed#Anchor",
+            "http://User@[2001:db8::a]:80/P%2Fa?q=mixed#Anchor",
+            "http://User@[2001:db8::a]:80/P%2Fa?q=Mixed#anchor",
+            r"https://example.test\item.png",
+        ] {
+            assert!(resources.by_location(different).is_none(), "{different}");
+        }
+    }
+
+    #[test]
+    fn bare_and_file_locations_keep_their_legacy_lookup_and_raw_precedence() {
+        let message = resource_archive(&[
+            ("raw", "Item.png"),
+            ("resolved", "https://example.test/assets/item.png"),
+            ("file", "file:///C:/Archive/Picture.png"),
+            ("drive", r"C:\Archive\Picture.png"),
+        ]);
+        let resources = Resources::of(&message.root);
+        let base = "https://example.test/assets/";
+        for (reference, expected) in
+            [("item.png", "raw"), ("file:///c:/archive/picture.png", "file"), (r"c:\archive\picture.png", "drive"), ("cid:resolved", "resolved")]
+        {
+            assert_eq!(resources.find(reference, base).and_then(Part::content_id), Some(expected), "{reference}");
+        }
     }
 
     #[test]

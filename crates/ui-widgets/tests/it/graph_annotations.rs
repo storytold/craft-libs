@@ -50,6 +50,10 @@ struct Seen {
     events: Vec<AnnotationEvent>,
     /// The backdrop's rect when the host previews each resize proposal on it, as an app does; `None` keeps `FRAME`.
     frame: Option<Rect>,
+    /// The host has temporarily stopped showing the graph.
+    hidden: bool,
+    /// The host has removed this annotation while leaving the graph visible.
+    removed: Option<AnnotationKey>,
     /// The annotation part rects of the last pass.
     rects: Vec<AnnotationRect>,
 }
@@ -63,22 +67,27 @@ fn graph(seen: &Rc<RefCell<Seen>>, zoom: f32) -> Fixture {
         let ids = [NodeId::new(0), NodeId::new(1)];
         let source = keyed(&ids, |id: &NodeId| *id);
         let mut seen = held.borrow_mut();
-        let Seen { annotation, nodes, events, frame, rects } = &mut *seen;
+        if seen.hidden {
+            return;
+        }
+        let Seen { annotation, nodes, events, frame, rects, removed, .. } = &mut *seen;
         let fill = DataColor::new(Color32::from_rgba_premultiplied(40, 80, 48, 96));
         let backdrops = [Backdrop::new(0, frame.unwrap_or(FRAME), fill).title("Group")];
         let response = NodeGraph::new(&NODES, &kinds, &[])
             .label("Graph")
             .zoom(CanvasTransform::new(zoom, Vec2::ZERO))
-            .backdrops(&backdrops)
-            .notes(&NOTES)
-            .markers(&MARKERS)
+            .backdrops(if *removed == Some(AnnotationKey::Backdrop(0)) { &[] } else { &backdrops })
+            .notes(if *removed == Some(AnnotationKey::Note(1)) { &[] } else { &NOTES })
+            .markers(if *removed == Some(AnnotationKey::Marker(2)) { &[] } else { &MARKERS })
             .selection(Bind::bound(nodes))
             .annotation_selection(Bind::bound(annotation))
             .show_items(ui, &source, &mut |id, _| Node::new(*id, kinds[id.0 as usize]));
         if let Some(frame) = frame {
             for event in &response.annotations {
-                if let AnnotationEvent::Resize { edit: EditEvent::Update { value, .. } | EditEvent::Commit { after: value, .. }, .. } = event {
-                    *frame = *value;
+                match event {
+                    AnnotationEvent::Resize { edit: EditEvent::Update { value, .. } | EditEvent::Commit { after: value, .. }, .. } => *frame = *value,
+                    AnnotationEvent::Resize { edit: EditEvent::Cancel { before: Some(Mixed::Same(value)), .. }, .. } => *frame = *value,
+                    _ => {}
                 }
             }
         }
@@ -186,7 +195,7 @@ fn a_backdrop_drag_and_grip_drag_report_one_gesture_each() {
     let events = std::mem::take(&mut seen.borrow_mut().events);
     let again = move_begins(&events);
     assert_eq!(again.len(), 1, "the same drag after a cancel begins a move");
-    assert_ne!(again[0], cancelled[0], "nothing is carried between passes: the new press is a new gesture");
+    assert_ne!(again[0], cancelled[0], "the new press is a new gesture");
 
     let grip = rect_of(&fixture, "Group").max - Vec2::splat(2.0);
     fixture.drag_at(grip, Vec2::new(-360.0, -280.0));
@@ -264,6 +273,143 @@ fn a_previewed_resize_reports_the_press_rect_and_the_press_rect_plus_the_drag() 
     assert_eq!(after.min, FRAME.min, "a resize keeps the backdrop's top left");
     let grown = after.size() - FRAME.size();
     assert!((grown - by).length() < 0.5, "the backdrop grew by the drag once, though the host previewed each step: {grown:?}");
+}
+
+#[trial]
+fn a_hidden_graph_cancels_its_previewed_resize_when_it_returns() {
+    hidden_graph_cancels_its_resize(0.0);
+}
+
+#[trial]
+fn a_hidden_graph_cancels_its_resize_after_shown_memory_expires() {
+    hidden_graph_cancels_its_resize(0.75);
+}
+
+#[trial]
+fn removing_an_annotation_cancels_its_edit_before_a_hidden_return() {
+    removed_annotation_cancels_its_edit(false);
+}
+
+#[trial]
+fn readding_an_annotation_during_the_press_does_not_resume_its_removed_edit() {
+    removed_annotation_cancels_its_edit(true);
+}
+
+#[trial]
+fn removing_another_annotation_keeps_the_active_resize() {
+    let seen = Rc::new(RefCell::new(Seen { frame: Some(FRAME), ..Seen::default() }));
+    let mut fixture = graph(&seen, 1.0);
+    let grip = rect_of(&fixture, "Group").max - Vec2::splat(2.0);
+    let by = Vec2::new(60.0, 40.0);
+    fixture.drag_hold_at(grip, by);
+    seen.borrow_mut().removed = Some(AnnotationKey::Note(1));
+    fixture.idle(2).release_at(grip + by);
+    let seen = seen.borrow();
+    let commits: Vec<_> = seen
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            AnnotationEvent::Resize { edit: EditEvent::Commit { before, after, .. }, .. } => Some((before, after)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(commits.len(), 1, "removing a different annotation leaves the resize open until release");
+    assert_eq!(commits[0].0, &Mixed::Same(FRAME), "the resize keeps its original rectangle");
+    assert!(commits[0].1.width() > FRAME.width(), "the resize still commits its preview");
+    assert!(!seen.events.iter().any(|event| matches!(event, AnnotationEvent::Resize { edit: EditEvent::Cancel { .. }, .. })));
+}
+
+fn removed_annotation_cancels_its_edit(readd_while_pressed: bool) {
+    for (key, label, resize) in [
+        (AnnotationKey::Backdrop(0), "Group", true),
+        (AnnotationKey::Backdrop(0), "Group", false),
+        (AnnotationKey::Note(1), "Check the blend", false),
+        (AnnotationKey::Marker(2), "Review", false),
+    ] {
+        let seen = Rc::new(RefCell::new(Seen { frame: Some(FRAME), ..Seen::default() }));
+        let mut fixture = graph(&seen, 1.0);
+        let start = |fixture: &Fixture| {
+            if resize {
+                rect_of(fixture, label).max - Vec2::splat(2.0)
+            } else if key == AnnotationKey::Backdrop(0) {
+                backdrop_only(fixture)
+            } else {
+                rect_of(fixture, label).center()
+            }
+        };
+        let from = start(&fixture);
+        let by = Vec2::new(60.0, 40.0);
+        fixture.drag_hold_at(from, by);
+        assert!(
+            seen.borrow().events.iter().any(|event| matches!(
+                event,
+                AnnotationEvent::Move { edit: EditEvent::Begin { .. }, .. } | AnnotationEvent::Resize { edit: EditEvent::Begin { .. }, .. }
+            )),
+            "{key:?}: the press began an edit"
+        );
+        seen.borrow_mut().events.clear();
+        seen.borrow_mut().removed = Some(key);
+        fixture.idle(2);
+        let cancelled = std::mem::take(&mut seen.borrow_mut().events);
+        assert_eq!(cancelled.len(), 1, "{key:?}: removal closes the edit once, despite rerun passes");
+        assert!(matches!(
+            &cancelled[0],
+            AnnotationEvent::Move { key: cancelled_key, edit: EditEvent::Cancel { reason: CancelReason::Removed, .. }, .. }
+                | AnnotationEvent::Resize { key: cancelled_key, edit: EditEvent::Cancel { reason: CancelReason::Removed, .. }, .. }
+                if *cancelled_key == key
+        ));
+        if readd_while_pressed {
+            seen.borrow_mut().removed = None;
+            fixture.idle(2);
+        }
+        fixture.release_at(from + by).idle(3);
+        let replacement = FRAME.translate(Vec2::new(12.0, 18.0));
+        seen.borrow_mut().removed = None;
+        seen.borrow_mut().frame = Some(replacement);
+        fixture.idle(2);
+        seen.borrow_mut().hidden = true;
+        fixture.idle(2);
+        seen.borrow_mut().hidden = false;
+        fixture.idle(2);
+        assert!(seen.borrow().events.is_empty(), "{key:?}: neither release nor a later hidden return reports the removed edit");
+        assert_eq!(seen.borrow().frame, Some(replacement), "a replacement backdrop keeps its new rectangle");
+        fixture.drag_at(start(&fixture), by);
+        assert_eq!(
+            seen.borrow()
+                .events
+                .iter()
+                .filter(|event| matches!(
+                    event,
+                    AnnotationEvent::Move { edit: EditEvent::Commit { .. }, .. } | AnnotationEvent::Resize { edit: EditEvent::Commit { .. }, .. }
+                ))
+                .count(),
+            1,
+            "{key:?}: a fresh press on the replacement commits normally"
+        );
+    }
+}
+
+fn hidden_graph_cancels_its_resize(hidden_seconds: f64) {
+    let seen = Rc::new(RefCell::new(Seen { frame: Some(FRAME), ..Seen::default() }));
+    let mut fixture = graph(&seen, 1.0);
+    let grip = rect_of(&fixture, "Group").max - Vec2::splat(2.0);
+    let by = Vec2::new(60.0, 40.0);
+    fixture.drag_hold_at(grip, by);
+    assert_ne!(seen.borrow().frame, Some(FRAME), "the host previews the resize while dragging");
+    seen.borrow_mut().hidden = true;
+    fixture.idle(2);
+    fixture.release_at(grip + by).advance(hidden_seconds).idle(2);
+    seen.borrow_mut().hidden = false;
+    fixture.idle(2);
+
+    let seen = seen.borrow();
+    let cancels = seen
+        .events
+        .iter()
+        .filter(|event| matches!(event, AnnotationEvent::Resize { edit: EditEvent::Cancel { reason: CancelReason::Removed, .. }, .. }));
+    assert_eq!(cancels.count(), 1, "the removed resize still reports exactly one cancel after its release");
+    assert_eq!(seen.frame, Some(FRAME), "the host restores the original backdrop before any later drag");
+    assert!(!seen.events.iter().any(|event| matches!(event, AnnotationEvent::Resize { edit: EditEvent::Commit { .. }, .. })));
 }
 
 /// A node with an input on its left edge and an output on its right, at mid height.

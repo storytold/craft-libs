@@ -4,6 +4,7 @@ use super::modal::ModalDragStrip;
 use super::{BlockingOverlay, ButtonPlace, Dialog, DialogFrame, DialogHost, JobProgress, StackDialog};
 use crate::buttons::Button;
 use crate::choice::Checkbox;
+use crate::contract::overlay::UnfocusedEscape;
 use crate::contract::{Bind, FooterSlot, Props as _, Show as _, ShowContainer as _, clicked};
 use crate::display::Text;
 use crate::layout::GridFit;
@@ -70,6 +71,9 @@ pub fn hosted_with<D: StackDialog, K: PartialEq + 'static>(
 /// The opener of the Grid options dialogs.
 const GRID_OPTIONS: &str = "Grid Options…";
 
+/// The opener of the modeless dialog that takes the window's Escape.
+const RECOVER_WORK: &str = "Recover Unsaved Work…";
+
 /// The opener of the dialog with a title note.
 const COMMENT_PROPERTIES: &str = "Comment Properties…";
 
@@ -134,6 +138,34 @@ fn dialog_centred_title(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
             shown = Dialog::new("Grid options").opened(Bind::bound(opener(ui, data, GRID_OPTIONS))).show(ui, |ui, _| body(ui, &mut checks)).into();
         },
     );
+    *data.value("checks", [true, false]) = checks;
+    shown
+}
+
+/// The dialog of an app that sets `DialogCloseLook::Framed` at its root: the close x stands in an outlined square.
+#[story(Dialog<'static>, covers = [], drive = Drive::Never, group = "Looks", title = "Framed close")]
+fn dialog_framed_close(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    dialog_under(ui, data, |overrides| {
+        overrides.values.set(super::DialogCloseLook::Framed);
+    })
+}
+
+/// The dialog of an app that sets `DialogHeaderLook::Band` at its root: the title bar on a band across the top.
+#[story(Dialog<'static>, covers = [], drive = Drive::Never, group = "Looks", title = "Title band")]
+fn dialog_title_band(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    dialog_under(ui, data, |overrides| {
+        overrides.values.set(super::DialogHeaderLook::Band);
+    })
+}
+
+/// The Grid options dialog under the root values `set` gives, open at the story's start (the card holds it behind its
+/// button).
+fn dialog_under(ui: &mut Ui, data: &mut StoryData, set: impl FnOnce(&mut crate::runtime::env::Overrides)) -> StoryOutput {
+    let mut checks = *data.value("checks", [true, false]);
+    let mut shown = StoryOutput::default();
+    with_env(ui, set, |ui| {
+        shown = Dialog::new("Grid options").opened(data.bind("open", true)).show(ui, |ui, _| body(ui, &mut checks)).into();
+    });
     *data.value("checks", [true, false]) = checks;
     shown
 }
@@ -258,6 +290,21 @@ fn dialog_modeless(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         .into();
     *data.value("checks", [true, false]) = checks;
     shown
+}
+
+/// A modeless dialog on top of the window that takes the window's Escape (`UnfocusedEscape::Layer`): with nothing
+/// focused, Escape closes it ahead of the window's commands bound to Escape.
+#[story(Dialog<'static>, covers = [], drive = Drive::Never)]
+fn dialog_modeless_unfocused_escape(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    Dialog::new("Recover Unsaved Work")
+        .opened(Bind::bound(opener(ui, data, RECOVER_WORK)))
+        .buttons([FooterButton::new("Not Now", DialogRole::Cancel)])
+        .modeless()
+        .unfocused_escape(UnfocusedEscape::Layer)
+        .show(ui, |ui, _| {
+            Text::new("A copy of the last session's work was kept.").show(ui);
+        })
+        .into()
 }
 
 #[story(Dialog<'static>, covers = [], drive = Drive::Never)]

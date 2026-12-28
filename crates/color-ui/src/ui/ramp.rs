@@ -3,7 +3,7 @@
 use super::channels::primary;
 use craft_behavior::{Axis, Metrics, NavMove, PartKey, PressPhase, Sense};
 use craft_cms::convert::CmykConverter;
-use craft_theme::{Hsb, Srgba};
+use craft_theme::{Hsb, Srgba, Tokens};
 use craft_ui::canvas::context_click;
 use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, DisabledLook, Edit as _, EditResponse, Focus as _, Input, MeasureCx, Name, Outcome, PaintUi,
@@ -34,6 +34,15 @@ const CELLS_X: usize = 48;
 const CELLS_Y: usize = 8;
 /// Cells a Shift arrow moves.
 const FAR: i64 = 10;
+/// The least height of a ramp with square boxes, in sides of an end box: the two boxes stacked.
+const LEAST_SIDES: f32 = 2.0;
+/// The most height of a ramp with square boxes that fills, in sides of an end box: a side for each row of its grid.
+const MOST_SIDES: f32 = CELLS_Y as f32;
+
+/// The side of an end box.
+fn box_side(tokens: &Tokens) -> f32 {
+    tokens.size.icon.lg
+}
 
 craft_ui::words! {
     /// The words of colour ramps.
@@ -183,6 +192,30 @@ struct Held {
 #[derive(Clone, Copy, Default)]
 struct Cursor(Option<(usize, usize)>);
 
+/// A pick on the bar: where it was (fractions of the bar), what it picked and on which ramp.
+#[derive(Clone, Copy)]
+struct Spot {
+    at: (f32, f32),
+    pick: RampPick,
+    kind: RampKind,
+    web_safe: bool,
+}
+
+/// The last pick on the bar, while the last pick was on it (a box's pick clears it).
+#[derive(Clone, Copy, Default)]
+struct LastPick(Option<Spot>);
+
+/// The spot a drag on the bar last previewed. It becomes the [`LastPick`] once the drag ends with the host still holding
+/// its colour; a drag the host cancelled (Escape restores the colour from before it) leaves the last pick as it was.
+#[derive(Clone, Copy, Default)]
+struct PreviewPick(Option<Spot>);
+
+/// Whether `a` and `b` are the same colour in 8-bit RGB.
+fn same_color(a: Srgba, b: Srgba) -> bool {
+    let step = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as i32;
+    [a.r, a.g, a.b].map(step) == [b.r, b.g, b.b].map(step)
+}
+
 /// The colours of the mesh, with what they were computed for.
 #[derive(Clone, Default)]
 struct Cache {
@@ -212,6 +245,9 @@ struct Cache {
 ///   to its cell.
 /// - AccessKit: the bar is a `Group` named `label` whose value is [`kind_name`](ColorRamp::kind_name); the boxes are
 ///   `Button`s.
+/// - Mark: with [`marked`](ColorRamp::marked), the last pick on the bar stays marked after its gesture while the
+///   colour it set is still its target's, on the same kind and web flag, where the bar still shows that colour; on a
+///   [`Between`](RampKind::Between) ramp whose ends moved, at the end that now holds it. A pick of a box clears it.
 /// - Nothing mirrors right to left; the boxes stay at the right.
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
 #[component(content_painter)]
@@ -242,13 +278,20 @@ pub struct ColorRamp<'a> {
     boxes: bool,
     /// Whether the ramp is at least as tall as its two end boxes stacked, each as tall as it is wide, in place of a
     /// color band; off by default. A ramp that takes the room under other rows keeps this height in a host sized by
-    /// its content and in a short one.
+    /// its content and in a short one, and in a taller host it grows up to eight box sides and leaves the rest of the
+    /// room empty after the rows under it.
     #[prop]
     square_boxes: bool,
     /// The ramp's kind as the host names it ("RGB Spectrum"), the bar's accessible value.
     #[prop(into)]
     kind_name: Option<Label>,
+    /// The colours a plain pick and an Alt pick set now (the edited one, then the other): the last pick stays marked
+    /// while the colour it set is still there. Without them only the focused bar's cursor cell is marked.
+    #[prop]
+    marked: Option<[Srgba; 2]>,
     colors: Arc<Vec<Color32>>,
+    /// Where the last pick is marked, as fractions of the bar.
+    mark: Option<(f32, f32)>,
     shown_ends: [Srgba; 2],
     cursor: (usize, usize),
     cycle: bool,
@@ -272,7 +315,9 @@ impl<'a> ColorRamp<'a> {
             boxes: true,
             square_boxes: false,
             kind_name: None,
+            marked: None,
             colors: Arc::default(),
+            mark: None,
             shown_ends: ends,
             cursor: (0, CELLS_Y / 2),
             cycle: false,
@@ -281,6 +326,12 @@ impl<'a> ColorRamp<'a> {
         }
         .label(label)
         .ltr_axis()
+    }
+
+    /// How much taller a ramp with [`square_boxes`](ColorRamp::square_boxes) grows in a taller host than in one sized by
+    /// its content, under `tokens`.
+    pub(crate) fn growth(tokens: &Tokens) -> f32 {
+        (MOST_SIDES - LEAST_SIDES) * box_side(tokens)
     }
 
     fn default_ends() -> [Srgba; 2] {
@@ -315,10 +366,30 @@ impl<'a> ColorRamp<'a> {
         self.gamut.as_ref().map(|gamut| &*gamut.0 as &dyn Fn(Srgba) -> Srgba)
     }
 
-    /// The pick at the fractions (`fx`, `fy`) of the bar.
-    fn pick_at(&self, ends: [Srgba; 2], fx: f32, fy: f32, other: bool) -> RampPick {
-        let (fx, fy) = if self.web_safe { cell_centre(fx, fy) } else { (fx, fy) };
-        RampPick::new(Self::color_at(self.kind, self.web_safe, self.gamut_fn(), ends, fx, fy), other)
+    /// The pick at the fractions (`fx`, `fy`) of the bar, with where it is (a web-safe ramp's cell centre).
+    fn spot_at(&self, ends: [Srgba; 2], fx: f32, fy: f32, other: bool) -> Spot {
+        let at = if self.web_safe { cell_centre(fx, fy) } else { (fx, fy) };
+        let pick = RampPick::new(Self::color_at(self.kind, self.web_safe, self.gamut_fn(), ends, at.0, at.1), other);
+        Spot { at, pick, kind: self.kind, web_safe: self.web_safe }
+    }
+
+    /// Where `spot` is marked on the bar showing `ends`: while the colour it set is still its target's in `marked`, on
+    /// the same kind and web flag, where the bar still shows it, or on a `Between` ramp at the end that holds it now.
+    fn mark_of(&self, spot: Spot, ends: [Srgba; 2]) -> Option<(f32, f32)> {
+        let current = self.marked?[usize::from(spot.pick.other)];
+        if spot.kind != self.kind || spot.web_safe != self.web_safe || !same_color(current, spot.pick.color) {
+            return None;
+        }
+        let (x, y) = spot.at;
+        if same_color(Self::color_at(self.kind, self.web_safe, self.gamut_fn(), ends, x, y), spot.pick.color) {
+            return Some(spot.at);
+        }
+        // A Between ramp of the host's colours: the pick moved an end to the picked colour.
+        if self.kind != RampKind::Between {
+            return None;
+        }
+        let end = ends.iter().position(|end| same_color(*end, spot.pick.color))?;
+        Some((end as f32, y))
     }
 
     /// The bar's rect and the boxes' in the room `rect`.
@@ -412,7 +483,7 @@ impl Component for ColorRamp<'_> {
             metrics: Metrics::new().min_size(Vec2::new(tokens.size.length.track, tokens.size.ramp.bar)),
             focus: cx.focus_look(),
             edge: cx.color(tokens.color.line.control_edge),
-            boxes: tokens.size.icon.lg,
+            boxes: box_side(tokens),
             boxes_gap: tokens.space.gap.tight,
             marker: cx.marker(),
         }
@@ -425,7 +496,11 @@ impl Component for ColorRamp<'_> {
     /// With [`square_boxes`](ColorRamp::square_boxes), as tall as its two end boxes stacked, each as tall as it is wide;
     /// else the style's least, a color band.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        if self.square_boxes { Vec2::new(0.0, cx.style.boxes * 2.0) } else { Vec2::ZERO }
+        if self.square_boxes { Vec2::new(0.0, cx.style.boxes * LEAST_SIDES) } else { Vec2::ZERO }
+    }
+
+    fn fill_most(&self, style: &ColorRampStyle) -> Option<f32> {
+        self.square_boxes.then_some(style.boxes * MOST_SIDES)
     }
 
     fn sense(&self) -> Sense {
@@ -464,12 +539,18 @@ impl Component for ColorRamp<'_> {
             }
         } else if primary(&press) && !held.shift {
             let mut picked = None;
+            let mut spot = None;
             cx.follow_press(BAR, |pos| {
                 let (fx, fy) = fractions(bar, pos);
                 picked = Some(cell_of(fx, fy));
-                Some(self.pick_at(ends, fx, fy, held.alt))
+                let at = self.spot_at(ends, fx, fy, held.alt);
+                spot = Some(at);
+                Some(at.pick)
             });
             cursor = picked.unwrap_or(cursor);
+            if spot.is_some() {
+                cx.memory::<PreviewPick>().0 = spot;
+            }
         } else if let PressPhase::Release { pos, click: true, .. } = press.phase
             && primary(&press)
         {
@@ -489,7 +570,9 @@ impl Component for ColorRamp<'_> {
         let activation_alt = cx.activation().is_some_and(|activation| activation.mods.alt);
         if !running && matches!(cx.part_activated(BAR), Some(FireSource::Key | FireSource::Access)) {
             let (fx, fy) = centre_of(cursor);
-            cx.set(self.pick_at(ends, fx, fy, activation_alt));
+            let spot = self.spot_at(ends, fx, fy, activation_alt);
+            cx.memory::<LastPick>().0 = Some(spot);
+            cx.set(spot.pick);
         }
         for (key, color) in [(WHITE, Srgba::rgb(1.0, 1.0, 1.0)), (BLACK, Srgba::rgb(0.0, 0.0, 0.0))] {
             let other = match cx.part_activated(key) {
@@ -497,9 +580,22 @@ impl Component for ColorRamp<'_> {
                 Some(FireSource::Pointer) => cx.part(key).press.mods.alt,
                 Some(_) => activation_alt,
             };
+            cx.memory::<LastPick>().0 = None;
             cx.set(RampPick::new(color, other));
         }
         cx.memory::<Cursor>().0 = Some(cursor);
+        let preview = cx.memory::<PreviewPick>().0;
+        if !running && let Some(spot) = preview {
+            // The drag is over: its last preview is the pick when the host still holds that colour, and nothing when the
+            // host cancelled the drag and restored the colour from before it.
+            cx.memory::<PreviewPick>().0 = None;
+            if self.mark_of(spot, ends).is_some() {
+                cx.memory::<LastPick>().0 = Some(spot);
+            }
+        }
+        let preview = cx.memory::<PreviewPick>().0;
+        let last = cx.memory::<LastPick>().0;
+        self.mark = preview.or(last).and_then(|spot| self.mark_of(spot, ends));
         self.cursor = cursor;
         let mut cache = std::mem::take(cx.memory::<Cache>());
         self.colors = self.colors(&mut cache, ends);
@@ -529,6 +625,9 @@ impl Component for ColorRamp<'_> {
             let (fx, fy) = centre_of(self.cursor);
             let at = pos2(bar.left() + bar.width() * fx, bar.top() + bar.height() * fy);
             draw.marker(&cx.style.marker, &Marker::hollow(at));
+        }
+        if let Some((fx, fy)) = self.mark {
+            draw.marker(&cx.style.marker, &Marker::hollow(pos2(bar.left() + bar.width() * fx, bar.top() + bar.height() * fy)));
         }
         if self.boxes {
             let half = boxes.center().y;

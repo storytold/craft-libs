@@ -242,7 +242,7 @@ pub struct RowProps {
     /// Don't let the row break across pages.
     pub cant_split: bool,
     /// Table properties this row overrides (`w:tblPrEx`, ECMA-376 §17.4.61): width, alignment,
-    /// indent, borders, shading, layout and cell margins. `Some` when the file has the element.
+    /// indent, borders, shading, layout and cell margins. Its `fmt_change` stores `w:tblPrExChange`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exceptions: Option<Box<TableProps>>,
     /// Grid columns skipped before the row's first cell (`w:gridBefore`), and the preferred
@@ -260,6 +260,24 @@ pub struct RowProps {
     /// Tracked formatting change (`w:trPrChange`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fmt_change: Option<Box<PropChange<RowProps>>>,
+    /// Tracked row insertion (`w:ins` in `w:trPr`), a document revision index.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ins: Option<u32>,
+    /// Tracked row deletion (`w:del` in `w:trPr`), a document revision index.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub del: Option<u32>,
+}
+
+impl RowProps {
+    pub(crate) fn without_revisions(mut self) -> Self {
+        self.ins = None;
+        self.del = None;
+        self.fmt_change = None;
+        if let Some(ex) = self.exceptions.as_deref_mut() {
+            ex.fmt_change = None;
+        }
+        self
+    }
 }
 
 fn is_zero(v: &u32) -> bool {
@@ -312,10 +330,70 @@ pub struct CellProps {
     /// Tracked formatting change (`w:tcPrChange`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fmt_change: Option<Box<PropChange<CellProps>>>,
+    /// Tracked vertical merge or split of the cell (`w:cellMerge`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub merge_change: Option<CellMergeChange>,
     /// A picture behind the cell's content (an ODF cell's `style:background-image`; Word has
     /// none).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub picture: Option<Box<CellPicture>>,
+    /// Tracked cell insertion (`w:cellIns`), a document revision index.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ins: Option<u32>,
+    /// Tracked cell deletion (`w:cellDel`), a document revision index.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub del: Option<u32>,
+}
+
+/// A tracked vertical merge or split of a table cell (ECMA-376 §17.13.5.3, `w:cellMerge`): the
+/// revision that made it, and the cell's vertical merge after it (`w:vMerge`) and before it
+/// (`w:vMergeOrig`). The table already shows the change. Word for Windows lists one with
+/// `w:vMerge` as merged cells and one without as split cells. Accepting or rejecting it drops
+/// only the record: the cells stay as they are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct CellMergeChange {
+    /// Index into `Document::revisions`.
+    pub rev: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub v_merge: Option<MergeMark>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub v_merge_orig: Option<MergeMark>,
+}
+
+impl CellMergeChange {
+    /// A merge or split made by revision `rev`, with the vertical merge after it and before it.
+    pub fn new(rev: u32, v_merge: Option<MergeMark>, v_merge_orig: Option<MergeMark>) -> Self {
+        Self { rev, v_merge, v_merge_orig }
+    }
+}
+
+/// A cell's vertical merge in a tracked merge or split (`ST_AnnotationVMerge`): it continues the
+/// merge from the cell above (`cont`) or starts one (`rest`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MergeMark {
+    Continue,
+    Restart,
+}
+
+impl MergeMark {
+    pub fn ooxml(self) -> &'static str {
+        match self {
+            MergeMark::Continue => "cont",
+            MergeMark::Restart => "rest",
+        }
+    }
+
+    /// The value for `s`, `None` for one the schema doesn't have.
+    pub fn from_ooxml(s: &str) -> Option<MergeMark> {
+        match s {
+            "cont" => Some(MergeMark::Continue),
+            "rest" => Some(MergeMark::Restart),
+            _ => None,
+        }
+    }
 }
 
 /// A cell's background picture: drawn at its own size where `align` puts it, tiled, or stretched
@@ -347,6 +425,14 @@ pub enum PictureRepeat {
 }
 
 impl CellProps {
+    pub(crate) fn without_revisions(mut self) -> Self {
+        self.ins = None;
+        self.del = None;
+        self.fmt_change = None;
+        self.merge_change = None;
+        self
+    }
+
     /// Resolve top, left, bottom and right margins against the current table defaults.
     /// A complete override takes precedence over per-side overrides.
     pub fn resolved_margins(&self, defaults: [f32; 4]) -> [f32; 4] {

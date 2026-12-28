@@ -178,6 +178,22 @@ fn white_is_exact_on_every_path() {
     }
 }
 
+/// Four inks to RGB have a path of their own, taken when the slices hold exactly those channels. A
+/// longer input slice takes the general one: both must give the same bits, on and between the nodes
+/// of the table, in each of the six tetrahedra of a cube, at white and past the ends.
+#[test]
+fn four_inks_to_rgb_match_the_general_path() {
+    let t = Transform::new(Builtin::CoatedCmyk.profile(), Builtin::Srgb.profile(), Intent::RelativeColorimetric, true).unwrap();
+    let steps = [-0.5f32, 0.0, 0.013, 0.0625, 0.41, 0.97, 1.0, 1.5];
+    for i in 0..steps.len().pow(4) {
+        let ink: [f32; 4] = std::array::from_fn(|d| steps[i / steps.len().pow(d as u32) % steps.len()]);
+        let (mut own, mut general) = ([0.0f32; 3], [0.0f32; 3]);
+        t.eval_fast(&ink, &mut own).unwrap();
+        t.eval_fast(&[ink[0], ink[1], ink[2], ink[3], 0.0], &mut general).unwrap();
+        assert_eq!(own.map(f32::to_bits), general.map(f32::to_bits), "{ink:?}: {own:?} / {general:?}");
+    }
+}
+
 /// The blocked matrix/TRC path (64 pixels at a time) must match the per-pixel evaluation for
 /// every pixel count around the block size, with and without extra channels.
 #[test]

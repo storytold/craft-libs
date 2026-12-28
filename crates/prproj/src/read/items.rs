@@ -62,6 +62,19 @@ fn name<'a>(item: Node<'a, '_>) -> Cow<'a, str> {
     base.and_then(|p| child_text(p, "Name")).unwrap_or_default()
 }
 
+/// A panel item's colour label index (`ProjectItem/Node/Properties/Column.PropertyText.Label`,
+/// stored as `BE.Prefs.LabelColors.<index>`); none when absent or not one of the sixteen labels.
+fn color_label(item: Node<'_, '_>) -> Option<u8> {
+    let properties = child(item, "ProjectItem").and_then(|p| child(p, "Node")).and_then(|n| child(n, "Properties"))?;
+    label_index(&child_text(properties, "Column.PropertyText.Label")?)
+}
+
+/// The index in a stored label name, `BE.Prefs.LabelColors.<index>`; none when it is not one of the
+/// sixteen labels.
+pub(super) fn label_index(stored: &str) -> Option<u8> {
+    stored.strip_prefix("BE.Prefs.LabelColors.")?.parse::<u8>().ok().filter(|index| *index < 16)
+}
+
 /// `name`, refused past 4,096 bytes.
 fn checked_name(name: &str) -> Result<&str> {
     if name.len() > 4096 { Err(error("project item name is too long")) } else { Ok(name) }
@@ -149,6 +162,7 @@ impl<'a, 'i> Walk<'a, 'i, '_> {
             video,
             subclip: None,
             markers: Vec::new(),
+            color_label: color_label(item),
         };
         if let Some(sequence) = sources.iter().find_map(|(s, _)| {
             let pointer = child(*s, "SequenceSource").and_then(|n| child(n, "Sequence"));
