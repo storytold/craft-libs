@@ -4,6 +4,30 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-gpu-wgpu: one rule for pending reads on a lost device
+
+- `WgpuContext::poll_reads` fails every pending read with `GpuFault::DeviceLost` when the device was already lost or
+  destroyed before the call. Before, a read whose map had succeeded could return its bytes while the device-lost
+  callback was still deferred.
+- When the device is lost during a `poll_reads` or `read_buffer` call, a read that another thread's poll maps before the
+  call fails it returns its bytes instead of the loss.
+- `read_buffer` takes the mapped reads of a lost device before it polls again. Before, that poll could free their
+  buffers, and the reads failed with the loss.
+
+### craft-cdr: limits and losses of vector patterns are reported where they happen
+
+- When a limit stops the reader while it looks for a page after stray bytes, the drawing now has the limit warning
+  (`Warning::TooDeep`), in `.cmx` files and in the vector patterns of `.cdr` files. A pattern whose first page is lost
+  this way is left out for the limit. Before, it was read as an empty page and reported as damage.
+- `Drawing::left_out` counts the objects that a vector pattern lost only when a shape shows the pattern. Before, it
+  counted them also when the place of the shape's linked group left the shape without the pattern's tiles.
+
+### craft-platform: the paste check no longer opens a Wayland connection four times a second when none works
+
+- On Linux and the BSDs, when the compositor `WAYLAND_DISPLAY` names can't be reached or drops the connection,
+  `ClipboardProbe` asks it again after 1 s, then after a wait that doubles up to a minute, as for X11. Before, each
+  check opened one or two connections. A Copy or Paste still asks at once.
+
 ### craft-design-lint: `server/waiting-places` and `test/wheel-focus` follow more code
 
 - `server/waiting-places` reports a loop that serves a connection after its place is gone in more cases: a `break` out
@@ -278,6 +302,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `use` elements copy included. The default is 1,000,000, the number that was fixed before. An app that opens larger
   drawings sets a higher number after it has checked the size of the drawing and the free memory.
 - Code that names every field of `usvg::Options` adds `..Default::default()`.
+
+### craft-ui: an app sets the look of the rules in a bar and a tool rail
+
+- `Bar::rules` sets the look of the dividers between a bar's groups, and `ToolRail::rules` the look of the rule above a
+  rail's footer. Both take a `contract::PanelRules`. The lines stand out from the bar's own surface and do not glow:
+  `AccentGlow` gives them the line of `Accent`. Without the setting, bars and rails keep the theme's divider. Menus and
+  popovers opened from a bar, a bar over a picture and the high contrast setting keep it too.
+- `style::bar_rule_look` gives the same line for a component of an app.
 
 ### craft-pathops: a path of many copies of one shape is normalized in parts
 

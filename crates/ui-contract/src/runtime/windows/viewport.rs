@@ -198,14 +198,15 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         owner: builder_owner,
         modal: open.app_modal,
     });
-    let sent_at = (ctx.zoom_factor(), crate::runtime::egui::pass::now(ctx));
+    let sending = super::Sending::now(ctx);
     let (window_state, recreated) = PerViewport::<Record>::with(ctx, viewport, |record| {
         let owner_recreated = os == Os::Windows && record.owner_recreations.is_some_and(|previous| previous != owner_recreations);
-        let recreated = record.patch_builder(&builder, os, owner_recreated, sent_at);
+        let recreated = record.patch_builder(&builder, os, owner_recreated, sending).is_some();
         record.owner_recreations = owned.then_some(owner_recreations);
         if recreated {
             record.recreations += 1;
             record.told_title = Some(open.title.to_owned());
+            record.recreated_in = Some(sending.frame);
             record.native = None;
             record.sink = None;
             record.searched = None;

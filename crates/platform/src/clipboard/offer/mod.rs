@@ -539,7 +539,7 @@ pub(super) type Offered = unix::Offered;
 pub(super) type Offered = Vec<String>;
 
 /// Whether the offer holds one of `mimes`, each looked up as [`holds`] does. This is the paste
-/// probe's check: on Linux and the BSDs a failed X11 connection is retried after a growing wait.
+/// probe's check: on Linux and the BSDs a failed X11 or data-control connection is retried after a growing wait.
 pub(super) fn has(offer: &mut Offer, mimes: &[&str]) -> bool {
     let mut offered = None;
     mimes.iter().any(|&mime| {

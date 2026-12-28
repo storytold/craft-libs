@@ -249,6 +249,8 @@ pub(crate) struct Commanded<'a> {
     /// The places the commands give the top-left corner of the window's frame, and the inner sizes, in the window's points.
     pub corners: Vec<Pos2>,
     pub sizes: Vec<SentSize>,
+    /// How many of `sizes` come before the last corner.
+    pub sized_first: usize,
 }
 
 /// The inner size a command gives a window, in the window's points. The backend resizes a window that a limit does not
@@ -342,14 +344,25 @@ impl SizeLimits {
 impl<'a> Commanded<'a> {
     /// What `commands` say of the window of `viewport`, built as `builder`.
     pub(crate) fn of(viewport: ViewportId, builder: &'a ViewportBuilder, commands: &[ViewportCommand]) -> Self {
-        let mut commanded =
-            Commanded { viewport, builder, levels: Vec::new(), passes_pointer: None, visible: None, corners: Vec::new(), sizes: Vec::new() };
+        let mut commanded = Commanded {
+            viewport,
+            builder,
+            levels: Vec::new(),
+            passes_pointer: None,
+            visible: None,
+            corners: Vec::new(),
+            sizes: Vec::new(),
+            sized_first: 0,
+        };
         for command in commands {
             match command {
                 ViewportCommand::WindowLevel(level) => commanded.levels.push(*level),
                 ViewportCommand::MousePassthrough(on) => commanded.passes_pointer = Some(*on),
                 ViewportCommand::Visible(on) => commanded.visible = Some(*on),
-                ViewportCommand::OuterPosition(corner) => commanded.corners.push(*corner),
+                ViewportCommand::OuterPosition(corner) => {
+                    commanded.corners.push(*corner);
+                    commanded.sized_first = commanded.sizes.len();
+                }
                 ViewportCommand::InnerSize(size) => commanded.sizes.push(SentSize::Exact(*size)),
                 ViewportCommand::MinInnerSize(size) => commanded.sizes.push(SentSize::AtLeast(*size)),
                 ViewportCommand::MaxInnerSize(size) => commanded.sizes.push(SentSize::AtMost(*size)),
