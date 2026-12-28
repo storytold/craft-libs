@@ -4,6 +4,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-odf, craft-flow: a shape's text keeps its vertical alignment and default padding in an ODT
+
+- `craft_flow::BoxLook` has a new public field, `anchor: craft_wordmodel::props::VAlign`: where the text sits in its
+  shape or box, `Top` by default as before. Code that builds a `BoxLook` with every field named has to add it
+  (`..Default::default()` already covers it). `from_doc` and `to_doc` carry it from and to `TextBody::anchor`.
+- The ODT writer and reader keep it as `draw:textarea-vertical-align` (`middle`, `bottom`; nothing for the top), for
+  shapes and text boxes. Before, a centred or bottom-aligned label came back at the top.
+- A shape with text and no margins of its own is written with the default inner margins as `fo:padding-*`. Before, they
+  came back as zero. A shape without text is written as before.
+
 ### craft-platform: a Wayland compositor that never answers no longer blocks a Copy or Paste
 
 - On Linux and the BSDs, `SystemClipboard` waits up to 2 s for the compositor's answer about the data-control
