@@ -120,6 +120,12 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             }
             _ => None,
         };
+        // A press anywhere in the window, slow or not, ends the wait of the click before it, also one a layer above absorbed.
+        if self.drags.slow.is_some()
+            && (crate::runtime::pointer::frame_raw(&ctx).press.is_some() || crate::runtime::overlay::absorbed_press_raw(&ctx).is_some())
+        {
+            self.drags.slow = None;
+        }
         // Under `AutoScroll` a middle press on the rows starts or ends the latch (the items step's `middle_scroll`) and
         // picks no row. In a collection that senses `MIDDLE_CLICK` the middle click is the row's own action
         // (`CollectionEvent::MiddleClick`: a tab strip closes the tab), so the press picks no row there either.
@@ -128,8 +134,6 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             && in_rows(start.origin)
             && !(start.button == PointerButton::Middle && (props.middle_button == MiddleButton::AutoScroll || middle_clicks))
         {
-            // A second press, slow or not, ends the wait of the first.
-            self.drags.slow = None;
             let primary = start.button == craft_behavior::PointerButton::Primary;
             if let Some(at) = layout.hit(local(start.origin), offset).filter(|&at| self.source.enabled(at) && layout.shown(at)) {
                 let on_toggle = self.toggle_cell(props, layout, at, offset, local(start.origin));
@@ -333,7 +337,9 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                     self.ask_menu(request);
                 }
                 match self.drags.slow.as_mut() {
-                    Some(slow) if click && slow.on_label => slow.released = Some(frame::clock(&ctx)),
+                    Some(slow) if click && slow.on_label => {
+                        slow.released = Some((frame::clock(&ctx), crate::runtime::egui::focus::focused(&ctx)));
+                    }
                     _ => self.drags.slow = None,
                 }
                 // Only a completed click acts: a double press that became a drag neither renames nor activates.
@@ -461,11 +467,18 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         self.slow_click_due(comp, cx);
     }
 
-    /// The rename a slow click waits for opens once the double-click interval has passed with no second press and the
-    /// item still the only one selected; until then the pass asks to run again at that time.
+    /// The rename a slow click waits for opens once the double-click interval has passed with the item still the only one
+    /// selected, no other press in the window and key focus not gone to another widget; until then the pass asks to run
+    /// again at that time.
     fn slow_click_due(&mut self, comp: &C, cx: &mut Cx<'_, C>) {
-        let Some((key, released)) = self.drags.slow.as_ref().and_then(|slow| Some((slow.key.clone(), slow.released?))) else { return };
-        let at = self.index_of(&key).filter(|&at| self.only_selected(at));
+        let Some((key, (released, held_focus))) = self.drags.slow.as_ref().and_then(|slow| Some((slow.key.clone(), slow.released?))) else {
+            return;
+        };
+        // A memoized view runs on the press that ends the wait.
+        crate::runtime::replay::note_input(&cx.core.ctx, crate::runtime::inputs::Input::Press);
+        let focused = crate::runtime::egui::focus::focused(&cx.core.ctx);
+        let left = focused.is_some() && focused != held_focus && focused != Some(cx.core.id);
+        let at = self.index_of(&key).filter(|&at| !left && self.only_selected(at));
         let Some(at) = at else {
             self.drags.slow = None;
             return;

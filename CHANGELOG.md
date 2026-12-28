@@ -22,7 +22,8 @@ Each is off, or as before, unless the app sets it.
   shows rows without their groups says which rows share one with `List::siblings`.
 - `drag_copies(false)`: Alt copies nothing.
 - `RenameOn::SlowClick`: a slow second click on the selected layer's name, or the free space after it, renames it, and a
-  double click activates it.
+  double click activates it. In every list and grid that renames this way, `TileGrid` included, a press or key focus
+  that goes elsewhere in the double-click interval now ends the wait; the rename used to open and take the focus back.
 - `LayerInfo::rename_draft` is what the rename field opens with where that is not the shown name, and
   `LayerInfo::name_optional` lets an emptied field take the name off.
 - `primary_picks(true)`: a right-click opens the menu for its row and leaves the selection as it is, also for the keys

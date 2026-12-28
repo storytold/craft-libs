@@ -377,8 +377,8 @@ pub(super) struct SlowClick<K> {
     pub(super) at: Pos2,
     /// The pass's item showed its label under the press.
     pub(super) on_label: bool,
-    /// When the press ended as a click.
-    pub(super) released: Option<f64>,
+    /// When the press ended as a click, and the widget that held key focus then.
+    pub(super) released: Option<(f64, Option<egui::Id>)>,
 }
 
 impl<K> Default for Drags<K> {

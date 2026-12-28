@@ -6,6 +6,7 @@ use craft_layers::ui::mock::{FakeLayers, effects};
 use craft_layers::ui::options::{LayersOptions, LayersSettings};
 use craft_layers::ui::panel::{CellMenu, LayerDrop, LayerMove, LayerPosition, LayerRowLook, LayersEvent, LayersPanel, RenameOn};
 use craft_layers::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerRowKey, LayerSelection, MaskInfo};
+use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, DragScope, Entry, MemoProps, MemoView, Outbox, Tracked};
 use craft_ui::list::{ThumbSize, TreeLeaves};
 use craft_ui::menu::MenuRow;
@@ -358,6 +359,60 @@ fn a_slow_second_click_renames_and_a_double_click_activates() {
     fixture.advance(1.0).idle(2);
     assert!(!field_open(&fixture), "a double click opens no rename");
     assert!(events.borrow().iter().any(|event| matches!(event, LayersEvent::Activate { .. })), "it activates the row");
+}
+
+/// What the user does in the double-click interval after a slow click: nothing, a press of either button on the app's
+/// button beside the panel, or a shortcut of the app that moves key focus there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Then {
+    Nothing,
+    Press,
+    SecondaryPress,
+    Focus,
+}
+
+/// A slow click renames nothing once the user went on elsewhere: the field would take key focus back. The panel's view is
+/// memoized, so it runs on that press only because it waits for one.
+#[trial]
+fn a_slow_click_renames_nothing_after_a_press_or_focus_elsewhere() {
+    for then in [Then::Nothing, Then::Press, Then::SecondaryPress, Then::Focus] {
+        let (mut tree, [_, a, ..]) = groups();
+        select(&mut tree, &[a]);
+        let (tree, wants_focus) = (Tracked::new(tree), Rc::new(Cell::new(false)));
+        let asked = Rc::clone(&wants_focus);
+        let mut fixture = Fixture::new(move |ui| {
+            let button = Button::new("Elsewhere").show(ui).response.id;
+            if asked.take() {
+                focus::request(ui.ctx(), FocusTarget::Id(button));
+            }
+            let mut events = Vec::new();
+            MemoView::new("layers", Picks { tree: &tree, events: Outbox::new(&mut events) }, slow_picks).show(ui);
+        });
+        fixture.room(Vec2::new(420.0, 560.0)).settle();
+        let (at, elsewhere) = (name(&fixture, "a"), fixture.by_label("Elsewhere").expect("the button has a node").center());
+        fixture.click_at(at);
+        match then {
+            Then::Nothing => {}
+            Then::Press => {
+                fixture.click_at(elsewhere);
+            }
+            Then::SecondaryPress => {
+                fixture.frame(vec![pointer::moved(elsewhere)]).frame(vec![pointer::secondary(elsewhere, true)]);
+                fixture.frame(vec![pointer::secondary(elsewhere, false)]);
+            }
+            Then::Focus => wants_focus.set(true),
+        }
+        fixture.idle(2);
+        assert!(!field_open(&fixture), "{then:?}: the rename waits for the double-click interval");
+        fixture.advance(1.0).idle(2);
+        assert_eq!(field_open(&fixture), then == Then::Nothing, "{then:?}");
+    }
+}
+
+fn slow_picks(props: &mut Picks<'_>, ui: &mut Ui) {
+    for event in LayersPanel::new(props.tree).rename_on(RenameOn::SlowClick).show(ui).events {
+        props.events.send(event);
+    }
 }
 
 /// An effect's row selected beside its own layer is the only one of its kind: a slow click on it renames it.
