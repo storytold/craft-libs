@@ -10,6 +10,7 @@ mod cmx;
 mod cmx_write;
 mod fountain;
 mod provenance;
+mod ranges;
 mod read;
 mod shadows;
 mod tiles;

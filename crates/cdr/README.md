@@ -319,6 +319,26 @@ Code cites the rows by id (`R1` ...), and `tests/it/provenance.rs` fails when a 
 The test inputs are synthetic drawings built by `src/synth.rs` and `src/synth_cmx.rs` (the
 `synth` feature); no third-party file is committed.
 
+## Files that stay on disk
+
+`read_from`, `read_with_blends_from`, `read_with_effects_from` and `read_cmx_from` take a `ReadAt`,
+which gives the length of a file and the bytes at an offset. They return the drawing that `read`,
+`read_with_blends`, `read_with_effects` and `read_cmx` return for the same bytes in memory. The first
+error of the `ReadAt` ends the read and is returned as `ReadError::Source`.
+
+| File | Bytes read |
+|---|---|
+| RIFF files | chunk headers and record IDs used for lookups, and the chunks that the drawing needs, in blocks of 16 KiB or, for a longer chunk, its own range |
+| ZIP packages | the last 64 KiB, the directory, the header of each member, and the whole of each member that the drawing needs |
+| `.cmx` files | chunk headers, the selected header and tables, and whole pages including their images, in the same blocks and ranges as RIFF files |
+| Version 1 and 2 (`WL`) files | the whole file |
+
+The blocks and ranges of RIFF and `.cmx` files and the bytes of stored package members stay in
+memory until the read ends. The raw package directory and headers are temporary. For compressed
+lists and deflated package members, the inflated bytes stay. A damaged RIFF or `.cmx` file with
+overlapping chunks may be read whole, with up to three times its size held. `is_cdr_from` recognizes
+a drawing, zipped ones included, from the same source. `is_cmx` needs the first 12 bytes only.
+
 ## Limits
 
 `Limits` bounds the input size, the bytes inflated from compressed lists and package members, the

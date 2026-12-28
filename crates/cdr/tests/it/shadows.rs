@@ -5,7 +5,9 @@ use craft_cdr::model::{
 };
 use craft_cdr::synth::{self, Bitmap, BlendSettings, Node, ShadowSettings, Tile, V, chunk, list};
 use craft_cdr::synth_cmx as cmx;
-use craft_cdr::{Limits, Warning, WriteError, read, read_with_blends, read_with_effects, write, write_cmx};
+use craft_cdr::{Limits, Warning, WriteError, read, read_with_blends, read_with_effects, read_with_effects_from, write, write_cmx};
+
+use crate::ranges::ranged;
 
 /// A file with the fills `fills`, the bitmaps `pictures`, the link table `links` and `objects` on
 /// its page.
@@ -20,7 +22,10 @@ fn file<const N: usize>(version: u16, fills: Vec<Vec<u8>>, pictures: Vec<Node>, 
 }
 
 fn with_effects(version: u16, links: &[[u32; 3]], objects: Vec<Node>) -> Blended {
-    read_with_effects(&file(version, vec![], vec![], links, objects), Limits::default()).unwrap()
+    let file = file(version, vec![], vec![], links, objects);
+    let effects = read_with_effects(&file, Limits::default()).unwrap();
+    assert_eq!(ranged(&file, Limits::default(), read_with_effects_from).unwrap(), effects);
+    effects
 }
 
 /// A filled square of `w` points numbered `number`, placed by `matrix`.

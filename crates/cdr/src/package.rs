@@ -6,6 +6,7 @@
 use std::borrow::Cow;
 use std::cell::{Cell, OnceCell};
 
+use crate::input::Bytes;
 use crate::limits::{Budget, Limits};
 use crate::riff::push;
 use crate::zip::{self, Archive};
@@ -17,8 +18,8 @@ const DATA_FILE_LIST: &[u8] = b"content/dataFileList.dat";
 const DATA_DIR: &[u8] = b"content/data/";
 
 /// Is `bytes` a ZIP archive with a `.cdr` drawing's root stream?
-pub(crate) fn is_package(bytes: &[u8]) -> bool {
-    zip::is_zip(bytes) && Archive::open(bytes, Limits::default().members).is_ok_and(|a| holds_drawing(&a))
+pub(crate) fn is_package(bytes: Bytes) -> bool {
+    zip::is_zip(&bytes.head(4)) && Archive::open(bytes, Limits::default().members).is_ok_and(|a| holds_drawing(&a))
 }
 
 /// Does the archive `zip` hold a `.cdr` drawing's root stream?
@@ -27,7 +28,7 @@ pub(crate) fn holds_drawing(zip: &Archive) -> bool {
 }
 
 /// The RIFF stream of the package `bytes`, and its data streams when it has them (16 on).
-pub(crate) fn open<'a>(bytes: &'a [u8], budget: &mut Budget) -> Result<(Cow<'a, [u8]>, Option<Streams<'a>>), Error> {
+pub(crate) fn open<'a>(bytes: impl Into<Bytes<'a>>, budget: &mut Budget) -> Result<(Cow<'a, [u8]>, Option<Streams<'a>>), Error> {
     let zip = Archive::open(bytes, budget.limits.members)?;
     if let Some(i) = zip.find(RIFF_DATA) {
         return Ok((member(&zip, i, budget)?, None));
@@ -64,9 +65,7 @@ pub(crate) fn open<'a>(bytes: &'a [u8], budget: &mut Budget) -> Result<(Cow<'a, 
 /// Member `i` within the member limit and, when deflated, what is left to inflate.
 fn member<'a>(zip: &Archive<'a>, i: usize, budget: &mut Budget) -> Result<Cow<'a, [u8]>, Error> {
     let m = zip.read(i, budget.limits.member, budget.inflate_left())?;
-    if let Cow::Owned(v) = &m {
-        budget.take_inflated(v.len())?;
-    }
+    budget.take_inflated(zip.inflate_cost(i))?;
     Ok(m)
 }
 

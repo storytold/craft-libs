@@ -41,11 +41,6 @@ pub(crate) struct Read {
     pub(crate) damaged: bool,
 }
 
-/// The image id that starts a `bmp ` chunk of version 6 on (R78).
-pub(crate) fn id(b: &[u8]) -> Option<u32> {
-    Rd::new(b).u32()
-}
-
 /// Whether the pixels of `bmp ` chunk `b`, laid out as for [`read`], are 8-bit grays.
 pub(crate) fn is_gray(b: &[u8], head: usize) -> bool {
     let at = head.saturating_add(4);
