@@ -40,6 +40,7 @@ craft-imaging = { workspace = true, features = ["suite"] }
 craft-layers = { workspace = true, features = ["suite"] }
 craft-menu = { workspace = true, features = ["suite"] }
 craft-pages = { workspace = true, features = ["suite"] }
+craft-plugin-ui = { workspace = true, features = ["suite"] }
 craft-print = { workspace = true, features = ["suite"] }
 craft-review = { workspace = true, features = ["suite"] }
 craft-table = { workspace = true, features = ["suite"] }
