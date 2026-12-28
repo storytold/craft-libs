@@ -3036,6 +3036,22 @@ fn object_stream_members_sharing_a_body_offset_are_read_once() {
     assert_eq!(kept, vec![Some(3), None, Some(6)], "5 repeats 3's offset; 6 starts elsewhere");
 }
 
+#[test]
+fn wrong_offsets_recover_signed_and_comment_separated_headers() {
+    let base = build(&["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [] /Count 0 >>", "<< /N 3 >>"], "/Root 1 0 R");
+    let mut table = vec!["0 4".to_string()];
+    table.extend(table_entries(&base));
+    table[4] = "0000000001 00000 n ".into();
+    let original = b"3 0 obj";
+    let offset = base.windows(original.len()).position(|w| w == original).unwrap();
+    for header in ["3 +0 obj", "3 %comment\n0 obj", "3 +0 %comment\nobj"] {
+        let bytes = [&base[..offset], header.as_bytes(), &base[offset + original.len()..]].concat();
+        let doc = Document::open(Arc::new(with_table(&bytes, &table, 4))).unwrap();
+        let object = doc.try_get(3).unwrap();
+        assert!(matches!(&*object, Object::Dict(d) if d.int(b"N") == Some(3)), "{header}: {object:?}");
+    }
+}
+
 /// Objects whose cross-reference offsets are wrong are found through one index of the file's
 /// headers, not by reading the whole file for each of them.
 #[test]

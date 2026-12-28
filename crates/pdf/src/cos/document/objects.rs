@@ -1198,7 +1198,33 @@ impl std::ops::Deref for Held<'_> {
 /// number written without a leading zero, at the start or after white space, then a generation
 /// number and `obj` (white space or a comment between them is skipped as the lexer skips it).
 fn header_positions(data: &[u8]) -> std::collections::HashMap<u32, Vec<usize>> {
+    index_headers(data, |_| {})
+}
+
+fn index_headers(data: &[u8], mut scanned: impl FnMut(usize)) -> std::collections::HashMap<u32, Vec<usize>> {
     let mut out: std::collections::HashMap<u32, Vec<usize>> = std::collections::HashMap::new();
+    // A later candidate can be embedded in an earlier comment. Every percent sign
+    // inside a skipped comment run skips to the same token, including continued comments.
+    // Keep each lookahead monotone by using one cache for each of the two gaps.
+    let mut before_gen = 0..0;
+    let mut before_obj = 0..0;
+    let mut generation = None;
+    let mut skip = |mut pos: usize, through: &mut std::ops::Range<usize>| {
+        while data.get(pos).is_some_and(|b| is_whitespace(*b)) {
+            pos += 1;
+        }
+        if data.get(pos) == Some(&b'%') {
+            if through.contains(&pos) {
+                return through.end;
+            }
+            let mut lx = Lexer::new(data, pos);
+            lx.skip_ws();
+            scanned(lx.pos - pos);
+            *through = pos..lx.pos;
+            return lx.pos;
+        }
+        pos
+    };
     let mut p = 0;
     while p < data.len() {
         // A candidate starts a digit run at the start of the file or after white space.
@@ -1208,21 +1234,40 @@ fn header_positions(data: &[u8]) -> std::collections::HashMap<u32, Vec<usize>> {
         }
         let end = p + data[p..].iter().take_while(|b| b.is_ascii_digit()).count();
         let run = &data[p..end];
-        // The number is followed by one space, then the generation: digits, white space, `obj`.
-        if end < data.len() && data[end] == b' ' && (run[0] != b'0' || run.len() == 1) && run.len() <= 10 {
-            let gen_start = end + 1 + data[end + 1..].iter().take_while(|b| is_whitespace(**b)).count();
-            let gen_end = gen_start + data[gen_start..].iter().take_while(|b| b.is_ascii_digit()).count();
-            if gen_end > gen_start {
-                let mut lx = Lexer::new(data, gen_end);
-                lx.skip_ws();
-                if data.get(lx.pos..lx.pos + 3) == Some(b"obj")
-                    && let Some(num) = std::str::from_utf8(run).ok().and_then(|s| s.parse::<u32>().ok())
-                {
-                    out.entry(num).or_default().push(p);
+        if data.get(end).is_some_and(|b| is_whitespace(*b) || *b == b'%') && (run[0] != b'0' || run.len() == 1) && run.len() <= 10 {
+            let pos = skip(end, &mut before_gen);
+            let gen_start = pos + usize::from(data.get(pos) == Some(&b'+'));
+            let header = match generation {
+                Some((start, found)) if start == gen_start => found,
+                _ => {
+                    let gen_end = gen_start + data[gen_start..].iter().take_while(|b| b.is_ascii_digit()).count();
+                    let found = gen_end > gen_start && data[skip(gen_end, &mut before_obj)..].starts_with(b"obj");
+                    // Only a comment can lead many candidates to the same generation. Keep its
+                    // answer even when the line also contains unrelated digit pairs.
+                    if pos == before_gen.end {
+                        generation = Some((gen_start, found));
+                    }
+                    found
                 }
+            };
+            if header && let Some(num) = std::str::from_utf8(run).ok().and_then(|s| s.parse::<u32>().ok()) {
+                out.entry(num).or_default().push(p);
             }
         }
         p = end;
     }
     out
+}
+
+#[cfg(test)]
+#[test]
+fn header_index_accepts_comments_and_a_signed_generation() {
+    let mut data = b"3 %note\n+0 obj\n4 +0 %note\robj\n".to_vec();
+    data.extend_from_slice(&b"1 0 % ".repeat(5000));
+    data.extend_from_slice(b"\n5 0 obj");
+    let mut scanned = 0;
+    let positions = index_headers(&data, |bytes| scanned += bytes);
+    assert!(scanned <= 2 * data.len(), "the two gaps each walk a comment at most once");
+    assert!(positions.contains_key(&3) && positions.contains_key(&4) && positions.contains_key(&5));
+    assert!(!positions.contains_key(&1));
 }
