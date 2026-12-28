@@ -381,15 +381,18 @@ impl Conv {
         El { name: "w:sectPr".into(), attrs: attrs(e), kids: refs }
     }
 
-    /// `w:styles` → `styles.xml`, with the document's default fonts (`w:fonts/w:defaultFonts`).
+    /// `w:styles` → `styles.xml`, with the document's default fonts (`w:fonts/w:defaultFonts`) and
+    /// an empty `w:pPrDefault`: the format has no paragraph defaults, and a part without that
+    /// element would leave them to the application instead.
     fn styles(&mut self, root: &El) -> El {
-        let mut kids = Vec::new();
+        let mut defaults = Vec::new();
         if let Some(f) = root.child("w:fonts").and_then(|f| f.child("w:defaultFonts")) {
             let fonts = El { name: "w:rFonts".into(), attrs: attrs(f), kids: Vec::new() };
             let rpr = El { name: "w:rPr".into(), attrs: Vec::new(), kids: vec![Node::El(fonts)] };
-            let rpr_default = El { name: "w:rPrDefault".into(), attrs: Vec::new(), kids: vec![Node::El(rpr)] };
-            kids.push(Node::El(El { name: "w:docDefaults".into(), attrs: Vec::new(), kids: vec![Node::El(rpr_default)] }));
+            defaults.push(Node::El(El { name: "w:rPrDefault".into(), attrs: Vec::new(), kids: vec![Node::El(rpr)] }));
         }
+        defaults.push(Node::El(El { name: "w:pPrDefault".into(), ..El::default() }));
+        let mut kids = vec![Node::El(El { name: "w:docDefaults".into(), attrs: Vec::new(), kids: defaults })];
         if let Some(s) = root.child("w:styles") {
             for st in s.children("w:style") {
                 kids.extend(self.node(st, DOC, "w:styles", 2));

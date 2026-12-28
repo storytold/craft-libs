@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-docx: a Word 2003 XML file has empty paragraph defaults
+
+- `read_xml` sets `StyleSheet::default_para_present` for a Word 2003 XML Document, with empty paragraph defaults. That
+  format has none, but its files read like a `.docx` that leaves `w:pPrDefault` out, whose defaults are up to the
+  application. A `.docx` saved from one now has an empty `w:pPrDefault`. Run defaults and Flat OPC files read as before.
+
 ### craft-design-lint: `root/unchecked` reports commands that run as root without a reason
 
 - Outside test code, `test-lint` reports each place that starts a command as root: `run_as_root`, a call of `pkexec()`

@@ -3,7 +3,7 @@
 
 use base64::Engine as _;
 use craft_docx::{DocxError, XmlKind, read_xml, sniff_xml};
-use craft_wordmodel::props::Align;
+use craft_wordmodel::props::{Align, ParaProps};
 use craft_wordmodel::section::NumFormat;
 use craft_wordmodel::{Block, Document, InlineObject, Paragraph};
 
@@ -427,4 +427,67 @@ fn word_2003_xml_imports_all_six_formatting_revisions() {
     assert_eq!(d.revisions[sc.rev as usize].author, "Carol");
     assert_eq!(sc.old.page_w, 612.0);
     assert!(!sc.old.landscape);
+}
+
+/// A Flat OPC document of one paragraph, with these children of its styles part.
+fn flat_opc_with_styles(styles: &str) -> String {
+    let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let rels = |id: &str, kind: &str, target: &str| {
+        format!(
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="{id}" Type="{rel}/{kind}" Target="{target}"/></Relationships>"#
+        )
+    };
+    let part = |name: &str, content_type: &str, xml: &str| {
+        format!(
+            r#"<pkg:part pkg:name="{name}" pkg:contentType="application/vnd.openxmlformats-{content_type}+xml"><pkg:xmlData>{xml}</pkg:xmlData></pkg:part>"#
+        )
+    };
+    format!(
+        r#"<pkg:package xmlns:pkg="http://schemas.microsoft.com/office/2006/xmlPackage" xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">{}{}{}{}</pkg:package>"#,
+        part("/_rels/.rels", "package.relationships", &rels("rId1", "officeDocument", "word/document.xml")),
+        part("/word/_rels/document.xml.rels", "package.relationships", &rels("rId1", "styles", "styles.xml")),
+        part(
+            "/word/document.xml",
+            "officedocument.wordprocessingml.document.main",
+            "<w:document><w:body><w:p><w:r><w:t>Beans</w:t></w:r></w:p></w:body></w:document>"
+        ),
+        part("/word/styles.xml", "officedocument.wordprocessingml.styles", &format!("<w:styles>{styles}</w:styles>")),
+    )
+}
+
+/// Word 2003 XML has no paragraph defaults, so a file reads as one whose defaults are there and
+/// empty, not as one that leaves them to the application (storytold/wordcraft#6219). A `.docx`
+/// saved from it says so. Its run defaults read as those of the same styles in a `.docx`.
+#[test]
+fn word_2003_xml_has_empty_paragraph_defaults() {
+    let fonts = r#"<w:fonts><w:defaultFonts w:ascii="Georgia" w:fareast="Batang" w:h-ansi="Georgia" w:cs="Tahoma"/></w:fonts>"#;
+    let fonts_docx = r#"<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Georgia" w:eastAsia="Batang" w:hAnsi="Georgia" w:cs="Tahoma"/></w:rPr></w:rPrDefault></w:docDefaults>"#;
+    let style = |default: &str| {
+        format!(
+            r#"<w:style w:type="paragraph" w:default="{default}" w:styleId="Normal"><w:name w:val="Normal"/><w:pPr><w:spacing w:after="120"/></w:pPr></w:style>"#
+        )
+    };
+    let styles = format!("<w:styles>{}</w:styles>", style("on"));
+    // What the 2003 file holds before its body, the same as a DOCX styles part, and Normal's own spacing.
+    for (head, docx, normal_after) in [
+        (String::new(), String::new(), None),
+        (fonts.to_string(), fonts_docx.to_string(), None),
+        (styles.clone(), style("1"), Some(6.0)),
+        (format!("{fonts}{styles}"), format!("{fonts_docx}{}", style("1")), Some(6.0)),
+    ] {
+        let xml = format!(
+            r#"<w:wordDocument xmlns:w="http://schemas.microsoft.com/office/word/2003/wordml">{head}<w:body><w:p><w:r><w:t>Beans</w:t></w:r></w:p></w:body></w:wordDocument>"#
+        );
+        let doc = read_xml(xml.as_bytes()).unwrap();
+        let saved = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+        for (d, which) in [(&doc, "read"), (&saved, "saved as .docx")] {
+            assert!(d.styles.default_para_present, "{which}: {head}");
+            assert_eq!(d.styles.default_para, ParaProps::default(), "{which}: {head}");
+            assert_eq!(d.styles.get("Normal").and_then(|s| s.para.space_after), normal_after, "{which}: {head}");
+        }
+        // Flat OPC without `w:pPrDefault` still says it has none.
+        let flat = read_xml(flat_opc_with_styles(&docx).as_bytes()).unwrap();
+        assert!(!flat.styles.default_para_present, "{docx}");
+        assert_eq!(doc.styles.default_chr, flat.styles.default_chr, "{head}");
+    }
 }
