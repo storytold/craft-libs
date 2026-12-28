@@ -342,17 +342,17 @@ impl R<'_, '_> {
                         self.budget = self.budget.saturating_sub(1 + entries.len());
                         // The rest of the sequence keeps its duration as one gap, not a gap per reference: after a
                         // component that is not found, the place of the others is not known. A transition overlaps the
-                        // items next to it.
-                        let rest = out.iter().fold(len.0, |rest, i| match i {
-                            CItem::Transition(t) => rest.saturating_add(t.len.0),
-                            _ => rest.saturating_sub(i.len().0),
+                        // items next to it. The sum is an `i128`, so long items and long transitions still cancel out.
+                        let rest = out.iter().fold(i128::from(len.0), |rest, i| match i {
+                            CItem::Transition(t) => rest + i128::from(t.len.0),
+                            _ => rest - i128::from(i.len().0),
                         });
                         if rest > 0 {
                             // transitions add to the rest, so it can be longer than the sequence
-                            if rest > MAX_TIME.0 {
+                            if rest > i128::from(MAX_TIME.0) {
                                 self.report.warn(GAP_WARNING);
                             }
-                            out.push(CItem::Filler(Tick(rest).min(MAX_TIME)));
+                            out.push(CItem::Filler(i64::try_from(rest).map_or(MAX_TIME, |rest| Tick(rest).min(MAX_TIME))));
                         }
                         break;
                     };
@@ -972,6 +972,22 @@ mod tests {
         assert_eq!(items.len(), 128);
         assert!(report.mentions(GAP_WARNING), "{report}");
         assert!(matches!(items[127], CItem::Filler(len) if len == MAX_TIME));
+    }
+
+    #[test]
+    fn long_items_and_long_transitions_of_a_sequence_cancel_out() {
+        let mut w = Writer::new();
+        let [seq, fill, transition] = [b"SEQU", b"FILL", b"TRAN"].map(|class| obj(&mut w, class));
+        for (id, len) in [(seq, 0), (fill, i32::MAX), (transition, i32::MAX)] {
+            w.set(id, "OMFI:CPNT:Length", "omfi:Length32", &len.to_be_bytes());
+        }
+        // 129 items of the time limit are longer than an `i64` holds
+        let components = [&[fill; 129][..], &[transition; 129], &[u32::MAX]].concat();
+        list(&mut w, seq, "OMFI:SEQU:Components", &components);
+        let (items, report) = with_reader(&w.finish(), 300, MAX_DOCUMENT_SEARCH_WORK, |r| r.segment(seq, (1, 1), 0));
+        assert_eq!(items[0].len(), MAX_TIME);
+        assert_eq!(items.len(), 258, "no gap follows items that add up to the length of the sequence");
+        assert!(!report.mentions(GAP_WARNING), "{report}");
     }
 
     #[test]
