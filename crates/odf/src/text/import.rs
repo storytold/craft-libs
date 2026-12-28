@@ -170,7 +170,7 @@ fn each_inline_para(i: &mut model::Inline, depth: usize, f: &mut dyn FnMut(&mut 
     }
 }
 
-/// The custom character styles the text of `blocks` names (by ODF name, in [`model::Fmt::extra`])
+/// The custom character styles the text and marks of `blocks` name (by ODF name, in [`model::Fmt::extra`])
 /// with their custom parents, parents first, each with its document style id, added to `found`;
 /// the text then names them by id. `para_ids` are the paragraph styles' ids, which a character
 /// style's id doesn't take.
@@ -180,12 +180,12 @@ fn custom_char_styles(blocks: &mut [FBlock], styles: &Styles, para_ids: &[String
         if para_ids.contains(&id) { format!("{id}Char") } else { id }
     };
     each_para(blocks, 0, &mut |p| {
-        for i in &mut p.inlines {
-            let fmt = match i {
-                model::Inline::Text(_, f) | model::Inline::Field { fmt: f, .. } | model::Inline::Ruby { fmt: f, .. } => f,
-                _ => continue,
-            };
-            let Some(odt) = fmt.extra.as_mut().and_then(|x| x.style.take()) else { continue };
+        let texts = p.inlines.iter_mut().filter_map(|i| match i {
+            model::Inline::Text(_, f) | model::Inline::Field { fmt: f, .. } | model::Inline::Ruby { fmt: f, .. } => f.extra.as_deref_mut(),
+            _ => None,
+        });
+        for props in p.mark.as_deref_mut().into_iter().chain(texts) {
+            let Some(odt) = props.style.take() else { continue };
             let mut chain: Vec<String> = Vec::new();
             let mut cur = Some(odt.clone());
             while let Some(n) = cur.take() {
@@ -199,9 +199,7 @@ fn custom_char_styles(blocks: &mut [FBlock], styles: &Styles, para_ids: &[String
                 let id = id_for(&n);
                 found.push((n, id));
             }
-            if let Some(x) = fmt.extra.as_mut() {
-                x.style = found.iter().find(|(o, _)| *o == odt).map(|(_, id)| id.clone());
-            }
+            props.style = found.iter().find(|(o, _)| *o == odt).map(|(_, id)| id.clone());
         }
     });
 }

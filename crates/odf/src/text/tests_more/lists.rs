@@ -65,6 +65,52 @@ fn a_lists_number_keeps_its_look() {
     assert_eq!(looks(&import(&export(&changed).unwrap()).unwrap()), looks(&d));
 }
 
+/// A number's look may be a background alone, or a named character style, which the document then has.
+#[test]
+fn a_lists_number_keeps_its_background_and_its_named_style() {
+    let marked = |t: &str| {
+        format!(
+            r#"<text:list-item><text:p loext:marker-style-name="{t}" xmlns:loext="urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0">{t}</text:p></text:list-item>"#
+        )
+    };
+    let content = format!(
+        r##"<office:document-content {NS_T}><office:automatic-styles>{}<style:style style:name="T1" style:family="text"><style:text-properties fo:background-color="#ffff00"/></style:style></office:automatic-styles><office:body><office:text><text:list text:style-name="L1">{}{}</text:list></office:text></office:body></office:document-content>"##,
+        number("L1", "1", "", ".", ""),
+        marked("T1"),
+        marked("My_20_Number")
+    );
+    let styles = format!(
+        r#"<office:document-styles {NS_T}><office:styles><style:style style:name="My_20_Number" style:display-name="My Number" style:family="text"><style:text-properties fo:font-weight="bold"/></style:style></office:styles></office:document-styles>"#
+    );
+    let d = import(&package(&content, Some(&styles))).unwrap();
+    let back = import(&crate::text::tests::export_model(&d).unwrap()).unwrap();
+    for d in [&d, &back] {
+        let marks: Vec<_> = d.body.iter().filter_map(|b| b.as_para()).map(|p| &p.mark).collect();
+        assert_eq!(marks[0].shading, Some(craft_wordmodel::Rgb(255, 255, 0)));
+        let named = marks[1].style.as_deref().unwrap();
+        assert!(d.styles.get(named).is_some(), "{named}");
+    }
+}
+
+/// Paragraphs a tracked deletion joins are written as one, whose number looks as the last mark
+/// says, also when that one is empty.
+#[test]
+fn a_joined_paragraphs_number_looks_as_its_last_mark() {
+    let mut d = doc(&number("L1", "1", "", ".", ""), &list("L1", &["one", ""], ""));
+    for (b, last) in d.body.iter_mut().zip([false, true]) {
+        let craft_wordmodel::Block::Para(p) = std::sync::Arc::make_mut(b) else { panic!("a paragraph") };
+        if last {
+            p.mark.color = Some(craft_wordmodel::props::TextColor::Rgb(craft_wordmodel::Rgb(255, 0, 0)));
+        } else {
+            p.mark.del = Some(Default::default());
+        }
+    }
+    let content = crate::text::tests::content_of(&crate::text::tests::export_model(&d).unwrap());
+    let name = content.split_once("loext:marker-style-name=\"").expect("a marker style").1.split('"').next().unwrap();
+    let style = content.split_once(&format!("style:name=\"{name}\"")).unwrap().1.split_once("</style:style>").unwrap().0;
+    assert!(style.contains(r##"fo:color="#ff0000""##), "{style}");
+}
+
 /// Each list paragraph: (its text, its list instance, level 0's format, label text and start).
 fn items(d: &Document) -> Vec<(String, u32, NumFormat, String, u32)> {
     d.body

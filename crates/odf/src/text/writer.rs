@@ -769,13 +769,16 @@ impl Writer {
         true
     }
 
-    /// The look of `p`'s number or bullet, its mark's formatting (Word's rule): ODF has no attribute
-    /// for it, LibreOffice its own. A paragraph without text says it in its style.
-    fn marker_attr(&mut self, p: &Para) -> String {
-        let Some(mark) = p.mark.as_deref().filter(|_| !p.textless()) else { return String::new() };
+    /// The look of the number or bullet of `paras` written as one, its last mark's formatting
+    /// (Word's rule): ODF has no attribute for it, LibreOffice its own. A paragraph without text
+    /// says it in its style, when it is written alone.
+    fn marker_attr(&mut self, paras: &[Para]) -> String {
+        let alone = |p: &Para| paras.len() == 1 && p.textless();
+        let Some(mark) = paras.last().filter(|p| !alone(p)).and_then(|p| p.mark.as_deref()) else { return String::new() };
         // A hidden mark hides no number.
         let look = craft_wordmodel::props::CharProps { hidden: None, ..mark.clone() };
-        let name = self.text_style(&props::props_fmt(&look));
+        let background = look.highlight.and_then(|h| h.rgb()).or(look.shading);
+        let name = self.text_style(&Fmt { background, ..props::props_fmt(&look) });
         name.map(|n| format!(" loext:marker-style-name=\"{n}\"")).unwrap_or_default()
     }
 
@@ -791,7 +794,7 @@ impl Writer {
         self.part = 0;
         let style = self.para_style_at(p, start.as_ref());
         self.cur_style = style.clone();
-        let marker = self.marker_attr(paras.last().unwrap_or(p));
+        let marker = self.marker_attr(paras);
         let tag = match p.kind {
             Kind::Heading(n) => {
                 // Its own outline level when it sets one apart from its style's.
