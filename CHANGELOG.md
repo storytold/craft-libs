@@ -3858,7 +3858,7 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - A part that asks with the new `Sense::HOLD_DRAGS` starts its drag within slop once the press was held that long and the
   pointer is off the press point; a press that stays still is a click. Parts whose click changes nothing and whose drag
   moves the value by the pointer's travel ask for it: relative dials and point pickers, a scrubbing label inside a field,
-  column and row resize edges, the crop frame and the perspective crop's inside, a line's free ends, path handles, the
+  column and row resize edges, the crop frame and the perspective crop's inside, a line's free ends and side handles, path handles, the
   line of a gradient, the ring of a blur pin, tone zones, and in a timeline the gain and fade handles, line keys and
   bends, the work area bar, a transition in its own lane and the Hand tool. An app's own part of that kind adds the bit.
 - A slow movement smaller than slop does nothing on a part whose drag puts the value under the pointer or begins

@@ -2334,10 +2334,10 @@ impl Component for TransformBox<'_> {
         let context = if self.own_context_menu { Sense::CONTEXT_CLICK } else { Sense::empty() };
         let mut any = false;
         self.screen_parts(&state, &space.view, rect, style, |reference, part, shape, priority| {
-            // A click on a line's free end moves nothing and a drag moves it by the pointer's travel, so a long hold may
-            // start the drag. The box's parts follow the pointer within slop already, and read a double click or a click
+            // A click on a line's free end or side handle moves nothing and a drag moves it by the pointer's travel, so a
+            // long hold may start the drag. The box's parts follow the pointer within slop already, and read a double click or a click
             // outside on the release.
-            let hold = if reference.key == LINE_END { Sense::HOLD_DRAGS } else { Sense::empty() };
+            let hold = if matches!(reference.key, LINE_END | LINE_SIDE) { Sense::HOLD_DRAGS } else { Sense::empty() };
             let sense = Sense::DRAG | Sense::CLICK | Sense::PASSES_MIDDLE | context | hold | part.map_or(Sense::empty(), slop_sense);
             let builder = cx.part(reference, shape).sense(sense).priority(priority);
             // Explicit measured bands and rotate-only strips must not grow past their reach.
