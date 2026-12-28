@@ -1852,7 +1852,7 @@ pub fn write_new_checked(path: &Path, write_fn: impl FnOnce(&mut File) -> io::Re
 /// that rename is refused as well, the empty file is removed and the call fails.
 ///
 /// The old name and the empty file are checked right before they are removed, and one that holds another program's file
-/// stays. No system can remove a name only while it holds a given file, so a file put there between the two is lost.
+/// stays. The check and the removal are two steps, so a file put there between them is lost.
 ///
 /// Nothing is copied or flushed. Fails with [`io::ErrorKind::CrossesDevices`] for a `to` on another volume.
 ///
