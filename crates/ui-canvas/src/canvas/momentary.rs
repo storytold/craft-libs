@@ -242,9 +242,10 @@ impl Momentary {
     }
 
     /// Notes `start` as the press that started the current key hold, unless it is already noted. Another press takes over,
-    /// also one of the same key: the press noted before is over.
+    /// also one of the same key, in this window or another one, which counts its own presses: the press noted before is over.
     pub(crate) fn note_start(&mut self, start: HeldDown) {
-        if self.key_held().is_some() && self.held_start.as_ref().is_none_or(|noted| (noted.key, noted.press) != (start.key, start.press)) {
+        let is_start = |noted: &HeldDown| (noted.viewport, noted.key, noted.press) == (start.viewport, start.key, start.press);
+        if self.key_held().is_some() && !self.held_start.as_ref().is_some_and(is_start) {
             if let Some(place) = &mut self.held_place {
                 place.viewport = start.viewport;
             }

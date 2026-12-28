@@ -2832,6 +2832,33 @@ fn drop_ended_holds(ctx: &Context) {
     }
 }
 
+/// Ends the holds of the keys of `viewport` whose press is over although no release came to the board, for an instance
+/// that shows or the application: another component kept the release, as in [`drop_ended_holds`]. Returns their
+/// releases, to fire once the pass's own keys have run.
+fn missed_releases(ctx: &Context, viewport: ViewportId, now: f64) -> Vec<Fired> {
+    let shown: Vec<HeldDown> = with(ctx, |board| {
+        let here = board.held.iter().filter(|held| held.down.viewport == viewport && board.reaches_holder(held));
+        here.map(|held| held.down.clone()).collect()
+    });
+    // A press the board never numbered (a clipboard event stands for its chord) ends with its release only.
+    let over = |down: &HeldDown| down.press.is_some() && keys::press_in(ctx, viewport, down.key) != down.press;
+    let ended: Vec<craft_keymap::Key> = shown.into_iter().filter(over).map(|down| down.key).collect();
+    if ended.is_empty() {
+        return Vec::new();
+    }
+    let missed: Vec<Held> = with(ctx, |board| {
+        let (missed, held) = std::mem::take(&mut board.held).into_iter().partition(|held| ended.contains(&held.down.key));
+        board.held = held;
+        missed
+    });
+    let mods = crate::runtime::pointer::mods_in(ctx, viewport);
+    let release = |held: Held| {
+        pass_hold_on(ctx, &held, mods);
+        release_fired(held, mods, now, None)
+    };
+    missed.into_iter().map(release).collect()
+}
+
 /// H7: the key stage's shortcut events, matched against the keymap in the scopes around the focused component,
 /// through the gate, to their commands. A key with a hold binding waits (`HoldWait`) for its release, the next event
 /// or its deadline.
@@ -2946,7 +2973,13 @@ pub(crate) fn begin(ctx: &Context) {
     if pass::pass_nr(ctx, viewport).is_multiple_of(100) {
         check_kept(ctx, viewport);
     }
-    let Some((keys, mut matcher)) = taken else { return };
+    let Some((keys, mut matcher)) = taken else {
+        // A release that another component kept is no shortcut of this pass.
+        for fired in missed_releases(ctx, viewport, now) {
+            queue(ctx, fired);
+        }
+        return;
+    };
     let repeat_ids = frame::shortcut_repeat_ids(ctx, viewport);
     let repeats = repeat_ids.as_deref().map_or_else(|| Env::root_for(ctx, viewport).is_some_and(|env| env.shortcuts_repeat), |ids| !ids.is_empty());
     let modal_at_start = overlay::any_open(ctx, overlay::OpenFilter::Modal);
@@ -3201,6 +3234,7 @@ pub(crate) fn begin(ctx: &Context) {
         });
         fired.extend(held.into_iter().map(|held| release_fired(held, craft_keymap::Mods::NONE, now, None)));
     }
+    fired.extend(missed_releases(ctx, viewport, now));
     // The deadline is a time event: only the first pass of a frame, which has elapsed time, fires it.
     if let Some(due) = wait.as_ref().map(|wait| wait.since + wait.delay) {
         if now < due {
