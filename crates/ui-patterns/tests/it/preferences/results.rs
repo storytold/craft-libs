@@ -264,7 +264,8 @@ fn an_app_moves_the_focus_to_a_setting_of_an_open_window() {
     assert_eq!(focused(&fixture), "Grid 06", "a Tab in the pass after the focus moved keeps its place");
 }
 
-/// An app opens its window at a setting: the focus goes to the setting's control and not to the search field.
+/// An app opens its window at a setting: the focus goes to the setting's control and not to the search field, in the
+/// frame that first draws the row and not once the page has scrolled to it.
 #[trial]
 fn a_window_that_opens_at_a_setting_can_focus_its_control() {
     // Grid 01 is in view when the window opens and Grid 30 is not.
@@ -283,9 +284,21 @@ fn a_window_that_opens_at_a_setting_can_focus_its_control() {
             let window = if embedded { window.embedded() } else { window.size(vec2(600.0, 400.0)) };
             let _ = window.show(ui, &mut *model.borrow_mut());
         });
-        fixture.idle(60);
+        let mut first = None;
+        for _ in 0..60 {
+            fixture.frame(Vec::new());
+            if first.is_none() {
+                first = fixture.by_label(setting).map(|row| (fixture.tree().clipped(row.node), focused(&fixture)));
+            }
+        }
+        let case = format!("embedded={embedded}, focus={focus}, {setting}");
+        let (out_of_view, had) = first.expect("the row is drawn");
+        assert_eq!(out_of_view, setting == "Grid 30", "{case}: whether the row is out of view in the frame that first draws it");
+        assert_eq!(had == setting, focus, "{case}: {had:?} has the focus in that frame");
+        let row = fixture.by_label(setting).expect("the row");
+        assert!(!fixture.tree().clipped(row.node), "{case}: the page scrolled to the row");
         let has = focused(&fixture);
-        assert_eq!(has == setting, focus, "embedded={embedded}, focus={focus}, {setting}: {has:?} has the focus");
+        assert_eq!(has == setting, focus, "{case}: {has:?} has the focus");
     }
 }
 

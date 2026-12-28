@@ -211,8 +211,8 @@ struct RowSeen {
     /// A resize hid the row at this scroll, below its view or above it: the next pass scrolls to the row again, unless
     /// the user scrolls away in it.
     hidden: Option<(Scrolled, bool)>,
-    /// The row whose control takes the keyboard focus in the next pass that draws it. A row out of view is drawn once
-    /// the page scrolls to it, some passes after the highlight starts.
+    /// The row whose control takes the keyboard focus in the next pass that draws it. The window's own pages draw
+    /// their rows out of view too, so the focus does not wait for the scroll.
     focus: Option<FocusAsk>,
 }
 
