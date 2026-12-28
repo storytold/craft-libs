@@ -964,6 +964,7 @@ impl RawDevelopWorkspace {
     // A refused batch restores history. Keep its gesture and preset comparison
     // intact too, by applying these effects only after the batch succeeds.
     fn finish_step(&mut self, ctx: &Context, end_comparison: bool) {
+        self.end_gesture(ctx, CancelReason::UndoDuringGesture);
         craft_ui::runtime::edit::cancel_all(ctx, CancelReason::UndoDuringGesture);
         if end_comparison && let Some(presets) = &mut self.presets {
             presets.clear();
@@ -1661,9 +1662,13 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
         }
         for action in actions.into_inner() {
             match action {
-                // Gesture cancellation takes effect next pass. These edits already
-                // used the pre-step settings and would overwrite undo or redo.
-                Action::Edit(_) | Action::PresetAmount(_) if stepped => continue,
+                // Drop cancelled gesture events and edits based on superseded settings.
+                // A discrete edit is still valid when history only changed other raws.
+                Action::Edit(event) | Action::PresetAmount(event)
+                    if stepped && !matches!(&*event, EditEvent::Set { before, .. } if before.same() == Some(&self.settings)) =>
+                {
+                    continue;
+                }
                 Action::Edit(event) => events.extend(self.take_edit(*event, alt, &Arc::from(words.name.as_str()), true)),
                 Action::PresetAmount(event) => events.extend(self.take_edit(*event, alt, &Arc::from(words.preset_amount.as_str()), false)),
                 Action::Demosaic(demosaic) => events.extend(self.set_demosaic(demosaic)),
@@ -1800,7 +1805,6 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
             "undo" | "redo" => {
                 if flag(field, &value)? {
                     let step = if field == "undo" { Step::Undo } else { Step::Redo };
-                    self.end_gesture(ctx, CancelReason::UndoDuringGesture);
                     let events = self.step(ctx, step, Arc::from(words.name.as_str()));
                     self.queued.extend(events);
                 }

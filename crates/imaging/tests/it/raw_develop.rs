@@ -731,14 +731,19 @@ fn user_presets_undo_supersedes_amount_motion_and_release_in_the_same_frame() {
 fn user_presets_refused_batch_keeps_the_comparison() {
     use craft_ui::dialog::StackDialog as _;
     let mut h = preset_harness(Default::default(), RawDevelopSettings { exposure: 1., ..Default::default() });
-    nudge(&mut h.fixture, "Amount");
+    let start = slider(&h.fixture, "Amount").center();
+    h.fixture.drag_hold_at(start, Vec2::new(20., 0.));
     let before = h.item(0);
+    assert!(before.exposure > 1.);
     let ctx = h.fixture.ctx().clone();
     let fields = [("undo".to_owned(), serde_json::json!(true)), ("select".to_owned(), serde_json::json!([99]))];
     assert!(h.with(|hosted| hosted.set_json_fields(&ctx, &fields)).is_err());
     h.fixture.idle(3);
     assert_eq!(h.item(0), before);
     assert!(h.named(Role::SLIDER, "Amount").is_some());
+    let end = start + Vec2::new(45., 0.);
+    h.fixture.frame(vec![pointer::moved(end)]).release_at(end).idle(2);
+    assert!(h.item(0).exposure > before.exposure, "the refused batch leaves the drag live");
     h.with(|hosted| hosted.workspace_mut().choose_preset(&Default::default(), None)).unwrap();
     assert_eq!(h.item(0).exposure, 0.);
 
@@ -765,4 +770,59 @@ fn user_presets_report_the_edit_before_a_queued_photo_change() {
     let edited = events.iter().position(|event| matches!(event, RawDevelopEvent::Settings(_))).unwrap();
     let switch = events.iter().position(|event| matches!(event, RawDevelopEvent::Show(1))).unwrap();
     assert!(edited < switch, "the host still needs to be showing the edited photo");
+}
+
+#[trial]
+fn user_presets_removal_supersedes_an_amount_edit_in_the_same_pass() {
+    use craft_ui::testing::focus::{AccessActionKind, access_request_on};
+    let mut h = preset_harness(Default::default(), RawDevelopSettings { exposure: 1., ..Default::default() });
+    let remove = h.named(Role::BUTTON, "Remove preset").unwrap();
+    let amount = slider(&h.fixture, "Amount");
+    let click = access_request_on(AccessActionKind::Click, &remove);
+    let adjust = access_request_on(AccessActionKind::SetValue(150.), &amount);
+    h.fixture.frame(vec![click, adjust]).idle(3);
+    assert!(h.named(Role::SLIDER, "Amount").is_none());
+    assert_eq!(h.item(0).exposure, 0., "Remove restores the starting edit");
+    h.set("undo", serde_json::json!(true)).unwrap();
+    assert_eq!(h.item(0).exposure, 1., "only Remove entered history");
+}
+
+#[trial]
+fn user_presets_undo_on_another_raw_keeps_an_independent_discrete_edit() {
+    use craft_ui::testing::focus::{AccessActionKind, access_request_on};
+    let mut h = preset_harness(Default::default(), RawDevelopSettings { exposure: 1., ..Default::default() });
+    h.click(Role::BUTTON, "Settings");
+    h.select(&[1]);
+    h.set("syncSettings", serde_json::json!(["light"])).unwrap();
+    assert_eq!(h.item(1).exposure, 1.);
+    h.select(&[0]);
+    h.focus_canvas();
+    let edit = access_request_on(AccessActionKind::Increment, &slider(&h.fixture, "Contrast"));
+    let key = |pressed| Event::Key { key: Key::Z, physical_key: Some(Key::Z), pressed, repeat: false, modifiers: Modifiers::COMMAND };
+    h.fixture.hold(Modifiers::COMMAND).frame(vec![key(true), edit]).frame(vec![key(false)]).hold(Modifiers::NONE).idle(2);
+    assert_eq!(h.item(1).exposure, 0., "undo reverted the sync");
+    assert!(h.item(0).contrast > 0., "the displayed raw still accepts an edit");
+    h.set("undo", serde_json::json!(true)).unwrap();
+    assert_eq!(h.item(0).contrast, 0.);
+    assert_eq!(h.item(1).exposure, 0.);
+}
+
+#[trial]
+fn user_presets_only_a_successful_undo_batch_cancels_a_canvas_drag() {
+    use craft_ui::dialog::StackDialog as _;
+    for refused in [true, false] {
+        let mut h = preset_harness(Default::default(), RawDevelopSettings { exposure: 1., ..Default::default() });
+        let start = focus_canvas(&mut h.fixture).center();
+        h.fixture.key(Key::S, Modifiers::NONE).idle(2);
+        let by = Vec2::new(20., 0.);
+        h.fixture.drag_hold_at(start, by);
+        let ctx = h.fixture.ctx().clone();
+        let mut fields = vec![("undo".to_owned(), serde_json::json!(true))];
+        if refused {
+            fields.push(("select".to_owned(), serde_json::json!([99])));
+        }
+        assert_eq!(h.with(|hosted| hosted.set_json_fields(&ctx, &fields)).is_err(), refused);
+        h.fixture.release_at(start + by).idle(2);
+        assert_eq!(h.fields()["samplerReadouts"].as_array().unwrap().len(), usize::from(refused));
+    }
 }

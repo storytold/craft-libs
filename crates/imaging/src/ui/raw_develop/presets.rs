@@ -119,24 +119,33 @@ impl Chooser {
                 return;
             }
             if let Some(a) = &mut self.active {
-                ui.horizontal(|ui| {
-                    if ui.button(words.remove_preset.as_str()).clicked() {
-                        actions.borrow_mut().push(Action::Preset(None));
-                    }
-                    ui.add(egui::Label::new(egui::RichText::new(&self.names[a.index]).strong()).truncate());
-                });
+                let remove = ui
+                    .horizontal(|ui| {
+                        let clicked = ui.button(words.remove_preset.as_str()).clicked();
+                        ui.add(egui::Label::new(egui::RichText::new(&self.names[a.index]).strong()).truncate());
+                        clicked
+                    })
+                    .inner;
+                let mut amount = a.amount;
                 let slider = with_env(
                     ui,
                     |set| set.wheel = Some(WheelScope::Scroll),
                     |ui| {
-                        SliderField::new(words.preset_amount.clone(), Bind::bound(&mut a.amount).reset(100.), 0.0..=200.0)
+                        SliderField::new(words.preset_amount.clone(), Bind::bound(&mut amount).reset(100.), 0.0..=200.0)
                             .sizing(Sizing::FillWidth)
                             .step(1.)
                             .show(ui)
                     },
                 );
-                let events = controls::lift(slider.edit.events, settings, &|s, v| *s = a.at(v));
-                actions.borrow_mut().extend(events.into_iter().map(|e| Action::PresetAmount(Box::new(e))));
+                // Clicking Remove can also commit the Amount field as it loses focus.
+                // Keep the last applied amount for reconciliation and discard that commit.
+                if remove {
+                    actions.borrow_mut().push(Action::Preset(None));
+                } else {
+                    a.amount = amount;
+                    let events = controls::lift(slider.edit.events, settings, &|s, v| *s = a.at(v));
+                    actions.borrow_mut().extend(events.into_iter().map(|e| Action::PresetAmount(Box::new(e))));
+                }
                 if !a.skipped.is_empty() {
                     ui.small(words.skipped.fill(&[("n", &a.skipped.len().to_string())])).on_hover_text(a.skipped.join(", "));
                 }
