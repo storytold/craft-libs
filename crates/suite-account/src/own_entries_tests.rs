@@ -1587,6 +1587,6 @@ fn the_file_holds_no_token_and_a_look_at_an_empty_folder_makes_none() {
 
 #[test]
 fn two_folders_get_different_ids() {
-    let new = || OwnEntries::new(Path::new("same"), &Accounts::default());
+    let new = || OwnEntries::new(&Accounts::default()).unwrap();
     assert_ne!(new().user("handle"), new().user("handle"));
 }

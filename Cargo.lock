@@ -2449,6 +2449,7 @@ dependencies = [
  "craft-esign",
  "egui",
  "egui_kittest",
+ "getrandom 0.4.3",
  "image",
  "serde_json",
 ]
@@ -5049,6 +5050,7 @@ dependencies = [
  "craft-atomic",
  "craft-platform",
  "dirs",
+ "getrandom 0.4.3",
  "keyring",
  "keyring-core",
  "log",
@@ -5795,6 +5797,7 @@ version = "0.1.0"
 dependencies = [
  "craft-host",
  "craft-platform",
+ "getrandom 0.4.3",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "wasm-bindgen-test",

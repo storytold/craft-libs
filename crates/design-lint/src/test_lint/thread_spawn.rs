@@ -30,7 +30,7 @@ pub(super) fn check(tree: &syn::File, crate_root: bool) -> Vec<Finding> {
 }
 
 /// Whether the attributes make code test code or test support.
-fn for_tests(attrs: &[Attribute]) -> bool {
+pub(super) fn for_tests(attrs: &[Attribute]) -> bool {
     is_test_fn(attrs) || attrs.iter().any(is_test_support_attr)
 }
 
@@ -376,7 +376,7 @@ fn matching(input: ParseStream<'_>) -> syn::Result<(Expr, Pat, Option<Expr>, Vec
 }
 
 /// The expressions at the start of a macro's arguments, separated by commas or semicolons.
-fn leading_exprs(input: ParseStream<'_>) -> syn::Result<Vec<Expr>> {
+pub(super) fn leading_exprs(input: ParseStream<'_>) -> syn::Result<Vec<Expr>> {
     let mut exprs = Vec::new();
     while let Ok(expr) = input.parse::<Expr>() {
         exprs.push(expr);
