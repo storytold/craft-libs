@@ -869,7 +869,7 @@ fn report(body: &str) -> (craft_pptx::Presentation, Vec<String>) {
 /// Every run holds its own font name and link, so long ones repeated are held to a budget.
 #[test]
 fn long_links_and_fonts_cannot_outgrow_their_budget() {
-    let long = "x".repeat(10_000);
+    let (long, font_name) = ("x".repeat(10_000), "x".repeat(1_000));
     let held = |p: &craft_pptx::Presentation| -> usize {
         let cells = first_table(p).rows.iter().flat_map(|r| &r.cells).flat_map(|c| &c.text.paragraphs);
         let looks = cells.flat_map(|p| p.runs.iter().map(|r| &r.props).chain([&p.end_props]));
@@ -877,17 +877,18 @@ fn long_links_and_fonts_cannot_outgrow_their_budget() {
     };
     let table = |cell: &str| {
         format!(
-            r#"<draw:frame {FRAME}><table:table><table:table-row table:number-rows-repeated="10"><table:table-cell table:number-columns-repeated="30"><text:p text:style-name="F">{cell}</text:p></table:table-cell></table:table-row></table:table></draw:frame>"#
+            r#"<draw:frame {FRAME}><table:table><table:table-row table:number-rows-repeated="30"><table:table-cell table:number-columns-repeated="30"><text:p text:style-name="F">{cell}</text:p></table:table-cell></table:table-row></table:table></draw:frame>"#
         )
     };
-    let font = format!(r#"<style:style style:name="F" style:family="paragraph"><style:text-properties style:font-name="{long}"/></style:style>"#);
+    let font =
+        format!(r#"<style:style style:name="F" style:family="paragraph"><style:text-properties style:font-name="{font_name}"/></style:style>"#);
     let import = |styles: &str, cell: &str| import_low(&package("<x/>", &page(styles, &table(cell))));
     for (styles, cell) in [("", format!(r#"<text:a xlink:href="{long}">a</text:a>"#)), (font.as_str(), "a".to_string())] {
         let (p, cut) = import(styles, &cell);
         let bytes = held(&p);
         assert!((1..=2 * LOW_LIMIT).contains(&bytes) && !cut.is_empty(), "{bytes} bytes: {cut:?}");
         let texts = first_table(&p).rows.iter().flat_map(|r| &r.cells).filter(|c| c.text.text() == "a").count();
-        assert_eq!(texts, 300, "the text itself stays");
+        assert_eq!(texts, 900, "the text itself stays");
     }
     assert!(import("", r#"<text:a xlink:href="https://example.org">a</text:a>"#).1.is_empty());
 }
@@ -1115,4 +1116,39 @@ fn cell_text_takes_the_look_of_its_cell() {
     assert_eq!((b.fill, b.bold, b.size), (color("ff0000"), Some(true), Some(15.0)));
     assert_eq!((c.fill, c.bold), (color("ff0000"), Some(false)));
     assert_eq!(props(1, 0, 0).size, Some(5.0), "half of the row's own size");
+
+    // From the column, and from the table's template.
+    let template = r#"<table:table-template table:name="TT"><table:first-row table:style-name="white"/><table:body table:style-name="small"/></table:table-template>"#;
+    let row = "<table:table-row><table:table-cell><text:p>a</text:p></table:table-cell><table:table-cell><text:p>b</text:p></table:table-cell></table:table-row>";
+    let table = |attrs: &str, columns: &str| {
+        let xml = format!("<draw:frame {FRAME}><table:table {attrs}>{columns}{row}{row}</table:table></draw:frame>");
+        let t = first_table(&import_page(&format!("{styles}{template}"), &xml)).clone();
+        move |r: usize, c: usize| t.rows[r].cells[c].text.paragraphs[0].runs[0].props.clone()
+    };
+    let by_column = table("", r#"<table:table-column/><table:table-column table:default-cell-style-name="white"/>"#);
+    assert_eq!((by_column(0, 0).fill, by_column(0, 1).fill), (color("111111"), color("ffffff")));
+    let by_template = table(r#"table:template-name="TT" table:use-first-row-styles="true""#, "");
+    assert_eq!((by_template(0, 0).bold, by_template(1, 0).bold), (Some(true), None));
+    assert_eq!((by_template(0, 0).size, by_template(1, 0).size), (Some(30.0), Some(10.0)));
+}
+
+/// Style values are copied to every cell and paragraph they apply to, so overlong ones are not kept.
+#[test]
+fn overlong_style_values_are_left_out() {
+    let import = |font: &str, name: &str| {
+        let style = format!(
+            r#"<style:style style:name="{name}" style:family="table-cell"><style:text-properties style:font-name="{font}" fo:font-size="10pt"/></style:style>"#
+        );
+        let body = format!(
+            r#"<draw:frame {FRAME}><table:table><table:table-row table:default-cell-style-name="{name}"><table:table-cell><text:p>a</text:p></table:table-cell></table:table-row></table:table></draw:frame>"#
+        );
+        let (p, cut) = import_report(&package("<x/>", &page(&style, &body))).expect("import");
+        let run = first_table(&p).rows[0].cells[0].text.paragraphs[0].runs[0].clone();
+        assert_eq!(run.text, "a");
+        (run.props.font, run.props.size, cut.is_empty())
+    };
+    let long = "x".repeat(100_000);
+    assert_eq!(import("Serif", "S"), (Some("Serif".into()), Some(10.0), true));
+    assert_eq!(import(&long, "S"), (None, Some(10.0), false), "the style's other values stay");
+    assert_eq!(import("Serif", &long), (None, None, false));
 }

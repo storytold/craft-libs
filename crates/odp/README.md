@@ -70,13 +70,21 @@ recolouring.
 A chart in a flat file saved by LibreOffice comes in as its picture, if it has one: LibreOffice
 writes a paragraph before the chart, which `craft_odf::flat` doesn't look past.
 
+## Actions that start a program
+
+A click action that starts a program is read into the model and written back like any other; this
+crate starts nothing. An app that converts files from people it does not trust decides whether to
+keep such actions, and removes them from the presentation if not.
+
 ## Hostile input
 
 The package is read within `craft-odf`'s limits (20,000 entries, 1 GiB in all) and the XML within
 `craft-drawingml`'s. Bounded over the whole file: 5,000 slides, 20,000 shapes, 200 masters,
-200,000 table cells, 32 MiB added by repeats and by a master's footers on its slides, 32 MiB of font names and links, and chart data; and
-in one place: 64 nested groups, 2,000 effects on a slide, 200,000 cells in a chart's table.
-Repeats are held to what is left of these before anything is expanded.
+200,000 table cells, 32 MiB added by repeats and by a master's footers on its slides, 32 MiB of
+font names and links, and chart data; and in one place: 64 nested groups, 2,000 effects on a slide,
+200,000 cells in a chart's table.
+Repeats are held to what is left of these before anything is expanded. Style names and values past
+1,024 bytes are left out.
 
 ## Fixtures
 

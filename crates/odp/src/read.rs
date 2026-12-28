@@ -39,6 +39,8 @@ const MAX_REPEATED_TEXT: usize = 32 << 20;
 const ELEMENT_COST: usize = 512;
 /// Most bytes of font names and link addresses in a file's runs, which each hold their own.
 const MAX_RUN_STRINGS: usize = 32 << 20;
+/// Longest style name or value kept, in bytes: each is copied wherever the style applies.
+const MAX_STYLE_VALUE: usize = 1_024;
 /// Archive bounds: entry count, one file, and everything inflated together.
 const LIMITS: Limits = Limits { max_entries: 20_000, max_entry: MAX_MEDIA, max_total: 1 << 30 };
 
@@ -151,12 +153,23 @@ struct Styles {
     lists: HashMap<String, El>,
     /// `table:table-template` definitions by name.
     templates: HashMap<String, El>,
+    /// Was a name or value past [`MAX_STYLE_VALUE`] left out?
+    cut: bool,
+}
+
+/// `v` unless it is past [`MAX_STYLE_VALUE`].
+fn short(v: &str) -> Option<&str> {
+    (v.len() <= MAX_STYLE_VALUE).then_some(v)
 }
 
 impl Styles {
     fn add_from(&mut self, container: &El) {
         for st in container.elements() {
             if let Some(n) = st.attr_local("name") {
+                if short(n).is_none() {
+                    self.cut = true;
+                    continue;
+                }
                 if st.is(Local("gradient")) {
                     self.gradients.insert(n.to_string(), st.clone());
                     continue;
@@ -177,13 +190,16 @@ impl Styles {
                 }
             }
             let family = st.attr_local("family").unwrap_or("").to_string();
-            let mut s = Style { parent: st.attr_local("parent-style-name").map(str::to_string), props: HashMap::new() };
+            let mut s = Style { parent: st.attr_local("parent-style-name").and_then(short).map(str::to_string), props: HashMap::new() };
             for p in st.elements().filter(|e| e.local().ends_with("-properties")) {
                 for (k, v) in &p.attrs {
                     let local = k.rsplit_once(':').map_or(k.as_str(), |x| x.1);
-                    s.props.insert(local.to_string(), v.clone());
+                    match short(v) {
+                        Some(v) => _ = s.props.insert(local.to_string(), v.to_string()),
+                        None => self.cut = true,
+                    }
                 }
-                if let Some(h) = p.child(Local("sound")).and_then(|c| c.attr_local("href")) {
+                if let Some(h) = p.child(Local("sound")).and_then(|c| c.attr_local("href")).and_then(short) {
                     s.props.insert("sound-href".into(), h.to_string());
                 }
                 if let (Some(n), Some(l)) = (st.attr_local("name"), p.child(Local("list-style"))) {
@@ -205,7 +221,7 @@ impl Styles {
     /// Property `key` of style `name` (family `family`), following parents, then the default.
     /// A style's own value or its parents', without the family default.
     fn get_named(&self, family: &str, name: Option<&str>, key: &str) -> Option<String> {
-        let mut cur = name.map(str::to_string);
+        let mut cur = name.and_then(short).map(str::to_string);
         for _ in 0..32 {
             let Some(n) = cur else { break };
             let s = self.named.get(&(family.to_string(), n))?;
@@ -218,7 +234,7 @@ impl Styles {
     }
 
     fn get(&self, family: &str, name: Option<&str>, key: &str) -> Option<String> {
-        let mut cur = name.map(str::to_string);
+        let mut cur = name.and_then(short).map(str::to_string);
         for _ in 0..32 {
             let Some(n) = cur else { break };
             let Some(s) = self.named.get(&(family.to_string(), n)) else { break };
@@ -545,6 +561,9 @@ fn cut_to_fit(cx: &Ctx, pages: usize) -> Vec<String> {
     let mut cut = Vec::new();
     if pages > MAX_PAGES {
         cut.push(format!("{pages} slides, of which only the first {MAX_PAGES} were read"));
+    }
+    if cx.styles.cut {
+        cx.cut("some overlong style names and values were left out");
     }
     if cx.charts.is_cut() {
         cx.cut("some chart data past the limit was left out");
