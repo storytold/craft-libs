@@ -400,7 +400,10 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     header: Header,
     drags: Drags<C::Key>,
     /// The row a key move brought to the lead in a collection without its own scroll: the page's scroll owner shows it.
-    page_reveal: Option<usize>,
+    /// With it, when that was asked.
+    page_reveal: Option<(usize, crate::runtime::moment::Moment)>,
+    /// When what this pass's input asks of the rows was asked (`input_moment`).
+    input_at: crate::runtime::moment::Moment,
     /// What this pass scrolls into view, placed before the rows are built (`place_reveal`).
     revealing: Option<Revealing>,
     /// The row an AccessKit Scroll Into View brings into the collection's own view this pass: once placed, its visible
@@ -420,9 +423,17 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
 enum Revealing {
     /// The row at this index.
     Row(usize),
-    /// A span of the body below the rows (`Collection::show_tail_body`) that a control in it asked to show: its top
-    /// and bottom, down from the body's top.
-    Tail(f32, f32),
+    /// A span of the body below the rows (`Collection::show_tail_body`) that a control in it asked to show.
+    Tail(TailSpan),
+}
+
+/// A span of the body below the rows, its top and bottom down from the body's top, and when a control in the body asked
+/// to show it.
+#[derive(Clone, Copy, Debug)]
+struct TailSpan {
+    top: f32,
+    bottom: f32,
+    asked: crate::runtime::moment::Moment,
 }
 
 /// The primary-ness, click count, position in the layout's coordinates and scroll offset of a press on a row.
@@ -499,6 +510,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             header: Header::default(),
             drags: Drags::default(),
             page_reveal: None,
+            input_at: crate::runtime::moment::Moment::default(),
             revealing: None,
             reveal_around: None,
             lead_at_read: None,
