@@ -625,6 +625,10 @@ fn named_instances(font: &skrifa::FontRef<'_>, face: &FaceInfo, keys: &mut Keys)
     let inherited = face.family.len()
         + face.localized_families.iter().map(|n| n.name.len() + n.language.as_ref().map_or(0, String::len)).sum::<usize>()
         + keys.families.iter().map(String::len).sum::<usize>();
+    // A rejected instance does not claim its style, so aliases can be needed again.
+    let mut aliases = std::collections::HashMap::new();
+    let mut normalized_names =
+        |id: StringId| aliases.entry(id.to_u16()).or_insert_with(|| all_names(font, id).iter().map(|s| norm(s)).collect::<Vec<_>>()).clone();
     let mut remaining = MAX_INSTANCE_NAMES;
     for inst in font.named_instances().iter().take(MAX_INSTANCES) {
         let coords: Vec<f32> = inst.user_coords().take(MAX_AXES).collect();
@@ -648,9 +652,9 @@ fn named_instances(font: &skrifa::FontRef<'_>, face: &FaceInfo, keys: &mut Keys)
         let width = axis(b"wdth").map_or_else(|| style_width(&style), |w| w.clamp(25.0, 400.0));
         let italic = style_italic(&style) || axis(b"ital").is_some_and(|v| v >= 0.5) || axis(b"slnt").is_some_and(|v| v != 0.0);
         let own_ps = inst.postscript_name_id().and_then(&mut instance_name);
-        let mut styles: Vec<String> = std::iter::once(style.clone()).chain(all_names(font, inst.subfamily_name_id())).map(|s| norm(&s)).collect();
-        let mut postscript: Vec<String> =
-            inst.postscript_name_id().map(|id| all_names(font, id)).unwrap_or_default().iter().map(|n| norm(n)).collect();
+        let mut styles = normalized_names(inst.subfamily_name_id());
+        styles.push(ns.clone());
+        let mut postscript = inst.postscript_name_id().map(&mut normalized_names).unwrap_or_default();
         postscript.push(norm(&ps_default));
         postscript.extend(own_ps.as_deref().map(norm));
         sort_dedup(&mut styles);
