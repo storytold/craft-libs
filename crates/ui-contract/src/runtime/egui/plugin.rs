@@ -37,6 +37,7 @@ impl Plugin for RuntimePlugin {
 
     fn output_hook(&mut self, ctx: &Context, output: &mut FullOutput) {
         crate::runtime::egui::sizing::note_foreign_output(ctx, output);
+        crate::runtime::windows::close_after_last_document(ctx, output);
         crate::runtime::windows::note_commands(ctx, super::viewports::commanded(output));
         // Dangling `controls` go first, so the settled tree the testing module reads is the one the platform gets.
         crate::runtime::egui::access::drop_dangling_relations(output);

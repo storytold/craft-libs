@@ -230,14 +230,22 @@ impl<'a> DocumentWindow<'a> {
     }
 
     /// [`cascade_in`](DocumentWindow::cascade_in) over the monitors the window host lists. `step` is the
-    /// [`cascade`](DocumentWindowOutput::cascade) a shown window reports.
+    /// [`cascade`](DocumentWindowOutput::cascade) a shown window reports. The scale is that of the window whose top-left
+    /// corner is `previous`'s, else of the topmost window under the middle of `previous`.
     pub fn cascaded(ui: &Ui, previous: Rect, size: Vec2, step: f32) -> Rect {
         let host = WindowHost::of(ui.ctx());
-        let scale = host.viewport_at(previous.center()).and_then(|viewport| host.facts(viewport)).and_then(|facts| facts.scale);
+        let place = |viewport| host.facts(viewport).and_then(|facts| Some((facts.outer.unwrap_or(facts.inner).min, facts.scale?)));
+        let under: Vec<(egui::Pos2, f32)> = host.viewports_at(previous.center()).into_iter().filter_map(place).collect();
+        // A window that stays on top can lie over the followed one and have another scale.
+        let followed = under.iter().find(|(corner, _)| (*corner - previous.min).abs().max_elem() <= SAME_CORNER);
+        let scale = followed.or(under.first()).map(|(_, scale)| *scale);
         let monitors = if scale.is_some() { host.monitors() } else { Vec::new() };
         Self::cascade_in(previous, size, &monitors, scale.unwrap_or(1.0), step)
     }
 }
+
+/// How far apart, in points, two corners of one window can be: the OS rounds a place to pixels.
+const SAME_CORNER: f32 = 1.0;
 
 /// Whether the window had OS focus in the pass before.
 #[derive(Clone, Copy, Default)]

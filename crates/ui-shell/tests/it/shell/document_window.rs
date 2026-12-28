@@ -11,12 +11,42 @@ use craft_host::target::{Caps, Os, ShellInfo};
 use craft_ui::contract::MAX_EXTENT;
 use craft_ui::contract::{Props as _, ShowContainer as _, SizeLimits};
 use craft_ui::runtime::InstallSpec;
-use craft_ui::shell::{DocumentWindow, Wrapped};
+use craft_ui::runtime::windows::WindowHost;
+use craft_ui::shell::{DocumentWindow, ViewportWindow, Wrapped};
 use craft_ui::testing::trial;
 use craft_ui::testing::windows::FakeSystem;
 use craft_ui_test_kit::windows::Windows;
 use egui::{Pos2, Rect, Vec2, ViewportCommand, ViewportId, ViewportInfo, pos2, vec2};
 use std::sync::Arc;
+
+/// A window that follows another one cascades at the scale of that window, also under a palette of another scale that
+/// stays on top of it.
+#[trial]
+fn a_cascaded_window_takes_the_scale_of_the_window_it_follows() {
+    let system = FakeSystem::new();
+    system.set_monitors(vec![Monitor::new(MonitorKey::new("DP-1", [1920, 1080]), [0, 0], [1920, 1080], 1.0)]);
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Linux).caps(Caps::native(Os::Linux)), Arc::new(system)));
+    let document = normal(Rect::from_min_size(pos2(1300.0, 130.0), vec2(600.0, 400.0)));
+    let outer = document.outer_rect.expect("the document has a frame");
+    windows.root_info(document);
+    let palette = Rect::from_center_size(outer.center(), vec2(200.0, 200.0));
+    windows.child_info(ViewportInfo { native_pixels_per_point: Some(2.0), ..normal(palette) });
+    // The place of the window as its outer rect, and as `DocumentWindowOutput::placed` reports it.
+    for previous in [outer, Rect::from_min_size(outer.min, vec2(600.0, 400.0))] {
+        let mut cascaded = None;
+        for _ in 0..4 {
+            windows.frame(vec![], vec![], |ui| {
+                let _ = ViewportWindow::new("Tools").show(ui, |_, _| {});
+                let host = WindowHost::of(ui.ctx());
+                let front = host.viewport_at(previous.center()).and_then(|front| host.facts(front)).and_then(|facts| facts.scale);
+                cascaded = Some((front, DocumentWindow::cascaded(ui, previous, outer.size(), 24.0)));
+            });
+        }
+        let (front, rect) = cascaded.expect("the frame ran");
+        assert_eq!(front, Some(2.0), "the palette lies in front of the document");
+        assert_eq!(rect, Rect::from_min_size(pos2(0.0, outer.min.y + 24.0), outer.size()), "the window starts again at the monitor's edge");
+    }
+}
 
 /// The window's own minimum, as an app sets it through the fallback layer.
 const MIN: Vec2 = Vec2::new(240.0, 160.0);

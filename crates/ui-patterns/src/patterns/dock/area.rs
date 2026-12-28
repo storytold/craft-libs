@@ -4920,6 +4920,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     // in the app window ([`WindowColumn::dropped`]). The window's placement keeps the rect the
                     // collapsed column shows against that edge.
                     let mut kept = shape;
+                    // The OS can have resized the strip in this pass: the place goes by the width it has now, which the
+                    // column takes only with the pass's actions.
+                    kept.collapsed = output.collapsed_width.or(kept.collapsed);
                     if movable
                         && let Some(change) = output.placed.filter(|change| change.phase == GesturePhase::Commit)
                         && let Some(rect) = native::in_app(&ctx, change.rect)

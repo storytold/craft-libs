@@ -198,6 +198,9 @@ pub(crate) struct Shared {
     had_documents: bool,
     /// Whether a windowless root still has to be asked to close for its last document window: a modal layer holds it.
     end_pending: bool,
+    /// Whether a windowless root's pass that just ended showed a document window, and whether a modal layer blocks the
+    /// root's close, until the pass's output is there ([`close_after_last_document`]).
+    ended_pass: Option<(bool, bool)>,
     /// The palette windows that stood lowered under an app-modal layer in this frame.
     lowered: Vec<ViewportId>,
     /// The palette windows that stood lowered in the last frame.
@@ -246,7 +249,8 @@ pub(crate) struct Shared {
     /// The windows that had the focus in the last root pass or took it outside the root's passes since, each with the count
     /// of its moves and its returns of the focus that are taken into account ([`Record::user_moves`]).
     had_focus: Vec<(ViewportId, u64)>,
-    /// The windows that receive a press, with its button, root frame and root pass, in this root frame and the last.
+    /// The windows that receive a press, with its button, root frame and root pass, in this root frame and the last. A
+    /// primary press that a menu of the window absorbed is one of them.
     presses: Vec<(ViewportId, egui::PointerButton, (u64, u64))>,
     /// The pass time until which a closed popup window's focus is on its way to the window it was opened from
     /// ([`FOCUS_HANDOFF_WAIT`]), with that window when its report of the focus ends the wait. It does not when the popup
@@ -1570,9 +1574,11 @@ fn size_changed(before: egui::Vec2, now: egui::Vec2) -> bool {
 /// touch contact, which egui makes from a touch or a pen on a touch screen or a pen tablet, is not released while the
 /// contact is down: the system's mouse button state does not include it. Reads only the raw input, the system's
 /// pointer, button and modifier state, the injected holds and the viewport's record. `physical_press` tells whether the
-/// window system delivered a pointer press, including one that only closed a menu. Returns whether it added an event
-/// and whether a native caption event positioned the pointer or sent a button event.
-pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput, physical_press: bool) -> (bool, bool) {
+/// window system delivered a pointer press, including one that only closed a menu. `absorbed` tells whether a menu of the
+/// window took a primary press out of `input`: it counts as a press in the window for the menus of the app's other
+/// windows. Returns whether it added an event and whether a native caption event positioned the pointer or sent a button
+/// event.
+pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput, physical_press: bool, absorbed: bool) -> (bool, bool) {
     let viewport = input.viewport_id;
     let caption = replay_caption_events(ctx, viewport, input);
     // Overwrite on every input pass, including an empty replay, and only for its viewport.
@@ -1689,6 +1695,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput, physical_press: bo
             egui::Event::PointerButton { button, pressed: true, .. } => Some(*button),
             _ => None,
         })
+        .chain(absorbed.then_some(egui::PointerButton::Primary))
         .collect();
     if !buttons.is_empty() {
         let at = (pass::root_frame_nr(ctx), pass::pass_nr(ctx, ViewportId::ROOT));
@@ -2751,18 +2758,28 @@ pub fn hold_close(ctx: &Context) {
 /// The end of the app with its last document window: a windowless root has no window of its own for the user to close,
 /// so when the last document window of a root frame is gone after one was shown, the root is asked to close and the
 /// app's close decision runs as for any quit. The ask waits while an app-modal layer in another window blocks the root's
-/// close, and is made again if such a layer refused it; a document window that shows again first cancels it. A pass that
-/// egui discards only notes that a document window opened: the pass that runs in its place can show other windows.
+/// close, and is made again if such a layer refused it; a document window that shows again first cancels it.
+///
+/// The end of the root pass only notes what [`close_after_last_document`] decides by from the pass's output: a plugin
+/// whose end hook runs after the runtime's can still ask egui to discard the pass.
 fn follow_documents(ctx: &Context) {
     if !root::windowless(ctx) {
         return;
     }
     let documents = shared(ctx, |shared| shared.shown.clone()).into_iter().any(|viewport| is_document(ctx, viewport));
-    if ctx.will_discard() {
+    let blocked = blocking_modal(ctx).is_some();
+    shared(ctx, |shared| shared.ended_pass = Some((documents, blocked)));
+}
+
+/// The output hook: asks a windowless root to close in the `output` of the root pass in which its last document window is
+/// gone ([`follow_documents`]). A pass that egui discards only notes that a document window opened: the pass that runs in
+/// its place can show other windows.
+pub(crate) fn close_after_last_document(ctx: &Context, output: &mut egui::FullOutput) {
+    let Some((documents, blocked)) = shared(ctx, |shared| shared.ended_pass.take()) else { return };
+    if crate::runtime::egui::sizing::output_discarded(ctx, output) {
         shared(ctx, |shared| shared.had_documents |= documents);
         return;
     }
-    let blocked = blocking_modal(ctx).is_some();
     let due = shared(ctx, |shared| {
         let ended = std::mem::replace(&mut shared.had_documents, documents) && !documents;
         shared.end_pending = !documents && (shared.end_pending || ended);
@@ -2770,7 +2787,7 @@ fn follow_documents(ctx: &Context) {
     });
     if due {
         shared(ctx, |shared| shared.end_pending = false);
-        viewports::close(ctx, ViewportId::ROOT);
+        viewports::close_root_in(ctx, output);
     }
 }
 
@@ -3112,11 +3129,27 @@ fn follow_activity(ctx: &Context) -> bool {
     // A window that takes the focus comes in front of the ones raised before it, and so does the focused one when the user
     // presses, moves or resizes it: the app sees no press on a frame the system draws.
     let has_focus: Vec<(ViewportId, u64)> = in_front.iter().map(|viewport| (*viewport, user_moves(ctx, *viewport))).collect();
+    // The root's input can still list a deferred window without the focus that its own pass reported. That focus and its
+    // moves have counted, so they do not count again once the listing shows it. A window that has the focus in its own
+    // pass of this frame, or by a listing that is newer than that pass, has taken it since: the deferred one's next focus
+    // is a new one.
+    let reports_focus = |window: ViewportId, in_frame: bool| {
+        let reports = |record: &mut Record| record.focus_in_pass == Some(true) && (!in_frame || record.facts_frame == Some(frame));
+        PerViewport::<Record>::with_existing(ctx, window, reports) == Some(true)
+    };
+    let had_focus = shared(ctx, |shared| shared.had_focus.clone());
+    let had_before = |window: &ViewportId, at: usize| had_focus[..at].iter().any(|(held, _)| held == window);
+    let unlisted = |window: &ViewportId| stacked.contains(window) && !in_front.contains(window) && reports_focus(*window, false);
+    let last_unlisted = had_focus.iter().enumerate().rfind(|(_, (window, _))| unlisted(window));
+    let counted = last_unlisted
+        .filter(|(at, _)| in_front.iter().all(|window| had_before(window, *at) && !reports_focus(*window, true)))
+        .map(|(_, counted)| *counted);
     let (raised, sunk, came) = shared(ctx, |shared| {
         let took_or_moved = has_focus.iter().filter(|window| !shared.had_focus.contains(window)).map(|(window, _)| *window);
         let pressed = shared.presses.iter().filter(|(window, _, (at, _))| *at == frame && in_front.contains(window)).map(|(window, ..)| *window);
         let coming: Vec<ViewportId> = took_or_moved.chain(pressed).collect();
         shared.had_focus = has_focus;
+        shared.had_focus.extend(counted);
         shared.raised.retain(|raised| raised.at.fresh || (coming.is_empty() && stacked.contains(&raised.window)));
         // The focus a window kept does not bring it back in front of the ones it was sent behind.
         shared.sunk.retain(|(window, at)| at.fresh || (stacked.contains(window) && !coming.contains(window)));
