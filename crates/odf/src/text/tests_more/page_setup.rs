@@ -1340,9 +1340,9 @@ fn a_picture_transparency_edit_keeps_the_kept_master_pages() {
         out.into_inner()
     };
     let ns = crate::text::tests::NS_T;
-    let nsd = r#"xmlns:xlink="http://www.w3.org/1999/xlink""#;
+    let nsd = r#"xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:loext="urn:example:loext" xmlns:ext="urn:example:ext""#;
     let styles = format!(
-        r#"<office:document-styles {ns} {nsd}><office:automatic-styles><style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="8.5in" fo:page-height="11in"><style:background-image xlink:href="Pictures/page.png" xlink:type="simple" style:repeat="stretch"/></style:page-layout-properties></style:page-layout><style:page-layout style:name="pm2"><style:page-layout-properties fo:page-width="11in" fo:page-height="8.5in"/></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="Standard" style:page-layout-name="pm1"/><style:master-page style:name="First" style:page-layout-name="pm2" style:next-style-name="Standard"/></office:master-styles></office:document-styles>"#
+        r#"<office:document-styles {ns} {nsd}><office:automatic-styles><style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="8.5in" fo:page-height="11in" loext:note="a > b"><style:background-image xlink:href="Pictures/page.png" xlink:type="simple" style:repeat="stretch"/></style:page-layout-properties ></style:page-layout><style:page-layout style:name="pm2"><style:page-layout-properties fo:page-width="11in" fo:page-height="8.5in"><ext:background-image xlink:href="foreign.png"/></style:page-layout-properties></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="Standard" style:page-layout-name="pm1"/><style:master-page style:name="First" style:page-layout-name="pm2" style:next-style-name="Standard"/></office:master-styles></office:document-styles>"#
     );
     let content = format!(
         r#"<office:document-content {ns}><office:body><office:text><text:p>x</text:p></office:text></office:body></office:document-content>"#
@@ -1351,13 +1351,26 @@ fn a_picture_transparency_edit_keeps_the_kept_master_pages() {
     let mut d = import(&source).unwrap();
     assert!(d.settings.page_picture.is_some());
     d.settings.page_picture.as_mut().unwrap().transparency = 50.0;
-    let s = crate::text::tests::entry(&export(&d).unwrap(), "styles.xml");
+    let saved = export(&d).unwrap();
+    let s = crate::text::tests::entry(&saved, "styles.xml");
     assert!(
         s.contains(r#"style:master-page style:name="First" style:page-layout-name="pm2" style:next-style-name="Standard""#),
         "the master transition survives a transparency-only edit: {s}"
     );
     assert!(s.contains(r#"<style:page-layout style:name="pm2">"#), "the second layout survives: {s}");
-    assert!(s.contains(r#"draw:opacity="50%""#), "the new picture transparency is written: {s}");
+    assert!(s.contains(r#"loext:note="a > b""#), "a quoted > attribute survives: {s}");
+    assert!(s.contains(r#"<ext:background-image"#), "a foreign background-image survives: {s}");
+    for name in ["pm1", "pm2"] {
+        let marker = format!(r#"<style:page-layout style:name="{name}""#);
+        let start = s.find(&marker).unwrap_or_else(|| panic!("{name} missing: {s}"));
+        let end = s[start..].find("</style:page-layout>").unwrap_or(s.len() - start) + start;
+        let layout = &s[start..end];
+        assert!(
+            layout.contains("<style:background-image") && layout.contains(r#"draw:opacity="50%""#),
+            "{name} carries the transparent background: {layout}"
+        );
+    }
+    assert!(import(&saved).is_ok(), "the exported package stays readable: {s}");
 }
 
 /// A fill edit that applies a gradient clears an imported bitmap from a retained layout, keeping
