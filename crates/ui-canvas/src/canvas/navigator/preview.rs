@@ -336,14 +336,14 @@ impl Component for Navigator<'_> {
         if self.collapsed {
             return;
         }
-        cx.part(WELL, rect).sense(Sense::CLICK | Sense::DRAG).cursor(CursorIcon::PointingHand).pointer_only(POINTER_ONLY);
+        cx.part(WELL, rect).sense(Sense::CLICK | Sense::DRAG).pointer_only(POINTER_ONLY);
         let Some(view) = cx.value().copied() else { return };
         let quad = self.quad(&view, rect, cx.style.inset);
         if quad.len() >= 3 {
             cx.part(PROXY, HitShape::Polygon(quad))
                 .sense(Sense::DRAG)
                 .priority(HitPriority::new(HitLevel::Handle, 0))
-                .cursor(CursorIcon::PointingHand)
+                .cursor(CursorIcon::Grab)
                 .drag_cursor(CursorIcon::Grabbing)
                 .pointer_only(POINTER_ONLY);
         }
@@ -371,8 +371,9 @@ impl Component for Navigator<'_> {
             Some((_, true)) => (well.0, true, true),
             _ => (well.0, well.1, false),
         };
-        if hovered && press.mods.cmd && !press.phase.is_press() {
-            cx.cursor(CursorIcon::ZoomIn, CursorPriority::Part);
+        if hovered && !press.phase.is_press() {
+            let cursor = if press.mods.cmd { CursorIcon::ZoomIn } else { CursorIcon::PointingHand };
+            cx.cursor(cursor, CursorPriority::Part);
         }
         let mut held = cx.memory::<Held>().clone();
         if let PressPhase::Down { start, .. } = press.phase {
