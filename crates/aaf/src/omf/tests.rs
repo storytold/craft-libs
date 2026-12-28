@@ -140,6 +140,10 @@ fn bento_values_round_trip() {
 /// with references names a list of its own, and its keys are not the ids of the objects. The audio has
 /// the property name that other programs use.
 pub(super) fn in_the_standard_layout(bytes: &[u8]) -> Vec<u8> {
+    standard_layout(bytes, |b, _, value| b.segment(5, value))
+}
+
+fn standard_layout(bytes: &[u8], mut segment: impl FnMut(&mut Standard, Option<&str>, &[u8])) -> Vec<u8> {
     let c = Container::open(bytes).unwrap();
     let mut b = Standard::new(false);
     let mut lists: Vec<(u32, u32)> = Vec::new();
@@ -164,7 +168,7 @@ pub(super) fn in_the_standard_layout(bytes: &[u8]) -> Vec<u8> {
                     lists.push((list, id));
                 }
             }
-            b.segment(5, &value);
+            segment(&mut b, c.name_of(p.prop), &value);
         }
     }
     for of_value in lists.chunk_by(|a, b| a.0 == b.0) {
@@ -184,10 +188,10 @@ fn a_file_in_the_standard_layout_reads_like_one_of_ours() {
     assert!(!report.has_warnings(), "{report}");
 }
 
-#[test]
-fn a_little_endian_file_reads_its_reference_arrays() {
+fn little_endian_file(marker: Option<&[u8]>) -> Vec<u8> {
     let [class, order, mobs, primary, name, ty] = [0x10000, 0x10001, 0x10002, 0x10003, 0x10004, 0x10005];
-    let [head, first, second] = [0x10010, 0x10011, 0x10012];
+    let [slots, segment, start] = [0x10006, 0x10007, 0x10008];
+    let [head, first, second, slot, timecode] = [0x10010, 0x10011, 0x10012, 0x10013, 0x10014];
     let mut b = Standard::new(true);
     for (id, text) in [
         (class, "OMFI:OOBJ:ObjClass"),
@@ -195,13 +199,18 @@ fn a_little_endian_file_reads_its_reference_arrays() {
         (mobs, "OMFI:HEAD:Mobs"),
         (primary, "OMFI:HEAD:PrimaryMobs"),
         (name, "OMFI:MOBJ:Name"),
+        (slots, "OMFI:MOBJ:Slots"),
+        (segment, "OMFI:MSLT:Segment"),
+        (start, "OMFI:TCCP:Start"),
     ] {
         b.name(id, PROPERTY_NAME, text);
     }
     b.op(1, &[head, class, ty]);
     b.segment(5, b"HEAD");
-    b.op(2, &[order, ty]);
-    b.segment(5, b"II");
+    if let Some(marker) = marker {
+        b.op(2, &[order, ty]);
+        b.segment(5, marker);
+    }
     for (property, list, keys) in [(mobs, 0x20000, &[1, 2][..]), (primary, 0x20001, &[1])] {
         b.op(2, &[property, ty]);
         b.op(15, &[list]);
@@ -216,13 +225,31 @@ fn a_little_endian_file_reads_its_reference_arrays() {
         b.op(2, &[name, ty]);
         b.segment(5, text.as_bytes());
     }
+    b.op(2, &[slots, ty]);
+    b.segment(5, &[b.u16(1).as_slice(), &b.u32(slot)].concat());
+    b.op(1, &[slot, class, ty]);
+    b.segment(5, b"MSLT");
+    b.op(2, &[segment, ty]);
+    b.segment(5, &b.u32(timecode));
+    b.op(1, &[timecode, class, ty]);
+    b.segment(5, b"TCCP");
+    b.op(2, &[start, ty]);
+    b.segment(5, &b.u32(25));
     b.list(0x20000, &[(1, first), (2, second)]);
     // the same key stands for another object in the other value
     b.list(0x20001, &[(1, second)]);
-    let mut report = Report::default();
-    let doc = read(&b.finish(), &mut report).unwrap();
-    assert_eq!(doc.compositions.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Second"]);
-    assert!(!report.has_warnings(), "{report}");
+    b.finish()
+}
+
+#[test]
+fn a_little_endian_file_reads_its_reference_arrays() {
+    for marker in [Some(&b"II"[..]), None, Some(&b"M?"[..])] {
+        let mut report = Report::default();
+        let doc = read(&little_endian_file(marker), &mut report).unwrap();
+        assert_eq!(doc.compositions.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Second"]);
+        assert_eq!(doc.compositions[0].start_tc, 25);
+        assert!(!report.has_warnings(), "{report}");
+    }
 }
 
 #[test]
@@ -253,4 +280,45 @@ fn embedded_audio_that_cannot_be_read_is_reported() {
     assert!(!report.has_warnings(), "{report}");
     assert_eq!(read(&bytes, &mut report).unwrap().sources[0].embedded, None);
     assert!(report.mentions("over 16 MiB"), "{report}");
+}
+
+#[test]
+fn embedded_audio_outside_the_file_is_skipped_and_reported() {
+    let mut report = Report::default();
+    let ours = write(&sound_only(Some(vec![7; 4])), &IDENTITY, &mut report).unwrap();
+    let file = standard_layout(&ours, |b, property, value| {
+        if property == Some("OMFI:WAVE:Data") {
+            b.op(5, &[u32::MAX, value.len() as u32]);
+        } else {
+            b.segment(5, value);
+        }
+    });
+    assert!(!report.has_warnings(), "{report}");
+    assert_eq!(read(&file, &mut report).unwrap().sources[0].embedded, None);
+    assert!(report.mentions("lies outside the file"), "{report}");
+}
+
+#[test]
+fn aifc_audio_data_imports_pcm() {
+    let aifc = b"FORM\x00\x00\x00\x42AIFC\
+                 FVER\x00\x00\x00\x04\xA2\x80\x51\x40\
+                 COMM\x00\x00\x00\x17\x00\x01\x00\x00\x00\x01\x00\x10\
+                 \x40\x0E\xBB\x80\x00\x00\x00\x00\x00\x00NONE\x00\x00\
+                 SSND\x00\x00\x00\x0A\x00\x00\x00\x00\x00\x00\x00\x00\x12\x34";
+    let mut report = Report::default();
+    let ours = write(&sound_only(Some(vec![7; 4])), &IDENTITY, &mut report).unwrap();
+    let file = standard_layout(&ours, |b, property, value| {
+        let value: &[u8] = match value {
+            b"WAVE" => b"AIFC",
+            b"OMFI:WAVE:AudioData\0" => b"OMFI:AIFC:AudioData\0",
+            _ if property == Some("OMFI:WAVE:Data") => aifc,
+            _ => value,
+        };
+        b.segment(5, value);
+    });
+    let doc = read(&file, &mut report).unwrap();
+    let source = &doc.sources[0];
+    assert_eq!(source.embedded.as_deref(), Some(&[0x34, 0x12][..]));
+    assert_eq!((source.file_channels, source.sample_rate, source.bits), (1, 48_000, 16));
+    assert!(!report.has_warnings(), "{report}");
 }

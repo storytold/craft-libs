@@ -45,7 +45,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `omf::read` reports a warning when it skips embedded audio that is over 16 MiB or outside the file.
 - `omf::read` takes embedded audio from `OMFI:WAVE:AudioData` and `OMFI:AIFC:AudioData`, the names that other programs
   use, as well as from the names that this crate writes. A name in the file ends at its first NUL.
-- The error for a container of another version, such as a little-endian OMF 1.0 file, now names the version.
+- The error for an unsupported container version, such as a little-endian OMF 1.0 file, shows the label's version bytes.
 - Files that this crate wrote read as before, and what it writes is unchanged.
 
 ### craft-aaf: an OMF file's reference lists are each read once

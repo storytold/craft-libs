@@ -323,6 +323,11 @@ pub fn sniff(b: &[u8]) -> bool {
 }
 
 impl<'a> Container<'a> {
+    /// Whether the container uses big-endian byte order.
+    pub(crate) fn is_big_endian(&self) -> bool {
+        matches!(self.order, ByteOrder::Big)
+    }
+
     /// Object identifiers in ascending order.
     pub fn object_ids(&self) -> impl Iterator<Item = u32> + '_ {
         self.objects.keys().copied()
@@ -672,6 +677,42 @@ mod tests {
             b.name(id, kind, name);
         }
         b
+    }
+
+    #[test]
+    fn a_reference_list_id_requires_a_complete_operand_and_a_value() {
+        let mut truncated = standard(false);
+        truncated.op(OP_NEW_OBJECT, &[FREE, P, T]);
+        truncated.op(OP_REFERENCE_LIST_ID, &[]);
+        truncated.toc.extend_from_slice(&[0, 1, 2]);
+        assert!(Container::open(&truncated.finish()).err().is_some_and(|error| error.contains("truncated TOC")));
+
+        let mut before_value = Standard::new(false);
+        before_value.op(OP_REFERENCE_LIST_ID, &[FREE]);
+        assert!(Container::open(&before_value.finish()).err().is_some_and(|error| error.contains("without a type")));
+    }
+
+    #[test]
+    fn a_little_endian_value_reads_a_nonzero_64_bit_offset() {
+        let mut b = standard(true);
+        let offset = b.data.len() as u32;
+        b.data.extend_from_slice(b"value");
+        b.op(OP_NEW_OBJECT, &[FREE, P, T]);
+        b.op(OP_OFFSET8_LEN4, &[offset, 0, 5]);
+        let file = b.finish();
+        let c = Container::open(&file).unwrap();
+        assert_eq!(c.get(FREE, "Test:P").as_deref(), Some(&b"value"[..]));
+    }
+
+    #[test]
+    fn a_global_property_name_ends_at_its_first_nul() {
+        let mut b = Standard::new(false);
+        b.name(P, GLOBAL_PROP_NAME, "Test:P\0leftover");
+        b.op(OP_NEW_OBJECT, &[FREE, P, T]);
+        b.segment(OP_OFFSET4_LEN4, b"value");
+        let file = b.finish();
+        let c = Container::open(&file).unwrap();
+        assert_eq!(c.get(FREE, "Test:P").as_deref(), Some(&b"value"[..]));
     }
 
     #[test]

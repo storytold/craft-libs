@@ -58,7 +58,11 @@ fn read_with_budget(bytes: &[u8], report: &mut Report, budget: usize) -> Result<
     let c = Container::open(bytes).map_err(perr)?;
     let class_of = |o: u32| c.get(o, "OMFI:OOBJ:ObjClass").and_then(|v| v.get(..4).map(|b| [b[0], b[1], b[2], b[3]]));
     let head = c.objects.keys().copied().find(|&o| class_of(o) == Some(*b"HEAD")).ok_or_else(|| perr("no OMF header object".into()))?;
-    let be = c.get(head, "OMFI:HEAD:ByteOrder").is_none_or(|v| v.first() != Some(&0x49));
+    let be = match c.get(head, "OMFI:HEAD:ByteOrder").as_deref() {
+        Some(b"II") => false,
+        Some(b"MM") => true,
+        _ => c.is_big_endian(),
+    };
     let mut r = R {
         c: &c,
         report,
@@ -161,9 +165,11 @@ impl R<'_, '_> {
         self.c.get(o, p).and_then(|v| v.get(..12).and_then(|b| b.try_into().ok()))
     }
     fn r#ref(&self, o: u32, p: &str) -> Option<u32> {
-        let v = self.c.get(o, p)?;
-        let key = v.get(..4)?.try_into().ok()?;
-        self.found(self.c.resolver(o, p)(key))
+        match self.c.get(o, p).and_then(|v| v.first_chunk().copied()) {
+            Some(key) => self.found(self.c.resolver(o, p)(key)),
+            None if self.c.has(o, p) => self.found(None),
+            None => None,
+        }
     }
     /// Returns an existing target and records an unresolved reference otherwise.
     fn found(&self, target: Option<u32>) -> Option<u32> {
@@ -176,11 +182,17 @@ impl R<'_, '_> {
     }
     /// The array targets in order, with `None` for references without an existing target.
     fn ref_entries(&self, o: u32, p: &str) -> Vec<Option<u32>> {
-        let Some(v) = self.c.get(o, p) else { return Vec::new() };
-        let Some((&n, keys)) = v.split_first_chunk() else { return Vec::new() };
-        let n = if self.be { u16::from_be_bytes(n) } else { u16::from_le_bytes(n) };
+        let value = self.c.get(o, p);
+        let Some((&n, keys)) = value.as_deref().and_then(<[u8]>::split_first_chunk) else {
+            return if self.c.has(o, p) { vec![self.found(None)] } else { Vec::new() };
+        };
+        let n = usize::from(if self.be { u16::from_be_bytes(n) } else { u16::from_le_bytes(n) });
         let resolve = self.c.resolver(o, p);
-        keys.as_chunks::<4>().0.iter().take(n.into()).map(|&key| self.found(resolve(key))).collect()
+        let mut entries: Vec<_> = keys.as_chunks::<4>().0.iter().take(n).map(|&key| self.found(resolve(key))).collect();
+        if entries.len() < n {
+            entries.push(self.found(None));
+        }
+        entries
     }
     fn data_kind(&self, o: u32) -> String {
         self.r#ref(o, "OMFI:CPNT:DataKind").and_then(|d| self.string(d, "OMFI:DDEF:DataKindID")).unwrap_or_default()
@@ -200,8 +212,12 @@ impl R<'_, '_> {
             out.insert(id);
         }
         for p in ["OMFI:MOBJ:Slots", "OMFI:SEQU:Components", "OMFI:EFFE:EffectSlots"] {
-            for c in self.refs(o, p) {
-                self.collect_refs(c, out, visited, visits, depth + 1);
+            for entry in self.ref_entries(o, p) {
+                if let Some(c) = entry {
+                    self.collect_refs(c, out, visited, visits, depth + 1);
+                } else if p == "OMFI:SEQU:Components" {
+                    break;
+                }
             }
         }
         for p in ["OMFI:MSLT:Segment", "OMFI:ESLT:ArgValue"] {
@@ -615,6 +631,70 @@ mod tests {
             v.extend_from_slice(&t.to_be_bytes());
         }
         w.set(o, p, "omfi:ObjRefArray", &v);
+    }
+
+    fn sound_sequence(w: &mut Writer, mob: u32, sequence: u32) {
+        let kind = obj(w, b"DDEF");
+        w.set(kind, "OMFI:DDEF:DataKindID", "omfi:UniqueName", b"omfi:data:Sound");
+        w.set(sequence, "OMFI:CPNT:DataKind", "omfi:ObjRef", &kind.to_be_bytes());
+        let slot = obj(w, b"MSLT");
+        w.set(slot, "OMFI:MSLT:Segment", "omfi:ObjRef", &sequence.to_be_bytes());
+        list(w, mob, "OMFI:MOBJ:Slots", &[slot]);
+    }
+
+    #[test]
+    fn a_clip_after_an_unresolved_component_does_not_hide_its_composition() {
+        let mut w = Writer::new();
+        let [head, first, second, seq, clip] = [b"HEAD", b"CMOB", b"CMOB", b"SEQU", b"SCLP"].map(|class| obj(&mut w, class));
+        list(&mut w, head, "OMFI:HEAD:Mobs", &[first, second]);
+        w.set(second, "OMFI:MOBJ:Name", "omfi:String", b"Second");
+        w.set(second, "OMFI:MOBJ:MobID", "omfi:UID", &[1; 12]);
+        w.set(clip, "OMFI:SCLP:SourceID", "omfi:UID", &[1; 12]);
+        w.set(seq, "OMFI:CPNT:Length", "omfi:Length32", &10i32.to_be_bytes());
+        list(&mut w, seq, "OMFI:SEQU:Components", &[u32::MAX, clip]);
+        sound_sequence(&mut w, first, seq);
+        let mut report = Report::default();
+        let doc = read(&w.finish(), &mut report).unwrap();
+        assert_eq!(doc.compositions.len(), 2);
+        assert_eq!(doc.compositions[1].name, "Second");
+        assert!(matches!(doc.compositions[0].tracks[0].items[..], [CItem::Filler(_)]));
+        assert!(report.mentions("does not list"), "{report}");
+    }
+
+    #[test]
+    fn a_truncated_component_array_leaves_a_gap_and_warns() {
+        let mut w = Writer::new();
+        let [_head, mob, seq, fill] = [b"HEAD", b"CMOB", b"SEQU", b"FILL"].map(|class| obj(&mut w, class));
+        let [declared, first_len] = [20i32, 6];
+        w.set(seq, "OMFI:CPNT:Length", "omfi:Length32", &declared.to_be_bytes());
+        w.set(fill, "OMFI:CPNT:Length", "omfi:Length32", &first_len.to_be_bytes());
+        let mut components = 3u16.to_be_bytes().to_vec();
+        components.extend(fill.to_be_bytes());
+        w.set(seq, "OMFI:SEQU:Components", "omfi:ObjRefArray", &components);
+        sound_sequence(&mut w, mob, seq);
+        let mut report = Report::default();
+        let doc = read(&w.finish(), &mut report).unwrap();
+        let items = &doc.compositions[0].tracks[0].items;
+        assert!(matches!(items[..], [CItem::Filler(_), CItem::Filler(_)]));
+        assert_eq!(items[0].len(), units_to_ticks(first_len.into(), 25, 1));
+        assert_eq!(items[0].len() + items[1].len(), units_to_ticks(declared.into(), 25, 1));
+        assert!(report.mentions("does not list"), "{report}");
+    }
+
+    #[test]
+    fn a_short_slot_segment_reference_is_reported() {
+        for segment in [None, Some(&[1, 2, 3][..])] {
+            let mut w = Writer::new();
+            let [_head, mob, slot] = [b"HEAD", b"CMOB", b"MSLT"].map(|class| obj(&mut w, class));
+            list(&mut w, mob, "OMFI:MOBJ:Slots", &[slot]);
+            if let Some(value) = segment {
+                w.set(slot, "OMFI:MSLT:Segment", "omfi:ObjRef", value);
+            }
+            let mut report = Report::default();
+            let doc = read(&w.finish(), &mut report).unwrap();
+            assert!(doc.compositions[0].tracks.is_empty());
+            assert_eq!(report.mentions("does not list"), segment.is_some(), "{report}");
+        }
     }
 
     fn with_unresolved_entry(bytes: &[u8], obj: u32, prop: &str, index: usize) -> Vec<u8> {

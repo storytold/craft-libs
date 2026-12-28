@@ -8,23 +8,29 @@ pub(crate) const PROPERTY_NAME: u32 = 24;
 pub(crate) const REFERENCES: u32 = 31;
 pub(crate) const REFERENCE_DATA: u32 = 32;
 
+/// A test fixture builder for version 2 Bento containers.
 pub(crate) struct Standard {
     little: bool,
     /// The length of a TOC buffer in KiB. The caller ends the buffers of a longer TOC.
     pub buffer: u16,
+    /// Bytes stored before the TOC.
     pub data: Vec<u8>,
+    /// Encoded TOC entries.
     pub toc: Vec<u8>,
 }
 
 impl Standard {
+    /// Creates an empty container in the selected byte order.
     pub fn new(little: bool) -> Standard {
         Standard { little, buffer: 256, data: Vec::new(), toc: Vec::new() }
     }
 
+    /// Encodes a 16-bit integer in container byte order.
     pub fn u16(&self, n: u16) -> [u8; 2] {
         if self.little { n.to_le_bytes() } else { n.to_be_bytes() }
     }
 
+    /// Encodes a 32-bit integer in container byte order.
     pub fn u32(&self, n: u32) -> [u8; 4] {
         if self.little { n.to_le_bytes() } else { n.to_be_bytes() }
     }
@@ -56,6 +62,7 @@ impl Standard {
         self.segment(5, &bytes);
     }
 
+    /// Returns the data, TOC, and label as a single file.
     pub fn finish(self) -> Vec<u8> {
         let mut out = self.data.clone();
         out.extend_from_slice(&self.toc);
