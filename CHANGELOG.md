@@ -6,7 +6,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### craft-ps: a warning for text in a font the EPS doesn't embed
 
-- `eps_to_pdf` adds a warning for each font that shows text but isn't in the EPS, naming the font and saying whether `Limits::fallback_font` drew the text in a stand-in or the text is not drawn. A font that is only looked up gets none.
+- `eps_to_pdf` adds a warning for each font that shows text but isn't in the EPS, naming the font and saying whether `Limits::fallback_font` drew the text in a stand-in or the text is not drawn. A font that is only looked up gets none. These warnings are capped (one more says when some are left out) and take nothing from `Limits::memory`.
 
 ### craft-dialogs: a file dialog that can't be used no longer asks for Linux packages on macOS and Windows
 

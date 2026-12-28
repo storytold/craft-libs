@@ -67,6 +67,12 @@ pub fn copy(ip: &mut Interp) -> R {
             let src = ip.pop_dict()?;
             ip.charge(src.len() as u64)?;
             ip.alloc(src.len().saturating_mul(2 * OBJ_BYTES))?;
+            // A copy of a stand-in font, or of its CharStrings, still stands in for the missing font.
+            if dst.len() == 0
+                && let Some(stand_in) = src.stand_in()
+            {
+                dst.set_stand_in(stand_in);
+            }
             for (k, v) in src.entries() {
                 ip.dict_put(&dst, k, v)?;
             }

@@ -697,6 +697,76 @@ fn missing_font_warning_is_tamper_resistant_sanitized_and_bounded() {
 }
 
 #[test]
+fn missing_fonts_with_the_same_label_each_give_a_warning() {
+    let long = "F".repeat(300);
+    let show = |names: &[&str]| -> Vec<String> {
+        let body: String = names.iter().map(|n| format!("{n} findfont 10 scalefont setfont 10 20 moveto (A) show ")).collect();
+        eps_to_pdf(&eps(&body), Limits::default()).unwrap().warnings
+    };
+    // Names cut at the same length, and an escaped control character beside the same characters spelled out.
+    for (a, b) in [(format!("/{long}One"), format!("/{long}Two")), ("(N\\nL) cvn".into(), "(N\\\\nL) cvn".into())] {
+        let warnings = show(&[&a, &b, &a]);
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert_ne!(warnings[0], warnings[1]);
+    }
+}
+
+#[test]
+fn missing_font_warnings_past_the_caps_say_that_some_are_left_out() {
+    let show_many = "string cvs cvn findfont 10 scalefont setfont 10 20 moveto (A) show";
+    let warnings = |body: &str| eps_to_pdf(&eps(body), Limits::default()).unwrap().warnings;
+    let left_out = |w: &[String]| w.iter().filter(|w| w.contains("left out")).count();
+
+    // Fonts that are only looked up take no room from the one that shows text.
+    let looked_up = warnings("0 1 1999 { 8 string cvs cvn findfont pop } for /Absent findfont 10 scalefont setfont 10 20 moveto (A) show");
+    assert!(looked_up.len() == 1 && looked_up[0].contains("Absent"), "{looked_up:?}");
+
+    // Many fonts, one name too long to track, and many fonts on one path: bounded, and told once.
+    let many = warnings(&format!("0 1 1999 {{ 8 {show_many} }} for"));
+    assert!(many.len() < 1000 && left_out(&many) == 1, "{}", many.len());
+    let huge = warnings(&format!("/{} findfont 10 scalefont setfont 10 20 moveto (AA) show (A) show", "F".repeat(2 << 20)));
+    assert!(huge.len() == 1 && left_out(&huge) == 1, "{}", huge.len());
+    let on_path = warnings("10 20 moveto 0 1 999 { 8 string cvs cvn findfont 10 scalefont setfont (A) false charpath } for fill 0 0 1 1 rectfill");
+    assert!(on_path.len() < 1000 && left_out(&on_path) == 1, "{}", on_path.len());
+}
+
+#[test]
+fn missing_font_warnings_survive_dictionary_copies_and_procedures_that_change_the_font() {
+    let warnings = |body: &str| {
+        let limits = Limits { fallback_font: Some(fallback_tiny_ttf), ..Limits::default() };
+        eps_to_pdf(&eps(&format!("/Absent findfont /CharStrings get /A 1 put {body}")), limits).unwrap().warnings
+    };
+    let plain = warnings("/Absent findfont 10 scalefont setfont 10 20 moveto (A) show");
+    assert_eq!(plain.len(), 1, "{plain:?}");
+    let copied = warnings(
+        "/F /Absent findfont dup length 1 add dict copy def F /CharStrings F /CharStrings get dup length dict copy put \
+         F 10 scalefont setfont 10 20 moveto (A) show",
+    );
+    assert_eq!(copied, plain);
+    // The tint procedure runs after the outline is read and renames its glyph to one that shows nothing.
+    let renamed = warnings(
+        "/Absent findfont 10 scalefont setfont 10 20 moveto \
+         [/Separation /Ink /DeviceGray { pop currentfont /Encoding get 65 /space put 0 }] setcolorspace 1 setcolor (A) show",
+    );
+    assert_eq!(renamed, plain);
+}
+
+#[test]
+fn copying_a_path_with_missing_font_text_costs_no_more_than_without() {
+    let convert = |text: &str| {
+        let body = format!(
+            "/Absent findfont 10 scalefont setfont 10 20 moveto ({text}) false charpath 9 {{ gsave }} repeat fill \
+             9 {{ grestore }} repeat 0 0 1 1 rectfill"
+        );
+        eps_to_pdf(&eps(&body), Limits::default()).unwrap()
+    };
+    // Neither character has an outline, but only a space has nothing to warn about.
+    let (warned, blank) = (convert("A"), convert(" "));
+    assert_eq!((warned.warnings.len(), blank.warnings.len()), (1, 0));
+    assert_eq!((warned.memory, warned.steps), (blank.memory, blank.steps));
+}
+
+#[test]
 fn actual_text_uses_the_selected_encoding_and_omits_unknown_names() {
     let (content, _) = run("/F /Helvetica findfont def F /Encoding get 65 /B put F 10 scalefont setfont 10 20 moveto (A) show");
     assert!(content.contains("/ActualText (B)"), "{content}");

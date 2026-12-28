@@ -2,9 +2,9 @@
 //! or BuildChar procedures; other font types advance by their widths (or an estimate) without
 //! drawing until their glyph programs are read.
 
-use crate::read::gstate::M;
+use crate::read::gstate::{M, MissingFont, MissingFonts};
 use crate::read::interp::{Interp, PsErr, R, err, matrix_obj};
-use crate::read::obj::{Key, Obj, PArr, PDict, PStr, name};
+use crate::read::obj::{Key, Obj, PArr, PDict, PStr, StandIn, name};
 
 fn font_matrix(d: &PDict) -> M {
     match d.get_name(b"FontMatrix") {
@@ -15,10 +15,11 @@ fn font_matrix(d: &PDict) -> M {
 
 /// Maximum raw bytes of a font name copied into a missing-font warning.
 const MAX_WARNING_NAME_BYTES: usize = 256;
-/// Maximum distinct missing-font names tracked per conversion.
+/// Maximum distinct missing-font names tracked per conversion, and the bytes their raw names may take in all.
 const MAX_SUBSTITUTE_TRACKING: usize = 1024;
-/// Maximum missing-font warnings recorded per conversion.
-const MAX_MISSING_FONT_WARNINGS: usize = 256;
+const MAX_SUBSTITUTE_NAME_BYTES: usize = 1 << 20;
+/// Maximum missing-font warnings recorded per conversion, and outcomes staged on one path.
+pub(crate) const MAX_MISSING_FONT_WARNINGS: usize = 256;
 
 /// Formats a raw PostScript font name for diagnostics: bounded in length and free of raw control characters.
 fn sanitize_font_name(raw: &[u8]) -> String {
@@ -46,87 +47,99 @@ fn sanitize_font_name(raw: &[u8]) -> String {
     out
 }
 
-/// Registers an interpreter-owned stand-in font entry for `font_name`, reusing any existing entry for the same label.
-fn register_substitute(ip: &mut Interp, font_name: &[u8]) -> Option<std::num::NonZeroUsize> {
-    let label = sanitize_font_name(font_name);
-    if let Some(&id) = ip.substitute_ids.get(&label) {
-        return Some(id);
+/// Marks a stand-in font and its `CharStrings` with the name they stand in for, sharing the bytes of its `FontName`.
+fn mark_stand_in(font: &PDict) {
+    let Some(Obj::Name(font_name, _)) = font.get_name(b"FontName") else { return };
+    let stand_in = std::rc::Rc::new(StandIn { name: font_name, id: std::cell::OnceCell::new() });
+    if let Some(Obj::Dict(cs)) = font.get_name(b"CharStrings") {
+        cs.set_stand_in(stand_in.clone());
     }
-    if ip.substitutes.len() >= MAX_SUBSTITUTE_TRACKING {
-        return None;
-    }
-    let id = std::num::NonZeroUsize::new(ip.substitutes.len() + 1)?;
-    ip.substitutes.push(crate::read::interp::SubstituteFont { label: label.clone(), warned_drawn: false, warned_undrawn: false });
-    ip.substitute_ids.insert(label, id);
-    Some(id)
+    font.set_stand_in(stand_in);
+}
+
+/// The id a missing font's warnings are tracked by: one per font name (its raw bytes, not the label a warning shows).
+/// Given when text is first shown in the font, so names that are only looked up take no room. `None` when the bounds on
+/// tracking are reached.
+fn substitute_id(ip: &mut Interp, stand_in: &StandIn) -> Option<std::num::NonZeroUsize> {
+    *stand_in.id.get_or_init(|| {
+        if let Some(&id) = ip.substitute_ids.get(&stand_in.name) {
+            return Some(id);
+        }
+        let name_bytes = ip.substitute_ids.keys().map(|n| n.len()).sum::<usize>().saturating_add(stand_in.name.len());
+        if ip.substitutes.len() >= MAX_SUBSTITUTE_TRACKING || name_bytes > MAX_SUBSTITUTE_NAME_BYTES {
+            return None;
+        }
+        let label = sanitize_font_name(&stand_in.name);
+        let same_label = ip.substitutes.iter().filter(|s| s.label == label).count();
+        ip.substitutes.push(crate::read::interp::SubstituteFont { label, same_label, warned_drawn: false, warned_undrawn: false });
+        let id = std::num::NonZeroUsize::new(ip.substitutes.len())?;
+        ip.substitute_ids.insert(stand_in.name.clone(), id);
+        Some(id)
+    })
 }
 
 /// Interpreter-owned stand-in provenance for `font`: follows re-encoded copies through their shared `CharStrings`
 /// dictionary while falling back to the font dictionary itself if `CharStrings` was removed.
-fn substitute_id(font: &PDict) -> Option<std::num::NonZeroUsize> {
+fn stand_in(font: &PDict) -> Option<std::rc::Rc<StandIn>> {
     if let Some(Obj::Dict(cs)) = font.get_name(b"CharStrings")
-        && let Some(id) = cs.substitute()
+        && let Some(stand_in) = cs.stand_in()
     {
-        return Some(id);
+        return Some(stand_in);
     }
-    font.substitute()
+    font.stand_in()
 }
 
-/// Determines whether showing `code` in `font` with painted-outline status `painted_glyph` should emit a new
-/// missing-font warning. Returns `None` in O(1) when the font is embedded or this outcome was already warned.
-fn missing_font_outcome(ip: &Interp, font: &PDict, code: u8, painted_glyph: bool) -> Option<(std::num::NonZeroUsize, bool)> {
-    let sub_id = substitute_id(font)?;
-    let sub = ip.substitutes.get(sub_id.get() - 1)?;
-    if sub.warned_drawn && sub.warned_undrawn {
-        return None;
-    }
-    if !painted_glyph && sub.warned_undrawn {
+/// What painting `code` in `font` will have to warn about, given whether the glyph has an outline to paint. Taken before
+/// painting, which can run procedures that change the font. Returns `None` in O(1) when the font is embedded or this
+/// outcome was already warned.
+fn missing_font_outcome(ip: &mut Interp, font: &PDict, code: u8, has_outline: bool) -> Option<MissingFont> {
+    let stand_in = stand_in(font)?;
+    let (warned_drawn, warned_undrawn) = match stand_in.id.get() {
+        Some(Some(id)) => ip.substitutes.get(id.get() - 1).map(|s| (s.warned_drawn, s.warned_undrawn))?,
+        Some(None) => (ip.missing_fonts_omitted, ip.missing_fonts_omitted),
+        None => (false, false),
+    };
+    if warned_undrawn && (warned_drawn || !has_outline) {
         return None;
     }
     let glyph = glyph_name_ref(font, code);
     if glyph.as_deref() == Some(b"space") {
         return None;
     }
-    let drawn = painted_glyph && glyph.as_deref().is_some_and(|g| crate::read::type42::glyph_index(font, g) != 0);
-    let already_warned = if drawn { sub.warned_drawn } else { sub.warned_undrawn };
-    if already_warned {
+    let drawn = has_outline && glyph.as_deref().is_some_and(|g| crate::read::type42::glyph_index(font, g) != 0);
+    if if drawn { warned_drawn } else { warned_undrawn } {
         return None;
     }
-    Some((sub_id, drawn))
+    Some(substitute_id(ip, &stand_in).map_or(MissingFont::Untracked, |id| MissingFont::Tracked { id, drawn }))
 }
 
-/// Records a missing-font warning once per `(substitute, drawn)` outcome, bounded independently of rendering memory.
-pub(crate) fn record_missing_font(ip: &mut Interp, sub_id: std::num::NonZeroUsize, drawn: bool) {
-    let Some(sub) = ip.substitutes.get_mut(sub_id.get() - 1) else { return };
-    let flag = if drawn { &mut sub.warned_drawn } else { &mut sub.warned_undrawn };
-    if *flag {
-        return;
+/// Records a missing-font warning once per `(substitute, drawn)` outcome. The warnings are bounded by their own caps and
+/// not charged to `Limits::memory`, so they can't end a conversion; past a cap, one warning says that some are left out.
+fn record_missing_font(ip: &mut Interp, missing: MissingFont) {
+    if let MissingFont::Tracked { id, drawn } = missing {
+        let Some(sub) = ip.substitutes.get_mut(id.get() - 1) else { return };
+        let flag = if drawn { &mut sub.warned_drawn } else { &mut sub.warned_undrawn };
+        if std::mem::replace(flag, true) {
+            return;
+        }
+        if ip.missing_font_warnings < MAX_MISSING_FONT_WARNINGS {
+            ip.missing_font_warnings += 1;
+            // Two names can have the same label (cut at the same length): number them, so their warnings differ.
+            let number = if sub.same_label > 0 { format!(" ({})", sub.same_label + 1) } else { String::new() };
+            let outcome = if drawn { "text is drawn in a stand-in font" } else { "text is not drawn" };
+            ip.warnings.push(format!("the font {}{number} is not embedded: {outcome}", sub.label));
+            return;
+        }
     }
-    *flag = true;
-    if ip.missing_font_warnings >= MAX_MISSING_FONT_WARNINGS {
-        return;
-    }
-    ip.missing_font_warnings += 1;
-    let name = &sub.label;
-    ip.warnings.push(if drawn {
-        format!("the font {name} is not embedded: text is drawn in a stand-in font")
-    } else {
-        format!("the font {name} is not embedded: text is not drawn")
-    });
-}
-
-/// Records any pending missing-font outcomes staged on the current path.
-pub(crate) fn record_missing_fonts(ip: &mut Interp, pending: &[(std::num::NonZeroUsize, bool)]) {
-    for &(sub_id, drawn) in pending {
-        record_missing_font(ip, sub_id, drawn);
+    if !std::mem::replace(&mut ip.missing_fonts_omitted, true) {
+        ip.warnings.push("text is shown in more fonts that are not embedded: their warnings are left out".into());
     }
 }
 
-/// Stages a missing-font outcome on the current path (`charpath`), deduplicated and bounded.
-fn stage_path_missing_font(ip: &mut Interp, sub_id: std::num::NonZeroUsize, drawn: bool) {
-    let entry = (sub_id, drawn);
-    if ip.gs.path_missing_fonts.len() < MAX_MISSING_FONT_WARNINGS && !ip.gs.path_missing_fonts.contains(&entry) {
-        ip.gs.path_missing_fonts.push(entry);
+/// Records the missing-font outcomes staged on a path that was painted or clipped to.
+pub(crate) fn record_missing_fonts(ip: &mut Interp, pending: &MissingFonts) {
+    for missing in pending.oldest_first() {
+        record_missing_font(ip, missing);
     }
 }
 
@@ -135,11 +148,7 @@ fn substitute(ip: &mut Interp, font_name: &[u8]) -> R<PDict> {
     if let Some(bytes) = ip.limits.fallback_font.and_then(|provider| provider(font_name))
         && let Some(d) = substitute_type42(ip, font_name, bytes)?
     {
-        let sub_id = register_substitute(ip, font_name);
-        d.set_substitute(sub_id);
-        if let Some(Obj::Dict(cs)) = d.get_name(b"CharStrings") {
-            cs.set_substitute(sub_id);
-        }
+        mark_stand_in(&d);
         add_fid(ip, &d);
         return Ok(d);
     }
@@ -152,13 +161,10 @@ fn substitute(ip: &mut Interp, font_name: &[u8]) -> R<PDict> {
     if let Some(enc) = ip.systemdict.get_name(b"StandardEncoding") {
         d.put_name(b"Encoding", enc);
     }
-    let charstrings = PDict::new(1);
-    let sub_id = register_substitute(ip, font_name);
-    charstrings.set_substitute(sub_id);
-    d.put_name(b"CharStrings", Obj::Dict(charstrings));
+    d.put_name(b"CharStrings", Obj::Dict(PDict::new(1)));
     d.put_name(b"Private", Obj::Dict(PDict::new(1)));
     d.put_name(b"CraftPsSubstitute", Obj::Bool(true));
-    d.set_substitute(sub_id);
+    mark_stand_in(&d);
     add_fid(ip, &d);
     Ok(d)
 }
@@ -388,7 +394,9 @@ fn transformed(ip: &mut Interp, d: &PDict, m: &M) -> PDict {
     for (k, v) in d.entries() {
         copy.put(k, v);
     }
-    copy.set_substitute(d.substitute());
+    if let Some(stand_in) = d.stand_in() {
+        copy.set_stand_in(stand_in);
+    }
     copy.put_name(b"FontMatrix", matrix_obj(&font_matrix(d).then(m)));
     copy.put_name(b"FID", Obj::FontId(ip.next_fid));
     ip.next_fid += 1;
@@ -571,6 +579,15 @@ fn type3_glyph(ip: &mut Interp, font: &PDict, code: u8) -> R<(f64, f64)> {
 /// What a glyph adds to (or, for `xshow`, replaces) its advance: given the code and its index.
 type PerGlyph<'a> = dyn FnMut(&mut Interp, u32, usize) -> R<(f64, f64)> + 'a;
 
+/// Fill a glyph's staged outline, then record the missing-font warning it calls for.
+fn fill_glyph(ip: &mut Interp, path: &[crate::read::gstate::Seg], color: &crate::read::pdf::Paint, missing: Option<MissingFont>) -> R {
+    ip.out.fill(&ip.gs.clip, path, false, color).map_err(PsErr::Fatal)?;
+    if let Some(missing) = missing {
+        record_missing_font(ip, missing);
+    }
+    Ok(())
+}
+
 /// Show (or, with `draw` false, measure) a string: the total advance in user space.
 /// `per_char` gives each glyph's extra displacement (or, with `replace`, its whole advance).
 fn show_glyphs(ip: &mut Interp, s: &[u8], draw: bool, replace: bool, per_char: &mut PerGlyph<'_>, text: Option<&str>) -> R<(f64, f64)> {
@@ -594,8 +611,7 @@ fn show_glyphs(ip: &mut Interp, s: &[u8], draw: bool, replace: bool, per_char: &
         ip.out.begin_actual_text(text, &ip.gs.clip).map_err(PsErr::Fatal)?;
     }
     let mut total = (0.0, 0.0);
-    let mut text_paths: Vec<(Vec<crate::read::gstate::Seg>, crate::read::pdf::Paint)> = Vec::new();
-    let mut pending_drawn: Vec<std::num::NonZeroUsize> = Vec::new();
+    let mut text_paths: Vec<(Vec<crate::read::gstate::Seg>, crate::read::pdf::Paint, Option<MissingFont>)> = Vec::new();
     let mut text_segments = 0usize;
     let result = (|| -> R<(f64, f64)> {
         for (i, (code, leaf, fm, key)) in jobs.into_iter().enumerate() {
@@ -605,13 +621,9 @@ fn show_glyphs(ip: &mut Interp, s: &[u8], draw: bool, replace: bool, per_char: &
                     // Type 3 glyph procedures paint immediately. Commit any earlier staged
                     // outlines first so their paint order remains the same as the input string.
                     let pending = std::mem::take(&mut text_paths);
-                    let pending_warn = std::mem::take(&mut pending_drawn);
                     if !ip.gs.nulldev {
-                        for (path, color) in pending {
-                            ip.out.fill(&ip.gs.clip, &path, false, &color).map_err(PsErr::Fatal)?;
-                        }
-                        for sub_id in pending_warn {
-                            record_missing_font(ip, sub_id, true);
+                        for (path, color, missing) in pending {
+                            fill_glyph(ip, &path, &color, missing)?;
                         }
                     }
                     ip.charge(GLYPH_STEPS)?;
@@ -650,7 +662,9 @@ fn show_glyphs(ip: &mut Interp, s: &[u8], draw: bool, replace: bool, per_char: &
                         _ => None,
                     };
                     let origin = vmetrics.map_or((0.0, 0.0), |(_, v)| v);
-                    let mut painted_glyph = false;
+                    let mut missing = key_code(code)
+                        .filter(|_| draw && ip.gs.cur.is_some() && !ip.gs.nulldev)
+                        .and_then(|c| missing_font_outcome(ip, &leaf, c, g.as_ref().is_some_and(|g| !g.path.is_empty())));
                     let w = match g {
                         Some(g) => {
                             if draw && !g.path.is_empty() && ip.gs.cur.is_some() {
@@ -662,7 +676,6 @@ fn show_glyphs(ip: &mut Interp, s: &[u8], draw: bool, replace: bool, per_char: &
                                         return Err(PsErr::Fatal("PostScript (path limit)".into()));
                                     }
                                     ip.gs.path.extend(path);
-                                    painted_glyph = true;
                                 } else {
                                     if text_segments.saturating_add(path.len()) > crate::read::gstate::MAX_PATH {
                                         return Err(PsErr::Fatal("PostScript (path limit)".into()));
@@ -672,14 +685,12 @@ fn show_glyphs(ip: &mut Interp, s: &[u8], draw: bool, replace: bool, per_char: &
                                         // Pattern fills execute a cell program. Keep them on the normal
                                         // path until their deferred representation is prepared.
                                         crate::read::ops::gfx::fill_path(ip, &path, false)?;
-                                        painted_glyph = true;
                                     } else {
                                         let color = crate::read::ops::gfx::current_paint(ip)?;
                                         // Charge the fill work before staging it so completed glyphs
                                         // can still be committed if a later glyph hits the budget.
                                         ip.charge(path.len() as u64 / 4 + 1)?;
-                                        text_paths.push((path, color));
-                                        painted_glyph = true;
+                                        text_paths.push((path, color, missing.take()));
                                     }
                                 }
                             }
@@ -694,17 +705,11 @@ fn show_glyphs(ip: &mut Interp, s: &[u8], draw: bool, replace: bool, per_char: &
                             None => estimated_width(&leaf, key_code(code).unwrap_or(0)),
                         },
                     };
-                    if let Some(c) = key_code(code).filter(|_| draw && ip.gs.cur.is_some() && !ip.gs.nulldev)
-                        && let Some((sub_id, drawn)) = missing_font_outcome(ip, &leaf, c, painted_glyph)
-                    {
+                    if let Some(missing) = missing {
                         if ip.charpath {
-                            stage_path_missing_font(ip, sub_id, drawn);
-                        } else if drawn && !matches!(ip.gs.space, crate::read::gstate::Space::Pattern) {
-                            if !pending_drawn.contains(&sub_id) {
-                                pending_drawn.push(sub_id);
-                            }
+                            ip.gs.path_missing_fonts.add(missing);
                         } else {
-                            record_missing_font(ip, sub_id, drawn);
+                            record_missing_font(ip, missing);
                         }
                     }
                     w
@@ -724,11 +729,8 @@ fn show_glyphs(ip: &mut Interp, s: &[u8], draw: bool, replace: bool, per_char: &
     let path_limit = matches!(&result, Err(PsErr::Fatal(message)) if message == "PostScript (path limit)");
     let paint_result = (|| {
         if (result.is_ok() || !path_limit) && !ip.gs.nulldev {
-            for (path, color) in text_paths {
-                ip.out.fill(&ip.gs.clip, &path, false, &color).map_err(PsErr::Fatal)?;
-            }
-            for sub_id in pending_drawn {
-                record_missing_font(ip, sub_id, true);
+            for (path, color, missing) in text_paths {
+                fill_glyph(ip, &path, &color, missing)?;
             }
         }
         Ok(())

@@ -692,13 +692,10 @@ pub fn uappend(ip: &mut Interp) -> R {
     let mut p = saved;
     p.append(&mut ip.gs.path);
     ip.gs.path = p;
-    let mut missing = saved_missing;
-    for entry in std::mem::take(&mut ip.gs.path_missing_fonts) {
-        if !missing.contains(&entry) {
-            missing.push(entry);
-        }
+    let added = std::mem::replace(&mut ip.gs.path_missing_fonts, saved_missing);
+    for missing in added.oldest_first() {
+        ip.gs.path_missing_fonts.add(missing);
     }
-    ip.gs.path_missing_fonts = missing;
     Ok(())
 }
 

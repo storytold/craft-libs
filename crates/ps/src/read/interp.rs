@@ -161,9 +161,11 @@ const MAX_CALL_DEPTH: usize = 48;
 /// A dictionary entry's previous state recorded for `restore`: (dict, key, previous entry).
 type JournalEntry = (PDict, crate::read::obj::Key, Option<(Obj, Obj)>);
 
-/// A stand-in font created for a font name absent from the EPS, with whether warnings have been recorded.
+/// A font absent from the EPS that text was shown in, with whether warnings have been recorded.
 pub struct SubstituteFont {
     pub label: String,
+    /// How many fonts tracked before this one have the same label.
+    pub same_label: usize,
     pub warned_drawn: bool,
     pub warned_undrawn: bool,
 }
@@ -206,12 +208,14 @@ pub struct Interp {
     pub next_space_id: u64,
     pub main: usize,
     pub warnings: Vec<String>,
-    /// Stand-in fonts created for missing font names, indexed by `sub_id.get() - 1`.
+    /// The missing fonts that text was shown in, indexed by `id.get() - 1`.
     pub substitutes: Vec<SubstituteFont>,
-    /// Index into `substitutes` by sanitized font label, so repeated lookups share one entry.
-    pub substitute_ids: std::collections::HashMap<String, std::num::NonZeroUsize>,
+    /// Ids into `substitutes` by raw font name, so repeated lookups share one entry.
+    pub substitute_ids: std::collections::HashMap<crate::read::obj::Name, std::num::NonZeroUsize>,
     /// Number of missing-font warnings already recorded, to bound diagnostic memory.
     pub missing_font_warnings: usize,
+    /// Whether a warning says that some missing-font warnings are left out.
+    pub missing_fonts_omitted: bool,
     /// Tiling pattern cells already written, by pattern, colour, the spot space an uncoloured
     /// one paints in (by its id, 0 for none) and overprint (the cell's paints carry it).
     pub cells: std::collections::HashMap<(crate::read::obj::Key, Vec<u64>, u64, bool), usize>,
@@ -270,6 +274,7 @@ impl Interp {
             substitutes: Vec::new(),
             substitute_ids: std::collections::HashMap::new(),
             missing_font_warnings: 0,
+            missing_fonts_omitted: false,
             recent: std::collections::VecDeque::new(),
             glyphs: std::collections::HashMap::new(),
             charpath: false,
@@ -743,7 +748,7 @@ impl Interp {
 
     /// Copying the graphics state copies its path: work and memory in proportion.
     pub fn charge_gstate(&mut self) -> R {
-        let n = self.gs.path.len() + self.gs.dash.0.len() + self.gs.clip_saves.len() + self.gs.color.len() + self.gs.path_missing_fonts.len();
+        let n = self.gs.path.len() + self.gs.dash.0.len() + self.gs.clip_saves.len() + self.gs.color.len();
         self.charge(n as u64 / 4 + 1)?;
         self.alloc(n.saturating_mul(SEG_BYTES).saturating_add(GSTATE_BYTES))
     }

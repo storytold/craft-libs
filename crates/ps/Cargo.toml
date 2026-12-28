@@ -34,3 +34,4 @@ craft-testkit = { workspace = true }
 [[example]]
 name = "eps2pdf"
 required-features = ["read"]
+test = true

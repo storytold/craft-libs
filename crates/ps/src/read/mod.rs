@@ -39,7 +39,8 @@ pub struct Converted {
     /// The bounding box in points (x0, y0, x1, y1).
     pub bbox: [f64; 4],
     /// Things the program did that weren't drawn (unsupported features), and the fonts it shows text in but doesn't
-    /// carry, saying whether a stand-in from [`Limits::fallback_font`] drew the text.
+    /// carry, saying whether a stand-in from [`Limits::fallback_font`] drew the text. The font warnings have caps of their own (past them, one warning says that
+    /// some are left out) and are not counted in `memory`. When an error ended the program early, it is the last entry.
     pub warnings: Vec<String>,
     /// The work and memory the conversion used, as [`Limits`] counts them.
     pub steps: u64,

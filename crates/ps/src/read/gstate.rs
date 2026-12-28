@@ -220,6 +220,53 @@ pub fn clip_chain(c: &Option<Rc<Clip>>) -> Vec<Rc<Clip>> {
     out
 }
 
+/// Text shown in a font that the file doesn't embed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MissingFont {
+    /// The font's id in `Interp::substitutes`, and whether a stand-in draws the text.
+    Tracked { id: std::num::NonZeroUsize, drawn: bool },
+    /// There was no room left to track the font.
+    Untracked,
+}
+
+/// The missing-font outcomes staged on a path, newest first. Copies of the graphics state share the entries, so copying
+/// one costs nothing: diagnostics take nothing from the budget for rendering.
+#[derive(Clone, Debug, Default)]
+pub struct MissingFonts(Option<Rc<MissingFontEntry>>);
+
+#[derive(Debug)]
+struct MissingFontEntry {
+    font: MissingFont,
+    len: usize,
+    rest: MissingFonts,
+}
+
+impl MissingFonts {
+    pub fn clear(&mut self) {
+        self.0 = None;
+    }
+
+    fn newest_first(&self) -> impl Iterator<Item = MissingFont> {
+        std::iter::successors(self.0.as_deref(), |e| e.rest.0.as_deref()).map(|e| e.font)
+    }
+
+    pub fn oldest_first(&self) -> impl Iterator<Item = MissingFont> {
+        let mut fonts: Vec<MissingFont> = self.newest_first().collect();
+        fonts.reverse();
+        fonts.into_iter()
+    }
+
+    /// Add an outcome once; past the cap, only that some were left out.
+    pub fn add(&mut self, font: MissingFont) {
+        let len = self.0.as_ref().map_or(0, |e| e.len);
+        let font = if len < crate::read::font::MAX_MISSING_FONT_WARNINGS { font } else { MissingFont::Untracked };
+        if !self.newest_first().any(|f| f == font) {
+            let rest = std::mem::take(self);
+            self.0 = Some(Rc::new(MissingFontEntry { font, len: len + 1, rest }));
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct GState {
     pub ctm: M,
@@ -252,9 +299,9 @@ pub struct GState {
     pub nulldev: bool,
     /// Glyph widths reported by `setcharwidth`/`setcachedevice` while a glyph runs.
     pub char_width: Option<(f64, f64)>,
-    /// Missing-font outcomes `(sub_id, drawn)` staged on the current path by `charpath`,
+    /// Missing-font outcomes staged on the current path by `charpath`,
     /// recorded only when a paint or clip operator consumes the path.
-    pub path_missing_fonts: Vec<(std::num::NonZeroUsize, bool)>,
+    pub path_missing_fonts: MissingFonts,
 }
 
 impl Default for GState {
@@ -282,7 +329,7 @@ impl Default for GState {
             pattern_base: None,
             nulldev: false,
             char_width: None,
-            path_missing_fonts: Vec::new(),
+            path_missing_fonts: MissingFonts::default(),
         }
     }
 }
