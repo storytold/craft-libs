@@ -157,6 +157,11 @@ fn a_narrow_room_shows_the_sections_as_a_select() {
     fixture.click(&row).settle();
     assert_eq!(*picks.borrow(), vec![1], "picking the shown section reports no pick");
 
+    let select = fixture.by_label("Sections").expect("the select still shows");
+    fixture.frame(vec![pointer::moved(select.rect.center()), pointer::wheel(120.0)]);
+    fixture.advance(1.0).settle();
+    assert_eq!(*picks.borrow(), vec![1], "the wheel over the select picks nothing");
+
     let focused = fixture.focused().expect("the select keeps the keyboard focus");
     fixture.room(Vec2::new(700.0, 300.0)).settle();
     assert_eq!(fixture.focused(), Some(focused), "the list takes the focus over");
@@ -169,14 +174,19 @@ fn a_narrow_room_shows_the_sections_as_a_select() {
 
 #[trial]
 fn the_select_takes_keyboard_focus_when_it_replaces_the_list() {
-    let mut fixture = Fixture::new(|ui| {
-        let _ = SectionList::new("Sections", &Names, 0).select_when_narrow(|key| Label::from(NAMES[*key])).show(
+    let shown = Rc::new(Cell::new(0_usize));
+    let at = Rc::clone(&shown);
+    let mut fixture = Fixture::new(move |ui| {
+        let key = SectionList::new("Sections", &Names, at.get()).select_when_narrow(|key| Label::from(NAMES[*key])).show(
             ui,
             |key| ListRow::new(NAMES[*key]),
             |ui| {
                 Text::new("Body").show(ui);
             },
         );
+        if let Some(key) = key {
+            at.set(key);
+        }
     });
     fixture.room(Vec2::new(700.0, 300.0)).settle();
     let list = fixture.by_label("Sections").expect("the list shows in the wide room");
@@ -192,6 +202,58 @@ fn the_select_takes_keyboard_focus_when_it_replaces_the_list() {
     assert!(fixture.by_label("Compression").is_none(), "the menu starts closed");
     fixture.key(Key::Enter, Modifiers::NONE).settle();
     assert!(fixture.by_label("Compression").is_some(), "Enter opens the section menu");
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(shown.get(), 0, "Escape leaves the section");
+    for key in [Key::Enter, Key::ArrowDown, Key::Enter] {
+        fixture.key(key, Modifiers::NONE).settle();
+    }
+    assert_eq!(shown.get(), 1, "Enter picks the section the arrow moved to");
+}
+
+/// `NAMES` up to a length that changes while the list shows.
+struct Shrinking(Rc<Cell<usize>>);
+
+impl DisplayOrder<usize> for Shrinking {
+    fn len(&self) -> usize {
+        self.0.get()
+    }
+
+    fn key(&self, at: usize) -> usize {
+        at
+    }
+}
+
+impl ItemSource<usize> for Shrinking {}
+
+#[trial]
+fn a_section_removed_while_the_menu_previews_it_is_not_picked() {
+    for removed in [false, true] {
+        let len = Rc::new(Cell::new(NAMES.len()));
+        let source = Shrinking(Rc::clone(&len));
+        let picks = Rc::new(RefCell::new(Vec::new()));
+        let picked = Rc::clone(&picks);
+        let mut fixture = Fixture::new(move |ui| {
+            let key = SectionList::new("Sections", &source, 0).select_when_narrow(|key| Label::from(NAMES[*key])).show(
+                ui,
+                |key| ListRow::new(NAMES[*key]),
+                |ui| {
+                    craft_ui::buttons::Button::new("Body").show(ui);
+                },
+            );
+            picked.borrow_mut().extend(key);
+        });
+        fixture.room(Vec2::new(360.0, 300.0)).settle();
+        let select = fixture.by_label("Sections").expect("the select shows in the narrow room");
+        fixture.click(&select).settle();
+        fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+        if removed {
+            len.set(1);
+        }
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        let expected = if removed { vec![] } else { vec![1] };
+        assert_eq!(*picks.borrow(), expected, "removed {removed}");
+    }
 }
 
 #[trial]

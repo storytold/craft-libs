@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use craft_host::{AppInfo, Host};
-use craft_keymap::{Binding, CommandDef, CommandRef, Keymap, Platform, Policy, Scope, Scopes};
+use craft_keymap::{Binding, CommandDef, CommandRef, Keymap, Platform, Policy, Profiles, Scope, Scopes};
 use craft_menu::shortcuts::{Area, HoldSetting, Outcome};
 use craft_ui::contract::Role;
 use craft_ui::testing::trial;
@@ -84,6 +84,20 @@ fn a_narrow_dialog_with_a_show_select_keeps_its_header_controls_inside() {
     inside(&rig, "Hold Shortcuts", switch);
     inside(&rig, "Hold delay (seconds):", delay);
     assert!(switch.bottom() <= delay.top(), "the delay field wraps below the switch: {switch:?}, {delay:?}");
+}
+
+/// The form of a new set breaks onto more lines in a narrow window, and its buttons stay inside the dialog.
+#[trial]
+fn a_narrow_dialog_keeps_the_new_set_form_inside() {
+    let mut rig = Rig::mac_with_sets(Profiles::default());
+    rig.fixture.window(egui::vec2(420.0, 900.0));
+    rig.fixture.settle();
+    rig.action("New Set…");
+    rig.fixture.settle();
+    let right = rig.find("OK").rect.right();
+    let (name, create) = (rig.control("Name:", Role::TEXT_INPUT).rect, rig.find("Create").rect);
+    assert!(create.right() <= right + 0.5 && name.right() <= right + 0.5, "inside the dialog, which ends at {right}: {name:?}, {create:?}");
+    assert!(name.bottom() <= create.top(), "the buttons stand below the name: {name:?}, {create:?}");
 }
 
 /// A query typed in capitals finds the row: the search folds the dotted capital İ to `i`, where a lowercase fold

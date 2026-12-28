@@ -184,13 +184,15 @@ where
         Stack::new().fill().id(home).show(ui, |ui, cx| {
             let body_id = cx.key("body");
             self.section_changed(ui, cx, body_id, false);
-            let mut select = Select::new(self.label.clone(), Bind::given(self.shown.clone()), &entries).sizing(Sizing::FillWidth);
+            let mut select = Select::new(self.label.clone(), Bind::given(self.shown.clone()), &entries).sizing(Sizing::FillWidth).no_wheel_picking();
             if let Some(id) = self.id {
                 select = select.id(id);
             }
-            // A move through the open menu proposes a value; only a commit picks the section.
+            // A move through the open menu proposes a value; only a commit picks the section, when the source still
+            // offers it.
             let edit = select.show(ui);
-            if let Some(key) = edit.events.committed().filter(|key| **key != self.shown) {
+            let offered = |key: &K| entries.iter().any(|entry| entry.is_enabled() && entry.value() == Some(key));
+            if let Some(key) = edit.events.committed().filter(|key| **key != self.shown && offered(key)) {
                 self.picked = Some(key.clone());
             }
             if let Some(foot) = self.foot.as_mut() {

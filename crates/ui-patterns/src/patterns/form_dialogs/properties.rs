@@ -200,8 +200,8 @@ impl Outcome for PropertiesOutput {
 /// there is room, and a select stands above the rows in a narrow window. A single tab needs no navigation control.
 ///
 /// - Keys: Tab walks the controls of the shown tab. Arrows on the strip switch tabs. In the sections list, Up and Down
-///   move through sections and Enter picks the focused row. In the select, Space opens the options, arrows move
-///   through them, and Enter picks one.
+///   pick the section above or below. In the select, Space opens the options, arrows move through them, and Enter
+///   picks one.
 ///   Enter accepts the dialog and Escape cancels when the focused control leaves the key to the dialog.
 /// - Read-only: the dialog has one button, and every row shows its value without a control; whichever way it closes
 ///   it answers with empty values. A [`PropertiesTab::read_only`] tab shows its values only, under its note.
