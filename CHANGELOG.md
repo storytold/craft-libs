@@ -13,6 +13,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   fills its width inside another container that fills its width.
 - `craft_behavior::grid::GridCursor::asks` reports the full width a cell's content asked for. A memoized view keeps
   that request with its measured extent and reports it when it takes the cell.
+- A container with a band behind its header (`Panel::band`) no longer adds its side padding to the width of the band,
+  which spans the padding already. A content-sized container whose header is its widest region is narrower by that
+  padding.
 
 ### craft-pbr: `uv_of` stays below 1 at the seam of an environment
 
