@@ -20,8 +20,8 @@ env:
   # A stalled git download is dropped and tried again (scripts/test-git-downloads.py).
   CARGO_NET_GIT_FETCH_WITH_CLI: "false"
   CARGO_NET_RETRY: "5"
-  GIT_HTTP_LOW_SPEED_LIMIT: "1000"
-  GIT_HTTP_LOW_SPEED_TIME: "30"
+  GIT_HTTP_LOW_SPEED_LIMIT: "10000"
+  GIT_HTTP_LOW_SPEED_TIME: "60"
   HTTP_TIMEOUT: "30"
 
 concurrency:
@@ -108,7 +108,9 @@ jobs:
       - run: cargo test -p craft-audio --no-default-features --features "$FULL" --locked --config .config/cargo-dev.toml --config .config/cargo-ci.toml
       - run: cargo test -p craft-audio --no-default-features --features "$LIB" --locked --lib --config .config/cargo-dev.toml --config .config/cargo-ci.toml
   test:
-    timeout-minutes: 20
+    # About 13 minutes, and up to 32 more for the packages on slow mirrors (docs/development.md,
+    # "Ubuntu packages in CI").
+    timeout-minutes: 50
     name: Audio tests with ffmpeg oracles and the Opus conformance vectors
     # Pinned for the ffmpeg its apt ships (8.0), so the files the oracle tests write do not change
     # with the runner image.

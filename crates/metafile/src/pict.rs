@@ -1545,7 +1545,7 @@ impl Pict {
             (RawClip { rects: self.clip.clone(), paths: Vec::new() }, false)
         };
 
-        self.push_raw(Raw::Bitmap { rect, xf: unit_xf.as_coeffs(), img, region }, mix, keep_region);
+        self.push_raw(Raw::Bitmap { rect, xf: unit_xf.as_coeffs(), mapped_bounds: None, img, region }, mix, keep_region);
     }
 
     fn quicktime(&mut self, r: &mut Be) -> Option<()> {

@@ -20,8 +20,8 @@ env:
   # A stalled git download is dropped and tried again (scripts/test-git-downloads.py).
   CARGO_NET_GIT_FETCH_WITH_CLI: "false"
   CARGO_NET_RETRY: "5"
-  GIT_HTTP_LOW_SPEED_LIMIT: "1000"
-  GIT_HTTP_LOW_SPEED_TIME: "30"
+  GIT_HTTP_LOW_SPEED_LIMIT: "10000"
+  GIT_HTTP_LOW_SPEED_TIME: "60"
   HTTP_TIMEOUT: "30"
 
 concurrency:
@@ -60,7 +60,9 @@ jobs:
           RUSTDOCFLAGS: "-D warnings"
       - run: cargo check -p craft-video --all-features --locked --target wasm32-unknown-unknown
   test:
-    timeout-minutes: 30
+    # About 11 minutes, and up to 32 more for the packages on slow mirrors (docs/development.md,
+    # "Ubuntu packages in CI").
+    timeout-minutes: 50
     # The Workspace gate runs these tests on every OS without ffmpeg; this runs them with it.
     runs-on: ubuntu-latest
     name: Video tests with ffmpeg
@@ -75,8 +77,8 @@ jobs:
       - uses: step-security/dtolnay-rust-toolchain@v1.0.0
         with:
           toolchain: "1.95"
-      - name: Install ffmpeg
-        run: |
-          sudo rm -f /var/lib/man-db/auto-update
-          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg
+      - name: Install FFmpeg
+        uses: storytold/craft-common-actions/actions/install-apt-packages@18fba6c22626f6eab1745e9059375e57a446eb45
+        with:
+          packages: ffmpeg
       - run: cargo test -p craft-video --all-features --locked

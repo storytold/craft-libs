@@ -9,9 +9,9 @@
 use std::path::{Path, PathBuf};
 
 use craft_design_lint::{
-    COMMITTED_TEXT, CONTROL_CLICK, HELD_FOLDER, LOGGED_CREDENTIAL, NAME_COUNT, NO_ASSERTION, RANDOM_SEED, RANDOM_SOURCE, ROOT_UNCHECKED, SAVE_KEY,
-    SLEEP, SYSTEM_UNWRAP, TEMP_PATH_TEXT, TEST_LINT_BASELINE, TEST_MARKER, THREAD_JOBS, THREAD_SPAWN, UNFLUSHED, VISIBLE_CENTER, WAITING_PLACES,
-    WHEEL_FOCUS, WINDOW_OS, analyze_tests, check_tests,
+    COMMITTED_TEXT, CONTROL_CLICK, HELD_FOLDER, LOGGED_CREDENTIAL, NAME_COUNT, NO_ASSERTION, PRIVATE_MODE, RANDOM_SEED, RANDOM_SOURCE,
+    ROOT_UNCHECKED, SAVE_KEY, SLEEP, SYSTEM_UNWRAP, TEMP_PATH_TEXT, TEST_LINT_BASELINE, TEST_MARKER, THREAD_JOBS, THREAD_SPAWN, UNFLUSHED,
+    VISIBLE_CENTER, WAITING_PLACES, WHEEL_FOCUS, WINDOW_OS, analyze_tests, check_tests,
 };
 
 /// Each rule, its fixture's name, and the lines it reports in the reject fixture.
@@ -31,7 +31,8 @@ const RULES: [(&str, &str, &[usize]); 12] = [
         "wheel-focus.rs",
         &[
             10, 22, 32, 40, 50, 82, 106, 119, 122, 137, 142, 153, 191, 201, 216, 227, 237, 251, 261, 270, 273, 294, 297, 301, 324, 328, 332, 346,
-            351, 356, 372, 383, 393, 396, 417, 436, 441, 457, 461, 466, 478, 481, 484, 488, 514, 523, 527, 543, 547,
+            351, 356, 372, 383, 393, 396, 417, 436, 441, 457, 461, 466, 478, 481, 484, 488, 514, 523, 527, 543, 547, 560, 563, 566, 603, 606, 624,
+            627, 630, 652, 667, 670, 683, 696,
         ],
     ),
     (RANDOM_SEED, "random-seed.rs", &[7, 8, 9, 10, 11, 11, 18, 19, 20, 21, 27, 33, 35, 42, 43, 51, 62, 62, 63, 69, 79, 87, 96, 106, 118, 131, 140]),
@@ -405,6 +406,38 @@ fn an_atomic_write_whose_flush_is_not_considered_is_checked() {
     assert_eq!(hits(&fixture("reject", "unflushed.rs"), &[]), []);
 }
 
+/// The rule reads code outside tests, except build scripts, examples and test kits.
+#[test]
+fn a_file_that_is_private_on_unix_alone_is_checked() {
+    let found =
+        |src: &str, path: &str| -> Vec<_> { analyze_tests(src, Path::new(path), false, &|_| true).into_iter().map(|f| (f.rule, f.line)).collect() };
+    let reject = fixture("reject", "private-mode.rs");
+    let lines = [
+        10, 17, 25, 26, 33, 43, 51, 67, 82, 96, 109, 116, 136, 141, 148, 153, 163, 172, 186, 193, 201, 213, 222, 231, 240, 258, 265, 278, 286, 295,
+        309, 316, 323, 329, 350,
+    ];
+    assert_eq!(found(&fixture("accept", "private-mode.rs"), "crates/x/src/lib.rs"), []);
+    assert_eq!(found(&reject, "crates/x/src/lib.rs"), lines.map(|line| (PRIVATE_MODE, line)));
+    for path in ["crates/x/build.rs", "crates/x/examples/load.rs", "crates/x-testkit/src/lib.rs"] {
+        assert_eq!(found(&reject, path), [], "{path}");
+    }
+    assert_eq!(hits(&reject, &[]), []);
+    // A file that only a `cfg(unix)` elsewhere declares calls `mode` without a `cfg` of its own.
+    let unix = "fn f(p: &Path) {\n    OpenOptions::new().mode(0o600).open(p);\n}\n";
+    assert_eq!(found(unix, "crates/x/src/unix.rs"), []);
+    let marked = "fn f(p: &Path) {\n    #[cfg(unix)]\n    // file/private-mode: allow(the file is empty)\n    options.mode(0o600);\n}\n";
+    assert_eq!(found(marked, "crates/x/src/lib.rs"), []);
+    assert_eq!(found(&marked.replace("the file is empty", ""), "crates/x/src/lib.rs"), [(TEST_MARKER, 3), (PRIVATE_MODE, 4)]);
+    // A marker above the function covers it, whatever else the function does.
+    for write in ["", "    craft_atomic::atomic_write(p, b\"\")?;\n"] {
+        let body = format!("fn f(p: &Path) -> io::Result<()> {{\n    #[cfg(unix)]\n    options.mode(0o600);\n{write}    Ok(())\n}}\n");
+        assert_eq!(found(&body, "crates/x/src/lib.rs").iter().filter(|(rule, _)| *rule == PRIVATE_MODE).count(), 1, "{body}");
+        let marked = format!("// file/private-mode: allow(the file is empty)\n{body}");
+        let left: Vec<_> = found(&marked, "crates/x/src/lib.rs").into_iter().filter(|(rule, _)| [PRIVATE_MODE, TEST_MARKER].contains(rule)).collect();
+        assert_eq!(left, [], "{marked}");
+    }
+}
+
 const UPDATER: &str = "crates/update/src/install/linux.rs";
 
 #[test]
@@ -482,7 +515,8 @@ fn a_server_without_places_for_waiting_connections_is_found() {
     };
     let lines = [
         6, 13, 23, 31, 40, 46, 58, 62, 66, 70, 74, 78, 82, 86, 90, 94, 98, 102, 108, 118, 122, 128, 132, 139, 147, 151, 158, 162, 169, 176, 183, 190,
-        197,
+        197, 207, 214, 220, 227, 234, 245, 251, 260, 267, 277, 283, 288, 294, 301, 311, 320, 332, 344, 353, 362, 371, 387, 396, 408, 417, 426, 436,
+        445, 452, 463,
     ];
     assert_eq!(found("reject", "crates/x/src/lib.rs"), lines.map(|line| (WAITING_PLACES, line)));
     assert_eq!(found("accept", "crates/x/src/lib.rs"), []);

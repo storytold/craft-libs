@@ -282,8 +282,9 @@ unpacked elsewhere and the build machine's path is unavailable.
 
 The variables with the exact name come first, so a package with both `cli-tool` and `cli_tool`
 finds each binary under its own name when one of them is set. When only
-`NEXTEST_BIN_EXE_cli_tool` is set, `bin_path!("cli-tool")` cannot tell the two apart and may
-return `cli_tool`.
+`NEXTEST_BIN_EXE_cli_tool` is set and it names the file of `cli_tool`, `bin_path!("cli-tool")` uses
+the `cli-tool` file beside it, or passes the value over when there is none. A file name that differs
+in more than `-` and `_` is used as it is.
 
 A value counts only when it is an absolute path to an existing regular file; an empty, relative or
 missing path, or a folder, is passed over. A test run from an extracted nextest archive therefore
@@ -374,6 +375,8 @@ A missing program goes to `skip::skip` with the required variable the caller nam
 let dir = craft_testkit::TempDir::new("export")?;
 std::fs::write(dir.file("out.png")?, &png)?;
 ```
+
+On macOS, `temp::share_new_entries(dir)` gives a folder an access control list entry that every file and folder made in it from then on also gets, and that lets every account read them. Make a private file in such a folder to test that it does not keep the entry.
 
 ## log
 
@@ -1013,7 +1016,7 @@ Each adoption keeps the variable names the repository uses today. Its required v
 | Consumer | Code it replaces | State |
 |---|---|---|
 | craft-libs `image-codecs` | `tests/it/common/peak_memory.rs` | Done |
-| craft-libs `raster-codecs` | `peak_rss_bytes` in `tests/it/pnm.rs`, in an ignored test | Pending |
+| craft-libs `raster-codecs` | `peak_rss_bytes` in `tests/it/pnm.rs`, in an ignored test | Done |
 
 ### skip
 

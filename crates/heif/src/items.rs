@@ -17,7 +17,8 @@
 //!   map's inputs), else those tied to no image (they describe the file). An item tied only to
 //!   other images (a thumbnail, a depth map, another photo of a collection) is not this photo's.
 //!
-//! [`read`] returns the photo's own EXIF and XMP, as the decoder's [`crate::read_metadata`] does.
+//! [`read`] returns the photo's own EXIF and XMP. The decoder's [`crate::read_metadata`] considers
+//! only items tied to the primary image itself, and returns no XMP when no packet is valid UTF-8.
 //! [`scan`] returns every EXIF and XMP item instead, whichever image it describes, and says when
 //! it can't be sure it saw them all ([`Scan::complete`], [`Unreadable`]). An app that must prove a
 //! file holds no location before copying it out (export's "remove location") refuses when unsure.
@@ -68,11 +69,18 @@ pub fn is_heif(bytes: &[u8]) -> bool {
     heif
 }
 
-/// The photo's EXIF (its TIFF stream, see [`exif_tiff`]) and XMP packet, as
-/// [`crate::read_metadata`] returns them: the primary image's items first, then those tied to no
-/// image; the first that reads well wins. An error when the file is not HEIF ([`is_heif`]) or has
-/// no `meta` box (an image sequence); an item that can't be read is left out rather than reported.
+/// The photo's EXIF (its TIFF stream, see [`exif_tiff`]) and XMP packet. The primary image's items
+/// come first, followed by those tied to no image. The first that reads well wins. When no XMP item
+/// is valid UTF-8, the first one is returned with replacement characters in place of its invalid
+/// bytes. An error when the file is not HEIF ([`is_heif`]) or has no `meta` box (an image sequence).
+/// The reader leaves out unreadable items, items larger than [`MAX_ITEM`], and items that exceed
+/// the remaining [`MAX_SCANNED_BYTES`] budget for their kind.
 pub fn read(bytes: &[u8]) -> Result<(Option<Vec<u8>>, Option<String>), Error> {
+    read_within(bytes, MAX_SCANNED_BYTES)
+}
+
+/// [`read`], gathering at most `budget` bytes of each kind.
+fn read_within(bytes: &[u8], budget: usize) -> Result<(Option<Vec<u8>>, Option<String>), Error> {
     let c = Container::read(bytes, MAX_CANDIDATES).ok_or_else(not_heif)?;
     if !c.has_meta {
         return Err(Error::Unsupported(SEQUENCE));
@@ -81,13 +89,25 @@ pub fn read(bytes: &[u8]) -> Result<(Option<Vec<u8>>, Option<String>), Error> {
         let mut order: Vec<(u8, usize)> =
             c.items.iter().enumerate().filter(|(_, it)| it.kind == kind).filter_map(|(i, it)| Some((it.rank(c.primary.is_some())?, i))).collect();
         order.sort_by_key(|&(rank, _)| rank);
-        order.into_iter().filter_map(|(_, i)| match c.gather(i, MAX_ITEM) {
-            Gathered::Bytes(b) => Some(b),
+        let (c, mut left) = (&c, budget);
+        order.into_iter().filter_map(move |(_, i)| match c.gather(i, MAX_ITEM.min(left)) {
+            Gathered::Bytes(b) => {
+                left = left.saturating_sub(b.len());
+                Some(b)
+            }
             _ => None,
         })
     };
     let exif = ranked(Kind::Exif).find_map(|item| exif_tiff(&item).map(<[u8]>::to_vec));
-    let xmp = ranked(Kind::Xmp).next().map(|item| String::from_utf8_lossy(&item).trim_end_matches('\0').to_string());
+    let mut damaged = None;
+    let xmp = ranked(Kind::Xmp).find_map(|item| match std::str::from_utf8(&item) {
+        Ok(packet) => Some(packet.trim_end_matches('\0').to_string()),
+        Err(_) => {
+            damaged.get_or_insert(item);
+            None
+        }
+    });
+    let xmp = xmp.or_else(|| damaged.map(|item| String::from_utf8_lossy(&item).trim_end_matches('\0').to_string()));
     Ok((exif, xmp))
 }
 
