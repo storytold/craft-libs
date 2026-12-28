@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-metafile: bitmaps and lines on a very long diagonal clip edge are kept
+
+- A turned or skewed bitmap with a corner on a very long diagonal edge of the clip is kept, and one with a corner just
+  past the edge is dropped. Before, rounding could decide either way.
+- A line along such an edge is kept too.
+
 ### craft-ui: value controls end steps, drags and wheel gestures where they should
 
 - A wheel gesture that begins in the frame in which another one ends is an edit of its own, also when it begins with

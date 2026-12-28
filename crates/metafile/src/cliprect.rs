@@ -133,27 +133,58 @@ fn crosses_itself(pts: &[P]) -> bool {
     (0..n).map(turn).sum::<f64>() > 1.5 * std::f64::consts::TAU
 }
 
-fn inside_poly(clip: &[P], p: P) -> bool {
-    (0..clip.len()).all(|i| {
-        let (a, b) = (clip[i], clip[(i + 1) % clip.len()]);
-        match side_of(a, b, p) {
-            Some(Ordering::Greater) => true,
-            Some(Ordering::Equal) => {
-                // Measure from the nearer endpoint to preserve small offsets along a long edge.
-                // Keep the original edge direction whichever endpoint supplies the offset.
-                let from_a = (p.0 - a.0, p.1 - a.1);
-                let from_b = (p.0 - b.0, p.1 - b.1);
-                let (px, py) = if from_a.0.hypot(from_a.1) <= from_b.0.hypot(from_b.1) { from_a } else { from_b };
-                let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-                // Recover the rounding error in the subtracted product before deciding the sign.
-                let right = dy * px;
-                let correction = (-dy).mul_add(px, right);
-                let turn = dx.mul_add(py, -right) + correction;
-                turn.is_finite() && turn >= 0.0
-            }
-            _ => false,
+/// `x + y` rounded, and what the rounding left out.
+fn sum_and_error(x: f64, y: f64) -> (f64, f64) {
+    let sum = x + y;
+    let added = sum - x;
+    (sum, (x - (sum - added)) + (y - added))
+}
+
+/// The side of the edge that holds `p`, without rounding: [`side_of`], and where that is too close to zero to tell,
+/// the sign of the exact cross product.
+pub(crate) fn exact_side(a: P, b: P, p: P) -> Option<Ordering> {
+    let side = side_of(a, b, p)?;
+    if side != Ordering::Equal {
+        return Some(side);
+    }
+    // On the line of a horizontal or vertical edge the coordinates themselves tell the side.
+    if a.0 == b.0 {
+        return if b.1 > a.1 { a.0.partial_cmp(&p.0) } else { p.0.partial_cmp(&a.0) };
+    }
+    if a.1 == b.1 {
+        return if b.0 > a.0 { p.1.partial_cmp(&a.1) } else { a.1.partial_cmp(&p.1) };
+    }
+    // Products of very small coordinates would lose their errors; a power of two changes no digit.
+    let small = [a, b, p].iter().all(|q| q.0.abs().max(q.1.abs()) < 2f64.powi(-300));
+    let [a, b, p] = [a, b, p].map(|q| if small { (q.0 * 2f64.powi(600), q.1 * 2f64.powi(600)) } else { q });
+    let (dx, dy) = (sum_and_error(b.0, -a.0), sum_and_error(b.1, -a.1));
+    let (px, py) = (sum_and_error(p.0, -a.0), sum_and_error(p.1, -a.1));
+    // The exact cross product is the sum of 16 numbers: each product of two parts is its rounded value and its error.
+    // `parts` holds the exact sum so far, smallest part first, so its last part that is not zero has its sign
+    // (Shewchuk, "Adaptive Precision Floating-Point Arithmetic", 1997: https://doi.org/10.1007/PL00009321).
+    let mut parts = [0.0; 16];
+    let mut len = 0;
+    let mut add = |term: f64| {
+        let mut carry = term;
+        for part in &mut parts[..len] {
+            (carry, *part) = sum_and_error(carry, *part);
         }
-    })
+        parts[len] = carry;
+        len += 1;
+    };
+    for (edge, offset) in [(dx, py), ((-dy.0, -dy.1), px)] {
+        for (u, v) in [(edge.1, offset.1), (edge.1, offset.0), (edge.0, offset.1), (edge.0, offset.0)] {
+            let product = u * v;
+            add(u.mul_add(v, -product));
+            add(product);
+        }
+    }
+    let turn = parts.iter().rev().copied().find(|part| *part != 0.0).unwrap_or(0.0);
+    turn.is_finite().then(|| turn.total_cmp(&0.0))
+}
+
+fn inside_poly(clip: &[P], p: P) -> bool {
+    (0..clip.len()).all(|i| exact_side(clip[i], clip[(i + 1) % clip.len()], p).is_some_and(Ordering::is_ge))
 }
 
 /// Whether the clip polygon is an axis-aligned rectangle.
@@ -385,6 +416,15 @@ fn segment(a: P, b: P, clip: &[P], budget: &mut usize) -> Option<Option<(P, P)>>
     for i in 0..clip.len() {
         *budget = budget.checked_sub(1)?;
         let (e0, e1) = (clip[i], clip[(i + 1) % clip.len()]);
+        // An end on the edge stays inside where the rounded crossing below would put it past the edge.
+        if let (Some(from), Some(to)) = (exact_side(e0, e1, a), exact_side(e0, e1, b)) {
+            if from.is_ge() && to.is_ge() {
+                continue;
+            }
+            if from.is_lt() && to.is_lt() {
+                return Some(None);
+            }
+        }
         // Inside is cross(e0, e1, p) >= 0, linear in t along the segment.
         let f0 = cross(e0, e1, a);
         let df = (e1.0 - e0.0) * d.1 - (e1.1 - e0.1) * d.0;
