@@ -27,6 +27,44 @@ fn character_leading_accepts_its_own_display_unit() {
     assert!(edits.borrow().contains(&CharacterChange::Leading(Leading::Fixed(72.0))));
 }
 
+#[cfg(feature = "font-picker")]
+#[trial]
+fn character_font_source_forwards_the_sample_text_dropdown() {
+    use craft_font_manager::craft_font_catalog::{Limits, Os, Source};
+    use craft_font_manager::picker::{FilterLayout, FontFilters, FontPickerSettings, SampleText};
+    use craft_font_manager::{Catalog, FontEnv};
+    use craft_text::ui::character::FontPickerSource;
+    use craft_ui::contract::{Bind, SaveKey};
+    use egui::{Key, Modifiers};
+    use std::{cell::RefCell, rc::Rc, sync::Arc};
+
+    let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));
+    catalog.add_bytes(include_bytes!("../../../ui-contract/fonts/inter/Inter-Regular.ttf").to_vec(), Source::Bundled, &Limits::default()).unwrap();
+    catalog.rescan();
+    let settings = Rc::new(RefCell::new(FontPickerSettings::default()));
+    let held = settings.clone();
+    let mut filters = FontFilters::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let values = CharacterValues { family: Some("Inter".into()), size: Some(12.0), ..CharacterValues::default() };
+        let samples = [SampleText::new("hello", "Greeting", "Hello"), SampleText::new("digits", "Digits", "12345")];
+        let mut settings = held.borrow_mut();
+        let source = FontPickerSource::new(&catalog)
+            .settings(Bind::bound(&mut settings))
+            .filters(Bind::bound(&mut filters))
+            .filter_layout(FilterLayout::Chips)
+            .sample_texts(&samples)
+            .remember_popup_size(SaveKey::new("craft_text_tests.character_font_popup"));
+        CharacterControls::new("Character", &values, &[], &[]).rows(CharacterRows::PROPERTIES).font_picker(source).show(ui);
+    });
+    fixture.window(vec2(1000.0, 800.0)).settle();
+    fixture.key(Key::Tab, Modifiers::NONE).key(Key::ArrowDown, Modifiers::ALT).settle();
+    let choice = fixture.by_label("Sample Text").expect("the Character family picker offers the sample choice");
+    fixture.click(&choice).settle();
+    let digits = fixture.by_label("Digits").expect("the host's sample text is offered");
+    fixture.click(&digits).settle();
+    assert_eq!(settings.borrow().sample_text.as_deref(), Some("digits"));
+}
+
 /// The leading edits typing `text` into a Leading field shown in picas, with bare numbers read in `bare`.
 fn leading_typed_in_picas(
     bare: Option<craft_ui::runtime::env::UnitKind>,
@@ -222,6 +260,25 @@ fn the_properties_rows_leave_out_baseline_shift_and_the_style_toggles() {
         for label in ["Baseline shift", "All Caps"] {
             assert_eq!(fixture.by_label(label).is_some(), shown, "{label} shown with {rows:?}");
         }
+    }
+}
+
+/// The Tsume row stands alone between Kerning and the scales, as wide as Kerning, without the Insert Aki fields
+/// (PhotoCraft #32330).
+#[trial]
+fn the_tsume_row_stands_alone_under_kerning() {
+    let mut fixture = Fixture::new(|ui| {
+        let values = CharacterValues { tsume: Some(0.0), ..CharacterValues::default() };
+        CharacterControls::new("Character", &values, &[], &[]).rows(CharacterRows::default() | CharacterRows::TSUME).show(ui);
+    });
+    fixture.room(vec2(402.0, 1200.0)).settle();
+    assert!(fixture.by_label("Insert Aki Left").is_none() && fixture.by_label("Insert Aki Right").is_none());
+    let rect = |label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown")).rect;
+    let (kerning, tsume) = (rect("Kerning"), rect("Tsume"));
+    assert!((tsume.left() - kerning.left()).abs() < 0.5 && (tsume.width() - kerning.width()).abs() < 0.5, "{tsume} under {kerning}");
+    assert!(kerning.bottom() <= tsume.top(), "{tsume} is below {kerning}");
+    for scale in ["Vertical scale", "Horizontal scale"] {
+        assert!(tsume.bottom() <= rect(scale).top(), "{scale} is below the row");
     }
 }
 

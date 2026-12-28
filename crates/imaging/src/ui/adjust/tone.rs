@@ -12,9 +12,11 @@ use craft_behavior::{CancelReason, Cursor, IconId, PaintedCursor};
 use craft_theme::Srgba;
 use craft_ui::buttons::ToggleButton;
 use craft_ui::canvas::{CanvasTool, ToolAction, ToolContext, ToolPath, ToolPointer};
-use craft_ui::contract::{Bind, CanvasGesture, Held, NoValue, Outcome, Pattern, Props, Sampler as _, Show as _, ShowContainer as _};
+use craft_ui::contract::{
+    Bind, BodyCx, CanvasGesture, Held, NoValue, Outcome, Pattern, Props, Sampler as _, Show as _, ShowContainer as _, TooltipSpec,
+};
 use craft_ui::display::{Shade, Text};
-use craft_ui::layout_components::Row;
+use craft_ui::layout_components::{Row, Stack};
 use craft_ui::primitives::{Draw, IconSpec};
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::style::{DataColor, TypeRole};
@@ -110,7 +112,12 @@ impl Outcome for TonePickerRowOutput {
 ///   Keys, focus and Escape stay the dialog's.
 /// - A picker the host disabled ([`enabled_picker`](Self::enabled_picker)) shows disabled.
 ///   [`unavailable`](Self::unavailable) disables all three and shows the note after them.
+/// - [`uncaptioned`](Self::uncaptioned) is the row for a dialog's button column: the three buttons alone. An
+///   unavailable one shows the note as the buttons' tooltip instead, and they stay Tab stops so the keyboard reaches it.
 /// - Keyboard: each button is a Tab stop; Space or Enter acts as a click.
+/// - [`column`](Self::column) stacks the three buttons one under another (black, grey, white) for a narrow place
+///   beside a plot. The column has no caption and no note: it keeps the group's accessible name ("Eyedroppers") and
+///   the buttons' names, pressed state and keys, and the host shows the note where it has the width.
 #[must_use = "show the row with `show`"]
 #[derive(Pattern, Props)]
 pub struct TonePickerRow<'a> {
@@ -120,15 +127,24 @@ pub struct TonePickerRow<'a> {
     canvas: Option<Id>,
     enabled: [bool; 3],
     /// The document's mode has no point pickers (Lab, CMYK, Bitmap): every button is disabled and the
-    /// note shows.
+    /// note shows; the [`column`](Self::column) form leaves the note to its host.
     #[prop(flag)]
     unavailable: bool,
+    /// The buttons stand one under another, with no caption and no note, instead of in the captioned row.
+    #[prop(flag)]
+    column: bool,
+    /// Leaves out the "Eyedroppers:" caption, for a row that stands in a dialog's button column
+    /// ([`HostedAdjustDialog::side_controls`](super::HostedAdjustDialog::side_controls)): the row is as wide as its
+    /// three buttons and keeps its accessible name, and the "Unavailable in this color mode" note is the buttons'
+    /// tooltip instead of a text after them, shown on hover and on keyboard focus.
+    #[prop(flag)]
+    uncaptioned: bool,
 }
 
 impl<'a> TonePickerRow<'a> {
     /// The row over the armed picker `armed`.
     pub fn new(armed: Bind<'a, Option<TonePicker>>) -> Self {
-        Self { armed, canvas: None, enabled: [true; 3], unavailable: false }
+        Self { armed, canvas: None, enabled: [true; 3], unavailable: false, column: false, uncaptioned: false }
     }
 
     /// Enables or disables one picker (the host passes [`TonePicker::supported`] for its mode).
@@ -141,38 +157,50 @@ impl<'a> TonePickerRow<'a> {
     pub fn show(self, ui: &mut Ui) -> TonePickerRowOutput {
         // pc: crates/ui-egui/src/dialogs/adjust_dialog.rs:177-183 `picker_button`, :186-216
         // `picker_controls` ("Eyedroppers:" caption, the note in the caption role, faint).
-        let Self { armed, canvas, enabled, unavailable } = self;
+        let Self { armed, canvas, enabled, unavailable, column, uncaptioned } = self;
         let words = Env::of(ui).words::<AdjustWords>();
         let mut held = Held::new(armed);
         let mut change = None;
-        let shown = Row::new().label(words.eyedroppers.clone()).show(ui, |ui, cx| {
+        let body = |ui: &mut Ui, cx: &mut BodyCx<'_>| {
             let current = held.read(cx).flatten();
             if let (Some(canvas), Some(_)) = (canvas, current) {
                 cx.pass_canvas_gesture(canvas, CanvasGesture::PRIMARY);
             }
-            Text::new(words.eyedroppers.clone()).shade(Shade::Muted).role(TypeRole::Label).show(ui);
+            if !column && !uncaptioned {
+                Text::new(words.eyedroppers.clone()).shade(Shade::Muted).role(TypeRole::Label).show(ui);
+            }
             for picker in TonePicker::ALL {
                 let on = current == Some(picker);
                 let usable = enabled[picker as usize] && !unavailable;
-                let toggle = ToggleButton::new(picker.label(&words), Bind::given(on))
+                let mut toggle = ToggleButton::new(picker.label(&words), Bind::given(on))
                     .icon(picker.icon())
                     .icon_only()
                     .enabled(usable)
                     .id_salt(picker as u8)
-                    .escape_disarms()
-                    .show(ui);
+                    .escape_disarms();
+                if unavailable && uncaptioned {
+                    // The reason is the disabled text, so each button stays a Tab stop that shows it on focus.
+                    toggle = toggle.tooltip(TooltipSpec::new(picker.label(&words)).disabled_text(words.unavailable_mode.clone()));
+                }
+                let toggle = toggle.show(ui);
                 if let Some(next) = toggle.value().copied() {
                     change = Some(next.then_some(picker));
                 }
             }
-            if unavailable {
+            if unavailable && !column && !uncaptioned {
                 Text::new(words.unavailable_mode.clone()).shade(Shade::Faint).role(TypeRole::Caption).show(ui);
             }
             if let Some(next) = change {
                 held.write(cx, &current, next, "Point picker");
             }
-        });
-        TonePickerRowOutput { response: shown.output, change }
+        };
+        // The group keeps its name in both forms; only the row shows it as a caption.
+        let response = if column {
+            Stack::new().label(words.eyedroppers.clone()).show(ui, body).output
+        } else {
+            Row::new().label(words.eyedroppers.clone()).show(ui, body).output
+        };
+        TonePickerRowOutput { response, change }
     }
 }
 

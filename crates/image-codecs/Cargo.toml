@@ -100,3 +100,7 @@ craft-media-testkit = { workspace = true }
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 craft-video = { workspace = true, features = ["av1-decode"] }
 jxl-oxide = { version = "=0.12.6", default-features = false, features = ["rayon"] }
+
+# `peak_memory` measures decodes on Linux only.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+craft-testkit = { workspace = true }

@@ -184,11 +184,8 @@ fn grid_cell(p: Point, size: f64) -> (i64, i64) {
 }
 
 /// The cell `(x, y)` and the cells around it, each once.
-fn around((x, y): (i64, i64)) -> Vec<(i64, i64)> {
-    let mut out: Vec<(i64, i64)> = [-1, 0, 1].into_iter().flat_map(|dx| [-1, 0, 1].map(|dy| (x.saturating_add(dx), y.saturating_add(dy)))).collect();
-    out.sort_unstable();
-    out.dedup();
-    out
+fn around((x, y): (i64, i64)) -> impl Iterator<Item = (i64, i64)> {
+    (x.saturating_sub(1)..=x.saturating_add(1)).flat_map(move |x| (y.saturating_sub(1)..=y.saturating_add(1)).map(move |y| (x, y)))
 }
 
 /// The root of `i`'s set in the union-find forest `parent`.

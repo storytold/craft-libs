@@ -307,6 +307,14 @@ fn keep_start(fit: SubPath, orig: &SubPath, within: Range<usize>) -> (SubPath, O
     }
 }
 
+/// Whether all the points lie on the line from the first point to the farthest one.
+fn points_in_line(mut pts: impl Iterator<Item = Point> + Clone) -> bool {
+    let Some(a) = pts.clone().next() else { return true };
+    let far = pts.clone().map(|p| p - a).map(|v| (v, v.hypot2())).max_by(|a, b| a.1.total_cmp(&b.1)).map_or(Vec2::ZERO, |(v, _)| v);
+    let tolerance = 1e-6 * far.hypot();
+    pts.all(|p| far.cross(p - a).abs() <= tolerance)
+}
+
 /// A subpath refit before the start is put back: a closed subpath whose refit is one segment,
 /// or lines that enclose no area, is refitted in two parts, cut at the point farthest from its
 /// start, or in three when two still give that. When three parts still give no area, straight lines
@@ -338,12 +346,7 @@ fn refit_subpath(sp: &SubPath, opts: &SimplifyOptions, flow: f64, kept: Option<&
     let across = if sp.closed && smoothed { unit(end_tangent(&segs[n - 1].c) + start_tangent(&segs[0].c)) } else { None };
     let across = across.filter(|_| (0..n).all(|i| turn_deg(&segs[(i + n - 1) % n], &segs[i]) <= opts.corner_angle_deg));
     let (mut result, mut origin) = simplify_run_with_origin(&segs, opts, MAX_RUN_SAMPLES, across, flow, track)?;
-    let in_line = |pts: &[Point]| {
-        let Some(&a) = pts.first() else { return true };
-        let far = pts.iter().map(|&p| p - a).max_by(|u, v| u.hypot2().total_cmp(&v.hypot2())).unwrap_or_default();
-        pts.iter().all(|&p| far.cross(p - a).abs() <= 1e-6 * far.hypot())
-    };
-    let flat = |r: &[Seg]| r.len() < 2 || r.iter().all(|s| s.line) && in_line(&r.iter().map(|s| s.c.p0).collect::<Vec<_>>());
+    let flat = |r: &[Seg]| r.len() < 2 || r.iter().all(|s| s.line) && points_in_line(r.iter().map(|s| s.c.p0));
     if sp.closed && flat(&result) {
         // Each segment in two, and the loop cut where they meet: first at the point farthest from its
         // start, then also at the point farthest from the line between those two.
@@ -378,8 +381,7 @@ fn refit_subpath(sp: &SubPath, opts: &SimplifyOptions, flow: f64, kept: Option<&
         if flat(&result) && k != j {
             (result, origin) = refit(&[0, j.min(k), j.max(k), m])?;
         }
-        let ctrl: Vec<Point> = segs.iter().flat_map(|s| [s.c.p0, s.c.p1, s.c.p2]).collect();
-        if flat(&result) && !in_line(&ctrl) {
+        if flat(&result) && !points_in_line(segs.iter().flat_map(|s| [s.c.p0, s.c.p1, s.c.p2])) {
             // Each curved segment split in 2, 4, 8 and so on, up to 1,024 pieces and 65,536 pieces in all
             // with the line segments, until every piece is within the tolerance of the line between its
             // ends and those lines enclose an area: with straight lines they are the result, and without
@@ -1018,7 +1020,8 @@ fn flow_open(pts: &[Point], flow: f64) -> Option<(Vec<Point>, [Option<Vec2>; 2])
 /// of `flow` times its length all the way round, as [`flow_open`] smooths an open run. The part of
 /// the loop that goes once round its middle, the ellipse that fits it best, is kept at its size, so
 /// the loop rounds towards that ellipse instead of shrinking towards its middle. A loop of fewer
-/// than four samples or of zero length comes back as it is. Nonfinite results give `None`.
+/// than four samples or of zero length comes back as it is. Loops of few samples evaluate only the
+/// grid cells needed for their samples. Nonfinite results give `None`.
 fn flow_loop(pts: &[Point], flow: f64) -> Option<Vec<Point>> {
     let Some(&origin) = pts.first() else { return Some(Vec::new()) };
     if pts.len() < 4 || !flow.is_finite() || flow <= 0.0 {
@@ -1041,37 +1044,46 @@ fn flow_loop(pts: &[Point], flow: f64) -> Option<Vec<Point>> {
     if h == 0.0 {
         return None;
     }
-    let mean: Vec<Vec2> = (0..m).map(|k| (round((k as f64 + 0.5) * h) - round((k as f64 - 0.5) * h)) / h).collect();
-    if mean.iter().any(|v| !v.is_finite()) {
+    let mean_at = |k: usize| {
+        #[cfg(test)]
+        tests::count_flow_means();
+        (round((k as f64 + 0.5) * h) - round((k as f64 - 0.5) * h)) / h
+    };
+    // Each sample needs at most two cells.
+    let needed = pts.len().saturating_mul(2);
+    let taps = gaussian_taps(flow * m as f64);
+    let means: Vec<Vec2> = if needed.saturating_mul(2 * taps.len()) >= m { (0..m).map(mean_at).collect() } else { Vec::new() };
+    if means.iter().any(|v| !v.is_finite()) {
         return None;
     }
-    let at = |j: i64| mean.get(j.rem_euclid(m as i64) as usize).copied().unwrap_or(Vec2::ZERO);
-    let taps = gaussian_taps(flow * m as f64);
-    let mut smoothed: Vec<Vec2> = (0..m as i64)
-        .map(|k| {
-            let mut acc = at(k) * taps.first().copied().unwrap_or(1.0);
-            for (t, &w) in taps.iter().enumerate().skip(1) {
-                acc += (at(k - t as i64) + at(k + t as i64)) * w;
-            }
-            acc
-        })
-        .collect();
+    let mean = |j: i64| {
+        let k = j.rem_euclid(m as i64) as usize;
+        means.get(k).copied().unwrap_or_else(|| mean_at(k))
+    };
     // The smoothing scales the once-round part by `kept`; put back the rest of it.
     let angle = |k: usize| std::f64::consts::TAU * k as f64 / m as f64;
     let kept = taps.iter().enumerate().map(|(t, &w)| if t == 0 { w } else { 2.0 * w * angle(t).cos() }).sum::<f64>();
-    let (mut cos, mut sin) = (Vec2::ZERO, Vec2::ZERO);
-    for (k, &p) in mean.iter().enumerate() {
-        cos += p * angle(k).cos();
-        sin += p * angle(k).sin();
-    }
+    let (cos, sin) = if means.is_empty() {
+        once_round(&s, &v, h, m, mean_at)
+    } else {
+        means.iter().enumerate().fold((Vec2::ZERO, Vec2::ZERO), |(cos, sin), (k, &p)| (cos + p * angle(k).cos(), sin + p * angle(k).sin()))
+    };
     let scale = 2.0 / m as f64 * (1.0 - kept);
-    for (k, q) in smoothed.iter_mut().enumerate() {
-        *q += (cos * angle(k).cos() + sin * angle(k).sin()) * scale;
-    }
+    let smooth_at = |k: usize| {
+        #[cfg(test)]
+        tests::count_flow_cells();
+        let j = k as i64;
+        let mut acc = mean(j) * taps.first().copied().unwrap_or(1.0);
+        for (t, &w) in taps.iter().enumerate().skip(1) {
+            acc += (mean(j - t as i64) + mean(j + t as i64)) * w;
+        }
+        acc + (cos * angle(k).cos() + sin * angle(k).sin()) * scale
+    };
+    let smoothed: Vec<Vec2> = if needed >= m { (0..m).map(smooth_at).collect() } else { Vec::new() };
     if smoothed.iter().any(|v| !v.is_finite()) {
         return None;
     }
-    let at = |k: usize| smoothed.get(k % m).copied().unwrap_or(Vec2::ZERO);
+    let at = |k: usize| smoothed.get(k % m).copied().unwrap_or_else(|| smooth_at(k % m));
     let mut out: Vec<Point> = s
         .iter()
         .map(|&si| {
@@ -1089,6 +1101,51 @@ fn flow_loop(pts: &[Point], flow: f64) -> Option<Vec<Point>> {
         *end = start;
     }
     Some(out)
+}
+
+/// The sums, over the `m` grid cells of a loop, of the mean of `v` in each cell (`mean_at`) times the
+/// cosine and times the sine of the cell's angle round the loop. `v` has a value per sample, at arc
+/// lengths `s`, straight between samples, and cell `k` is `h` long with its middle at `k * h`. Only
+/// the cells with a sample in them are added one by one. A run of cells between two samples is added
+/// at once: the mean in each is the value at its middle, `a + b * j` for the `j`-th cell from the
+/// middle of the run.
+fn once_round(s: &[f64], v: &[Vec2], h: f64, m: usize, mean_at: impl Fn(usize) -> Vec2) -> (Vec2, Vec2) {
+    let step = std::f64::consts::TAU / m as f64;
+    let (sin_half, cos_half) = (0.5 * step).sin_cos();
+    let (mut cos, mut sin) = (Vec2::ZERO, Vec2::ZERO);
+    let mut next = 0;
+    for (ends, values) in s.windows(2).zip(v.windows(2)) {
+        let (&[s0, s1], &[v0, v1]) = (ends, values) else { continue };
+        // The cells wholly between the two samples, from `from` up to `to`.
+        let from = ((s0 / h + 0.5).ceil() as usize).max(next);
+        let to = ((s1 / h + 0.5).floor() as usize).min(m);
+        if from >= to {
+            continue;
+        }
+        for k in next..from {
+            let (p, (sk, ck)) = (mean_at(k), (step * k as f64).sin_cos());
+            cos += p * ck;
+            sin += p * sk;
+        }
+        next = to;
+        let n = (to - from) as f64;
+        let middle = 0.5 * (from + to - 1) as f64;
+        let slope = (v1 - v0) / (s1 - s0);
+        let (a, b) = (v0 + slope * (middle * h - s0), slope * h);
+        // Over the run, the sum of `cos(j * step)`, and of `-j * sin(j * step)`, its derivative by `step`.
+        let (sin_run, cos_run) = (0.5 * step * n).sin_cos();
+        let even = sin_run / sin_half;
+        let odd = (n * cos_run * sin_half - sin_run * cos_half) / (2.0 * sin_half * sin_half);
+        let (sm, cm) = (step * middle).sin_cos();
+        cos += a * (even * cm) + b * (odd * sm);
+        sin += a * (even * sm) - b * (odd * cm);
+    }
+    for k in next..m {
+        let (p, (sk, ck)) = (mean_at(k), (step * k as f64).sin_cos());
+        cos += p * ck;
+        sin += p * sk;
+    }
+    (cos, sin)
 }
 
 /// How far [`smooth_points`] moved the samples `pts` to `smoothed` (the same number of points, in
@@ -1497,7 +1554,7 @@ fn simplify_runs(sp: &SubPath, picked: &[bool], opts: &SimplifyOptions, flow: f6
     }
     let turned = |i: usize| (i + len - first) % len;
     let after_cut = |i: usize| i + usize::from(cut.is_some_and(|c| i > c));
-    let runs = runs.into_iter().flat_map(|s| if cut == Some(s) { vec![s, s + 1] } else { vec![after_cut(s)] }).map(turned).collect();
+    let runs = runs.into_iter().flat_map(|s| [Some(after_cut(s)), (cut == Some(s)).then(|| s + 1)].into_iter().flatten()).map(turned).collect();
     let mut kept: Vec<_> = kept.into_iter().map(|(old, new)| (old, turned(after_cut(new)))).collect();
     // Map the original start to the restored start when no surviving anchor owns it.
     if sp.closed
@@ -1817,9 +1874,9 @@ pub fn remove_redundant_points(path: &PathData, tolerance: f64) -> PathData {
         // leaves. (Merging at the first joint of a dense line one at a time shifts the rest each time.)
         let total = segs.len();
         let mut merged = 0;
-        let mut done: Vec<Seg> = Vec::with_capacity(total);
+        let mut done: Vec<RedundantSegment> = Vec::with_capacity(total);
         for s in segs.drain(..) {
-            done.push(s);
+            done.push(RedundantSegment { seg: s, line_deviation: 0.0 });
             while done.len() >= 2 && total - merged > min_segs {
                 let n = done.len();
                 let Some(m) = merge_pair(&done[n - 2], &done[n - 1], tol) else { break };
@@ -1828,21 +1885,20 @@ pub fn remove_redundant_points(path: &PathData, tolerance: f64) -> PathData {
                 merged += 1;
             }
         }
-        segs = done;
         let mut changed = true;
-        while changed && segs.len() > min_segs {
+        while changed && done.len() > min_segs {
             changed = false;
-            let n = segs.len();
+            let n = done.len();
             let joints = if sp.closed { n } else { n - 1 };
             for j in 0..joints {
                 let (i0, i1) = if sp.closed { ((j + n - 1) % n, j) } else { (j, j + 1) };
-                if let Some(m) = merge_pair(&segs[i0], &segs[i1], tol) {
-                    segs[i0] = m;
-                    segs.remove(i1);
+                if let Some(m) = merge_pair(&done[i0], &done[i1], tol) {
+                    done[i0] = m;
+                    done.remove(i1);
                     if sp.closed && i1 == 0 {
                         // The merged segment now starts the loop.
-                        if let Some(last) = segs.pop() {
-                            segs.insert(0, last);
+                        if let Some(last) = done.pop() {
+                            done.insert(0, last);
                         }
                     }
                     changed = true;
@@ -1850,6 +1906,7 @@ pub fn remove_redundant_points(path: &PathData, tolerance: f64) -> PathData {
                 }
             }
         }
+        segs.extend(done.into_iter().map(|s| s.seg));
         if let Some(s) = segs_to_subpath(&segs, sp.closed) {
             out.push(s);
         }
@@ -1857,7 +1914,15 @@ pub fn remove_redundant_points(path: &PathData, tolerance: f64) -> PathData {
     PathData::new(out)
 }
 
-fn merge_pair(a: &Seg, b: &Seg, tol: f64) -> Option<Seg> {
+struct RedundantSegment {
+    seg: Seg,
+    // A bound on the displacement of the original straight segments from this chord.
+    line_deviation: f64,
+}
+
+fn merge_pair(a: &RedundantSegment, b: &RedundantSegment, tol: f64) -> Option<RedundantSegment> {
+    let prior = a.line_deviation.max(b.line_deviation);
+    let (a, b) = (&a.seg, &b.seg);
     if a.line && b.line {
         let chord = b.c.p3 - a.c.p0;
         let len = chord.hypot();
@@ -1866,7 +1931,11 @@ fn merge_pair(a: &Seg, b: &Seg, tol: f64) -> Option<Seg> {
         }
         let mid = a.c.p3 - a.c.p0;
         let along = mid.dot(chord) / len;
-        return ((mid.cross(chord) / len).abs() <= tol && along >= 0.0 && along <= len).then(|| Seg::line(a.c.p0, b.c.p3));
+        // Both old chords lie within the joint's perpendicular distance of the new
+        // chord, provided the joint projects onto it. Add the earlier displacement
+        // bound so deleting several nearby joints cannot compound the tolerance.
+        let line_deviation = prior + (mid.cross(chord) / len).abs();
+        return (line_deviation <= tol && along >= 0.0 && along <= len).then(|| RedundantSegment { seg: Seg::line(a.c.p0, b.c.p3), line_deviation });
     }
     // Only merge across (near-)smooth joints.
     if end_tangent(&a.c).dot(start_tangent(&b.c)) < 0.99 {
@@ -1876,7 +1945,7 @@ fn merge_pair(a: &Seg, b: &Seg, tol: f64) -> Option<Seg> {
     sample(&a.c, 16, &mut pts, true);
     sample(&b.c, 16, &mut pts, false);
     let (c, err, _) = fit_single(&pts, start_tangent(&a.c), end_tangent(&b.c));
-    (err <= tol).then_some(Seg { c, line: false })
+    (err <= tol).then_some(RedundantSegment { seg: Seg { c, line: false }, line_deviation: 0.0 })
 }
 
 /// Remove anchor `index` without opening the path (the Delete Anchor Point tool and Object → Path
@@ -2223,11 +2292,16 @@ mod tests {
 
     thread_local! {
         static FLOW_CELLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        static FLOW_MEANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         static SEAM_INDICES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
 
     pub(super) fn count_flow_cells() {
         FLOW_CELLS.set(FLOW_CELLS.get() + 1);
+    }
+
+    pub(super) fn count_flow_means() {
+        FLOW_MEANS.set(FLOW_MEANS.get() + 1);
     }
 
     pub(super) fn count_seam_index() {
@@ -2275,6 +2349,100 @@ mod tests {
         assert_eq!(out, straight);
         assert_eq!(directions, [Some(Vec2::new(1.0, 0.0)); 2]);
         assert_eq!(FLOW_CELLS.get(), 0);
+    }
+
+    /// The samples of a closed 80 × 50 rectangle with `per_side` of them on each side, the first at a
+    /// corner and again at the end.
+    fn rectangle_samples(per_side: usize) -> Vec<Point> {
+        let corners = [Point::ZERO, Point::new(80.0, 0.0), Point::new(80.0, 50.0), Point::new(0.0, 50.0), Point::ZERO];
+        let mut pts = vec![Point::ZERO];
+        for side in corners.windows(2) {
+            pts.extend((1..=per_side).map(|k| side[0].lerp(side[1], k as f64 / per_side as f64)));
+        }
+        pts
+    }
+
+    #[test]
+    fn low_flow_only_visits_the_grid_cells_needed_by_a_short_closed_loop() {
+        // The grid has its most cells, 65,536. One sample a side reads the means one by one, and 256
+        // read them all.
+        let flow = smooth_flow(1.0);
+        assert_eq!(flow_steps(flow), FLOW_GRID_MAX);
+        for (per_side, most_means) in [(1, 640), (256, FLOW_GRID_MAX)] {
+            let points = rectangle_samples(per_side);
+            FLOW_CELLS.set(0);
+            FLOW_MEANS.set(0);
+            let out = flow_loop(&points, flow).unwrap();
+            assert!(out[0].x > 0.0 && out[0].y > 0.0, "the corner is still rounded: {:?}", out[0]);
+            let (cells, means) = (FLOW_CELLS.get(), FLOW_MEANS.get());
+            assert!(cells <= 2 * points.len(), "visited {cells} cells for {} samples", points.len());
+            assert!(means <= most_means, "found {means} means for {} samples", points.len());
+        }
+    }
+
+    /// [`flow_loop`] with every cell of its grid found and summed one by one.
+    fn flow_loop_cell_by_cell(pts: &[Point], flow: f64) -> Vec<Point> {
+        let (s, total) = arc_lengths(pts).unwrap();
+        let v: Vec<Vec2> = pts.iter().map(|&p| p - pts[0]).collect();
+        let integral = running_integral(&s, &v).unwrap();
+        let round = |x: f64| {
+            let turns = (x / total).floor();
+            integral[pts.len() - 1] * turns + integral_to(&s, &v, &integral, x - turns * total)
+        };
+        let m = flow_steps(flow);
+        let h = total / m as f64;
+        let mean: Vec<Vec2> = (0..m).map(|k| (round((k as f64 + 0.5) * h) - round((k as f64 - 0.5) * h)) / h).collect();
+        let taps = gaussian_taps(flow * m as f64);
+        let angle = |k: usize| std::f64::consts::TAU * k as f64 / m as f64;
+        let lost = 1.0 - taps[0] - taps.iter().enumerate().skip(1).map(|(t, w)| 2.0 * w * angle(t).cos()).sum::<f64>();
+        let cos: Vec2 = mean.iter().enumerate().map(|(k, &p)| p * angle(k).cos()).sum();
+        let sin: Vec2 = mean.iter().enumerate().map(|(k, &p)| p * angle(k).sin()).sum();
+        let at = |k: usize| {
+            let around = |t: usize| mean[(k + t) % m] + mean[(k + m * (1 + t / m) - t) % m];
+            let near = taps.iter().enumerate().skip(1).fold(mean[k % m] * taps[0], |acc, (t, &w)| acc + around(t) * w);
+            near + (cos * angle(k).cos() + sin * angle(k).sin()) * (2.0 / m as f64 * lost)
+        };
+        let mut out: Vec<Point> = s
+            .iter()
+            .map(|si| {
+                let k = ((si / h) as usize).min(m - 1);
+                pts[0] + at(k).lerp(at(k + 1), si / h - k as f64)
+            })
+            .collect();
+        out[pts.len() - 1] = out[0];
+        out
+    }
+
+    #[test]
+    fn loops_smoothed_on_the_cells_they_need_come_out_as_on_the_whole_grid() {
+        let mut seed = 3u64;
+        // Loops of random samples, some of them repeated or a tiny step apart.
+        let mut loops: Vec<Vec<Point>> = [3usize, 6, 30, 200]
+            .iter()
+            .map(|&n| {
+                let mut pts: Vec<Point> = Vec::new();
+                for k in 0..n {
+                    let step = [100.0, 1e-9, 0.0][if k % 5 == 3 { 1 + k % 2 } else { 0 }];
+                    let from = pts.last().copied().unwrap_or(Point::new(300.0, -200.0));
+                    pts.push(from + Vec2::new(next(&mut seed) - 0.5, next(&mut seed) - 0.5) * step);
+                }
+                pts.push(pts[0]);
+                pts
+            })
+            .collect();
+        loops.push(rectangle_samples(1));
+        loops.push(rectangle_samples(256));
+        for pts in &loops {
+            let (_, total) = arc_lengths(pts).unwrap();
+            for level in [0.5, 3.0, 20.0, 50.0, 100.0] {
+                let flow = smooth_flow(level);
+                let (got, want) = (flow_loop(pts, flow).unwrap(), flow_loop_cell_by_cell(pts, flow));
+                assert_eq!(got.len(), want.len());
+                for (i, (p, q)) in got.iter().zip(&want).enumerate() {
+                    assert!(p.distance(*q) <= 1e-11 * total, "{} samples, level {level}, sample {i}: {p:?} for {q:?}", pts.len());
+                }
+            }
+        }
     }
 
     #[test]

@@ -85,6 +85,9 @@ pub struct FaceRecord {
     pub color: Option<craft_theme::Srgba>,
     /// The face's orientation, from its `access`; step 16 gives it to the part's sub-node.
     pub orientation: Option<craft_behavior::Axis>,
+    /// Whether the face's axis keeps its left-to-right order (`Props::ltr_axis`); step 16 gives it to the part's
+    /// sub-node.
+    pub(crate) ltr_axis: bool,
 }
 
 /// The base id of the face painted for `part` of the composite `id`: owned by the composite, so the face's hover
