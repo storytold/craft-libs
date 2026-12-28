@@ -354,20 +354,23 @@ fn load_candidates(
     let Some((aff, dic)) = candidates.next() else {
         return embedded_dictionary(embedded, names, key).unwrap_or_else(|| (Arc::default(), None, 0));
     };
-    let primary = locale.primary();
-    let first_legacy = is_legacy_dictionary(&dic, primary);
+    let has_aliases = !crate::lang::legacy_pack_primaries(locale.primary()).is_empty();
     let first = crate::hunspell::load(&aff, &dic)
-        .and_then(|dict| if first_legacy && dict.is_empty() { Err("dictionary contains no words".into()) } else { Ok(dict) });
+        .and_then(|dict| if has_aliases && dict.is_empty() { Err("dictionary contains no words".into()) } else { Ok(dict) });
     let (aff, dic, dict) = match first {
         Ok(dict) => (aff, dic, dict),
         Err(error) => {
-            // An alias that failed first must not hide a dictionary that was usable before aliases.
-            let fallback = candidates.filter(|(_, dic)| first_legacy || is_legacy_dictionary(dic, primary)).find_map(|(aff, dic)| {
-                let dict = crate::hunspell::load(&aff, &dic).ok().filter(|dict| !dict.is_empty())?;
-                Some((aff, dic, dict))
-            });
+            // Keep trying candidates in priority order when this locale has legacy names.
+            let fallback = if has_aliases {
+                candidates.find_map(|(aff, dic)| {
+                    let dict = crate::hunspell::load(&aff, &dic).ok().filter(|dict| !dict.is_empty())?;
+                    Some((aff, dic, dict))
+                })
+            } else {
+                None
+            };
             let Some(found) = fallback else {
-                if first_legacy && let Some(found) = embedded_dictionary(embedded, names, key) {
+                if has_aliases && let Some(found) = embedded_dictionary(embedded, names, key) {
                     return found;
                 }
                 log::warn!("{locale} spelling: {error}");
@@ -381,17 +384,6 @@ fn load_candidates(
     let size = |p: &Path| std::fs::metadata(p).map_or(0, |m| m.len());
     let bytes = size(&aff).saturating_add(size(&dic)).saturating_mul(BYTES_PER_FILE_BYTE).max(1);
     (Arc::new(dict), Some(dic), bytes)
-}
-
-/// An installed pack names its dictionary `spelling.dic` and puts the locale in the folder name.
-fn is_legacy_dictionary(dic: &Path, primary: &str) -> bool {
-    let name = dic.file_stem().and_then(|stem| stem.to_str());
-    let name = if name == Some(crate::packs::SPELLING) { dic.parent().and_then(Path::file_name).and_then(|name| name.to_str()) } else { name };
-    name.is_some_and(|name| {
-        let normalized = name.to_ascii_lowercase().replace('_', "-");
-        let canonical = crate::lang::resource_locale(&normalized);
-        canonical != normalized && canonical.split('-').next() == Some(primary)
-    })
 }
 
 /// Select an embedded dictionary with the same regional fallback as installed packs.
@@ -769,21 +761,32 @@ mod tests {
     }
 
     #[test]
-    fn unusable_legacy_dictionaries_leave_embedded_spelling_available() {
+    fn unusable_installed_dictionaries_leave_alias_spelling_available() {
         let root = std::env::temp_dir().join(format!("craft-proof-legacy-embedded-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
-        let (aff, dic) = (root.join("iw_XY.aff"), root.join("iw_XY.dic"));
+        let (legacy_aff, legacy_dic) = (root.join("iw_XY.aff"), root.join("iw_XY.dic"));
+        let (canonical_aff, canonical_dic) = (root.join("he_XY.aff"), root.join("he_XY.dic"));
         let locale = l("he-XY");
         let names = names_with_aliases(locale);
-        let embedded = [crate::packs::EmbeddedPack { locale: "he", aff: b"SET UTF-8\n", dic: b"1\nlegacyword\n", patterns: "", nonstandard: "" }];
+        let embedded = [crate::packs::EmbeddedPack { locale: "iw", aff: b"SET UTF-8\n", dic: b"1\nlegacyword\n", patterns: "", nonstandard: "" }];
 
-        for (affix, dictionary) in [("SET UTF-8\n", "0\n"), ("SET SHIFT_JIS\n", "1\nlegacyword\n")] {
-            std::fs::write(&aff, affix).unwrap();
-            std::fs::write(&dic, dictionary).unwrap();
-            let (loaded, file, _) = load_candidates(locale, &names, vec![(aff.clone(), dic.clone())], &embedded);
-            assert!(loaded.check("legacyword"), "{affix}");
-            assert!(file.is_none());
+        for (aff, dic) in [(&canonical_aff, &canonical_dic), (&legacy_aff, &legacy_dic)] {
+            for (affix, dictionary) in [("SET UTF-8\n", "0\n"), ("SET SHIFT_JIS\n", "1\nlegacyword\n")] {
+                std::fs::write(aff, affix).unwrap();
+                std::fs::write(dic, dictionary).unwrap();
+                let (loaded, file, _) = load_candidates(locale, &names, vec![(aff.clone(), dic.clone())], &embedded);
+                assert!(loaded.check("legacyword"), "{affix}");
+                assert!(file.is_none());
+            }
         }
+
+        std::fs::write(&canonical_aff, "SET UTF-8\n").unwrap();
+        std::fs::write(&canonical_dic, "0\n").unwrap();
+        std::fs::write(&legacy_aff, "SET UTF-8\n").unwrap();
+        std::fs::write(&legacy_dic, "1\nlegacyword\n").unwrap();
+        let (loaded, file, _) = load_candidates(locale, &names, vec![(canonical_aff, canonical_dic), (legacy_aff, legacy_dic.clone())], &[]);
+        assert!(loaded.check("legacyword"));
+        assert_eq!(file, Some(legacy_dic));
         let _ = std::fs::remove_dir_all(root);
     }
 }
