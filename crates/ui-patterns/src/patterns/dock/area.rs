@@ -367,6 +367,9 @@ struct AreaMemory<P> {
     moving: Option<Moving<P>>,
     /// The running drag of a divider in a column, a flyout or an accordion.
     resizing: Option<Resizing<P>>,
+    /// The splits that a running drag of a split's divider resized, each by its path from the root and at the size last
+    /// reported.
+    split_told: Vec<(Vec<bool>, SplitSize)>,
     /// A change of the host ended a divider drag that the pointer still holds: the last pass that showed the area. The
     /// dividers set no size until the release.
     ended_drag: Option<u64>,
@@ -395,9 +398,20 @@ struct Moving<P> {
     /// The first size the gesture gave the window's column ([`WindowChange::size`]): a cancel and the commit's `before`
     /// take that size back to `start`'s.
     sized: Option<Action<P>>,
+    /// The workspace the gesture's last update reported: a host that replays the area's actions holds the window's
+    /// sizes in it, also while the binding waits for the commit.
+    told: Option<Arc<Workspace<P>>>,
 }
 
 impl<P: Clone + Eq + Hash> Moving<P> {
+    /// Keeps the workspace that the gesture's own events in `events` reported last, as [`Moving::told`].
+    fn tell(&mut self, events: &EditEvents<Arc<Workspace<P>>>) {
+        let own = events.iter().any(|event| event.id() == Some(self.id));
+        if let Some(landed) = events.landed().filter(|_| own) {
+            self.told = Some(Arc::clone(landed));
+        }
+    }
+
     /// The gesture's [`Moving::sized`], named by a panel that its window held at the start and still holds in `current`:
     /// the panel that named it can have left the window since. `None` when the window holds no such panel.
     fn sized_in(&self, current: &Workspace<P>) -> Option<Action<P>> {
@@ -468,6 +482,7 @@ impl<P> Default for AreaMemory<P> {
             in_flyout: None,
             moving: None,
             resizing: None,
+            split_told: Vec::new(),
             ended_drag: None,
             window_floor: 0,
             focused: None,
@@ -2148,10 +2163,7 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         Arc::new(next)
     });
     let mut edit: EditEvents<Arc<Workspace<P>>> = split.into_iter().filter_map(judge).collect();
-    let mut geometry: Vec<Action<P>> = match (current.layout().root.as_ref(), edit.landed().and_then(|landed| landed.layout().root.as_ref())) {
-        (Some(from), Some(to)) => split_changes(from, to).into_iter().map(|(path, size)| Action::resize_split(path, size)).collect(),
-        _ => Vec::new(),
-    };
+    let mut geometry = split_resizes(current, &edit, &mut memory.split_told);
     // Only a float in this pass's in-app view can deliver the end of its gesture.
     let shown_width = |column: &Column<P>| sizes.expanded_width(column, &|panel: &P| spec_in(specs, unnamed, panel).clone());
     let started = memory.moving.clone();
@@ -2176,13 +2188,15 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         let base = Arc::clone(edit.landed().unwrap_or(current));
         // A cancel takes back the size an earlier pass of the gesture set.
         let sized = moved.size.clone().or_else(|| memory.moving.as_ref().and_then(|held| held.sized_in(&base)));
+        let told = memory.moving.as_ref().and_then(|held| held.told.clone());
         let events = window_edit(ctx, &base, (rights, model.locked), &mut memory.moving, &moved, label);
         let events: EditEvents<Arc<Workspace<P>>> = events.into_iter().filter_map(judge).collect();
         if let Some(landed) = events.landed() {
             let place = Action::move_floating_with_edge(moved.panel, moved.change.rect, moved.edge);
             let resized: Vec<Action<P>> = std::iter::once(place).chain(sized).collect();
-            geometry.extend(size_changes(&base, landed, &resized, &shown_width));
+            geometry.extend(size_changes((&base, told.as_deref()), landed, &resized, &shown_width));
         }
+        memory.moving.iter_mut().for_each(|held| held.tell(&events));
         edit.extend(events);
     }
     // The fitted rects as the layout keeps them, as the actions name them and the host compares them.
@@ -2193,6 +2207,7 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
     let mut resizes = std::mem::take(&mut report.resizes);
     let mut drag_ended = memory.ended_drag.take().is_some_and(|last| pass_nr <= last + 1);
     if let Some(ended) = memory.resizing.take_if(|held| held.replaced(ctx, current)) {
+        geometry.extend(ended.taken_back(current, &shown_width));
         edit.push(EditEvent::cancel(ended.id, CancelReason::HostChanged, None));
         drag_ended = true;
     }
@@ -2209,6 +2224,7 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         let fits = fits.into_iter().map(|fit| Action::move_floating_with_edge(fit.panel, fit.rect, fit.edge));
         let label = Arc::from(body.words::<DockWords>().resize.as_str());
         let base = Arc::clone(edit.landed().unwrap_or(current));
+        let told = memory.resizing.as_ref().map(|held| Arc::clone(&held.reached));
         let (events, resized) = resize_edit(
             ctx,
             Arc::clone(&base),
@@ -2220,7 +2236,7 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         );
         let events: EditEvents<Arc<Workspace<P>>> = events.into_iter().filter_map(judge).collect();
         if let Some(landed) = events.landed() {
-            geometry.extend(size_changes(&base, landed, &resized, &shown_width));
+            geometry.extend(size_changes((&base, told.as_deref()), landed, &resized, &shown_width));
         }
         edit.extend(events);
         fitted = if memory.resizing.is_none() { others } else { Vec::new() };
@@ -5075,6 +5091,30 @@ fn split_changes<P>(from: &Node<P>, to: &Node<P>) -> Vec<(Vec<bool>, SplitSize)>
     out
 }
 
+/// The resizes of the splits whose size `edit` changes from `current`, and of those in `told` that it leaves at another
+/// size than the one reported: a binding that waits for the commit does not hold that one. `told` keeps the sizes that a
+/// running drag reported, until the drag ends. A cancel with no value leaves `current` as it is.
+fn split_resizes<P>(current: &Workspace<P>, edit: &EditEvents<Arc<Workspace<P>>>, told: &mut Vec<(Vec<bool>, SplitSize)>) -> Vec<Action<P>> {
+    let ended = matches!(edit.iter().last(), Some(EditEvent::Cancel { .. }));
+    let landed = edit.landed().map(|landed| &**landed).or(ended.then_some(current)).and_then(|landed| landed.layout().root.as_ref());
+    let mut changes = current.layout().root.as_ref().zip(landed).map(|(from, to)| split_changes(from, to)).unwrap_or_default();
+    let stale = told.iter().filter_map(|(path, size)| match node_at(landed?, path) {
+        Some(Node::Split { size: now, .. }) if now != size && changes.iter().all(|(changed, _)| changed != path) => Some((path.clone(), *now)),
+        _ => None,
+    });
+    let stale: Vec<_> = stale.collect();
+    changes.extend(stale);
+    match edit.iter().last() {
+        Some(EditEvent::Update { .. }) => {
+            told.retain(|(path, _)| changes.iter().all(|(changed, _)| changed != path));
+            told.extend(changes.iter().cloned());
+        }
+        Some(EditEvent::Commit { .. } | EditEvent::Cancel { .. }) => told.clear(),
+        _ => {}
+    }
+    changes.into_iter().map(|(path, size)| Action::resize_split(path, size)).collect()
+}
+
 /// `column` as a window shows it: with the panels `floats` tells, or all of them where it tells none, and with the
 /// selected panel still selected when it shows.
 fn shown_column_of<P: Clone + PartialEq>(column: &Column<P>, floats: &dyn Fn(&P) -> bool) -> Column<P> {
@@ -5127,7 +5167,7 @@ fn removed_window<P: Clone + Eq + Hash>(
     {
         let place = Action::move_floating_with_edge(panel.clone(), held.rect, held.edge);
         let resized: Vec<Action<P>> = std::iter::once(place).chain(held.sized_in(current)).collect();
-        restores = size_changes(current, restored, &resized, shown_width);
+        restores = size_changes((current, held.told.as_deref()), restored, &resized, shown_width);
     }
     (EditEvent::cancel(held.id, CancelReason::Removed, restored), restores)
 }
@@ -5164,7 +5204,7 @@ fn window_edit<P: Clone + Eq + Hash>(
     };
     if begins {
         let id = crate::runtime::edit::next_gesture_id(ctx);
-        *moving = Some(Moving { id, window: window.id, rect: window.rect, edge: window.edge, start: Arc::clone(current), sized: None });
+        *moving = Some(Moving { id, window: window.id, rect: window.rect, edge: window.edge, start: Arc::clone(current), sized: None, told: None });
         events.push(EditEvent::begin(id, Mixed::Same(Arc::clone(current)), Arc::clone(&label), None));
     }
     let Some(held) = moving.as_mut().filter(|held| held.window == window.id) else {
@@ -5196,16 +5236,18 @@ fn window_edit<P: Clone + Eq + Hash>(
     events
 }
 
-/// The resizes among `resized` whose size differs between `from` and `to`, each at the size `to` holds, for a host that
-/// replays the area's actions. A column with no width of its own gets the one it shows at, `shown_width`, since no
-/// action takes a width back.
+/// The resizes among `resized` whose size in `to` differs from the one in `from`, or from the one in `told`, the workspace
+/// the actions of the running gesture last told: a binding that waits for the commit does not hold it. Each is at the
+/// size `to` holds, for a host that replays the area's actions. A column with no width of its own gets the one it shows
+/// at, `shown_width`, since no action takes a width back.
 fn size_changes<P: Clone + Eq + Hash>(
-    from: &Workspace<P>,
+    (from, told): (&Workspace<P>, Option<&Workspace<P>>),
     to: &Workspace<P>,
     resized: &[Action<P>],
     shown_width: &dyn Fn(&Column<P>) -> f32,
 ) -> Vec<Action<P>> {
-    let changed = resized.iter().filter(|action| !holds_sizes(to, from, std::slice::from_ref(*action)));
+    let changes = |action: &Action<P>| std::iter::once(from).chain(told).any(|held| !holds_sizes(to, held, std::slice::from_ref(action)));
+    let changed = resized.iter().filter(|action| changes(action));
     changed.filter_map(|action| size_in(to.layout(), action, shown_width)).collect()
 }
 
@@ -5325,6 +5367,15 @@ impl<P: Clone + Eq + Hash> Resizing<P> {
             sized_panel(&action[0]).is_some_and(moved) || !(holds_sizes(current, &self.reached, action) || at_start())
         };
         ctx.cumulative_pass_nr() > self.pass + 1 || self.resized.iter().any(changed)
+    }
+
+    /// The actions that take the drag's sizes back to those of `current` when a change of the host ends it. None when the
+    /// host took the drag's updates: what it holds since is its own change.
+    fn taken_back(&self, current: &Workspace<P>, shown_width: &dyn Fn(&Column<P>) -> f32) -> Vec<Action<P>> {
+        if self.written {
+            return Vec::new();
+        }
+        size_changes((current, Some(&self.reached)), current, &self.resized, shown_width)
     }
 
     /// Whether the drag, with this pass's `resizes`, resizes something in the window `id`.
