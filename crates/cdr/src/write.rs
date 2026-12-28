@@ -222,7 +222,6 @@ pub fn write(drawing: &Drawing, limits: Limits) -> Result<Vec<u8>, Error> {
         doc.tail(b"clpt", clipped.len())?;
     }
     doc.close()?;
-    // The reader takes the RIFF file within the input size too, once it is out of the package.
     let len = 12usize.saturating_add(doc.buf.len()).saturating_add(clipped.len()).saturating_add(pages.buf.len());
     fits_stream(&limits, len)?;
     let mut head = b"RIFF".to_vec();
@@ -235,14 +234,11 @@ pub fn write(drawing: &Drawing, limits: Limits) -> Result<Vec<u8>, Error> {
     Ok(file)
 }
 
-/// Checks that `n` bytes of the RIFF file fit what a read takes: it takes the file as input, as an
-/// inflated package member and within the inflated bytes of the whole file. The error names the
-/// smallest of those limits.
+/// Checks that `n` bytes of the RIFF file fit what a read takes: it takes the file as an inflated
+/// package member and within the inflated bytes of the whole file. The error names the smaller of
+/// those limits.
 fn fits_stream(limits: &Limits, n: usize) -> Result<(), Error> {
-    let (max, what) = [(limits.input, "input size"), (limits.member, "member size"), (limits.inflated, "inflated size")]
-        .into_iter()
-        .min_by_key(|(max, _)| *max)
-        .unwrap_or((0, "input size"));
+    let (max, what) = if limits.member <= limits.inflated { (limits.member, "member size") } else { (limits.inflated, "inflated size") };
     if n > max { Err(Error::Limit(what)) } else { Ok(()) }
 }
 

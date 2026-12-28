@@ -653,7 +653,7 @@ fn doc_of(records: &[Vec<u8>]) -> Vec<u8> {
 }
 
 #[test]
-fn records_share_bytes_within_the_member_limit() {
+fn records_share_bytes_within_their_own_limit() {
     let mcfg = synth::mcfg(V(1700), 300.0, 200.0);
     let synth::Node::Chunk(_, mcfg) = mcfg else { panic!() };
     let n = mcfg.len() as u32;
@@ -671,16 +671,37 @@ fn records_share_bytes_within_the_member_limit() {
         let d = read(&file, Limits::default()).unwrap();
         assert!(d.page_size.is_some() && d.warnings.is_empty(), "{:?}: {:?}", &second[8..], d.warnings);
     }
-    // Bytes read again take from the member limit: with a limit of the stream's 1,024 bytes, a
+    // Bytes read again take from a limit of their own: with a limit of the stream's 1,024 bytes, a
     // record of all of them reads twice, and a third read is left out with the limit warning.
     let mut stream = mcfg.clone();
     stream.resize(1024, 0);
-    let limits = Limits { member: 1024, ..Limits::default() };
+    let limits = Limits { shared_bytes: 1024, ..Limits::default() };
     for (reads, warnings) in [(2, vec![]), (3, vec![Warning::TooDeep])] {
         let records = vec![redirect(b"mcfg", 0, 1024, 0); reads];
         let d = read(&raw_package(&doc_of(&records), &stream, b"data1.dat"), limits).unwrap();
         assert!(d.page_size.is_some(), "{reads}");
         assert_eq!(d.warnings, warnings, "{reads}");
+    }
+    // The size that one member may have does not hold for them.
+    let records = vec![redirect(b"mcfg", 0, 1024, 0); 3];
+    let d = read(&raw_package(&doc_of(&records), &stream, b"data1.dat"), Limits { member: 1024, ..Limits::default() }).unwrap();
+    assert!(d.page_size.is_some() && d.warnings.is_empty(), "{:?}", d.warnings);
+}
+
+/// The input limit holds for the file. The RIFF stream inside a package is held to the member limit.
+#[test]
+fn a_package_smaller_than_its_drawing_needs_only_its_own_size_as_input() {
+    for version in [1500u16, 2100] {
+        let mut body = vec![chunk(b"vrsn", version.to_le_bytes().to_vec()), chunk(b"JUNK", vec![0; 1 << 20])];
+        body.extend(synth::sample_content(version));
+        let riff = synth::riff(version, &body);
+        let name = if version < 1600 { "content/riffData.cdr" } else { "content/root.dat" };
+        let file = synth::zip(&[synth::Member { name: name.into(), data: riff.clone(), deflate: true }], b"");
+        assert!(file.len() < riff.len() / 8);
+        let expected = read(&file, Limits::default()).unwrap();
+        assert_eq!(read(&file, Limits { input: file.len(), ..Limits::default() }), Ok(expected));
+        assert_eq!(read(&file, Limits { input: file.len() - 1, ..Limits::default() }), Err(Error::Limit("input size")));
+        assert_eq!(read(&file, Limits { member: riff.len() - 1, ..Limits::default() }), Err(Error::Limit("package member size")));
     }
 }
 

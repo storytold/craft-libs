@@ -2,6 +2,8 @@
 //! Linux, macOS and Windows. Both are `None` on other systems, the web among them, and when the
 //! system gives no reading.
 
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
+
 /// Physical memory, in bytes, that a program can take without the memory of other programs being
 /// compressed or swapped out. 0 is a reading: nothing is left.
 ///
@@ -67,8 +69,12 @@ pub fn held() -> Option<u64> {
 }
 
 /// Runs `read` with the one reader of this process. Each new `System` takes a reference to the host's
-/// Mach port and does not release it, so a program that samples its memory keeps one. A call that
-/// fails later leaves the figure of the call before it.
+/// Mach port and does not release it, so a program that samples its memory keeps one. `sysinfo`
+/// does not report a failed call, and the figures stay as they were: 0 when no call has succeeded,
+/// which the callers read as no figure. The memory call
+/// ([`host_statistics64`](https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/kern/host.c))
+/// fails only for a null port or a wrong count, and both stay the same for one reader, so it does
+/// not start to fail after a success.
 #[cfg(target_os = "macos")]
 fn with_system<T>(read: impl FnOnce(&mut sysinfo::System) -> T) -> T {
     use std::sync::{LazyLock, Mutex, PoisonError};
