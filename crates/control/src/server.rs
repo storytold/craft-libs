@@ -10,7 +10,7 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use craft_control_protocol::connections::{Connections, Refused, Seat, discard_received};
+use craft_control_protocol::connections::{Connections, Refused, Seat as ConnectionSeat, discard_received};
 use craft_control_protocol::{ReadFailure, TOKEN_WAIT, send};
 use serde_json::{Value, json};
 
@@ -165,7 +165,7 @@ impl Hub {
                 let id = shared.next.fetch_add(1, Ordering::Relaxed);
                 // The thread starts first and is then given the connection and its place, so when it
                 // can't start, the connection is still here to refuse and has closed no other one.
-                let (give, given) = channel::<(TcpStream, Seat)>();
+                let (give, given) = channel::<(TcpStream, ConnectionSeat)>();
                 let serving = (Arc::clone(&hub), requests.clone(), Arc::clone(&token), Arc::clone(&shared));
                 let started = start_connection(Box::new(move || {
                     let (hub, tx, token, shared) = serving;
@@ -713,12 +713,12 @@ impl Hub {
     /// Whether the client whose first request is `line` may go on: the request carries `token`, and
     /// the connection's `seat`, if it has one, became a signed-in place. A client that may not has
     /// been told why, except on a connection that was closed for a newer one.
-    fn let_in(&self, line: &str, token: &str, seat: Option<&mut Seat>, out: &mut TcpStream, reader: &mut BufReader<ClientInput>) -> bool {
+    fn let_in(&self, line: &str, token: &str, seat: Option<&mut ConnectionSeat>, out: &mut TcpStream, reader: &mut BufReader<ClientInput>) -> bool {
         if !token_of(line).is_some_and(|t| tokens_match(&t, token)) {
             refuse(out, reader, &unauthorized(self.protocol.docs()));
             return false;
         }
-        match seat.map_or(Ok(()), Seat::sign_in) {
+        match seat.map_or(Ok(()), ConnectionSeat::sign_in) {
             Ok(()) => reader.get_mut().admit().is_ok(),
             Err(Refused::Closed) => false,
             Err(_) => {
@@ -729,7 +729,7 @@ impl Hub {
     }
 
     /// [`Hub::serve`] for a connection that holds `seat` among the hub's connections.
-    fn serve_seated(&self, stream: TcpStream, token: &str, requests: Sender<ControlRequest>, patient: bool, mut seat: Option<&mut Seat>) {
+    fn serve_seated(&self, stream: TcpStream, token: &str, requests: Sender<ControlRequest>, patient: bool, mut seat: Option<&mut ConnectionSeat>) {
         let (waits, running, documents, tx) = (self.waits, &self.running, self.watch, requests);
         let connection = running.connections.fetch_add(1, Ordering::Relaxed) + 1;
         let Ok(read) = stream.try_clone() else { return };
@@ -1738,7 +1738,7 @@ mod tests {
     #[test]
     fn a_client_that_gets_no_signed_in_place_is_not_served() {
         let token = "0123456789abcdef0123456789abcdef";
-        let said = |connections: Connections, mut seat: Seat| {
+        let said = |connections: Connections, mut seat: ConnectionSeat| {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
             // Only stops a hung test.
