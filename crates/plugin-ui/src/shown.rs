@@ -43,8 +43,10 @@ fn push_shown(out: &mut String, c: char) -> usize {
     out.len() - start
 }
 
-/// Whether `c` draws nothing, or changes the direction or the line of the text around it. The zero-width joiner and
-/// non-joiner are not among them: Persian, Hindi and emoji are written with them.
+/// Whether `c` draws nothing, or changes the direction or the line of the text around it: Unicode's
+/// `Default_Ignorable_Code_Point` characters, the other format characters that draw nothing, the line and paragraph
+/// separators, the blank braille pattern and the null notehead. The zero-width joiner and non-joiner and the variation
+/// selectors U+FE00 to U+FE0F are not among them: Persian, Hindi and emoji are written with them. Spaces are not either.
 const fn is_hidden(c: char) -> bool {
     matches!(
         c,
@@ -59,11 +61,15 @@ const fn is_hidden(c: char) -> bool {
             | '\u{200F}'
             | '\u{2028}'..='\u{202E}'
             | '\u{2060}'..='\u{206F}'
+            | '\u{2800}'
             | '\u{3164}'
             | '\u{FEFF}'
             | '\u{FFA0}'
             | '\u{FFF0}'..='\u{FFFB}'
+            | '\u{13430}'..='\u{1343F}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D159}'
             | '\u{1D173}'..='\u{1D17A}'
-            | '\u{E0000}'..='\u{E007F}'
+            | '\u{E0000}'..='\u{E0FFF}'
     )
 }

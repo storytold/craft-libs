@@ -134,6 +134,36 @@ fn a_dropdown_reports_the_option_picked() {
     assert_eq!(rig.events(), [] as [Value; 0], "the option it has already is no change");
 }
 
+/// The option the keys reached in an open dropdown is for the target it was reached for. Tab or Enter after a change of
+/// the target, or in the pass that brings it, picks nothing, and the dropdown keeps the focus.
+#[trial]
+fn a_dropdown_drops_the_option_the_keys_reached_when_the_target_changes() {
+    for key in [Key::Tab, Key::Enter] {
+        for (changes, idle) in [(false, 1), (true, 0), (true, 1)] {
+            let options = json!(["Square", "Circle", "Star"]);
+            // Tab leaves the dropdown for the button.
+            let mut rig = Rig::new(json!([
+                { "type": "choice", "id": "shape", "label": "Shape", "options": options, "value": "Square" },
+                { "type": "button", "id": "go", "label": "Go" },
+            ]));
+            rig.click("Shape");
+            rig.fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+            assert_eq!(rig.events(), [] as [Value; 0], "an option the keys reached is not reported");
+            let focus = rig.fixture.focused_stop();
+            assert!(focus.is_some());
+            if changes {
+                rig.target.set(1);
+            }
+            rig.fixture.idle(idle);
+            assert_eq!(rig.fixture.focused_stop(), focus);
+            rig.fixture.key(key, Modifiers::NONE).settle();
+            let picked = if changes { vec![] } else { vec![change("shape", json!("Circle"))] };
+            assert_eq!(rig.events(), picked, "{key:?}, target changed: {changes}, passes between: {idle}");
+            assert_eq!(rig.value("shape"), json!(if changes { "Square" } else { "Circle" }));
+        }
+    }
+}
+
 /// A typed number is brought within the bounds. The field of an `int` whose bounds hold no whole number is disabled.
 #[trial]
 fn a_number_field_reports_a_value_it_takes() {

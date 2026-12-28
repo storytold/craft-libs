@@ -13,6 +13,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   cannot press it. The texts of the plug-in's manifest show their hidden characters.
 - The `craft` facade has it as `craft::plugin_ui` with the feature `plugin-ui`.
 
+### craft-ui: a `Select` can say what its pick is for
+
+- `Select::edit_target` takes a key for the object the pick is for, as `ComboBox::edit_target` does. When the key
+  changes, the open list closes and the entry the keys or the wheel previewed is not committed to the new object. The
+  field keeps its focus. Without a key nothing changes.
+- `Cx::drop_edit` does this for a component of an app's own: it cancels the running edit, blocks the rest of the wheel
+  gesture and reads the binding again.
+
 ### craft-ui-contract, craft-window: focus and window order of windows that run their own passes
 
 - On Windows a palette that is shown again no longer gives the focus back to the window that had it when another window

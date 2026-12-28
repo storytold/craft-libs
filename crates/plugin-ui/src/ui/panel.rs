@@ -60,7 +60,7 @@ impl<'a> PluginPanel<'a> {
     }
 
     /// What the plug-in's commands act on: the document, its selection, its active artboard. When it changes, a value held
-    /// in a slider and a text or number that is not committed are dropped.
+    /// in a slider and a text or number that is not committed are dropped, and an open dropdown closes without a pick.
     pub fn edit_target(mut self, target: impl egui::AsIdSalt) -> Self {
         self.target = IdSalt::new(target);
         self
@@ -252,7 +252,7 @@ impl Items<'_> {
         Field::new(label.clone()).id_salt((self.key, id)).show(ui, |ui, _| {
             // The place past the last names no entry: nothing is picked.
             let value = now.unwrap_or(entries.len());
-            let shown = Select::new(label.clone(), Bind::given(value), &entries).id_salt((self.key, id)).show(ui);
+            let shown = Select::new(label.clone(), Bind::given(value), &entries).edit_target(self.target).id_salt((self.key, id)).show(ui);
             picked = shown.events.committed().copied();
         });
         if let Some(option) = picked.filter(|at| Some(*at) != now).and_then(|at| options.get(at)) {
