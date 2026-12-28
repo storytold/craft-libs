@@ -485,7 +485,7 @@ fn settle(dir: &Path, stem: &str, mut opened: impl FnMut()) -> Result<Option<Ins
         let mut created = false;
         let lock = match found {
             Ok(lock) => lock,
-            Err(err) if err.kind() != ErrorKind::NotFound && lock_path.is_file() => return Err(err.into()),
+            Err(err) if err.kind() != ErrorKind::NotFound && lock_path.is_file() && !is_deleted(&lock_path) => return Err(err.into()),
             Err(_) if !has_payload(dir, stem)? => return Ok(None),
             Err(_) => match open_lock(&lock_path) {
                 Ok(lock) => {
@@ -572,7 +572,7 @@ fn open_record(json_path: &Path) -> Result<Option<(File, InstanceRecord)>, LinkE
         Ok(read) => read,
         Err(err) if matches!(err.kind(), ErrorKind::NotFound | ErrorKind::InvalidInput | ErrorKind::FileTooLarge) => return Ok(None),
         // A socket on Unix and a directory on Windows fail at the open, before the type check.
-        Err(_) if !json_path.is_file() => return Ok(None),
+        Err(_) if !json_path.is_file() || is_deleted(json_path) => return Ok(None),
         Err(err) => return Err(err.into()),
     };
     let record: InstanceRecord = match serde_json::from_slice(&bytes) {
@@ -588,14 +588,36 @@ fn open_record(json_path: &Path) -> Result<Option<(File, InstanceRecord)>, LinkE
 /// Delete the instance's files. The caller holds `lock`, and the file goes before the lock is released.
 fn reap_dead(dir: &Path, stem: &str, lock: &File) -> Result<(), LinkError> {
     clear_payload(dir, stem, None)?;
-    let lock_path = dir.join(format!("{stem}.lock"));
-    match std::fs::remove_file(&lock_path) {
-        Ok(()) => {}
-        Err(err) if err.kind() == ErrorKind::NotFound => {}
-        Err(err) => return Err(err.into()),
-    }
+    remove(&dir.join(format!("{stem}.lock")))?;
     lock.unlock()?;
     Ok(())
+}
+
+/// Deletes the file at `path`. One that is deleted already is no error.
+fn remove(path: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(err) if err.kind() == ErrorKind::NotFound || is_deleted(path) => Ok(()),
+        removed => removed,
+    }
+}
+
+/// Whether the file at `path` is deleted, asked after it could not be used. On Windows the name of a deleted file can
+/// stay until every handle to the file is closed. It is still listed then, but nothing can open or delete it, and it also
+/// refuses the question for its attributes. A file that only its access list closes answers that question here, since the
+/// user may list the directory. The last handle can be closed just before the question: then nothing is at the name.
+fn is_deleted(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS: a link or a directory is opened itself.
+        let asked = OpenOptions::new().access_mode(0).custom_flags(0x0020_0000 | 0x0200_0000).open(path);
+        asked.is_err_and(|err| matches!(err.kind(), ErrorKind::PermissionDenied | ErrorKind::NotFound))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        false
+    }
 }
 
 fn unix_path(record: &InstanceRecord) -> Option<PathBuf> {
@@ -621,13 +643,9 @@ fn clear_payload(dir: &Path, stem: &str, keep: Option<&Path>) -> Result<(), Link
     if keep.is_none_or(|path| path != conventional.as_path()) {
         remove_socket_inside(dir, &conventional);
     }
-    match std::fs::remove_file(&json_path) {
-        Ok(()) => {}
-        Err(err) if err.kind() == ErrorKind::NotFound => {}
-        Err(err) => return Err(err.into()),
-    }
+    remove(&json_path)?;
     for tmp in tmps(dir, stem)? {
-        std::fs::remove_file(tmp)?;
+        remove(&tmp)?;
     }
     Ok(())
 }
@@ -1057,6 +1075,58 @@ mod tests {
         assert_eq!(live.unwrap().map(|found| found.instance), Some(record.instance));
         drop(held);
         let _ = std::fs::remove_dir_all(&path);
+    }
+
+    // The name of a deleted file stays while another program has the file open, and nothing can open or delete it.
+    #[cfg(windows)]
+    #[test]
+    fn a_scan_goes_on_past_deleted_files_whose_names_are_still_there() {
+        let _no_fork = crate::SPAWN_GUARD.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (path, dir) = scratch("deleted-names");
+        let live = Discovery::publish(&dir, tcp_record(4365)).unwrap();
+        // A lock file, with and without a record beside it.
+        std::fs::write(dir.record_file("effectcraft", 4361), b"{}").unwrap();
+        // The record of an instance that holds its lock, and the record and the temp file of one that is gone.
+        let ending = Discovery::publish(&dir, tcp_record(4363)).unwrap();
+        std::fs::remove_file(dir.record_file("effectcraft", 4363)).unwrap();
+        let deleted = [
+            dir.lock_file("effectcraft", 4361),
+            dir.lock_file("effectcraft", 4362),
+            dir.record_file("effectcraft", 4363),
+            dir.record_file("effectcraft", 4364),
+            path.join(".effectcraft-4364.00ff.tmp"),
+        ];
+        let listed = deleted.each_ref().map(|name| {
+            let _held = open_deleted_file(name);
+            Discovery::scan(&dir).map(|found| found.iter().map(|record| record.pid).collect::<Vec<_>>())
+        });
+        assert_eq!(listed.to_vec(), vec![Ok(vec![4365]); 5]);
+        assert_eq!(Discovery::scan(&dir).unwrap(), [live.record().clone()]);
+        assert!(!dir.record_file("effectcraft", 4361).exists(), "a later scan removes the record");
+        drop((live, ending));
+        std::fs::remove_dir_all(&path).unwrap();
+    }
+
+    // A file that exists and can't be opened is still an error, so it is not taken for a deleted one.
+    #[cfg(windows)]
+    #[test]
+    fn a_scan_reports_a_lock_file_that_it_may_not_open() {
+        let _spawning = crate::SPAWN_GUARD.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (path, dir) = scratch("refused-lock");
+        let lock = dir.lock_file("effectcraft", 4366);
+        std::fs::write(&lock, b"").unwrap();
+        let user = craft_platform::owner_only::current_user_sid().unwrap();
+        let icacls = |change: [&str; 2]| {
+            let done = std::process::Command::new("icacls").arg(&lock).args(change).output().unwrap();
+            assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+        };
+        icacls(["/deny", &format!("*{user}:(WD)")]);
+        assert!(!is_deleted(&lock));
+        assert!(matches!(Discovery::scan(&dir), Err(LinkError::Io(_))));
+        icacls(["/remove:d", &format!("*{user}")]);
+        assert!(Discovery::scan(&dir).unwrap().is_empty());
+        assert!(!lock.exists());
+        std::fs::remove_dir_all(&path).unwrap();
     }
 
     #[test]
