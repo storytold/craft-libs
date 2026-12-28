@@ -45,7 +45,7 @@ use craft_ui::dialog::{
     DialogResult, FieldRefusal, FullWindowCanvas, FullWindowDialog, FullWindowSide, FullWindowStatus, FullWindowTitle, FullWindowView,
     FullWindowWorkspace, FullWindowZoomBar, WorkspaceCx, WorkspacePass, read_json, serde_fields, set_serde_field, whole_number,
 };
-use craft_ui::display::Text;
+use craft_ui::display::{Spinner, SpinnerSize, Text};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::primitives::Checker;
 use craft_ui::runtime::commands::{CommandSet as _, CommandState, Commands as _, FirePhase};
@@ -59,7 +59,7 @@ use egui::{Context, Id, Ui};
 
 pub use commands::RawDevelopCommands;
 pub use controls::{RawDevelopPanel, RawDevelopPanelOutput};
-pub use filmstrip::{RawFilmItem, RawFilmstrip, RawFilmstripOutput};
+pub use filmstrip::{RawFilmItem, RawFilmState, RawFilmstrip, RawFilmstripOutput};
 pub use grid::{RatingCompare, RawBrowse, RawFilmMeta, RawFilter, RawLabel, RawSortBy, StripOrientation};
 pub use save_images::SaveImagesWords;
 pub use scopes::{RawFloatingScope, RawScopeStrip, RawScopeStripOutput};
@@ -809,7 +809,16 @@ impl RawDevelopWorkspace {
     }
 
     /// Gives the other raws the settings a history step holds, reporting each that changed.
-    fn restore_items(&mut self, items: Arc<Vec<Option<RawDevelopSettings>>>) -> Vec<RawDevelopEvent> {
+    fn restore_items(&mut self, mut items: Arc<Vec<Option<RawDevelopSettings>>>) -> Vec<RawDevelopEvent> {
+        // A step from before a raw had loaded holds no settings for it: it has the ones it came with (`set_item`).
+        for (index, item) in self.filmstrip.iter().enumerate() {
+            if item.settings.is_some()
+                && matches!(items.get(index), Some(None))
+                && let Some(slot) = Arc::make_mut(&mut items).get_mut(index)
+            {
+                slot.clone_from(&item.settings);
+            }
+        }
         let changed: Vec<usize> =
             (0..items.len().max(self.items.len())).filter(|index| *index != self.current && items.get(*index) != self.items.get(*index)).collect();
         self.items = items;
@@ -846,6 +855,32 @@ impl RawDevelopWorkspace {
             .selected_count
             .fill(&[("k", format.integer(selected as u64).as_str()), ("count", format.integer(self.filmstrip.len() as u64).as_str())]);
         announce(ctx, text, Politeness::Polite);
+    }
+
+    /// Puts `item` in place of filmstrip tile `index`: the app's news about a raw that was [`RawFilmState::Loading`]. The
+    /// stars, label and marks given to the tile meanwhile stay, and so do its settings once an edit reached them;
+    /// otherwise it takes the settings and demosaic of `item`. The raw shown takes its own with
+    /// [`show_item`](Self::show_item). `save_input` is what the file names of Save Images read from it.
+    pub fn set_item(&mut self, index: usize, item: RawFilmItem, save_input: NameInput) {
+        let (Some(tile), Some(held)) = (self.filmstrip.get_mut(index), self.items.get(index)) else { return };
+        if let Some(input) = self.save_inputs.get_mut(index) {
+            *input = save_input;
+        }
+        let edited = *held != tile.settings;
+        if !edited && index != self.current && *held != item.settings {
+            let settings = item.settings.clone();
+            if let Some(slot) = Arc::make_mut(&mut self.items).get_mut(index) {
+                *slot = settings;
+            }
+        }
+        *tile = RawFilmItem {
+            rating: tile.rating,
+            label: tile.label,
+            rejected: tile.rejected,
+            delete: tile.delete,
+            demosaic: if edited { tile.demosaic.or(item.demosaic) } else { item.demosaic },
+            ..item
+        };
     }
 
     /// Sets the picture of filmstrip tile `index` and whether the raw is edited.
@@ -1184,6 +1219,8 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
         let save_words = env.words::<SaveImagesWords>();
         let ctx = ui.ctx().clone();
         let alt = craft_ui::runtime::pointer::mods(&ctx).alt;
+        // The raws of a filmstrip differ in size: the picture is the one the source has now.
+        self.size = source.after().size();
         self.open_scope(&ctx, source);
         self.read_slots(&ctx);
         let settings_states: Vec<(RawDevelopCommands, bool)> = SETTINGS_FIELDS
@@ -1513,6 +1550,11 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                                 Some(checker) => canvas.checkerboard(checker),
                                 None => canvas,
                             };
+                            if !grid_on && items.get(current.get()).is_some_and(|item| item.state == RawFilmState::Loading) {
+                                let room = ui.available_rect_before_wrap();
+                                Spinner::new().extent(SpinnerSize::Control).label(words.loading.clone()).show_at(ui, room);
+                                return;
+                            }
                             if grid_on {
                                 let out = grid::grid_view(ui, &items, &order, current.get(), &mut selected.borrow_mut(), &mut browse.borrow_mut());
                                 if let Some(index) = out.picked {

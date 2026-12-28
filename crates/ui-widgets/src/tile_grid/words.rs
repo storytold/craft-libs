@@ -14,6 +14,7 @@ craft_ui::words! {
         offline_with: template "tileGrid.tileOfflineWith" = "{offline}: {message}";
         unreadable: "tileGrid.tileUnreadable" = "Unreadable";
         failed: "tileGrid.tileFailed" = "Preview failed";
+        loading: "tileGrid.tileLoading" = "Loading";
         /// The name of a tile's check box: `{name}` is the tile's name.
         select: template "tileGrid.tileSelect" = "Select {name}";
         /// The name of a tile's star rating: `{name}` is the tile's name.

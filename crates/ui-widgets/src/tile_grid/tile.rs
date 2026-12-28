@@ -16,7 +16,7 @@ use crate::contract::{
     Props as _, Role, Styled as _, WordSetCx as _,
 };
 use crate::display::lamp::lamp_face;
-use crate::display::{Badge, EmptyFace, Picture, empty_edge};
+use crate::display::{Badge, EmptyFace, Picture, empty_edge, spinner};
 use crate::list::{RowThumb, ThumbAspect, ThumbPaint, ToggleState};
 use crate::primitives::{ContentPainterCx, DataWidth, HAlign, IconSpec, PaintShape, RectSide, StrokePlace, StrokeWidth, TextRun, Wrap};
 use crate::runtime::commands::CommandRef;
@@ -1638,6 +1638,7 @@ impl Component for Tile<'_> {
             }
             self.paint_range_and_scrub(&draw, cx, picture);
         }
+        self.paint_loading(ui, cx, picture, face_ink);
         self.paint_band(ui, cx, &placed);
         self.paint_bar(ui, cx, &placed);
         self.paint_pills(ui, cx, &placed);
@@ -1868,6 +1869,7 @@ impl Tile<'_> {
             TileStatus::Offline(None) => details.push(words.offline.as_str().to_owned()),
             TileStatus::Unreadable => details.push(words.unreadable.as_str().to_owned()),
             TileStatus::Failed => details.push(words.failed.as_str().to_owned()),
+            TileStatus::Loading => details.push(words.loading.as_str().to_owned()),
             _ => {}
         }
         if let Some(n) = self.stack {
@@ -1890,6 +1892,15 @@ impl Tile<'_> {
         if let Some(fraction) = self.scrub {
             let x = flow.span(fraction.clamp(0.0, 1.0) * picture.width(), 0.0).min.x;
             draw.stroke(&PaintShape::Path(vec![Pos2::new(x, picture.top()), Pos2::new(x, picture.bottom())]), StrokeWidth::Thin, cx.style.scrub);
+        }
+    }
+
+    /// The busy mark of a file that is still being read, over the picture area.
+    fn paint_loading(&self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, picture: Rect, ink: StyleColor) {
+        if matches!(self.status, TileStatus::Loading) {
+            let sizes = &cx.style.sizes;
+            let side = sizes.face_large.min(picture.width().min(picture.height()).max(0.0));
+            spinner::draw(ui, cx, Rect::from_center_size(picture.center(), Vec2::splat(side)), sizes.tight, ink);
         }
     }
 
