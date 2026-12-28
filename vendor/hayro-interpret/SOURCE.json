@@ -176,7 +176,7 @@
       "path": "src/cache.rs",
       "source_sha256": "76b5dc066330666a50a32124856306b72c98e646346263bd8a269bc99e5a0d42",
       "source_git_blob": "e253a7b8c7dbfbfa2f7dc1f6c582559962060b94",
-      "sha256": "36421eaf639e7421a913d7c37a8bcef48e2fd4597b0b57670f7cc68862506f0d"
+      "sha256": "76166a59f2fd24ac52928a80e9382d9652a115ae7fed3d4acdbc74d7db3c9648"
     },
     {
       "path": "src/color.rs",
@@ -386,7 +386,7 @@
       "path": "src/jpx_opacity_tests.rs",
       "source_sha256": null,
       "source_git_blob": null,
-      "sha256": "c170ec34ef83acd316c0b9c4798e7040a83b8d58bcaa475ea8e55390610feb01"
+      "sha256": "a98b29c67ffdbec8a85f04cb29aa46f0f047186f5a0c2626cfe8ad73d3d1393c"
     },
     {
       "path": "src/lib.rs",
@@ -458,7 +458,7 @@
       "path": "src/x_object.rs",
       "source_sha256": "e1c51e96a335c32c122011b2d05c5020c36a33c2c73342ba173c28a3e2fe0219",
       "source_git_blob": "21b134ce8cd9604399cd0776febf923d69c02673",
-      "sha256": "3c272cb2348742cb1328971b12b0c420800883ef441dd71ca8dbdb286b736bf3"
+      "sha256": "aa3e35d19fae69bbb04c660182b5102d42eecd5c2a5ba035af07834c0fd4118b"
     }
   ],
   "compatibility_reference": {

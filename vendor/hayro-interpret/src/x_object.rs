@@ -1,4 +1,4 @@
-use crate::cache::{Cache, DecodedImageCache, DecodedImageKey};
+use crate::cache::{Cache, DecodedImageCache, DecodedImageKey, Jbig2Key};
 use crate::cmyk_group::{CmykGroup, blends_in_device_cmyk, names_a_blending_space};
 use crate::color::{
     CmykSimulation, ColorComponents, ColorSpace, DefaultColorSpaces, DeviceFamily, InkSpace,
@@ -620,11 +620,12 @@ pub(crate) struct ImageXObject<'a> {
 
 impl<'a> ImageXObject<'a> {
     /// PdfCraft patch (35): the image drawn on `plate`. Not cached (the cache holds colour
-    /// decodes), and without a transfer function (see `get_paint`).
+    /// decodes; see `decode_key`), and without a transfer function (see `get_paint`). Craft patch
+    /// (JBIG2 samples): it has the cache for its JBIG2 samples and its averaged-down mask, which no
+    /// plate changes.
     fn for_plate(&self, plate: &Plate) -> Self {
         Self {
             plate: Some(plate.clone()),
-            decoded_cache: None,
             transfer_function: None,
             ..self.clone()
         }
@@ -800,7 +801,8 @@ impl<'a> ImageXObject<'a> {
         mask_output: bool,
         target_dimension: Option<(u32, u32)>,
     ) -> Option<DecodedImageKey> {
-        if self.transfer_function.is_some() {
+        // Craft patch (JBIG2 samples): nor is a decode on a plate cached.
+        if self.transfer_function.is_some() || self.plate.is_some() {
             return None;
         }
         let dict = self.stream.dict();
@@ -827,6 +829,20 @@ impl<'a> ImageXObject<'a> {
             preview: cache.preview,
             shrunk_to: None,
         })
+    }
+
+    /// Craft patch (JBIG2 samples): the key of the samples this image's JBIG2 stream decodes to.
+    fn jbig2_key(&self, params: &ImageDecodeParams) -> Jbig2Key {
+        let dict = self.stream.dict();
+        let bytes = dict.data();
+        Jbig2Key {
+            dict_at: bytes.as_ptr() as usize,
+            dict_len: bytes.len(),
+            dict_hash: self.stream.cache_key(),
+            obj: dict.obj_id().map(|id| (id.obj_number, id.gen_number)),
+            is_indexed: params.is_indexed,
+            num_components: params.num_components,
+        }
     }
 
     /// PdfCraft patch (82): this soft mask (or `/Mask` image) for an image of `parent` samples
@@ -1130,7 +1146,19 @@ fn decode_context<'a>(
     // PdfCraft patch (73): what refused an image decoded before this one says nothing about it,
     // whether or not its filters reach JBIG2.
     hayro_syntax::clear_jbig2_limited();
-    let (decoded, cut) = obj.stream.decoded_image_and_cut(&decode_params);
+    // Craft patch (JBIG2 samples): a JBIG2 stream that decoded is not decoded again, whether for the
+    // image, a mask, a plate or the inks (see `DecodedImageCache::jbig2_samples`).
+    let keep = obj.decoded_cache.as_ref().filter(|_| uses_jbig2(&obj.stream)).map(|cache| (cache, obj.jbig2_key(&decode_params)));
+    let (decoded, cut) = match keep.as_ref().and_then(|(cache, key)| cache.jbig2_samples(key)) {
+        Some((kept, cut)) => (Ok(kept), cut),
+        None => {
+            let (decoded, cut) = obj.stream.decoded_image_and_cut(&decode_params);
+            if let (Some((cache, key)), Ok(decoded)) = (keep, &decoded) {
+                cache.keep_jbig2_samples(key, decoded, cut);
+            }
+            (decoded, cut)
+        }
+    };
     let decoded = decoded
         .map_err(|_| {
             // PdfCraft patch (73): left out for the page's allowance, it is content the page's

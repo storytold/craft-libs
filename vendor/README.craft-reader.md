@@ -123,6 +123,15 @@ opacity instead of the composited page. Changes that are not in #7292:
 - An image whose JBIG2 mask a limit refuses has no inks, as it is not drawn. `with_inks` gave it
   opaque inks, for every image format. Test:
   `jpx_opacity_tests::a_mask_that_a_limit_refuses_takes_the_image_and_its_inks`.
+- The samples of a JBIG2 stream that decoded are kept, one bit each and at most 66 MiB for a
+  document (`DecodedImageCache::jbig2_samples` in `cache.rs`), so neither the inks, a plate nor
+  another draw of the image spends the page's JBIG2 allowance on it again. An image that was still
+  drawn from the decoded-image cache lost its inks once other images had spent the allowance, and
+  one drawn again on a plate was left out. Samples dropped for that limit are decoded again, from
+  the page's allowance. Tests:
+  `jpx_opacity_tests::an_image_drawn_past_the_jbig2_allowance_keeps_its_inks`,
+  `jpx_opacity_tests::an_image_drawn_past_the_jbig2_allowance_stays_on_its_plate` and
+  `cache::jbig2_samples_tests`.
 
 #7665 was open in PdfCraft when it was ported. Its comments keep the label `PdfCraft patch (107)`.
 Its tests are adapted in `crates/pdf/tests/interpretation/vertical_forms.rs`, with the fonts-build

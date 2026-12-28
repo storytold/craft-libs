@@ -3,6 +3,7 @@
 //! is the image's soft mask, and the colours are divided by it again. It used to be dropped, so a
 //! transparent pixel painted its premultiplied colour, black, over the page.
 
+use crate::color::{Ink, Plate};
 use crate::font::Glyph;
 use crate::{
     BlendMode, ClipPath, Context, Device, GlyphDrawMode, Image, ImageData, InterpreterCache, InterpreterSettings, Paint, PathDrawMode, SoftMask,
@@ -57,19 +58,24 @@ fn pdf(components: u16, keys: &str, external_opacity: Option<u8>, side: u32) -> 
 
 /// The same page with `mask` as object 6, for `keys` to name.
 fn pdf_with_mask(components: u16, keys: &str, mask: Option<Vec<u8>>, side: u32) -> Pdf {
-    let content = "q 20 0 0 20 10 10 cm /Im1 Do Q";
     let codestream = midpoint_codestream(components, side);
+    let mut image =
+        format!("<< /Type /XObject /Subtype /Image /Width {side} /Height {side} {keys} /Filter /JPXDecode /Length {} >>\nstream\n", codestream.len())
+            .into_bytes();
+    image.extend_from_slice(&codestream);
+    image.extend_from_slice(b"\nendstream");
+    pdf_with_image(image, mask)
+}
+
+/// A page that draws object 5, `image`, with `mask` as object 6.
+fn pdf_with_image(image: Vec<u8>, mask: Option<Vec<u8>>) -> Pdf {
+    let content = "q 20 0 0 20 10 10 cm /Im1 Do Q";
     let mut bodies: Vec<Vec<u8>> = vec![
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
         b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>".to_vec(),
         b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] /Contents 4 0 R /Resources << /XObject << /Im1 5 0 R >> >> >>".to_vec(),
         format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes(),
     ];
-    let mut image =
-        format!("<< /Type /XObject /Subtype /Image /Width {side} /Height {side} {keys} /Filter /JPXDecode /Length {} >>\nstream\n", codestream.len())
-            .into_bytes();
-    image.extend_from_slice(&codestream);
-    image.extend_from_slice(b"\nendstream");
     bodies.push(image);
     bodies.extend(mask);
 
@@ -164,10 +170,72 @@ impl<'a> Device<'a> for Inks {
     fn pop_transparency_group(&mut self) {}
 }
 
+/// Draws an image, spends what the page may still decode of JBIG2, as other images would, then
+/// draws it again and takes its inks.
+#[derive(Default)]
+struct PastTheAllowance {
+    target: Option<(u32, u32)>,
+    /// Whether the allowance is spent before the first draw too.
+    spent_before: bool,
+    first: Option<(u8, Option<u8>)>,
+    again: Option<(u8, Option<u8>)>,
+    inks: Option<(u8, Option<u8>)>,
+}
+
+impl<'a> Device<'a> for PastTheAllowance {
+    fn set_soft_mask(&mut self, _: Option<SoftMask<'a>>) {}
+
+    fn set_blend_mode(&mut self, _: BlendMode) {}
+
+    fn draw_path(&mut self, _: &BezPath, _: Affine, _: &Paint<'a>, _: &PathDrawMode) {}
+
+    fn push_clip_path(&mut self, _: &ClipPath) {}
+
+    fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'a>>, _: BlendMode) {}
+
+    fn draw_glyph(&mut self, _: &Glyph<'a>, _: Affine, _: Affine, _: &Paint<'a>, _: &GlyphDrawMode) {}
+
+    fn draw_image(&mut self, image: Image<'a, '_>, _: Affine) {
+        let Image::Raster(raster) = image else { return };
+        let target = self.target;
+        let pixel = || {
+            let mut pixel = None;
+            raster.with_rgba(
+                |image, alpha| {
+                    let color = match &image {
+                        ImageData::Rgb(rgb) => rgb.data[0],
+                        ImageData::Luma(luma) => luma.data[0],
+                    };
+                    pixel = Some((color, alpha.map(|a| a.data[0])));
+                },
+                target,
+            );
+            pixel
+        };
+        if self.spent_before {
+            hayro_syntax::set_page_jbig2_work(0);
+        }
+        self.first = pixel();
+        hayro_syntax::set_page_jbig2_work(0);
+        self.again = pixel();
+        raster.with_inks(None, |inks| {
+            self.inks = Some((inks.samples[inks.space.len() - 1], inks.alpha.map(|a| a.data[0])));
+        });
+    }
+
+    fn pop_clip_path(&mut self) {}
+
+    fn pop_transparency_group(&mut self) {}
+}
+
 /// Draws the page's image into `device`.
 fn draw<'a>(pdf: &'a Pdf, device: &mut impl Device<'a>) {
+    draw_with(pdf, InterpreterSettings::default(), device);
+}
+
+fn draw_with<'a>(pdf: &'a Pdf, settings: InterpreterSettings, device: &mut impl Device<'a>) {
     let cache = InterpreterCache::new();
-    let mut ctx = Context::new(Affine::IDENTITY, Rect::new(0.0, 0.0, 40.0, 40.0), &cache, pdf.xref(), InterpreterSettings::default());
+    let mut ctx = Context::new(Affine::IDENTITY, Rect::new(0.0, 0.0, 40.0, 40.0), &cache, pdf.xref(), settings);
     interpret_page(&pdf.pages()[0], &mut ctx, device);
 }
 
@@ -301,6 +369,73 @@ fn a_mask_that_a_limit_refuses_takes_the_image_and_its_inks() {
         let keys = format!("/ColorSpace /DeviceGray /SMaskInData 1 /{name} 6 0 R");
         let embedded = Some((128, Some(128)));
         assert_eq!(both(2, &keys, "JBIG2Decode"), (embedded, embedded), "{keys}");
+    }
+}
+
+/// An 8 x 4 image object with `keys` whose JBIG2 page is all black or all white.
+fn jbig2_image(keys: &str, black: bool) -> Vec<u8> {
+    // The page information segment (ITU-T T.88 section 7.4.8), whose flags hold the default pixel.
+    let mut page = vec![0, 0, 0, 0, 48, 0, 1, 0, 0, 0, 19, 0, 0, 0, 8, 0, 0, 0, 4];
+    page.extend_from_slice(&[0; 8]);
+    page.extend_from_slice(&[u8::from(black) << 2, 0, 0]);
+    let mut image = format!(
+        "<< /Type /XObject /Subtype /Image /Width 8 /Height 4 {keys} /BitsPerComponent 1 /Filter /JBIG2Decode /Length {} >>\nstream\n",
+        page.len()
+    )
+    .into_bytes();
+    image.extend_from_slice(&page);
+    image.extend_from_slice(b"\nendstream");
+    image
+}
+
+/// An image that is drawn again from what was decoded has its inks too, once the page has nothing
+/// left for JBIG2, and one that was never decoded has neither.
+#[test]
+fn an_image_drawn_past_the_jbig2_allowance_keeps_its_inks() {
+    let mut pages = Vec::new();
+    for name in ["SMask", "Mask"] {
+        for (black, opacity) in [(true, 0), (false, 255)] {
+            let mask = jbig2_image("/ColorSpace /DeviceGray", black);
+            let keys = format!("/ColorSpace /DeviceGray /{name} 6 0 R");
+            let page = pdf_with_mask(1, &keys, Some(mask), 2);
+            pages.push((format!("{keys}, black: {black}"), page, (128, Some(opacity))));
+        }
+    }
+    for (space, dark, light) in [("/DeviceGray", 0, 255), ("[/Indexed /DeviceGray 1 <1464>]", 20, 100)] {
+        for (black, color) in [(true, dark), (false, light)] {
+            let image = jbig2_image(&format!("/ColorSpace {space}"), black);
+            pages.push((format!("{space}, black: {black}"), pdf_with_image(image, None), (color, None)));
+        }
+    }
+    for (name, page, expected) in &pages {
+        // Drawn at one pixel, the larger mask is averaged down, and the image is a smaller one.
+        for target in [None, Some((1, 1))] {
+            for spent_before in [false, true] {
+                let mut device = PastTheAllowance { target, spent_before, ..PastTheAllowance::default() };
+                draw(page, &mut device);
+                let expected = (!spent_before).then_some(*expected);
+                assert_eq!((device.first, device.again, device.inks), (expected, expected, expected), "{name} at {target:?}");
+            }
+        }
+    }
+}
+
+/// On a plate, where the decoded image is not kept, one drawn again past the allowance is still
+/// drawn, as it is on the composite page.
+#[test]
+fn an_image_drawn_past_the_jbig2_allowance_stays_on_its_plate() {
+    let mask = jbig2_image("/ColorSpace /DeviceGray", true);
+    let masked = pdf_with_mask(1, "/ColorSpace /DeviceGray /SMask 6 0 R", Some(mask), 2);
+    let image = pdf_with_image(jbig2_image("/ColorSpace /DeviceGray", true), None);
+    for (page, opacity) in [(&masked, Some(0)), (&image, None)] {
+        for target in [None, Some((1, 1))] {
+            let plate = Plate { ink: Ink::Black, overprint: false, simulation: None, spots_as_process: false };
+            let settings = InterpreterSettings { plate: Some(plate), ..InterpreterSettings::default() };
+            let mut device = PastTheAllowance { target, ..PastTheAllowance::default() };
+            draw_with(page, settings, &mut device);
+            assert_eq!(device.first.map(|(_, opacity)| opacity), Some(opacity), "at {target:?}");
+            assert_eq!(device.again, device.first, "at {target:?}");
+        }
     }
 }
 
