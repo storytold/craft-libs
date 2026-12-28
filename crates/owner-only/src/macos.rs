@@ -53,6 +53,7 @@ pub fn open_new_file_without_list(path: &Path) -> io::Result<File> {
 /// Give back `file` when it has no access control list. Otherwise replace it with a new empty file with mode `0600` and
 /// without a list, and give that one back, open for writing. `file` must be the new, empty file that `path` names, seen
 /// from the open folder `dir`; a file that another program put there or wrote to is not replaced, and the call fails.
+/// That is checked right before the rename or the removal. What another program writes between the two is lost.
 ///
 /// The new file never has a list, so nobody can have it open from before the list was gone. It is created in a private
 /// folder beside `path` and renamed over `file`. When that fails, `file` is removed where the folder allows it.
