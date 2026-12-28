@@ -209,8 +209,10 @@ fn a_cell_merged_across_rows_keeps_its_edges_in_each() {
         let b = c.borders.unwrap_or_default();
         assert!(blue(b.left) && blue(b.right) && c.shading == Some(Rgb(255, 255, 0)), "{c:?}");
     }
-    let last = first[2].borders.unwrap();
-    assert!(blue(last.bottom) && !blue(last.top), "{last:?}");
+    // No line runs through it: only the first row has a top edge, and of the rows covered only the
+    // last a bottom one. (The first row's part states the whole cell's bottom, as ODF does.)
+    let edges: Vec<_> = first[..3].iter().map(|c| c.borders.unwrap_or_default()).map(|b| (blue(b.top), blue(b.bottom))).collect();
+    assert_eq!(edges, [(true, true), (false, false), (false, true)]);
     assert_eq!(first[3].shading, None);
 }
 

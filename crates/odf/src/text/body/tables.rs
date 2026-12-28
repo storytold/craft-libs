@@ -61,7 +61,8 @@ pub(in crate::text) fn share_edges(rows: &mut [Vec<Cell>]) {
                 })
             });
             let (Some(j), Some(a)) = (below, rows.get(r).and_then(|row| row.get(k)).map(|c| c.borders)) else { continue };
-            let Some(b) = rows.get(r + 1).and_then(|row| row.get(j)).map(|c| c.borders) else { continue };
+            // (A covered one is the same cell going on: no line runs between its rows.)
+            let Some(b) = rows.get(r + 1).and_then(|row| row.get(j)).filter(|c| !c.covered).map(|c| c.borders) else { continue };
             if a.is_none() && b.is_none() {
                 continue;
             }
