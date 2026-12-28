@@ -442,7 +442,7 @@ fn a_file_that_is_private_on_unix_alone_is_checked() {
 fn a_private_file_that_keeps_an_access_control_list_on_macos_is_checked() {
     let found = |src: &str| analyze_tests(src, Path::new("crates/x/src/lib.rs"), false, &|_| true);
     let lines = |src: &str| -> Vec<_> { found(src).into_iter().map(|f| (f.rule, f.line)).collect() };
-    let expected = [9, 16, 24, 32, 38, 44, 54, 62, 70, 88, 93, 98].map(|line| (PRIVATE_MODE, line));
+    let expected = [9, 16, 24, 32, 38, 44, 54, 62, 70, 88, 93, 98, 114, 121, 137].map(|line| (PRIVATE_MODE, line));
     let reject = fixture("reject", "private-mode-macos.rs");
     assert_eq!(lines(&reject), expected);
     assert!(found(&reject).iter().all(|f| f.message.contains("macOS") && !f.message.contains("Windows")));

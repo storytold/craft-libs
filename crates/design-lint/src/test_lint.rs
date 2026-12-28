@@ -109,12 +109,12 @@
 //!   choice, or integer literals in any radix with `&`, `|`, `^` and `!`. An import or a constant outside test code counts
 //!   in the whole file. A mode set with `set_permissions(..)` is not read, and neither is a function of another file or
 //!   one named by a path that starts with `crate`. The rule reads the files that `thread/spawn` reads.
-//!   On macOS the same calls are findings when macOS compiles them and the function's code for macOS makes nothing
-//!   without the access control list of its folder: there `create_private_dir*_where_kept`, `open_new_file_without_list`,
-//!   `replace_if_listed`, `restrict_to_owner_where_kept` and `remove_access_list*` count. A comparison of
-//!   `meta.mode() & 0o077`, written with the call of `mode` in it, is a finding on macOS too, unless its function, one
-//!   that this function calls or every one of the file that calls it reads or removes the list with `has_access_list`,
-//!   `remove_access_list*` or `restrict_to_owner_where_kept`. A place that is open to others on both systems gets one
+//!   On macOS, `open_new_file_without_list` and `replace_if_listed` cover new files.
+//!   `create_private_dir*_where_kept` covers new folders. `remove_access_list*` and
+//!   `restrict_to_owner_where_kept` cover new folders and existing files or folders. `has_access_list` also covers
+//!   existing files and folders. Helpers count in the function or a function it calls in the same file.
+//!   A comparison such as `meta.mode() & 0o077 == 0` also needs an existing-file helper on macOS. All callers in the
+//!   file can supply it for a function or inherent method with no `pub`. A place flagged on both systems gets one
 //!   finding;
 //! - `root/unchecked`: each place outside test code and test support that runs a command as root. A marker there says
 //!   why no file the command takes can change after its checksum was checked. In `craft-update`, `with_checked_copies`
@@ -318,10 +318,10 @@ const USAGE: &str = "usage:
   craft-design-lint test-lint [--root <dir>] [--baseline <path> | --write-baseline <path> | --all]
       tests under <root>/crates that pass on one system or by luck of timing, or check nothing, atomic writes that
       report a file in place as a failed save, threads whose start panics when the system can start no more, files made
-      for their user alone by their mode and not on Windows or macOS, credentials sent without asking whether the log
-      records them, random values made from the time or the process id, servers that do not count the connections that
-      have not signed in apart, font store files used by path in a folder that is held open, and commands that run as
-      root and do not say in a marker why they are safe.
+      for their user alone by mode but exposed on Windows or macOS, checks of existing files that go by mode alone
+      on macOS, credentials sent without asking whether the log records them, random values made from the time or
+      the process id, servers that do not count connections that have not signed in apart, font store files used by
+      path in a folder that is held open, and commands that run as root and do not say in a marker why they are safe.
       Fails when a file has more findings of a rule than its entry in the baseline (default
       <root>/design/test-lint.toml; none when that file is missing). --write-baseline records the current counts;
       --all lists every site and does not fail.";

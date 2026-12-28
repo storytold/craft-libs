@@ -108,3 +108,32 @@ fn removes_it(path: &Path) -> io::Result<bool> {
 fn leaves_it(path: &Path) -> io::Result<bool> {
     Ok(one_caller_leaves_the_list(&fs::metadata(path)?))
 }
+
+#[cfg(target_os = "macos")]
+fn opens_then_removes_the_list(path: &Path) -> io::Result<File> {
+    let file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
+    owner_only::remove_access_list(path)?;
+    Ok(file)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn checks_only_the_mode(meta: &Metadata) -> bool {
+    MetadataExt::mode(meta) & 0o077 == 0
+}
+
+#[cfg(target_os = "macos")]
+fn removes_the_list_before_checking(path: &Path) -> io::Result<bool> {
+    owner_only::remove_access_list(path)?;
+    Ok(checks_only_the_mode(&fs::metadata(path)?))
+}
+
+#[cfg(unix)]
+fn keeps_the_file_builder(dir: &Path) -> io::Result<()> {
+    let mut builder = OpenOptions::new();
+    #[cfg(target_os = "linux")]
+    let mut builder = DirBuilder::new();
+    #[cfg(target_os = "macos")]
+    owner_only::create_private_dir_where_kept(dir)?;
+    builder.mode(0o700);
+    Ok(())
+}

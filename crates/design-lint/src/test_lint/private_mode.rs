@@ -33,18 +33,19 @@ const WINDOWS_GUARDS: [(&str, Guards); 10] = [
     ("restrict_to_owner_where_kept", Guards::MADE),
 ];
 
-/// The functions of [`MODULES`] that make something without an access control list on macOS, remove the list or read it.
+/// The functions of [`MODULES`] that avoid, remove or read a macOS access control list.
+/// Handles that other users opened before removal stay open.
 const MACOS_GUARDS: [(&str, Guards); 11] = [
     ("create_private_dir_where_kept", Guards::FOLDER),
     ("create_private_dir_all_where_kept", Guards::FOLDER),
     ("open_new_file_without_list", Guards::FILE),
     ("replace_if_listed", Guards::FILE),
-    ("restrict_to_owner_where_kept", Guards::ALL),
-    ("remove_access_list", Guards::ALL),
-    ("remove_access_list_that_allows", Guards::ALL),
-    ("remove_access_list_of", Guards::ALL),
-    ("remove_access_list_opened_at", Guards::ALL),
-    ("remove_access_list_if_private", Guards::ALL),
+    ("restrict_to_owner_where_kept", Guards::FOLDER_OR_EXISTING),
+    ("remove_access_list", Guards::FOLDER_OR_EXISTING),
+    ("remove_access_list_that_allows", Guards::FOLDER_OR_EXISTING),
+    ("remove_access_list_of", Guards::FOLDER_OR_EXISTING),
+    ("remove_access_list_opened_at", Guards::FOLDER_OR_EXISTING),
+    ("remove_access_list_if_private", Guards::FOLDER_OR_EXISTING),
     ("has_access_list", Guards::EXISTING),
 ];
 
@@ -124,9 +125,9 @@ impl System {
             Meta::Path(path) if path.is_ident("test") => Some(false),
             Meta::NameValue(pair) => {
                 let Expr::Lit(syn::ExprLit { lit: Lit::Str(value), .. }) = &pair.value else { return None };
-                let (os, family, vendor) = match self {
-                    Self::Windows => ("windows", "windows", "pc"),
-                    Self::MacOs => ("macos", "unix", "apple"),
+                let (os, family) = match self {
+                    Self::Windows => ("windows", "windows"),
+                    Self::MacOs => ("macos", "unix"),
                 };
                 let value = value.value();
                 if pair.path.is_ident("target_os") {
@@ -134,7 +135,11 @@ impl System {
                 } else if pair.path.is_ident("target_family") {
                     Some(value == family)
                 } else if pair.path.is_ident("target_vendor") {
-                    Some(value == vendor)
+                    match self {
+                        Self::MacOs => Some(value == "apple"),
+                        Self::Windows if value == "apple" => Some(false),
+                        Self::Windows => None,
+                    }
                 } else {
                     None
                 }
@@ -173,7 +178,7 @@ impl Guards {
     const FILE: Self = Self { folder: false, file: true, existing: false };
     const MADE: Self = Self { folder: true, file: true, existing: false };
     const EXISTING: Self = Self { folder: false, file: false, existing: true };
-    const ALL: Self = Self { folder: true, file: true, existing: true };
+    const FOLDER_OR_EXISTING: Self = Self { folder: true, file: false, existing: true };
 
     fn or(self, other: Self) -> Self {
         Self { folder: self.folder || other.folder, file: self.file || other.file, existing: self.existing || other.existing }
@@ -367,6 +372,8 @@ struct Function {
     modules: usize,
     /// Whether the system of the walk can compile it.
     on_system: bool,
+    /// Whether only code in this file can call it.
+    file_only: bool,
     places: Vec<Place>,
     /// What its code for that system keeps from other users, itself or through functions of the file.
     guards: Guards,
@@ -460,13 +467,14 @@ fn follow_calls(functions: &mut [Function]) {
     }
 }
 
-/// Whether each function looks at the access list of an existing file, itself or in every function of the file that calls
-/// it.
+/// Whether each function checks an existing access list. For a function local to this file, all its callers can check.
 fn checked_with_callers(functions: &[Function]) -> Vec<bool> {
     let mut callers: Vec<Vec<usize>> = vec![Vec::new(); functions.len()];
     for (at, function) in functions.iter().enumerate() {
         for called in function.calls.iter().flat_map(|call| function.called(call, functions)) {
-            callers[called].push(at);
+            if functions[called].file_only {
+                callers[called].push(at);
+            }
         }
     }
     let mut checked: Vec<bool> = functions.iter().map(|function| function.guards.existing).collect();
@@ -620,12 +628,15 @@ impl<'ast> Visit<'ast> for Names {
     }
 }
 
-/// Whether an expression is `meta.mode()` or `PermissionsExt::mode(&permissions)`.
+/// Whether an expression reads a mode by method or through `PermissionsExt` or `MetadataExt`.
 fn reads_mode(e: &Expr) -> bool {
     match peel(e) {
         Expr::MethodCall(call) => call.method == "mode" && call.args.is_empty(),
-        Expr::Call(call) => {
-            call.args.len() == 1 && matches!(&*call.func, Expr::Path(path) if path.path.segments.last().is_some_and(|name| name.ident == "mode"))
+        Expr::Call(call) if call.args.len() == 1 => {
+            let Expr::Path(path) = &*call.func else { return false };
+            let mut segments = path.path.segments.iter().rev();
+            segments.next().is_some_and(|name| name.ident == "mode")
+                && segments.next().is_some_and(|owner| owner.ident == "PermissionsExt" || owner.ident == "MetadataExt")
         }
         Expr::Cast(cast) => reads_mode(&cast.expr),
         _ => false,
@@ -681,13 +692,14 @@ impl Walk<'_> {
     }
 
     /// Runs a walk over the code of a function, or over the value of a constant.
-    fn code_of(&mut self, name: &syn::Ident, walk: impl FnOnce(&mut Self)) {
+    fn code_of(&mut self, name: &syn::Ident, file_only: bool, walk: impl FnOnce(&mut Self)) {
         self.within(Part::named(name.to_string()), |calls| {
             let around = calls.current.replace(calls.functions.len());
             calls.functions.push(Function {
                 path: calls.scope.clone(),
                 modules: calls.modules,
                 on_system: calls.on_system,
+                file_only,
                 places: Vec::new(),
                 guards: Guards::default(),
                 calls: HashSet::new(),
@@ -698,8 +710,8 @@ impl Walk<'_> {
         });
     }
 
-    fn function(&mut self, sig: &Signature, block: &syn::Block) {
-        self.code_of(&sig.ident, |walk| {
+    fn function(&mut self, sig: &Signature, block: &syn::Block, file_only: bool) {
+        self.code_of(&sig.ident, file_only, |walk| {
             for input in &sig.inputs {
                 if let syn::FnArg::Typed(input) = input {
                     walk.binds(&input.pat, builder_in(&input.ty));
@@ -715,13 +727,17 @@ impl Walk<'_> {
 
     /// Brings the names of `pat` into scope. A pattern that is one name holds `builder`, and the parts of another one none.
     fn binds(&mut self, pat: &syn::Pat, builder: Option<bool>) {
+        // The Windows walk still needs builders from code that only Unix compiles.
+        if self.system == System::MacOs && !self.on_system {
+            return;
+        }
         let builder = builder.filter(|_| bound_name(pat).is_some());
         let mut names = Bound::default();
         names.visit_pat(pat);
         let here = self.on_system;
         let Some(function) = self.current() else { return };
         for name in names.0 {
-            // A name that a `cfg` hides on the system leaves the one before it there.
+            // Keep tracking whether the name hides a function on this system.
             let on_system = here || function.locals.get(&name).is_some_and(|before| before.on_system);
             function.locals.insert(name, Local { builder, on_system });
         }
@@ -804,24 +820,25 @@ impl<'ast> Visit<'ast> for Walk<'_> {
     }
 
     fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
-        self.function(&f.sig, &f.block);
+        self.function(&f.sig, &f.block, matches!(f.vis, syn::Visibility::Inherited));
     }
 
     fn visit_item_const(&mut self, i: &'ast syn::ItemConst) {
-        self.code_of(&i.ident, |walk| walk.visit_expr(&i.expr));
+        self.code_of(&i.ident, false, |walk| walk.visit_expr(&i.expr));
     }
 
     fn visit_item_static(&mut self, i: &'ast syn::ItemStatic) {
-        self.code_of(&i.ident, |walk| walk.visit_expr(&i.expr));
+        self.code_of(&i.ident, false, |walk| walk.visit_expr(&i.expr));
     }
 
     fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
-        self.under(&f.attrs, |walk| walk.function(&f.sig, &f.block));
+        let file_only = matches!(f.vis, syn::Visibility::Inherited) && self.scope.last().is_some_and(|part| part.of_trait.is_none());
+        self.under(&f.attrs, |walk| walk.function(&f.sig, &f.block, file_only));
     }
 
     fn visit_trait_item_fn(&mut self, f: &'ast syn::TraitItemFn) {
         if let Some(block) = &f.default {
-            self.under(&f.attrs, |walk| walk.function(&f.sig, block));
+            self.under(&f.attrs, |walk| walk.function(&f.sig, block, false));
         }
     }
 

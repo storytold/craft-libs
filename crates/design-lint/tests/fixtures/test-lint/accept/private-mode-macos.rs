@@ -104,3 +104,30 @@ fn other_reads_of_a_mode(meta: &Metadata, mode: u32) -> io::Result<u32> {
     }
     Ok(meta.mode() & 0o077)
 }
+
+#[cfg(unix)]
+fn opens_without_a_list_on_macos(path: &Path) -> io::Result<File> {
+    #[cfg(target_os = "macos")]
+    return owner_only::open_new_file_without_list(path);
+    #[cfg(unix)]
+    OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)
+}
+
+#[cfg(unix)]
+fn makes_a_folder_without_a_list_on_macos(path: &Path) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    return owner_only::create_private_dir_where_kept(path);
+    #[cfg(unix)]
+    DirBuilder::new().mode(0o700).create(path)
+}
+
+fn only_the_unknown_vendor(path: &Path) -> io::Result<()> {
+    #[cfg(target_vendor = "unknown")]
+    DirBuilder::new().mode(0o700).create(path)?;
+    Ok(())
+}
+
+#[cfg(unix)]
+fn compares_an_unrelated_mode(options: &Options) -> bool {
+    Options::mode(options) & 0o077 == 0
+}

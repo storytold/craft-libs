@@ -6,14 +6,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### craft-design-lint: `file/private-mode` also checks macOS
 
-- `test-lint` reports `.mode(..)` with a mode for the owner alone when macOS compiles the call and the function has no
-  code for macOS that uses `craft_owner_only`. A file or folder made this way can get entries from the access control
-  list of its folder, and they count besides the mode.
-- It also reports a comparison of `meta.mode() & 0o077` in code for macOS, when neither the function nor each one of the
-  file that calls it reads or removes the access control list.
-- To fix a finding, use `create_private_dir_where_kept`, `open_new_file_without_list` or
-  `remove_access_list_opened_at` of `craft_owner_only` under `#[cfg(target_os = "macos")]`. The marker
-  `// file/private-mode: allow(<reason>)` covers these findings too.
+- `test-lint` reports owner-only modes on macOS when neither the function nor any function it calls in the same
+  file uses the right `craft_owner_only` helper. `open_new_file_without_list` and `replace_if_listed` cover new files.
+  `create_private_dir*_where_kept` covers new folders. `remove_access_list*` and
+  `restrict_to_owner_where_kept` cover new folders and existing files or folders.
+- A comparison such as `meta.mode() & 0o077 == 0` also needs an existing-file helper on macOS. `has_access_list`
+  counts too. All callers in the file can supply the check for a function or inherent method with no `pub`.
+  The marker `// file/private-mode: allow(<reason>)` covers these findings.
 
 ### craft-platform: a Wayland compositor that never answers no longer blocks a Copy or Paste
 
