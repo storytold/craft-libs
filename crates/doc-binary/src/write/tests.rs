@@ -664,10 +664,14 @@ fn a_table_styles_formatting_is_written_on_its_cells() {
     t.props.style = Some("Banded".into());
     t.props.look.header_row = true;
     t.rows[0].cells[1].props.shading = Some(Rgb(0xFF, 0xEE, 0));
+    t.rows[1].cells[1].blocks.clear();
     // The reader doesn't read a cell's borders: what the row marks are made of has the header's.
     let stated = super::tables::with_style(&d.styles, &t).expect("a styled table");
     let bottom = |ri: usize| stated.rows[ri].cells[0].props.borders.and_then(|b| b.bottom);
     assert_eq!((bottom(0), bottom(1)), (Some(line), None));
+    // It doesn't read an empty cell's paragraph formatting either: that has the style's spacing.
+    let empty = stated.rows[1].cells[1].blocks.first().and_then(|b| b.as_para());
+    assert_eq!(empty.and_then(|p| p.props.space_after), Some(0.0));
     d.body = vec![Arc::new(Block::Table(t)), para_block(para("after"))];
     let r = round(&d);
     let table = r.body.iter().find_map(|b| b.as_table()).expect("the table");

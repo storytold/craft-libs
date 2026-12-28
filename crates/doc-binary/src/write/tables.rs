@@ -4,10 +4,10 @@
 
 use std::sync::Arc;
 
-use craft_wordmodel::Block;
 use craft_wordmodel::props::{Align, Border, Borders, CharProps, HeightRule, ParaProps, VAlign, VMerge};
 use craft_wordmodel::styles::{PartFormat, PartSet, StyleSheet, TablePart, part_borders};
 use craft_wordmodel::table::{Cell, Table};
+use craft_wordmodel::{Block, Paragraph};
 
 use super::grpprl::{Grpprl, brc, brc80, shd, twips};
 
@@ -51,8 +51,10 @@ pub(crate) fn with_style(styles: &StyleSheet, t: &Table) -> Option<Table> {
     let bands = (style.parts.band_size.unwrap_or(0), style.parts.col_band_size.unwrap_or(0));
     for (ri, row) in out.rows.iter_mut().enumerate() {
         let (first, after) = (row.first_grid(), row.grid_after());
-        for (ci, cell) in row.cells.iter_mut().enumerate() {
-            let (col, span) = (t.grid_col(ri, ci), cell.span());
+        let mut next = first;
+        for cell in &mut row.cells {
+            let (col, span) = (next, cell.span());
+            next += span;
             let mut whole = PartFormat::default();
             let mut borders = Vec::new();
             for part in PartSet::of_cell(&t.props.look, bands, (ri, nrows), (col, span, ncols)).iter() {
@@ -72,6 +74,10 @@ pub(crate) fn with_style(styles: &StyleSheet, t: &Table) -> Option<Table> {
                 cell.props.borders = Some(b);
             }
             let para = ParaProps { align: whole.align.or(style.para.align), ..style.para.clone() };
+            // An empty cell is written as an empty paragraph, which the style formats too.
+            if cell.blocks.is_empty() {
+                cell.blocks.push(Arc::new(Block::Para(Paragraph::new())));
+            }
             style_text(styles, cell, &whole.chr, &para);
         }
     }
