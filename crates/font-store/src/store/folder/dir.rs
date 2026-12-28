@@ -21,13 +21,17 @@ pub(crate) struct Dir {
     file: File,
 }
 
+/// The path to give the system for `path`. The parent of a relative name is the empty path, which means
+/// the current folder and which the system does not find.
+pub(super) fn or_here(path: &Path) -> &Path {
+    if path.as_os_str().is_empty() { Path::new(".") } else { path }
+}
+
 #[cfg(not(windows))]
 impl Dir {
     /// Opens the folder at `path`, also through a link.
     pub(crate) fn open(path: &Path) -> io::Result<Self> {
-        // The parent of a relative name is the empty path.
-        let at = if path.as_os_str().is_empty() { Path::new(".") } else { path };
-        let file = cap_primitives::fs::open_ambient_dir(at, cap_primitives::ambient_authority())?;
+        let file = cap_primitives::fs::open_ambient_dir(or_here(path), cap_primitives::ambient_authority())?;
         Ok(Self { path: path.to_path_buf(), file })
     }
 
@@ -42,7 +46,7 @@ impl Dir {
     pub(in crate::store) fn in_place(&self) -> bool {
         use std::os::unix::fs::MetadataExt;
         let id = |m: std::fs::Metadata| (m.dev(), m.ino());
-        std::fs::symlink_metadata(&self.path).map(id).ok().is_some_and(|there| self.file.metadata().map(id).ok() == Some(there))
+        std::fs::symlink_metadata(or_here(&self.path)).map(id).ok().is_some_and(|there| self.file.metadata().map(id).ok() == Some(there))
     }
 
     /// Whether the folder at `path` is this one or one in it, also through a link.
@@ -51,7 +55,7 @@ impl Dir {
         use std::os::unix::fs::MetadataExt;
         let id = |m: std::fs::Metadata| (m.dev(), m.ino());
         let this = id(self.file.metadata()?);
-        Ok(std::fs::canonicalize(path)?.ancestors().any(|above| std::fs::metadata(above).is_ok_and(|there| id(there) == this)))
+        Ok(std::fs::canonicalize(or_here(path))?.ancestors().any(|above| std::fs::metadata(above).is_ok_and(|there| id(there) == this)))
     }
 
     #[cfg(not(unix))]
@@ -183,8 +187,7 @@ impl Dir {
 impl Dir {
     /// Opens the folder at `path`, also through a link.
     pub(crate) fn open(path: &Path) -> io::Result<Self> {
-        // The parent of a relative name is the empty path.
-        let at = if path.as_os_str().is_empty() { Path::new(".") } else { path };
+        let at = or_here(path);
         // Some file systems give no such path, and the given one is used there.
         let real = std::fs::canonicalize(at).unwrap_or_else(|_| at.to_path_buf());
         // `FILE_FLAG_BACKUP_SEMANTICS` opens a folder.
@@ -215,6 +218,7 @@ impl Dir {
     /// Whether the folder at `path` is this one or one in it, also through a link.
     pub(super) fn holds(&self, path: &Path) -> io::Result<bool> {
         // As [`Dir::open`] has it, where a file system gives no path without links.
+        let path = or_here(path);
         Ok(std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()).starts_with(&self.real))
     }
 

@@ -15,6 +15,7 @@ use cap_primitives::fs::Metadata;
 
 mod dir;
 pub(crate) use dir::Dir;
+use dir::or_here;
 
 /// The names a temporary folder is under in the store: `.staging/<id>` or `.removing/<id>`.
 pub(super) const STAGE_NAMES: usize = 2;
@@ -359,7 +360,8 @@ pub(super) fn remove_staged(stage: &Dir, path: &Path) -> io::Result<()> {
 /// Makes the folder at `path` again if it is gone, with those above it, so that something can go back
 /// there from the temporary folder open as `stage`. Nothing is made in that folder.
 pub(super) fn make_again(path: &Path, stage: &Dir) -> io::Result<()> {
-    check_outside(path.ancestors().find(|above| above.exists()).unwrap_or(path), stage)?;
+    let path = or_here(path);
+    check_outside(path.ancestors().map(or_here).find(|above| above.exists()).unwrap_or(path), stage)?;
     std::fs::create_dir_all(path)
 }
 

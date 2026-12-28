@@ -800,6 +800,7 @@ impl FontStore {
     /// [`Error::Io`] when a copy can't be read or deleted. It is also returned after the copies went
     /// when a removal of the family by an agent that was cut short could still list its references to
     /// system files again: withdraw the family once more when the folder the error names can be changed.
+    /// Such an error also names the copies left in place, which that next call no longer returns.
     /// It blocks: call it off the UI thread.
     pub fn withdraw(&self, source: &str, name: &str) -> Result<Vec<PathBuf>, Error> {
         if self.caller != Caller::User {
@@ -814,7 +815,14 @@ impl FontStore {
         // The copies are gone also when the withdrawal can't be kept from being undone.
         folder.refresh();
         self.rescan();
-        forgotten.map(|()| kept)
+        match forgotten {
+            // The caller gets no list with an error, and the next call doesn't know these copies any more.
+            Err(Error::Io { what, source }) if !kept.is_empty() => {
+                let kept: Vec<_> = kept.iter().map(|path| path.display().to_string()).collect();
+                Err(Error::Io { what: format!("{what} (left in place because they changed: {})", kept.join(", ")), source })
+            }
+            forgotten => forgotten.map(|()| kept),
+        }
     }
 
     /// After the user's install: copies new styles of an available family and brings its copies

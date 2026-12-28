@@ -841,6 +841,30 @@ fn an_emptied_backup_goes_with_its_folder() {
     assert_no_stages(&store);
 }
 
+/// The copy is out of the ledger then, so only this error can name it. A file in the place of the folder of the
+/// temporary folders keeps it from being read, also for an administrator.
+#[test]
+fn a_withdrawal_that_fails_after_the_copies_went_names_those_left_in_place() {
+    let f = Fixture::new();
+    f.install(&[&font("My Sans", "Regular", 600)]);
+    let copies = f.store.make_available(SOURCE, "My Sans").unwrap();
+    assert_eq!(copies.len(), 1);
+    std::fs::write(&copies[0], b"mine").unwrap();
+    let removing = f.store.dir.join(REMOVING);
+    if removing.exists() {
+        std::fs::remove_dir(&removing).unwrap();
+    }
+    std::fs::write(&removing, b"").unwrap();
+
+    match f.store.withdraw(SOURCE, "My Sans") {
+        Err(Error::Io { what, .. }) => assert!(what.contains(&copies[0].display().to_string()), "{what}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(std::fs::read(&copies[0]).unwrap(), b"mine");
+    std::fs::remove_file(&removing).unwrap();
+    assert_eq!(f.store.withdraw(SOURCE, "My Sans").unwrap(), Vec::<PathBuf>::new());
+}
+
 /// What keeps a withdrawal from reaching the backup of the ledger.
 #[cfg(unix)]
 #[derive(Clone, Copy, Debug, PartialEq)]

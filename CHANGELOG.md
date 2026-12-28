@@ -136,7 +136,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   tries again. Until then `manifest.json` names their folder in a new list, `removed`, so they don't go back into a family
   that was installed again.
 - `FontStore::withdraw` gives `Error::Io` when it can't keep an agent's removal that was cut short from listing the
-  family's references to system files again. The family's copies are gone then, and another call tries again.
+  family's references to system files again. The family's copies are gone then, and another call tries again. The error
+  names the copies that stayed because they changed.
 
 ### craft-ui-contract: a web screen reader hears places in a set, orientation and sort order
 
