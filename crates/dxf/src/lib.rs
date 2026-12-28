@@ -243,13 +243,32 @@ fn typed(code: i32, text: &str) -> Value {
             }
         }
         // Booleans accept finite whole numbers, with zero meaning false.
-        Kind::Bool => match t.parse::<f64>() {
-            Ok(f) if f.is_finite() && f.fract() == 0.0 => Value::Bool(f != 0.0),
-            _ => Value::Invalid(t.to_string()),
-        },
+        Kind::Bool => whole_number_is_nonzero(t).map_or_else(|| Value::Invalid(t.to_string()), Value::Bool),
         Kind::Hex => Value::Hex(normalize_hex(t)),
         Kind::Str => Value::Str(text.trim_end_matches(['\r', '\n']).to_string()),
     }
+}
+
+/// Whether the whole number that `text` spells differs from zero, or `None` when `text` is no finite
+/// whole number. The digits decide, because an `f64` rounds `1.0000000000000001` to 1 and `1e-400` to 0.
+fn whole_number_is_nonzero(text: &str) -> Option<bool> {
+    text.parse::<f64>().ok().filter(|f| f.is_finite())?;
+    let (digits, exponent) = text.split_once(['e', 'E']).unwrap_or((text, "0"));
+    let (whole, fraction) = digits.split_once('.').unwrap_or((digits, ""));
+    // How many places the last digit other than 0 is above the ones, below them when negative.
+    let place = match fraction.trim_end_matches('0').len() {
+        0 => {
+            let significant = whole.trim_end_matches('0');
+            if !significant.contains(|c: char| c.is_ascii_digit()) {
+                return Some(false);
+            }
+            i64::try_from(whole.len() - significant.len()).ok()?
+        }
+        places => -i64::try_from(places).ok()?,
+    };
+    // The number is finite and not 0, so only an exponent far below zero can be out of range.
+    let exponent = exponent.parse().unwrap_or(i64::MIN);
+    (place.saturating_add(exponent) >= 0).then_some(true)
 }
 
 const BINARY_SENTINEL: &[u8] = b"AutoCAD Binary DXF\r\n\x1a\0";
@@ -562,8 +581,10 @@ fn unescape_invalid(code: i32, s: String) -> String {
         }
         _ => false,
     };
-    // A decoded line break could not be written back in one line.
-    if becomes_valid_numeric || unescaped.contains(['\r', '\n']) { s } else { unescaped }
+    // A decoded line break could not be written back in one line, and the next reading would trim
+    // decoded whitespace at either end.
+    let changes_when_read_again = unescaped.contains(['\r', '\n']) || unescaped.trim() != unescaped;
+    if becomes_valid_numeric || changes_when_read_again { s } else { unescaped }
 }
 
 /// The value of a group from its line in an ASCII file.

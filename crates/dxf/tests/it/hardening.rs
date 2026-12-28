@@ -206,6 +206,39 @@ fn an_invalid_value_keeps_its_escaped_line_break() {
     assert_eq!(parse(write_ascii(&t).as_bytes()).unwrap(), t);
 }
 
+/// Escaped whitespace at either end stays an escape, because reading trims plain whitespace there.
+/// Between other characters it is decoded.
+#[test]
+fn an_invalid_value_keeps_its_escaped_whitespace_at_the_ends() {
+    let t = parse(b"290\n\\U+0020yes\n290\nyes\\U+0009\n70\n\\U+00A0x\n40\nx\\U+0020\n290\nyes\\U+0020no\n0\nEOF\n").unwrap();
+    assert_eq!(
+        t[..5],
+        [
+            Tag::invalid(290, "\\U+0020yes"),
+            Tag::invalid(290, "yes\\U+0009"),
+            Tag::invalid(70, "\\U+00A0x"),
+            Tag::invalid(40, "x\\U+0020"),
+            Tag::invalid(290, "yes no"),
+        ]
+    );
+    assert_eq!(parse(write_ascii(&t).as_bytes()).unwrap(), t);
+}
+
+/// The digits of a boolean decide whether it is a whole number, not the `f64` nearest to it.
+#[test]
+fn a_boolean_is_checked_before_it_is_rounded() {
+    let read = |text: &str| parse(format!("290\n{text}\n0\nEOF\n").as_bytes()).unwrap()[0].value.clone();
+    for text in ["10e-1", "0.1e1", "1.50E+1", "-1.0", "5.", "1200e-2", "1e300"] {
+        assert_eq!(read(text), Value::Bool(true), "{text}");
+    }
+    for text in ["0.00", "-0", ".0", "0e-400", "0e99999999999999999999"] {
+        assert_eq!(read(text), Value::Bool(false), "{text}");
+    }
+    for text in ["1.0000000000000001", "9007199254740992.5", "1e-400", "1e-99999999999999999999", "0.01e1", "1200e-3", "1e400"] {
+        assert_eq!(read(text), Value::Invalid(text.into()), "{text}");
+    }
+}
+
 /// Boolean groups accept finite whole numbers and preserve other text as invalid.
 #[test]
 fn a_boolean_that_is_not_a_whole_number_is_invalid() {
