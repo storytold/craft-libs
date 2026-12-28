@@ -20,10 +20,35 @@ const MAX_REFERENCE_VISITS: usize = 65_536;
 #[derive(Clone, Copy, Debug)]
 struct SearchLimit;
 
-/// The scope object and its slots during a source-clip search.
+/// A nested scope during a source-clip search. Each visit to a scope makes a new one, so a scope and a slot
+/// also stand for all the scopes around them.
 struct SearchScope {
-    id: u32,
+    /// Different for each visit.
+    visit: usize,
+    object: u32,
     slots: Vec<Option<u32>>,
+    /// The scope around this one, and its slot that this one is in. `None` when a reference in here cannot
+    /// name a slot there.
+    outer: Option<SearchPlace>,
+}
+
+/// A scope, and the slot in it that a source-clip search is in.
+type SearchPlace = (Rc<SearchScope>, usize);
+
+/// A component that a source-clip search has not visited yet.
+struct SearchEntry {
+    /// `None` for a reference that is not resolved.
+    component: Option<u32>,
+    /// The place of the innermost scope whose slots a reference in the component can name.
+    place: Option<SearchPlace>,
+    /// Whether the component is in an effect.
+    in_effect: bool,
+}
+
+/// Counts one more reference of a source-clip search.
+fn spend(queued: &mut usize, max_pending: usize) -> std::result::Result<(), SearchLimit> {
+    *queued = queued.saturating_add(1);
+    if *queued > max_pending { Err(SearchLimit) } else { Ok(()) }
 }
 
 struct R<'a, 'b> {
@@ -72,7 +97,7 @@ struct R<'a, 'b> {
     named_at: HashMap<usize, (usize, u32)>,
     /// Whether any reference failed to resolve to an existing object.
     unresolved: Cell<bool>,
-    /// A source-clip search went through an effect.
+    /// The last source-clip search found its clip through an effect.
     effect_passed: Cell<bool>,
     /// The nested scopes around the component that is read, the outermost first.
     scopes: Vec<Scope>,
@@ -827,7 +852,7 @@ impl R<'_, '_> {
     fn search_from(
         &self,
         root: u32,
-        visited: &mut HashSet<(u32, Option<u32>, usize)>,
+        visited: &mut HashSet<(u32, Option<usize>, usize)>,
         queued: &mut usize,
         max_visits: usize,
         max_pending: usize,
@@ -835,50 +860,105 @@ impl R<'_, '_> {
         if *queued > max_pending {
             return Err(SearchLimit);
         }
-        let mut todo = vec![(Some(root), None::<Rc<SearchScope>>, 0)];
-        while let Some((seg, scope, at)) = todo.pop() {
-            let Some(seg) = seg else { return Ok(None) };
-            if !visited.insert((seg, scope.as_ref().map(|s| s.id), at)) {
+        let mut todo = vec![SearchEntry { component: Some(root), place: None, in_effect: false }];
+        while let Some(SearchEntry { component, place, in_effect }) = todo.pop() {
+            let Some(seg) = component else { return Ok(None) };
+            if !visited.insert((seg, place.as_ref().map(|(scope, _)| scope.visit), place.as_ref().map_or(0, |&(_, at)| at))) {
                 continue;
             }
             if visited.len() > max_visits {
                 return Err(SearchLimit);
             }
-            let (next, scope, at) = match &self.class(seg) {
-                b"SCLP" => return Ok(Some(seg)),
+            let (next, place, in_effect) = match &self.class(seg) {
+                b"SCLP" => {
+                    self.effect_passed.set(in_effect);
+                    return Ok(Some(seg));
+                }
                 b"SEQU" => {
                     let comps = self.search_entries(seg, "OMFI:SEQU:Components", queued, max_pending)?;
-                    todo.extend(comps.into_iter().rev().map(|c| (c, scope.clone(), at)));
+                    let first = todo.len();
+                    self.queue_sequence(comps, &SearchEntry { component, place, in_effect }, &mut todo);
+                    todo[first..].reverse();
                     continue;
                 }
                 b"NEST" => {
+                    if Self::is_inside(seg, place.as_ref(), queued, max_pending)? {
+                        continue;
+                    }
                     let slots = self.search_entries(seg, "OMFI:NEST:Slots", queued, max_pending)?;
                     let Some(value) = slots.last().copied().flatten() else { continue };
                     let at = slots.len() - 1;
-                    todo.push((Some(value), Some(Rc::new(SearchScope { id: seg, slots })), at));
+                    let scope = SearchScope { visit: visited.len(), object: seg, slots, outer: place };
+                    todo.push(SearchEntry { component: Some(value), place: Some((Rc::new(scope), at)), in_effect });
                     continue;
                 }
                 b"EFFE" => {
                     let Some(input) = self.search_effect_input(seg, queued, max_pending)? else { continue };
-                    self.effect_passed.set(true);
-                    (input, scope, at)
+                    (input, place, true)
                 }
-                b"SREF" if self.u32(seg, "OMFI:SREF:RelativeScope") == Some(0) => {
-                    let Some(scope) = scope else { continue };
-                    let back = self.u32(seg, "OMFI:SREF:RelativeSlot").and_then(|n| usize::try_from(n).ok());
-                    let Some(at) = back.filter(|&n| n > 0).and_then(|n| at.checked_sub(n)) else { continue };
-                    let Some(target) = scope.slots[at] else { continue };
-                    (target, Some(scope), at)
+                b"SREF" => {
+                    let Some((target, place)) = self.search_reference(seg, place, queued, max_pending)? else { continue };
+                    (target, Some(place), in_effect)
                 }
                 _ => continue,
             };
-            *queued = queued.saturating_add(1);
-            if *queued > max_pending {
-                return Err(SearchLimit);
-            }
-            todo.push((Some(next), scope, at));
+            spend(queued, max_pending)?;
+            todo.push(SearchEntry { component: Some(next), place, in_effect });
         }
         Ok(None)
+    }
+
+    /// Queues the components of `sequence`, first to last. As in [`R::scope_reference`], a scope
+    /// reference is followed only where the slots start, so a component after the start gets no place. Nor
+    /// does one whose start is not known.
+    fn queue_sequence(&self, components: Vec<Option<u32>>, sequence: &SearchEntry, todo: &mut Vec<SearchEntry>) {
+        let mut start = Some(0i128);
+        for component in components {
+            let place = sequence.place.as_ref().filter(|_| start == Some(0)).cloned();
+            todo.push(SearchEntry { component, place, in_effect: sequence.in_effect });
+            if sequence.place.is_none() {
+                continue;
+            }
+            let length = component.and_then(|c| Some((self.i32(c, "OMFI:CPNT:Length")?.max(0), self.class(c) == *b"TRAN")));
+            start = start.zip(length).map(|(start, (length, transition))| {
+                // a transition overlaps the components next to it
+                start + if transition { -i128::from(length) } else { i128::from(length) }
+            });
+        }
+    }
+
+    /// Whether the scope `object` is one of the scopes at `place`: it then contains itself. Each scope that is
+    /// compared spends from the search.
+    fn is_inside(object: u32, mut place: Option<&SearchPlace>, queued: &mut usize, max_pending: usize) -> std::result::Result<bool, SearchLimit> {
+        while let Some((scope, _)) = place {
+            if scope.object == object {
+                return Ok(true);
+            }
+            spend(queued, max_pending)?;
+            place = scope.outer.as_ref();
+        }
+        Ok(false)
+    }
+
+    /// The component that the scope reference `seg` at `place` names, and its own place. `None` when there is no
+    /// such slot. Each scope that is passed on the way out spends from the search.
+    fn search_reference(
+        &self,
+        seg: u32,
+        mut place: Option<SearchPlace>,
+        queued: &mut usize,
+        max_pending: usize,
+    ) -> std::result::Result<Option<(u32, SearchPlace)>, SearchLimit> {
+        let Some(outwards) = self.u32(seg, "OMFI:SREF:RelativeScope") else { return Ok(None) };
+        for _ in 0..outwards {
+            let Some((scope, _)) = place else { return Ok(None) };
+            spend(queued, max_pending)?;
+            place = scope.outer.clone();
+        }
+        let Some((scope, at)) = place else { return Ok(None) };
+        let back = self.u32(seg, "OMFI:SREF:RelativeSlot").and_then(|n| usize::try_from(n).ok());
+        let Some(at) = back.filter(|&n| n > 0).and_then(|n| at.checked_sub(n)) else { return Ok(None) };
+        Ok(scope.slots[at].map(|target| (target, (scope, at))))
     }
 
     fn resolve(&mut self, id: Uid, track: u32, start: Tick, master: Option<String>, depth: usize) -> Option<(usize, Tick)> {
@@ -895,6 +975,8 @@ impl R<'_, '_> {
         match &self.class(mob) {
             b"MMOB" => {
                 let key = master.unwrap_or_else(|| id.iter().map(|b| format!("{b:02x}")).collect());
+                // a source mob's search sets it too, and a search that was made before does not
+                self.effect_passed.set(false);
                 let clip = match self.first_clip(seg) {
                     Ok(Some(clip)) => clip,
                     Ok(None) => {
@@ -1181,6 +1263,39 @@ mod tests {
         assert!(matches!(search(5, 8, chain), Ok(Some(_))));
         assert!(search(4, 8, chain).is_err());
         assert!(search(5, 7, chain).is_err());
+    }
+
+    #[test]
+    fn a_reference_out_of_many_scopes_spends_the_search_budget() {
+        // ten scopes in the last slot of an outer one: 11 scopes, the reference and the clip
+        let build = |w: &mut Writer| {
+            let [outer, clip, reference] = [b"NEST", b"SCLP", b"SREF"].map(|class| obj(w, class));
+            w.set(reference, "OMFI:SREF:RelativeScope", "omfi:UInt32", &10u32.to_be_bytes());
+            w.set(reference, "OMFI:SREF:RelativeSlot", "omfi:UInt32", &1u32.to_be_bytes());
+            let inner = (0..10).fold(reference, |slot, _| {
+                let scope = obj(w, b"NEST");
+                list(w, scope, "OMFI:NEST:Slots", &[slot]);
+                scope
+            });
+            list(w, outer, "OMFI:NEST:Slots", &[clip, inner]);
+            outer
+        };
+        // queued: the root, 12 slots, the scopes around each scope (1 to 10), the 10 passed on the way out, the clip
+        let queued = 1 + 12 + 55 + 10 + 1;
+        assert!(matches!(search(13, queued, build), Ok(Some(_))));
+        assert!(search(12, queued, build).is_err());
+        assert!(search(13, queued - 1, build).is_err());
+    }
+
+    #[test]
+    fn a_scope_that_contains_itself_does_not_end_the_search() {
+        let found = search(10, 10, |w| {
+            let [sequence, scope, clip] = [b"SEQU", b"NEST", b"SCLP"].map(|class| obj(w, class));
+            list(w, scope, "OMFI:NEST:Slots", &[scope]);
+            list(w, sequence, "OMFI:SEQU:Components", &[scope, clip]);
+            sequence
+        });
+        assert!(matches!(found, Ok(Some(_))));
     }
 
     #[test]

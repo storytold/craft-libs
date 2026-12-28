@@ -258,41 +258,123 @@ fn a_master_mob_with_a_scope_leads_to_its_file() {
         (&[1], false, true, Some(5)),
         (&[1], true, true, Some(5)),
     ] {
-        let mut omf = Omf::new();
-        let id = [3; 12];
-        let mut slots = vec![clip(&mut omf, 5)];
-        if !sequence {
-            slots.push(clip(&mut omf, 6));
-        }
-        for &slot in references {
-            let input = reference(&mut omf, 0, slot);
-            slots.push(if effect { gain(&mut omf, input) } else { input });
-        }
-        if effect && references.is_empty() {
-            let input = slots.pop().unwrap();
-            slots.push(gain(&mut omf, input));
-        }
-        if sequence {
-            let last = slots.last_mut().unwrap();
-            *last = omf.sequence(&[*last]);
-        }
-        let scope = nest(&mut omf, &slots);
-        let master = omf.mob(b"MMOB", &id, &[scope]);
-        let use_of_master = omf.component(b"SCLP");
-        omf.w.set(use_of_master, "OMFI:SCLP:SourceID", "omfi:UID", &id);
-        omf.w.set(use_of_master, "OMFI:SCLP:SourceTrackID", "omfi:UInt32", &1u32.to_be_bytes());
-        let composition = omf.composition(2, &[use_of_master]);
-        let mobs = [file_mob(&mut omf), master, composition];
-        let mut report = Report::default();
-        let doc = read(&omf.finish(&mobs), &mut report).unwrap();
+        let (start, report) = through_master(|omf| {
+            let mut slots = vec![clip(omf, 5)];
+            if !sequence {
+                slots.push(clip(omf, 6));
+            }
+            for &slot in references {
+                let input = reference(omf, 0, slot);
+                slots.push(if effect { gain(omf, input) } else { input });
+            }
+            if effect && references.is_empty() {
+                let input = slots.pop().unwrap();
+                slots.push(gain(omf, input));
+            }
+            if sequence {
+                let last = slots.last_mut().unwrap();
+                *last = omf.sequence(&[*last]);
+            }
+            nest(omf, &slots)
+        });
         assert_eq!(report.mentions("no source clip"), expected.is_none(), "{references:?}: {report}");
         assert_eq!(report.mentions("effect in a master mob"), effect, "{references:?}: {report}");
-        let start = match &doc.compositions[0].tracks[0].items[..] {
-            [CItem::Clip(c)] => Some(c.start),
-            _ => None,
-        };
+        assert_eq!(start, expected, "{references:?}");
+    }
+}
+
+/// The start in the file, in units, of a clip of a master mob with the segment that `build` makes. `None` when
+/// the clip was imported as a gap.
+fn through_master(build: impl FnOnce(&mut Omf) -> u32) -> (Option<i64>, Report) {
+    let mut omf = Omf::new();
+    let id = [3; 12];
+    let segment = build(&mut omf);
+    let master = omf.mob(b"MMOB", &id, &[segment]);
+    let use_of_master = omf.component(b"SCLP");
+    omf.w.set(use_of_master, "OMFI:SCLP:SourceID", "omfi:UID", &id);
+    omf.w.set(use_of_master, "OMFI:SCLP:SourceTrackID", "omfi:UInt32", &1u32.to_be_bytes());
+    let composition = omf.composition(2, &[use_of_master]);
+    let mobs = [file_mob(&mut omf), master, composition];
+    let mut report = Report::default();
+    let doc = read(&omf.finish(&mobs), &mut report).unwrap();
+    let start = match &doc.compositions[0].tracks[0].items[..] {
         // a slot of a master mob without a rate counts in samples
-        assert_eq!(start, expected.map(|units| units_to_ticks(units, 48_000, 1)), "{references:?}");
+        [CItem::Clip(c)] => Some(c.start.0 / units_to_ticks(1, 48_000, 1).0),
+        _ => None,
+    };
+    (start, report)
+}
+
+/// A reference in a master mob leads to the clip that it leads to in a composition.
+#[test]
+fn a_reference_in_a_master_mob_counts_scopes_outwards() {
+    for (scope, slot, expected) in
+        [(0, 1, Some(30)), (0, 2, Some(20)), (1, 1, Some(5)), (1, 2, Some(5)), (1, 3, None), (2, 1, None), (u32::MAX, 1, None)]
+    {
+        let build = |omf: &mut Omf| {
+            let outer = [clip(omf, 5), reference(omf, 0, 1)];
+            let inner = [clip(omf, 20), clip(omf, 30), reference(omf, scope, slot)];
+            let inner = nest(omf, &inner);
+            nest(omf, &[outer[0], outer[1], inner])
+        };
+        let (start, report) = through_master(build);
+        assert_eq!(start, expected, "{scope} scopes, {slot} slots");
+        assert_eq!(report.mentions("no source clip"), expected.is_none(), "{report}");
+        assert_eq!(spans(&track(build).0), [(expected, 100)], "{scope} scopes, {slot} slots");
+    }
+}
+
+/// A reference after the start of its slot stands for a later part of the slot that it names, in a master mob too.
+#[test]
+fn a_late_reference_in_a_master_mob_is_not_followed() {
+    // what is before the reference, whether the reference is in a scope of its own, and the clip that is found
+    for (before, scoped, expected) in [
+        (&[][..], false, Some(5)),
+        (&[], true, Some(5)),
+        (&[b"FILL"], false, None),
+        (&[b"FILL"], true, None),
+        // the transition overlaps the whole gap, so the reference starts with the slot
+        (&[b"FILL", b"TRAN"], false, Some(5)),
+        (&[b"FILL", b"TRAN"], true, Some(5)),
+    ] {
+        let (start, report) = through_master(|omf| {
+            let first = clip(omf, 5);
+            let mut parts: Vec<u32> = before.iter().map(|class| omf.component(class)).collect();
+            let late = reference(omf, u32::from(scoped), 1);
+            parts.push(if scoped { nest(omf, &[late]) } else { late });
+            let sequence = omf.sequence(&parts);
+            nest(omf, &[first, sequence])
+        });
+        assert_eq!(start, expected, "{} before, scoped: {scoped}", before.len());
+        assert_eq!(report.mentions("no source clip"), expected.is_none(), "{report}");
+    }
+}
+
+/// Where the length before a reference cannot be read, its start is not known, and the search goes on after it.
+#[test]
+fn a_reference_with_an_unknown_start_in_a_master_mob_is_passed() {
+    let (start, _) = through_master(|omf| {
+        let first = clip(omf, 5);
+        let gap = omf.component(b"FILL");
+        omf.w.replace(gap, "OMFI:CPNT:Length", &[1]);
+        let parts = [gap, reference(omf, 0, 1), clip(omf, 6)];
+        let sequence = omf.sequence(&parts);
+        nest(omf, &[first, sequence])
+    });
+    assert_eq!(start, Some(6));
+}
+
+/// An effect without a clip in it does not change what a master mob gives.
+#[test]
+fn an_effect_beside_the_clip_of_a_master_mob_is_not_reported() {
+    for with_clip in [false, true] {
+        let (start, report) = through_master(|omf| {
+            let input = if with_clip { clip(omf, 5) } else { omf.component(b"FILL") };
+            let parts = [gain(omf, input), clip(omf, 6)];
+            omf.sequence(&parts)
+        });
+        assert_eq!(start, Some(if with_clip { 5 } else { 6 }));
+        assert_eq!(report.mentions("effect in a master mob"), with_clip, "{report}");
     }
 }
 
