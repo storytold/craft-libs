@@ -222,6 +222,36 @@ mod native {
     }
 
     #[test]
+    fn lossy_effort_and_progressive_each_change_the_stream() {
+        let data = (0..128 * 96).flat_map(|i| [(i % 128 * 2) as u8, (i / 128 * 2) as u8, (i * 17) as u8, 255]).collect();
+        let image = Image::from_u8(128, 96, ChannelLayout::Rgba, data).unwrap();
+        let write = |effort, progressive| {
+            let mut jxl = JxlOptions::default();
+            jxl.lossless = false;
+            jxl.effort = Some(effort);
+            jxl.progressive = progressive;
+            encode_jxl(&image, &EncodeOptions::default(), &jxl).unwrap()
+        };
+        let normal = write(JxlEffort::Normal, false);
+        assert_eq!(read(&normal).render_frame(0).unwrap().stream().channels(), 3);
+        assert!(normal != write(JxlEffort::Fast, false));
+        assert!(normal != write(JxlEffort::Normal, true));
+    }
+
+    #[test]
+    fn lossy_export_refuses_profiled_gray_and_invalid_rgb_profiles() {
+        let mut jxl = JxlOptions::default();
+        jxl.lossless = false;
+        let write = |image| encode_jxl(image, &EncodeOptions::default(), &jxl);
+        let mut gray = Image::from_u8(3, 3, ChannelLayout::Gray, vec![90; 9]).unwrap();
+        gray.icc = Some(craft_cms::Builtin::DisplayP3.profile().to_bytes().as_ref().clone());
+        assert!(matches!(write(&gray), Err(CodecError::Unsupported { .. })));
+        let mut rgb = Image::from_u8(3, 3, ChannelLayout::Rgb, vec![90; 27]).unwrap();
+        rgb.icc = Some(b"invalid ICC".to_vec());
+        assert!(matches!(write(&rgb), Err(CodecError::InvalidImage(_))));
+    }
+
+    #[test]
     fn higher_quality_reduces_colour_error_and_keeps_alpha() {
         let data: Vec<_> = (0..63 * 49).flat_map(|i| [(i % 63 * 4) as u8, (i / 63 * 5) as u8, (i * 17) as u8, (i * 3) as u8]).collect();
         let image = Image::from_u8(63, 49, ChannelLayout::Rgba, data).unwrap();

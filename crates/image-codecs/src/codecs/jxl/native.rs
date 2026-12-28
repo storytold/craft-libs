@@ -1,4 +1,4 @@
-use craft_jxl::{ImageRef, Layout, Metadata, Samples};
+use craft_jxl::{Error, ImageRef, Layout, Metadata, Samples};
 
 use super::{ChannelLayout, CodecError, F, Image, JxlEffort, JxlOptions, Plan, SampleType};
 use crate::{EncodeOptions, resolution};
@@ -50,10 +50,12 @@ pub(super) fn encode(image: &Image, plan: Plan, opts: &EncodeOptions, jxl: &JxlO
         let pairs = pixels.data().as_chunks::<2>().0;
         words.try_reserve_exact(pairs.len()).map_err(|e| CodecError::LimitExceeded(e.to_string()))?;
         words.extend(pairs.iter().copied().map(u16::from_ne_bytes));
+        drop(pixels);
         if let Some(t) = transform {
             rgb16.try_reserve_exact(words.len()).map_err(|e| CodecError::LimitExceeded(e.to_string()))?;
             rgb16.resize(words.len(), 0);
             t.convert_u16(&words, channels, &mut rgb16, channels, true).map_err(|e| CodecError::InvalidImage(e.to_string()))?;
+            drop(words);
             Samples::U16(&rgb16)
         } else {
             Samples::U16(&words)
@@ -62,6 +64,7 @@ pub(super) fn encode(image: &Image, plan: Plan, opts: &EncodeOptions, jxl: &JxlO
         rgb8.try_reserve_exact(pixels.data().len()).map_err(|e| CodecError::LimitExceeded(e.to_string()))?;
         rgb8.resize(pixels.data().len(), 0);
         t.convert_u8(pixels.data(), channels, &mut rgb8, channels, true).map_err(|e| CodecError::InvalidImage(e.to_string()))?;
+        drop(pixels);
         Samples::U8(&rgb8)
     } else {
         Samples::U8(pixels.data())
@@ -74,5 +77,12 @@ pub(super) fn encode(image: &Image, plan: Plan, opts: &EncodeOptions, jxl: &JxlO
         progressive: jxl.progressive,
         ..Default::default()
     };
-    craft_jxl::encode(&ImageRef { width, height, layout, samples }, options, &metadata).map_err(|e| CodecError::encode(F, e.to_string()))
+    craft_jxl::encode(&ImageRef { width, height, layout, samples }, options, &metadata).map_err(|e| match e {
+        Error::Malformed(message) => CodecError::malformed(F, message),
+        Error::LimitExceeded(message) => CodecError::LimitExceeded(message),
+        Error::PixelLimitExceeded { .. } => CodecError::LimitExceeded(e.to_string()),
+        Error::InvalidImage(message) => CodecError::InvalidImage(message),
+        Error::Encode(message) => CodecError::encode(F, message),
+        Error::Unsupported(reason) => CodecError::unsupported(F, reason),
+    })
 }

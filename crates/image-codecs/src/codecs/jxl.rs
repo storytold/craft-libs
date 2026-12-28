@@ -21,6 +21,7 @@ const F: Format = Format::Jxl;
 
 /// Search effort for the native JPEG XL encoder.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum JxlEffort {
     Fast,
     Normal,
@@ -61,7 +62,10 @@ impl Default for JxlOptions {
 }
 
 /// Encode JPEG XL with optional native controls (`jxl-encode-options`, unavailable on wasm32).
-/// The native writer widens gray to RGB, omits opaque alpha and honors `embed_metadata`
+/// Non-progressive lossless export without explicit effort uses the default encoder,
+/// which omits metadata and ICC profiles even when embedding is requested.
+/// The native writer widens gray to RGB, omits fully opaque alpha in both lossless
+/// and lossy output, and honors `embed_metadata`
 /// for upright Exif, resolution and XMP. It embeds RGB ICC in lossless mode when requested,
 /// and converts tagged lossy RGB to sRGB. Float input follows the usual integer export plan.
 pub fn encode_jxl(image: &Image, opts: &crate::EncodeOptions, jxl: &JxlOptions) -> Result<Vec<u8>, CodecError> {
