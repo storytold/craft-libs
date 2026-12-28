@@ -110,6 +110,13 @@ fn keep_parts(imp: &mut Imp, planned: Vec<(String, String, String, Keep)>) -> Op
             raw_needed[*i] = true;
         }
     }
+    // A package back-edge can require a raw copy of a converted diagram root without itself
+    // being a diagram relationship. Both retained representations must fit the diagram budget.
+    for (_, ty, target, keep) in &planned {
+        if matches!(keep, Keep::Data) && raw_needed[*g.seen.get(&craft_opc::normalize(target))?] {
+            diagram_part(imp, &mut g, target, ty, false)?;
+        }
+    }
     // Distinct representations are distinct output parts and must still fit the graph limits.
     let extra_parts = data_needed.iter().zip(&raw_needed).filter(|(data, raw)| **data && **raw).count();
     if g.parts.len() + extra_parts > MAX_KEPT_PARTS {
@@ -268,16 +275,14 @@ fn walk(imp: &mut Imp, part: &str, g: &mut Graph, depth: usize) -> Option<usize>
             };
             diagram_part(imp, g, &name, &r.ty, false)?;
             let to_key = craft_opc::normalize(&name);
-            if !g.seen.contains_key(&to_key) {
-                let Some(bytes) = pkg.get(&name) else {
-                    log::warn!("pptx: relationship {} of {part} points at a missing part", r.id);
-                    return None;
-                };
-                // A part already read (a picture on a slide, another object's) costs nothing more.
-                if !imp.media_by_part.contains_key(&to_key) {
-                    g.cost = g.cost.saturating_add(bytes.len());
-                    g.charged.insert(to_key);
-                }
+            let Some(bytes) = pkg.get(&name) else {
+                log::warn!("pptx: relationship {} of {part} points at a missing part", r.id);
+                return None;
+            };
+            // Visiting a root doesn't retain its raw bytes: a back-edge may require that copy
+            // for the first time. Charge each uncached raw representation once, even in cycles.
+            if !imp.media_by_part.contains_key(&to_key) && g.charged.insert(to_key) {
+                g.cost = g.cost.saturating_add(bytes.len());
             }
             Reach::Part(walk(imp, &name, g, depth + 1)?)
         };
@@ -410,8 +415,12 @@ mod tests {
         assert!(imp.kept_sidecar_bytes > MAX_KEPT_TOTAL_BYTES - 8192 + 4096, "{}", imp.kept_sidecar_bytes);
 
         imp.kept_sidecar_bytes = MAX_KEPT_TOTAL_BYTES;
+        imp.diagram_xml_bytes = 32 << 20;
         let (parts, part_rels) = keep_parts(&mut imp, ole("ppt/embeddings/plain.bin")).expect("kept");
         assert_eq!((parts.len(), part_rels.len()), (1, 0));
+        assert_eq!(imp.kept_sidecar_bytes, MAX_KEPT_TOTAL_BYTES, "plain objects stay exempt even with both budgets full");
+        assert_eq!(imp.diagram_xml_bytes, 32 << 20);
+        assert_eq!(imp.media.last().unwrap().data.as_slice(), &[2; 4096]);
     }
 
     /// #1993 review: a part whose relationships part is there but can't be read isn't kept as if
@@ -469,6 +478,85 @@ mod tests {
         assert!(keep_parts(&mut imp, ole("ppt/embeddings/a.bin")).is_none(), "the root also counts");
         assert!(imp.media.is_empty());
         assert_eq!(imp.kept_sidecar_bytes, 0);
+    }
+
+    #[test]
+    fn diagram_back_edges_charge_raw_and_converted_copies_before_allocation() {
+        let mut raw =
+            br#"<data xmlns:dsp="http://schemas.microsoft.com/office/drawing/2008/diagram"><extLst><ext><dsp:dataModelExt/></ext></extLst></data>"#
+                .to_vec();
+        raw.resize(4096, b' ');
+        let name = "ppt/diagrams/data1.xml";
+        let doc =
+            crate::package::parse(br#"<frame xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:dm="rIdDm"/>"#).unwrap();
+        for through_other_part in [false, true] {
+            let mut entries = vec![
+                (
+                    "[Content_Types].xml",
+                    br#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>"#.to_vec(),
+                ),
+                (name, raw.to_vec()),
+                ("ppt/slides/_rels/slide1.xml.rels", rels(&[("rIdDm", "diagramData", "../diagrams/data1.xml", false)])),
+            ];
+            if through_other_part {
+                entries.extend([
+                    ("ppt/diagrams/_rels/data1.xml.rels", rels(&[("rIdOther", "package", "other.xml", false)])),
+                    ("ppt/diagrams/other.xml", b"<other/>".to_vec()),
+                    (
+                        "ppt/diagrams/_rels/other.xml.rels",
+                        rels(&[("rIdBack", "package", "data1.xml", false), ("rIdAgain", "package", "data1.xml", false)]),
+                    ),
+                ]);
+            } else {
+                entries.push((
+                    "ppt/diagrams/_rels/data1.xml.rels",
+                    rels(&[("rIdBack", "package", "data1.xml", false), ("rIdAgain", "package", "data1.xml", false)]),
+                ));
+            }
+            let pkg = package(&entries);
+            let part = Part::new(&pkg, "ppt/slides/slide1.xml", &doc);
+            // Room for one representation, not both; refusal must precede even the first copy.
+            for (sidecar_used, diagram_used) in [(0, (32 << 20) - raw.len()), (MAX_KEPT_TOTAL_BYTES - raw.len(), 0)] {
+                let mut imp = Imp::new(&pkg, &crate::Plain, 0, usize::MAX);
+                imp.kept_sidecar_bytes = sidecar_used;
+                imp.diagram_xml_bytes = diagram_used;
+                assert!(capture(&mut imp, &part, &doc.root).is_none(), "back-edge via another part: {through_other_part}");
+                assert!(imp.media.is_empty());
+                assert_eq!(imp.next, 0);
+                assert!(imp.media_by_part.is_empty());
+                assert!(imp.diagram_data_by_part.is_empty());
+                assert_eq!(imp.kept_sidecar_bytes, sidecar_used);
+                assert_eq!(imp.diagram_xml_bytes, diagram_used);
+            }
+
+            let mut imp = Imp::new(&pkg, &crate::Plain, 0, usize::MAX);
+            let (parts, rels) = capture(&mut imp, &part, &doc.root).expect("both representations fit");
+            let raw_id = imp.media_by_part[name];
+            let converted_id = imp.diagram_data_by_part[name];
+            assert_ne!(raw_id, converted_id);
+            assert_eq!(parts[0].2, converted_id);
+            assert!(rels.iter().any(|r| matches!(r.target, PartRelTarget::Part(id) if id == raw_id)));
+            assert_eq!(imp.media.iter().find(|m| m.id == raw_id).unwrap().data.as_slice(), raw);
+            assert!(!String::from_utf8_lossy(&imp.media.iter().find(|m| m.id == converted_id).unwrap().data).contains("dataModelExt"));
+            assert_eq!(imp.diagram_xml_bytes, 2 * raw.len(), "repeated back-edges charge each representation once");
+            let sidecar_cost = imp.kept_sidecar_bytes;
+            assert!(sidecar_cost > raw.len(), "raw bytes and the retained relationships are charged");
+
+            let mut boundary = Imp::new(&pkg, &crate::Plain, 0, usize::MAX);
+            boundary.kept_sidecar_bytes = MAX_KEPT_TOTAL_BYTES - sidecar_cost;
+            boundary.diagram_xml_bytes = (32 << 20) - 2 * raw.len();
+            let (parts, _) = capture(&mut boundary, &part, &doc.root).expect("exact remaining budget is sufficient");
+            assert_eq!(boundary.kept_sidecar_bytes, MAX_KEPT_TOTAL_BYTES);
+            assert_eq!(boundary.diagram_xml_bytes, 32 << 20);
+            let count = boundary.media.len();
+            boundary.kept_sidecar_bytes = 0;
+            let (again, _) = capture(&mut boundary, &part, &doc.root).expect("cached representations are not charged again");
+            assert_eq!(parts, again);
+            assert_eq!(boundary.media.len(), count);
+            assert_eq!(boundary.diagram_xml_bytes, 32 << 20);
+            let raw_bytes = raw.len() + if through_other_part { b"<other/>".len() } else { 0 };
+            assert_eq!(boundary.kept_sidecar_bytes, sidecar_cost - raw_bytes, "each uncached raw copy was charged exactly once");
+        }
     }
 
     #[test]
