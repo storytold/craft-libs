@@ -1329,6 +1329,47 @@ fn a_page_fill_change_keeps_the_kept_master_pages() {
     }
 }
 
+/// A fill edit that applies a gradient clears an imported bitmap from a retained layout, keeping
+/// its paired background element's following siblings intact.
+#[test]
+fn a_gradient_clears_a_retained_bitmap_and_keeps_siblings() {
+    use craft_wordmodel::fill::{Gradient, GradientFlip, GradientKind};
+    use craft_wordmodel::wordart::GradStop;
+
+    let png = {
+        let img = image::RgbImage::from_pixel(8, 4, image::Rgb([200, 30, 30]));
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    };
+    let ns = crate::text::tests::NS_T;
+    let nsd = r#"xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:xlink="http://www.w3.org/1999/xlink""#;
+    let styles = format!(
+        r#"<office:document-styles {ns} {nsd}><office:styles><draw:fill-image draw:name="Bg1" xlink:href="Pictures/bg.png" xlink:type="simple"/></office:styles><office:automatic-styles><style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="8.5in" fo:page-height="11in"/></style:page-layout><style:page-layout style:name="pm2"><style:page-layout-properties fo:page-width="8.5in" fo:page-height="11in" draw:fill="bitmap" draw:fill-image-name="Bg1" style:repeat="stretch"><style:background-image xlink:href="Pictures/bg.png" xlink:type="simple"></style:background-image><style:columns><style:column style:rel-width="1*"/></style:columns></style:page-layout-properties></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="Standard" style:page-layout-name="pm1"/><style:master-page style:name="Successor" style:page-layout-name="pm2"/></office:master-styles></office:document-styles>"#
+    );
+    let content = format!(
+        r#"<office:document-content {ns}><office:body><office:text><text:p>x</text:p></office:text></office:body></office:document-content>"#
+    );
+    let source = crate::text::tests::zip_of(&[("content.xml", content.as_bytes()), ("styles.xml", styles.as_bytes()), ("Pictures/bg.png", &png)]);
+    let mut d = import(&source).unwrap();
+    d.settings.page_gradient = Some(Gradient {
+        stops: vec![
+            GradStop { pos: 0.0, color: Rgb(0x12, 0x34, 0x56), transparency: 0.0 },
+            GradStop { pos: 100.0, color: Rgb(0xAA, 0xBB, 0xCC), transparency: 0.0 },
+        ],
+        kind: GradientKind::Linear { angle: 90.0, scaled: false },
+        tile: None,
+        rot_with_shape: false,
+        flip: GradientFlip::None,
+    });
+    let saved = export(&d).unwrap();
+    let s = crate::text::tests::entry(&saved, "styles.xml");
+    assert!(!s.contains("style:background-image"), "the old bitmap child is removed: {s}");
+    assert!(!s.contains(r#"draw:fill="bitmap""#), "the old bitmap attributes are removed: {s}");
+    assert!(s.contains(r#"<style:columns><style:column style:rel-width="1*"/></style:columns>"#), "siblings survive: {s}");
+    assert!(import(&saved).is_ok(), "the saved styles.xml stays readable: {s}");
+}
+
 /// A no-edit save of an imported bitmap background keeps one well-formed bitmap declaration
 /// per layout, and re-imports cleanly.
 #[test]

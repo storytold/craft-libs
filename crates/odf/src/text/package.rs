@@ -1502,17 +1502,56 @@ fn strip_background_images(body: &str) -> String {
     while let Some(at) = rest.find("<style:background-image") {
         out.push_str(&rest[..at]);
         let after = &rest[at..];
-        if let Some(end) = after.find("/>") {
-            rest = &after[end + 2..];
-        } else if let Some(open_end) = after.find('>') {
+        let Some(open_end) = after.find('>') else {
+            rest = "";
+            break;
+        };
+        if after[..open_end].trim_end().ends_with('/') {
+            rest = &after[open_end + 1..];
+        } else {
             let close = "</style:background-image>";
             if let Some(c) = after[open_end + 1..].find(close) {
                 rest = &after[open_end + 1 + c + close.len()..];
             } else {
                 rest = &after[open_end + 1..];
             }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Remove bitmap fill attributes and `style:background-image` children from every kept page
+/// layout, for a non-bitmap fill that takes precedence over an imported bitmap.
+fn clear_page_bitmap_markup(styles: String) -> String {
+    let mut out = String::with_capacity(styles.len());
+    let mut rest = styles.as_str();
+    while let Some(at) = rest.find("<style:page-layout-properties") {
+        out.push_str(&rest[..at]);
+        let tail = &rest[at..];
+        let Some(end) = tail.find('>') else {
+            out.push_str(tail);
+            return out;
+        };
+        let raw = &tail[..end + 1];
+        let self_closing = raw.ends_with("/>");
+        let close = if self_closing { "/>" } else { ">" };
+        let open = &raw[..raw.len() - close.len()];
+        let attrs = [("draw:fill", None), ("draw:fill-image-name", None), ("style:repeat", None), ("draw:opacity", None)];
+        out.push_str(&set_tag_attributes(open, &attrs));
+        out.push_str(close);
+        if self_closing {
+            rest = &tail[end + 1..];
         } else {
-            rest = "";
+            let after = &tail[end + 1..];
+            let close_tag = "</style:page-layout-properties>";
+            if let Some(rel) = after.find(close_tag) {
+                out.push_str(&strip_background_images(&after[..rel]));
+                out.push_str(close_tag);
+                rest = &after[rel + close_tag.len()..];
+            } else {
+                rest = after;
+            }
         }
     }
     out.push_str(rest);
@@ -1791,7 +1830,7 @@ fn page_background(doc: &Document, w: &mut Writer, mut styles: String) -> String
                 (raw, "tile", pat.preset.as_str(), pat.transparency)
             }
         }
-        _ => return styles,
+        _ => return clear_page_bitmap_markup(styles),
     };
     let data: &[u8] = match recoloured.as_deref() {
         Some(data) => data,

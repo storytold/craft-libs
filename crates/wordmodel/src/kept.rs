@@ -475,11 +475,13 @@ fn family_fingerprint(doc: &crate::Document, root: u32, replies: &HashMap<u32, V
     (h.finish(), ids.len())
 }
 
-/// What `doc`'s page fill is: its gradient and pattern, which a writer reapplies to kept layouts.
+/// What `doc`'s page fill is: its gradient and pattern (including the pattern tile's bytes),
+/// which a writer reapplies to kept layouts.
 pub fn page_fill_fingerprint(doc: &crate::Document) -> u64 {
     let s = &doc.settings;
+    let tile = s.page_pattern.as_ref().and_then(|p| doc.media.get(&p.media)).map(|b| b.as_slice());
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    match serde_json::to_vec(&(&s.page_gradient, &s.page_pattern)) {
+    match serde_json::to_vec(&(&s.page_gradient, &s.page_pattern, tile)) {
         Ok(v) => v.hash(&mut h),
         Err(_) => u64::MAX.hash(&mut h),
     }
@@ -496,6 +498,7 @@ pub fn pages_fingerprint(doc: &crate::Document) -> u64 {
     let parts: Vec<(&u32, &crate::Part)> =
         doc.parts.iter().filter(|(_, p)| matches!(p.kind, crate::PartKind::Header | crate::PartKind::Footer)).collect();
     let s = &doc.settings;
+    let picture = s.page_picture.as_ref().and_then(|p| doc.media.get(&p.media)).map(|b| b.as_slice());
     let mut h = std::collections::hash_map::DefaultHasher::new();
     match serde_json::to_vec(&(
         sections,
@@ -503,6 +506,7 @@ pub fn pages_fingerprint(doc: &crate::Document) -> u64 {
         s.even_odd_headers,
         &s.page_color,
         &s.page_picture,
+        picture,
         s.watermark.as_ref().filter(|w| !w.text.trim().is_empty()),
         (&s.footnote_format, &s.endnote_format, &s.footnote_pr, &s.endnote_pr),
         (&doc.footnote_separators, &doc.endnote_separators),
@@ -788,5 +792,31 @@ mod tests {
         // Outside a writing, nothing is kept between calls.
         assert!(doc.body.first().and_then(|b| b.as_para()).is_some_and(|p| k.comments_as_read(&doc, p, xml)));
         assert_eq!(REPLY_BUILDS.with(std::cell::Cell::get) - before, 2);
+    }
+
+    #[test]
+    fn page_fill_and_page_fingerprints_hash_media_bytes() {
+        let mut d = crate::Document::new();
+        d.settings.page_pattern = Some(crate::pattern::PagePattern {
+            preset: "pct50".into(),
+            media: "tile.bmp".into(),
+            ..Default::default()
+        });
+        d.media.insert("tile.bmp".into(), Arc::new(vec![1u8]));
+        let fill = page_fill_fingerprint(&d);
+        d.media.insert("tile.bmp".into(), Arc::new(vec![2u8]));
+        assert_ne!(fill, page_fill_fingerprint(&d), "the pattern tile's bytes are hashed");
+
+        d.settings.page_pattern = None;
+        d.settings.page_picture = Some(crate::PagePicture {
+            media: "pic.png".into(),
+            fill_type: "frame".into(),
+            title: String::new(),
+            transparency: 0.0,
+        });
+        d.media.insert("pic.png".into(), Arc::new(vec![3u8]));
+        let pages = pages_fingerprint(&d);
+        d.media.insert("pic.png".into(), Arc::new(vec![4u8]));
+        assert_ne!(pages, pages_fingerprint(&d), "the page picture's bytes are hashed");
     }
 }
