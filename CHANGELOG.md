@@ -4,6 +4,122 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-testkit: `bin_path!` does not return another binary's file, and `wait_until` counts its limit from the call
+
+- When a package has both `cli-tool` and `cli_tool` and only `NEXTEST_BIN_EXE_cli_tool` is set, `bin_path!("cli-tool")`
+  uses the `cli-tool` file beside the one the variable names, or reads the next variable. It returned `cli_tool` before.
+- The limit of `wait_until` includes the time taken to read its variable.
+
+### craft-svg: the style limit of the options holds for the checks, and the caller's own selectors count
+
+- `tree::parse`, `parse_text`, `Preflight::parse` and both image resolvers check a drawing's style sheets against
+  `usvg::Options::max_style_parts`. Before, they always checked against 4,000,000: with a lower option a tree came back
+  with styles missing instead of `Error::Stylesheet`, and a higher option had no effect. An app that builds with the
+  crates.io usvg has no such option and keeps the 4,000,000.
+- The selectors of the caller's own `Options::style_sheet` count against the 5,000,000 selector tests of a drawing, and
+  for each SVG embedded in it.
+- The check of how deep a drawing nests tries fewer style rules on each element: only those with a combinator, and those
+  that set a property which names an element somewhere in the drawing. What it finds and refuses stays the same.
+- A `<style>` element with a `type` other than `text/css` takes no selector tests. The geometry reader in `paths` no
+  longer applies such a sheet. It still reads an empty `type` and `text/css` in capitals.
+- An embedded SVG whose style sheet is cut at the limit uses up what the others may have, also when its rules are too
+  many to put in order.
+
+### craft-memory, craft-dwg, craft-platform: mapped files count once in the memory a process can have on Linux
+
+- New `craft_memory::held_beyond_available()`: the part of the memory a process holds to add to `available()`. On Linux
+  it leaves out the pages of mapped files, the program itself among them, because `MemAvailable` counts them already.
+- On Linux, `craft_dwg::LimitOptions::for_saving` and the `available` figure of `craft_platform::usage::sample` use it.
+  Before, both were too high by the size of those pages. Where the limit of a cgroup gives less, `for_saving` still adds
+  all the memory the process holds, because the usage of a cgroup counts those pages too.
+
+### craft-mesh-ops: tiny UV triangles are covered, and tiny charts and far views are refused cleanly
+
+- `UvGBuffer` skipped a triangle of less than 5e-13 texels in area even where it held a texel center. It now skips only
+  triangles whose UVs lie exactly on one line, so such a triangle covers its texel and counts in `overlaps`.
+- `auto_unwrap` returns an error, with the mesh unchanged, when a chart is so small next to the others that its stored
+  UVs round to a short line. Before, only a chart that rounded to a point was refused.
+- `OrbitCamera::frame`, `frame_with_aspect`, `zoom` and the other camera moves no longer panic in an app that turns on
+  glam's assertions when the new view has no direction. They leave the camera unchanged, as they do without assertions.
+- A `Bvh` that keeps none of the triangles it was given releases the memory it reserved for them.
+
+### craft-raster3d: a render without supersampling keeps its buffers
+
+- `try_render_cpu` and `try_render_cpu_with_aux` return the renderer's own buffers when `Scene::ssaa` is 0 or 1. Before,
+  they allocated a second color and depth buffer, 320 MiB at `MAX_RENDER_PIXELS`, and a second set of auxiliary planes.
+  The returned values, the limits and the checks of a scene are the same as before. A render that ran out of memory only
+  for the second set of buffers now succeeds.
+
+### craft-pbr: `uv_of` stays below 1 at the seam of an environment
+
+- For a direction a tiny angle before the seam, such as `[1.0, 0.0, -1e-8]`, `uv_of` returned `u` = 1, which is outside
+  its documented range. It returns 0 now, the same column.
+- The documentation of `Limits::max_bytes` says that an image or slice passed by reference is not added to the bytes of
+  the call. The checks and the default limits are unchanged.
+
+### craft-prepress, craft-pdf: repeated images take the memory of one, and deep JPEG 2000 indices keep their colors
+
+- The transparency flattener holds the samples of an image once, however many times a page draws it. The soft mask,
+  the JPEG data and stencil masks read as images are shared in the same way.
+- A JPEG 2000 image in an Indexed color space whose indices have more than 8 bits takes the palette colors its indices
+  name. Before, they were rounded to 8 bits first. The image's `/BitsPerComponent` no longer changes the indices, and
+  such an image is always decoded at full size because the average of two indices is another color.
+
+### craft-aaf: lengths stay exact with very long items, and repeated names take limited memory
+
+- `aaf::read` gives a nested composition its true length when very long items and transitions cancel out. The sum used to
+  stop at the largest 64-bit number. The length is at most the time limit of other items, with a warning when it is cut.
+- An effect, a selector or a scope whose input is longer than itself is cut to its own length also when the cut goes past
+  a transition. It used to stay too long by the length of that transition. A gap that fills up a short input is never
+  longer than the time limit, and `aaf::read` reports a warning when it cuts the gap.
+- `aaf::read` and `omf::read` keep names and file paths up to the length of what the file stores plus 16 MiB. When many
+  clips or sources take one long name and there is no more room, the remaining names are left out with a warning.
+- `omf::read` reads up to 4,000,000 references to find the mobs that compositions use and the locators of media. When
+  there are more, it reports a warning, and a nested composition can be imported as one of its own, or audio without its
+  file path. When the file says which compositions are the primary ones, the others are not searched, and a reference in
+  them that leads nowhere is no longer reported.
+- `omf::read` reads a text only up to its first NUL, so a name is kept when the bytes after it are damaged. A name of more
+  than 16 MiB is still left out, now with a warning.
+- When two tracks of one master mob get to one source through different other mobs, the source keeps the name of the
+  mob nearest to the clip, and `omf::read` no longer reads that name again for every clip.
+- `omf::bento::Container` finds a property of an object by its id. It used to go through the object's properties one by
+  one for every lookup.
+
+### vendor/simplecss, vendor/usvg: an app sets how many rules and declarations a drawing's styles may have
+
+- The new `simplecss::StyleSheet::with_limit` makes a style sheet that keeps up to the given number of rules and
+  declarations. `StyleSheet::new` and `StyleSheet::parse` keep 4,000,000, as before.
+- The copy of usvg has a new option, `usvg::Options::max_style_parts`: the most rules and declarations the style sheets
+  of a drawing keep together. The default is 4,000,000, the number that was fixed before. The new
+  `usvg::Tree::styles_truncated` tells whether rules past that number are missing.
+- The copy of usvg takes simplecss from `vendor/simplecss`. An app that patches usvg and simplecss sets both entries to
+  the same `rev`.
+
+### craft-dxf: a damaged file is read within the caller's group-code limit
+
+- New `parse_recovering_with_limit` is `parse_recovering` with a group-code limit from the caller, as `parse_with_limit`
+  is for `parse`. A file converted from a large DWG can have more groups than the default limit of 100 million.
+
+### craft-pdf: an app sets the limits for the cross-reference data of a PDF
+
+- `cos::Document::open_with_limits` opens a file with the caller's `cos::OpenLimits`: the rows and the sections of its
+  cross-reference data, the rows that are looked up in place, the references followed in a rebuilt file, and the bytes
+  one object stream decodes to. The defaults are the numbers that were fixed before. An app that opens larger files
+  raises them after it has checked the size of the file and the free memory.
+- `open_with_same_credentials` uses the limits the document was opened with. `reopen_after_save` raises them to allow
+  for the rows and sections a save adds, and the returned document keeps the raised limits.
+- A file with more cross-reference sections than the limit (10,000 by default) is read from its object headers. Before,
+  the older sections were left out, and objects that only they located read as null.
+- A hybrid file whose cross-reference stream takes it past the row limit is read from its object headers as well,
+  instead of without the objects of that stream.
+- An encrypted file that is read from its object headers keeps the objects in its object streams. Before, they were
+  looked for without the key, and read as null.
+
+### craft-font-manager: the Glyphs panel's font and style lists fill the panel
+
+- The two lists share the panel's width on one line where both have room. In a narrower panel each takes a line of its
+  own, as wide as the panel. They were at most as wide as a standard list before, with empty room beside them.
+
 ### craft-ui-patterns: Save for Web puts its settings below the previews in a small window
 
 - In a narrow window the settings column left the preview panes a strip too small to use, and the panes began below the
@@ -23,6 +139,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `CollectionEvent::Rename` with an `EditEvent::Begin`, once, with the gesture of the commit or cancel that follows. A
   name that `ListManager` refused at Shift+Enter keeps its message only until that change.
 
+### craft-design-lint: `test/wheel-focus` follows a click through another function or a closure
+
+- A function of the file that only finds a control or a place, such as `fn spot(h: &Rig, label: &str) -> Pos2`, no longer
+  counts as a reader of the field. A closure uses a label that its function takes as the function itself does, so one
+  that only clicks the field is no reader either. Two wheels over the wrong field passed before.
+- An offset from the place of a click counts as a read when another function computes it from the label.
+
 ### craft-psd: an app sets the decoded-byte, pixel and pattern limits
 
 - The functions that decode a channel, the merged image, a layer, a mask or a filter-effects plane have a variant that
@@ -40,6 +163,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
   depth other than 1, 8, 16 and 32.
 - The defaults and the functions that existed before keep their limits. The texts of these `PsdError::LimitExceeded`
   errors no longer name a constant.
+
+### craft-memory, craft-dwg, craft-platform: the free memory is read on macOS and Windows
+
+- New crate `craft-memory` (`craft` feature `memory`): `available()` is the physical memory that a program can still
+  take, and `held()` is the memory that this process holds, on Linux, macOS and Windows.
+- `craft_dwg::free_memory`, `LimitOptions::for_machine` and `LimitOptions::for_saving` read the free memory on macOS and
+  Windows too. There, the DXF of a DWG was held to 1 GiB unless `CADCRAFT_MEMORY_GB` was set. Now it follows the memory,
+  as on Linux: up to 8 GiB for opening, and without that cap for saving.
+- `craft_platform::usage::sample` reads through `craft-memory`. On macOS, its `available` figure no longer counts the
+  memory that other programs are using, so it is lower than before. On Windows, the free memory in it is no more than
+  the memory that the process can still commit.
 
 ### craft-testkit: a test can measure the peak memory of a call
 
@@ -79,6 +213,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `use` elements copy included. The default is 1,000,000, the number that was fixed before. An app that opens larger
   drawings sets a higher number after it has checked the size of the drawing and the free memory.
 - Code that names every field of `usvg::Options` adds `..Default::default()`.
+
+### craft-pathops: a path of many copies of one shape is normalized in parts
+
+- `normalize`, `try_normalize` and the unions unite neighboring contours of a non-zero path first, and then those
+  unions with each other, when many segments overlap, no contour cancels another, and that saves at least half of the
+  overlapping pairs. Before, one sweep found every crossing of all the contours, and the time grew with the square of
+  the number of copies. The limit on overlapping segments (`TooComplex`) is the same.
 
 ### craft-design-lint: `root/unchecked` reports commands that run as root without a reason
 

@@ -1,7 +1,7 @@
 use super::bounds::{describe, is_container, mask_extent, nodes_bounds, pages, rect, tree_bounds, union};
 use super::{
-    Affine, Archive, BTreeMap, Blend, Document, Effect, Error, HashSet, Image, Kind, Limits, Node, ObjId, Paint, Path, Point, Rect, Spread, Stream,
-    Tag, paint, stream,
+    Affine, Archive, BTreeMap, Blend, Document, Effect, Error, HashMap, HashSet, Image, Kind, Limits, Node, ObjId, Paint, Path, Point, Rect, Spread,
+    Stream, Tag, paint, stream,
 };
 use crate::source::Src;
 
@@ -123,6 +123,8 @@ pub(crate) struct Reader<'s, 'a, 'b> {
     pending: Option<Vec<Node>>,
     /// The master spreads, in the order of [`Document::masters`].
     master_ids: Vec<ObjId>,
+    /// The characters of the text objects counted so far, as `text::length` counts them.
+    pub(crate) text_lengths: HashMap<(ObjId, bool), usize>,
     /// What the rest of the read may use.
     pub(crate) budget: Budget,
 }
@@ -142,6 +144,7 @@ impl<'s, 'a, 'b> Reader<'s, 'a, 'b> {
             depth,
             pending: None,
             master_ids: Vec::new(),
+            text_lengths: HashMap::new(),
             budget,
         }
     }

@@ -35,9 +35,14 @@ those two byte limits and is fixed: the entry points that take a `Limits` treat 
 `_options` entry points take it. `LimitOptions::for_machine` (opening) and `LimitOptions::for_saving`
 (saving a drawing the process holds) budget 16 bytes of memory per byte of DXF, from 1 GiB of DXF
 up to 8 GiB for opening and from 1 GiB with no cap for saving (a 32-bit build keeps 1 GiB for both).
-On Linux, opening counts only free memory (`MemAvailable`, bounded by the process's cgroup v2 group).
-Saving also counts the memory the process holds. A valid `CADCRAFT_MEMORY_GB` overrides both budgets.
-The group is found in the cgroup2 hierarchy mounted in `/proc/self/mountinfo` (its mount root and mount
+Opening counts only free memory. Saving also counts the memory the process holds, on Linux without the
+files it has mapped, because `MemAvailable` counts those already; the room its cgroup leaves does not
+count them, so they are added to that. The free memory is
+`MemAvailable` bounded by the process's cgroup v2 group on Linux, and the figure of
+[`craft-memory`](../memory/README.md) on macOS (the memory that Activity Monitor does not count as
+used) and Windows (the available physical memory, and no more than the process can commit). On other systems the limit stays at 1 GiB. The
+`CADCRAFT_MEMORY_GB` variable sets both budgets on every system, and a budget under 16 GiB gives the
+1 GiB limit. On Linux the group is found in the cgroup2 hierarchy mounted in `/proc/self/mountinfo` (its mount root and mount
 point, with the escapes undone; of several mounts that hold it, the one with the shortest root), and
 its limits are read up to that mount point. A process whose cgroup membership can't be read, whose
 cgroup v2 group no mount holds, or one of whose group limits can't be read has its free memory
@@ -45,7 +50,6 @@ unknown, not the host's `MemAvailable` alone. A `memory.max` that is there but c
 unknown too, also at the top of the mount, which inside a cgroup namespace is a group with a limit
 of its own. Only a missing `memory.max` means no limit: at the root group, and below it where the
 group's `cgroup.controllers` doesn't list the memory controller.
-Elsewhere, or to assume another figure (never less than 16 GiB), the `CADCRAFT_MEMORY_GB` variable.
 A group's room is its `memory.max` less its `memory.current`: the file cache is counted as used and
 is not credited back. Where a limit below the cap follows the memory, an exceeded limit says what
 was known of the free memory (read, set, or not read on this system) rather than that the file is

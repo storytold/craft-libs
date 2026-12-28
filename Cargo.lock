@@ -1950,6 +1950,7 @@ dependencies = [
  "craft-media",
  "craft-media-catalog",
  "craft-media-source",
+ "craft-memory",
  "craft-menu",
  "craft-mesh",
  "craft-mesh-ops",
@@ -2840,6 +2841,7 @@ version = "0.1.0"
 dependencies = [
  "acadrust",
  "craft-dxf",
+ "craft-memory",
  "log",
 ]
 
@@ -3987,6 +3989,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-memory"
+version = "0.1.0"
+dependencies = [
+ "sysinfo",
+ "winsafe",
+]
+
+[[package]]
 name = "craft-menu"
 version = "0.1.0"
 dependencies = [
@@ -4042,6 +4052,7 @@ version = "0.1.0"
 dependencies = [
  "brotli 9.1.1",
  "brotli-decompressor 6.3.1",
+ "craft-testkit",
  "craft-tiff",
  "craft-xml",
  "jiff",
@@ -4443,6 +4454,7 @@ dependencies = [
  "craft-host",
  "craft-http-log",
  "craft-i18n",
+ "craft-memory",
  "craft-png",
  "craft-testkit",
  "craft-theme",
@@ -5654,6 +5666,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "sha1 0.10.7",
  "sha2 0.10.9",
  "tar",
  "tempfile",

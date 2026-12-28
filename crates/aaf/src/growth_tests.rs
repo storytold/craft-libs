@@ -3,7 +3,8 @@
 //!
 //! In test builds these places report to [`count`]: each read of a Bento reference list, value or start
 //! of a value, and each AAF stream, text value, weak reference path and list of marker components. Scans
-//! of objects already in memory are not counted. A case builds one shape of file with [`N`], `2 * N`
+//! of objects already in memory are not counted, but [`pass_property`] counts the values that a lookup
+//! in an OMF object compares. A case builds one shape of file with [`N`], `2 * N`
 //! and `4 * N` references. The second step adds twice as many references as the first, so it adds
 //! about twice as many bytes. A reader that reads a whole list again for each of its entries adds
 //! about four times as many, and the case fails.
@@ -22,6 +23,12 @@ const N: usize = 64;
 
 thread_local! {
     static COUNTED: Cell<usize> = const { Cell::new(0) };
+    static PASSED: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Adds one to the values this thread's lookups in OMF objects compared.
+pub(crate) fn pass_property() {
+    PASSED.set(PASSED.get().saturating_add(1));
 }
 
 /// Adds `bytes` to the bytes this thread's readers went through.
@@ -224,6 +231,39 @@ fn omf_track_values_are_read_only_as_far_as_needed() {
         counted
     });
     assert_eq!(counted[0], counted[1]);
+}
+
+/// `n` slots share one track description with `n` properties before its track id. The lookup of the
+/// track id must not pass all of them for every slot.
+#[test]
+fn omf_slots_of_one_track_description_with_many_properties() {
+    assert_linear(|n| {
+        let mut omf = Omf::new();
+        let desc = omf.obj(b"TRKD");
+        for i in 0..n {
+            omf.w.set(desc, &format!("test:Property{i:04}"), "test:Bytes", &[1]);
+        }
+        omf.w.set(desc, "OMFI:TRKD:TrackID", "omfi:UInt32", &7u32.to_be_bytes());
+        let slots: Vec<u32> = (0..n)
+            .map(|_| {
+                let slot = omf.obj(b"MSLT");
+                omf.w.set(slot, "OMFI:MSLT:TrackDesc", "omfi:ObjRef", &desc.to_be_bytes());
+                slot
+            })
+            .collect();
+        let nested = omf.obj(b"CMOB");
+        omf.w.set(nested, "OMFI:MOBJ:MobID", "omfi:UID", &[1; 12]);
+        omf.list(nested, "OMFI:MOBJ:Slots", &slots);
+        let clip = omf.component(b"SCLP");
+        omf.w.set(clip, "OMFI:SCLP:SourceID", "omfi:UID", &[1; 12]);
+        omf.w.set(clip, "OMFI:SCLP:SourceTrackID", "omfi:UInt32", &7u32.to_be_bytes());
+        let mob = omf.composition(2, &[clip]);
+        let bytes = omf.finish(&[mob, nested]);
+        PASSED.set(0);
+        let (back, _) = read(&bytes, omf::read);
+        assert_eq!(back.compositions.len(), 1);
+        PASSED.get()
+    });
 }
 
 /// The reader does not follow a clip of another composition: each one becomes a gap. It looks up the

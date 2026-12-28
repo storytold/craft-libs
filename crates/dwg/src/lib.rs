@@ -73,8 +73,9 @@ pub enum FreeMemory {
     /// The limit doesn't follow the memory ([`LimitOptions::fixed`], which [`Limits::DEFAULT`] is):
     /// an exceeded limit says the file is probably damaged.
     Fixed,
-    /// The limit follows the memory, but this system's free memory isn't read (it is read only on
-    /// Linux) and [`MEMORY_ENV`] isn't set, so the limit is [`Limits::DEFAULT`]'s.
+    /// The limit follows the memory, but this system's free memory isn't read (it is read on Linux,
+    /// macOS and Windows, unless the reading fails) and [`MEMORY_ENV`] isn't set, so the limit is
+    /// [`Limits::DEFAULT`]'s.
     NotRead,
     /// Bytes of free memory read from the operating system (for saving, with what the process
     /// holds).
@@ -88,7 +89,7 @@ pub enum FreeMemory {
 
 /// Environment variable giving the free memory to assume, in gigabytes (a positive number), for
 /// [`LimitOptions::for_machine`] and [`LimitOptions::for_saving`]: for machines whose free memory this crate
-/// can't read (it reads it only on Linux), or to assume another figure than the one read. A figure
+/// can't read (it reads it on Linux, macOS and Windows), or to assume another figure than the one read. A figure
 /// under [`Limits::DEFAULT_MEMORY`] gives the default limit, as on a machine with less free.
 pub const MEMORY_ENV: &str = "CADCRAFT_MEMORY_GB";
 
@@ -214,8 +215,10 @@ impl LimitOptions {
     }
 
     /// The limits for converting a drawing this process already holds, as saving it as DWG does:
-    /// [`Self::for_memory`] of the free memory plus the memory the process holds now (Linux:
-    /// `VmRSS` in `/proc/self/status`), without the cap of [`Limits::MAX_DXF_BYTES`], because the DXF
+    /// [`Self::for_memory`] of the free memory plus the memory the process holds now
+    /// ([`craft_memory::held_beyond_available`]: on Linux without the files it has mapped, which
+    /// the host's free memory counts already, or [`craft_memory::held`] where the room its cgroup
+    /// leaves, which doesn't, gives less), without the cap of [`Limits::MAX_DXF_BYTES`], because the DXF
     /// is this process's own. A 32-bit build keeps the 1 GiB DXF limit of [`Limits::DEFAULT`].
     /// For opening a DWG, use [`Self::for_machine`]. The drawing being saved is part of what the
     /// process holds, and [`Limits::MEMORY_PER_DXF_BYTE`] counts the whole process (saving a 239 MB plan in process
@@ -228,7 +231,8 @@ impl LimitOptions {
     /// as it is, as on opening, and where the free memory isn't known the limit is
     /// [`Limits::DEFAULT`]'s.
     pub fn for_saving() -> LimitOptions {
-        Self::following(saving_memory(set_memory(), os_free_memory(), held_memory()), Work::Save)
+        let (free, held) = os_saving_memory();
+        Self::following(saving_memory(set_memory(), free, held), Work::Save)
     }
 
     /// The limits for `work` with the free memory `memory` gives, or [`Limits::DEFAULT`]'s limits
@@ -312,11 +316,12 @@ fn known_memory(set: Option<u64>, read: Option<u64>) -> FreeMemory {
     set.map(FreeMemory::Set).or_else(|| read.map(FreeMemory::Read)).unwrap_or(FreeMemory::NotRead)
 }
 
-/// Free memory in bytes: [`MEMORY_ENV`] when set, else what the operating system reports where a
-/// file says it (Linux: `MemAvailable` in `/proc/meminfo`, the memory a program can take without
-/// swapping, and no more than this process's cgroup v2 group leaves, which is placed in the mounted
-/// hierarchy; in a cgroup v2 group that no mount holds, nothing), else nothing. So on Windows and
-/// macOS the limit stays at [`Limits::DEFAULT`]'s 1 GB of DXF unless the variable is set.
+/// Free memory in bytes: [`MEMORY_ENV`] when set, else what the operating system reports, else
+/// nothing. On macOS and Windows that is [`craft_memory::available`]. On Linux it is `MemAvailable`
+/// in `/proc/meminfo`, the memory a program can take without swapping, and no more than this
+/// process's cgroup v2 group leaves, which is placed in the mounted hierarchy; in a cgroup v2 group
+/// that no mount holds, nothing. On other systems, the web among them, the limit stays at
+/// [`Limits::DEFAULT`]'s 1 GB of DXF unless the variable is set.
 pub fn free_memory() -> Option<u64> {
     set_memory().or_else(os_free_memory)
 }
@@ -352,20 +357,37 @@ fn os_free_memory() -> Option<u64> {
 
 #[cfg(not(target_os = "linux"))]
 fn os_free_memory() -> Option<u64> {
-    None
+    craft_memory::available()
 }
 
+/// The free memory, and what this process holds that it doesn't count, for [`saving_memory`].
 #[cfg(target_os = "linux")]
-fn held_memory() -> Option<u64> {
-    proc_memory::held()
+fn os_saving_memory() -> (Option<u64>, Option<u64>) {
+    match proc_memory::host_and_room() {
+        Some((available, room)) => tighter_sum(available, room, craft_memory::held(), craft_memory::held_beyond_available()),
+        None => (None, None),
+    }
 }
 
 #[cfg(not(target_os = "linux"))]
-fn held_memory() -> Option<u64> {
-    None
+fn os_saving_memory() -> (Option<u64>, Option<u64>) {
+    (craft_memory::available(), craft_memory::held_beyond_available())
 }
 
-/// Free and held memory from Linux's `/proc` and cgroup files.
+/// The free memory and the held memory whose sum bounds the process: the host's `available` memory
+/// with `beyond`, the part of the held memory it doesn't count, or, where that gives less, the
+/// `room` that the process's cgroup leaves with all that is `held`, because a group's usage counts
+/// the pages of mapped files too.
+#[cfg(any(target_os = "linux", test))]
+fn tighter_sum(available: u64, room: Option<u64>, held: Option<u64>, beyond: Option<u64>) -> (Option<u64>, Option<u64>) {
+    let sum = |free: u64, held: Option<u64>| free.saturating_add(held.unwrap_or(0));
+    match room {
+        Some(room) if sum(room, held) < sum(available, beyond) => (Some(room), held),
+        _ => (Some(available), beyond),
+    }
+}
+
+/// Free memory from Linux's `/proc` and cgroup files.
 #[cfg(target_os = "linux")]
 mod proc_memory {
     use std::io;
@@ -385,29 +407,35 @@ mod proc_memory {
     /// there ([`io::ErrorKind::NotFound`]) from one that is but can't be read: only the first is
     /// evidence that a group has no `memory.max` (see [`cgroup_room`]).
     pub(super) fn free_in(read: impl Fn(&Path) -> io::Result<String>) -> Option<u64> {
+        host_and_room_in(read).map(|(available, room)| room.map_or(available, |room| room.min(available)))
+    }
+
+    /// The two figures [`free`] takes the smaller of: `MemAvailable`, and what this process's cgroup
+    /// leaves when a limit holds for it.
+    pub(super) fn host_and_room() -> Option<(u64, Option<u64>)> {
+        host_and_room_in(|p| std::fs::read_to_string(p))
+    }
+
+    /// [`host_and_room`] with the files read by `read`, as [`free_in`] says.
+    fn host_and_room_in(read: impl Fn(&Path) -> io::Result<String>) -> Option<(u64, Option<u64>)> {
         let available = kb_field(&read(Path::new("/proc/meminfo")).ok()?, "MemAvailable")?;
         // A membership that can't be read is not the absence of one.
         let proc_self_cgroup = read(Path::new("/proc/self/cgroup")).ok()?;
         // An unreadable mountinfo holds no mount, so a cgroup v2 membership stays unresolved.
         let mountinfo = read(Path::new("/proc/self/mountinfo")).unwrap_or_default();
         match locate(&proc_self_cgroup, &mountinfo) {
-            Location::NoV2 => Some(available),
+            Location::NoV2 => Some((available, None)),
             Location::Unresolved => None,
             Location::Mounted { dir, mount, whole } => match cgroup_room(&dir, &mount, whole, &read) {
-                Room::Unlimited => Some(available),
-                Room::Left(room) => Some(room.min(available)),
+                Room::Unlimited => Some((available, None)),
+                Room::Left(room) => Some((available, Some(room))),
                 Room::Unknown => None,
             },
         }
     }
 
-    /// The memory this process holds: its resident set (`VmRSS` in `/proc/self/status`).
-    pub(super) fn held() -> Option<u64> {
-        kb_field(&std::fs::read_to_string("/proc/self/status").ok()?, "VmRSS")
-    }
-
-    /// A field in kilobytes of a `/proc` text (`MemAvailable:   104857600 kB` in `/proc/meminfo`,
-    /// `VmRSS:     2048 kB` in `/proc/self/status`), in bytes.
+    /// A field in kilobytes of a `/proc` text (`MemAvailable:   104857600 kB` in `/proc/meminfo`), in
+    /// bytes.
     pub(super) fn kb_field(text: &str, field: &str) -> Option<u64> {
         let kb = text.lines().find_map(|l| l.strip_prefix(field)?.strip_prefix(':'))?.trim().trim_end_matches("kB").trim();
         kb.parse::<u64>().ok()?.checked_mul(1024)
@@ -5286,6 +5314,21 @@ mod tests {
         assert_eq!(saving_memory(None, Some(u64::MAX), Some(1 << 30)), Budget(u64::MAX), "no overflow");
     }
 
+    /// Of 10 GB held, 4 are pages of mapped files, which the host's free memory counts and the room of
+    /// a cgroup does not.
+    #[test]
+    fn saving_counts_mapped_files_once() {
+        const GB: u64 = 1 << 30;
+        let budget = |room: Option<u64>| {
+            let (free, held) = tighter_sum(24 * GB, room, Some(10 * GB), Some(6 * GB));
+            saving_memory(None, free, held)
+        };
+        assert_eq!(budget(None), FreeMemory::Budget(30 * GB), "no group limit");
+        assert_eq!(budget(Some(8 * GB)), FreeMemory::Budget(18 * GB), "the group leaves less");
+        assert_eq!(budget(Some(22 * GB)), FreeMemory::Budget(30 * GB), "less room than the host has free, but not less in all");
+        assert_eq!(tighter_sum(24 * GB, None, Some(10 * GB), None), (Some(24 * GB), None), "the overlap is not known: only what is free");
+    }
+
     /// A DXF to save may be as large as the memory holds, past the most a rendition may take.
     #[cfg(target_pointer_width = "64")]
     #[test]
@@ -5738,6 +5781,18 @@ mod tests {
                 assert!(memory_note(at_cap, Work::Save).is_some(), "a save whose memory gives the same limit as the cap: {memory:?}");
             }
         }
+    }
+
+    /// On macOS and Windows the limits follow the memory that is read. On Linux a cgroup can leave it
+    /// unknown, and the tests of the synthetic `/proc` files cover the reading.
+    #[test]
+    #[cfg(any(target_os = "macos", windows))]
+    fn the_limits_follow_the_free_memory_of_this_system() {
+        if set_memory().is_some() {
+            return;
+        }
+        assert!(matches!(LimitOptions::for_machine().memory(), FreeMemory::Read(_)));
+        assert!(matches!(LimitOptions::for_saving().memory(), FreeMemory::Budget(budget) if budget > 0));
     }
 
     #[test]
