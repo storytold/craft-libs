@@ -392,7 +392,9 @@ pub fn create_private_file_for_current_user(path: &std::path::Path, contents: &[
 /// itself, or for a lock file. The user's other programs can open the file meanwhile, as they can
 /// one that [`std::fs::File::create_new`] opens. The access list is checked through the returned
 /// handle before the call returns, and the file is removed again when the check fails, as it does
-/// on a volume that keeps no access lists. An existing `path`, a link included, is an error of kind
+/// on a volume that keeps no access lists. A program that opened the file meanwhile without sharing
+/// deletion keeps it from being removed; the empty file then stays and the error says so. An
+/// existing `path`, a link included, is an error of kind
 /// [`std::io::ErrorKind::AlreadyExists`] and is left as it is.
 #[cfg(windows)]
 pub fn open_new_private_file(path: &std::path::Path) -> std::io::Result<std::fs::File> {
@@ -448,7 +450,8 @@ fn open_new_private_file_with(path: &std::path::Path, me: &str, descriptor: &Sec
 }
 
 /// Create a file with `descriptor` and `attributes`, and delete it again when `check` fails. It is deleted through its
-/// handle, because another process can rename it and put a file of its own at `path` meanwhile.
+/// handle, because another process can rename it and put a file of its own at `path` meanwhile. When it can't be
+/// deleted, the error of `check` says that too.
 #[cfg(windows)]
 fn open_new_file_checked(
     path: &std::path::Path,
@@ -458,8 +461,10 @@ fn open_new_file_checked(
 ) -> std::io::Result<std::fs::File> {
     let file = security::create_shared_file_with_attributes(path, descriptor, attributes)?;
     if let Err(err) = check(&file) {
-        let _ = security::delete_shared_file(&file);
-        return Err(err);
+        return Err(match security::delete_shared_file(&file) {
+            Ok(()) => err,
+            Err(kept) => std::io::Error::new(err.kind(), format!("{err}; the empty file could not be removed: {kept}")),
+        });
     }
     Ok(file)
 }
@@ -1274,6 +1279,31 @@ $n = [CraftProbe.Console]::GetConsoleProcessList($ids, 256)
         assert_eq!(err.to_string(), "refused");
         assert_eq!(std::fs::read(&path).unwrap(), b"another's");
         assert_eq!(std::fs::symlink_metadata(&moved).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+    }
+
+    /// Another program opens the new file without sharing deletion before the check fails.
+    #[cfg(windows)]
+    #[test]
+    fn a_refused_file_that_another_program_keeps_is_named_in_the_error() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        /// `FILE_SHARE_READ | FILE_SHARE_WRITE`, without `FILE_SHARE_DELETE`.
+        const SHARE_READ_AND_WRITE: u32 = 0x3;
+        /// `ERROR_SHARING_VIOLATION`.
+        const SHARING_VIOLATION: i32 = 32;
+        let dir = crate::temp::TempDir::new("craft-owner-only-open-kept").unwrap();
+        let path = dir.path().join("record.tmp");
+        let descriptor = owner_descriptor(&user(), false).unwrap();
+        let mut other = None;
+        let err = open_new_file_checked(&path, &descriptor, |_| {
+            other = Some(std::fs::OpenOptions::new().read(true).share_mode(SHARE_READ_AND_WRITE).open(&path).unwrap());
+            Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "refused"))
+        })
+        .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+        let kept = std::io::Error::from_raw_os_error(SHARING_VIOLATION);
+        assert_eq!(err.to_string(), format!("refused; the empty file could not be removed: {kept}"));
+        assert_eq!(std::fs::read(&path).unwrap(), b"");
+        drop(other);
     }
 
     #[cfg(windows)]

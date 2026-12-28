@@ -152,3 +152,23 @@ fn private_mode_from_xor(path: &Path) {
     #[cfg(unix)]
     OpenOptions::new().mode(0o666 ^ 0o066).open(path);
 }
+
+struct Modes;
+
+impl Modes {
+    const OWNER: u32 = 0o600;
+
+    fn mode_of_the_type(path: &Path) {
+        #[cfg(unix)]
+        OpenOptions::new().mode(Self::OWNER).open(path);
+    }
+}
+
+trait HasMode {
+    const BY_DEFAULT: u32 = 0o600;
+
+    fn mode_of_the_trait(path: &Path) {
+        #[cfg(unix)]
+        OpenOptions::new().mode(Self::BY_DEFAULT).open(path);
+    }
+}

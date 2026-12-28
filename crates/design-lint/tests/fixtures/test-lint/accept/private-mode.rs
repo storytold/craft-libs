@@ -188,12 +188,18 @@ fn mixed_radix_mask(path: &Path) {
 
 impl Store {
     #[cfg(test)]
+    const IMPL_MODE: u32 = 0o600;
+
+    #[cfg(test)]
     fn test_mode() {
         const IMPL_MODE: u32 = 0o600;
     }
 }
 
 trait TestSupport {
+    #[cfg(test)]
+    const TRAIT_MODE: u32 = 0o600;
+
     #[cfg(test)]
     fn test_mode() {
         const TRAIT_MODE: u32 = 0o600;
@@ -238,4 +244,49 @@ fn an_unsynced_private_file(path: &Path) -> io::Result<()> {
     #[cfg(windows)]
     owner_only::create_private_file_unsynced(path, b"")?;
     Ok(())
+}
+
+/// Another type with the name of the one above, whose method does not guard the file.
+mod other_store {
+    struct Store;
+
+    impl Store {
+        fn create_for_user(&self, path: &Path) -> io::Result<File> {
+            File::create_new(path)
+        }
+    }
+}
+
+struct Folders;
+
+impl Folders {
+    fn create(&self, dir: &Path) -> io::Result<()> {
+        #[cfg(windows)]
+        return self.create_on_windows(dir);
+        #[cfg(unix)]
+        DirBuilder::new().mode(0o700).create(dir)
+    }
+}
+
+/// Methods of the type in a module inside its own.
+#[cfg(windows)]
+mod folders_on_windows {
+    use super::*;
+
+    impl Folders {
+        fn create_on_windows(&self, dir: &Path) -> io::Result<()> {
+            owner_only::create_private_dir(dir, &owner_only::current_user_sid()?)
+        }
+    }
+}
+
+mod renamed_module {
+    use craft_platform::owner_only::{self as private_files};
+
+    fn create(path: &Path) -> io::Result<File> {
+        #[cfg(windows)]
+        return private_files::open_new_private_file(path);
+        #[cfg(unix)]
+        OpenOptions::new().mode(0o600).open(path)
+    }
 }

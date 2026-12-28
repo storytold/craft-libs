@@ -102,10 +102,11 @@
 //!   the function that Windows compiles, and in the functions of the file that this code calls. One counts for every file, or every folder, of its function, and a
 //!   `cfg` that also depends on a feature counts as one that holds. The function of the same name for Windows is read for
 //!   a function with `#[cfg(unix)]`, and one without a counterpart passes. So does a call with no `cfg` around it in its
-//!   file, which is a file for Unix. A mode can be a constant of the file, a choice, or integer literals in any radix
-//!   with `&`, `|`, `^` and `!`. An import or a constant outside test code counts in the whole file. A mode set with
-//!   `set_permissions(..)` is not read, and neither is a function of another file or one named by a path that starts with
-//!   `crate`. The rule reads the files that `thread/spawn` reads;
+//!   file, which is a file for Unix. For `self.name(..)`, a method of the type in the same module is read first, then one
+//!   of a type of that name anywhere in the file. A mode can be a constant of the file, one of a type or trait included, a
+//!   choice, or integer literals in any radix with `&`, `|`, `^` and `!`. An import or a constant outside test code counts
+//!   in the whole file. A mode set with `set_permissions(..)` is not read, and neither is a function of another file or
+//!   one named by a path that starts with `crate`. The rule reads the files that `thread/spawn` reads;
 //! - `http/logged-credential`: outside test code, in a file that names `ureq`, a credential that is added to a request in a
 //!   function that does not ask `craft_http_log::records_bytes()`. A credential is a `.header(..)` or `.header_raw(..)`,
 //!   or an `insert` or `append` on `headers_mut()` (including through `?`, `.unwrap()`, `.expect(..)` and parentheses),
