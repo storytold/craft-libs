@@ -184,7 +184,10 @@ fn place(planes: &mut [Plane], group: &[PlaneCorner], at: Point, layout: bool) {
         [c] if layout => planes.get(c.plane).and_then(|plane| {
             let from = plane.source[c.corner];
             let near = |p: Point, q: Point| (p.x - q.x).abs() <= super::session::LINK_DISTANCE && (p.y - q.y).abs() <= super::session::LINK_DISTANCE;
-            let linked = planes.iter().enumerate().any(|(i, other)| i != c.plane && other.source.iter().any(|&p| near(p, from) || near(p, at)));
+            let linked = planes
+                .iter()
+                .enumerate()
+                .any(|(i, other)| other.source.iter().enumerate().any(|(j, &p)| PlaneCorner::new(i, j) != *c && (near(p, from) || near(p, at))));
             (!linked).then_some(plane.target[c.corner] - from)
         }),
         _ => None,
