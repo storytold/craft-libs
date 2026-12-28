@@ -1826,6 +1826,58 @@ fn a_drag_end_read_in_another_window_stays_where_it_was_released_when_the_source
     }
 }
 
+/// The end of a drag that was let go while the last drop still waited for its target, read from another window, lies where
+/// the button went up, though the source window moves before that drag runs: over the window's own target, and over none.
+#[trial]
+fn a_drag_end_that_waited_for_the_last_drop_stays_where_it_was_released_when_the_source_moves() {
+    let near = Rect::from_min_size(Pos2::new(70.0, 10.0), Vec2::new(60.0, 30.0));
+    for (to, op) in [(near.center(), Some(DropOperation::Move)), (Pos2::new(600.0, 500.0), None)] {
+        let (seen, near_seen) = (RefCell::new(Seen::default()), RefCell::new(Seen::default()));
+        let windows = Windows::new();
+        let at = |min: Pos2, size: Vec2| ViewportInfo { inner_rect: Some(Rect::from_min_size(min, size)), ..ViewportInfo::default() };
+        windows.root_info(at(Pos2::ZERO, Vec2::new(800.0, 600.0)));
+        windows.child_info(at(Pos2::new(100.0, 100.0), Vec2::new(400.0, 300.0)));
+        let reads = RefCell::new(Vec::new());
+        let frame = |events: Vec<egui::Event>| {
+            windows.frame(events, vec![], |ui| {
+                Chip { common: Common::new(), seen: &seen, preview: DragPreview::None }.id_salt("chip").show_at(ui, CHIP);
+                Slot { common: Common::new(), seen: &near_seen, mark: DropMark::Into(near) }.id_salt("near").show_at(ui, near);
+                ui.ctx().show_viewport_immediate(ViewportId::from_hash_of("other"), ViewportBuilder::default(), |other_ui, _| {
+                    Slot { common: Common::new(), seen: &seen, mark: DropMark::Into(SLOT) }.id_salt("slot").show_at(other_ui, SLOT);
+                    if let Some(end) = drag::ended_with::<Payload>(other_ui.ctx(), other_ui.layer_id()) {
+                        reads.borrow_mut().push((end.op, end.at));
+                    }
+                });
+            });
+        };
+        let (from, over) = (CHIP.center(), Pos2::new(350.0, 135.0));
+        frame(vec![]);
+        frame(vec![]);
+        frame(vec![moved(from)]);
+        frame(vec![press(from)]);
+        frame(vec![moved(from + Vec2::new(30.0, 0.0))]);
+        frame(vec![moved(over)]);
+        frame(vec![]);
+        let beside = over + Vec2::new(4.0, 0.0);
+        // The pointer still moves as the button goes up, so the other window looks for the target once more.
+        frame(vec![moved(beside), release(beside)]);
+        frame(vec![moved(from), press(from)]);
+        frame(vec![moved(to), release(to)]);
+        // The second drag has not run yet when the source window moves.
+        windows.root_info(at(Pos2::new(60.0, 0.0), Vec2::new(800.0, 600.0)));
+        for _ in 0..5 {
+            frame(vec![]);
+        }
+        assert_eq!(seen.borrow().dropped, vec![(7, DropOperation::Move)], "the first drop lands in the other window ({op:?})");
+        let reads = reads.borrow();
+        let ops: Vec<_> = reads.iter().map(|(op, _)| *op).collect();
+        assert_eq!(ops, vec![Some(DropOperation::Move), op], "the other window reads both ends");
+        // The release on the desktop, in the other window's space.
+        let expected = to - Vec2::new(100.0, 100.0);
+        assert!((reads[1].1 - expected).length() < 0.5, "the end lies where the button went up ({op:?}): {:?}", reads[1].1);
+    }
+}
+
 /// A window that cannot place a drag's end from another window on the desktop does not read it: the point would lie
 /// in the other window's space.
 #[trial]

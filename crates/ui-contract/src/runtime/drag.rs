@@ -688,6 +688,8 @@ struct LetGo {
     at: Option<Pos2>,
     /// `at` on the desktop.
     desktop: Option<DesktopPoint>,
+    /// Where the window lay on the desktop at the release.
+    origin: Option<WindowPlace>,
     mods: Mods,
 }
 
@@ -700,7 +702,7 @@ impl LetGo {
         } else {
             released.map(|released| released.pos).or(raw.pos).zip(origin).map(|(at, origin)| origin.to_desktop(at))
         };
-        LetGo { at: release_of(ctx, raw, Some(button)).0, desktop, mods: released.map_or(raw.mods, |released| released.mods) }
+        LetGo { at: release_of(ctx, raw, Some(button)).0, desktop, origin, mods: released.map_or(raw.mods, |released| released.mods) }
     }
 }
 
@@ -1844,7 +1846,8 @@ pub(crate) fn end_pass(ctx: &Context) {
             // Kept from the release on: a session a target in another window holds reports where it was let go.
             if is_source && session.released.is_none() && release.is_some() {
                 session.last_pointer = release;
-                session.last_origin = origin;
+                // A queued drag's button went up in an earlier pass: its point lies where the window lay then.
+                session.last_origin = let_go.filter(|up| up.at.is_some()).map_or(origin, |up| up.origin);
             }
             if let Some((_, refused)) = refused {
                 session.refused = refused;
