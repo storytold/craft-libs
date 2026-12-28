@@ -163,6 +163,22 @@ All crates share the workspace version. See [the versioning policy](docs/version
   counts as a read, and `find` on the text of a control looks for no control. A function that gives its fixture to a local
   of the same name still leaves its field focused.
 
+### craft-ui: screen readers get the right level and the size of a set
+
+- Headings, tree rows and list rows are no longer one level too deep in UI Automation. AccessKit counts levels from zero
+  and its Windows adapter adds one, while the rows and section rows of a collection, `ListRow::caption_head`, a centered
+  `Notice`, the group headers of `TileGrid`, `TitleRow`, `Section`, `GroupBox` and the dialog titles wrote them from one.
+- The size of a set is on the node that holds the set, where AccessKit's Windows and AT-SPI adapters read it, so
+  a screen reader can say "2 of 5". It was on each item, where neither adapter looks.
+- The web build's accessibility elements say `aria-level` on headings, list items and tree items, and `aria-setsize`
+  follows the set when it grows while the item stays the same.
+- **Breaking:** `Access::level`, `SubNode::level`, `SetPosition::level` and `TitleRow::level` take an `OutlineLevel`.
+  Replace `level(2)` for a level 2 heading with `level(OutlineLevel::from_one(2))`, and give a depth that counts from
+  zero to `OutlineLevel::from_zero`. A test that compares `AccessTree::level_of` with a number counts from zero.
+- `AccessTree::set_size_of` reads the size of the set a node holds, and `position` and `position_of` take it from there.
+- A list that an app gave a size with AccessKit itself keeps it. Items in it that state another size keep theirs, and
+  `position`, `position_of` and `aria-setsize` say it.
+
 ### craft-testkit: `bin_path!` does not return another binary's file, and `wait_until` counts its limit from the call
 
 - When a package has both `cli-tool` and `cli_tool` and only `NEXTEST_BIN_EXE_cli_tool` is set, `bin_path!("cli-tool")`
@@ -438,7 +454,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
   move fails, the copy that was moving gets a free key, such as `<key>-1`, and both are offered. Before, it was offered
   only after the newer one was saved or discarded.
 - The parts of a recovery copy that is still set aside stay in the earlier folder together, also when a copy with another
-  extension has the same key.
+  extension has the same key, and when an earlier launch was cut short while it removed an empty file.
 - `adopt_legacy_recovery` leaves a recovery copy in the earlier folder while the new folder has a copy of the same key
   with another extension, which would hide it. It moves no copies while it can't list one of the two folders.
 - A recovery copy that a cut-short move left aside in the new folder is put back by a later launch, also when the
@@ -494,6 +510,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `test-lint` reports `.mode(..)` with a mode for the owner alone, outside test code, when the function has no code for
   Windows that uses `owner_only`. `// file/private-mode: allow(<reason>)` accepts one finding, or every finding of a
   function when it stands above it.
+- It also reads the values of associated constants. A module `owner_only` counts only as the one of `craft_platform`, or
+  as one named from `crate`, `self` or `super`. An app that exports it from a module of its own imports it from
+  `craft_platform` in the files that use it, or marks the finding.
 
 ### craft-pdf: a damaged encrypted PDF opens when its catalog is in an object stream
 
