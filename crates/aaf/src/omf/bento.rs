@@ -485,11 +485,16 @@ impl<'a> Container<'a> {
     }
 
     fn push_seg(&mut self, obj: u32, seg: Seg) -> Result<(), String> {
+        // an empty segment adds nothing, and `prefix` stops after the segments that fill it; one that lies
+        // outside the file stays, so its value still cannot be read
+        let empty = self.segment(&seg).is_ok_and(<[u8]>::is_empty);
         let p = self.last_value(obj)?;
         if p.segs.len() > 1 << 20 {
             return Err("too many value segments".into());
         }
-        p.segs.push(seg);
+        if !empty {
+            p.segs.push(seg);
+        }
         Ok(())
     }
 
@@ -537,6 +542,25 @@ impl<'a> Container<'a> {
     /// The first value of property `name` of `obj`.
     pub fn get(&self, obj: u32, name: &str) -> Option<Vec<u8>> {
         self.value(self.first(obj, name)?).ok()
+    }
+
+    /// At most `max` bytes from the start of the value that [`Container::get`] gives. The rest of the
+    /// value is not read, so it may also be damaged or longer than `get` allows.
+    pub(crate) fn prefix(&self, obj: u32, name: &str, max: usize) -> Option<Vec<u8>> {
+        let mut out = Vec::new();
+        for s in &self.first(obj, name)?.segs {
+            if out.len() == max {
+                break;
+            }
+            let bytes = self.segment(s).ok()?;
+            out.extend_from_slice(&bytes[..bytes.len().min(max - out.len())]);
+        }
+        Some(out)
+    }
+
+    /// The first `N` bytes of the value of property `name` of `obj`, or `None` if it has fewer.
+    pub(crate) fn field<const N: usize>(&self, obj: u32, name: &str) -> Option<[u8; N]> {
+        self.prefix(obj, name, N)?.first_chunk().copied()
     }
 
     /// Resolves the object references in the first value of property `name` of `obj`: the returned
@@ -595,6 +619,38 @@ mod tests {
             references: HashMap::new(),
         };
         assert!(c.value(&p).unwrap_err().contains("budget"));
+    }
+
+    #[test]
+    fn a_prefix_joins_segments_and_does_not_read_the_rest() {
+        let mut w = Writer::new();
+        w.data = b"abcdef".to_vec();
+        let (id, property) = (w.new_object(), w.property("test:Value"));
+        let segs = vec![Seg::At(0, 3), Seg::At(0, 0), Seg::Imm(b"wxyz".to_vec()), Seg::At(1 << 30, 5)];
+        w.entries.push((id, property, TYPE_7BIT_ASCII, segs));
+        let file = w.finish();
+        let c = Container::open(&file).unwrap();
+        for (max, expected) in [(0, &b""[..]), (2, b"ab"), (3, b"abc"), (5, b"abcwx"), (7, b"abcwxyz")] {
+            assert_eq!(c.prefix(id, "test:Value", max).as_deref(), Some(expected));
+        }
+        assert_eq!(c.field(id, "test:Value"), Some(*b"abcw"));
+        // the last segment lies outside the file
+        assert_eq!(c.prefix(id, "test:Value", 8), None);
+        assert_eq!(c.get(id, "test:Value"), None);
+        // the empty segment is not kept
+        assert_eq!(c.first(id, "test:Value").unwrap().segs.len(), 3);
+    }
+
+    #[test]
+    fn an_empty_segment_outside_the_file_makes_its_value_unreadable() {
+        let mut w = Writer::new();
+        let (id, property) = (w.new_object(), w.property("test:Value"));
+        w.entries.push((id, property, TYPE_7BIT_ASCII, vec![Seg::At(1 << 30, 0)]));
+        let file = w.finish();
+        let c = Container::open(&file).unwrap();
+        assert!(c.has(id, "test:Value"));
+        assert_eq!(c.get(id, "test:Value"), None);
+        assert_eq!(c.prefix(id, "test:Value", 4), None);
     }
 
     fn pairs(list: &[(u32, u32)]) -> Vec<u8> {

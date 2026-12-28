@@ -59,6 +59,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `omf::read` reports a warning when it skips embedded audio that is over 16 MiB or outside the file.
 - `omf::read` takes embedded audio from `OMFI:WAVE:AudioData` and `OMFI:AIFC:AudioData`, the names that other programs
   use, as well as from the names that this crate writes. A name in the file ends at its first NUL.
+- `omf::read` reads up to 4,000,000 effect slots and gain points of a document and reports a warning when there are more.
+  A small file that names one long effect from many places could take very much time and memory.
+- The gap that stands for the rest of a sequence is never longer than the time limit of other items. `omf::read` reports a
+  warning when it cuts the gap to that limit.
 - The error for an unsupported container version, such as a little-endian OMF 1.0 file, shows the label's version bytes.
 - Files that this crate wrote read as before, and what it writes is unchanged.
 

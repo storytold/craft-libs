@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use craft_timeline::{FrameRate, Tick};
 
 use super::bento::{Container, text};
-use crate::model::{CClip, CItem, CKind, CTrack, CTransition, Composition, Document, Gain, Source, units_to_ticks};
+use crate::model::{CClip, CItem, CKind, CTrack, CTransition, Composition, Document, Gain, MAX_TIME, Source, units_to_ticks};
 use crate::{Error, Report, Result};
 
 type Uid = [u8; 12];
@@ -28,6 +28,9 @@ struct R<'a, 'b> {
     sources: HashMap<(Uid, u32, String), usize>,
     /// Composition, slot, and component visits left for the document.
     budget: usize,
+    /// Effect slots and gain points left for the document. A visit to an effect spends one unit of
+    /// `budget`, whatever the length of its lists.
+    effect_budget: usize,
     /// Outcome of the source-clip search under each segment: deterministic, so it is made once.
     clip_search: HashMap<u32, std::result::Result<Option<u32>, SearchLimit>>,
     /// Visits and queued references left for source-clip searches over the whole document:
@@ -43,6 +46,12 @@ const MAX_COMPONENT_VISITS: usize = 1_000_000;
 
 /// Reported when the shared component budget runs out.
 const BUDGET_WARNING: &str = "OMF composition is too large to import completely (the remaining components are dropped)";
+/// Effect slots and gain points one document may read; the same effect can be named from many places.
+const MAX_EFFECT_ENTRIES: usize = 4_000_000;
+/// Reported when an effect or its gain needs more than what is left of [`MAX_EFFECT_ENTRIES`].
+const EFFECT_WARNING: &str = "OMF effects have too many slots or gain points to import completely (some of them are left out)";
+/// Reported when the gap at the end of a sequence is cut to [`MAX_TIME`].
+const GAP_WARNING: &str = "an OMF sequence is too long to import completely (the gap at its end is shorter)";
 /// Most visited components, and most queued references, one source-clip search may spend.
 const MAX_CLIP_SEARCH_VISITS: usize = 100_000;
 const MAX_CLIP_SEARCH_PENDING: usize = 1_000_000;
@@ -56,7 +65,7 @@ pub(crate) fn read(bytes: &[u8], report: &mut Report) -> Result<Document> {
 fn read_with_budget(bytes: &[u8], report: &mut Report, budget: usize) -> Result<Document> {
     let perr = |m: String| Error::Parse { format: "OMF", message: m };
     let c = Container::open(bytes).map_err(perr)?;
-    let class_of = |o: u32| c.get(o, "OMFI:OOBJ:ObjClass").and_then(|v| v.get(..4).map(|b| [b[0], b[1], b[2], b[3]]));
+    let class_of = |o: u32| c.field::<4>(o, "OMFI:OOBJ:ObjClass");
     let head = c.objects.keys().copied().find(|&o| class_of(o) == Some(*b"HEAD")).ok_or_else(|| perr("no OMF header object".into()))?;
     let be = match c.get(head, "OMFI:HEAD:ByteOrder").as_deref() {
         Some(b"II") => false,
@@ -72,6 +81,7 @@ fn read_with_budget(bytes: &[u8], report: &mut Report, budget: usize) -> Result<
         doc: Document::default(),
         sources: HashMap::new(),
         budget,
+        effect_budget: MAX_EFFECT_ENTRIES,
         clip_search: HashMap::new(),
         search_budget: MAX_DOCUMENT_SEARCH_WORK,
         unresolved: Cell::new(false),
@@ -134,26 +144,24 @@ fn read_with_budget(bytes: &[u8], report: &mut Report, budget: usize) -> Result<
 
 impl R<'_, '_> {
     fn class(&self, o: u32) -> [u8; 4] {
-        self.c.get(o, "OMFI:OOBJ:ObjClass").and_then(|v| v.get(..4).map(|b| [b[0], b[1], b[2], b[3]])).unwrap_or(*b"????")
+        self.c.field(o, "OMFI:OOBJ:ObjClass").unwrap_or(*b"????")
     }
     fn u32_of(&self, b: &[u8]) -> Option<u32> {
         let a: [u8; 4] = b.get(..4)?.try_into().ok()?;
         Some(if self.be { u32::from_be_bytes(a) } else { u32::from_le_bytes(a) })
     }
     fn i32(&self, o: u32, p: &str) -> Option<i64> {
-        self.c.get(o, p).and_then(|v| self.u32_of(&v)).map(|x| x as i32 as i64)
+        self.u32(o, p).map(|x| x as i32 as i64)
     }
     fn u32(&self, o: u32, p: &str) -> Option<u32> {
-        self.c.get(o, p).and_then(|v| self.u32_of(&v))
+        self.u32_of(&self.c.field::<4>(o, p)?)
     }
     fn u16(&self, o: u32, p: &str) -> Option<u16> {
-        let v = self.c.get(o, p)?;
-        let a: [u8; 2] = v.get(..2)?.try_into().ok()?;
+        let a = self.c.field(o, p)?;
         Some(if self.be { u16::from_be_bytes(a) } else { u16::from_le_bytes(a) })
     }
     fn rational(&self, o: u32, p: &str) -> Option<(i64, i64)> {
-        let v = self.c.get(o, p)?;
-        self.rational_of(&v)
+        self.rational_of(&self.c.field::<8>(o, p)?)
     }
     fn rational_of(&self, v: &[u8]) -> Option<(i64, i64)> {
         Some((self.u32_of(v)? as i32 as i64, self.u32_of(v.get(4..)?)? as i32 as i64))
@@ -162,10 +170,10 @@ impl R<'_, '_> {
         self.c.get(o, p).map(|v| text(&v))
     }
     fn uid(&self, o: u32, p: &str) -> Option<Uid> {
-        self.c.get(o, p).and_then(|v| v.get(..12).and_then(|b| b.try_into().ok()))
+        self.c.field(o, p)
     }
     fn r#ref(&self, o: u32, p: &str) -> Option<u32> {
-        match self.c.get(o, p).and_then(|v| v.first_chunk().copied()) {
+        match self.c.field(o, p) {
             Some(key) => self.found(self.c.resolver(o, p)(key)),
             None if self.c.has(o, p) => self.found(None),
             None => None,
@@ -182,17 +190,29 @@ impl R<'_, '_> {
     }
     /// The array targets in order, with `None` for references without an existing target.
     fn ref_entries(&self, o: u32, p: &str) -> Vec<Option<u32>> {
-        let value = self.c.get(o, p);
-        let Some((&n, keys)) = value.as_deref().and_then(<[u8]>::split_first_chunk) else {
+        // the bytes after the last entry are not read: a short array can be the start of a very long value
+        let n = self.u16(o, p).map(usize::from);
+        let value = n.and_then(|n| Some((n, self.c.prefix(o, p, 2 + 4 * n)?)));
+        let Some((n, keys)) = value.as_ref().and_then(|(n, v)| Some((*n, v.get(2..)?))) else {
             return if self.c.has(o, p) { vec![self.found(None)] } else { Vec::new() };
         };
-        let n = usize::from(if self.be { u16::from_be_bytes(n) } else { u16::from_le_bytes(n) });
         let resolve = self.c.resolver(o, p);
         let mut entries: Vec<_> = keys.as_chunks::<4>().0.iter().take(n).map(|&key| self.found(resolve(key))).collect();
         if entries.len() < n {
             entries.push(self.found(None));
         }
         entries
+    }
+    /// The array targets of an effect or of its gain. Every entry spends from the effect budget; `None`,
+    /// with a warning, when the array has more entries than are left.
+    fn effect_refs(&mut self, o: u32, p: &str) -> Option<Vec<u32>> {
+        let n = self.u16(o, p).map_or(0, usize::from);
+        let Some(left) = self.effect_budget.checked_sub(n) else {
+            self.report.warn(EFFECT_WARNING);
+            return None;
+        };
+        self.effect_budget = left;
+        Some(self.refs(o, p))
     }
     fn data_kind(&self, o: u32) -> String {
         self.r#ref(o, "OMFI:CPNT:DataKind").and_then(|d| self.string(d, "OMFI:DDEF:DataKindID")).unwrap_or_default()
@@ -259,7 +279,7 @@ impl R<'_, '_> {
                 comp.rate = FrameRate::new(rate.0, rate.1);
                 if self.class(seg) == *b"TCCP" {
                     comp.start_tc = self.i32(seg, "OMFI:TCCP:Start").unwrap_or(0);
-                    comp.drop = self.c.get(seg, "OMFI:TCCP:Drop").and_then(|v| v.first().copied()).unwrap_or(0) != 0;
+                    comp.drop = self.c.field(seg, "OMFI:TCCP:Drop").is_some_and(|[drop]| drop != 0);
                 }
                 continue;
             }
@@ -328,7 +348,11 @@ impl R<'_, '_> {
                             _ => rest.saturating_sub(i.len().0),
                         });
                         if rest > 0 {
-                            out.push(CItem::Filler(Tick(rest)));
+                            // transitions add to the rest, so it can be longer than the sequence
+                            if rest > MAX_TIME.0 {
+                                self.report.warn(GAP_WARNING);
+                            }
+                            out.push(CItem::Filler(Tick(rest).min(MAX_TIME)));
                         }
                         break;
                     };
@@ -348,7 +372,7 @@ impl R<'_, '_> {
             }
             b"EFFE" => {
                 let kind = self.r#ref(seg, "OMFI:EFFE:EffectKind").and_then(|k| self.string(k, "OMFI:EDEF:EffectID")).unwrap_or_default();
-                let slots = self.refs(seg, "OMFI:EFFE:EffectSlots");
+                let Some(slots) = self.effect_refs(seg, "OMFI:EFFE:EffectSlots") else { return vec![CItem::Filler(len)] };
                 let arg = |r: &Self, id: i64| {
                     slots.iter().copied().find(|&s| r.i32(s, "OMFI:ESLT:ArgID") == Some(id)).and_then(|s| r.r#ref(s, "OMFI:ESLT:ArgValue"))
                 };
@@ -380,15 +404,15 @@ impl R<'_, '_> {
 
     fn gain(&mut self, v: u32, len: Tick) -> Option<Gain> {
         match &self.class(v) {
-            b"CVAL" => self.c.get(v, "OMFI:CVAL:Value").and_then(|d| self.amp(&d)).map(Gain::Constant),
+            b"CVAL" => self.c.field::<8>(v, "OMFI:CVAL:Value").and_then(|d| self.amp(&d)).map(Gain::Constant),
             b"VVAL" => {
                 let linear = self.u16(v, "OMFI:VVAL:Interpolation") != Some(1);
                 let points: Vec<(Tick, f64)> = self
-                    .refs(v, "OMFI:VVAL:PointList")
+                    .effect_refs(v, "OMFI:VVAL:PointList")?
                     .into_iter()
                     .filter_map(|p| {
                         let (n, d) = self.rational(p, "OMFI:CTLP:Time").filter(|r| r.1 != 0)?;
-                        let a = self.c.get(p, "OMFI:CTLP:Value").and_then(|d| self.amp(&d))?;
+                        let a = self.c.field::<8>(p, "OMFI:CTLP:Value").and_then(|d| self.amp(&d))?;
                         Some((Tick((len.0 as i128 * n as i128 / d as i128).clamp(-(1i128 << 56), 1i128 << 56) as i64), a))
                     })
                     .collect();
@@ -721,6 +745,7 @@ mod tests {
             doc: Document::default(),
             sources: HashMap::new(),
             budget: 0,
+            effect_budget: MAX_EFFECT_ENTRIES,
             clip_search: HashMap::new(),
             search_budget: MAX_DOCUMENT_SEARCH_WORK,
             unresolved: Cell::new(false),
@@ -815,6 +840,7 @@ mod tests {
             doc: Document::default(),
             sources: HashMap::new(),
             budget: 0,
+            effect_budget: MAX_EFFECT_ENTRIES,
             clip_search: HashMap::new(),
             search_budget: MAX_DOCUMENT_SEARCH_WORK,
             unresolved: Cell::new(false),
@@ -861,6 +887,7 @@ mod tests {
             doc: Document::default(),
             sources: HashMap::new(),
             budget,
+            effect_budget: MAX_EFFECT_ENTRIES,
             clip_search: HashMap::new(),
             search_budget,
             unresolved: Cell::new(false),
@@ -929,6 +956,92 @@ mod tests {
         let file = w.finish();
         let (items, _) = with_reader(&file, 180, MAX_DOCUMENT_SEARCH_WORK, |r| r.segment(seq, (1, 1), 0));
         assert_eq!(items.len(), 179);
+    }
+
+    #[test]
+    fn the_gap_after_long_transitions_stays_within_the_time_limit() {
+        let mut w = Writer::new();
+        let [seq, transition] = [b"SEQU", b"TRAN"].map(|class| obj(&mut w, class));
+        for id in [seq, transition] {
+            w.set(id, "OMFI:CPNT:Length", "omfi:Length32", &i32::MAX.to_be_bytes());
+        }
+        let mut components = [transition; 128];
+        components[127] = u32::MAX;
+        list(&mut w, seq, "OMFI:SEQU:Components", &components);
+        let (items, report) = with_reader(&w.finish(), 200, MAX_DOCUMENT_SEARCH_WORK, |r| r.segment(seq, (1, 1), 0));
+        assert_eq!(items.len(), 128);
+        assert!(report.mentions(GAP_WARNING), "{report}");
+        assert!(matches!(items[127], CItem::Filler(len) if len == MAX_TIME));
+    }
+
+    #[test]
+    fn fields_and_arrays_do_not_read_the_rest_of_a_long_value() {
+        // one byte more than a whole value may have
+        let long = |start: &[u8]| {
+            let mut value = start.to_vec();
+            value.resize((16 << 20) + 1, 0);
+            value
+        };
+        let mut w = Writer::new();
+        let target = obj(&mut w, b"FILL");
+        let holder = w.new_object();
+        w.set(holder, "OMFI:OOBJ:ObjClass", "omfi:ClassID", &long(b"SEQU"));
+        w.set(holder, "OMFI:CPNT:Length", "omfi:Length32", &long(&7i32.to_be_bytes()));
+        w.set(holder, "OMFI:MOBJ:MobID", "omfi:UID", &long(&[1; 12]));
+        w.set(holder, "OMFI:MSLT:Segment", "omfi:ObjRef", &long(&target.to_be_bytes()));
+        let array = [&1u16.to_be_bytes()[..], &target.to_be_bytes()].concat();
+        w.set(holder, "OMFI:SEQU:Components", "omfi:ObjRefArray", &long(&array));
+        with_reader(&w.finish(), 0, 0, |r| {
+            assert_eq!(r.class(holder), *b"SEQU");
+            assert_eq!(r.len(holder), 7);
+            assert_eq!(r.uid(holder, "OMFI:MOBJ:MobID"), Some([1; 12]));
+            assert_eq!(r.r#ref(holder, "OMFI:MSLT:Segment"), Some(target));
+            assert_eq!(r.ref_entries(holder, "OMFI:SEQU:Components"), [Some(target)]);
+            assert!(!r.unresolved.get());
+        });
+    }
+
+    #[test]
+    fn effect_slots_spend_the_effect_budget() {
+        let mut w = Writer::new();
+        let [effect, slot, input] = [b"EFFE", b"ESLT", b"FILL"].map(|class| obj(&mut w, class));
+        let [effect_len, input_len] = [9i32, 7];
+        w.set(effect, "OMFI:CPNT:Length", "omfi:Length32", &effect_len.to_be_bytes());
+        w.set(input, "OMFI:CPNT:Length", "omfi:Length32", &input_len.to_be_bytes());
+        w.set(slot, "OMFI:ESLT:ArgID", "omfi:ArgIDType", &(-1i32).to_be_bytes());
+        w.set(slot, "OMFI:ESLT:ArgValue", "omfi:ObjRef", &input.to_be_bytes());
+        // the slot that is not found counts too
+        list(&mut w, effect, "OMFI:EFFE:EffectSlots", &[slot, u32::MAX]);
+        let (_, report) = with_reader(&w.finish(), 10, 0, |r| {
+            r.effect_budget = 5;
+            for (left, len) in [(3, input_len), (1, input_len), (1, effect_len)] {
+                let items = r.segment(effect, (48_000, 1), 0);
+                assert_eq!(items.iter().map(CItem::len).collect::<Vec<_>>(), [units_to_ticks(len.into(), 48_000, 1)]);
+                assert_eq!(r.effect_budget, left);
+            }
+        });
+        assert!(report.mentions(EFFECT_WARNING), "{report}");
+    }
+
+    #[test]
+    fn gain_points_spend_the_effect_budget() {
+        let mut w = Writer::new();
+        let [gain, point] = [b"VVAL", b"CTLP"].map(|class| obj(&mut w, class));
+        let half = [1i32.to_be_bytes(), 2i32.to_be_bytes()].concat();
+        w.set(point, "OMFI:CTLP:Time", "omfi:Rational", &half);
+        w.set(point, "OMFI:CTLP:Value", "omfi:Rational", &half);
+        list(&mut w, gain, "OMFI:VVAL:PointList", &[point; 3]);
+        let (_, report) = with_reader(&w.finish(), 0, 0, |r| {
+            r.effect_budget = 6;
+            for (left, points) in [(3, Some(3)), (0, Some(3)), (0, None)] {
+                let read = r.gain(gain, Tick(100)).map(|g| match g {
+                    Gain::Varying { points, .. } => points.len(),
+                    Gain::Constant(_) => 0,
+                });
+                assert_eq!((r.effect_budget, read), (left, points));
+            }
+        });
+        assert!(report.mentions(EFFECT_WARNING), "{report}");
     }
 
     #[test]
