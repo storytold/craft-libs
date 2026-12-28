@@ -194,6 +194,12 @@ fn built_in_presets() {
 }
 
 #[test]
+fn high_quality_print_uses_document_bleed() {
+    let preset = builtin_preset("High Quality Print", APP).unwrap();
+    assert!(preset.settings.bleed.use_document);
+}
+
+#[test]
 fn permission_bits_follow_the_options() {
     let bits = |sec: SecuritySettings| sec.permission_bits() as u32;
     let bit = |n: u32| 1u32 << (n - 1);
