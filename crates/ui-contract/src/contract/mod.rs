@@ -921,6 +921,15 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
         None
     }
 
+    /// Whether the selected item `row` moves along when `grabbed`, another selected item, is dragged or moved by a stacking
+    /// key. A refused item stays where it is, unless an item that moves holds it: it counts for the landing place and not
+    /// for the drag's count. The grabbed item, or for a key the lead, always moves. By default the whole selection goes, or
+    /// the part of it that [`DragScope`] names, which is asked about after that choice. The free move of a spatial layout
+    /// (`CollectionEvent::Move`) does not ask.
+    fn drags_with(&self, _grabbed: &Self::Key, _row: &Self::Key) -> bool {
+        true
+    }
+
     /// What the collection takes from drags that did not start in it, in order: the first kind that takes the drag's
     /// payload at the place under the pointer gets the drop, reported as `CollectionEvent::Dropped`. None by default.
     fn drops(&self) -> &[DropKind<'_, Self::Key>] {

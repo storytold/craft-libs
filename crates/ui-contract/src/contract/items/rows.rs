@@ -3,7 +3,7 @@
 
 use super::ItemsHooks;
 use super::lead::PickBy;
-use crate::contract::{Collection, Cx, Internal, Meta, SelectMode, Sizing, reorder};
+use crate::contract::{Collection, Cx, DragScope, Internal, Meta, SelectMode, Sizing, reorder};
 use crate::runtime::egui::memory as store;
 use crate::runtime::memory::sub;
 use crate::runtime::{focus, lazy};
@@ -168,7 +168,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         self.placed().rows().into_iter().filter(|row| self.source.sub_row(*row).is_some() == sub).collect()
     }
 
-    /// The rows of [`acted_on`](Self::acted_on) that share row `at`'s parent ([`DragScope::Siblings`](super::DragScope)).
+    /// The rows of [`acted_on`](Self::acted_on) that share row `at`'s parent ([`DragScope::Siblings`](DragScope)).
     pub(super) fn siblings_acted_on(&self, comp: &C, at: usize) -> Vec<usize> {
         let mut rows = self.acted_on(at);
         rows.sort_unstable();
@@ -178,6 +178,15 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             Some(told) => rows.into_iter().zip(told).filter_map(|(row, sibling)| (sibling || row == at).then_some(row)).collect(),
             None => reorder::siblings_among(&Outline::new(&*self.source), at, &rows),
         }
+    }
+
+    /// The rows that move when row `at` is dragged, or moved by a stacking key: the ones `scope` names, without those
+    /// the collection leaves behind ([`Collection::drags_with`](super::super::Collection::drags_with)).
+    pub(super) fn moved_with(&self, comp: &C, at: usize, scope: DragScope) -> Vec<usize> {
+        let mut rows = if scope == DragScope::Siblings { self.siblings_acted_on(comp, at) } else { self.acted_on(at) };
+        let grabbed = self.source.key(at);
+        rows.retain(|&row| row == at || comp.drags_with(&grabbed, &self.source.key(row)));
+        rows
     }
 
     /// Whether row `at` is the only selected row. A sub-row stays the only one beside the row it belongs to, which an app

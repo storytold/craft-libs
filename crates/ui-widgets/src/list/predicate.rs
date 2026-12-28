@@ -98,7 +98,7 @@ impl<K> DragTest<'_, K> {
     }
 }
 
-/// Whether two rows pass together: `List::siblings`.
+/// Whether two rows pass together: `List::siblings`, `List::drags_with`.
 pub struct PairTest<'a, K>(Box<PairFn<'a, K>>);
 
 type PairFn<'a, K> = dyn Fn(&K, &K) -> bool + 'a;

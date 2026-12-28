@@ -125,6 +125,10 @@ pub struct List<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// the list reads it from the rows' depths.
     #[prop(func = "Fn(&K, &K) -> bool")]
     siblings: Option<PairTest<'a, K>>,
+    /// Whether a selected row, the second, moves along when the first is dragged or moved by a stacking key. Unset, every
+    /// row of the drag's scope does.
+    #[prop(func = "Fn(&K, &K) -> bool")]
+    drags_with: Option<PairTest<'a, K>>,
     /// The list is a listbox of options: the popup of a value picker.
     #[prop(flag)]
     listbox: bool,
@@ -207,6 +211,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> List<'a, K> {
             top_level_takes: None,
             top_level_only: None,
             siblings: None,
+            drags_with: None,
             listbox: false,
             row_menu: false,
             filter: None,
@@ -536,6 +541,10 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for List<'_, K> {
 
     fn siblings(&self, a: &K, b: &K) -> Option<bool> {
         self.siblings.as_ref().map(|test| test.passes(a, b))
+    }
+
+    fn drags_with(&self, grabbed: &K, row: &K) -> bool {
+        self.drags_with.as_ref().is_none_or(|test| test.passes(grabbed, row))
     }
 
     fn rename_editor(&mut self, ui: &mut Ui, draft: Bind<'_, String>, label: Rect, name: &str) -> Option<EditResponse<String>> {

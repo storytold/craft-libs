@@ -147,6 +147,18 @@ pub trait LayerTree: PlainData {
         false
     }
 
+    /// Whether the selected layer `row` moves along when `grabbed`, another selected layer, is dragged or moved by a
+    /// stacking key in the list. An app whose list highlights a closed group for something selected inside it answers false
+    /// for that group's row, so that the group stays where it is, and false for the others when the group is `grabbed`, so
+    /// that it moves alone. A layer that stays counts for the landing place and not for the drag's count; it still moves
+    /// inside a group that does. The grabbed layer, or for a key the row with the key focus, always moves. The panel's Move
+    /// commands don't ask. By default all the layers move that
+    /// [`LayersPanel::drag_scope`](super::panel::LayersPanel::drag_scope) gives a drag, or a stacking key.
+    fn drags_with(&self, grabbed: &Self::Id, row: &Self::Id) -> bool {
+        let _ = (grabbed, row);
+        true
+    }
+
     /// Whether the mask `part` of layer `from`, dragged by its thumbnail, may drop onto the row of layer `to`, another
     /// layer. A row that refuses shows no marker and takes nothing. By default a layer takes a mask of a kind it does
     /// not have (Photoshop asks before it replaces one); PhotoCraft takes only layer masks.

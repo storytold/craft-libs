@@ -66,6 +66,8 @@ pub struct FakeLayers {
     pub isolated: bool,
     /// The layers that lie only at the top level ([`LayerTree::top_level_only`]).
     pub only_on_top: Vec<u32>,
+    /// The layers highlighted for something inside them, which move alone ([`LayerTree::drags_with`]).
+    pub stand_ins: Vec<u32>,
     /// The layer that takes no drop inside it, as a locked one does.
     pub refuses: Option<u32>,
     /// The layer that takes a drop inside it only with Cmd/Ctrl held.
@@ -580,6 +582,10 @@ impl LayerTree for FakeLayers {
 
     fn top_level_only(&self, rows: &[LayerRowKey<u32>]) -> bool {
         rows.iter().all(|row| self.only_on_top.contains(row.layer()))
+    }
+
+    fn drags_with(&self, grabbed: &u32, row: &u32) -> bool {
+        !self.stand_ins.contains(grabbed) && !self.stand_ins.contains(row)
     }
 
     fn accepts_filter_drop(&self, transfer: &RowTransfer<u32>) -> bool {

@@ -96,6 +96,10 @@ pub(super) fn show_body<T: LayerTree>(
         .drag_scope(cx.drag_scope)
         // A filter lists layers without their groups, so the tree says which of them share one.
         .siblings(|a: &LayerRowKey<T::Id>, b: &LayerRowKey<T::Id>| share_group(tree, a, b))
+        .drags_with(|grabbed: &LayerRowKey<T::Id>, row: &LayerRowKey<T::Id>| match (grabbed, row) {
+            (LayerRowKey::Layer(grabbed), LayerRowKey::Layer(row)) => tree.drags_with(grabbed, row),
+            _ => true,
+        })
         // A right-click that leaves the selection leaves the keys on it too: Delete never takes a row it only had the menu of.
         .primary_picks(cx.primary_picks)
         .menu_moves_lead(!cx.primary_picks)

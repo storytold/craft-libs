@@ -685,9 +685,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let id = cx.core.id;
         let key = self.source.key(at);
         let places = match props.drag_scope {
-            DragScope::Selection => self.acted_on(at),
             DragScope::Grabbed => vec![at],
-            DragScope::Siblings => self.siblings_acted_on(comp, at),
+            scope => self.moved_with(comp, at, scope),
         };
         let keys = self.keys_at(&places);
         let count = keys.len() as u64;
@@ -1119,7 +1118,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         Some((gap, over))
     }
 
-    /// A stacking key on the lead row `at`: the rows `acted_on` names move, as a row drag takes them
+    /// A stacking key on the lead row `at`: the rows `moved_with` names move, as a row drag takes them
     /// (`reorder::key_move`). Items that lie only at the top level go past whole root rows, and those that may not lie
     /// there stay in the group that holds them (`reorder::key_move_among_siblings`); a group's own parts move by
     /// `key_move`.
@@ -1128,7 +1127,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let outline = Outline::new(&*self.source);
         let tree = groups.then_some(&outline as &dyn craft_behavior::NavOutline);
         // A tree whose moves stay within one group refuses rows of several, so the key takes what a drag of its row would.
-        let mut places = if props.drag_scope == DragScope::Siblings { self.siblings_acted_on(comp, at) } else { self.acted_on(at) };
+        let mut places = self.moved_with(comp, at, props.drag_scope);
         places.sort_unstable();
         // A selected row inside another selected row moves with it.
         if groups {

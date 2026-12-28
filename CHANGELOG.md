@@ -36,6 +36,9 @@ Each is off, or as before, unless the app sets it.
 - `tree_leaves(TreeLeaves::Aligned)`: an empty top-level layer's name lines up with the others'.
 - `LayerTree::top_level_only`: layers that never nest drop into the nearest gap between two top-level layers wherever they
   are held, and a stacking key takes them past whole layers. `List::top_level_only` asks the same of any tree.
+- `LayerTree::drags_with`: which of the selected layers move along with the grabbed one, by a drag or a stacking key. An
+  app that highlights a closed group for something selected inside it leaves the group where it is. `List::drags_with` asks
+  the same of any list.
 
 ### craft-layers, craft-ui-contract: five fixes for apps with rules of their own in the Layers panel
 

@@ -285,6 +285,52 @@ fn a_stacking_key_follows_the_sibling_scope() {
     }
 }
 
+/// A selected layer the tree does not let along stays where it is while the others move around it, and moves alone when it
+/// is the one grabbed: by a drag, its count, a copy and a stacking key.
+#[trial]
+fn a_layer_the_tree_leaves_behind_stays_and_moves_alone() {
+    use LayerPosition::{After, Before, Into};
+    for scope in [DragScope::Selection, DragScope::Siblings] {
+        let (tree, [one, a, b, c, two, _, e]) = groups();
+        let rig = |stand_ins: &[u32], layers_on_top: bool| {
+            let mut tree = tree.clone();
+            tree.layers_on_top = layers_on_top;
+            select(&mut tree, &[a, b, c]);
+            tree.stand_ins = stand_ins.to_vec();
+            rig(tree, move |panel| panel.drag_scope(scope))
+        };
+        let moved = |events: &Events| moves(events).into_iter().map(|mv| (mv.layers, mv.target, mv.position, mv.copy)).collect::<Vec<_>>();
+        for (stand_ins, from, over, held, landed) in [
+            (vec![b], "c", "e", Modifiers::NONE, (vec![a, c], e, Before, false)),
+            (vec![b], "a", "c", Modifiers::NONE, (vec![a, c], b, After, false)),
+            (vec![b], "c", "e", Modifiers::ALT, (vec![a, c], e, Before, true)),
+            (vec![b], "b", "e", Modifiers::NONE, (vec![b], e, Before, false)),
+            (vec![], "c", "e", Modifiers::NONE, (vec![a, b, c], e, Before, false)),
+        ] {
+            let (mut fixture, events) = rig(&stand_ins, false);
+            let to = drag_over(&mut fixture, from, over);
+            let counted = |count: usize| fixture.texts().iter().any(|run| run.text == count.to_string());
+            assert_eq!([2, 3].map(counted), [2, 3].map(|count| count == landed.0.len()), "the count of {from} over {over}, {scope:?}");
+            fixture.hold(held).frame(vec![pointer::release(to)]).idle(2);
+            assert_eq!(moved(&events), [landed], "{from} over {over}, {scope:?}");
+        }
+        let to_top = Modifiers::COMMAND | Modifiers::SHIFT;
+        for (stand_ins, layers_on_top, lead, (key, mods), landed) in [
+            (vec![b], false, "c", (Key::OpenBracket, Modifiers::COMMAND), (vec![a, c], two, Before, false)),
+            (vec![b], false, "b", (Key::CloseBracket, Modifiers::COMMAND), (vec![b], one, Into, false)),
+            (vec![b], true, "c", (Key::CloseBracket, to_top), (vec![a, c], one, Into, false)),
+            (vec![], false, "c", (Key::OpenBracket, Modifiers::COMMAND), (vec![a, b, c], two, Before, false)),
+        ] {
+            let (mut fixture, events) = rig(&stand_ins, layers_on_top);
+            let at = name(&fixture, lead);
+            fixture.click_at(at).idle(40);
+            events.borrow_mut().clear();
+            fixture.key(key, mods).idle(2);
+            assert_eq!(moved(&events), [landed], "{key:?} with {mods:?} on {lead}, {scope:?}");
+        }
+    }
+}
+
 /// While a filter lists the layers without their groups, `DragScope::Siblings` still keeps to the grabbed layer's group,
 /// for a drag and for a stacking key.
 #[trial]
