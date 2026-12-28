@@ -4,6 +4,37 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-patterns: Save for Web puts its settings below the previews in a small window
+
+- In a narrow window the settings column left the preview panes a strip too small to use, and the panes began below the
+  dialog's buttons. When the dialog's body is narrower than 3.75 medium fields (by default 720 points, 900 in the
+  comfortable density), the settings now go below the panes and the body scrolls as one. In a wider dialog they stay
+  beside the panes.
+
+### craft-ui-contract: page keys pass through a scrolling body whose content fits
+
+- Page Up, Page Down, Home and End that a control does not use now reach the scrolling body around an inner one whose
+  content fits its room. An inner body with content to scroll keeps the keys, also at its ends, and a layer's body never
+  passes them on. A body that scrolls vertically counts its height, and one that scrolls only horizontally its width.
+
+### craft-psd: an app sets the decoded-byte, pixel and pattern limits
+
+- The functions that decode a channel, the merged image, a layer, a mask or a filter-effects plane have a variant that
+  ends in `_within` and takes the most decoded bytes, in place of `MAX_DECODED_BYTES`. The limit can be higher than the
+  default, for example in proportion to the size of the file.
+- `PsdFile::composite_f32_with_limits` and `layer_f32_with_limits` take a new `FloatLimits`: the pixels, the memory and
+  the decoded bytes.
+- `PatternBudget::with_limits` sets the decoded bytes of all patterns together, and how many of them may be in planes
+  that are padded with zeros. New
+  `parse_pat_file_with` and `asl::parse_with` take a budget. `MAX_PADDED_PATTERN_BYTES` is public.
+- A plane over its limit is refused before its bytes are read from the source, and an uncompressed merged image left in
+  the source reads only the bytes of its planes.
+- `PsdFile::layer_f32_within` also counts a transparency channel without color channels and one row of the mask as
+  floats, and no longer counts channels that it does not decode. `FilterEffectsItem::decoded_mask` returns `None` for a
+  depth other than 1, 8, 16 and 32.
+- The defaults and the functions that existed before keep their limits. The texts of these `PsdError::LimitExceeded`
+  errors no longer name a constant.
+
 ### craft-memory, craft-dwg, craft-platform: the free memory is read on macOS and Windows
 
 - New crate `craft-memory` (`craft` feature `memory`): `available()` is the physical memory that a program can still
