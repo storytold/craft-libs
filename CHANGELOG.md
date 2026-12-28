@@ -12,12 +12,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A Shift range keeps its start when the app answers a pick at once with only part of it, such as its top-level
   layers. The next Shift click used to start from the active layer, and still does once the app selects something itself
   or the layer the range started at is hidden.
-- The description of an active layer no longer says "pixels targeted" where its row shows no picture and the layer has no
-  mask and no Smart Filters. A frame still does, for its shape and its content.
-- With `LayersPanel::lock_column` on, a locked row shows its lock in the column only, named and tipped with
-  `LayerInfo::lock_hint` where the app gives one. The row used to show a second lock at its end. A spine has no cell in
-  the column and keeps the lock at its end. The column draws one lock for a full and a partial lock; the row's
-  description tells them apart.
+- The description of an active layer no longer says "pixels targeted" where its row marks no picture and the layer has no
+  mask and no Smart Filters: a row without a thumbnail, and every row with `LayerRowLook::ColorBar`. A frame still does,
+  for its shape and its content.
+- With `LayersPanel::lock_column` on, a locked row shows its lock in the column only, named and tipped "Lock {row}",
+  with `LayerInfo::lock_hint` after it where the app gives one. The row used to show a second lock at its end. A spine
+  has no cell in the column and keeps the lock at its end. The column draws one lock for a full and a partial lock; the
+  row's description tells them apart.
 
 ### craft-ui-contract: a set interface scale can keep the text size an X11 window carries
 
