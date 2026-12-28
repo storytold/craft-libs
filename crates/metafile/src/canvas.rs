@@ -10,7 +10,7 @@ use crate::dib::Rgba;
 use crate::geom::{Op, P};
 use crate::plusclip::STEPS_PER_POINT;
 use crate::text::{ETO_CLIPPED, ETO_OPAQUE, Font, TA_UPDATECP, Text, align};
-use crate::{Cap, Join, LineStyle, MAX_BYTES, MAX_ITEMS, MAX_OBJECTS, MAX_PATH_OPS, MAX_STACK, budget, clip, frame, rop};
+use crate::{Cap, Join, LineStyle, MAX_BYTES, MAX_ITEMS, MAX_OBJECTS, MAX_PATH_OPS, MAX_STACK, budget, clip, frame, limits, rop};
 
 pub(crate) const MM_TEXT: u32 = 1;
 const MM_ISOTROPIC: u32 = 7;
@@ -463,7 +463,7 @@ pub(crate) struct Canvas {
     /// True once the file set the viewport extent itself (not the player, see [`Canvas::play_into`]).
     pub viewport_set: bool,
     saved: Vec<Saved>,
-    /// Bytes held by the items so far (path ops and pixels), capped at [`MAX_BYTES`].
+    /// Bytes held by the items so far (path ops and pixels), capped at [`MAX_BYTES`] a chunk.
     used: usize,
     /// Bytes retained outside the canvas (EMF+ objects and clips) that count against the same cap.
     held: usize,
@@ -567,9 +567,10 @@ impl Canvas {
         self.surface = clip::normalize(rect);
     }
 
-    /// True once the item cap is hit; the readers stop there and keep what they have.
+    /// True once the item cap is hit, where the readers stop and keep what they have, or the caller
+    /// has no more room.
     pub fn full(&self) -> bool {
-        self.full
+        self.full || limits::refused()
     }
 
     /// Bytes the canvas has retained so far.
@@ -578,9 +579,18 @@ impl Canvas {
     }
 
     /// Records the bytes another part of the player retains, so the items and they stay within
-    /// [`MAX_BYTES`] together.
+    /// [`MAX_BYTES`] a chunk together. The parse stops when there is no room for them.
     pub fn hold(&mut self, bytes: usize) {
         self.held = bytes;
+        self.ask_room();
+    }
+
+    /// Stops the parse when the caller has no room for what the canvas and the player beside it hold.
+    fn ask_room(&mut self) {
+        let items = self.items.len().saturating_mul(std::mem::size_of::<Raw>());
+        let path = self.path.capacity().saturating_mul(std::mem::size_of::<Op>());
+        let held = self.used.saturating_add(self.held).saturating_add(items).saturating_add(path);
+        self.full |= !limits::may_hold(held);
     }
 
     /// Bytes retained outside the canvas that share its budget (see [`Canvas::hold`]).
@@ -589,18 +599,20 @@ impl Canvas {
         self.held
     }
 
-    /// Whether `cost` more bytes would take the canvas and what is held beside it past [`MAX_BYTES`].
+    /// Whether `cost` more bytes would take the canvas and what is held beside it past [`MAX_BYTES`]
+    /// a chunk.
     fn over_budget(&self, cost: usize) -> bool {
-        self.used.saturating_add(self.held).saturating_add(cost) > MAX_BYTES
+        self.used.saturating_add(self.held).saturating_add(cost) > limits::count(MAX_BYTES)
     }
 
     /// Adds `bytes` to what the canvas retains. False, with the parse stopped, when that is past
-    /// [`MAX_BYTES`].
+    /// [`MAX_BYTES`] a chunk or there is no room for them.
     pub fn charge(&mut self, bytes: usize) -> bool {
         if self.over_budget(bytes) {
             self.full = true;
         } else {
             self.used += bytes;
+            self.ask_room();
         }
         !self.full
     }
@@ -682,11 +694,12 @@ impl Canvas {
             }
         }
         .saturating_add(region_cost);
-        if self.items.len() >= MAX_ITEMS || self.over_budget(cost) {
+        if self.items.len() >= limits::count(MAX_ITEMS) || self.over_budget(cost) {
             self.full = true;
         } else {
             self.used += cost;
             self.items.push(raw);
+            self.ask_room();
         }
     }
 
@@ -1071,6 +1084,7 @@ impl Canvas {
         let ops = std::mem::take(&mut self.path);
         self.in_path = false;
         self.combine_clip(RawClipPath::new(ops, self.even_odd), mode);
+        self.ask_room();
     }
 
     /// Combines the clip with one shape. A combination that cannot be worked out leaves the clip as
@@ -1242,7 +1256,8 @@ impl Canvas {
     /// ABORTPATH: closes and discards the path bracket.
     pub fn abort_path(&mut self) {
         self.in_path = false;
-        self.path.clear();
+        self.path = Vec::new();
+        self.ask_room();
     }
 
     /// SETMITERLIMIT. Limits below 1 are invalid and ignored, as GDI does.
@@ -1522,13 +1537,15 @@ impl Canvas {
     }
 
     fn push_path_ops(&mut self, ops: impl IntoIterator<Item = Op>) {
+        let most = limits::count(MAX_PATH_OPS);
         for op in ops {
-            if self.path.len() >= MAX_PATH_OPS {
+            if self.path.len() >= most {
                 self.truncated_inside = true;
-                return;
+                break;
             }
             self.path.push(op);
         }
+        self.ask_room();
     }
 
     /// Draws logical-space ops with the current pen (`stroke`) and brush (`fill`), or appends them to
@@ -1603,8 +1620,8 @@ impl Canvas {
     }
 
     pub fn begin_path(&mut self) {
+        self.abort_path();
         self.in_path = true;
-        self.path.clear();
     }
 
     pub fn end_path(&mut self) {
@@ -1633,12 +1650,12 @@ impl Canvas {
         if fill && stroke {
             ops = close_figures(ops);
         }
-        if self.mix_skips(fill) || ops.len() < 2 {
-            return;
+        if !self.mix_skips(fill) && ops.len() >= 2 {
+            let fill = if fill { self.fill_paint() } else { None };
+            let stroke = if stroke { self.stroke_pen() } else { None };
+            self.push_shape(ops, fill, stroke);
         }
-        let fill = if fill { self.fill_paint() } else { None };
-        let stroke = if stroke { self.stroke_pen() } else { None };
-        self.push_shape(ops, fill, stroke);
+        self.ask_room();
     }
 
     /// Fills a logical rectangle `[l, t, r, b]` with the current brush (PATBLT, PATCOPY blits).
