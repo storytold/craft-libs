@@ -174,7 +174,6 @@ impl<'de> Deserialize<'de> for Header {
                         "version" => h.version = m.next_value::<Lenient<u64>>()?.0,
                         "imageIndex" => {
                             if let Some(entries) = m.next_value::<ImageIndex>()?.0 {
-                                h.images = Some(entries.iter().filter_map(|e| e.hash.clone()).collect());
                                 h.image_dimensions = entries
                                     .iter()
                                     .filter_map(|e| {
@@ -183,6 +182,10 @@ impl<'de> Deserialize<'de> for Header {
                                         Some((e.hash.clone()?, (width, height)))
                                     })
                                     .collect();
+                                h.images = Some(entries.into_iter().filter_map(|e| e.hash).collect());
+                            } else {
+                                h.images = None;
+                                h.image_dimensions.clear();
                             }
                         }
                         _ => {
@@ -548,6 +551,9 @@ mod tests {
         assert_eq!(h.image_dimensions.len(), 1);
         assert_eq!(read_header(r#"{"imageIndex":{"hash":"a"}}"#).unwrap().images, None);
         assert_eq!(read_header(r#"{"imageIndex":3,"version":"x"}"#).unwrap().version, None);
+        let replaced = read_header(r#"{"imageIndex":[{"hash":"a","width":2,"height":3}],"imageIndex":null}"#).unwrap();
+        assert_eq!(replaced.images, None);
+        assert!(replaced.image_dimensions.is_empty());
         let many = |n: usize| format!(r#"{{"imageIndex":[{}]}}"#, vec![r#"{"hash":"h"}"#; n].join(","));
         assert_eq!(read_header(&many(MAX_INDEX_ENTRIES)).unwrap().images.unwrap().len(), MAX_INDEX_ENTRIES);
         assert!(read_header(&many(MAX_INDEX_ENTRIES + 1)).is_err());
