@@ -1,11 +1,12 @@
 //! OMF 2.0 objects (Bento) → composition model.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 
 use craft_timeline::{FrameRate, Tick};
 
-use super::bento::Container;
-use crate::model::{CClip, CItem, CKind, CTrack, CTransition, Composition, Document, Gain, Source, units_to_ticks};
+use super::bento::{Container, text};
+use crate::model::{CClip, CItem, CKind, CTrack, CTransition, Composition, Document, Gain, MAX_TIME, Source, units_to_ticks};
 use crate::{Error, Report, Result};
 
 type Uid = [u8; 12];
@@ -25,13 +26,18 @@ struct R<'a, 'b> {
     media: HashMap<Uid, Vec<u8>>,
     doc: Document,
     sources: HashMap<(Uid, u32, String), usize>,
-    /// Component visits left for [`R::segment`] over the whole document.
+    /// Composition, slot, and component visits left for the document.
     budget: usize,
+    /// Effect slots and gain points left for the document. A visit to an effect spends one unit of
+    /// `budget`, whatever the length of its lists.
+    effect_budget: usize,
     /// Outcome of the source-clip search under each segment: deterministic, so it is made once.
     clip_search: HashMap<u32, std::result::Result<Option<u32>, SearchLimit>>,
     /// Visits and queued references left for source-clip searches over the whole document:
     /// distinct roots over one shared graph would otherwise each search it in full.
     search_budget: usize,
+    /// Whether any reference failed to resolve to an existing object.
+    unresolved: Cell<bool>,
 }
 
 /// Components one document may expand into timeline items; a small file can reference the same
@@ -40,6 +46,12 @@ const MAX_COMPONENT_VISITS: usize = 1_000_000;
 
 /// Reported when the shared component budget runs out.
 const BUDGET_WARNING: &str = "OMF composition is too large to import completely (the remaining components are dropped)";
+/// Effect slots and gain points one document may read; the same effect can be named from many places.
+const MAX_EFFECT_ENTRIES: usize = 4_000_000;
+/// Reported when an effect or its gain needs more than what is left of [`MAX_EFFECT_ENTRIES`].
+const EFFECT_WARNING: &str = "OMF effects have too many slots or gain points to import completely (some of them are left out)";
+/// Reported when the gap at the end of a sequence is cut to [`MAX_TIME`].
+const GAP_WARNING: &str = "an OMF sequence is too long to import completely (the gap at its end is shorter)";
 /// Most visited components, and most queued references, one source-clip search may spend.
 const MAX_CLIP_SEARCH_VISITS: usize = 100_000;
 const MAX_CLIP_SEARCH_PENDING: usize = 1_000_000;
@@ -53,9 +65,13 @@ pub(crate) fn read(bytes: &[u8], report: &mut Report) -> Result<Document> {
 fn read_with_budget(bytes: &[u8], report: &mut Report, budget: usize) -> Result<Document> {
     let perr = |m: String| Error::Parse { format: "OMF", message: m };
     let c = Container::open(bytes).map_err(perr)?;
-    let class_of = |o: u32| c.get(o, "OMFI:OOBJ:ObjClass").and_then(|v| v.get(..4).map(|b| [b[0], b[1], b[2], b[3]]));
+    let class_of = |o: u32| c.field::<4>(o, "OMFI:OOBJ:ObjClass");
     let head = c.objects.keys().copied().find(|&o| class_of(o) == Some(*b"HEAD")).ok_or_else(|| perr("no OMF header object".into()))?;
-    let be = c.get(head, "OMFI:HEAD:ByteOrder").is_none_or(|v| v.first() != Some(&0x49));
+    let be = match c.get(head, "OMFI:HEAD:ByteOrder").as_deref() {
+        Some(b"II") => false,
+        Some(b"MM") => true,
+        _ => c.is_big_endian(),
+    };
     let mut r = R {
         c: &c,
         report,
@@ -65,8 +81,10 @@ fn read_with_budget(bytes: &[u8], report: &mut Report, budget: usize) -> Result<
         doc: Document::default(),
         sources: HashMap::new(),
         budget,
+        effect_budget: MAX_EFFECT_ENTRIES,
         clip_search: HashMap::new(),
         search_budget: MAX_DOCUMENT_SEARCH_WORK,
+        unresolved: Cell::new(false),
     };
     let mob_list = r.refs(head, "OMFI:HEAD:Mobs");
     let mob_list = if mob_list.is_empty() {
@@ -84,10 +102,12 @@ fn read_with_budget(bytes: &[u8], report: &mut Report, budget: usize) -> Result<
         if md.is_empty() { c.objects.keys().copied().filter(|&o| matches!(class_of(o).as_ref(), Some(b"WAVE" | b"AIFC"))).collect() } else { md };
     for m in md {
         let Some(id) = r.uid(m, "OMFI:MDAT:MobID") else { continue };
-        if let Some(d) = c.get(m, "OMFI:WAVE:Data") {
+        // this crate writes `Data`, other programs write `AudioData`
+        let names = ["OMFI:WAVE:Data", "OMFI:AIFC:Data", "OMFI:WAVE:AudioData", "OMFI:AIFC:AudioData"];
+        if let Some(d) = names.into_iter().find_map(|name| c.get(m, name)) {
             r.media.insert(id, d);
-        } else if let Some(d) = c.get(m, "OMFI:AIFC:Data") {
-            r.media.insert(id, d);
+        } else if names.into_iter().any(|name| c.has(m, name)) {
+            r.report.warn("embedded OMF audio that is over 16 MiB or lies outside the file was skipped");
         }
     }
     let cmobs: Vec<u32> = mob_list.iter().copied().filter(|&m| class_of(m) == Some(*b"CMOB")).collect();
@@ -113,6 +133,9 @@ fn read_with_budget(bytes: &[u8], report: &mut Report, budget: usize) -> Result<
         r.doc.compositions.push(comp);
         r.budget = r.budget.saturating_sub(1);
     }
+    if r.unresolved.get() {
+        r.report.warn("the OMF file has references to objects it does not list (what they stand for is left out)");
+    }
     if r.doc.compositions.is_empty() {
         return Err(Error::Empty);
     }
@@ -121,48 +144,75 @@ fn read_with_budget(bytes: &[u8], report: &mut Report, budget: usize) -> Result<
 
 impl R<'_, '_> {
     fn class(&self, o: u32) -> [u8; 4] {
-        self.c.get(o, "OMFI:OOBJ:ObjClass").and_then(|v| v.get(..4).map(|b| [b[0], b[1], b[2], b[3]])).unwrap_or(*b"????")
+        self.c.field(o, "OMFI:OOBJ:ObjClass").unwrap_or(*b"????")
     }
     fn u32_of(&self, b: &[u8]) -> Option<u32> {
         let a: [u8; 4] = b.get(..4)?.try_into().ok()?;
         Some(if self.be { u32::from_be_bytes(a) } else { u32::from_le_bytes(a) })
     }
     fn i32(&self, o: u32, p: &str) -> Option<i64> {
-        self.c.get(o, p).and_then(|v| self.u32_of(&v)).map(|x| x as i32 as i64)
+        self.u32(o, p).map(|x| x as i32 as i64)
     }
     fn u32(&self, o: u32, p: &str) -> Option<u32> {
-        self.c.get(o, p).and_then(|v| self.u32_of(&v))
+        self.u32_of(&self.c.field::<4>(o, p)?)
     }
     fn u16(&self, o: u32, p: &str) -> Option<u16> {
-        let v = self.c.get(o, p)?;
-        let a: [u8; 2] = v.get(..2)?.try_into().ok()?;
+        let a = self.c.field(o, p)?;
         Some(if self.be { u16::from_be_bytes(a) } else { u16::from_le_bytes(a) })
     }
     fn rational(&self, o: u32, p: &str) -> Option<(i64, i64)> {
-        let v = self.c.get(o, p)?;
-        self.rational_of(&v)
+        self.rational_of(&self.c.field::<8>(o, p)?)
     }
     fn rational_of(&self, v: &[u8]) -> Option<(i64, i64)> {
         Some((self.u32_of(v)? as i32 as i64, self.u32_of(v.get(4..)?)? as i32 as i64))
     }
     fn string(&self, o: u32, p: &str) -> Option<String> {
-        self.c.get(o, p).map(|v| String::from_utf8_lossy(&v).trim_end_matches('\0').to_string())
+        self.c.get(o, p).map(|v| text(&v))
     }
     fn uid(&self, o: u32, p: &str) -> Option<Uid> {
-        self.c.get(o, p).and_then(|v| v.get(..12).and_then(|b| b.try_into().ok()))
+        self.c.field(o, p)
     }
     fn r#ref(&self, o: u32, p: &str) -> Option<u32> {
-        let v = self.c.get(o, p)?;
-        let key = u32::from_be_bytes(v.get(..4)?.try_into().ok()?);
-        Some(self.c.resolve(o, key))
+        match self.c.field(o, p) {
+            Some(key) => self.found(self.c.resolver(o, p)(key)),
+            None if self.c.has(o, p) => self.found(None),
+            None => None,
+        }
+    }
+    /// Returns an existing target and records an unresolved reference otherwise.
+    fn found(&self, target: Option<u32>) -> Option<u32> {
+        let target = target.filter(|id| self.c.objects.contains_key(id));
+        self.unresolved.set(self.unresolved.get() || target.is_none());
+        target
     }
     fn refs(&self, o: u32, p: &str) -> Vec<u32> {
-        let Some(v) = self.c.get(o, p) else { return Vec::new() };
-        if v.len() < 2 {
-            return Vec::new();
+        self.ref_entries(o, p).into_iter().flatten().collect()
+    }
+    /// The array targets in order, with `None` for references without an existing target.
+    fn ref_entries(&self, o: u32, p: &str) -> Vec<Option<u32>> {
+        // the bytes after the last entry are not read: a short array can be the start of a very long value
+        let n = self.u16(o, p).map(usize::from);
+        let value = n.and_then(|n| Some((n, self.c.prefix(o, p, 2 + 4 * n)?)));
+        let Some((n, keys)) = value.as_ref().and_then(|(n, v)| Some((*n, v.get(2..)?))) else {
+            return if self.c.has(o, p) { vec![self.found(None)] } else { Vec::new() };
+        };
+        let resolve = self.c.resolver(o, p);
+        let mut entries: Vec<_> = keys.as_chunks::<4>().0.iter().take(n).map(|&key| self.found(resolve(key))).collect();
+        if entries.len() < n {
+            entries.push(self.found(None));
         }
-        let n = u16::from_be_bytes([v[0], v[1]]) as usize;
-        v[2..].as_chunks::<4>().0.iter().take(n).map(|k| self.c.resolve(o, u32::from_be_bytes([k[0], k[1], k[2], k[3]]))).collect()
+        entries
+    }
+    /// The array targets of an effect or of its gain. Every entry spends from the effect budget; `None`,
+    /// with a warning, when the array has more entries than are left.
+    fn effect_refs(&mut self, o: u32, p: &str) -> Option<Vec<u32>> {
+        let n = self.u16(o, p).map_or(0, usize::from);
+        let Some(left) = self.effect_budget.checked_sub(n) else {
+            self.report.warn(EFFECT_WARNING);
+            return None;
+        };
+        self.effect_budget = left;
+        Some(self.refs(o, p))
     }
     fn data_kind(&self, o: u32) -> String {
         self.r#ref(o, "OMFI:CPNT:DataKind").and_then(|d| self.string(d, "OMFI:DDEF:DataKindID")).unwrap_or_default()
@@ -182,8 +232,12 @@ impl R<'_, '_> {
             out.insert(id);
         }
         for p in ["OMFI:MOBJ:Slots", "OMFI:SEQU:Components", "OMFI:EFFE:EffectSlots"] {
-            for c in self.refs(o, p) {
-                self.collect_refs(c, out, visited, visits, depth + 1);
+            for entry in self.ref_entries(o, p) {
+                if let Some(c) = entry {
+                    self.collect_refs(c, out, visited, visits, depth + 1);
+                } else if p == "OMFI:SEQU:Components" {
+                    break;
+                }
             }
         }
         for p in ["OMFI:MSLT:Segment", "OMFI:ESLT:ArgValue"] {
@@ -207,16 +261,17 @@ impl R<'_, '_> {
             tracks: Vec::new(),
             markers: Vec::new(),
         };
-        let slots = self.refs(m, "OMFI:MOBJ:Slots");
+        let slots = self.ref_entries(m, "OMFI:MOBJ:Slots");
         let mut na = 0;
         for s in slots {
             if self.budget == 0 {
                 self.report.warn(BUDGET_WARNING);
                 break;
             }
-            // Every slot spends a unit, skipped ones too: a list of up to 65,535 repeated slots
+            // Every slot spends a unit, unresolved and skipped ones too: a list of up to 65,535 repeated slots
             // must not cost that much work in each of 65,535 repeated compositions.
             self.budget -= 1;
+            let Some(s) = s else { continue };
             let Some(seg) = self.r#ref(s, "OMFI:MSLT:Segment") else { continue };
             let rate = self.rational(s, "OMFI:MSLT:EditRate").filter(|r| r.0 > 0 && r.1 > 0).unwrap_or((25, 1));
             let kind = self.data_kind(seg);
@@ -224,7 +279,7 @@ impl R<'_, '_> {
                 comp.rate = FrameRate::new(rate.0, rate.1);
                 if self.class(seg) == *b"TCCP" {
                     comp.start_tc = self.i32(seg, "OMFI:TCCP:Start").unwrap_or(0);
-                    comp.drop = self.c.get(seg, "OMFI:TCCP:Drop").and_then(|v| v.first().copied()).unwrap_or(0) != 0;
+                    comp.drop = self.c.field(seg, "OMFI:TCCP:Drop").is_some_and(|[drop]| drop != 0);
                 }
                 continue;
             }
@@ -277,19 +332,30 @@ impl R<'_, '_> {
         }
         match &self.class(seg) {
             b"SEQU" => {
-                let mut out = Vec::new();
-                let mut expanded = 0i64;
-                for c in self.refs(seg, "OMFI:SEQU:Components") {
-                    if self.budget == 0 {
-                        // the rest of the sequence keeps its duration as one gap, not a gap per reference
-                        self.report.warn(BUDGET_WARNING);
-                        let rest = self.len(seg).saturating_sub(expanded);
+                let mut out: Vec<CItem> = Vec::new();
+                let mut entries = self.ref_entries(seg, "OMFI:SEQU:Components").into_iter();
+                while let Some(c) = entries.next() {
+                    let Some(c) = c.filter(|_| self.budget > 0) else {
+                        if self.budget == 0 {
+                            self.report.warn(BUDGET_WARNING);
+                        }
+                        self.budget = self.budget.saturating_sub(1 + entries.len());
+                        // The rest of the sequence keeps its duration as one gap, not a gap per reference: after a
+                        // component that is not found, the place of the others is not known. A transition overlaps the
+                        // items next to it. The sum is an `i128`, so long items and long transitions still cancel out.
+                        let rest = out.iter().fold(i128::from(len.0), |rest, i| match i {
+                            CItem::Transition(t) => rest + i128::from(t.len.0),
+                            _ => rest - i128::from(i.len().0),
+                        });
                         if rest > 0 {
-                            out.push(CItem::Filler(units_to_ticks(rest, rate.0, rate.1)));
+                            // transitions add to the rest, so it can be longer than the sequence
+                            if rest > i128::from(MAX_TIME.0) {
+                                self.report.warn(GAP_WARNING);
+                            }
+                            out.push(CItem::Filler(i64::try_from(rest).map_or(MAX_TIME, |rest| Tick(rest).min(MAX_TIME))));
                         }
                         break;
-                    }
-                    expanded = expanded.saturating_add(self.len(c));
+                    };
                     out.extend(self.segment(c, rate, depth + 1));
                 }
                 out
@@ -306,7 +372,7 @@ impl R<'_, '_> {
             }
             b"EFFE" => {
                 let kind = self.r#ref(seg, "OMFI:EFFE:EffectKind").and_then(|k| self.string(k, "OMFI:EDEF:EffectID")).unwrap_or_default();
-                let slots = self.refs(seg, "OMFI:EFFE:EffectSlots");
+                let Some(slots) = self.effect_refs(seg, "OMFI:EFFE:EffectSlots") else { return vec![CItem::Filler(len)] };
                 let arg = |r: &Self, id: i64| {
                     slots.iter().copied().find(|&s| r.i32(s, "OMFI:ESLT:ArgID") == Some(id)).and_then(|s| r.r#ref(s, "OMFI:ESLT:ArgValue"))
                 };
@@ -338,15 +404,15 @@ impl R<'_, '_> {
 
     fn gain(&mut self, v: u32, len: Tick) -> Option<Gain> {
         match &self.class(v) {
-            b"CVAL" => self.c.get(v, "OMFI:CVAL:Value").and_then(|d| self.amp(&d)).map(Gain::Constant),
+            b"CVAL" => self.c.field::<8>(v, "OMFI:CVAL:Value").and_then(|d| self.amp(&d)).map(Gain::Constant),
             b"VVAL" => {
                 let linear = self.u16(v, "OMFI:VVAL:Interpolation") != Some(1);
                 let points: Vec<(Tick, f64)> = self
-                    .refs(v, "OMFI:VVAL:PointList")
+                    .effect_refs(v, "OMFI:VVAL:PointList")?
                     .into_iter()
                     .filter_map(|p| {
                         let (n, d) = self.rational(p, "OMFI:CTLP:Time").filter(|r| r.1 != 0)?;
-                        let a = self.c.get(p, "OMFI:CTLP:Value").and_then(|d| self.amp(&d))?;
+                        let a = self.c.field::<8>(p, "OMFI:CTLP:Value").and_then(|d| self.amp(&d))?;
                         Some((Tick((len.0 as i128 * n as i128 / d as i128).clamp(-(1i128 << 56), 1i128 << 56) as i64), a))
                     })
                     .collect();
@@ -399,7 +465,7 @@ impl R<'_, '_> {
     /// `spent` receives the visits plus queued references the search used.
     fn first_clip_within(&self, seg: u32, max_visits: usize, max_pending: usize, spent: &mut usize) -> std::result::Result<Option<u32>, SearchLimit> {
         let mut visited = HashSet::new();
-        let mut todo = vec![seg];
+        let mut todo = vec![Some(seg)];
         let mut queued = 1usize;
         let found = Self::search_from(self, &mut visited, &mut todo, &mut queued, max_visits, max_pending);
         *spent = visited.len().saturating_add(queued);
@@ -409,12 +475,13 @@ impl R<'_, '_> {
     fn search_from(
         &self,
         visited: &mut HashSet<u32>,
-        todo: &mut Vec<u32>,
+        todo: &mut Vec<Option<u32>>,
         queued: &mut usize,
         max_visits: usize,
         max_pending: usize,
     ) -> std::result::Result<Option<u32>, SearchLimit> {
         while let Some(seg) = todo.pop() {
+            let Some(seg) = seg else { return Ok(None) };
             if !visited.insert(seg) {
                 continue;
             }
@@ -424,7 +491,7 @@ impl R<'_, '_> {
             match &self.class(seg) {
                 b"SCLP" => return Ok(Some(seg)),
                 b"SEQU" => {
-                    let comps = self.refs(seg, "OMFI:SEQU:Components");
+                    let comps = self.ref_entries(seg, "OMFI:SEQU:Components");
                     // sequences may share one component list, so queued references grow with expansions, not visits
                     *queued = queued.saturating_add(comps.len());
                     if *queued > max_pending {
@@ -574,6 +641,7 @@ impl R<'_, '_> {
 #[cfg(test)]
 mod tests {
     use super::super::bento::Writer;
+    use super::super::tests::in_the_standard_layout;
     use super::*;
 
     fn obj(w: &mut Writer, class: &[u8; 4]) -> u32 {
@@ -587,6 +655,79 @@ mod tests {
             v.extend_from_slice(&t.to_be_bytes());
         }
         w.set(o, p, "omfi:ObjRefArray", &v);
+    }
+
+    fn sound_sequence(w: &mut Writer, mob: u32, sequence: u32) {
+        let kind = obj(w, b"DDEF");
+        w.set(kind, "OMFI:DDEF:DataKindID", "omfi:UniqueName", b"omfi:data:Sound");
+        w.set(sequence, "OMFI:CPNT:DataKind", "omfi:ObjRef", &kind.to_be_bytes());
+        let slot = obj(w, b"MSLT");
+        w.set(slot, "OMFI:MSLT:Segment", "omfi:ObjRef", &sequence.to_be_bytes());
+        list(w, mob, "OMFI:MOBJ:Slots", &[slot]);
+    }
+
+    #[test]
+    fn a_clip_after_an_unresolved_component_does_not_hide_its_composition() {
+        let mut w = Writer::new();
+        let [head, first, second, seq, clip] = [b"HEAD", b"CMOB", b"CMOB", b"SEQU", b"SCLP"].map(|class| obj(&mut w, class));
+        list(&mut w, head, "OMFI:HEAD:Mobs", &[first, second]);
+        w.set(second, "OMFI:MOBJ:Name", "omfi:String", b"Second");
+        w.set(second, "OMFI:MOBJ:MobID", "omfi:UID", &[1; 12]);
+        w.set(clip, "OMFI:SCLP:SourceID", "omfi:UID", &[1; 12]);
+        w.set(seq, "OMFI:CPNT:Length", "omfi:Length32", &10i32.to_be_bytes());
+        list(&mut w, seq, "OMFI:SEQU:Components", &[u32::MAX, clip]);
+        sound_sequence(&mut w, first, seq);
+        let mut report = Report::default();
+        let doc = read(&w.finish(), &mut report).unwrap();
+        assert_eq!(doc.compositions.len(), 2);
+        assert_eq!(doc.compositions[1].name, "Second");
+        assert!(matches!(doc.compositions[0].tracks[0].items[..], [CItem::Filler(_)]));
+        assert!(report.mentions("does not list"), "{report}");
+    }
+
+    #[test]
+    fn a_truncated_component_array_leaves_a_gap_and_warns() {
+        let mut w = Writer::new();
+        let [_head, mob, seq, fill] = [b"HEAD", b"CMOB", b"SEQU", b"FILL"].map(|class| obj(&mut w, class));
+        let [declared, first_len] = [20i32, 6];
+        w.set(seq, "OMFI:CPNT:Length", "omfi:Length32", &declared.to_be_bytes());
+        w.set(fill, "OMFI:CPNT:Length", "omfi:Length32", &first_len.to_be_bytes());
+        let mut components = 3u16.to_be_bytes().to_vec();
+        components.extend(fill.to_be_bytes());
+        w.set(seq, "OMFI:SEQU:Components", "omfi:ObjRefArray", &components);
+        sound_sequence(&mut w, mob, seq);
+        let mut report = Report::default();
+        let doc = read(&w.finish(), &mut report).unwrap();
+        let items = &doc.compositions[0].tracks[0].items;
+        assert!(matches!(items[..], [CItem::Filler(_), CItem::Filler(_)]));
+        assert_eq!(items[0].len(), units_to_ticks(first_len.into(), 25, 1));
+        assert_eq!(items[0].len() + items[1].len(), units_to_ticks(declared.into(), 25, 1));
+        assert!(report.mentions("does not list"), "{report}");
+    }
+
+    #[test]
+    fn a_short_slot_segment_reference_is_reported() {
+        for segment in [None, Some(&[1, 2, 3][..])] {
+            let mut w = Writer::new();
+            let [_head, mob, slot] = [b"HEAD", b"CMOB", b"MSLT"].map(|class| obj(&mut w, class));
+            list(&mut w, mob, "OMFI:MOBJ:Slots", &[slot]);
+            if let Some(value) = segment {
+                w.set(slot, "OMFI:MSLT:Segment", "omfi:ObjRef", value);
+            }
+            let mut report = Report::default();
+            let doc = read(&w.finish(), &mut report).unwrap();
+            assert!(doc.compositions[0].tracks.is_empty());
+            assert_eq!(report.mentions("does not list"), segment.is_some(), "{report}");
+        }
+    }
+
+    fn with_unresolved_entry(bytes: &[u8], obj: u32, prop: &str, index: usize) -> Vec<u8> {
+        let mut file = in_the_standard_layout(bytes);
+        let c = Container::open(&file).unwrap();
+        let value = c.get(obj, prop).unwrap();
+        let key = file.windows(value.len()).position(|w| w == value).unwrap() + 2 + 4 * index;
+        file[key..key + 4].fill(0);
+        file
     }
 
     fn search(max_visits: usize, max_pending: usize, build: impl FnOnce(&mut Writer) -> u32) -> std::result::Result<Option<u32>, SearchLimit> {
@@ -604,8 +745,10 @@ mod tests {
             doc: Document::default(),
             sources: HashMap::new(),
             budget: 0,
+            effect_budget: MAX_EFFECT_ENTRIES,
             clip_search: HashMap::new(),
             search_budget: MAX_DOCUMENT_SEARCH_WORK,
+            unresolved: Cell::new(false),
         };
         r.first_clip_within(root, max_visits, max_pending, &mut 0)
     }
@@ -664,6 +807,23 @@ mod tests {
     }
 
     #[test]
+    fn unresolved_slots_spend_the_budget() {
+        let mut w = Writer::new();
+        let head = obj(&mut w, b"HEAD");
+        let cm = obj(&mut w, b"CMOB");
+        let slot = obj(&mut w, b"MSLT");
+        list(&mut w, cm, "OMFI:MOBJ:Slots", &[slot]);
+        list(&mut w, head, "OMFI:HEAD:Mobs", &[cm]);
+        list(&mut w, head, "OMFI:HEAD:PrimaryMobs", &[cm; 4]);
+        let file = with_unresolved_entry(&w.finish(), cm, "OMFI:MOBJ:Slots", 0);
+        let mut report = Report::default();
+        let doc = read_with_budget(&file, &mut report, 4).unwrap();
+        assert_eq!(doc.compositions.len(), 2);
+        assert!(report.mentions(BUDGET_WARNING));
+        assert!(report.mentions("does not list"));
+    }
+
+    #[test]
     fn a_source_clip_search_is_made_once_per_segment() {
         let mut w = Writer::new();
         let (s, c) = (obj(&mut w, b"SEQU"), obj(&mut w, b"SCLP"));
@@ -680,8 +840,10 @@ mod tests {
             doc: Document::default(),
             sources: HashMap::new(),
             budget: 0,
+            effect_budget: MAX_EFFECT_ENTRIES,
             clip_search: HashMap::new(),
             search_budget: MAX_DOCUMENT_SEARCH_WORK,
+            unresolved: Cell::new(false),
         };
         let first = r.first_clip(s).ok();
         assert!(matches!(first, Some(Some(_))));
@@ -725,11 +887,191 @@ mod tests {
             doc: Document::default(),
             sources: HashMap::new(),
             budget,
+            effect_budget: MAX_EFFECT_ENTRIES,
             clip_search: HashMap::new(),
             search_budget,
+            unresolved: Cell::new(false),
         };
         let out = f(&mut r);
         (out, report)
+    }
+
+    #[test]
+    fn a_truncated_sequence_keeps_its_net_duration() {
+        let mut w = Writer::new();
+        let [seq, first, transition, last] = [b"SEQU", b"FILL", b"TRAN", b"FILL"].map(|class| obj(&mut w, class));
+        let [first_len, overlap, last_len] = [10i32, 3, 8];
+        let declared = first_len - overlap + last_len;
+        for (id, len) in [(seq, declared), (first, first_len), (transition, overlap), (last, last_len)] {
+            w.set(id, "OMFI:CPNT:Length", "omfi:Length32", &len.to_be_bytes());
+        }
+        list(&mut w, seq, "OMFI:SEQU:Components", &[first, transition, last]);
+        let complete = w.finish();
+        let unresolved = with_unresolved_entry(&complete, seq, "OMFI:SEQU:Components", 2);
+        for (file, budget) in [(&complete, 3), (&unresolved, 10)] {
+            let (items, _) = with_reader(file, budget, MAX_DOCUMENT_SEARCH_WORK, |r| r.segment(seq, (48_000, 1), 0));
+            assert!(matches!(&items[..], [CItem::Filler(_), CItem::Transition(_), CItem::Filler(_)]));
+            assert_eq!(items[0].len() - items[1].len() + items[2].len(), units_to_ticks(declared.into(), 48_000, 1));
+        }
+    }
+
+    #[test]
+    fn unresolved_sequence_entries_and_their_tail_spend_the_budget() {
+        let mut w = Writer::new();
+        let [seq, fill] = [b"SEQU", b"FILL"].map(|class| obj(&mut w, class));
+        list(&mut w, seq, "OMFI:SEQU:Components", &[fill; 3]);
+        let file = with_unresolved_entry(&w.finish(), seq, "OMFI:SEQU:Components", 0);
+        with_reader(&file, 10, MAX_DOCUMENT_SEARCH_WORK, |r| {
+            for remaining in [6, 2, 0] {
+                r.segment(seq, (48_000, 1), 0);
+                assert_eq!(r.budget, remaining);
+            }
+        });
+    }
+
+    #[test]
+    fn a_missing_sequence_component_leaves_one_gap_for_the_remaining_duration() {
+        let mut w = Writer::new();
+        let [seq, first, last] = [b"SEQU", b"FILL", b"FILL"].map(|class| obj(&mut w, class));
+        let [declared, first_len, last_len] = [20i32, 6, 5];
+        for (id, len) in [(seq, declared), (first, first_len), (last, last_len)] {
+            w.set(id, "OMFI:CPNT:Length", "omfi:Length32", &len.to_be_bytes());
+        }
+        list(&mut w, seq, "OMFI:SEQU:Components", &[first, u32::MAX, last]);
+        with_reader(&w.finish(), 10, MAX_DOCUMENT_SEARCH_WORK, |r| {
+            let items = r.segment(seq, (48_000, 1), 0);
+            assert!(matches!(&items[..], [CItem::Filler(_), CItem::Filler(_)]));
+            assert_eq!(items[0].len(), units_to_ticks(first_len.into(), 48_000, 1));
+            assert_eq!(items[1].len(), units_to_ticks((declared - first_len).into(), 48_000, 1));
+            assert!(r.unresolved.get());
+        });
+    }
+
+    #[test]
+    fn the_rest_of_a_sequence_with_very_long_items_does_not_overflow() {
+        let mut w = Writer::new();
+        let [seq, long] = [b"SEQU", b"FILL"].map(|class| obj(&mut w, class));
+        w.set(long, "OMFI:CPNT:Length", "omfi:Length32", &i32::MAX.to_be_bytes());
+        list(&mut w, seq, "OMFI:SEQU:Components", &[long; 200]);
+        let file = w.finish();
+        let (items, _) = with_reader(&file, 180, MAX_DOCUMENT_SEARCH_WORK, |r| r.segment(seq, (1, 1), 0));
+        assert_eq!(items.len(), 179);
+    }
+
+    #[test]
+    fn the_gap_after_long_transitions_stays_within_the_time_limit() {
+        let mut w = Writer::new();
+        let [seq, transition] = [b"SEQU", b"TRAN"].map(|class| obj(&mut w, class));
+        for id in [seq, transition] {
+            w.set(id, "OMFI:CPNT:Length", "omfi:Length32", &i32::MAX.to_be_bytes());
+        }
+        let mut components = [transition; 128];
+        components[127] = u32::MAX;
+        list(&mut w, seq, "OMFI:SEQU:Components", &components);
+        let (items, report) = with_reader(&w.finish(), 200, MAX_DOCUMENT_SEARCH_WORK, |r| r.segment(seq, (1, 1), 0));
+        assert_eq!(items.len(), 128);
+        assert!(report.mentions(GAP_WARNING), "{report}");
+        assert!(matches!(items[127], CItem::Filler(len) if len == MAX_TIME));
+    }
+
+    #[test]
+    fn long_items_and_long_transitions_of_a_sequence_cancel_out() {
+        let mut w = Writer::new();
+        let [seq, fill, transition] = [b"SEQU", b"FILL", b"TRAN"].map(|class| obj(&mut w, class));
+        for (id, len) in [(seq, 0), (fill, i32::MAX), (transition, i32::MAX)] {
+            w.set(id, "OMFI:CPNT:Length", "omfi:Length32", &len.to_be_bytes());
+        }
+        // 129 items of the time limit are longer than an `i64` holds
+        let components = [&[fill; 129][..], &[transition; 129], &[u32::MAX]].concat();
+        list(&mut w, seq, "OMFI:SEQU:Components", &components);
+        let (items, report) = with_reader(&w.finish(), 300, MAX_DOCUMENT_SEARCH_WORK, |r| r.segment(seq, (1, 1), 0));
+        assert_eq!(items[0].len(), MAX_TIME);
+        assert_eq!(items.len(), 258, "no gap follows items that add up to the length of the sequence");
+        assert!(!report.mentions(GAP_WARNING), "{report}");
+    }
+
+    #[test]
+    fn fields_and_arrays_do_not_read_the_rest_of_a_long_value() {
+        // one byte more than a whole value may have
+        let long = |start: &[u8]| {
+            let mut value = start.to_vec();
+            value.resize((16 << 20) + 1, 0);
+            value
+        };
+        let mut w = Writer::new();
+        let target = obj(&mut w, b"FILL");
+        let holder = w.new_object();
+        w.set(holder, "OMFI:OOBJ:ObjClass", "omfi:ClassID", &long(b"SEQU"));
+        w.set(holder, "OMFI:CPNT:Length", "omfi:Length32", &long(&7i32.to_be_bytes()));
+        w.set(holder, "OMFI:MOBJ:MobID", "omfi:UID", &long(&[1; 12]));
+        w.set(holder, "OMFI:MSLT:Segment", "omfi:ObjRef", &long(&target.to_be_bytes()));
+        let array = [&1u16.to_be_bytes()[..], &target.to_be_bytes()].concat();
+        w.set(holder, "OMFI:SEQU:Components", "omfi:ObjRefArray", &long(&array));
+        with_reader(&w.finish(), 0, 0, |r| {
+            assert_eq!(r.class(holder), *b"SEQU");
+            assert_eq!(r.len(holder), 7);
+            assert_eq!(r.uid(holder, "OMFI:MOBJ:MobID"), Some([1; 12]));
+            assert_eq!(r.r#ref(holder, "OMFI:MSLT:Segment"), Some(target));
+            assert_eq!(r.ref_entries(holder, "OMFI:SEQU:Components"), [Some(target)]);
+            assert!(!r.unresolved.get());
+        });
+    }
+
+    #[test]
+    fn effect_slots_spend_the_effect_budget() {
+        let mut w = Writer::new();
+        let [effect, slot, input] = [b"EFFE", b"ESLT", b"FILL"].map(|class| obj(&mut w, class));
+        let [effect_len, input_len] = [9i32, 7];
+        w.set(effect, "OMFI:CPNT:Length", "omfi:Length32", &effect_len.to_be_bytes());
+        w.set(input, "OMFI:CPNT:Length", "omfi:Length32", &input_len.to_be_bytes());
+        w.set(slot, "OMFI:ESLT:ArgID", "omfi:ArgIDType", &(-1i32).to_be_bytes());
+        w.set(slot, "OMFI:ESLT:ArgValue", "omfi:ObjRef", &input.to_be_bytes());
+        // the slot that is not found counts too
+        list(&mut w, effect, "OMFI:EFFE:EffectSlots", &[slot, u32::MAX]);
+        let (_, report) = with_reader(&w.finish(), 10, 0, |r| {
+            r.effect_budget = 5;
+            for (left, len) in [(3, input_len), (1, input_len), (1, effect_len)] {
+                let items = r.segment(effect, (48_000, 1), 0);
+                assert_eq!(items.iter().map(CItem::len).collect::<Vec<_>>(), [units_to_ticks(len.into(), 48_000, 1)]);
+                assert_eq!(r.effect_budget, left);
+            }
+        });
+        assert!(report.mentions(EFFECT_WARNING), "{report}");
+    }
+
+    #[test]
+    fn gain_points_spend_the_effect_budget() {
+        let mut w = Writer::new();
+        let [gain, point] = [b"VVAL", b"CTLP"].map(|class| obj(&mut w, class));
+        let half = [1i32.to_be_bytes(), 2i32.to_be_bytes()].concat();
+        w.set(point, "OMFI:CTLP:Time", "omfi:Rational", &half);
+        w.set(point, "OMFI:CTLP:Value", "omfi:Rational", &half);
+        list(&mut w, gain, "OMFI:VVAL:PointList", &[point; 3]);
+        let (_, report) = with_reader(&w.finish(), 0, 0, |r| {
+            r.effect_budget = 6;
+            for (left, points) in [(3, Some(3)), (0, Some(3)), (0, None)] {
+                let read = r.gain(gain, Tick(100)).map(|g| match g {
+                    Gain::Varying { points, .. } => points.len(),
+                    Gain::Constant(_) => 0,
+                });
+                assert_eq!((r.effect_budget, read), (left, points));
+            }
+        });
+        assert!(report.mentions(EFFECT_WARNING), "{report}");
+    }
+
+    #[test]
+    fn an_unresolved_entry_before_the_first_source_clip_ends_the_search() {
+        let mut w = Writer::new();
+        let [first, last, inner, clip, filler] = [b"SEQU", b"SEQU", b"SEQU", b"SCLP", b"FILL"].map(|class| obj(&mut w, class));
+        list(&mut w, first, "OMFI:SEQU:Components", &[inner, clip]);
+        list(&mut w, last, "OMFI:SEQU:Components", &[clip, inner]);
+        list(&mut w, inner, "OMFI:SEQU:Components", &[filler]);
+        let file = with_unresolved_entry(&w.finish(), inner, "OMFI:SEQU:Components", 0);
+        with_reader(&file, 0, MAX_DOCUMENT_SEARCH_WORK, |r| {
+            assert!(matches!(r.first_clip(first), Ok(None)));
+            assert!(matches!(r.first_clip(last), Ok(Some(id)) if id == clip));
+        });
     }
 
     #[test]

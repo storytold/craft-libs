@@ -17,7 +17,7 @@ use craft_theme::variant::Tone;
 use egui::Rect;
 
 pub use crate::runtime::env::{EnterConfirms, InBar, PaneEdge, PressKeepsFocus, ThemeScope};
-pub use crate::style::BandFill;
+pub use crate::style::{BandFill, PanelRules};
 
 /// Where a container lives.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -1149,6 +1149,8 @@ pub enum Bracket {
 pub struct ContainerProps {
     /// Where the container lives.
     pub mount: Mount,
+    /// The layer's original sizing while a scope supplies the viewport. Explicit windows keep this empty.
+    pub(crate) implicit_viewport: Option<bool>,
     /// The surface the container paints; `None` for sections, stacks and rows.
     pub surface: Option<SurfaceKind>,
     /// Paint the surface's fill inside a theme frame instead of using its own edge, corners and shadow.
@@ -1334,6 +1336,7 @@ impl ContainerProps {
     pub const fn new() -> Self {
         ContainerProps {
             mount: Mount::Inline,
+            implicit_viewport: None,
             surface: None,
             framed_surface: false,
             pad: Pad::None,
@@ -1393,7 +1396,33 @@ impl ContainerProps {
     /// Where the container lives.
     pub fn mount(mut self, mount: Mount) -> Self {
         self.mount = mount;
+        self.implicit_viewport = None;
         self
+    }
+
+    /// In a scope that prefers windows, promote a layer and leave the caller's explicit window untouched.
+    #[doc(hidden)]
+    pub fn prefer_viewport(&mut self) {
+        self.mount = match std::mem::take(&mut self.mount) {
+            Mount::Layer(layer) => {
+                self.implicit_viewport = Some(layer.window_from_content);
+                Mount::viewport(layer.window_from_content())
+            }
+            mount => mount,
+        };
+    }
+
+    /// A previous measure may have used another scope. Recover its original layer before editing or showing it.
+    #[doc(hidden)]
+    pub fn restore_layer(&mut self) {
+        let Some(from_content) = self.implicit_viewport.take() else { return };
+        self.mount = match std::mem::take(&mut self.mount) {
+            Mount::Viewport { mut fallback, spec: None } => {
+                fallback.window_from_content = from_content;
+                Mount::Layer(fallback)
+            }
+            mount => mount,
+        };
     }
 
     /// Marks the container as fixed to its outer extent so `pass_extent` skips measuring children.

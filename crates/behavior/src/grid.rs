@@ -196,14 +196,17 @@ impl GridCursor {
     }
 
     /// Whether the columns, as this sweep measured them, do not fit beside each other: the columns that do not share
-    /// the room left take more than the room, or a cell of a `Fill` column took more than its share. Such a grid asks
-    /// its columns for their least; any other grid keeps what it measured.
+    /// the room left take more than the room, the widths the app declared (a `Fixed` width, a `Fill` column's least) do
+    /// not fit the room beside the others, or a cell of a `Fill` column took more than its share. Such a grid asks its
+    /// columns for their least. A grid that fits by this check can still be measured again if [`Self::narrows`] is
+    /// true. A least the cursor was given (`GridMeasure::least`) counts as a declared one. A sweep that placed no
+    /// cell, or runs in a flow with no bound along x, is never short, nor is one of a single column.
     pub fn short(&self) -> bool {
         let room = self.flow.rect().width();
-        if self.columns.len() < 2 || !room.is_finite() {
+        let measured = &self.measured.columns;
+        if self.columns.len() < 2 || !room.is_finite() || measured.is_empty() {
             return false;
         }
-        let measured = &self.measured.columns;
         let gaps = self.gap.x * self.columns.len().saturating_sub(1) as f32;
         let kept: f32 =
             (self.columns.iter().zip(measured)).filter(|(kind, _)| !matches!(kind, ColumnWidth::Fill { .. })).map(|(_, width)| *width).sum();
@@ -211,8 +214,31 @@ impl GridCursor {
         if kept + gaps > room + 0.5 {
             return true;
         }
-        let shares = resolve_columns(&self.columns, measured, room, self.gap.x);
+        // The widths the next pass gives the columns: a column raised to its least takes the difference from the others.
+        let content: Vec<f32> = measured.iter().zip(&self.least).map(|(took, least)| took.max(*least)).collect();
+        let mut shares = resolve_columns(&self.columns, &content, room, self.gap.x);
+        keep_fill_least(&self.columns, &mut shares, |i| self.least[i]);
+        if shares.iter().sum::<f32>() + gaps > room + 0.5 {
+            return true;
+        }
         (self.fills.iter().zip(measured).zip(shares)).any(|((fill, took), share)| *fill && *took > share + 0.5)
+    }
+
+    /// Whether a `Fill` column's share or the room left for a `Content` or `Even` column is less than its widest
+    /// measured cell took, allowing for rounding to the UI grid. Wrapped text may take more lines at the narrower width.
+    /// Pass one finite width per column in `took`, as in the `columns` field returned by [`Self::measured`]. A missing
+    /// entry counts as a cell that fits. This check skips columns with no width.
+    pub fn narrows(&self, took: &[f32]) -> bool {
+        // Allow for widths rounded to the 1/32-point UI grid (`on_ui_grid`).
+        const ROUNDING: f32 = 0.05;
+        self.widths.iter().zip(took).enumerate().any(|(column, (&width, &took))| {
+            width > 0.0
+                && if self.fills[column] {
+                    took > width + ROUNDING
+                } else {
+                    self.columns[column].from_cells() && took > self.column_room(column) + ROUNDING
+                }
+        })
     }
 
     /// The cursor of a sweep that sizes the grid. A sweep shares the room among the `Fill` columns before its cells widen
@@ -307,9 +333,13 @@ impl GridCursor {
     /// that do not fill leave, and as tall as the grid below its row's top. The cells placed before it do not shorten
     /// it, as they would shorten the rest of a top-down flow.
     pub fn room(&self) -> Vec2 {
-        let count = self.columns.len().max(1);
         let (column, _, _, top) = self.next_place();
-        let width = match self.columns.get(column) {
+        Vec2::new(self.column_room(column), (self.flow.rect().height() - top).max(0.0))
+    }
+
+    /// The width a child in `column` measures in.
+    fn column_room(&self, column: usize) -> f32 {
+        match self.columns.get(column) {
             Some(ColumnWidth::Content | ColumnWidth::Even | ColumnWidth::Fill { .. }) if self.unbounded => f32::INFINITY,
             Some(kind) if kind.from_cells() => {
                 // Every other column keeps at least its least: a column that fills keeps only that, and so does a
@@ -322,12 +352,11 @@ impl GridCursor {
                         _ => *width,
                     })
                     .sum();
-                let gaps = self.gap.x * count.saturating_sub(1) as f32;
+                let gaps = self.gap.x * self.columns.len().saturating_sub(1) as f32;
                 (self.flow.rect().width() - kept - gaps).max(0.0)
             }
             _ => self.widths.get(column).copied().unwrap_or(0.0),
-        };
-        Vec2::new(width, (self.flow.rect().height() - top).max(0.0))
+        }
     }
 
     /// The rect the next child measures and is placed in: from its column's start edge and its row's top, as large
@@ -619,6 +648,79 @@ mod tests {
         assert!(!squeezes(&balanced, &took), "equal shares hold the measured cells");
         assert!(squeezes(&columns, &took), "keeping the first column's declared least narrows the second below its measured width");
         assert!(!squeezes(&columns, &[columns[0].least(), took[1]]), "the declared least and the other cell fit together");
+    }
+
+    /// A cursor narrows a fill column whose cell took more than the column's share beside the measured content column.
+    /// A share rounded to the UI grid holds its cell, and a column left with no width does not count.
+    #[test]
+    fn a_fill_column_with_less_than_its_cell_took_is_narrowed() {
+        let columns = [ColumnWidth::fill(1.0), ColumnWidth::fill(1.0), ColumnWidth::Content];
+        let narrows =
+            |took: [f32; 3]| GridCursor::new(flow(false), &columns, Vec2::ZERO, &GridMeasure::new(took.to_vec(), Vec::new())).narrows(&took);
+        assert!(narrows([150.0, 40.0, 60.0]), "each fill column gets 120 points beside the content column");
+        assert!(narrows([40.0, 150.0, 60.0]), "the second fill column counts as the first does");
+        assert!(!narrows([120.0, 120.0, 60.0]), "both cells fit their shares");
+        assert!(!narrows([119.99, 119.99, 60.02]), "a share rounded to the ui grid holds its cell");
+        assert!(!narrows([40.0, 40.0, 300.0]), "the fill columns have no width and show nothing");
+    }
+
+    /// Content and Even columns narrow when their cells need more room. Fixed columns keep their widths.
+    #[test]
+    fn columns_sized_by_their_cells_narrow_when_the_cells_need_more_room() {
+        let narrows = |columns: &[ColumnWidth], took: [f32; 2]| {
+            GridCursor::new(flow(false), columns, Vec2::ZERO, &GridMeasure::new(took.to_vec(), Vec::new())).narrows(&took)
+        };
+        let content = [ColumnWidth::Content; 2];
+        assert!(narrows(&content, [200.0, 100.0 + 1.0 / 3.0]), "the cells run a third of a point past the room");
+        assert!(!narrows(&content, [200.0, 100.0]), "the cells fit the room exactly");
+        assert!(narrows(&[ColumnWidth::Even; 2], [150.125; 2]), "each column needs an eighth of a point more");
+        assert!(!narrows(&[ColumnWidth::Fixed(150.0); 2], [160.0; 2]), "fixed widths hold even when their cells took more");
+    }
+
+    /// Whether a sweep of `columns` in 300 points, 4 apart, whose cells took `took` is short, sized from its content or
+    /// not.
+    fn short_sweeps(columns: &[ColumnWidth], took: &[f32]) -> [bool; 2] {
+        let gap = Vec2::new(4.0, 0.0);
+        let none = GridMeasure::default();
+        [GridCursor::new(flow(false), columns, gap, &none), GridCursor::sized_by_content(flow(false), columns, gap, &none)].map(|cursor| {
+            let mut cursor = cursor.each_alone();
+            for width in took {
+                cursor.cell(Vec2::new(*width, 10.0));
+            }
+            cursor.short()
+        })
+    }
+
+    /// Columns whose declared widths do not fit the room are short however little their cells took.
+    #[test]
+    fn columns_whose_declared_widths_do_not_fit_are_short() {
+        let least = |least| ColumnWidth::fill_at_least(1.0, least);
+        for (what, columns, short) in [
+            ("two leasts and the gap past the room", [least(149.0), least(149.0)], true),
+            ("two leasts and the gap as wide as the room", [least(148.0), least(148.0)], false),
+            ("a least beside a wide content column", [ColumnWidth::Content, least(240.0)], true),
+            ("a least beside a fixed column", [ColumnWidth::Fixed(100.0), least(200.0)], true),
+            ("two fixed columns", [ColumnWidth::Fixed(150.0), ColumnWidth::Fixed(150.0)], true),
+            ("a giving column's own least", [least(200.0).giving_way(), least(100.0)], true),
+        ] {
+            assert_eq!(short_sweeps(&columns, &[70.0, 70.0]), [short; 2], "{what}");
+        }
+        assert_eq!(short_sweeps(&[least(200.0), least(200.0)], &[]), [false; 2], "a grid with no cells");
+        assert_eq!(short_sweeps(&[least(400.0)], &[70.0]), [false; 2], "a single column has none beside it");
+        let endless = Flow::new(Rect::from_min_max(Pos2::ZERO, Pos2::new(f32::INFINITY, 100.0)), false);
+        let mut cursor = GridCursor::new(endless, &[least(200.0), least(200.0)], Vec2::ZERO, &GridMeasure::default());
+        cursor.cell(Vec2::new(70.0, 10.0));
+        cursor.cell(Vec2::new(70.0, 10.0));
+        assert!(!cursor.short(), "every width fits a flow with no bound");
+    }
+
+    /// A column raised to its declared least leaves the other fill column less than its share by weight: the sweep is
+    /// short when that column's cell took more than what is left.
+    #[test]
+    fn a_cell_wider_than_what_a_declared_least_leaves_it_is_short() {
+        let columns = [ColumnWidth::fill_at_least(1.0, 200.0), ColumnWidth::fill(1.0)];
+        assert_eq!(short_sweeps(&columns, &[70.0, 140.0]), [true; 2], "96 points are left for a cell of 140");
+        assert_eq!(short_sweeps(&columns, &[70.0, 90.0]), [false; 2], "a cell of 90 fits what is left");
     }
 
     /// A content-sized cursor reserves declared and measured least widths before placing the next column.

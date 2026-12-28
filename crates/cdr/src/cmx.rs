@@ -10,8 +10,9 @@ use std::sync::Arc;
 
 use crate::arrows::{cmx_head, has_ends};
 use crate::bitmap::Fault;
-use crate::bytes::{Rd, u32_at};
+use crate::bytes::Rd;
 use crate::geometry::path_of;
+use crate::input::Cached;
 use crate::layout::{self, Profile};
 use crate::limits::Budget;
 use crate::model::{Arrowhead, Arrowheads, Cap, Color, Drawing, Geometry, Join, Layer, LayerKind, LeftOut, Matrix, Object, Outline, Page, Pt, Shape};
@@ -20,6 +21,8 @@ use crate::riff::{LIST, push};
 use crate::{Error, Warning};
 
 const FORM: [u8; 4] = *b"CMX1";
+/// The bytes of the RIFF header with its form type.
+const HEAD: usize = 12;
 /// Meters per coordinate unit when the header gives no usable value: the 0.1 µm of every sample
 /// file with 32-bit coordinates (R54).
 const DEFAULT_UNIT: f64 = 1e-7;
@@ -65,19 +68,25 @@ pub(crate) fn is_cmx(bytes: &[u8]) -> bool {
     matches!(bytes.get(0..4), Some(b"RIFF" | b"RIFX")) && bytes.get(8..12) == Some(FORM.as_slice())
 }
 
-/// A chunk outside the `LIST` chunks: its id, its body and where the body starts in the file.
-struct Chunk<'a> {
+/// A chunk the reader uses: its id and the range of its body in the file.
+struct Chunk {
     id: [u8; 4],
-    body: &'a [u8],
     start: usize,
+    stop: usize,
     /// Only a recovery after stray bytes reads the chunk ([`inner_page`]): the header or a table
     /// is taken from it only when no other chunk of its id is read, and a page is kept only when it
     /// reads with objects and without damage in its instructions.
     recovered: bool,
 }
 
+impl Chunk {
+    fn body<'a>(&self, bytes: &'a Cached) -> Option<&'a [u8]> {
+        bytes.get(self.start..self.stop)
+    }
+}
+
 /// The first chunk of id `id` that is not recovered, or else the first recovered one.
-fn first_of<'c, 'a>(chunks: &'c [Chunk<'a>], id: &[u8; 4]) -> Option<&'c Chunk<'a>> {
+fn first_of<'c>(chunks: &'c [Chunk], id: &[u8; 4]) -> Option<&'c Chunk> {
     chunks.iter().find(|c| c.id == *id && !c.recovered).or_else(|| chunks.iter().find(|c| c.id == *id))
 }
 
@@ -110,7 +119,7 @@ struct Tables<'a> {
 /// The drawing in `bytes` (R53 to R63). When the chunks that only a recovery after stray bytes
 /// reads make the read stop at a limit, the file is read again without the recovery, with the
 /// warning for limits.
-pub(crate) fn drawing(bytes: &[u8], budget: &mut Budget) -> Result<Drawing, Error> {
+pub(crate) fn drawing(bytes: &Cached, budget: &mut Budget) -> Result<Drawing, Error> {
     let fresh = budget.clone();
     match read_drawing(bytes, budget, true, false) {
         Err(Error::Limit(_)) => {
@@ -128,27 +137,28 @@ pub(crate) fn drawing(bytes: &[u8], budget: &mut Budget) -> Result<Drawing, Erro
 /// and without the second read: a `.cdr` file may hold many patterns, and what each takes of
 /// `budget` stays taken.
 pub(crate) fn pattern(bytes: &[u8], budget: &mut Budget) -> Result<Drawing, Error> {
-    read_drawing(bytes, budget, true, true)
+    read_drawing(&Cached::new(bytes), budget, true, true)
 }
 
 /// The drawing as the reader reads it when it resumes after stray bytes only at the first chunk
 /// id found, never at a page inside that chunk (R53).
 #[cfg(any(test, feature = "synth"))]
-pub(crate) fn drawing_without_recovery(bytes: &[u8], budget: &mut Budget) -> Result<Drawing, Error> {
+pub(crate) fn drawing_without_recovery(bytes: &Cached, budget: &mut Budget) -> Result<Drawing, Error> {
     read_drawing(bytes, budget, false, false)
 }
 
-fn read_drawing(bytes: &[u8], budget: &mut Budget, recover: bool, pattern: bool) -> Result<Drawing, Error> {
-    if !is_cmx(bytes) {
+fn read_drawing(bytes: &Cached, budget: &mut Budget, recover: bool, pattern: bool) -> Result<Drawing, Error> {
+    let head = bytes.get(0..HEAD).ok_or(Error::NotCmx)?;
+    if !is_cmx(head) {
         return Err(Error::NotCmx);
     }
-    if bytes.get(0..4) == Some(b"RIFX") {
+    if head.starts_with(b"RIFX") {
         return Err(Error::Unsupported("big-endian CMX files"));
     }
     let mut warn = Vec::new();
     let (chunks, too_deep) = chunks(bytes, budget, &mut warn, recover, pattern)?;
-    let cont = match first_of(&chunks, b"cont") {
-        Some(c) => c.body,
+    let cont = match first_of(&chunks, b"cont").and_then(|c| c.body(bytes)) {
+        Some(body) => body,
         None if too_deep.header => return Err(Error::Limit("header of a pattern")),
         None => return Err(Error::Damaged("CMX header")),
     };
@@ -159,7 +169,7 @@ fn read_drawing(bytes: &[u8], budget: &mut Budget, recover: bool, pattern: bool)
     }
     let meters = Rd::at(cont, 64).f64().filter(|m| *m > 0.0 && *m <= 1.0).unwrap_or(DEFAULT_UNIT);
     let unit = meters / 0.0254 * 72.0;
-    let tables = Tables { uncentered: pattern, ..Tables::read(&chunks, unit, budget, &mut warn)? };
+    let tables = Tables { uncentered: pattern, ..Tables::read(bytes, &chunks, unit, budget, &mut warn)? };
     // The pages read without the recovery go first, so that recovered pages spend only what the
     // limits leave after them; the pages keep the order of the file. A pattern shows its first page
     // alone, and of the ones after it only the chunks count toward the limits, not what they hold.
@@ -176,8 +186,9 @@ fn read_drawing(bytes: &[u8], budget: &mut Budget, recover: bool, pattern: bool)
             // The first page lies in a list past the depth limit, so this one is not the first.
             return Err(Error::Limit("first page of a pattern"));
         }
+        let Some(body) = c.body(bytes) else { continue };
         if !c.recovered {
-            pages.push((c.start, PageRead::new(&tables, unit, budget, &mut warn).read(c)?));
+            pages.push((c.start, PageRead::new(&tables, unit, budget, &mut warn).read(body, c.start)?));
             continue;
         }
         // A recovered page is judged however much the recoveries spent. One that a limit stops,
@@ -185,10 +196,10 @@ fn read_drawing(bytes: &[u8], budget: &mut Budget, recover: bool, pattern: bool)
         // cut short is read as far as they allow, as the other pages are. A pattern whose first page
         // is left out at a limit is not read: a later page is not the one its tiles show. That page
         // takes from the limits what it would take without the recovery.
-        let read = match judgement(c, budget) {
-            Ok((true, false, _)) => PageRead::new(&tables, unit, budget, &mut warn).read(c),
+        let read = match judgement(body, c.start, budget) {
+            Ok((true, false, _)) => PageRead::new(&tables, unit, budget, &mut warn).read(body, c.start),
             Ok((_, false, true)) | Err(Error::Limit(_)) if pattern => {
-                PageRead::new(&tables, unit, budget, &mut warn).read(c)?;
+                PageRead::new(&tables, unit, budget, &mut warn).read(body, c.start)?;
                 return Err(Error::Limit("first page of a pattern"));
             }
             Ok((_, _, true)) | Err(Error::Limit(_)) => {
@@ -212,7 +223,7 @@ fn read_drawing(bytes: &[u8], budget: &mut Budget, recover: bool, pattern: bool)
         left_out.add(on_page);
     }
     let pages = pages.into_iter().map(|(_, (page, _))| page).collect();
-    Ok(Drawing { version: 0, page_size: None, pages, master: Vec::new(), guides: Vec::new(), warnings: warn, left_out })
+    Ok(Drawing { version: 0, page_size: None, open_curves_filled: None, pages, master: Vec::new(), guides: Vec::new(), warnings: warn, left_out })
 }
 
 /// What the lists past the depth limit hold of a pattern's drawing.
@@ -229,8 +240,8 @@ struct TooDeep {
 /// reader may resume after stray bytes at a page inside the first chunk id found ([`inner_page`]).
 /// For a `pattern`, also what lies past the depth limit: until the first page and a header are
 /// found, the lists there are walked by the same rules, and their chunks count toward the limits.
-fn chunks<'a>(b: &'a [u8], budget: &mut Budget, warn: &mut Vec<Warning>, recover: bool, pattern: bool) -> Result<(Vec<Chunk<'a>>, TooDeep), Error> {
-    let declared = u32_at(b, 4).and_then(|n| (n as usize).checked_add(8)).unwrap_or(b.len());
+fn chunks(b: &Cached, budget: &mut Budget, warn: &mut Vec<Warning>, recover: bool, pattern: bool) -> Result<(Vec<Chunk>, TooDeep), Error> {
+    let declared = b.u32_at(4).and_then(|n| (n as usize).checked_add(8)).unwrap_or(b.len());
     if declared > b.len() {
         // The file was cut short of the size its header gives.
         push(warn, Warning::Damaged);
@@ -250,7 +261,7 @@ fn chunks<'a>(b: &'a [u8], budget: &mut Budget, warn: &mut Vec<Warning>, recover
     let mut stack = vec![(12usize, end, 0usize, false)];
     while let Some((mut pos, end, depth, in_recovered)) = stack.pop() {
         while pos.saturating_add(8) <= end {
-            let Some(id) = Rd::at(b, pos).fourcc() else { break };
+            let Some(id) = b.four(pos) else { break };
             if !is_id(&id) {
                 match resync(b, pos, end, depth, recover.then_some(&*budget), &mut left) {
                     Some((next, damaged, found)) => {
@@ -268,7 +279,7 @@ fn chunks<'a>(b: &'a [u8], budget: &mut Budget, warn: &mut Vec<Warning>, recover
                 }
             }
             budget.take_chunk()?;
-            let size = u32_at(b, pos + 4).map_or(0, |s| s as usize);
+            let size = b.u32_at(pos + 4).map_or(0, |s| s as usize);
             let start = pos + 8;
             let stop = start.saturating_add(size);
             if stop > end {
@@ -323,11 +334,14 @@ fn chunks<'a>(b: &'a [u8], budget: &mut Budget, warn: &mut Vec<Warning>, recover
                 pos = next;
                 continue;
             }
-            if let Some(body) = b.get(start..stop) {
-                let chunk = Chunk { id, body, start, recovered };
+            if READ_IDS.contains(&id) || id == *b"rarw" {
+                let chunk = Chunk { id, start, stop, recovered };
                 // A recovered page that would be passed over is not the first one ([`read_drawing`]).
                 if page && seeking {
-                    seeking = recovered && !matches!(judgement(&chunk, budget), Ok((true, false, _) | (_, false, true)) | Err(Error::Limit(_)));
+                    seeking = recovered
+                        && !chunk.body(b).is_some_and(|body| {
+                            matches!(judgement(body, start, budget), Ok((true, false, _) | (_, false, true)) | Err(Error::Limit(_)))
+                        });
                 }
                 seeking_header &= !header;
                 out.push(chunk);
@@ -344,19 +358,19 @@ fn is_id(t: &[u8]) -> bool {
 }
 
 /// The chunk id at `p`, when the four bytes there read as one.
-fn id_at(b: &[u8], p: usize) -> Option<[u8; 4]> {
-    Rd::at(b, p).fourcc().filter(|id| is_id(id))
+fn id_at(b: &Cached, p: usize) -> Option<[u8; 4]> {
+    b.four(p).filter(|id| is_id(id))
 }
 
 /// Where the body of the chunk at `p` ends by its length, before its pad byte.
-fn chunk_stop(b: &[u8], p: usize) -> Option<usize> {
-    u32_at(b, p + 4).and_then(|s| (p + 8).checked_add(s as usize))
+fn chunk_stop(b: &Cached, p: usize) -> Option<usize> {
+    b.u32_at(p + 4).and_then(|s| (p + 8).checked_add(s as usize))
 }
 
 /// The first chunk id after `pos`, at an even distance of 2 to [`RESYNC`] bytes, that names a
 /// chunk the reader uses or another chunk whose length keeps it inside the list that ends at `end`
 /// (R53).
-fn first_chunk(b: &[u8], pos: usize, end: usize) -> Option<usize> {
+fn first_chunk(b: &Cached, pos: usize, end: usize) -> Option<usize> {
     let fits = |p: usize| chunk_stop(b, p).is_some_and(|stop| stop <= end);
     let chunk_at = |p: usize| id_at(b, p).is_some_and(|id| READ_IDS.contains(&id) || fits(p));
     (pos + 2..=pos.saturating_add(RESYNC).min(end.saturating_sub(8))).step_by(2).find(|&p| chunk_at(p))
@@ -368,7 +382,7 @@ fn first_chunk(b: &[u8], pos: usize, end: usize) -> Option<usize> {
 /// found with at most `left` work ([`PROBE_FLOOR`]). The flag is set when the reader resumes at an
 /// inner page, or at a chunk it passes over that is not followed by another chunk id or by the end
 /// of the list. `depth` is how many lists hold the one that ends at `end`.
-fn resync(b: &[u8], pos: usize, end: usize, depth: usize, judge: Option<&Budget>, left: &mut usize) -> Option<(usize, bool, Vec<usize>)> {
+fn resync(b: &Cached, pos: usize, end: usize, depth: usize, judge: Option<&Budget>, left: &mut usize) -> Option<(usize, bool, Vec<usize>)> {
     let p = first_chunk(b, pos, end)?;
     if let Some((k, found)) = judge.and_then(|budget| inner_page(b, p, end, depth, budget, left)) {
         return Some((k, true, found));
@@ -390,7 +404,7 @@ fn resync(b: &[u8], pos: usize, end: usize, depth: usize, judge: Option<&Budget>
 /// that meets is taken, with the chunks only the walk from it reads. The walks and the pages judged
 /// spend `left` ([`PROBE_FLOOR`]); when it runs out, no page is taken. `depth` is how many lists
 /// hold the one that ends at `end`.
-fn inner_page(b: &[u8], p: usize, end: usize, depth: usize, budget: &Budget, left: &mut usize) -> Option<(usize, Vec<usize>)> {
+fn inner_page(b: &Cached, p: usize, end: usize, depth: usize, budget: &Budget, left: &mut usize) -> Option<(usize, Vec<usize>)> {
     let id = id_at(b, p)?;
     if READ_IDS.contains(&id) && id != *b"page" {
         return None;
@@ -430,7 +444,7 @@ struct Walk {
 /// Walk the list that ends at `end` from `from` as [`chunks`] does without recovery, entering at
 /// most `lists` nested `LIST` chunks as it does, and spending [`STEP_COST`] of `left` for each step;
 /// `None` when `left` runs out first.
-fn walk(b: &[u8], from: usize, end: usize, lists: usize, left: &mut usize) -> Option<Walk> {
+fn walk(b: &Cached, from: usize, end: usize, lists: usize, left: &mut usize) -> Option<Walk> {
     let mut w = Walk { at: vec![(from, Vec::new())], read: Vec::new(), ended: false };
     let mut pos = from;
     let mut inside: Vec<(usize, usize)> = Vec::new();
@@ -463,15 +477,15 @@ fn walk(b: &[u8], from: usize, end: usize, lists: usize, left: &mut usize) -> Op
 
 /// One step of [`chunks`] without recovery at `pos`: the position after it, and where the chunk
 /// it read starts when it read one; `None` when the walk ends there.
-fn step(b: &[u8], pos: usize, end: usize) -> Option<(usize, Option<usize>)> {
+fn step(b: &Cached, pos: usize, end: usize) -> Option<(usize, Option<usize>)> {
     if pos.saturating_add(8) > end {
         return None;
     }
-    let id = Rd::at(b, pos).fourcc()?;
+    let id = b.four(pos)?;
     if !is_id(&id) {
         return first_chunk(b, pos, end).map(|next| (next, None));
     }
-    let size = u32_at(b, pos + 4).map_or(0, |s| s as usize);
+    let size = b.u32_at(pos + 4).map_or(0, |s| s as usize);
     let stop = (pos + 8).saturating_add(size);
     if stop > end
         && !READ_IDS.contains(&id)
@@ -489,7 +503,7 @@ fn step(b: &[u8], pos: usize, end: usize) -> Option<(usize, Option<usize>)> {
 /// uses that `first` reads before that point, `alt` reads too, with the same body, unless it is a
 /// page that reads without objects. The pages judged spend `left`; when it runs out, or when the
 /// read of a page judged stops, the walks do not meet.
-fn rejoins(b: &[u8], first: &Walk, alt: &Walk, budget: &Budget, left: &mut usize) -> Option<Vec<usize>> {
+fn rejoins(b: &Cached, first: &Walk, alt: &Walk, budget: &Budget, left: &mut usize) -> Option<Vec<usize>> {
     let meet = first.at.iter().find(|q| alt.at.contains(q)).map(|(q, _)| *q).or((first.ended && alt.ended).then_some(usize::MAX))?;
     let uses = |q: usize| q < meet && id_at(b, q).is_some_and(|id| READ_IDS.contains(&id));
     let used = |w: &Walk| -> Vec<(usize, usize)> { w.read.iter().copied().filter(|&(q, _)| uses(q)).collect() };
@@ -509,30 +523,25 @@ fn rejoins(b: &[u8], first: &Walk, alt: &Walk, budget: &Budget, left: &mut usize
 }
 
 /// Whether the page chunk at `at` reads with objects, and whether its instructions read with
-/// damage ([`judge_page`]); `None` when `left` does not cover its body or the read stops.
-fn page_reads(b: &[u8], at: usize, end: usize, budget: &Budget, left: &mut usize) -> Option<(bool, bool)> {
+/// damage ([`judgement`]); `None` when `left` does not cover its body or the read stops.
+fn page_reads(b: &Cached, at: usize, end: usize, budget: &Budget, left: &mut usize) -> Option<(bool, bool)> {
+    let start = at + 8;
     let stop = chunk_stop(b, at).map_or(end, |stop| stop.min(end));
-    let Some(body) = b.get(at + 8..stop) else { return Some((false, true)) };
-    judge_page(&Chunk { id: *b"page", body, start: at + 8, recovered: true }, budget, left)
+    if stop.saturating_sub(start) > *left {
+        return None;
+    }
+    let Some(body) = b.get(start..stop) else { return Some((false, true)) };
+    *left -= body.len();
+    judgement(body, start, budget).ok().map(|(objects, damaged, _)| (objects, damaged))
 }
 
-/// Whether page `c` reads with objects, and whether its instructions read with damage. It is read
-/// with empty tables whose missing entries are not reported, and with a copy of `budget` so that the
-/// read's own budget is not spent. The length of its body is taken from `left` first; `None` when
-/// `left` holds less, or when the read stops.
-fn judge_page(c: &Chunk, budget: &Budget, left: &mut usize) -> Option<(bool, bool)> {
-    *left = left.checked_sub(c.body.len())?;
-    judgement(c, budget).ok().map(|(objects, damaged, _)| (objects, damaged))
-}
-
-/// Whether page `c` reads with objects, whether its instructions read with damage, and whether
-/// the read left something out at one of the limits, read as [`judge_page`] reads it; the error
-/// when the read stops.
-fn judgement(c: &Chunk, budget: &Budget) -> Result<(bool, bool, bool), Error> {
+/// Whether the page has objects, damaged instructions or omissions due to limits. Use empty
+/// tables without warnings for missing entries, and a copy of the budget.
+fn judgement(body: &[u8], start: usize, budget: &Budget) -> Result<(bool, bool, bool), Error> {
     let tables = Tables { quiet: true, ..Tables::default() };
     let mut scratch = budget.clone();
     let mut warn = Vec::new();
-    let (page, _) = PageRead::new(&tables, 1.0, &mut scratch, &mut warn).read(c)?;
+    let (page, _) = PageRead::new(&tables, 1.0, &mut scratch, &mut warn).read(body, start)?;
     Ok((!page.layers.is_empty(), warn.contains(&Warning::Damaged), warn.contains(&Warning::TooDeep)))
 }
 
@@ -601,8 +610,8 @@ fn head_entries<'a>(mut d: &'a [u8], most: usize, budget: &mut Budget) -> Result
 
 impl<'a> Tables<'a> {
     /// The first chunk of each table; a table that is missing is empty.
-    fn read(chunks: &[Chunk<'a>], unit: f64, budget: &mut Budget, warn: &mut Vec<Warning>) -> Result<Tables<'a>, Error> {
-        let first = |id: &[u8; 4]| first_of(chunks, id).map_or(&[][..], |c| c.body);
+    fn read(bytes: &'a Cached, chunks: &[Chunk], unit: f64, budget: &mut Budget, warn: &mut Vec<Warning>) -> Result<Tables<'a>, Error> {
+        let first = |id: &[u8; 4]| first_of(chunks, id).and_then(|c| c.body(bytes)).unwrap_or_default();
         // A color record of field 10 holds a property list as a `.cdr` fill does (R56).
         let record = layout::for_version(1300);
         let mut t = Tables::default();
@@ -640,7 +649,9 @@ impl<'a> Tables<'a> {
             t.arrowheads.push(pair);
         }
         let named = t.arrowheads.iter().map(|(start, end)| usize::from(*start.max(end))).max().unwrap_or(0);
-        t.heads = head_entries(first(b"rarw"), named, budget)?;
+        if named > 0 {
+            t.heads = head_entries(first(b"rarw"), named, budget)?;
+        }
         Ok(t)
     }
 
@@ -831,8 +842,7 @@ impl<'t, 'b> PageRead<'t, 'b> {
     /// The instructions of a page chunk: a u16 size counting the whole instruction and an i16 code,
     /// or 0xFFFF, a u32 size and the code; then the code's field lists (R60). The page comes with
     /// the objects it left out.
-    fn read(mut self, c: &Chunk) -> Result<(Page, LeftOut), Error> {
-        let d = c.body;
+    fn read(mut self, d: &[u8], start: usize) -> Result<(Page, LeftOut), Error> {
         let mut pos = 0usize;
         while pos.saturating_add(4) <= d.len() {
             self.budget.take_chunk()?;
@@ -860,7 +870,7 @@ impl<'t, 'b> PageRead<'t, 'b> {
             if code == JUMP {
                 // Field 1 is the file offset the instructions go on from; the bytes passed over
                 // hold the page's images (R60).
-                let target = field(body, 1).and_then(|f| Rd::new(f).u32()).and_then(|t| (t as usize).checked_sub(c.start));
+                let target = field(body, 1).and_then(|f| Rd::new(f).u32()).and_then(|t| (t as usize).checked_sub(start));
                 pos = target.filter(|t| *t >= end && *t <= d.len()).unwrap_or(end);
                 if pos > end {
                     push(self.warn, Warning::UnsupportedObjects);
@@ -1102,5 +1112,50 @@ impl<'t, 'b> PageRead<'t, 'b> {
             push(self.warn, Warning::UnsupportedObjects);
         }
         (fill, outline)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+
+    use super::*;
+    use crate::input::File;
+    use crate::{Limits, ReadAt};
+
+    /// A page chunk of `body` zero bytes, of which a file gives only the first 1000 or fails.
+    struct Page {
+        body: u32,
+    }
+
+    impl ReadAt for Page {
+        fn len(&self) -> u64 {
+            u64::from(self.body) + 8
+        }
+
+        fn read_at(&self, offset: u64, out: &mut [u8]) -> io::Result<()> {
+            out.fill(0);
+            let [a, b, c, d] = self.body.to_le_bytes();
+            for (at, byte) in (0..).zip([b'p', b'a', b'g', b'e', a, b, c, d]) {
+                if let Some(out) = usize::try_from(at - offset as i64).ok().and_then(|at| out.get_mut(at)) {
+                    *out = byte;
+                }
+            }
+            if out.len() > 1 << 14 { Err(io::ErrorKind::UnexpectedEof.into()) } else { Ok(()) }
+        }
+    }
+
+    #[test]
+    fn a_page_the_recovery_allowance_does_not_cover_is_not_read() {
+        let page = Page { body: 100_000 };
+        let len = page.len() as usize;
+        let budget = Budget::new(Limits::default());
+        let judged = |mut left: usize| {
+            let file = File::new(&page, len);
+            let judged = page_reads(&Cached::new(crate::input::Bytes::File(&file)), 0, len, &budget, &mut left);
+            (judged, file.into_error().map(|e| e.kind()))
+        };
+        assert_eq!(judged(99_999), (None, None));
+        assert_eq!(judged(100_000), (Some((false, true)), Some(io::ErrorKind::UnexpectedEof)));
     }
 }

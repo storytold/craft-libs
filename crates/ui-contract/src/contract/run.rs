@@ -413,6 +413,7 @@ fn blank_core<'a>(
         visible: rect,
         clip: Rect::EVERYTHING,
         flow: Flow::new(rect, false),
+        flow_gap: None,
         response,
         command,
         state: StateSet::default(),
@@ -1067,6 +1068,8 @@ fn run_in_host(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, host_at: Option<ShowAt>, h
     let env = host_env.unwrap_or(p.env);
     // A host that runs the pass in a `Ui` of its own installs the env it gives for it; else the pass runs in the parent.
     let place = host_env.unwrap_or(p.place);
+    // A host can place the pass at a rect or in a room of its own, away from the flow of the parent.
+    p.p.core().flow_gap = env.flow_gap().filter(|_| matches!(host_at.unwrap_or(p.at), ShowAt::Flow));
     let shown_clip = ui.clip_rect();
     if let Some(mut h) = sense_steps(p, ui, (host_at, place), env) {
         let strip_env = h.strip_row.map(|row| env.derive_local(|scoped| scoped.scroll_reveal_row = Some(row)));

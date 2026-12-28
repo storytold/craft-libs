@@ -3047,6 +3047,42 @@ fn static_fonts_are_used_in_place_and_read_on_the_first_lookup() {
     assert_eq!(cat.family("Late Sans"), None);
 }
 
+/// A font the app stores compressed is listed from its metadata; its file is asked for only when a face is loaded.
+#[test]
+fn a_font_unpacked_later_is_listed_without_its_file() {
+    let root = temp("unpacked_later");
+    let metadata: &'static [u8] = Box::leak(font(&spec("Later Sans", "Regular", 400)).into_boxed_slice());
+    let mut whole = metadata.to_vec();
+    whole.extend_from_slice(b"rest");
+    let whole: &'static [u8] = whole.leak();
+    let cat = Arc::new(Catalog::new(linux_env(&root)).with_font_service(false));
+    let asked = Arc::new(AtomicUsize::new(0));
+    let (counter, reader) = (Arc::clone(&asked), Arc::downgrade(&cat));
+    let file = move || {
+        counter.fetch_add(1, Ordering::Relaxed);
+        // The catalog's locks are free meanwhile: other threads can look fonts up while one is unpacked.
+        assert!(reader.upgrade()?.family("Later Sans").is_some());
+        Some(whole)
+    };
+    cat.add_unpacked_later(metadata, file, Source::Bundled).unwrap();
+    let (face, matched) = cat.resolve("Later Sans", "Regular").unwrap();
+    assert_eq!((face.source, matched), (Source::Bundled, Match::Exact));
+    assert_eq!(asked.load(Ordering::Relaxed), 0, "listing the face asked for no file");
+    assert_eq!(cat.face_data(&face).unwrap().bytes().as_ptr(), whole.as_ptr(), "the face uses the file's bytes themselves");
+    let (first, second) = (cat.load(&face).unwrap(), cat.load(&face).unwrap());
+    assert!(Arc::ptr_eq(&first.bytes, &second.bytes), "the copy is shared while it is held");
+    assert_eq!(&*first.bytes, whole);
+    let max = metadata.len() as u64;
+    assert!(matches!(cat.load_within(&face, max), Err(FontFileError::TooLarge { .. })), "the limit is for the whole file");
+
+    let damaged: &'static [u8] = Box::leak(font(&spec("Damaged Sans", "Regular", 400)).into_boxed_slice());
+    cat.add_unpacked_later(damaged, || None, Source::Bundled).unwrap();
+    let (face, _) = cat.resolve("Damaged Sans", "Regular").unwrap();
+    assert!(matches!(cat.face_data(&face), Err(FontFileError::NotAFont)));
+    assert!(matches!(cat.load(&face), Err(FontFileError::NotAFont)));
+    assert!(matches!(cat.add_unpacked_later(b"not a font", || None, Source::Bundled), Err(FontFileError::NotAFont)));
+}
+
 /// With a complete lister, a system face found in a font folder that the lister does not name (a font the system keeps
 /// for documents, or one the user turned off) is hidden: font lists leave its family out while lookups find it. The
 /// font store's fonts, a family with one named face, and a scan where the lister names nothing keep every family listed.

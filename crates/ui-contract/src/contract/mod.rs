@@ -79,8 +79,8 @@ pub use container::InMenu;
 pub use container::{
     BandFill, Bracket, Collapse, ContainerProps, ContentAlign, DragBand, EndRegion, EnterConfirms, FooterPlace, FooterRegion, Gap, HeaderEdge,
     HeaderParts, HeaderRegion, HeaderRoom, LeastHeight, LeastWidth, MostHeight, Mount, MoveBandCursor, Notch, POPOVER_PAD, POPUP_PAD, Pad, PadEdges,
-    PaneEdge, PastEnd, PressKeepsFocus, QuietHeader, Scroll, ScrollAnchor, ScrollAxes, ScrollIndicator, SectionRhythm, ShellPane, Sizing, ThemeScope,
-    WrapWidth,
+    PaneEdge, PanelRules, PastEnd, PressKeepsFocus, QuietHeader, Scroll, ScrollAnchor, ScrollAxes, ScrollIndicator, SectionRhythm, ShellPane, Sizing,
+    ThemeScope, WrapWidth,
 };
 pub use craft_tracked::{PlainData, Revision, Tracked};
 pub use craft_ui_macros::{CommandSet, Component, Pattern, PlainData, Props, register_contract};
@@ -730,6 +730,19 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
     /// request and label rect as a run's does. A member has no stop and no focusable part, shows no popup, edits no
     /// value and takes no rich tooltip.
     const MEMBERS: bool = false;
+
+    /// Opt draw-only items into a shared run in a transformed body. Unlike [`Self::MEMBERS`], these items can
+    /// extend past their row and use the body's view to clip their accessible bounds. A row with a rich
+    /// tooltip ([`ItemCx::tip`]) or an auto-height detail body ([`ItemCx::detail`]) keeps its own run.
+    ///
+    /// Switching between a shared run and a row's own run changes the row's accessibility ID even if
+    /// its key stays the same. Keep batching, the presence of a body transform and each row's eligibility
+    /// stable while an assistive client holds a target. If adding or removing a rich tooltip or opening
+    /// or closing a detail changes the run, reacquire the row from the updated tree before retrying
+    /// a click or focus request.
+    fn batch_transformed_items(&self) -> bool {
+        false
+    }
 
     /// Plain data: selection mode, reorder, rename, columns.
     fn items(&self) -> &CollectionProps;

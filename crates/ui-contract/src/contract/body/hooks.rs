@@ -2330,7 +2330,12 @@ impl BodyHooks<'_> {
         let footer_slot = footer_in_body(props)
             .then(|| FooterSlotOf { owner: id, size: if real { self.measured_footer } else { self.footer_size.unwrap_or(Vec2::ZERO) } });
         plan.body_env = Some(plan.line_env.derive_local(|scoped| {
-            self.scope_body(scoped, props, id, BodyScope { room, real, content_column, scroll, label_width, beside, layout: layout_id });
+            self.scope_body(
+                scoped,
+                props,
+                id,
+                BodyScope { room, real, content_column, scroll, label_width, caption: plan.caption, beside, layout: layout_id },
+            );
             // The body sees the panel around the container through the transform it is shown through.
             if let (Some(transform), Some(panel)) = (props.transform, scoped.panel) {
                 let body = areas::body_transform(plan.body_rect.min, transform.scale, transform.offset);
@@ -2885,7 +2890,8 @@ impl BodyHooks<'_> {
             let radius = CornerRadius { sw: 0, se: 0, ..style.radius };
             ui.painter().set(plan.band_slot, Shape::rect_filled(plan.regions.header, radius, fill));
         }
-        paint_rules(ui, env, &plan.regions);
+        let core = pass.core();
+        paint_rules(ui, env, &plan.regions, &self.rules, core.flow_gap, core.clip);
         paint_edge_rule(ui, props, env, plan.rect);
         super::window::paint_corner_marks(ui, props, env, pass.core());
     }
@@ -2909,7 +2915,9 @@ struct LabelRow<'r> {
 // Not inlined, as `body_ui`.
 #[inline(never)]
 fn measure_ui(ctx: &Context, id: Id, layer: areas::LayerKey, rect: Rect) -> Box<Ui> {
-    Box::new(Ui::new(ctx.clone(), sub(id, "measure"), UiBuilder::new().layer_id(layer).max_rect(rect).sizing_pass().invisible()))
+    // A dialog measured for its own window can then be shown on a layer in the same pass.
+    // Only the invisible sizing UIs need distinct ids. Their children keep the container's scope.
+    Box::new(Ui::new(ctx.clone(), sub(id, ("measure", layer)), UiBuilder::new().layer_id(layer).max_rect(rect).sizing_pass().invisible()))
 }
 
 /// What the room and reuse decision of a measuring run leaves for the run itself. It lives on the heap: the measuring

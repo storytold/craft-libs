@@ -7,6 +7,7 @@ use crate::{Item, MAX_BYTES, Seg, is_metafile, parse};
 mod clips;
 mod limits;
 mod model;
+mod parts;
 mod played;
 mod regions;
 

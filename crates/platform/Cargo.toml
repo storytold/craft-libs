@@ -55,8 +55,10 @@ log = "0.4"
 craft-atomic = { workspace = true }
 craft-docpath = { workspace = true }
 craft-host = { workspace = true }
+# `logs`: the level the HTTP client's log targets are held to.
+craft-http-log = { workspace = true }
 craft-i18n = { workspace = true }
-serde = { workspace = true }
+serde ={ workspace = true }
 serde_json = { workspace = true }
 # `watch`: the digest of each version a document came from.
 sha2 = { version = "0.10", default-features = false, features = ["std"] }
