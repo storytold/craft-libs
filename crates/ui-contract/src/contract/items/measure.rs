@@ -6,7 +6,7 @@ use crate::contract::body::EnvFacts;
 use crate::contract::collection::{CollectionProps, Line, RowState};
 use crate::contract::run::{Measuring, ShowAt};
 use crate::contract::{Collection, Internal, ItemCx, Props, Resolved, Show as _};
-use crate::runtime::access::SetPosition;
+use crate::runtime::access::{OutlineLevel, SetPosition};
 use crate::runtime::env::ArenaId;
 use crate::runtime::env::{Direction, Env, EnvView, ItemFacts, ScrollOwner};
 use crate::runtime::layout_memory;
@@ -446,7 +446,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
     pub(super) fn row_position(&self, at: usize, columns: usize, tree: bool) -> SetPosition {
         let len = self.source.len();
         let position = SetPosition::new(at - self.source.section_stops_before(at)).of(len - self.source.section_stops_before(len)).columns(columns);
-        if tree { position.level(self.source.depth(at) + 1) } else { position }
+        if tree { position.level(OutlineLevel::from_zero(self.source.depth(at))) } else { position }
     }
 
     /// `env`, the env a collection is placed in, as what the collection lays out (its header labels, its rows, the body
