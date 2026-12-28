@@ -970,6 +970,12 @@ impl Record {
     fn kept_above_owner(&self, os: Os) -> bool {
         self.has_os_owner && (os == Os::Windows || self.x11_owned.is_some())
     }
+
+    /// X11 tool palettes keep their usual level while the app has focus so they stay above other document windows too.
+    fn stands_at_owner_level(&self, os: Os, away: bool) -> bool {
+        let active_x11_tool = !away && self.x11_owned.is_some() && self.kind == Some(WindowKind::Tool) && self.opener.is_none();
+        self.kept_above_owner(os) && !active_x11_tool
+    }
 }
 
 /// The raise of the window holding an app-modal layer above the palettes the modal lowered. The raise goes out in the

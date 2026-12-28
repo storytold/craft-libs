@@ -994,6 +994,8 @@ pub(crate) struct Renderer {
     /// PdfCraft patch (22): one entry per transparency group pushed, whether it is a knockout
     /// group (`Device::set_knockout`).
     knockout: Vec<bool>,
+    /// Raster paint modes saved by implicit fill-and-stroke groups, innermost last.
+    fill_stroke_blend_stack: Vec<peniko::BlendMode>,
     /// PdfCraft patch (22): inside a knockout erase pass (`Device::begin_knockout_erase`), and
     /// how many transparency groups were skipped in it (nothing is layered while erasing).
     erasing: bool,
@@ -1402,6 +1404,7 @@ impl Renderer {
             color_replacement,
             in_annotations: false,
             knockout: Vec::new(),
+            fill_stroke_blend_stack: Vec::new(),
             erasing: false,
             knockout_passes: Vec::new(),
             erase_groups: 0,
@@ -1564,6 +1567,7 @@ impl Renderer {
                 color_replacement: None,
                 in_annotations: false,
                 knockout: Vec::new(),
+                fill_stroke_blend_stack: Vec::new(),
                 erasing: false,
                 knockout_passes: Vec::new(),
                 erase_groups: 0,
@@ -2274,6 +2278,7 @@ impl Renderer {
             color_replacement: None,
             in_annotations: false,
             knockout: Vec::new(),
+            fill_stroke_blend_stack: Vec::new(),
             erasing: false,
             knockout_passes: Vec::new(),
             erase_groups: 0,
@@ -2371,6 +2376,7 @@ impl Renderer {
             edges: self.edges,
             warning_sink: self.warning_sink.clone(),
             knockout: Vec::new(),
+            fill_stroke_blend_stack: Vec::new(),
             erasing: false,
             erase_groups: 0,
             knockout_passes: Vec::new(),
@@ -3243,6 +3249,21 @@ impl<'a> Device<'a> for Renderer {
         self.knockout.push(false);
     }
 
+    fn push_fill_stroke_group(&mut self, mask: Option<SoftMask<'a>>, blend_mode: BlendMode) {
+        // The layer's composition blend can differ from the active raster paint blend
+        // when a Type 3 glyph procedure runs with its own graphics state.
+        self.fill_stroke_blend_stack.push(self.ctx.blend_mode());
+        self.push_transparency_group(1.0, mask, blend_mode);
+        self.set_knockout();
+    }
+
+    fn pop_fill_stroke_group(&mut self) {
+        self.pop_transparency_group();
+        if let Some(mode) = self.fill_stroke_blend_stack.pop() {
+            self.ctx.set_blend_mode(mode);
+        }
+    }
+
     fn pop_clip_path(&mut self) {
         self.ctx.pop_clip_path();
     }
@@ -3631,6 +3652,7 @@ fn soft_mask_renderer(
         color_replacement: None,
         in_annotations: false,
         knockout: Vec::new(),
+        fill_stroke_blend_stack: Vec::new(),
         erasing: false,
         knockout_passes: Vec::new(),
         erase_groups: 0,
