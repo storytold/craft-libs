@@ -66,6 +66,34 @@ pub struct FileSource {
     /// Samples per second.
     pub sample_rate: u32,
 }
+impl FileSource {
+    fn length(&self) -> Result<Ratio> {
+        Ratio::reduced(i128::from(self.frames), i128::from(self.sample_rate))
+    }
+
+    /// Whether the cut lies within the file's declared length. Only a read with
+    /// [`Options::overruns`] returns one that doesn't.
+    pub fn holds(&self, cut: &Cut) -> bool {
+        let (Ok(length), Ok(end)) = (self.length(), cut.offset.plus(cut.end)) else { return false };
+        cut.start.plus(length).is_ok_and(|limit| !end.exceeds(limit))
+    }
+}
+/// What a read returns that it otherwise refuses.
+#[derive(Clone, Copy, Debug, Default)]
+#[non_exhaustive]
+pub struct Options {
+    /// Keep a cut that reads past the length its file's descriptor declares, instead of refusing the
+    /// whole file. For a host that can leave the cut out, as when the file isn't there: check each
+    /// cut with [`FileSource::holds`].
+    pub overruns: bool,
+}
+impl Options {
+    /// The same, with [`Options::overruns`].
+    #[must_use]
+    pub fn keep_overruns(self) -> Self {
+        Self { overruns: true, ..self }
+    }
+}
 /// A cut with exact times in seconds.
 pub struct Cut {
     /// Editorial clip name.
@@ -202,7 +230,42 @@ impl Mix {
         Ok((n - cut, cut))
     }
 }
+/// What a file SourceMob says of the file behind one of its slots.
+fn file_source(id: [u8; 32], mob: &Obj, slot_id: u32, slot: &Obj) -> Result<FileSource> {
+    let desc = mob.strong(pid::ESSENCE_DESCRIPTION).ok_or_else(|| bad("Missing file descriptor"))?;
+    let kind = DescriptorKind::from_auid_le(desc.class).ok_or_else(|| bad("Unsupported referenced audio descriptor"))?;
+    let (n, d) = desc.rational(pid::SAMPLE_RATE).ok_or_else(|| bad("Missing descriptor sample rate"))?;
+    let (an, ad) = desc.rational(pid::AUDIO_SAMPLING_RATE).unwrap_or((n, d));
+    if n <= 0 || d <= 0 || an <= 0 || ad <= 0 || an % ad != 0 {
+        return Err(bad("Invalid audio sample rate"));
+    }
+    let sample_rate = u32::try_from(an / ad).map_err(|_| bad("Invalid sample rate"))?;
+    let length = desc.i64(pid::FILE_LENGTH).ok_or_else(|| bad("Missing descriptor length"))?;
+    let frames = Ratio::reduced(i128::from(length) * i128::from(d) * i128::from(sample_rate), n.into())?;
+    if frames.1 != 1 || frames.0 == 0 {
+        return Err(bad("Invalid file sample length"));
+    }
+    let locator = match desc.objs(pid::LOCATOR) {
+        [] => None,
+        [l] => Some(l.string(pid::URL_STRING).ok_or_else(|| bad("Missing file locator URL"))?),
+        _ => return Err(bad("Ambiguous file locators")),
+    };
+    Ok(FileSource {
+        reference: FileReference { file_package_umid: package_umid(id), source_slot: slot_id },
+        name: mob.string(pid::MOB_NAME).unwrap_or_default(),
+        locator,
+        kind,
+        channels: desc.u32(pid::CHANNELS),
+        physical_track: slot.u32(pid::PHYSICAL_TRACK_NUMBER),
+        mxf_container: desc.weak_key(pid::CONTAINER_FORMAT) == Some(&super::ids::def::CONTAINER_MXF),
+        frames: frames.0 as u64,
+        sample_rate,
+    })
+}
+
 struct Files<'a> {
+    /// See [`Options::overruns`].
+    overruns: bool,
     mobs: HashMap<[u8; 32], &'a Obj>,
     embedded: HashSet<[u8; 32]>,
     sources: Vec<FileSource>,
@@ -212,9 +275,7 @@ impl<'a> Files<'a> {
     /// A cut must lie within its file's declared length; an exclusive end at the file's end is
     /// inside.
     fn within(&self, index: usize, offset: Ratio, duration: Ratio) -> Result<()> {
-        let source = &self.sources[index];
-        let length = Ratio::reduced(i128::from(source.frames), i128::from(source.sample_rate))?;
-        if offset.plus(duration)?.exceeds(length) {
+        if !self.overruns && offset.plus(duration)?.exceeds(self.sources[index].length()?) {
             return Err(bad("SourceClip exceeds file length"));
         }
         Ok(())
@@ -241,39 +302,8 @@ impl<'a> Files<'a> {
                     self.within(index, offset, duration)?;
                     return Ok((index, offset));
                 }
-                let desc = mob.strong(pid::ESSENCE_DESCRIPTION).ok_or_else(|| bad("Missing file descriptor"))?;
-                let kind = DescriptorKind::from_auid_le(desc.class).ok_or_else(|| bad("Unsupported referenced audio descriptor"))?;
-                let (n, d) = desc.rational(pid::SAMPLE_RATE).ok_or_else(|| bad("Missing descriptor sample rate"))?;
-                let (an, ad) = desc.rational(pid::AUDIO_SAMPLING_RATE).unwrap_or((n, d));
-                if n <= 0 || d <= 0 || an <= 0 || ad <= 0 || an % ad != 0 {
-                    return Err(bad("Invalid audio sample rate"));
-                }
-                let sample_rate = u32::try_from(an / ad).map_err(|_| bad("Invalid sample rate"))?;
-                let length = desc.i64(pid::FILE_LENGTH).ok_or_else(|| bad("Missing descriptor length"))?;
-                let frames = Ratio::reduced(i128::from(length) * i128::from(d) * i128::from(sample_rate), n.into())?;
-                if frames.1 != 1 || frames.0 == 0 {
-                    return Err(bad("Invalid file sample length"));
-                }
-                let locators = desc.objs(pid::LOCATOR);
-                let locator = match locators {
-                    [] => None,
-                    [l] => Some(l.string(pid::URL_STRING).ok_or_else(|| bad("Missing file locator URL"))?),
-                    _ => return Err(bad("Ambiguous file locators")),
-                };
-                let channels = desc.u32(pid::CHANNELS);
-                let physical_track = slot.u32(pid::PHYSICAL_TRACK_NUMBER);
                 let index = self.sources.len();
-                self.sources.push(FileSource {
-                    reference,
-                    name: mob.string(pid::MOB_NAME).unwrap_or_default(),
-                    locator,
-                    kind,
-                    channels,
-                    physical_track,
-                    mxf_container: desc.weak_key(pid::CONTAINER_FORMAT) == Some(&super::ids::def::CONTAINER_MXF),
-                    frames: frames.0 as u64,
-                    sample_rate,
-                });
+                self.sources.push(file_source(id, mob, slot_id, slot)?);
                 self.indices.insert(reference, index);
                 self.within(index, offset, duration)?;
                 return Ok((index, offset));
@@ -322,18 +352,92 @@ const LIMITS: Limits = Limits { max_dir_entries: 400_000, max_stream_size: 32 <<
 /// This is a dry edit list. Surface the returned warnings to the user: effects can be
 /// bypassed, stereo pairs split into mono tracks and dissolves reduced to hard cuts.
 pub fn read(bytes: &[u8], selection: Option<&str>) -> Result<Turnover> {
+    read_with(bytes, selection, Options::default())
+}
+
+/// Like [`read`], with what `options` asks for.
+pub fn read_with(bytes: &[u8], selection: Option<&str>, options: Options) -> Result<Turnover> {
     let cf = CompoundFile::open_with(bytes, LIMITS).map_err(|e| bad(e.to_string()))?;
-    from_compound(&cf, selection)
+    from_compound(&cf, selection, options)
 }
 
 /// Like [`read`], from a seekable AAF without buffering the whole file. The reader indexes
 /// the compound file and reads editorial metadata, leaving embedded audio and locators unopened.
 pub fn read_from(reader: impl Read + Seek + Send + 'static, selection: Option<&str>) -> Result<Turnover> {
-    let cf = CompoundFile::open_reader(reader, LIMITS).map_err(|e| bad(e.to_string()))?;
-    from_compound(&cf, selection)
+    read_from_with(reader, selection, Options::default())
 }
 
-fn from_compound(cf: &CompoundFile<'_>, selection: Option<&str>) -> Result<Turnover> {
+/// Like [`read_from`], with what `options` asks for.
+pub fn read_from_with(reader: impl Read + Seek + Send + 'static, selection: Option<&str>, options: Options) -> Result<Turnover> {
+    let cf = CompoundFile::open_reader(reader, LIMITS).map_err(|e| bad(e.to_string()))?;
+    from_compound(&cf, selection, options)
+}
+
+/// A media item and one external file it leads to.
+#[non_exhaustive]
+pub struct LinkedFile {
+    /// MobID of the media item (a MasterMob, or the file's own SourceMob) as stored. In
+    /// hexadecimal it is the [`crate::model::Source::key`] of the sources [`super::read`] gives.
+    pub item: [u8; 32],
+    /// The file.
+    pub file: FileSource,
+}
+
+/// Every external audio file that the document's media items lead to, whether an edit uses it or
+/// not. For a host that reads a document with embedded audio, which [`read`] refuses, with another
+/// reader and needs the exact file reference behind a source. An item whose file can't be followed
+/// or has an unsupported descriptor is left out. Embedded audio and locators stay unopened.
+pub fn linked_files(reader: impl Read + Seek + Send + 'static) -> Result<Vec<LinkedFile>> {
+    let cf = CompoundFile::open_reader(reader, LIMITS).map_err(|e| bad(e.to_string()))?;
+    let (mut root, _) = store::read_turnover(&cf).map_err(bad)?;
+    super::classes::resolve(&mut root);
+    let content = root.strong(pid::ROOT_HEADER).and_then(|h| h.strong(pid::CONTENT)).ok_or_else(|| bad("Missing content storage"))?;
+    let mobs: Vec<_> = content.objs(pid::MOBS).iter().filter_map(|m| Some((m.mob_id(pid::MOB_ID)?, m))).collect();
+    let by_id: HashMap<_, _> = mobs.iter().copied().collect();
+    // Many items can lead to one mob with many slots, so each mob's slots are indexed once.
+    let mut slots = HashMap::new();
+    let mut found = Vec::new();
+    for &(item, mob) in mobs.iter().filter(|(_, m)| m.class == cls::MASTER_MOB || m.class == cls::SOURCE_MOB) {
+        for slot in mob.objs(pid::SLOTS) {
+            found.extend(file_behind(&by_id, &mut slots, item, slot).map(|file| LinkedFile { item, file }));
+        }
+    }
+    Ok(found)
+}
+
+/// The file that a media item's slot leads to, if it can be followed.
+fn file_behind<'a>(
+    mobs: &HashMap<[u8; 32], &'a Obj>,
+    slots: &mut HashMap<[u8; 32], HashMap<u32, &'a Obj>>,
+    mut id: [u8; 32],
+    mut slot: &'a Obj,
+) -> Option<FileSource> {
+    for _ in 0..32 {
+        let mob = *mobs.get(&id)?;
+        if mob.class == cls::SOURCE_MOB {
+            return file_source(id, mob, slot.u32(pid::SLOT_ID)?, slot).ok();
+        }
+        if mob.class != cls::MASTER_MOB {
+            return None;
+        }
+        let clip = components(slot.strong(pid::SEGMENT)?).iter().find(|c| c.class == cls::SOURCE_CLIP)?;
+        id = clip.mob_id(pid::SOURCE_ID)?;
+        let next = *mobs.get(&id)?;
+        let numbered = slots.entry(id).or_insert_with(|| {
+            let mut numbered = HashMap::new();
+            for slot in next.objs(pid::SLOTS) {
+                if let Some(n) = slot.u32(pid::SLOT_ID) {
+                    numbered.entry(n).or_insert(slot);
+                }
+            }
+            numbered
+        });
+        slot = *numbered.get(&clip.u32(pid::SOURCE_MOB_SLOT_ID)?)?;
+    }
+    None
+}
+
+fn from_compound(cf: &CompoundFile<'_>, selection: Option<&str>, options: Options) -> Result<Turnover> {
     let (mut root, essence) = store::read_turnover(cf).map_err(bad)?;
     super::classes::resolve(&mut root);
     let content = root.strong(pid::ROOT_HEADER).and_then(|h| h.strong(pid::CONTENT)).ok_or_else(|| bad("Missing content storage"))?;
@@ -356,7 +460,7 @@ fn from_compound(cf: &CompoundFile<'_>, selection: Option<&str>) -> Result<Turno
     };
     let embedded = essence.into_keys().collect();
     let mut component_count = 0usize;
-    let mut files = Files { mobs, embedded, indices: HashMap::new(), sources: Vec::new() };
+    let mut files = Files { overruns: options.overruns, mobs, embedded, indices: HashMap::new(), sources: Vec::new() };
     let mut out = Turnover { name: comp.string(pid::MOB_NAME), timecode: None, sources: Vec::new(), tracks: Vec::new(), warnings: Vec::new() };
     let primary = primary_clock(comp.objs(pid::SLOTS).iter())?;
     for slot in comp.objs(pid::SLOTS) {
