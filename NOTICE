@@ -5,6 +5,12 @@ Licensed under the MIT License or the Apache License, Version 2.0, at your optio
 
 Third-party material
 
+HTML named character references
+
+`craft-html` includes the WHATWG HTML named character reference table, adapted to Rust
+from https://html.spec.whatwg.org/entities.json. Copyright (c) WHATWG (Apple, Google,
+Mozilla, Microsoft). The BSD 3-Clause license is in `licenses/whatwg-html/LICENSE.txt`.
+
 QR Code symbols
 
 `craft-barcode` uses the unmodified `qrcodegen` 1.8.0 dependency (Copyright (c) Project Nayuki, MIT License,
