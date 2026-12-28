@@ -177,8 +177,10 @@ does. A driver can keep options such as a booklet or several pages on a sheet in
 settings. Those stay as the user chose them. The application draws
 every copy, so the driver is asked for one. Several pages on a sheet, binding or stapling would then
 join the copies. For more than one copy craft-print has the driver convert the settings to a
-PrintTicket, and refuses the job when the ticket has one of these options, when it does not say
-clearly which sides print, or when it cannot be read. An option that the driver reports only under
+PrintTicket, and refuses the job when the ticket has one of these options, when its settings for the
+sides contradict each other or name a choice craft-print does not know, or when it cannot be read.
+When neither the ticket nor the driver's DEVMODE has a setting for the sides, the copies count as
+one-sided. An option that the driver reports only under
 a name of its own is not found. `submit_drawn` returns once the spooler has the job. An
 error before the spooler job exists is `Failure::NotSubmitted`; every later one is
 `Failure::OutcomeUnknown` with the job's ID.
