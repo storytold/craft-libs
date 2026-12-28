@@ -457,6 +457,9 @@ mod tests {
         assert_eq!(members(&[Num(0, 72.0), Table, Item(0, 36.0), Item(0, 36.0), Num(0, 36.0)]), [Some(0), Some(0)]);
         assert_eq!(members(&[Num(0, 72.0), Table, Item(0, 36.0), Num(1, 72.0), Num(0, 36.0)]), [Some(0)]);
         assert_eq!(members(&[Num(0, 72.0), Table, Item(0, 36.0), Other(0, 36.0)]), [Some(0)]);
+        // A deeper item's own further paragraph stays in it, and one moved out of it ends the search.
+        assert_eq!(members(&[Num(0, 72.0), Table, Item(0, 36.0), Num(1, 72.0), Item(1, 72.0), Num(0, 36.0)]), [Some(0), Some(1)]);
+        assert_eq!(members(&[Num(0, 72.0), Table, Item(0, 36.0), Num(1, 72.0), Item(1, 0.0), Num(0, 36.0)]), [None, None]);
         // A page break before a deeper item's text leaves no text outside the item.
         assert_eq!(members(&[Num(0, 72.0), Table, Item(0, 36.0), Deep("\u{c}deep"), Num(0, 36.0)]), [Some(0)]);
         // Moved out of its item: no list follows, the one that follows is further in, or it only
