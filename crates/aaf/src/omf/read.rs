@@ -47,9 +47,16 @@ struct R<'a, 'b> {
 /// The slots of the mobs clips refer to, by track id, so a mob's slot list is not read for every clip.
 #[derive(Default)]
 struct SlotIndex {
-    mobs: HashMap<u32, HashMap<u32, u32>>,
+    mobs: HashMap<u32, MobSlots>,
     /// Slots kept in all of `mobs`.
     kept: usize,
+}
+
+struct MobSlots {
+    /// The first slot of each track id.
+    by_track: HashMap<u32, u32>,
+    /// Slots in the mob's list, also those without a track id of their own.
+    total: usize,
 }
 
 /// Most slots the index keeps: many mobs can name one long slot list, stored once in the file.
@@ -57,11 +64,11 @@ const MAX_INDEXED_SLOTS: usize = 1 << 20;
 
 impl SlotIndex {
     /// Keeps `slots` for `mob`. The mobs before it are dropped when they would not fit together.
-    fn insert(&mut self, mob: u32, slots: HashMap<u32, u32>) {
-        if self.kept.saturating_add(slots.len()) > MAX_INDEXED_SLOTS {
+    fn insert(&mut self, mob: u32, slots: MobSlots) {
+        if self.kept.saturating_add(slots.by_track.len()) > MAX_INDEXED_SLOTS {
             *self = SlotIndex::default();
         }
-        self.kept += slots.len();
+        self.kept += slots.by_track.len();
         self.mobs.insert(mob, slots);
     }
 }
@@ -485,16 +492,18 @@ impl R<'_, '_> {
     /// The first slot of `mob` with the track id `track`.
     fn slot_of(&mut self, mob: u32, track: u32) -> Option<u32> {
         if let Some(slots) = self.slots.mobs.get(&mob) {
-            return slots.get(&track).copied();
+            return slots.by_track.get(&track).copied();
         }
-        let mut slots = HashMap::new();
-        for s in self.slot_refs(mob)? {
+        let mut by_track = HashMap::new();
+        let slots = self.slot_refs(mob)?;
+        let total = slots.len();
+        for s in slots {
             if let Some(id) = self.r#ref(s, "OMFI:MSLT:TrackDesc").and_then(|t| self.u32(t, "OMFI:TRKD:TrackID")) {
-                slots.entry(id).or_insert(s);
+                by_track.entry(id).or_insert(s);
             }
         }
-        let slot = slots.get(&track).copied();
-        self.slots.insert(mob, slots);
+        let slot = by_track.get(&track).copied();
+        self.slots.insert(mob, MobSlots { by_track, total });
         slot
     }
 
@@ -624,7 +633,8 @@ impl R<'_, '_> {
                         break;
                     }
                 }
-                let sound_slots = self.slot_refs(mob)?.len();
+                // `slot_of` has just found the slot in the index
+                let sound_slots = self.slots.mobs.get(&mob).map_or(0, |slots| slots.total);
                 let (file_channels, sample_rate, bits) = fmt.unwrap_or((1, file_rate.0 as u32, 16));
                 let channel = (file_channels > 1 && sound_slots > 1).then(|| track.saturating_sub(1).min(file_channels - 1));
                 // timecode of the physical source
@@ -989,14 +999,32 @@ mod tests {
 
     #[test]
     fn the_slot_index_drops_earlier_mobs_at_its_limit() {
-        let slots = |n: usize| (0..n as u32).map(|track| (track, track)).collect::<HashMap<_, _>>();
+        let slots = |n: usize| MobSlots { by_track: (0..n as u32).map(|track| (track, track)).collect(), total: n };
         let mut index = SlotIndex::default();
         index.insert(1, slots(MAX_INDEXED_SLOTS - 1));
         index.insert(2, slots(1));
         assert_eq!((index.mobs.len(), index.kept), (2, MAX_INDEXED_SLOTS));
         index.insert(3, slots(2));
         assert_eq!((index.mobs.len(), index.kept), (1, 2));
-        assert_eq!(index.mobs[&3].len(), 2);
+        assert_eq!(index.mobs[&3].by_track.len(), 2);
+    }
+
+    #[test]
+    fn a_new_source_reads_the_slots_of_its_mob_once() {
+        let mut w = Writer::new();
+        let [mob, slot, track, fill, media] = [b"SMOB", b"MSLT", b"TRKD", b"FILL", b"WAVD"].map(|class| obj(&mut w, class));
+        w.set(slot, "OMFI:MSLT:TrackDesc", "omfi:ObjRef", &track.to_be_bytes());
+        w.set(slot, "OMFI:MSLT:Segment", "omfi:ObjRef", &fill.to_be_bytes());
+        w.set(track, "OMFI:TRKD:TrackID", "omfi:UInt32", &7u32.to_be_bytes());
+        w.set(media, "OMFI:MDFL:SampleRate", "omfi:Rational", &[48_000i32.to_be_bytes(), 1i32.to_be_bytes()].concat());
+        w.set(mob, "OMFI:SMOB:MediaDescription", "omfi:ObjRef", &media.to_be_bytes());
+        list(&mut w, mob, "OMFI:MOBJ:Slots", &[slot]);
+        with_reader(&w.finish(), 0, MAX_DOCUMENT_SEARCH_WORK, |r| {
+            r.slot_budget = 1;
+            r.mobs.insert([1; 12], mob);
+            assert_eq!(r.resolve([1; 12], 7, Tick::ZERO, None, 0), Some((0, Tick::ZERO)));
+            assert_eq!(r.slots.mobs[&mob].total, 1);
+        });
     }
 
     #[test]
