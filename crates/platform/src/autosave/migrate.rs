@@ -67,16 +67,22 @@ pub(super) fn adopt_waiting(legacy: &Path, dir: &Path, wait: Duration) -> PathBu
 
 /// The move itself, under the lock. First what a process that ended mid-move left is tidied:
 /// originals it set aside are put back, copies it staged are removed. An empty `legacy` is
-/// then just removed. Otherwise the whole folder moves if `dir` doesn't exist yet; when both
-/// exist, each copy moves as a whole (copy first, sidecar last) unless `dir` already has
-/// either part, and one that stays is left in `legacy` untouched.
+/// then just removed. Otherwise the whole folder moves if `dir` doesn't exist yet and no part in
+/// `legacy` is still held; when both exist, or a new `dir` was made because of a held part, each
+/// copy moves as a whole (copy first, sidecar last) unless `dir` already has either part, and one
+/// that stays is left in `legacy` untouched.
 fn adopt_locked(legacy: &Path, dir: &Path) -> PathBuf {
+    adopt_locked_with(legacy, dir, |path| std::fs::remove_file(path))
+}
+
+/// [`adopt_locked`] with `remove` to remove an empty file that an unfinished move left.
+fn adopt_locked_with(legacy: &Path, dir: &Path, remove: impl Fn(&Path) -> std::io::Result<()>) -> PathBuf {
     if let Some(parent) = legacy.parent() {
         for held in side_entries(parent, legacy, HELD) {
             put_back(&held, legacy);
         }
     }
-    put_back_parts(legacy, dir, |path| std::fs::remove_file(path));
+    let still_held = put_back_parts(legacy, dir, remove);
     for folder in [dir.parent(), Some(dir)].into_iter().flatten() {
         remove_stale_staging(folder);
     }
@@ -87,9 +93,13 @@ fn adopt_locked(legacy: &Path, dir: &Path) -> PathBuf {
     if std::fs::remove_dir(legacy).is_ok() {
         return dir.to_path_buf();
     }
+    let mut made_for_held = false;
     if !dir.exists() {
-        // The common case: the whole folder moves at once.
-        match move_path(legacy, dir) {
+        // The common case: the whole folder moves at once. A held part would be lost from sight in `dir`, because only
+        // those in the old folder are put back, so then the other copies move one by one.
+        let made = if still_held { super::recovery::create_new_private_dir(dir) } else { move_path(legacy, dir) };
+        match made {
+            Ok(()) if still_held => made_for_held = true,
             Ok(()) => return dir.to_path_buf(),
             // Another program made `dir` meanwhile: the copies move into it, but not through a link.
             Err(_) if std::fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir()) => {}
@@ -97,23 +107,26 @@ fn adopt_locked(legacy: &Path, dir: &Path) -> PathBuf {
             Err(_) => return dir.to_path_buf(),
         }
     }
-    move_entries(legacy, dir);
+    let all_moved = move_entries(legacy, dir);
     // Only an emptied folder goes; anything that couldn't move stays for a later launch.
     let _ = std::fs::remove_dir(legacy);
-    dir.to_path_buf()
+    // When the other copies can't move one by one either, they are offered from the old folder (`remove_dir` only removes
+    // an empty one).
+    if made_for_held && !all_moved && std::fs::remove_dir(dir).is_ok() { legacy.to_path_buf() } else { dir.to_path_buf() }
 }
 
 /// Puts back the parts that a per-copy move to `dir` set aside inside `legacy`. On a volume without hard links, that
 /// move can have left an empty file at the new name, and a return that was cut short one at the old name. `remove` removes
 /// it: a copy is written under another name first, so an empty file at its name is no copy. While the empty file is
-/// there the part stays held, or a later launch would take the file for a copy.
-fn put_back_parts(legacy: &Path, dir: &Path, remove: impl Fn(&Path) -> std::io::Result<()>) {
+/// there the part stays held, or a later launch would take the file for a copy. Returns whether a part is still held.
+fn put_back_parts(legacy: &Path, dir: &Path, remove: impl Fn(&Path) -> std::io::Result<()>) -> bool {
     let held_parts: Vec<(PathBuf, String)> = std::fs::read_dir(legacy)
         .into_iter()
         .flatten()
         .flatten()
         .filter_map(|e| e.file_name().to_str().and_then(|n| side_of(n, HELD)).map(|orig| (e.path(), orig.to_owned())))
         .collect();
+    let mut still_held = false;
     for (held, original) in held_parts {
         let names = [dir.join(&original), legacy.join(&original)];
         for reserved in names.iter().filter(|name| is_reserved(&held, name)) {
@@ -122,7 +135,9 @@ fn put_back_parts(legacy: &Path, dir: &Path, remove: impl Fn(&Path) -> std::io::
         if !names.iter().any(|name| is_reserved(&held, name)) {
             put_back(&held, &legacy.join(original));
         }
+        still_held |= std::fs::symlink_metadata(&held).is_ok();
     }
+    still_held
 }
 
 /// Whether `to` is an empty file, as a move of the original `held` leaves when it is cut short on a volume without hard
@@ -137,9 +152,11 @@ fn is_empty_file(path: &Path) -> bool {
 
 /// Moves each copy of `from` into `to` (both folders): the copy first, then its sidecar,
 /// skipped if `to` has any part. A sidecar whose copy is still held stays with it, also when an empty file has the
-/// copy's name. Temp files of an interrupted write go along too.
-fn move_entries(from: &Path, to: &Path) {
-    let Ok(entries) = std::fs::read_dir(from) else { return };
+/// copy's name. Temp files of an interrupted write go along too. Returns whether no move of a copy or sidecar failed; a
+/// skipped one is no failure.
+fn move_entries(from: &Path, to: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(from) else { return false };
+    let mut all_moved = true;
     let mut keys: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut held = BTreeSet::new();
     let mut temps = Vec::new();
@@ -163,6 +180,7 @@ fn move_entries(from: &Path, to: &Path) {
         parts.sort_by_key(|p| p.ends_with(".json"));
         for part in &parts {
             if move_path(&from.join(part), &to.join(part)).is_err() {
+                all_moved = false;
                 break;
             }
         }
@@ -170,6 +188,7 @@ fn move_entries(from: &Path, to: &Path) {
     for name in temps {
         let _ = move_path(&from.join(&name), &to.join(&name));
     }
+    all_moved
 }
 
 fn already_exists(path: &Path) -> std::io::Error {
@@ -474,7 +493,10 @@ fn copy_file(from: &Path, to: &Path) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{HELD, adopt_locked, copy_tree, move_entries, move_path_with, put_back, put_back_parts, rename_new_folder, side_of, side_path};
+    use super::{
+        HELD, adopt_locked, adopt_locked_with, copy_tree, move_entries, move_path_with, put_back, put_back_parts, rename_new_folder, side_of,
+        side_path,
+    };
 
     /// Only `a` was held when the move ended. An empty copy that was there before stays.
     #[test]
@@ -587,6 +609,65 @@ mod tests {
         assert_eq!(names(&to), ["a.json", "a.pcraft"]);
         assert_eq!(std::fs::read_to_string(to.join("a.pcraft")).unwrap(), "work");
         assert!(!from.exists());
+    }
+
+    /// In the new folder nothing would put the held part back, and the empty file would be offered as the copy.
+    #[test]
+    fn a_held_copy_stays_in_the_old_folder_when_the_new_one_does_not_exist() {
+        let scratch = craft_testkit::temp::TempDir::new("recovery-held-no-new-folder").unwrap();
+        let (from, to) = (scratch.path().join("from"), scratch.path().join("to"));
+        std::fs::create_dir(&from).unwrap();
+        for (name, contents) in [(".a.pcraft.1-0.held", "work"), ("a.pcraft", ""), ("a.json", "side"), ("b.pcraft", "other")] {
+            std::fs::write(from.join(name), contents).unwrap();
+        }
+        let refusing = |_: &std::path::Path| Err(std::io::ErrorKind::PermissionDenied.into());
+        assert_eq!(adopt_locked_with(&from, &to, refusing), to);
+        assert_eq!(names(&to), ["b.pcraft"]);
+        assert_eq!(names(&from), [".a.pcraft.1-0.held", "a.json", "a.pcraft"]);
+        assert_eq!(adopt_locked(&from, &to), to);
+        assert_eq!(names(&to), ["a.json", "a.pcraft", "b.pcraft"]);
+        assert_eq!(std::fs::read_to_string(to.join("a.pcraft")).unwrap(), "work");
+        assert!(!from.exists());
+    }
+
+    /// The other copy can't be set aside, because its name leaves no room for the rest of a held one's. In an empty new
+    /// folder it would not be offered.
+    #[cfg(unix)]
+    #[test]
+    fn the_old_folder_is_used_when_no_copy_beside_a_held_one_can_move() {
+        let scratch = craft_testkit::temp::TempDir::new("recovery-held-none-moves").unwrap();
+        let (from, to) = (scratch.path().join("from"), scratch.path().join("to"));
+        std::fs::create_dir(&from).unwrap();
+        let long = format!("{}.pcraft", "b".repeat(240));
+        for (name, contents) in [(".a.pcraft.1-0.held", "work"), ("a.pcraft", ""), ("a.json", "side"), (&long, "other")] {
+            std::fs::write(from.join(name), contents).unwrap();
+        }
+        let refusing = |_: &std::path::Path| Err(std::io::ErrorKind::PermissionDenied.into());
+        assert_eq!(adopt_locked_with(&from, &to, refusing), from);
+        assert_eq!(names(&from), [".a.pcraft.1-0.held", "a.json", "a.pcraft", &long]);
+        assert_eq!(names(scratch.path()), ["from"]);
+        // Once the held part is back, the whole folder moves.
+        assert_eq!(adopt_locked(&from, &to), to);
+        assert_eq!(names(&to), ["a.json", "a.pcraft", &long]);
+        assert_eq!(std::fs::read_to_string(to.join("a.pcraft")).unwrap(), "work");
+        assert_eq!(names(scratch.path()), ["to"]);
+    }
+
+    /// The newer copy moves, and the held one returns to its name in the old folder at the next launch.
+    #[test]
+    fn a_held_copy_with_a_newer_one_at_its_name_is_not_hidden_in_the_new_folder() {
+        let scratch = craft_testkit::temp::TempDir::new("recovery-held-newer").unwrap();
+        let (from, to) = (scratch.path().join("from"), scratch.path().join("to"));
+        std::fs::create_dir(&from).unwrap();
+        for (name, contents) in [(".a.pcraft.1-0.held", "work"), ("a.pcraft", "more")] {
+            std::fs::write(from.join(name), contents).unwrap();
+        }
+        for left in [".a.pcraft.1-0.held", "a.pcraft"] {
+            assert_eq!(adopt_locked(&from, &to), to);
+            assert_eq!((names(&from), names(&to)), (vec![left.to_owned()], vec!["a.pcraft".to_owned()]));
+            assert_eq!(std::fs::read_to_string(from.join(left)).unwrap(), "work");
+            assert_eq!(std::fs::read_to_string(to.join("a.pcraft")).unwrap(), "more");
+        }
     }
 
     /// The folder that took the name stays, and the entries can move into it.

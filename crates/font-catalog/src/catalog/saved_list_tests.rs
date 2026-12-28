@@ -595,6 +595,31 @@ fn the_list_and_its_folder_get_no_access_control_list() {
     assert_eq!(std::fs::read(&list).unwrap(), b"second");
 }
 
+/// A file that others can read by its mode keeps its access control list, and so does one that took the place of the file
+/// that was opened.
+#[cfg(target_os = "macos")]
+#[test]
+fn only_the_private_file_that_was_opened_loses_its_access_control_list() {
+    use craft_owner_only::has_access_list;
+    use std::os::unix::fs::PermissionsExt as _;
+    let root = temp("list-access-list-replaced");
+    let _remove = RemoveOnDrop(root.clone());
+    std::fs::create_dir_all(&root).unwrap();
+    let chmod = std::process::Command::new("/bin/chmod").args(["+a", "everyone deny read,file_inherit"]).arg(&root).output().unwrap();
+    assert!(chmod.status.success(), "{}", String::from_utf8_lossy(&chmod.stderr));
+    let list = root.join(saved::LIST_FILE);
+    let file = std::fs::File::create(&list).unwrap();
+    for (mode, kept) in [(0o644, true), (0o600, false)] {
+        file.set_permissions(std::fs::Permissions::from_mode(mode)).unwrap();
+        saved::remove_access_list(&list, &file);
+        assert_eq!(has_access_list(&list).unwrap(), kept, "{mode:o}");
+    }
+    std::fs::remove_file(&list).unwrap();
+    std::fs::write(&list, b"theirs").unwrap();
+    saved::remove_access_list(&list, &file);
+    assert!(has_access_list(&list).unwrap());
+}
+
 /// Another user of the folder can change what is in the list's place once the write has looked at it.
 #[cfg(unix)]
 #[test]

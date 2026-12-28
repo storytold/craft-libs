@@ -338,6 +338,13 @@ fn open_list(path: &Path) -> io::Result<std::fs::File> {
     if file.metadata()?.is_file() { Ok(file) } else { Err(not_a_file()) }
 }
 
+/// Takes the access control list of `file`, opened at `path`, away. A file that others can still read by its mode keeps it,
+/// since an entry can refuse them that. So does another file that is at `path` by now.
+#[cfg(target_os = "macos")]
+pub(crate) fn remove_access_list(path: &Path, file: &std::fs::File) {
+    let _ = craft_owner_only::remove_access_list_if_private(path, file);
+}
+
 /// The bytes of the list in `dir`; `None` when there is none, one larger than [`MAX_LIST`], or a link in its place.
 pub(crate) fn read(dir: &Path) -> Option<Vec<u8>> {
     use std::io::Read as _;
@@ -354,7 +361,7 @@ pub(crate) fn read(dir: &Path) -> Option<Vec<u8>> {
         let _ = make_private(&file);
     }
     #[cfg(target_os = "macos")]
-    let _ = craft_owner_only::remove_access_list(&path);
+    remove_access_list(&path, &file);
     let mut bytes = Vec::new();
     // The file can grow after its size was looked at.
     file.take(limit + 1).read_to_end(&mut bytes).ok()?;
