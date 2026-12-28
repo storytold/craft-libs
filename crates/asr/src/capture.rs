@@ -127,10 +127,7 @@ impl Capture {
         let error: ErrorSlot = Arc::new(StreamError::new());
         let slot = error.clone();
         let err = move |e: cpal::Error| {
-            // ALSA reports an overrun before it prepares and restarts the stream; a recovered
-            // xrun must not end the captions. A stream that stays stuck after one is caught by
-            // the provider's stall check.
-            if e.kind() != cpal::ErrorKind::Xrun {
+            if is_terminal(&e) {
                 slot.record(&e);
             }
         };
@@ -184,6 +181,14 @@ fn build(
         other => return Err(AsrError::provider(format!("the microphone's sample format ({other:?}) is not supported"))),
     };
     stream.map_err(|e| AsrError::provider(format!("cannot open the microphone: {e}")))
+}
+
+/// Whether a stream error ends capture. ALSA reports an overrun before it prepares and restarts
+/// the stream, and iOS reports `DeviceChanged` after automatically rerouting to the new default
+/// route; the stream stays active in both cases. A stream that stays stuck after one is caught by
+/// the provider's stall check.
+fn is_terminal(e: &cpal::Error) -> bool {
+    !matches!(e.kind(), cpal::ErrorKind::Xrun | cpal::ErrorKind::DeviceChanged)
 }
 
 /// The next chunk from the queue, waiting at most `timeout` (zero returns what is queued right now).
@@ -270,6 +275,14 @@ mod tests {
         slot.record(&cpal::Error::new(cpal::ErrorKind::DeviceNotAvailable));
         assert!(slot.take().is_some_and(|message| !message.is_empty()));
         assert_eq!(slot.take(), None);
+    }
+
+    #[test]
+    fn recoverable_xruns_and_route_changes_are_not_terminal() {
+        assert!(!is_terminal(&cpal::Error::new(cpal::ErrorKind::Xrun)), "an overrun recovers");
+        assert!(!is_terminal(&cpal::Error::new(cpal::ErrorKind::DeviceChanged)), "an automatic reroute stays active");
+        assert!(is_terminal(&cpal::Error::new(cpal::ErrorKind::DeviceNotAvailable)), "a lost device ends capture");
+        assert!(is_terminal(&cpal::Error::new(cpal::ErrorKind::StreamInvalidated)), "an invalidated stream ends capture");
     }
 
     #[test]
@@ -364,14 +377,14 @@ mod tests {
     #[test]
     fn the_queue_is_bounded_and_keeps_the_newest_audio() {
         let q: Mutex<Queue> = Mutex::new(Queue::new());
-        let chunk = AudioBuffer::new(vec![0.0; MAX_QUEUED_SAMPLES / 4], 48_000, 2);
-        for _ in 0..8 {
-            offer(&q, chunk.clone());
+        for i in 0..8 {
+            offer(&q, AudioBuffer::new(vec![i as f32; MAX_QUEUED_SAMPLES / 4], 48_000, 2));
         }
         let q = q.lock().unwrap_or_else(PoisonError::into_inner);
         assert!(q.total <= MAX_QUEUED_SAMPLES, "{}", q.total);
         assert_eq!(q.total, q.chunks.iter().map(|c| c.samples.len()).sum::<usize>(), "the running total matches the queue");
-        assert!(q.chunks.len() < 8, "the oldest chunks go");
+        let kept: Vec<f32> = q.chunks.iter().map(|c| c.samples[0]).collect();
+        assert_eq!(kept, vec![4.0, 5.0, 6.0, 7.0], "the oldest chunks go and the newest stay in order");
     }
 
     #[test]
