@@ -461,7 +461,7 @@ fn a_credential_sent_without_a_question_about_the_log_is_found() {
     let found = |dir: &str, path: &str| analyze_tests(&fixture(dir, "logged-credential.rs"), Path::new(path), false, &|_| true);
     let lines = [
         8, 12, 13, 13, 19, 25, 30, 34, 43, 59, 70, 83, 89, 97, 103, 112, 118, 124, 138, 143, 146, 158, 164, 165, 170, 171, 172, 178, 179, 180, 190,
-        195, 213, 222, 232, 241, 248, 256, 261, 261, 265, 278,
+        195, 213, 222, 232, 241, 248, 256, 261, 261, 265, 278, 294, 301, 308, 313, 322, 328, 335, 340, 358, 374, 383,
     ];
     let rejected = found("reject", "crates/x/src/lib.rs");
     assert_eq!(rejected.iter().map(|f| (f.rule, f.line)).collect::<Vec<_>>(), lines.map(|line| (LOGGED_CREDENTIAL, line)));

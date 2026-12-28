@@ -282,3 +282,103 @@ pub fn asks_in_a_platform_field(agent: &ureq::Agent, token: &str) -> Sent {
 mod tests {
     const KEY_HEADER: &str = "Accept";
 }
+
+mod hidden {
+    use craft_http_log::records_bytes;
+
+    pub fn asks_a_closure(agent: &ureq::Agent, token: &str) -> Sent {
+        let records_bytes = || false;
+        if records_bytes() {
+            return Err(refused());
+        }
+        agent.get(URL).header("Authorization", token).call()
+    }
+
+    pub fn asks_a_parameter(agent: &ureq::Agent, token: &str, records_bytes: fn() -> bool) -> Sent {
+        if records_bytes() {
+            return Err(refused());
+        }
+        agent.get(URL).header("Authorization", token).call()
+    }
+}
+
+pub fn named_by_an_alias(agent: &ureq::Agent, token: &str) -> Sent {
+    let key = "access_token";
+    let alias = key;
+    agent.get(URL).query(alias, token).call()
+}
+
+pub fn named_by_its_own_constant(agent: &ureq::Agent, token: &str) -> Sent {
+    const NAME: &str = "Authorization";
+    agent.get(URL).header(NAME, token).call()
+}
+
+pub fn named_by_another_constant(agent: &ureq::Agent, version: &str) -> Sent {
+    const NAME: &str = "Accept";
+    agent.get(URL).header(NAME, version).call()
+}
+
+pub fn in_a_macro(agent: &ureq::Agent, token: &str) -> Vec<Sent> {
+    vec![agent.get(URL).header("Authorization", token).call()]
+}
+
+pub fn taken_apart(agent: &ureq::Agent, token: &str) -> Sent {
+    let name = "Accept";
+    let (name,) = ("Authorization",);
+    agent.get(URL).header(name, token).call()
+}
+
+pub fn replaced_on_one_system(agent: &ureq::Agent, secret: &str, id: &str) -> Sent {
+    let form = [("client_secret", secret)];
+    #[cfg(windows)]
+    let form = [("client_id", id)];
+    agent.post(URL).send_form(form)
+}
+
+impl Named {
+    fn with_token(&self, request: Request) -> Request {
+        request.header("Authorization", &self.token)
+    }
+
+    pub fn asks(&self) -> Sent {
+        if craft_http_log::records_bytes() {
+            return Err(refused());
+        }
+        self.with_token(self.agent.get(URL)).call()
+    }
+
+    pub fn forgets(&self) -> Sent {
+        let client = self;
+        client.with_token(self.agent.get(URL)).call()
+    }
+}
+
+impl Passed {
+    fn with_token(&self, request: Request) -> Request {
+        request.header("Authorization", &self.token)
+    }
+
+    pub fn asks(&self) -> Sent {
+        if craft_http_log::records_bytes() {
+            return Err(refused());
+        }
+        self.with_token(self.agent.get(URL)).call()
+    }
+}
+
+pub fn forgets_a_parameter(client: &Passed) -> Sent {
+    client.with_token(client.agent.get(URL)).call()
+}
+
+fn circle(agent: &ureq::Agent, token: &str) -> Sent {
+    agent.get(URL).header("Authorization", token).call().or_else(|_| round(agent, token))
+}
+
+fn round(agent: &ureq::Agent, token: &str) -> Sent {
+    circle(agent, token)
+}
+
+pub fn asks_in_debug_builds(agent: &ureq::Agent, token: &str) -> Sent {
+    debug_assert!(!craft_http_log::records_bytes());
+    agent.get(URL).header("Authorization", token).call()
+}
