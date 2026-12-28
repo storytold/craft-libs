@@ -375,6 +375,9 @@ pub(crate) fn handle_gs_single<'a>(
             context.get_mut().graphics_state.transfer_function = function;
         }
         "SMask" => {
+            if context.inherits_type3_soft_mask {
+                return Some(());
+            }
             if let Some(name) = dict.get::<Name<'_>>(SMASK) {
                 if name.deref() == b"None" {
                     context.get_mut().graphics_state.soft_mask = None;

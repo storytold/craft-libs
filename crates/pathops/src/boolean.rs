@@ -6,12 +6,10 @@
 //! results have roughly as few anchors as the inputs.
 
 use std::cell::RefCell;
-use std::cmp::Reverse;
-use std::collections::HashSet;
 
 use craft_geom::{Anchor, FillRule, PathData, SubPath};
 use kurbo::{BezPath, CubicBez, PathSeg, Point, Shape as _};
-use linesweeper::topology::{ContourIdx, Contours, Topology, WindingNumber};
+use linesweeper::topology::{ContourIdx, Contours, HalfOutputSegIdx, Topology, WindingNumber};
 
 use crate::PathOpsError;
 use crate::fit::{end_tangent, fit_single, is_straight, sample, start_tangent};
@@ -21,6 +19,8 @@ use crate::weld::Welds;
 thread_local! {
     /// The contour passes made over an arrangement on this thread, each of which walks all of it.
     pub(crate) static CONTOUR_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The times [`Arrangement::covered`] listed the inputs over a face on this thread.
+    pub(crate) static COVERS_LISTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The paths [`normalize_bez`] was given on this thread.
     pub(crate) static NORMALIZE_SWEEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The most segments [`sweep_path`] was given at once on this thread.
@@ -461,6 +461,8 @@ impl Arrangement {
 
     /// The inputs that cover a face of winding `w` (`mask(w)`'s true indices), back to front.
     pub(crate) fn covered<'a>(&'a self, w: &'a Multi) -> impl DoubleEndedIterator<Item = usize> + 'a {
+        #[cfg(test)]
+        COVERS_LISTED.with(|n| n.set(n.get() + 1));
         w.iter().filter(|&(i, k)| self.rules.get(i).is_some_and(|&r| inside(r, k))).map(|(i, _)| i)
     }
 
@@ -469,6 +471,14 @@ impl Arrangement {
         #[cfg(test)]
         CONTOUR_PASSES.with(|n| n.set(n.get() + 1));
         self.top.contours(pred)
+    }
+
+    /// The contours of the faces where `pred` holds for the half-edges with the face on their
+    /// clockwise side, for a test whose answers [`Topology::map_sides`] found before.
+    pub(crate) fn contours_by_side(&self, pred: impl Fn(HalfOutputSegIdx) -> bool) -> Contours {
+        #[cfg(test)]
+        CONTOUR_PASSES.with(|n| n.set(n.get() + 1));
+        self.top.contours_by_side(pred)
     }
 
     /// The contours of the faces where `pred` holds for the flags of [`Self::mask`]: the form the
@@ -496,30 +506,6 @@ impl Arrangement {
     /// guard report it.
     pub(crate) fn try_contours(&self, pred: impl Fn(&[usize]) -> bool) -> Result<Contours, PathOpsError> {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.contours_covering(pred))).map_err(|_| PathOpsError::Degenerate)
-    }
-
-    /// All distinct non-empty coverages that occur next to some edge, each as the inputs it covers
-    /// (ascending, as [`Self::covered`] gives them), in the order of their masks ([`Self::mask`])
-    /// sorted.
-    pub(crate) fn distinct_masks(&self) -> Vec<Vec<usize>> {
-        let mut set: HashSet<Vec<usize>> = HashSet::new();
-        let mut cover = Vec::new();
-        for s in self.top.segment_indices() {
-            let h = s.first_half();
-            for w in [self.top.winding_clockwise(h), self.top.winding_counter_clockwise(h)] {
-                cover.clear();
-                cover.extend(self.covered(w));
-                if !cover.is_empty() && !set.contains(cover.as_slice()) {
-                    set.insert(cover.clone());
-                }
-            }
-        }
-        let mut masks: Vec<Vec<usize>> = set.into_iter().collect();
-        // Masks sort by the first input only one of them covers: the one without it comes first.
-        // That input is the smaller of the first two entries that differ, or the next entry of the
-        // longer list where the shorter one ends.
-        masks.sort_unstable_by(|a, b| a.iter().map(Reverse).cmp(b.iter().map(Reverse)));
-        masks
     }
 
     /// Vertices where three or more edges meet (true intersections / touch points).
