@@ -861,4 +861,10 @@ A craft-libs patch, labeled `Craft patch (knockout groups)` in code comments of 
 
 The shape of a tiling pattern is that of what its cell draws (§8.7.3): nothing in a gap, and all of a paint that has an opacity in the cell. Inside a knockout group the cell is drawn a second time, over an opaque fill that it knocks out, which gives its shape less its alpha (`Renderer::tiling_cell` with `rest`). `Renderer::add_tiling_shape` adds that to the shape of the pattern in a second draw, which is left out where every paint of the cell is opaque. The render budget must have room for two draws in both cases.
 
+The transparent frame of a Type 3 glyph's image (`GLYPH_IMAGE_FRAME`) is told from the image by its alpha alone. In a knockout group an image whose alpha is not shape is therefore drawn without the frame, as it is outside a glyph (`Renderer::prepare_raster`).
+
 Tests: `crates/pdf/tests/knockout_shape.rs` (expected colors computed from the formula), in `hayro/src/lib.rs` the bytes that a band of a DeviceCMYK group holds with and without its shape, and in `vello_cpu`'s `dispatch/single_threaded.rs` the formula, the same pixels from the scalar and the SIMD code, elements with a clip path or a filter, and the number of shape buffers.
+
+## What stays in a content stream
+
+A craft-libs patch, labeled `Craft patch (stream state)` in code comments of `hayro-interpret`. `Context::enter_stream` and `leave_stream` keep the state of a page, form, pattern cell or glyph procedure that `q` and `Q` do not save apart from that of its caller. They did so for the pending text clip, the text object, `AIS` and the unmatched `Q`. They now also do it for the current path, for the clip that a `W` or `W*` leaves pending, and for marked content: an `EMC` without a sequence in the same stream is ignored, and a sequence that is still open at the end of its stream ends there, also for the device (ISO 32000-2 §14.6.1). Hidden content that a form left open hid the rest of the page before. This replaces the copy of the visibility stack that #4898 kept for its knockout groups. Tests: `hayro-interpret/src/marked_content_tests.rs`.

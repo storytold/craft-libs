@@ -211,7 +211,7 @@ fn draw_form_xobject_once<'a, 'b>(
         device.begin_xobject_optional_content(&x_object.dict);
     }
 
-    context.path_mut().truncate(0);
+    context.discard_path();
     context.save_state();
     context.pre_concat_affine(x_object.matrix);
     context.push_root_transform();
@@ -249,8 +249,6 @@ fn draw_form_xobject_once<'a, 'b>(
         && entered_plainly
         && !knockout_element;
     let over_backdrop = knocks_out_backdrop && device.push_knockout_over_backdrop();
-    // A `BDC` that the content leaves open ends with such a group.
-    let visibility = knocks_out_backdrop.then(|| context.ocg_state.visibility());
 
     if own_layer && !over_backdrop {
         device.set_alpha_is_shape(context.get().graphics_state.alpha_is_shape);
@@ -298,15 +296,10 @@ fn draw_form_xobject_once<'a, 'b>(
 
     if !blended_in_cmyk {
         interpret_form_contents(&resources, x_object, context, device);
-        // A path that the form leaves without painting it is not the caller's.
-        context.path_mut().truncate(0);
     }
 
     if own_layer {
         device.pop_transparency_group();
-    }
-    if let Some(visibility) = visibility {
-        context.ocg_state.set_visibility(visibility);
     }
 
     context.pop_root_transform();

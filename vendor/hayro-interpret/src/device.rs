@@ -119,6 +119,9 @@ pub trait Device<'a> {
     /// `actual_text`, when the sequence has both).
     fn language(&mut self, _lang: &[u8]) {}
     /// Called at the end of a marked content sequence (EMC).
+    ///
+    /// Craft patch (stream state): also for a sequence that is still open where its content stream
+    /// ends, and not for an `EMC` without a sequence in the same stream, so the calls nest.
     fn end_marked_content(&mut self) {}
     /// Craft patch (text operators): a text object begins (`BT`; ISO 32000-2 §9.4). Calls nest
     /// where a form or a glyph procedure drawn within a text object has one of its own.

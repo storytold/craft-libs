@@ -53,8 +53,11 @@ fn jpx(components: u8) -> Vec<u8> {
 ///   (a knockout group: green, then blue over [`EDGE`]), and `/Cmyk` and `/CmykEdge` (isolated, in
 ///   DeviceCMYK: cyan at half opacity over the page and over [`EDGE`]);
 /// - the images `/Keyed` (blue columns between columns that its color key leaves out, two to a pixel),
-///   `/Soft` (blue, with an `/SMask` of a half) and `/Stencil` (paints everywhere), and the shading
-///   pattern `/Blue`;
+///   `/Soft` (blue, with an `/SMask` of a half), `/SoftFine` (the same with more samples in its mask),
+///   `/Opaque` (blue, with an `/SMask` of 1) and `/Stencil` (paints everywhere), and the shading pattern
+///   `/Blue`;
+/// - the Type 3 font `/Glyphs`: `a` draws `/Soft`, `b` `/SoftFine` and `c` `/Opaque`, all over the page.
+///   `d` draws `/Soft` over [`EDGE`], and `e` and `f` draw `/Soft` and `/Opaque` in the left 8 pt alone;
 /// - the JPEG 2000 images `/JpxKeyed` (its data has no opacity, and its color key leaves out all of it)
 ///   and `/JpxSoft` (gray, with an opacity of a half in its data), both with `/SMaskInData 1`;
 /// - the tiling patterns `/Gaps` (blue in the left 8 pt of its cell alone), `/Cover` (blue all over),
@@ -68,8 +71,12 @@ fn file(page: &str, group: &str, content: &str) -> Vec<u8> {
     let resources = format!(
         "/Resources << {states} /Pattern << /Blue << /PatternType 2 /Shading << {blue} >> >> /Gaps 16 0 R /Cover 17 0 R \
          /Border 18 0 R /Thin 19 0 R /Once 20 0 R >> /XObject << /G 5 0 R /Edge 7 0 R /Faded 8 0 R /Inner 9 0 R /Cmyk 10 0 R \
-         /Keyed 11 0 R /Soft 12 0 R /Stencil 14 0 R /CmykEdge 15 0 R /JpxKeyed 21 0 R /JpxSoft 22 0 R >> >>"
+         /Keyed 11 0 R /Soft 12 0 R /Stencil 14 0 R /CmykEdge 15 0 R /JpxKeyed 21 0 R /JpxSoft 22 0 R \
+         /SoftFine 30 0 R /Opaque 32 0 R >> /Font << /Glyphs 23 0 R >> >>"
     );
+    let glyphs = "/Type /Font /Subtype /Type3 /FontBBox [0 0 20 20] /FontMatrix [1 0 0 1 0 0] /FirstChar 97 /LastChar 102 \
+                  /Widths [20 20 20 20 20 20] /Encoding << /Differences [97 /a /b /c /d /e /f] >> \
+                  /CharProcs << /a 24 0 R /b 25 0 R /c 26 0 R /d 27 0 R /e 28 0 R /f 29 0 R >>";
     let cell = |step: u32| {
         format!(
             "/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 20 20] /XStep {step} /YStep {step} \
@@ -103,6 +110,17 @@ fn file(page: &str, group: &str, content: &str) -> Vec<u8> {
         .stream(&cell(2_000_000_000), format!("/Half gs 0 0 1 rg {FULL}"))
         .stream(&format!("{jpx_image} /Mask [128 128]"), jpx(1))
         .stream(jpx_image, jpx(2))
+        .obj(format!("<< {glyphs} {resources} >>"))
+        .stream("", "20 0 d0 20 0 0 20 0 0 cm /Soft Do")
+        .stream("", "20 0 d0 20 0 0 20 0 0 cm /SoftFine Do")
+        .stream("", "20 0 d0 20 0 0 20 0 0 cm /Opaque Do")
+        .stream("", "20 0 d0 9.5 0 0 20 10.5 0 cm /Soft Do")
+        .stream("", "20 0 d0 8 0 0 20 0 0 cm /Soft Do")
+        .stream("", "20 0 d0 8 0 0 20 0 0 cm /Opaque Do")
+        .stream(&format!("{image} /Width 1 /Height 1 /ColorSpace /DeviceRGB /SMask 31 0 R"), [0, 0, 255])
+        .stream(&format!("{image} /Width 2 /Height 2 /ColorSpace /DeviceGray"), [128; 4])
+        .stream(&format!("{image} /Width 1 /Height 1 /ColorSpace /DeviceRGB /SMask 33 0 R"), [0, 0, 255])
+        .stream(&format!("{image} /Width 1 /Height 1 /ColorSpace /DeviceGray"), [255])
         .build()
 }
 
@@ -137,6 +155,29 @@ fn check(page: &str, groups: &[&str], cases: &[(String, [u8; 3])]) {
 /// Draws an image or stencil over the whole page.
 fn image(name: &str) -> String {
     format!("20 0 0 20 0 0 cm /{name} Do")
+}
+
+/// The mask of a Type 3 glyph's image is opacity or shape as that of any other image, and the
+/// transparent frame that the renderer puts around it is neither.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn an_image_in_a_glyph_has_the_shape_it_has_outside() {
+    const BLUE: [u8; 3] = [0, 0, 255];
+    let red = format!("1 0 0 rg {FULL}");
+    let mut cases = vec![(format!("{red} {}", image("SoftFine")), [127, 127, 255])];
+    // The colors where the soft mask is opacity, and where it is shape.
+    for (glyph, opacity, shape) in
+        [("a", [127, 127, 255], [127, 0, 128]), ("b", [127, 127, 255], [127, 0, 128]), ("c", BLUE, BLUE), ("e", RED, RED), ("f", RED, RED)]
+    {
+        let show = format!("BT /Glyphs 1 Tf ({glyph}) Tj ET");
+        cases.push((format!("{red} {show}"), opacity));
+        cases.push((format!("{red} /Shape gs {show}"), shape));
+    }
+    // An image covers every pixel that its edges touch, in a glyph as outside.
+    for element in ["9.5 0 0 20 10.5 0 cm /Soft Do", "BT /Glyphs 1 Tf (d) Tj ET"] {
+        cases.push((format!("{red} {element}"), [127, 127, 255]));
+    }
+    check("", &[ISOLATED, NON_ISOLATED], &cases);
 }
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]

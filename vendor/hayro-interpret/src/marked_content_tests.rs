@@ -201,3 +201,34 @@ fn an_unpainted_path_ends_with_its_form() {
     let knockout = "/Group << /S /Transparency /K true >>";
     assert_eq!(xobject_marks("/F Do S", knockout, open, ""), ["group", "clip", "unclip", "ungroup"]);
 }
+
+/// A `W` waits for the operator that ends its path. One that waits when a form's content ends is not
+/// the caller's, and one that waits when the form begins is not the form's.
+#[test]
+fn a_pending_clip_stays_in_its_content() {
+    let twice = format!("{SQUARE} {SQUARE}");
+    for clip in ["W", "W*"] {
+        let open = format!("0 0 50 50 re {clip}");
+        for (form, expected) in [
+            ("", ["clip", "unclip", "path", "path"].as_slice()),
+            ("/Group << /S /Transparency /K true >>", &["group", "clip", "unclip", "ungroup", "path", "path"]),
+        ] {
+            assert_eq!(xobject_marks(&format!("/F Do {twice}"), form, &open, ""), expected, "{clip} {form}");
+        }
+        assert_eq!(xobject_marks(&format!("{open} /F Do"), "", &twice, ""), ["clip", "path", "path", "unclip"], "{clip}");
+    }
+}
+
+/// A form's content can't leave marked content open for its caller, nor end the caller's (ISO 32000-2
+/// §14.6.1).
+#[test]
+fn marked_content_stays_in_its_content() {
+    let form = "/Resources << /Properties << /H 6 0 R >> >>";
+    let open = xobject_marks(&format!("/F Do {SQUARE}"), form, &format!("/OC /H BDC {SQUARE} /P BMC"), "");
+    assert_eq!(open, ["clip", "begin OC", "begin P", "end", "end", "unclip", "path"]);
+    let closed = xobject_marks("/Span BMC /F Do EMC EMC", form, &format!("/P BMC EMC EMC {SQUARE}"), "");
+    assert_eq!(closed, ["begin Span", "clip", "begin P", "end", "path", "unclip", "end"]);
+    // The group of the form itself is not the content's either.
+    let hidden = xobject_marks(&format!("/F Do {SQUARE}"), "/OC 5 0 R", "EMC", "");
+    assert_eq!(hidden, ["begin Form", "clip", "unclip", "end xobject", "path"]);
+}

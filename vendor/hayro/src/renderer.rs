@@ -1358,6 +1358,7 @@ impl Renderer {
         image_data: ImageData,
         mut alpha_data: LumaData,
         image_transform: Affine,
+        framed: bool,
     ) -> Option<PreparedImage> {
         // PdfCraft patch: mismatched masks need a dummy RGB staging image. Validate and
         // reserve it before creating/pushing any mask, so failure skips the whole image.
@@ -1436,7 +1437,7 @@ impl Renderer {
             // Note that there is a circle between `prepare_image` and
             // `prepare_image_with_alpha_mask`, but the latter is only called if the dimensions or
             // interpolate values between alpha_data and rgb_data don't match, which they do here.
-            let mut staged = renderer.prepare_image(rgb_data, Some(alpha_data), transform)?;
+            let mut staged = renderer.prepare_image(rgb_data, Some(alpha_data), transform, false)?;
             // Logged when the image is drawn under its mask.
             let kept = std::mem::take(&mut staged.kept);
             renderer.draw_prepared_image(staged);
@@ -1446,7 +1447,7 @@ impl Renderer {
             (Mask::new_alpha(&mask_pix), kept)
         };
 
-        let image = self.prepare_image(image_data, None, image_transform)?;
+        let image = self.prepare_image(image_data, None, image_transform, framed)?;
         Some(PreparedImage { mask: Some(mask), kept: image.kept || mask_kept, ..image })
     }
 
@@ -1612,7 +1613,7 @@ impl Renderer {
     }
 
     fn draw_image(&mut self, image_data: ImageData, alpha_data: Option<LumaData>) {
-        if let Some(image) = self.prepare_image(image_data, alpha_data, *self.ctx.transform()) {
+        if let Some(image) = self.prepare_image(image_data, alpha_data, *self.ctx.transform(), self.in_type3_glyph) {
             self.draw_prepared_image(image);
         }
     }
@@ -1632,7 +1633,10 @@ impl Renderer {
             |image, alpha, alpha_is_shape| {
                 let (sx, sy) = image.scale_factors();
                 let transform = transform * Affine::scale_non_uniform(sx as f64, sy as f64);
-                prepared = self.prepare_image(image, alpha, transform).map(|image| (image, alpha_is_shape));
+                // The transparent frame of a glyph's image is told from the image by its alpha. Where
+                // that is not the shape, the image is drawn without a frame, as outside a glyph.
+                let framed = self.in_type3_glyph && (alpha_is_shape || !self.tracks_shape());
+                prepared = self.prepare_image(image, alpha, transform, framed).map(|image| (image, alpha_is_shape));
             },
             Some(size),
         );
@@ -1674,12 +1678,13 @@ impl Renderer {
     /// Craft patch (skipped images): the pixels an image is drawn with, for `cur_transform`, or
     /// `None` when the image is left out. The limits are checked and the image's sample buffers
     /// are allocated here, before anything is drawn or cleared. An image past a limit, or whose
-    /// sample buffers can't be allocated, is reported.
+    /// sample buffers can't be allocated, is reported. `framed` adds the [`GLYPH_IMAGE_FRAME`].
     fn prepare_image(
         &self,
         image_data: ImageData,
         alpha_data: Option<LumaData>,
         cur_transform: Affine,
+        framed: bool,
     ) -> Option<PreparedImage> {
         let (x_scale, y_scale) = image_scales(&cur_transform)?;
         let (source_width, source_height) = (image_data.width(), image_data.height());
@@ -1736,7 +1741,7 @@ impl Renderer {
                         });
                     }
                     None => {
-                        return self.prepare_image_with_alpha_mask(image_data, a, cur_transform);
+                        return self.prepare_image_with_alpha_mask(image_data, a, cur_transform, framed);
                     }
                 }
             } else {
@@ -1909,7 +1914,7 @@ impl Renderer {
         }
         // Type 3 glyphs get a transparent two-pixel frame for interpolation. Check the padded
         // RGBA allocation and u16 dimensions too, before narrowing or growing either side.
-        if self.in_type3_glyph {
+        if framed {
             let frame = 2 * GLYPH_IMAGE_FRAME;
             let (Some(width), Some(height)) = (img_width.checked_add(frame), img_height.checked_add(frame))
             else {
@@ -2919,9 +2924,7 @@ impl<'a> Device<'a> for Renderer {
             hayro_interpret::Image::Raster(r) => {
                 if let Some((mut prepared, alpha_is_shape)) = self.prepare_raster(&r, transform, (target_width, target_height)) {
                     prepared.kept = prepared.kept && self.logged_kept_images.insert(image_placement(&r, transform));
-                    // Craft patch (knockout groups): an image without a mask covers its rectangle, but
-                    // in a Type 3 glyph the transparent frame around it is not part of it.
-                    self.ctx.set_alpha_is_shape(alpha_is_shape || self.in_type3_glyph);
+                    self.ctx.set_alpha_is_shape(alpha_is_shape);
                     self.draw_prepared_image(prepared);
                 }
             }
@@ -3994,8 +3997,8 @@ pub(crate) mod skipped_image_tests {
 
         // Preparing an image logs nothing.
         let prepared_twice = warnings_and_kept_logs(|r| {
-            assert!(r.prepare_image(tall(), None, STRETCHED).is_some());
-            let image = r.prepare_image(tall(), None, STRETCHED).unwrap();
+            assert!(r.prepare_image(tall(), None, STRETCHED, false).is_some());
+            let image = r.prepare_image(tall(), None, STRETCHED, false).unwrap();
             r.draw_prepared_image(image);
         });
         assert_eq!(prepared_twice, (0, 1));
@@ -4009,7 +4012,7 @@ pub(crate) mod skipped_image_tests {
             warnings_and_kept_logs(|r| {
                 let mask = luma(vec![255; 16_400], 1, 16_400);
                 let transform = Affine::scale_non_uniform(40_000.0, 8_200.0);
-                let image = r.prepare_image_with_alpha_mask(ImageData::Luma(luma(vec![0], 1, 1)), mask, transform);
+                let image = r.prepare_image_with_alpha_mask(ImageData::Luma(luma(vec![0], 1, 1)), mask, transform, false);
                 assert_eq!(KEPT_LOGS.get(), 0, "not drawn yet");
                 if let Some(image) = image {
                     r.draw_prepared_image(image);
@@ -4030,7 +4033,7 @@ pub(crate) mod skipped_image_tests {
         let alpha = image_warnings(|r| r.draw_image(small(), Some(over_the_limit())));
         assert_eq!(alpha, 1, "its alpha");
         let staging = image_warnings(|r| {
-            assert!(r.prepare_image_with_alpha_mask(small(), over_the_limit(), Affine::IDENTITY).is_none());
+            assert!(r.prepare_image_with_alpha_mask(small(), over_the_limit(), Affine::IDENTITY, false).is_none());
         });
         assert_eq!(staging, 1, "the staging image of its alpha mask");
         // Within the pixel limit, but wider than a pixmap when it is drawn above its resolution.
@@ -4038,7 +4041,7 @@ pub(crate) mod skipped_image_tests {
         let enlarged = Affine::scale_non_uniform(f64::from(wide) * 1.5, 1.0);
         let staging = image_warnings(|r| {
             let alpha = luma(vec![255; wide as usize], wide, 1);
-            assert!(r.prepare_image_with_alpha_mask(small(), alpha, enlarged).is_none());
+            assert!(r.prepare_image_with_alpha_mask(small(), alpha, enlarged, false).is_none());
         });
         assert_eq!(staging, 1, "an alpha mask that does not fit a pixmap");
 
@@ -4113,7 +4116,7 @@ pub(crate) mod skipped_image_tests {
     fn an_image_whose_alpha_mask_will_be_skipped_is_skipped_with_it() {
         let warnings = image_warnings(|r| {
             let image = ImageData::Luma(too_wide());
-            assert!(r.prepare_image_with_alpha_mask(image, too_wide(), Affine::IDENTITY).is_none());
+            assert!(r.prepare_image_with_alpha_mask(image, too_wide(), Affine::IDENTITY, false).is_none());
         });
         assert_eq!(warnings, 1);
     }
