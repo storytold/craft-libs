@@ -2101,6 +2101,7 @@ version = "0.1.0"
 name = "craft-affinity"
 version = "0.1.0"
 dependencies = [
+ "craft-media",
  "craft-testkit",
  "crc32fast",
  "flate2",
@@ -2717,6 +2718,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "craft-ecproj-format",
+ "craft-media",
  "craft-pcraft-format",
  "craft-testkit",
  "craft-vectorcraft-format",
@@ -4759,6 +4761,7 @@ name = "craft-raw"
 version = "0.1.0"
 dependencies = [
  "craft-crw",
+ "craft-jxl",
  "craft-metadata",
  "craft-testkit",
  "craft-tiff",

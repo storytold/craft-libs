@@ -770,6 +770,7 @@ jsonrpc = ["dep:craft-jsonrpc"]
 jsonrpc-async-lines = ["jsonrpc", "craft-jsonrpc/async-lines"]
 
 jxl = ["dep:craft-jxl"]
+jxl-container = ["jxl", "craft-jxl/container"]
 jxl-decode = ["jxl", "craft-jxl/decode"]
 jxl-encode = ["jxl", "craft-jxl/encode"]
 
