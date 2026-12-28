@@ -41,13 +41,16 @@ them.
 
 ## Character references
 
-`unescape` decodes named, decimal and hex references. The named set is HTML 4's (Latin-1, Greek,
-symbols, arrows, mathematics) and a few more. The 94 legacy names decode without their `;`
+`unescape` decodes named, decimal and hex references. It supports all HTML named references,
+including names that produce two characters. The 106 standard legacy names decode without their `;`
 (`&copy 2024`), longest match first, as in browsers; `unescape_attr` leaves such a name alone
 when a letter, a digit or `=` follows, so a query string keeps its `&copy=1`. A numeric reference
 to 0x80-0x9F means the Windows-1252 character; 0, surrogates, and numbers past U+10FFFF or too
 long to be numbers become U+FFFD. Names are looked at for 32 bytes at most, so the work is
 linear.
+
+`decode_entity` and `reference` return one character. Use `decode_entity_text` to decode an entity
+body to text, including both characters when it names a pair.
 
 `escape` writes `& < > " '` as references; `escape_dq` leaves `'`, for content and attribute
 values in double quotes.
@@ -70,7 +73,6 @@ reader that only needs tokens (mail, clipboard tables) leaves it off.
 
 ## Not here
 
-- The full HTML5 named reference table (about 2,200 names): only the names above.
 - Decoding bytes to text. `declared_charset` gives the label a page names; a decoder for it is
   the caller's (`craft-mime::charset` for the WHATWG labels).
 - A DOM, and CSS beyond the subset the document reader applies.
@@ -78,7 +80,7 @@ reader that only needs tokens (mail, clipboard tables) leaves it off.
 ## Provenance
 
 The tokenizer is MailCraft's (`crates/html/src/tokenizer.rs`), with its policy (which elements to
-drop, the caps) turned into options. The character references are WordCraft's
-(`crates/formats/src/html/entity.rs`: the name table and the legacy names without `;`), with
-MailCraft's Latin-1 and Greek tables and its handling of numbers too long to be numbers.
-Written from the HTML Living Standard.
+drop, the caps) turned into options. The numeric decoder retains MailCraft's handling of
+oversized numbers. The named character references follow the
+[WHATWG HTML Standard](https://html.spec.whatwg.org/multipage/named-characters.html).
+The table's license is in [the WHATWG notice](../../licenses/whatwg-html/LICENSE.txt).

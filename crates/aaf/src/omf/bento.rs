@@ -42,6 +42,7 @@
 //!   bytes, and an object has one reference list for all its values, as its own property 22. The
 //!   key is the id of the referenced object.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 
 /// The eight-byte magic number that opens a Bento container.
@@ -80,8 +81,9 @@ const OP_PADDING: u8 = 0xFF;
 
 const TOC_BUFFER_KIB: u16 = 8;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Seg {
+/// A part of a value: bytes in the TOC, or an offset and a length in the file.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Seg {
     Imm(Vec<u8>),
     At(u64, u32),
 }
@@ -185,6 +187,16 @@ impl Writer {
     pub(crate) fn share_values(&mut self, obj: u32, from: u32) {
         let shared: Vec<_> = self.entries.iter().filter(|e| e.0 == from).map(|(_, p, t, segs)| (obj, *p, *t, segs.clone())).collect();
         self.entries.extend(shared);
+    }
+
+    /// Gives `obj` the value of `property` that `from` has, without its first `skip` bytes. The bytes
+    /// are stored once in the file for both.
+    #[cfg(test)]
+    pub(crate) fn share_rest(&mut self, obj: u32, property: &str, from: u32, skip: u32) {
+        let p = self.property(property);
+        let (_, _, ty, segs) = self.entries.iter().find(|e| e.0 == from && e.1 == p).cloned().unwrap();
+        let [Seg::At(at, len)] = segs[..] else { panic!("{property} is not one range of the file") };
+        self.entries.push((obj, p, ty, vec![Seg::At(at + u64::from(skip), len - skip)]));
     }
 
     /// Finishes the container and returns its bytes.
@@ -526,19 +538,31 @@ impl<'a> Container<'a> {
         // an empty segment adds nothing, and `prefix` stops after the segments that fill it; one that lies
         // outside the file stays, so its value still cannot be read
         let empty = self.segment(&seg).is_ok_and(<[u8]>::is_empty);
+        let file_len = self.data.len() as u64;
         let p = self.last_value(obj)?;
         if p.segs.len() > 1 << 20 {
             return Err("too many value segments".into());
         }
-        if !empty {
-            p.segs.push(seg);
+        if empty {
+            return Ok(());
         }
+        // a range that goes on where the last one ends joins it, so equal bytes have equal parts; one that
+        // lies outside the file stays apart, because `prefix` can read what is before it
+        if let (Some(Seg::At(at, len)), Seg::At(next, more)) = (p.segs.last_mut(), &seg)
+            && at.checked_add(u64::from(*len)) == Some(*next)
+            && next.checked_add(u64::from(*more)).is_some_and(|end| end <= file_len)
+            && let Some(joined) = len.checked_add(*more)
+        {
+            *len = joined;
+            return Ok(());
+        }
+        p.segs.push(seg);
         Ok(())
     }
 
-    /// The bytes of a value.
-    pub(crate) fn value(&self, p: &Prop) -> Result<Vec<u8>, String> {
-        let total = p.segs.iter().try_fold(0usize, |total, s| {
+    /// The length of the value with the parts `segs`, or an error if it is past the limit of one value.
+    pub(crate) fn value_len(segs: &[Seg]) -> Result<usize, String> {
+        let total = segs.iter().try_fold(0usize, |total, s| {
             let len = match s {
                 Seg::Imm(b) => b.len(),
                 Seg::At(_, len) => *len as usize,
@@ -548,14 +572,42 @@ impl<'a> Container<'a> {
         if total > MAX_VALUE_BYTES {
             return Err("Bento value exceeds the decoded-value budget".into());
         }
+        Ok(total)
+    }
+
+    /// The bytes of a value.
+    pub(crate) fn value(&self, p: &Prop) -> Result<Vec<u8>, String> {
+        self.joined(&p.segs)
+    }
+
+    fn joined(&self, segs: &[Seg]) -> Result<Vec<u8>, String> {
+        let total = Self::value_len(segs)?;
         let mut out = Vec::new();
         out.try_reserve_exact(total).map_err(|_| "cannot allocate Bento value")?;
-        for s in &p.segs {
+        for s in segs {
             out.extend_from_slice(self.segment(s)?);
         }
         #[cfg(test)]
         crate::growth_tests::count(out.len());
         Ok(out)
+    }
+
+    /// The parts of the value that [`Container::get`] gives, or `None` when it gives none. The bytes
+    /// are not copied. Values with equal parts have the same bytes.
+    pub(crate) fn readable(&self, obj: u32, name: &str) -> Option<&[Seg]> {
+        let segs = &self.first(obj, name)?.segs;
+        Self::value_len(segs).ok()?;
+        segs.iter().all(|s| self.segment(s).is_ok()).then_some(segs)
+    }
+
+    /// The bytes of the value with the parts `segs`, in place when it is in one part.
+    pub(crate) fn bytes<'s>(&'s self, segs: &'s [Seg]) -> Result<Cow<'s, [u8]>, String> {
+        let [one] = segs else { return self.joined(segs).map(Cow::Owned) };
+        Self::value_len(segs)?;
+        let bytes = self.segment(one)?;
+        #[cfg(test)]
+        crate::growth_tests::count(bytes.len());
+        Ok(Cow::Borrowed(bytes))
     }
 
     /// The id registered for `name`, if any.
@@ -711,6 +763,32 @@ mod tests {
         assert_eq!(c.get(id, "test:Value"), None);
         // the empty segment is not kept
         assert_eq!(c.first(id, "test:Value").unwrap().segs.len(), 3);
+    }
+
+    /// Ranges that follow each other are one part, except a range that lies outside the file.
+    #[test]
+    fn ranges_that_follow_each_other_are_one_part() {
+        let mut w = Writer::new();
+        w.data = b"abcdef".to_vec();
+        let property = w.property("test:Value");
+        let ids = [
+            vec![Seg::At(0, 2), Seg::At(2, 1), Seg::At(3, 3)],
+            vec![Seg::At(0, 6)],
+            vec![Seg::At(0, 3), Seg::At(4, 2)],
+            vec![Seg::At(0, 3), Seg::At(3, 1 << 30)],
+        ]
+        .map(|segs| {
+            let id = w.new_object();
+            w.entries.push((id, property, TYPE_7BIT_ASCII, segs));
+            id
+        });
+        let file = w.finish();
+        let c = Container::open(&file).unwrap();
+        let [split, whole, gap, outside] = ids.map(|id| c.first(id, "test:Value").unwrap().segs.as_slice());
+        assert_eq!((split, whole), (&[Seg::At(0, 6)][..], &[Seg::At(0, 6)][..]));
+        assert_eq!((gap.len(), outside.len()), (2, 2));
+        assert_eq!(ids.map(|id| c.get(id, "test:Value")), [Some(b"abcdef".to_vec()), Some(b"abcdef".to_vec()), Some(b"abcef".to_vec()), None]);
+        assert_eq!(c.prefix(ids[3], "test:Value", 3).as_deref(), Some(&b"abc"[..]));
     }
 
     #[test]

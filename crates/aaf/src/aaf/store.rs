@@ -80,7 +80,10 @@ impl Obj {
         self
     }
     pub fn get(&self, pid: u16) -> Option<&Value> {
-        self.props.iter().find(|(p, _)| *p == pid).map(|(_, v)| v)
+        let mut props = self.props.iter();
+        #[cfg(test)]
+        let mut props = props.by_ref().inspect(|_| crate::growth_tests::pass_property());
+        props.find(|(p, _)| *p == pid).map(|(_, v)| v)
     }
     pub fn data(&self, pid: u16) -> Option<&[u8]> {
         match self.get(pid)? {
