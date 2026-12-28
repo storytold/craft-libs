@@ -370,25 +370,26 @@ impl OnDemandFonts {
 }
 
 impl OnDemandFonts {
-    /// Whether a loader over these candidates that has read nothing yet, as after an install, finds a face for each of
-    /// `letters`. It goes through them as [`Self::scan`] does, one after the other, but registers nothing.
+    /// A loader over the same candidates that has read nothing yet, as after an install.
+    fn unread(&self) -> Self {
+        OnDemandFonts { waiting: self.waiting, ..OnDemandFonts::new(Arc::clone(&self.candidates), self.han) }
+    }
+
+    /// Whether this loader finds a face for each of `letters`. It goes through them as [`Self::scan`] does, one after the
+    /// other, but egui gets none of the faces: only an [`Self::unread`] copy is asked.
     fn finds(&mut self, ctx: &Context, letters: &[char]) -> bool {
-        let mut trial = OnDemandFonts::new(self.candidates.clone(), self.han);
-        trial.waiting = self.waiting;
         let mut found: Vec<FontData> = Vec::new();
-        let all = letters.iter().all(|c| {
+        letters.iter().all(|c| {
             if found.iter().any(|face| has_char(face, *c)) {
                 return true;
             }
-            let Some((path, mut data)) = face_script(*c).and_then(|script| trial.next_face(ctx, *c, script)) else { return false };
+            let Some((path, mut data)) = face_script(*c).and_then(|script| self.next_face(ctx, *c, script)) else { return false };
             set_weight(&mut data, REGISTER_WEIGHT);
             let (name, base_name, index) = (String::new(), String::new(), data.index);
-            trial.registered.push(RegisteredFace { name, base_name, path, index, copies: Vec::new(), baseline: None, rows: Vec::new() });
+            self.registered.push(RegisteredFace { name, base_name, path, index, copies: Vec::new(), baseline: None, rows: Vec::new() });
             found.push(data);
             true
-        });
-        self.waiting = trial.waiting;
-        all
+        })
     }
 
     /// What a pass leaves to do: registers one face for the first drawn character without a glyph.
@@ -444,11 +445,17 @@ fn with_loader(ctx: &Context, run: impl FnOnce(&mut OnDemandFonts)) {
 }
 
 /// Whether the loader installed in `ctx` finds a face for each of `letters` once the stack is installed again and text
-/// draws them. `false` without a loader. A background lookup is started as for drawn text: what it may still add
-/// doesn't count until it ends, and then a frame is requested.
+/// draws them. `false` without a loader. A copy looks, so that a pass on another thread still has the loader meanwhile. A
+/// background lookup is started as for drawn text: what it may still add doesn't count until it ends, and then a frame is
+/// requested.
 pub(super) fn finds(ctx: &Context, letters: &[char]) -> bool {
-    let mut found = false;
-    with_loader(ctx, |loader| found = loader.finds(ctx, letters));
+    let Some(mut copy) = memory::with::<Loader, _>(ctx, |loader| loader.0.as_ref().map(OnDemandFonts::unread)) else { return false };
+    let found = copy.finds(ctx, letters);
+    memory::with::<Loader, _>(ctx, |loader| {
+        if let Some(loader) = loader.0.as_mut().filter(|loader| Arc::ptr_eq(&loader.candidates, &copy.candidates)) {
+            loader.waiting = copy.waiting;
+        }
+    });
     found
 }
 
