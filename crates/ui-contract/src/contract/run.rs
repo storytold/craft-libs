@@ -1282,6 +1282,13 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
     // root, or a fill-width one held at its measured width. A root that fills the flow keeps to the room it fills, and
     // a unit its row dropped takes no place.
     let overflow = if !p.dropped && (held || !p.p.fills_width()) { p.p.overflow() } else { 0.0 };
+    // A grid asks its columns for their least where the content of a cell wants past its room, whether or not the cell
+    // fills its column. Skip horizontal scrolling and sizes that `place_root` replaces with zero.
+    let rejected = p.inert && !steps::guard(size, ShapeKind::Body, false);
+    let wants = p.p.overflow();
+    if !p.dropped && !rejected && wants > 0.0 && !p.p.scrolls().1 && matches!(at, ShowAt::Flow) {
+        crate::layout::report_asked_width(&ctx, place, p.measured.x + wants);
+    }
     expand_for_overflow(ui, (host_at.unwrap_or(p.at), place), rect, overflow, rtl);
     // The component sits where the interface puts it; a component whose axis keeps its order flows its content left to right.
     let rtl = rtl && !resolved.ltr_axis;

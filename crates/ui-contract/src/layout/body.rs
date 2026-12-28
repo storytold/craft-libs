@@ -2981,6 +2981,31 @@ pub(crate) fn report_overhang(ctx: &egui::Context, env: &Env, content: Rect) -> 
     })
 }
 
+/// Reports the full width the child just placed under `env` asked for past its room. A grid counts it when checking
+/// whether its columns fit (`GridCursor::asks`). A memoized view in a cell keeps requests from its direct children.
+/// Ignores widths that are not finite or not above zero.
+pub(crate) fn report_asked_width(ctx: &egui::Context, env: &Env, width: f32) {
+    if !width.is_finite() || width <= 0.0 {
+        return;
+    }
+    if let Some(grid) = env.grid {
+        pass_state::with::<Cursors, _>(ctx, |cursors| {
+            if let Some(Cursor::Grid(cursor)) = cursors.0.get_mut(&grid) {
+                cursor.asks(width);
+            }
+        });
+    } else if let Some(view) = env.memo_child_owner
+        && env.flow_body.is_none()
+        && env.view_cell.is_some_and(|cell| cell.view == view)
+    {
+        pass_state::with::<ViewChildren, _>(ctx, |children| {
+            if let Some(count) = children.0.get_mut(&view) {
+                count.facts.asked_width = count.facts.asked_width.max(width);
+            }
+        });
+    }
+}
+
 fn column_id(grid: Id, index: usize) -> Id {
     sub(grid, ("column", index))
 }
