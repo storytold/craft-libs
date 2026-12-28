@@ -358,6 +358,44 @@ fn covers_language_follows_the_installed_stack() {
     assert!(!covers_language(&ctx, "ja", false), "the stack's own faces still have no CJK face");
 }
 
+/// Providers set while another thread is between reading the list and giving it to egui are the ones egui asks from then
+/// on: the older list does not come back over them.
+#[trial]
+fn providers_set_during_a_reload_stay() {
+    use std::sync::{Mutex, PoisonError};
+
+    let asked: Arc<Mutex<Vec<&'static str>>> = Arc::default();
+    let install = {
+        let asked = Arc::clone(&asked);
+        move |ctx: &egui::Context, name: &'static str| {
+            let asked = Arc::clone(&asked);
+            let system = move |request: &FallbackRequest<'_>| -> Option<FontInsert> {
+                asked.lock().unwrap_or_else(PoisonError::into_inner).push(name);
+                request.cluster.contains('中').then(|| FontInsert::new("system:CJK", FontData::from_static(CJK), Vec::new()))
+            };
+            UiFonts::new(&I18nScripts)
+                .app_face("ui", egui_face("Ubuntu-Light"), &[FontRef::proportional()])
+                .system_provider(Arc::new(system))
+                .install(ctx);
+        }
+    };
+    let mut frames = Frames::new();
+    install(&frames.ctx, "old");
+    frames.frame(vec![], |ui| {
+        ui.label("H");
+    });
+    let (ctx, newer) = (frames.ctx.clone(), install.clone());
+    craft_ui::testing::before_providers_given(move || newer(&ctx, "new"));
+    install(&frames.ctx, "old");
+    asked.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    frames.frame(vec![], |ui| {
+        ui.label("中");
+    });
+    let mut asked = std::mem::take(&mut *asked.lock().unwrap_or_else(PoisonError::into_inner));
+    asked.dedup();
+    assert_eq!(asked, ["new"], "egui asks the provider set last");
+}
+
 /// A CJK face the system fonts provide fits the rows of the app's face, as the stack's own CJK faces do: Han text lays
 /// out in a row as tall as Latin text, with its ink at the height of the Latin capitals, so a label centered in a
 /// button sits at the same height in every language. The face fits the monospace family's rows in that family. A

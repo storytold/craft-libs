@@ -9919,6 +9919,50 @@ fn a_limit_that_comes_after_a_user_move_gives_a_refused_size_no_more_time() {
     }
 }
 
+/// A corner or size that a focused window has not come to two seconds after its first report since the app sent it was
+/// refused, also when the user moved nothing, and also a corner sent before a size the window came to. After that the user
+/// can take the window there, and it comes in front of a window raised over it. A place sent again has its time again, and
+/// a window that reports nothing for longer than that can still come to the place in its first report.
+#[trial]
+fn a_place_refused_without_a_user_move_is_forgotten() {
+    let corner = ViewportCommand::OuterPosition(Pos2::new(40.0, 40.0));
+    let inner = ViewportCommand::InnerSize(Vec2::splat(200.0));
+    let sent = |commands: &[ViewportCommand]| {
+        let over = RaisedOver::new(ViewportBuilder::default());
+        over.main_pass(None);
+        over.own_pass(1.0, 0.0, 300.0);
+        over.raise();
+        for command in commands {
+            over.main_pass(Some(command.clone()));
+        }
+        over
+    };
+    // What the app sends, the size the window reports after that, and the place it reports last.
+    for (commands, size, last) in
+        [(vec![corner.clone()], 300.0, (40.0, 300.0)), (vec![inner.clone()], 300.0, (0.0, 200.0)), (vec![corner, inner], 200.0, (40.0, 200.0))]
+    {
+        for (time, again, stays) in [(3.0, false, true), (3.2, false, false), (3.2, true, true)] {
+            let over = sent(&commands);
+            over.own_pass(1.1, 0.0, size);
+            assert_eq!(over.front(), Some(over.raised), "{size} wide after {commands:?}");
+            if again {
+                over.main_pass(commands.first().cloned());
+            }
+            over.own_pass(time, last.0, last.1);
+            let expected = if stays { over.raised } else { over.focused };
+            assert_eq!(over.front(), Some(expected), "at {last:?} at {time} seconds after {commands:?}, sent again: {again}");
+        }
+        let over = sent(&commands);
+        over.own_pass(9.0, last.0, last.1);
+        assert_eq!(over.front(), Some(over.raised), "at {last:?} in the first report after {commands:?}");
+    }
+    // A report that does not tell the corner of the window's frame starts no time for a sent corner.
+    let over = sent(&[ViewportCommand::OuterPosition(Pos2::new(40.0, 40.0))]);
+    over.own_pass_of(1.1, ViewportInfo { outer_rect: None, ..square(0.0, 300.0) });
+    over.own_pass(3.2, 40.0, 300.0);
+    assert_eq!(over.front(), Some(over.raised), "at the corner in the first report that tells one");
+}
+
 /// A focused window that the app moves to a display of another scale stays behind a window raised over it, also where the
 /// lower title bar there leaves its content where it was on the desktop.
 #[trial]
