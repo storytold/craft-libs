@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use craft_design_lint::{
-    COMMITTED_TEXT, CONTROL_CLICK, HELD_FOLDER, NAME_COUNT, NO_ASSERTION, RANDOM_SEED, SAVE_KEY, SLEEP, SYSTEM_UNWRAP, TEMP_PATH_TEXT,
+    COMMITTED_TEXT, CONTROL_CLICK, HELD_FOLDER, NAME_COUNT, NO_ASSERTION, RANDOM_SEED, RANDOM_SOURCE, SAVE_KEY, SLEEP, SYSTEM_UNWRAP, TEMP_PATH_TEXT,
     TEST_LINT_BASELINE, TEST_MARKER, THREAD_JOBS, THREAD_SPAWN, UNFLUSHED, VISIBLE_CENTER, WAITING_PLACES, WHEEL_FOCUS, WINDOW_OS, analyze_tests,
     check_tests,
 };
@@ -421,6 +421,24 @@ fn a_thread_whose_start_can_panic_is_checked() {
     assert_eq!(hits(&fixture("reject", "thread-spawn.rs"), &[]), []);
 }
 
+/// The rule reads code outside tests, except build scripts, examples and test kits.
+#[test]
+fn a_random_value_that_can_repeat_is_checked() {
+    let found = |dir: &str, path: &str| -> Vec<_> {
+        analyze_tests(&fixture(dir, "random-source.rs"), Path::new(path), false, &|_| true).into_iter().map(|f| (f.rule, f.line)).collect()
+    };
+    let lines = [
+        8, 11, 15, 21, 27, 33, 35, 40, 41, 42, 43, 49, 50, 51, 56, 57, 58, 59, 60, 61, 62, 71, 73, 80, 88, 89, 105, 106, 107, 112, 118, 122, 127,
+        138, 146, 147, 151, 153, 158, 159, 160, 169, 178, 184, 189, 198, 203,
+    ];
+    assert_eq!(found("reject", "crates/x/src/lib.rs"), lines.map(|line| (RANDOM_SOURCE, line)));
+    assert_eq!(found("accept", "crates/x/src/lib.rs"), []);
+    for path in ["crates/x/build.rs", "crates/x/examples/load.rs", "crates/x-testkit/src/lib.rs"] {
+        assert_eq!(found("reject", path), [], "{path}");
+    }
+    assert_eq!(hits(&fixture("reject", "random-source.rs"), &[]), []);
+}
+
 /// The rule reads the same code as `thread/spawn`.
 #[test]
 fn a_server_without_places_for_waiting_connections_is_found() {
@@ -437,7 +455,7 @@ fn a_server_without_places_for_waiting_connections_is_found() {
     assert_eq!(hits(&fixture("reject", "waiting-places.rs"), &[]), []);
 }
 
-/// Files that test support declares are left out of this rule alone: the rules for tests still take them as product code.
+/// Files that test support declares are left out of the `thread/spawn` rule: the rules for tests still take them as product code.
 #[test]
 fn a_file_of_test_support_may_start_threads() {
     let src = "pub fn start() {\n    std::thread::spawn(read);\n    std::thread::sleep(WAIT);\n}\n";
@@ -465,6 +483,23 @@ fn a_file_of_test_support_may_start_threads() {
             ("crates/a/src/worker.rs".to_owned(), THREAD_SPAWN, 2),
         ]
     );
+}
+
+#[test]
+fn a_file_of_test_support_may_drop_a_random_error() {
+    let src = "pub fn draw() -> u64 {\n    getrandom::u64().unwrap_or_default()\n}\n";
+    let tree = Tree::new(
+        "random-test-support",
+        &[
+            ("crates/a/src/lib.rs", "#[cfg(test)]\nmod kit;\nmod worker;\n"),
+            ("crates/a/src/kit.rs", "mod helper;\n"),
+            ("crates/a/src/kit/helper.rs", src),
+            ("crates/a/src/worker.rs", src),
+        ],
+    );
+    let report = check_tests(&tree.0).unwrap();
+    let found: Vec<_> = report.findings.iter().map(|f| (f.path.to_string_lossy().replace('\\', "/"), f.rule, f.line)).collect();
+    assert_eq!(found, [("crates/a/src/worker.rs".to_owned(), RANDOM_SOURCE, 2)]);
 }
 
 /// The paths and lines of the `thread/spawn` findings in a tree. Each file holds nothing else to find.
