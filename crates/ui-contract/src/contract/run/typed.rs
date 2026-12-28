@@ -18,7 +18,7 @@ use crate::contract::{
 use crate::primitives::{FaceRecord, face_id};
 use crate::runtime::access::{Politeness, Role, SetPosition};
 use crate::runtime::commands::{self, ResolvedCommand};
-use crate::runtime::env::{AppValues, Env, Message, ThemeScope};
+use crate::runtime::env::{AppValues, Env, ListItemMotion, Message, ThemeScope};
 use crate::runtime::focus;
 use crate::runtime::layout_memory::Inputs;
 use crate::runtime::memory::{MemoryStage, sub};
@@ -1274,11 +1274,11 @@ pub(crate) fn member_show<C: Show>(
     };
     let flags = part_state.flags | steps::value_flags(&item, &cx);
     let on = flags.intersects(Flags::ON);
-    let mix = if env.motion.controls.is_some() && C::ROLE == Role::LIST_ITEM {
+    let mix = if env.motion.controls.is_some() && ListItemMotion::applies_to(C::ROLE) {
         let immediate = !enabled
             || env.motion.mode != craft_behavior::MotionMode::Full
-            || item.feedback_role() != Role::LIST_ITEM
-            || env.get::<crate::runtime::env::ListItemMotion>() == crate::runtime::env::ListItemMotion::Immediate;
+            || !ListItemMotion::applies_to(item.feedback_role())
+            || env.get::<ListItemMotion>() == ListItemMotion::Immediate;
         let targets = [hovered, result.pressed(), on, false];
         // Only animated rows need their lifetime extended across gaps in virtual lists.
         let row_stage;
@@ -1293,7 +1293,7 @@ pub(crate) fn member_show<C: Show>(
         let ([hover, press, checked, _], _) = driver.child_feedback(targets, immediate, false, false);
         crate::style::StateMix::new(hover, press, checked)
     } else {
-        if C::ROLE == Role::LIST_ITEM {
+        if ListItemMotion::applies_to(C::ROLE) {
             crate::runtime::motion::forget_child_feedback(collection, id);
         }
         crate::style::StateMix::new(part_state.t.hover, part_state.t.press, f32::from(u8::from(on)))

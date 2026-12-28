@@ -194,8 +194,10 @@ fn custom_drop_outlines_keep_named_and_badge_previews() {
             Slot { common: Common::new(), seen: &seen, mark: DropMark::region(SLOT) }.id_salt("slot").show_at(ui, SLOT);
         };
         drag_chip_to(&mut frames, SLOT.center(), &mut show);
-        let labels = texts(&frames.frame_shapes(&mut show));
-        assert!(!labels.is_empty());
+        let shapes = frames.frame_shapes(&mut show);
+        assert!(!texts(&shapes).is_empty());
+        assert!(shapes.iter().any(|shape| matches!(shape, Shape::Rect(r) if r.rect == SLOT && r.fill.a() > 0)), "the region keeps its fill");
+        assert!(!slot_outline(&shapes), "the source replaces the outline");
         assert!(matches!(drag::mark(&frames.ctx), Some(DropMark::Region { .. })));
     }
 }

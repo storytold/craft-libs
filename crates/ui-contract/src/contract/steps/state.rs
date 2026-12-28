@@ -141,11 +141,14 @@ pub(crate) fn state(p: &mut dyn ErasedPass<'_>, style: &dyn StyleView, open: boo
     let on_look = p.core().on_look;
     let immediate = !core_live
         || matches!(role, Role::MENU_ITEM | Role::MENU_ITEM_CHECK_BOX | Role::MENU_ITEM_RADIO | Role::LIST_BOX_OPTION)
-        || role == Role::LIST_ITEM && p.core().env.get::<ListItemMotion>() == ListItemMotion::Immediate;
+        || ListItemMotion::applies_to(role) && p.core().env.get::<ListItemMotion>() == ListItemMotion::Immediate;
     let (t, focus) = ease(p, [hovered, pressed || open, flags.intersects(Flags::ON) || on_look, focused], immediate, open);
     let mut tween = p.shown_state().ring.take();
     let face = p.core().face_mode;
-    let ring = p.core().driver().ring_mix(&mut tween, focused && visible, immediate || face);
+    // A pointer can change the active thumb or lead row while focus stays on the control.
+    // End keyboard indication before painting the new target. Keyboard blur still fades.
+    let pointer_focus = focused && !visible;
+    let ring = p.core().driver().ring_mix(&mut tween, focused && visible, immediate || face || pointer_focus);
     p.shown_state().ring = tween;
     if focused || (focus == 0.0 && ring == 0.0) {
         let part = p.core().active;

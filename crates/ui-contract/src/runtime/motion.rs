@@ -17,6 +17,7 @@ use std::hash::Hash;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Token {
     Hover,
+    Check,
     Open,
     Move,
     Caret,
@@ -54,7 +55,7 @@ impl MotionSpec {
     fn motion(self, policy: &MotionPolicy) -> Motion {
         let tokens = &policy.tokens;
         match self.token {
-            Token::Hover => tokens.hover,
+            Token::Hover | Token::Check => tokens.hover,
             Token::Open => tokens.open,
             Token::Move => tokens.r#move,
             Token::Caret => tokens.caret,
@@ -71,7 +72,7 @@ pub mod spec {
     /// Hover and press feedback.
     pub const HOVER: MotionSpec = MotionSpec::new(Token::Hover, MotionKind::Fade, Curve::Tween);
     /// A check, a toggle or a selection turning on or off.
-    pub const CHECK: MotionSpec = MotionSpec::new(Token::Hover, MotionKind::Fade, Curve::Tween);
+    pub const CHECK: MotionSpec = MotionSpec::new(Token::Check, MotionKind::Fade, Curve::Tween);
     /// A popup's opacity.
     pub const OPEN_FADE: MotionSpec = MotionSpec::new(Token::Open, MotionKind::Fade, Curve::Tween);
     /// A popup's travel while it opens.
@@ -318,7 +319,8 @@ pub(crate) fn end_layer(ctx: &Context, base: Id) {
 /// Moves `tween` toward `target` at `now` by `spec` under `policy`, or sets it there where the mode does not run
 /// `spec`'s kind. Every named tween, keyed or not, and the read of a keyed exit step through here.
 fn advance_tween<T: Interpolate>(policy: &MotionPolicy, tween: &mut Tween<T>, target: T, spec: MotionSpec, now: f64) {
-    if policy.mode.playback(spec.kind) != Playback::Run {
+    let check = policy.controls.filter(|_| spec == spec::CHECK);
+    if policy.mode.playback(spec.kind) != Playback::Run || (check.is_some() && policy.mode != craft_behavior::MotionMode::Full) {
         *tween = Tween::at(target);
         return;
     }
@@ -331,7 +333,16 @@ fn advance_tween<T: Interpolate>(policy: &MotionPolicy, tween: &mut Tween<T>, ta
             Curve::Tween | Curve::Follow => tween.retarget(target, now),
         }
     }
-    tween.step(now, spec.motion(policy), spec.curve);
+    // A check level may be fractional (a lamp). Keep the direction chosen at retargeting
+    // for the whole transition, including the frame that reaches its endpoint.
+    if let Some(profile) = check
+        && let Some(level) = (tween as &dyn std::any::Any).downcast_ref::<Tween<f32>>()
+    {
+        let curve = if level.to < level.from { profile.exit } else { profile.enter };
+        tween.transition(now, curve);
+    } else {
+        tween.step(now, spec.motion(policy), spec.curve);
+    }
 }
 
 /// The slot of the keyed presence `name` of the component `base`.

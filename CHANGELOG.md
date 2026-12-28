@@ -16,10 +16,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `RootEnv::control_motion` takes an optional `ControlMotion`: curves for gaining, losing and expanding a state
   (`Transition`, a duration and the control points of a cubic Bézier) and a hover and press dwell. With it set and
-  motion at full, a control's hover, press, checked and focus looks, the button faces of a group, popup fades and
+  motion at full, control feedback, switch thumbs, lamps, split-button halves, grouped buttons, popup fades and
   disclosures follow those curves. Hover and press wait for their dwell only when starting from zero.
   Reversing a fade starts immediately. Hover, press and focus change at once. Only the paint waits.
-  Menu items and list box options stay immediate, as do list items unless their scope sets `ListItemMotion::Control`.
+  Pointer focus clears the keyboard ring immediately. Menu items and list box options stay immediate.
+  List items, tree items and table rows animate only when their scope sets `ListItemMotion::Control`.
   Reduced or no motion skips the dwell and all profile transitions, including fades.
   Without a profile nothing changes.
 - `ControlMotion::feedback` runs a part the app paints itself on the same clock.

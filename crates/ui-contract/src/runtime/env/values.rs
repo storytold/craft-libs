@@ -242,7 +242,7 @@ impl EnterConfirms {
     }
 }
 
-/// Feedback for list items in a scope with a control motion profile. Menu items and
+/// Feedback for list items, tree items and rows in a scope with a control motion profile. Menu items and
 /// listbox options always respond immediately, even inside an animated collection.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, EnvValue, crate::contract::MemoProps)]
 #[non_exhaustive]
@@ -252,6 +252,13 @@ pub enum ListItemMotion {
     Immediate,
     /// Follow the control profile, including the user's reduced motion preference.
     Control,
+}
+
+impl ListItemMotion {
+    pub(crate) fn applies_to(role: crate::runtime::access::Role) -> bool {
+        use crate::runtime::access::Role;
+        matches!(role, Role::LIST_ITEM | Role::TREE_ITEM | Role::ROW)
+    }
 }
 
 /// The component set: an app sets it on its root (`RootEnv::set`) and a container may set another for its subtree
