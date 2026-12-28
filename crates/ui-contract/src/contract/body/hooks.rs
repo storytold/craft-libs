@@ -2851,7 +2851,7 @@ impl BodyHooks<'_> {
             let radius = CornerRadius { sw: 0, se: 0, ..style.radius };
             ui.painter().set(plan.band_slot, Shape::rect_filled(plan.regions.header, radius, fill));
         }
-        paint_rules(ui, env, &plan.regions);
+        paint_rules(ui, env, &plan.regions, &self.rules, pass.core().clip);
         paint_edge_rule(ui, props, env, plan.rect);
         super::window::paint_corner_marks(ui, props, env, pass.core());
     }

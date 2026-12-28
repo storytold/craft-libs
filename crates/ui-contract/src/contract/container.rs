@@ -466,6 +466,28 @@ pub enum SectionRhythm {
     Spaced,
 }
 
+/// The look of the rules between the parts of a panel: the rule above a header ([`HeaderRegion::rule_above`]) and a
+/// `Divider` outside bars and menus. An app sets it around a panel's body (`with_values`); a layer opened from there (a
+/// menu, a popover, a dialog) starts with `Theme`. The colors come from the theme's panel, text and accent colors. With
+/// the high contrast setting every look is `Theme`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum PanelRules {
+    /// The theme's divider color, `line.divider`.
+    #[default]
+    Theme,
+    /// A line that stands out from the panel without the accent: `text.normal` toned toward the panel, which is gray
+    /// unless the theme tints them.
+    Neutral,
+    /// A line in the accent, toned toward the panel.
+    Accent,
+    /// A line in the accent that is strongest in its middle, with a soft glow above and below it. The glow takes no room
+    /// of its own and stays within the gap the line stands in: a line with no gap beside it, such as the rule above a
+    /// header under `SectionRhythm::Tight`, has no glow. An upright line looks as with `Accent`.
+    AccentGlow,
+}
+
 /// Whether a titled header that draws no rule under it (a quiet title, [`HeaderRegion::heads`]) still heads its body as
 /// a rule would. An app sets it once at its root (`RootEnv::values`); the default is `Ruled`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]

@@ -2,6 +2,7 @@
 //! read from tokens.
 
 use super::tokens::UiTokens;
+use crate::contract::PanelRules;
 use craft_theme::{Rgba, Stateful, contrast_ratio, ensure_contrast, non_text_contrast_min, over, relative_luminance};
 use egui::Color32;
 
@@ -82,6 +83,61 @@ pub(crate) fn rule_look(tokens: &UiTokens, kind: RuleKind) -> RuleLook {
         // A grid over the document stays finer than the chrome around it.
         RuleKind::Grid => RuleLook { color: color(c.overlay.grid), width: RuleWidth::Hairline },
         RuleKind::DropMark => RuleLook { color: color(c.accent.indicator), width: RuleWidth::Points(tokens.stroke.thick) },
+    }
+}
+
+/// How far the glow of [`PanelRules::AccentGlow`] reaches above and below its line, in points.
+pub const RULE_GLOW_REACH: f32 = 3.0;
+
+/// The least contrast of a `PanelRules` line against the panel.
+const PANEL_RULE_CONTRAST: f64 = 1.4;
+
+/// The least contrast of a glow's ink against the panel. The line shows at most 80% of the ink, which then has about
+/// [`PANEL_RULE_CONTRAST`].
+const GLOW_INK_CONTRAST: f64 = 1.6;
+
+/// The line between two parts of a panel, and its glow.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct PanelRuleLook {
+    /// The plain line, used for every line that is not level even when a glow is set.
+    pub line: RuleLook,
+    /// The glow of a level line.
+    pub glow: Option<RuleGlow>,
+}
+
+/// The colors of a glowing line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct RuleGlow {
+    /// The accent, which the line and the glow show at a share that falls toward the line's ends.
+    pub ink: Color32,
+    /// The panel under the line.
+    pub panel: Color32,
+}
+
+/// The look `rules` gives the line between two parts of a panel.
+pub fn panel_rule_look(tokens: &UiTokens, rules: PanelRules) -> PanelRuleLook {
+    let c = &tokens.color;
+    let theme = rule_look(tokens, RuleKind::Divider);
+    if tokens.contrast() == craft_theme::Contrast::High {
+        return PanelRuleLook { line: theme, glow: None };
+    }
+    let panel = c.surface.panel;
+    let dark = relative_luminance(panel) < relative_luminance(c.text.normal);
+    let toned = |ink: Rgba, share: f32| {
+        let mixed = over(ink.with_alpha((share * 255.0).round() as u8), panel);
+        RuleLook { color: color(ensure_contrast(mixed, panel, PANEL_RULE_CONTRAST)), ..theme }
+    };
+    let accent = || toned(c.accent.indicator, if dark { 0.36 } else { 0.55 });
+    match rules {
+        PanelRules::Theme => PanelRuleLook { line: theme, glow: None },
+        PanelRules::Neutral => PanelRuleLook { line: toned(c.text.normal, if dark { 0.16 } else { 0.29 }), glow: None },
+        PanelRules::Accent => PanelRuleLook { line: accent(), glow: None },
+        PanelRules::AccentGlow => {
+            let ink = ensure_contrast(c.accent.indicator, panel, GLOW_INK_CONTRAST);
+            PanelRuleLook { line: accent(), glow: Some(RuleGlow { ink: color(ink), panel: color(panel) }) }
+        }
     }
 }
 
