@@ -36,7 +36,8 @@ fn len(rate: u32) -> usize {
     (SECONDS * f64::from(rate)) as usize
 }
 
-/// Onsets every half second from 0.25 s, so each follows at least 0.4 s of silence.
+/// Onsets every half second from 0.25 s. After the first, a click follows 0.47 s of silence and a
+/// pluck, which sounds for 0.45 s, only 0.05 s.
 fn onset_times(rate: u32) -> Vec<usize> {
     (0..11).map(|k| ((0.25 + 0.5 * f64::from(k)) * f64::from(rate)) as usize).collect()
 }

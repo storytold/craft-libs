@@ -132,9 +132,10 @@ const BANDS: [f64; 26] = [
 /// lowered by an offset that depends on how tonal the band is (Johnston, "Transform coding of
 /// audio signals using perceptual noise criteria", IEEE JSAC 1988: about 14.5 + band dB below a
 /// tone, 5.5 dB below noise, from the band's spectral flatness), with a floor near the 16-bit
-/// noise level. A rough stand-in for a perceptual model: it ranks encoders and finds the bands
-/// at risk, it does not predict audibility exactly. Returns the sum of the linear ratios, their
-/// count, and how many are above 1 (0 dB).
+/// noise level. A rough stand-in for a perceptual model: it finds the bands at risk, it does not
+/// predict audibility exactly. A top end the encoder leaves out counts as noise, so it cannot
+/// compare encoders with different low-passes. Returns the sum of the linear ratios, their count,
+/// and how many are above 1 (0 dB).
 fn nmr(x: &[f32], y: &[f32], rate: u32) -> (f64, usize, usize) {
     let bins = band_bins(rate);
     let window: Vec<f64> = (0..N).map(|i| 0.5 - 0.5 * (TAU * i as f64 / N as f64).cos()).collect();
@@ -231,11 +232,10 @@ fn cutoff_hz(x: &[f32], y: &[f32], rate: u32) -> Cutoff {
     }
     let hz = f64::from(rate) / N as f64;
     let mut bands = Vec::new();
-    let mut f = 1000.0;
-    while f * 2f64.powf(1.0 / 24.0) < f64::from(rate) / 2.0 {
+    let centres = std::iter::successors(Some(1000.0), |f| Some(f * 2f64.powf(1.0 / 12.0)));
+    for f in centres.take_while(|f| f * 2f64.powf(1.0 / 24.0) < f64::from(rate) / 2.0) {
         let (lo, hi) = ((f * 2f64.powf(-1.0 / 24.0) / hz) as usize, ((f * 2f64.powf(1.0 / 24.0) / hz) as usize).min(N / 2));
         bands.push((f, px[lo..hi].iter().sum::<f64>(), py[lo..hi].iter().sum::<f64>()));
-        f *= 2f64.powf(1.0 / 12.0);
     }
     let strongest = bands.iter().map(|b| b.1).fold(0.0, f64::max);
     let mut passed = None;
