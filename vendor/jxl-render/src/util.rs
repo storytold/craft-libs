@@ -13,7 +13,8 @@ use jxl_modular::{ChannelShift, Sample, image::TransformedModularSubimage};
 use jxl_threadpool::JxlThreadPool;
 
 use crate::{
-    ImageWithRegion, IndexedFrame, Region, Result, image::ImageBuffer, vardct::copy_lf_dequant,
+    Error, ImageWithRegion, IndexedFrame, Region, Result, image::ImageBuffer,
+    vardct::copy_lf_dequant,
 };
 
 pub(crate) fn image_region_to_frame(
@@ -117,6 +118,27 @@ pub(crate) fn pad_color_region(
         color_padded_region = color_padded_region.container_aligned(8);
     }
     color_padded_region
+}
+
+// Craft patch (memory errors of partial groups).
+/// The result of decoding a pass group. A group whose data is incomplete keeps what was decoded
+/// before an error, unless the error is that memory ran out, which more data doesn't mend.
+pub(crate) fn pass_group_result(result: jxl_frame::Result<()>, allow_partial: bool) -> Result<()> {
+    match result {
+        Err(e) if allow_partial && !e.is_out_of_memory() => Ok(()),
+        result => result.map_err(From::from),
+    }
+}
+
+// Craft patch (memory errors of partial groups).
+/// Records the error of one of several jobs that decode a frame. A later error replaces it, unless
+/// it is a memory error, which would otherwise depend on the order in which the jobs end.
+pub(crate) fn record_error(result: &std::sync::RwLock<Result<()>>, error: Error) {
+    let mut result = result.write().unwrap();
+    let is_memory_error = |e: &Error| e.memory_error().is_some();
+    if !result.as_ref().is_err_and(is_memory_error) {
+        *result = Err(error);
+    }
 }
 
 pub(crate) fn load_lf_groups<S: Sample>(
@@ -244,7 +266,7 @@ pub(crate) fn load_lf_groups<S: Sample>(
                     *lf_group = Some(g);
                 }
                 Some(Err(e)) => {
-                    *result.write().unwrap() = Err(e.into());
+                    record_error(&result, e.into());
                     return;
                 }
                 None => {
@@ -451,5 +473,53 @@ impl<S: Clone> PaddedGrid<S> {
         {
             out_row.clone_from_slice(in_row);
         }
+    }
+}
+
+// Craft patch (memory errors of partial groups).
+#[cfg(test)]
+mod tests {
+    use super::{pass_group_result, record_error};
+    use crate::{Error, Result};
+
+    #[test]
+    fn a_memory_error_is_reported_whichever_job_ends_last() {
+        let memory = || Error::Frame(jxl_frame::Error::OutOfMemory);
+        let recorded = |errors: [Error; 2]| {
+            let result = std::sync::RwLock::new(Result::Ok(()));
+            for error in errors {
+                record_error(&result, error);
+            }
+            result.into_inner().unwrap()
+        };
+        for errors in [[memory(), Error::NotReady], [Error::NotReady, memory()]] {
+            assert!(matches!(
+                recorded(errors),
+                Err(Error::Frame(jxl_frame::Error::OutOfMemory))
+            ));
+        }
+        let damaged = recorded([Error::NotReady, Error::FailedReference]);
+        assert!(matches!(damaged, Err(Error::FailedReference)));
+    }
+
+    #[test]
+    fn a_partial_pass_group_reports_only_a_memory_error() {
+        let tracker = jxl_grid::AllocTracker::with_limit(0);
+        let refused = || tracker.alloc::<u8>(1).unwrap_err();
+        let exhausted = || jxl_frame::Error::VarDct(jxl_vardct::Error::Buffer(refused()));
+        let damaged = || jxl_frame::Error::Modular(jxl_modular::Error::InvalidMaTree);
+
+        for allow_partial in [false, true] {
+            assert!(matches!(
+                pass_group_result(Err(exhausted()), allow_partial),
+                Err(Error::Frame(jxl_frame::Error::VarDct(_)))
+            ));
+            assert!(matches!(pass_group_result(Ok(()), allow_partial), Ok(())));
+        }
+        assert!(matches!(
+            pass_group_result(Err(damaged()), false),
+            Err(Error::Frame(jxl_frame::Error::Modular(_)))
+        ));
+        assert!(matches!(pass_group_result(Err(damaged()), true), Ok(())));
     }
 }

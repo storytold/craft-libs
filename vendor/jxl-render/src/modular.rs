@@ -45,7 +45,7 @@ pub(crate) fn render_modular<S: Sample>(
                     pool,
                 );
                 if let Err(e) = r {
-                    *result.write().unwrap() = Err(e);
+                    util::record_error(&result, e);
                 }
             });
 
@@ -101,7 +101,7 @@ pub(crate) fn render_modular<S: Sample>(
                     let bitstream = match frame.pass_group_bitstream(pass_idx, group_idx) {
                         Some(Ok(bitstream)) => bitstream,
                         Some(Err(e)) => {
-                            *result.write().unwrap() = Err(e.into());
+                            util::record_error(&result, e.into());
                             return;
                         }
                         None => return,
@@ -122,8 +122,8 @@ pub(crate) fn render_modular<S: Sample>(
                         tracker,
                         pool,
                     );
-                    if !allow_partial && r.is_err() {
-                        *result.write().unwrap() = r.map_err(From::from);
+                    if let Err(e) = util::pass_group_result(r, allow_partial) {
+                        util::record_error(result, e);
                     }
                 },
             );

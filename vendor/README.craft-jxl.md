@@ -29,6 +29,9 @@ buffers below without recording them in it.
 | `jxl-frame/src/data/spline.rs`, `lf_global.rs` | The estimated area of the splines saturates where it overflowed, and a spline without color counts like one of the faintest color, as in libjxl. |
 | `jxl-render/src/features/spline.rs`, `mod.rs` | The points and the samples of a spline are recorded. A curve allows at most `floor(2 × length) + 16` samples. It can exceed that limit when a one-pixel step is lost to rounding. |
 | `jxl-render/src/features/noise.rs` | The list of noise groups and the list of convolution jobs are recorded. |
+| `jxl-render/src/state.rs`, `image.rs`, `error.rs` | Every reader of a frame that ran out of memory gets a memory error. Only the first one did, and later ones got `FailedReference` or `IncompleteFrame`. A frame that fails while it is blended keeps the failure too. It stayed in the state `Rendering`, and the next reader waited for it without end. |
+| `jxl-render/src/util.rs`, `modular.rs`, `vardct/mod.rs`, `jxl-frame/src/lib.rs` | An LF group or a pass group whose data is incomplete returns a memory error. It was ignored like the other errors of incomplete data. When several groups of a frame fail, the error of another group no longer replaces a memory error. |
+| `jxl-color/src/tf/pq.rs` | The tests of the PQ transfer function check their samples. Their lists were empty. |
 
 Code comments label the changes `Craft patch`. Every change here updates this table and `SOURCE.json`
 in the same commit.

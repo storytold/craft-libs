@@ -10,7 +10,8 @@
   "local_patches": [
     "In `src/icc.rs`, `src/icc/decode.rs` and `src/error.rs`, `read_icc_with_tracker` and `decode_icc_with_tracker` record the encoded profile, the decoded profile and the reordered copies in an allocation tracker, offsets, sizes and lengths are checked before they are narrowed, and the profile must have its declared size on every path. `Error` has the new variant `Buffer`. The tests `icc::decode::tests` cover it.",
     "In `src/icc/parse.rs`, the tag list is read from the profile without a copy, and a tag count or a tag range that does not fit in 32 bits is an error. The tests `icc::parse::tests::tag_count_overflow` and `icc::parse::tests::tag_range_overflow` cover it.",
-    "In `src/convert.rs`,`ColorEncodingWithProfile::with_icc_and_tracker` records the copy it makes of a profile. The tests in `jxl-render/src/lib.rs` cover it."
+    "In `src/convert.rs`,`ColorEncodingWithProfile::with_icc_and_tracker` records the copy it makes of a profile. The tests in `jxl-render/src/lib.rs` cover it.",
+    "In `src/tf/pq.rs`, the tests fill the lists of samples they check, which were empty, and compute the expected values in `f64`."
   ],
   "files": [
     { "path": ".cargo_vcs_info.json", "source_sha256": "db943d8c353bd00d67a7430ee882f7295b31d60bd3e25c113af3059f2353ad8f", "source_git_blob": null, "sha256": "db943d8c353bd00d67a7430ee882f7295b31d60bd3e25c113af3059f2353ad8f" },
@@ -45,7 +46,7 @@
     { "path": "src/lib.rs", "source_sha256": "7d0e99b8c2ee4c0bdd12708abee3c5e932c916ea18f2ff9fd87be5b5acd8b023", "source_git_blob": null, "sha256": "7d0e99b8c2ee4c0bdd12708abee3c5e932c916ea18f2ff9fd87be5b5acd8b023" },
     { "path": "src/tf.rs", "source_sha256": "6dc960dba63418a83adb81c4da90a3341dc8e47c2f7adbe18b439a85ebead007", "source_git_blob": null, "sha256": "6dc960dba63418a83adb81c4da90a3341dc8e47c2f7adbe18b439a85ebead007" },
     { "path": "src/tf/bt709.rs", "source_sha256": "13dc5c2e8233bf7d4e6821705d580004b5a73a84ff74c044f76a834e72199274", "source_git_blob": null, "sha256": "13dc5c2e8233bf7d4e6821705d580004b5a73a84ff74c044f76a834e72199274" },
-    { "path": "src/tf/pq.rs", "source_sha256": "63ef11f738301e462570e0c1f550c1a54a5d2ed2b76113c40ac1e24c12f88815", "source_git_blob": null, "sha256": "63ef11f738301e462570e0c1f550c1a54a5d2ed2b76113c40ac1e24c12f88815" },
+    { "path": "src/tf/pq.rs", "source_sha256": "63ef11f738301e462570e0c1f550c1a54a5d2ed2b76113c40ac1e24c12f88815", "source_git_blob": null, "sha256": "c3740917a22c37e67bba3b3bbfe6bae8d51a0de34a69eecd4ae27372854c640e" },
     { "path": "src/tf/rec2408.rs", "source_sha256": "94071419ba2298dcf6b1448012b1e9cd7c5ad80501a7093d54bdb7a769b16e1c", "source_git_blob": null, "sha256": "94071419ba2298dcf6b1448012b1e9cd7c5ad80501a7093d54bdb7a769b16e1c" },
     { "path": "src/tf/srgb.rs", "source_sha256": "4f726d665683dc569ed5667b114e23389792e70271879522bd2d447184f13f87", "source_git_blob": null, "sha256": "4f726d665683dc569ed5667b114e23389792e70271879522bd2d447184f13f87" },
     { "path": "src/xyb.rs", "source_sha256": "d29302603ebe5d2ec757cf5ba9094844104b314bb61868320a2c585e48acd524", "source_git_blob": null, "sha256": "d29302603ebe5d2ec757cf5ba9094844104b314bb61868320a2c585e48acd524" },

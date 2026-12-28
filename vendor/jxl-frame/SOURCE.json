@@ -12,7 +12,8 @@
     "In `src/data/spline.rs`, a control point 2^23 pixels or more from the origin is an error. The test `data::tests::control_points_out_of_range_are_an_error` covers it.",
     "In `src/data/spline.rs` and `src/data/lf_global.rs`, the estimated area of the splines saturates, and a spline without color counts like one of the faintest color. The test `data::tests::spline_area_counts_splines_without_color` covers it.",
     "In `src/lib.rs` and `src/error.rs`, a frame with a single TOC entry does not store an exceeded memory limit as a parse failure, so the next parse returns the memory error again. The test `error::tests::detects_allocation_failures_in_nested_errors` covers the check of the error.",
-    "In `src/lib.rs`, the return type of `Frame::pass_group_bitstream` names its elided lifetime."
+    "In `src/lib.rs`, the return type of `Frame::pass_group_bitstream` names its elided lifetime.",
+    "In `src/lib.rs`, an LF group whose data is incomplete returns a memory error instead of ignoring it. The test `data::tests::partial_lf_group_past_the_limit_is_an_error` covers it."
   ],
   "files": [
     { "path": ".cargo_vcs_info.json", "source_sha256": "f70203ebf92594fd141b126a0e5761a00b9ea11fbdc79ac56cc4aaee4d2301be", "source_git_blob": null, "sha256": "f70203ebf92594fd141b126a0e5761a00b9ea11fbdc79ac56cc4aaee4d2301be" },
@@ -30,11 +31,11 @@
     { "path": "src/data/pass_group.rs", "source_sha256": "4986f9fb5b18cabd19c05322698f136d74121e42ddffa9e818ccd664d9619d9e", "source_git_blob": null, "sha256": "4986f9fb5b18cabd19c05322698f136d74121e42ddffa9e818ccd664d9619d9e" },
     { "path": "src/data/patch.rs", "source_sha256": "eb212cf354f08c829fe59b4d62458ab77bfef03fc43cf4663fdda8037c56dd86", "source_git_blob": null, "sha256": "ea8fce4bdaa7f2fc0dc9189997fbe4c46540c7c034944cd2bbbacc657c91848a" },
     { "path": "src/data/spline.rs", "source_sha256": "3159a936bb0fd847577a4a0d0c30cc51d7eb5366b645c027201dd734d7c3f95d", "source_git_blob": null, "sha256": "f3b506139538b2fd246f7710038b5f177707813d403c44de822f99c0f0b886c8" },
-    { "path": "src/data/tests.rs", "source_sha256": null, "source_git_blob": null, "sha256": "33dd528011ad0e544f69af6d06b9ac81fa4f29a40b3b2ba5445d8391888b3565" },
+    { "path": "src/data/tests.rs", "source_sha256": null, "source_git_blob": null, "sha256": "60f197f3438dac661a3c9811e540cc1aba3e881b83881fbb68454f077b69889f" },
     { "path": "src/data/toc.rs", "source_sha256": "cd658849ec4781fed2dcf3ae1ec453f096f61cd881c97bbabdc14d1750d7ace0", "source_git_blob": null, "sha256": "cd658849ec4781fed2dcf3ae1ec453f096f61cd881c97bbabdc14d1750d7ace0" },
     { "path": "src/error.rs", "source_sha256": "d0063fbbd44b11e2cd2fb1b3a6eaa626a2e5906d45c4177d1ddb94f599c9d237", "source_git_blob": null, "sha256": "5eb6ced4d5bb81877be14586b466fe4887ff34654cfc718d446c2b1993d74d2a" },
     { "path": "src/filter.rs", "source_sha256": "b839270845ff261d530a027c8942982e96a60920f9cc772d42af97a666a010ba", "source_git_blob": null, "sha256": "b839270845ff261d530a027c8942982e96a60920f9cc772d42af97a666a010ba" },
     { "path": "src/header.rs", "source_sha256": "19953f6316ec1496caeff1b7d7bee0e3bc2a5c8471a8819eb357497e7e4a71ca", "source_git_blob": null, "sha256": "19953f6316ec1496caeff1b7d7bee0e3bc2a5c8471a8819eb357497e7e4a71ca" },
-    { "path": "src/lib.rs", "source_sha256": "e4072488048c3fa6eb7bcad26813fab380161949890aee36b13090683cc4022f", "source_git_blob": null, "sha256": "2c8e30fc5c6a32f5e9ca41b6306b773e8b6f80890741df7ed2ce19dd51ef0a7b" }
+    { "path": "src/lib.rs", "source_sha256": "e4072488048c3fa6eb7bcad26813fab380161949890aee36b13090683cc4022f", "source_git_blob": null, "sha256": "ea948ff54985bfc31c2045058d16ead953dd912d108f96cb36eeeb187b472e69" }
   ]
 }

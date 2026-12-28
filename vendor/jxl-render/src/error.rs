@@ -101,6 +101,24 @@ impl Error {
             _ => false,
         }
     }
+
+    // Craft patch (memory errors of a frame with several readers).
+    /// Returns a copy of the memory error that caused this error, at any depth.
+    pub(crate) fn memory_error(&self) -> Option<Self> {
+        let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(self);
+        while let Some(error) = cause {
+            if let Some(memory) = error.downcast_ref::<jxl_grid::OutOfMemory>() {
+                // `OutOfMemory` can't be cloned. A tracker without room refuses the same size again.
+                let refused = jxl_grid::AllocTracker::with_limit(0).alloc::<u8>(memory.bytes());
+                return refused.err().map(Self::Buffer);
+            }
+            if let Some(jxl_frame::Error::OutOfMemory) = error.downcast_ref() {
+                return Some(Self::Frame(jxl_frame::Error::OutOfMemory));
+            }
+            cause = error.source();
+        }
+        None
+    }
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

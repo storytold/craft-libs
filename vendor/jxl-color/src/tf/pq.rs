@@ -451,83 +451,70 @@ pub(crate) fn pq_table(n: usize) -> Vec<u16> {
 
 #[cfg(test)]
 mod tests {
-    const M1: f32 = 1305.0 / 8192.0;
-    const M2: f32 = 2523.0 / 32.0;
-    const C1: f32 = 107.0 / 128.0;
-    const C2: f32 = 2413.0 / 128.0;
-    const C3: f32 = 2392.0 / 128.0;
+    // Craft patch (PQ test samples): the published tests checked empty lists. The expected values are
+    // computed in `f64`, whose rounding the last power does not make larger than the tolerance.
+    const M1: f64 = 1305.0 / 8192.0;
+    const M2: f64 = 2523.0 / 32.0;
+    const C1: f64 = 107.0 / 128.0;
+    const C2: f64 = 2413.0 / 128.0;
+    const C3: f64 = 2392.0 / 128.0;
+
+    /// `count` linear samples, 1e-5 apart.
+    fn linear_samples(count: usize) -> Vec<f32> {
+        (0..count).map(|idx| idx as f32 * 1e-5).collect()
+    }
+
+    fn assert_pq_of_linear_samples(output: &[f32]) {
+        assert_eq!(output.len(), 100000);
+        for (idx, &v) in output.iter().enumerate() {
+            let linear = f64::from(idx as f32 * 1e-5);
+            let y_m1 = linear.powf(M1);
+            let expected = ((y_m1.mul_add(C2, C1)) / (y_m1.mul_add(C3, 1.0))).powf(M2);
+            let diff = (expected - f64::from(v)).abs();
+            assert!(diff < 1e-6, "{linear}: {v}, expected {expected}");
+        }
+    }
+
+    fn assert_ten_times_linear_samples(output: &[f32]) {
+        assert_eq!(output.len(), 10000);
+        for (idx, &v) in output.iter().enumerate() {
+            let expected = idx as f32 * 1e-4;
+            let diff = (expected - v).abs();
+            assert!(diff < 1e-5, "{v}, expected {expected}");
+        }
+    }
 
     #[test]
     fn pq_inverse_eotf_100k_generic() {
-        let mut input = Vec::with_capacity(100000);
-        for (idx, v) in input.iter_mut().enumerate() {
-            *v = idx as f32 * 1e-5;
-        }
-
+        let mut input = linear_samples(100000);
         for v in &mut input {
             *v = super::linear_to_pq_generic(*v, 10000.0);
         }
-
-        for (idx, v) in input.iter().enumerate() {
-            let linear = idx as f32 * 1e-5;
-            let y_m1 = linear.powf(M1);
-            let expected = ((y_m1.mul_add(C2, C1)) / (y_m1.mul_add(C3, 1.0))).powf(M2);
-            let diff = (expected - *v).abs();
-            assert!(diff < 1e-6);
-        }
+        assert_pq_of_linear_samples(&input);
     }
 
     #[test]
     fn pq_inverse_eotf_100k() {
-        let mut input = Vec::with_capacity(100000);
-        for (idx, v) in input.iter_mut().enumerate() {
-            *v = idx as f32 * 1e-5;
-        }
-
+        let mut input = linear_samples(100000);
         super::linear_to_pq(&mut input, 10000.0);
-
-        for (idx, v) in input.iter().enumerate() {
-            let linear = idx as f32 * 1e-5;
-            let y_m1 = linear.powf(M1);
-            let expected = ((y_m1.mul_add(C2, C1)) / (y_m1.mul_add(C3, 1.0))).powf(M2);
-            let diff = (expected - *v).abs();
-            assert!(diff < 1e-6);
-        }
+        assert_pq_of_linear_samples(&input);
     }
 
     #[test]
     fn pq_roundtrip_10k_generic() {
-        let mut input = Vec::with_capacity(10000);
-        for (idx, v) in input.iter_mut().enumerate() {
-            *v = idx as f32 * 1e-5;
-        }
-
+        let mut input = linear_samples(10000);
         for v in &mut input {
             let t = super::linear_to_pq_generic(*v, 10000.0);
             *v = super::pq_to_linear_generic(t, 1000.0);
         }
-
-        for (idx, v) in input.iter().enumerate() {
-            let expected = idx as f32 * 1e-4;
-            let diff = (expected - *v).abs();
-            assert!(diff < 1e-5);
-        }
+        assert_ten_times_linear_samples(&input);
     }
 
     #[test]
     fn pq_roundtrip_10k() {
-        let mut input = Vec::with_capacity(10000);
-        for (idx, v) in input.iter_mut().enumerate() {
-            *v = idx as f32 * 1e-5;
-        }
-
+        let mut input = linear_samples(10000);
         super::linear_to_pq(&mut input, 10000.0);
         super::pq_to_linear(&mut input, 1000.0);
-
-        for (idx, v) in input.iter().enumerate() {
-            let expected = idx as f32 * 1e-4;
-            let diff = (expected - *v).abs();
-            assert!(diff < 1e-5);
-        }
+        assert_ten_times_linear_samples(&input);
     }
 }

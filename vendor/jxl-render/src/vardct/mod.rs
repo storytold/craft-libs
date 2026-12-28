@@ -156,7 +156,7 @@ pub(crate) fn render_vardct<S: Sample>(
                     Ok(())
                 });
                 if let Err(e) = ret {
-                    *result.write().unwrap() = Err(e);
+                    util::record_error(&result, e);
                 }
             });
         }
@@ -267,7 +267,7 @@ pub(crate) fn render_vardct<S: Sample>(
                     let bitstream = match frame.pass_group_bitstream(pass_idx, group_idx) {
                         Some(Ok(bitstream)) => bitstream,
                         Some(Err(e)) => {
-                            *result.write().unwrap() = Err(e.into());
+                            util::record_error(&result, e.into());
                             continue;
                         }
                         None => continue,
@@ -302,8 +302,8 @@ pub(crate) fn render_vardct<S: Sample>(
                                 pool,
                             },
                         );
-                        if !allow_partial && r.is_err() {
-                            *result.write().unwrap() = r.map_err(From::from);
+                        if let Err(e) = util::pass_group_result(r, allow_partial) {
+                            util::record_error(result, e);
                         }
                     });
                 }

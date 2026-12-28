@@ -737,7 +737,15 @@ impl<S: Sample> RenderedImage<S> {
             panic!();
         };
 
-        let skip_composition = composite_preprocess(&self.image.frame, &mut grid, pool)?;
+        // Craft patch (memory errors of a frame with several readers): the state keeps an error for the
+        // next reader. After a failed `composite` it stayed `Rendering`, which that reader waited on.
+        let skip_composition = match composite_preprocess(&self.image.frame, &mut grid, pool) {
+            Ok(skip_composition) => skip_composition,
+            Err(e) => {
+                *grid_lock = FrameRender::after_error(&e);
+                return Err(e);
+            }
+        };
         if skip_composition {
             let image = Arc::new(grid);
             *grid_lock = FrameRender::Blended(Arc::clone(&image));
@@ -747,13 +755,16 @@ impl<S: Sample> RenderedImage<S> {
         *grid_lock = FrameRender::Rendering;
         drop(grid_lock);
 
-        composite(
+        if let Err(e) = composite(
             &self.image.frame,
             &mut grid,
             self.image.refs.clone(),
             oriented_image_region,
             pool,
-        )?;
+        ) {
+            drop(self.image.done_render(FrameRender::after_error(&e)));
+            return Err(e);
+        }
 
         let image = Arc::new(grid);
         drop(

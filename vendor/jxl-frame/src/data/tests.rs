@@ -378,6 +378,47 @@ fn single_entry_lf_group_retries_after_tracker_refusal() {
     assert!(matches!(parse(), Some(Err(Error::HadError))));
 }
 
+// Craft patch (memory errors of partial groups).
+#[test]
+fn partial_lf_group_past_the_limit_is_an_error() {
+    // A 512×512 image, so its frame has a TOC entry for each of its seven groups.
+    let size = [(0, 1), (0, 2), (511, 9), (1, 3)];
+    let image_bytes = pack(&[&[(0x0aff, 16)], &size[..], &[(1, 1), (1, 1)]].concat());
+    let image_header = ImageHeader::parse(&mut Bitstream::new(&image_bytes), ()).unwrap();
+    let image_header = std::sync::Arc::new(image_header);
+    let parse_partial = |use_global_tree, free_bytes| {
+        let mut fields = vec![(0, 2)]; // Use the default LF coefficient precision.
+        fields.extend(zero_modular_fields(use_global_tree));
+        let group = pack(&fields);
+        // The LF group is one byte longer than its data. The other groups are empty.
+        let mut frame_fields = vec![(1, 1), (0, 7)];
+        for entry in 0..7 {
+            let size = if entry == 1 { group.len() + 1 } else { 0 };
+            frame_fields.extend([(0, 2), (size as u64, 10)]);
+        }
+        let mut frame = Frame::parse(
+            &mut Bitstream::new(&pack(&frame_fields)),
+            FrameContext {
+                image_header: image_header.clone(),
+                tracker: Some(&AllocTracker::with_limit(group.len() + 1 + free_bytes)),
+                pool: jxl_threadpool::JxlThreadPool::none(),
+            },
+        )
+        .unwrap();
+        assert_eq!(frame.toc().iter_bitstream_order().count(), 7);
+        assert!(frame.feed_bytes(&group).unwrap().is_empty());
+        frame.try_parse_lf_group::<i32>(None, None, None, 0)
+    };
+    assert!(matches!(
+        parse_partial(false, 0),
+        Some(Err(Error::VarDct(jxl_vardct::Error::Modular(
+            jxl_modular::Error::Buffer(_)
+        ))))
+    ));
+    // The missing global tree is an error that the rest of the data may explain.
+    assert!(parse_partial(true, 1 << 20).is_none());
+}
+
 #[test]
 fn single_entry_hf_global_retries_after_tracker_refusal() {
     let prepare = |use_global_tree| {

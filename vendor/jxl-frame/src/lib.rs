@@ -438,10 +438,12 @@ impl Frame {
                     pool: &self.pool,
                 },
             );
-            if allow_partial && result.is_err() {
-                return None;
+            // Craft patch (memory errors of partial groups).
+            // More data doesn't mend a memory error, so it isn't taken for a group that isn't ready.
+            match result {
+                Err(e) if allow_partial && !e.is_out_of_memory() => None,
+                result => Some(result),
             }
-            Some(result)
         }
     }
 
