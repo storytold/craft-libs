@@ -414,7 +414,7 @@ mod loopback {
                     // an answer whose request line came in time counts without the rest of its head
                     let answer = open.into_iter().find_map(|mut incoming| {
                         incoming.read();
-                        incoming.answer(sign_in, &self.app)
+                        incoming.answer(sign_in, &self.app, cancel)
                     });
                     return answer.unwrap_or_else(|| Err(PublishError::SignIn("the browser didn't come back in time".into())));
                 }
@@ -434,9 +434,6 @@ mod loopback {
                     Err(e) => return Err(e.into()),
                 }
                 for mut incoming in std::mem::take(&mut open) {
-                    if cancel.load(Ordering::Relaxed) {
-                        return Err(PublishError::Cancelled);
-                    }
                     match incoming.read() {
                         Progress::Waiting => open.push(incoming),
                         Progress::Read => {
@@ -445,7 +442,7 @@ mod loopback {
                         }
                         Progress::Ended => {
                             busy = true;
-                            if let Some(result) = incoming.answer(sign_in, &self.app) {
+                            if let Some(result) = incoming.answer(sign_in, &self.app, cancel) {
                                 return result;
                             }
                         }
@@ -453,7 +450,7 @@ mod loopback {
                 }
                 // after the reads, so what the oldest has sent by now counts
                 if open.len() > OPEN_MAX
-                    && let Some(result) = open.remove(0).answer(sign_in, &self.app)
+                    && let Some(result) = open.remove(0).answer(sign_in, &self.app, cancel)
                 {
                     return result;
                 }
@@ -532,9 +529,13 @@ mod loopback {
             Some(String::from_utf8_lossy(self.head.get(..line_end)?).into_owned())
         }
 
-        /// Answer the request with what was read of it and close the connection: `None` when it
-        /// isn't the sign-in answer.
-        fn answer(self, sign_in: &SignIn, app: &str) -> Option<Result<String, PublishError>> {
+        /// Answer the request with what was read of it and close the connection. Return `None`
+        /// when it isn't the sign-in answer. If canceled, return the cancellation error without
+        /// writing a page.
+        fn answer(self, sign_in: &SignIn, app: &str, cancel: &AtomicBool) -> Option<Result<String, PublishError>> {
+            if cancel.load(Ordering::Relaxed) {
+                return Some(Err(PublishError::Cancelled));
+            }
             let line = self.request_line()?;
             let stream = self.stream;
             stream.set_nonblocking(false).ok()?;
