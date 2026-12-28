@@ -1,14 +1,16 @@
 //! OMF 2.0 objects (Bento) → composition model.
 
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
 use craft_timeline::{FrameRate, Tick};
 
 use super::bento::{Container, MAX_VALUE_BYTES, Seg, Text, text};
-use crate::model::{CClip, CItem, CKind, CTrack, CTransition, Composition, Document, Gain, MAX_TIME, Source, apply_gain, length_of, units_to_ticks};
+use crate::model::{
+    CClip, CItem, CKind, CTrack, CTransition, Composition, Document, Gain, MAX_TIME, Source, apply_gain, length_of, ticks_to_units, units_to_ticks,
+};
 use crate::names::{NAME_WARNING, Names};
 use crate::{Error, Report, Result};
 
@@ -43,6 +45,85 @@ struct SearchEntry {
     place: Option<SearchPlace>,
     /// Whether the component is in an effect.
     in_effect: bool,
+    /// Where the component starts in the slot that is searched, in edit units. `None` when that is not known,
+    /// and in a search for the first clip.
+    start: Option<i128>,
+}
+
+/// The time that a source-clip search is for, in edit units from the start of the searched slot.
+#[derive(Default)]
+struct SearchWindow {
+    /// `None` for the first clip, wherever it starts.
+    at: Option<i128>,
+    /// The search has the same outcome for each time from here...
+    from: i128,
+    /// ...up to here. `None` when there is no end.
+    until: Option<i128>,
+}
+
+impl SearchWindow {
+    /// Leaves only the times from `from` up to `until` in the window.
+    fn narrow(&mut self, from: i128, until: Option<i128>) {
+        self.from = self.from.max(from);
+        self.until = [self.until, until].into_iter().flatten().min();
+    }
+}
+
+/// Where the components of a sequence are, for searches for one time. Times are in edit units from the start of
+/// the sequence.
+#[derive(Default)]
+struct SequenceParts {
+    /// The components whose start is known, without the transitions. Each one ends where the next one starts, and
+    /// the last one has no end.
+    known: Vec<SequencePart>,
+    /// The components after one whose length cannot be read.
+    rest: Vec<Option<u32>>,
+}
+
+struct SequencePart {
+    component: Option<u32>,
+    start: i64,
+    /// Where the component is the one that plays: later than `start` when the one before it starts later still.
+    from: i64,
+}
+
+impl SequenceParts {
+    /// Queues the component that `sequence` has at the time of `window`. The time of `rest` is not known, so it is
+    /// queued after the last component. As in [`R::queue_sequence`], only a component at the start gets a place.
+    fn queue(&self, sequence: &SearchEntry, (at, origin): (i128, i128), window: &mut SearchWindow, todo: &mut Vec<SearchEntry>) {
+        let in_effect = sequence.in_effect;
+        let next = self.known.partition_point(|part| origin + i128::from(part.from) <= at);
+        if next == self.known.len() {
+            todo.extend(self.rest.iter().rev().map(|&component| SearchEntry { component, place: None, in_effect, start: None }));
+        }
+        if let Some(part) = next.checked_sub(1).map(|last| &self.known[last]) {
+            let until = self.known.get(next).map(|next| origin + i128::from(next.from));
+            window.narrow(origin + i128::from(part.from), until);
+            let place = sequence.place.as_ref().filter(|_| part.start == 0).cloned();
+            todo.push(SearchEntry { component: part.component, place, in_effect, start: Some(origin + i128::from(part.start)) });
+        }
+    }
+}
+
+/// Most components that [`R::sequences`] keeps: many sequences can name one long list, stored once in the file.
+const MAX_INDEXED_COMPONENTS: usize = 1 << 20;
+
+/// A source clip that a search found.
+#[derive(Clone, Copy)]
+struct FoundClip {
+    clip: u32,
+    /// Where it starts in the searched slot, in edit units. Zero when that is not known.
+    start: i128,
+    /// Whether it is in an effect.
+    in_effect: bool,
+}
+
+/// What the slot of a master mob has at one time.
+#[derive(Clone, Copy)]
+struct MasterPiece {
+    found: std::result::Result<Option<FoundClip>, SearchLimit>,
+    /// Where something else follows, in edit units from the start of the slot.
+    until: Option<i128>,
 }
 
 /// Counts one more reference of a source-clip search.
@@ -75,6 +156,12 @@ struct R<'a, 'b> {
     effect_budget: usize,
     /// Outcome of the source-clip search under each segment: deterministic, so it is made once.
     clip_search: HashMap<u32, std::result::Result<Option<u32>, SearchLimit>>,
+    /// The parts of the segments of master mobs that clips use, by their start.
+    master_pieces: HashMap<u32, BTreeMap<i128, MasterPiece>>,
+    /// The sequences in master mobs that clips use, so their lists are not read for every part.
+    sequences: HashMap<u32, Rc<SequenceParts>>,
+    /// Components kept in all of `sequences`.
+    components_kept: usize,
     /// Visits and queued references left for source-clip searches over the whole document:
     /// distinct roots over one shared graph would otherwise each search it in full.
     search_budget: usize,
@@ -97,8 +184,9 @@ struct R<'a, 'b> {
     named_at: HashMap<usize, (usize, u32)>,
     /// Whether any reference failed to resolve to an existing object.
     unresolved: Cell<bool>,
-    /// The last source-clip search found its clip through an effect.
-    effect_passed: Cell<bool>,
+    /// How long the clip that is resolved can be. [`R::resolve`] makes it shorter when something else follows in
+    /// a master mob.
+    room: Tick,
     /// The nested scopes around the component that is read, the outermost first.
     scopes: Vec<Scope>,
 }
@@ -300,6 +388,9 @@ impl<'a, 'b> R<'a, 'b> {
             budget,
             effect_budget: MAX_EFFECT_ENTRIES,
             clip_search: HashMap::new(),
+            master_pieces: HashMap::new(),
+            sequences: HashMap::new(),
+            components_kept: 0,
             search_budget: MAX_DOCUMENT_SEARCH_WORK,
             slots: SlotIndex::default(),
             slot_budget: MAX_SLOT_READS,
@@ -309,7 +400,7 @@ impl<'a, 'b> R<'a, 'b> {
             names_read: HashMap::new(),
             named_at: HashMap::new(),
             unresolved: Cell::new(false),
-            effect_passed: Cell::new(false),
+            room: Tick::ZERO,
             scopes: Vec::new(),
         }
     }
@@ -615,7 +706,11 @@ impl R<'_, '_> {
                         }
                         break;
                     };
-                    let items = self.segment(c, rate, depth + 1);
+                    let mut items = self.segment(c, rate, depth + 1);
+                    if self.class(c) == *b"SEQU" {
+                        // what follows starts after the declared length, as in `sequence_parts`
+                        items = self.fitted(c, items, units_to_ticks(self.len(c), rate.0, rate.1));
+                    }
                     if let Some(scope) = self.scopes.last_mut() {
                         scope.start += CItem::total(&items);
                     }
@@ -649,7 +744,7 @@ impl R<'_, '_> {
                 }
             },
             b"FILL" => vec![CItem::Filler(len)],
-            b"SCLP" => vec![self.clip(seg, rate)],
+            b"SCLP" => self.clip(seg, rate),
             b"TRAN" => {
                 let cut = units_to_ticks(self.i32(seg, "OMFI:TRAN:CutPoint").unwrap_or(0), rate.0, rate.1);
                 let effect = self
@@ -746,16 +841,41 @@ impl R<'_, '_> {
         }
     }
 
-    fn clip(&mut self, c: u32, rate: (i64, i64)) -> CItem {
+    /// The items of the source clip `c`: one, or one for each part of a master mob that it goes through. Each one
+    /// after the first spends from the component budget.
+    fn clip(&mut self, c: u32, rate: (i64, i64)) -> Vec<CItem> {
         let len = units_to_ticks(self.len(c), rate.0, rate.1);
         let start = units_to_ticks(self.i32(c, "OMFI:SCLP:StartTime").unwrap_or(0), rate.0, rate.1);
-        let (Some(id), Some(track)) = (self.uid(c, "OMFI:SCLP:SourceID"), self.u32(c, "OMFI:SCLP:SourceTrackID")) else { return CItem::Filler(len) };
+        let (Some(id), Some(track)) = (self.uid(c, "OMFI:SCLP:SourceID"), self.u32(c, "OMFI:SCLP:SourceTrackID")) else {
+            return vec![CItem::Filler(len)];
+        };
         if id == [0; 12] {
-            return CItem::Filler(len);
+            return vec![CItem::Filler(len)];
         }
-        let Some((source, start)) = self.resolve(id, track, start, None, 0) else { return CItem::Filler(len) };
-        let name = self.string(c, "FilmCraft:SCLP:ClipName").unwrap_or_default();
-        CItem::Clip(CClip { len, source, start, gain: None, name })
+        let mut items = Vec::new();
+        let mut done = Tick::ZERO;
+        loop {
+            self.room = len - done;
+            let found = self.resolve(id, track, start + done, None, 0);
+            let len_here = self.room;
+            items.push(match found {
+                Some((source, start)) => {
+                    let name = self.string(c, "FilmCraft:SCLP:ClipName").unwrap_or_default();
+                    CItem::Clip(CClip { len: len_here, source, start, gain: None, name })
+                }
+                None => CItem::Filler(len_here),
+            });
+            done += len_here;
+            if done >= len {
+                return items;
+            }
+            if self.budget == 0 {
+                self.report.warn(BUDGET_WARNING);
+                items.push(CItem::Filler(len - done));
+                return items;
+            }
+            self.budget -= 1;
+        }
     }
 
     /// The slots of a mob that a clip refers to. Every one spends from the slot budget; `None`, with a
@@ -827,41 +947,71 @@ impl R<'_, '_> {
         if let Some(found) = self.clip_search.get(&seg) {
             return *found;
         }
-        let mut spent = 0;
-        let found = if self.search_budget == 0 {
-            Err(SearchLimit)
-        } else {
-            let visits = MAX_CLIP_SEARCH_VISITS.min(self.search_budget);
-            let pending = MAX_CLIP_SEARCH_PENDING.min(self.search_budget);
-            self.first_clip_within(seg, visits, pending, &mut spent)
-        };
-        self.search_budget = self.search_budget.saturating_sub(spent);
+        let found = self.search(seg, &mut SearchWindow::default()).map(|found| found.map(|found| found.clip));
         self.clip_search.insert(seg, found);
         found
     }
 
+    /// What `seg`, the segment of a master mob, has at `at` edit units from its start. The outcome of a search
+    /// is kept for all the times that it holds for.
+    fn master_piece(&mut self, seg: u32, at: i128) -> MasterPiece {
+        let known = self.master_pieces.get(&seg).and_then(|pieces| pieces.range(..=at).next_back());
+        if let Some((_, piece)) = known
+            && piece.until.is_none_or(|until| at < until)
+        {
+            return *piece;
+        }
+        let mut window = SearchWindow { at: Some(at), ..SearchWindow::default() };
+        let found = self.search(seg, &mut window);
+        let piece = MasterPiece { found, until: window.until };
+        // a search that stopped before it got to a component does not take the place of an earlier one
+        self.master_pieces.entry(seg).or_default().entry(window.from).or_insert(piece);
+        piece
+    }
+
+    /// A source-clip search that spends from the budget of the document.
+    fn search(&mut self, seg: u32, window: &mut SearchWindow) -> std::result::Result<Option<FoundClip>, SearchLimit> {
+        if self.search_budget == 0 {
+            return Err(SearchLimit);
+        }
+        let visits = MAX_CLIP_SEARCH_VISITS.min(self.search_budget);
+        let pending = MAX_CLIP_SEARCH_PENDING.min(self.search_budget);
+        let mut spent = 0;
+        let found = self.search_within(seg, window, visits, pending, &mut spent);
+        self.search_budget = self.search_budget.saturating_sub(spent);
+        found
+    }
+
     /// `spent` receives the visits plus queued references the search used.
-    fn first_clip_within(&self, seg: u32, max_visits: usize, max_pending: usize, spent: &mut usize) -> std::result::Result<Option<u32>, SearchLimit> {
+    fn search_within(
+        &mut self,
+        seg: u32,
+        window: &mut SearchWindow,
+        max_visits: usize,
+        max_pending: usize,
+        spent: &mut usize,
+    ) -> std::result::Result<Option<FoundClip>, SearchLimit> {
         let mut visited = HashSet::new();
         let mut queued = 1usize;
-        let found = self.search_from(seg, &mut visited, &mut queued, max_visits, max_pending);
+        let found = self.search_from(seg, window, &mut visited, &mut queued, max_visits, max_pending);
         *spent = visited.len().saturating_add(queued);
         found
     }
 
     fn search_from(
-        &self,
+        &mut self,
         root: u32,
+        window: &mut SearchWindow,
         visited: &mut HashSet<(u32, Option<usize>, usize)>,
         queued: &mut usize,
         max_visits: usize,
         max_pending: usize,
-    ) -> std::result::Result<Option<u32>, SearchLimit> {
+    ) -> std::result::Result<Option<FoundClip>, SearchLimit> {
         if *queued > max_pending {
             return Err(SearchLimit);
         }
-        let mut todo = vec![SearchEntry { component: Some(root), place: None, in_effect: false }];
-        while let Some(SearchEntry { component, place, in_effect }) = todo.pop() {
+        let mut todo = vec![SearchEntry { component: Some(root), place: None, in_effect: false, start: window.at.map(|_| 0) }];
+        while let Some(SearchEntry { component, place, in_effect, start }) = todo.pop() {
             let Some(seg) = component else { return Ok(None) };
             if !visited.insert((seg, place.as_ref().map(|(scope, _)| scope.visit), place.as_ref().map_or(0, |&(_, at)| at))) {
                 continue;
@@ -871,14 +1021,19 @@ impl R<'_, '_> {
             }
             let (next, place, in_effect) = match &self.class(seg) {
                 b"SCLP" => {
-                    self.effect_passed.set(in_effect);
-                    return Ok(Some(seg));
+                    let plays = self.clip_plays(seg, start, window);
+                    return Ok(plays.then_some(FoundClip { clip: seg, start: start.unwrap_or(0), in_effect }));
                 }
                 b"SEQU" => {
-                    let comps = self.search_entries(seg, "OMFI:SEQU:Components", queued, max_pending)?;
-                    let first = todo.len();
-                    self.queue_sequence(comps, &SearchEntry { component, place, in_effect }, &mut todo);
-                    todo[first..].reverse();
+                    let sequence = SearchEntry { component, place, in_effect, start };
+                    if let Some(times) = window.at.zip(start) {
+                        self.sequence_parts(seg, queued, max_pending)?.queue(&sequence, times, window, &mut todo);
+                    } else {
+                        let comps = self.search_entries(seg, "OMFI:SEQU:Components", queued, max_pending)?;
+                        let first = todo.len();
+                        self.queue_sequence(comps, &sequence, &mut todo);
+                        todo[first..].reverse();
+                    }
                     continue;
                 }
                 b"NEST" => {
@@ -889,7 +1044,7 @@ impl R<'_, '_> {
                     let Some(value) = slots.last().copied().flatten() else { continue };
                     let at = slots.len() - 1;
                     let scope = SearchScope { visit: visited.len(), object: seg, slots, outer: place };
-                    todo.push(SearchEntry { component: Some(value), place: Some((Rc::new(scope), at)), in_effect });
+                    todo.push(SearchEntry { component: Some(value), place: Some((Rc::new(scope), at)), in_effect, start });
                     continue;
                 }
                 b"EFFE" => {
@@ -903,7 +1058,7 @@ impl R<'_, '_> {
                 _ => continue,
             };
             spend(queued, max_pending)?;
-            todo.push(SearchEntry { component: Some(next), place, in_effect });
+            todo.push(SearchEntry { component: Some(next), place, in_effect, start });
         }
         Ok(None)
     }
@@ -912,19 +1067,72 @@ impl R<'_, '_> {
     /// reference is followed only where the slots start, so a component after the start gets no place. Nor
     /// does one whose start is not known.
     fn queue_sequence(&self, components: Vec<Option<u32>>, sequence: &SearchEntry, todo: &mut Vec<SearchEntry>) {
-        let mut start = Some(0i128);
+        let mut start = Some(0i64);
         for component in components {
             let place = sequence.place.as_ref().filter(|_| start == Some(0)).cloned();
-            todo.push(SearchEntry { component, place, in_effect: sequence.in_effect });
-            if sequence.place.is_none() {
-                continue;
+            todo.push(SearchEntry { component, place, in_effect: sequence.in_effect, start: None });
+            if sequence.place.is_some() {
+                start = start.zip(component.and_then(|c| self.advance(c))).map(|(start, advance)| start + advance);
             }
-            let length = component.and_then(|c| Some((self.i32(c, "OMFI:CPNT:Length")?.max(0), self.class(c) == *b"TRAN")));
-            start = start.zip(length).map(|(start, (length, transition))| {
-                // a transition overlaps the components next to it
-                start + if transition { -i128::from(length) } else { i128::from(length) }
-            });
         }
+    }
+
+    /// How far the component after `component` starts from its own start, in edit units: a transition overlaps the
+    /// components next to it. `None` when the length cannot be read.
+    fn advance(&self, component: u32) -> Option<i64> {
+        let length = self.i32(component, "OMFI:CPNT:Length")?.max(0);
+        Some(if self.class(component) == *b"TRAN" { -length } else { length })
+    }
+
+    /// Where the components of the sequence `seg` are. The first use spends from the search for each of them, and a
+    /// later one only for those that it queues.
+    fn sequence_parts(&mut self, seg: u32, queued: &mut usize, max_pending: usize) -> std::result::Result<Rc<SequenceParts>, SearchLimit> {
+        if let Some(parts) = self.sequences.get(&seg) {
+            let parts = Rc::clone(parts);
+            *queued = queued.saturating_add(parts.rest.len());
+            spend(queued, max_pending)?;
+            return Ok(parts);
+        }
+        let mut parts = SequenceParts::default();
+        // a list has at most 65,535 lengths of 32 bits
+        let mut start = Some(0i64);
+        for component in self.search_entries(seg, "OMFI:SEQU:Components", queued, max_pending)? {
+            let Some(here) = start else {
+                parts.rest.push(component);
+                continue;
+            };
+            if component.is_none_or(|c| self.class(c) != *b"TRAN") {
+                let from = parts.known.last().map_or(here, |last| last.from.max(here));
+                parts.known.push(SequencePart { component, start: here, from });
+            }
+            start = component.and_then(|c| self.advance(c)).map(|advance| here + advance);
+        }
+        let count = parts.known.len() + parts.rest.len();
+        if self.components_kept.saturating_add(count) > MAX_INDEXED_COMPONENTS {
+            self.sequences.clear();
+            self.components_kept = 0;
+        }
+        self.components_kept += count;
+        let parts = Rc::new(parts);
+        self.sequences.insert(seg, Rc::clone(&parts));
+        Ok(parts)
+    }
+
+    /// Whether the source clip `clip`, which starts at `start`, still plays at the time of `window`. When something
+    /// else follows later, there is a gap between the end of the clip and that.
+    fn clip_plays(&self, clip: u32, start: Option<i128>, window: &mut SearchWindow) -> bool {
+        let (Some((at, start)), Some(until), Some(length)) = (window.at.zip(start), window.until, self.advance(clip)) else { return true };
+        let end = start + i128::from(length);
+        if end >= until {
+            return true;
+        }
+        let plays = at < end;
+        if plays {
+            window.narrow(start, Some(end));
+        } else {
+            window.narrow(end, None);
+        }
+        plays
     }
 
     /// Whether the scope `object` is one of the scopes at `place`: it then contains itself. Each scope that is
@@ -975,10 +1183,16 @@ impl R<'_, '_> {
         match &self.class(mob) {
             b"MMOB" => {
                 let key = master.unwrap_or_else(|| id.iter().map(|b| format!("{b:02x}")).collect());
-                // a source mob's search sets it too, and a search that was made before does not
-                self.effect_passed.set(false);
-                let clip = match self.first_clip(seg) {
-                    Ok(Some(clip)) => clip,
+                let time = |units: i128| units_to_ticks(i64::try_from(units).unwrap_or(i64::MAX), rate.0, rate.1);
+                // the unit that `start` is in, not the nearest one
+                let units = i128::from(ticks_to_units(start, rate.0, rate.1).0);
+                let at = if time(units) > start { units - 1 } else { units };
+                let piece = self.master_piece(seg, at.max(0));
+                if let Some(left) = piece.until.map(|until| time(until) - start).filter(|&left| left > Tick::ZERO) {
+                    self.room = self.room.min(left);
+                }
+                let FoundClip { clip, start: clip_start, in_effect } = match piece.found {
+                    Ok(Some(found)) => found,
                     Ok(None) => {
                         self.report.warn("no source clip was found in a master mob (imported as a gap)");
                         return None;
@@ -988,13 +1202,13 @@ impl R<'_, '_> {
                         return None;
                     }
                 };
-                if self.effect_passed.take() {
+                if in_effect {
                     self.report.warn("an effect in a master mob was not imported (its input is used)");
                 }
                 let inner = units_to_ticks(self.i32(clip, "OMFI:SCLP:StartTime").unwrap_or(0), rate.0, rate.1);
                 let next = self.uid(clip, "OMFI:SCLP:SourceID")?;
                 let next_track = self.u32(clip, "OMFI:SCLP:SourceTrackID")?;
-                let r = self.resolve(next, next_track, start + inner, Some(key), depth + 1)?;
+                let r = self.resolve(next, next_track, start - time(clip_start) + inner, Some(key), depth + 1)?;
                 // Read once per source, not for every clip that uses it, and again only when the mob is nearer
                 // to the clip than before. The name of the nearest mob counts, also when another track gets
                 // to the source through other mobs.
@@ -1209,8 +1423,8 @@ mod tests {
         let bytes = w.finish();
         let c = Container::open(&bytes).unwrap();
         let mut report = Report::default();
-        let r = R::new(&c, &mut report, true, 0);
-        r.first_clip_within(root, max_visits, max_pending, &mut 0)
+        let mut r = R::new(&c, &mut report, true, 0);
+        r.search_within(root, &mut SearchWindow::default(), max_visits, max_pending, &mut 0).map(|found| found.map(|found| found.clip))
     }
 
     #[test]

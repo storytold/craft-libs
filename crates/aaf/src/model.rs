@@ -173,20 +173,24 @@ pub enum Gain {
     },
 }
 
-/// Applies a gain to the clip in `items`, which can have gaps after it. The clip keeps its own gain when
-/// the two cannot be combined. A gain on gaps alone has no effect.
+/// Applies a gain to the clips in `items`. One that changes over time needs a single clip, which can have gaps
+/// after it. A clip keeps its own gain when the two cannot be combined. A gain on gaps alone has no effect.
 pub(crate) fn apply_gain(items: &mut [CItem], gain: Gain, report: &mut Report) {
     let gaps = |items: &[CItem]| items.iter().all(|item| matches!(item, CItem::Filler(_)));
-    match items {
-        items if gaps(items) => {}
-        [CItem::Clip(clip), rest @ ..] if gaps(rest) => match &clip.gain {
-            None => clip.gain = Some(gain),
-            Some(inner) => match compose_gain(inner, &gain) {
-                Some(combined) => clip.gain = Some(combined),
-                None => report.warn("nested audio gains could not be combined; the inner gain was kept and the outer gain was bypassed"),
-            },
-        },
-        _ => report.warn("audio gain around several clips was not imported"),
+    let one_clip = matches!(items, [CItem::Clip(_), rest @ ..] if gaps(rest));
+    if matches!(gain, Gain::Varying { .. }) && !one_clip {
+        if !gaps(items) {
+            report.warn("a changing audio gain around several clips was not imported");
+        }
+        return;
+    }
+    for item in items {
+        let CItem::Clip(clip) = item else { continue };
+        let combined = clip.gain.as_ref().map_or_else(|| Some(gain.clone()), |inner| compose_gain(inner, &gain));
+        match combined {
+            Some(combined) => clip.gain = Some(combined),
+            None => report.warn("nested audio gains could not be combined; the inner gain was kept and the outer gain was bypassed"),
+        }
     }
 }
 

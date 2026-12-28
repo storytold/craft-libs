@@ -196,18 +196,13 @@ pub(crate) fn write(doc: &Document, identity: &Identity<'_>, report: &mut Report
 
 /// The file, or an error when it would have more than `max` bytes.
 pub(super) fn write_within(doc: &Document, identity: &Identity<'_>, report: &mut Report, max: usize) -> Result<Vec<u8>> {
-    let check = |len: usize| {
-        if len > max {
-            return Err(Error::Other("an OMF file cannot be larger than 4 GiB; link the audio instead of embedding it".into()));
-        }
-        Ok(())
-    };
+    let too_large = || Error::Other("an OMF file cannot be larger than 4 GiB; link the audio instead of embedding it".into());
     // before the audio is copied into the file
     let audio = doc.sources.iter().filter(|s| s.kind == CKind::Sound).filter_map(|s| s.embedded.as_ref());
-    check(audio.fold(0, |total, pcm| total.saturating_add(pcm.len())))?;
-    let file = container(doc, identity, report)?.finish();
-    check(file.len())?;
-    Ok(file)
+    if audio.fold(0usize, |total, pcm| total.saturating_add(pcm.len())) > max {
+        return Err(too_large());
+    }
+    container(doc, identity, report)?.finish_within(max).ok_or_else(too_large)
 }
 
 /// The objects of the file.

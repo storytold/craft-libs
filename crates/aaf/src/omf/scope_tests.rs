@@ -286,23 +286,124 @@ fn a_master_mob_with_a_scope_leads_to_its_file() {
 /// The start in the file, in units, of a clip of a master mob with the segment that `build` makes. `None` when
 /// the clip was imported as a gap.
 fn through_master(build: impl FnOnce(&mut Omf) -> u32) -> (Option<i64>, Report) {
+    let (items, report) = uses_of_master(&[(0, 100)], build);
+    // a slot of a master mob without a rate counts in samples
+    let start = items.iter().find_map(|item| if let CItem::Clip(c) = item { Some(c.start.0 / units_to_ticks(1, 48_000, 1).0) } else { None });
+    (start, report)
+}
+
+/// The master mob of [`uses_of_master`].
+const MASTER: [u8; 12] = [3; 12];
+
+/// A clip of `len` units from `start` of the master mob.
+fn master_use(omf: &mut Omf, start: i32, len: u32) -> u32 {
+    let clip = omf.component(b"SCLP");
+    omf.w.set(clip, "OMFI:SCLP:SourceID", "omfi:UID", &MASTER);
+    omf.w.set(clip, "OMFI:SCLP:SourceTrackID", "omfi:UInt32", &1u32.to_be_bytes());
+    omf.w.set(clip, "OMFI:SCLP:StartTime", "omfi:Position32", &start.to_be_bytes());
+    omf.w.replace(clip, "OMFI:CPNT:Length", &len.to_be_bytes());
+    clip
+}
+
+/// The items of a sequence of clips of one master mob with the segment that `build` makes. Each clip has its start in
+/// the mob and its length, in units.
+fn uses_of_master(uses: &[(i32, u32)], build: impl FnOnce(&mut Omf) -> u32) -> (Vec<CItem>, Report) {
     let mut omf = Omf::new();
-    let id = [3; 12];
     let segment = build(&mut omf);
-    let master = omf.mob(b"MMOB", &id, &[segment]);
-    let use_of_master = omf.component(b"SCLP");
-    omf.w.set(use_of_master, "OMFI:SCLP:SourceID", "omfi:UID", &id);
-    omf.w.set(use_of_master, "OMFI:SCLP:SourceTrackID", "omfi:UInt32", &1u32.to_be_bytes());
-    let composition = omf.composition(2, &[use_of_master]);
+    let master = omf.mob(b"MMOB", &MASTER, &[segment]);
+    let clips: Vec<u32> = uses.iter().map(|&(start, len)| master_use(&mut omf, start, len)).collect();
+    let sequence = omf.sequence(&clips);
+    let composition = omf.composition(2, &[sequence]);
     let mobs = [file_mob(&mut omf), master, composition];
     let mut report = Report::default();
-    let doc = read(&omf.finish(&mobs), &mut report).unwrap();
-    let start = match &doc.compositions[0].tracks[0].items[..] {
-        // a slot of a master mob without a rate counts in samples
-        [CItem::Clip(c)] => Some(c.start.0 / units_to_ticks(1, 48_000, 1).0),
-        _ => None,
+    let mut doc = read(&omf.finish(&mobs), &mut report).unwrap();
+    (doc.compositions.remove(0).tracks.remove(0).items, report)
+}
+
+/// Samples in one unit of a composition.
+const SAMPLES: u32 = 48_000 / 25;
+
+/// A component of a master mob that is as long as `units` of a composition. A clip starts at `start` units of the file.
+fn master_component(omf: &mut Omf, class: &[u8; 4], start: u32, units: u32) -> u32 {
+    let component = if class == b"SCLP" { clip(omf, start * SAMPLES) } else { omf.component(class) };
+    omf.w.replace(component, "OMFI:CPNT:Length", &(units * SAMPLES).to_be_bytes());
+    component
+}
+
+/// A clip plays what the sequence in its master mob has at that time, and becomes several items when it goes on in the
+/// next component there.
+#[test]
+fn a_clip_takes_its_part_of_a_sequence_in_a_master_mob() {
+    // 0 to 100, 100 to 200 (a gap), 200 to 300, and 290 to 390 after the transition
+    let sequence = |omf: &mut Omf| {
+        let parts = [(b"SCLP", 1000, 100), (b"FILL", 0, 100), (b"SCLP", 3000, 100), (b"TRAN", 0, 10), (b"SCLP", 5000, 100)]
+            .map(|(class, start, units)| master_component(omf, class, start, units));
+        omf.sequence(&parts)
     };
-    (start, report)
+    let nested = |omf: &mut Omf| {
+        let gap = master_component(omf, b"FILL", 0, 100);
+        let first = master_component(omf, b"SCLP", 1000, 100);
+        let rest = [(b"SCLP", 3000, 100), (b"SCLP", 5000, 100)].map(|(class, start, units)| master_component(omf, class, start, units));
+        let inner = omf.sequence(&rest);
+        omf.w.replace(inner, "OMFI:CPNT:Length", &(200 * SAMPLES).to_be_bytes());
+        let scope = nest(omf, &[inner]);
+        omf.w.replace(scope, "OMFI:CPNT:Length", &(200 * SAMPLES).to_be_bytes());
+        omf.sequence(&[first, gap, scope])
+    };
+    for (use_of_master, expected) in [
+        ((0, 100), vec![(Some(1000), 100)]),
+        ((40, 20), vec![(Some(1040), 20)]),
+        ((99, 1), vec![(Some(1099), 1)]),
+        ((100, 50), vec![(None, 50)]),
+        ((200, 50), vec![(Some(3000), 50)]),
+        ((250, 40), vec![(Some(3050), 40)]),
+        ((90, 130), vec![(Some(1090), 10), (None, 100), (Some(3000), 20)]),
+    ] {
+        for (items, report) in [uses_of_master(&[use_of_master], sequence), uses_of_master(&[use_of_master], nested)] {
+            assert_eq!(spans(&items), expected, "{use_of_master:?}: {report}");
+            assert_eq!(report.mentions("no source clip"), expected.iter().any(|(start, _)| start.is_none()), "{use_of_master:?}: {report}");
+        }
+    }
+    // the next component starts where the transition does, and the last one has no end, as in a slot without a sequence
+    for (use_of_master, expected) in [((280, 20), vec![(Some(3080), 10), (Some(5000), 10)]), ((380, 50), vec![(Some(5090), 50)])] {
+        assert_eq!(spans(&uses_of_master(&[use_of_master], sequence).0), expected, "{use_of_master:?}");
+    }
+    // later clips do not take what was found for an earlier one
+    let uses = [(210, 10), (10, 10), (310, 10), (20, 10), (110, 10)];
+    let (items, _) = uses_of_master(&uses, nested);
+    assert_eq!(spans(&items), [(Some(3010), 10), (Some(1010), 10), (Some(5010), 10), (Some(1020), 10), (None, 10)]);
+}
+
+/// Each clip of a master mob with an effect is reported, also when its source clip is known from an earlier one.
+#[test]
+fn an_effect_in_a_master_mob_is_reported_for_each_clip() {
+    let (items, report) = uses_of_master(&[(0, 100), (10, 90)], |omf| {
+        let input = clip(omf, 0);
+        gain(omf, input)
+    });
+    assert_eq!(spans(&items), [(Some(0), 100), (Some(10), 90)]);
+    let counts: Vec<_> = report.warnings().filter(|entry| entry.message.contains("effect in a master mob")).map(|entry| entry.count).collect();
+    assert_eq!(counts, [2]);
+}
+
+/// What follows a sequence in another one starts after the declared length of the first, in a composition as in a master
+/// mob, also when its content is longer or shorter.
+#[test]
+fn a_nested_sequence_is_as_long_as_it_says() {
+    for content in [40u32, 100, 200] {
+        let build = |omf: &mut Omf| {
+            let first = clip(omf, 5);
+            let [gap, transition] = [b"FILL", b"TRAN"].map(|class| omf.component(class));
+            omf.w.replace(gap, "OMFI:CPNT:Length", &content.to_be_bytes());
+            let parts = [omf.sequence(&[gap]), transition, reference(omf, 0, 1)];
+            let sequence = omf.sequence(&parts);
+            nest(omf, &[first, sequence])
+        };
+        assert_eq!(through_master(build).0, Some(5), "{content} units");
+        let (items, report) = track(build);
+        let clips: Vec<_> = spans(&items).into_iter().filter(|(start, _)| start.is_some()).collect();
+        assert_eq!(clips, [(Some(5), 100)], "{content} units: {report}");
+    }
 }
 
 /// A reference in a master mob leads to the clip that it leads to in a composition.
@@ -378,9 +479,69 @@ fn an_effect_beside_the_clip_of_a_master_mob_is_not_reported() {
     }
 }
 
-/// A gain around several clips cannot be kept, and the clips are imported without it.
+/// A gain that changes over time around several clips cannot be kept, and the clips are imported without it.
 #[test]
-fn a_gain_on_a_scope_with_several_clips_gives_a_warning() {
+fn a_changing_gain_on_several_clips_gives_a_warning() {
+    let (mut items, _) = track(|omf| {
+        let clips = [clip(omf, 5), clip(omf, 6)];
+        omf.sequence(&clips)
+    });
+    let before = items.clone();
+    let mut report = Report::default();
+    let changing = Gain::Varying { linear: true, points: vec![(Tick::ZERO, 0.0), (time(100), 1.0)] };
+    crate::model::apply_gain(&mut items, changing, &mut report);
+    assert_eq!(items, before);
+    assert!(report.has_warnings() && report.mentions("audio gain around several clips was not imported"), "{report}");
+}
+
+/// A clip with a gain keeps it in each part of a sequence in its master mob.
+#[test]
+fn a_gain_stays_on_each_part_of_a_clip() {
+    let mut omf = Omf::new();
+    let parts = [1000, 3000].map(|start| master_component(&mut omf, b"SCLP", start, 60));
+    let sequence = omf.sequence(&parts);
+    let master = omf.mob(b"MMOB", &MASTER, &[sequence]);
+    let use_of_master = master_use(&mut omf, 0, 100);
+    let effect = gain(&mut omf, use_of_master);
+    let composition = omf.composition(2, &[effect]);
+    let mobs = [file_mob(&mut omf), master, composition];
+    let mut report = Report::default();
+    let items = read(&omf.finish(&mobs), &mut report).unwrap().compositions.remove(0).tracks.remove(0).items;
+    assert_eq!(spans(&items), [(Some(1000), 60), (Some(3000), 40)], "{report}");
+    assert!(items.iter().all(|item| matches!(item, CItem::Clip(c) if c.gain == Some(Gain::Constant(0.5)))), "{items:?}");
+}
+
+/// A clip that goes through many parts of a master mob gets them all.
+#[test]
+fn a_long_sequence_in_a_master_mob_is_read_once() {
+    const PARTS: u32 = 3_000;
+    let (items, report) = uses_of_master(&[(0, PARTS)], |omf| {
+        let parts: Vec<u32> = (0..PARTS).map(|n| master_component(omf, b"SCLP", n * 2, 1)).collect();
+        omf.sequence(&parts)
+    });
+    assert!(!report.has_warnings(), "{report}");
+    let expected: Vec<_> = (0..PARTS).map(|n| (Some(i64::from(n * 2)), 1)).collect();
+    assert_eq!(spans(&items), expected);
+}
+
+/// A component whose content is shorter than it says has a gap at its end.
+#[test]
+fn a_short_component_in_a_master_mob_ends_with_a_gap() {
+    for in_scope in [false, true] {
+        let (items, _) = uses_of_master(&[(0, 200), (50, 60)], |omf| {
+            let short = master_component(omf, b"SCLP", 1000, 40);
+            let first = if in_scope { nest(omf, &[short]) } else { omf.sequence(&[short]) };
+            omf.w.replace(first, "OMFI:CPNT:Length", &(100 * SAMPLES).to_be_bytes());
+            let last = master_component(omf, b"SCLP", 3000, 100);
+            omf.sequence(&[first, last])
+        });
+        let expected = [(Some(1000), 40), (None, 60), (Some(3000), 100), (None, 50), (Some(3000), 10)];
+        assert_eq!(spans(&items), expected, "in a scope: {in_scope}");
+    }
+}
+
+#[test]
+fn a_gain_on_a_scope_with_several_clips_is_on_each_of_them() {
     let (items, report) = track(|omf| {
         let clips = [clip(omf, 5), clip(omf, 6)];
         let sequence = omf.sequence(&clips);
@@ -394,7 +555,8 @@ fn a_gain_on_a_scope_with_several_clips_gives_a_warning() {
         scope
     });
     assert_eq!(spans(&items), [(Some(5), 100), (Some(6), 100)]);
-    assert!(report.mentions("audio gain around several clips was not imported"), "{report}");
+    assert!(!report.has_warnings(), "{report}");
+    assert!(items.iter().all(|item| matches!(item, CItem::Clip(c) if c.gain == Some(Gain::Constant(0.5)))), "{items:?}");
 }
 
 #[test]

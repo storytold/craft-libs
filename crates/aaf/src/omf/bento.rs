@@ -336,8 +336,25 @@ impl Writer {
         self.entries.push(Entry::new(obj, p, entry.ty, vec![Seg::At(at + u64::from(skip), len - skip)]));
     }
 
-    /// Finishes the container and returns its bytes. The container is limited to `u32::MAX` bytes.
-    pub fn finish(mut self) -> Vec<u8> {
+    /// Finishes the container and returns its bytes.
+    ///
+    /// # Panics
+    ///
+    /// When the container would have more than `u32::MAX` bytes. [`Writer::try_finish`] does not panic.
+    pub fn finish(self) -> Vec<u8> {
+        let file = self.try_finish();
+        assert!(file.is_some(), "a Bento container cannot be larger than 4 GiB");
+        file.unwrap_or_default()
+    }
+
+    /// Finishes the container and returns its bytes, or `None` when it would have more than `u32::MAX`: its fields
+    /// have 32 bits.
+    pub fn try_finish(self) -> Option<Vec<u8>> {
+        self.finish_within(u32::MAX as usize)
+    }
+
+    /// The bytes of the container, or `None` when it would have more than `max`.
+    pub(super) fn finish_within(mut self, max: usize) -> Option<Vec<u8>> {
         let number = |n: u32| Seg::Imm(n.to_be_bytes().to_vec());
         let toc_at = self.data.len();
         for (property, value) in [
@@ -355,6 +372,9 @@ impl Writer {
         // the TOC describes itself: its length does not depend on the lengths in it
         let toc_len = self.toc().len();
         let file_len = toc_at + toc_len + LABEL_SIZE;
+        if file_len > max {
+            return None;
+        }
         for entry in &mut self.entries {
             if let (TOC_OBJECT, TOC_SELF | TOC_CONTAINER, [Seg::At(_, len)]) = (entry.object, entry.property, entry.segments.as_mut_slice()) {
                 *len = field32(if entry.property == TOC_SELF { toc_len } else { file_len });
@@ -367,7 +387,7 @@ impl Writer {
         // flags, buffer length, major and minor version
         out.extend([0, TOC_BUFFER_KIB, 2, 0].into_iter().flat_map(u16::to_be_bytes));
         out.extend([toc_at, toc_len].into_iter().flat_map(|n| field32(n).to_be_bytes()));
-        out
+        Some(out)
     }
 
     /// The TOC of `entries`, which are sorted.
@@ -922,6 +942,20 @@ mod tests {
         }
         let file = w.finish();
         assert!(Container::open(&file).err().is_some_and(|e| e.contains("name budget")));
+    }
+
+    #[test]
+    fn a_container_past_its_size_limit_is_not_written() {
+        let writer = || {
+            let mut w = Writer::new();
+            let id = w.new_object();
+            w.set(id, "test:Value", "test:Bytes", b"a value that is not in the table of contents");
+            w
+        };
+        let file = writer().finish();
+        assert_eq!(writer().try_finish(), Some(file.clone()));
+        assert_eq!(writer().finish_within(file.len()), Some(file.clone()));
+        assert_eq!(writer().finish_within(file.len() - 1), None);
     }
 
     #[test]

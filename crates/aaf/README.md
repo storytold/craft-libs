@@ -59,7 +59,7 @@ data or a locator) and tape mobs. The writer makes big-endian Bento containers o
 takes big-endian and little-endian containers of version 2, and the big-endian version 1 layout that
 earlier versions of this crate wrote, which differs from the Bento specification (see `omf::bento`).
 It follows nested scopes (`NEST`) and scope references (`SREF`) that start where their slot starts.
-It does not read OMF 1.0 files.
+A clip of a master mob with a sequence takes the part of the sequence at its time. It does not read OMF 1.0 files.
 
 Not represented: speed changes, video effects other than transitions, OMF picture and markers.
 

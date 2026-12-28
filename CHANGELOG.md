@@ -16,11 +16,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
   audio programs had no audio at all. This includes the scopes in master mobs. A reference that starts later than the
   slot it names is still a gap.
 - `omf::read` reports a warning, not a note, when it imports a component as a gap because it does not know its class. An
-  effect without an input, a gain around several clips, a gain without a readable level and components that are nested
-  too deeply now give a warning too.
+  effect without an input, a changing gain around several clips, a gain without a readable level and components that are
+  nested too deeply now give a warning too.
 - `omf::read` makes the content of an effect as long as the effect, and multiplies gains inside each other. The inner
   gain was lost before. When both gains change over time, only the inner one is kept, with a warning. An effect in a
   master mob is left out with a warning, and its source clip is used.
+- `omf::read` takes the part of a sequence in a master mob that a clip starts in, and makes several items of a clip that
+  goes through more than one part. It always took the first source clip of the sequence before. A sequence inside another
+  one is as long as it says.
+- `aaf::read` and `omf::read` keep a constant gain around several clips on each of them.
+- `omf::bento::Writer::finish` panics when the container would have more than 4 GiB, and the new `try_finish` returns
+  `None`. `finish` returned damaged bytes before.
 - `aaf::read` and `omf::read` leave no transition at the start or the end of content that they cut, and the clip after a
   transition that `aaf::read` cuts off starts at the right time. A gain on a clip with a gap after it is kept.
 - `omf::bento::Writer::set_with_references` sets a value together with the objects that the value refers to.
