@@ -393,6 +393,81 @@ mod tests {
         assert_eq!(got.iter().find(|r| r.0 == "Header").map(|r| r.1), Some(Some(0)), "{got:?}");
     }
 
+    /// After a table, a paragraph further out than the list before it is the header of the list that
+    /// follows, when that list's text is no further in, and else the earlier item's, moved out.
+    #[test]
+    fn a_list_header_after_a_table_is_in_the_list_that_follows() {
+        #[derive(Clone, Copy)]
+        enum Row {
+            /// A numbered paragraph: its level and indent.
+            Num(u8, f32),
+            /// One of a second list.
+            Other(u8, f32),
+            /// One without a number, of an item or a header: its level and indent.
+            Item(u8, f32),
+            /// An `Item` that ends a section.
+            Last(u8, f32),
+            /// A title with an item's level.
+            Title(u8),
+            Body,
+            Table,
+        }
+        use Row::{Body, Item, Last, Num, Other, Table, Title};
+        // The membership of each `Item` paragraph of `rows`.
+        let members = |rows: &[Row]| -> Vec<Option<u8>> {
+            let mut doc = craft_wordmodel::Document::new();
+            let numbering = std::sync::Arc::make_mut(&mut doc.numbering);
+            let nums = [(); 2].map(|()| numbering.add_list(craft_wordmodel::ListKind::Numbered));
+            doc.body = rows
+                .iter()
+                .map(|row| {
+                    let mut p = craft_wordmodel::Paragraph::with_text("other", Default::default());
+                    match *row {
+                        Table => return std::sync::Arc::new(craft_wordmodel::Block::Table(craft_wordmodel::table::Table::new(1, 1, 200.0))),
+                        Body => {}
+                        Num(level, left) | Other(level, left) => {
+                            p.props.numbering = Some(NumRef { num: nums[usize::from(matches!(row, Other(..)))], level });
+                            p.props.indent_left = Some(left);
+                        }
+                        Item(level, left) | Last(level, left) => {
+                            p = craft_wordmodel::Paragraph::with_text("item", Default::default());
+                            p.props.list_item = Some(level);
+                            p.props.indent_left = Some(left);
+                            p.section = matches!(row, Last(..)).then(Default::default);
+                        }
+                        Title(level) => {
+                            p.props.style = Some("Title".into());
+                            p.props.list_item = Some(level);
+                        }
+                    }
+                    std::sync::Arc::new(craft_wordmodel::Block::Para(p))
+                })
+                .collect();
+            items(&from_doc(&doc).blocks).into_iter().filter(|r| r.0 == "item").map(|r| r.1).collect()
+        };
+        // A header, one of two paragraphs, and one before a deeper item.
+        assert_eq!(members(&[Num(0, 72.0), Table, Item(0, 36.0), Num(0, 36.0)]), [Some(0)]);
+        assert_eq!(members(&[Num(0, 72.0), Table, Item(0, 36.0), Item(0, 36.0), Num(0, 36.0)]), [Some(0), Some(0)]);
+        assert_eq!(members(&[Num(0, 72.0), Table, Item(0, 36.0), Num(1, 72.0), Num(0, 36.0)]), [Some(0)]);
+        assert_eq!(members(&[Num(0, 72.0), Table, Item(0, 36.0), Other(0, 36.0)]), [Some(0)]);
+        // Moved out of its item: no list follows, the one that follows is further in, or it only
+        // comes after body text, a title, another table, the section's end, an item further out or
+        // another list's item.
+        assert_eq!(members(&[Num(0, 72.0), Table, Last(0, 36.0), Num(0, 36.0)]), [None]);
+        assert_eq!(members(&[Num(0, 72.0), Table, Item(0, 36.0), Title(0), Num(0, 36.0)]), [None]);
+        assert_eq!(members(&[Num(0, 72.0), Table, Item(0, 36.0), Other(1, 72.0), Num(0, 36.0)]), [None]);
+        assert_eq!(members(&[Num(0, 72.0), Table, Item(0, 0.0)]), [None]);
+        assert_eq!(members(&[Num(0, 72.0), Table, Item(0, 0.0), Num(0, 72.0)]), [None]);
+        assert_eq!(members(&[Num(0, 72.0), Table, Item(0, 36.0), Body, Num(0, 36.0)]), [None]);
+        assert_eq!(members(&[Num(0, 72.0), Table, Item(0, 36.0), Table, Num(0, 36.0)]), [None]);
+        assert_eq!(members(&[Num(1, 72.0), Table, Item(1, 36.0), Num(0, 36.0), Num(1, 36.0)]), [None]);
+        // Without a table since the last numbered paragraph, it was moved out too.
+        assert_eq!(members(&[Num(0, 72.0), Item(0, 36.0), Num(0, 36.0)]), [None]);
+        assert_eq!(members(&[Num(0, 72.0), Table, Num(0, 72.0), Item(0, 36.0), Num(0, 36.0)]), [None]);
+        // The item's own further paragraph after a table stays in it.
+        assert_eq!(members(&[Num(0, 72.0), Table, Item(0, 72.0), Num(0, 72.0)]), [Some(0)]);
+    }
+
     /// A list item's further paragraph in a table cell a table style formats stays one.
     #[test]
     fn a_further_paragraph_in_a_styled_cell_stays_in_its_item() {

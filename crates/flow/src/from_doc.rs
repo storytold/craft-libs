@@ -6,6 +6,7 @@ use super::{
     Arc, Block, Blocks, CharProps, Document, InlineObject, NumFormat, OBJ, PAGE_BREAK, ParaProps, Paragraph, StyleKind, Table, TextColor, Underline,
     VMerge, VertAlign,
 };
+use craft_wordmodel::resolve::ResolvedPara;
 
 /// One conversion's retained drawing targets, across roots, members and nested stories.
 #[derive(Default)]
@@ -1181,42 +1182,88 @@ fn kept_index(doc: &Document, bl: &Blocks, i: usize) -> Option<(usize, std::sync
     (paras.len() == *n && craft_wordmodel::kept::run_fingerprint(paras.into_iter()) == *run).then(|| (*n, xml.clone()))
 }
 
-/// Where the text of each level's last numbered paragraph starts, points.
-type ItemText = [Option<f32>; 9];
+/// Where the text of the items before a paragraph starts.
+#[derive(Default)]
+struct ItemText {
+    /// By level, that of its last numbered paragraph, points.
+    levels: [Option<f32>; 9],
+    /// A table came after the last numbered paragraph: a list may have started anew since.
+    past_table: bool,
+}
 
-/// The flow paragraphs of `p`, a list item's further paragraph only while it still sits at its
-/// item's text: one moved out of it (Enter, then Decrease Indent to the margin, the ruler, the
-/// Paragraph dialog…) is body text after the list. Asked of the paragraph itself, so whichever
-/// command moved it, the paragraph is where it shows.
-fn flow_paras_at(doc: &Document, p: &Paragraph, opts: FlowOpts, at: &mut ItemText, links: &mut DrawingLinks) -> Vec<Para> {
+/// The level of numbered paragraph `p`, resolved as `rp`, and where its text starts, points.
+fn numbered_text(doc: &Document, p: &Paragraph, rp: &ResolvedPara) -> Option<(u8, f32)> {
+    let n = rp.numbering.filter(|n| n.num != 0)?;
+    // The paragraph's own indent, else its level's, else its style's (as Word places it).
+    let level = doc.numbering.level(n.num, n.level).map(|l| l.indent);
+    // Nonzero character indents override point indents, including an explicit zero.
+    let text = if rp.indent_chars[0] != 0.0 { rp.indent_left } else { p.props.indent_left.or(level).unwrap_or(rp.indent_left) };
+    Some((n.level, text))
+}
+
+/// Whether block `i` of `bl`, a paragraph of level `level` at `left`, heads the list that follows:
+/// the level's next numbered paragraph has its text no further in. Other paragraphs of the list's
+/// header and its deeper items may stand between; body text (a heading [`flow_list`] leaves out of
+/// lists too, and a kind that [`continues_list`](super::continues_list) does), a table, the end of
+/// a section, an item further out, one of another list and a list kept as read, which has its own
+/// header in it, end the search.
+fn heads_next_list(doc: &Document, bl: &Blocks, i: usize, (level, left): (u8, f32), opts: FlowOpts) -> bool {
+    let mut list = None;
+    let ends_section = |k: usize| bl.get(k).and_then(|b| b.as_para()).is_some_and(|p| p.section.is_some());
+    for (k, b) in bl.iter().enumerate().skip(i + 1) {
+        let Block::Para(p) = &**b else { return false };
+        if ends_section(k - 1) || (opts.paras && kept_index(doc, bl, k).is_some()) {
+            return false;
+        }
+        let (kind, info) = para_kind(doc, p);
+        let Some((l, text)) = numbered_text(doc, p, &doc.styles.resolve_para(&p.props)) else {
+            if p.props.list_item.is_some_and(|l| l >= level) && matches!(kind, Kind::Normal | Kind::Quote | Kind::Heading(_)) {
+                continue;
+            }
+            return false;
+        };
+        let id = info.map(|li| list_identity(doc, li.list));
+        if l < level || *list.get_or_insert(id) != id || flow_list(doc, kind, info, p, opts).is_none() {
+            return false;
+        }
+        if l == level {
+            return left >= text - 0.5;
+        }
+    }
+    false
+}
+
+/// The flow paragraphs of `p`, block `i` of `bl`, a list item's further paragraph only while it
+/// still sits at its item's text: one moved out of it (Enter, then Decrease Indent to the margin,
+/// the ruler, the Paragraph dialog…) is body text after the list. Asked of the paragraph itself,
+/// so whichever command moved it, the paragraph is where it shows. After a table, one further out
+/// may also be the header of a new list ([`heads_next_list`]).
+fn flow_paras_at(doc: &Document, (bl, i, p): (&Blocks, usize, &Paragraph), opts: FlowOpts, at: &mut ItemText, links: &mut DrawingLinks) -> Vec<Para> {
     let rp = doc.styles.resolve_para(&p.props);
-    // (Its own indent, or its style's.)
-    let left = rp.indent_left;
     let mut paras = flow_paras_in(doc, p, opts, links);
-    if let Some(n) = rp.numbering.filter(|n| n.num != 0) {
-        // The paragraph's own indent, else its level's, else its style's (as Word places it).
-        let level = doc.numbering.level(n.num, n.level).map(|l| l.indent);
-        // Nonzero character indents override point indents, including an explicit zero.
-        let text = if rp.indent_chars[0] != 0.0 { left } else { p.props.indent_left.or(level).unwrap_or(left) };
-        if let Some(t) = at.get_mut(usize::from(n.level)) {
+    if let Some((level, text)) = numbered_text(doc, p, &rp) {
+        if let Some(t) = at.levels.get_mut(usize::from(level)) {
             *t = Some(text);
         }
+        at.past_table = false;
     } else if let Some(l) = p.props.list_item {
+        // (Its own indent, or its style's.)
+        let left = rp.indent_left;
         // Before any numbered paragraph, an explicit header has no prior baseline to outdent from.
-        let kept = match at.get(usize::from(l)).copied().flatten() {
-            Some(text) => left >= text - 0.5,
-            None => true,
-        };
-        if !kept {
-            for q in &mut paras {
-                q.item = None;
+        let in_item = at.levels.get(usize::from(l)).copied().flatten().is_none_or(|text| left >= text - 0.5);
+        if !in_item {
+            if !(at.past_table && heads_next_list(doc, bl, i, (l, left), opts)) {
+                for q in &mut paras {
+                    q.item = None;
+                }
             }
-            // Moved out of its item, it is body text: the lists before it have ended.
-            *at = [None; 9];
+            // Moved out of its item, it is body text, or it heads a new list: either way the lists
+            // before it have ended.
+            *at = ItemText::default();
         }
     } else {
         // Body text: the lists before it have ended, and where their items' text was with them.
-        *at = [None; 9];
+        *at = ItemText::default();
     }
     paras
 }
@@ -1224,7 +1271,7 @@ fn flow_paras_at(doc: &Document, p: &Paragraph, opts: FlowOpts, at: &mut ItemTex
 fn flow_blocks(doc: &Document, bl: &Blocks, depth: usize, tracked: FlowOpts, links: &mut DrawingLinks) -> Vec<FBlock> {
     let mut out = Vec::new();
     let mut skip = 0usize;
-    let mut at: ItemText = [None; 9];
+    let mut at = ItemText::default();
     for (i, b) in bl.iter().enumerate() {
         if skip > 0 {
             skip -= 1;
@@ -1237,9 +1284,9 @@ fn flow_blocks(doc: &Document, bl: &Blocks, depth: usize, tracked: FlowOpts, lin
             && let Some(ix) = kept_index(doc, bl, i)
         {
             let from = out.len();
-            for b in bl.get(i..i + ix.0).unwrap_or(&[]) {
+            for (k, b) in bl.iter().enumerate().skip(i).take(ix.0) {
                 if let Block::Para(p) = &**b {
-                    out.extend(flow_paras_at(doc, p, tracked, &mut at, links).into_iter().map(FBlock::Para));
+                    out.extend(flow_paras_at(doc, (bl, k, p), tracked, &mut at, links).into_iter().map(FBlock::Para));
                 }
             }
             let n = out.len() - from;
@@ -1250,9 +1297,13 @@ fn flow_blocks(doc: &Document, bl: &Blocks, depth: usize, tracked: FlowOpts, lin
             continue;
         }
         match &**b {
-            Block::Para(p) => out.extend(flow_paras_at(doc, p, tracked, &mut at, links).into_iter().map(FBlock::Para)),
-            Block::Table(t) if depth < MAX_DEPTH => out.push(FBlock::Table(flow_table(doc, t, depth, tracked, links))),
+            Block::Para(p) => out.extend(flow_paras_at(doc, (bl, i, p), tracked, &mut at, links).into_iter().map(FBlock::Para)),
+            Block::Table(t) if depth < MAX_DEPTH => {
+                at.past_table = true;
+                out.push(FBlock::Table(flow_table(doc, t, depth, tracked, links)));
+            }
             Block::Table(t) => {
+                at.past_table = true;
                 for r in &t.rows {
                     for c in &r.cells {
                         out.extend(flow_blocks(doc, &c.blocks, depth, tracked, links));
