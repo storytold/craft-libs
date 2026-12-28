@@ -515,8 +515,9 @@ pub(crate) fn draw_image_xobject<'a, 'b>(
     let mut soft_mask = std::mem::take(&mut context.get_mut().graphics_state.soft_mask);
     let blend_mode = std::mem::take(&mut context.get_mut().graphics_state.blend_mode);
 
-    // If image has smask, the soft mask from the graphics state should be discarde.
-    if has_alpha {
+    // Craft patch (image masks and the soft mask): a colour key keeps the soft mask of the graphics
+    // state; the other masks of an image replace it.
+    if x_object.replaces_soft_mask() {
         soft_mask = None;
     }
 
@@ -949,10 +950,25 @@ impl<'a> ImageXObject<'a> {
             && dict.get::<SmallVec<[u16; 4]>>(MASK).is_some()
     }
 
-    fn has_mask(&self) -> bool {
+    /// Craft patch (image masks and the soft mask): whether `/SMaskInData` selects opacity in the
+    /// image data. Its default, 0, says to ignore that opacity, and the key has a meaning for JPEG
+    /// 2000 data only (ISO 32000-1 Table 89).
+    fn selects_opacity_in_data(&self) -> bool {
+        matches!(self.stream.dict().get::<u8>(SMASK_IN_DATA), Some(1 | 2)) && uses_jpx(&self.stream)
+    }
+
+    /// Craft patch (image masks and the soft mask): whether the image's own mask replaces the soft
+    /// mask of the graphics state. An `/SMask`, opacity in the data and a stencil `/Mask` do. ISO
+    /// 32000-1 §11.6.4.3 says so of a colour key `/Mask` too, but other readers draw such an image
+    /// through both, and so does this one.
+    fn replaces_soft_mask(&self) -> bool {
         let dict = self.stream.dict();
 
-        dict.contains_key(SMASK_IN_DATA) || dict.contains_key(SMASK) || dict.contains_key(MASK)
+        self.selects_opacity_in_data() || dict.get::<Stream<'_>>(SMASK).is_some() || dict.get::<Stream<'_>>(MASK).is_some()
+    }
+
+    fn has_mask(&self) -> bool {
+        self.replaces_soft_mask() || self.stream.dict().get::<Array<'_>>(MASK).is_some()
     }
 }
 

@@ -1,0 +1,134 @@
+#![cfg(all(feature = "raster", feature = "test-support"))]
+#![allow(clippy::unwrap_used)]
+
+//! Which masks of an image replace the soft mask of the graphics state, and which are drawn through
+//! it (ISO 32000-1 §11.6.4.3 and Table 89).
+
+use craft_pdf::{
+    open_slice,
+    raster::{self, Options, RenderCache},
+    testing::Pdf,
+};
+
+const WHITE: [u8; 3] = [255; 3];
+
+/// A 2 × 2 image, red on the top row and blue on the bottom one, with `keys` in its dictionary.
+/// Object 7 is a stencil mask and object 8 a soft mask, both of which hide the bottom row.
+fn two_rows(keys: &str) -> (String, Vec<u8>) {
+    (format!("/Width 2 /Height 2 /BitsPerComponent 8 {keys}"), [[255, 0, 0], [255, 0, 0], [0, 0, 255], [0, 0, 255]].concat())
+}
+
+/// A 1 × 1 JPEG 2000 image of `components` 8-bit components, with `keys` in its dictionary. Its
+/// packets are empty, so every sample is the midpoint, 128. A fourth component is its opacity.
+fn jpeg_2000(components: u8, keys: &str) -> (String, Vec<u8>) {
+    let mut data = vec![0xff, 0x4f, 0xff, 0x51, 0, 38 + 3 * components, 0, 0]; // SOC, SIZ.
+    // The image and tile areas: size, offset, tile size, tile offset.
+    for value in [1_u32, 1, 0, 0, 1, 1, 0, 0] {
+        data.extend(value.to_be_bytes());
+    }
+    data.extend([0, components]);
+    for _ in 0..components {
+        data.extend([7, 1, 1]); // Eight bits, no subsampling.
+    }
+    data.extend([0xff, 0x52, 0, 12, 0, 0, 0, 1, 0, 0, 4, 4, 0, 1]); // COD: no decomposition levels.
+    data.extend([0xff, 0x5c, 0, 4, 0x40, 0x40]); // QCD: no quantization.
+    data.extend([0xff, 0x90, 0, 10, 0, 0, 0, 0, 0, 14 + components, 0, 1, 0xff, 0x93]); // SOT, SOD.
+    data.extend(std::iter::repeat_n(0, usize::from(components))); // An empty packet for each.
+    data.extend([0xff, 0xd9]); // EOC.
+    (format!("/Width 1 /Height 1 /Filter /JPXDecode {keys}"), data)
+}
+
+/// The RGB in the middle of the top left, top right, bottom left and bottom right of a 40 × 40 pt
+/// page over white that runs `before` and draws `image` over all of it: on the page, or inside a
+/// form with the keys `form`. `/Masked gs` sets a soft mask of 50 % on the left half and nothing on
+/// the right, and `/Half gs` a fill opacity of 50 %.
+fn draw(before: &str, (keys, data): &(String, Vec<u8>), form: Option<&str>) -> [[u8; 3]; 4] {
+    let content = format!("{before} q 40 0 0 40 0 0 cm /Im Do Q");
+    let states = "/ExtGState << /Masked << /SMask << /S /Luminosity /G 5 0 R >> >> /Half << /ca 0.5 >> >>";
+    let resources = format!("/Resources << {states} /XObject << /Im 6 0 R /Fm 9 0 R >> >>");
+    let bytes = Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        .obj(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] /Contents 4 0 R {resources} >>"))
+        .stream("", if form.is_some() { "/Fm Do" } else { &content })
+        .stream("/Type /XObject /Subtype /Form /BBox [0 0 40 40] /Group << /S /Transparency /CS /DeviceGray >>", ".5 g 0 0 20 40 re f")
+        .stream(&format!("/Type /XObject /Subtype /Image /ColorSpace /DeviceRGB {keys}"), data)
+        .stream("/Type /XObject /Subtype /Image /Width 2 /Height 2 /ImageMask true /BitsPerComponent 1", [0x00, 0xc0])
+        .stream("/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8", [255, 255, 0, 0])
+        .stream(&format!("/Type /XObject /Subtype /Form /BBox [0 0 40 40] {resources} {}", form.unwrap_or_default()), &content)
+        .build();
+    let pdf = open_slice(&bytes, None).unwrap();
+    let options = Options { background: [255; 4], ..Default::default() };
+    let page = raster::render(&pdf.pages()[0], &RenderCache::new(), &Default::default(), &options).unwrap();
+    [(10, 10), (30, 10), (10, 30), (30, 30)].map(|(x, y)| page.bytes()[(y * 40 + x) * 4..][..3].try_into().unwrap())
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn a_color_keyed_image_is_drawn_through_the_soft_mask() {
+    let keyed = two_rows("/Mask [0 0 0 0 255 255]"); // Leaves out blue.
+    for form in [None, Some("")] {
+        let [faded, ..] = draw("/Masked gs", &two_rows(""), form);
+        let [red, _, keyed_out, _] = draw("", &keyed, form);
+        assert!(faded != red && faded != WHITE && keyed_out == WHITE, "{form:?}");
+        assert_eq!(draw("/Masked gs", &keyed, form), [faded, WHITE, WHITE, WHITE], "{form:?}");
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn a_color_keyed_image_preserves_artwork_under_its_transparent_row() {
+    let keyed = two_rows("/Mask [0 0 0 0 255 255]");
+    let knockout = Some("/Group << /S /Transparency /K true >>");
+    let red = [255, 0, 0];
+    let green = [0, 255, 0];
+    assert_eq!(draw("0 1 0 rg 0 0 40 40 re f", &keyed, knockout), [red, red, green, green]);
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn the_soft_mask_or_stencil_mask_of_an_image_replaces_the_soft_mask() {
+    // An `/SMask` also replaces a color key beside it, which would leave out red.
+    for keys in ["/SMask 8 0 R", "/Mask 7 0 R", "/SMask 8 0 R /Mask [255 255 0 0 0 0]"] {
+        let image = two_rows(keys);
+        let own = draw("", &image, None);
+        assert!(own[0] != WHITE && own[3] == WHITE, "{keys}");
+        assert_eq!(draw("/Masked gs", &image, None), own, "{keys}");
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn only_opacity_selected_in_the_data_replaces_the_soft_mask() {
+    let masked = draw("/Masked gs", &jpeg_2000(3, ""), None);
+    assert!(masked[0] != WHITE && masked[1] == WHITE);
+    assert_eq!(draw("/Masked gs", &jpeg_2000(3, "/SMaskInData 0"), None), masked);
+    // The key has no meaning for data that is not JPEG 2000.
+    assert_eq!(draw("/Masked gs", &two_rows("/SMaskInData 1"), None), draw("/Masked gs", &two_rows(""), None));
+
+    let own = draw("", &jpeg_2000(4, "/SMaskInData 1"), None);
+    let opaque = draw("", &jpeg_2000(4, "/SMaskInData 0"), None);
+    assert!(own[1] != WHITE && own[1] != opaque[1], "the opacity in the data applies");
+    for keys in ["/SMaskInData 1", "/SMaskInData 2"] {
+        let image = jpeg_2000(4, keys);
+        assert_eq!(draw("/Masked gs", &image, None), draw("", &image, None), "{keys}");
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn an_image_without_a_mask_in_effect_knocks_out_what_is_under_it() {
+    let over_black = "0 g 0 0 40 40 re f /Half gs";
+    let knockout = Some("/Group << /S /Transparency /K true >>");
+    let cases = [
+        (jpeg_2000(4, ""), jpeg_2000(4, "/SMaskInData 0")),
+        (two_rows(""), two_rows("/SMaskInData 1")),
+        // A null entry is an absent one.
+        (two_rows(""), two_rows("/SMask null /Mask null")),
+    ];
+    for (plain, image) in cases {
+        let expected = draw(over_black, &plain, knockout);
+        assert_ne!(expected, draw(over_black, &plain, None));
+        assert_eq!(draw(over_black, &image, knockout), expected, "{}", image.0);
+    }
+}
