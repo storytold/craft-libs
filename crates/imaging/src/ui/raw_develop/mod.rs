@@ -250,7 +250,7 @@ impl RawDevelopOpen {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum RawDevelopEvent {
-    /// The settings changed.
+    /// The displayed raw's settings changed. Delivered before a pending filmstrip pick.
     Settings(Box<EditEvent<RawDevelopSettings>>),
     /// A filmstrip pick: the app keeps the current raw's settings and calls `show_item`.
     Show(usize),
@@ -947,11 +947,11 @@ impl RawDevelopWorkspace {
         if !self.history.step(&mut now, step) {
             return Vec::new();
         }
-        craft_ui::runtime::edit::cancel_all(ctx, CancelReason::UndoDuringGesture);
-        if before != now.settings
-            && let Some(presets) = &mut self.presets
-        {
-            presets.clear();
+        if let Some(batch) = &mut self.batch {
+            batch.stepped = true;
+            batch.end_comparison |= before != now.settings;
+        } else {
+            self.finish_step(ctx, before != now.settings);
         }
         self.diagnostic = None;
         self.settings = now.settings;
@@ -959,6 +959,15 @@ impl RawDevelopWorkspace {
         let mut events = vec![RawDevelopEvent::Settings(Box::new(event))];
         events.extend(self.restore_items(now.items));
         events
+    }
+
+    // A refused batch restores history. Keep its gesture and preset comparison
+    // intact too, by applying these effects only after the batch succeeds.
+    fn finish_step(&mut self, ctx: &Context, end_comparison: bool) {
+        craft_ui::runtime::edit::cancel_all(ctx, CancelReason::UndoDuringGesture);
+        if end_comparison && let Some(presets) = &mut self.presets {
+            presets.clear();
+        }
     }
 
     /// The result the button `finish` answers.
@@ -1100,6 +1109,8 @@ fn merge_changes(old: &serde_json::Value, new: &serde_json::Value, target: &mut 
 /// What a running batch of automation fields holds back until it succeeds.
 #[derive(Default)]
 struct Batch {
+    stepped: bool,
+    end_comparison: bool,
     /// A copy to announce.
     copied: bool,
     /// The options a Save Images started in the batch leaves for the next save, written once the batch succeeds.
@@ -1682,6 +1693,11 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
             }
         }
         events.append(&mut self.queued);
+        // Settings has no photo index. A host may switch photos as soon as it
+        // receives Show, including when automation queued the pick before this pass.
+        if let Some(first) = events.iter().position(|e| matches!(e, RawDevelopEvent::Show(_))) {
+            events[first..].sort_by_key(|e| !matches!(e, RawDevelopEvent::Settings(_)));
+        }
         self.save_scope(&ctx);
         self.save_browse(&ctx);
         self.announce_selection(&ctx, &words);
@@ -1958,6 +1974,9 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
             }
         }
         let batch = self.batch.take().unwrap_or_default();
+        if batch.stepped {
+            self.finish_step(ctx, batch.end_comparison);
+        }
         self.save_scope(ctx);
         if let Some(options) = batch.save_options {
             set_saved_value(ctx, &SAVE_OPTIONS_KEY, Some(options));

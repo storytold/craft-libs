@@ -714,7 +714,10 @@ fn user_presets_undo_supersedes_amount_motion_and_release_in_the_same_frame() {
         }
         h.fixture.hold(Modifiers::COMMAND).frame(events).frame(vec![key(false)]).hold(Modifiers::NONE);
         if !release {
-            h.fixture.release_at(end);
+            let after = start + Vec2::new(60., 0.);
+            h.fixture.frame(vec![pointer::moved(after)]);
+            assert_eq!(h.item(0).exposure, 0., "drag motion after undo stays cancelled");
+            h.fixture.release_at(after);
         }
         h.fixture.idle(4);
         assert_eq!(h.item(0).exposure, 0., "undo wins over the queued slider edit");
@@ -722,4 +725,44 @@ fn user_presets_undo_supersedes_amount_motion_and_release_in_the_same_frame() {
         h.set("redo", serde_json::json!(true)).unwrap();
         assert_eq!(h.item(0).exposure, held, "the release left redo intact");
     }
+}
+
+#[trial]
+fn user_presets_refused_batch_keeps_the_comparison() {
+    use craft_ui::dialog::StackDialog as _;
+    let mut h = preset_harness(Default::default(), RawDevelopSettings { exposure: 1., ..Default::default() });
+    nudge(&mut h.fixture, "Amount");
+    let before = h.item(0);
+    let ctx = h.fixture.ctx().clone();
+    let fields = [("undo".to_owned(), serde_json::json!(true)), ("select".to_owned(), serde_json::json!([99]))];
+    assert!(h.with(|hosted| hosted.set_json_fields(&ctx, &fields)).is_err());
+    h.fixture.idle(3);
+    assert_eq!(h.item(0), before);
+    assert!(h.named(Role::SLIDER, "Amount").is_some());
+    h.with(|hosted| hosted.workspace_mut().choose_preset(&Default::default(), None)).unwrap();
+    assert_eq!(h.item(0).exposure, 0.);
+
+    h.with(|hosted| hosted.workspace_mut().choose_preset(&Default::default(), Some(0))).unwrap();
+    h.with(|hosted| hosted.set_json_fields(&ctx, &fields[..1])).unwrap();
+    h.fixture.idle(3);
+    assert_eq!(h.item(0).exposure, 0.);
+    assert!(h.named(Role::SLIDER, "Amount").is_none(), "a successful batch ends the comparison");
+}
+
+#[trial]
+fn user_presets_report_the_edit_before_a_queued_photo_change() {
+    let mut h = preset_harness(Default::default(), RawDevelopSettings { exposure: 1., ..Default::default() });
+    let _ = h.events();
+    let ctx = h.fixture.ctx().clone();
+    h.with(|hosted| {
+        let source = hosted.source().clone();
+        let w = hosted.workspace_mut();
+        w.set_json_field(&ctx, &*source, "show", serde_json::json!(1)).unwrap();
+        w.choose_preset(&Default::default(), None).unwrap();
+    });
+    h.fixture.idle(3);
+    let events = h.events();
+    let edited = events.iter().position(|event| matches!(event, RawDevelopEvent::Settings(_))).unwrap();
+    let switch = events.iter().position(|event| matches!(event, RawDevelopEvent::Show(1))).unwrap();
+    assert!(edited < switch, "the host still needs to be showing the edited photo");
 }
