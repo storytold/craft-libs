@@ -10,6 +10,11 @@ use std::ops::Range;
 /// The signature box every JPEG XL container starts with.
 pub(crate) const SIGNATURE: &[u8] = b"\0\0\0\x0cJXL \r\n\x87\n";
 
+/// Most boxes one read leaves out once it has bytes to return. A decoder stops reading at the end of
+/// the image, and a long run of small boxes after the codestream must not be walked before that. The
+/// smallest box is 8 bytes, so a short read still moves at least 4 KiB through the file.
+const SKIPS_PER_READ: usize = 512;
+
 /// One ISOBMFF box located in the file.
 struct BoxSpan {
     kind: [u8; 4],
@@ -132,11 +137,17 @@ pub fn pixel_boxes(bytes: &[u8]) -> PixelBoxes<'_> {
 }
 
 impl PixelBoxes<'_> {
-    /// Moves to the next box to read. `false` at the end of the file.
-    fn advance(&mut self) -> bool {
+    /// Moves to the next box to read, past at most `skips` other boxes, and takes those off `skips`.
+    /// `false` at the end of the file, or when `skips` is used up.
+    fn advance(&mut self, skips: &mut usize) -> bool {
         let Some(boxes) = &mut self.boxes else { return false };
         let bytes = boxes.bytes;
-        for span in boxes.by_ref() {
+        while *skips > 0 {
+            let Some(span) = boxes.next() else {
+                self.body = bytes.get(boxes.at..).unwrap_or(&[]);
+                self.boxes = None;
+                return !self.body.is_empty();
+            };
             if !span.is_sized() {
                 self.body = bytes.get(span.start..).unwrap_or(&[]);
                 self.boxes = None;
@@ -148,14 +159,15 @@ impl PixelBoxes<'_> {
                 self.body = span.payload(bytes);
                 return true;
             }
+            *skips -= 1;
         }
-        self.body = bytes.get(boxes.at..).unwrap_or(&[]);
-        self.boxes = None;
-        !self.body.is_empty()
+        false
     }
 
-    /// Continues filling `buf`, leaving a 16-byte header for the next read if it will not fit.
+    /// Continues filling `buf`, leaving a 16-byte header for the next read if it will not fit. With
+    /// bytes to return, it passes at most [`SKIPS_PER_READ`] boxes that are left out.
     fn fill(&mut self, buf: &mut [u8], mut filled: usize) -> std::io::Result<usize> {
+        let mut skips = SKIPS_PER_READ;
         while filled < buf.len() {
             let left = &mut buf[filled..];
             if !self.head_left.is_empty() {
@@ -167,8 +179,12 @@ impl PixelBoxes<'_> {
                 filled += read;
             } else if !self.body.is_empty() {
                 filled += self.body.read(left)?;
-            } else if !self.advance() {
-                break;
+            } else {
+                // a read of no bytes means the end of the file, so an empty one goes on to the next box
+                let mut unlimited = usize::MAX;
+                if !self.advance(if filled == 0 { &mut unlimited } else { &mut skips }) {
+                    break;
+                }
             }
         }
         Ok(filled)
@@ -176,7 +192,7 @@ impl PixelBoxes<'_> {
 }
 
 impl Read for PixelBoxes<'_> {
-    /// Fills `buf` across boxes.
+    /// Fills `buf` across boxes. The read is short before a long run of boxes that are left out.
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         self.fill(buf, 0)
     }
@@ -228,6 +244,24 @@ pub(crate) mod tests {
         for step in [1, 7, 4096] {
             assert_eq!(read_by(&file, step), want, "{step} bytes at a time");
         }
+    }
+
+    /// A decoder that has the whole image does not read again, so the boxes after it are not walked.
+    #[test]
+    fn a_read_with_bytes_to_return_ends_in_a_long_run_of_other_boxes() {
+        let [first, last] = [plain_box(b"jxlp", b"\0\0\0\0one"), plain_box(b"jxlp", b"\x80\0\0\x01two")];
+        let other = plain_box(b"free", b"").repeat(SKIPS_PER_READ + 1);
+        let start = container(std::slice::from_ref(&first));
+        let file = container(&[first, other.clone(), last.clone(), other]);
+        let mut source = pixel_boxes(&file);
+        let mut buf = [0; 4096];
+        assert_eq!(source.read(&mut buf).unwrap(), start.len());
+        assert_eq!(buf[..start.len()], start);
+        let walked_to = source.boxes.as_ref().map(|boxes| boxes.at).unwrap();
+        assert!(walked_to <= start.len() + SKIPS_PER_READ * 8, "the read walked to byte {walked_to}");
+        assert_eq!(source.read(&mut buf).unwrap(), last.len(), "the next read goes on past the rest of the run");
+        assert_eq!(buf[..last.len()], last);
+        assert_eq!(source.read(&mut buf).unwrap(), 0);
     }
 
     #[test]
