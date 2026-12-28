@@ -182,6 +182,7 @@ fn the_list_returns_with_the_shown_row_in_view() {
     fixture.room(wide).settle();
     assert!(!in_view(&fixture, &last, wide), "the last row starts out of view");
     fixture.room(narrow).settle();
+    assert!(rect_of(&fixture, "Section 2").is_none(), "the select shows in the narrow room");
     shown.set(MANY - 1);
     fixture.settle();
     fixture.room(wide).settle();
@@ -260,6 +261,51 @@ fn another_section_opens_at_the_top() {
     shown.set(0);
     fixture.frame(Vec::new());
     assert!(in_view(&fixture, "General line 1", room), "a section shown again opens at the top, not where it was left");
+}
+
+/// Changing the arrangement keeps the body's scroll position. Picking another section in the select resets it.
+#[trial]
+fn the_body_keeps_its_scroll_when_the_select_replaces_the_list() {
+    let shown = Rc::new(Cell::new(0_usize));
+    let at = Rc::clone(&shown);
+    let mut fixture = Fixture::new(move |ui| {
+        Stack::new().fill().show(ui, |ui, _| {
+            let section = at.get();
+            let key = SectionList::new("Sections", &Names, section).select_when_narrow(|key| Label::from(NAMES[*key])).show(
+                ui,
+                |key| ListRow::new(NAMES[*key]),
+                |ui| {
+                    for line in 1..=LINES {
+                        Text::new(format!("{} line {line}", NAMES[section])).show(ui);
+                    }
+                },
+            );
+            if let Some(key) = key {
+                at.set(key);
+            }
+        });
+    });
+    let (wide, narrow) = (Vec2::new(700.0, 300.0), Vec2::new(360.0, 300.0));
+    fixture.room(wide).settle();
+    assert!(in_view(&fixture, "General line 1", wide), "the body starts at the top");
+    assert!(fixture.by_label("Compression").is_some(), "the list shows in the wide room");
+    let over_body = Pos2::new(wide.x - 60.0, wide.y / 2.0);
+    for _ in 0..30 {
+        fixture.frame(vec![pointer::moved(over_body), pointer::wheel(-240.0)]);
+    }
+    fixture.settle();
+    assert!(!in_view(&fixture, "General line 1", wide), "the wheel scrolls the body");
+
+    fixture.room(narrow).settle();
+    assert_eq!(shown.get(), 0, "narrowing keeps the shown section");
+    assert!(fixture.by_label("Compression").is_none(), "the list gives way to the select");
+    assert!(!in_view(&fixture, "General line 1", narrow), "narrowing keeps the body scrolled");
+    let select = fixture.by_label("Sections").expect("the select shows");
+    fixture.click(&select).settle();
+    let compression = fixture.by_label("Compression").expect("the menu shows Compression");
+    fixture.click(&compression).settle();
+    assert_eq!(shown.get(), 1, "the select picks Compression");
+    assert!(in_view(&fixture, "Compression line 1", narrow), "the picked section starts at the top");
 }
 
 /// The rows of a list longer than the room shows, keyed by position: "Section 1" to "Section 40".

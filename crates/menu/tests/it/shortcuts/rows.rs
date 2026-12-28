@@ -60,6 +60,19 @@ fn the_filter_shares_the_search_line_and_a_narrow_dialog_cuts_nothing() {
     assert!(others.iter().all(|rect| rect.bottom() < ok.bottom() + 0.5), "OK is on the last line: {ok:?}, {others:?}");
 }
 
+#[trial]
+fn a_narrow_dialog_with_a_show_select_keeps_its_header_controls_inside() {
+    let mut rig = Rig::tuned(Platform::Mac, |options| options.area_tabs = false);
+    rig.fixture.window(egui::vec2(420.0, 900.0));
+    rig.fixture.settle();
+    let left = rig.named("Commands", Role::TABLE).rect.left();
+    let right = rig.find("OK").rect.right();
+    for (label, role) in [("Show:", Role::COMBO_BOX), ("Filter:", Role::COMBO_BOX), ("Search:", Role::TEXT_INPUT)] {
+        let rect = rig.control(label, role).rect;
+        assert!(rect.is_positive() && rect.left() >= left - 0.5 && rect.right() <= right + 0.5, "{label} at {rect:?} fits inside {left}..{right}");
+    }
+}
+
 /// A query typed in capitals finds the row: the search folds the dotted capital İ to `i`, where a lowercase fold
 /// gives `i` plus a combining dot and finds nothing. The English alias finds it too.
 #[trial]

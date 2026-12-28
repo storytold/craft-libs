@@ -799,6 +799,45 @@ fn dialog_buttons_that_leave_the_leading_line_stay_together_at_the_end_edge() {
     }
 }
 
+/// Dialog buttons take a line below a leading button when sharing its line would shorten its label.
+#[trial]
+fn dialog_buttons_move_below_a_leading_button_to_keep_its_label_whole() {
+    const LEADING: &str = "Restore the Default Settings for This Panel";
+    let mut fixture = Fixture::new(|ui| {
+        FooterBar::buttons([FooterButton::new("Cancel", DialogRole::Cancel), FooterButton::new("OK", DialogRole::Accept)]).show_footer_leading(
+            ui,
+            |ui, _| {
+                Button::new(LEADING).show(ui);
+            },
+        );
+    });
+    let rects = |fixture: &Fixture| [LEADING, "Cancel", "OK"].map(|label| fixture.by_label(label).expect(label).rect);
+    let wide = Vec2::new(900.0, 200.0);
+    fixture.room(wide).settle();
+    let [leading, cancel, ok] = rects(&fixture);
+    let end_width = cancel.union(ok).width();
+    // Each group fits the narrow bar on its own. The two groups together exceed its width by a small amount.
+    let width = leading.width() + end_width - leading.height() / 4.0;
+    assert!(width > leading.width().max(end_width));
+    fixture.room(Vec2::new(width, wide.y)).settle();
+
+    let [leading, cancel, ok] = rects(&fixture);
+    assert!(
+        leading.bottom() <= cancel.top().min(ok.top()) + 0.5,
+        "the dialog buttons stand below the leading button: {leading:?}, {cancel:?}, {ok:?}"
+    );
+    assert!((cancel.center().y - ok.center().y).abs() < 0.5, "the dialog buttons share a line: {cancel:?}, {ok:?}");
+    let run = fixture.texts().iter().find(|run| run.text == LEADING).expect("the leading label is painted");
+    assert!(!run.elided && run.clip.contains_rect(run.rect), "the leading label is whole: {run:?}");
+
+    fixture.room(wide).settle();
+    let [leading, cancel, ok] = rects(&fixture);
+    assert!(
+        [cancel, ok].iter().all(|rect| (rect.center().y - leading.center().y).abs() < 0.5 && rect.left() >= leading.right()),
+        "all three buttons share a line: {leading:?}, {cancel:?}, {ok:?}"
+    );
+}
+
 /// A message leading a bar of actions, on one line or wrapped onto more, leaves the actions whole, in a bar given its
 /// width and in one that a dialog sizes from its content.
 #[trial]

@@ -85,15 +85,17 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> SectionList<'a, K> {
     /// Shows the sections as a select above the body, named as the list, where the list leaves the body less than a
     /// dock column's width (`size.dock.column`). `title` labels a section in the select, where the source's section
     /// headers are captions and its disabled entries show dimmed. The content under the list stands between the select
-    /// and the body. The keyboard focus moves between the list and the select with the arrangement. The width is found
-    /// when a container around the list measures its content, as a dialog does; drawn outside one, the list stays. Off
-    /// by default.
+    /// and the body. The keyboard focus moves between the list and the select with the arrangement. The width is
+    /// found while the container around the list measures its content; outside any container the list stays. Off by
+    /// default.
     pub fn select_when_narrow(mut self, title: impl Fn(&K) -> Label + 'a) -> Self {
         self.select_title = Some(Box::new(title));
         self
     }
 
-    /// Shows the list with a row per section from `row` and `body` beside it; the section picked this pass.
+    /// Shows the list with a row per section from `row` beside `body`. With
+    /// [`select_when_narrow`](Self::select_when_narrow), a narrow room shows a select above `body`.
+    /// Returns the section picked this pass.
     // PLAN: ty.X70 gives `body: impl FnOnce`; a container runs its body again for a measuring pass, so `body` and
     // `foot` are `FnMut`.
     pub fn show(self, ui: &mut Ui, row: impl FnMut(&K) -> ListRow<'static>, body: impl FnMut(&mut Ui)) -> Option<K> {
