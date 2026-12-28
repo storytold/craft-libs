@@ -3298,6 +3298,40 @@ fn a_hyperlink_result_keeps_its_index_empty_across_paragraph_flushes() {
     assert_eq!(pb.text.len(), 1 + 2 * 1000, "each flush emitted the text buffered so far");
 }
 
+/// Complete bookmark pairs that cover cached text are parked for the field object
+/// at the first object-bearing paragraph mark, and no later object can land inside
+/// them: the flushes that follow must not reconsider them. Counted by the parked
+/// marks `release_parked_ends` reviews, not by wall time.
+#[test]
+fn parked_pairs_are_not_reconsidered_at_every_object_flush() {
+    use craft_wordmodel::props::CharProps;
+    let pairs = 200;
+    let mut result = super::FieldResult::default();
+    for i in 0..pairs {
+        result.push_mark(super::InlineObject::BookmarkStart { name: format!("b{i}") });
+    }
+    result.push('x', CharProps::default());
+    for i in 0..pairs {
+        result.push_mark(super::InlineObject::BookmarkEnd { name: format!("b{i}") });
+    }
+    let mut object = |result: &mut super::FieldResult| {
+        result.push_object(super::InlineObject::NoteRef { kind: super::NoteKind::Footnote, id: 1, custom: String::new() }, CharProps::default());
+    };
+    object(&mut result);
+    let mut pb = super::ParaBuild::default();
+    super::flush_early_objects(&mut pb, &mut result);
+    assert_eq!(result.parked, 2 * pairs, "every pair is held for the field object");
+    super::PARKED_REVIEWED.with(|n| n.set(0));
+    for _ in 0..10 {
+        object(&mut result);
+        super::flush_early_objects(&mut pb, &mut result);
+    }
+    assert_eq!(result.parked, 2 * pairs, "the pairs stay parked");
+    assert_eq!(result.marks.len(), 2 * pairs);
+    let reviewed = super::PARKED_REVIEWED.with(std::cell::Cell::get);
+    assert_eq!(reviewed, 0, "later flushes reviewed {reviewed} parked marks over 10 object flushes");
+}
+
 /// #3708: a result whose formatting changes every character pays for a target copy per run
 /// out of the work budget; past it the text stays, unlinked.
 #[test]

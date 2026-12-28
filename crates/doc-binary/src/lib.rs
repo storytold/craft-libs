@@ -1131,6 +1131,12 @@ struct FieldResult {
     /// start already went out is still released at its own offset when a
     /// flush reaches an object anchored there; see `release_parked_ends`.)
     parked: usize,
+    /// How many of the parked marks are bookmark ends whose start already
+    /// went out: the only parked marks a later flush can release (see
+    /// `release_parked_ends`). While this is zero a flush leaves the parked
+    /// prefix in place, instead of draining, re-examining and re-collecting
+    /// every held pair at each object-bearing paragraph mark.
+    parked_loose: usize,
     /// The latest byte offset of each bookmark start already emitted into
     /// an earlier paragraph, indexed by name as the starts go out:
     /// `finish_field` and the paragraph-flush classification use it to place
@@ -1225,6 +1231,14 @@ fn flush_field_at_paragraph_mark(pb: &mut ParaBuild, field: &mut FieldBuild, wor
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The parked marks [`release_parked_ends`] has reconsidered on this thread: the
+    /// reader's work, which a trial can bound where wall time would depend on the
+    /// machine's load.
+    pub(crate) static PARKED_REVIEWED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Split the parked marks into those that stay parked and any ends this
 /// flush releases: an end is released when its start is not parked with it
 /// — the start already went out with an earlier object — and one of the
@@ -1237,6 +1251,8 @@ fn release_parked_ends(
     parked_marks: Vec<(usize, InlineObject)>,
     objects: &[(usize, CharProps, InlineObject)],
 ) -> (Vec<(usize, InlineObject)>, Vec<(usize, InlineObject)>) {
+    #[cfg(test)]
+    PARKED_REVIEWED.with(|n| n.set(n.get() + parked_marks.len()));
     let parked_starts: std::collections::HashSet<String> = parked_marks
         .iter()
         .filter_map(|(_, obj)| match obj {
@@ -1277,23 +1293,37 @@ fn flush_early_objects(pb: &mut ParaBuild, result: &mut FieldResult) {
         return;
     }
     let parked = result.parked;
-    let (suffix_cover, split_ends) = if result.marks.len() <= parked { (Vec::new(), Vec::new()) } else { marks_cover_cached_text(result) };
+    let (suffix_cover, split_ends, suffix_loose) =
+        if result.marks.len() <= parked { (Vec::new(), Vec::new(), Vec::new()) } else { marks_cover_cached_text(result) };
     for name in split_ends {
         result.held_ends.insert(name);
     }
     let mut emitted: Vec<(String, usize)> = Vec::new();
     let objects = std::mem::take(&mut result.objects);
     let mut marks = std::mem::take(&mut result.marks);
-    let parked_marks: Vec<(usize, InlineObject)> = marks.drain(..parked).collect();
-    // Released ends rejoin the stream ahead of the unparked suffix (their
-    // offsets precede every suffix offset) and are emitted at their own
-    // offsets like any unheld boundary, so the cover vector gains a
-    // `false` for each of them in front of the suffix's verdicts.
-    let (parked_marks, released) = release_parked_ends(parked_marks, &objects);
+    // Only a parked end whose start already went out can be released, so
+    // while none is parked the parked prefix stays where it is — split off,
+    // not drained, name-cloned and re-collected — and nothing is released.
+    // (A released end rejoins the stream ahead of the unparked suffix: its
+    // offset precedes every suffix offset, and it is emitted at its own
+    // offset like any unheld boundary, so the cover vector gains a `false`
+    // for each released end in front of the suffix's verdicts.)
+    let (parked_marks, released, suffix) = if result.parked_loose == 0 {
+        let suffix = marks.split_off(parked);
+        (marks, Vec::new(), suffix)
+    } else {
+        let parked_marks: Vec<(usize, InlineObject)> = marks.drain(..parked).collect();
+        let (parked_marks, released) = release_parked_ends(parked_marks, &objects);
+        (parked_marks, released, marks)
+    };
+    let released_ends = released.len();
+    let mut new_loose = 0usize;
     let mut stream: Vec<(usize, InlineObject)> = released;
     let mut cover: Vec<bool> = vec![false; stream.len()];
-    stream.extend(marks);
+    let mut loose: Vec<bool> = vec![false; stream.len()];
+    stream.extend(suffix);
     cover.extend_from_slice(&suffix_cover);
+    loose.extend_from_slice(&suffix_loose);
     let mut rest = stream.into_iter().enumerate();
     let mut pending = rest.next();
     let mut held: Vec<(usize, InlineObject)> = Vec::new();
@@ -1302,10 +1332,14 @@ fn flush_early_objects(pb: &mut ParaBuild, result: &mut FieldResult) {
                       held: &mut Vec<(usize, InlineObject)>,
                       emitted: &mut Vec<(String, usize)>,
                       pending: &mut Option<(usize, (usize, InlineObject))>,
-                      rest: &mut std::iter::Enumerate<std::vec::IntoIter<(usize, InlineObject)>>| {
+                      rest: &mut std::iter::Enumerate<std::vec::IntoIter<(usize, InlineObject)>>,
+                      new_loose: &mut usize| {
         while pending.as_ref().is_some_and(|(_, (moff, _))| *moff <= limit) {
             let Some((i, (moff, mobj))) = pending.take() else { break };
             if cover[i] {
+                if loose[i] {
+                    *new_loose += 1;
+                }
                 held.push((moff, mobj));
             } else {
                 if let InlineObject::BookmarkStart { name } = &mobj {
@@ -1318,14 +1352,15 @@ fn flush_early_objects(pb: &mut ParaBuild, result: &mut FieldResult) {
     };
     for (off, props, obj) in objects {
         result.early.push(off);
-        take_up_to(off, pb, &mut held, &mut emitted, &mut pending, &mut rest);
+        take_up_to(off, pb, &mut held, &mut emitted, &mut pending, &mut rest, &mut new_loose);
         pb.push_object(obj, props);
-        take_up_to(off + '\u{FFFC}'.len_utf8(), pb, &mut held, &mut emitted, &mut pending, &mut rest);
+        take_up_to(off + '\u{FFFC}'.len_utf8(), pb, &mut held, &mut emitted, &mut pending, &mut rest, &mut new_loose);
     }
     for (name, off) in emitted {
         result.emitted_latest.insert(name, off);
     }
     result.parked = parked_marks.len() + held.len();
+    result.parked_loose = result.parked_loose + new_loose - released_ends;
     result.marks = parked_marks;
     result.marks.extend(held);
     result.marks.extend(pending.into_iter().chain(rest).map(|(_, m)| m));
@@ -1341,7 +1376,7 @@ fn flush_early_objects(pb: &mut ParaBuild, result: &mut FieldResult) {
 /// at or after the end's own offset, that object lies outside the pair's
 /// range, so the end is not held past it — it goes out in the flush, ahead
 /// of the object, and the field object is left outside the bookmark.
-fn marks_cover_cached_text(result: &FieldResult) -> (Vec<bool>, Vec<String>) {
+fn marks_cover_cached_text(result: &FieldResult) -> (Vec<bool>, Vec<String>, Vec<bool>) {
     // `cached` is maintained by `push` as the text grows: the non-anchor
     // offsets, already in order — no rescan of the accumulated text here.
     let cached = &result.cached;
@@ -1350,6 +1385,11 @@ fn marks_cover_cached_text(result: &FieldResult) -> (Vec<bool>, Vec<String>) {
     // suffix boundary pairs with a parked start (a parked start's end was
     // parked with it; a split pair's start is in `emitted_latest` instead).
     let mut cover = vec![false; result.marks.len() - result.parked];
+    // Which of the covered boundaries are ends held on their own — their start
+    // goes out with a flushed object, in this flush or an earlier one — aligned
+    // with `cover`: the caller counts them as the parked marks a later flush
+    // can still release.
+    let mut loose = vec![false; cover.len()];
     // Ends whose pair covers cached text but whose start goes out with a
     // flushed object: the caller records these so later flushes, which can
     // no longer pair the end with its emitted start, keep holding it.
@@ -1394,6 +1434,7 @@ fn marks_cover_cached_text(result: &FieldResult) -> (Vec<bool>, Vec<String>) {
                             if !beyond {
                                 split_ends.push(name.clone());
                                 cover[i] = true;
+                                loose[i] = true;
                             }
                         } else {
                             cover[start_i] = true;
@@ -1405,6 +1446,7 @@ fn marks_cover_cached_text(result: &FieldResult) -> (Vec<bool>, Vec<String>) {
                     // flush and this end was recorded as held for the field.
                     if !beyond {
                         cover[i] = true;
+                        loose[i] = true;
                     }
                 } else if let Some(&start_off) = emitted.get(name.as_str()) {
                     // The start was emitted with an object in an earlier
@@ -1415,13 +1457,14 @@ fn marks_cover_cached_text(result: &FieldResult) -> (Vec<bool>, Vec<String>) {
                     let first = cached.partition_point(|&at| at < start_off);
                     if cached.get(first).is_some_and(|&at| at < *off) && !beyond {
                         cover[i] = true;
+                        loose[i] = true;
                     }
                 }
             }
             _ => {}
         }
     }
-    (cover, split_ends)
+    (cover, split_ends, loose)
 }
 
 /// Emit a hyperlink field's result into `pb`: the result text as linked runs,
