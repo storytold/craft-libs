@@ -267,6 +267,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
   bytes of one are not enough for `is_cdr`.
 - `ReadError` tells an error of the source from a file that is not a drawing the crate reads.
 
+### craft-dwg: the worker takes drawings of more than 8 GiB, and its time follows the size
+
+- A request to the worker is sent in parts of at most 8 GiB, as many as the input takes. Before, an input of more than
+  8 GiB was refused, whatever limits the caller set.
+- `LimitOptions::for_saving` follows the free memory without a cap. It stopped at 8 GiB of DXF before. The limits for
+  opening do not change.
+- The worker may run for 30 minutes for each 512 MiB of DWG it reads, or for each 8 GiB of DXF it writes as DWG. The
+  30 minutes were for a whole file before.
+- A written DWG still takes at most 2 GiB. The error of a larger one names that limit.
+- When the worker ends because an allocation failed, or because the system killed it, the error names the memory.
+- The worker's messages have a new version. An app that starts another program as its worker needs both built from the
+  same craft-dwg.
+
 ### craft-dxf and craft-dwg: large drawings are read in parts
 
 - New `craft_dxf::parts::PartReader` reads a DXF file, ASCII or binary, from any source that can seek. It returns the

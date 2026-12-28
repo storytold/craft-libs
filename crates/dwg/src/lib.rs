@@ -102,10 +102,12 @@ impl Limits {
     /// The free memory [`Self::DEFAULT`] assumes: 16 GB, for its 1 GB of DXF.
     pub const DEFAULT_MEMORY: u64 = 16 << 30;
 
-    /// The most DXF a rendition may take however much memory is free: 8 GB, which assumes
-    /// 128 GB, over three times what the largest plan measured so far needs (2.4 GB). On a
-    /// machine with a great deal free (a shared server), a damaged or hostile file's rendition,
-    /// and so the DXF reader's work on it, stops there. The DWG reader's own drawing is built
+    /// The most DXF a rendition may take however much memory is free, and the most that one part of
+    /// a request to the worker holds. A request has any number of parts, so a DXF to write as DWG
+    /// has no such limit ([`LimitOptions::for_saving`]). It is 8 GB, which assumes 128 GB, over
+    /// three times what the largest plan measured so far needs (2.4 GB). On a machine with a great
+    /// deal free (a shared server), a damaged or hostile file's rendition, and so the DXF reader's
+    /// work on it, stops there. The DWG reader's own drawing is built
     /// before the rendition is written, so this doesn't bound what that takes.
     pub const MAX_DXF_BYTES: u64 = 8 << 30;
 
@@ -203,20 +205,19 @@ impl LimitOptions {
 
     /// [`Self::for_memory`] in a build whose addresses have `pointer_bits` bits.
     fn for_memory_in(free: u64, pointer_bits: u32) -> LimitOptions {
-        let free = assumed_memory(free, pointer_bits);
-        let max_dxf_bytes = usize::try_from(free / Limits::MEMORY_PER_DXF_BYTE).unwrap_or(Limits::DEFAULT.max_dxf_bytes);
-        Self::new(Limits { max_dxf_bytes, ..Limits::DEFAULT }, FreeMemory::Fixed)
+        Self::new(limits_within(free, most_memory(Work::Open, pointer_bits)), FreeMemory::Fixed)
     }
 
     /// The limits for this machine, for opening a DWG: [`Self::for_memory`] of its free memory
     /// ([`free_memory`]), or [`Limits::DEFAULT`]'s where that isn't known.
     pub fn for_machine() -> LimitOptions {
-        Self::following(known_memory(set_memory(), os_free_memory()))
+        Self::following(known_memory(set_memory(), os_free_memory()), Work::Open)
     }
 
     /// The limits for converting a drawing this process already holds, as saving it as DWG does:
     /// [`Self::for_memory`] of the free memory plus the memory the process holds now (Linux:
-    /// `VmRSS` in `/proc/self/status`). The drawing being saved is part of what the process holds,
+    /// `VmRSS` in `/proc/self/status`), without the cap of [`Limits::MAX_DXF_BYTES`], because the DXF
+    /// is this process's own. For opening a DWG, use [`Self::for_machine`], which has it. The drawing being saved is part of what the process holds,
     /// and [`Limits::MEMORY_PER_DXF_BYTE`] counts the whole process (saving a 239 MB plan in process
     /// peaked at 12.5 bytes per byte of DXF with the open drawing included), so a drawing gets at
     /// least the limit it opened under unless something else has taken memory since. With a
@@ -227,14 +228,14 @@ impl LimitOptions {
     /// as it is, as on opening, and where the free memory isn't known the limit is
     /// [`Limits::DEFAULT`]'s.
     pub fn for_saving() -> LimitOptions {
-        Self::following(saving_memory(set_memory(), os_free_memory(), held_memory()))
+        Self::following(saving_memory(set_memory(), os_free_memory(), held_memory()), Work::Save)
     }
 
-    /// [`Self::for_memory`] of the free memory `memory` gives, or [`Limits::DEFAULT`]'s limits
+    /// The limits for `work` with the free memory `memory` gives, or [`Limits::DEFAULT`]'s limits
     /// without a figure, carrying what was known.
-    fn following(memory: FreeMemory) -> LimitOptions {
+    fn following(memory: FreeMemory, work: Work) -> LimitOptions {
         let limits = match memory {
-            FreeMemory::Read(free) | FreeMemory::Set(free) | FreeMemory::Budget(free) => Self::for_memory(free).limits(),
+            FreeMemory::Read(free) | FreeMemory::Set(free) | FreeMemory::Budget(free) => limits_within(free, most_memory(work, usize::BITS)),
             FreeMemory::Fixed | FreeMemory::NotRead => Limits::DEFAULT,
         };
         Self::new(limits, memory)
@@ -273,16 +274,36 @@ impl LimitOptions {
     }
 }
 
-/// The most memory a DXF limit may assume in a build whose addresses have `pointer_bits` bits:
-/// what [`Limits::MAX_DXF_BYTES`] takes, or [`Limits::DEFAULT_MEMORY`] in a 32-bit build.
-const fn most_memory(pointer_bits: u32) -> u64 {
-    if pointer_bits < 64 { Limits::DEFAULT_MEMORY } else { Limits::MAX_DXF_BYTES * Limits::MEMORY_PER_DXF_BYTE }
+/// What a DXF limit is for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Work {
+    /// Reading a DWG, whose rendition can be far larger than the file accounts for.
+    Open,
+    /// Writing a DWG from a DXF this process made.
+    Save,
+}
+
+/// The most memory a DXF limit for `work` may assume in a build whose addresses have
+/// `pointer_bits` bits: what [`Limits::MAX_DXF_BYTES`] takes for opening, any amount for saving, or
+/// [`Limits::DEFAULT_MEMORY`] in a 32-bit build.
+const fn most_memory(work: Work, pointer_bits: u32) -> u64 {
+    match work {
+        _ if pointer_bits < 64 => Limits::DEFAULT_MEMORY,
+        Work::Open => Limits::MAX_DXF_BYTES * Limits::MEMORY_PER_DXF_BYTE,
+        Work::Save => u64::MAX,
+    }
 }
 
 /// The memory a limit assumes for `free` bytes free: never less than [`Limits::DEFAULT_MEMORY`],
-/// never more than [`most_memory`].
-fn assumed_memory(free: u64, pointer_bits: u32) -> u64 {
-    free.clamp(Limits::DEFAULT_MEMORY, most_memory(pointer_bits))
+/// never more than `most` ([`most_memory`]).
+fn assumed_memory(free: u64, most: u64) -> u64 {
+    free.clamp(Limits::DEFAULT_MEMORY, most)
+}
+
+/// The limits for `free` bytes free, of which at most `most` count ([`assumed_memory`]).
+fn limits_within(free: u64, most: u64) -> Limits {
+    let max_dxf_bytes = usize::try_from(assumed_memory(free, most) / Limits::MEMORY_PER_DXF_BYTE).unwrap_or(Limits::DEFAULT.max_dxf_bytes);
+    Limits { max_dxf_bytes, ..Limits::DEFAULT }
 }
 
 /// What is known of the free memory: the figure `set` with [`MEMORY_ENV`], else the one `read`
@@ -589,7 +610,7 @@ mod native {
     use std::io::{Cursor, Write};
     use std::panic::AssertUnwindSafe;
 
-    use super::{FreeMemory, LimitOptions, Limits, MEMORY_ENV, assumed_memory, mb, most_memory};
+    use super::{FreeMemory, LimitOptions, Limits, MEMORY_ENV, Work, assumed_memory, mb, most_memory};
 
     /// A byte count in gigabytes for messages ("10.0 GB", "0.5 GB").
     #[expect(clippy::cast_precision_loss, reason = "gigabytes are rounded to a tenth for display")]
@@ -601,13 +622,22 @@ mod native {
     /// message, worded for what was known of the memory: read, set with [`MEMORY_ENV`], under the
     /// least any limit assumes, or not read at all. `None` for a fixed limit and at the cap, where
     /// the size, not the memory, is what's wrong.
-    fn memory_note(options: LimitOptions) -> Option<String> {
-        memory_note_in(options.memory(), usize::BITS)
+    pub(super) fn memory_note(options: LimitOptions, work: Work) -> Option<String> {
+        // A save within limits made for opening stops at their cap, however much more is free.
+        let more_free = match options.memory() {
+            FreeMemory::Read(free) | FreeMemory::Set(free) | FreeMemory::Budget(free) => free > most_memory(Work::Open, usize::BITS),
+            FreeMemory::Fixed | FreeMemory::NotRead => false,
+        };
+        if more_free && options.max_dxf_bytes() as u64 == Limits::MAX_DXF_BYTES {
+            return None;
+        }
+        memory_note_in(options.memory(), work, usize::BITS)
     }
 
-    /// [`memory_note`] in a build whose addresses have `pointer_bits` bits.
-    pub(super) fn memory_note_in(memory: FreeMemory, pointer_bits: u32) -> Option<String> {
-        let most = most_memory(pointer_bits);
+    /// [`memory_note`] of limits made for `work`, in a build whose addresses have `pointer_bits`
+    /// bits.
+    pub(super) fn memory_note_in(memory: FreeMemory, work: Work, pointer_bits: u32) -> Option<String> {
+        let most = most_memory(work, pointer_bits);
         let (known, set, budget) = match memory {
             FreeMemory::Fixed => return None,
             FreeMemory::NotRead => (None, false, false),
@@ -615,19 +645,23 @@ mod native {
             FreeMemory::Set(free) => (Some(free), true, false),
             FreeMemory::Budget(bytes) => (Some(bytes), false, true),
         };
-        let assumed = assumed_memory(known.unwrap_or(0), pointer_bits);
+        let assumed = assumed_memory(known.unwrap_or(0), most);
         if assumed >= most {
             return None;
         }
-        let (least, per_byte, most) = (gb(Limits::DEFAULT_MEMORY), Limits::MEMORY_PER_DXF_BYTE, gb(most));
+        let (least, per_byte) = (gb(Limits::DEFAULT_MEMORY), Limits::MEMORY_PER_DXF_BYTE);
+        let up_to = match work {
+            Work::Open => format!(" (up to {})", gb(most)),
+            Work::Save => String::new(),
+        };
         Some(match known {
             None => format!(
                 "free memory isn't read on this system, so this limit assumes {least}; \
-                 set {MEMORY_ENV} to the gigabytes free to allow more (up to {most})"
+                 set {MEMORY_ENV} to the gigabytes free to allow more{up_to}"
             ),
             Some(free) if free < Limits::DEFAULT_MEMORY && set => {
                 format!(
-                    "{MEMORY_ENV} sets {}, less than the {least} even the smallest limit assumes; set it above that to allow more (up to {most})",
+                    "{MEMORY_ENV} sets {}, less than the {least} even the smallest limit assumes; set it above that to allow more{up_to}",
                     gb(free)
                 )
             }
@@ -646,17 +680,17 @@ mod native {
             }
             Some(free) if set => format!(
                 "that is as much as the {} set in {MEMORY_ENV} allows at {per_byte} bytes per byte of drawing data; \
-                 set it higher to allow more (up to {most})",
+                 set it higher to allow more{up_to}",
                 gb(free)
             ),
             Some(free) if budget => format!(
                 "that is as much as the {} a save may take (the free memory plus what this process holds) allows at {per_byte} bytes per byte \
-                 of drawing data; close other programs to free memory, or set {MEMORY_ENV} to the gigabytes to assume (up to {most})",
+                 of drawing data; close other programs to free memory, or set {MEMORY_ENV} to the gigabytes to assume{up_to}",
                 gb(free)
             ),
             Some(free) => format!(
                 "that is as much as the {} of free memory allows at {per_byte} bytes per byte of drawing data; \
-                 close other programs to free memory, or set {MEMORY_ENV} to the gigabytes to assume (up to {most})",
+                 close other programs to free memory, or set {MEMORY_ENV} to the gigabytes to assume{up_to}",
                 gb(free)
             ),
         })
@@ -739,7 +773,7 @@ mod native {
         // Only when the binary form passes the limit too does the conversion stop.
         if out.exceeded {
             let (size, limit) = (bytes.len() as u64, limits.max_dxf_bytes as u64);
-            return Err(match memory_note(options) {
+            return Err(match memory_note(options, Work::Open) {
                 Some(note) => {
                     format!("DWG: converting this {} file takes more than {} of drawing data, as binary DXF too; {note}", mb(size), mb(limit))
                 }
@@ -3402,7 +3436,7 @@ mod native {
                 mb(size as u64),
                 mb(limits.max_dxf_bytes as u64)
             );
-            match memory_note(options) {
+            match memory_note(options, Work::Save) {
                 Some(note) => format!("{refusal}; {note}"),
                 None => refusal,
             }
@@ -5211,8 +5245,10 @@ mod tests {
         assert_eq!(LimitOptions::for_memory_in(64 << 30, 32), default, "a 32-bit build keeps the default");
         assert!(LimitOptions::for_machine().memory() != FreeMemory::Fixed && LimitOptions::for_saving().memory() != FreeMemory::Fixed);
         assert!(default.memory() == FreeMemory::Fixed && more.memory() == FreeMemory::Fixed);
-        assert_eq!(LimitOptions::following(FreeMemory::Set(64 << 30)), LimitOptions { memory: FreeMemory::Set(64 << 30), ..more });
-        assert_eq!(LimitOptions::following(FreeMemory::NotRead), LimitOptions { memory: FreeMemory::NotRead, ..default }, "not read: the default");
+        let following = |memory| LimitOptions::following(memory, Work::Open);
+        assert_eq!(following(FreeMemory::Set(64 << 30)), LimitOptions { memory: FreeMemory::Set(64 << 30), ..more });
+        assert_eq!(following(FreeMemory::Set(1 << 40)).limits(), cap.limits(), "the cap holds for opening");
+        assert_eq!(following(FreeMemory::NotRead), LimitOptions { memory: FreeMemory::NotRead, ..default }, "not read: the default");
     }
 
     #[test]
@@ -5233,8 +5269,10 @@ mod tests {
         use FreeMemory::{Budget, NotRead, Set};
         let opened = LimitOptions::for_memory(48 << 30);
         assert_eq!(saving_memory(None, Some(24 << 30), Some(24 << 30)), Budget(48 << 30), "a save budget, not free memory");
-        assert_eq!(LimitOptions::following(Budget(48 << 30)).max_dxf_bytes(), opened.max_dxf_bytes());
-        assert_eq!(LimitOptions::following(Budget(48 << 30)).memory(), Budget(48 << 30));
+        let saving = |memory| LimitOptions::following(memory, Work::Save);
+        assert_eq!(saving(Budget(48 << 30)).max_dxf_bytes(), opened.max_dxf_bytes());
+        assert_eq!(saving(Budget(48 << 30)).memory(), Budget(48 << 30));
+        assert_eq!(saving(NotRead).limits(), Limits::DEFAULT);
         let free_only = LimitOptions::for_memory(24 << 30).max_dxf_bytes();
         if cfg!(target_pointer_width = "64") {
             assert!(free_only < opened.max_dxf_bytes(), "the free memory alone gives less");
@@ -5245,6 +5283,18 @@ mod tests {
         assert_eq!(saving_memory(None, Some(24 << 30), None), Budget(24 << 30), "what the process holds unknown: the free memory");
         assert_eq!(saving_memory(None, None, Some(24 << 30)), NotRead, "free memory unknown: the default, as on opening");
         assert_eq!(saving_memory(None, Some(u64::MAX), Some(1 << 30)), Budget(u64::MAX), "no overflow");
+    }
+
+    /// A DXF to save may be as large as the memory holds, past the most a rendition may take.
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn saving_has_no_cap_besides_the_memory() {
+        for memory in [FreeMemory::Budget(1 << 40), FreeMemory::Set(1 << 40)] {
+            let options = LimitOptions::following(memory, Work::Save);
+            assert_eq!(options.max_dxf_bytes() as u64, (1 << 40) / Limits::MEMORY_PER_DXF_BYTE);
+            assert!(options.max_dxf_bytes() as u64 > Limits::MAX_DXF_BYTES);
+            assert!(options.max_tags() > LimitOptions::for_memory(u64::MAX).max_tags() || configured_tags().is_some());
+        }
     }
 
     /// `MemAvailable` and `VmRSS` come from `/proc` texts, and a cgroup limit on this process's
@@ -5650,8 +5700,10 @@ mod tests {
     #[test]
     fn the_memory_note_says_what_was_known() {
         use FreeMemory::{Budget, Fixed, NotRead, Read, Set};
-        use native::memory_note_in;
-        let note = |memory| memory_note_in(memory, 64).unwrap_or_default();
+        use native::{memory_note, memory_note_in};
+        // Only a save has a budget.
+        let work = |memory| if matches!(memory, Budget(_)) { Work::Save } else { Work::Open };
+        let note = |memory| memory_note_in(memory, work(memory), 64).unwrap_or_default();
         assert!(note(Read(32 << 30)).starts_with("that is as much as the 32.0 GB of free memory allows"), "{}", note(Read(32 << 30)));
         assert!(note(Set(32 << 30)).starts_with(&format!("that is as much as the 32.0 GB set in {MEMORY_ENV} allows")), "{}", note(Set(32 << 30)));
         assert!(note(Read(4 << 30)).starts_with("only 4.0 GB of memory is free, less than the 16.0 GB"), "{}", note(Read(4 << 30)));
@@ -5664,10 +5716,24 @@ mod tests {
             note(Budget(4 << 30))
         );
         for none in [Fixed, Read(128 << 30), Set(u64::MAX), Budget(u64::MAX)] {
-            assert_eq!(memory_note_in(none, 64), None, "{none:?}");
+            assert_eq!(memory_note_in(none, work(none), 64), None, "{none:?}");
         }
         for memory in [NotRead, Read(4 << 30), Read(32 << 30), Set(32 << 30), Budget(32 << 30)] {
-            assert_eq!(memory_note_in(memory, 32), None, "32-bit: {memory:?}");
+            assert_eq!(memory_note_in(memory, work(memory), 32), None, "32-bit: {memory:?}");
+        }
+        // Only opening names the figure past which more memory doesn't help.
+        for memory in [NotRead, Set(4 << 30), Set(32 << 30)] {
+            assert!(note(memory).ends_with(" (up to 128.0 GB)"), "{}", note(memory));
+            let saving = memory_note_in(memory, Work::Save, 64).unwrap_or_default();
+            assert!(!saving.is_empty() && !saving.contains("up to"), "{saving}");
+        }
+        if cfg!(target_pointer_width = "64") {
+            let saving = LimitOptions::following(Budget(1 << 40), Work::Save);
+            assert!(memory_note(saving, Work::Save).unwrap_or_default().starts_with("that is as much as the 1024.0 GB a save may take"));
+            let opening = LimitOptions::following(Read(1 << 40), Work::Open);
+            assert_eq!(memory_note(opening, Work::Save), None, "a save that stops at the cap of opening");
+            let at_cap = LimitOptions::following(Set(128 << 30), Work::Save);
+            assert!(memory_note(at_cap, Work::Save).is_some(), "a save whose memory gives the same limit as the cap");
         }
     }
 
