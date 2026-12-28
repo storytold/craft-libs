@@ -108,14 +108,15 @@
 //!   or an `insert` or `append` on `headers_mut()` (including through `?`, `.unwrap()`, `.expect(..)` and parentheses),
 //!   whose name says so (`Authorization`, `Cookie`, `X-Api-Key`, a name with the word `token`) or comes from the caller,
 //!   and a field such as `client_secret` or `refresh_token` in `.send_form(..)`, `.query(..)`, `.query_pairs(..)`,
-//!   `.query_raw(..)` or `.query_pairs_raw(..)`. Local bindings follow scope, including patterns and names bound to
-//!   string literals. An assignment inside a branch, loop, closure or `cfg` part keeps a possible credential.
-//!   Headers on responses built from `Response` or returned by `call`, `send*` or `run` are skipped.
-//!   A credential in a query needs `records_addresses()` too. A function also passes
+//!   `.query_raw(..)` or `.query_pairs_raw(..)`. Local bindings follow scope, including patterns, constants of
+//!   a function and names bound to string literals or to other locals. An assignment inside a branch, loop, closure or
+//!   `cfg` part keeps a possible credential, and so does a `let` under a `cfg`. Headers on responses built from
+//!   `Response` or returned by `call`, `send*` or `run` are skipped. A credential in a query needs `records_addresses()` too. A function also passes
 //!   when it calls one of the file that asks and adds no credential, and a private one passes when every other
-//!   function of the file that names it passes. A question in a closure, an async block, or a statement, match arm
-//!   or struct field value under a `cfg` covers only what that part sends. Checks come from `craft_http_log`,
-//!   `craft::http_log`, or imports from those paths. An import counts in its whole module, and a question in the
+//!   function of the file that names it passes. Calls of methods are followed on `self`, a local for it and a parameter of
+//!   the type. A call of an `async` function that asks counts even when nothing awaits it. A question in a closure, an
+//!   async block, or a statement, match arm or struct field value under a `cfg` covers only what that part sends.
+//!   Checks come from `craft_http_log`, `craft::http_log`, or imports from those paths. An import counts in its whole module, and a question in the
 //!   closure of `is_some_and`, `and_then`, `map_or` or `map_or_else` counts for the function. A function of another file
 //!   is not followed, and neither are a user name and password in an address, a secret in a JSON body, and a map of
 //!   headers kept in a local. The code that `thread/spawn` leaves out for tests, build scripts and examples passes;

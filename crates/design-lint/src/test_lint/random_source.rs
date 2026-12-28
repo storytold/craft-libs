@@ -174,7 +174,7 @@ fn has_cfg(attrs: &[Attribute]) -> bool {
 }
 
 /// Whether a macro gives its arguments as text or tokens, and does not run them.
-fn quotes(mac: &Macro) -> bool {
+pub(super) fn quotes(mac: &Macro) -> bool {
     mac.path.segments.last().is_some_and(|s| ["quote", "quote_spanned", "stringify"].iter().any(|name| s.ident == name))
 }
 

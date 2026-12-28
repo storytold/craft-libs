@@ -229,6 +229,51 @@ pub fn sends_with_retries(agent: &ureq::Agent, token: &str) -> Sent {
     retry(agent, token, 2)
 }
 
+pub fn named_by_an_alias(agent: &ureq::Agent, version: &str) -> Sent {
+    let key = "Accept";
+    let alias = key;
+    agent.get(URL).header(alias, version).call()
+}
+
+pub fn asks_in_a_macro(agent: &ureq::Agent, token: &str) -> Sent {
+    if matches!(craft_http_log::records_bytes(), true) {
+        return Err(refused());
+    }
+    agent.get(URL).header("Authorization", token).call()
+}
+
+fn first(left: usize) -> Result<(), Error> {
+    second(left)?;
+    guard()
+}
+
+pub fn asks_through_a_circle(agent: &ureq::Agent, token: &str) -> Sent {
+    second(1)?;
+    agent.get(URL).header("Authorization", token).call()
+}
+
+fn second(left: usize) -> Result<(), Error> {
+    if left == 0 { Ok(()) } else { first(left - 1) }
+}
+
+fn guard() -> Result<(), Error> {
+    if craft_http_log::records_bytes() { Err(refused()) } else { Ok(()) }
+}
+
+fn ping(agent: &ureq::Agent, token: &str, left: usize) -> Sent {
+    agent.get(URL).header("Authorization", token).call().or_else(|_| pong(agent, token, left))
+}
+
+fn pong(agent: &ureq::Agent, token: &str, left: usize) -> Sent {
+    let sent = agent.get(URL).header("Authorization", token).call();
+    if left == 0 { sent } else { ping(agent, token, left - 1) }
+}
+
+pub fn asks_before_a_circle(agent: &ureq::Agent, token: &str) -> Sent {
+    guard()?;
+    pong(agent, token, 2)
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

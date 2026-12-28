@@ -7,6 +7,8 @@ use syn::punctuated::Punctuated;
 use syn::visit::{self, Visit};
 use syn::{Attribute, Expr, ExprCall, ExprMethodCall, ExprPath, ImplItem, Item, Lit, Stmt, TraitItem, UseTree, Visibility};
 
+use super::random_source::quotes;
+use super::thread_spawn::leading_exprs;
 use super::{LOGGED_CREDENTIAL, finding, is_test_fn, macro_args, peel, type_name, ui_rules::bound_names};
 use crate::report::Finding;
 use crate::rules::is_test_support_attr;
@@ -100,7 +102,8 @@ impl Reference {
 /// What the names of a file stand for.
 #[derive(Default)]
 struct Names {
-    /// The string constants. Functions can have constants of one name, so one can have several values.
+    /// The string constants outside functions. A `cfg` can choose between constants of one name, so one can have several
+    /// values.
     constants: HashMap<Key, Vec<String>>,
     /// The names that imports give the functions in [`CHECKS`], with their index.
     checks: HashMap<Key, usize>,
@@ -156,6 +159,8 @@ enum Local {
     Text(Vec<Option<String>>),
     /// An answer that a server builds.
     Response,
+    /// A value of the named type, whose methods this file can have.
+    Of(String),
 }
 
 /// Collects the functions of a file outside test code.
@@ -211,11 +216,17 @@ impl Walk {
     }
 
     /// Runs a walk inside a function.
-    fn within(&mut self, name: &syn::Ident, private: bool, walk: impl FnOnce(&mut Self)) {
+    fn within(&mut self, sig: &syn::Signature, private: bool, walk: impl FnOnce(&mut Self)) {
         let locals = std::mem::replace(&mut self.locals, vec![HashMap::new()]);
         let branching = std::mem::replace(&mut self.branching, false);
         let around = std::mem::replace(&mut self.current, self.functions.len());
-        self.add_function(name.to_string(), None, private);
+        self.add_function(sig.ident.to_string(), None, private);
+        for input in &sig.inputs {
+            if let syn::FnArg::Typed(input) = input {
+                let owner = type_name(&input.ty).and_then(|name| if name == "Self" { self.owner.clone() } else { Some(name) });
+                self.bind(&input.pat, owner.map(Local::Of), false);
+            }
+        }
         walk(self);
         self.current = around;
         self.locals = locals;
@@ -269,6 +280,39 @@ impl Walk {
         }
     }
 
+    /// Binds the names of a pattern, a single one to `value`. With a `cfg`, another build keeps the earlier bindings.
+    fn bind(&mut self, pat: &syn::Pat, value: Option<Local>, cfg: bool) {
+        let single = bound_name(pat);
+        for name in bound_names(pat) {
+            let value = if single.is_some() { value.clone() } else { None };
+            let earlier = if cfg { self.local(&name).cloned() } else { None };
+            let Some(scope) = self.locals.last_mut() else { return };
+            if let Some(earlier) = earlier {
+                scope.insert(name.clone(), earlier);
+                self.branch(|walk| walk.update_local(name, value));
+            } else {
+                scope.insert(name, value);
+            }
+        }
+    }
+
+    /// Binds the constants of a block, which no other function sees. A `cfg` can choose between constants of one name.
+    fn block_constants(&mut self, block: &syn::Block) {
+        let mut constants: HashMap<String, Vec<Option<String>>> = HashMap::new();
+        for stmt in &block.stmts {
+            if let Stmt::Item(Item::Const(item)) = stmt
+                && !for_tests(&item.attrs)
+            {
+                let name = item.ident.to_string();
+                let text = literal(&item.expr).unwrap_or_else(|| name.clone());
+                constants.entry(name).or_default().push(Some(text));
+            }
+        }
+        if let Some(scope) = self.locals.last_mut() {
+            scope.extend(constants.into_iter().map(|(name, texts)| (name, Some(Local::Text(texts)))));
+        }
+    }
+
     fn condition(&mut self, expr: &Expr) {
         match peel(expr) {
             Expr::Binary(binary) if matches!(binary.op, syn::BinOp::And(_)) => {
@@ -283,7 +327,7 @@ impl Walk {
         }
     }
 
-    fn local(&self, name: &syn::Ident) -> Option<&Option<Local>> {
+    fn local(&self, name: &impl ToString) -> Option<&Option<Local>> {
         let name = name.to_string();
         self.locals.iter().rev().find_map(|scope| scope.get(&name))
     }
@@ -408,7 +452,10 @@ impl Walk {
 
     /// Notes that the function around the walk calls what `expr` names.
     fn call(&mut self, expr: &Expr) {
-        if let Expr::Path(path) = peel(expr) {
+        // A local such as a closure hides a function and an import of the same name.
+        if let Expr::Path(path) = peel(expr)
+            && path.path.get_ident().is_none_or(|name| self.local(name).is_none())
+        {
             let (asked, reference) = (self.asked(&path.path), self.reference(&path.path));
             let function = &mut self.functions[self.current];
             asked.into_iter().for_each(|check| function.asks[check] = true);
@@ -494,12 +541,34 @@ impl Walk {
     }
 
     fn local_value(&self, expr: &Expr) -> Option<Local> {
+        if let Expr::Path(path) = peel(expr) {
+            if is_self(expr) {
+                return self.owner.clone().map(Local::Of);
+            }
+            if let Some(local) = path.path.get_ident().and_then(|name| self.local(name)) {
+                return local.clone();
+            }
+            let texts = self.texts(expr);
+            return texts.iter().any(Option::is_some).then_some(Local::Text(texts));
+        }
         if self.response(expr) {
             Some(Local::Response)
         } else if let Some(text) = literal(expr) {
             Some(Local::Text(vec![Some(text)]))
         } else {
             self.fields(expr).map(Local::Fields)
+        }
+    }
+
+    /// The type of a method's receiver, when it is `self`, a local for it or a parameter.
+    fn receiver_type(&self, receiver: &Expr) -> Option<String> {
+        if is_self(receiver) {
+            return self.owner.clone();
+        }
+        let Expr::Path(path) = peel(receiver) else { return None };
+        match self.local(path.path.get_ident()?)? {
+            Some(Local::Of(owner)) => Some(owner.clone()),
+            _ => None,
         }
     }
 
@@ -612,7 +681,10 @@ impl<'ast> Visit<'ast> for Walk {
     }
 
     fn visit_block(&mut self, block: &'ast syn::Block) {
-        self.scope(|walk| visit::visit_block(walk, block));
+        self.scope(|walk| {
+            walk.block_constants(block);
+            visit::visit_block(walk, block);
+        });
     }
 
     fn visit_expr(&mut self, expr: &'ast Expr) {
@@ -651,10 +723,30 @@ impl<'ast> Visit<'ast> for Walk {
 
     fn visit_local(&mut self, local: &'ast syn::Local) {
         visit::visit_local(self, local);
-        let Some(name) = bound_name(&local.pat) else { return };
         let value = local.init.as_ref().and_then(|init| self.local_value(&init.expr));
-        if let Some(scope) = self.locals.last_mut() {
-            scope.insert(name, value);
+        self.bind(&local.pat, value, local.attrs.iter().any(|attr| attr.path().is_ident("cfg")));
+    }
+
+    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        visit::visit_macro(self, mac);
+        if quotes(mac) {
+            return;
+        }
+        let args = mac.parse_body_with(leading_exprs).unwrap_or_default();
+        let walk = |walk: &mut Self| {
+            for arg in &args {
+                match arg {
+                    // In `format!("{now}", now = 5)` the name stands for the argument.
+                    Expr::Assign(named) => Walk::visit_expr(walk, &named.right),
+                    arg => Walk::visit_expr(walk, arg),
+                }
+            }
+        };
+        // A release build does not run the arguments of `debug_assert!` and the like.
+        if mac.path.segments.last().is_some_and(|name| name.ident.to_string().starts_with("debug_assert")) {
+            self.part(walk);
+        } else {
+            walk(self);
         }
     }
 
@@ -688,7 +780,10 @@ impl<'ast> Visit<'ast> for Walk {
     }
 
     fn visit_item_const(&mut self, item: &'ast syn::ItemConst) {
-        self.add_constant(&item.ident, &item.expr);
+        // A constant inside a function is one of its locals.
+        if self.current == 0 {
+            self.add_constant(&item.ident, &item.expr);
+        }
         visit::visit_item_const(self, item);
     }
 
@@ -717,16 +812,16 @@ impl<'ast> Visit<'ast> for Walk {
 
     fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
         let private = matches!(f.vis, Visibility::Inherited);
-        self.owned(None, |walk| walk.within(&f.sig.ident, private, |walk| visit::visit_item_fn(walk, f)));
+        self.owned(None, |walk| walk.within(&f.sig, private, |walk| visit::visit_item_fn(walk, f)));
     }
 
     fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
         let private = !self.of_trait && matches!(f.vis, Visibility::Inherited);
-        self.within(&f.sig.ident, private, |walk| visit::visit_impl_item_fn(walk, f));
+        self.within(&f.sig, private, |walk| visit::visit_impl_item_fn(walk, f));
     }
 
     fn visit_trait_item_fn(&mut self, f: &'ast syn::TraitItemFn) {
-        self.within(&f.sig.ident, false, |walk| visit::visit_trait_item_fn(walk, f));
+        self.within(&f.sig, false, |walk| visit::visit_trait_item_fn(walk, f));
     }
 
     fn visit_ident(&mut self, ident: &'ast syn::Ident) {
@@ -745,8 +840,9 @@ impl<'ast> Visit<'ast> for Walk {
     }
 
     fn visit_expr_method_call(&mut self, call: &'ast ExprMethodCall) {
-        if is_self(&call.receiver) {
-            let reference = || Reference { key: self.key(call.method.to_string()), outward: true };
+        if let Some(owner) = self.receiver_type(&call.receiver) {
+            let key = Key { owner: Some(owner), ..self.key(call.method.to_string()) };
+            let reference = || Reference { key: key.clone(), outward: true };
             let (called, named) = (reference(), reference());
             let function = &mut self.functions[self.current];
             function.calls.push(called);
@@ -822,43 +918,38 @@ impl<'a> Graph<'a> {
     }
 
     fn findings(&self) -> Vec<Finding> {
-        let covered = [BYTES, ADDRESSES].map(|check| {
-            let (mut asks, mut covered) = (HashMap::new(), HashMap::new());
-            (0..self.functions.len()).map(|i| self.covered(i, check, &mut asks, &mut covered)).collect::<Vec<bool>>()
-        });
+        let open = [BYTES, ADDRESSES].map(|check| self.open(check));
         self.functions
             .iter()
             .enumerate()
             .flat_map(|(i, function)| {
-                let (bytes, addresses) = (!covered[BYTES][i], !covered[ADDRESSES][i]);
+                let (bytes, addresses) = (open[BYTES][i], open[ADDRESSES][i]);
                 function.sends.iter().filter_map(move |send| send.finding(bytes, addresses))
             })
             .collect()
     }
 
-    /// Whether a function calls the check, itself or through a function that adds no credential of its own. A function
-    /// that is still being looked at has the answer `false`.
-    fn asks(&self, i: usize, check: usize, known: &mut HashMap<usize, bool>) -> bool {
-        if let Some(known) = known.get(&i) {
-            return *known;
-        }
-        known.insert(i, false);
-        let asks = self.functions[i].asks[check]
-            || self.calls[i].iter().any(|called| called.iter().all(|called| !self.adds[*called] && self.asks(*called, check, known)));
-        known.insert(i, asks);
-        asks
+    /// Which functions can run without the check. A function that calls it cannot, itself or through a function that adds
+    /// no credential of its own. Neither can a private one that only such functions reach, also when functions call each
+    /// other in a circle.
+    fn open(&self, check: usize) -> Vec<bool> {
+        let mut asks: Vec<bool> = self.functions.iter().map(|function| function.asks[check]).collect();
+        spread(&mut asks, |i, asks| self.calls[i].iter().any(|called| called.iter().all(|called| !self.adds[*called] && asks[*called])));
+        let mut reached = asks.clone();
+        spread(&mut reached, |i, reached| self.functions[i].private && self.callers[i].iter().any(|caller| reached[*caller]));
+        let mut open: Vec<bool> = reached.into_iter().map(|reached| !reached).collect();
+        spread(&mut open, |i, open| !asks[i] && self.callers[i].iter().any(|caller| open[*caller]));
+        open
     }
+}
 
-    /// Whether a function calls the check, or is private and every function that names it is covered.
-    fn covered(&self, i: usize, check: usize, asks: &mut HashMap<usize, bool>, known: &mut HashMap<usize, bool>) -> bool {
-        if let Some(known) = known.get(&i) {
-            return *known;
+/// Marks each function for which `holds`, until the marks no longer change.
+fn spread(marks: &mut Vec<bool>, holds: impl Fn(usize, &[bool]) -> bool) {
+    loop {
+        let next: Vec<bool> = marks.iter().enumerate().map(|(i, mark)| *mark || holds(i, marks)).collect();
+        if next == *marks {
+            return;
         }
-        known.insert(i, false);
-        let callers = &self.callers[i];
-        let covered = self.asks(i, check, asks)
-            || self.functions[i].private && !callers.is_empty() && callers.iter().all(|caller| self.covered(*caller, check, asks, known));
-        known.insert(i, covered);
-        covered
+        *marks = next;
     }
 }
