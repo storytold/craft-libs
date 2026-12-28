@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-metafile: a CGM file that uses bundled attributes is noted
+
+- The new `CgmNotes::bundled_attributes` is set when the first picture or the metafile's defaults have ASPECT SOURCE
+  FLAGS, a bundle index or a bundle's representation. WebCGM prohibits them and `parse_cgm` does not apply them. The
+  picture is drawn in the individual attributes, as before.
+
 ### craft-metafile: CGM figures outline only their visible edges
 
 - `parse_cgm` no longer outlines the edges that a polygon set in a figure flags as hidden. Its visible edges take the
