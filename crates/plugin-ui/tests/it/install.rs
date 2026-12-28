@@ -9,6 +9,7 @@ use craft_ui::dialog::{DialogHost, DialogResult};
 use craft_ui::runtime::windows::WindowHost;
 use craft_ui::testing::{Fixture, Target, trial};
 use egui::{Event, Key, Modifiers, ViewportId, vec2};
+use serde_json::json;
 
 /// The open question in its host.
 struct Rig {
@@ -43,6 +44,17 @@ impl Rig {
         self.fixture.click(&target).settle();
     }
 
+    fn tab_to_ok(&mut self) {
+        let ok = self.find("OK").node;
+        for _ in 0..4 {
+            if self.fixture.tree().focused_key() == ok {
+                break;
+            }
+            self.fixture.key(Key::Tab, Modifiers::NONE).settle();
+        }
+        assert_eq!(self.fixture.tree().focused_key(), ok, "Tab focuses OK");
+    }
+
     fn is_open(&self) -> bool {
         self.host.borrow().is_open::<InstallPrompt>()
     }
@@ -64,7 +76,8 @@ fn ok_answers_only_after_its_wait() {
     rig.wait();
     rig.fixture.key(Key::Enter, Modifiers::NONE).settle();
     assert!(rig.is_open(), "Enter does not answer OK without the focus");
-    rig.click("OK");
+    rig.tab_to_ok();
+    rig.fixture.key(Key::Enter, Modifiers::NONE).settle();
     assert!(matches!(rig.answer(), Some(DialogResult::Ok(()))));
 
     // A question that takes the place of one whose OK was ready.
@@ -92,6 +105,13 @@ fn an_injected_press_leaves_the_question_open() {
     let refused = |rig: &Rig| rig.host.borrow_mut().get_mut::<InstallPrompt>().expect("the question is open").take_refused();
     assert!(refused(&rig) && !refused(&rig), "the app is told once");
     assert!(!rig.host.borrow_mut().confirm::<InstallPrompt>(rig.fixture.ctx()), "automation cannot confirm it");
+    rig.tab_to_ok();
+    // Decode the automation key name as WindowHost's key type.
+    let enter = serde_json::from_value(json!("Enter")).expect("an injectable key");
+    WindowHost::of(rig.fixture.ctx()).inject_key(ViewportId::ROOT, enter, Default::default(), false);
+    rig.fixture.run_injected().settle();
+    assert!(rig.is_open(), "an injected Enter on OK leaves the question open");
+    assert!(refused(&rig), "the app is told about the injected Enter");
     rig.wait();
     rig.click("OK");
     assert!(matches!(rig.answer(), Some(DialogResult::Ok(()))), "the person still can");
@@ -120,4 +140,14 @@ fn the_manifests_texts_are_shown_as_they_are_written() {
     let text = |wanted: &str| rig.fixture.texts().iter().any(|text| text.text.contains(wanted));
     assert!(text("ID: a\\u{202E}b, {id}"));
     assert!(text("• Show a panel") && text("• Run: edit.undo, x\\u{000A}y"));
+}
+
+#[trial]
+fn command_ids_are_shown_in_full() {
+    let prefix = "a".repeat(70);
+    let first = format!("{prefix}1");
+    let second = format!("{prefix}2");
+    let rig = Rig::open(prompt().permissions([PromptText::listed("Run: {ids}", "ids", &[&first, &second])]));
+    let texts = rig.fixture.texts();
+    assert!(texts.iter().any(|text| text.text.contains(&first) && text.text.contains(&second)));
 }

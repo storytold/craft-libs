@@ -81,7 +81,7 @@ impl<'a> PluginPanel<'a> {
             let mut items = Items { key, target, files, values, groups, seen: FoldKeys::default(), out: &mut out, budget: MAX_ITEMS };
             items.all(ui, children(panel), 0);
             if let Some(error) = error {
-                Notice::new(Tone::Bad, error.clone()).politeness(Politeness::Assertive).show(ui);
+                Notice::new(Tone::Bad, error.clone()).announce(Politeness::Assertive).show(ui);
             }
         });
         out
@@ -223,7 +223,7 @@ impl Items<'_> {
             }
             let mut field = NumberField::new(label.clone(), Bind::given(bounds.fits.then_some(now)))
                 .range(bounds.min..=bounds.max)
-                .enabled(bounds.fits)
+                .enabled(enabled && bounds.fits)
                 .edit_target(self.target)
                 .id_salt((self.key, id));
             if let Some(step) = number(item, "step").filter(|step| *step > 0.0) {

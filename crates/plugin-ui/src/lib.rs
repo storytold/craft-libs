@@ -13,7 +13,7 @@
 //! | `button` | a button | `id`, `label`, `enabled`? |
 //! | `file` | a button that asks for a file | `id`, `label`, `extensions`?, `enabled`? |
 //! | `string` | a text field | `id`, `label`?, `value`?, `multiline`? |
-//! | `number`, `int` | a number field, with a slider for `"widget": "slider"` | `id`, `label`?, `value`?, `min`?, `max`?, `step`?, `unit`?, `widget`? |
+//! | `number`, `int` | a number field, with a slider for `"widget": "slider"` | `id`, `label`?, `value`?, `min`?, `max`?, `step`?, `unit`?, `widget`?, `enabled`? |
 //! | `bool` | a checkbox | `id`, `label`, `value`? |
 //! | `choice` | a dropdown | `id`, `label`?, `options`, `value`? |
 //! | `row` | its items side by side | `items` |
@@ -22,8 +22,8 @@
 //! An item of another type is left out. A panel takes [`MAX_ITEMS`] items, nested [`MAX_DEPTH`] deep.
 //!
 //! - [`PanelState`] keeps what a panel shows and the values of its fields. [`check`] and [`numeric_slider`] check an answer.
-//! - [`ui::PluginPanel`] draws it and reports [`PanelEvent`]s and a [`FileRequest`] (`ui` feature).
-//! - [`ui::InstallPrompt`] asks before a plug-in is installed (`ui` feature).
+//! - `ui::PluginPanel` draws it and reports [`PanelEvent`]s and a [`FileRequest`] (`ui` feature).
+//! - `ui::InstallPrompt` asks before a plug-in is installed (`ui` feature).
 //! - [`display_text`] writes a manifest's text so that hidden characters show.
 //!
 //! The app runs the plug-in, sends it the events, decides which commands it may run, reads the picked files and keeps the

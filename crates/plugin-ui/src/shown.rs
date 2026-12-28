@@ -2,11 +2,12 @@
 
 use std::fmt::Write as _;
 
-/// The most characters a prompt shows of a text of a manifest: a name, an id, a version, a file hash or a command.
+/// The most characters a prompt shows for a manifest value inserted with `PromptText::filled`.
 pub const MAX_SHOWN: usize = 64;
 
-/// `text` with its control characters, bidirectional formatting characters, invisible characters and line separators
-/// written as `\u{202E}` escapes, in at most `max` characters. A text that is cut ends in `…`.
+/// Writes control characters, bidirectional formatting characters, invisible characters and line separators
+/// as `\u{202E}` escapes. The zero-width joiner and non-joiner and variation selectors U+FE00 to U+FE0F stay as written.
+/// The output has at most `max` characters and ends in `…` when truncated and `max` is positive.
 pub fn display_text(text: &str, max: usize) -> String {
     let mut out = String::new();
     // Characters written so far, and the length in bytes of the longest run of whole pieces shorter than `max`
@@ -48,7 +49,11 @@ const fn is_hidden(c: char) -> bool {
     matches!(
         c,
         '\u{00AD}'
+            | '\u{034F}'
             | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180B}'..='\u{180F}'
             | '\u{200B}'
             | '\u{200E}'
             | '\u{200F}'
@@ -57,6 +62,8 @@ const fn is_hidden(c: char) -> bool {
             | '\u{3164}'
             | '\u{FEFF}'
             | '\u{FFA0}'
+            | '\u{FFF0}'..='\u{FFFB}'
+            | '\u{1D173}'..='\u{1D17A}'
             | '\u{E0000}'..='\u{E007F}'
     )
 }

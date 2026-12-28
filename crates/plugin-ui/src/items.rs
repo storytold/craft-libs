@@ -31,6 +31,8 @@ pub const MAX_EXTENSION: usize = 16;
 const DEFAULT_BOUND: f64 = 1e9;
 
 /// Why a panel's items are refused.
+///
+/// The messages are in English. Apps that translate them match on the variant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ItemError {
@@ -38,7 +40,8 @@ pub enum ItemError {
     SliderType,
     /// A slider's `id` is empty, longer than [`MAX_ID`] or has a control character.
     SliderId,
-    /// A slider's `label` is not text, is blank, is longer than [`MAX_SLIDER_LABEL`] or has a control character.
+    /// A slider's `label` is not text, exceeds [`MAX_SLIDER_LABEL`], has a control character, or is nonempty whitespace.
+    /// An empty label is accepted and the id names the slider.
     SliderLabel,
     /// A slider has no finite `min` or no finite `max`.
     SliderBounds,
@@ -48,7 +51,7 @@ pub enum ItemError {
     SliderRange,
     /// A slider's `step` is not a finite number above zero.
     SliderStep,
-    /// A slider's `step` is too small for its range.
+    /// A slider's `step` is too small to move the value away from one of its bounds.
     SliderStepTooSmall,
 }
 
@@ -126,7 +129,7 @@ pub fn numeric_slider(item: &Value) -> Result<Option<NumericSlider>, ItemError> 
             Some(if integer { step.round().max(1.0) } else { step })
         }
     };
-    if step.is_some_and(|step| !((max - min) / step).is_finite()) {
+    if step.is_some_and(|step| min + step == min || max - step == max) {
         return Err(ItemError::SliderStepTooSmall);
     }
     Ok(Some(NumericSlider { range: min..=max, step, integer }))
@@ -205,6 +208,11 @@ impl PanelState {
     /// empty, or 0 within its bounds. A value the field cannot show (another type, a choice it does not offer) counts as
     /// none. A `number` or `int` value is brought within the field's bounds, and an `int` value is rounded first. A
     /// field or group the answer no longer has is forgotten.
+    ///
+    /// For plain `number` and `int` fields, a nonnumeric `min`, `max` or `step` counts as omitted.
+    /// A `max` below `min` counts as `min` for the field's range. An `int` field is disabled when its bounds hold no whole number.
+    /// File extensions containing anything other than lowercase ASCII letters and digits are left out.
+    /// When no extension is left, the file item offers any file.
     ///
     /// # Errors
     ///
@@ -362,8 +370,10 @@ fn shown(item: &Value, value: &Value) -> Option<Value> {
         "number" | "int" => {
             let bounds = NumberBounds::of(item);
             let fitted = bounds.fit(value.as_f64()?)?;
-            // A `number` that fits stays as it was written: `5` is not made `5.0`.
-            Some(if !bounds.integer && fitted.as_f64() == value.as_f64() { value.clone() } else { fitted })
+            // A `number` that fits stays as it was written, `5` and not `5.0`, unless the field shows a neighbor of it.
+            let whole = value.as_i64().map(i128::from).or_else(|| value.as_u64().map(i128::from));
+            let exact = whole.is_none_or(|whole| value.as_f64().is_some_and(|shown| shown as i128 == whole));
+            Some(if !bounds.integer && exact && fitted.as_f64() == value.as_f64() { value.clone() } else { fitted })
         }
         "choice" => {
             let options = item.get("options").and_then(Value::as_array)?;

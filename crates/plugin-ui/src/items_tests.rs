@@ -68,8 +68,12 @@ fn numbers_follow_the_bounds_of_the_answer() {
     assert_eq!(values(&[given, next]), json!({ "kept": 5, "whole": 9 }));
 
     // Past 2^53 a field would show a neighbor of the number.
-    let past = json!({ "type": "int", "id": "past", "max": 1e17,"value": 9_007_199_254_740_993_i64 });
+    let past = json!({ "type": "int", "id": "past", "max": 1e17, "value": 9_007_199_254_740_993_i64 });
     assert_eq!(values(&[json!([past])]), json!({ "past": 9_007_199_254_740_992_i64 }));
+    let past = json!({ "type": "number", "id": "past", "max": 9_007_199_254_740_992_i64, "value": 9_007_199_254_740_993_i64 });
+    assert_eq!(values(&[json!([past])]), json!({ "past": 9_007_199_254_740_992.0 }));
+    let exact = json!({ "type": "number", "id": "exact", "max": 1e17, "value": 9_007_199_254_740_994_i64 });
+    assert_eq!(values(&[json!([exact])]), json!({ "exact": 9_007_199_254_740_994_i64 }));
 }
 
 /// The panel takes the first [`MAX_ITEMS`] items, counted through rows and folded groups, and no item below [`MAX_DEPTH`]
@@ -118,17 +122,25 @@ fn a_slider_needs_a_range_it_can_show() {
         (json!({ "type": "string" }), ItemError::SliderType),
         (json!({ "id": " " }), ItemError::SliderId),
         (json!({ "id": "é".repeat(33) }), ItemError::SliderId),
+        (json!({ "id": "a\nb" }), ItemError::SliderId),
         (json!({ "label": 5 }), ItemError::SliderLabel),
+        (json!({ "label": "a\nb" }), ItemError::SliderLabel),
+        (json!({ "label": "   " }), ItemError::SliderLabel),
         (json!({ "label": "x".repeat(257) }), ItemError::SliderLabel),
         (json!({ "min": null }), ItemError::SliderBounds),
         (json!({ "type": "int", "max": 1e17 }), ItemError::SliderWholeBounds),
         (json!({ "type": "int", "min": 0.5, "max": 1.5 }), ItemError::SliderRange),
         (json!({ "min": -1.7e308, "max": 1.7e308 }), ItemError::SliderRange),
         (json!({ "step": 0 }), ItemError::SliderStep),
+        (json!({ "step": "0.5" }), ItemError::SliderStep),
         (json!({ "step": 5e-324 }), ItemError::SliderStepTooSmall),
+        (json!({ "min": 1, "max": 2, "step": 1e-20 }), ItemError::SliderStepTooSmall),
     ] {
         assert_eq!(slider(changes.clone()), Err(error), "{changes}");
     }
+    assert!(slider(json!({ "label": "" })).unwrap().is_some(), "an empty label uses the id");
+    let lowest = json!({ "type": "int", "min": -9_007_199_254_740_992_i64, "max": -9_007_199_254_740_988_i64 });
+    assert!(slider(lowest).unwrap().is_some(), "a step of 1 moves off the lowest bound");
     let whole = slider(json!({ "type": "int", "min": 1.2, "max": 9.8, "step": 0.2 })).unwrap().unwrap();
     assert_eq!((whole.range, whole.step, whole.integer), (2.0..=9.0, Some(1.0), true));
     assert_eq!(slider(json!({ "widget": "field", "min": null })), Ok(None), "an item that asks for no slider is not checked");

@@ -141,6 +141,8 @@ fn a_number_field_reports_a_value_it_takes() {
         { "type": "int", "id": "count", "label": "Count", "min": 1.2, "max": 9.8, "step": 0.25 },
         { "type": "number", "id": "size", "label": "Size", "step": 1 },
         { "type": "int", "id": "none", "label": "None", "min": 1.2, "max": 1.8 },
+        { "type": "number", "id": "disabled_number", "label": "Disabled Number", "enabled": false },
+        { "type": "int", "id": "disabled_int", "label": "Disabled Integer", "enabled": false },
     ]));
     rig.enter("Count", "100");
     rig.enter("Size", "3.125");
@@ -149,10 +151,25 @@ fn a_number_field_reports_a_value_it_takes() {
     rig.fixture.key(Key::ArrowDown, Modifiers::NONE).key(Key::Enter, Modifiers::NONE).settle();
     assert_eq!(rig.events(), [change("count", json!(8))], "a step below 1 still moves a whole number");
     let disabled = |label: &str| {
-        let nodes = &rig.fixture.tree().update().nodes;
-        nodes.iter().any(|(_, node)| node.label() == Some(label) && node.is_disabled())
+        let field = rig.find(label);
+        rig.fixture.tree().is_disabled_key(field.node)
     };
     assert!(disabled("None") && !disabled("Size"));
+    assert!(disabled("Disabled Number") && disabled("Disabled Integer"));
+}
+
+/// A typed slider value waits for Enter and keeps its precision.
+#[trial]
+fn a_slider_number_field_commits_the_typed_value() {
+    let mut rig = Rig::new(json!([
+        { "type": "number", "id": "amount", "label": "Amount", "widget": "slider", "min": 0, "max": 8, "step": 0.5, "value": 2 }
+    ]));
+    let field = rig.fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the number field");
+    rig.fixture.click(&field).settle();
+    rig.fixture.key(Key::A, Modifiers::COMMAND).type_text("1.2345").settle();
+    assert!(rig.events().is_empty());
+    rig.fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(rig.events(), [change("amount", json!(1.2345))]);
 }
 
 #[trial]

@@ -25,7 +25,7 @@ components. The crate builds for the web.
 | `button` | A button | `id`, `label`, `enabled`? |
 | `file` | A button that asks for a file | `id`, `label`, `extensions`? (lower case, without the dot), `enabled`? |
 | `string` | A text field | `id`, `label`?, `value`?, `multiline`? |
-| `number`, `int` | A number field, with a slider beside it for `"widget": "slider"` | `id`, `label`?, `value`?, `min`?, `max`?, `step`?, `unit`?, `widget`?; a slider also takes `enabled`? |
+| `number`, `int` | A number field, with a slider beside it for `"widget": "slider"` | `id`, `label`?, `value`?, `min`?, `max`?, `step`?, `unit`?, `widget`?, `enabled`? |
 | `bool` | A checkbox | `id`, `label`, `value`? |
 | `choice` | A dropdown | `id`, `label`?, `options`, `value`? |
 | `row` | Its items side by side | `items` |
@@ -39,7 +39,11 @@ components. The crate builds for the web.
   A `choice` then has no value. A value the field cannot show counts as none.
 - A `number` or `int` without `min` or `max` takes values from -1e9 to 1e9. An `int` takes whole numbers from -2^53 to
   2^53, and its `step` is rounded to a whole number of at least 1. An `int` whose bounds hold no whole number is
-  disabled.
+  disabled. Setting `enabled: false` disables a plain number field or a slider.
+- For plain `number` and `int` fields, a nonnumeric `min`, `max` or `step` counts as omitted.
+  A `max` below `min` counts as `min` for the field's range.
+- File extensions containing anything other than lowercase ASCII letters and digits are left out.
+  When no extension is left, the file item offers any file.
 - A slider needs finite `min` and `max` with `min` below `max`, an `id` of at most 64 bytes and a `label` of at most 256
   characters. An `int` slider's bounds are within -2^53 to 2^53 and hold at least two whole numbers. An answer with
   another slider is refused, and the panel stays as it was. A number typed beside a slider keeps 12 decimals.
@@ -61,6 +65,7 @@ for event in out.events {
 ```
 
 If the answer also has commands or a state to keep, call `check` on the panel before you run or keep them.
+The `ItemError` messages are in English. Apps that translate them match on the variant.
 
 ## The install question
 

@@ -33,10 +33,10 @@ impl PromptText {
         PromptText(craft_i18n::fmt(words, &shown))
     }
 
-    /// [`filled`](Self::filled) with one placeholder `name` for a list of the manifest's texts, separated by commas: the
-    /// commands a plug-in may run. Every text of the list is shown.
+    /// Replaces `{name}` in `words` with the manifest's texts, separated by commas.
+    /// Each text is shown in full with hidden characters escaped. The app limits their length when it reads the manifest.
     pub fn listed(words: &str, name: &str, given: &[&str]) -> Self {
-        let shown: Vec<String> = given.iter().map(|text| display_text(text, MAX_SHOWN)).collect();
+        let shown: Vec<String> = given.iter().map(|text| display_text(text, usize::MAX)).collect();
         PromptText(craft_i18n::fmt(words, &[(name, &shown.join(", "))]))
     }
 }
