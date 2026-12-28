@@ -63,3 +63,5 @@ jobs:
           -p craft-ipc -p craft-machine -p craft-media -p craft-platform -p craft-tablet -p craft-testkit \
           -p craft-theme-store -p craft-update -p craft-window -- -D warnings
         python scripts/ci-deny-warnings.py cargo clippy -p craft-dwg --all-targets --all-features --locked --target aarch64-unknown-freebsd -- -D warnings
+      # Block Harden-Runner egress to the shared list (craft-common-actions#611)
+      egress-policy: block
