@@ -14,7 +14,7 @@
 //! [`Options::apply_transforms`] applies them; with it off, the pixels come back as coded.
 //! Auxiliary images other than alpha (HDR gain maps, depth maps) are ignored.
 //!
-//! The `encode` feature adds the writer ([`encode`]): HEIC stills with `craft-video`'s HEVC encoder.
+//! The `encode` feature adds the writer (module `encode`): HEIC stills with `craft-video`'s HEVC encoder.
 //!
 //! Never panics: heic-rs is young, so every call into it runs under `catch_unwind` and a panic
 //! inside it becomes [`Error::Malformed`].

@@ -90,11 +90,36 @@ fn quality_trades_size_for_precision() {
     }
 }
 
+/// Colour stays where it was: chroma is sited as HEVC's default says, so the decoder that reads it there (`Chroma::Apple`)
+/// puts a colour ramp back without a shift to either side.
+#[test]
+fn colour_is_not_shifted_sideways() {
+    let (w, h) = (128u32, 32u32);
+    // red against cyan of the same luma, in a triangle wave: a shift shows as an error of one sign on each slope
+    let source: Vec<u16> = (0..h)
+        .flat_map(|_| {
+            (0..w).flat_map(|x| {
+                let t = f64::from(if x % 64 < 32 { x % 32 } else { 31 - x % 32 }) / 31.0;
+                [0.2 + 0.6 * t, 0.7 - 0.6 * t * 0.299 / 0.701, 0.7 - 0.6 * t * 0.299 / 0.701].map(|v| (v * 65535.0) as u16)
+            })
+        })
+        .collect();
+    let file = encode(w, h, Pixels::Rgb16(&source), &options(100, Depth::Ten)).unwrap();
+    let d = decode(&file, &Options { chroma: crate::Chroma::Apple, ..Options::default() }).unwrap();
+    let red = |x: u32| (f64::from(d.data[((16 * w + x) * 3) as usize]) - f64::from(source[((16 * w + x) * 3) as usize])) / 65535.0;
+    // the middle of a rising and of a falling slope; half a pixel is 0.0097 there
+    let slope = |from: u32| (from + 8..from + 24).map(red).sum::<f64>() / 16.0;
+    let shift = (slope(0) - slope(32)).abs() / 2.0;
+    assert!(shift < 0.003, "off by {shift}");
+}
+
 /// Sizes and buffers that can't be written are errors.
 #[test]
 fn a_picture_that_cannot_be_written_is_an_error() {
     let options = options(80, Depth::Eight);
     assert!(encode(0, 10, Pixels::Rgb8(&[]), &options).is_err());
     assert!(encode(8, 8, Pixels::Rgb8(&[0; 8 * 8 * 3 - 1]), &options).is_err());
+    // within a grid's 256 tiles a side, but more items than 16-bit ids name
+    assert!(encode(TILE * 256, TILE * 256, Pixels::Rgb8(&[0; 3]), &options).unwrap_err().to_string().contains("tiles"));
     assert!(encode(u32::MAX, u32::MAX, Pixels::Rgb8(&[0; 3]), &options).is_err());
 }

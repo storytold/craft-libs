@@ -120,6 +120,10 @@ pub fn encode(width: u32, height: u32, pixels: Pixels<'_>, options: &EncodeOptio
     if width.div_ceil(TILE) > MAX_TILES || height.div_ceil(TILE) > MAX_TILES {
         return Err(invalid(format!("{width} x {height}: a HEIC holds at most {} pixels a side", MAX_TILES * TILE)));
     }
+    // every item has a 16-bit id: the tiles, the grid, Exif and XMP
+    if u64::from(width.div_ceil(TILE)) * u64::from(height.div_ceil(TILE)) > u64::from(u16::MAX) - 3 {
+        return Err(invalid(format!("{width} x {height}: more tiles than a HEIC can hold")));
+    }
     let samples = (width as usize).checked_mul(height as usize).and_then(|n| n.checked_mul(3));
     if samples.is_none_or(|n| pixels.len() < n) {
         return Err(invalid(format!("{} samples are too few for {width} x {height} RGB", pixels.len())));
@@ -169,22 +173,29 @@ fn encode_tile(pixels: &Pixels<'_>, size: (u32, u32), at: (u32, u32), config: &E
     let max = f32::from((1u16 << config.profile.bit_depth()) - 1);
     let mid = f32::from(1u16 << (config.profile.bit_depth() - 1));
     let quantize = |v: f32| v.round().clamp(0.0, max) as u16;
-    let mut y = Vec::with_capacity(w * h);
-    let (mut cb, mut cr) = (vec![0f32; w / 2 * (h / 2)], vec![0f32; w / 2 * (h / 2)]);
-    for row in 0..h {
-        let sy = (at.1 as usize + row).min(size.1 as usize - 1);
-        for col in 0..w {
-            let sx = (at.0 as usize + col).min(size.0 as usize - 1);
-            let [r, g, b] = pixels.rgb((sy * size.0 as usize + sx) * 3);
-            let luma = KR * r + (1.0 - KR - KB) * g + KB * b;
-            y.push(quantize(luma * max));
-            // the mean of each 2 x 2 block
-            let i = row / 2 * (w / 2) + col / 2;
-            if let (Some(u), Some(v)) = (cb.get_mut(i), cr.get_mut(i)) {
-                *u += (b - luma) / (2.0 * (1.0 - KB)) / 4.0;
-                *v += (r - luma) / (2.0 * (1.0 - KR)) / 4.0;
+    // the picture's pixel at a place in the tile, the edges repeated past the picture's
+    let rgb = |col: isize, row: usize| {
+        let x = (at.0 as usize).saturating_add_signed(col).min(size.0 as usize - 1);
+        let y = (at.1 as usize + row).min(size.1 as usize - 1);
+        pixels.rgb((y * size.0 as usize + x) * 3)
+    };
+    let luma = |[r, g, b]: [f32; 3]| KR * r + (1.0 - KR - KB) * g + KB * b;
+    let y: Vec<u16> =
+        (0..h).flat_map(|row| (0..w).map(move |col| (col, row))).map(|(col, row)| quantize(luma(rgb(col as isize, row)) * max)).collect();
+    // HEVC's default place for a chroma sample: on the even column, between the two rows. So it is the mean of both rows,
+    // each weighed 1 2 1 around that column, across the tile's edge too.
+    let (mut cb, mut cr) = (Vec::with_capacity(w / 2 * (h / 2)), Vec::with_capacity(w / 2 * (h / 2)));
+    for (row, col) in (0..h).step_by(2).flat_map(|row| (0..w).step_by(2).map(move |col| (row, col as isize))) {
+        let mut mean = [0f32; 3];
+        for (dx, weight) in [(-1, 0.125), (0, 0.25), (1, 0.125)] {
+            for dy in [0, 1] {
+                let p = rgb(col + dx, row + dy);
+                mean.iter_mut().zip(p).for_each(|(m, v)| *m += weight * v);
             }
         }
+        let l = luma(mean);
+        cb.push((mean[2] - l) / (2.0 * (1.0 - KB)));
+        cr.push((mean[0] - l) / (2.0 * (1.0 - KR)));
     }
     let chroma = |p: Vec<f32>| -> Vec<u16> { p.into_iter().map(|v| quantize(v * max + mid)).collect() };
     let (u, v) = (chroma(cb), chroma(cr));
@@ -291,11 +302,16 @@ fn write(layout: &Layout, tiles: Vec<Vec<u8>>, hvcc: &[u8], options: &EncodeOpti
         items.push(Item { kind: b"mime", data: xmp.to_vec(), props: Vec::new(), hidden: true, mime });
         references.push((b"cdsc", items.len() as u16, vec![primary]));
     }
-    file(&items, &props, &references, primary)
+    file(&items, &props, &references, primary, options.depth)
 }
 
-fn file(items: &[Item], props: &[Vec<u8>], references: &[(&[u8; 4], u16, Vec<u16>)], primary: u16) -> Result<Vec<u8>, EncodeError> {
-    let ftyp = boxed(b"ftyp", b"heic\0\0\0\0mif1heicmiaf");
+fn file(items: &[Item], props: &[Vec<u8>], references: &[(&[u8; 4], u16, Vec<u16>)], primary: u16, depth: Depth) -> Result<Vec<u8>, EncodeError> {
+    // `heic` promises the Main profile, `heix` allows Main 10
+    let brand: &[u8] = match depth {
+        Depth::Eight => b"heic",
+        Depth::Ten => b"heix",
+    };
+    let ftyp = boxed(b"ftyp", &[brand, b"\0\0\0\0mif1", brand, b"miaf"].concat());
     let hdlr = full_box(b"hdlr", 0, 0, b"\0\0\0\0pict\0\0\0\0\0\0\0\0\0\0\0\0\0");
     let pitm = full_box(b"pitm", 0, 0, &primary.to_be_bytes());
     let count = items.len() as u16;
