@@ -10,7 +10,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `craft_media::ByteSource`: the header, the tables and the entries the document uses, not the whole file.
   `preview_from` returns the new `OwnedPreview`.
 - `craft_doc::PcraftBundle` opens a `.pcraft` bundle from a `ByteSource` once and reads its document, previews, layers
-  and color profile from it. Entries that are not asked for are not read.
+  and color profile from it. Entries that are not asked for are not read, except bytes of them in about the last 64 KiB
+  of a file that ends with a ZIP comment.
 - A source that can't be read gives the new `craft_affinity::Error::Io` or `craft_doc::Error::Read`. **Breaking:**
   `craft_affinity::Error` is not `#[non_exhaustive]`, so a `match` that lists its variants needs an arm for `Io`.
 - The functions that take bytes read as before. Compressed entries are decoded as they are read.

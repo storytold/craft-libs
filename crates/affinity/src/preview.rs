@@ -58,7 +58,9 @@ pub struct OwnedPreview {
 pub fn preview_from(source: &(dyn ByteSource + Sync)) -> Result<OwnedPreview, Error> {
     let src = Src::Ranges(source);
     let offset = record_at(&src.head(HEADER_LEN)?)?;
-    let len = png_len(&src.range(offset, RECORD_LEN)?)?;
+    // A record cut short is checked as far as it goes, so it gives the error `preview` gives.
+    let left = src.len().checked_sub(offset).ok_or(Error::Malformed("thumbnail offset outside file"))?;
+    let len = png_len(&src.range(offset, usize::try_from(left).unwrap_or(usize::MAX).min(RECORD_LEN))?)?;
     let at = offset.checked_add(RECORD_LEN as u64).ok_or(Error::Malformed("offset overflow"))?;
     let png = src.range(at, len)?.into_owned();
     let (width, height) = check_png(&png)?;

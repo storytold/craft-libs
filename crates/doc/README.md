@@ -79,6 +79,8 @@ let outline = craft_doc::outline(&bytes, &limits)?;
 `PcraftBundle::open(source, &Limits, cancelled)` opens a `.pcraft` bundle from a
 `craft_media::ByteSource` (exported as `craft_doc::ByteSource`), such as a file on disk. It reads the
 ZIP central directory, and each call then reads the entries it needs. The other entries are not read.
+When the file does not end with the plain ZIP end record, for example because of a ZIP comment, the
+opening looks for the record in up to about the last 64 KiB, which can hold bytes of other entries.
 
 - `document::<D>()` and `rendition(kind)` give what `pcraft_document` and `rendition` give.
   `icc_profile()` and `layers()` need the feature `pcraft-pixels` and give what

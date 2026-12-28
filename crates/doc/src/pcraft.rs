@@ -42,7 +42,8 @@ pub(crate) fn open<'a>(bytes: &'a [u8], control: Option<&crate::cancel::Control<
 }
 
 /// The archive of the bundle `src`, which has a `manifest.json`, and the size of that entry. Only
-/// the archive's list of entries is read.
+/// the file's signature, the archive's list of entries and the end of the file, where the list is
+/// looked for, are read.
 pub(crate) fn open_ranges<'a>(src: Src<'a>, control: Option<&crate::cancel::Control<'_>>) -> Result<(Zip<'a>, u64), Error> {
     let signature = usize::try_from(src.len()).unwrap_or(usize::MAX).min(4);
     if src.range(0, signature, control)?.as_ref() != b"PK\x03\x04" {

@@ -95,6 +95,22 @@ mod preview {
     }
 
     #[test]
+    fn a_ranged_preview_gives_the_error_of_the_byte_reader_for_a_short_record() {
+        let mut b = fixture();
+        for version in [1u32, 2] {
+            b[80..84].copy_from_slice(&version.to_le_bytes());
+            for end in 72..101 {
+                let want = preview(&b[..end]).unwrap_err();
+                assert_eq!(preview_from(&&b[..end]).unwrap_err(), want, "version {version}, {end} bytes");
+            }
+        }
+        assert_eq!(preview_from(&&b[..84]), Err(Error::Unsupported("thumbnail record version or encoding")));
+        // A record that starts past the end of the file.
+        b[24..32].copy_from_slice(&73u64.to_le_bytes());
+        assert_eq!(preview_from(&&b[..72]).unwrap_err(), preview(&b[..72]).unwrap_err());
+    }
+
+    #[test]
     fn ranged_preview_stops_on_read_failures_and_oversized_payloads() {
         let bytes = fixture();
         let reads = [0..72, 72..101, 101..bytes.len() as u64];

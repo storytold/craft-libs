@@ -9,6 +9,8 @@ use crate::{Budget, Error, Limits, Rendition, RenditionKind, cancel, pcraft};
 
 /// An opened PhotoCraft `.pcraft` bundle, read from a [`ByteSource`] by ranges: its list of entries
 /// once, when it is opened, and each entry when a call needs it. The other entries are not read.
+/// When the file does not end with the plain ZIP end record, for example because of a ZIP comment,
+/// the opening looks for the record in up to about the last 64 KiB, which can hold bytes of other entries.
 ///
 /// Each method gives what the function of the same use gives for the bytes of the whole file, within
 /// the same [`Limits`], which cover one call. An entry that is larger packed than unpacked counts with
