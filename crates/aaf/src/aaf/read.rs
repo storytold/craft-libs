@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use craft_timeline::{FrameRate, Tick};
 
 use super::ids::{cls, ddef, def, pid};
-use super::store::{self, Auid, Obj, Value, rational_of, utf16_of};
+use super::store::{self, Auid, Obj, Value, rational_of, utf16_len, utf16_of};
 use crate::model::{CClip, CItem, CKind, CMarker, CTrack, CTransition, Composition, Document, Gain, MAX_TIME, Source, length_of, units_to_ticks};
 use crate::names::Names;
 use crate::{Error, Report, Result};
@@ -258,11 +258,13 @@ fn rate_of(o: &Obj, p: u16) -> Option<(i64, i64)> {
 }
 
 impl R<'_> {
-    /// A name or path in `o` that several clips or sources can take. It spends its length in the file
+    /// A name or path in `o` that several clips or sources can take. It spends the length of its text
     /// from `names`; `None`, with a warning, when it does not fit.
     fn name(&mut self, o: &Obj, p: u16) -> Option<String> {
         let stored = o.data(p)?;
-        self.names.take(stored.len(), self.report).then(|| utf16_of(stored))
+        // counted before the text is made, and no further than what is left
+        let bytes = utf16_len(stored, self.names.left());
+        self.names.take(bytes, self.report).then(|| utf16_of(stored))
     }
 
     /// The composition `c`, and whether its audio sample rate was found rather than assumed.
@@ -615,9 +617,11 @@ impl R<'_> {
                 }
                 let length = length_of(total);
                 let channels = if kind == CKind::Sound { 2 } else { 0 };
+                // the picture and the sound of a composition are two sources, each with its name
+                let name = if self.names.take(comp.name.len(), self.report) { comp.name.clone() } else { String::new() };
                 let s = Source {
                     key: format!("composition:{}", hex(&id)),
-                    name: comp.name.clone(),
+                    name,
                     kind,
                     path: None,
                     channel: None,

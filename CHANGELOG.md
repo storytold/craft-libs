@@ -20,7 +20,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `omf::read` reads a text only up to its first NUL, so a name is kept when the bytes after it are damaged. A name of more
   than 16 MiB is still left out, now with a warning.
 - When two tracks of one master mob get to one source through different other mobs, the source keeps the name of the
-  mob nearest to the clip, and `omf::read` reads that name once instead of once per clip.
+  mob nearest to the clip, and `omf::read` no longer reads that name again for every clip.
 - `omf::bento::Container` finds a property of an object by its id. It used to go through the object's properties one by
   one for every lookup.
 

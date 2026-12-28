@@ -48,10 +48,12 @@ struct R<'a, 'b> {
     /// locator lists of media.
     reference_budget: usize,
     names: Names,
-    /// (source index, master mob) pairs whose name was read, also when there was none.
-    names_read: HashSet<(usize, u32)>,
-    /// For each source with the name of a master mob, how deep that mob is in the chain from the clip.
-    named_at: HashMap<usize, usize>,
+    /// The (source index, master mob) pairs whose name was read, also when there was none, with the
+    /// smallest depth at which that was.
+    names_read: HashMap<(usize, u32), usize>,
+    /// For each source with the name of a master mob, how deep that mob is in the chain from the clip, and
+    /// the mob.
+    named_at: HashMap<usize, (usize, u32)>,
     /// Whether any reference failed to resolve to an existing object.
     unresolved: Cell<bool>,
 }
@@ -220,7 +222,7 @@ impl<'a, 'b> R<'a, 'b> {
             tape_timecodes: HashMap::new(),
             reference_budget: MAX_REFERENCE_READS,
             names: Names::new(c.file_len()),
-            names_read: HashSet::new(),
+            names_read: HashMap::new(),
             named_at: HashMap::new(),
             unresolved: Cell::new(false),
         }
@@ -685,14 +687,20 @@ impl R<'_, '_> {
                 let next = self.uid(clip, "OMFI:SCLP:SourceID")?;
                 let next_track = self.u32(clip, "OMFI:SCLP:SourceTrackID")?;
                 let r = self.resolve(next, next_track, start + inner, Some(key), depth + 1)?;
-                // Read once per source, not for every clip that uses it. The name of the mob nearest to the
-                // clip counts, also when another track gets to the source through other mobs.
-                if self.named_at.get(&r.0).is_none_or(|&named| depth <= named)
-                    && self.names_read.insert((r.0, mob))
-                    && let Some(n) = self.string(mob, "OMFI:MOBJ:Name")
-                {
-                    self.named_at.insert(r.0, depth);
-                    self.doc.sources[r.0].name = n;
+                // Read once per source, not for every clip that uses it, and again only when the mob is nearer
+                // to the clip than before. The name of the nearest mob counts, also when another track gets
+                // to the source through other mobs.
+                let named = self.named_at.get(&r.0).copied();
+                if named.is_none_or(|(at, _)| depth <= at) && self.names_read.get(&(r.0, mob)).is_none_or(|&read| depth < read) {
+                    self.names_read.insert((r.0, mob), depth);
+                    let mut has_name = named.is_some_and(|(_, by)| by == mob);
+                    if !has_name && let Some(n) = self.string(mob, "OMFI:MOBJ:Name") {
+                        self.doc.sources[r.0].name = n;
+                        has_name = true;
+                    }
+                    if has_name {
+                        self.named_at.insert(r.0, (depth, mob));
+                    }
                 }
                 Some(r)
             }
@@ -1302,9 +1310,30 @@ mod tests {
             })
             .collect();
         let master = obj(w, b"MMOB");
-        w.set(master, "OMFI:MOBJ:Name", "omfi:String", name);
+        if !name.is_empty() {
+            w.set(master, "OMFI:MOBJ:Name", "omfi:String", name);
+        }
         list(w, master, "OMFI:MOBJ:Slots", &slots);
         master
+    }
+
+    /// Track 1 gets to the media through all three inner mobs, and track 2 through the last one alone.
+    #[test]
+    fn a_master_mob_names_a_source_again_when_it_is_nearer_to_the_clip() {
+        let mut w = Writer::new();
+        let media = obj(&mut w, b"WAVD");
+        let file = file_mob(&mut w, media, 1);
+        let far = master_mob(&mut w, b"Far", &[1]);
+        let middle = master_mob(&mut w, b"Middle", &[2]);
+        let unnamed = master_mob(&mut w, b"", &[3]);
+        let outer = master_mob(&mut w, b"", &[4, 2]);
+        with_reader(&w.finish(), 0, MAX_DOCUMENT_SEARCH_WORK, |r| {
+            r.mobs.extend([([1; 12], file), ([2; 12], far), ([3; 12], middle), ([4; 12], unnamed), ([5; 12], outer)]);
+            for (track, name) in [(1, "Middle"), (2, "Far"), (1, "Far")] {
+                assert_eq!(r.resolve([5; 12], track, Tick::ZERO, None, 0), Some((0, Tick::ZERO)));
+                assert_eq!(r.doc.sources[0].name, name);
+            }
+        });
     }
 
     #[test]
@@ -1320,6 +1349,27 @@ mod tests {
                 assert_eq!(r.resolve([4; 12], track, Tick::ZERO, None, 0), Some((0, Tick::ZERO)));
                 assert_eq!(r.doc.sources[0].name, "Outer");
             }
+        });
+    }
+
+    /// Track 1 gets to the named mob through an unnamed one, and track 2 directly.
+    #[test]
+    fn a_nearer_master_mob_whose_name_the_source_has_is_not_read_again() {
+        let mut w = Writer::new();
+        let media = obj(&mut w, b"WAVD");
+        let file = file_mob(&mut w, media, 1);
+        let master = master_mob(&mut w, b"Master", &[1]);
+        let unnamed = master_mob(&mut w, b"", &[2]);
+        let outer = master_mob(&mut w, b"", &[3, 2]);
+        with_reader(&w.finish(), 0, MAX_DOCUMENT_SEARCH_WORK, |r| {
+            r.mobs.extend([([1; 12], file), ([2; 12], master), ([3; 12], unnamed), ([4; 12], outer)]);
+            let left = r.names.left();
+            for (track, depth) in [(1, 2), (2, 1)] {
+                assert_eq!(r.resolve([4; 12], track, Tick::ZERO, None, 0), Some((0, Tick::ZERO)));
+                assert_eq!(r.doc.sources[0].name, "Master");
+                assert_eq!(r.named_at[&0], (depth, master));
+            }
+            assert_eq!(left - r.names.left(), "Master".len());
         });
     }
 
