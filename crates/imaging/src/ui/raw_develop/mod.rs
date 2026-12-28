@@ -40,7 +40,7 @@ use craft_host::target::WindowChrome;
 use craft_theme::{ControlSize, TypeRole};
 use craft_ui::buttons::ToggleButton;
 use craft_ui::canvas::{NavigationOptions, PixelRect, RasterSource, ViewCommands, ZoomTool};
-use craft_ui::contract::{Bind, Pattern, Politeness, Props as _, Remember as _, Scroll, Show as _, ShowContainer as _, announce};
+use craft_ui::contract::{Bind, Pattern, Politeness, Props as _, Remember as _, Scroll, Show as _, ShowContainer as _, Sizing, announce};
 use craft_ui::dialog::{
     DialogResult, FieldRefusal, FullWindowCanvas, FullWindowDialog, FullWindowSide, FullWindowStatus, FullWindowTitle, FullWindowView,
     FullWindowWorkspace, FullWindowZoomBar, WorkspaceCx, WorkspacePass, serde_fields, set_serde_field,
@@ -1459,8 +1459,8 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                     if let Some(found) = out.rated {
                         *rated.borrow_mut() = Some(found);
                     }
-                    grid::browse_bar(ui, &words, &items, &mut browse.borrow_mut());
                 };
+                let browse_bar = |ui: &mut Ui| grid::browse_bar(ui, &words, &items, &mut browse.borrow_mut());
 
                 Stack::new().fill().command_scope(ScopeCommand::SCOPE).show(ui, |ui, scope_cx| {
                     while let Some((command, _)) = scope_cx.take_command::<ScopeCommand>() {
@@ -1470,7 +1470,8 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                     }
                     Row::new().fill().show(ui, |ui, _| {
                         if show_strip && vertical {
-                            Stack::new().show(ui, |ui, _| strip(ui));
+                            // The bar is the column's footer: the strip scrolls in the room left above it.
+                            Stack::new().sizing(Sizing::FillHeight).footer(|ui, _| browse_bar(ui)).show(ui, |ui, _| strip(ui));
                         }
                         let mut body = Stack::new().fill();
                         if marks_on || (show_strip && !vertical) {
@@ -1487,6 +1488,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                                 }
                                 if show_strip && !vertical {
                                     strip(ui);
+                                    browse_bar(ui);
                                 }
                             });
                         }
