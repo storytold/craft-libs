@@ -190,9 +190,16 @@ fn build(
 fn wait_for_chunk(queue: &Mutex<Queue>, timeout: Duration) -> Option<AudioBuffer> {
     let start = Instant::now();
     loop {
-        // A poisoned queue (a panic in the realtime callback) must not silently stop the
-        // captions: the audio already queued is still valid, so recover the guard.
-        if let Some(chunk) = queue.lock().unwrap_or_else(PoisonError::into_inner).pop() {
+        // Never wait on the queue lock: a callback descheduled inside `Queue::push` must not
+        // stretch the wait past `timeout`, and a zero timeout must not wait at all. A poisoned
+        // queue (a panic in the realtime callback) must not silently stop the captions: the
+        // audio already queued is still valid, so recover the guard.
+        let chunk = match queue.try_lock() {
+            Ok(mut q) => q.pop(),
+            Err(TryLockError::Poisoned(poison)) => poison.into_inner().pop(),
+            Err(TryLockError::WouldBlock) => None,
+        };
+        if let Some(chunk) = chunk {
             return Some(chunk);
         }
         let delay = poll_delay(timeout, start.elapsed())?;
@@ -309,6 +316,35 @@ mod tests {
     }
 
     #[test]
+    fn queue_lock_contention_counts_against_the_receive_timeout() {
+        let q: Arc<Mutex<Queue>> = Arc::new(Mutex::new(Queue::new()));
+        offer(&q, AudioBuffer::new(vec![0.5; 8], 16_000, 1));
+        let (holding_tx, holding_rx) = std::sync::mpsc::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let held = q.clone();
+        let holder = std::thread::spawn(move || {
+            let guard = held.lock().unwrap_or_else(PoisonError::into_inner);
+            holding_tx.send(()).unwrap();
+            // Bound the hold so a blocking receive fails the assertions instead of hanging.
+            let _ = release_rx.recv_timeout(Duration::from_millis(500));
+            drop(guard);
+        });
+        holding_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        // A zero timeout must not wait for the lock, and a positive timeout must count the
+        // contention against its budget instead of waiting out the callback's hold.
+        let started = Instant::now();
+        assert!(wait_for_chunk(&q, Duration::ZERO).is_none(), "a zero timeout returned a chunk while the queue was locked");
+        let after_zero = started.elapsed();
+        assert!(wait_for_chunk(&q, Duration::from_millis(80)).is_none(), "a contended timeout returned a chunk");
+        let elapsed = started.elapsed();
+        release_tx.send(()).unwrap();
+        holder.join().unwrap();
+        assert!(after_zero < Duration::from_millis(200), "a zero timeout waited {after_zero:?} for the queue lock");
+        assert!(elapsed < Duration::from_millis(400), "queue-lock contention stretched the receive timeout to {elapsed:?}");
+        assert_eq!(wait_for_chunk(&q, Duration::ZERO).map(|c| c.samples.len()), Some(8), "the queued audio survives the contention");
+    }
+
+    #[test]
     fn the_queue_is_bounded_and_keeps_the_newest_audio() {
         let q: Mutex<Queue> = Mutex::new(Queue::new());
         let chunk = AudioBuffer::new(vec![0.0; MAX_QUEUED_SAMPLES / 4], 48_000, 2);
@@ -333,12 +369,12 @@ mod tests {
         })
         .join();
         assert!(q.is_poisoned(), "the test poisoned the queue");
-        // `recv` needs a Capture; the recovery is the same guard, so assert it directly here.
-        let chunk = q.lock().unwrap_or_else(PoisonError::into_inner).pop();
+        // `wait_for_chunk` recovers the poisoned guard through its non-blocking lock too.
+        let chunk = wait_for_chunk(&q, Duration::ZERO);
         assert_eq!(chunk.map(|c| c.samples.len()), Some(8), "the queued audio survives the poison");
         // `offer` recovers the poisoned guard too, so audio captured after the panic is queued.
         offer(&q, AudioBuffer::new(vec![0.25; 4], 16_000, 1));
-        let chunk = q.lock().unwrap_or_else(PoisonError::into_inner).pop();
+        let chunk = wait_for_chunk(&q, Duration::ZERO);
         assert_eq!(chunk.map(|c| c.samples.len()), Some(4), "audio offered after the poison is queued");
     }
 
