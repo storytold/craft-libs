@@ -751,6 +751,7 @@ impl Scoped {
         self.inherited_mut().values.set(PressKeepsFocus(false));
         self.inherited_mut().values.set(EnterConfirms(false));
         self.inherited_mut().values.set(windows::OnMoveBand(false));
+        self.inherited_mut().values.set(crate::style::PanelRules::Theme);
     }
 
     /// Keep the outermost fitting row in this strip view as the reveal target, in the view's layer.

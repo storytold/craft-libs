@@ -41,14 +41,17 @@ fn remove_as_root(root: &Root<'_>, command: &[&str], package: &str, stop: &Stop,
     let command = command.iter().map(OsString::from).collect();
     root.queue.batched(command, package.into(), &cancelled(stop), &mut turn(phase, JobPhase::Removing), &|command, targets| {
         let args: Vec<&OsStr> = command.iter().chain(targets).map(OsString::as_os_str).collect();
+        // root/unchecked: allow(a removal names a package and takes no file)
         shared_outcome((root.run)(&args), targets.len())
     })
 }
 
 /// Runs `command copy` as root, where `copy` is a checked copy of `download` that only root can
 /// change (see [`root_step`]). Jobs waiting for the same command go into one call
-/// (`apt-get install a.deb b.deb`), so the password is asked for once.
-pub(super) fn install_as_root(
+/// (`apt-get install a.deb b.deb`), so the password is asked for once. The program of `command`
+/// comes from one of the folders `programs`.
+fn install_as_root(
+    programs: &[&str],
     root: &Root<'_>,
     command: &[&str],
     download: &Checked,
@@ -58,8 +61,9 @@ pub(super) fn install_as_root(
     let command = command.iter().map(OsString::from).collect();
     root.queue.batched(command, root_step::target(download), &cancelled(stop), &mut turn(phase, JobPhase::Installing), &|command, targets| {
         let command: Vec<&OsStr> = command.iter().map(OsString::as_os_str).collect();
-        let args = root_step::with_checked_copies(&with_absolute_program(&SYSTEM_BIN_DIRS, &command)?, targets);
+        let args = root_step::with_checked_copies(&with_absolute_program(programs, &command)?, targets);
         let args: Vec<&OsStr> = args.iter().map(OsString::as_os_str).collect();
+        // root/unchecked: allow(the command takes the checked copies)
         shared_outcome((root.run)(&args), targets.len())
     })
 }
@@ -175,6 +179,7 @@ pub(crate) fn flatpak_bundle_flags(system: bool) -> &'static [&'static str] {
 pub(super) fn system_bundle_args(pkexec: Option<&Path>, bundle: &Checked) -> Vec<OsString> {
     let mut args = match pkexec {
         Some(path) => vec![path.as_os_str().to_os_string()],
+        // root/unchecked: allow(the command below takes a checked copy of the bundle)
         None => ["flatpak-spawn", "--host", "pkexec"].map(OsString::from).into(),
     };
     let command: Vec<&str> = std::iter::once("/usr/bin/flatpak").chain(flatpak_bundle_flags(true).iter().copied()).collect();
@@ -182,10 +187,19 @@ pub(super) fn system_bundle_args(pkexec: Option<&Path>, bundle: &Checked) -> Vec
     args
 }
 
-fn system_bundle_command(bundle: &Checked) -> Result<std::process::Command, String> {
-    let pkexec =
-        if process::in_sandbox() { None } else { Some(pkexec().ok_or("installing system-wide needs polkit (pkexec), which isn't installed")?) };
-    let args = system_bundle_args(pkexec.as_deref(), bundle);
+/// The `pkexec` that [`system_bundle_args`] takes: `None` in a sandbox, where the host's is used.
+type FindPkexec<'a> = dyn Fn() -> Result<Option<PathBuf>, String> + 'a;
+
+fn host_pkexec() -> Result<Option<PathBuf>, String> {
+    if process::in_sandbox() {
+        return Ok(None);
+    }
+    // root/unchecked: allow(system_bundle_args builds the command with a checked copy of the bundle)
+    pkexec().map(Some).ok_or_else(|| "installing system-wide needs polkit (pkexec), which isn't installed".into())
+}
+
+fn system_bundle_command(find_pkexec: &FindPkexec<'_>, bundle: &Checked) -> Result<std::process::Command, String> {
+    let args = system_bundle_args(find_pkexec()?.as_deref(), bundle);
     let mut cmd = process::command(&args[0]);
     cmd.args(&args[1..]);
     Ok(cmd)
@@ -216,16 +230,18 @@ pub(crate) fn flatpak_bundle_error(output: &std::process::Output) -> Result<(), 
 /// Puts a self-update's `.flatpak` bundle in place. `system` replaces the system-wide copy
 /// through `pkexec`. Per-user stays a normal `flatpak install --user`, which needs no password.
 pub(crate) fn update_flatpak_bundle(download: &Checked, id: &str, system: bool, stop: &Stop, phase: &mut dyn FnMut(JobPhase)) -> Result<(), String> {
+    let system: Option<&FindPkexec<'_>> = if system { Some(&host_pkexec) } else { None };
     update_flatpak_bundle_via(&SYSTEM, download, id, system, stop, phase)
 }
 
 /// An app never uninstalls itself here: its download goes after this, so a failed install would
 /// leave nothing. "Already installed" means an earlier update landed and never restarted.
+/// `system` is `None` for a per-user install and otherwise finds the `pkexec` for a system-wide install.
 pub(crate) fn update_flatpak_bundle_via(
     root: &Root<'_>,
     download: &Checked,
     id: &str,
-    system: bool,
+    system: Option<&FindPkexec<'_>>,
     stop: &Stop,
     phase: &mut dyn FnMut(JobPhase),
 ) -> Result<(), String> {
@@ -242,24 +258,32 @@ pub(crate) fn update_flatpak_bundle_via(
 /// --host` passes standard input on, so the path also works for the host's Flatpak.
 pub(crate) const BUNDLE_ON_STDIN: &str = "/proc/self/fd/0";
 
+/// Where `flatpak install` gets its bundle from.
+enum BundleSource<'a> {
+    /// A per-user install reads this copy of the download, which has no name and matched the SHA-256.
+    Copy(std::fs::File),
+    /// The root step of a system-wide install copies the download and checks the copy. This finds its `pkexec`.
+    RootStep(&'a FindPkexec<'a>),
+}
+
 /// Installs a downloaded `.flatpak` bundle. `bundle` is the app id it holds, for a per-user install
-/// that may uninstall that app first. A per-user install reads a copy of the download that has no
-/// name and matched the SHA-256, and a system-wide one is checked again by the root step.
+/// that may uninstall that app first. `system` finds the `pkexec` for a system-wide install.
+/// A per-user install reads a copy of the download that has no name and matched the SHA-256, and a
+/// system-wide one is checked again by the root step.
 fn install_flatpak_bundle_via(
     root: &Root<'_>,
     download: &Checked,
     bundle: Option<&str>,
-    system: bool,
+    system: Option<&FindPkexec<'_>>,
     stop: &Stop,
     phase: &mut dyn FnMut(JobPhase),
 ) -> Result<(), String> {
     let file = &download.file;
-    // `copy` is the bundle for a per-user install.
-    let install_one = |copy: Option<&std::fs::File>| {
+    let install_one = |source: &BundleSource<'_>| {
         log::info!("executing flatpak install --reinstall --bundle for {}", file.display());
-        let mut cmd = match copy {
-            None => system_bundle_command(download)?,
-            Some(copy) => {
+        let mut cmd = match source {
+            BundleSource::RootStep(find_pkexec) => system_bundle_command(find_pkexec, download)?,
+            BundleSource::Copy(copy) => {
                 let copy = copy.try_clone().map_err(|e| format!("couldn't pass {} to Flatpak ({e})", file.display()))?;
                 // The C locale keeps the "already installed" error below readable.
                 let mut cmd = (root.flatpak)();
@@ -276,8 +300,11 @@ fn install_flatpak_bundle_via(
     // Inside the queue: an uninstall racing another bundle install can drop its remote.
     let install = || {
         // Made once, before anything is uninstalled: both tries read the same bytes.
-        let copy = if system { None } else { Some(download.unnamed_copy(file.parent().ok_or("the download isn't in a folder")?)?) };
-        let result = install_one(copy.as_ref());
+        let source = match system {
+            Some(find_pkexec) => BundleSource::RootStep(find_pkexec),
+            None => BundleSource::Copy(download.unnamed_copy(file.parent().ok_or("the download isn't in a folder")?)?),
+        };
+        let result = install_one(&source);
         match bundle {
             Some(id) if result.as_ref().is_err_and(|e| already_installed(e, id)) && reinstall_by_hand(root) => {
                 log::info!("{id} is already installed and this Flatpak can't reinstall a bundle: uninstalling it first");
@@ -286,7 +313,7 @@ fn install_flatpak_bundle_via(
                     log::warn!("couldn't uninstall {id} to install its bundle again");
                     return result;
                 }
-                install_one(copy.as_ref())
+                install_one(&source)
                     .map_err(|e| format!("{e} (It was uninstalled first. Its data is kept, and Install tries again with the same download.)"))
             }
             _ => result,
@@ -509,11 +536,24 @@ pub fn install_package_via(
     stop: &Stop,
     phase: &mut dyn FnMut(JobPhase),
 ) -> Result<(), String> {
+    install_package_with(&SYSTEM_BIN_DIRS, root, kind, download, bundle, stop, phase)
+}
+
+/// [`install_package_via`] with the package tool from the folders `programs`.
+pub(super) fn install_package_with(
+    programs: &[&str],
+    root: &Root<'_>,
+    kind: PackageKind,
+    download: &Checked,
+    bundle: Option<&str>,
+    stop: &Stop,
+    phase: &mut dyn FnMut(JobPhase),
+) -> Result<(), String> {
     if let Some(command) = install_command(kind) {
-        return install_as_root(root, command, download, stop, phase);
+        return install_as_root(programs, root, command, download, stop, phase);
     }
     match kind {
-        PackageKind::Flatpak => install_flatpak_bundle_via(root, download, bundle, false, stop, phase),
+        PackageKind::Flatpak => install_flatpak_bundle_via(root, download, bundle, None, stop, phase),
         other => Err(format!("{} isn't a system package", other.label())),
     }
 }

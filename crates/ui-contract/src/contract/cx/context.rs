@@ -121,6 +121,10 @@ pub struct CxCore<'a> {
     pub(crate) clip: Rect,
     /// Start and end geometry of the rect.
     pub flow: Flow,
+    /// The gap the enclosing `Stack` leaves before each of its children after the first. None outside a `Stack`'s flow
+    /// and for a component shown at a rect its caller gives (`Show::show_at`), which may touch what is around it.
+    #[doc(hidden)]
+    pub flow_gap: Option<f32>,
     /// The root widget's response.
     pub response: Response,
     /// The bound command, resolved at step 1.
