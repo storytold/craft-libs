@@ -662,7 +662,8 @@ fn an_enclosing_panel_outranks_a_declared_parent_scope() {
 
 /// With the keyboard on a control in a graph inside a view and Shift+Right bound in both scopes, the control leaves the
 /// arrow to the nearest command that is enabled: a disabled command of the graph does not hide the view's, and with
-/// both disabled no command takes the arrow. The Alt variant of the chord goes the same way.
+/// both disabled no command takes the arrow. The Alt variant of the chord goes the same way, also past a disabled
+/// command that has none; an enabled one without it keeps the Alt chord from the view's.
 #[trial]
 fn a_disabled_inner_command_leaves_a_control_s_chord_to_the_outer_one() {
     const GRAPH_STEP: &str = "chordTrial.graphStep";
@@ -672,12 +673,17 @@ fn a_disabled_inner_command_leaves_a_control_s_chord_to_the_outer_one() {
     let alt = Binding::parse("Alt+Shift+Right").ok().and_then(|binding| binding.trigger.chord()).expect("the trial's Alt chord parses");
     let presses = [(plain, Modifiers::SHIFT, false), (alt, Modifiers::SHIFT | Modifiers::ALT, true)];
     let cases: [(&[&str], Option<&str>); 3] = [(&[], Some(GRAPH_STEP)), (&[GRAPH_STEP], Some(VIEW_STEP)), (&[GRAPH_STEP, VIEW_STEP], None)];
-    for ((disabled, runs), (chord, mods, variant)) in cases.into_iter().flat_map(|case| presses.map(|press| (case, press))) {
-        let def = |id: &str, scope: CommandScope| {
+    let pressed = cases.into_iter().flat_map(|case| presses.map(|press| (case, press)));
+    for (((disabled, runs), (chord, mods, variant)), graph_variant) in pressed.flat_map(|pressed| [true, false].map(|has| (pressed, has))) {
+        let runs = runs.filter(|id| graph_variant || !variant || *id != GRAPH_STEP);
+        let case = format!("{disabled:?} disabled, Alt variant: {variant}, the graph's command has one: {graph_variant}");
+        let def = |id: &str, scope: CommandScope, has_variant: bool| {
             let scope = scope.scope().expect("the trial's scope name is valid");
-            CommandDef::new(id, id, scope).with_default(binding.clone()).with_alt_variant()
+            let def = CommandDef::new(id, id, scope).with_default(binding.clone());
+            if has_variant { def.with_alt_variant() } else { def }
         };
-        let catalog = AppCatalog::new(vec![def(GRAPH_STEP, GRAPH), def(VIEW_STEP, VIEW)], 1).expect("the trial's catalog is taken");
+        let defs = vec![def(GRAPH_STEP, GRAPH, graph_variant), def(VIEW_STEP, VIEW, true)];
+        let catalog = AppCatalog::new(defs, 1).expect("the trial's catalog is taken");
         let mut states = CommandStates::new();
         for id in disabled {
             states.set(*id, CommandState::new().enabled(false));
@@ -695,12 +701,12 @@ fn a_disabled_inner_command_leaves_a_control_s_chord_to_the_outer_one() {
         frames.idle(4, &mut show);
         request(&frames.ctx, FocusTarget::Id(seen.borrow().id.expect("the probe showed")));
         frames.idle(2, &mut show);
-        assert_eq!(binds_scoped(&frames.ctx, &chord), runs.is_some(), "{disabled:?} disabled, Alt variant: {variant}");
+        assert_eq!(binds_scoped(&frames.ctx, &chord), runs.is_some(), "{case}");
         take_output(&frames.ctx);
         frames.frame(vec![key_press(Key::ArrowRight, mods)], &mut show);
         frames.idle(1, &mut show);
         let fired: Vec<(String, bool)> = take_output(&frames.ctx).fired.into_iter().map(|fired| (fired.command.id, fired.alt_variant)).collect();
-        assert_eq!(fired, Vec::from_iter(runs.map(|id| (id.to_owned(), variant))), "{disabled:?} disabled, Alt variant: {variant}");
+        assert_eq!(fired, Vec::from_iter(runs.map(|id| (id.to_owned(), variant))), "{case}");
     }
 }
 

@@ -2751,29 +2751,22 @@ pub fn binds_scoped(ctx: &Context, chord: &Chord) -> bool {
     };
     // Key routing runs before the command board refreshes its focus vantage for this pass. Check the actual focused
     // chain, so a focus that just entered a modal can reach its own commands without opening the modal to outsiders.
-    let enabled = |command: &CommandRef| {
-        let instance = with(ctx, |board| board.innermost(&chain, board.scope_of(command)));
-        resolve_once(ctx, command, instance, Reach::Chain(&chain), Some(&from)).enabled
+    // The match itself passes over a disabled command, as the key stage's does: a disabled one that has no Alt variant
+    // would otherwise hide a command further out that has one.
+    let accept = |command: &CommandRef| {
+        let reached = with(ctx, |board| {
+            let instance = || board.innermost(&chain, board.scope_of(command)).or_else(|| board.target_of(ctx, command, &from).1);
+            keys.reaches(board, command).then(instance)
+        });
+        reached.is_some_and(|instance| resolve_once(ctx, command, instance, Reach::Chain(&chain), Some(&from)).enabled)
     };
-    // Each turn passes over at least one more command, so the turns end with the bindings of the chord.
-    let mut disabled: Vec<CommandRef> = Vec::new();
-    loop {
-        let accept = |command: &CommandRef| !disabled.contains(command);
-        let press = keys.press(&layout, &chord_input(chord), false, Some((&mut Matcher::new(), pass::now(ctx), false, &accept)));
-        let Some(hit) = press else { return false };
-        // An Alt variant runs the command bound to the chord without Alt.
-        let variant = hit.trigger.chord().filter(|_| hit.alt_variant);
-        let bound = variant.map_or(hit.trigger, |chord| Trigger::single(Chord::new(craft_keymap::Mods { alt: false, ..chord.mods }, chord.key)));
-        let trigger = bound.effective(platform);
-        let mut around: Vec<CommandRef> = std::iter::once(hit.command).chain(hit.cycle).filter(|command| bound_around(command, &trigger)).collect();
-        if around.is_empty() {
-            return false;
-        }
-        if around.iter().any(enabled) {
-            return true;
-        }
-        disabled.append(&mut around);
-    }
+    let press = keys.press(&layout, &chord_input(chord), false, Some((&mut Matcher::new(), pass::now(ctx), false, &accept)));
+    let Some(hit) = press else { return false };
+    // An Alt variant runs the command bound to the chord without Alt.
+    let variant = hit.trigger.chord().filter(|_| hit.alt_variant);
+    let bound = variant.map_or(hit.trigger, |chord| Trigger::single(Chord::new(craft_keymap::Mods { alt: false, ..chord.mods }, chord.key)));
+    let trigger = bound.effective(platform);
+    std::iter::once(&hit.command).chain(&hit.cycle).any(|command| bound_around(command, &trigger))
 }
 
 /// Where a shortcut pressed with focus in a menu or on a menu bar matches, and where a hit gives the focus back. The
