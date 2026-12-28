@@ -61,6 +61,7 @@ impl Drop for Bridge {
     }
 }
 
+mod aria;
 mod selection;
 use selection::EditorRuns;
 
@@ -405,6 +406,9 @@ impl Mirror {
         attr(e, "aria-selected", n.is_selected().map(boolean));
         attr(e, "aria-expanded", n.is_expanded().map(boolean));
         states(e, n);
+        for (name, value) in aria::placed(n, kind) {
+            attr(e, name, value.as_deref());
+        }
         // Buttons expose a pressed state. Clear the other attribute too when a DOM element changes roles.
         let toggled = n.toggled().map(|s| match s {
             Toggled::False => "false",

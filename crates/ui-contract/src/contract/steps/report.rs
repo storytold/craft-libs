@@ -265,6 +265,11 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
         // A component kept enabled for another action (a split button's independent menu) offers no Click while its
         // bound command is unavailable: the click would run nothing.
         clickable: resolved.enabled && resolved.command_enabled() && input.sense.contains(Sense::CLICK) && !access.no_click,
+        reads_click: core.editor.is_some()
+            || core.text_access.borrow().is_some()
+            || folded.is_some()
+            // A sole part that opens the popup has Expand and Collapse for it.
+            || (toggle.is_none() && input.decls.iter().any(|(_, extras)| extras.focusable)),
         context_menu: crate::runtime::egui::access::offers_context_menu(ctx, id),
         keeps_name: resolved.keeps_name || access.keeps_name,
         scrolls: input.scrolls,
@@ -541,6 +546,7 @@ pub(crate) fn report_inert(core: &CxCore<'_>, facts: &TypeFacts) {
             item: false,
             focusable: false,
             clickable: false,
+            reads_click: false,
             context_menu: false,
             keeps_name: false,
             scrolls: (false, false),

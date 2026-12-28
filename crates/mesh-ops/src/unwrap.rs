@@ -198,7 +198,9 @@ fn face_materials(mesh: &Mesh) -> Result<Vec<usize>> {
 /// tangents are recomputed. Returns the number of charts.
 /// Below a resolution of 16 the charts are packed at 16 texels, with the padding still measured
 /// at `resolution`. A `resolution` of 0 is an error. A layout that cannot fit with the requested
-/// padding returns an error without changing the mesh.
+/// padding returns an error without changing the mesh. So does a layout in which a chart is so
+/// small next to the others that its stored UVs round to a point or to a line a few `f32` steps
+/// long.
 ///
 /// Faces whose projections overlap are moved to separate charts. The overlap searches for one
 /// initial chart, including the searches in the pieces it is split into, share one budget of
@@ -439,19 +441,28 @@ pub fn auto_unwrap(mesh: &mut Mesh, padding_texels: f32, resolution: u32) -> Res
     Ok(charts)
 }
 
-/// Returns the first chart whose `area` entry is true and whose stored UVs all fall on one point.
-/// `pack` keeps such a chart larger than its padding in `f64` texels, but after division by the
-/// resolution its UVs can still lie within one `f32` step of each other.
+/// Returns the first chart whose `area` entry is true, whose stored UVs lie within three `f32`
+/// steps of each other and whose faces all have no area there. `pack` keeps such a chart larger
+/// than its padding in `f64` texels, but after division by the resolution its UVs can still round
+/// to one point or to a short line. The step is the one at the chart's largest coordinate, the
+/// coarser of its two axes. A triangle up to about twice as wide as it is high spans less than
+/// three such steps when its height rounds away. A longer chart that falls on a line is a sliver,
+/// and it does not fail the layout.
 fn collapsed_chart(indices: &[u32], chart_of: &[u32], uvs: &[Vec2], area: &[bool]) -> Option<usize> {
-    let mut extent = vec![(Vec2::MAX, Vec2::MIN); area.len()];
+    let mut stored = vec![(Vec2::MAX, Vec2::MIN, false); area.len()];
     for (face, &c) in indices.as_chunks::<3>().0.iter().zip(chart_of) {
-        if let Some((lo, hi)) = extent.get_mut(c as usize) {
-            for uv in face.iter().filter_map(|v| uvs.get(*v as usize)) {
-                (*lo, *hi) = (lo.min(*uv), hi.max(*uv));
+        if let Some((lo, hi, has_area)) = stored.get_mut(c as usize) {
+            let corners = face.map(|v| uvs.get(v as usize).copied().unwrap_or_default());
+            for uv in corners {
+                (*lo, *hi) = (lo.min(uv), hi.max(uv));
             }
+            *has_area = *has_area || face_has_area(corners.map(|uv| uv.extend(0.0)));
         }
     }
-    extent.iter().zip(area).position(|((lo, hi), area)| *area && hi.x <= lo.x && hi.y <= lo.y)
+    stored.iter().zip(area).position(|((lo, hi, has_area), area)| {
+        let largest = hi.max_element();
+        *area && !has_area && (*hi - *lo).max_element() <= 3.0 * (largest.next_up() - largest)
+    })
 }
 
 /// Moves faces that overlap others of their chart in its projection to new charts, and returns
@@ -856,6 +867,47 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_small_chart_whose_stored_uvs_fall_on_a_line_is_refused() {
+        // Coordinates from 0.5 to 1 are this far apart in f32.
+        let step = f32::EPSILON / 2.0;
+        let collapsed_at = |corner: Vec2, a: Vec2, b: Vec2| {
+            let uvs = [Vec2::ZERO, Vec2::X * 0.25, Vec2::Y * 0.25, corner, corner + a, corner + b];
+            collapsed_chart(&[0, 1, 2, 3, 4, 5], &[0, 1], &uvs, &[true, true])
+        };
+        let collapsed = |a: Vec2, b: Vec2| collapsed_at(Vec2::splat(0.5), a, b);
+        assert_eq!(collapsed(Vec2::X * step, Vec2::ZERO), Some(1));
+        assert_eq!(collapsed(Vec2::Y * step, Vec2::Y * step * 2.0), Some(1));
+        // One step each way is still a triangle.
+        assert_eq!(collapsed(Vec2::X * step, Vec2::Y * step), None);
+        // A long chart thinner than one step keeps its length, so it does not fail the layout.
+        assert_eq!(collapsed(Vec2::X * 0.25, Vec2::X * 0.125), None);
+        // Near zero the coordinates are closer together, and one step at 0.5 is a long line.
+        assert_eq!(collapsed_at(Vec2::splat(1.0 / 256.0), Vec2::X * step, Vec2::ZERO), None);
+        // The coarser axis sets the step: u loses the width, and v still holds many steps.
+        assert_eq!(collapsed_at(Vec2::new(0.5, 1.0 / 256.0), Vec2::Y * step, Vec2::ZERO), Some(1));
+    }
+
+    #[test]
+    fn a_right_triangle_chart_keeps_uv_area_or_is_refused_at_every_size() {
+        let (mut kept, mut refused) = (0, 0);
+        for step in 0..120 {
+            let size = 1e-9 * 1.05f32.powi(step);
+            let mut positions = quad().positions;
+            positions.extend([Vec3::ZERO, Vec3::X * size, Vec3::Y * size].map(|p| p + Vec3::Z * 5.0));
+            let mut mesh = Mesh::from_parts(positions, Some(vec![Vec3::Z; 7]), Vec::new(), vec![0, 1, 2, 0, 2, 3, 4, 5, 6], "m").unwrap();
+            let before = mesh.clone();
+            if auto_unwrap(&mut mesh, 4.0, 256).is_ok() {
+                kept += 1;
+                assert!(face_has_area(mesh.tri(2).unwrap().map(|v| mesh.uvs[v].extend(0.0))), "size {size:e} has no UV area");
+            } else {
+                refused += 1;
+                assert_eq!(mesh, before, "size {size:e}");
+            }
+        }
+        assert!(kept > 0 && refused > 0, "{kept} kept, {refused} refused");
     }
 
     #[test]
