@@ -200,19 +200,18 @@ impl Excel {
                 1,
             )?;
             let mut params = json!({"op":"open","path":a.first().ok_or(VbaError::new(449))?.to_str()?});
-            for (i, key) in [(2, "readOnly"), (4, "password")] {
+            for (i, key) in [(2, "readOnly"), (4, "password"), (5, "modifyPassword")] {
                 if let Some(v) = a.get(i).filter(|v| !matches!(v, Value::Missing)) {
                     put(&mut params, key, if i == 2 { json!(v.to_bool()?) } else { json!(v.to_str()?) })?;
                 }
             }
             for (i, v) in a.iter().enumerate().skip(1).filter(|(_, v)| !matches!(v, Value::Missing)) {
-                if matches!(i, 2 | 4) {
+                if matches!(i, 2 | 4 | 5) {
                     continue;
                 }
                 let allowed = match i {
                     1 | 14 => v.to_i32()? == 0,
                     6 | 9 | 10 | 12 | 13 => !v.to_bool()?,
-                    5 => v.to_str()?.is_empty(),
                     _ => false,
                 };
                 if !allowed {
