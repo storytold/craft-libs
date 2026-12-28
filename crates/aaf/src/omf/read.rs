@@ -5,8 +5,9 @@ use std::collections::{HashMap, HashSet};
 
 use craft_timeline::{FrameRate, Tick};
 
-use super::bento::{Container, text};
-use crate::model::{CClip, CItem, CKind, CTrack, CTransition, Composition, Document, Gain, MAX_TIME, Source, units_to_ticks};
+use super::bento::{Container, MAX_VALUE_BYTES, Text, text};
+use crate::model::{CClip, CItem, CKind, CTrack, CTransition, Composition, Document, Gain, MAX_TIME, Source, length_of, units_to_ticks};
+use crate::names::{NAME_WARNING, Names};
 use crate::{Error, Report, Result};
 
 type Uid = [u8; 12];
@@ -43,6 +44,14 @@ struct R<'a, 'b> {
     /// The timecode of each tape mob that sources refer to, `None` for one without a timecode: many sources
     /// can share one tape, whose slot list is read once.
     tape_timecodes: HashMap<u32, Option<TapeTimecode>>,
+    /// References left to read from the lists that show which mobs a composition uses, and from the
+    /// locator lists of media.
+    reference_budget: usize,
+    names: Names,
+    /// (source index, master mob) pairs whose name was read, also when there was none.
+    names_read: HashSet<(usize, u32)>,
+    /// For each source with the name of a master mob, how deep that mob is in the chain from the clip.
+    named_at: HashMap<usize, usize>,
     /// Whether any reference failed to resolve to an existing object.
     unresolved: Cell<bool>,
 }
@@ -92,6 +101,16 @@ const MAX_SLOT_READS: usize = 4_000_000;
 const SLOT_WARNING: &str =
     "OMF clips refer to mobs with too many slots to read them all (some clips are imported as gaps or without their source timecode)";
 
+/// References one document may read from the lists of [`R::reference_budget`]: many objects can name one
+/// long list, stored once in the file.
+const MAX_REFERENCE_READS: usize = 4_000_000;
+/// Reported when such a list is longer than what is left of [`MAX_REFERENCE_READS`].
+const REFERENCE_WARNING: &str =
+    "OMF objects refer to too many others to read them all (a nested composition can be imported as one of its own, or audio without its file path)";
+
+/// Bytes read of a text that is compared with the names of the specification. All of them are shorter.
+const MAX_KEYWORD: usize = 64;
+
 /// Components one document may expand into timeline items; a small file can reference the same
 /// sequence from many places and would otherwise multiply without bound.
 const MAX_COMPONENT_VISITS: usize = 1_000_000;
@@ -124,23 +143,7 @@ fn read_with_budget(bytes: &[u8], report: &mut Report, budget: usize) -> Result<
         Some(b"MM") => true,
         _ => c.is_big_endian(),
     };
-    let mut r = R {
-        c: &c,
-        report,
-        be,
-        mobs: HashMap::new(),
-        media: HashMap::new(),
-        doc: Document::default(),
-        sources: HashMap::new(),
-        budget,
-        effect_budget: MAX_EFFECT_ENTRIES,
-        clip_search: HashMap::new(),
-        search_budget: MAX_DOCUMENT_SEARCH_WORK,
-        slots: SlotIndex::default(),
-        slot_budget: MAX_SLOT_READS,
-        tape_timecodes: HashMap::new(),
-        unresolved: Cell::new(false),
-    };
+    let mut r = R::new(&c, report, be, budget);
     let mob_list = r.refs(head, "OMFI:HEAD:Mobs");
     let mob_list = if mob_list.is_empty() {
         c.objects.keys().copied().filter(|&o| matches!(class_of(o).as_ref(), Some(b"CMOB" | b"MMOB" | b"SMOB"))).collect()
@@ -166,16 +169,16 @@ fn read_with_budget(bytes: &[u8], report: &mut Report, budget: usize) -> Result<
         }
     }
     let cmobs: Vec<u32> = mob_list.iter().copied().filter(|&m| class_of(m) == Some(*b"CMOB")).collect();
-    let mut referenced = HashSet::new();
-    let mut visited = HashSet::new();
-    let mut visits = 0;
-    for &m in &cmobs {
-        r.collect_refs(m, &mut referenced, &mut visited, &mut visits, 0);
-    }
     let primary: Vec<u32> = r.refs(head, "OMFI:HEAD:PrimaryMobs").into_iter().filter(|m| cmobs.contains(m)).collect();
     let top: Vec<u32> = if !primary.is_empty() {
         primary
     } else {
+        let mut referenced = HashSet::new();
+        let mut visited = HashSet::new();
+        let mut visits = 0;
+        for &m in &cmobs {
+            r.collect_refs(m, &mut referenced, &mut visited, &mut visits, 0);
+        }
         cmobs.iter().copied().filter(|m| r.uid(*m, "OMFI:MOBJ:MobID").is_none_or(|id| !referenced.contains(&id))).collect()
     };
     for m in top {
@@ -195,6 +198,33 @@ fn read_with_budget(bytes: &[u8], report: &mut Report, budget: usize) -> Result<
         return Err(Error::Empty);
     }
     Ok(r.doc)
+}
+
+impl<'a, 'b> R<'a, 'b> {
+    /// A reader of `c`, big-endian when `be`, that may visit `budget` components.
+    fn new(c: &'b Container<'a>, report: &'b mut Report, be: bool, budget: usize) -> Self {
+        R {
+            c,
+            report,
+            be,
+            mobs: HashMap::new(),
+            media: HashMap::new(),
+            doc: Document::default(),
+            sources: HashMap::new(),
+            budget,
+            effect_budget: MAX_EFFECT_ENTRIES,
+            clip_search: HashMap::new(),
+            search_budget: MAX_DOCUMENT_SEARCH_WORK,
+            slots: SlotIndex::default(),
+            slot_budget: MAX_SLOT_READS,
+            tape_timecodes: HashMap::new(),
+            reference_budget: MAX_REFERENCE_READS,
+            names: Names::new(c.file_len()),
+            names_read: HashSet::new(),
+            named_at: HashMap::new(),
+            unresolved: Cell::new(false),
+        }
+    }
 }
 
 impl R<'_, '_> {
@@ -221,8 +251,30 @@ impl R<'_, '_> {
     fn rational_of(&self, v: &[u8]) -> Option<(i64, i64)> {
         Some((self.u32_of(v)? as i32 as i64, self.u32_of(v.get(4..)?)? as i32 as i64))
     }
-    fn string(&self, o: u32, p: &str) -> Option<String> {
-        self.c.get(o, p).map(|v| text(&v))
+    /// A name or path for the document. It spends from `names`; `None`, with a warning, when it does not fit.
+    fn string(&mut self, o: u32, p: &str) -> Option<String> {
+        let max = self.names.left().min(MAX_VALUE_BYTES);
+        match self.c.text_within(o, p, max) {
+            Text::Absent => None,
+            // a byte that is not UTF-8 takes three in the text
+            Text::Found(name) => self.names.take(name.len(), self.report).then_some(name),
+            // what was read spends too: the same damaged name can be asked for many times
+            Text::Damaged(read) => {
+                self.names.take(read, self.report);
+                None
+            }
+            // a name longer than one value may be is left out alone, any other one ends the names
+            Text::TooLong => {
+                if self.names.take(max + 1, self.report) {
+                    self.report.warn(NAME_WARNING);
+                }
+                None
+            }
+        }
+    }
+    /// A text to compare with a name of the specification, read no further than [`MAX_KEYWORD`].
+    fn keyword(&self, o: u32, p: &str) -> Option<String> {
+        self.c.prefix(o, p, MAX_KEYWORD).map(|v| text(&v))
     }
     fn uid(&self, o: u32, p: &str) -> Option<Uid> {
         self.c.field(o, p)
@@ -269,14 +321,25 @@ impl R<'_, '_> {
         self.effect_budget = left;
         Some(self.refs(o, p))
     }
+    /// The array targets as [`R::ref_entries`] gives them. Every entry spends from the reference budget;
+    /// empty, with a warning, when the array has more entries than are left.
+    fn budgeted_entries(&mut self, o: u32, p: &str) -> Vec<Option<u32>> {
+        let n = self.u16(o, p).map_or(0, usize::from);
+        let Some(left) = self.reference_budget.checked_sub(n) else {
+            self.report.warn(REFERENCE_WARNING);
+            return Vec::new();
+        };
+        self.reference_budget = left;
+        self.ref_entries(o, p)
+    }
     fn data_kind(&self, o: u32) -> String {
-        self.r#ref(o, "OMFI:CPNT:DataKind").and_then(|d| self.string(d, "OMFI:DDEF:DataKindID")).unwrap_or_default()
+        self.r#ref(o, "OMFI:CPNT:DataKind").and_then(|d| self.keyword(d, "OMFI:DDEF:DataKindID")).unwrap_or_default()
     }
     fn len(&self, o: u32) -> i64 {
         self.i32(o, "OMFI:CPNT:Length").unwrap_or(0).max(0)
     }
 
-    fn collect_refs(&self, o: u32, out: &mut HashSet<Uid>, visited: &mut HashSet<u32>, visits: &mut usize, depth: usize) {
+    fn collect_refs(&mut self, o: u32, out: &mut HashSet<Uid>, visited: &mut HashSet<u32>, visits: &mut usize, depth: usize) {
         if depth > 64 || !visited.insert(o) || *visits >= MAX_REFERENCE_VISITS {
             return;
         }
@@ -287,7 +350,7 @@ impl R<'_, '_> {
             out.insert(id);
         }
         for p in ["OMFI:MOBJ:Slots", "OMFI:SEQU:Components", "OMFI:EFFE:EffectSlots"] {
-            for entry in self.ref_entries(o, p) {
+            for entry in self.budgeted_entries(o, p) {
                 if let Some(c) = entry {
                     self.collect_refs(c, out, visited, visits, depth + 1);
                 } else if p == "OMFI:SEQU:Components" {
@@ -398,16 +461,13 @@ impl R<'_, '_> {
                         // The rest of the sequence keeps its duration as one gap, not a gap per reference: after a
                         // component that is not found, the place of the others is not known. A transition overlaps the
                         // items next to it. The sum is an `i128`, so long items and long transitions still cancel out.
-                        let rest = out.iter().fold(i128::from(len.0), |rest, i| match i {
-                            CItem::Transition(t) => rest + i128::from(t.len.0),
-                            _ => rest - i128::from(i.len().0),
-                        });
+                        let rest = i128::from(len.0) - CItem::total(&out);
                         if rest > 0 {
                             // transitions add to the rest, so it can be longer than the sequence
                             if rest > i128::from(MAX_TIME.0) {
                                 self.report.warn(GAP_WARNING);
                             }
-                            out.push(CItem::Filler(i64::try_from(rest).map_or(MAX_TIME, |rest| Tick(rest).min(MAX_TIME))));
+                            out.push(CItem::Filler(length_of(rest)));
                         }
                         break;
                     };
@@ -426,7 +486,7 @@ impl R<'_, '_> {
                 vec![CItem::Transition(CTransition { len, cut: cut.clamp(Tick::ZERO, len), effect })]
             }
             b"EFFE" => {
-                let kind = self.r#ref(seg, "OMFI:EFFE:EffectKind").and_then(|k| self.string(k, "OMFI:EDEF:EffectID")).unwrap_or_default();
+                let kind = self.r#ref(seg, "OMFI:EFFE:EffectKind").and_then(|k| self.keyword(k, "OMFI:EDEF:EffectID")).unwrap_or_default();
                 let Some(slots) = self.effect_refs(seg, "OMFI:EFFE:EffectSlots") else { return vec![CItem::Filler(len)] };
                 let arg = |r: &Self, id: i64| {
                     slots.iter().copied().find(|&s| r.i32(s, "OMFI:ESLT:ArgID") == Some(id)).and_then(|s| r.r#ref(s, "OMFI:ESLT:ArgValue"))
@@ -480,15 +540,13 @@ impl R<'_, '_> {
     fn clip(&mut self, c: u32, rate: (i64, i64)) -> CItem {
         let len = units_to_ticks(self.len(c), rate.0, rate.1);
         let start = units_to_ticks(self.i32(c, "OMFI:SCLP:StartTime").unwrap_or(0), rate.0, rate.1);
-        let name = self.string(c, "FilmCraft:SCLP:ClipName").unwrap_or_default();
         let (Some(id), Some(track)) = (self.uid(c, "OMFI:SCLP:SourceID"), self.u32(c, "OMFI:SCLP:SourceTrackID")) else { return CItem::Filler(len) };
         if id == [0; 12] {
             return CItem::Filler(len);
         }
-        match self.resolve(id, track, start, None, 0) {
-            Some((source, t)) => CItem::Clip(CClip { len, source, start: t, gain: None, name }),
-            None => CItem::Filler(len),
-        }
+        let Some((source, start)) = self.resolve(id, track, start, None, 0) else { return CItem::Filler(len) };
+        let name = self.string(c, "FilmCraft:SCLP:ClipName").unwrap_or_default();
+        CItem::Clip(CClip { len, source, start, gain: None, name })
     }
 
     /// The slots of a mob that a clip refers to. Every one spends from the slot budget; `None`, with a
@@ -626,9 +684,14 @@ impl R<'_, '_> {
                 let inner = units_to_ticks(self.i32(clip, "OMFI:SCLP:StartTime").unwrap_or(0), rate.0, rate.1);
                 let next = self.uid(clip, "OMFI:SCLP:SourceID")?;
                 let next_track = self.u32(clip, "OMFI:SCLP:SourceTrackID")?;
-                let name = self.string(mob, "OMFI:MOBJ:Name");
                 let r = self.resolve(next, next_track, start + inner, Some(key), depth + 1)?;
-                if let Some(n) = name {
+                // Read once per source, not for every clip that uses it. The name of the mob nearest to the
+                // clip counts, also when another track gets to the source through other mobs.
+                if self.named_at.get(&r.0).is_none_or(|&named| depth <= named)
+                    && self.names_read.insert((r.0, mob))
+                    && let Some(n) = self.string(mob, "OMFI:MOBJ:Name")
+                {
+                    self.named_at.insert(r.0, depth);
                     self.doc.sources[r.0].name = n;
                 }
                 Some(r)
@@ -651,7 +714,7 @@ impl R<'_, '_> {
                     .or_else(|| craft_audio::essence_pcm::parse_aiff(&summary))
                     .map(|(_, ch, sr, bits)| (ch as u32, sr, bits));
                 let mut path = None;
-                for l in self.refs(desc, "OMFI:MDES:Locator") {
+                for l in self.budgeted_entries(desc, "OMFI:MDES:Locator").into_iter().flatten() {
                     let p = match &self.class(l) {
                         b"UNXL" => self.string(l, "OMFI:UNXL:PathName"),
                         b"DOSL" => self.string(l, "OMFI:DOSL:PathName"),
@@ -731,7 +794,7 @@ impl R<'_, '_> {
 #[cfg(test)]
 mod tests {
     use super::super::bento::Writer;
-    use super::super::tests::in_the_standard_layout;
+    use super::super::tests::{in_the_standard_layout, standard_layout};
     use super::*;
 
     fn obj(w: &mut Writer, class: &[u8; 4]) -> u32 {
@@ -826,23 +889,7 @@ mod tests {
         let bytes = w.finish();
         let c = Container::open(&bytes).unwrap();
         let mut report = Report::default();
-        let r = R {
-            c: &c,
-            report: &mut report,
-            be: true,
-            mobs: HashMap::new(),
-            media: HashMap::new(),
-            doc: Document::default(),
-            sources: HashMap::new(),
-            budget: 0,
-            effect_budget: MAX_EFFECT_ENTRIES,
-            clip_search: HashMap::new(),
-            search_budget: MAX_DOCUMENT_SEARCH_WORK,
-            slots: SlotIndex::default(),
-            slot_budget: MAX_SLOT_READS,
-            tape_timecodes: HashMap::new(),
-            unresolved: Cell::new(false),
-        };
+        let r = R::new(&c, &mut report, true, 0);
         r.first_clip_within(root, max_visits, max_pending, &mut 0)
     }
 
@@ -924,23 +971,7 @@ mod tests {
         let bytes = w.finish();
         let c = Container::open(&bytes).unwrap();
         let mut report = Report::default();
-        let mut r = R {
-            c: &c,
-            report: &mut report,
-            be: true,
-            mobs: HashMap::new(),
-            media: HashMap::new(),
-            doc: Document::default(),
-            sources: HashMap::new(),
-            budget: 0,
-            effect_budget: MAX_EFFECT_ENTRIES,
-            clip_search: HashMap::new(),
-            search_budget: MAX_DOCUMENT_SEARCH_WORK,
-            slots: SlotIndex::default(),
-            slot_budget: MAX_SLOT_READS,
-            tape_timecodes: HashMap::new(),
-            unresolved: Cell::new(false),
-        };
+        let mut r = R::new(&c, &mut report, true, 0);
         let first = r.first_clip(s).ok();
         assert!(matches!(first, Some(Some(_))));
         assert_eq!(r.clip_search.len(), 1);
@@ -974,23 +1005,8 @@ mod tests {
     fn with_reader<T>(bytes: &[u8], budget: usize, search_budget: usize, f: impl FnOnce(&mut R) -> T) -> (T, Report) {
         let c = Container::open(bytes).unwrap();
         let mut report = Report::default();
-        let mut r = R {
-            c: &c,
-            report: &mut report,
-            be: true,
-            mobs: HashMap::new(),
-            media: HashMap::new(),
-            doc: Document::default(),
-            sources: HashMap::new(),
-            budget,
-            effect_budget: MAX_EFFECT_ENTRIES,
-            clip_search: HashMap::new(),
-            search_budget,
-            slots: SlotIndex::default(),
-            slot_budget: MAX_SLOT_READS,
-            tape_timecodes: HashMap::new(),
-            unresolved: Cell::new(false),
-        };
+        let mut r = R::new(&c, &mut report, true, budget);
+        r.search_budget = search_budget;
         let out = f(&mut r);
         (out, report)
     }
@@ -1197,16 +1213,209 @@ mod tests {
         w.set(holder, "OMFI:CPNT:Length", "omfi:Length32", &long(&7i32.to_be_bytes()));
         w.set(holder, "OMFI:MOBJ:MobID", "omfi:UID", &long(&[1; 12]));
         w.set(holder, "OMFI:MSLT:Segment", "omfi:ObjRef", &long(&target.to_be_bytes()));
+        w.set(holder, "OMFI:MOBJ:Name", "omfi:String", &long(b"Name"));
+        w.set(holder, "OMFI:CPNT:DataKind", "omfi:ObjRef", &target.to_be_bytes());
+        w.set(target, "OMFI:DDEF:DataKindID", "omfi:UniqueName", &long(b"omfi:data:Sound"));
         let array = [&1u16.to_be_bytes()[..], &target.to_be_bytes()].concat();
         w.set(holder, "OMFI:SEQU:Components", "omfi:ObjRefArray", &long(&array));
         with_reader(&w.finish(), 0, 0, |r| {
             assert_eq!(r.class(holder), *b"SEQU");
             assert_eq!(r.len(holder), 7);
             assert_eq!(r.uid(holder, "OMFI:MOBJ:MobID"), Some([1; 12]));
+            assert_eq!(r.string(holder, "OMFI:MOBJ:Name").as_deref(), Some("Name"));
+            assert_eq!(r.data_kind(holder), "omfi:data:Sound");
             assert_eq!(r.r#ref(holder, "OMFI:MSLT:Segment"), Some(target));
             assert_eq!(r.ref_entries(holder, "OMFI:SEQU:Components"), [Some(target)]);
             assert!(!r.unresolved.get());
         });
+    }
+
+    /// A file mob with `slots` tracks, 1 and up, all on `media`.
+    fn file_mob(w: &mut Writer, media: u32, slots: u32) -> u32 {
+        let [mob, fill] = [b"SMOB", b"FILL"].map(|class| obj(w, class));
+        let slots: Vec<u32> = (1..=slots)
+            .map(|track| {
+                let [slot, desc] = [b"MSLT", b"TRKD"].map(|class| obj(w, class));
+                w.set(slot, "OMFI:MSLT:TrackDesc", "omfi:ObjRef", &desc.to_be_bytes());
+                w.set(slot, "OMFI:MSLT:Segment", "omfi:ObjRef", &fill.to_be_bytes());
+                w.set(desc, "OMFI:TRKD:TrackID", "omfi:UInt32", &track.to_be_bytes());
+                slot
+            })
+            .collect();
+        w.set(media, "OMFI:MDFL:SampleRate", "omfi:Rational", &[48_000i32.to_be_bytes(), 1i32.to_be_bytes()].concat());
+        w.set(mob, "OMFI:SMOB:MediaDescription", "omfi:ObjRef", &media.to_be_bytes());
+        list(w, mob, "OMFI:MOBJ:Slots", &slots);
+        mob
+    }
+
+    #[test]
+    fn clips_with_one_long_name_keep_it_while_it_fits() {
+        const LONG: usize = 1 << 20;
+        const CLIPS: usize = 40;
+        let mut w = Writer::new();
+        let [media, clip, seq] = [b"WAVD", b"SCLP", b"SEQU"].map(|class| obj(&mut w, class));
+        let mob = file_mob(&mut w, media, 1);
+        w.set(clip, "OMFI:SCLP:SourceID", "omfi:UID", &[1; 12]);
+        w.set(clip, "OMFI:SCLP:SourceTrackID", "omfi:UInt32", &1u32.to_be_bytes());
+        w.set(clip, "FilmCraft:SCLP:ClipName", "omfi:String", &[b'n'; LONG]);
+        list(&mut w, seq, "OMFI:SEQU:Components", &[clip; CLIPS]);
+        let file = w.finish();
+        let (lens, report) = with_reader(&file, 100, MAX_DOCUMENT_SEARCH_WORK, |r| {
+            r.mobs.insert([1; 12], mob);
+            let name_len = |item: &CItem| if let CItem::Clip(c) = item { Some(c.name.len()) } else { None };
+            r.segment(seq, (48_000, 1), 0).iter().map(name_len).collect::<Vec<_>>()
+        });
+        // the file has the name once, and the names may take 16 MiB more
+        let mut expected = vec![Some(LONG); 17];
+        expected.resize(CLIPS, Some(0));
+        assert_eq!(lens, expected);
+        assert!(report.mentions(NAME_WARNING), "{report}");
+    }
+
+    #[test]
+    fn a_name_longer_than_a_value_may_be_is_left_out_alone() {
+        let mut w = Writer::new();
+        let [longest, longer, short] = [b"CMOB"; 3].map(|class| obj(&mut w, class));
+        for (mob, len) in [(longest, MAX_VALUE_BYTES), (longer, MAX_VALUE_BYTES + 1), (short, 5)] {
+            w.set(mob, "OMFI:MOBJ:Name", "omfi:String", &vec![b'n'; len]);
+        }
+        let file = w.finish();
+        for (mobs, lens, warned) in [([longest, short], [Some(MAX_VALUE_BYTES), Some(5)], false), ([longer, short], [None, Some(5)], true)] {
+            let (read, report) = with_reader(&file, 0, 0, |r| mobs.map(|mob| r.string(mob, "OMFI:MOBJ:Name").map(|name| name.len())));
+            assert_eq!(read, lens);
+            assert_eq!(report.mentions(NAME_WARNING), warned, "{report}");
+        }
+    }
+
+    /// A master mob whose tracks, 1 and up, each play track 1 of one of the mobs `targets`.
+    fn master_mob(w: &mut Writer, name: &[u8], targets: &[u8]) -> u32 {
+        let slots: Vec<u32> = (1u32..)
+            .zip(targets)
+            .map(|(track, &target)| {
+                let [slot, desc, clip] = [b"MSLT", b"TRKD", b"SCLP"].map(|class| obj(w, class));
+                w.set(slot, "OMFI:MSLT:TrackDesc", "omfi:ObjRef", &desc.to_be_bytes());
+                w.set(slot, "OMFI:MSLT:Segment", "omfi:ObjRef", &clip.to_be_bytes());
+                w.set(desc, "OMFI:TRKD:TrackID", "omfi:UInt32", &track.to_be_bytes());
+                w.set(clip, "OMFI:SCLP:SourceID", "omfi:UID", &[target; 12]);
+                w.set(clip, "OMFI:SCLP:SourceTrackID", "omfi:UInt32", &1u32.to_be_bytes());
+                slot
+            })
+            .collect();
+        let master = obj(w, b"MMOB");
+        w.set(master, "OMFI:MOBJ:Name", "omfi:String", name);
+        list(w, master, "OMFI:MOBJ:Slots", &slots);
+        master
+    }
+
+    #[test]
+    fn a_source_keeps_the_name_of_the_master_mob_nearest_to_the_clip() {
+        let mut w = Writer::new();
+        let media = obj(&mut w, b"WAVD");
+        let file = file_mob(&mut w, media, 1);
+        let [first, second] = [b"First", b"Other"].map(|name| master_mob(&mut w, name, &[1]));
+        let outer = master_mob(&mut w, b"Outer", &[2, 3]);
+        with_reader(&w.finish(), 0, MAX_DOCUMENT_SEARCH_WORK, |r| {
+            r.mobs.extend([([1; 12], file), ([2; 12], first), ([3; 12], second), ([4; 12], outer)]);
+            for track in [1, 2] {
+                assert_eq!(r.resolve([4; 12], track, Tick::ZERO, None, 0), Some((0, Tick::ZERO)));
+                assert_eq!(r.doc.sources[0].name, "Outer");
+            }
+        });
+    }
+
+    #[test]
+    fn a_damaged_name_spends_what_was_read_of_it() {
+        let mut w = Writer::new();
+        let mob = obj(&mut w, b"SMOB");
+        w.set(mob, "OMFI:MOBJ:Name", "omfi:String", b"a damaged name");
+        // one more segment, past the end of the file
+        let file = standard_layout(&w.finish(), |b, property, value| {
+            b.segment(5, value);
+            if property == Some("OMFI:MOBJ:Name") {
+                b.op(6, &[1 << 30, 5]);
+            }
+        });
+        with_reader(&file, 0, 0, |r| {
+            let left = r.names.left();
+            assert_eq!(r.string(mob, "OMFI:MOBJ:Name"), None);
+            assert_eq!(left - r.names.left(), "a damaged name".len());
+        });
+    }
+
+    #[test]
+    fn compositions_are_searched_for_used_mobs_only_without_primary_mobs() {
+        for primary in [false, true] {
+            let mut w = Writer::new();
+            let [head, first, second] = [b"HEAD", b"CMOB", b"CMOB"].map(|class| obj(&mut w, class));
+            let slot = obj(&mut w, b"MSLT");
+            list(&mut w, second, "OMFI:MOBJ:Slots", &[slot, u32::MAX]);
+            list(&mut w, head, "OMFI:HEAD:Mobs", &[first, second]);
+            if primary {
+                list(&mut w, head, "OMFI:HEAD:PrimaryMobs", &[first]);
+            }
+            let mut report = Report::default();
+            let doc = read(&w.finish(), &mut report).unwrap();
+            assert_eq!(doc.compositions.len(), if primary { 1 } else { 2 });
+            // the composition that is left out is not looked at
+            assert_eq!(report.mentions("does not list"), !primary, "{report}");
+        }
+    }
+
+    #[test]
+    fn the_name_of_a_master_mob_is_read_once_per_source() {
+        let mut w = Writer::new();
+        let media = obj(&mut w, b"WAVD");
+        let mob = file_mob(&mut w, media, 1);
+        let master = master_mob(&mut w, b"Master", &[1]);
+        with_reader(&w.finish(), 0, MAX_DOCUMENT_SEARCH_WORK, |r| {
+            r.mobs.extend([([1; 12], mob), ([2; 12], master)]);
+            let left = r.names.left();
+            for _ in 0..3 {
+                assert_eq!(r.resolve([2; 12], 1, Tick::ZERO, None, 0), Some((0, Tick::ZERO)));
+            }
+            assert_eq!(r.doc.sources[0].name, "Master");
+            assert_eq!(left - r.names.left(), "Master".len());
+        });
+    }
+
+    #[test]
+    fn lists_of_used_mobs_spend_the_reference_budget() {
+        let mut w = Writer::new();
+        let [root, first, second, clip, fill] = [b"SEQU", b"SEQU", b"SEQU", b"SCLP", b"FILL"].map(|class| obj(&mut w, class));
+        w.set(clip, "OMFI:SCLP:SourceID", "omfi:UID", &[1; 12]);
+        list(&mut w, root, "OMFI:SEQU:Components", &[first, second]);
+        list(&mut w, first, "OMFI:SEQU:Components", &[fill; 3]);
+        list(&mut w, second, "OMFI:SEQU:Components", &[clip, fill, fill]);
+        let file = w.finish();
+        for (budget, left, found) in [(8, 0, true), (7, 2, false)] {
+            let (used, report) = with_reader(&file, 0, 0, |r| {
+                r.reference_budget = budget;
+                let mut used = HashSet::new();
+                r.collect_refs(root, &mut used, &mut HashSet::new(), &mut 0, 0);
+                assert_eq!(r.reference_budget, left);
+                used
+            });
+            assert_eq!(used.contains(&[1; 12]), found);
+            assert_eq!(report.mentions(REFERENCE_WARNING), !found, "{report}");
+        }
+    }
+
+    #[test]
+    fn locator_lists_spend_the_reference_budget() {
+        let mut w = Writer::new();
+        let [media, locator, other] = [b"WAVD", b"UNXL", b"TXTL"].map(|class| obj(&mut w, class));
+        let mob = file_mob(&mut w, media, 2);
+        w.set(locator, "OMFI:UNXL:PathName", "omfi:String", b"/a.wav");
+        list(&mut w, media, "OMFI:MDES:Locator", &[other, locator]);
+        let (_, report) = with_reader(&w.finish(), 0, MAX_DOCUMENT_SEARCH_WORK, |r| {
+            r.reference_budget = 3;
+            r.mobs.insert([1; 12], mob);
+            for (track, source, path) in [(1, 0, Some("/a.wav")), (2, 1, None)] {
+                assert_eq!(r.resolve([1; 12], track, Tick::ZERO, None, 0), Some((source, Tick::ZERO)));
+                assert_eq!(r.doc.sources[source].path.as_deref(), path);
+            }
+        });
+        assert!(report.mentions(REFERENCE_WARNING), "{report}");
     }
 
     #[test]

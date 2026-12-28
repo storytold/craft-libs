@@ -6,7 +6,8 @@ use craft_timeline::{FrameRate, Tick};
 
 use super::ids::{cls, ddef, def, pid};
 use super::store::{self, Auid, Obj, Value, rational_of, utf16_of};
-use crate::model::{CClip, CItem, CKind, CMarker, CTrack, CTransition, Composition, Document, Gain, Source, units_to_ticks};
+use crate::model::{CClip, CItem, CKind, CMarker, CTrack, CTransition, Composition, Document, Gain, MAX_TIME, Source, length_of, units_to_ticks};
+use crate::names::Names;
 use crate::{Error, Report, Result};
 
 type MobId = [u8; 32];
@@ -110,6 +111,8 @@ struct R<'a> {
     assumed_rate: HashSet<usize>,
     /// (source index, master mob id) pairs whose markers were read, also when there were none.
     markers_read: HashSet<(usize, MobId)>,
+    /// Room for the names and paths that several clips or sources can take from one object.
+    names: Names,
 }
 
 struct NestClip<'a> {
@@ -117,12 +120,16 @@ struct NestClip<'a> {
     slot_id: u32,
     rate: (i64, i64),
     kind: CKind,
-    name: String,
     mob: &'a Obj,
 }
 
 /// Compositions nested deeper than this are read as gaps.
 const MAX_NESTING: usize = 16;
+
+/// Reported when the gap at the end of a component is cut to [`MAX_TIME`].
+const GAP_WARNING: &str = "an AAF component is too long to import completely (the gap at its end is shorter)";
+/// Reported when the length of a nested composition is cut to [`MAX_TIME`].
+pub(super) const NEST_WARNING: &str = "a nested AAF composition is too long to import completely (its length is cut to the time limit)";
 
 /// AAF stores the material number as an AUID in structured-storage order.
 pub(super) fn package_umid(mut id: MobId) -> MobId {
@@ -186,6 +193,7 @@ pub(super) fn document(
         picture_rated: HashSet::new(),
         assumed_rate: HashSet::new(),
         markers_read: HashSet::new(),
+        names: Names::new(data_bytes(root)),
     };
     // Top-level compositions: those no other composition uses, among the ones tagged top-level
     // when any are. (Premiere Pro tags a nested sequence's composition top-level too; it is still
@@ -233,14 +241,33 @@ fn collect_refs(o: &Obj, out: &mut HashSet<MobId>) {
     }
 }
 
+/// The bytes of all plain values in `o` and the objects it holds. Names are plain values.
+fn data_bytes(o: &Obj) -> usize {
+    o.props.iter().fold(0, |total, (_, v)| {
+        total.saturating_add(match v {
+            Value::Data(d) => d.len(),
+            Value::Strong(c) => data_bytes(c),
+            Value::StrongVec(v) | Value::StrongSet(v, _) => v.iter().fold(0, |total, c| total.saturating_add(data_bytes(c))),
+            _ => 0,
+        })
+    })
+}
+
 fn rate_of(o: &Obj, p: u16) -> Option<(i64, i64)> {
     o.rational(p).filter(|r| r.0 > 0 && r.1 > 0)
 }
 
 impl R<'_> {
+    /// A name or path in `o` that several clips or sources can take. It spends its length in the file
+    /// from `names`; `None`, with a warning, when it does not fit.
+    fn name(&mut self, o: &Obj, p: u16) -> Option<String> {
+        let stored = o.data(p)?;
+        self.names.take(stored.len(), self.report).then(|| utf16_of(stored))
+    }
+
     /// The composition `c`, and whether its audio sample rate was found rather than assumed.
     fn composition(&mut self, c: &Obj, slot: Option<u32>) -> (Composition, bool) {
-        let name = c.string(pid::MOB_NAME).unwrap_or_else(|| "Sequence".into());
+        let name = self.name(c, pid::MOB_NAME).unwrap_or_else(|| "Sequence".into());
         let slots = c.objs(pid::SLOTS);
         let primary_clock = if self.deferred.is_some() {
             slots
@@ -322,7 +349,7 @@ impl R<'_> {
                     for layer in if layered { layers } else { vec![seg] } {
                         let mut items = self.segment(layer, er, ckind, 0);
                         if layered {
-                            fit(&mut items, whole);
+                            fit(&mut items, whole, self.report);
                         }
                         if origin > 0 {
                             // material before the origin is not shown
@@ -441,7 +468,7 @@ impl R<'_> {
                 };
                 let mut items = self.segment(input, rate, kind, depth);
                 // the operation's length rules
-                fit(&mut items, len);
+                fit(&mut items, len, self.report);
                 if let Some(g) = gain {
                     match items.as_mut_slice() {
                         [CItem::Clip(cl)] => match &cl.gain {
@@ -465,7 +492,7 @@ impl R<'_> {
                 match c.strong(pid::SELECTED) {
                     Some(s) => {
                         let mut items = self.segment(s, rate, kind, depth);
-                        fit(&mut items, len);
+                        fit(&mut items, len, self.report);
                         items
                     }
                     None => vec![CItem::Filler(len)],
@@ -478,7 +505,7 @@ impl R<'_> {
                 match c.objs(pid::NESTED_SLOTS).last() {
                     Some(s) => {
                         let mut items = self.segment(s, rate, kind, depth);
-                        fit(&mut items, len);
+                        fit(&mut items, len, self.report);
                         items
                     }
                     None => vec![CItem::Filler(len)],
@@ -514,19 +541,12 @@ impl R<'_> {
 
     fn clip(&mut self, c: &Obj, rate: (i64, i64), kind: CKind, master_key: Option<String>) -> CItem {
         let len = units_to_ticks(len_of(c), rate.0, rate.1);
-        let tagged_name = tagged_values(c, pid::COMPONENT_USER_COMMENTS).into_iter().find(|(k, _)| k == "Clip Name").map(|(_, v)| v);
         let (Some(id), Some(slot)) = (c.mob_id(pid::SOURCE_ID), c.u32(pid::SOURCE_MOB_SLOT_ID)) else { return CItem::Filler(len) };
-        let name = if self.options.infer_clip_name {
-            tagged_name.or_else(|| self.mobs.get(&id).and_then(|mob| mob.string(pid::MOB_NAME)))
-        } else {
-            tagged_name
-        }
-        .unwrap_or_default();
         if id == [0; 32] {
             return CItem::Filler(len);
         }
         if let Some(mob) = self.mobs.get(&id).copied().filter(|m| m.class == cls::COMPOSITION_MOB) {
-            return self.nest_clip(c, NestClip { mob, mob_id: id, slot_id: slot, rate, kind, name });
+            return self.nest_clip(c, NestClip { mob, mob_id: id, slot_id: slot, rate, kind });
         }
         let source_rate = self
             .mobs
@@ -536,16 +556,26 @@ impl R<'_> {
             .unwrap_or(rate);
         let source_rate = if self.options.source_slot_rate { source_rate } else { rate };
         let start = units_to_ticks(c.i64(pid::START_TIME).unwrap_or(0), source_rate.0, source_rate.1);
-        match self.resolve(id, slot, start, kind, master_key, 0) {
-            Some((source, t)) => CItem::Clip(CClip { len, source, start: t, gain: None, name }),
-            None => CItem::Filler(len),
-        }
+        let Some((source, start)) = self.resolve(id, slot, start, kind, master_key, 0) else { return CItem::Filler(len) };
+        CItem::Clip(CClip { len, source, start, gain: None, name: self.clip_name(c, id) })
+    }
+
+    /// The name of the source clip `c`: its own, or that of the mob `id` it plays. It is asked for only
+    /// when the clip is kept, since the name of the mob spends from `names`.
+    fn clip_name(&mut self, c: &Obj, id: MobId) -> String {
+        let own = tagged_values(c, pid::COMPONENT_USER_COMMENTS).into_iter().find(|(k, _)| k == "Clip Name").map(|(_, v)| v);
+        let name = if own.is_none() && self.options.infer_clip_name {
+            self.mobs.get(&id).copied().and_then(|mob| self.name(mob, pid::MOB_NAME))
+        } else {
+            own
+        };
+        name.unwrap_or_default()
     }
 
     /// A source clip that points at a composition: a nested sequence (Premiere Pro writes its
     /// nested sequences this way). The composition is read once, however many clips use it.
     fn nest_clip(&mut self, c: &Obj, clip: NestClip<'_>) -> CItem {
-        let NestClip { mob, mob_id: id, slot_id, rate, kind, name } = clip;
+        let NestClip { mob, mob_id: id, slot_id, rate, kind } = clip;
         let len = units_to_ticks(len_of(c), rate.0, rate.1);
         // A seekable extraction must retain the referenced slot in a multi-track nest.
         // The editable whole-document reader still exposes the complete nested composition.
@@ -579,16 +609,11 @@ impl R<'_> {
             Some(&i) => i,
             None => {
                 let Some(comp) = self.doc.nested.get(index) else { return CItem::Filler(len) };
-                let length = comp
-                    .tracks
-                    .iter()
-                    .map(|t| {
-                        Tick(t.items.iter().fold(0i64, |a, i| {
-                            if matches!(i, CItem::Transition(_)) { a.saturating_sub(i.len().0) } else { a.saturating_add(i.len().0) }
-                        }))
-                    })
-                    .max()
-                    .unwrap_or(Tick::ZERO);
+                let total = comp.tracks.iter().map(|t| CItem::total(&t.items)).max().unwrap_or(0);
+                if total > i128::from(MAX_TIME.0) {
+                    self.report.warn(NEST_WARNING);
+                }
+                let length = length_of(total);
                 let channels = if kind == CKind::Sound { 2 } else { 0 };
                 let s = Source {
                     key: format!("composition:{}", hex(&id)),
@@ -621,7 +646,7 @@ impl R<'_> {
                 i
             }
         };
-        CItem::Clip(CClip { len, source, start, gain: None, name })
+        CItem::Clip(CClip { len, source, start, gain: None, name: self.clip_name(c, id) })
     }
 
     /// Follow a source reference to a file source mob: (source index, file time).
@@ -668,9 +693,9 @@ impl R<'_> {
                     .collect();
             }
             if src.name.is_empty()
-                && let Some(n) = mob.string(pid::MOB_NAME)
+                && let Some(n) = self.name(mob, pid::MOB_NAME)
             {
-                src.name = n;
+                self.doc.sources[r.0].name = n;
             }
             return Some(r);
         }
@@ -699,7 +724,8 @@ impl R<'_> {
         let path = d
             .objs(pid::LOCATOR)
             .iter()
-            .find_map(|l| l.string(pid::URL_STRING))
+            .find(|l| l.data(pid::URL_STRING).is_some())
+            .and_then(|l| self.name(l, pid::URL_STRING))
             .map(|u| if self.options.decode_relative_locator { locator_path(&u) } else { craft_timeline::path::file_url_to_path(&u) });
         let file_rate = rate_of(d, pid::SAMPLE_RATE).unwrap_or(rate);
         let length = d
@@ -736,7 +762,7 @@ impl R<'_> {
         let mut rate_known = audio_rate.is_some() || whole_rate.is_some();
         let mut s = Source {
             key,
-            name: mob.string(pid::MOB_NAME).unwrap_or_default(),
+            name: self.name(mob, pid::MOB_NAME).unwrap_or_default(),
             kind: seg_kind,
             path,
             channel,
@@ -821,33 +847,35 @@ fn trim_front(items: &mut Vec<CItem>, mut t: Tick) {
     }
 }
 
-/// Make the items exactly `len` long (an operation group / selector is as long as itself).
-fn fit(items: &mut Vec<CItem>, len: Tick) {
-    let total = Tick(
-        items.iter().fold(0i64, |a, i| if matches!(i, CItem::Transition(_)) { a.saturating_sub(i.len().0) } else { a.saturating_add(i.len().0) }),
-    );
-    if total == len || items.is_empty() {
-        if items.is_empty() {
-            items.push(CItem::Filler(len));
+/// Make the items exactly `len` long (an operation group / selector is as long as itself). A gap that
+/// would be longer than [`MAX_TIME`] is cut to it, with a warning.
+fn fit(items: &mut Vec<CItem>, len: Tick, report: &mut Report) {
+    if items.is_empty() {
+        items.push(CItem::Filler(len));
+        return;
+    }
+    let mut excess = CItem::total(items) - i128::from(len.0);
+    if excess < 0 {
+        // transitions take off, so what is missing can be longer than the component
+        if -excess > i128::from(MAX_TIME.0) {
+            report.warn(GAP_WARNING);
         }
+        items.push(CItem::Filler(length_of(-excess)));
         return;
     }
-    if total < len {
-        items.push(CItem::Filler(len - total));
-        return;
-    }
-    let mut excess = total - len;
-    while excess > Tick::ZERO {
+    while excess > 0 {
         match items.last_mut() {
-            Some(CItem::Filler(x)) | Some(CItem::Clip(CClip { len: x, .. })) if *x > excess => {
-                *x -= excess;
-                excess = Tick::ZERO;
+            Some(CItem::Filler(x)) | Some(CItem::Clip(CClip { len: x, .. })) if i128::from(x.0) > excess => {
+                *x = length_of(i128::from(x.0) - excess);
+                excess = 0;
             }
-            Some(CItem::Transition(_)) => {
+            Some(CItem::Transition(t)) => {
+                // without the transition, the items before it no longer lose its length
+                excess += i128::from(t.len.0);
                 items.pop();
             }
             Some(other) => {
-                excess -= other.len();
+                excess -= i128::from(other.len().0);
                 items.pop();
             }
             None => break,
@@ -987,6 +1015,50 @@ fn hex(b: &[u8]) -> String {
 
 fn locator_path(url: &str) -> String {
     if url.contains("://") { craft_timeline::path::file_url_to_path(url) } else { craft_timeline::path::decode_uri_path(url) }
+}
+
+#[cfg(test)]
+mod fit_tests {
+    use super::*;
+
+    fn transition(len: Tick) -> CItem {
+        CItem::Transition(CTransition { len, cut: Tick::ZERO, effect: String::new() })
+    }
+
+    /// `items` after [`fit`] to `len`, and whether it warned of a gap that is too long.
+    fn fitted(mut items: Vec<CItem>, len: i64) -> (Vec<CItem>, bool) {
+        let mut report = Report::default();
+        fit(&mut items, Tick(len), &mut report);
+        (items, report.mentions(GAP_WARNING))
+    }
+
+    #[test]
+    fn long_items_and_long_transitions_cancel_out() {
+        // 129 items of the time limit are longer than an `i64` holds
+        let mut items = vec![CItem::Filler(MAX_TIME); 129];
+        items.extend(vec![transition(MAX_TIME); 129]);
+        items.push(CItem::Filler(Tick(10)));
+        assert_eq!(fitted(items.clone(), 10), (items.clone(), false));
+        let mut longer = items.clone();
+        longer.push(CItem::Filler(Tick(5)));
+        assert_eq!(fitted(items, 15), (longer, false));
+    }
+
+    #[test]
+    fn the_gap_after_long_transitions_stays_within_the_time_limit() {
+        let items = vec![transition(MAX_TIME); 129];
+        let mut expected = items.clone();
+        expected.push(CItem::Filler(MAX_TIME));
+        assert_eq!(fitted(items, 5), (expected, true));
+    }
+
+    #[test]
+    fn items_cut_past_a_transition_have_the_length_of_the_component() {
+        let [first, last] = [10, 8].map(|len| CItem::Filler(Tick(len)));
+        let items = vec![first.clone(), transition(Tick(3)), last];
+        assert_eq!(fitted(items.clone(), 5), (vec![CItem::Filler(Tick(5))], false));
+        assert_eq!(fitted(items, 9), (vec![first, transition(Tick(3)), CItem::Filler(Tick(2))], false));
+    }
 }
 
 #[cfg(test)]
