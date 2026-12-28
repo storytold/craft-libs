@@ -38,8 +38,8 @@ pub struct Silent<S> {
     /// What the server sent on each connection it closed for a newer one, in the order they were
     /// opened. There are as many as the server has waiting places.
     pub closed: Vec<Vec<u8>>,
-    /// The connections that did not have to make place, the oldest first. There is one fewer than the
-    /// server has waiting places.
+    /// The connections that did not have to make place, in blocking mode, the oldest first. There
+    /// is one fewer than the server has waiting places.
     pub waiting: Vec<S>,
 }
 
@@ -54,10 +54,10 @@ pub struct Silent<S> {
 /// 4. The server must still answer both clients, and must not have closed the other silent connections
 ///    by then. One that it closes later is not noticed.
 ///
-/// `connect` opens a connection and sends nothing. Give it a read timeout, which only stops a hung
-/// test: a read that times out means that the server left the connection open. `sign_in` connects,
-/// shows the token and returns once the server has answered. `ask` sends one more request on that
-/// connection and checks its answer.
+/// `connect` returns a connection in blocking mode and sends nothing. Give it a read timeout, which
+/// only stops a hung test: a read that times out means that the server left the connection open.
+/// `sign_in` connects, shows the token and returns once the server has answered. `ask` sends one more
+/// request on that connection and checks its answer.
 ///
 /// The server's own time limit for signing in must not pass during the test: set it far off or stop
 /// the server's clock. The function itself never sleeps. No more than `places` connections are closed
@@ -353,6 +353,20 @@ mod tests {
     fn a_waiting_connection_that_is_sent_something_fails() {
         let told = Script::new(&[Err(ErrorKind::Interrupted), Ok(b"full"), Err(ErrorKind::WouldBlock)]);
         check_open(&mut VecDeque::from([told]));
+    }
+
+    #[test]
+    fn a_read_error_keeps_bytes_already_read_and_reports_whether_the_connection_closed() {
+        for (kind, closed) in [
+            (ErrorKind::TimedOut, false),
+            (ErrorKind::WouldBlock, false),
+            (ErrorKind::ConnectionReset, true),
+            (ErrorKind::ConnectionAborted, true),
+            (ErrorKind::BrokenPipe, true),
+        ] {
+            let mut peer = Script::new(&[Ok(b"full"), Err(kind)]);
+            assert_eq!(read_until_closed(&mut peer), End { sent: b"full".to_vec(), closed }, "{kind:?}");
+        }
     }
 
     #[test]

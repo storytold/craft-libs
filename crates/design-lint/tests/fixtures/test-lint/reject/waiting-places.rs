@@ -91,4 +91,25 @@ pub fn discarded_places(listener: &TcpListener, connections: &Connections) {
         std::mem::drop(connections.admit_tcp(&stream));
         serve(stream);
     }
+    for stream in listener.incoming().flatten() {
+        connections.admit_tcp(&stream).unwrap();
+        serve(stream);
+    }
+    for stream in listener.incoming().flatten() {
+        connections.admit_tcp(&stream).expect("a waiting place");
+        serve(stream);
+    }
+    for stream in listener.incoming().flatten() {
+        {
+            connections.admit_tcp(&stream)
+        };
+        serve(stream);
+    }
+    for stream in listener.incoming().flatten() {
+        let settings = ModeSettings {
+            #[cfg(test)]
+            seat: connections.admit_tcp(&stream),
+        };
+        serve(stream);
+    }
 }

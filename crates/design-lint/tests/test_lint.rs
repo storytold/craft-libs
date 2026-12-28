@@ -427,7 +427,7 @@ fn a_server_without_places_for_waiting_connections_is_found() {
     let found = |dir: &str, path: &str| -> Vec<_> {
         analyze_tests(&fixture(dir, "waiting-places.rs"), Path::new(path), false, &|_| true).into_iter().map(|f| (f.rule, f.line)).collect()
     };
-    let lines = [6, 13, 23, 31, 40, 46, 58, 62, 66, 70, 74, 78, 82, 86, 90];
+    let lines = [6, 13, 23, 31, 40, 46, 58, 62, 66, 70, 74, 78, 82, 86, 90, 94, 98, 102, 108];
     assert_eq!(found("reject", "crates/x/src/lib.rs"), lines.map(|line| (WAITING_PLACES, line)));
     assert_eq!(found("accept", "crates/x/src/lib.rs"), []);
     assert_eq!(hits_at("crates/x/src/lib.rs", "fn f(service: &Service) { for r in service.incoming() { answer(r); } }"), []);
@@ -982,6 +982,28 @@ fn a_thread_spawn_marker_needs_a_reason_and_a_finding() {
     };
     assert_eq!(found("fn f() {\n    // thread/spawn: allow()\n    std::thread::spawn(read);\n}\n"), [(TEST_MARKER, 2), (THREAD_SPAWN, 3)]);
     assert_eq!(found("fn f() {\n    // thread/spawn: allow(nothing starts here)\n    read();\n}\n"), [(TEST_MARKER, 2)]);
+}
+
+#[test]
+fn a_waiting_places_marker_needs_a_reason_and_a_finding() {
+    let found = |src: &str| hits_at("crates/x/src/lib.rs", src);
+    let empty = concat!(
+        "fn f(listener: &TcpListener) {\n",
+        "    // server/waiting-places: allow()\n",
+        "    for stream in listener.incoming() { serve(stream); }\n",
+        "}\n",
+    );
+    assert_eq!(found(empty), [(TEST_MARKER, 2), (WAITING_PLACES, 3)]);
+    let unused = concat!(
+        "fn f(listener: &TcpListener, connections: &Connections) {\n",
+        "    // server/waiting-places: allow(one connection is served at a time)\n",
+        "    for stream in listener.incoming().flatten() {\n",
+        "        let Ok(seat) = connections.admit_tcp(&stream) else { continue };\n",
+        "        serve((stream, seat));\n",
+        "    }\n",
+        "}\n",
+    );
+    assert_eq!(found(unused), [(TEST_MARKER, 2)]);
 }
 
 #[test]

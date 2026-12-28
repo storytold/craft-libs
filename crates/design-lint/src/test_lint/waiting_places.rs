@@ -65,6 +65,12 @@ impl<'ast> Visit<'ast> for Loops {
         }
     }
 
+    fn visit_field_value(&mut self, field: &'ast syn::FieldValue) {
+        if !for_tests(&field.attrs) {
+            visit::visit_field_value(self, field);
+        }
+    }
+
     fn visit_expr_for_loop(&mut self, e: &'ast ExprForLoop) {
         let mut accepted = Incoming(false);
         accepted.visit_expr(&e.expr);
@@ -99,10 +105,27 @@ fn admits(body: &Block) -> bool {
         fn visit_discarded(&mut self, expr: &Expr) {
             match peel(expr) {
                 Expr::Call(call) if is_admit_call(call) => visit::visit_expr_call(self, call),
-                Expr::MethodCall(call) if call.args.is_empty() && (call.method == "ok" || call.method == "is_ok") => {
+                Expr::MethodCall(call)
+                    if (call.args.is_empty() && (call.method == "ok" || call.method == "is_ok" || call.method == "unwrap"))
+                        || (call.method == "expect" && call.args.len() == 1) =>
+                {
                     self.visit_discarded(&call.receiver);
+                    for arg in &call.args {
+                        self.visit_expr(arg);
+                    }
                 }
                 Expr::MethodCall(call) if is_admit(&call.method) => visit::visit_expr_method_call(self, call),
+                Expr::Block(block) => match block.block.stmts.as_slice() {
+                    [stmts @ .., tail @ Stmt::Expr(expr, None)] => {
+                        for stmt in stmts {
+                            self.visit_stmt(stmt);
+                        }
+                        if !for_tests(stmt_attrs(tail)) {
+                            self.visit_discarded(expr);
+                        }
+                    }
+                    _ => self.visit_block(&block.block),
+                },
                 expr => self.visit_expr(expr),
             }
         }
@@ -121,6 +144,12 @@ fn admits(body: &Block) -> bool {
         fn visit_arm(&mut self, arm: &'ast Arm) {
             if !for_tests(&arm.attrs) {
                 visit::visit_arm(self, arm);
+            }
+        }
+
+        fn visit_field_value(&mut self, field: &'ast syn::FieldValue) {
+            if !for_tests(&field.attrs) {
+                visit::visit_field_value(self, field);
             }
         }
 

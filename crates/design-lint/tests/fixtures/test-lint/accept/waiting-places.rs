@@ -36,6 +36,14 @@ pub fn admits_by_path(listener: &TcpListener, connections: &Connections) {
         }
         _ => {}
     }
+    let mode = ModeSettings {
+        #[cfg(test)]
+        plain: {
+            for stream in listener.incoming() {
+                serve(stream);
+            }
+        },
+    };
 }
 
 impl Service {

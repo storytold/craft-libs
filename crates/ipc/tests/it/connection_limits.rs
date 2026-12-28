@@ -192,6 +192,7 @@ fn an_unauthenticated_peer_beyond_the_cap_closes_the_one_that_waited_longest() {
 /// A client with the token is served while silent Unix connections hold every unauthenticated slot.
 #[test]
 fn silent_unix_connections_make_place_for_a_client_with_the_token() {
+    const REFUSAL: &str = "too many unauthenticated connections";
     let limits = Limits { auth_deadline: Duration::from_secs(600), ..Limits::default() };
     let (server, socket, _, dir) = boot_with("unix-waiting", limits);
     let silent_peer = || {
@@ -210,10 +211,15 @@ fn silent_unix_connections_make_place_for_a_client_with_the_token() {
     let silent = craft_testkit::waiting::fill_waiting_places(craft_ipc::wire::MAX_UNAUTHENTICATED, silent_peer, sign_in, ask);
     for sent in &silent.closed {
         let sent = String::from_utf8_lossy(sent);
-        assert!(sent.contains("too many unauthenticated connections"), "{sent}");
+        assert!(sent.contains(REFUSAL), "{sent}");
     }
-    drop(silent);
-    drop(server);
+    server.shutdown().unwrap();
+    for mut peer in silent.waiting {
+        let mut sent = Vec::new();
+        peer.read_to_end(&mut sent).expect("a server that stops closes the peer");
+        let sent = String::from_utf8_lossy(&sent);
+        assert!(!sent.contains(REFUSAL), "a peer was closed that did not have to make place: {sent}");
+    }
     let _ = std::fs::remove_dir_all(dir);
 }
 
