@@ -1345,7 +1345,7 @@ fn a_gradient_clears_a_retained_bitmap_and_keeps_siblings() {
     let ns = crate::text::tests::NS_T;
     let nsd = r#"xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:xlink="http://www.w3.org/1999/xlink""#;
     let styles = format!(
-        r#"<office:document-styles {ns} {nsd}><office:styles><draw:fill-image draw:name="Bg1" xlink:href="Pictures/bg.png" xlink:type="simple"/></office:styles><office:automatic-styles><style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="8.5in" fo:page-height="11in"/></style:page-layout><style:page-layout style:name="pm2"><style:page-layout-properties fo:page-width="8.5in" fo:page-height="11in" draw:fill="bitmap" draw:fill-image-name="Bg1" style:repeat="stretch"><style:background-image xlink:href="Pictures/bg.png" xlink:type="simple"></style:background-image><style:columns><style:column style:rel-width="1*"/></style:columns></style:page-layout-properties></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="Standard" style:page-layout-name="pm1"/><style:master-page style:name="Successor" style:page-layout-name="pm2"/></office:master-styles></office:document-styles>"#
+        r#"<office:document-styles {ns} {nsd}><office:styles><draw:fill-image draw:name="Bg1" xlink:href="Pictures/bg.png" xlink:type="simple"/></office:styles><office:automatic-styles><style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="8.5in" fo:page-height="11in"/></style:page-layout><style:page-layout style:name="pm2"><style:page-layout-properties fo:page-width="8.5in" fo:page-height="11in" draw:fill="bitmap" draw:fill-image-name="Bg1" style:repeat="stretch"><style:background-image xlink:href="Pictures/bg.png" xlink:type="simple"></style:background-image ><style:columns><style:column style:rel-width="1*"/></style:columns></style:page-layout-properties></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="Standard" style:page-layout-name="pm1"/><style:master-page style:name="Successor" style:page-layout-name="pm2"/></office:master-styles></office:document-styles>"#
     );
     let content = format!(
         r#"<office:document-content {ns}><office:body><office:text><text:p>x</text:p></office:text></office:body></office:document-content>"#
@@ -1366,6 +1366,15 @@ fn a_gradient_clears_a_retained_bitmap_and_keeps_siblings() {
     let s = crate::text::tests::entry(&saved, "styles.xml");
     assert!(!s.contains("style:background-image"), "the old bitmap child is removed: {s}");
     assert!(!s.contains(r#"draw:fill="bitmap""#), "the old bitmap attributes are removed: {s}");
+    assert!(s.contains(r#"<style:columns><style:column style:rel-width="1*"/></style:columns>"#), "siblings survive: {s}");
+    assert!(import(&saved).is_ok(), "the saved styles.xml stays readable: {s}");
+
+    // An unknown pattern with no tile also clears the retained bitmap.
+    let mut d = import(&source).unwrap();
+    d.settings.page_pattern = Some(craft_wordmodel::PagePattern { preset: "Unknown".into(), media: String::new(), ..Default::default() });
+    let saved = export(&d).unwrap();
+    let s = crate::text::tests::entry(&saved, "styles.xml");
+    assert!(!s.contains("style:background-image") && !s.contains(r#"draw:fill="bitmap""#), "no stale bitmap remains: {s}");
     assert!(s.contains(r#"<style:columns><style:column style:rel-width="1*"/></style:columns>"#), "siblings survive: {s}");
     assert!(import(&saved).is_ok(), "the saved styles.xml stays readable: {s}");
 }

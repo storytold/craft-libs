@@ -1509,9 +1509,13 @@ fn strip_background_images(body: &str) -> String {
         if after[..open_end].trim_end().ends_with('/') {
             rest = &after[open_end + 1..];
         } else {
-            let close = "</style:background-image>";
-            if let Some(c) = after[open_end + 1..].find(close) {
-                rest = &after[open_end + 1 + c + close.len()..];
+            if let Some(c) = after[open_end + 1..].find("</style:background-image") {
+                let close_start = open_end + 1 + c;
+                if let Some(gt) = after[close_start..].find('>') {
+                    rest = &after[close_start + gt + 1..];
+                } else {
+                    rest = &after[close_start..];
+                }
             } else {
                 rest = &after[open_end + 1..];
             }
@@ -1836,10 +1840,10 @@ fn page_background(doc: &Document, w: &mut Writer, mut styles: String) -> String
         Some(data) => data,
         None => match raw {
             Some(raw) => raw,
-            None => return styles,
+            None => return clear_page_bitmap_markup(styles),
         },
     };
-    let Some(ext) = model::sniff_image(data) else { return styles };
+    let Some(ext) = model::sniff_image(data) else { return clear_page_bitmap_markup(styles) };
     let kept = doc.kept.of("odt");
     // A kept package file holding these bytes is this picture already: its path is reused, so
     // saving what was opened doesn't add a copy on every save.
