@@ -468,7 +468,8 @@ const MAX_SVG_CLIP_PIECES: usize = 100_000;
 /// Path segments kept across the whole document: `<use>` can repeat one large path many times.
 const MAX_SVG_SEGMENTS: usize = 4_000_000;
 /// Selector tests across the whole document: rules × elements styled, plus each parent, ancestor or
-/// sibling a combinator walks.
+/// sibling a combinator walks. `tree` counts those walks alone against it, and the rules × elements
+/// against a limit of their own.
 pub(crate) const MAX_CSS_SELECTOR_CHECKS: usize = 5_000_000;
 
 /// Reads the drawable geometry of an SVG document, in document order.
@@ -520,7 +521,11 @@ pub fn import<K: Kind>(svg: &str, name: &str) -> Result<Imported<K>, Error> {
         }
     }
     let mut warnings = Vec::new();
-    let css_rules = parse_stylesheets(root, K::PROPERTIES, path_name, &mut warnings)?;
+    // CSS by its `type`, as HTML reads that attribute for a `<style>` element
+    // (https://html.spec.whatwg.org/multipage/semantics.html#update-a-style-block).
+    let css = |node: &roxmltree::Node<'_, '_>| node.attribute("type").is_none_or(|kind| kind.is_empty() || kind.eq_ignore_ascii_case("text/css"));
+    let sheets = root.descendants().filter(|node| node.is_element() && node.tag_name().name() == "style").filter(css);
+    let css_rules = parse_stylesheets(sheets.filter(is_for_screen).filter_map(|node| node.text()), K::PROPERTIES, path_name, &mut warnings)?;
     let mut context = ImportContext {
         visited: 0,
         path_name,
@@ -1455,8 +1460,14 @@ impl SimpleSelector {
 /// CSS block at-rules whose content never styles geometry; skipped without a warning.
 const QUIET_AT_RULES: &[&str] = &["font-face", "keyframes", "-webkit-keyframes", "page", "counter-style", "charset", "namespace"];
 
-pub(crate) fn parse_stylesheets(
-    root: roxmltree::Node<'_, '_>,
+/// Whether the `media` of a `<style>` element lets it apply to a drawing on a screen.
+pub(crate) fn is_for_screen(style: &roxmltree::Node<'_, '_>) -> bool {
+    style.attribute("media").is_none_or(|media| matches!(media.trim(), "" | "all" | "screen"))
+}
+
+/// The rules of the style sheets with these texts, one after another.
+pub(crate) fn parse_stylesheets<'a>(
+    sheets: impl Iterator<Item = &'a str>,
     extra: &[&str],
     path_name: &str,
     warnings: &mut Vec<String>,
@@ -1464,13 +1475,7 @@ pub(crate) fn parse_stylesheets(
     let mut rules = Vec::new();
     let mut dropped = 0usize;
     let mut warn = |message: String| push_warning(warnings, &mut dropped, message);
-    for node in root.descendants().filter(|node| node.is_element() && node.tag_name().name() == "style") {
-        if let Some(media) = node.attribute("media")
-            && !matches!(media.trim(), "" | "all" | "screen")
-        {
-            continue;
-        }
-        let stylesheet = node.text().unwrap_or("");
+    for stylesheet in sheets {
         if stylesheet.len() > MAX_CSS_BYTES {
             return Err(svg_error(path_name, "CSS stylesheet exceeds the 1 MiB limit"));
         }
@@ -2850,6 +2855,23 @@ mod tests {
         assert_eq!(got.shapes[0].kind, Tag::Engrave);
     }
 
+    /// A `<style>` element of another type styles nothing, and its selectors take nothing from the budget.
+    #[test]
+    fn a_style_element_is_read_only_when_its_type_is_css() {
+        let kind = |attribute: &str| {
+            let got = read(&format!("<svg><style{attribute}>path{{data-kind:engrave}}</style><path d='M0 0L1 1'/></svg>"));
+            got.shapes[0].kind
+        };
+        for attribute in ["", " type=''", " type='text/css'", " type='TEXT/CSS'"] {
+            assert_eq!(kind(attribute), Tag::Engrave, "{attribute}");
+        }
+        for attribute in [" type='text/plain'", " type='text/less'"] {
+            assert_eq!(kind(attribute), Tag::Cut, "{attribute}");
+        }
+        let paths = r#"<path d="M0 0L1 1"/>"#.repeat(4000);
+        assert_eq!(read(&format!("<svg><style type='text/plain'>a ~ path{{fill:red}}</style>{paths}</svg>")).shapes.len(), 4000);
+    }
+
     /// The walk past the budget makes the one test that crosses it, and the selectors after it none. The caller
     /// refuses the document only once the element's style is worked out.
     #[test]
@@ -2859,9 +2881,7 @@ mod tests {
         let xml = roxmltree::Document::parse(&text).unwrap();
         let path = xml.descendants().find(|n| n.has_tag_name("path")).unwrap();
         for css in ["q ~ path, q ~ path{fill:red}", "q path, q path{fill:red}", "q ~ path{fill:red} q path{fill:red}"] {
-            let text = format!("<svg><style>{css}</style></svg>");
-            let sheet = roxmltree::Document::parse(&text).unwrap();
-            let rules = parse_stylesheets(sheet.root_element(), &[], "", &mut Vec::new()).unwrap();
+            let rules = parse_stylesheets(std::iter::once(css), &[], "", &mut Vec::new()).unwrap();
             let most = MAX_CSS_SELECTOR_CHECKS;
             for (before, after) in [(0, 40), (most - 40, most), (most - 5, most + 1)] {
                 let mut checks = before;

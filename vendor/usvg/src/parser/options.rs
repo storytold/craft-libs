@@ -143,6 +143,13 @@ impl Default for Options<'_> {
 }
 
 impl Options<'_> {
+    // Craft patch (limit of a drawing)
+    /// [`max_style_parts`](Self::max_style_parts), for a crate that has to build with the crates.io
+    /// package too: there, a method of this name on a trait of that crate can take its place.
+    pub fn style_parts_limit(&self) -> usize {
+        self.max_style_parts
+    }
+
     /// Converts a relative path into absolute relative to the SVG file itself.
     ///
     /// If `Options::resources_dir` is not set, returns itself.

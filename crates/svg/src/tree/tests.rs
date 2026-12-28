@@ -242,14 +242,112 @@ fn style_sheets_past_what_the_parser_keeps_are_refused() {
 }
 
 #[test]
+fn the_options_say_how_many_styles_a_drawing_may_have() {
+    let read = |css: &str, max_style_parts: usize| {
+        let options = usvg::Options { max_style_parts, ..options() };
+        let text = svg(&format!("<style>{css}</style><rect width='1' height='1'/>"));
+        let scaled = preflight(&text, &shallow()).unwrap().parse_with_scaled_strokes(&options, 2.0).map(|tree| tree.styles_truncated());
+        assert_eq!(scaled, parse_text(&text, &shallow(), &options).map(|tree| tree.styles_truncated()));
+        scaled
+    };
+    let refused = |limit: usize| Err(Error::Stylesheet(format!("it holds more than {limit} rules and declarations")));
+    // Two rules with a declaration each are four parts, and 2,000 with 2,000 each are 4,002,000: more than the default.
+    for (css, parts) in [("a{b:c}a{b:c}".to_string(), 4), (rule_set(2000, 2000), 4_002_000)] {
+        assert_eq!(read(&css, parts), Ok(false), "{parts}");
+        assert_eq!(read(&css, parts - 1), refused(parts - 1), "{parts}");
+    }
+    // A rule set of three parts comes after one that is no rule at all.
+    for limit in [0, 1, 2] {
+        assert_eq!(read("a{}a{b:c;b:c}", limit), refused(limit));
+        assert_eq!(read("a{}/*b:c*/", limit), Ok(false), "{limit}");
+    }
+}
+
+#[test]
+fn a_style_sheet_of_another_type_takes_no_selector_tests() {
+    let rects = "<rect width='1' height='1'/>".repeat(1000);
+    let css = ["q~rect"].repeat(11).join(",");
+    let read = |kind: &str| height(&roxmltree::Document::parse(&svg(&format!("{rects}<style{kind}>{css}{{fill:red}}</style>"))).unwrap(), DEPTH);
+    assert_eq!(read(""), Err(too_large_for_elements()));
+    assert_eq!(read(" type='text/css'"), Err(too_large_for_elements()));
+    // usvg reads none of these.
+    for kind in [" type='text/plain'", " type=''", " type='TEXT/CSS'"] {
+        assert_eq!(read(kind), Ok(Some(2)), "{kind}");
+    }
+    // Nor does such a sheet name elements, whatever its medium.
+    let print = svg("<style type='text/plain' media='print'>a{fill:url(#b)}</style>");
+    assert_eq!(height(&roxmltree::Document::parse(&print).unwrap(), DEPTH), Ok(Some(2)));
+}
+
+#[test]
+fn every_rule_counts_for_every_element() {
+    let drawing = |rules: usize, rects: usize| {
+        let css: String = (0..rules).map(|n| format!(".c{n}{{fill:red}}")).collect();
+        svg(&format!("<style>{css}</style>{}", "<rect/>".repeat(rects)))
+    };
+    // 6,012,000 tests are more than the combinators may take, and fit.
+    assert_eq!(preflight(&drawing(600, 10_018), &Limits::default()).map(|checked| checked.height), Ok(2));
+    // 10,000 rules on 50,001 elements, the root and the `<style>` among them: one element more than the limit has room for.
+    assert_eq!(preflight(&drawing(10_000, 49_999), &Limits::default()).err(), Some(too_large_for_elements()));
+    // Documents share it, and so does the caller's own sheet. Three rules on four elements are twelve.
+    let text = drawing(3, 2);
+    let xml = roxmltree::Document::parse(&text).unwrap();
+    let mut left = StyleAllowance::new();
+    left.selectors.tests = 30;
+    let measure = |left: &mut StyleAllowance| height_within(&xml, DEPTH, left).map_err(Error::from);
+    assert_eq!((measure(&mut left), left.selectors.tests), (Ok(Some(2)), 18));
+    assert_eq!((measure(&mut left), left.selectors.tests), (Ok(Some(2)), 6));
+    assert_eq!((measure(&mut left), left.selectors.tests), (Err(too_large_together()), 6));
+    assert_eq!(check_styles(&xml, Some("rect,a{b:c}"), Styles::Shared(&mut left)), Err(too_large_together()));
+    assert_eq!(check_styles(&xml, Some("rect{b:c}"), Styles::Shared(&mut left)), Ok(()));
+    assert_eq!(left.selectors.tests, 2);
+}
+
+/// 1,000 rectangles in 19 groups. Each looks for a `q` in these and the root: 20,000 steps for each selector of
+/// [`climbing`].
+fn nested_rects(style: &str) -> String {
+    svg(&format!("{}{}{}{style}", "<g>".repeat(19), "<rect width='1' height='1'/>".repeat(1000), "</g>".repeat(19)))
+}
+
+fn climbing(selectors: usize) -> String {
+    format!("{}{{fill:red}}", ["q rect"].repeat(selectors).join(","))
+}
+
+#[test]
+fn the_callers_own_style_sheet_takes_from_the_selector_tests() {
+    let (plain, styled) = (nested_rects(""), nested_rects(&format!("<style>{}</style>", climbing(100))));
+    for (text, sheet, expected) in [
+        (&plain, climbing(250), Ok(())),
+        (&plain, climbing(251), Err(too_large_for_elements())),
+        // With the hundred selectors of the drawing's own sheet.
+        (&styled, climbing(150), Ok(())),
+        (&styled, climbing(151), Err(too_large_for_elements())),
+        // usvg has no rule for these selectors, so it takes no steps for them.
+        (&plain, climbing(251).replace("q rect", "q ~ rect"), Ok(())),
+    ] {
+        assert_eq!(check_text(text, &shallow(), Some(&sheet)), expected);
+        let options = usvg::Options { style_sheet: Some(sheet), ..options() };
+        assert_eq!(parse_text(text, &shallow(), &options).map(|_| ()), expected);
+    }
+    // Each rule counts for each element, however many there are: 10,001 on 50,000 are 500,050,000.
+    let many = svg(&"<rect/>".repeat(49_999));
+    assert_eq!(check_text(&many, &Limits::default(), Some(&"a{b:c}".repeat(10_001))), Err(too_large_for_elements()));
+}
+
+#[test]
 fn many_sheets_with_rules_that_go_before_others_are_refused() {
     let checked = |first: &str, others: &str| {
         let sheets = format!("<style>{first}</style>{}", format!("<style>{others}</style>").repeat(2000));
-        check_styles(&roxmltree::Document::parse(&svg(&sheets)).unwrap(), None, None)
+        check_styles(&roxmltree::Document::parse(&svg(&sheets)).unwrap(), None, Styles::Alone(StyleAllowance::new()))
     };
     // 60,000 rules in front of 2,000 sheets are 120,000,000 rules to put in order again when each has to go before them.
     let many = "#a{b:c}".repeat(60_000);
     assert!(matches!(checked(&many, "a{b:c}"), Err(Error::Stylesheet(_))));
+    // Also when the options allow any number of styles.
+    let sheets = svg(&format!("<style>{many}</style>{}", "<style>a{b:c}</style>".repeat(2000)));
+    let any = Styles::Alone(StyleAllowance { limit: usize::MAX, ..StyleAllowance::new() });
+    let order = Err(Error::Stylesheet("it has too many parts to put in order".into()));
+    assert_eq!(check_styles(&roxmltree::Document::parse(&sheets).unwrap(), None, any), order);
     assert_eq!(checked(&many, "#a{b:c}"), Ok(()));
     assert_eq!(checked("#a{b:c}", "a{b:c}"), Ok(()));
     // Only the rules that move count: here one for each sheet.
@@ -524,6 +622,64 @@ mod resource_limit_usage {
         assert_eq!(allowance.check_text(&sheets, None), Ok(()));
         assert!(matches!(allowance.check_text(&sheets, None), Err(Error::Stylesheet(_))));
         assert_eq!(allowance.check_text(&svg("<style>a{b:c}</style>"), None), Ok(()));
+    }
+
+    #[test]
+    fn a_sheet_cut_at_the_limit_uses_up_the_styles_also_when_the_order_takes_too_much() {
+        // With the last sheet, 60,000 rules go behind 1,667: 100,020,000 rules to put in order again.
+        let sheets = |last: &str| {
+            let before = format!("<style>{}</style>{}", "#a{b:c}".repeat(60_000), "<style>a{b:c}</style>".repeat(1666));
+            svg(&format!("{before}<style>a{{b:c}}{last}</style>"))
+        };
+        let small = svg("<style>a{b:c}</style>");
+        let mut allowance = EmbeddedAllowance::new(shallow());
+        assert_eq!(allowance.check_text(&sheets(""), None), Err(Error::Stylesheet("it has too many parts to put in order".into())));
+        assert_eq!(allowance.check_text(&small, None), Ok(()));
+        // A rule set that usvg leaves out follows in the last sheet.
+        assert!(matches!(allowance.check_text(&sheets(&rule_set(2000, 2000)), None), Err(Error::Stylesheet(_))));
+        assert!(matches!(allowance.check_text(&small, None), Err(Error::Stylesheet(_))));
+    }
+
+    /// What both resolvers count for the drawing holding `images`, converted with these options.
+    fn assert_counts_with(images: &str, options: impl Fn() -> usvg::Options<'static>, expected: (usize, usize, usize, usize), what: &str) {
+        let text = svg(images);
+        let resolver = ImageResolver::new(shallow());
+        parse_text(&text, &shallow(), &usvg::Options { image_href_resolver: resolver.resolver(), ..options() }).unwrap();
+        assert_eq!(counts(resolver.usage()), expected, "{what}");
+        #[cfg(feature = "tree-render")]
+        {
+            let resolver = ValidatedImageResolver::new(shallow());
+            resolver.parse_preflight(preflight(&text, &shallow()).unwrap(), options()).unwrap();
+            assert_eq!(counts(resolver.usage()), expected, "{what}");
+        }
+    }
+
+    #[test]
+    fn embedded_svgs_share_the_styles_the_options_allow() {
+        let small = embed(&svg("<style>a{b:c}a{b:c}</style><rect width='1' height='1'/>"));
+        let past = embed(&svg(&format!("<style>{}</style><rect width='1' height='1'/>", rule_set(2000, 2000))));
+        let with = |max_style_parts: usize| move || usvg::Options { max_style_parts, ..Default::default() };
+        for (images, limit, expected) in [
+            (small.clone(), 3, (0, 1, 1, 0)),
+            (small.repeat(3), 8, (2, 1, 1, 0)),
+            (small.repeat(3), 12, (3, 0, 0, 0)),
+            (past.clone(), 4_002_000, (1, 0, 0, 0)),
+            (format!("{past}{small}"), 4_002_003, (1, 1, 1, 0)),
+        ] {
+            assert_counts_with(&images, with(limit), expected, &format!("{limit}"));
+        }
+    }
+
+    #[test]
+    fn the_callers_own_style_sheet_counts_for_each_embedded_svg() {
+        // 2,500,000 steps for each document.
+        let (css, document) = (climbing(125), nested_rects(""));
+        let options = || usvg::Options { style_sheet: Some(css.clone()), ..Default::default() };
+        assert_counts_with(&embed(&document).repeat(2), options, (2, 0, 0, 0), "5,000,000 steps");
+        assert_counts_with(&embed(&document).repeat(3), options, (2, 1, 1, 0), "7,500,000 steps");
+        let mut allowance = EmbeddedAllowance::new(shallow());
+        let checked: Vec<bool> = (0..3).map(|_| allowance.check_text(&document, Some(&css)).is_ok()).collect();
+        assert_eq!(checked, [true, true, false]);
     }
 
     #[test]
