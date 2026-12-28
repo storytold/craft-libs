@@ -1977,6 +1977,14 @@ mod store {
         catalog.rescan();
         assert!(!catalog.scanned_faces().iter().any(|face| face.path.as_ref().is_some_and(|path| path.starts_with(&stage))));
 
+        // The next change of the store leaves a kept backup alone, also when it could go back.
+        std::fs::remove_dir(dir.join("manifest.json")).unwrap();
+        std::fs::rename(dir.join("manifest.backup"), dir.join("manifest.json")).unwrap();
+        std::fs::remove_dir(&original).unwrap();
+        drop(store.lock().unwrap());
+        assert_eq!(entries(&stage), [file.as_str()]);
+        assert!(!original.exists());
+
         // The same files in the folder of interrupted installs and removals that were saved.
         let staging = dir.join(".staging");
         let _ = std::fs::remove_dir_all(&staging);
