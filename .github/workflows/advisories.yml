@@ -1,8 +1,10 @@
 name: Advisories
 
-# Fails when a crate in Cargo.lock has a published RustSec advisory that deny.toml does not ignore.
-# It runs once a day on main and on pull requests that change a lock file, so a new advisory does not
-# fail the other pull requests.
+# Fails when a crates.io package in one of the two lock files below has a published RustSec advisory
+# that deny.toml does not ignore. It runs once a day on main and on pull requests that change a lock
+# file, deny.toml or this workflow, so a new advisory does not fail the other pull requests.
+# The lock files in vendor/ come from the vendored projects and only their own tests use them, so they
+# are not checked.
 on:
   schedule:
     - cron: "17 5 * * *"
@@ -23,7 +25,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  # A stalled git download is dropped and tried again (scripts/test-git-downloads.py).
+  # A stalled download by cargo is dropped and tried again (scripts/test-git-downloads.py). cargo-deny
+  # downloads the advisory database itself, without these settings.
   CARGO_NET_GIT_FETCH_WITH_CLI: "false"
   CARGO_NET_RETRY: "5"
   GIT_HTTP_LOW_SPEED_LIMIT: "10000"
@@ -47,16 +50,18 @@ jobs:
         with:
           toolchain: stable
       - name: Install cargo-deny
+        id: install
         uses: step-security/taiki-e-install-action@v2.90.11
         with:
           tool: cargo-deny@0.22.1
           fallback: none
-      # `cargo tree -i <crate>` shows what depends on a crate that is reported here.
+      # `cargo tree --workspace --all-features --target all -i <crate>` shows what depends on a crate that
+      # is reported here. For the second lock file, add its --manifest-path.
       - name: Check Cargo.lock
         run: cargo deny --locked --config deny.toml check --hide-inclusion-graph advisories
       - name: Check the lock file of the read-only contract
         # It is checked also when the first lock file has a finding.
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: >-
           cargo deny --manifest-path crates/pdf/read-only-contract/Cargo.toml --locked --config deny.toml
           check --hide-inclusion-graph --allow advisory-not-detected advisories
