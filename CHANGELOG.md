@@ -121,6 +121,23 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `test-lint` reports an `unwrap`, `expect` or `panic!` under a `cfg` such as `#[cfg(all(test, unix))]`, which clippy
   refuses on that system alone. Write `#[cfg(test)]` and `#[cfg(unix)]` as two attributes.
 
+### craft-automation, craft-control, craft-agent, craft-ipc: a client with the token connects while others that never sign in stay open
+
+- The control servers, the agent's tool endpoint and the app link count signed-in clients and connections that have not
+  signed in yet apart. When every place for the latter is taken, a new connection closes the one that has waited
+  longest. It is refused only while as many closed connections have not ended yet. Before, connections that never sent
+  the token could take every place, and a client with the token was refused until they ran into the sign-in deadline.
+  The agent's endpoint had no such deadline and kept a silent connection for 15 minutes; a connection to it now has 10
+  seconds to start the request that shows the token.
+- `MAX_CONNECTIONS` in each crate now limits signed-in clients. Beside them, 16 connections may wait to sign in, or 4 in
+  craft-ipc (`Limits::max_unauthenticated`), where they were part of the 16 before.
+- craft-ipc's client returns `LinkError::Busy` when the server has no free slot for it. It returned `LinkError::Auth`, as
+  for a wrong token.
+- craft-automation releases held input when the last authenticated client leaves, also while a connection that never
+  authenticated is still open.
+- craft-control-protocol has the new module `connections` with `Connections`, `Seat`, `Refused` and `discard_received`,
+  for a server that accepts connections itself.
+
 ### craft-control: an app's CLI starts the closed app from inside a Flatpak
 
 - `agents::launcher` starts the app through `flatpak-spawn --host flatpak run` when the app file is beside the CLI in a
@@ -134,6 +151,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
   loopback port.
 - A CLI on the host that inherited `FLATPAK_ID` from the program that started it now starts the app beside it.
   It used to start nothing.
+
+### craft-cdr: drawings are read from disk in ranges
+
+- `read_from`, `read_with_blends_from`, `read_with_effects_from` and `read_cmx_from` read a file through the new trait
+  `ReadAt`, which hands over the ranges it is asked for. They give the same drawing as `read`, `read_with_blends`,
+  `read_with_effects` and `read_cmx` give for the whole file in memory. The preview and other large parts that the drawing
+  does not need are left out, except the bytes of them within 16 KiB of a part that is needed or in the last 64 KiB of a
+  zipped drawing. A package member that the drawing needs is read whole. A `.cmx` page is read whole, including its images.
+  Version 1 and 2 files are read whole. Damaged RIFF or `.cmx` files with overlapping chunks may also be read whole.
+- `is_cdr_from` recognizes a drawing the same way. The directory of a zipped drawing is at the end of the file, so the first
+  bytes of one are not enough for `is_cdr`.
+- `ReadError` tells an error of the source from a file that is not a drawing the crate reads.
 
 ### craft-dxf and craft-dwg: large drawings are read in parts
 
@@ -468,6 +497,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `decode`, `encode_as` and the other calls that use the worker stop it and return the "could not start" error when the
   system can't start a thread to write its request or read its reply. They panicked, and a worker that was already being
   sent a large file could hold the call up until it ended.
+
+### craft-metafile: files are read in parts
+
+- New `PartReader` reads EMF, WMF, QuickDraw PICT and binary CGM files from any source that can seek. It takes one record
+  at a time, so the file is not held in memory whole. Its methods give what `parse`, `parse_pict`, `parse_pict_blended`,
+  `parse_cgm`, `unit_facts`, `ends_early` and `sniff` give for the same bytes. An error of the source ends the read and is
+  returned, so a caller can cancel a read. The functions that take a slice do not change.
 
 ### craft-ui: an item's `at` is its position in the app's source under a filter, groups or another order
 

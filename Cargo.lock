@@ -2114,6 +2114,7 @@ name = "craft-agent"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "craft-control-protocol",
  "craft-jsonrpc",
  "craft-mcp",
  "craft-theme",
@@ -2301,6 +2302,7 @@ dependencies = [
  "base64 0.23.1",
  "craft-behavior",
  "craft-control",
+ "craft-control-protocol",
  "craft-host",
  "craft-keymap",
  "craft-platform",
@@ -3639,6 +3641,7 @@ name = "craft-ipc"
 version = "0.1.0"
 dependencies = [
  "craft-atomic",
+ "craft-control-protocol",
  "getrandom 0.2.17",
  "interprocess",
  "jiff",
