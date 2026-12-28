@@ -181,3 +181,85 @@ fn the_previous_and_next_buttons_step_one_match() {
     press_release(&mut fixture, &previous);
     assert_eq!(current.get(), at(count - 1), "Find Previous from the start wraps to the last match");
 }
+
+/// The count can change after the pointer reaches an arrow and before the press.
+/// Even when no layout pass is left to settle the frame, the same position must
+/// still hit the same arrow (PdfCraft #11331).
+#[trial]
+fn the_arrows_stay_under_the_pointer_as_matches_arrive() {
+    use craft_behavior::overlay::Align;
+    use craft_ui::canvas_controls::TaskBar;
+    use craft_ui::testing::canvas_story::on_canvas;
+
+    let total = Rc::new(Cell::new((0usize, 37usize)));
+    let shown = Rc::clone(&total);
+    let mut query = String::new();
+    let mut options = FindOptions::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let (n, searched) = shown.get();
+        let mut matches = FindMatches::new(0);
+        matches.set_page(0, (0..n).map(|i| i * 4..i * 4 + 3).collect::<Vec<_>>());
+        let _ = on_canvas(ui, |ui, area, _| {
+            TaskBar::at_edge("Find", Align::End).show(ui, area, |ui, _| {
+                FindBar::new(&mut query, &mut options, &mut matches).progress(searched, 400).show(ui);
+            })
+        });
+    });
+    fixture.room(egui::vec2(480.0, 400.0));
+    fixture.settle();
+    let field = fixture.by_label("Find text").expect("search field");
+    assert!(fixture.by_role(Role::LABEL).is_empty(), "no count is announced for an empty query");
+    let targets = ["Find text", "Find Previous", "Find Next"].map(|name| (name, fixture.by_label(name).expect("Find control").rect.center()));
+    fixture.click(&field).type_text("the").settle();
+    fixture.ctx().options_mut(|options| options.max_passes = std::num::NonZeroUsize::MIN);
+    for (n, searched, label) in [
+        (0, 37, "Searching… 37/400"),
+        (0, 400, "No matches"),
+        (3, 400, "1 of 3"),
+        (10, 200, "1 of 10+"),
+        (1400, 400, "1 of 1,400"),
+        (12345, 400, "1 of 12,345"),
+    ] {
+        total.set((n, searched));
+        fixture.frame(Vec::new());
+        assert!(fixture.by_label(label).is_some(), "missing full accessible count: {label}");
+        for (name, point) in targets {
+            let current = fixture.by_label(name).expect("Find control").rect;
+            assert!(current.center().distance(point) <= 1.0, "{name} moved away from {point:?} to {current:?} at {label}");
+        }
+    }
+}
+
+#[trial]
+fn a_click_aimed_at_next_still_steps_when_more_matches_arrive() {
+    let current = Rc::new(Cell::new(None));
+    let seen = Rc::clone(&current);
+    let more = Rc::new(Cell::new(false));
+    let arrived = Rc::clone(&more);
+    let mut query = "the".to_owned();
+    let mut options = FindOptions::default();
+    let mut matches = FindMatches::new(0);
+    matches.set_page(0, vec![0..3, 10..13, 20..23]);
+    let mut fixture = Fixture::new(move |ui| {
+        if arrived.take() {
+            matches.set_page(1, (0..1400).map(|i| i * 4..i * 4 + 3).collect::<Vec<_>>());
+        }
+        Stack::new().command_scope(CommandScope::APP).show(ui, |ui, _| {
+            FindBar::new(&mut query, &mut options, &mut matches).show(ui);
+        });
+        seen.set(matches.current());
+    });
+    fixture.frame(Vec::new()).settle();
+    fixture.ctx().options_mut(|options| options.max_passes = std::num::NonZeroUsize::MIN);
+    let next = fixture.by_label("Find Next").expect("next arrow");
+    let start = current.get().expect("current match");
+    // The pointer has reached Next when another page finishes searching.
+    fixture.frame(vec![Event::PointerMoved(next.rect.center())]);
+    more.set(true);
+    fixture.frame(Vec::new());
+    assert!(fixture.by_label("1 of 1,403").is_some());
+    fixture.press(&next).release(&next);
+    craft_ui::runtime::frame::take_output(fixture.ctx());
+    fixture.settle();
+    assert_eq!(current.get(), Some(start + 1), "the click still advances one match");
+}

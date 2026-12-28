@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-text: Find controls stay in place while the match count changes
+
+- The Find bar reserves space for the count before typing starts. A click aimed at Next or Previous still lands
+  on the same arrow when more matches arrive. Long counts can be shortened on screen, and the accessibility
+  tree keeps the full count.
+
 ### craft-ui-patterns: Save for Web can turn Done into Remember while Alt is held
 
 - A host opts in with `SaveForWebDialog::remember_button` or `HostedSaveForWeb::remember_button`. Then, while Alt is
