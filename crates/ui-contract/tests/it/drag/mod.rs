@@ -1768,17 +1768,24 @@ fn a_drag_starts_while_a_drop_that_waited_is_on_its_way() {
     let (seen, near_seen) = (RefCell::new(Seen::default()), RefCell::new(Seen::default()));
     let windows = Windows::new();
     let child = Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(400.0, 300.0));
-    let (from, to) = (CHIP.center(), NEAR.center());
+    let (from, to) = (Pos2::new(20.0, 200.0), NEAR.center());
     let frame = let_go_while_a_drop_waits(&windows, &seen, &near_seen, child, to);
-    frame(vec![moved(from), press(from)]);
+    // Code outside a component starts the third drag in the first frame of the second one, before that one is resolved.
+    windows.frame(vec![moved(from), press(from)], vec![], |ui| {
+        let env = Env::of(ui);
+        drag::start(ui.ctx(), egui::Id::unique("third"), &env.view(), Arc::new(Payload(8)), Vec::new(), DragPreview::None);
+        Chip { common: Common::new(), seen: &seen, preview: DragPreview::None }.id_salt("chip").show_at(ui, CHIP);
+        Slot { common: Common::new(), seen: &near_seen, mark: DropMark::Into(NEAR) }.id_salt("near").show_at(ui, NEAR);
+    });
     frame(vec![moved(to)]);
     frame(vec![release(to)]);
     for _ in 0..7 {
         frame(vec![]);
     }
     assert_eq!(seen.borrow().dropped, vec![(7, DropOperation::Move)], "the first drop lands in the other window");
-    assert_eq!(near_seen.borrow().dropped, vec![(7, DropOperation::Move); 2], "the next two land in the source window");
-    assert_eq!(seen.borrow().ended.len(), 3, "the source reads each end once: {:?}", seen.borrow().ended);
+    let next = vec![(7, DropOperation::Move), (8, DropOperation::Move)];
+    assert_eq!(near_seen.borrow().dropped, next, "the next two land in the source window, in order");
+    assert_eq!(seen.borrow().ended.len(), 2, "the chip reads the ends of its two drags once: {:?}", seen.borrow().ended);
 }
 
 /// A drop released over another window's target lands though the source window loses the focus before the delivery.
