@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-raster3d: a render without supersampling keeps its buffers
+
+- `try_render_cpu` and `try_render_cpu_with_aux` return the renderer's own buffers when `Scene::ssaa` is 0 or 1. Before,
+  they allocated a second color and depth buffer, 320 MiB at `MAX_RENDER_PIXELS`, and a second set of auxiliary planes.
+  The returned values, the limits and the checks of a scene are the same as before. A render that ran out of memory only
+  for the second set of buffers now succeeds.
+
 ### craft-pbr: `uv_of` stays below 1 at the seam of an environment
 
 - For a direction a tiny angle before the seam, such as `[1.0, 0.0, -1e-8]`, `uv_of` returned `u` = 1, which is outside
