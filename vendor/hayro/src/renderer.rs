@@ -1,4 +1,4 @@
-use crate::{ColorReplacement, RenderCache, derive_settings};
+use crate::{ColorReplacement, RenderCache, derive_settings, trim};
 use hayro_interpret::color::Color;
 use hayro_interpret::encode::EncodedShadingPattern;
 use hayro_interpret::font::Glyph;
@@ -885,6 +885,16 @@ fn may_paint_canvas(
         .transform_rect_bbox(points.inflate(grow, grow))
         .inflate(2.0, 2.0);
     paints_canvas(device, width, height)
+}
+
+/// PdfCraft patch: where, in the space `transform` is from, a path may be whose stroke reaches a
+/// `width` × `height` canvas, `reach` away from it. Not finite when that can't be told.
+pub(crate) fn canvas_reach(transform: Affine, reach: f64, width: u16, height: u16) -> Rect {
+    let grow = reach + DRAW_SLACK;
+    transform
+        .inverse()
+        .transform_rect_bbox(Rect::new(0.0, 0.0, f64::from(width), f64::from(height)).inflate(4.0, 4.0))
+        .inflate(grow, grow)
 }
 
 /// PdfCraft patch: whether a `rect` drawn with `transform` can paint a pixel of a `width` ×
@@ -2805,13 +2815,20 @@ impl Renderer {
             return;
         }
 
+        // PdfCraft patch: see `trim`.
+        let trimmed = trim::within(
+            path,
+            canvas_reach(transform, reach, self.ctx.width(), self.ctx.height()),
+            !self.ctx.stroke().dash_pattern.is_empty(),
+        );
+
         // PdfCraft patch: apply the reading-colours mapping before painting.
         let paint = self.replaced(paint, is_text);
         let PaintSetup::Clip(clip_path) = self.set_paint(&paint, path, true) else { return };
         if let Some(clip_path) = clip_path.as_ref() {
             self.push_clip_path_inner(clip_path, FillRule::NonZero);
         }
-        self.ctx.stroke_path(path);
+        self.ctx.stroke_path(trimmed.as_ref().unwrap_or(path));
         if clip_path.is_some() {
             self.ctx.pop_clip_path();
         }
@@ -3900,7 +3917,7 @@ fn convert_blend_mode(blend_mode: BlendMode) -> peniko::BlendMode {
 /// PdfCraft patch: how far a stroke's paint reaches past its path, in user units: half the width
 /// times the larger of the miter limit and √2 (a miter join or a square cap). A miter limit that
 /// isn't finite leaves miters unbounded, so the reach is too.
-fn stroke_reach(stroke: &kurbo::Stroke) -> f64 {
+pub(crate) fn stroke_reach(stroke: &kurbo::Stroke) -> f64 {
     let miter = stroke.miter_limit.abs();
     stroke.width / 2.0
         * if miter.is_finite() {
