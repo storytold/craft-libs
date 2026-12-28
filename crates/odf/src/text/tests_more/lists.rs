@@ -502,6 +502,27 @@ fn a_paragraph_moved_out_after_a_table_leaves_a_kept_list_and_a_heading_alone() 
     assert_eq!(xml.matches("<text:list-header>").count(), 0, "{xml}");
 }
 
+/// A paragraph moved out of its item after a table is no header of a list in a section kept as read
+/// that starts after it: the list written anew starts in the section. Without the section it is.
+#[test]
+fn a_paragraph_moved_out_after_a_table_is_no_header_of_a_list_in_a_kept_section() {
+    let list = r#"<text:list text:style-name="Near"><text:list-item><text:p>Two</text:p></text:list-item><text:list-item><text:p>Three</text:p></text:list-item></text:list>"#;
+    let saved = |rest: &str| {
+        let mut d = moved_out(after_a_table(&format!("<text:p>Out</text:p>{rest}")), "Out");
+        // Edited, so the list is written from the model; the section's first paragraph is as read.
+        let i = d.body.iter().position(|b| b.as_para().is_some_and(|p| p.text == "Three")).unwrap();
+        d.insert_text(&craft_wordmodel::Pos::body(i, 0), "Edited ", &Default::default()).unwrap();
+        crate::text::tests::content_of(&export(&d).unwrap())
+    };
+    let xml = saved(list);
+    assert_eq!(xml.matches("<text:list-header>").count(), 1, "{xml}");
+    let xml = saved(&format!(r#"<text:section text:name="S">{list}</text:section>"#));
+    assert_eq!(xml.matches("<text:list-header>").count(), 0, "{xml}");
+    let at = |what: &str| xml.find(what).unwrap_or_else(|| panic!("{what} in {xml}"));
+    let order = [">Out<", "<text:section", ">Two<", "Edited ", "</text:section>"].map(at);
+    assert!(order.is_sorted(), "{order:?} {xml}");
+}
+
 /// Two paragraphs in a row moved out of their item after a table are both body text in ODT written
 /// from the model.
 #[test]

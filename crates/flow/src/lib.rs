@@ -409,12 +409,18 @@ mod tests {
             Item(u8, f32),
             /// An `Item` that ends a section.
             Last(u8, f32),
+            /// An `Item` whose paragraph mark is deleted as a tracked change.
+            Joined(u8, f32),
             /// A title with an item's level.
             Title(u8),
             Body,
             Table,
+            /// No paragraph: a section kept as read opens before the next one.
+            Open,
+            /// No paragraph: a section kept as read closes after the one before.
+            Close,
         }
-        use Row::{Body, Deep, Item, Last, Num, Other, Table, Title};
+        use Row::{Body, Close, Deep, Item, Joined, Last, Num, Open, Other, Table, Title};
         // The membership of each `Item` paragraph of `rows`.
         let members = |rows: &[Row]| -> Vec<Option<u8>> {
             let mut doc = craft_wordmodel::Document::new();
@@ -422,11 +428,12 @@ mod tests {
             let nums = [(); 2].map(|()| numbering.add_list(craft_wordmodel::ListKind::Numbered));
             doc.body = rows
                 .iter()
+                .filter(|row| !matches!(row, Open | Close))
                 .map(|row| {
                     let mut p = craft_wordmodel::Paragraph::with_text("other", Default::default());
                     match *row {
                         Table => return std::sync::Arc::new(craft_wordmodel::Block::Table(craft_wordmodel::table::Table::new(1, 1, 200.0))),
-                        Body => {}
+                        Body | Open | Close => {}
                         Num(level, left) | Other(level, left) => {
                             p.props.numbering = Some(NumRef { num: nums[usize::from(matches!(row, Other(..)))], level });
                             p.props.indent_left = Some(left);
@@ -436,11 +443,12 @@ mod tests {
                             p.props.numbering = Some(NumRef { num: nums[0], level: 1 });
                             p.props.indent_left = Some(72.0);
                         }
-                        Item(level, left) | Last(level, left) => {
+                        Item(level, left) | Last(level, left) | Joined(level, left) => {
                             p = craft_wordmodel::Paragraph::with_text("item", Default::default());
                             p.props.list_item = Some(level);
                             p.props.indent_left = Some(left);
                             p.section = matches!(row, Last(..)).then(Default::default);
+                            p.mark.del = matches!(row, Joined(..)).then_some(0);
                         }
                         Title(level) => {
                             p.props.style = Some("Title".into());
@@ -450,7 +458,30 @@ mod tests {
                     std::sync::Arc::new(craft_wordmodel::Block::Para(p))
                 })
                 .collect();
-            items(&from_doc(&doc).blocks).into_iter().filter(|r| r.0 == "item").map(|r| r.1).collect()
+            // The sections kept as read, by the paragraphs that open and close them.
+            let mut kept = craft_wordmodel::kept::KeptXml { format: "odt".into(), ..Default::default() };
+            let mut next = 0;
+            for row in rows {
+                let at = match row {
+                    Open => next,
+                    Close => next - 1,
+                    _ => {
+                        next += 1;
+                        continue;
+                    }
+                };
+                let p = doc.body[at].as_para().unwrap();
+                let wrap = kept.twin_wraps.entry((craft_wordmodel::kept::fingerprint(p), p.rev)).or_default();
+                if matches!(row, Open) {
+                    wrap.0.push("<text:section>".into());
+                } else {
+                    wrap.1 += 1;
+                }
+            }
+            let as_odt = !kept.twin_wraps.is_empty();
+            doc.kept = craft_wordmodel::kept::Kept::new(kept);
+            let flow = from_doc_with(&doc, FlowOpts { paras: as_odt, tracked: as_odt, ..Default::default() });
+            items(&flow.blocks).into_iter().filter(|r| r.0 == "item").map(|r| r.1).collect()
         };
         // A header, one of two paragraphs, and one before a deeper item.
         assert_eq!(members(&[Num(0, 72.0), Table, Item(0, 36.0), Num(0, 36.0)]), [Some(0)]);
@@ -514,6 +545,29 @@ mod tests {
         // A numbered paragraph or a title after them starts over.
         assert_eq!(members(&[Num(1, 108.0), Item(1, 0.0), Num(0, 36.0), Item(1, 72.0)]), [None, Some(1)]);
         assert_eq!(members(&[Num(0, 72.0), Title(0), Item(0, 36.0)]), [Some(0)]);
+        // A header ends the lists before it at every level: a deeper list after it has a header of
+        // its own, wherever the text of the deeper items before the table was.
+        let before = [Num(1, 72.0), Num(0, 72.0), Table, Item(0, 36.0), Item(1, 18.0), Num(1, 18.0), Num(0, 36.0)];
+        assert_eq!(members(&before), [Some(0), Some(1)]);
+        let before = [Num(0, 72.0), Num(1, 108.0), Table, Item(0, 36.0), Item(1, 72.0), Num(1, 72.0), Num(0, 36.0)];
+        assert_eq!(members(&before), [Some(0), Some(1)]);
+        assert_eq!(members(&[Num(1, 72.0), Num(0, 72.0), Table, Item(0, 36.0), Item(1, 18.0), Num(0, 36.0)]), [None, None]);
+        // The start or end of a section kept as read is between a paragraph and the list, also after
+        // a deeper item. Before the header or after the list's first item it is not.
+        assert_eq!(members(&[Num(0, 72.0), Table, Item(0, 36.0), Open, Num(0, 36.0)]), [None]);
+        assert_eq!(members(&[Num(0, 72.0), Table, Item(0, 36.0), Close, Num(0, 36.0)]), [None]);
+        assert_eq!(members(&[Num(0, 72.0), Table, Item(0, 36.0), Num(1, 72.0), Open, Num(0, 36.0)]), [None]);
+        assert_eq!(members(&[Num(0, 72.0), Table, Item(0, 36.0), Num(1, 72.0), Close, Num(0, 36.0)]), [None]);
+        assert_eq!(members(&[Num(0, 72.0), Table, Open, Item(0, 36.0), Num(0, 36.0), Close]), [Some(0)]);
+        assert_eq!(members(&[Num(0, 72.0), Table, Item(0, 36.0), Open, Item(0, 36.0), Num(0, 36.0)]), [None, Some(0)]);
+        // Paragraphs joined at a tracked deleted mark have the first one's sections around them.
+        assert_eq!(members(&[Num(0, 72.0), Table, Joined(0, 36.0), Open, Item(0, 36.0), Num(0, 36.0)]), [Some(0), Some(0)]);
+        assert_eq!(members(&[Num(0, 72.0), Table, Joined(0, 36.0), Close, Item(0, 36.0), Num(0, 36.0)]), [None, None]);
+        // On its other side, after one moved out, is a header when its list follows, and else one more
+        // moved out.
+        assert_eq!(members(&[Num(0, 72.0), Item(0, 36.0), Open, Item(0, 36.0), Num(0, 36.0)]), [None, Some(0)]);
+        assert_eq!(members(&[Num(0, 72.0), Item(0, 36.0), Close, Item(0, 36.0), Num(0, 36.0)]), [None, Some(0)]);
+        assert_eq!(members(&[Num(0, 72.0), Item(0, 36.0), Close, Item(0, 36.0)]), [None, None]);
     }
 
     /// A list item's further paragraph in a table cell a table style formats stays one.

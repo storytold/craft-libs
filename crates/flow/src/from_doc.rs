@@ -1257,12 +1257,25 @@ fn continues_item(kind: &Kind) -> bool {
     matches!(kind, Kind::Normal | Kind::Quote | Kind::Heading(_))
 }
 
+/// Whether a section kept as read ([`Para::wrap`]) opens or closes between block `k` of `bl` and the
+/// one before it: a list written anew ends there. Paragraphs joined at tracked deleted marks are
+/// written as one, with the sections of the first.
+fn at_kept_section(doc: &Document, bl: &Blocks, k: usize, opts: FlowOpts) -> bool {
+    let wrap = |k: usize| doc.kept.of("odt")?.wrap(bl.get(k)?.as_para()?);
+    let joins_next = |k: usize| opts.tracked && bl.get(k).and_then(|b| b.as_para()).is_some_and(|p| p.mark.del.is_some());
+    let Some(before) = k.checked_sub(1).filter(|before| opts.paras && !joins_next(*before)) else { return false };
+    let first = (0..before).rev().take_while(|j| joins_next(*j)).last().unwrap_or(before);
+    wrap(k).is_some_and(|w| !w.0.is_empty()) || wrap(first).is_some_and(|w| w.1 > 0)
+}
+
 /// The list that a paragraph of level `level` at block `i` of `bl` may be the header of: the one with
 /// the level's next numbered paragraph. Other paragraphs of the list's header and its deeper items may
 /// stand between, with headers of their own; body text (a heading [`flow_list`] leaves out of lists
 /// too, and a kind that [`continues_list`](super::continues_list) does), a paragraph moved out of a
-/// deeper item, a page break inside one, a table, the end of a section, an item further out, one of
-/// another list and a list kept as read, which has its own header in it, end the search.
+/// deeper item, a page break inside one, a table, the end of a section, the start or end of one kept
+/// as read, an item further out, one of another list and a list kept as read, which has its own
+/// header in it, end the search. The items before the paragraph don't count: when it is a header,
+/// their lists have ended at every level.
 fn next_list(doc: &Document, bl: &Blocks, i: usize, level: u8, opts: FlowOpts) -> NextList {
     let (mut list, mut at) = (None, ItemText::default());
     // By level, the paragraphs before its first numbered one: their blocks and indents, points.
@@ -1273,7 +1286,7 @@ fn next_list(doc: &Document, bl: &Blocks, i: usize, level: u8, opts: FlowOpts) -
     let ends_section = |k: usize| bl.get(k).and_then(|b| b.as_para()).is_some_and(|p| p.section.is_some());
     for (k, b) in bl.iter().enumerate().skip(i + 1) {
         let Block::Para(p) = &**b else { return none(k) };
-        if ends_section(k - 1) || (opts.paras && kept_index(doc, bl, k).is_some()) {
+        if ends_section(k - 1) || at_kept_section(doc, bl, k, opts) || (opts.paras && kept_index(doc, bl, k).is_some()) {
             return none(k);
         }
         let (kind, info) = para_kind(doc, p);
@@ -1317,8 +1330,9 @@ fn next_list(doc: &Document, bl: &Blocks, i: usize, level: u8, opts: FlowOpts) -
 /// still sits at its item's text: one moved out of it (Enter, then Decrease Indent to the margin,
 /// the ruler, the Paragraph dialog…) is body text after the list. Asked of the paragraph itself,
 /// so whichever command moved it, the paragraph is where it shows. Each of several in a row is
-/// compared with the item's text. After a table, or after one moved out to another indent, one
-/// further out may also be the header of a new list ([`ItemText::heads_next_list`]).
+/// compared with the item's text. After a table, or after one moved out to another indent or on the
+/// other side of a kept section's start or end, one further out may also be the header of a new list
+/// ([`ItemText::heads_next_list`]).
 fn flow_paras_at(doc: &Document, (bl, i, p): (&Blocks, usize, &Paragraph), opts: FlowOpts, at: &mut ItemText, links: &mut DrawingLinks) -> Vec<Para> {
     let rp = doc.styles.resolve_para(&p.props);
     let mut paras = flow_paras_in(doc, p, opts, links);
@@ -1332,7 +1346,7 @@ fn flow_paras_at(doc: &Document, (bl, i, p): (&Blocks, usize, &Paragraph), opts:
         // (Its own indent, or its style's.)
         let left = rp.indent_left;
         if !at.holds(l, left) {
-            let new_list = at.past_table || at.moved_out.is_some_and(|m| (left - m).abs() > 0.5);
+            let new_list = at.past_table || at.moved_out.is_some_and(|m| (left - m).abs() > 0.5 || at_kept_section(doc, bl, i, opts));
             if new_list && at.heads_next_list(doc, bl, i, (l, left), opts) {
                 // The lists before the one it heads have ended.
                 *at = ItemText::default();
