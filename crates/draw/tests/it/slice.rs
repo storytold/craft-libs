@@ -254,7 +254,9 @@ fn divide_slice_shows_both_choices_in_a_narrow_window() {
     fixture.idle(10);
     let sizes: Vec<_> = fixture.texts().iter().filter(|run| run.text == "per slice").collect();
     assert_eq!(sizes.len(), 2, "one choice for each axis: {:#?}", fixture.texts().iter().map(|run| (&run.text, run.rect)).collect::<Vec<_>>());
+    let line = fixture.texts().iter().find(|run| run.text == "OK").expect("the footer shows OK").rect.height();
     for run in &sizes {
+        assert!(run.rect.height() < 1.5 * line, "per slice stands on one line of {line}: {:?}", run.rect);
         assert!(!run.elided && run.clip.expand(0.5).contains_rect(run.rect), "per slice is cut: {run:?}");
     }
     let fields = fixture.by_role(Role::SPIN_BUTTON);

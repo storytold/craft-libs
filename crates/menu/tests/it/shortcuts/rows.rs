@@ -83,6 +83,8 @@ fn a_narrow_dialog_with_a_show_select_keeps_its_header_controls_inside() {
     let delay = rig.control("Hold delay (seconds):", Role::SPIN_BUTTON).rect;
     inside(&rig, "Hold Shortcuts", switch);
     inside(&rig, "Hold delay (seconds):", delay);
+    let (table, search) = (rig.named("Commands", Role::TABLE).rect, rig.control("Search:", Role::TEXT_INPUT).rect);
+    assert!(table.right() < 300.0 && search.right() < 300.0, "the window's edge cuts nothing: {table:?}, {search:?}");
     assert!(switch.bottom() <= delay.top(), "the delay field wraps below the switch: {switch:?}, {delay:?}");
 }
 

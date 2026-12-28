@@ -211,26 +211,30 @@ fn the_select_takes_keyboard_focus_when_it_replaces_the_list() {
     assert_eq!(shown.get(), 1, "Enter picks the section the arrow moved to");
 }
 
-/// `NAMES` up to a length that changes while the list shows.
-struct Shrinking(Rc<Cell<usize>>);
+/// `NAMES` with the entries from an index on disabled; the index changes while the list shows.
+struct EnabledBelow(Rc<Cell<usize>>);
 
-impl DisplayOrder<usize> for Shrinking {
+impl DisplayOrder<usize> for EnabledBelow {
     fn len(&self) -> usize {
-        self.0.get()
+        NAMES.len()
     }
 
     fn key(&self, at: usize) -> usize {
         at
     }
+
+    fn enabled(&self, at: usize) -> bool {
+        at < self.0.get()
+    }
 }
 
-impl ItemSource<usize> for Shrinking {}
+impl ItemSource<usize> for EnabledBelow {}
 
 #[trial]
-fn a_section_removed_while_the_menu_previews_it_is_not_picked() {
-    for removed in [false, true] {
-        let len = Rc::new(Cell::new(NAMES.len()));
-        let source = Shrinking(Rc::clone(&len));
+fn a_section_disabled_while_the_menu_previews_it_is_not_picked() {
+    for disabled in [false, true] {
+        let enabled = Rc::new(Cell::new(NAMES.len()));
+        let source = EnabledBelow(Rc::clone(&enabled));
         let picks = Rc::new(RefCell::new(Vec::new()));
         let picked = Rc::clone(&picks);
         let mut fixture = Fixture::new(move |ui| {
@@ -247,12 +251,12 @@ fn a_section_removed_while_the_menu_previews_it_is_not_picked() {
         let select = fixture.by_label("Sections").expect("the select shows in the narrow room");
         fixture.click(&select).settle();
         fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
-        if removed {
-            len.set(1);
+        if disabled {
+            enabled.set(1);
         }
         fixture.key(Key::Tab, Modifiers::NONE).settle();
-        let expected = if removed { vec![] } else { vec![1] };
-        assert_eq!(*picks.borrow(), expected, "removed {removed}");
+        let expected = if disabled { vec![] } else { vec![1] };
+        assert_eq!(*picks.borrow(), expected, "disabled {disabled}");
     }
 }
 
