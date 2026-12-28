@@ -175,6 +175,13 @@ pub fn pointer_coord<C: Component>(cx: &Cx<'_, C>, key: PartKey, index: u64, div
     drag_coord(cx.part(key.at(index)).press, cx.rect, cx.flow.is_rtl(), divider)
 }
 
+/// Whether the divider `key.at(index)` is under a drag at the end of this pass: from the pass the drag starts, also in
+/// passes without a move, to the one before its own release or cancel. A key's move of the divider is no drag.
+pub(super) fn dragged<C: Component>(cx: &Cx<'_, C>, key: PartKey, index: u64) -> bool {
+    let phase = cx.part(key.at(index)).press.phase;
+    phase.is_drag() && phase.start().is_some_and(|start| start.button != PointerButton::Secondary)
+}
+
 /// The coordinate along `divider`'s axis that the press of its part drags it to this pass, for a container `rect` that
 /// is mirrored for right-to-left: where the drag starts, each later move, and in the pass of the release where the
 /// button went up, when the drag's last move came in that pass too. `None` for any other release and for a press that

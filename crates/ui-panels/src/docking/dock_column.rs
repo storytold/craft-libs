@@ -160,6 +160,9 @@ pub struct DockColumnOutput<P> {
     /// The dividers drawn this pass: between each two open groups and on the inner edge, each with the rect of its
     /// handle and the id of the handle's accessibility node.
     pub dividers: Vec<(DividerKind<P>, Rect, Id)>,
+    /// The divider the pointer drags, also in a pass without a move; `None` in the pass of its release and for a key's
+    /// move.
+    pub dragged: Option<DividerKind<P>>,
     /// Set while the pointer drags the divider between two of the column's groups, and in the pass a key moves it: the
     /// shown height of each open group but the last that was never resized, named by the group's first panel. A host
     /// that scrolls the column makes it no shorter until the drag ends, so the scroll does not move the divider away
@@ -270,6 +273,8 @@ pub struct DockColumn<'a, P: Value + Hash + 'static> {
     width: Option<f32>,
     /// The bar's chevron was clicked this pass: the column collapses to icons.
     collapse: bool,
+    /// What [`DockColumnOutput::dragged`] reports.
+    dragged: Option<DividerKind<P>>,
     /// What [`DockColumnOutput::dividing`] reports.
     dividing: Option<Vec<(P, f32)>>,
 }
@@ -300,6 +305,7 @@ impl<'a, P: Value + Hash + Debug + 'static> DockColumn<'a, P> {
             resized: Vec::new(),
             width: None,
             collapse: false,
+            dragged: None,
             dividing: None,
         }
         .label(label)
@@ -665,6 +671,8 @@ impl<P: Value + Debug + Hash + 'static> Component for DockColumn<'_, P> {
         });
         let dividers = base.dividers(base.divider_room(rect, rtl), sizes.reach);
         let keyed: Vec<(u64, Divider)> = dividers.iter().map(|(key, _, divider)| (*key, *divider)).collect();
+        let under_drag = keyed.iter().find(|(key, _)| divider::dragged(cx, DIVIDER, *key));
+        self.dragged = under_drag.and_then(|(key, _)| self.anchor(usize::try_from(*key).ok()?).cloned()).map(DividerKind::Groups);
         if let Some((key, coord)) = divider::keys(cx, DIVIDER, &keyed, sizes.step, sizes.jump)
             && let Some((_, index, divider)) = dividers.iter().find(|(at, ..)| *at == key)
         {
@@ -689,6 +697,9 @@ impl<P: Value + Debug + Hash + 'static> Component for DockColumn<'_, P> {
         }
         if own {
             let edge = self.edge_divider(rect, &sizes);
+            if divider::dragged(cx, EDGE, 0) {
+                self.dragged = self.anchor(0).cloned().map(DividerKind::ColumnEdge);
+            }
             if let Some(coord) = divider::pointer_coord(cx, EDGE, 0, &edge) {
                 self.move_edge(rect, &edge, coord);
             }
@@ -781,6 +792,7 @@ impl<P: Value + Debug + Hash + 'static> Component for DockColumn<'_, P> {
             after_commands: Vec::new(),
             resized: self.resized,
             width: self.width,
+            dragged: self.dragged,
             dividing: self.dividing,
         }
     }
