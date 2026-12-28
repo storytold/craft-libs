@@ -1,6 +1,7 @@
 //! AAF objects → composition model.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
 use craft_timeline::{FrameRate, Tick};
 
@@ -111,8 +112,58 @@ struct R<'a> {
     assumed_rate: HashSet<usize>,
     /// (source index, master mob id) pairs whose markers were read, also when there were none.
     markers_read: HashSet<(usize, MobId)>,
+    /// Sources whose markers did not fit in `marker_room`.
+    markers_left_out: HashSet<usize>,
+    /// The markers of each master mob that sources took them from.
+    markers: HashMap<MobId, MobMarkers>,
+    /// Bytes left for markers that are read again for a slot of another rate.
+    marker_room: usize,
+    /// The embedded audio of each file mob that sources took it from.
+    audio: HashMap<MobId, EmbeddedAudio>,
     /// Room for the names and paths that several clips or sources can take from one object.
     names: Names,
+}
+
+/// The markers in the event slots of a master mob, read once for all sources of the mob.
+struct MobMarkers {
+    /// Whether every event slot with markers has a rate of its own. If one has none, its markers take the
+    /// rate of the slot that leads to the source.
+    own_rates: bool,
+    /// The markers by the rate of the slot that leads to the source; `None` when that rate does not count.
+    by_rate: HashMap<Option<(i64, i64)>, Arc<[CMarker]>>,
+    /// The size of one of these lists with its texts.
+    bytes: usize,
+}
+
+impl MobMarkers {
+    fn new(mob: &Obj) -> MobMarkers {
+        let own_rates = event_slots(mob)
+            .all(|s| rate_of(s, pid::EVENT_EDIT_RATE).is_some() || s.strong(pid::SEGMENT).is_none_or(|g| marker_events(g).next().is_none()));
+        MobMarkers { own_rates, by_rate: HashMap::new(), bytes: 0 }
+    }
+}
+
+/// A rate, both parts above zero, as a fraction in lowest terms.
+fn reduced((num, den): (i64, i64)) -> (i64, i64) {
+    let (mut a, mut b) = (num, den);
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    (num / a, den / a)
+}
+
+/// Bytes of markers that one document may keep for the slots of other rates in mobs whose event slots
+/// have no rate. Each mob's first list is free: it takes no more than the file stores.
+const EXTRA_MARKER_BYTES: usize = 16 << 20;
+/// Reported when such markers need more than what is left of [`EXTRA_MARKER_BYTES`].
+pub(super) const MARKER_WARNING: &str = "AAF markers without a rate of their own are too many to import for every source (some sources have none)";
+
+/// Embedded audio, which all sources of its file mob share.
+#[derive(Clone)]
+struct EmbeddedAudio {
+    data: Arc<[u8]>,
+    /// The channels, sample rate and bits in the header, when the essence is a whole WAVE file.
+    format: Option<(u16, u32, u16)>,
 }
 
 struct NestClip<'a> {
@@ -193,6 +244,10 @@ pub(super) fn document(
         picture_rated: HashSet::new(),
         assumed_rate: HashSet::new(),
         markers_read: HashSet::new(),
+        markers_left_out: HashSet::new(),
+        markers: HashMap::new(),
+        marker_room: EXTRA_MARKER_BYTES,
+        audio: HashMap::new(),
         names: Names::new(data_bytes(root)),
     };
     // Top-level compositions: those no other composition uses, among the ones tagged top-level
@@ -257,7 +312,54 @@ fn rate_of(o: &Obj, p: u16) -> Option<(i64, i64)> {
     o.rational(p).filter(|r| r.0 > 0 && r.1 > 0)
 }
 
+/// The slots of a mob that hold events, such as markers.
+fn event_slots(mob: &Obj) -> impl Iterator<Item = &Obj> {
+    mob.objs(pid::SLOTS).iter().filter(|s| s.class == cls::EVENT_MOB_SLOT)
+}
+
 impl R<'_> {
+    /// The markers of the master mob `mob` for a source that a slot at `rate` leads to. `None`, with a
+    /// warning, when they would have to be read again for this rate and do not fit.
+    fn markers(&mut self, id: MobId, mob: &Obj, rate: (i64, i64)) -> Option<Arc<[CMarker]>> {
+        let known = self.markers.entry(id).or_insert_with(|| MobMarkers::new(mob));
+        let key = (!known.own_rates).then(|| reduced(rate));
+        if let Some(markers) = known.by_rate.get(&key) {
+            return Some(Arc::clone(markers));
+        }
+        if !known.by_rate.is_empty() {
+            let Some(left) = self.marker_room.checked_sub(known.bytes) else {
+                self.report.warn(MARKER_WARNING);
+                return None;
+            };
+            self.marker_room = left;
+        }
+        let markers: Arc<[CMarker]> = event_slots(mob)
+            .filter_map(|s| Some(markers_of(s.strong(pid::SEGMENT)?, rate_of(s, pid::EVENT_EDIT_RATE).unwrap_or(rate))))
+            .flatten()
+            .collect();
+        known.bytes = markers.iter().fold(size_of_val(&markers[..]), |total, m| {
+            total.saturating_add(m.name.len() + m.comment.len() + m.color.as_ref().map_or(0, String::len))
+        });
+        known.by_rate.insert(key, Arc::clone(&markers));
+        Some(markers)
+    }
+
+    /// The audio embedded for the file mob `id`, if any.
+    fn embedded_audio(&mut self, id: MobId) -> Option<EmbeddedAudio> {
+        if let Some(known) = self.audio.get(&id) {
+            return Some(known.clone());
+        }
+        let data = *self.essence.get(&id)?;
+        // embedded essence may be a whole WAVE / AIFF file
+        let wave = if self.options.permissive_pcm { craft_audio::essence_pcm::parse_wav(data) } else { crate::pcm::parse_wav(data) };
+        let audio = match wave {
+            Some((pcm, channels, sample_rate, bits)) => EmbeddedAudio { data: pcm.into(), format: Some((channels, sample_rate, bits)) },
+            None => EmbeddedAudio { data: data.into(), format: None },
+        };
+        self.audio.insert(id, audio.clone());
+        Some(audio)
+    }
+
     /// A name or path in `o` that several clips or sources can take. It spends the length of its text
     /// from `names`; `None`, with a warning, when it does not fit.
     fn name(&mut self, o: &Obj, p: u16) -> Option<String> {
@@ -637,7 +739,7 @@ impl R<'_> {
                     start_tc: None,
                     tc_rate: comp.rate,
                     embedded: None,
-                    markers: Vec::new(),
+                    markers: Arc::default(),
                     nested: Some(index),
                 };
                 let i = self.doc.sources.len();
@@ -686,17 +788,17 @@ impl R<'_> {
                 return None;
             }
             let r = self.resolve(next, next_slot, start + inner, kind, Some(key), depth + 1)?;
-            let src = &mut self.doc.sources[r.0];
-            // read once per source, not for every clip that uses it
-            if src.markers.is_empty() && self.markers_read.insert((r.0, id)) {
-                src.markers = mob
-                    .objs(pid::SLOTS)
-                    .iter()
-                    .filter(|s| s.class == cls::EVENT_MOB_SLOT)
-                    .flat_map(|s| s.strong(pid::SEGMENT).map(|g| markers_of(g, rate_of(s, pid::EVENT_EDIT_RATE).unwrap_or(rate))).unwrap_or_default())
-                    .collect();
+            // looked up once per source, not for every clip that uses it
+            if self.doc.sources[r.0].markers.is_empty() && !self.markers_left_out.contains(&r.0) && self.markers_read.insert((r.0, id)) {
+                match self.markers(id, mob, rate) {
+                    Some(markers) => self.doc.sources[r.0].markers = markers,
+                    // the markers of a mob further out do not take their place
+                    None => {
+                        self.markers_left_out.insert(r.0);
+                    }
+                }
             }
-            if src.name.is_empty()
+            if self.doc.sources[r.0].name.is_empty()
                 && let Some(n) = self.name(mob, pid::MOB_NAME)
             {
                 self.doc.sources[r.0].name = n;
@@ -782,17 +884,14 @@ impl R<'_> {
             start_tc: tc.map(|t| t.0),
             tc_rate: tc.map(|t| t.1).unwrap_or(fr),
             embedded: None,
-            markers: Vec::new(),
+            markers: Arc::default(),
             nested: None,
         };
         if s.kind == CKind::Sound {
             s.frame_rate = FrameRate::FPS_25;
-            if let Some(data) = self.essence.get(&id) {
-                s.embedded = Some(data.to_vec());
-                // embedded essence may be a whole WAVE / AIFF file
-                let pcm = if self.options.permissive_pcm { craft_audio::essence_pcm::parse_wav(data) } else { crate::pcm::parse_wav(data) };
-                if let Some((pcm, ch, sr, bits)) = pcm {
-                    s.embedded = Some(pcm);
+            if let Some(audio) = self.embedded_audio(id) {
+                s.embedded = Some(audio.data);
+                if let Some((ch, sr, bits)) = audio.format {
                     s.file_channels = ch as u32;
                     s.channels = if s.channel.is_some() { 1 } else { ch as u32 };
                     s.sample_rate = sr;
@@ -990,13 +1089,16 @@ fn media_rate(comp: &Composition, sources: &[Source], picture_rated: &HashSet<us
 /// The lowest rate read as an audio sample rate rather than a picture edit rate.
 const MIN_AUDIO_RATE: u32 = 8000;
 
-fn markers_of(seg: &Obj, rate: (i64, i64)) -> Vec<CMarker> {
-    let events: Vec<&Obj> = if seg.class == cls::SEQUENCE { seg.objs(pid::COMPONENTS).iter().collect() } else { vec![seg] };
+/// The components of the segment of an event slot that are markers.
+fn marker_events(seg: &Obj) -> impl Iterator<Item = &Obj> {
+    let events = if seg.class == cls::SEQUENCE { seg.objs(pid::COMPONENTS) } else { std::slice::from_ref(seg) };
     #[cfg(test)]
-    crate::growth_tests::count(size_of_val(events.as_slice()));
-    events
-        .into_iter()
-        .filter(|e| e.class == cls::COMMENT_MARKER || e.class == cls::DESCRIPTIVE_MARKER || e.get(pid::POSITION).is_some())
+    crate::growth_tests::count(size_of_val(events));
+    events.iter().filter(|e| e.class == cls::COMMENT_MARKER || e.class == cls::DESCRIPTIVE_MARKER || e.get(pid::POSITION).is_some())
+}
+
+fn markers_of(seg: &Obj, rate: (i64, i64)) -> Vec<CMarker> {
+    marker_events(seg)
         .map(|e| {
             let tags = tagged_values(e, pid::COMPONENT_USER_COMMENTS);
             let tag = |n: &str| tags.iter().find(|(k, _)| k == n).map(|(_, v)| v.clone());

@@ -2,10 +2,11 @@
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use craft_timeline::{FrameRate, Tick};
 
-use super::bento::{Container, MAX_VALUE_BYTES, Text, text};
+use super::bento::{Container, MAX_VALUE_BYTES, Seg, Text, text};
 use crate::model::{CClip, CItem, CKind, CTrack, CTransition, Composition, Document, Gain, MAX_TIME, Source, length_of, units_to_ticks};
 use crate::names::{NAME_WARNING, Names};
 use crate::{Error, Report, Result};
@@ -24,7 +25,15 @@ struct R<'a, 'b> {
     /// big-endian values ("MM"); "II" files are little-endian
     be: bool,
     mobs: HashMap<Uid, u32>,
-    media: HashMap<Uid, Vec<u8>>,
+    /// Where the embedded audio of each file mob is in the file.
+    media: HashMap<Uid, &'b [Seg]>,
+    /// The audio that sources took from `media`, by its place, or the warning when it was left out:
+    /// many media objects can name the same bytes.
+    audio: HashMap<&'b [Seg], std::result::Result<EmbeddedAudio, &'static str>>,
+    /// Bytes of embedded audio left to read.
+    audio_room: usize,
+    /// The channels, sample rate and bits in each `WAVD` or `AIFD` summary that sources use, by its place.
+    summaries: HashMap<&'b [Seg], Option<(u32, u32, u16)>>,
     doc: Document,
     sources: HashMap<(Uid, u32, String), usize>,
     /// Composition, slot, and component visits left for the document.
@@ -57,6 +66,23 @@ struct R<'a, 'b> {
     /// Whether any reference failed to resolve to an existing object.
     unresolved: Cell<bool>,
 }
+
+/// Embedded PCM, which all sources of the same bytes share.
+#[derive(Clone)]
+struct EmbeddedAudio {
+    pcm: Arc<[u8]>,
+    channels: u16,
+    sample_rate: u32,
+    bits: u16,
+}
+
+/// Bytes of embedded audio one document may read beyond the length of its file. Audio at the same
+/// place is read once, so only values that overlap in part can need more than the length.
+const EXTRA_AUDIO_BYTES: usize = 16 << 20;
+/// Reported when such values need more than what is left.
+pub(super) const AUDIO_WARNING: &str = "embedded OMF audio overlaps too much to import completely (some of it was skipped)";
+/// Reported when the bytes of embedded audio cannot be read.
+const UNREADABLE_AUDIO_WARNING: &str = "embedded OMF audio that is over 16 MiB or lies outside the file was skipped";
 
 /// The timecode of a tape, before the offset of the source on it.
 #[derive(Clone, Copy)]
@@ -164,10 +190,10 @@ fn read_with_budget(bytes: &[u8], report: &mut Report, budget: usize) -> Result<
         let Some(id) = r.uid(m, "OMFI:MDAT:MobID") else { continue };
         // this crate writes `Data`, other programs write `AudioData`
         let names = ["OMFI:WAVE:Data", "OMFI:AIFC:Data", "OMFI:WAVE:AudioData", "OMFI:AIFC:AudioData"];
-        if let Some(d) = names.into_iter().find_map(|name| c.get(m, name)) {
-            r.media.insert(id, d);
+        if let Some(value) = names.into_iter().find_map(|name| c.readable(m, name)) {
+            r.media.insert(id, value);
         } else if names.into_iter().any(|name| c.has(m, name)) {
-            r.report.warn("embedded OMF audio that is over 16 MiB or lies outside the file was skipped");
+            r.report.warn(UNREADABLE_AUDIO_WARNING);
         }
     }
     let cmobs: Vec<u32> = mob_list.iter().copied().filter(|&m| class_of(m) == Some(*b"CMOB")).collect();
@@ -211,6 +237,9 @@ impl<'a, 'b> R<'a, 'b> {
             be,
             mobs: HashMap::new(),
             media: HashMap::new(),
+            audio: HashMap::new(),
+            audio_room: c.file_len().saturating_add(EXTRA_AUDIO_BYTES),
+            summaries: HashMap::new(),
             doc: Document::default(),
             sources: HashMap::new(),
             budget,
@@ -226,6 +255,41 @@ impl<'a, 'b> R<'a, 'b> {
             named_at: HashMap::new(),
             unresolved: Cell::new(false),
         }
+    }
+
+    /// The embedded audio at `value`, or the warning that says why there is none.
+    fn embedded_audio(&mut self, value: &'b [Seg]) -> std::result::Result<EmbeddedAudio, &'static str> {
+        if let Some(known) = self.audio.get(value) {
+            return known.clone();
+        }
+        let audio = self.read_audio(value);
+        self.audio.insert(value, audio.clone());
+        audio
+    }
+
+    fn read_audio(&mut self, value: &[Seg]) -> std::result::Result<EmbeddedAudio, &'static str> {
+        // counted before a value of several parts is put together
+        let len = Container::value_len(value).map_err(|_| UNREADABLE_AUDIO_WARNING)?;
+        self.audio_room = self.audio_room.checked_sub(len).ok_or(AUDIO_WARNING)?;
+        let bytes = self.c.bytes(value).map_err(|_| UNREADABLE_AUDIO_WARNING)?;
+        let (pcm, channels, sample_rate, bits) = craft_audio::essence_pcm::parse_wav(&bytes)
+            .or_else(|| craft_audio::essence_pcm::parse_aiff(&bytes))
+            .ok_or("embedded OMF audio in an unsupported format was skipped")?;
+        Ok(EmbeddedAudio { pcm: pcm.into(), channels, sample_rate, bits })
+    }
+
+    /// The channels, sample rate and bits in the `WAVD` or `AIFD` summary at `value`.
+    fn summary_format(&mut self, value: &'b [Seg]) -> Option<(u32, u32, u16)> {
+        if let Some(&known) = self.summaries.get(value) {
+            return known;
+        }
+        let format = self.c.bytes(value).ok().and_then(|summary| {
+            craft_audio::essence_pcm::parse_wav(&summary)
+                .or_else(|| craft_audio::essence_pcm::parse_aiff(&summary))
+                .map(|(_, channels, sample_rate, bits)| (channels.into(), sample_rate, bits))
+        });
+        self.summaries.insert(value, format);
+        format
     }
 }
 
@@ -717,10 +781,10 @@ impl R<'_, '_> {
                 }
                 let file_rate = sr.filter(|r| r.0 > 0 && r.1 > 0).unwrap_or(rate);
                 let length = units_to_ticks(self.i32(desc, "OMFI:MDFL:Length").unwrap_or(0), file_rate.0, file_rate.1);
-                let summary = self.c.get(desc, "OMFI:WAVD:Summary").or_else(|| self.c.get(desc, "OMFI:AIFD:Summary")).unwrap_or_default();
-                let fmt = craft_audio::essence_pcm::parse_wav(&summary)
-                    .or_else(|| craft_audio::essence_pcm::parse_aiff(&summary))
-                    .map(|(_, ch, sr, bits)| (ch as u32, sr, bits));
+                let fmt = ["OMFI:WAVD:Summary", "OMFI:AIFD:Summary"]
+                    .into_iter()
+                    .find_map(|name| self.c.readable(desc, name))
+                    .and_then(|summary| self.summary_format(summary));
                 let mut path = None;
                 for l in self.budgeted_entries(desc, "OMFI:MDES:Locator").into_iter().flatten() {
                     let p = match &self.class(l) {
@@ -772,18 +836,20 @@ impl R<'_, '_> {
                     start_tc: tc.map(|t| t.0),
                     tc_rate: tc.map(|t| t.1).unwrap_or(FrameRate::FPS_25),
                     embedded: None,
-                    markers: Vec::new(),
+                    markers: Arc::default(),
                     nested: None,
                 };
-                if let Some(d) = self.media.get(&id) {
-                    if let Some((pcm, ch, sr, b)) = craft_audio::essence_pcm::parse_wav(d).or_else(|| craft_audio::essence_pcm::parse_aiff(d)) {
-                        s.embedded = Some(pcm);
-                        s.file_channels = ch as u32;
-                        s.channels = if s.channel.is_some() { 1 } else { ch as u32 };
-                        s.sample_rate = sr;
-                        s.bits = b;
-                    } else {
-                        self.report.warn("embedded OMF audio in an unsupported format was skipped");
+                if let Some(&value) = self.media.get(&id) {
+                    match self.embedded_audio(value) {
+                        Ok(audio) => {
+                            let ch = u32::from(audio.channels);
+                            s.embedded = Some(audio.pcm);
+                            s.file_channels = ch;
+                            s.channels = if s.channel.is_some() { 1 } else { ch };
+                            s.sample_rate = audio.sample_rate;
+                            s.bits = audio.bits;
+                        }
+                        Err(warning) => self.report.warn(warning),
                     }
                 }
                 let i = self.doc.sources.len();
