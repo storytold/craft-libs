@@ -189,6 +189,40 @@ fn an_unauthenticated_peer_beyond_the_cap_closes_the_one_that_waited_longest() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A client with the token is served while silent Unix connections hold every unauthenticated slot.
+#[test]
+fn silent_unix_connections_make_place_for_a_client_with_the_token() {
+    const REFUSAL: &str = "too many unauthenticated connections";
+    let limits = Limits { auth_deadline: Duration::from_secs(600), ..Limits::default() };
+    let (server, socket, _, dir) = boot_with("unix-waiting", limits);
+    let silent_peer = || {
+        let peer = UnixStream::connect(&socket).unwrap();
+        arm_read_timeout(&peer, 20);
+        peer
+    };
+    let ask = |client: &mut craft_ipc::client::Client| {
+        client.call("link.hello", json!({"protocol": {"min": 1, "max": 1}})).expect("the client with the token is served");
+    };
+    let sign_in = || {
+        let mut client = craft_ipc::client::Client::connect(server.record()).expect("the client with the token signs in");
+        ask(&mut client);
+        client
+    };
+    let silent = craft_testkit::waiting::fill_waiting_places(craft_ipc::wire::MAX_UNAUTHENTICATED, silent_peer, sign_in, ask);
+    for sent in &silent.closed {
+        let sent = String::from_utf8_lossy(sent);
+        assert!(sent.contains(REFUSAL), "{sent}");
+    }
+    server.shutdown().unwrap();
+    for mut peer in silent.waiting {
+        let mut sent = Vec::new();
+        peer.read_to_end(&mut sent).expect("a server that stops closes the peer");
+        let sent = String::from_utf8_lossy(&sent);
+        assert!(!sent.contains(REFUSAL), "a peer was closed that did not have to make place: {sent}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// a connection that sends no auth line is closed after the deadline (default 2 s).
 #[test]
 fn silent_connection_is_closed_at_the_auth_deadline() {

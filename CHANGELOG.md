@@ -9,6 +9,60 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - New `craft_testkit::peak_memory` (Linux only). `isolated` runs one test again in a process of its own, and `growth`
   returns how many bytes a call raises the peak resident memory of that process.
 
+### craft-font-store, craft-metadata: Brotli's large-window extension is refused
+
+- `decode_woff2` and `decode_woff2_bounded` refuse a font whose table data uses Brotli's large-window extension, and
+  `craft-metadata` leaves out a compressed metadata box of a JPEG XL file that uses it. This applies to every window
+  size the extension declares. Standard Brotli windows, which go up to 16 MiB, are read as before.
+
+### craft-design-lint: `root/unchecked` reports commands that run as root without a reason
+
+- Outside test code, `test-lint` reports each place that starts a command as root: `run_as_root`, a call of `pkexec()`
+  and the names `pkexec`, `sudo`, `doas` and `run0`. A `// root/unchecked: allow(<reason>)` marker says why no file that
+  the command takes can change after its checksum was checked.
+
+### craft-design-lint: `http/logged-credential` reports credentials sent without a question about the log
+
+- `craft-design-lint test-lint` reports a header, form field or query parameter that holds a credential in a request of
+  `ureq`, when the function that adds it does not call `craft_http_log::records_bytes()`. A credential in a query needs
+  `records_addresses()` too. A call in a helper in the same file counts if the helper adds no credentials. Calls in
+  every caller of a private function in the same file also count.
+
+### craft-cloud-ui: every signature request has its own random number
+
+- The idempotency key of a request that the e-sign dialog sends holds a number from the system or, on the web, from
+  Web Crypto. Before, a web app started from the same number on every page load, so a request could repeat the key of
+  an earlier one, and a provider that follows the contract then returns the earlier envelope. A retry of an unchanged
+  request keeps its key.
+- When there is no random number, the dialog sends nothing and shows a message. An app with translated labels sets its
+  own text with the new `EsignDialog::no_random_number_label`.
+
+### craft-suite-account, craft-web-host: ids and link tokens come from the system's random numbers
+
+- The id of a portable folder's keychain entries and the token of a second window's link are random numbers alone. When
+  there are none, the sign-in returns `Error::Io` and `PopupOpener::open` returns `LinkError::Failed`. Folders that
+  have an id keep it.
+
+### craft-design-lint: `random/source` reports random values that another run can have too
+
+- Outside test code, `test-lint` reports the time or the process id in a value named as a key, a salt, a token, a seed
+  or an id, `RandomState::new()` and `RandomState::default()`, and random numbers from `getrandom` whose error is
+  dropped. A `// random/source: allow(<reason>)` marker exempts a line or a whole function.
+
+### craft-testkit, craft-design-lint: servers keep places for connections that have not signed in
+
+- New `craft_testkit::waiting::fill_waiting_places` tests a local server whose clients sign in with a token. It fills
+  the places for new connections with silent ones and checks that a client with the token is still served.
+- `test-lint` has the new rule `server/waiting-places`. Outside test code it reports a `for` loop over
+  `listener.incoming()` that gives its connections no place of `craft_control_protocol::connections::Connections`.
+  A `// server/waiting-places: allow(<reason>)` marker exempts a loop.
+
+### craft-ui-contract: keys sent to a dimmed or read-only field no longer hide its tooltip
+
+- A key pressed in a focused field that takes no text opened a typing run, although the text stayed as it was. The run
+  hid the field's tooltip, which can say why the field is dimmed. Such a field now opens no typing run. Typing into a
+  field that takes text still hides its tooltip.
+
 ### craft-pathops: large curves keep every piece of their outline in the planar map
 
 - When Live Paint, Shape Builder and the gap search test whether a point lies on a curve, the accuracy of the nearest point
@@ -108,6 +162,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   configured press policy.
 - A keyed mixed `Slider` has no `<key>.thumb` node. A script uses `<key>.track` until the `<key>.thumb` node appears.
 - `Slider` does not declare its `Slider::THUMB` part while the value is mixed. Read it with `Pointer::part_if_declared`.
+- The popup slider of a `NumberField` shows a bare track for a mixed value, a blank, a name, or a non-finite number.
+  The first arrow step, wheel step or fine drag counts from the middle of the range given to `popup_slider`,
+  clamped to the field's range.
+- With `popup_slider_escape_undoes_step`, Escape after the first step from a mixed value keeps that step. It wrote the
+  middle of the range before. Escape during a drag still puts the mixed value back. Escape after a step from a blank,
+  a name, or a non-finite number restores that value.
 
 ### craft-cutout: transparent pixels, and the traced shapes at another size
 

@@ -837,17 +837,22 @@ fn a_client_with_the_token_is_served_while_silent_connections_fill_every_waiting
         stream.set_read_timeout(Some(HANG)).expect("timeout");
         stream
     };
-    let silent: Vec<TcpStream> = (0..WAITING).map(|_| silent_peer()).collect();
-    let (mut first, mut first_reader) = authenticated(server.addr);
-    assert!(is_closed(&mut BufReader::new(&silent[0])), "the connection that waited longest made place");
-    // One place is free again, so this one waits and the next client closes the second silent connection.
-    let late = silent_peer();
-    let second = authenticated(server.addr);
-    assert!(is_closed(&mut BufReader::new(&silent[1])), "then the next one");
-    writeln!(first, "{}", json!({"id": 2, "method": "auth"})).expect("written");
-    assert_eq!(read_json(&mut first_reader).expect("a reply")["id"], 2, "the authenticated client is still served");
-    drop((silent, late, first, first_reader, second));
-    assert!(nothing_more_dispatched(&rx, server, &ended, WAITING + 3), "nothing was dispatched");
+    let mut connections = 0;
+    let silent = craft_testkit::waiting::fill_waiting_places(
+        WAITING,
+        || {
+            connections += 1;
+            silent_peer()
+        },
+        || authenticated(server.addr),
+        |(client, reader)| {
+            writeln!(client, "{}", json!({"id": 2, "method": "auth"})).expect("written");
+            assert_eq!(read_json(reader).expect("a reply")["id"], 2, "the authenticated client is still served");
+        },
+    );
+    drop(silent);
+    // The two clients ended too.
+    assert!(nothing_more_dispatched(&rx, server, &ended, connections + 2), "nothing was dispatched");
 }
 
 /// A request's reply is a plain `Sender<ControlResponse>`: an app may swap in its own channel (to read the answer

@@ -117,7 +117,9 @@ pub enum PopupSliderPlace {
     #[default]
     FieldAligned,
     /// An unframed strip below the chevron, with the thumb under it at the value shown when the slider opened. The strip
-    /// stays there while the value changes.
+    /// stays there while the value changes. When the field has no finite number, the middle of the range is under
+    /// the chevron and the strip has no thumb. The strip stays on screen, so near an edge the middle or the thumb
+    /// can be offset from the chevron.
     UnderThumb,
 }
 
@@ -459,7 +461,9 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     #[prop]
     preset_click: PresetClick,
     /// A chevron after the field opens a slider over `range` below it; pressing the chevron and dragging moves the
-    /// value at once, as far as the slider would, and the release closes the slider.
+    /// value at once, as far as the slider would, and the release closes the slider. While the field has no finite
+    /// number (mixed, blank or a name) the slider has no thumb, and its first arrow or wheel step counts from the
+    /// middle of `range`, kept within the field's own range.
     #[prop]
     popup_slider: Option<RangeInclusive<f64>>,
     /// Where the popup slider opens: aligned to the field (the default) or as a strip with its opening thumb under
@@ -476,12 +480,13 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// back the value from before it opened ([`PopupSliderEscape::Restore`]).
     #[prop]
     popup_slider_escape: PopupSliderEscape,
-    /// The tooltip of the popup slider's thumb; none by default.
+    /// The tooltip of the popup slider's thumb; none by default. A slider without a thumb shows no tooltip.
     #[prop(into)]
     popup_slider_tooltip: Option<Tooltip>,
     /// Escape in the popup slider closes it and puts back the value from before the last drag or arrow step on the
     /// slider, keeping the steps before it; with no step since it opened the value stays. Without it, Escape keeps
-    /// every step. Only for a slider that keeps the last value ([`PopupSliderEscape::KeepLast`]).
+    /// every step. A finished step that gave a mixed field its value stays too, because an edit cannot make the value
+    /// mixed again. Only for a slider that keeps the last value ([`PopupSliderEscape::KeepLast`]).
     #[prop(flag)]
     popup_slider_escape_undoes_step: bool,
     /// The popup slider's chevron is a focus stop of its own after the field, named after the field ("Opacity slider"),
