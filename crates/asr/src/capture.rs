@@ -1,9 +1,9 @@
 //! Microphone capture with cpal: the system default input, or a named device.
 //!
 //! The device's realtime callback only converts samples and offers them on a small bounded
-//! queue; it never allocates unboundedly, blocks or logs. A chunk offered while the provider holds
-//! the queue lock is dropped and counted by [`Capture::dropped_chunks`]. The provider thread
-//! drains the queue.
+//! queue; it never allocates unboundedly, blocks or logs. Whole chunks dropped before the provider
+//! reads them (a contended offer, or the oldest chunks evicted past the cap) are counted by
+//! [`Capture::dropped_chunks`]. The provider thread drains the queue.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -89,7 +89,9 @@ impl Queue {
         Some(chunk)
     }
 
-    fn push(&mut self, mut chunk: AudioBuffer) {
+    /// Add a chunk, trimming an oversized one to its newest complete frames and evicting the oldest
+    /// whole chunks past the cap. Returns how many whole chunks were evicted.
+    fn push(&mut self, mut chunk: AudioBuffer) -> usize {
         // Keep only the newest complete frames when a single chunk exceeds the whole budget, so
         // the queued total never passes the ceiling.
         let channels = usize::from(chunk.channels.max(1));
@@ -100,14 +102,17 @@ impl Queue {
         }
         self.total = self.total.saturating_add(chunk.samples.len());
         self.chunks.push_back(chunk);
+        let mut evicted = 0;
         while self.total > MAX_QUEUED_SAMPLES && self.chunks.len() > 1 {
             self.pop();
+            evicted += 1;
         }
+        evicted
     }
 }
 
-/// The audio queue shared by the realtime callback and the provider, plus the count of chunks the
-/// callback dropped because the provider held the lock.
+/// The audio queue shared by the realtime callback and the provider, plus the count of whole
+/// chunks dropped before the provider read them (contended offers and saturation evictions).
 struct SharedQueue {
     queue: Mutex<Queue>,
     dropped: AtomicUsize,
@@ -118,8 +123,8 @@ impl SharedQueue {
         SharedQueue { queue: Mutex::new(Queue::new()), dropped: AtomicUsize::new(0) }
     }
 
-    /// Chunks offered while the provider held the queue lock and dropped rather than blocking the
-    /// realtime callback.
+    /// Whole chunks dropped without being read: an offer that found the queue locked, or chunks
+    /// evicted to stay within `MAX_QUEUED_SAMPLES`.
     fn dropped_chunks(&self) -> usize {
         self.dropped.load(Ordering::Relaxed)
     }
@@ -185,8 +190,9 @@ impl Capture {
         self.error.take()
     }
 
-    /// Chunks the realtime callback dropped because the provider held the queue lock. The callback
-    /// never blocks, so a contended chunk is counted here instead of queued.
+    /// Whole chunks dropped before the provider read them: offers that found the queue locked and
+    /// oldest chunks evicted to stay within [`MAX_QUEUED_SAMPLES`]. An oversized single chunk keeps
+    /// only its newest complete frames and does not count as a whole-chunk drop.
     pub fn dropped_chunks(&self) -> usize {
         self.queue.dropped_chunks()
     }
@@ -279,15 +285,20 @@ fn poll_delay(timeout: Duration, waited: Duration) -> Option<Duration> {
 
 /// Add a chunk to the queue, dropping the oldest audio when the cap is reached. Never blocks a
 /// busy queue (the worker holds the lock for microseconds): a chunk offered while the lock is held
-/// is dropped and counted by [`Capture::dropped_chunks`].
+/// is dropped, and every whole chunk dropped here or evicted past the cap is counted by
+/// [`Capture::dropped_chunks`].
 fn offer(queue: &SharedQueue, chunk: AudioBuffer) {
-    match queue.queue.try_lock() {
+    let evicted = match queue.queue.try_lock() {
         Ok(mut q) => q.push(chunk),
         // A poisoned queue recovered by `recv` keeps accepting audio, matching `recv`'s guard.
         Err(TryLockError::Poisoned(poison)) => poison.into_inner().push(chunk),
         Err(TryLockError::WouldBlock) => {
             queue.dropped.fetch_add(1, Ordering::Relaxed);
+            return;
         }
+    };
+    if evicted > 0 {
+        queue.dropped.fetch_add(evicted, Ordering::Relaxed);
     }
 }
 
@@ -443,11 +454,12 @@ mod tests {
 
     #[test]
     fn the_queue_is_bounded_and_keeps_the_newest_audio() {
-        let q = SharedQueue::new();
+        let shared = SharedQueue::new();
         for i in 0..8 {
-            offer(&q, AudioBuffer::new(vec![i as f32; MAX_QUEUED_SAMPLES / 4], 48_000, 2));
+            offer(&shared, AudioBuffer::new(vec![i as f32; MAX_QUEUED_SAMPLES / 4], 48_000, 2));
         }
-        let q = q.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        assert_eq!(shared.dropped_chunks(), 4, "the oldest chunks evicted past the cap are counted as dropped");
+        let q = shared.queue.lock().unwrap_or_else(PoisonError::into_inner);
         assert!(q.total <= MAX_QUEUED_SAMPLES, "{}", q.total);
         assert_eq!(q.total, q.chunks.iter().map(|c| c.samples.len()).sum::<usize>(), "the running total matches the queue");
         let kept: Vec<f32> = q.chunks.iter().map(|c| c.samples[0]).collect();
@@ -460,7 +472,9 @@ mod tests {
         let mut samples = vec![0.25; MAX_QUEUED_SAMPLES];
         samples.extend([1.0, 2.0]);
         offer(&q, AudioBuffer::new(samples, 48_000, 2));
+        let dropped = q.dropped_chunks();
         let q = q.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        assert_eq!(dropped, 0, "trimming one chunk's old samples is not a whole-chunk drop");
         assert_eq!(q.total, MAX_QUEUED_SAMPLES, "the queued total is capped");
         assert_eq!(q.chunks.len(), 1, "the single chunk stays");
         let chunk = q.chunks.front().expect("the chunk is queued");
