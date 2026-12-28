@@ -4,8 +4,8 @@
 use craft_ui::contract::{Bind, Role};
 use craft_ui::dialog::{DialogHost, StackDialog as _};
 use craft_ui::patterns::form_dialogs::{
-    AboutAppTab, AboutColumn, AboutDialog, AboutImage, AboutInfo, AboutLayout, AboutLicense, AboutLink, AboutTab, AboutWords, Contributor, Credits,
-    HostedAbout, ModelCredit,
+    AboutAppTab, AboutColumn, AboutDialog, AboutFact, AboutFeatured, AboutImage, AboutInfo, AboutLayout, AboutLicense, AboutLink, AboutTab,
+    AboutWords, Contributor, Credits, HostedAbout, ModelCredit,
 };
 use craft_ui::runtime::env::Env;
 use craft_ui::testing::{Fixture, access, trial};
@@ -313,6 +313,7 @@ fn every_about_layout_lets_the_whole_version_line_be_selected_and_copied() {
         (AboutLayout::Branded, AboutColumn::Centred),
         (AboutLayout::Column, AboutColumn::Centred),
         (AboutLayout::Column, AboutColumn::Start),
+        (AboutLayout::Sidebar, AboutColumn::Centred),
     ];
     for (layout, column) in layouts {
         let info = AboutInfo::new("PhotoCraft", "An image editor.", NIGHTLY);
@@ -893,4 +894,409 @@ fn about_stays_inside_a_small_window_on_contributors_and_comes_back_to_the_middl
     fixture.settle();
     let back = dialog(&fixture);
     assert!((back.center().y - screen.center().y).abs() < 1.0, "back on About the dialog is centred again: {back:?} in {screen:?}");
+}
+
+/// An About whose sidebar layout has every kind of row.
+fn sidebar_info() -> AboutInfo {
+    AboutInfo::new("PhotoCraft", "An image editor.", "1.0")
+        .featured([
+            AboutFeatured::new("Wiki", "Guides and reference", "wiki.example", "https://wiki.example").icon(craft_behavior::IconId::new("file")),
+            AboutFeatured::new("Chat", "Talk with the community", "chat.example", "https://chat.example").icon(craft_behavior::IconId::new("globe")),
+        ])
+        .links([
+            AboutLink::new("example.org", "https://example.org").term("Website"),
+            AboutLink::new("example.org/source", "https://example.org/source").term("Source code"),
+            AboutLink::new("Bare link", "https://example.org/bare"),
+        ])
+        .facts([AboutFact::new("License", "MIT"), AboutFact::new("Copyright", "© 2026 The PhotoCraft contributors")])
+}
+
+/// The sidebar layout puts the list of tabs before the content, and a click on a tab or the arrow keys in the list
+/// switch the content.
+#[trial]
+fn the_sidebar_lists_the_tabs_before_the_content_and_a_click_or_an_arrow_key_switches_it() {
+    let info = sidebar_info();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = AboutDialog::new(&info, &CREDITS).layout(AboutLayout::Sidebar).show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    let painted = |fixture: &Fixture, text: &str| fixture.texts().iter().find(|painted| painted.text == text).map(|painted| painted.rect);
+    let [about, contributors, models] = ["About", "Contributors", "Models"].map(|name| fixture.by_label(name).expect("every tab is listed").rect);
+    let heading = painted(&fixture, "PhotoCraft").expect("the About tab shows the name");
+    assert!(about.right() <= heading.left() && contributors.right() <= heading.left(), "the list stands before the content");
+    assert!(about.bottom() <= contributors.top() && contributors.bottom() <= models.top(), "the tabs stand one under another");
+
+    let tab = fixture.by_label("Contributors").expect("the Contributors tab");
+    fixture.click(&tab).idle(10);
+    assert!(fixture.by_label("@bob").is_some(), "a click on Contributors shows its content");
+    assert!(painted(&fixture, "Guides and reference").is_none(), "About's content is gone");
+
+    // The list holds egui's focus after the click: an arrow key moves to the next tab and its content.
+    fixture.key(Key::ArrowDown, Modifiers::NONE).idle(10);
+    assert!(fixture.by_label("@bob").is_none(), "ArrowDown leaves Contributors");
+    assert!(
+        fixture.by_label("Company").is_some() || fixture.by_label("No model credits were built into this copy.").is_some(),
+        "ArrowDown shows Models"
+    );
+    fixture.key(Key::ArrowUp, Modifiers::NONE).key(Key::ArrowUp, Modifiers::NONE).idle(10);
+    assert!(painted(&fixture, "Guides and reference").is_some(), "two ArrowUps come back to About");
+}
+
+/// The sidebar layout with the single page shows About without the list of sections, and the app's button, then the
+/// footer's only one, still reports once and leaves the dialog open.
+#[trial]
+fn the_sidebar_with_the_single_page_shows_about_without_the_list() {
+    use craft_ui::patterns::form_dialogs::AboutPages;
+    use craft_ui::sections::{DialogRole, FooterButton};
+    use std::cell::Cell;
+    let info = sidebar_info();
+    let (open, actions) = (Rc::new(Cell::new(true)), Rc::new(Cell::new(0)));
+    let (shown_open, shown_actions) = (open.clone(), actions.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = shown_open.get();
+        let out = AboutDialog::new(&info, &CREDITS)
+            .opened(Bind::bound(&mut now))
+            .layout(AboutLayout::Sidebar)
+            .pages(AboutPages::Single)
+            .action(FooterButton::new("Copy diagnostics", DialogRole::Other))
+            .show(ui);
+        shown_open.set(now);
+        shown_actions.set(shown_actions.get() + u32::from(out.action));
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    assert!(fixture.texts().iter().any(|text| text.text == "Guides and reference"), "the About page shows");
+    for section in ["Contributors", "Models"] {
+        assert!(fixture.by_label(section).is_none(), "{section} is not listed");
+    }
+    let button = fixture.by_label("Copy diagnostics").expect("the app's button shows in the footer");
+    assert!(fixture.by_label("Close").is_none_or(|close| close.rect.bottom() < button.rect.top()), "no Close in the footer");
+    fixture.click(&button).idle(3);
+    assert_eq!((actions.get(), open.get()), (1, true), "the app's button reports once and the dialog stays");
+}
+
+/// The selected tab is marked by more than its colour, and the tab names keep their automation keys.
+#[trial]
+fn the_sidebar_marks_the_shown_tab_as_selected_and_keeps_the_tab_keys() {
+    let info = sidebar_info();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = AboutDialog::new(&info, &CREDITS).layout(AboutLayout::Sidebar).show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    for (key, title) in [("about.tab.about", "About"), ("about.tab.contributors", "Contributors"), ("about.tab.models", "Models")] {
+        let found = fixture.tree().find_key(key);
+        assert_eq!(found.len(), 1, "{key} names one node");
+        assert_eq!(found[0], fixture.by_label(title).expect("the tab").node, "{key} names the {title} tab");
+    }
+    let about = fixture.by_label("About").expect("the About tab");
+    let contributors = fixture.by_label("Contributors").expect("the Contributors tab");
+    let selected = |node| fixture.tree().selected_of(node).unwrap_or(false);
+    assert!(selected(about.node), "the shown tab reads as selected");
+    assert!(!selected(contributors.node), "another tab does not");
+}
+
+/// A featured row is one link-role control named by its title that reports its URL by a click and by the keyboard; the
+/// terms' values stand aligned, and a link without a term still shows.
+#[trial]
+fn a_featured_row_is_one_link_that_reports_its_url_and_the_term_rows_line_up() {
+    let info = sidebar_info();
+    let links = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&links);
+    let mut fixture = Fixture::new(move |ui| {
+        let shown = AboutDialog::new(&info, &CREDITS).layout(AboutLayout::Sidebar).show(ui);
+        seen.borrow_mut().extend(shown.link);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    let wiki = fixture.by_label("Wiki").expect("the featured row is named by its title");
+    assert_eq!(fixture.tree().role_of(wiki.node), Some(Role::LINK), "a featured row is a link");
+    assert_eq!(fixture.by_role(Role::LINK).iter().filter(|link| link.rect.height() > 40.0).count(), 2, "each large row is one control");
+    fixture.click(&wiki).idle(4);
+    assert_eq!(links.borrow().as_slice(), ["https://wiki.example".to_owned()]);
+    let chat = fixture.by_label("Chat").expect("the second row");
+    assert!(wiki.rect.bottom() <= chat.rect.top(), "the rows stand one under another");
+
+    // Tab walks the dialog's controls to a featured row, and Enter on it reports its URL.
+    links.borrow_mut().clear();
+    let mut reached = false;
+    for _ in 0..10 {
+        fixture.key(Key::Tab, Modifiers::NONE).idle(2);
+        let name = fixture.focused().and_then(|id| fixture.node_of(id)).and_then(|target| fixture.tree().name_of(target.node).map(str::to_owned));
+        if name.as_deref() == Some("Wiki") {
+            reached = true;
+            break;
+        }
+    }
+    assert!(reached, "Tab reaches the Wiki row");
+    fixture.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert_eq!(links.borrow().as_slice(), ["https://wiki.example".to_owned()], "Enter on the focused row reports its URL");
+
+    let value = |text: &str| fixture.by_label(text).unwrap_or_else(|| panic!("{text} shows")).rect;
+    let (website, source, bare) = (value("example.org"), value("example.org/source"), value("Bare link"));
+    assert!((website.left() - source.left()).abs() < 1.0 && (source.left() - bare.left()).abs() < 1.0, "the values stand in one column");
+    let (term, license) = (value("Website"), value("License"));
+    assert!((term.left() - license.left()).abs() < 1.0, "the terms stand in one column");
+    assert!(term.right() <= website.left(), "a term stands before its value");
+}
+
+/// Copy puts the app's name and the version on the clipboard and leaves the dialog open.
+#[trial]
+fn copy_in_the_sidebar_copies_the_name_and_version_and_keeps_the_dialog_open() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(Vec2::new(1400.0, 1000.0));
+    host.borrow_mut().open(HostedAbout::new(sidebar_info(), CREDITS.clone()).layout(AboutLayout::Sidebar));
+    fixture.settle();
+    let copy = fixture.by_label("Copy").expect("the Copy button");
+    fixture.press(&copy).release(&copy);
+    let mut copied = fixture.copied().concat();
+    if copied.is_empty() {
+        fixture.frame(Vec::new());
+        copied = fixture.copied().concat();
+    }
+    assert!(copied.contains("PhotoCraft") && copied.contains("1.0"), "the name and version are copied: {copied:?}");
+    assert!(!fixture.by_role(Role::DIALOG).is_empty(), "the dialog stays open");
+    assert!(fixture.by_label("Close").is_some(), "Close is still there");
+    assert!(fixture.by_label("Copy version info").is_none(), "the footer has Close alone");
+}
+
+/// The sidebar layout's dialog stays inside a small window on every tab, with Close in reach.
+#[trial]
+fn the_sidebar_stays_inside_a_small_window_on_every_tab() {
+    for tab in ["about", "contributors", "models"] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let shown = Rc::clone(&host);
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+        fixture.room(Vec2::new(760.0, 480.0));
+        let credits = Credits::new(CROWD.contributors.clone(), vec![ModelCredit::new("Acme", "Big", "1").work(60, 5_000, 100)], 400);
+        let id = host.borrow_mut().open(HostedAbout::new(sidebar_info(), credits).layout(AboutLayout::Sidebar));
+        fixture.settle();
+        let ctx = fixture.ctx().clone();
+        host.borrow_mut().set_json_field(&ctx, id, "tab", json!(tab)).expect("`tab` takes the name");
+        fixture.settle();
+        let screen = fixture.ctx().content_rect();
+        let dialog = fixture.by_role(Role::DIALOG).first().expect("the dialog shows").rect;
+        assert!(screen.contains_rect(dialog), "{tab}: the dialog stays inside the window: {dialog:?} in {screen:?}");
+        let close = fixture.by_label("Close").expect("Close shows").rect;
+        assert!(dialog.contains_rect(close), "{tab}: Close is inside the dialog");
+    }
+}
+
+/// In a window too short for the whole About tab, the sidebar layout scrolls it, so its last row can be reached.
+#[trial]
+fn the_sidebars_about_tab_scrolls_to_its_last_row_in_a_short_window() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.window(Vec2::new(760.0, 360.0));
+    host.borrow_mut().open(HostedAbout::new(sidebar_info(), CREDITS.clone()).layout(AboutLayout::Sidebar));
+    fixture.settle();
+    let in_view = |fixture: &Fixture| {
+        // The title bar's button is named Close too: the footer's is the lowest.
+        let named = |node| fixture.tree().name_of(node) == Some("Close");
+        let closes = fixture.by_role(Role::BUTTON).into_iter().filter(|button| named(button.node));
+        let footer = closes.map(|button| button.rect.top()).fold(f32::MIN, f32::max);
+        assert!(footer > 180.0 && footer < 360.0, "the footer's Close stands at the bottom of the window: {footer}");
+        fixture.by_label("Copyright").is_some_and(|row| row.rect.bottom() <= footer)
+    };
+    assert!(!in_view(&fixture), "the window is too short for the last row");
+    let over = fixture.by_label("Wiki").expect("the Wiki row").rect.center();
+    fixture.frame(vec![egui::Event::PointerMoved(over)]);
+    for _ in 0..20 {
+        fixture.frame(vec![craft_ui::testing::pointer::wheel(-120.0)]);
+    }
+    fixture.settle();
+    assert!(in_view(&fixture), "the wheel brings the last row above the footer");
+}
+
+/// A tab the dialog does not have shows About, which scrolls in a short window as it does when picked.
+#[trial]
+fn the_sidebar_scrolls_about_when_it_stands_in_for_a_tab_it_does_not_have() {
+    for missing in [AboutTab::Licenses, AboutTab::App(0)] {
+        let info = sidebar_info();
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = AboutDialog::new(&info, &CREDITS).layout(AboutLayout::Sidebar).tab(Bind::given(missing)).show(ui);
+        });
+        fixture.window(Vec2::new(760.0, 360.0));
+        fixture.settle();
+        let wiki = |fixture: &Fixture| fixture.by_label("Wiki").expect("About shows its Wiki row").rect;
+        let before = wiki(&fixture);
+        fixture.frame(vec![egui::Event::PointerMoved(before.center())]);
+        for _ in 0..5 {
+            fixture.frame(vec![craft_ui::testing::pointer::wheel(-120.0)]);
+        }
+        fixture.settle();
+        assert!(wiki(&fixture).top() < before.top(), "the wheel scrolls About in place of {missing:?}");
+    }
+}
+
+/// The sidebar layout keeps the dialog and its list of tabs where they are while the shown tab changes.
+#[trial]
+fn the_sidebar_keeps_the_dialogs_size_and_the_lists_place_on_every_tab() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.window(Vec2::new(1200.0, 800.0));
+    let id = host.borrow_mut().open(HostedAbout::new(sidebar_info(), CROWD.clone()).layout(AboutLayout::Sidebar));
+    fixture.settle();
+    let place = |fixture: &Fixture| {
+        let dialog = fixture.by_role(Role::DIALOG).first().expect("the dialog shows").rect;
+        let tab = fixture.tree().find_key("about.tab.models")[0];
+        let tab = fixture.by_label("Models").filter(|found| found.node == tab).expect("the Models tab").rect;
+        (dialog, tab)
+    };
+    let (dialog, tab) = place(&fixture);
+    let ctx = fixture.ctx().clone();
+    for name in ["contributors", "models", "about"] {
+        host.borrow_mut().set_json_field(&ctx, id, "tab", json!(name)).expect("`tab` takes the name");
+        fixture.settle();
+        let (dialog_now, tab_now) = place(&fixture);
+        let same = |a: egui::Rect, b: egui::Rect| (a.min - b.min).length() < 1.0 && (a.max - b.max).length() < 1.0;
+        assert!(same(dialog, dialog_now), "{name}: the dialog keeps its size: {dialog:?}, then {dialog_now:?}");
+        assert!(same(tab, tab_now), "{name}: the list stays in place: {tab:?}, then {tab_now:?}");
+    }
+}
+
+/// Copy says it copied only when the clipboard took the text: synthetic input writes nothing, so nothing is said.
+#[trial]
+fn copy_in_the_sidebar_says_it_copied_only_when_the_clipboard_took_it() {
+    use craft_platform::clipboard::{Clipboard, MemoryClipboard};
+    use craft_ui::runtime::commands::ClipboardHandle;
+    use craft_ui::runtime::frame::take_output;
+    use craft_ui::testing::{Frames, install_spec, pointer};
+    for synthetic in [false, true] {
+        let mut frames = Frames::uninstalled();
+        let mut clipboard = Clipboard::new(MemoryClipboard::default());
+        clipboard.set_synthetic(synthetic);
+        craft_ui::install(&frames.ctx, install_spec().clipboard(clipboard)).expect("the runtime installs once");
+        frames.window(Vec2::new(1400.0, 1000.0));
+        let info = sidebar_info();
+        let mut show = |ui: &mut egui::Ui| {
+            let _ = AboutDialog::new(&info, &CREDITS).layout(AboutLayout::Sidebar).show(ui);
+        };
+        frames.idle(30, &mut show);
+        let copy = frames.texts().iter().find(|text| text.text == "Copy").expect("the Copy button").rect.center();
+        let _ = take_output(&frames.ctx);
+        let mut said = Vec::new();
+        for events in [vec![pointer::moved(copy)], vec![pointer::press(copy)], vec![pointer::release(copy)], Vec::new()] {
+            frames.frame(events, &mut show);
+            said.extend(take_output(&frames.ctx).announcements);
+        }
+        let written = ClipboardHandle::of(&frames.ctx).read_text().expect("the clipboard reads").is_some();
+        assert_eq!(written, !synthetic, "synthetic input leaves the clipboard alone");
+        assert_eq!(said.iter().any(|text| text.contains("Version copied")), written, "synthetic {synthetic}: {said:?}");
+    }
+}
+
+/// Without a host clipboard, the windowless egui fallback only queues the copy, so Copy announces a queued request
+/// rather than a completed copy.
+#[trial]
+fn copy_in_the_sidebar_announces_a_queued_copy_under_the_windowless_egui_fallback() {
+    use craft_ui::runtime::frame::take_output;
+    use craft_ui::testing::{Frames, install_spec, pointer};
+    for windowless_root in [false, true] {
+        let mut frames = Frames::uninstalled();
+        let spec = if windowless_root { install_spec().windowless_root() } else { install_spec() };
+        craft_ui::install(&frames.ctx, spec).expect("the runtime installs once");
+        frames.window(Vec2::new(1400.0, 1000.0));
+        let info = sidebar_info();
+        let mut show = |ui: &mut egui::Ui| {
+            let _ = AboutDialog::new(&info, &CREDITS).layout(AboutLayout::Sidebar).show(ui);
+        };
+        frames.idle(30, &mut show);
+        let copy = frames.texts().iter().find(|text| text.text == "Copy").expect("the Copy button").rect.center();
+        let _ = take_output(&frames.ctx);
+        let mut said = Vec::new();
+        for events in [vec![pointer::moved(copy)], vec![pointer::press(copy)], vec![pointer::release(copy)], Vec::new()] {
+            frames.frame(events, &mut show);
+            said.extend(take_output(&frames.ctx).announcements);
+        }
+        assert!(
+            said.iter().any(|text| text.contains("Version copy requested")),
+            "windowless_root {windowless_root}: expected queued acknowledgment in {said:?}"
+        );
+        assert!(
+            !said.iter().any(|text| text.contains("Version copied")),
+            "windowless_root {windowless_root}: must not claim completed copy in {said:?}"
+        );
+    }
+}
+
+/// Words the app gives for a large row and for the name show in the scope's language: painted, read out and copied.
+#[trial]
+fn the_sidebar_shows_and_copies_the_apps_words_in_the_scopes_language() {
+    use craft_i18n::{Word, WordRows};
+    use craft_ui::runtime::env::{Label, WordsOverride, with_env};
+    const NAME: Word = Word::keyed("aboutTrial.name", "Painter");
+    const GUIDES: Word = Word::keyed("aboutTrial.guides", "Guides");
+    const ADDRESS: Word = Word::keyed("aboutTrial.address", "wiki.example");
+    let info = AboutInfo::new(Label::Word(NAME), "An image editor.", "1.0").featured([AboutFeatured::new(
+        "Wiki",
+        Label::Word(GUIDES),
+        Label::Word(ADDRESS),
+        "https://wiki.example",
+    )]);
+    let mut fixture = Fixture::new(move |ui| {
+        let rows = WordRows::new().row(NAME, "Maler").row(GUIDES, "Anleitungen").row(ADDRESS, "wiki.beispiel");
+        with_env(
+            ui,
+            |env| env.words = Some(WordsOverride::Overlay(rows)),
+            |ui| {
+                let _ = AboutDialog::new(&info, &CREDITS).layout(AboutLayout::Sidebar).show(ui);
+            },
+        );
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    for (shown, english) in [("Anleitungen", "Guides"), ("wiki.beispiel", "wiki.example")] {
+        let painted = |text: &str| fixture.texts().iter().any(|painted| painted.text == text);
+        assert!(painted(shown) && !painted(english), "{english} is painted as {shown}");
+    }
+    let wiki = fixture.by_label("Wiki").expect("the row").node;
+    let described = fixture.tree().description_of(wiki).unwrap_or_default().to_owned();
+    assert!(described.contains("Anleitungen") && described.contains("wiki.beispiel"), "the row is described translated: {described:?}");
+    let copy = fixture.by_label("Copy").expect("the Copy button");
+    fixture.press(&copy).release(&copy);
+    let mut copied = fixture.copied().concat();
+    if copied.is_empty() {
+        fixture.frame(Vec::new());
+        copied = fixture.copied().concat();
+    }
+    assert!(copied.contains("Maler") && !copied.contains("Painter"), "the name is copied translated: {copied:?}");
+}
+
+/// In a short RTL window, every sidebar link keeps its accessible name and Tab reaches the links and Copy button.
+#[trial]
+fn the_sidebars_keyboard_focus_and_link_names_work_in_a_short_rtl_window() {
+    use craft_ui::runtime::env::Direction;
+
+    let info = sidebar_info();
+    let links = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&links);
+    let mut fixture = Fixture::new(move |ui| {
+        let shown = AboutDialog::new(&info, &CREDITS).layout(AboutLayout::Sidebar).show(ui);
+        seen.borrow_mut().extend(shown.link);
+    });
+    fixture.direction(Direction::Rtl).room(Vec2::new(720.0, 260.0)).idle(30);
+
+    let link_names: Vec<String> =
+        fixture.by_role(Role::LINK).iter().map(|link| fixture.tree().name_of(link.node).unwrap_or_default().to_owned()).collect();
+    assert_eq!(link_names, ["Wiki", "Chat", "example.org", "example.org/source", "Bare link"]);
+
+    let mut focused_names = Vec::new();
+    for _ in 0..16 {
+        fixture.key(Key::Tab, Modifiers::NONE).idle(2);
+        if let Some(name) =
+            fixture.focused().and_then(|id| fixture.node_of(id)).and_then(|target| fixture.tree().name_of(target.node).map(str::to_owned))
+        {
+            if name == "Bare link" {
+                fixture.key(Key::Enter, Modifiers::NONE).idle(4);
+            }
+            if !focused_names.contains(&name) {
+                focused_names.push(name);
+            }
+        }
+    }
+    for expected in ["Copy", "Wiki", "Chat", "example.org", "example.org/source", "Bare link"] {
+        assert!(focused_names.iter().any(|n| n == expected), "Tab did not reach {expected:?} in short RTL window: {focused_names:?}");
+    }
+    assert_eq!(links.borrow().as_slice(), ["https://example.org/bare".to_owned()]);
 }

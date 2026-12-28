@@ -2,8 +2,8 @@
 //! body and the properties dialog's list of tabs.
 
 use crate::contract::{
-    ActivateOn, Bind, CollectionEvent, Gap, Pad, Props as _, RowHeight, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _,
-    Sizing, reset_scroll,
+    ActivateOn, Bind, CollectionEvent, Gap, LeastWidth, Pad, Props as _, RowHeight, Scroll, SelectMode, Show as _, ShowCollection as _,
+    ShowContainer as _, Sizing, reset_scroll,
 };
 use crate::display::Divider;
 use crate::layout_components::{Row, Stack};
@@ -40,13 +40,27 @@ pub struct SectionList<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     id: Option<egui::Id>,
     body_label: Option<Label>,
     foot: Option<Foot<'a>>,
+    head: Option<Foot<'a>>,
+    tinted: bool,
+    fixed_body: bool,
     framed: bool,
 }
 
 impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> SectionList<'a, K> {
     /// The list labelled `label` over the sections of `source`, with `shown` picked.
     pub fn new(label: impl Into<Label>, source: &'a dyn ItemSource<K>, shown: K) -> Self {
-        SectionList { label: label.into(), source, shown, id: None, body_label: None, foot: None, framed: false }
+        SectionList {
+            label: label.into(),
+            source,
+            shown,
+            id: None,
+            body_label: None,
+            foot: None,
+            head: None,
+            tinted: false,
+            fixed_body: false,
+            framed: false,
+        }
     }
 
     /// The list's id, for a search field that drives it (`TextField::drives`).
@@ -67,6 +81,26 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> SectionList<'a, K> {
         self
     }
 
+    /// Content above the list, in the list's column: an app's mark.
+    pub fn head(mut self, head: impl FnMut(&mut Ui) + 'a) -> Self {
+        self.head = Some(Box::new(head));
+        self
+    }
+
+    /// Draws the list's column on the softly tinted surface of bars and rails, as tall as the body and, in a
+    /// window with room for a wide dialog, at least a popup wide, with no divider beside it. The rows take the column's width.
+    pub fn tinted(mut self) -> Self {
+        self.tinted = true;
+        self
+    }
+
+    /// When `on`, the body takes the room as it is and does not scroll as a whole, for a body that has its own
+    /// scrolling parts (a table).
+    pub fn fixed_body(mut self, on: bool) -> Self {
+        self.fixed_body = on;
+        self
+    }
+
     /// Draws the list's column in a frame as tall as the body, with no divider beside it: a desktop preferences
     /// window's page list.
     pub fn framed(mut self) -> Self {
@@ -78,11 +112,11 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> SectionList<'a, K> {
     // PLAN: ty.X70 gives `body: impl FnOnce`; a container runs its body again for a measuring pass, so `body` and
     // `foot` are `FnMut`.
     pub fn show(self, ui: &mut Ui, mut row: impl FnMut(&K) -> ListRow<'static>, mut body: impl FnMut(&mut Ui)) -> Option<K> {
-        let SectionList { label, source, shown, id, body_label, mut foot, framed } = self;
+        let SectionList { label, source, shown, id, body_label, mut foot, mut head, tinted, fixed_body, framed } = self;
         let mut picked = None;
         // A framed list stands apart from the body; an unframed one has the divider between them.
         let mut columns = Row::new().fill();
-        if framed {
+        if framed || tinted {
             columns = columns.gap(Gap::Section);
         }
         columns.show(ui, |ui, cx| {
@@ -115,7 +149,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> SectionList<'a, K> {
                     .activate(ActivateOn::Click)
                     .allow_empty(false)
                     .header(false)
-                    .sizing(Sizing::Content)
+                    .sizing(if tinted { Sizing::FillWidth } else { Sizing::Content })
                     .selection(Bind::given(Selection::single(shown.clone())));
                 if let Some(id) = id {
                     sections = sections.id(id);
@@ -134,24 +168,47 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> SectionList<'a, K> {
             };
             if framed {
                 Stack::new().surface(SurfaceKind::Frame).pad(Pad::Tight).sizing(Sizing::FillHeight).show(ui, |ui, _| {
+                    if let Some(head) = head.as_mut() {
+                        head(ui);
+                    }
                     list(ui);
                     if let Some(foot) = foot.as_mut() {
                         foot(ui);
                     }
                 });
             } else {
-                match foot.as_mut() {
-                    Some(foot) => {
-                        Stack::new().show(ui, |ui, _| {
-                            list(ui);
-                            foot(ui);
-                        });
+                let plain = head.is_none() && foot.is_none();
+                let mut column = |ui: &mut Ui| {
+                    if let Some(head) = head.as_mut() {
+                        head(ui);
                     }
-                    None => list(ui),
+                    list(ui);
+                    if let Some(foot) = foot.as_mut() {
+                        foot(ui);
+                    }
+                };
+                if tinted {
+                    let mut panel = Stack::new().surface(SurfaceKind::Chrome).pad(Pad::Regular).gap(Gap::Section).sizing(Sizing::FillHeight);
+                    // At least a popup's width, so the strong weight of the shown section does not move the body. A
+                    // window narrower than a wide dialog leaves that room to the body.
+                    if ui.ctx().content_rect().width() >= Env::of(ui).tokens.size.dialog.wide {
+                        panel = panel.least_width(LeastWidth::Popup);
+                    }
+                    panel.show(ui, |ui, _| column(ui));
+                } else if plain {
+                    column(ui);
+                } else {
+                    Stack::new().show(ui, |ui, _| column(ui));
                 }
-                Divider::vertical().show(ui);
+                // A tinted column's fill sets it apart from the body.
+                if !tinted {
+                    Divider::vertical().show(ui);
+                }
             }
-            let mut shown_body = Stack::new().id(body_id).fill().scroll(Scroll::vertical());
+            let mut shown_body = Stack::new().id(body_id).fill();
+            if !fixed_body {
+                shown_body = shown_body.scroll(Scroll::vertical());
+            }
             if let Some(label) = &body_label {
                 shown_body = shown_body.label(label.clone());
             }

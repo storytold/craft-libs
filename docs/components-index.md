@@ -147,6 +147,7 @@ Grouped by gallery level, then shape, then name.
 | Type | Shape | Module | Purpose |
 |---|---|---|---|
 | `BarItems` | Leaf | `craft_ui_widgets::bars::items` | A strip of command items |
+| `FeaturedRow` | Leaf | `craft_ui_patterns::patterns::form_dialogs::about::featured` | A row of the sidebar About's links: a tile with `icon`, the title in bold over the muted description, and the address at the end edge |
 | `FlyoutButton` | Leaf | `craft_ui_panels::rails::flyout` | One rail button that may stand for a group of tools |
 | `GroupGrip` | Leaf | `craft_ui_panels::docking::group` | The handle a group is dragged by: an unmarked band over the empty room of the group's header |
 | `PreviewPane` | Leaf | `craft_ui_patterns::patterns::form_dialogs::preview` | A picture in a well, over a checkerboard where it is transparent |
