@@ -2,7 +2,7 @@
 //! text and images, with transforms composed into document space. Anything else is reported
 //! by [`Document::warnings`] instead of being dropped silently.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::paint::{self, Paint, Stroke};
 use crate::stream::{ObjId, Stream, Tag};

@@ -143,7 +143,8 @@ pub(super) fn in_the_standard_layout(bytes: &[u8]) -> Vec<u8> {
     standard_layout(bytes, |b, _, value| b.segment(5, value))
 }
 
-fn standard_layout(bytes: &[u8], mut segment: impl FnMut(&mut Standard, Option<&str>, &[u8])) -> Vec<u8> {
+/// The same, with `segment` storing each value, given the name of its property.
+pub(super) fn standard_layout(bytes: &[u8], mut segment: impl FnMut(&mut Standard, Option<&str>, &[u8])) -> Vec<u8> {
     let c = Container::open(bytes).unwrap();
     let mut b = Standard::new(false);
     let mut lists: Vec<(u32, u32)> = Vec::new();

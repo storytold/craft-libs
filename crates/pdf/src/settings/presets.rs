@@ -39,19 +39,19 @@ fn compression(img: ImageCompression, mono_ppi: f64) -> CompressionSettings {
     CompressionSettings { color: img.clone(), gray: img, mono, compress_text: true }
 }
 
-/// Settings for print: PDF 1.6, images kept at 300 ppi, the document's bleed when `bleed`.
-fn print(codec: ImageCodec, bleed: bool) -> PdfSettings {
+/// Settings for print: PDF 1.6, images kept at 300 ppi, and the document's bleed.
+fn print(codec: ImageCodec) -> PdfSettings {
     PdfSettings {
         compatibility: Compatibility::Pdf16,
         compression: compression(images(300.0, 450.0, codec, JpegQuality::Maximum), 1200.0),
-        bleed: BleedSettings { use_document: bleed, ..Default::default() },
+        bleed: BleedSettings { use_document: true, ..Default::default() },
         ..Default::default()
     }
 }
 
 /// A PDF/X preset: print settings for `standard` at PDF version `compatibility`.
 fn pdf_x(standard: Standard, compatibility: Compatibility) -> PdfSettings {
-    PdfSettings { standard, compatibility, ..print(ImageCodec::Auto, true) }
+    PdfSettings { standard, compatibility, ..print(ImageCodec::Auto) }
 }
 
 /// Every built-in preset, the app default (named by [`default_preset_name`]) first.
@@ -63,7 +63,11 @@ pub fn builtin_presets(app: &str) -> Vec<PdfPreset> {
             &format!("Keeps the document editable: {app} reopens the PDF with nothing lost. For files you'll edit again."),
             PdfSettings { preserve_editing: true, ..Default::default() },
         ),
-        preset("High Quality Print", "For desktop printers and proofs: images stay at print resolution.", print(ImageCodec::Auto, false)),
+        preset(
+            "High Quality Print",
+            "For desktop printers and proofs. Keeps images at print resolution and uses the document bleed.",
+            print(ImageCodec::Auto),
+        ),
         // Converted to Document CMYK, the numbers of colours already in it kept: RGB colours and
         // images come out CMYK, in an RGB document too, as a press needs. A printer's published
         // settings for the [Press Quality] preset list the same Output: Convert to Destination
@@ -74,7 +78,7 @@ pub fn builtin_presets(app: &str) -> Vec<PdfPreset> {
             "For commercial printing: high-resolution images compressed losslessly, the document's bleed, and colours converted to the CMYK profile in effect (Document CMYK), keeping the numbers of colours already in it.",
             PdfSettings {
                 output: OutputSettings { conversion: ColorConversion::PreserveNumbers, destination: DOCUMENT_CMYK.into(), ..Default::default() },
-                ..print(ImageCodec::Zip, true)
+                ..print(ImageCodec::Zip)
             },
         ),
         preset(
