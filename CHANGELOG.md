@@ -314,6 +314,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - New crate with the packages, graphs, nodes, connections, exposed inputs and typed parameters of a procedural material,
   moved from MaterialCraft with its tests. It reads no files and evaluates no graphs.
+- Graphs keep their per-axis pixel size and its inheritance mode. Older documents inherit the parent scale unchanged.
+  Code constructing or matching `GraphData` exhaustively needs the new `pixel_size` and `pixel_size_mode` fields.
+  `Graph::new` supplies both defaults. Graph and node scales share the limit `BaseParameters::MAX_PIXEL_SIZE`.
+  Saving a graph whose scale is beyond that limit or not finite fails, because reading it back would be refused.
 
 ### craft-sbs: read compiled packages
 
