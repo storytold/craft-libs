@@ -4,11 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-image-codecs: `embedded_icc` refuses a PNG profile that inflates past 16 MiB before it decodes
+### craft-image-codecs: `embedded_icc` refuses a PNG profile that inflates past 255 × 65,519 bytes before it decodes
 
 - A few kilobytes of zlib in a PNG's `iCCP` chunk inflated to the decode's allocation limit (8 GiB) while the decoder
   was built. `embedded_icc` now inflates the profile into a sink first and gives `CodecError::LimitExceeded` past
-  16 MiB, the most a JPEG can hold. Profiles of real size are returned as before.
+  255 × 65,519 bytes, the most a JPEG can hold. Profiles of real size are returned as before.
 
 ### craft-font-catalog: a link put in a confined folder after the scan gives no font from outside it
 

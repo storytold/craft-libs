@@ -170,6 +170,13 @@ pub(crate) fn png_profile_fits(
         match kind {
             b"IDAT" | b"IEND" => break,
             b"iCCP" => {
+                // A bad ancillary CRC makes the decoder skip this chunk, so a later profile may be the first it reads.
+                let end = data_at + data.len();
+                let Some(next) = end.checked_add(4) else { break };
+                if be32(end) != Some(crc32fast::hash(&b[at + 4..end])) {
+                    at = next;
+                    continue;
+                }
                 // Profile name, NUL, compression method, then the zlib stream.
                 let Some(z) = data.iter().position(|&c| c == 0).and_then(|n| data.get(n + 2..)) else { break };
                 // Count what inflates before a corrupt stream fails too: the png crate
@@ -520,6 +527,19 @@ mod indexed_tests {
         let huge = png(MAX_ICC_BYTES as usize + 1);
         assert!(huge.len() < 64 << 10, "{} bytes", huge.len());
         assert!(matches!(crate::embedded_icc(&huge), Err(CodecError::LimitExceeded(_))));
+    }
+
+    #[test]
+    fn a_bad_profile_crc_leaves_the_next_profile_to_be_checked() {
+        let small = icon_with_profile(32);
+        let large = icon_with_profile(1024);
+        let start = 22 + 33;
+        let end = start + 12 + u32::from_be_bytes(small[start..start + 4].try_into().unwrap()) as usize;
+        let mut both = [&small[..end], &large[start..]].concat();
+        let check = |bytes: &[u8]| png_profile_fits(bytes, 22, 64, &mut 0, &mut Default::default());
+        assert!(check(&both).is_ok());
+        both[end - 1] ^= 1;
+        assert!(matches!(check(&both), Err(CodecError::LimitExceeded(_))));
     }
 
     #[test]
