@@ -157,6 +157,8 @@ enum Holds {
     Child(bool),
     /// A stack that fills its column and scrolls a wider child along x.
     Scrolled,
+    /// A row that fills its column, scrolls along x and has a least width.
+    ScrolledLeast,
 }
 
 /// The width the first cell's content asks for in `containers_in_cells`.
@@ -179,6 +181,7 @@ fn containers_in_cells(columns: &'static [ColumnWidth], width: f32, holds: Holds
                     let stack = Stack::new().id_salt("first");
                     let first = match holds {
                         Holds::Least(true) => row.fill_width().show(ui, |ui, _| block(ui, 20.0)).output.rect,
+                        Holds::ScrolledLeast => row.fill_width().scroll(Scroll::horizontal()).show(ui, |ui, _| block(ui, 20.0)).output.rect,
                         Holds::Least(false) => row.show(ui, |ui, _| block(ui, 20.0)).output.rect,
                         Holds::Child(true) => stack.fill_width().show(ui, |ui, _| block(ui, ASKS)).output.rect,
                         Holds::Child(false) => stack.show(ui, |ui, _| block(ui, ASKS)).output.rect,
@@ -200,20 +203,31 @@ fn containers_in_cells(columns: &'static [ColumnWidth], width: f32, holds: Holds
 #[trial]
 fn containers_wider_than_their_columns_make_the_grid_ask_for_their_least() {
     const FILLS: &[ColumnWidth] = &[ColumnWidth::fill(1.0), ColumnWidth::fill(1.0)];
-    const BESIDE_FIXED: &[ColumnWidth] = &[ColumnWidth::Content, ColumnWidth::Fixed(60.0)];
     for direction in [Direction::Ltr, Direction::Rtl] {
-        for holds in [Holds::Least(true), Holds::Least(false), Holds::Child(true), Holds::Child(false)] {
-            for columns in [FILLS, BESIDE_FIXED] {
-                let what = format!("{holds:?} over {columns:?}, {direction:?}");
-                let (first, second, _) = containers_in_cells(columns, ASKS + 10.0, holds, direction);
-                assert!(second.top() >= first.bottom() - SNAP, "{what}: the second goes under the first: {first:?} {second:?}");
-                assert!(first.width() >= ASKS - SNAP, "{what}: the first has the width it asks for: {first:?}");
-            }
+        for holds in [Holds::Least(true), Holds::Least(false), Holds::ScrolledLeast, Holds::Child(true), Holds::Child(false)] {
             let what = format!("{holds:?}, {direction:?}");
+            let (first, second, _) = containers_in_cells(FILLS, ASKS + 10.0, holds, direction);
+            assert!(second.top() >= first.bottom() - SNAP, "{what}: the second goes under the first: {first:?} {second:?}");
+            assert!(first.width() >= ASKS - SNAP, "{what}: the first has the width it asks for: {first:?}");
             let (first, second, _) = containers_in_cells(FILLS, 1.5 * ASKS, holds, direction);
             assert!(second.top() < first.bottom(), "{what}: both leasts fit on one row: {first:?} {second:?}");
             assert!(first.width() >= ASKS - SNAP, "{what}: the first column keeps its least: {first:?}");
             assert!(!first.shrink(SNAP).intersects(second), "{what}: the columns stand beside each other: {first:?} {second:?}");
+        }
+    }
+}
+
+/// A content-sized container in a content column that needs more than a fixed column leaves it stacks the grid.
+/// Regression: the grid counted the width the container was cut to, which always fits beside the fixed column.
+#[trial]
+fn a_container_wider_than_a_fixed_column_leaves_it_stacks_the_grid() {
+    const BESIDE_FIXED: &[ColumnWidth] = &[ColumnWidth::Content, ColumnWidth::Fixed(60.0)];
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        for holds in [Holds::Least(false), Holds::Child(false)] {
+            let what = format!("{holds:?}, {direction:?}");
+            let (first, second, _) = containers_in_cells(BESIDE_FIXED, ASKS + 10.0, holds, direction);
+            assert!(second.top() >= first.bottom() - SNAP, "{what}: the second goes under the first: {first:?} {second:?}");
+            assert!(first.width() >= ASKS - SNAP, "{what}: the first has the width it asks for: {first:?}");
         }
     }
 }

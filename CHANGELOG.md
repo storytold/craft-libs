@@ -8,8 +8,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - A container asking for more than its column's room now makes the `Grid` measure the least width of each column. By
   default, the cells stack when those widths do not fit. Before, the grid counted the width the container was cut to, so
-  two fill columns stayed beside each other and squeezed their containers. A container that scrolls horizontally, sits
-  in a fixed column, or fills both axes of a grid given its height does not start this by itself.
+  two fill columns stayed beside each other and squeezed their containers. What a container scrolls horizontally does
+  not count, nor does a container in a fixed column or one that fills both axes of a grid given its height.
 - `craft_behavior::grid::GridCursor::asks` reports the full width a cell's content asked for. A memoized view keeps
   that request with its measured extent and reports it when it takes the cell.
 
