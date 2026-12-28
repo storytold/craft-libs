@@ -9487,13 +9487,18 @@ impl RaisedOver {
 
     /// A pass of the main window that sends the focused one `command`.
     fn main_pass(&self, command: Option<ViewportCommand>) {
+        self.main_pass_of(command.as_slice());
+    }
+
+    /// A pass of the main window that sends the focused one `commands`, in order.
+    fn main_pass_of(&self, commands: &[ViewportCommand]) {
         // The fake window system gives every child the place of a command to one. The raised window keeps its own.
         self.windows.child_info(square(0.0, 300.0));
         self.windows.frame(vec![], vec![], |ui| {
             ui.ctx().show_viewport_deferred(self.focused, self.builder.clone(), |_, _| {});
             ui.ctx().show_viewport_immediate(self.raised, ViewportBuilder::default(), |_, _| {});
-            if let Some(command) = command.clone() {
-                ui.ctx().send_viewport_cmd_to(self.focused, command);
+            for command in commands {
+                ui.ctx().send_viewport_cmd_to(self.focused, command.clone());
             }
         });
     }
@@ -10142,6 +10147,43 @@ fn a_window_moved_and_then_sized_from_its_foot_stays_behind_a_raised_one() {
     assert_eq!(over.front(), Some(over.raised), "sized from its foot");
     over.own_pass(1.2, 0.0, 250.0);
     assert_eq!(over.front(), Some(over.raised), "then moved back by the app");
+}
+
+/// AppKit moves the top edge of a window only for a size that comes after the move, by how much it changes the height the
+/// window had then. A focused window that lies elsewhere was moved by the user, so it comes in front of the raised one.
+#[trial]
+fn a_window_sized_from_its_foot_is_the_users_where_the_order_of_the_commands_does_not_put_it() {
+    let moved = || ViewportCommand::OuterPosition(Pos2::new(10.0, 10.0));
+    let sized = |size: f32| ViewportCommand::InnerSize(Vec2::splat(size));
+    let at_most = |size: f32| ViewportCommand::MaxInnerSize(Vec2::splat(size));
+    // The commands of each output, with the size of the window at the end and the tops where the app and the user put it.
+    let cases = [
+        (vec![vec![moved()], vec![sized(250.0)]], 250.0, 60.0, 80.0),
+        (vec![vec![moved(), sized(250.0)]], 250.0, 60.0, 80.0),
+        (vec![vec![sized(250.0)], vec![moved()]], 250.0, 10.0, 60.0),
+        (vec![vec![sized(250.0), moved()]], 250.0, 10.0, 60.0),
+        (vec![vec![sized(250.0)], vec![moved()], vec![sized(240.0)]], 240.0, 20.0, 70.0),
+        // A limit after the move counts where it resizes the window.
+        (vec![vec![moved(), at_most(250.0)]], 250.0, 60.0, 80.0),
+        (vec![vec![sized(250.0), moved(), at_most(400.0)]], 250.0, 10.0, 60.0),
+        // The corner sent again does not take back that the window can have been sized from it.
+        (vec![vec![moved()], vec![sized(250.0)], vec![moved()]], 250.0, 60.0, 80.0),
+    ];
+    for (outputs, size, by_app, by_user) in cases {
+        for (top, by_app) in [(by_app, true), (by_user, false)] {
+            let over = RaisedOver::on(Os::Mac, ViewportBuilder::default());
+            over.main_pass(None);
+            over.own_pass(1.0, 0.0, 300.0);
+            over.raise();
+            for commands in &outputs {
+                over.main_pass_of(commands);
+            }
+            let rect = Some(Rect::from_min_size(Pos2::new(10.0, top), Vec2::splat(size)));
+            over.own_pass_of(1.1, ViewportInfo { inner_rect: rect, outer_rect: rect, ..square(0.0, size) });
+            let front = if by_app { over.raised } else { over.focused };
+            assert_eq!(over.front(), Some(front), "{outputs:?}, then the top at {top}");
+        }
+    }
 }
 
 /// What a window's builder and a command of the same output give it is one place, the command's: a focused window that the
