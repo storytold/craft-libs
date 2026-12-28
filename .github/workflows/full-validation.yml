@@ -40,8 +40,8 @@ jobs:
       windows-env: CRAFT_PRINT_REQUIRE_QUEUE=1
       # A stalled git download of the setup is dropped and tried again (scripts/test-git-downloads.py).
       env: |
-        GIT_HTTP_LOW_SPEED_LIMIT=1000
-        GIT_HTTP_LOW_SPEED_TIME=30
+        GIT_HTTP_LOW_SPEED_LIMIT=10000
+        GIT_HTTP_LOW_SPEED_TIME=60
         CRAFT_PRINT_REQUIRE_QUEUE=0
         CRAFT_HOSTILE_DIVISOR=1
         PROPTEST_RNG_SEED=1592629887

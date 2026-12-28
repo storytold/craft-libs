@@ -9,7 +9,8 @@ Every workflow with a job that runs cargo in its own steps sets `SETTINGS` in th
 - That transport has no time limit of its own. With HTTP_TIMEOUT set, cargo uses curl for it, which drops a download that
   stays under 10 bytes a second for that many seconds. CARGO_NET_RETRY is how often cargo tries again.
 - GIT_HTTP_LOW_SPEED_LIMIT and GIT_HTTP_LOW_SPEED_TIME do the same for each `git` command that a step runs itself: it
-  fails when a download stays under the limit, in bytes a second, for that many seconds.
+  fails when a download stays under the limit, in bytes a second, for that many seconds. actions/checkout passes them to
+  its `git` too and tries a failed fetch again. With a limit of 1000 a fetch of it ran for 20 minutes, to the job's limit.
 
 https://doc.rust-lang.org/cargo/reference/config.html#netgit-fetch-with-cli
 https://git-scm.com/docs/git-config#Documentation/git-config.txt-httplowSpeedLimit
@@ -32,9 +33,11 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-SETTINGS = {"CARGO_NET_GIT_FETCH_WITH_CLI": "false", "CARGO_NET_RETRY": "5", "GIT_HTTP_LOW_SPEED_LIMIT": "1000",
-            "GIT_HTTP_LOW_SPEED_TIME": "30", "HTTP_TIMEOUT": "30"}
+SETTINGS = {"CARGO_NET_GIT_FETCH_WITH_CLI": "false", "CARGO_NET_RETRY": "5", "GIT_HTTP_LOW_SPEED_LIMIT": "10000",
+            "GIT_HTTP_LOW_SPEED_TIME": "60", "HTTP_TIMEOUT": "30"}
 OF_GIT = {name: value for name, value in SETTINGS.items() if name.startswith("GIT_HTTP_")}
+# The settings of git that a workflow passes to the gate, where they are not OF_GIT: the nightly run still has the earlier ones.
+OTHER_OF_GIT = {"nightly.yml": {"GIT_HTTP_LOW_SPEED_LIMIT": "1000", "GIT_HTTP_LOW_SPEED_TIME": "30"}}
 # A line that sets or unsets a variable. One that reads it, or passes it on by its name, changes nothing.
 CHANGES = re.compile(rf"\b(?P<set>{'|'.join(SETTINGS)})\b[\"']?\s*[:=]|(?:\bunset\b|\s-u\b).*?\b(?P<unset>{'|'.join(SETTINGS)})\b")
 SETS = re.compile(r"  (?P<name>\w+):\s+(?P<quote>[\"']?)(?P<value>[^\"'#]*?)(?P=quote)\s*(?:#.*)?$")
@@ -75,16 +78,16 @@ def under(lines, key):
     return [] if start is None else SEEDS.indented(lines, start)
 
 
-def missing_in_setup(job, scripts):
-    """The settings of git that a job which calls the gate does not pass, where its `setup-command` runs cargo."""
+def missing_in_setup(job, scripts, of_git):
+    """The settings in `of_git` that a job which calls the gate does not pass, where its `setup-command` runs cargo."""
     if not job_runs_cargo(under(job, "      setup-command:"), scripts):
         return {}
     passed = {match[1]: match[2] for line in under(job, "      env:") if (match := re.search(r"(?:^|\s)(\w+)=(.*?)\s*$", line))}
-    return {name: value for name, value in OF_GIT.items() if passed.get(name) != value}
+    return {name: value for name, value in of_git.items() if passed.get(name) != value}
 
 
-def findings(text, scripts):
-    """(line number, problem) of each missing, other or misplaced setting in one workflow."""
+def findings(text, scripts, of_git=OF_GIT):
+    """(line number, problem) of each missing, other or misplaced setting in one workflow. `of_git` is what it passes to the gate."""
     lines = text.splitlines()
     anchors = {match["name"]: SEEDS.indented(lines, index) for index, line in enumerate(lines) if (match := SEEDS.ANCHOR.match(line))}
     values = {match["name"]: match["value"] for line in under(lines, "env:") if (match := SETS.match(line))}
@@ -92,7 +95,7 @@ def findings(text, scripts):
     for number, job in SEEDS.jobs_of(lines):
         if SEEDS.SHARED.search("\n".join(job)):
             found += [(number, f"the setup command runs cargo without {name}={value} in the gate's `env` input")
-                      for name, value in missing_in_setup(SEEDS.with_aliases(job, anchors), scripts).items()]
+                      for name, value in missing_in_setup(SEEDS.with_aliases(job, anchors), scripts, of_git).items()]
         else:
             own.append((number, job))
     first = next((number for number, job in own if job_runs_cargo(job, scripts)), None)
@@ -169,7 +172,7 @@ class GitDownloads(unittest.TestCase):
         paths = sorted((ROOT / ".github/workflows").glob("*.y*ml"))
         self.assertTrue(paths)
         problems = [f"{path.relative_to(ROOT).as_posix()}:{number}: {problem}" for path in paths
-                    for number, problem in findings(path.read_text(encoding="utf-8"), scripts)]
+                    for number, problem in findings(path.read_text(encoding="utf-8"), scripts, OTHER_OF_GIT.get(path.name, OF_GIT))]
         self.assertEqual(problems, [], "\n" + "\n".join(problems))
 
     def test_a_job_that_runs_cargo_needs_every_setting(self):
@@ -202,7 +205,11 @@ class GitDownloads(unittest.TestCase):
         env = "      env: &env |\n        A=1\n" + "".join(f"        {name}={value}\n" for name, value in OF_GIT.items())
         setup = "      setup-command: &setup bash scripts/build.sh\n"
         self.assertEqual(self.lines(f"jobs:\n  gate:\n{gate}{setup}"), [2, 2])
-        self.assertEqual(self.lines(f"jobs:\n  gate:\n{gate}{env.replace('=30', '=0')}{setup}"), [2])
+        self.assertEqual(self.lines(f"jobs:\n  gate:\n{gate}{env.replace('=60', '=0')}{setup}"), [2])
+        # A workflow with values of its own passes those, and no others.
+        text, other = f"jobs:\n  gate:\n{gate}{env}{setup}", OF_GIT | {"GIT_HTTP_LOW_SPEED_TIME": "7"}
+        self.assertEqual([number for number, _ in findings(text, self.SCRIPTS, other)], [2])
+        self.assertEqual(findings(text.replace("=60", "=7"), self.SCRIPTS, other), [])
         self.assertEqual(self.lines(f"jobs:\n  gate:\n{gate}      setup-command: |\n        python scripts/other.py\n"), [])
         # A second job that takes both from the first one, and one that takes the command alone.
         first = f"jobs:\n  gate:\n{gate}{env}{setup}"

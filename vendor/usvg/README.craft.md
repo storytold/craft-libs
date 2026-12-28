@@ -25,7 +25,9 @@ of the package is left out.
 | `src/parser/options.rs`, `src/parser/mod.rs`, `src/parser/converter.rs`, `src/parser/svgtree/mod.rs`, `src/parser/svgtree/parse.rs`, `src/tree/mod.rs`, `Cargo.toml`, `Cargo.lock` | The new field `Options::max_style_parts` sets the most rules and declarations the style sheets of a drawing keep together, each declaration counted once for every selector of its rule. Its default is the 4,000,000 that `vendor/simplecss` keeps. An SVG image in the drawing gets the same number. The new method `Tree::styles_truncated` tells whether rules are missing. simplecss is taken from `../simplecss`, because the crates.io package has no such limit. Code comments label the change `Craft patch (limit of a drawing)`. |
 
 `Options::max_elements`, `Options::max_style_parts` and `Tree::styles_truncated` are not in the
-crates.io package, so a crate that uses one of them builds only with the entry below. Code that makes `Options` with a struct expression has to end it with
+crates.io package, so a crate that uses one of them builds only with the entry below. The method
+`Options::style_parts_limit` returns `max_style_parts` for a crate that has to build without the entry
+too: a trait of its own with a method of the same name answers there. craft-svg reads it this way. Code that makes `Options` with a struct expression has to end it with
 `..Options::default()`.
 
 Every change here updates this table and `SOURCE.json` in the same commit.

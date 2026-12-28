@@ -201,7 +201,8 @@ impl Bvh {
     /// The tree over finite triangles `tris`, whose original indices are `ids`.
     fn build(tris: Vec<[Vec3; 3]>, ids: Vec<u32>) -> Result<Bvh, TryReserveError> {
         if tris.is_empty() {
-            return Ok(Bvh { nodes: Vec::new(), tris, order: ids });
+            // Both lists can have room for every triangle that was left out.
+            return Ok(Bvh { nodes: Vec::new(), tris: Vec::new(), order: Vec::new() });
         }
 
         let mut order: Vec<u32> = Vec::new();
@@ -2168,6 +2169,17 @@ mod tests {
         let mut found = 0;
         bvh.query_box(Vec3::splat(-1.0), Vec3::ONE, |_| found += 1);
         assert_eq!(found, 0);
+    }
+
+    #[test]
+    fn a_tree_that_keeps_no_triangle_keeps_no_memory() {
+        let mut m = primitives::plane(2.0, 4);
+        m.positions.fill(Vec3::NAN);
+        let loose = vec![(7, [Vec3::NAN; 3]); 100];
+        for bvh in [Bvh::new(&m), Bvh::try_from_triangles(loose).unwrap()] {
+            assert!(bvh.is_empty());
+            assert_eq!((bvh.nodes.capacity(), bvh.tris.capacity(), bvh.order.capacity()), (0, 0, 0));
+        }
     }
 
     #[test]
