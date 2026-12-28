@@ -107,9 +107,10 @@ pub struct RecoveryEntry {
 /// before the next autosave loses nothing. Keys are sanitized ([`sanitize_key`]).
 ///
 /// Every method takes `&self`, so the app keeps one store in an `Arc` and shares it with its
-/// autosave jobs. The folder is created for its owner only.[`open`](Self::open) takes an exclusive
-/// `instance-<session>-<pid>-<n>.lock`, so [`leftovers`](Self::leftovers) offers only copies whose run is
-/// gone, never those of another instance still running (PdfCraft).
+/// autosave jobs. New folders and copies are private, and an existing folder keeps its permissions.
+/// On a Windows volume that keeps no access lists, new folders and copies are ordinary.
+/// [`open`](Self::open) takes an exclusive `instance-<session>-<pid>-<n>.lock`, so
+/// [`leftovers`](Self::leftovers) offers only copies whose run has ended.
 #[cfg(not(target_arch = "wasm32"))]
 pub struct RecoveryStore {
     dir: PathBuf,

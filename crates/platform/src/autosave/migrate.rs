@@ -325,8 +325,15 @@ mod tests {
     #[test]
     fn a_copied_recovery_folder_is_private() {
         let scratch = craft_testkit::temp::TempDir::new("recovery-copy").unwrap();
+        #[cfg(windows)]
+        {
+            let icacls = std::process::Command::new("icacls").arg(scratch.path()).args(["/grant", "*S-1-5-32-545:(OI)(CI)R"]).output().unwrap();
+            assert!(icacls.status.success(), "{}", String::from_utf8_lossy(&icacls.stderr));
+        }
         let (old, new) = (scratch.path().join("old"), scratch.path().join("new"));
         std::fs::create_dir(&old).unwrap();
+        #[cfg(windows)]
+        assert!(crate::owner_only::sddl_of(&old).unwrap().contains(";S-1-5-32-545)"));
         std::fs::write(old.join("a.pcraft"), b"work").unwrap();
         #[cfg(unix)]
         {

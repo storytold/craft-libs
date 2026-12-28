@@ -70,6 +70,7 @@
 //!   full volume is still an error. On Windows the copy of the old content is for the user and
 //!   SYSTEM only, and so is a stage in the system's temporary folder. A newly created copy of the
 //!   new content uses the save's permissions. A hard link keeps the stage's permissions.
+//!   On Windows, a private save to an existing file fails when it would fall back to copying.
 //!   [`read_only_location`] tells a location that cannot be written from such a recovery error.
 //! - **Linux document portal**: a single-file grant can acknowledge a different name while keeping
 //!   the data in a hidden staging file. After writing, check the host name reported by the portal.

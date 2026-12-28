@@ -12,8 +12,9 @@
 //! `craft_win32::security`, and start no other program. `runs_at_high_integrity` reads the
 //! integrity level from the process's access token the same way.
 //!
-//! FAT32 and exFAT volumes keep no access lists. The functions whose name ends in `_where_kept` create an ordinary file
-//! or folder there, and the others fail. Use the others for a credential.
+//! FAT32 and exFAT keep no access lists. Only the `_where_kept` functions that create a file or folder give you an
+//! ordinary one there. When creating a file or folder, they ask the volume whether it keeps access lists only if the
+//! new file or folder did not get its list. Use the strict creation functions for credentials.
 #![warn(missing_docs)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
@@ -267,6 +268,9 @@ fn create_dir_checked(
 ) -> std::io::Result<()> {
     security::create_dir(dir, descriptor)?;
     let checked = open_folder(dir).and_then(|folder| {
+        if !folder.metadata()?.is_dir() {
+            return Err(std::io::Error::new(std::io::ErrorKind::NotADirectory, "the new folder's name no longer holds a folder"));
+        }
         let checked = sddl_of_file(&folder).and_then(|sddl| match foreign_folder_access(&sddl, me) {
             None => Ok(()),
             Some(problem) => Err(std::io::Error::other(format!("the folder could not be restricted to its owner: {problem}"))),
@@ -398,8 +402,8 @@ pub fn open_new_private_file(path: &std::path::Path) -> std::io::Result<std::fs:
 
 /// [`open_new_private_file`] for a file that has to work on every volume: on one that keeps no access lists (FAT32,
 /// exFAT) the file is an ordinary one. Any other file that did not get its list is removed again, and the call fails.
-/// The file has the Windows file attributes `attributes`, such as hidden (`0x2`), from the start. Zero gives it none.
-/// Bits outside the attributes accepted by `CreateFileW` return [`std::io::ErrorKind::InvalidInput`].
+/// The file starts with the requested hidden (`0x2`) or system (`0x4`) attributes, or both. Zero requests neither.
+/// Any other bit returns [`std::io::ErrorKind::InvalidInput`].
 /// A file for a credential is created with [`open_new_private_file`].
 #[cfg(windows)]
 pub fn open_new_private_file_where_kept(path: &std::path::Path, attributes: u32) -> std::io::Result<std::fs::File> {
@@ -645,7 +649,7 @@ mod tests {
     fn file_attributes_reject_other_bits_before_creating_a_file() {
         let dir = TempDir::new("craft-owner-only-invalid-attributes").unwrap();
         let path = dir.path().join("settings.tmp");
-        for attributes in [0x10, 0x2 | 0x4000_0000] {
+        for attributes in [0x1, 0x10, 0x80, 0x2 | 0x4000_0000] {
             let err = open_new_private_file_where_kept(&path, attributes).unwrap_err();
             assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
             assert_eq!(std::fs::symlink_metadata(&path).unwrap_err().kind(), std::io::ErrorKind::NotFound);
@@ -764,6 +768,11 @@ mod tests {
     fn only_the_functions_for_every_volume_work_on_fat32() {
         use std::io::Write as _;
 
+        if !runs_at_high_integrity() {
+            eprintln!("skipping FAT32 test: diskpart requires high integrity");
+            return;
+        }
+
         let dir = TempDir::new("craft-owner-only-fat32").unwrap();
         let disk = dir.path().join("test.vhd");
         let mount = dir.path().join("mount");
@@ -774,10 +783,7 @@ mod tests {
             vhd.disk.display(),
             mount.display()
         );
-        if let Err(e) = vhd.run_script(&script) {
-            eprintln!("skipping FAT32 test: diskpart failed: {e}");
-            return;
-        }
+        vhd.run_script(&script).unwrap_or_else(|e| panic!("diskpart failed: {e}"));
 
         let work = mount.join("work");
         std::fs::create_dir(&work).unwrap();

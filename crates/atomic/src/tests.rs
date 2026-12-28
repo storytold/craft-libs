@@ -770,6 +770,7 @@ fn private_files_are_for_the_user_only_and_shared_documents_stay_shared() {
     let message = e.to_string();
     assert!(message.contains(&*new.to_string_lossy()) && message.contains(&*old.to_string_lossy()), "{e}");
     assert_eq!(std::fs::read(new).unwrap(), b"new");
+    assert!(users(new));
     assert_eq!(std::fs::read(&old).unwrap(), b"second");
     assert_eq!(others(&old), None);
     assert!(users(&document));

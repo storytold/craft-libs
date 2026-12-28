@@ -45,6 +45,8 @@ pub mod open;
 #[cfg(test)]
 mod open_tests;
 #[cfg(not(target_arch = "wasm32"))]
+/// Files and folders for the user only on Windows, from `craft-owner-only`.
+/// The functions that create or read files are available only on Windows.
 pub use craft_owner_only as owner_only;
 pub mod pacer;
 #[cfg(test)]
