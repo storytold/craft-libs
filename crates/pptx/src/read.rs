@@ -1187,9 +1187,16 @@ fn read_layout(imp: &mut Imp, part: &Part, doc: &Doc) -> Layout {
 /// settings, one element after another. Extensions keep first call on the part's namespace-copy budget.
 fn kept_xml(part: &Part, root: &El) -> Option<String> {
     let exts = root.child(Local("extLst")).filter(|e| !has_rel_refs(e)).into_iter().flat_map(El::elements);
-    let own = ["transition", "hf"].into_iter().filter_map(|name| root.child(Local(name))).filter(|e| !has_rel_refs(e));
-    let kept: String = exts.map(|e| part.keep(e)).chain(own.map(|e| part.keep_inner(e))).collect();
+    // The added declarations can take a setting past the parser's attribute limit; the extensions are not lost with it.
+    let own = kept_settings(root).map(|e| part.keep_inner(e)).filter(|xml| crate::package::parse(xml.as_bytes()).is_ok());
+    let kept: String = exts.map(|e| part.keep(e)).chain(own).collect();
     (!kept.is_empty()).then_some(kept)
+}
+
+/// The transition and the header and footer settings under `root` that can be kept as text: those that use no
+/// relationship. The writer takes them from `raw_ext` with this too, since an app can set that itself.
+pub(crate) fn kept_settings(root: &El) -> impl Iterator<Item = &El> {
+    ["transition", "hf"].into_iter().filter_map(|name| root.child(Local(name))).filter(|e| !has_rel_refs(e))
 }
 
 /// A layout's or slide's `clrMapOvr/overrideClrMapping` (None for `masterClrMapping` or none).

@@ -555,6 +555,100 @@ fn kept_layout_transitions_preserve_compatibility_and_survive_reopen() {
     assert!(!xml.contains("x:hf"), "unbound hf must be omitted: {xml}");
 }
 
+/// The deck with `snippet` where its first layout's transition goes and `exts` as that layout's extension list.
+fn with_layout_settings(snippet: &str, exts: &str) -> Vec<u8> {
+    common::rewrite(
+        &craft_pptx::export(&deck(), &Plain).unwrap(),
+        |n, data| {
+            if n != LAYOUT1 {
+                return Some(data.to_vec());
+            }
+            let xml = String::from_utf8(data.to_vec()).unwrap();
+            let xml = xml.replace("</p:clrMapOvr>", &format!("</p:clrMapOvr>{snippet}"));
+            Some(xml.replace("</p:sldLayout>", &format!("{exts}</p:sldLayout>")).into_bytes())
+        },
+        &[],
+    )
+}
+
+const LAYOUT1: &str = "ppt/slideLayouts/slideLayout1.xml";
+
+/// Unknown names that a reader may skip, in an extension or listed in `mc:Ignorable`, don't cost a kept transition its
+/// supported effect and duration on the second save.
+#[test]
+fn optional_unknown_content_does_not_cost_a_kept_transition_its_effect() {
+    let p14 = "http://schemas.microsoft.com/office/powerpoint/2010/main";
+    let mc = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+    let ext = r#"<p:extLst><p:ext uri="{1}"><f:opaque xmlns:f="urn:example:future" f:v="1"/></p:ext></p:extLst>"#;
+    let save = |bytes: &[u8]| craft_pptx::export(&craft_pptx::import(bytes, &Plain).unwrap(), &Plain).unwrap();
+    for (snippet, optional) in [
+        (format!(r#"<p:transition xmlns:p14="{p14}" p14:dur="1200"><p14:ripple/>{ext}</p:transition>"#), "opaque"),
+        (
+            format!(
+                r#"<p:transition xmlns:p14="{p14}" xmlns:mc="{mc}" xmlns:f="urn:example:future" mc:Ignorable="f" p14:dur="1200" f:note="1"><p14:ripple/></p:transition>"#
+            ),
+            "f:note",
+        ),
+    ] {
+        let once = save(&with_layout_settings(&snippet, ""));
+        let xml = part(&once, LAYOUT1);
+        let root = craft_xml::Options::default().strict().parse(xml.as_bytes()).unwrap();
+        assert_eq!(root.find(craft_xml::Local("Choice")).and_then(|c| c.attr("Requires")), Some("p14"), "{xml}");
+        let twice = part(&save(&once), LAYOUT1);
+        assert!(twice.contains(r#"p14:dur="1200""#) && twice.contains(optional), "{twice}");
+        assert_eq!(namespaces_of(&twice, "ripple"), [p14], "{twice}");
+        assert_eq!(twice, xml, "a second save changes nothing");
+    }
+
+    // What the plain transition of the fallback copies must not rely on the `mc:Ignorable` that stays in the choice.
+    let ignored_in_effect = format!(
+        r#"<p:transition xmlns:p14="{p14}" xmlns:mc="{mc}" xmlns:f="urn:example:future" mc:Ignorable="f" p14:dur="1200"><p:push f:note="1"/></p:transition>"#
+    );
+    let xml = part(&save(&with_layout_settings(&ignored_in_effect, "")), LAYOUT1);
+    let root = craft_xml::Options::default().strict().parse(xml.as_bytes()).unwrap();
+    let fallback = root.find(craft_xml::Local("Fallback")).unwrap();
+    assert!(fallback.find(craft_xml::Local("push")).is_none() && fallback.find(craft_xml::Local("fade")).is_some(), "{xml}");
+
+    // An extension alone needs no choice: any reader takes the plain transition.
+    let xml = part(&save(&with_layout_settings(&format!("<p:transition><p:push/>{ext}</p:transition>"), "")), LAYOUT1);
+    assert!(!xml.contains("AlternateContent") && xml.contains("opaque"), "{xml}");
+}
+
+/// A setting that can't be written back is left out alone: its relationship would name nothing in the new part, an
+/// `mc:Ignorable` prefix would be undeclared, or it is past the parser's attribute limit. Its siblings are kept.
+#[test]
+fn a_setting_that_cannot_be_kept_does_not_cost_its_siblings() {
+    let p14 = "http://schemas.microsoft.com/office/powerpoint/2010/main";
+    let mc = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+    let ext = r#"<p:ext uri="{11111111-2222-3333-4444-555555555555}"/>"#;
+    let (hf, push) = (r#"<p:hf hdr="0"/>"#, "<p:transition><p:push/></p:transition>");
+    let sound = r#"<p:sndAc><p:stSnd><p:snd r:embed="rId77" name="a.wav"/></p:stSnd></p:sndAc>"#;
+    for (raw, kept, dropped) in [
+        (format!("<p:transition><p:push/>{sound}</p:transition>{hf}{ext}"), "<p:hf", "p:transition"),
+        (format!(r#"<p:transition xmlns:p14="{p14}" p14:dur="1200"><p14:ripple/>{sound}</p:transition>{hf}{ext}"#), "<p:hf", "p:transition"),
+        (format!(r#"{push}<p:hf hdr="0"><p:extLst><p:ext uri="{{2}}" r:id="rId77"/></p:extLst></p:hf>{ext}"#), "<p:push", "<p:hf"),
+        (format!(r#"<p:transition xmlns:mc="{mc}" mc:Ignorable="p159"><p:push/></p:transition>{hf}{ext}"#), "<p:hf", "p:transition"),
+    ] {
+        let mut p = deck();
+        let master = Arc::make_mut(&mut p.masters[0]);
+        master.raw_ext = Some(raw.clone());
+        master.layouts[0].raw_ext = Some(raw);
+        let saved = craft_pptx::export(&p, &Plain).unwrap();
+        for name in [LAYOUT1, "ppt/slideMasters/slideMaster1.xml"] {
+            let xml = part(&saved, name);
+            craft_xml::Options::default().strict().parse(xml.as_bytes()).unwrap();
+            assert!(!xml.contains(dropped) && !xml.contains("rId77"), "{name}: {xml}");
+            assert!(xml.contains(kept) && xml.contains("{11111111-"), "{name}: {xml}");
+        }
+    }
+
+    // As many attributes as the parser takes, so the declaration of `p:` that keeping it adds is one too many.
+    let attrs: String = (0..craft_xml::Limits::DEFAULT.max_attrs).map(|i| format!(r#" a{i}="""#)).collect();
+    let full = with_layout_settings(&format!("<p:transition{attrs}/>{hf}"), &format!("<p:extLst>{ext}</p:extLst>"));
+    let xml = part(&craft_pptx::export(&craft_pptx::import(&full, &Plain).unwrap(), &Plain).unwrap(), LAYOUT1);
+    assert!(!xml.contains("p:transition") && xml.contains("<p:hf") && xml.contains("{11111111-"), "{xml}");
+}
+
 #[test]
 fn templates_and_shows_differ_in_the_main_content_type() {
     let p = deck();

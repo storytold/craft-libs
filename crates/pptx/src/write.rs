@@ -411,13 +411,12 @@ fn ext_list(w: &mut Writer, raw: Option<&str>) {
 /// schema puts before the text styles and the extension list.
 fn transition_and_hf(w: &mut Writer, raw: Option<&str>) {
     let Some(d) = raw.and_then(|raw| crate::package::parse(format!("<x>{raw}</x>").as_bytes()).ok()) else { return };
-    if let Some(t) = d.root.child(Local("transition")) {
-        timing::kept_transition(w, t);
-    }
-    if let Some(hf) = d.root.child(Local("hf"))
-        && !timing::has_unbound_prefix(hf)
-    {
-        w.raw(&hf.to_xml());
+    for e in crate::read::kept_settings(&d.root) {
+        if e.is(Local("transition")) {
+            timing::kept_transition(w, e);
+        } else if !timing::has_unbound_prefix(e) {
+            w.raw(&e.to_xml());
+        }
     }
 }
 

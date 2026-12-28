@@ -1,5 +1,6 @@
 //! Transitions and the animation timing tree.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::anim::{AnimClass, AnimStart, Animation, BuildRole, TextBuild, Transition, build_filled, paragraph_build_roles};
@@ -140,6 +141,8 @@ fn is_base_ns(uri: &str) -> bool {
 struct NsScope<'a> {
     default: Option<&'a str>,
     prefixes: HashMap<&'a str, &'a str>,
+    /// Namespaces `mc:Ignorable` lets a reader skip.
+    ignorable: HashSet<&'a str>,
 }
 
 impl<'a> NsScope<'a> {
@@ -149,11 +152,14 @@ impl<'a> NsScope<'a> {
         prefixes.insert("a", super::NS_A);
         prefixes.insert("p", super::NS_P);
         prefixes.insert("r", super::NS_R);
-        Self { default: None, prefixes }
+        Self { default: None, prefixes, ignorable: HashSet::new() }
     }
 
-    /// Scope after applying `el`'s own `xmlns` and `xmlns:*` declarations.
-    fn with_decls(&self, el: &'a El) -> Self {
+    /// Scope after applying `el`'s own `xmlns` and `xmlns:*` declarations and its `mc:Ignorable`.
+    fn with_decls(&self, el: &'a El) -> Cow<'_, Self> {
+        if !el.attrs.iter().any(|(name, _)| name.starts_with("xmlns") || name.ends_with(":Ignorable")) {
+            return Cow::Borrowed(self);
+        }
         let mut next = self.clone();
         for (name, value) in &el.attrs {
             if name == "xmlns" {
@@ -168,22 +174,39 @@ impl<'a> NsScope<'a> {
                 }
             }
         }
-        next
+        for (name, value) in &el.attrs {
+            if next.is_mc_attr(name, &["Ignorable"]) {
+                let uris: Vec<&str> = value.split_whitespace().filter_map(|p| next.prefixes.get(p).copied()).collect();
+                next.ignorable.extend(uris);
+            }
+        }
+        Cow::Owned(next)
+    }
+
+    /// Is `name` one of the markup-compatibility attributes `locals`?
+    fn is_mc_attr(&self, name: &str, locals: &[&str]) -> bool {
+        name.split_once(':').is_some_and(|(p, local)| locals.contains(&local) && self.prefixes.get(p) == Some(&NS_MC))
     }
 }
 
 #[derive(Default)]
 struct NsScan<'a> {
-    /// Newer namespace URIs used by elements or attributes, with the first source prefix seen for each.
+    /// Newer namespace URIs a reader must know, used by elements or attributes, with the first source prefix seen for
+    /// each. Those only extensions use, and unsupported ones that `mc:Ignorable` lists, are optional and not here.
     newer: BTreeMap<&'a str, Option<&'a str>>,
     /// Prefixes declared anywhere in the scanned subtree.
     bound_prefixes: HashSet<&'a str>,
-    /// True if any element or attribute uses a prefix not bound in scope.
+    /// True if any element, attribute or `mc:Ignorable` list uses a prefix not bound in scope.
     unbound: bool,
 }
 
 /// Resolves element and attribute names in `el` against in-scope namespaces, including default `xmlns`.
 fn scan_ns<'a>(el: &'a El, parent: &NsScope<'a>, out: &mut NsScan<'a>, depth: usize) {
+    scan_names(el, parent, out, depth, false);
+}
+
+/// [`scan_ns`]; `optional` inside an extension list, whose names a reader need not know.
+fn scan_names<'a>(el: &'a El, parent: &NsScope<'a>, out: &mut NsScan<'a>, depth: usize, optional: bool) {
     if depth > xmlx::MAX_DEPTH {
         return;
     }
@@ -196,8 +219,14 @@ fn scan_ns<'a>(el: &'a El, parent: &NsScope<'a>, out: &mut NsScan<'a>, depth: us
             out.bound_prefixes.insert(prefix);
         }
     }
+    let own_ns = match el.name.split_once(':') {
+        Some((prefix, _)) => scope.prefixes.get(prefix).copied(),
+        None => scope.default,
+    };
+    let optional = optional || (el.is(Local("extLst")) && own_ns == Some(super::NS_P));
     let mut record = |uri: &'a str, prefix: Option<&'a str>| {
-        if is_base_ns(uri) {
+        let ignored = scope.ignorable.contains(uri) && !SUPPORTED_NS.iter().any(|(u, _)| *u == uri);
+        if optional || ignored || is_base_ns(uri) {
             return;
         }
         let slot = out.newer.entry(uri).or_insert(None);
@@ -205,18 +234,12 @@ fn scan_ns<'a>(el: &'a El, parent: &NsScope<'a>, out: &mut NsScan<'a>, depth: us
             *slot = prefix;
         }
     };
-    match el.name.split_once(':') {
-        Some((prefix, _)) => match scope.prefixes.get(prefix) {
-            Some(&uri) => record(uri, Some(prefix)),
-            None => out.unbound = true,
-        },
-        None => {
-            if let Some(uri) = scope.default {
-                record(uri, None);
-            }
-        }
+    let own_prefix = el.name.split_once(':').map(|(prefix, _)| prefix);
+    match own_ns {
+        Some(uri) => record(uri, own_prefix),
+        None => out.unbound |= own_prefix.is_some(),
     }
-    for (name, _) in &el.attrs {
+    for (name, value) in &el.attrs {
         if name == "xmlns" || name.starts_with("xmlns:") {
             continue;
         }
@@ -228,9 +251,12 @@ fn scan_ns<'a>(el: &'a El, parent: &NsScope<'a>, out: &mut NsScan<'a>, depth: us
                 None => out.unbound = true,
             }
         }
+        if scope.is_mc_attr(name, &["Ignorable", "MustUnderstand"]) {
+            out.unbound |= value.split_whitespace().any(|p| !scope.prefixes.contains_key(p));
+        }
     }
     for child in el.elements() {
-        scan_ns(child, &scope, out, depth + 1);
+        scan_names(child, &scope, out, depth + 1, optional);
     }
 }
 
@@ -314,7 +340,9 @@ pub fn kept_transition(w: &mut Writer, t: &El) {
     w.open("mc:Fallback", &[]);
     let plain = |name: &str| t.attr(name);
     w.tag("p:transition").attr_opt("spd", plain("spd")).attr_opt("advClick", plain("advClick")).attr_opt("advTm", plain("advTm")).open();
-    let t_scope = root_scope.with_decls(t);
+    let mut t_scope = root_scope.with_decls(t).into_owned();
+    // The plain transition doesn't carry the `mc:Ignorable` of `t`.
+    t_scope.ignorable.clear();
     let t_decls = xmlx::ns_decls(t);
     if let Some(effect) = t.elements().find(|e| !matches!(e.local(), "sndAc" | "extLst")) {
         let mut eff_scan = NsScan::default();
