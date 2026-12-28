@@ -11019,10 +11019,14 @@ fn a_window_that_comes_behind_one_marked_on_x11_leaves_its_owner_where_it_is() {
         under.map(|window| bed.titled.iter().find(|(_, held)| *held == window).expect("a window of the bed").0).collect::<Vec<_>>()
     };
     assert_eq!(bed.under(), ["floating", "document", "other", "main"], "before");
+    // An X server lists a window only once it is open, so the palette is marked as belonging to the main window later.
+    bed.windows.child_info(ViewportInfo { native_pixels_per_point: None, ..x11_info(300.0, false) });
     palette.set(true);
     let id = builder_titled(&frame(), "palette").0;
+    assert_eq!(under(id), ["floating", "document", "other", "main"], "as the palette opens");
+    bed.windows.child_info(x11_info(300.0, false));
     after_frames(2, frame);
-    assert_eq!(under(id), ["floating", "document", "other", "main"], "once the palette opened");
+    assert_eq!(under(id), ["floating", "document", "other", "main"], "once the palette belongs to the main window");
     let at = Pos2::new(100.0, 100.0);
     bed.windows.send(bed.window("other"), vec![moved(at), press(at), release(at)]);
     after_frames(3, frame);
