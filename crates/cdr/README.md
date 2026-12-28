@@ -149,7 +149,7 @@ near face moves `Extrusion::depth` of the way towards it for the far face. The f
 `Extrusion::extruded` to find the object in the drawing. An extrusion is left out, counted and with
 the unsupported-objects warning when its record is not laid out as read, when its entry or record is
 cut short or its matrices flatten the object, when it is before version 16 or on an object that is
-not a shape or text, or when it is in a linked group with a matrix. The other fields of the record
+not a shape or text, or when it is in a linked group with a matrix. The extrusion linked group's own matrix repeats the matrices after the entry in both files seen; the reader applies those from the object's `trfd` and does not apply the group's matrix again. The other fields of the record
 (the turn in space, lights and bevel) are not read, and the layout is assumed from two version 27
 files (R120).
 

@@ -64,9 +64,6 @@ pub(crate) fn settings(b: &[u8], p: &Profile, warn: &mut Vec<Warning>) -> Option
         if kind != 8 {
             continue;
         }
-        // Matrices before the entry already made the space the vanishing point is read in; only
-        // those after it move the point.
-        let Some(m) = after else { continue };
         e.skip(p.matrix_skip)?;
         let next = if p.fixed_matrix {
             records::fixed_matrix(&mut e, p.unit())?
@@ -74,7 +71,11 @@ pub(crate) fn settings(b: &[u8], p: &Profile, warn: &mut Vec<Warning>) -> Option
             let (a, c, tx, bb, d, ty) = (e.f64()?, e.f64()?, e.f64()?, e.f64()?, e.f64()?, e.f64()?);
             Matrix([a, bb, c, d, tx * p.unit(), ty * p.unit()])
         };
-        after = Some(next.after(&m));
+        // Matrices before the entry already made the space the vanishing point is read in; only
+        // those after it move the point. Every matrix entry is still validated.
+        if let Some(m) = after {
+            after = Some(next.after(&m));
+        }
     }
     let entry = record?;
     // The entry's header, type and six zero bytes precede the record.
@@ -126,7 +127,8 @@ pub(crate) fn local_vanishing(matrix: &Matrix, vanishing: Pt) -> Option<Pt> {
 }
 
 /// The colour of a sized colour record at `at` in `entry`: a byte 1, a u32 12, then the 12-byte
-/// colour (R120). `None` for another layout or a colour model not read.
+/// colour (R120). `None` for another layout. A colour model not read is shown black, with
+/// `Warning::UnknownColors`.
 fn sized_color(entry: &[u8], at: usize, p: &Profile, warn: &mut Vec<Warning>) -> Option<Color> {
     let mut r = Rd::at(entry, at);
     if r.u8()? != 1 || r.u32()? != 12 {

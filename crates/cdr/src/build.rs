@@ -179,7 +179,7 @@ struct BlendRead {
     settings: HashMap<*const Chunk, Option<LinkedSettings>>,
     /// The matrices of shadow casters, by object chunk.
     caster_matrices: HashMap<*const Chunk, Option<Matrix>>,
-    /// The settings of extrusions, by the `trfd` chunk of the object they extrude.
+    /// The settings of extrusions, by the object chunk they extrude, including failed reads.
     extrusions: HashMap<*const Chunk, Option<extrusions::Settings>>,
     /// Path points and blend metadata lookups in clips, counted apart from the drawing.
     path_budget: Budget,
@@ -1345,11 +1345,14 @@ impl<'a, 'b> Ctx<'a, 'b> {
             None if frame.skipped || frame.gaps || !whole || frame.blend.is_some() => return None,
             None => {}
         }
-        let c = self.blend_chunk(caster, Own::Trfd.ids(), true)??;
-        let key = std::ptr::from_ref(c);
+        let key = std::ptr::from_ref(caster);
         if let Some(settings) = self.blends.extrusions.get(&key) {
             return settings.clone();
         }
+        let Some(c) = self.blend_chunk(caster, Own::Trfd.ids(), true)? else {
+            self.blends.extrusions.insert(key, None);
+            return None;
+        };
         let ix = self.ix;
         let settings = extrusions::settings(ix.data_for(Reads::Blends, c), &self.p, self.warn);
         self.blends.extrusions.insert(key, settings.clone());

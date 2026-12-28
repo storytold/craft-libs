@@ -40,6 +40,24 @@ fn with_trfd(node: Node, trfd: Vec<u8>) -> Node {
     }
 }
 
+/// `trfd`, from a synthetic extrusion with one matrix before the entry, with that matrix entry cut
+/// to its header and eight matrix bytes.
+fn with_short_matrix_before(trfd: Vec<u8>) -> Vec<u8> {
+    let word = |at: usize| u32::from_le_bytes(trfd[at..at + 4].try_into().unwrap()) as usize;
+    let (count, offsets_at) = (word(4), word(8));
+    assert_eq!(count, 2);
+    let (first, second, end) = (word(offsets_at), word(offsets_at + 4), word(offsets_at + 8));
+    let short = first + 24;
+    let cut = second - short;
+    let mut out = trfd[..short].to_vec();
+    out.extend_from_slice(&trfd[second..]);
+    out[offsets_at + 4..offsets_at + 8].copy_from_slice(&(short as u32).to_le_bytes());
+    out[offsets_at + 8..offsets_at + 12].copy_from_slice(&((end - cut) as u32).to_le_bytes());
+    let len = out.len() as u32;
+    out[..4].copy_from_slice(&len.to_le_bytes());
+    out
+}
+
 /// A version 27 file with `link` as its link table chunk and `objects` on its page.
 fn file_with_link_chunk(link: Node, objects: Vec<Node>) -> Vec<u8> {
     let v = V(2700);
@@ -177,6 +195,16 @@ fn an_extrusion_that_is_not_read_is_left_out() {
     );
     assert!(d.extrusions.is_empty());
     assert_eq!((&d.drawing.warnings, d.drawing.left_out.linked_groups), (&vec![Warning::UnsupportedObjects], 1));
+    // A short matrix entry before the extrusion entry is rejected, not skipped.
+    let args = [(20, 1u32.to_le_bytes().to_vec()), (30, v.rect(20.0, 20.0, 0.0))];
+    let trfd = with_short_matrix_before(v.trfd_extrusion(&[PLAIN], &single.record(), &[]));
+    let object = synth::numbered(synth::object_with_trfd(v, 1, &args, Some(trfd)), 1);
+    let d = with_effects(&[[0x30, 7, 1]], vec![object, synth::extrusion(v, 7)]);
+    assert!(d.extrusions.is_empty());
+    assert_eq!(
+        (d.drawing.warnings.contains(&Warning::Damaged), d.drawing.warnings.contains(&Warning::UnsupportedObjects), d.drawing.left_out.linked_groups),
+        (true, true, 1)
+    );
 }
 
 /// Paragraph text moves the scale of its matrix into its frame after reading its `trfd`. The
@@ -256,6 +284,23 @@ fn an_extrusion_that_a_linked_groups_matrix_moves_is_left_out() {
         let d = with_effects(&[[0x30, 7, 1]], vec![around]);
         assert_eq!((d.extrusions.len(), d.drawing.left_out.linked_groups), (read, 1 - read), "{matrix:?}");
     }
+}
+
+/// The extrusion linked group's own matrix repeats the matrices after the entry in the files seen;
+/// the reader applies those from the object's `trfd` and does not apply the group's matrix again.
+#[test]
+fn an_extrusion_groups_own_matrix_is_not_applied_again() {
+    let v = V(2700);
+    let settings = ExtrudeSettings::single([60.0, -30.0], synth::color(2, [0, 0, 0, 100]));
+    let before = [[1.0, 0.0, 0.0, 1.0, 40.0, 10.0]];
+    let after = [[1.0, 0.0, 0.0, 1.0, 20.0, 5.0]];
+    let object = extruded_square(v, 1, &before, &settings.record(), &after);
+    let group = synth::numbered(synth::linked_group(v, 8, Some(after[0]), None, vec![]), 7);
+    let d = with_effects(&[[0x30, 7, 1]], vec![object, group]);
+    let x = only(&d);
+    near(x.vanishing, [20.0, -40.0]);
+    assert_eq!(x.depth, 0.2);
+    assert_eq!((d.drawing.warnings, d.drawing.left_out), (vec![], LeftOut::default()));
 }
 
 /// A grid layer of a master page is not kept, and its extrusions are counted.
