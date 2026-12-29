@@ -698,7 +698,12 @@ fn shown_text(o: &InlineObject) -> &str {
 }
 
 pub fn flow_paras(doc: &Document, p: &Paragraph) -> Vec<Para> {
-    flow_paras_in(doc, p, FlowOpts::default(), &mut DrawingLinks::default())
+    flow_paras_with(doc, p, FlowOpts::default())
+}
+
+/// [`flow_paras`] keeping what `opts` asks for.
+pub fn flow_paras_with(doc: &Document, p: &Paragraph, opts: FlowOpts) -> Vec<Para> {
+    flow_paras_in(doc, p, opts, &mut DrawingLinks::default())
 }
 
 /// [`flow_paras`]; `tracked` keeps tracked changes: deleted text stays, and text carries its

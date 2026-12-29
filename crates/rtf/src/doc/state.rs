@@ -314,6 +314,10 @@ pub(super) struct CellDef {
     pub(super) valign: Option<VAlign>,
 }
 
+/// Largest `\picscalex` and `\picscaley`, percent: enough for what shows of a picture cropped to a
+/// small part of it, on a page as large as RTF allows.
+pub(super) const MAX_SCALE: i32 = 10_000;
+
 /// Page size and margins in twips (`\paperw`, `\margl`… and their `…sxn` section forms).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct PageGeom {

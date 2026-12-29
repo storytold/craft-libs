@@ -64,10 +64,46 @@ fn a_cropped_picture_stays_cropped() {
     }
     // A small part of a picture: the whole of it is larger than a page can be.
     let mut d = d;
-    let Block::Para(p) = Arc::make_mut(&mut d.body[0]) else { panic!() };
-    let InlineObject::Image { w, crop, .. } = p.objects.first_mut().unwrap() else { panic!() };
-    (*w, *crop) = (400.0, [0.5, 0.0, 0.4, 0.0]);
-    same(picture(&import(export(&d).as_bytes()).unwrap()), picture(&d));
+    // Also a tiny part of it, and one of a picture of few pixels.
+    for (width, cut) in [(400.0, [0.5, 0.0, 0.4, 0.0]), (400.0, [0.5, 0.0, 0.48, 0.0]), (1.04, [0.9898, 0.0, 0.0, 0.0])] {
+        let Block::Para(p) = Arc::make_mut(&mut d.body[0]) else { panic!() };
+        let InlineObject::Image { w, crop, .. } = p.objects.first_mut().unwrap() else { panic!() };
+        (*w, *crop) = (width, cut);
+        same(picture(&import(export(&d).as_bytes()).unwrap()), picture(&d));
+    }
+}
+
+/// The crop is measured on the whole picture, also when the file gives one side of it or none.
+#[test]
+fn a_crop_without_a_goal_size_cuts_the_natural_one() {
+    // 1 by 1 pixels.
+    let png =
+        "89504E470D0A1A0A0000000D4948445200000001000000010802000000907753DE0000000C49444154789C63F8CFC0000003010100C9FE92EF0000000049454E44AE426082";
+    let picture = |words: &str| {
+        let d = import(format!(r"{{\rtf1\ansi {{\pict{words}\pngblip {png}}}\par}}").as_bytes()).unwrap();
+        match &d.body[0].as_para().unwrap().objects[..] {
+            [InlineObject::Image { w, h, crop, .. }] => (*w, *h, *crop),
+            o => panic!("{o:?}"),
+        }
+    };
+    assert_eq!(picture(r"\picwgoal2000\piccropl1000"), (50.0, 100.0, [0.5, 0.0, 0.0, 0.0]));
+    assert_eq!(picture(r"\picwgoal2000\piccropt1000"), (100.0, 50.0, [0.0, 0.5, 0.0, 0.0]));
+    assert_eq!(picture(r"\pichgoal2000\piccropr500"), (75.0, 100.0, [0.0, 0.0, 0.25, 0.0]));
+    assert_eq!(picture(r"\picscalex2000\picscaley4000\piccropb6").2, [0.0, 0.0, 0.0, 0.4]);
+}
+
+#[test]
+fn a_cropped_picture_in_a_note_stays_cropped() {
+    let png = "89504e470d0a1a0a0000000d4948445200000001000000010806000000";
+    let rtf = format!(r"{{\rtf1\ansi x{{\super\chftn}}{{\footnote\pard n{{\pict\picwgoal2000\pichgoal1000\piccropl500\pngblip {png}}}\par}}\par}}");
+    let crops = |d: &Document| -> Vec<[f32; 4]> {
+        let paras = d.parts.values().flat_map(|p| p.blocks.iter()).filter_map(|b| b.as_para());
+        paras.flat_map(|p| &p.objects).filter_map(|o| if let InlineObject::Image { crop, .. } = o { Some(*crop) } else { None }).collect()
+    };
+    let d = import(rtf.as_bytes()).unwrap();
+    assert_eq!(crops(&d), [[0.25, 0.0, 0.0, 0.0]]);
+    let saved = crops(&import(export(&d).as_bytes()).unwrap());
+    assert!(matches!(saved[..], [[left, 0.0, 0.0, 0.0]] if (left - 0.25).abs() < 0.01), "{saved:?}");
 }
 
 #[test]

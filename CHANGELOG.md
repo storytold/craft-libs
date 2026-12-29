@@ -6,7 +6,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### craft-rtf, craft-flow: a cropped picture stays cropped
 - RTF import and export keep a picture's cropping (`\piccropl` …). Before, a cropped picture was squeezed: all of it was shown in the size of the part that should show.
-- `FlowOpts::crops` keeps a picture's crop in the flow without the rest of what `paras` keeps.
+- `FlowOpts::crops` keeps a picture's crop in the flow without the rest of what `paras` keeps, and `flow_paras_with` is `flow_paras` with options.
 
 ### craft-pathops: a point inside a thin curved wall
 

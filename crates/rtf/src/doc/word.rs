@@ -1,4 +1,4 @@
-use super::state::{CellDef, Dest, FmtRevSt, HeaderFooter, HfPages, ListLevel, MAX_OLD_WORDS, RevSt, St};
+use super::state::{CellDef, Dest, FmtRevSt, HeaderFooter, HfPages, ListLevel, MAX_OLD_WORDS, MAX_SCALE, RevSt, St};
 use super::styles::{StyleDef, is_char_format_word, is_format_word};
 use super::{Align, Fmt, Reader, VAlign, model};
 
@@ -658,8 +658,8 @@ impl Reader {
             "piccropt" => self.pict_crop[1] = value,
             "piccropr" => self.pict_crop[2] = value,
             "piccropb" => self.pict_crop[3] = value,
-            "picscalex" => self.pict_sx = value.clamp(1, 1000) as f32,
-            "picscaley" => self.pict_sy = value.clamp(1, 1000) as f32,
+            "picscalex" => self.pict_sx = value.clamp(1, MAX_SCALE) as f32,
+            "picscaley" => self.pict_sy = value.clamp(1, MAX_SCALE) as f32,
             _ => {}
         }
     }

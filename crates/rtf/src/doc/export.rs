@@ -166,8 +166,9 @@ impl Marker<'_> {
                     let q = self.para(p, Some(note));
                     // The plain flow carries no paragraph extras; widow control off is the one the
                     // writer needs, as for the body (tracked deletions stay out of notes).
+                    let crops = model::FlowOpts { crops: true, ..Default::default() };
                     let widow_off = !self.doc.styles.resolve_para(&q.props).widow_control;
-                    out.extend(model::flow_paras(self.doc, &q).into_iter().map(|mut fp| {
+                    out.extend(model::flow_paras_with(self.doc, &q, crops).into_iter().map(|mut fp| {
                         if widow_off && fp.extra.is_none() {
                             fp.extra = Some(Box::new(craft_wordmodel::props::ParaProps { widow_control: Some(false), ..Default::default() }));
                         }
@@ -1136,7 +1137,7 @@ struct Cropped {
 fn whole_side(shown: f32, before: f32, after: f32) -> (f32, [f32; 2]) {
     let cut = [before, after].map(|c| if c.is_finite() { c.max(0.0) } else { 0.0 });
     let left = 1.0 - cut[0] - cut[1];
-    if left < 0.01 { (shown, [0.0; 2]) } else { (shown / left, cut) }
+    if left <= 0.01 { (shown, [0.0; 2]) } else { (shown / left, cut) }
 }
 
 impl Cropped {
@@ -1147,9 +1148,12 @@ impl Cropped {
         if cut == [0.0; 2] {
             return Cropped { goal: whole, scale: 100.0, cut };
         }
-        // RTF bounds the size and the reader the scale.
-        let least = (whole / 1584.0 * 100.0).ceil().clamp(1.0, 1000.0);
-        let mut scale = (whole / natural.max(1.0) * 100.0).round().clamp(least, 1000.0);
+        // RTF bounds the size and the reader the scale. What shows is at least 100 points before the
+        // scale, or whole twips would say too little of where the picture is cut.
+        let max = super::state::MAX_SCALE as f32;
+        let least = (whole / 1584.0 * 100.0).ceil().max(1.0).min(max);
+        let most = (whole * (1.0 - cut[0] - cut[1])).floor().max(least).min(max);
+        let mut scale = (whole / natural.max(1.0) * 100.0).round().max(least).min(most);
         if scale == 100.0 {
             scale = 101.0;
         }
@@ -1170,7 +1174,8 @@ impl Cropped {
             out.push_str(&format!("\\picscale{}{}", names[0], self.scale as i64));
         }
         for (name, cut) in names.iter().skip(1).zip(self.cut) {
-            let twips = (cut * 20.0).round() as i64;
+            // Never more than is cut, so that something is left when it is read.
+            let twips = (cut * 20.0 + 0.01).floor() as i64;
             if twips > 0 {
                 out.push_str(&format!("\\piccrop{name}{twips}"));
             }
