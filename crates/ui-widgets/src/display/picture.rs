@@ -376,7 +376,9 @@ impl Picture<'_> {
 /// The pictures' store of `ctx`: packed, so many small pictures (style tiles, font samples, SVG assets) share a few
 /// page textures; a larger picture takes a texture of its own.
 pub(super) fn store(ctx: &egui::Context) -> TextureStore<(Id, u64)> {
-    TextureStore::in_context(ctx, "picture", TextureStoreOptions::thumbnails().packed_small())
+    // A single icon at two display scales only needs two small textures. Keep the number
+    // of separate textures bounded even in a grid of very small icons.
+    TextureStore::in_context(ctx, "picture", TextureStoreOptions::thumbnails().packed_small().pack_after(2))
 }
 
 /// The widest and narrowest width-to-height ratio a view box gives a picture.

@@ -335,3 +335,26 @@ fn a_rendered_picture_with_a_higher_priority_is_made_before_the_earlier_asked() 
     let first = order.lock().expect("the order list").first().copied();
     assert_eq!(first, Some(URGENT), "the urgent picture, asked for last, is made first");
 }
+
+/// The pictures' textures: (size, bytes) of each texture the picture store made.
+fn picture_textures(ctx: &egui::Context) -> Vec<([usize; 2], usize)> {
+    let manager = ctx.tex_manager();
+    let manager = manager.read();
+    manager.allocated().filter(|(_, meta)| meta.name.contains("picture")).map(|(_, meta)| (meta.size, meta.bytes_used())).collect()
+}
+
+/// One SVG picture holds a texture of its drawn size, not a shared page; at another scale its second size too.
+#[trial]
+fn a_lone_svg_picture_holds_a_texture_of_its_own_size() {
+    let rect = Rect::from_min_size(pos2(10.0, 10.0), vec2(132.0, 132.0));
+    let mut fixture = Fixture::new(move |ui| {
+        Picture::svg("Mark", MARK).aspect(ThumbAspect::SQUARE).show_at(ui, rect);
+    });
+    fixture.room(Vec2::new(300.0, 300.0)).settle();
+    assert_eq!(picture_textures(fixture.ctx()), vec![([132, 132], 132 * 132 * 4)], "one texture of the picture's size");
+    fixture.scale(Scale::new(2.0));
+    fixture.settle();
+    let mut sizes: Vec<_> = picture_textures(fixture.ctx()).into_iter().map(|(size, _)| size).collect();
+    sizes.sort();
+    assert_eq!(sizes, vec![[132, 132], [264, 264]], "both sizes in textures of their own");
+}

@@ -105,6 +105,8 @@ pub struct TextureStoreOptions {
     pub filter: TextureOptions,
     /// The largest side of a picture the store puts on shared pages; `None` gives every picture a texture of its own.
     pub packed: Option<u32>,
+    /// Number of entries a packed store may hold before opening its first page.
+    pub pack_after: usize,
 }
 
 impl TextureStoreOptions {
@@ -124,7 +126,7 @@ impl TextureStoreOptions {
     }
 
     const fn with_budget(max_bytes: usize, max_entries: usize) -> Self {
-        Self { budget: TextureBudget::new(max_bytes, max_entries), filter: TextureOptions::LINEAR, packed: None }
+        Self { budget: TextureBudget::new(max_bytes, max_entries), filter: TextureOptions::LINEAR, packed: None, pack_after: 0 }
     }
 
     /// Puts pictures up to `max_side` texels per side on a few shared page textures written in place, so browsing
@@ -145,6 +147,15 @@ impl TextureStoreOptions {
     #[must_use]
     pub const fn packed_small(self) -> Self {
         self.packed(PAGE_SIDE / 4)
+    }
+
+    /// Delays the first page of a packed store until it grows past `entries`. The first entries keep
+    /// individual textures. Once a page exists the store continues packing, even after evictions.
+    /// By default the first eligible picture opens a page.
+    #[must_use]
+    pub const fn pack_after(mut self, entries: usize) -> Self {
+        self.pack_after = entries;
+        self
     }
 
     /// The sampling of every texture.
@@ -624,7 +635,7 @@ impl<K: TextureKey> TextureStore<K> {
         let source = texels(image.size);
         let factor = texture_factor(source, side);
         let image = fit_image(image, side);
-        let (texture, picture) = match self.put_packed(ctx, image, frame, side) {
+        let (texture, picture) = match self.put_packed(ctx, &key, image, frame, side) {
             Ok(packed) => packed,
             Err(image) => {
                 let size = texels(image.size);
@@ -663,7 +674,7 @@ impl<K: TextureKey> TextureStore<K> {
 
     /// Uploads `image` onto a packed page without installing its entry; gives it back when it needs a texture of its
     /// own. Two passes of one frame share its number, so a page drawn from in the first pass is kept in the second.
-    fn put_packed(&self, ctx: &Context, image: ColorImage, frame: u64, side: u32) -> Result<(CachedTexture, Picture), ColorImage> {
+    fn put_packed(&self, ctx: &Context, key: &K, image: ColorImage, frame: u64, side: u32) -> Result<(CachedTexture, Picture), ColorImage> {
         let size = texels(image.size);
         let Some(max_side) = self.options.packed else {
             return Err(image);
@@ -672,7 +683,17 @@ impl<K: TextureKey> TextureStore<K> {
         if size.width == 0 || size.height == 0 || size.width.max(size.height) > max_side.min(page_side) {
             return Err(image);
         }
-        let Some(spot) = self.with(ctx, |inner| inner.spot(size, frame, page_side)) else {
+        let spot = self.with(ctx, |inner| {
+            let limit = self.options.pack_after;
+            if limit > 0 && inner.pages.is_empty() {
+                let entries = inner.entries.len();
+                if entries < limit || (entries == limit && inner.entries.contains_key(key)) {
+                    return None;
+                }
+            }
+            inner.spot(size, frame, page_side)
+        });
+        let Some(spot) = spot else {
             return Err(image);
         };
         // Texture work runs outside the service lock, as `put`'s upload does.
