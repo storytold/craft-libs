@@ -20,7 +20,7 @@ use crate::primitives::{AutoScrollMark, HiddenContent, ScrollBar, SurfaceSlot};
 use crate::runtime::access::{self, Role};
 use crate::runtime::egui::{alloc, areas, child, pass, response};
 use crate::runtime::env::WheelScope;
-use crate::runtime::env::{AppValues, ArenaId, Env, ItemFacts, ThemeScope};
+use crate::runtime::env::{AppValues, ArenaId, Env, ItemFacts, ListItemMotion, ThemeScope};
 use crate::runtime::memory::{MemoryStage, sub};
 use crate::runtime::{focus, keys, layout_memory, lazy, overlay, wheel};
 use crate::style::auto_scroll_mark_look;
@@ -393,6 +393,9 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let (offset, unpaged) = scroll_rows(cx.core, rect, self.scrolls, self.offset, (self.min_offset(view), self.max_offset(view)));
         self.offset = self.bar_zoom(cx.core, rect, offset).unwrap_or(offset);
         let swallowed = self.scrolls && middle_scroll(cx.core, comp.items(), &mut self.offset);
+        if self.offset != offset {
+            focus::note_body_scroll(&cx.core.ctx, cx.core.id);
+        }
         // A move of the bar, a page key, a reveal or the middle button leaves the end.
         self.follows_end &= self.offset == before;
         self.offset = self.in_range(self.offset, view);
@@ -408,6 +411,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             && let Some(range) = cx.core.scroll_moved(SCROLL_X)
         {
             self.offset_x = range.start;
+            focus::note_body_scroll(&cx.core.ctx, cx.core.id);
         }
         self.offset_x = self.offset_x.clamp(0.0, self.max_offset_x(rect.width()));
         self.open_lead(comp);
@@ -505,11 +509,9 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 None => focus::FocusShape::Rect,
             });
         }
-        if let Some((at, asked)) = self.page_reveal.take().filter(|&(at, _)| layout.shown(at)) {
-            // A row shown through a view's transform reveals where it shows.
-            let row = self.screen(&layout, rect, at, ScrollPos::default(), rtl);
-            let row = self.xf.map_or(row, |map| Rect::from_two_pos(map.to_screen(row.min), map.to_screen(row.max)));
-            cx.core.reveal = Some(AskedRect { rect: row, asked });
+        if let Some((at, asked)) = self.page_reveal.take() {
+            let row = self.page_reveal_rect(&layout, rect, at, rtl);
+            cx.core.reveal = row.map(|rect| AskedRect { rect, asked }).or(cx.core.reveal);
         }
     }
 
@@ -585,8 +587,9 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             crate::runtime::egui::repaint::request(&ctx);
         }
         let offset = ScrollPos { x: self.offset_x, y: self.offset };
-        if let Some(at) = self.reveal_around.take().filter(|&at| layout.shown(at)) {
-            cx.core.reveal = Some(AskedRect { rect: self.screen(&layout, rect, at, offset, rtl).intersect(rect), asked: self.input_at });
+        if let Some(at) = self.reveal_around.take() {
+            let row = self.page_reveal_rect(&layout, rect, at, rtl);
+            cx.core.reveal = row.map(|rect| AskedRect { rect, asked: self.input_at }).or(cx.core.reveal);
         }
         Arc::make_mut(&mut layout).set_view(rect.size(), offset);
         if self.scrolls {
@@ -608,7 +611,14 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let len = self.source.len();
         let tree = matches!(layout.nav(), craft_behavior::NavShape::Tree);
         focus::registration::record_tree(&ctx, id, tree);
-        let focused = focus::facts(&ctx, id).focused;
+        let focus = focus::facts(&ctx, id);
+        let focused = focus.focused;
+        // A pointer click gives the collection focus too. On animated rows the lead's
+        // fixed fill would hide the selection transition. Keep the lead for keyboard
+        // focus and leave the actual active descendant and selection unchanged.
+        let animated_items = base_env.motion.controls.is_some()
+            && base_env.motion.mode == craft_behavior::MotionMode::Full
+            && base_env.get::<ListItemMotion>() == ListItemMotion::Control;
         let lead = self.lead.key.clone();
         focus::registration::record_lead(&ctx, id, lead.as_ref().is_some_and(|key| self.index_of(key).is_some()));
         let mut lead_child = None;
@@ -680,7 +690,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let place_rows = |ui: &mut Ui| {
             // The body parts and paint under the rows, in the rows' space: before the rows, so the rows stack over them.
             crate::primitives::sensing::place_body_parts(ui, id, false);
-            comp.paint_body_under(&mut crate::contract::run::paint_ui(ui, env, &*cx.core, cx.style), &*cx);
+            comp.paint_body_under(&mut crate::contract::run::paint_ui(ui, env, &*cx.core, cx.style, C::ROLE), &*cx);
             // The items of a collection whose items are members of its run share one `Ui` under the collection's env.
             let mut members_ui = members_mode.then(|| {
                 let builder = UiBuilder::new().max_rect(rows_rect).layout(child::column_layout(rtl)).scope_id(sub(id, "members"));
@@ -732,8 +742,6 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 }
                 let child = if state.lead { rows::child_focus(&ctx, row_group) } else { None };
                 lead_child = lead_child.or(child);
-                // A list that never takes key focus (a popup list: the host forwards its keys) shows its lead always.
-                flags.set(crate::style::Flags::LEAD, state.lead && (focused || child.is_some() || !comp.items().focus_on_press));
                 flags.set(crate::style::Flags::DRAGGING, state.dragging);
                 flags.set(crate::style::Flags::DROP_TARGET, state.drop_target);
                 let position = self.row_position(at, columns.len(), tree);
@@ -775,6 +783,10 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 crate::runtime::measure::count_row_build(&ctx, item_id);
                 let item = (self.item)(&key, &mut icx);
                 let mut item = comp.dress(item, &state);
+                let animated = animated_items && ListItemMotion::applies_to(crate::contract::Component::feedback_role(&item));
+                let show_lead = focused && (!animated || focus.visible);
+                // A popup list whose host forwards keys always shows its lead.
+                flags.set(crate::style::Flags::LEAD, state.lead && (show_lead || child.is_some() || !comp.items().focus_on_press));
                 let static_leaf = icx.static_leaf.take();
                 let tip = icx.tip.take();
                 let detail = icx.take_detail(layout.is_auto(at));
@@ -964,7 +976,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             let tail_top = rows_rect.min.y + (layout.content_size().y as f32).max(empty_height) - offset.y as f32;
             tail_asked = Self::place_tail_body(comp, ui, (&ctx, id, node, rtl), &base_env, (tail_area, tail_top, clip), (peek, tolerance));
             crate::primitives::sensing::place_body_parts(ui, id, true);
-            comp.paint_body_over(&mut crate::contract::run::paint_ui(ui, env, &*cx.core, cx.style), &*cx);
+            comp.paint_body_over(&mut crate::contract::run::paint_ui(ui, env, &*cx.core, cx.style, C::ROLE), &*cx);
         };
         let body_layer = transform.map(|transform| {
             let layer = areas::body_layer(parent, id);
@@ -1092,16 +1104,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
     #[inline(never)]
     fn settle(&mut self, comp: &mut C, cx: &mut Cx<'_, C>) {
         let id = cx.core.id;
-        // A collection's focus move reveals through its lead (`page_reveal`), never the collection's whole rect. A
-        // header cell's reveal moves the sideways offset the header and the rows share, to show the whole cell.
-        if let Some((Some(part), _)) = focus::take_reveal_of(&cx.core.ctx, id)
-            && self.scrolls
-            && let Some(by) = self.header.reveal_x(part, cx.core.flow.is_rtl())
-        {
-            let max = self.max_offset_x(self.rows_rect(cx).width());
-            self.offset_x = (self.offset_x + by).clamp(0.0, max);
-            crate::runtime::egui::repaint::request(&cx.core.ctx);
-        }
+        self.settle_reveal(cx);
         let view = self.rows_rect(cx).height();
         // The binding of rows aligned to their end takes the distance from the end; one the pass never placed stays.
         // Only a bound offset is held from the end, so the session memory keeps the offset itself.
@@ -1877,6 +1880,9 @@ fn read_scroll(stage: &mut MemoryStage, id: Id, bound: Option<Scrolled>, (scroll
     if let Some(share) = taken {
         read.offset.y -= f64::from(share.scroll.y);
         read.offset.x -= f64::from(share.scroll.x);
+        if moves && !quiet && share.scroll != Vec2::ZERO {
+            focus::note_body_scroll(&ctx, id);
+        }
         if share.zoom != 1.0
             && let Some(about) = share.at
         {
@@ -1901,6 +1907,7 @@ fn write_scroll(core: &mut CxCore<'_>, bound: Option<crate::contract::BindMut<'_
 /// Apply the collection's wheel displacement, the page and end moves a descendant left untaken and any reveal left by
 /// a descendant. Returns the offset and the moves addressed to the collection that did not page its rows, in order.
 fn scroll_rows(core: &mut CxCore<'_>, rect: Rect, scrolls: bool, mut offset: f64, (least, most): (f64, f64)) -> (f64, Vec<(NavMove, MoveMods)>) {
+    let before = offset;
     if let Some(range) = core.scroll_moved(SCROLL) {
         offset = range.start;
     }
@@ -1918,6 +1925,10 @@ fn scroll_rows(core: &mut CxCore<'_>, rect: Rect, scrolls: bool, mut offset: f64
             Some(range) => offset = range.start,
             None => unpaged.push((mv, mods)),
         }
+    }
+    // The user's own scrolling, which a resize of the body around does not undo; a reveal below is none.
+    if !quiet && offset != before {
+        focus::note_body_scroll(&ctx, id);
     }
     if scrolls {
         // A descendant's reveal, left for this pass: taken against this pass's rows (peeked while measuring).

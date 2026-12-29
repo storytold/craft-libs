@@ -3533,3 +3533,26 @@ fn the_shrunk_width_of_fitting_tabs_keeps_the_last_tab_whole_where_none_is_shown
     }
     assert_eq!(lay(last), (3, false), "every tab shows in the width measured");
 }
+
+#[trial]
+fn profile_click_does_not_move_the_keyboard_ring_to_the_clicked_tab() {
+    use craft_ui::runtime::motion::{ControlMotion, Transition};
+    static PROFILE: ControlMotion = ControlMotion::new(Transition::new(100, [20, 0, 80, 100]), Transition::new(800, [20, 0, 80, 100]));
+    let mut root = craft_ui::runtime::env::RootEnv::default().motion(craft_behavior::MotionMode::Full);
+    root.control_motion = Some(&PROFILE);
+    let mut fixture = Fixture::new(|ui| {
+        let keys = [0_usize, 1, 2];
+        let source = keyed(&keys, |key: &usize| *key);
+        let _ = TabStrip::new("Documents").shown(0).show_items(ui, &source, &mut |key, _| Tab::new(TITLES[*key]));
+    });
+    fixture.root(root).settle();
+    let one = fixture.by_label("One").expect("first tab").rect;
+    let two = fixture.by_label("Two").expect("second tab").rect;
+    fixture.key(Key::Tab, Modifiers::NONE).advance(0.2);
+    assert!(ringed(&rings(&fixture.frame_shapes()), one));
+    fixture.frame(vec![moved(two.center())]);
+    for event in [press(two.center()), release(two.center())] {
+        let shown = rings(&fixture.frame_shapes_with(vec![event]));
+        assert!(!ringed(&shown, two), "the clicked tab acquired the keyboard ring: {shown:?}");
+    }
+}

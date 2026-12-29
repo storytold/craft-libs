@@ -22,7 +22,7 @@ pub(crate) use body::{BodyOwner, RegionShare};
 pub use context::{Activation, Cx, CxCore};
 pub(crate) use context::{RecordedText, Under, child_env, paint_in_axis_order};
 pub use edit::Edit;
-pub(crate) use edit::{ValueCx, gesture_key};
+pub(crate) use edit::{ValueCx, block_canceled_wheel_run, gesture_key};
 pub use focus::Focus;
 pub use item::{ItemCx, ItemOpener};
 pub use measure::MeasureCx;
