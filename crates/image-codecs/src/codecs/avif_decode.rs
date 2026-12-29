@@ -550,19 +550,33 @@ fn item_size(c: &Container, id: u32) -> Result<(u32, u32)> {
     Ok((w, h))
 }
 
+/// The first pixel and the length that a `clap` box keeps of one side of an image, `full` pixels
+/// long: `size` is the aperture's length, and `offset` the distance of its center from the image's.
+/// Both results are rounded to whole pixels. An aperture below one pixel is an error, and so is one
+/// with an end half a pixel or more outside the image, which no rounding brings back.
+fn aperture(full: usize, size: f64, offset: f64) -> Result<(usize, usize)> {
+    let full = full as f64;
+    let first = (full - size) / 2.0 + offset;
+    if !(size >= 1.0 && first > -0.5 && first + size < full + 0.5) {
+        return Err(bad("clap selects an impossible rectangle"));
+    }
+    let kept = size.round().min(full);
+    let start = ((full - kept) / 2.0 + offset).round().clamp(0.0, full - kept);
+    Ok((start as usize, kept as usize))
+}
+
 /// The size after `clap` / `irot`, from a stored size.
-fn displayed(mut w: u32, mut h: u32, ts: &[Transform]) -> (u32, u32) {
+fn displayed(w: u32, h: u32, ts: &[Transform]) -> Result<(u32, u32)> {
+    let (mut w, mut h) = (w as usize, h as usize);
     for t in ts {
         match *t {
-            Transform::Clap { w: cw, h: ch, .. } if cw >= 1.0 && ch >= 1.0 && cw.is_finite() && ch.is_finite() => {
-                w = (cw.round() as u32).clamp(1, w);
-                h = (ch.round() as u32).clamp(1, h);
-            }
+            Transform::Clap { w: cw, h: ch, dx, dy } => (w, h) = (aperture(w, cw, dx)?.1, aperture(h, ch, dy)?.1),
             Transform::Rot(n) if n % 2 == 1 => std::mem::swap(&mut w, &mut h),
-            _ => {}
+            Transform::Rot(_) | Transform::Mir(_) => {}
         }
     }
-    (w, h)
+    // No transform makes a side longer than the image's longer one.
+    Ok((w as u32, h as u32))
 }
 
 /// (rows, columns, output size) of a `grid` item.
@@ -583,7 +597,7 @@ pub(crate) fn probe(bytes: &[u8], limits: &Limits) -> Result<(u32, u32)> {
     let c = parse(bytes)?;
     let (w, h) = item_size(&c, c.primary)?;
     limits.check_size(w, h)?;
-    Ok(displayed(w, h, &c.transforms(c.primary)?))
+    displayed(w, h, &c.transforms(c.primary)?)
 }
 
 /// One decoded AV1 picture.
@@ -1007,15 +1021,8 @@ fn apply_transforms(mut cv: Canvas, ts: &[Transform]) -> Result<Canvas> {
 }
 
 fn clap(cv: Canvas, cw: f64, chh: f64, dx: f64, dy: f64) -> Result<Canvas> {
-    if !(cw >= 1.0 && chh >= 1.0 && cw.is_finite() && chh.is_finite() && dx.is_finite() && dy.is_finite()) {
-        return Ok(cv);
-    }
-    let (w, h, ch) = (cv.w, cv.h, cv.ch);
-    let nw = (cw.round() as usize).clamp(1, w);
-    let nh = (chh.round() as usize).clamp(1, h);
-    // The centre of the aperture is the image centre plus the offset.
-    let x0 = ((w as f64 - 1.0) / 2.0 + dx - (nw as f64 - 1.0) / 2.0).round().clamp(0.0, (w - nw) as f64) as usize;
-    let y0 = ((h as f64 - 1.0) / 2.0 + dy - (nh as f64 - 1.0) / 2.0).round().clamp(0.0, (h - nh) as f64) as usize;
+    let (w, ch) = (cv.w, cv.ch);
+    let ((x0, nw), (y0, nh)) = (aperture(w, cw, dx)?, aperture(cv.h, chh, dy)?);
     let mut data = alloc_empty(nw * nh * ch)?;
     for y in y0..y0 + nh {
         data.extend_from_slice(&cv.data[(y * w + x0) * ch..(y * w + x0 + nw) * ch]);
@@ -1103,6 +1110,10 @@ pub(crate) fn decode_with_depth(bytes: &[u8], limits: &Limits, keep_orientation:
         if !own.is_empty() && own != transforms {
             return Err(CodecError::unsupported(F, "an alpha plane with transforms (clap, irot, imir) that differ from the image's"));
         }
+    }
+    if !keep_orientation {
+        // An impossible clean aperture is refused before any picture is decoded.
+        displayed(w, h, &transforms)?;
     }
     let layout = if alpha.is_some() { ChannelLayout::Rgba } else { ChannelLayout::Rgb };
     // The declared size, before any picture is decoded.
@@ -1679,9 +1690,58 @@ mod tests {
         let (w, h, data) = apply(Transform::Clap { w: 1.0, h: 1.0, dx: 1.0, dy: 0.0 });
         assert_eq!((w, h), (1, 1));
         assert!(data == [2] || data == [5]);
-        assert_eq!(displayed(3, 2, &[Transform::Rot(3)]), (2, 3));
-        // A non-finite or empty aperture is ignored.
-        assert_eq!(apply(Transform::Clap { w: f64::NAN, h: 1.0, dx: 0.0, dy: 0.0 }).2.len(), 6);
+        assert_eq!(displayed(3, 2, &[Transform::Rot(3)]).unwrap(), (2, 3));
+    }
+
+    /// The size from the boxes and the decoded picture agree on every aperture: both refuse one that
+    /// is empty, larger than the image or partly outside it. The stored picture still opens.
+    #[test]
+    fn feature_config_an_impossible_clean_aperture_is_refused() {
+        let (av1, cfg) = av1_of(QUAD_GBR_LOSSLESS);
+        let av1c = bx(b"av1C", &[&[0x81, 0, 0, 0][..], &cfg].concat());
+        let with = |clap: [u32; 8]| build(&[(1, b"av01", &av1, &[1, 2, 3])], &[ispe(33, 17), av1c.clone(), clap_box(clap)], &[]);
+        let minus = |n: i32| (-n) as u32;
+        for (clap, size) in [
+            ([33, 1, 17, 1, 0, 1, 0, 1], (33, 17)),
+            // against the left and the lower edge
+            ([31, 1, 15, 1, minus(1), 1, 1, 1], (31, 15)),
+            // one pixel in the first corner
+            ([1, 1, 1, 1, minus(16), 1, minus(8), 1], (1, 1)),
+            // an even length of an odd side, half a pixel from the center
+            ([32, 1, 16, 1, minus(1), 2, 1, 2], (32, 16)),
+            // 33.25 pixels, and 31.6 pixels up to 0.1 pixels from the right edge
+            ([133, 4, 17, 1, 0, 1, 0, 1], (33, 17)),
+            ([158, 5, 17, 1, 3, 5, 0, 1], (32, 17)),
+        ] {
+            let file = with(clap);
+            assert_eq!(crate::probe_size(&file).unwrap(), size, "{clap:?}");
+            assert_eq!(crate::decode(&file).unwrap().dimensions(), size, "{clap:?}");
+        }
+        for clap in [
+            // an empty side, and one below a pixel
+            [0, 1, 17, 1, 0, 1, 0, 1],
+            [33, 1, 2, 3, 0, 1, 0, 1],
+            // larger than the image
+            [34, 1, 17, 1, 0, 1, 0, 1],
+            [33, 1, 18, 1, 0, 1, 0, 1],
+            // half a pixel past the left edge
+            [33, 1, 17, 1, minus(1), 2, 0, 1],
+            // past the left, right, upper and lower edges
+            [31, 1, 15, 1, minus(2), 1, 0, 1],
+            [31, 1, 15, 1, 2, 1, 0, 1],
+            [31, 1, 15, 1, 0, 1, minus(2), 1],
+            [31, 1, 15, 1, 0, 1, 2, 1],
+        ] {
+            let file = with(clap);
+            assert!(matches!(crate::probe_size(&file), Err(CodecError::Malformed { .. })), "{clap:?}");
+            assert!(matches!(crate::decode(&file), Err(CodecError::Malformed { .. })), "{clap:?}");
+            let stored = crate::decode_with(&file, &DecodeOptions { keep_orientation: true, ..Default::default() }).unwrap();
+            assert_eq!(stored.dimensions(), (33, 17), "{clap:?}");
+        }
+        // The aperture is measured on the image as the transforms before it leave it.
+        let clap = Transform::Clap { w: 17.0, h: 33.0, dx: 0.0, dy: 0.0 };
+        assert_eq!(displayed(33, 17, &[Transform::Rot(1), clap]).unwrap(), (17, 33));
+        assert!(displayed(33, 17, &[clap, Transform::Rot(1)]).is_err());
     }
 
     #[test]

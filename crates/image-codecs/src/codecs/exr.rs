@@ -93,6 +93,8 @@ pub(crate) fn check_previews(b: &[u8]) -> Result<(), CodecError> {
 
 /// Read the headers without the `exr` crate's validation (it rejects deep parts outright),
 /// after checking every part's declared size against the limits, before any pixel allocation.
+/// The display window is not checked here, because only the readers that place a part on it
+/// allocate that size: see [`opened_stage`].
 pub(super) fn read_meta(bytes: &[u8], limits: &Limits) -> Result<MetaData, CodecError> {
     check_previews(bytes)?;
     let meta = MetaData::read_from_buffered(Cursor::new(bytes), false).map_err(err)?;
@@ -101,8 +103,7 @@ pub(super) fn read_meta(bytes: &[u8], limits: &Limits) -> Result<MetaData, Codec
     // DWAA/DWAB parts are counted apart: they go past 2^16:1 (a flat 8192x4320 frame with 12
     // alpha-scheme mattes is about 30 KB, over 75000:1).
     let mut dwa: u64 = 0;
-    let selected = if meta.requirements.has_deep_data { None } else { Some(pick_part(&meta)) };
-    for (index, header) in meta.headers.iter().enumerate() {
+    for header in &meta.headers {
         let size = header.layer_size;
         let (w, h) = (u32::try_from(size.0).unwrap_or(u32::MAX), u32::try_from(size.1).unwrap_or(u32::MAX));
         let bpp = header.channels.list.len().max(1) as u64 * 4;
@@ -111,17 +112,6 @@ pub(super) fn read_meta(bytes: &[u8], limits: &Limits) -> Result<MetaData, Codec
         total = total.saturating_add(bytes);
         if matches!(header.compression, Compression::DWAA(_) | Compression::DWAB(_)) {
             dwa = dwa.saturating_add(bytes);
-        }
-        let data = header.own_attributes.layer_position;
-        let display = header.shared_attributes.display_window;
-        let contained = data.0 >= display.position.0
-            && data.1 >= display.position.1
-            && i64::from(data.0) + size.0 as i64 <= i64::from(display.position.0) + display.size.0 as i64
-            && i64::from(data.1) + size.1 as i64 <= i64::from(display.position.1) + display.size.1 as i64;
-        if contained && (selected.is_none() || selected == Some(index)) {
-            let sw = u32::try_from(display.size.0).unwrap_or(u32::MAX);
-            let sh = u32::try_from(display.size.1).unwrap_or(u32::MAX);
-            limits.check_bytes(sw, sh, 16)?;
         }
     }
     if total > limits.max_alloc {
@@ -257,8 +247,9 @@ fn interleave<'a>(planes: impl Iterator<Item = Option<&'a FlatSamples>>, sample:
 
 /// The display window's size when it holds the part's data window, which [`stage_image`] then
 /// places the pixels on. `None` (a data window larger than or outside the display window) keeps
-/// the data window's size.
-fn contained_stage(header: &exr::meta::header::Header) -> Option<(i64, i64)> {
+/// the data window's size. A window whose image would take more than the limits at
+/// `bytes_per_pixel` is an error.
+fn contained_stage(header: &exr::meta::header::Header, bytes_per_pixel: usize, limits: &Limits) -> Result<Option<(u32, u32)>, CodecError> {
     let data = header.own_attributes.layer_position;
     let display = header.shared_attributes.display_window;
     let (dw, dh) = (header.layer_size.0 as i64, header.layer_size.1 as i64);
@@ -267,20 +258,36 @@ fn contained_stage(header: &exr::meta::header::Header) -> Option<(i64, i64)> {
         && data.1 >= display.position.1
         && i64::from(data.0) + dw <= i64::from(display.position.0) + sw
         && i64::from(data.1) + dh <= i64::from(display.position.1) + sh;
-    contained.then_some((sw, sh))
+    if !contained {
+        return Ok(None);
+    }
+    let side = |n: i64| u32::try_from(n).map_err(|_| CodecError::LimitExceeded(format!("a display window side of {n} pixels")));
+    let (w, h) = (side(sw)?, side(sh)?);
+    limits.check_bytes(w, h, bytes_per_pixel as u64)?;
+    Ok(Some((w, h)))
 }
 
-fn stage_image(mut image: Image, header: &exr::meta::header::Header, limits: &Limits) -> Result<Image, CodecError> {
+/// The [`contained_stage`] of a flat part, checked at the pixel size of the image that
+/// [`layer_to_image`] makes from it. A part without color channels has none: it cannot open.
+fn opened_stage(header: &exr::meta::header::Header, limits: &Limits) -> Result<Option<(u32, u32)>, CodecError> {
+    let channels = &header.channels.list;
+    let names: Vec<_> = channels.iter().map(|c| c.name.to_string()).collect();
+    let Some((layout, selected)) = exr_color_channels(names.iter().map(String::as_str)) else { return Ok(None) };
+    let all_f16 = selected.iter().all(|i| channels.get(*i).is_some_and(|c| c.sample_type == exr::meta::attribute::SampleType::F16));
+    let sample = if all_f16 { SampleType::F16 } else { SampleType::F32 };
+    contained_stage(header, layout.channels() * sample.bytes(), limits)
+}
+
+/// Places a part's image on its `stage` (from [`opened_stage`]), at the data window's offset.
+fn stage_image(mut image: Image, header: &exr::meta::header::Header, stage: Option<(u32, u32)>) -> Result<Image, CodecError> {
     let data = header.own_attributes.layer_position;
     let display = header.shared_attributes.display_window;
     if data == display.position && header.layer_size == display.size {
         return Ok(image);
     }
-    let Some((sw, sh)) = contained_stage(header) else {
+    let Some((w, h)) = stage else {
         return Ok(image);
     };
-    let (w, h) = (u32::try_from(sw).map_err(err)?, u32::try_from(sh).map_err(err)?);
-    limits.check_bytes(w, h, 16)?;
     let x = usize::try_from(data.0 - display.position.0).map_err(err)?;
     let y = usize::try_from(data.1 - display.position.1).map_err(err)?;
     let pixel = image.layout().channels() * image.sample_type().bytes();
@@ -304,14 +311,26 @@ pub(crate) fn decode(bytes: &[u8], limits: &Limits) -> Result<Image, CodecError>
     // Deep parts are rejected by the `exr` crate's reader; walk their chunks ourselves and
     // composite the samples into the flat image (a warning says what was lost).
     if meta.requirements.has_deep_data {
+        // Check the display window at the flattened image's F32 pixel size before reading
+        // samples. For an unsupported layout, keep the one-channel check and let `flatten`
+        // report the unsupported channels. `decode_deep` still drops windows wider or taller
+        // than 32768 pixels.
+        if let Some(header) = meta.headers.iter().find(|h| h.deep) {
+            let channels = &header.channels.list;
+            let layout = super::deep_exr::flattened_layout(channels.len(), |name| channels.iter().any(|c| c.name.eq(name)));
+            let count = layout.map_or(1, ChannelLayout::channels);
+            contained_stage(header, count * SampleType::F32.bytes(), limits)?;
+        }
         let deep = super::deep_exr::decode_deep(&meta, bytes, limits)?;
         return super::deep_exr::flatten(&deep, limits);
     }
 
     let pick = pick_part(&meta);
+    let header = meta.headers.get(pick).ok_or_else(|| err("no parts"))?;
+    let stage = opened_stage(header, limits)?;
     // The layer's own samples are freed before the stage is allocated.
     let image = layer_to_image(&read_layer(bytes, pick)?)?;
-    let mut img = stage_image(image, &meta.headers[pick], limits)?;
+    let mut img = stage_image(image, header, stage)?;
     if meta.headers.len() > 1 {
         let total = u32::try_from(meta.headers.len()).ok();
         img.warnings.push(DecodeWarning::MoreParts { total });
@@ -327,18 +346,12 @@ pub(crate) fn probe(bytes: &[u8], limits: &Limits) -> Result<(u32, u32), CodecEr
         return Err(CodecError::unsupported(F, "no header-only size probe for deep data"));
     }
     let pick = pick_part(&meta);
-    let info = meta.headers.get(pick).map(|h| part_info(pick, h)).ok_or_else(|| err("no parts"))?;
+    let header = meta.headers.get(pick).ok_or_else(|| err("no parts"))?;
+    let info = part_info(pick, header);
     if info.color_rank() == 0 {
         return Err(CodecError::unsupported(F, "no R/G/B or Y channels"));
     }
-    match meta.headers.get(pick).and_then(contained_stage) {
-        Some((w, h)) => {
-            let (w, h) = (u32::try_from(w).map_err(err)?, u32::try_from(h).map_err(err)?);
-            limits.check_bytes(w, h, 16)?;
-            Ok((w, h))
-        }
-        None => Ok((info.width, info.height)),
-    }
+    Ok(opened_stage(header, limits)?.unwrap_or((info.width, info.height)))
 }
 
 /// Decode one part of a multi-part file by its index into [`info`]'s list. A file with
@@ -351,11 +364,10 @@ pub(crate) fn decode_part(bytes: &[u8], index: usize, limits: &Limits) -> Result
             "this file has deep parts; the deep decoder composites those (mixing flat and deep parts is not supported)",
         ));
     }
-    if index >= meta.headers.len() {
-        return Err(err(format!("part index {index} is out of range ({} parts)", meta.headers.len())));
-    }
+    let header = meta.headers.get(index).ok_or_else(|| err(format!("part index {index} is out of range ({} parts)", meta.headers.len())))?;
+    let stage = opened_stage(header, limits)?;
     let image = layer_to_image(&read_layer(bytes, index)?)?;
-    stage_image(image, &meta.headers[index], limits)
+    stage_image(image, header, stage)
 }
 
 /// Decodes the named channels of one flat part (exact names as the file stores them, e.g.
@@ -487,6 +499,56 @@ mod preview_tests {
     use super::*;
     use exr::meta::attribute::Preview;
     use exr::prelude::{ImageAttributes, IntegerBounds};
+
+    /// A 2x2 single-part file at (1, 1) in a display window of 8x8, with the given channels.
+    fn staged(channels: &[(&str, SampleType)]) -> Vec<u8> {
+        let samples = |sample| match sample {
+            SampleType::F16 => FlatSamples::F16(vec![f16::from_f32(0.5); 4]),
+            _ => FlatSamples::F32(vec![0.5; 4]),
+        };
+        let layer = Layer::new(
+            (2, 2),
+            LayerAttributes { layer_position: exr::math::Vec2(1, 1), ..Default::default() },
+            Encoding { compression: Compression::Uncompressed, blocks: Blocks::ScanLines, line_order: LineOrder::Increasing },
+            AnyChannels::sort(channels.iter().map(|(name, sample)| AnyChannel::new(*name, samples(*sample))).collect()),
+        );
+        let image = exr::image::Image::from_layers(ImageAttributes::new(IntegerBounds::new((0, 0), (8, 8))), vec![layer]);
+        let mut out = Cursor::new(Vec::new());
+        image.write().to_buffered(&mut out).unwrap();
+        out.into_inner()
+    }
+
+    /// `max_alloc` counts an image that opens on the display window at its own layout and sample
+    /// size, in the size probe and in the decoders of the file and of one part.
+    #[test]
+    fn a_display_window_is_limited_by_the_size_of_its_image() {
+        use SampleType::{F16, F32};
+        let cases: [(&[(&str, SampleType)], u64); 5] = [
+            (&[("Y", F16)], 2),
+            (&[("Y", F32)], 4),
+            (&[("R", F16), ("G", F16), ("B", F16), ("A", F16)], 8),
+            // One float channel makes the whole image float. A channel that is not shown does not.
+            (&[("R", F16), ("G", F32), ("B", F16)], 12),
+            (&[("R", F16), ("G", F16), ("B", F16), ("Z", F32)], 6),
+        ];
+        for (channels, pixel) in cases {
+            let bytes = staged(channels);
+            let limits = |max_alloc| Limits { max_alloc, ..Limits::default() };
+            let size = 8 * 8 * pixel;
+            let image = decode(&bytes, &limits(size)).unwrap_or_else(|e| panic!("{channels:?}: {e}"));
+            assert_eq!((image.dimensions(), image.data().len() as u64), ((8, 8), size), "{channels:?}");
+            assert_eq!(probe(&bytes, &limits(size)).unwrap(), (8, 8), "{channels:?}");
+            assert_eq!(decode_part(&bytes, 0, &limits(size)).unwrap().dimensions(), (8, 8), "{channels:?}");
+
+            let short = limits(size - 1);
+            for refused in [decode(&bytes, &short).map(|_| ()), probe(&bytes, &short).map(|_| ()), decode_part(&bytes, 0, &short).map(|_| ())] {
+                assert!(matches!(refused, Err(CodecError::LimitExceeded(_))), "{channels:?}: {refused:?}");
+            }
+            // The list of parts and a channel on its own do not use the window's size.
+            assert_eq!(info(&bytes, &short).unwrap()[0].display_window, (0, 0, 8, 8), "{channels:?}");
+            assert_eq!(decode_channels(&bytes, 0, &[channels[0].0], &short).unwrap().dimensions(), (2, 2), "{channels:?}");
+        }
+    }
 
     /// A 2x2 single-part file whose layer carries a 2x1 preview.
     fn with_preview() -> Vec<u8> {

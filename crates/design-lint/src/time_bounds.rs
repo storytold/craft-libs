@@ -2965,6 +2965,7 @@ pub(crate) fn expr_attrs(expr: &Expr) -> &[Attribute] {
         Expr::Match(e) => &e.attrs,
         Expr::MethodCall(e) => &e.attrs,
         Expr::Paren(e) => &e.attrs,
+        Expr::Path(e) => &e.attrs,
         Expr::Reference(e) => &e.attrs,
         Expr::Return(e) => &e.attrs,
         Expr::Struct(e) => &e.attrs,
