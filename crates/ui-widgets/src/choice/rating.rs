@@ -155,12 +155,6 @@ impl Component for Rating<'_> {
                 cx.set(if at + 1 == current { 0 } else { at + 1 });
             }
         }
-        if let Some(value) = cx.intents().take_set_value() {
-            let next = value.round().clamp(0.0, f64::from(self.max)) as u8;
-            if cx.value() != Some(&next) {
-                cx.set(next);
-            }
-        }
         // Arrows move focus between the stars; AccessKit Increment and Decrement arrive as moves of the whole row.
         let steps = ValueSteps::new(f64::from(current), 0.0, f64::from(self.max), 1.0, 1.0);
         while let Some((mv, mods)) = cx.intents().take_move() {
@@ -169,6 +163,12 @@ impl Component for Rating<'_> {
                 if next != current {
                     cx.set(next);
                 }
+            }
+        }
+        if let Some(value) = cx.intents().take_set_value() {
+            let next = value.round().clamp(0.0, f64::from(self.max)) as u8;
+            if cx.value() != Some(&next) {
+                cx.set(next);
             }
         }
         for (digit, chord) in (0..=self.max).zip(DIGITS) {

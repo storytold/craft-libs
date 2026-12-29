@@ -13,6 +13,7 @@ use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::primitives::Draw;
 use craft_ui::runtime::env::Direction;
 use craft_ui::tabs::{DocumentTab, DocumentTabs, DocumentTabsEvent};
+use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, Story, StoryData, StoryOutput, pointer, trial};
 use egui::{Pos2, Rect, Vec2};
 use std::cell::{Cell, RefCell};
@@ -492,6 +493,22 @@ fn a_divider_takes_the_move_that_comes_with_the_release() {
     fixture.frame(vec![pointer::moved(from + by), pointer::release(from + by), pointer::moved(from)]).settle();
     let landed = rect_of(&fixture, DIVIDER, 0).center().x;
     assert!((landed - from.x + 40.0).abs() <= 1.0, "the line is where the button went up: {landed} from {from:?}");
+}
+
+#[trial]
+fn set_value_moves_the_addressed_view_divider() {
+    let mut fixture = Fixture::story(&Story::new("tiled", tiled));
+    fixture.room(ROOM).settle();
+    let owner = fixture.root_id().expect("the split views were shown");
+    let target = fixture.part(owner, DIVIDER.at(1)).expect("the second column divider is shown");
+    let number = fixture.tree().numeric_of(target.node).expect("the divider has a range");
+    let start = number.value.expect("the divider has a position");
+    let requested = start.midpoint(*number.range.start());
+    let first = rect_of(&fixture, DIVIDER, 0).center().x;
+    fixture.access(AccessActionKind::SetValue(requested), &target).settle();
+    let moved = fixture.tree().numeric_of(target.node).and_then(|number| number.value).expect("the divider has a position");
+    assert!(moved < start && (moved - requested).abs() < f64::from(TOLERANCE));
+    assert!(near(rect_of(&fixture, DIVIDER, 0).center().x, first), "the first column divider stays in place");
 }
 
 #[trial]

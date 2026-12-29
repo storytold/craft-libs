@@ -294,6 +294,37 @@ fn a_split_drag_uses_the_release_position_when_the_last_moves_share_its_frame() 
     }
 }
 
+#[trial]
+fn set_value_moves_a_pair_divider_within_its_range() {
+    let size = Rc::new(Cell::new(SplitSize::FixedFirst(120.0)));
+    let bound = Rc::clone(&size);
+    let mut fixture = Fixture::new(move |ui| {
+        let floor = Env::of(ui).tokens.size.control.md;
+        let limits = |_: &usize| SizeLimits::at_least(vec2(floor, floor));
+        let pair = SplitArea::pair("Pair", Axis::X, (0, 1), bound.get(), FrameRules::new(&limits), u128::from(floor.to_bits())).show(ui, |_, _| ());
+        for event in pair.output.pair_size() {
+            if let Some(next) = event.value() {
+                bound.set(*next);
+            }
+        }
+    });
+    fixture.room(vec2(600.0, 200.0)).settle();
+    let divider = *fixture.by_role(Role::SPLITTER).first().expect("the pair has a divider");
+    let number = |fixture: &Fixture| fixture.tree().numeric_of(divider.node).expect("the divider has a range");
+    let position = |fixture: &Fixture| number(fixture).value.expect("the divider has a position");
+    let start = position(&fixture);
+    let end = *number(&fixture).range.end();
+    let requested = start.midpoint(end);
+    fixture.access(AccessActionKind::SetValue(requested), &divider).settle();
+    let moved = position(&fixture);
+    assert!(start < moved && moved < end, "the divider moves toward the requested position");
+    let interior = size.get();
+    fixture.access(AccessActionKind::SetValue(f64::NAN), &divider).settle();
+    assert_eq!(size.get(), interior, "NaN leaves the split size unchanged");
+    fixture.access(AccessActionKind::SetValue(end + (end - start)), &divider).settle();
+    assert!((position(&fixture) - end).abs() < 0.5, "the divider stops at the end of its range");
+}
+
 /// A pair sized in points: a drag past a pane's limit stops at it, keeps the unit, and a double click on the divider
 /// asks for a reset without moving it.
 #[trial]

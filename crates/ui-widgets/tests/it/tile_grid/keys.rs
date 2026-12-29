@@ -393,6 +393,16 @@ fn stars_on_a_selected_tile_rate_the_selection() {
         fixture.hold(mods).click(&tile).hold(Modifiers::NONE).settle();
     }
     let stars = fixture.by_label("Rating of Tile 2").expect("a selected tile shows its stars");
+    fixture.access(AccessActionKind::SetValue(4.0), &stars).settle();
+    let rated: Vec<(Vec<usize>, u8)> = seen
+        .borrow()
+        .grid
+        .iter()
+        .filter_map(|event| if let GridEvent::Rate { keys, rating, .. } = event { Some((keys.clone(), *rating)) } else { None })
+        .collect();
+    assert_eq!(rated, [(vec![0, 1], 4)], "SetValue reports one rating for the selection");
+
+    seen.borrow_mut().grid.clear();
     fixture.click(&stars).settle();
     let tile = fixture.by_label("Tile 4").expect("the tile has a node");
     fixture.frame(vec![pointer::moved(tile.rect.center())]).settle();
@@ -466,6 +476,13 @@ fn assistive_technology_cannot_rate_a_tile_whose_rating_became_uneditable() {
             state.set(uneditable);
             fixture.access(request, &stars);
             assert!(!seen.borrow().iter().any(|event| matches!(event, GridEvent::Rate { .. })), "{reason}: {request:?}");
+        }
+        if uneditable.0 {
+            fixture.settle();
+            seen.borrow_mut().clear();
+            let stars = fixture.by_label("Rating of Tile 1").expect("the tile still shows its stars");
+            fixture.click(&stars).settle();
+            assert!(!seen.borrow().iter().any(|event| matches!(event, GridEvent::Rate { .. })), "{reason}: pointer click");
         }
     }
 }

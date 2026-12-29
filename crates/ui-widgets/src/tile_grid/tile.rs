@@ -1451,13 +1451,14 @@ impl Component for Tile<'_> {
             let along = if rtl { rect.right() - pos.x } else { pos.x - rect.left() };
             self.event = Some(TilePartEvent::Scrub((along / rect.width().max(f32::EPSILON)).clamp(0.0, 1.0)));
         }
-        if let Some(result) = cx.part_if_declared(RATING)
+        let rating = self.rating.filter(|_| cx.resolved.enabled && !cx.resolved.read_only);
+        if let Some(current) = rating
+            && let Some(result) = cx.part_if_declared(RATING)
             && let PressPhase::Release { pos, click: true, .. } = result.press.phase
         {
             let rect = result.rect;
             let along = if rtl { rect.right() - pos.x } else { pos.x - rect.left() };
             let star = (along / (rect.width() / f32::from(STARS))).floor().clamp(0.0, f32::from(STARS - 1)) as u8 + 1;
-            let current = self.rating.unwrap_or(0);
             self.event = Some(TilePartEvent::Rate(if star == current { 0 } else { star }));
         }
         if cx.part_activated(CHECK).is_some() {
@@ -1468,7 +1469,6 @@ impl Component for Tile<'_> {
                 self.event = Some(TilePartEvent::Action(at));
             }
         }
-        let rating = self.rating.filter(|_| cx.resolved.enabled && !cx.resolved.read_only);
         while let Some(request) = cx.intents().take_access() {
             let Some(current) = rating.filter(|_| request.target == Some(RATING.into())) else {
                 continue;

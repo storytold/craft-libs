@@ -848,14 +848,19 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
         let shown = alone.as_ref().unwrap_or(&layout);
         let whole = |next: Layout<P>| if alone.is_some() { with_first(&layout, next) } else { next };
         let mut edited = false;
-        for (at, (handle, _)) in frames.handles.iter().enumerate() {
+        let mut dividers = Vec::with_capacity(frames.handles.len());
+        for (at, (handle, range)) in frames.handles.iter().enumerate() {
             if cx.part(HANDLE.at(at as u64)).press.double_pressed() {
                 self.reset = Some(handle.path.clone());
             }
-            let divider = divider_of(handle, (0.0, 0.0), rect, &sizes, rtl);
             // Folded, the pair's handle has no travel: the folded body has no size to give. The first body's own dividers
             // still move.
-            let dragged = divider::pointer(cx, HANDLE, at as u64, &divider).filter(|_| !(folded && handle.path.is_empty()));
+            if folded && handle.path.is_empty() {
+                continue;
+            }
+            let divider = divider_of(handle, *range, rect, &sizes, rtl);
+            dividers.push((at as u64, divider));
+            let dragged = divider::pointer(cx, HANDLE, at as u64, &divider);
             if let Some(Drag::Start(_)) = dragged {
                 cx.begin();
             }
@@ -883,15 +888,11 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
                 None => {}
             }
         }
-        let focused = cx.active_part().filter(|part| part.key == HANDLE).and_then(|part| part.index);
-        if let Some(index) = focused
+        if let Some((index, coord)) = divider::keys(cx, HANDLE, &dividers, sizes.step, sizes.jump)
             && let Some((handle, range)) = frames.handles.get(index as usize)
-            && !(folded && handle.path.is_empty())
         {
             let divider = divider_of(handle, *range, rect, &sizes, rtl);
-            if let Some((_, coord)) = divider::keys(cx, HANDLE, &[(index, divider)], sizes.step, sizes.jump)
-                && let Some(next) = frames.moved(shown, rect, &sizes, &rules, handle, coord - divider.at)
-            {
+            if let Some(next) = frames.moved(shown, rect, &sizes, &rules, handle, coord - divider.at) {
                 cx.set(whole(next));
                 edited = true;
             }

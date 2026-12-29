@@ -3,7 +3,7 @@
 use craft_behavior::Mixed;
 use craft_ui::choice::Rating;
 use craft_ui::contract::{Bind, Props as _, Role, Show as _};
-use craft_ui::testing::focus::AccessActionKind;
+use craft_ui::testing::focus::{AccessActionKind, access_request_on};
 use craft_ui::testing::{Fixture, trial};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -29,6 +29,9 @@ fn a_set_value_request_sets_the_rating() {
     let before = edits.get();
     fixture.access(AccessActionKind::SetValue(0.0), &row).settle();
     assert_eq!(edits.get(), before, "the rating it has is no edit");
+
+    fixture.frame(vec![access_request_on(AccessActionKind::SetValue(4.0), &row), access_request_on(AccessActionKind::Increment, &row)]).settle();
+    assert_eq!(rating.get(), 4, "SetValue takes precedence over an increment in the same frame");
 }
 
 #[trial]

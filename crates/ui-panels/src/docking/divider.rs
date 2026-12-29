@@ -222,28 +222,27 @@ pub fn drag(phase: PressPhase, rect: Rect, rtl: bool, divider: &Divider) -> Opti
     }
 }
 
-/// The coordinate the keys or assistive technology ask the focused divider of `key` to take, with its index: an arrow
-/// press steps by `step`, Shift or Page by `jump`, and a set value is taken as it is. Takes the intent only when one
-/// of `dividers` (each with its index) is focused.
+/// Returns the divider's index and requested coordinate. A SetValue request targets a divider by its part, regardless
+/// of focus, and the coordinate stays within its range. For the focused divider, arrows move by `step`, or by `jump`
+/// with Shift or Page keys.
 pub fn keys<C: Component>(cx: &mut Cx<'_, C>, key: PartKey, dividers: &[(u64, Divider)], step: f32, jump: f32) -> Option<(u64, f32)> {
+    for (index, divider) in dividers {
+        if let Some(value) = cx.intents().take_set_value_at(key.at(*index)) {
+            return Some((*index, value.max(f64::from(divider.lo)).min(f64::from(divider.hi)) as f32));
+        }
+    }
     let focused = cx.active_part().filter(|part| part.key == key).and_then(|part| part.index)?;
     let (_, divider) = dividers.iter().find(|(index, _)| *index == focused)?;
-    let value = if let Some(set) = cx.intents().take_set_value() {
-        set.clamp(f64::from(divider.lo), f64::from(divider.hi))
-    } else if let Some((mv, mods)) = cx.intents().take_move() {
-        let (axes, mv) = match divider.axis {
-            Axis::X => (ValueAxes::Horizontal, mv),
-            _ => (ValueAxes::Vertical, along_y(mv)),
-        };
-        let steps = ValueSteps::new(f64::from(divider.at), f64::from(divider.lo), f64::from(divider.hi), f64::from(step), f64::from(jump));
-        match step_value(&steps, axes, mv, mods) {
-            StepResult::Set(value) => value,
-            _ => return None,
-        }
-    } else {
-        return None;
+    let (mv, mods) = cx.intents().take_move()?;
+    let (axes, mv) = match divider.axis {
+        Axis::X => (ValueAxes::Horizontal, mv),
+        _ => (ValueAxes::Vertical, along_y(mv)),
     };
-    Some((focused, value as f32))
+    let steps = ValueSteps::new(f64::from(divider.at), f64::from(divider.lo), f64::from(divider.hi), f64::from(step), f64::from(jump));
+    match step_value(&steps, axes, mv, mods) {
+        StepResult::Set(value) => Some((focused, value as f32)),
+        _ => None,
+    }
 }
 
 /// The accessibility node of the divider `key.at(index)`: a splitter named `name` whose value is its coordinate. It
