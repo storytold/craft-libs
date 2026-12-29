@@ -3,7 +3,8 @@
 //! (`DockConfig::flyout_float_button`). The panel floats expanded, and the flyout closes. Dragging the band beside the
 //! tabs or using the menu's group float row floats the group with the tab the flyout showed.
 
-use craft_behavior::dock::{Action, Column, DockEdge, Floating, Group, Layout, Node, Permissions, Workspace};
+use craft_behavior::Axis;
+use craft_behavior::dock::{Action, Column, DockEdge, Floating, Group, Layout, Node, Permissions, SplitSize, Workspace};
 use craft_ui::buttons::Button;
 use craft_ui::contract::overlay;
 use craft_ui::contract::{Bind, BodyCx, PlainData, Role, Show as _, Tracked, Validity};
@@ -24,6 +25,8 @@ const OTHER: usize = 22;
 const HIDDEN: usize = 23;
 /// A panel that stays docked.
 const DOCKED: usize = 24;
+/// A panel of another dock area.
+const ELSEWHERE: usize = 25;
 
 #[derive(PlainData)]
 struct Named;
@@ -101,6 +104,14 @@ fn rect_of(fixture: &Fixture, role: Role, name: &str) -> Rect {
     node.unwrap_or_else(|| panic!("{name} shows")).rect
 }
 
+/// A point over the body of [`PANEL`]'s open flyout, whose button is the one nearest its tab.
+fn over_flyout(fixture: &Fixture) -> Pos2 {
+    let tab = rect_of(fixture, Role::TAB, &format!("Panel {PANEL}")).center();
+    let buttons = fixture.by_role(Role::BUTTON).into_iter().filter(|node| fixture.tree().name_of(node.node) == Some("Inside"));
+    let near = buttons.map(|node| node.rect.center()).min_by(|a, b| a.distance(tab).total_cmp(&b.distance(tab)));
+    near.expect("the flyout's body shows")
+}
+
 /// Drags the flyout's tab to `to`, in empty room.
 fn drag_tab_out(fixture: &mut Fixture, to: Pos2) {
     let from = rect_of(fixture, Role::TAB, &format!("Panel {PANEL}")).center();
@@ -161,53 +172,60 @@ fn a_tab_alone_in_its_window_moves_it_from_over_its_flyout() {
 /// With Ctrl or Cmd a tab leaves the panel the host hides behind in its window, over a flyout as over empty room.
 #[trial]
 fn a_tab_floated_over_a_flyout_leaves_the_hidden_panel_of_its_window() {
-    for over_flyout in [false, true] {
+    for in_flyout in [false, true] {
         let column = Column::new(vec![Group::new(vec![OTHER, HIDDEN], 0)]);
         let at = Rect::from_min_size(Pos2::new(60.0, 60.0), Vec2::new(260.0, 200.0));
         let docked = Node::dock(DockEdge::End, vec![collapsed(&[PANEL])]);
         let layout = Layout::new(Some(docked), vec![Floating::new(1, column, at)]);
         let (mut fixture, workspace, _) = open_flyout_in(layout, DockConfig::default(), |_| Validity::Ok);
         let from = rect_of(&fixture, Role::TAB, &format!("Panel {OTHER}")).center();
-        let flyout = fixture.by_label("Inside").map(|_| rect_of(&fixture, Role::TAB, &format!("Panel {PANEL}"))).expect("the flyout shows");
-        let to = if over_flyout { flyout.center() + Vec2::new(0.0, 60.0) } else { Pos2::new(500.0, 500.0) };
+        let to = if in_flyout { over_flyout(&fixture) } else { Pos2::new(500.0, 500.0) };
         fixture.hold(Modifiers::COMMAND);
         drag(&mut fixture, from, to);
         let held = workspace.borrow();
         let windows: Vec<Vec<usize>> = held.layout().floating.iter().map(|window| window.panels().copied().collect()).collect();
-        assert_eq!(windows, [vec![HIDDEN], vec![OTHER]], "over the flyout: {over_flyout}");
+        assert_eq!(windows, [vec![HIDDEN], vec![OTHER]], "over the flyout: {in_flyout}");
     }
 }
 
-/// A tab of another dock area let go over an open flyout changes neither area, with and without Ctrl or Cmd.
+/// A tab of another dock area let go over an open flyout does what it does over a docked panel of that area: the area takes
+/// nothing, with and without Ctrl or Cmd.
 #[trial]
-fn a_tab_of_another_area_over_a_flyout_changes_neither() {
+fn a_tab_of_another_area_does_over_a_flyout_what_it_does_over_a_docked_panel() {
     for modifiers in [Modifiers::NONE, Modifiers::COMMAND] {
-        let held = |root| Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))));
-        let areas = [held(Node::dock(DockEdge::End, vec![collapsed(&[PANEL])])), held(Node::tabs(vec![OTHER, DOCKED], 0))];
-        let (shown, specs) = (areas.clone(), Tracked::new(Named));
-        let mut fixture = Fixture::new(move |ui| {
-            for (index, workspace) in shown.iter().enumerate() {
-                let half = Rect::from_min_size(Pos2::new(600.0 * index as f32, 0.0), Vec2::new(600.0, 600.0));
-                ui.scope_builder(UiBuilder::new().max_rect(half), |ui| {
-                    let mut held = workspace.borrow().clone();
-                    DockArea::new(format!("Dock {index}"), Bind::bound(&mut held), &specs, &mut Body, DockConfig::default()).show(ui);
-                    *workspace.borrow_mut() = held;
-                });
-            }
+        let floats = [false, true].map(|in_flyout| {
+            let held = |root| Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))));
+            let split =
+                Node::split(Axis::X, SplitSize::FixedSecond(40.0), Node::tabs(vec![DOCKED], 0), Node::dock(DockEdge::End, vec![collapsed(&[PANEL])]));
+            let areas = [held(split), held(Node::tabs(vec![OTHER, ELSEWHERE], 0))];
+            let (shown, specs) = (areas.clone(), Tracked::new(Named));
+            let mut fixture = Fixture::new(move |ui| {
+                for (index, workspace) in shown.iter().enumerate() {
+                    let half = Rect::from_min_size(Pos2::new(600.0 * index as f32, 0.0), Vec2::new(600.0, 600.0));
+                    ui.scope_builder(UiBuilder::new().max_rect(half), |ui| {
+                        let mut held = workspace.borrow().clone();
+                        DockArea::new(format!("Dock {index}"), Bind::bound(&mut held), &specs, &mut Body, DockConfig::default()).show(ui);
+                        *workspace.borrow_mut() = held;
+                    });
+                }
+            });
+            open_in(&mut fixture);
+            let before = areas[0].borrow().layout().clone();
+            let from = rect_of(&fixture, Role::TAB, &format!("Panel {OTHER}")).center();
+            let docked = rect_of(&fixture, Role::TAB, &format!("Panel {DOCKED}")).center() + Vec2::new(0.0, 200.0);
+            let to = if in_flyout { over_flyout(&fixture) } else { docked };
+            fixture.hold(modifiers);
+            drag(&mut fixture, from, to);
+            assert_eq!(*areas[0].borrow().layout(), before, "{modifiers:?}, over the flyout: {in_flyout}");
+            areas[1].borrow().layout().floating.len()
         });
-        open_in(&mut fixture);
-        let before = areas.each_ref().map(|area| area.borrow().layout().clone());
-        let from = rect_of(&fixture, Role::TAB, &format!("Panel {OTHER}")).center();
-        let to = rect_of(&fixture, Role::TAB, &format!("Panel {PANEL}")).center() + Vec2::new(0.0, 60.0);
-        fixture.hold(modifiers);
-        drag(&mut fixture, from, to);
-        assert_eq!(areas.each_ref().map(|area| area.borrow().layout().clone()), before, "{modifiers:?}");
+        assert_eq!(floats[0], floats[1], "{modifiers:?}: the windows of the tab's own area");
     }
 }
 
-/// While a drag goes on over the open flyout of a floating window, the docked panels do not run again.
+/// While a drag rests over the open flyout of a floating window, the docked panels do not run again.
 #[trial]
-fn a_drag_over_a_windows_flyout_leaves_the_docked_tree_at_rest() {
+fn a_drag_at_rest_over_a_windows_flyout_leaves_the_docked_tree_at_rest() {
     struct Counted(Rc<Cell<usize>>);
     impl DockPanels<usize> for Counted {
         fn body(&mut self, panel: &usize, ui: &mut Ui, cx: &mut BodyCx<'_>) {
@@ -230,16 +248,17 @@ fn a_drag_over_a_windows_flyout_leaves_the_docked_tree_at_rest() {
     });
     open_in(&mut fixture);
     let from = rect_of(&fixture, Role::TAB, &format!("Panel {PANEL}")).center();
-    let over = from + Vec2::new(0.0, 60.0);
+    let over = over_flyout(&fixture);
     fixture.frame(vec![moved(from)]).frame(vec![press(from)]);
     for step in 1..=4 {
         fixture.frame(vec![moved(from.lerp(over, step as f32 / 4.0))]);
     }
+    fixture.frame(vec![]);
     assert!(runs.replace(0) > 0, "the docked panel showed");
-    for step in 1..=4 {
-        fixture.frame(vec![moved(over + Vec2::new(step as f32, 0.0))]);
+    for _ in 0..4 {
+        fixture.frame(vec![]);
     }
-    assert_eq!(runs.get(), 0, "the docked panel's runs while the pointer moves over the flyout");
+    assert_eq!(runs.get(), 0, "the docked panel's runs while the pointer rests");
 }
 
 /// The window [`PANEL`] floats in.

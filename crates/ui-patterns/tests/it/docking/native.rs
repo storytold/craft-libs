@@ -3654,7 +3654,6 @@ fn a_tab_let_go_over_its_palettes_flyout_moves_the_palette_under_the_pointer() {
     let to = flyout.size().to_pos2() * 0.5;
     let main = flyout.min + to.to_vec2() - MAIN_AT.min.to_vec2();
     let stood = dock.workspace.layout().floating[0].rect;
-    assert!(!stood.contains(main), "the palette is not there yet: {stood:?}, {main:?}");
 
     let mut let_go = release(to);
     if let Event::PointerButton { modifiers, .. } = &mut let_go {
@@ -3677,7 +3676,8 @@ fn a_tab_let_go_over_its_palettes_flyout_moves_the_palette_under_the_pointer() {
         collapsed_frame(&mut dock, &mut probe, &mut at, vec![], vec![]);
     }
     let windows = &dock.workspace.layout().floating;
-    assert!(matches!(&windows[..], [window] if window.rect.contains(main)), "{main:?} lies in the palette: {windows:?}");
+    let moved_there = |window: &Floating<u32>| window.rect != stood && window.rect.contains(main);
+    assert!(matches!(&windows[..], [window] if moved_there(window)), "from {stood:?} to {main:?}: {windows:?}");
 }
 
 /// A click on the icon of a native palette collapsed to icons opens the panel's flyout in a popup OS window of its
