@@ -954,7 +954,16 @@ fn with_kept_files(
         false
     }
     let mut dirs = DirNode::default();
+    // Retained references go into the trie, with a bounded number of segments and nodes.
+    const MAX_DIR_SEGMENTS: usize = 32;
+    const MAX_DIR_NODES: usize = 100_000;
+    let mut nodes = 0usize;
     for w in wanted.iter().chain(&styles_wanted) {
+        let segments = w.trim_end_matches('/').split('/').filter(|s| !s.is_empty()).count();
+        if segments > MAX_DIR_SEGMENTS || nodes >= MAX_DIR_NODES {
+            continue;
+        }
+        nodes += segments;
         insert_dir(&mut dirs, w);
     }
     let linked = |p: &str| wanted.contains(p) || styles_wanted.contains(p) || under_dir(&dirs, p);
@@ -1330,7 +1339,7 @@ fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
     if w.indexes + hw.indexes > 0 {
         draw_xml.push_str("<style:style style:name=\"Index_20_Link\" style:display-name=\"Index Link\" style:family=\"text\"/>");
     }
-    let styles = page_fill_styles(doc, &mut w, styles_xml(doc, &pages, &parts, &hw.style_defs(), &named));
+    let styles = page_fill_styles(doc, &mut w, styles_xml(doc, &pages, &parts, &hw.style_defs(), &named))?;
     let styles = styles.replacen(
         "</office:styles>",
         // The Frame style text boxes derive from (it states nothing: their own styles do).
@@ -1355,7 +1364,7 @@ fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
         None => styles,
     };
     let (content, styles) = with_kept_defs(content, styles, &w.kept_used, &w.kept_defs);
-    let styles = if kept.is_some_and(|k| k.pages_as_read(doc) && !k.fills_as_read(doc)) { page_fill_styles(doc, &mut w, styles) } else { styles };
+    let styles = if kept.is_some_and(|k| k.pages_as_read(doc) && !k.fills_as_read(doc)) { page_fill_styles(doc, &mut w, styles)? } else { styles };
     let mut manifest = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\" manifest:version=\"1.3\">\n<manifest:file-entry manifest:full-path=\"/\" manifest:version=\"1.3\" manifest:media-type=\"{mime}\"/>\n<manifest:file-entry manifest:full-path=\"content.xml\" manifest:media-type=\"text/xml\"/>\n<manifest:file-entry manifest:full-path=\"styles.xml\" manifest:media-type=\"text/xml\"/>\n<manifest:file-entry manifest:full-path=\"meta.xml\" manifest:media-type=\"text/xml\"/>\n<manifest:file-entry manifest:full-path=\"settings.xml\" manifest:media-type=\"text/xml\"/>\n",
     );
@@ -1615,7 +1624,7 @@ fn set_tag_attributes(open: &str, updates: &[(&str, Option<&str>)], scope: &NsMa
                 out.push(' ');
                 out.push_str(&targets[pos].3);
                 out.push_str("=\"");
-                out.push_str(value);
+                out.push_str(&craft_xml::esc_attr(value));
                 out.push('"');
             }
         } else {
@@ -1630,7 +1639,7 @@ fn set_tag_attributes(open: &str, updates: &[(&str, Option<&str>)], scope: &NsMa
             out.push(' ');
             out.push_str(&targets[pos].3);
             out.push_str("=\"");
-            out.push_str(value);
+            out.push_str(&craft_xml::esc_attr(value));
             out.push('"');
         }
     }
@@ -1706,7 +1715,7 @@ fn restore_decls(scope: &mut NsMap, old: Vec<(String, Option<std::sync::Arc<str>
 
 /// The `style:page-layout-properties` elements of `styles`, as ordered, non-overlapping spans
 /// with the namespace bindings in scope on each element.
-fn layout_spans(styles: &str) -> Vec<LayoutSpan> {
+fn layout_spans(styles: &str) -> Result<Vec<LayoutSpan>, String> {
     let mut out = Vec::new();
     let mut scope: NsMap = std::collections::HashMap::new();
     // A snapshot of the current scope, reused (shared `Arc`) across sibling layouts until a
@@ -1715,8 +1724,10 @@ fn layout_spans(styles: &str) -> Vec<LayoutSpan> {
     let mut frames: Vec<Vec<(String, Option<std::sync::Arc<str>>)>> = Vec::new();
     let mut depth = 0usize;
     let mut open: Option<((usize, usize), std::sync::Arc<NsMap>)> = None;
+    let mut last_end = 0usize;
     super::xml::events_at(styles.as_bytes(), |ev, (start, end)| match ev {
         super::xml::Ev::Start(name, attrs) => {
+            last_end = last_end.max(end);
             let old = apply_decls(&mut scope, &attrs);
             if !old.is_empty() {
                 snapshot = None;
@@ -1743,6 +1754,7 @@ fn layout_spans(styles: &str) -> Vec<LayoutSpan> {
             }
         }
         super::xml::Ev::End(name) => {
+            last_end = last_end.max(end);
             let self_closing = styles.get(start..end).is_some_and(|raw| raw.trim_end().ends_with("/>"));
             if self_closing {
                 return;
@@ -1765,7 +1777,13 @@ fn layout_spans(styles: &str) -> Vec<LayoutSpan> {
         }
         super::xml::Ev::Text(_) => {}
     });
-    out
+    // A scan that stopped before the end of the document (a tag with too many namespace
+    // declarations) cannot see every retained layout: report it instead of leaving them with
+    // stale fills.
+    if last_end < styles.trim_end().len() {
+        return Err("ODT: retained styles declare too many namespaces to rewrite their page fills".to_string());
+    }
+    Ok(out)
 }
 
 fn update_open_tag(raw: &str, updates: &[(&str, Option<&str>)], scope: &NsMap) -> String {
@@ -1846,8 +1864,8 @@ fn strip_background_images(body: &str, initial: &NsMap) -> String {
 
 /// Remove bitmap fill attributes and `style:background-image` children from every kept page
 /// layout, for a non-bitmap fill that takes precedence over an imported bitmap.
-fn clear_page_bitmap_markup(styles: String) -> String {
-    let layouts = layout_spans(&styles);
+fn clear_page_bitmap_markup(styles: String) -> Result<String, String> {
+    let layouts = layout_spans(&styles)?;
     let attrs = [("draw:fill", None), ("draw:fill-image-name", None), ("style:repeat", None), ("draw:opacity", None)];
     let mut out = String::with_capacity(styles.len());
     let mut last = 0usize;
@@ -1863,13 +1881,13 @@ fn clear_page_bitmap_markup(styles: String) -> String {
         }
     }
     out.push_str(&styles[last..]);
-    out
+    Ok(out)
 }
 
 /// Set (or remove) `fo:background-color` on every `style:page-layout-properties` tag in `styles`.
-fn set_page_background_color(styles: String, color: Option<craft_wordmodel::props::Rgb>) -> String {
+fn set_page_background_color(styles: String, color: Option<craft_wordmodel::props::Rgb>) -> Result<String, String> {
     let value = color.map(|c| format!("#{}", c.hex().to_ascii_lowercase()));
-    let layouts = layout_spans(&styles);
+    let layouts = layout_spans(&styles)?;
     let mut out = String::with_capacity(styles.len() + 64);
     let mut last = 0usize;
     for LayoutSpan { open, scope, .. } in layouts {
@@ -1878,12 +1896,12 @@ fn set_page_background_color(styles: String, color: Option<craft_wordmodel::prop
         last = open.1;
     }
     out.push_str(&styles[last..]);
-    out
+    Ok(out)
 }
 
 /// `styles` with the page fill and its fallback background colour applied to every page layout.
-fn page_fill_styles(doc: &Document, w: &mut Writer, styles: String) -> String {
-    let styles = page_background(doc, w, styles);
+fn page_fill_styles(doc: &Document, w: &mut Writer, styles: String) -> Result<String, String> {
+    let styles = page_background(doc, w, styles)?;
     set_page_background_color(styles, page_fallback_color(doc))
 }
 
@@ -2099,7 +2117,7 @@ fn coloured_preset_tile(preset: &str, fore: craft_wordmodel::props::Rgb, back: c
 /// each page layout (§17.3 `style:background-image`, first in `style:page-layout-properties`, and
 /// modern ODF 1.2/1.3 §16.42 `draw:fill="bitmap"` with `draw:fill-image`), the picture written
 /// into the package by `w`: tiled, stretched, or centred at its own size (§20.249 `style:repeat`).
-fn page_background(doc: &Document, w: &mut Writer, mut styles: String) -> String {
+fn page_background(doc: &Document, w: &mut Writer, mut styles: String) -> Result<String, String> {
     // The picture the page shows: its own, or a pattern's tile (Word keeps a pattern as its 8x8
     // one-bit tile picture, which the page layout carried as its bitmap before patterns were
     // modelled); a one-bit tile is recoloured with the pattern's own two colours. A gradient
@@ -2224,7 +2242,7 @@ fn page_background(doc: &Document, w: &mut Writer, mut styles: String) -> String
     );
     // Replace or add the bitmap attributes and background child on every layout, preserving
     // unrelated properties and keeping only one background declaration.
-    let layouts = layout_spans(&styles);
+    let layouts = layout_spans(&styles)?;
     let mut out = String::with_capacity(styles.len() + bg_el.len() * 4);
     let mut last = 0usize;
     for LayoutSpan { open, close, scope } in layouts {
@@ -2263,7 +2281,7 @@ fn page_background(doc: &Document, w: &mut Writer, mut styles: String) -> String
         }
     }
     out.push_str(&styles[last..]);
-    out
+    Ok(out)
 }
 
 /// `xml` (content.xml or styles.xml) with each font family it uses declared once (§16.21
@@ -2351,7 +2369,7 @@ mod setting_tests {
     #[test]
     fn namespace_equivalent_attributes_are_replaced_and_foreign_ones_kept() {
         let styles = r##"<office:document-styles xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:s="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:ext="urn:ext"><office:automatic-styles><s:page-layout-properties xmlns:f="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible&#58;1.0" f:background-color="#111111" ext:background-color="#222222"/></office:automatic-styles></office:document-styles>"##;
-        let out = super::set_page_background_color(styles.to_string(), Some(craft_wordmodel::props::Rgb(0x12, 0x34, 0x56)));
+        let out = super::set_page_background_color(styles.to_string(), Some(craft_wordmodel::props::Rgb(0x12, 0x34, 0x56))).unwrap();
         assert_eq!(out.matches("background-color").count(), 2, "one FO attribute plus the foreign one: {out}");
         // The colour is written under a prefix bound to the ODF FO namespace here (`f`).
         assert!(out.contains(r##"f:background-color="#123456""##), "{out}");
@@ -2364,10 +2382,10 @@ mod setting_tests {
         let styles = format!(
             r#"<office:document-styles {ns}><office:automatic-styles><s:page-layout-properties fo:page-width="8.5in"><s:page-layout-properties/></s:page-layout-properties></office:automatic-styles></office:document-styles>"#
         );
-        let spans = super::layout_spans(&styles);
+        let spans = super::layout_spans(&styles).unwrap();
         assert_eq!(spans.len(), 1, "only the outer layout span is emitted: {spans:?}");
         assert!(spans[0].close.is_some(), "the span has a closing tag: {spans:?}");
-        let rewritten = super::clear_page_bitmap_markup(styles);
+        let rewritten = super::clear_page_bitmap_markup(styles).unwrap();
         assert!(rewritten.contains(r#"fo:page-width="8.5in""#), "{rewritten}");
     }
 
