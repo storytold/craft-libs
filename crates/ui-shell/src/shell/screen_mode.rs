@@ -3,6 +3,7 @@
 use crate::contract::{BindMut, BodyCx};
 use crate::runtime::commands::Commands as _;
 use crate::runtime::egui::pass;
+use crate::runtime::frame::request_repaint_after;
 use crate::runtime::windows::{WindowAction, WindowHost, os_of};
 use crate::style::SurfaceKind;
 use craft_behavior::{EditEvent, Mixed};
@@ -167,20 +168,48 @@ pub(super) struct FollowBy {
     pub(super) held: Option<ScreenMode>,
 }
 
+/// How long a window that reports an exit the shell asked for has to return to the full screen chosen since. A window
+/// system may leave the shell's exit out of its reports, and then the one it does report is its own.
+const RETURN_SECONDS: f64 = 1.0;
+
 /// The shell's record of how its window follows the screen mode, kept between passes.
 ///
 /// A hold brings the window to its target without writing the bound mode, so hiding a presentation restores the
 /// user's window mode. An OS exit releases the hold and keeps the window in Standard until the hold ends, without
 /// writing the binding. Without a hold, an OS exit writes Standard. The actions of [`sequence`] bring the window to its target
 /// in one pass, whoever wrote the binding (the F key, a menu command, an app writing Standard on Escape).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+///
+/// Over the desktop, an exit ends only what brought the window to full screen. A mode chosen or a hold begun in the
+/// pass that first sees the exit stays, and so does the bound mode when a hold ends in that pass. It reaches the window
+/// once it is a window again.
+///
+/// A window system may answer later than the pass that asks (Wayland). When full screen is left and chosen again before
+/// the exit is reported, the report is not an OS exit if the window is back in full screen within [`RETURN_SECONDS`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct ScreenModeFollow {
     /// The mode last sent to the window.
     applied: ScreenMode,
+    /// The bound mode after the last pass.
+    bound: ScreenMode,
+    /// The hold of the last pass.
+    held: Option<ScreenMode>,
+    /// The window was last brought to full screen. A window over the desktop ([`WindowHost::set_root_over_desktop`]) is
+    /// not brought anywhere, so it goes to the target's state once it is a window again.
+    window_full: bool,
     /// An OS exit releases a held mode until the hold ends.
     released: bool,
-    /// The window was in OS full screen in the last pass that had its facts.
+    /// The window was in OS full screen in the last pass.
     os_full: bool,
+    /// The exits from full screen the shell sent that the window has not reported.
+    asked_out: u32,
+    /// The time of the pass that sent the last of them.
+    asked_out_at: f64,
+    /// The exits the window did not report in time, which `asked_out` no longer counts. A later exit may still be one of
+    /// them.
+    forgot_out: u32,
+    /// The window reported an exit the shell asked for, and full screen was chosen again since: the time by which it is
+    /// back in full screen, or the exit was the OS's.
+    returns_by: Option<f64>,
     /// The window was maximized when it went to full screen, and returns to it on Windows.
     was_maximized: bool,
 }
@@ -213,12 +242,15 @@ impl ScreenModeFollow {
         }
         let mut target = if self.released { ScreenMode::Standard } else { held.unwrap_or(mode) };
         if os {
-            target = self.follow_window(ctx, target, held.is_some());
+            let new = held != self.held || held.is_none() && mode != self.bound;
+            target = self.follow_window(ctx, target, held.is_some(), new);
             if held.is_none() {
                 mode = target;
             }
         }
         self.applied = target;
+        self.bound = mode;
+        self.held = held;
         if mode != before {
             let event = EditEvent::set(Mixed::Same(before), mode, name, None);
             let _ = bind.write(cx, &event);
@@ -227,28 +259,81 @@ impl ScreenModeFollow {
     }
 
     /// An OS exit selects Standard as the window target, releasing an active hold without writing its binding.
+    /// Over the desktop, a `new` target stays instead: its hold began or ended in this pass, or its mode was chosen in it.
     /// Sends the actions that bring the window to the target, keeping its maximized state through a full-screen hold.
-    fn follow_window(&mut self, ctx: &Context, mut target: ScreenMode, held: bool) -> ScreenMode {
+    fn follow_window(&mut self, ctx: &Context, mut target: ScreenMode, held: bool, new: bool) -> ScreenMode {
         let host = WindowHost::of(ctx);
         let viewport = pass::current_viewport(ctx);
-        let state = host.facts(viewport).map(|facts| facts.state);
-        if let Some(state) = state {
-            let in_full_screen = state == WindowState::Fullscreen;
-            let left = self.os_full && !in_full_screen;
-            self.os_full = in_full_screen;
-            if left && target.is_full_screen() && self.applied.is_full_screen() {
-                if held && !self.released {
-                    self.released = true;
-                    target = ScreenMode::Standard;
-                } else if !held {
-                    target = ScreenMode::Standard;
+        // Not from `WindowHost::facts`, which has none for a window that reports no position (Wayland).
+        let state = host.shell().window.state;
+        let in_full_screen = state == WindowState::Fullscreen;
+        let left = self.os_full && !in_full_screen;
+        self.os_full = in_full_screen;
+        let over_desktop = host.over_desktop();
+        // An exit the shell asked for: the window is on its way back to full screen when the target is full screen again.
+        let asked = left && self.asked_out > 0;
+        if asked {
+            self.asked_out -= 1;
+        }
+        let now = ctx.input(|input| input.time);
+        // A window still in full screen this long after the last exit was sent does not report it any more. An idle window
+        // is woken for it: the next pass may be the one that first sees the window system's own exit. A window that is out
+        // by then, and was not sent back to full screen, has none to report.
+        if self.asked_out > 0 {
+            let wait = self.asked_out_at + RETURN_SECONDS - now;
+            if wait <= 0.0 {
+                if in_full_screen || self.window_full {
+                    self.forgot_out += self.asked_out;
                 }
-                self.applied = ScreenMode::Standard;
+                self.asked_out = 0;
+            } else if in_full_screen {
+                request_repaint_after(ctx, wait);
             }
         }
-        if target.is_full_screen() != self.applied.is_full_screen() {
+        // This exit may be a forgotten one, reported very late.
+        let forgotten = left && !asked && self.forgot_out > 0;
+        if forgotten {
+            self.forgot_out -= 1;
+        }
+        if in_full_screen || !target.is_full_screen() || !self.applied.is_full_screen() {
+            self.returns_by = None;
+        } else if asked {
+            self.returns_by = Some(now + RETURN_SECONDS);
+        }
+        if new && !over_desktop && self.returns_by.take().is_some() {
+            // A mode chosen or a hold begun while the window is out is sent to it, and does not wait with the last one.
+            self.window_full = false;
+        }
+        let overdue = self.returns_by.is_some_and(|by| over_desktop || now >= by);
+        if overdue {
+            self.returns_by = None;
+        } else if let Some(by) = self.returns_by {
+            request_repaint_after(ctx, by - now);
+        }
+        // The app took a window over the desktop out of full screen, whatever the binding says.
+        self.window_full &= !((left || overdue) && over_desktop);
+        let os_exit = left && !asked || overdue;
+        let stays = new && over_desktop;
+        if os_exit && !stays && target.is_full_screen() && self.applied.is_full_screen() {
+            if held && !self.released {
+                self.released = true;
+                target = ScreenMode::Standard;
+            } else if !held {
+                target = ScreenMode::Standard;
+            }
+            self.applied = ScreenMode::Standard;
+            // The window may still answer the last request for full screen: it is sent out of it below.
+            self.window_full &= overdue || forgotten;
+        }
+        if target.is_full_screen() != self.window_full && !over_desktop {
+            self.window_full = target.is_full_screen();
+            // A window that has just left by itself has no exit to report.
+            if !self.window_full && (!left || asked || forgotten) {
+                self.asked_out += 1;
+                self.asked_out_at = now;
+            }
             let keep_apart = os_of(ctx) == Os::Windows;
-            let (actions, was_maximized) = sequence(keep_apart, state.unwrap_or(WindowState::Normal), self.was_maximized, target.is_full_screen());
+            let (actions, was_maximized) = sequence(keep_apart, state, self.was_maximized, target.is_full_screen());
             self.was_maximized = was_maximized;
             for action in actions {
                 host.act(viewport, action);

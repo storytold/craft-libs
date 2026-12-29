@@ -9,7 +9,8 @@
   "upstream_directory": "hayro-postscript",
   "local_patches": [
     "Skip runs of `<<` and `>>` in a loop in `object::read` instead of recursing once per delimiter, so a long run cannot overflow the stack.",
-    "Keep the low eight bits of a literal string's `\\ddd` escape in `string::literal::decode_into` (ISO 32000-2 §7.3.4.2), instead of dropping an escape above `\\377`."
+    "Keep the low eight bits of a literal string's `\\ddd` escape in `string::literal::decode_into` (ISO 32000-2 §7.3.4.2), instead of dropping an escape above `\\377`.",
+    "Read white space between the `~` and the `>` that end a `<~ ~>` string in `string::parse_ascii85`, instead of failing."
   ],
   "files": [
     {
@@ -100,7 +101,7 @@
       "path": "src/string.rs",
       "source_sha256": "1c47947beb5ce7c56036d5b115a47e703a5a276cb9f3faf5e9b2a4304e4a518f",
       "source_git_blob": null,
-      "sha256": "42bb4c6a7291165f3841333032f582c74145109443f9161065afc6881d2e9f2b"
+      "sha256": "f7ff4d8c4213a7e9fc1488fcdd2ac07e0a4fc5b084d1aafc8011e50f71bf5dd6"
     },
     {
       "path": "src/string/ascii_85.rs",
