@@ -1,6 +1,6 @@
 //! Absurd but finite or non-finite numeric parameters: no panic, hang or runaway allocation.
 
-use craft_geom::{PathData, Point, SubPath};
+use craft_geom::{PathData, Point, SubPath, signed_area};
 use craft_pathops::*;
 
 const HOSTILE: [f64; 9] = [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 0.0, -0.0, 1e-300, 1e300, -1e300, f64::MAX];
@@ -74,7 +74,7 @@ fn stroke_regions_survive_malformed_outlines() {
             let region = stroke_region(inputs);
             assert_eq!(region, try_stroke_region(inputs).unwrap(), "{elements:?}");
             if inputs.len() == 2 {
-                assert!(region.to_bezpath().area().abs() >= elsewhere.area(), "{elements:?}");
+                assert!(signed_area(&region.to_bezpath()).abs() >= signed_area(&elsewhere), "{elements:?}");
             }
         }
     }

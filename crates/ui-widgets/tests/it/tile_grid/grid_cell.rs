@@ -16,7 +16,7 @@ use craft_ui::style::{StyleCx, SurfaceKind};
 use craft_ui::testing::{Fixture, is_measuring, last_pass_measuring_runs, pointer, trial};
 use craft_ui::tile_grid::{Tile, TileGrid};
 use craft_ui_test_kit::contract::PlainStyle;
-use egui::{Rect, Ui, Vec2};
+use egui::{Rect, Response, Ui, Vec2};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -390,7 +390,7 @@ struct TilesAtEnd {
 impl Component for TilesAtEnd {
     const ROLE: Role = Role::GROUP;
     type Style = PlainStyle;
-    type Output = Rect;
+    type Output = Response;
 
     fn style(_: &StyleCx<'_>, _: TilesAtEndStyleKey) -> PlainStyle {
         PlainStyle::default()
@@ -400,8 +400,8 @@ impl Component for TilesAtEnd {
         Sense::empty()
     }
 
-    fn finish(self, cx: Cx<'_, Self>) -> Rect {
-        cx.response.rect
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
     }
 }
 
@@ -420,7 +420,7 @@ fn tiles_in_an_end_region_keep_the_row_to_their_lines() {
             .show(ui, |ui, _| {
                 let props = ContainerProps::new().sizing(Sizing::FillWidth).end(EndRegion::new());
                 let around = TilesAtEnd { common: Common::new(), props };
-                let around = around.show(ui, |ui, _| _ = Button::new("Body").show(ui)).output;
+                let around = around.show(ui, |ui, _| _ = Button::new("Body").show(ui)).output.rect;
                 [around, Button::new(WIDE).show(ui).rect, Button::new("After").show(ui).rect]
             })
             .inner

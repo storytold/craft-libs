@@ -2145,7 +2145,7 @@ fn lobes_that_cancel_are_an_enclosed_area() {
     let tangle = open_tangle();
     let mut closed = BezPath::new();
     SubPath { closed: true, ..tangle.clone() }.to_bezpath_into(&mut closed);
-    assert!(closed.area().abs() < 1e-3, "{}", closed.area());
+    assert!(signed_area(&closed).abs() < 1e-3, "{}", signed_area(&closed));
     assert_eq!(crate::try_area(&PathData::single(tangle.clone()), FillRule::NonZero), Err(crate::PathOpsError::TooComplex));
     assert!(!encloses_area(&tangle), "a path too complex to measure");
 }
