@@ -744,13 +744,17 @@ fn an_overflowing_row_keeps_the_caption_band_with_solid_scroll_bars() {
     let style = RibbonStyle::from_visuals(&egui::Visuals::light());
     let groups = [g(300.0, 300.0)];
     let mut clip = Rect::NOTHING;
-    for _ in 0..4 {
+    for _ in 0..12 {
         let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(100.0, 200.0))), ..Default::default() };
         let mut full = ctx.run_ui(input, |ui| {
             Ribbon::new(&style).frame(RibbonFrame::Flush).captions(true).groups(&groups).show(ui, |ui| {
                 RibbonGroup::new("Font", &style).show(ui, |ui| {
                     clip = ui.clip_rect();
-                    ui.allocate_exact_size(vec2(300.0, 20.0), Sense::hover());
+                    // Advance the cursor rather than allocating one wide widget: the horizontal
+                    // layout clamps a single oversized widget to the available width, while
+                    // `add_space` really widens the group's content so the row overflows.
+                    ui.add_space(290.0);
+                    ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
                 });
             });
         });
