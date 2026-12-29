@@ -493,6 +493,23 @@ fn a_pick_the_cards_show_starts_no_highlight_in_a_later_layout() {
     assert!(!highlighted(&mut fixture, "Snap to Pixel Grid"));
 }
 
+/// The layouts without a page list show the page of the setting, with no highlight and with the focus where it was.
+#[trial]
+fn cards_and_tabs_show_the_page_of_a_setting_and_move_no_focus() {
+    for layout in [PreferencesLayout::Cards, PreferencesLayout::Tabs] {
+        let (mut fixture, state, _) = window_in(Rc::new(Cell::new(layout)));
+        let before = focused(&fixture);
+        let in_view = |fixture: &Fixture| fixture.by_label("Brush Outline").is_some_and(|row| !fixture.tree().clipped(row.node));
+        assert!(!in_view(&fixture), "{layout:?}: another page is in view first");
+        state.borrow_mut().focus_result("cursors", "outline");
+        fixture.idle(60);
+        assert_eq!(state.borrow().selected, "cursors", "{layout:?}");
+        assert!(in_view(&fixture), "{layout:?}: the page is in view");
+        assert!(!highlighted(&mut fixture, "Brush Outline"), "{layout:?}: no highlight");
+        assert_eq!(focused(&fixture), before, "{layout:?}: the focus stays");
+    }
+}
+
 #[trial]
 fn the_panel_stays_closed_when_the_classic_layout_returns() {
     for other in [PreferencesLayout::Paged, PreferencesLayout::Cards, PreferencesLayout::ClassicFooter] {

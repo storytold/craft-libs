@@ -15,7 +15,7 @@ use crate::rules::is_test_attr;
 
 use super::Cx;
 use super::sites::summarize;
-use super::types::{derives, flat_items, self_name};
+use super::types::{derives, file_items, self_name};
 
 /// A colour chosen with an `if` on response state.
 pub const STATE_PICK: &str = "style/state-pick";
@@ -67,10 +67,10 @@ const STYLE_PARTS: [&str; 5] = ["SurfaceLook", "TextLook", "IconLook", "FocusLoo
 const STYLE_VALUES: [&str; 7] = ["Color32", "Color", "Rgba", "StyleColor", "Stroke", "CornerRadius", "PathStroke"];
 
 pub(super) fn check(cx: &Cx<'_>, out: &mut Vec<Finding>) {
-    if !matches!(cx.scope.layer(cx.path), Some(3..=8)) {
+    if !matches!(cx.scope.layer(cx.path), Some(3..=8)) || skipped(&cx.file.attrs) {
         return;
     }
-    for item in flat_items(&cx.file.items) {
+    for item in file_items(cx.file) {
         match item {
             Item::Struct(s) => style_fields(cx, s, out),
             Item::Impl(imp) if imp.trait_.is_none() => instance_setters(cx, imp, out),

@@ -74,6 +74,12 @@ crate has no UI, does no file or network I/O and has no `unsafe` code. File form
   requested resolution, with a minimum resolution of 16. A layout that cannot fit returns an
   error without changing the mesh. Missing normals use area-weighted `f64` accumulation and normalization.
   A triangle with one corner far from the other two is projected along its own normal, whichever corner comes first.
+  `auto_unwrap` accepts and produces at most 20 million vertices and accepts at most 4 million triangles, counting
+  a triangle once for each submesh that lists it. `unwrap::auto_unwrap_with_limits` takes those limits as
+  `UnwrapLimits`. `UnwrapLimits::UNLIMITED` allows at most `u32::MAX` vertices and `MAX_NUMBERED_TRIANGLES` triangles
+  in the mesh. The submeshes may list up to `usize::MAX` triangles in all.
+  Both return an error without changing the mesh when the memory for the layout cannot be reserved. Allocating the new
+  tangents ends the process when it fails.
   `unwrap::try_weld_ids` gives each vertex the id of its position and returns an error when the
   memory cannot be reserved. It replaces `unwrap::weld_ids`.
 - **UV G-buffer.** `UvGBuffer` records, for each texel of one material's UV space, the triangle
