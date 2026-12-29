@@ -376,14 +376,31 @@ fn the_sweep_of_a_map_is_kept_when_asked_for() {
 }
 
 /// Does `sp`, closed, enclose an area (rather than retrace itself)? The Shape Builder closes the
-/// open subpaths of filled paths that do.
+/// open subpaths of filled paths that do. A path that crosses itself, such as a bow tie or an S
+/// curve, encloses its lobes also when their signed areas cancel. A path that crosses itself too
+/// often to be measured ([`crate::PathOpsError::TooComplex`]) counts as one that encloses an area.
 pub fn encloses_area(sp: &SubPath) -> bool {
     let mut closed = sp.clone();
     closed.closed = true;
     let mut bp = BezPath::new();
     closed.to_bezpath_into(&mut bp);
     let size = bp.bounding_box().size();
-    bp.area().abs() > 1e-9 * (size.width * size.width + size.height * size.height)
+    let least = 1e-9 * (size.width * size.width + size.height * size.height);
+    if bp.area().abs() > least {
+        return true;
+    }
+    // Most paths without a signed area run along one straight line, which needs no sweep.
+    !on_one_line(&closed)
+        && crate::try_area(&PathData::single(closed), FillRule::NonZero).map_or_else(|e| e == crate::PathOpsError::TooComplex, |area| area > least)
+}
+
+/// Do the anchors and handles of `sp` all lie on one straight line, but for rounding? What a path this near a
+/// line encloses is far below the least area [`encloses_area`] counts.
+fn on_one_line(sp: &SubPath) -> bool {
+    let Some(from) = sp.anchors.first().map(|a| a.p) else { return true };
+    let points = || sp.anchors.iter().flat_map(|a| [a.p, a.h_in, a.h_out]).map(|p| p - from);
+    let along = points().max_by(|a, b| a.hypot2().total_cmp(&b.hypot2())).unwrap_or_default();
+    points().all(|v| v.cross(along).abs() <= 1e-12 * along.hypot2())
 }
 
 /// `path` without `piece`, a run along one of its subpaths between two points (a Shape Builder
@@ -411,15 +428,20 @@ pub fn cut_out(path: &PathData, piece: &SubPath, fill_closes: bool, tol: f64) ->
         return None;
     }
     // Each subpath as the piece may run along it: round its closing edge when it has one.
-    let ring = |sp: &SubPath| SubPath { anchors: sp.anchors.clone(), closed: sp.closed || (fill_closes && encloses_area(sp)) };
+    let mid_on = |g: &SubPath| nearest_u(g, mid).filter(|(_, d)| *d <= tol);
     let (si, geom, um) = path
         .subpaths
         .iter()
         .enumerate()
         .filter_map(|(i, sp)| {
-            let g = ring(sp);
-            let (u, d) = nearest_u(&g, mid)?;
-            (d <= tol).then_some((i, g, u, d))
+            let mut g = SubPath { anchors: sp.anchors.clone(), closed: sp.closed || fill_closes };
+            let mut at = mid_on(&g)?;
+            // Only a subpath the piece may lie on is measured: that can take a sweep.
+            if !sp.closed && fill_closes && !encloses_area(sp) {
+                g.closed = false;
+                at = mid_on(&g)?;
+            }
+            Some((i, g, at.0, at.1))
         })
         .min_by(|x, y| x.3.total_cmp(&y.3))
         .map(|(i, g, u, _)| (i, g, u))?;
