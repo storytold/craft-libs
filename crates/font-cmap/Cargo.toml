@@ -12,7 +12,7 @@ skrifa = { version = "0.47", default-features = false, features = ["std"] }
 thiserror = { workspace = true }
 
 [dev-dependencies]
-write-fonts = "0.54"
+write-fonts = "0.55"
 
 [lints]
 workspace = true
