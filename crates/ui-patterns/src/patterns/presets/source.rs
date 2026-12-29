@@ -1,13 +1,15 @@
 //! `PresetSource`: the presets a browser or a picker shows, as the host's inputs and the `fn`s that build the rows
 //! from them, so a memoized view keys on the inputs and builds the rows in its own run.
 
-use super::model::{PresetKind, PresetRow, ThumbInfo};
+use super::model::{PresetRow, ThumbInfo};
 use crate::contract::{ListDrag, MemoKey, MemoProps};
 use crate::primitives::ContentPainterCx;
 use crate::runtime::derived::derived;
-use crate::runtime::env::Env;
+use crate::runtime::env::{Env, Label};
 use egui::{Context, Id, Rect};
 use std::sync::Arc;
+
+type RenameProblem<I, K> = fn(&I, &K, &str) -> Option<Label>;
 
 /// Whether a drag of presets may drop at a place: the inputs, the drag, the preset under the pointer and the insert
 /// position.
@@ -21,6 +23,7 @@ pub type ThumbFn<I, K> = fn(&I, &ContentPainterCx, Rect, ThumbInfo<'_, K>);
 pub struct PresetFns<I, K> {
     rows: fn(&I, &Env) -> Vec<PresetRow<K>>,
     can_rename: Option<fn(&I, &K) -> bool>,
+    rename_problem: Option<RenameProblem<I, K>>,
     can_delete: Option<fn(&I, &K) -> bool>,
     can_move: Option<fn(&I, &K) -> bool>,
     accepts: Option<AcceptsFn<I, K>>,
@@ -38,13 +41,20 @@ impl<I, K> Copy for PresetFns<I, K> {}
 impl<I, K> PresetFns<I, K> {
     /// Rows built by `rows`; every row may be renamed, deleted and moved, each preset paints its own `preview`.
     pub fn new(rows: fn(&I, &Env) -> Vec<PresetRow<K>>) -> Self {
-        PresetFns { rows, can_rename: None, can_delete: None, can_move: None, accepts: None, thumb: None }
+        PresetFns { rows, can_rename: None, rename_problem: None, can_delete: None, can_move: None, accepts: None, thumb: None }
     }
 
     /// Which presets and groups may be renamed.
     #[must_use]
     pub fn can_rename(mut self, test: fn(&I, &K) -> bool) -> Self {
         self.can_rename = Some(test);
+        self
+    }
+
+    /// The message for a name the host refuses in the inline rename editor.
+    #[must_use]
+    pub fn rename_problem(mut self, check: fn(&I, &K, &str) -> Option<Label>) -> Self {
+        self.rename_problem = Some(check);
         self
     }
 
@@ -83,6 +93,7 @@ impl<I, K> PresetFns<I, K> {
         let address = |f: Option<usize>| f.unwrap_or(0).to_le_bytes();
         key.write(&(self.rows as usize).to_le_bytes());
         key.write(&address(self.can_rename.map(|f| f as usize)));
+        key.write(&address(self.rename_problem.map(|f| f as usize)));
         key.write(&address(self.can_delete.map(|f| f as usize)));
         key.write(&address(self.can_move.map(|f| f as usize)));
         key.write(&address(self.accepts.map(|f| f as usize)));
@@ -119,6 +130,11 @@ impl<'a, K: Clone + PartialEq + Send + Sync + 'static> PresetSource<'a, K> {
         self.0.can_rename(key)
     }
 
+    /// The host's refusal of an inline name for this row.
+    pub fn rename_problem(&self, key: &K, name: &str) -> Option<Label> {
+        self.0.rename_problem(key, name)
+    }
+
     /// Whether the row `key` may be deleted.
     pub fn can_delete(&self, key: &K) -> bool {
         self.0.can_delete(key)
@@ -146,9 +162,9 @@ impl<'a, K: Clone + PartialEq + Send + Sync + 'static> PresetSource<'a, K> {
 }
 
 impl<'a, K: Clone + PartialEq + MemoProps + Send + Sync + 'static> PresetSource<'a, K> {
-    /// The prebuilt `rows`, for a host that builds them itself. Keyed by everything a row shows or is found by: its
-    /// key, name, depth, kind, count, caption, icon, picture (by its key and aspect), faded look, tooltip,
-    /// accessible name, keywords, mark, tag, automation key, trailing icons and badge, so a row that changes under the same name shows the change.
+    /// The prebuilt `rows`, for a host that builds them itself. Keyed by each row's own key (everything it shows or
+    /// is found by: its keywords, mark, tag, automation key and badges included), so a row that changes under the same
+    /// name shows the change.
     pub fn listed(rows: &'a [PresetRow<K>]) -> Self {
         PresetSource::new(ListedRows(rows), PresetFns::new(|listed: &ListedRows<'_, K>, _| listed.0.to_vec()))
     }
@@ -160,29 +176,7 @@ struct ListedRows<'a, K>(&'a [PresetRow<K>]);
 impl<K: MemoProps> MemoProps for ListedRows<'_, K> {
     fn key(&self, key: &mut MemoKey) {
         for row in self.0 {
-            row.key.key(key);
-            row.label.key(key);
-            row.depth.key(key);
-            (row.kind == PresetKind::Item).key(key);
-            row.count.key(key);
-            row.caption.key(key);
-            row.icon.key(key);
-            row.preview.as_ref().map(|preview| (preview.paint.key(), preview.aspect)).key(key);
-            row.dimmed.key(key);
-            row.tooltip.key(key);
-            row.accessible_name.key(key);
-            row.search_name.key(key);
-            row.keywords.key(key);
-            row.mark.key(key);
-            row.tag.key(key);
-            row.automation_key.as_deref().key(key);
-            row.trailing.len().key(key);
-            for (icon, name) in &row.trailing {
-                icon.key(key);
-                name.key(key);
-            }
-            row.badge.as_ref().map(|(icon, _)| icon.clone()).key(key);
-            row.badge.as_ref().map(|(_, name)| name.as_str()).key(key);
+            MemoProps::key(row, key);
         }
         self.0.len().key(key);
     }
@@ -200,6 +194,7 @@ trait Source<K> {
     fn key(&self, key: &mut MemoKey);
     fn rows(&self, env: &Env) -> Vec<PresetRow<K>>;
     fn can_rename(&self, key: &K) -> bool;
+    fn rename_problem(&self, key: &K, name: &str) -> Option<Label>;
     fn can_delete(&self, key: &K) -> bool;
     fn can_move(&self, key: &K) -> bool;
     fn accepts(&self, drag: &ListDrag<K>, over: Option<&K>, insert: usize) -> bool;
@@ -225,6 +220,10 @@ impl<I: MemoProps, K> Source<K> for WithInputs<I, K> {
 
     fn can_rename(&self, key: &K) -> bool {
         self.fns.can_rename.is_none_or(|test| test(&self.inputs, key))
+    }
+
+    fn rename_problem(&self, key: &K, name: &str) -> Option<Label> {
+        (self.fns.rename_problem?)(&self.inputs, key, name)
     }
 
     fn can_delete(&self, key: &K) -> bool {

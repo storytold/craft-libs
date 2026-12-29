@@ -186,9 +186,14 @@ impl RateState {
     /// The nominal bit budget and the starting quantizer index of a key or inter frame. A key
     /// frame gets a larger share, and the inter frames of the group get the rest, so that a whole
     /// group of `keyint` frames adds up to `keyint * frame_bits`.
-    fn frame_budget(&self, keyint: u32, key: bool) -> (f64, f64) {
+    fn frame_budget(&self, keyint: u32, key: bool, scheduled_key: bool) -> (f64, f64) {
         let keyint = keyint.max(1) as f64;
-        let boost = (1.0 + (keyint.clamp(1.0, 60.0) - 1.0).sqrt() * 0.75).min(0.5 * keyint + 0.5);
+        // Let longer groups fund more detail up front. Cap the premium so
+        // even a short trim does not borrow an unbounded number of frames.
+        // Extra caller-forced keyframes have no additional group to fund the
+        // new premium. Keep their previous cap without changing the key cadence.
+        let boost_cap = if key && !scheduled_key { 60.0 } else { 100.0 };
+        let boost = (1.0 + (keyint.min(boost_cap) - 1.0).sqrt() * 0.75).min(0.5 * keyint + 0.5);
         if key {
             (self.frame_bits * boost, (self.q + self.key_off).clamp(1.0, 255.0))
         } else if keyint > 1.0 {
@@ -611,13 +616,14 @@ impl Encoder {
     /// Encodes one frame, optionally forcing a keyframe regardless of `keyint`.
     pub fn encode_with_key(&mut self, frame: &Frame, force_key: bool) -> Result<Packet, Error> {
         self.check_frame(frame)?;
-        let key = force_key || self.frame_num.is_multiple_of(self.cfg.keyint.max(1) as u64);
+        let scheduled_key = self.frame_num.is_multiple_of(self.cfg.keyint.max(1) as u64);
+        let key = force_key || scheduled_key;
         let src = self.load_source(frame);
         let (frame_obu, rf) = match self.cfg.rate {
             RateControl::ConstantQ(q) => self.encode_frame(&src, key, q.max(1)),
             RateControl::Bitrate { .. } => match self.rc.take() {
                 Some(mut rc) => {
-                    let out = self.encode_rate_controlled(&src, key, &mut rc);
+                    let out = self.encode_rate_controlled(&src, key, scheduled_key, &mut rc);
                     self.rc = Some(rc);
                     out
                 }
@@ -636,9 +642,9 @@ impl Encoder {
         Ok(Packet { data, keyframe: key })
     }
 
-    fn encode_rate_controlled(&mut self, src: &[Plane; 3], key: bool, rc: &mut RateState) -> (Vec<u8>, RefFrame) {
+    fn encode_rate_controlled(&mut self, src: &[Plane; 3], key: bool, scheduled_key: bool, rc: &mut RateState) -> (Vec<u8>, RefFrame) {
         let first = self.frame_num == 0;
-        let (budget, q_start) = rc.frame_budget(self.cfg.keyint, key);
+        let (budget, q_start) = rc.frame_budget(self.cfg.keyint, key, scheduled_key);
         // pay back the accumulated deviation over the next RC_PAYBACK frames
         let target = (budget - rc.debt / RC_PAYBACK).clamp(budget * 0.35, budget * 2.0);
         let mut q = q_start;
@@ -707,5 +713,38 @@ impl Encoder {
             }
             v
         }))
+    }
+}
+
+#[cfg(test)]
+mod rate_tests {
+    use super::*;
+
+    fn encoder() -> Encoder {
+        let mut cfg = EncoderConfig::new(64, 64, 60, 1);
+        cfg.rate = RateControl::Bitrate { kbps: 500 };
+        cfg.keyint = 120;
+        Encoder::new(cfg).unwrap()
+    }
+
+    #[test]
+    fn longer_gop_funds_a_larger_opening_key_from_inter_frames() {
+        let rc = encoder().rc.unwrap();
+        let key = rc.frame_budget(120, true, true).0;
+        assert!(key > rc.frame_budget(60, true, true).0);
+        for k in [61, 120, 250] {
+            let forced = rc.frame_budget(k, true, false).0;
+            assert_eq!(forced, rc.frame_budget(60, true, true).0);
+            assert!(forced < rc.frame_budget(k, true, true).0);
+        }
+        for k in [1, 2, 5, 60, 120, 250] {
+            let key = rc.frame_budget(k, true, true).0;
+            let inter = rc.frame_budget(k, false, false).0;
+            if k >= 60 {
+                assert!(key + 59.0 * inter <= 1.10 * 60.0 * rc.frame_bits);
+            }
+            assert!(inter >= 0.5 * rc.frame_bits);
+            assert!((key + f64::from(k - 1) * inter - f64::from(k) * rc.frame_bits).abs() < 1e-6);
+        }
     }
 }

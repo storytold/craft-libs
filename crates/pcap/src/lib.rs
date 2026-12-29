@@ -1793,10 +1793,8 @@ pub fn summarize(data: &[u8], cancelled: &dyn Fn() -> bool) -> Result<Summary, F
 
 /// `YYYY-MM-DDThh:mm:ss.nnnnnnnnnZ` for nanoseconds since the Unix epoch.
 pub fn iso8601(ns: u64) -> String {
-    // u64 nanoseconds span only 1970..2554, entirely within chrono's representable range.
-    chrono::DateTime::from_timestamp((ns / 1_000_000_000) as i64, (ns % 1_000_000_000) as u32)
-        .map(|time| time.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true))
-        .unwrap_or_default()
+    // u64 nanoseconds span only 1970..2554, entirely within jiff's representable range.
+    jiff::Timestamp::from_nanosecond(i128::from(ns)).map(|time| format!("{time:.9}")).unwrap_or_default()
 }
 
 #[cfg(test)]

@@ -288,6 +288,25 @@ fn an_inline_slider_fields_tooltip_describes_both_its_parts() {
     }
 }
 
+/// An inline slider field with no label of its own, in a `Field` that shows the row's label, gives that label to both
+/// its parts: each is read on its own, so an unnamed slider or number field would be read as nothing.
+#[trial]
+fn an_unlabelled_inline_slider_field_names_its_parts_by_the_enclosing_field() {
+    let mut fixture = Fixture::new(|ui| {
+        let mut offset = 0.25;
+        Field::new("Offset U").show(ui, |ui, _| SliderField::new("", Bind::bound(&mut offset), 0.0..=1.0).layout(SliderFieldLayout::Inline).show(ui));
+    });
+    fixture.settle();
+    let tree = fixture.tree();
+    for role in [Role::SLIDER, Role::SPIN_BUTTON] {
+        let names: Vec<Option<&str>> = tree.with_role(role).into_iter().map(|key| tree.name_of(key)).collect();
+        assert!(
+            !names.is_empty() && names.iter().all(|name| name.is_some_and(|name| name.starts_with("Offset U"))),
+            "the {role:?} of an inline slider field inside the \"Offset U\" field is named {names:?}"
+        );
+    }
+}
+
 /// A disabled slider field's reason is carried by the part read first, which stays the one Tab stop of the field: the
 /// slider on the inline line, the number field when stacked.
 #[trial]
@@ -727,6 +746,53 @@ fn changing_a_slider_fields_edit_target_cancels_a_slider_drag_with_equal_values(
     assert!(!events.iter().any(|event| matches!(event, EditEvent::Commit { .. })), "nothing commits: {events:?}");
 }
 
+/// A wheel run over the slider is for the edit target it began on. When the target changes, the slider shows the new
+/// target's value in that pass, the notches left in the wheel gesture change nothing, and the next gesture steps the new
+/// target.
+#[trial]
+fn a_wheel_run_on_a_slider_fields_slider_ends_when_the_edit_target_changes() {
+    use craft_behavior::GESTURE_GAP;
+    use craft_ui::runtime::env::{WheelScope, with_env};
+    use craft_ui::testing::pointer::{moved, wheel_lines};
+
+    // The second target's value, as the slider shows it, and one step above it.
+    for (second, second_shown, stepped) in [(60.0, "60.0", 61.0), (20.0, "20.0", 21.0)] {
+        let (target, values) = (Rc::new(Cell::new(0_usize)), Rc::new(Cell::new([20.0_f64, second])));
+        let (shown_target, shown_values) = (target.clone(), values.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let (current, mut values) = (shown_target.get(), shown_values.get());
+            with_env(
+                ui,
+                |set| set.wheel = Some(WheelScope::Free),
+                |ui| {
+                    let field = SliderField::new("Size", Bind::given(values[current]), 0.0..=100.0).layout(SliderFieldLayout::Stacked);
+                    if let Some(value) = field.edit_target(current).show(ui).edit.events.committed() {
+                        values[current] = *value;
+                    }
+                },
+            );
+            shown_values.set(values);
+        });
+        fixture.motion(craft_behavior::MotionMode::Off).settle();
+        let slider = |fixture: &Fixture| fixture.by_role(Role::SLIDER).into_iter().next().expect("the slider");
+        let shown = |fixture: &Fixture| fixture.tree().value_of(slider(fixture).node).map(str::to_owned);
+        let at = slider(&fixture).rect.center();
+        assert_eq!(shown(&fixture).as_deref(), Some("20.0"));
+        fixture.frame(vec![moved(at)]);
+        fixture.frame(vec![wheel_lines(1.0)]);
+        assert_eq!(shown(&fixture).as_deref(), Some("21.0"), "the notch previews the next value, second target at {second}");
+        target.set(1);
+        fixture.frame(vec![]);
+        assert_eq!(shown(&fixture).as_deref(), Some(second_shown), "the slider shows the new target's value at once");
+        fixture.frame(vec![wheel_lines(1.0)]);
+        fixture.advance(GESTURE_GAP * 2.0).idle(3);
+        assert_eq!(values.get(), [20.0, second], "the rest of the gesture steps nothing");
+        fixture.frame(vec![wheel_lines(1.0)]);
+        fixture.advance(GESTURE_GAP * 2.0).idle(3);
+        assert_eq!(values.get(), [20.0, stepped], "the next gesture steps the new target");
+    }
+}
+
 /// An edit target that changes in the frame of the release leaves both targets as they were: the release does not
 /// commit the drag's position to the new target.
 #[trial]
@@ -821,4 +887,96 @@ fn a_slider_drag_with_an_unchanged_edit_target_continues() {
     let events = rig.events.borrow();
     assert!(!events.iter().any(|event| matches!(event, EditEvent::Cancel { .. })), "nothing cancels: {events:?}");
     assert_eq!(events.iter().filter(|event| matches!(event, EditEvent::Commit { .. })).count(), 1, "one commit: {events:?}");
+}
+
+/// The least width of a stacked slider field counts its caption icon and the gap after it, so the icon takes no room from
+/// the caption or the number field.
+#[trial]
+fn a_stacked_slider_fields_least_width_counts_its_caption_icon() {
+    use craft_behavior::{IconId, Proposal};
+    let widths = Rc::new(Cell::new((0.0_f32, 0.0_f32)));
+    let seen = Rc::clone(&widths);
+    let mut fixture = Fixture::new(move |ui| {
+        // The caption, not the slider under it, sets the least width.
+        let field = || SliderField::new("Opacity of the shadow under the selected objects", Bind::given(40.0), 0.0..=100.0);
+        let plain = field().measure_in(ui, Proposal::Min).x;
+        let marked = field().caption_icon(IconId::new("settings")).measure_in(ui, Proposal::Min).x;
+        seen.set((plain, marked));
+    });
+    fixture.settle();
+    let lead = craft_ui::style::StyleCx::with_root(fixture.ctx(), |cx| cx.control().icon + cx.tokens.space.gap.inline);
+    let (plain, marked) = widths.get();
+    assert!((marked - plain - lead).abs() < 1.0, "the icon and its gap add {lead}: {plain} without, {marked} with");
+}
+
+/// Guards a child row losing its inset: in an inspector group a level-1 field's label starts past its parent's
+/// while both controls keep the group's one column, and a level-1 check box row moves its box in past its parent's.
+#[trial]
+fn a_child_field_steps_in_and_keeps_the_control_column() {
+    use craft_ui::choice::Checkbox;
+    use craft_ui::contract::{FieldLayout, LabelScheme};
+    use craft_ui::form::FieldGroup;
+    let mut fixture = Fixture::new(|ui| {
+        let (mut parent, mut child, mut on, mut sub) = (Some(1.0), Some(2.0), true, false);
+        FieldGroup::new("Culling").labels(LabelScheme::Inspector).show(ui, |ui, _| {
+            Field::new("Parent").show(ui, |ui, _| NumberField::new("Parent", Bind::bound(&mut parent)).show(ui));
+            Field::new("Child").level(1).show(ui, |ui, _| NumberField::new("Child", Bind::bound(&mut child)).show(ui));
+            Field::new("Parent box").layout(FieldLayout::After).show(ui, |ui, _| Checkbox::new(Bind::bound(&mut on)).show(ui));
+            Field::new("Child box").layout(FieldLayout::After).level(1).show(ui, |ui, _| Checkbox::new(Bind::bound(&mut sub)).show(ui));
+        });
+    });
+    fixture.room(egui::vec2(400.0, 300.0)).settle();
+    let text = |name: &str| fixture.texts().iter().find(|run| run.text == name).map(|run| run.rect).unwrap_or_else(|| panic!("{name}"));
+    assert!(text("Child").left() > text("Parent").left() + 0.5, "the child's label steps in");
+    let fields: Vec<_> = fixture.by_role(Role::SPIN_BUTTON).into_iter().map(|field| field.rect.left()).collect();
+    assert_eq!(fields.len(), 2, "both number fields");
+    assert!((fields[0] - fields[1]).abs() < 0.5, "both controls start in one column: {fields:?}");
+    let boxes: Vec<_> = fixture.by_role(Role::CHECK_BOX).into_iter().map(|check| check.rect.left()).collect();
+    assert_eq!(boxes.len(), 2, "both check boxes");
+    assert!(boxes[1] > boxes[0] + 0.5, "the child's check box steps in with its label: {boxes:?}");
+}
+
+/// A whole-only slider row that stores offsets at the stored precision (`stored_offsets`) still scrubs its number
+/// field's body by whole numbers, on a fine drag too; without `whole_only` the same drag stores fractions.
+#[trial]
+fn a_whole_only_slider_field_with_stored_offsets_scrubs_its_number_by_whole_numbers() {
+    use craft_ui::testing::pointer::moved;
+
+    for whole_only in [true, false] {
+        let model = Rc::new(Cell::new(50.0));
+        let host = model.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = host.get();
+            let slider = SliderField::new("Size", Bind::bound(&mut now), 0.0..=100.0).step(1.0).typed_decimals(1).commit_typed(true);
+            let slider = slider.stored_offsets(None);
+            let slider = if whole_only { slider.whole_only() } else { slider };
+            slider.show(ui);
+            host.set(now);
+        });
+        fixture.settle();
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the number field").center();
+        fixture.hold(Modifiers::ALT).drag_hold_at(field, egui::Vec2::new(10.0, 0.0)).settle();
+        let mut fractional = model.get().fract() != 0.0;
+        for shift in [13.0, 17.0, 24.0, 31.0, 43.0, 58.0, 71.0, 97.0] {
+            fixture.frame(vec![moved(field + egui::Vec2::new(shift, 0.0))]);
+            fractional |= model.get().fract() != 0.0;
+        }
+        assert!(model.get() > 50.0, "the drag moved the value: {}", model.get());
+        assert_eq!(fractional, !whole_only, "only a row that is not whole-only stores a fraction from a fine drag");
+        fixture.release_at(field + egui::Vec2::new(97.0, 0.0)).settle();
+    }
+
+    // A scrub to a fractional range end still holds that end: the range wins over the rounding.
+    let model = Rc::new(Cell::new(98.0));
+    let host = model.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = host.get();
+        let slider = SliderField::new("Size", Bind::bound(&mut now), 0.0..=100.4).step(1.0).typed_decimals(1).commit_typed(true);
+        slider.stored_offsets(None).whole_only().show(ui);
+        host.set(now);
+    });
+    fixture.settle();
+    let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the number field").center();
+    fixture.drag_at(field, egui::Vec2::new(400.0, 0.0)).settle();
+    assert_eq!(model.get(), 100.4, "a scrub past the fractional end holds the end");
 }

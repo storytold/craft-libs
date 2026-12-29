@@ -6,7 +6,7 @@ use craft_ui::contract::{Access, Common, Component, Cx, Focus as _, MeasureCx, N
 use craft_ui::runtime::focus::KeyUse;
 use craft_ui::style::StyleCx;
 use craft_ui::testing::access::Declared;
-use craft_ui::testing::focus::AccessActionKind;
+use craft_ui::testing::focus::{AccessActionKind, access_request_on};
 use craft_ui::testing::{Fixture, trial};
 use craft_ui_test_kit::contract::PlainStyle;
 use egui::{Id, Key, Modifiers, Rect, Vec2, pos2};
@@ -161,6 +161,22 @@ fn a_numeric_sub_node_serves_increment_decrement_and_set_value() {
     fixture.access(AccessActionKind::SetValue(TYPED), &first);
     fixture.settle();
     assert_eq!(*seen.knobs.borrow(), [TYPED, START[1]], "SetValue sets the knob it targets");
+}
+
+/// NaN and infinity set nothing, move no focus and leave a number sent in the same frame in place.
+#[trial]
+fn a_set_value_request_with_nan_or_infinity_never_reaches_the_component() {
+    for refused in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let (mut fixture, seen) = pair();
+        let first = fixture.part(seen.root.get(), KNOB.at(0)).expect("the first knob sub-node");
+        fixture.access(AccessActionKind::SetValue(refused), &first).settle();
+        assert_eq!(*seen.knobs.borrow(), START, "{refused}");
+        assert_eq!(fixture.focused_stop(), None, "{refused}: no focus");
+        let requests = [TYPED, refused].map(|value| access_request_on(AccessActionKind::SetValue(value), &first));
+        fixture.frame(requests.into()).settle();
+        assert_eq!(*seen.knobs.borrow(), [TYPED, START[1]], "{refused} after a number");
+        assert_eq!(fixture.focused_stop().and_then(|(_, part)| part), Some(KNOB.at(0)), "a number moves the focus");
+    }
 }
 
 /// A focused part of a group accepts Enter with the command modifier as well as plain Enter.

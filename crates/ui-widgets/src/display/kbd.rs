@@ -2,7 +2,7 @@
 
 use super::words::DisplayWords;
 use crate::contract::{Access, Common, Component, Cx, MeasureCx, Name, PaintUi, Props, Role, Styled as _, WordSetCx as _};
-use crate::primitives::ChordText;
+use crate::primitives::{ChordText, TextRun};
 use crate::runtime::commands::{CommandRef, ResolvedCommand};
 use crate::runtime::env::Label;
 use crate::style::{ComponentStyle, StyleColor, StyleCx, SurfaceKind, SurfaceLook, TextLook, TypeRole};
@@ -99,6 +99,9 @@ pub struct Kbd {
     #[style_key]
     #[prop]
     text_role: Option<TypeRole>,
+    /// The keys are slanted, as a menu row's shortcut reads apart from its label in a menu that asks for it.
+    #[prop]
+    slanted: bool,
     /// One key of the keycap form: the box itself.
     #[style_key]
     single: bool,
@@ -108,7 +111,18 @@ impl Kbd {
     /// A chord written as `chord`, which is also its accessible name.
     pub fn new(chord: impl Into<Label>) -> Self {
         let chord = chord.into();
-        Kbd { common: Common::new(), chord: chord.clone(), shown: None, keycap: false, text_role: None, single: false }.label(chord)
+        Kbd { common: Common::new(), chord: chord.clone(), shown: None, keycap: false, text_role: None, slanted: false, single: false }.label(chord)
+    }
+
+    /// `text` as the run a chord's keys are set in: in the style's role, slanted when the chord is.
+    fn run<'t>(&self, text: &'t ChordText, role: TypeRole) -> TextRun<'t> {
+        let mut run = text.run().role(role);
+        if self.slanted {
+            for span in &mut run.spans {
+                span.italic = true;
+            }
+        }
+        run
     }
 
     /// `chord` in the platform's notation, each key from `Chord::parts_for` with the key-cap words of
@@ -121,8 +135,12 @@ impl Kbd {
     /// `words`; a double press is written twice and a hold with the word of `DisplayWords::kbd_hold`. Menus and dialogs
     /// that need the chord as a string build on it.
     pub fn text(trigger: &Trigger, os: Os, words: &DisplayWords, write: ChordWrite) -> String {
-        let key = trigger.chord.key;
-        let one = trigger.chord.display_with_return(os, write.return_glyph);
+        let (chord, press) = match *trigger {
+            Trigger::Keys { chord, press } => (chord, press),
+            Trigger::Click(click) => return click.display(os),
+        };
+        let key = chord.key;
+        let one = chord.display_with_return(os, write.return_glyph);
         let one = match words.key_name(key, os) {
             Some(name) => {
                 let base = Chord::plain(key).display_with_return(os, write.return_glyph);
@@ -133,7 +151,7 @@ impl Kbd {
             }
             None => one,
         };
-        match trigger.press {
+        match press {
             craft_keymap::chord::PressKind::Single => one,
             craft_keymap::chord::PressKind::Double => format!("{one} {one}"),
             craft_keymap::chord::PressKind::Hold => words.kbd_hold.fill(&[("chord", one.as_str())]),
@@ -218,7 +236,7 @@ impl Component for Kbd {
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let keys = self.keys(cx.command(), cx.env.os(), cx.env.keyboard_layout(), &cx.words::<DisplayWords>());
-        let size = |text: &str| cx.layout(&ChordText::new(text).run().role(cx.style.text.role)).size();
+        let size = |text: &str| cx.layout(&self.run(&ChordText::new(text), cx.style.text.role)).size();
         if !self.keycap || self.single {
             return size(&keys.text());
         }
@@ -270,7 +288,7 @@ impl Component for Kbd {
             return;
         }
         let text = ChordText::new(keys.text());
-        let run = text.run().role(cx.style.text.role).color(cx.resolve(&cx.style.text.color));
+        let run = self.run(&text, cx.style.text.role).color(cx.resolve(&cx.style.text.color));
         let draw = ui.draw();
         let layout = draw.layout(&run, cx.content_rect.width());
         draw.galley(cx.content_rect.center() - layout.size() / 2.0, &layout);

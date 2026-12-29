@@ -5,7 +5,7 @@
 //! (FilmCraft to EffectCraft) parse and validate unchanged. Unknown JSON fields
 //! stay in the `extra` maps and come back out on save.
 //!
-//! This module uses only `std` and `serde`, so an app can copy it to a wasm build.
+//! This module uses only `std`, `serde` and `jiff`, so an app can copy it to a wasm build.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -190,7 +190,7 @@ fn valid_rfc3339(text: &str) -> bool {
     let (Some(century), Some(year_in_century)) = (two_digits(bytes, 0), two_digits(bytes, 2)) else {
         return false;
     };
-    if chrono::NaiveDate::from_ymd_opt(i32::from(century * 100 + year_in_century), u32::from(month), u32::from(day)).is_none() {
+    if jiff::civil::Date::new(i16::from(century) * 100 + i16::from(year_in_century), month, day).is_err() {
         return false;
     }
     let mut index = 19;
@@ -222,14 +222,15 @@ fn four_digits(bytes: &[u8], index: usize) -> bool {
     bytes.get(index..index + 4).is_some_and(|slice| slice.iter().all(u8::is_ascii_digit))
 }
 
-fn two_digits(bytes: &[u8], index: usize) -> Option<u16> {
+/// 0 to 99.
+fn two_digits(bytes: &[u8], index: usize) -> Option<i8> {
     let slice = bytes.get(index..index + 2)?;
     let hi = slice.first().copied()?;
     let lo = slice.get(1).copied()?;
     if !hi.is_ascii_digit() || !lo.is_ascii_digit() {
         return None;
     }
-    Some(u16::from(hi - b'0') * 10 + u16::from(lo - b'0'))
+    Some(((hi - b'0') * 10 + (lo - b'0')) as i8)
 }
 
 fn byte_at(bytes: &[u8], index: usize) -> Option<u8> {

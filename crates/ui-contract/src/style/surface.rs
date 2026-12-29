@@ -7,7 +7,7 @@ use craft_theme::{Edge, Elevation, Rgba, Stroke as StrokeStep};
 use egui::{Color32, CornerRadius, Shadow, Stroke};
 
 /// What the band behind a header paints.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum BandFill {
     /// A surface's fill.
@@ -27,17 +27,51 @@ pub enum SurfaceEdge {
     None,
     /// An outline inside the rect.
     Border(Stroke),
-    /// A two-tone bevel: `top_left` on the top and left sides, `bottom_right` on the bottom and right. Lighting
-    /// does not mirror under right-to-left.
+    /// A bevel of one or two rings inside the rect, each `width` wide, as Windows draws its 3D edges. Lighting does
+    /// not mirror under right-to-left.
     #[non_exhaustive]
     Bevel {
-        /// The top and left sides.
-        top_left: Color32,
-        /// The bottom and right sides.
-        bottom_right: Color32,
-        /// The width in points.
+        /// The ring along the rect's outline.
+        outer: BevelRing,
+        /// The ring inside `outer`; none for a thin, one-ring edge.
+        inner: Option<BevelRing>,
+        /// The width of each ring in points.
         width: f32,
     },
+}
+
+/// One ring of a bevel: `top_left` on the top and left sides, `bottom_right` on the bottom and right.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct BevelRing {
+    /// The top and left sides.
+    pub top_left: Color32,
+    /// The bottom and right sides.
+    pub bottom_right: Color32,
+}
+
+impl BevelRing {
+    /// A ring with `top_left` on the top and left sides and `bottom_right` on the bottom and right.
+    pub const fn new(top_left: Color32, bottom_right: Color32) -> Self {
+        BevelRing { top_left, bottom_right }
+    }
+}
+
+impl SurfaceEdge {
+    /// How far the edge reaches into its rect at `pixels_per_point`, in points: where the surface's content starts.
+    /// A bevel ring is whole physical pixels wide.
+    pub fn thickness(&self, pixels_per_point: f32) -> f32 {
+        match *self {
+            SurfaceEdge::None => 0.0,
+            SurfaceEdge::Border(stroke) => stroke.width,
+            SurfaceEdge::Bevel { inner, width, .. } => ring_width(width, pixels_per_point) * if inner.is_some() { 2.0 } else { 1.0 },
+        }
+    }
+}
+
+/// A bevel ring's `width` at `pixels_per_point`: whole physical pixels, at least one.
+pub(crate) fn ring_width(width: f32, pixels_per_point: f32) -> f32 {
+    (width * pixels_per_point).round().max(1.0) / pixels_per_point
 }
 
 /// Everything a surface of one kind draws.
@@ -54,12 +88,11 @@ pub struct SurfaceStyle {
 }
 
 impl SurfaceStyle {
-    /// This look while disabled: opaque, the fill moved toward `panel` (the disabled fill) by `Opacity::DISABLED`, the edge `edge`, and no
-    /// shadow.
+    /// This look while disabled: opaque, the fill moved toward `panel` (the disabled fill) by `Opacity::DISABLED`, a
+    /// line edge in `edge`, and no shadow. A bevel keeps its relief, as a disabled Windows control does.
     pub fn disabled(&self, panel: Color32, edge: Color32) -> SurfaceStyle {
         let edge = match self.edge {
             SurfaceEdge::Border(stroke) => SurfaceEdge::Border(Stroke::new(stroke.width, edge)),
-            SurfaceEdge::Bevel { width, .. } => SurfaceEdge::Bevel { top_left: edge, bottom_right: edge, width },
             other => other,
         };
         SurfaceStyle { fill: craft_theme::Mix::mix(self.fill, panel, craft_theme::Opacity::DISABLED), edge, shadow: None, ..*self }
@@ -108,19 +141,7 @@ pub(crate) fn surface_style(tokens: &UiTokens, kind: SurfaceKind) -> SurfaceStyl
     use SurfaceKind as K;
     let c = &tokens.color;
     let r = &tokens.shape.radius;
-    let fill = match kind {
-        K::Background => c.surface.background,
-        K::Canvas => c.surface.canvas,
-        K::Chrome => c.surface.chrome,
-        K::Panel | K::Popup | K::Dialog | K::Floating | K::ToolPalette => c.surface.panel,
-        K::Raised => c.surface.raised,
-        K::Sunken | K::Well => c.surface.sunken,
-        K::Pressed => c.state.pressed,
-        K::Knob => c.surface.knob,
-        K::Scrim => c.surface.scrim,
-        K::Frame => Rgba::TRANSPARENT,
-        K::Brand => c.accent.strong,
-    };
+    let fill = kind.fill_token().map_or(Rgba::TRANSPARENT, |token| c.get(token));
     let radius = match kind {
         K::Background | K::Canvas | K::Chrome | K::Scrim | K::Brand | K::ToolPalette => 0.0,
         K::Panel | K::Frame => r.panel,
@@ -135,17 +156,30 @@ pub(crate) fn surface_style(tokens: &UiTokens, kind: SurfaceKind) -> SurfaceStyl
         K::Knob => shadow(tokens.elevation.knob),
         _ => None,
     };
-    let width = StrokeStep::W1.width(1.0);
-    let stroke = |c: Rgba| SurfaceEdge::Border(Stroke::new(width, color(c)));
-    let edge = match (tokens.shape.edge, kind) {
-        (_, K::Background | K::Canvas | K::Chrome | K::Panel | K::Scrim | K::Brand) => SurfaceEdge::None,
-        (_, K::Popup | K::Dialog | K::Floating | K::ToolPalette | K::Frame) => stroke(c.line.border),
-        (Edge::Flat, K::Raised) => stroke(c.line.border),
-        (Edge::Flat, K::Sunken | K::Pressed | K::Well) => stroke(c.line.control_edge),
-        (Edge::Flat, K::Knob) => stroke(c.line.knob_edge),
-        (Edge::Bevel { light, dark, width }, K::Raised | K::Knob) => SurfaceEdge::Bevel { top_left: color(light), bottom_right: color(dark), width },
-        (Edge::Bevel { light, dark, width }, K::Sunken | K::Pressed | K::Well) => {
-            SurfaceEdge::Bevel { top_left: color(dark), bottom_right: color(light), width }
+    let edge = match tokens.shape.edge {
+        Edge::Flat => {
+            let stroke = |c: Rgba| SurfaceEdge::Border(Stroke::new(StrokeStep::W1.width(1.0), color(c)));
+            match kind {
+                K::Background | K::Canvas | K::Chrome | K::Panel | K::Scrim | K::Brand => SurfaceEdge::None,
+                K::Raised | K::Popup | K::Dialog | K::Floating | K::ToolPalette | K::Frame => stroke(c.line.border),
+                K::Sunken | K::Pressed | K::Well => stroke(c.line.control_edge),
+                K::Knob => stroke(c.line.knob_edge),
+            }
+        }
+        // Windows' four-tone edges (Wine's `uitools.c`), outer ring then inner, each top-left / bottom-right: a raised
+        // control is EDGE_RAISED|BF_SOFT, a window EDGE_RAISED (its brightest ring 1 px in), a sunken well
+        // EDGE_SUNKEN, a pressed control EDGE_SUNKEN|BF_SOFT, and an unfilled frame (a group box) EDGE_ETCHED.
+        Edge::Bevel { light, midlight, shadow, dark, width } => {
+            let ring = |top_left: Rgba, bottom_right: Rgba| BevelRing::new(color(top_left), color(bottom_right));
+            let rings = match kind {
+                K::Background | K::Canvas | K::Chrome | K::Panel | K::Scrim | K::Brand => None,
+                K::Raised | K::Knob => Some((ring(light, dark), ring(midlight, shadow))),
+                K::Popup | K::Dialog | K::Floating | K::ToolPalette => Some((ring(midlight, dark), ring(light, shadow))),
+                K::Sunken | K::Well => Some((ring(shadow, light), ring(dark, midlight))),
+                K::Pressed => Some((ring(dark, light), ring(shadow, midlight))),
+                K::Frame => Some((ring(shadow, light), ring(light, shadow))),
+            };
+            rings.map_or(SurfaceEdge::None, |(outer, inner)| SurfaceEdge::Bevel { outer, inner: Some(inner), width })
         }
     };
     SurfaceStyle { fill: color(fill), radius: UiTokens::corner(radius), edge, shadow }
