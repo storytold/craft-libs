@@ -248,6 +248,8 @@ embedded table (and a PNG's transparent entry) so `photocraft-io` can open them 
   one `av01` image or a `grid`, 8/10/12-bit, 4:2:0/4:2:2/4:4:4/monochrome, the `nclx` colour (or
   the sequence header's) and an ICC profile, an `auxl` alpha plane (`prem` too), the Exif and XMP
   items, and `clap`/`irot`/`imir`, which are applied unless `keep_orientation` is set, as for HEIF.
+  A `clap` that is below one pixel on a side, or that ends half a pixel or more outside the image,
+  crops nothing; the other transforms still apply.
   PQ and HLG open as linear light in F32, as HEIF does. Image sequences (animated AVIF), depth and
   gain-map auxiliary images and layered progressive images aren't read. It is bounded like the
   other decoders: the `Limits` are checked against the declared size before any picture decodes,
@@ -372,7 +374,10 @@ embedded table (and a PNG's transparent entry) so `photocraft-io` can open them 
     many parts exist. `exr_info` lists every part (name, view, size, channels, deep/tiled)
     without decoding pixels, and `decode_exr_part` decodes a chosen one. Deep parts stay
     with the deep decoder: a file that has any is refused here with a pointer to it.
-  * Reads at full resolution, from the data window.
+  * Reads at full resolution. A part whose data window lies inside a larger display window opens
+    at the display window's size. `Limits::max_alloc` counts that image at its own channels and
+    sample size. `exr_info` still reports the display window. `exr_info`, `decode_exr_channels`
+    and `decode_cryptomatte` do not count the display window against the limits.
   * Channel names are matched by suffix, so `layer.R` counts as `R`.
   * Subsampled channels are unsupported.
   * Cryptomatte layers (specification 1.2, as written by Arnold, V-Ray, Redshift, Mantra/Karma
