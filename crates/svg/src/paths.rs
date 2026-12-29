@@ -993,6 +993,9 @@ fn parse_xml<'a>(svg: &'a str, path_name: &str) -> Result<roxmltree::Document<'a
     if crate::guard::entities_expand_past(svg, MAX_SVG_BYTES) {
         return Err(svg_error(path_name, "SVG entities expand past the 16 MiB import limit"));
     }
+    if crate::guard::entity_lookups_past(svg, crate::guard::MAX_ENTITY_LOOKUPS) {
+        return Err(svg_error(path_name, "SVG has too many references to too many entities"));
+    }
     let options = roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() };
     roxmltree::Document::parse_with_options(svg, options).map_err(|e| svg_error(path_name, &format!("invalid XML: {e}")))
 }
@@ -2816,6 +2819,12 @@ mod tests {
         fails(r#"<!DOCTYPE svg [<!ENTITY p "<path d='M0 0L1 1'/>">]><svg>&p;</svg>"#, "entity holding markup");
         let bomb = format!(r#"<!DOCTYPE svg [<!ENTITY a "{}">]><svg><desc>{}</desc></svg>"#, "a".repeat(1 << 20), "&a;".repeat(17));
         fails(&bomb, "entities expand");
+        // Little text, but each reference is looked for among all the declarations, also from
+        // within another entity.
+        let many: String = (0..20_000).map(|i| format!("<!ENTITY e{i} 'x'>")).collect();
+        fails(&format!("<!DOCTYPE svg [{many}]><svg><desc>{}</desc></svg>", "&e19999;".repeat(20_000)), "too many entities");
+        let nested = format!("{many}<!ENTITY n '{}'>", "&e19999;".repeat(200));
+        fails(&format!("<!DOCTYPE svg [{nested}]><svg><desc>{}</desc></svg>", "&n;".repeat(100)), "too many entities");
     }
 
     #[test]

@@ -111,7 +111,8 @@ fn closed_in_literal(b: &[u8], at: usize, end: usize, missed: &mut [usize; 3]) -
     found
 }
 
-/// The internal general entities declared in `svg`: name → every value declared for it. Text that
+/// The internal entities declared in `svg`: name → every value declared for it. A parameter entity
+/// (`%`) counts as well: XML readers here keep both kinds in one list, so `&name;` finds it. Text that
 /// only looks like a declaration in another entity's value is kept too: the largest value counts,
 /// so it can only make the estimate larger. Comments and CDATA are skipped, so markers there are
 /// not treated as declarations. A `<!--` or `<![CDATA[` inside a declaration's quoted literal or
@@ -148,11 +149,7 @@ fn declared(svg: &str) -> HashMap<&str, Vec<&str>> {
         }
         if let Some(rest) = after.strip_prefix("!ENTITY") {
             let rest = rest.trim_start();
-            // A parameter entity (`%`) isn't referenced as `&name;`.
-            if rest.starts_with('%') {
-                i = at + 1;
-                continue;
-            }
+            let rest = rest.strip_prefix('%').map_or(rest, str::trim_start);
             // Bound the name scan: a comment full of `<!ENTITYx` with no spaces must not
             // search the rest of the file for whitespace after every marker. Floor the
             // cut to a character boundary; never fall back to the whole suffix.
@@ -220,8 +217,15 @@ fn count_name_bytes(count: usize) {
     let _ = count;
 }
 
-/// What entity `name` expands to (bytes), references in its value followed.
-fn expanded<'a>(name: &'a str, entities: &HashMap<&'a str, Vec<&'a str>>, memo: &mut HashMap<&'a str, usize>, depth: u32) -> usize {
+/// The sum of `own` over the value of entity `name` and those of the references in it, followed.
+/// With `str::len` it is what the entity expands to (bytes).
+fn expanded<'a>(
+    name: &'a str,
+    entities: &HashMap<&'a str, Vec<&'a str>>,
+    memo: &mut HashMap<&'a str, usize>,
+    depth: u32,
+    own: fn(&str) -> usize,
+) -> usize {
     if let Some(n) = memo.get(name) {
         return *n;
     }
@@ -231,9 +235,9 @@ fn expanded<'a>(name: &'a str, entities: &HashMap<&'a str, Vec<&'a str>>, memo: 
     }
     let mut most = 0usize;
     for value in values {
-        let mut total = value.len();
+        let mut total = own(value);
         for inner in references(value) {
-            total = total.saturating_add(expanded(inner, entities, memo, depth + 1));
+            total = total.saturating_add(expanded(inner, entities, memo, depth + 1, own));
         }
         most = most.max(total);
     }
@@ -252,10 +256,28 @@ pub fn entities_expand_past(svg: &str, most: usize) -> bool {
     if entities.keys().any(|name| name.len() > MAX_NAME) {
         return true;
     }
+    references_total_past(svg, &entities, str::len, most)
+}
+
+/// The most entity names an XML reader may compare over a whole document, as a limit for
+/// [`entity_lookups_past`] (a file with 30 entities and a million references is 30 million).
+pub(crate) const MAX_ENTITY_LOOKUPS: usize = 1 << 28;
+
+/// Whether resolving the references to the entities `svg` declares compares more than `most` names.
+/// An XML reader looks through its list of declarations for each reference, so many small entities
+/// referenced many times are quadratic work that expands to little.
+pub(crate) fn entity_lookups_past(svg: &str, most: usize) -> bool {
+    let entities = declared(svg);
+    let declarations: usize = entities.values().map(Vec::len).sum();
+    declarations > 0 && references_total_past(svg, &entities, |_| 1, most / declarations)
+}
+
+/// Whether [`expanded`] of every reference in `svg` comes to more than `most` in all.
+fn references_total_past<'a>(svg: &'a str, entities: &HashMap<&'a str, Vec<&'a str>>, own: fn(&str) -> usize, most: usize) -> bool {
     let mut memo = HashMap::new();
     let mut total = 0usize;
     for name in references(svg) {
-        total = total.saturating_add(expanded(name, &entities, &mut memo, 0));
+        total = total.saturating_add(expanded(name, entities, &mut memo, 0, own));
         if total > most {
             return true;
         }
@@ -545,6 +567,14 @@ mod tests {
         assert!(!entity_holds_markup("<!DOCTYPE svg [<!ENTITY ns_svg \"http://www.w3.org/2000/svg\">]><svg xmlns=\"&ns_svg;\"/>"));
         assert!(!entity_holds_markup("<!DOCTYPE svg [<!ENTITY lt \"&#60;\">]><svg/>"));
         assert!(!entity_holds_markup("<svg><g/></svg>"));
+    }
+
+    /// The XML reader resolves `&name;` to a parameter entity too.
+    #[test]
+    fn a_parameter_entity_counts_as_an_entity() {
+        assert!(entity_holds_markup("<!DOCTYPE svg [<!ENTITY % p '<g/>'>]><svg>&p;</svg>"));
+        let bomb = format!("<!DOCTYPE svg [<!ENTITY % p '{}'>]><svg id='{}'/>", "x".repeat(1 << 10), "&p;".repeat(20));
+        assert!(entities_expand_past(&bomb, 16 << 10));
     }
 
     fn wide(svg: &str) -> bool {
