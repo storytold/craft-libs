@@ -6,7 +6,7 @@
 //! the purpose, with our own text: never a file or text taken from LibreOffice, a bug tracker,
 //! another application's templates or anyone else's document, so every sample can be committed.
 
-use crate::text::tests::{NS_T, content_of, package, styles_of};
+use crate::text::tests::{NS_T, content_of, entry, package, styles_of, zip_of};
 use crate::text::{export, import};
 use craft_wordmodel::Pos;
 
@@ -66,6 +66,18 @@ fn a_part_with_a_byte_order_mark_is_written_as_it_was_read() {
         assert!(saved.replace('\n', "").contains(&format!("{para}<text:p>two</text:p>")), "{saved}");
         craft_xml::Options::default().strict().parse(saved.as_bytes()).unwrap();
     }
+}
+
+#[test]
+fn settings_read_as_utf_16_are_not_saved_as_saying_so() {
+    let content = format!(
+        r#"<office:document-content {NS_T}><office:body><office:text><text:p>a</text:p></office:text></office:body></office:document-content>"#
+    );
+    let settings = r#"<?xml version="1.0" encoding="UTF-16"?><office:document-settings xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:config="urn:oasis:names:tc:opendocument:xmlns:config:1.0"><office:settings><config:config-item-set config:name="ooo:configuration-settings"><config:config-item config:name="Own" config:type="boolean">true</config:config-item></config:config-item-set></office:settings></office:document-settings>"#;
+    let utf16: Vec<u8> = std::iter::once(0xFEFF).chain(settings.encode_utf16()).flat_map(u16::to_le_bytes).collect();
+    let file = zip_of(&[("content.xml", content.as_bytes()), ("settings.xml", &utf16)]);
+    let saved = entry(&export(&import(&file).unwrap()).unwrap(), "settings.xml");
+    assert!(saved.contains(r#"config:name="Own""#) && !saved.contains("UTF-16"), "{saved}");
 }
 
 #[test]
