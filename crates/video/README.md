@@ -47,11 +47,13 @@ comes with its codec's feature):
 - Planes are `[Y, Cb, Cr]`, `[R, G, B]` or `[Y]` (`ColorFamily`), plus an optional alpha plane.
   DNx, VP9 and AV1 (identity matrix) store RGB as G, B, R; the conversion reorders them.
 - Samples keep the decoder's storage, `u8` or `u16`, with a bit depth per plane (HEVC chroma may
- differ from luma). Converting moves the buffers and copies no samples, except for Motion
- JPEG's interleaved output and paletted Cinepak/VMD pictures, which are expanded to 8-bit R,
- G, B planes. Unpaletted Cinepak becomes gray. Hap's packed output is split into planes. Native
- 12-bit Cinepak remains 4:2:0 YUV without an RGB duplicate and leaves its nonstandard colour
- matrix unspecified.
+  differ from luma). Conversion usually moves the plane buffers. It copies samples to split
+  interleaved Motion JPEG, packed Hap and the RGB output of mixed-strip Cinepak into planes.
+- Indexed Cinepak and VMD pictures expand through their palettes to 8-bit R, G, B planes.
+  For VMD, `VideoFrame::try_from(&decoder)` reads the decoder's current picture. Indexed
+  Cinepak without a palette becomes gray.
+- Planar Cinepak keeps its 4:2:0 YUV planes (8-bit samples, 12 bits per pixel) without an RGB
+  copy. The colour matrix stays unspecified.
 - Chroma subsampling is a log2 shift per axis, 0 to 3 (FFV1 codes up to 3).
 - Colour is given as ITU-T H.273 code points (`ColorTags`), mapped from each codec's own
   signalling. Codecs that do not signal a value leave it unspecified (2).
