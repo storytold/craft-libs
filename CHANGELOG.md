@@ -4,6 +4,24 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-pdf, craft-prepress: the see-through stroke of text replaces the fill below it
+
+- Text that is filled and stroked by one operator (text rendering modes 2 and 6) is drawn as a knockout group, as a path
+  is, when it has an opacity, a soft mask, a blend mode or a pattern. Before, the fill showed through the stroke. Page
+  renders and the plates of `craft-prepress` change for such text.
+- With text knockout off (`/TK false`), such glyphs of one operator that overlap composite one after the other, each with
+  its own fill and stroke.
+- Where the alpha is shape (`/AIS true`), `craft-prepress` keeps the part of the fill that a see-through stroke of the
+  same operator leaves, for text and for paths. Before, the stroke of a path removed all of the fill below it.
+- Outside the knockout groups of the file, a see-through stroke in the `None` colorant no longer removes the fill of the
+  same operator below it, for text and for paths. On a plate it has no ink for, neither does an overprinting stroke with
+  the opacity of the fill, in renders with `InterpreterSettings::plate` and in `craft-prepress`.
+- A color of an `Indexed` space over the `None` colorant paints nothing. Before, it was drawn in the alternate color.
+- `craft-prepress` paints a tiling pattern at the opacity of the graphics state (`/ca`, `/CA`), which it left out before,
+  and a glyph of a Type 3 font in any pattern. It no longer applies the nonzero overprint mode (`/OPM 1`) to gradients.
+- New in `hayro-interpret`: `Device::groups_text_fill_and_stroke`. A device that returns `true` gets the group. The
+  default is `false`, and such a device gets the same calls as before.
+
 ### craft-metafile: TIFF images with fax or JPEG compression are read
 
 - EMF+ and QuickDraw pictures show TIFF images with fax compression (modified Huffman, Group 3 and Group 4) and JPEG
