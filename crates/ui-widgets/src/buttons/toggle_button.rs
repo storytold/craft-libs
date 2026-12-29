@@ -41,7 +41,8 @@ pub struct ToggleButtonStyle {
 /// A secondary-looking button that stays pressed while on: it takes the accent fill and edge, and its raised surface
 /// draws pressed in. A click flips the value; AccessKit reports the button toggled. An `icon_only` button looks like an
 /// `IconButton`: its icon on a ghost square, the accent plate while on, and the label as its accessible name.
-/// `Variant::GHOST` draws flat: a labelled toggle has no edge at rest, and an icon-only one's on plate has no edge.
+/// `Variant::GHOST` draws flat: a labelled toggle has no edge at rest, and an icon-only one's on plate has an edge
+/// at high contrast alone.
 #[derive(crate::contract::Component, crate::contract::Props)]
 pub struct ToggleButton<'a> {
     #[common]
@@ -167,17 +168,30 @@ impl Component for ToggleButton<'_> {
         // the on plate while on. Over a picture both are flat in the scrim's ink (`over_picture`).
         // A switch whose meaning has a tone of its own lights in it where the app asks for that (`SwitchTones`); a
         // labelled one is then a small filled tile at rest.
-        let tone = key.meaning.filter(|_| cx.env::<SwitchTones>() == SwitchTones::Status).map(SwitchMeaning::tone);
+        let tone = match cx.env::<SwitchTones>() {
+            SwitchTones::Status => key.meaning,
+            SwitchTones::RecordOnly if cx.contrast() == craft_theme::Contrast::Standard => {
+                key.meaning.filter(|meaning| *meaning == SwitchMeaning::Record)
+            }
+            _ => None,
+        }
+        .map(SwitchMeaning::tone);
         // A labelled switch that lights only its glyph (`ActiveLook::Ink`) keeps its face and lights the glyph in the
         // tone, its label unchanged: a labelled Record pill with its dot lit.
         let lit_glyph = tone.filter(|_| !key.icon_only && key.active_look == Some(super::ActiveLook::Ink));
         let tile = tone.is_some() && !key.icon_only && lit_glyph.is_none();
         let ghost = cx.variant == Variant::GHOST;
         // A labelled secondary toggle in an app whose labelled toggles are flat while off draws as the ghost.
-        let flat = !key.icon_only && cx.variant == Variant::SECONDARY && cx.env::<super::TextToggleLook>().flat;
+        let labelled = !key.icon_only && cx.variant == Variant::SECONDARY;
+        let look = cx.env::<super::TextToggleLook>();
+        let flat = labelled && look.flat;
+        let filled = labelled
+            && look.filled
+            && cx.contrast() == craft_theme::Contrast::Standard
+            && !matches!(cx.env::<super::ControlPlace>(), super::ControlPlace::Ribbon | super::ControlPlace::OverPicture);
         let cx = &if key.icon_only {
             super::over_picture(&cx.with_variant(Variant::GHOST))
-        } else if tile {
+        } else if tile || filled {
             cx.with_variant(super::FILLED)
         } else if flat {
             super::over_picture(&cx.with_variant(Variant::GHOST))
@@ -199,15 +213,25 @@ impl Component for ToggleButton<'_> {
         };
         let (mut text, mut icon) = face::ink(cx);
         let (mut surface, metrics) = if key.icon_only {
-            // An icon-only switch lit in a tone lights its glyph, not a plate; a labelled one fills with the tone.
             let face = match (tone, key.active_look) {
+                // An explicitly solid switch moves the tone from its glyph onto its tile,
+                // so a sequencer's record key changes shape as well as colour when armed.
+                (Some(_), Some(super::ActiveLook::Solid)) => {
+                    let mut face = face::icon_face_on(cx, &on);
+                    let ink = on.fill.off.rest;
+                    face.glyph.color.off.rest = ink;
+                    face.glyph.color.off.hover = ink;
+                    face.glyph.color.off.pressed = ink;
+                    face
+                }
                 (Some(tone), _) => face::tone_icon_face(cx, tone),
                 (None, Some(_)) => face::icon_face_on(cx, &on),
                 (None, None) => face::icon_face(cx),
             };
             icon = face.glyph;
             let mut surface = face.surface;
-            if ghost {
+            // At high contrast the on plate keeps the edge of its look, which shows its bounds.
+            if ghost && (cx.contrast() == craft_theme::Contrast::Standard || on.edge.is_none()) {
                 surface.border = None;
             }
             (surface, face.metrics)
@@ -223,7 +247,10 @@ impl Component for ToggleButton<'_> {
         };
         // A mixed value shows the off look, as Photoshop's style toggles do; the access state tells it from off.
         surface.fill = surface.fill.when(Flags::MIXED, off.fill.off.rest);
-        surface.border = surface.border.zip(off.edge.as_ref()).map(|(border, edge)| border.when(Flags::MIXED, edge.off.rest));
+        surface.border = surface.border.map(|border| {
+            let rest = border.off.rest;
+            border.when(Flags::MIXED, rest)
+        });
         let label_on = if lit_glyph.is_some() { off.text.off } else { on.text.off };
         text.color = text.color.on(label_on).when(Flags::MIXED, off.text.off.rest);
         icon.color = icon.color.when(Flags::MIXED, off.text.off.rest);
@@ -231,7 +258,7 @@ impl Component for ToggleButton<'_> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        face::measure(cx, &self.spec(cx.resolved.label, true), cx.style.icon.side)
+        face::measure_spaced(cx, &self.spec(cx.resolved.label, true), cx.style.icon.side, cx.style.face.gap)
     }
 
     fn sense(&self) -> Sense {
@@ -251,6 +278,11 @@ impl Component for ToggleButton<'_> {
         if let Some(spoken) = &self.spoken {
             access.name(Name::Text(cx.env.resolve(spoken).as_str().to_owned()));
         }
+    }
+
+    /// A toggle that binds no value flips what its host keeps.
+    fn flips_on_activation(&self, _: &Cx<'_, Self>, _: Option<craft_behavior::PartRef>) -> bool {
+        true
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {

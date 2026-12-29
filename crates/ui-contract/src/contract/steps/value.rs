@@ -11,7 +11,7 @@ use egui::{Context, Id};
 use std::sync::Arc;
 
 /// What a component showed last pass, in one shown slot under its id: the shown copy of its value, the
-/// `(hovered, focus_visible)` that `PartsCx::hovered` and `focus_visible` read, and its eased
+/// `(hovered, focus_visible)` that `PartsCx::hovered` and `focus_visible` read, whether it was enabled, and its eased
 /// hover, press and on.
 pub(crate) struct Shown<V> {
     pub copy: Option<Arc<V>>,
@@ -22,17 +22,14 @@ pub(crate) struct Shown<V> {
 #[derive(Clone, Default)]
 pub(crate) struct ShownState {
     pub last_state: (bool, bool),
+    /// Keep the keyboard indication and its part while painted focus fades out.
+    pub focus_paint: (bool, Option<craft_behavior::PartRef>),
     /// A pointer click on the control, while the pointer has stayed over it since.
     pub clicked_over: bool,
+    /// Whether the component was enabled; `None` before its first pass.
+    pub enabled: Option<bool>,
     pub tweens: Option<StateTweens>,
-}
-
-impl ShownState {
-    /// The shown slot under which step 12 leaves the pass's `Hover` report of component `id`, for `Pointer::hover`:
-    /// the core that answers it cannot name the typed `Shown` record this state lives in.
-    pub(crate) fn hover_slot(id: Id) -> Id {
-        crate::runtime::memory::sub(id, "hover")
-    }
+    pub ring: Option<crate::runtime::motion::Tween<f32>>,
 }
 
 impl<V> Clone for Shown<V> {
@@ -77,10 +74,12 @@ trait ValueSource<V: Value> {
 }
 
 impl<C: Component> ValueSource<ValueOf<C>> for C {
+    #[inline(never)]
     fn binding(&mut self) -> Option<BindMut<'_, ValueOf<C>>> {
         self.bind()
     }
 
+    #[inline(never)]
     fn matches_host(&self, proposed: &ValueOf<C>, host: &ValueOf<C>) -> bool {
         self.same_value(proposed, host)
     }
@@ -93,23 +92,21 @@ pub(crate) fn value<C: Component>(comp: &mut C, stage: &mut MemoryStage, id: Id,
     resolve_value(comp, stage, id, command)
 }
 
+#[inline(never)]
 fn resolve_value<V: Value>(comp: &mut dyn ValueSource<V>, stage: &mut MemoryStage, id: Id, command: Option<&ResolvedCommand>) -> ValueStep<V> {
     let held = stage.shown::<Shown<V>>(id).copy.clone();
     let slot = gesture_key(id);
     let (serial, all_reason) = crate::runtime::edit::latest(stage.ctx());
     let mut cancelled = None;
-    // A component not shown for a pass, by a run or a replay of one, loses its press at the end hook; its running gesture
-    // ends here, the first pass it is shown again.
-    let removed = !crate::runtime::memory::shown_last_pass(stage.ctx(), id);
     if stage.shown::<Gesture<V>>(slot).is_running() {
+        // A component not shown for a pass, by a run or a replay of one, loses its press at the end hook; its running gesture
+        // ends here, the first pass it is shown again.
+        let removed = !crate::runtime::memory::shown_last_pass(stage.ctx(), id);
         // A typing run cut short by the removal is forgotten: its text reached the binding as it was typed, and the value
         // from before it may be long stale by the time the component is shown again.
         let typing_cut_short = removed && crate::contract::text::run_open(stage, id);
-        // `(given, value)` of a single-valued binding the app owns.
-        let host = comp.binding().and_then(|bind| match bind.get() {
-            Some(Mixed::Same(value)) if !bind.is_kept() => Some((bind.is_given(), value)),
-            _ => None,
-        });
+        // `(given, value)` of a binding the app owns; a kept binding reads none.
+        let host = comp.binding().and_then(|bind| Some((bind.is_given(), bind.get()?)));
         let gesture = stage.shown::<Gesture<V>>(slot);
         let reason = match all_reason.filter(|_| serial > gesture.cancel_seen) {
             _ if removed => Some(CancelReason::Removed),
@@ -117,15 +114,17 @@ fn resolve_value<V: Value>(comp: &mut dyn ValueSource<V>, stage: &mut MemoryStag
             None => {
                 // A given source: the app changed it when it differs from last pass's given value and from the last value
                 // emitted, so an app that applies only `Commit` keeps its drag. Any other source: it differs from the
-                // last value step 11 wrote.
-                let changed = match &host {
-                    Some((true, value)) => {
-                        gesture.last_given.as_ref().is_some_and(|last| last != value)
-                            && gesture.emitted.as_ref().is_some_and(|emitted| !comp.matches_host(emitted, value))
-                    }
-                    Some((false, value)) => gesture.emitted.as_ref().is_some_and(|emitted| !comp.matches_host(emitted, value)),
-                    None => false,
-                };
+                // last value an apply step wrote, or from the value the gesture began with while none was written. A mixed
+                // value differs from every single value and equals another mixed one.
+                let changed = host.as_ref().is_some_and(|(given, value)| {
+                    let moved = !given || gesture.last_given.as_ref().is_some_and(|last| last != value);
+                    moved
+                        && gesture.emitted.as_ref().is_some_and(|emitted| match (emitted, value) {
+                            (Mixed::Same(emitted), Mixed::Same(value)) => !comp.matches_host(emitted, value),
+                            (Mixed::Mixed, Mixed::Mixed) => false,
+                            _ => true,
+                        })
+                });
                 changed.then_some(CancelReason::HostChanged)
             }
         };
