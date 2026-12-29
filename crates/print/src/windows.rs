@@ -32,9 +32,22 @@ fn spool_error(e: impl std::fmt::Display) -> Error {
     Error::Spool(e.to_string())
 }
 
-/// The user's default printer; `None` when there is none.
+/// The user's default printer, or `None` when there is none.
 pub(crate) fn default_printer() -> Option<String> {
-    winsafe::GetDefaultPrinter().ok().filter(|n| !n.is_empty())
+    default_printer_from(winsafe::GetDefaultPrinter)
+}
+
+pub(super) fn default_printer_from(mut read: impl FnMut() -> Result<String, winsafe::co::ERROR>) -> Option<String> {
+    // winsafe reads the length first and then the name. When the default becomes a printer with a longer name between
+    // the two reads, the second one fails, which winsafe reports as `INVALID_PARAMETER`.
+    let mut name = read();
+    for _ in 0..3 {
+        if name != Err(winsafe::co::ERROR::INVALID_PARAMETER) {
+            break;
+        }
+        name = read();
+    }
+    name.ok().filter(|n| !n.is_empty())
 }
 
 /// Keeps two threads of this process out of the Windows PrintTicket provider (`PTOpenProvider`
@@ -324,6 +337,16 @@ pub(crate) fn form_from_driver_settings(settings: &crate::DriverSettings) -> Opt
         PrintTicket::from_dev_mode(&device, settings.dev_mode().as_bytes()).ok()?
     };
     ticket::selected_paper_form(std::str::from_utf8(ticket.get_xml()).ok()?).ok()?
+}
+
+/// The PrintTicket XML the driver of the queue named `printer` converts `settings` to.
+pub(crate) fn settings_ticket(printer: &str, settings: &rgb::DevMode) -> Result<String, Error> {
+    let device = select_device(PrinterDevice::all().map_err(spool_error)?, Some(printer), None)?;
+    let ticket = {
+        let _provider = print_ticket_provider();
+        PrintTicket::from_dev_mode(&device, settings.as_bytes()).map_err(spool_error)?
+    };
+    std::str::from_utf8(ticket.get_xml()).map(str::to_owned).map_err(spool_error)
 }
 
 /// The ticket the driver accepted: [`ticket::ticket_xml_with`] with the driver's own paper option for
@@ -831,7 +854,7 @@ pub(crate) fn submit_observing(
         message.push_str(" as bitmaps through GDI");
     }
     if neutral_content_only {
-        message.push_str(" in grayscale; the driver kept color mode, so monochrome toner and charging are not guaranteed");
+        message.push_str(windows_route::COLOR_MODE_KEPT);
     }
     Ok(Receipt { message, ..accepted.unwrap_or_else(|| Receipt::message(String::new())) })
 }
@@ -857,9 +880,13 @@ fn queue_receipt(status: JobStatus) -> Receipt {
 fn before_queue(error: &WinPdfPrinterError) -> bool {
     matches!(
         error,
-        WinPdfPrinterError::DxgiPrintContextError(
-            DxgiPrintContextError::PrintTicketError(_) | DxgiPrintContextError::InitializeDirectX(_) | DxgiPrintContextError::StreamNotAllocated
-        )
+        WinPdfPrinterError::PdfRendererUnavailable(_)
+            | WinPdfPrinterError::DxgiPrintContextError(
+                DxgiPrintContextError::PrintTicketError(_)
+                    | DxgiPrintContextError::InitializeDirectX(_)
+                    | DxgiPrintContextError::StreamNotAllocated
+                    | DxgiPrintContextError::NoPackageTarget(_)
+            )
     )
 }
 
@@ -868,11 +895,13 @@ fn native_status(error: &WinPdfPrinterError) -> Option<NativeStatus> {
         WinPdfPrinterError::DxgiPrintContextError(
             DxgiPrintContextError::FailedToCreateEvent(source)
             | DxgiPrintContextError::InitializeDirectX(source)
+            | DxgiPrintContextError::NoPackageTarget(source)
             | DxgiPrintContextError::FailedToStartJob(source)
             | DxgiPrintContextError::CompletionFailed(source)
             | DxgiPrintContextError::FailedToClosePrintControl(source),
         ) => source,
-        WinPdfPrinterError::FailedToOpenDocument(source)
+        WinPdfPrinterError::PdfRendererUnavailable(source)
+        | WinPdfPrinterError::FailedToOpenDocument(source)
         | WinPdfPrinterError::RenderError(source)
         | WinPdfPrinterError::RenderAtResolution { source, .. } => source,
         _ => return None,
@@ -1066,6 +1095,20 @@ pub(crate) mod tests {
         assert_eq!(gdi_stage(&GdiPdfPrinterError::JobUnconfirmed { job_id: 8, status: 0 }), GdiStage::InJob(Some(8)));
         assert_eq!(gdi_stage(&GdiPdfPrinterError::JobStalled { job_id: 9, status: 0x8 }), GdiStage::InJob(Some(9)));
         assert_eq!(gdi_stage(&GdiPdfPrinterError::UnusableSize(0)), GdiStage::InJob(None));
+    }
+
+    #[trial]
+    fn a_printer_that_takes_no_xps_job_was_sent_nothing() {
+        // ERROR_NOT_SUPPORTED.
+        let refused = || std::io::Error::from_raw_os_error(50);
+        for error in [
+            WinPdfPrinterError::from(DxgiPrintContextError::NoPackageTarget(refused().into())),
+            WinPdfPrinterError::PdfRendererUnavailable(refused().into()),
+        ] {
+            assert!(before_queue(&error));
+            assert_eq!(native_status(&error), Some(NativeStatus::WindowsHResult(0x8007_0032_u32 as i32)));
+        }
+        assert!(!before_queue(&DxgiPrintContextError::FailedToStartJob(refused().into()).into()));
     }
 
     #[trial]

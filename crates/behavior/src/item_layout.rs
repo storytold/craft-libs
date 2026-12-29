@@ -57,6 +57,13 @@ pub trait ItemLayout {
         true
     }
 
+    /// How many of the source's `len` entries, from the first, are items: fewer for a layout that cuts the rest off (a
+    /// table with a row cap), whose `shown` is false for the rest. The keys move among these, and an item reports this
+    /// number as the size of its set.
+    fn item_count(&self, len: usize) -> usize {
+        len
+    }
+
     /// The cells of item `at`, with their rects.
     fn cells(&self, _at: usize, _offset: ScrollPos, _out: &mut Vec<(ColumnKey, Rect)>) {}
 

@@ -14,8 +14,8 @@ use crate::buttons::IconButton;
 use crate::contract::overlay::{Popup, Trigger};
 use crate::contract::{
     Access, Bind, BindMut, BodyCx, CollectionEvent, Common, Component, Cx, Edit as _, EditResponse, Entry, Focus as _, InBar, LeadOnOpen, LeadSource,
-    MeasureCx, Name, Numeric, Overlay, OverlayUi, Overlays as _, PaintUi, PartsCx, Pointer as _, PopupHandle, PopupKind, Props as _, Role, Show as _,
-    ShowCollection as _, ShowContainer as _, Sizing, WordSetCx as _, lead_position, step_stop, step_stops,
+    MeasureCx, Name, Numeric, Overlay, OverlayUi, Overlays as _, PaintUi, PartsCx, Pointer as _, PopupHandle, PopupKind, Props as _, Remember as _,
+    Role, Show as _, ShowCollection as _, ShowContainer as _, Sizing, WordSetCx as _, lead_position, step_stop, step_stops,
 };
 use crate::display::{Divider, Shade, Text};
 use crate::layout_components::Row;
@@ -332,6 +332,15 @@ pub struct Select<'a, T: Value + 'static> {
     /// The notches the wheel turned over the open list this pass, as a count and whether forward; the list steps them
     /// over the entries its search query leaves shown and leads with the entry they reach.
     wheeled: Option<(usize, bool)>,
+    /// The target of the edit, set by [`edit_target`](Self::edit_target).
+    edit_target: Option<egui::IdSalt>,
+}
+
+/// The edit target of the last pass; `seen` is false before the first one.
+#[derive(Clone, Default)]
+struct Target {
+    seen: bool,
+    key: Option<egui::IdSalt>,
 }
 
 impl<'a, T: Value + 'static> Select<'a, T> {
@@ -372,8 +381,27 @@ impl<'a, T: Value + 'static> Select<'a, T> {
             named_by: None,
             described_by: None,
             wheeled: None,
+            edit_target: None,
         }
         .label(label)
+    }
+
+    /// Identifies what this select's pick is for, for a control reused across drawings or selections. Changing the key
+    /// closes the open list and cancels the entry it or the wheel previews, even when the two bound values are equal, so
+    /// a later Tab does not commit it to the new target. The field keeps its identity and focus.
+    #[must_use]
+    pub fn edit_target(mut self, key: impl egui::AsIdSalt) -> Self {
+        self.edit_target = Some(egui::IdSalt::new(key));
+        self
+    }
+
+    /// Follows the edit target into this pass: a change drops the running gesture and closes `list`.
+    fn follow_target(&mut self, cx: &mut Cx<'_, Self>, list: PopupHandle) {
+        let last = std::mem::replace(cx.memory::<Target>(), Target { seen: true, key: self.edit_target });
+        if last.seen && last.key != self.edit_target {
+            cx.drop_edit(self);
+            list.close(cx);
+        }
     }
 
     fn position(&self, value: Option<&T>) -> Option<usize> {
@@ -611,9 +639,10 @@ impl<T: Value + 'static> Component for Select<'_, T> {
     /// Enter and Space toggle the listbox, and F4 opens it on Windows and Linux where `opens_on_f4` says so; a press
     /// on the face toggles it through the part. While it is closed, typed letters open it on the first entry they begin,
     /// the arrow keys, Home and End step the pick through the stepped entries, and AccessKit sets it; the wheel steps it
-    /// open or closed. A proposal the list closed on without a pick is cancelled.
+    /// open or closed. A proposal the list closed on without a pick is cancelled, as is one made for another edit target.
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let list = cx.popup("list");
+        self.follow_target(cx, list);
         toggle_on_key(cx, list);
         // Claimed only while the list is closed, so the key does nothing to an open one.
         if self.opens_on_f4 && !cx.env.os().is_mac() && !list.is_open(cx) {

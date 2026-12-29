@@ -382,12 +382,14 @@ impl Intents {
         std::mem::take(&mut self.chords)
     }
 
-    /// Takes the AccessKit `SetValue` request aimed at the component's own node.
+    /// Takes the AccessKit `SetValue` request aimed at the component's own node. The value is finite: a request with NaN
+    /// or infinity is dropped before it reaches a component.
     pub fn take_set_value(&mut self) -> Option<f64> {
         self.take_set_value_of(None)
     }
 
-    /// Takes the AccessKit `SetValue` request aimed at the sub-node of `part`.
+    /// Takes the AccessKit `SetValue` request aimed at the sub-node of `part`. The value is finite, as in
+    /// [`take_set_value`](Self::take_set_value).
     pub fn take_set_value_at(&mut self, part: impl Into<PartRef>) -> Option<f64> {
         self.take_set_value_of(Some(part.into()))
     }

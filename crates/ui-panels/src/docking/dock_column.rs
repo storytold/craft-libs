@@ -19,7 +19,7 @@ use crate::style::{ComponentStyle, Corners, FocusLook, StyleCx, SurfaceEdge, Sur
 use crate::tabs::PanelTabLook;
 use craft_behavior::divider::{self as push, Segment};
 use craft_behavior::dock::{Column, DockEdge, Group};
-use craft_behavior::{Axis, DockSide, Flow, Metrics, PartKey, Sense, Value};
+use craft_behavior::{Axis, CancelReason, DockSide, Flow, Metrics, PartKey, Sense, Value};
 use egui::{Context, Id, Pos2, Rect, Response, Ui};
 use std::fmt::Debug;
 use std::hash::Hash;
@@ -160,6 +160,12 @@ pub struct DockColumnOutput<P> {
     /// The dividers drawn this pass: between each two open groups and on the inner edge, each with the rect of its
     /// handle and the id of the handle's accessibility node.
     pub dividers: Vec<(DividerKind<P>, Rect, Id)>,
+    /// The divider the pointer drags, also in a pass without a move; `None` in the pass of its release and for a key's
+    /// move.
+    pub dragged: Option<DividerKind<P>>,
+    /// The drag of one of the dividers ended in this pass without a release, by Escape for one, and why: the host gives
+    /// the column back the sizes the drag began with. `None` when the host ended the press, which keeps the sizes.
+    pub canceled: Option<CancelReason>,
     /// Set while the pointer drags the divider between two of the column's groups, and in the pass a key moves it: the
     /// shown height of each open group but the last that was never resized, named by the group's first panel. A host
     /// that scrolls the column makes it no shorter until the drag ends, so the scroll does not move the divider away
@@ -270,6 +276,10 @@ pub struct DockColumn<'a, P: Value + Hash + 'static> {
     width: Option<f32>,
     /// The bar's chevron was clicked this pass: the column collapses to icons.
     collapse: bool,
+    /// What [`DockColumnOutput::dragged`] reports.
+    dragged: Option<DividerKind<P>>,
+    /// What [`DockColumnOutput::canceled`] reports.
+    canceled: Option<CancelReason>,
     /// What [`DockColumnOutput::dividing`] reports.
     dividing: Option<Vec<(P, f32)>>,
 }
@@ -300,6 +310,8 @@ impl<'a, P: Value + Hash + Debug + 'static> DockColumn<'a, P> {
             resized: Vec::new(),
             width: None,
             collapse: false,
+            dragged: None,
+            canceled: None,
             dividing: None,
         }
         .label(label)
@@ -665,6 +677,9 @@ impl<P: Value + Debug + Hash + 'static> Component for DockColumn<'_, P> {
         });
         let dividers = base.dividers(base.divider_room(rect, rtl), sizes.reach);
         let keyed: Vec<(u64, Divider)> = dividers.iter().map(|(key, _, divider)| (*key, *divider)).collect();
+        let under_drag = keyed.iter().find(|(key, _)| divider::dragged(cx, DIVIDER, *key));
+        self.dragged = under_drag.and_then(|(key, _)| self.anchor(usize::try_from(*key).ok()?).cloned()).map(DividerKind::Groups);
+        self.canceled = keyed.iter().find_map(|(key, _)| divider::canceled(cx, DIVIDER, *key));
         if let Some((key, coord)) = divider::keys(cx, DIVIDER, &keyed, sizes.step, sizes.jump)
             && let Some((_, index, divider)) = dividers.iter().find(|(at, ..)| *at == key)
         {
@@ -689,6 +704,10 @@ impl<P: Value + Debug + Hash + 'static> Component for DockColumn<'_, P> {
         }
         if own {
             let edge = self.edge_divider(rect, &sizes);
+            if divider::dragged(cx, EDGE, 0) {
+                self.dragged = self.anchor(0).cloned().map(DividerKind::ColumnEdge);
+            }
+            self.canceled = self.canceled.or_else(|| divider::canceled(cx, EDGE, 0));
             if let Some(coord) = divider::pointer_coord(cx, EDGE, 0, &edge) {
                 self.move_edge(rect, &edge, coord);
             }
@@ -781,6 +800,8 @@ impl<P: Value + Debug + Hash + 'static> Component for DockColumn<'_, P> {
             after_commands: Vec::new(),
             resized: self.resized,
             width: self.width,
+            dragged: self.dragged,
+            canceled: self.canceled,
             dividing: self.dividing,
         }
     }
