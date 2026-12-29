@@ -515,3 +515,37 @@ fn a_link_to_a_bare_fragment_stays_an_internal_fragment_and_a_web_link_stays_ext
     assert!(links.contains(&("#_ftn1", false)), "{links:?}");
     assert!(links.contains(&("https://example.com/", true)), "{links:?}");
 }
+
+/// PowerPoint writes the apostrophe of "Children's data.xlsx" as it is.
+#[test]
+fn a_chart_keeps_the_link_to_a_workbook_with_an_apostrophe_in_its_path() {
+    const RELS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    const BOOK: &str = "file:///C:/Children's%20data.xlsx";
+    let frame = format!(
+        r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="90" name="Chart"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="0" y="0"/><a:ext cx="1270000" cy="1270000"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:r="{RELS}" r:id="rId90"/></a:graphicData></a:graphic></p:graphicFrame></p:spTree>"#
+    );
+    let slide_rel = format!(r#"<Relationship Id="rId90" Type="{RELS}/chart" Target="../charts/chart1.xml"/></Relationships>"#);
+    let chart = format!(
+        r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:r="{RELS}"><c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:ser><c:idx val="0"/><c:val><c:numRef><c:f>'[Children''s data.xlsx]Data'!$B$2</c:f><c:numCache><c:ptCount val="1"/><c:pt idx="0"><c:v>1</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser></c:barChart></c:plotArea></c:chart><c:externalData r:id="rId1"/></c:chartSpace>"#
+    );
+    let chart_rels = format!(
+        r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{RELS}/oleObject" Target="{BOOK}" TargetMode="External"/></Relationships>"#
+    );
+    let pptx = common::rewrite(
+        &common::export(&deck()),
+        |n, d| {
+            let s = String::from_utf8_lossy(d);
+            Some(match n {
+                "ppt/slides/slide1.xml" => s.replace("</p:spTree>", &frame).into_bytes(),
+                "ppt/slides/_rels/slide1.xml.rels" => s.replace("</Relationships>", &slide_rel).into_bytes(),
+                _ => d.to_vec(),
+            })
+        },
+        &[("ppt/charts/chart1.xml", &chart), ("ppt/charts/_rels/chart1.xml.rels", &chart_rels)],
+    );
+    let out = common::export(&common::import(&pptx));
+    let rels = craft_opc::Package::open(&out, &craft_pptx::LIMITS).unwrap().rels("ppt/charts/chart1.xml");
+    let link = rels.list.iter().find(|r| r.kind() == "oleObject").expect("the link to the workbook");
+    assert!(link.external);
+    assert_eq!(link.target_raw, BOOK);
+}
