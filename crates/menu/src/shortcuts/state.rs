@@ -85,16 +85,28 @@ impl Env<'_> {
         names.join(rows::PATH_SEPARATOR)
     }
 
-    /// `label (Scope)` for each holder, joined. Holders of one label are named with their menus.
-    fn holder_labels(&self, holders: &[Holder]) -> String {
+    /// Names each holder with its menus when another command in the list has the same label.
+    pub(crate) fn holder_names(&self, holders: &[Holder]) -> Vec<String> {
         let labels: Vec<String> = holders.iter().map(|h| self.label(&h.command)).collect();
+        holders
+            .iter()
+            .zip(&labels)
+            .map(|(h, label)| {
+                let shared = holders.iter().zip(&labels).any(|(other, name)| other.command != h.command && name == label);
+                if shared { self.label_in_menus(&h.command) } else { label.clone() }
+            })
+            .collect()
+    }
+
+    /// Joins the holders' names, with scope suffixes when requested.
+    pub(crate) fn holder_labels(&self, holders: &[Holder], show_scopes: bool) -> String {
         let mut out: Vec<(&CommandRef, String)> = Vec::new();
-        for (h, label) in holders.iter().zip(&labels) {
-            let shared = holders.iter().zip(&labels).any(|(other, name)| other.command != h.command && name == label);
-            let label = if shared { self.label_in_menus(&h.command) } else { label.clone() };
+        for (h, label) in holders.iter().zip(self.holder_names(holders)) {
             let s = match &h.binding.scope {
-                Some(scope) => fill!(self, label_scope, ("label", &label), ("scope", &self.text.scope_name(self.keymap.scopes(), scope))),
-                None => label,
+                Some(scope) if show_scopes => {
+                    fill!(self, label_scope, ("label", &label), ("scope", &self.text.scope_name(self.keymap.scopes(), scope)))
+                }
+                _ => label,
             };
             let named = (&h.command, s);
             if !out.contains(&named) {
@@ -1040,9 +1052,9 @@ impl DialogState {
         } else {
             let used = if env.options.conflicts == ConflictMode::Keep {
                 // Accept keeps the chord where it is too (`commit_pending`).
-                fill!(env, chord_is_used_by_label_accept_keeps_both, ("chord", &chord), ("label", &env.holder_labels(&holders)))
+                fill!(env, chord_is_used_by_label_accept_keeps_both, ("chord", &chord), ("label", &env.holder_labels(&holders, true)))
             } else {
-                fill!(env, chord_is_used_by_label_accept_takes_it, ("chord", &chord), ("label", &env.holder_labels(&holders)))
+                fill!(env, chord_is_used_by_label_accept_takes_it, ("chord", &chord), ("label", &env.holder_labels(&holders, true)))
             };
             // The app's own warning for the chord goes on its own lines under the conflict.
             let note = env.options.conflict_note.as_ref().zip(env.keymap.bindable(&command)).and_then(|(note, b)| note(b, &binding));
@@ -1249,7 +1261,7 @@ impl DialogState {
                 ("old", &chord(&old.trigger)),
                 ("command", &target),
                 ("chord", &chord(&conflict.binding.trigger)),
-                ("label", &env.holder_labels(&conflict.holders))
+                ("label", &env.holder_labels(&conflict.holders, true))
             );
         }
         self.edit_result()
@@ -1282,7 +1294,7 @@ impl DialogState {
         }
         match mode {
             ConflictMode::Ask => {
-                let text = fill!(env, chord_is_used_by_label, ("chord", &chord), ("label", &env.holder_labels(&holders)));
+                let text = fill!(env, chord_is_used_by_label, ("chord", &chord), ("label", &env.holder_labels(&holders, true)));
                 self.conflict_revision = self.conflict_revision.wrapping_add(1);
                 self.conflict = Some(ConflictBar {
                     revision: self.conflict_revision,
@@ -1386,7 +1398,7 @@ impl DialogState {
         if holders.is_empty() {
             return;
         }
-        let label = env.holder_labels(holders);
+        let label = env.holder_labels(holders, true);
         let text = if steal {
             fill!(env, chord_was_removed_from_label, ("chord", &chord), ("label", &label))
         } else {
@@ -2145,7 +2157,7 @@ fn assign_error(env: &Env, e: &AssignError) -> String {
             fill!(env, shortcut_cannot_be_saved_in_its_scope, ("chord", &env.chord_text(trigger)), ("command", &env.label(command)))
         }
         AssignError::UnknownCommand => word!(env, this_command_is_unknown),
-        AssignError::Taken(holders) => fill!(env, also_used_by_label, ("label", &env.holder_labels(holders))),
+        AssignError::Taken(holders) => fill!(env, also_used_by_label, ("label", &env.holder_labels(holders, true))),
         AssignError::NotHoldable(t) => fill!(env, not_holdable, ("chord", &env.chord_text(t))),
         _ => e.to_string(),
     }

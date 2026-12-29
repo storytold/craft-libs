@@ -384,6 +384,18 @@ fn the_summary_names_the_submenus_of_a_command() {
     }
 }
 
+/// The summary skips an empty part between submenus.
+#[trial]
+fn the_summary_skips_empty_submenus() {
+    let run = CommandDef::new("script.run", "Run", Scope::app())
+        .with_path(["File", "Scripts", "", "Print", "Run"].map(str::to_owned).to_vec())
+        .with_default(Binding::parse("Cmd+R").expect("a chord"));
+    let mut rig = Rig::new(Keymap::new(vec![run], Scopes::new(), Platform::Mac), fixture::options(), None);
+    let (text, html) = summarize(&mut rig);
+    assert!(text.lines().any(|line| line.starts_with("  Scripts › Print › Run\t")), "{text}");
+    assert!(html.contains("<th scope=\"row\">Scripts › Print › Run</th>"), "{html}");
+}
+
 /// The message about a shortcut in use names each holder: two of one label with their menus, if they have any, and one
 /// whose label no other holder has by the label alone.
 #[trial]
@@ -404,6 +416,41 @@ fn a_shortcut_two_commands_of_one_name_hold_names_both() {
     let said = in_use(&rig);
     let names = "File › Scripts › Print › Run, File › Scripts › Web › Run, Print, Reload, Reload";
     assert!(said.iter().any(|text| text.contains(&format!("is used by {names}"))), "{said:?}");
+}
+
+/// The detail pane names same-label holders with their folders in the links.
+#[trial]
+fn the_detail_pane_names_same_label_holders_with_their_folders() {
+    let run = |id: &str, folder: &str| {
+        CommandDef::new(id, "Run", Scope::app())
+            .with_path(["File", "Scripts", folder, "Run"].map(str::to_owned).to_vec())
+            .with_default(Binding::parse("Cmd+J").expect("a chord"))
+    };
+    let catalog = vec![run("script.print", "Print"), run("script.web", "Web"), CommandDef::new("file.save", "Save", Scope::app())];
+    let mut rig = Rig::new(Keymap::new(catalog, Scopes::new(), Platform::Mac), fixture::options(), None);
+    rig.shared.borrow_mut().state.select(&CommandRef::from("file.save"));
+    rig.pass();
+    rig.click("New shortcut: None");
+    rig.press(Modifiers::COMMAND, Key::J);
+    let links = rig.names_with(Role::LINK, "Run");
+    for name in ["File › Scripts › Print › Run", "File › Scripts › Web › Run"] {
+        assert!(links.iter().any(|link| link == name), "{name} in {links:?}");
+    }
+}
+
+/// On Windows, equivalent defaults from one command produce one bare holder name.
+#[trial]
+fn equivalent_windows_defaults_name_the_holder_once_by_its_label() {
+    let run = CommandDef::new("script.run", "Run", Scope::app())
+        .with_path(["File", "Scripts", "Run"].map(str::to_owned).to_vec())
+        .with_default(Binding::parse("Cmd+J").expect("a chord"))
+        .with_default(Binding::parse("Ctrl+J").expect("a chord"));
+    let save = CommandDef::new("file.save", "Save", Scope::app()).with_default(Binding::parse("Ctrl+S").expect("a chord"));
+    let mut rig = Rig::new(Keymap::new(vec![run, save], Scopes::new(), Platform::Windows), fixture::options(), None);
+    rig.click("Save: Ctrl+S");
+    rig.press(Modifiers::COMMAND, Key::J);
+    let said = in_use(&rig);
+    assert!(said.iter().any(|text| text.contains(" is used by Run. ")), "{said:?}");
 }
 
 /// What the dialog says about a shortcut in use.
