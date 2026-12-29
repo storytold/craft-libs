@@ -1034,15 +1034,20 @@ pub(crate) fn input_hook(
                 note_focus(&mut stage.alt, &arrived.event);
             }
         });
-        sampler::note_window_pick(ctx, viewport, events, hole.as_ref());
-        let (removed, press, refused, wheel) = raw_input::drop_under_modal(events, hole.as_ref(), pointer);
+        let picked = sampler::note_window_pick(ctx, viewport, events, hole.as_ref());
+        let mut dropped = raw_input::drop_under_modal(events, hole.as_ref(), pointer);
+        if picked {
+            // The press is the pick's, not one beside a menu of the modal.
+            dropped.buttons.retain(|button| *button != egui::PointerButton::Primary);
+        }
+        crate::runtime::windows::note_blocked_presses(ctx, viewport, &dropped.buttons);
         // The wheel turn the modal holds here stays marked once it closes.
-        if wheel {
+        if dropped.wheel {
             let now = input.time.unwrap_or_else(|| ctx.input_for(viewport, |state| state.time + f64::from(input.predicted_dt)));
             crate::runtime::wheel::note_held_by_modal(ctx, viewport, now);
         }
-        if press {
-            overlay::note_dropped_press(ctx, viewport, refused);
+        if dropped.press {
+            overlay::note_dropped_press(ctx, viewport, dropped.refused);
         }
         with(ctx, viewport, |stage| {
             // Carry forward the holds that survived the blocked releases and focus loss, with no presses to route.
@@ -1058,7 +1063,7 @@ pub(crate) fn input_hook(
             stage.fired_before.clone_from(&stage.fired_down);
             stage.hold_ends.clear();
         });
-        return (removed || trimmed, Vec::new(), None);
+        return (dropped.any || trimmed, Vec::new(), None);
     }
     let os = crate::runtime::windows::os_of(ctx);
     let cmd_hides_releases = os == Os::Mac && crate::runtime::windows::base_shell(ctx).runtime == Runtime::Web;

@@ -172,10 +172,7 @@ pub(crate) fn draw_form_xobject<'a, 'b>(
     if !context.enter_form(id) {
         return;
     }
-    // Craft patch (skipped images): also around a form that the budget refuses.
-    device.begin_nested_content();
     draw_form_xobject_once(resources, x_object, context, device);
-    device.end_nested_content();
     context.leave_form(id);
 }
 
@@ -214,7 +211,7 @@ fn draw_form_xobject_once<'a, 'b>(
         device.begin_xobject_optional_content(&x_object.dict);
     }
 
-    context.path_mut().truncate(0);
+    context.discard_path();
     context.save_state();
     context.pre_concat_affine(x_object.matrix);
     context.push_root_transform();
@@ -239,59 +236,22 @@ fn draw_form_xobject_once<'a, 'b>(
     let neutral = !x_object.is_isolated && !x_object.is_knockout && entered_plainly;
     // Knockout patch (pdfcraft #2974): a group drawn as an element of a knockout group replaces
     // what that group drew under its shape, the union of its own elements' shapes (pdfcraft #2971).
-    // The shape is cleared by drawing the group's content once in the device's erase mode; the
-    // group then composites over the cleared area in a layer of its own (also when it would
-    // otherwise be drawn straight onto its parent, where its elements would knock each other out).
+    // It gets a layer of its own (also when it would otherwise be drawn straight onto its parent,
+    // where its elements would knock each other out).
     let knockout_element = x_object.is_transparency_group && device.knockout_erase_wanted();
-    if knockout_element {
-        context.save_state();
-        device.begin_knockout_erase();
-        device.push_clip_path(&ClipPath {
-            path: context.get().ctm
-                * Rect::new(
-                    x_object.bbox[0] as f64,
-                    x_object.bbox[1] as f64,
-                    x_object.bbox[2] as f64,
-                    x_object.bbox[3] as f64,
-                )
-                .to_path(0.1),
-            fill: FillRule::NonZero,
-        });
-        interpret(
-            TypedIter::new(x_object.decoded.as_ref()),
-            &Resources::from_scope(x_object.resources.clone(), resources.clone()),
-            context,
-            device,
-        );
-        device.pop_clip_path();
-        device.end_knockout_erase();
-        context.restore_state(device);
-        context.path_mut().truncate(0);
-    }
+    let own_layer = x_object.is_transparency_group && (!neutral || knockout_element);
     // Knockout patch (pdfcraft #4898): a non-isolated knockout group entered the same way
     // composites each element with the backdrop already on the page, in the element's own blend
-    // mode (#870). A layer of its own starts transparent, where a blend mode has nothing to blend
-    // with, so the group is drawn in passes, one per blend mode, each composited onto the page in
-    // its mode (`Device::begin_knockout_pass`).
-    if x_object.is_transparency_group
+    // mode (#870). In a layer that starts transparent a blend mode has nothing to blend with.
+    let knocks_out_backdrop = own_layer
         && x_object.is_knockout
         && !x_object.is_isolated
         && entered_plainly
-        && !knockout_element
-    {
-        draw_knockout_passes(x_object, resources, context, device);
-        context.pop_root_transform();
-        context.restore_state(device);
-        if has_oc {
-            context.ocg_state.end_marked_content();
-            device.end_xobject_optional_content();
-        }
-        context.end_nested_interpretation();
-        return;
-    }
-    let own_layer = x_object.is_transparency_group && (!neutral || knockout_element);
+        && !knockout_element;
+    let over_backdrop = knocks_out_backdrop && device.push_knockout_over_backdrop();
 
-    if own_layer {
+    if own_layer && !over_backdrop {
+        device.set_alpha_is_shape(context.get().graphics_state.alpha_is_shape);
         device.push_transparency_group(
             context.get().graphics_state.non_stroke_alpha,
             std::mem::take(&mut context.get_mut().graphics_state.soft_mask),
@@ -387,63 +347,6 @@ pub(crate) fn interpret_form_contents<'a>(
     device.pop_clip_path();
 }
 
-/// Knockout patch (pdfcraft #4898): draws a non-isolated knockout group entered at full opacity,
-/// without a soft mask and with Normal blending, once per blend mode its elements use. The
-/// Normal pass finds the other modes; there are at most as many passes as blend modes.
-fn draw_knockout_passes<'a>(
-    x_object: &FormXObject<'a>,
-    resources: &Resources<'a>,
-    context: &mut Context<'a>,
-    device: &mut impl Device<'a>,
-) {
-    let clip = ClipPath {
-        path: context.get().ctm
-            * Rect::new(
-                x_object.bbox[0] as f64,
-                x_object.bbox[1] as f64,
-                x_object.bbox[2] as f64,
-                x_object.bbox[3] as f64,
-            )
-            .to_path(0.1),
-        fill: FillRule::NonZero,
-    };
-    // Each pass starts from the same marked-content state, also after a stream that leaves a
-    // `BDC` open.
-    let visibility = context.ocg_state.visibility();
-    let mut modes = vec![BlendMode::Normal];
-    let mut pass = 0;
-    while let Some(&mode) = modes.get(pass) {
-        context.ocg_state.set_visibility(visibility.clone());
-        context.save_state();
-        device.push_transparency_group(1.0, None, mode);
-        device.set_knockout();
-        device.begin_knockout_pass(mode);
-        device.set_soft_mask(None);
-        device.set_blend_mode(BlendMode::Normal);
-        device.push_clip_path(&clip);
-        interpret(
-            TypedIter::new(x_object.decoded.as_ref()),
-            &Resources::from_scope(x_object.resources.clone(), resources.clone()),
-            context,
-            device,
-        );
-        device.pop_clip_path();
-        let others = device.end_knockout_pass();
-        device.pop_transparency_group();
-        context.restore_state(device);
-        context.path_mut().truncate(0);
-        if pass == 0 {
-            for other in others {
-                if !modes.contains(&other) {
-                    modes.push(other);
-                }
-            }
-        }
-        pass += 1;
-    }
-    context.ocg_state.set_visibility(visibility);
-}
-
 pub(crate) fn draw_image_xobject<'a, 'b>(
     x_object: &ImageXObject<'b>,
     context: &mut Context<'a>,
@@ -514,8 +417,9 @@ pub(crate) fn draw_image_xobject<'a, 'b>(
     let blend_mode = std::mem::take(&mut context.get_mut().graphics_state.blend_mode);
 
     // Craft patch (image masks and the soft mask): a colour key keeps the soft mask of the graphics
-    // state; the other masks of an image replace it.
-    let replaces_soft_mask = x_object.replaces_soft_mask();
+    // state; the other masks of an image replace it. It is asked only where it makes a difference, since
+    // it can read the image data.
+    let replaces_soft_mask = (soft_mask.is_some() || device.in_knockout_group()) && x_object.replaces_soft_mask();
     if replaces_soft_mask {
         soft_mask = None;
     }
@@ -525,11 +429,10 @@ pub(crate) fn draw_image_xobject<'a, 'b>(
 
     // Knockout patch (pdfcraft #2974): an image without a mask covers its whole placement
     // rectangle, so in a knockout group it replaces what the group drew there (pdfcraft #2971). A
-    // stencil's or a masked image's shape is its mask; those composite as before (exact where the
-    // mask is opaque or transparent, which is what masks mostly are). Only an image the device
-    // draws clears: one that doesn't decode (over `MAX_IMAGE_PIXELS`, damaged data) or that it
-    // skips (a preview's tiny image) replaces nothing. The device decides, at its own draw size
-    // (review on #2974: a full-size decode here cost a second decode of every downscaled image).
+    // device that keeps no shapes (`Device::set_alpha_is_shape`) can clear that here. Only an image
+    // the device draws clears: one that doesn't decode (over `MAX_IMAGE_PIXELS`, damaged data) or
+    // that it skips (a preview's tiny image) replaces nothing. The device decides, at its own draw
+    // size (review on #2974: a full-size decode here cost a second decode of every downscaled image).
     // Craft patch (image masks and the soft mask): a colour keyed image, which may be faded by the
     // soft mask, replaces what is under the part its key leaves.
     if !x_object.is_mask && !replaces_soft_mask && device.in_knockout_group() {
@@ -538,6 +441,7 @@ pub(crate) fn draw_image_xobject<'a, 'b>(
         device.knockout_image_shape(&image, transform, opacity, soft_mask.as_ref(), blend_mode);
     }
 
+    device.set_alpha_is_shape(alpha_is_shape);
     device.push_transparency_group(
         context.get().graphics_state.non_stroke_alpha,
         std::mem::take(&mut soft_mask),
@@ -975,18 +879,64 @@ impl<'a> ImageXObject<'a> {
         matches!(self.stream.dict().get::<u8>(SMASK_IN_DATA), Some(1 | 2)) && uses_jpx(&self.stream)
     }
 
+    /// Whether the dictionary has an `/SMask` or a stencil `/Mask`.
+    fn has_mask_stream(&self) -> bool {
+        let dict = self.stream.dict();
+
+        dict.get::<Stream<'_>>(SMASK).is_some() || dict.get::<Stream<'_>>(MASK).is_some()
+    }
+
     /// Craft patch (image masks and the soft mask): whether the image's own mask replaces the soft
     /// mask of the graphics state. An `/SMask`, opacity in the data and a stencil `/Mask` do. ISO
     /// 32000-1 §11.6.4.3 says so of a colour key `/Mask` too, but other readers draw such an image
     /// through both, and so does this one.
+    ///
+    /// `/SMaskInData` selects nothing in data without an opacity, as in `uses_opacity_in_data`, which
+    /// the headers of the data tell. Data that they show to be damaged counts as having one, and so does an
+    /// image past the pixel limit: it isn't drawn then, and replaces nothing in a knockout group.
     fn replaces_soft_mask(&self) -> bool {
-        let dict = self.stream.dict();
-
-        self.selects_opacity_in_data() || dict.get::<Stream<'_>>(SMASK).is_some() || dict.get::<Stream<'_>>(MASK).is_some()
+        self.has_mask_stream() || (self.selects_opacity_in_data() && self.has_opacity_in_data() != Some(false))
     }
 
+    /// Whether the headers of the image data say that it has an opacity, `None` for damaged ones. Read
+    /// once for an image drawn many times, unless its decode isn't cached either (`decode_key`). Also
+    /// `None` for a size that `decode_context` refuses, before the filters ahead of the headers run.
+    fn has_opacity_in_data(&self) -> Option<bool> {
+        if !image_size_within(self.width, self.height, self.stream.image_limits().max_image_pixels()) {
+            return None;
+        }
+        let read = || self.stream.image_has_opacity(&self.decode_params(None));
+        match self.decoded_cache.as_ref().and_then(|cache| self.decode_key(cache, false, None)) {
+            Some(key) => {
+                let id = crate::util::hash128(&("opacity in the image data", key));
+                self.cache.get_or_insert_with(id, || Some(read()))?
+            }
+            None => read(),
+        }
+    }
+
+    /// Whether the image may have a mask of its own, by its dictionary alone.
     fn has_mask(&self) -> bool {
-        self.replaces_soft_mask() || self.stream.dict().get::<Array<'_>>(MASK).is_some()
+        self.selects_opacity_in_data() || self.has_mask_stream() || self.stream.dict().get::<Array<'_>>(MASK).is_some()
+    }
+
+    /// `/BitsPerComponent`, also by its short name in an inline image.
+    fn dict_bpc(&self) -> Option<u8> {
+        let dict = self.stream.dict();
+
+        dict.get::<u8>(BPC).or_else(|| dict.get::<u8>(BITS_PER_COMPONENT))
+    }
+
+    /// What the filters are told of the image, to decode it for `target_dimension`.
+    fn decode_params(&self, target_dimension: Option<(u32, u32)>) -> ImageDecodeParams {
+        ImageDecodeParams {
+            is_indexed: self.color_space.as_ref().is_some_and(ColorSpace::is_indexed),
+            bpc: self.dict_bpc(),
+            num_components: self.color_space.as_ref().map(ColorSpace::num_components),
+            target_dimension,
+            width: self.width,
+            height: self.height,
+        }
     }
 }
 
@@ -1111,6 +1061,9 @@ pub(crate) struct DecodedMask {
 pub(crate) struct DecodedRaster {
     pub(crate) image: ImageData,
     pub(crate) alpha: Option<LumaData>,
+    /// Craft patch (knockout groups): whether `alpha` is a soft mask: an `/SMask`, or the opacity that
+    /// `/SMaskInData` selects when the data has one. An explicit mask and a color key are not.
+    pub(crate) soft_mask: bool,
 }
 
 struct DecodeContext<'a> {
@@ -1147,20 +1100,9 @@ fn decode_context<'a>(
         return None;
     }
     let dict = obj.stream.dict();
-    let dict_bpc = dict
-        .get::<u8>(BPC)
-        .or_else(|| dict.get::<u8>(BITS_PER_COMPONENT));
     let color_space = obj.color_space.clone();
-    let is_indexed = obj.color_space.as_ref().is_some_and(|cs| cs.is_indexed());
-
-    let decode_params = ImageDecodeParams {
-        is_indexed,
-        bpc: dict_bpc,
-        num_components: color_space.as_ref().map(|c| c.num_components()),
-        target_dimension,
-        width: obj.width,
-        height: obj.height,
-    };
+    let decode_params = obj.decode_params(target_dimension);
+    let dict_bpc = decode_params.bpc;
 
     // PdfCraft patch (73): what refused an image decoded before this one says nothing about it,
     // whether or not its filters reach JBIG2.
@@ -1618,7 +1560,8 @@ fn decode_raster(
         return None;
     }
 
-    Some(DecodedRaster { image, alpha })
+    let soft_mask = opacity_in_data || obj.stream.dict().get::<Stream<'_>>(SMASK).is_some();
+    Some(DecodedRaster { image, alpha, soft_mask })
 }
 
 /// PdfCraft patch (73): `obj`, and whether its mask, decoded with it or kept failed by the
