@@ -40,7 +40,7 @@ fn arg_token_reads(n: usize) {
 }
 
 /// `s` without its leading whitespace. Counts the whitespace and the byte after it as read.
-fn skip_blank(s: &str) -> &str {
+pub(super) fn skip_blank(s: &str) -> &str {
     let rest = s.trim_start();
     opt_arg_reads(s.len().saturating_sub(rest.len()).saturating_add(1));
     rest

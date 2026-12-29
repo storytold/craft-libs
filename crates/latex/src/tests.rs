@@ -715,8 +715,12 @@ fn lengths_between_table_rows_are_not_text() {
         "\\\\[2pt] \\midrule[1pt]\n",
         "\\\\ \\addlinespace[2pt]",
         "\\\\ \\cmidrule[1pt](lr){1-2}",
+        "\\\\ \\cmidrule[\\lightrulewidth](lr){1-2}",
+        "\\\\ \\cmidrule(l{2pt}r{2pt}){1-2}",
         "\\\\ \\specialrule{1pt}{2pt}{3pt}",
+        "\\\\ \\specialrule123",
         "\\\\ \\hhline{|-|-|}",
+        "\\\\ \\hhline-",
         "\\\\ \\noalign{\\vskip 2pt}",
     ] {
         let flow = parse(&format!("\\begin{{tabular}}{{ll}}\\toprule[1.5pt] a & b {between} c d & e \\\\[1ex] \\bottomrule[1.5pt]\\end{{tabular}}"));

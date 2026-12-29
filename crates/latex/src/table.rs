@@ -1,6 +1,6 @@
 use super::lex::{Tok, text_symbol};
 use super::limits::MAX_NEST;
-use super::parser::Parser;
+use super::parser::{Parser, skip_blank};
 use super::units::{parse_color, spec_widths};
 use super::{Cell, FTable};
 
@@ -187,7 +187,7 @@ pub(super) fn table(toks: &[Tok], spec: &str, depth: usize) -> FTable {
 }
 
 /// The commands between two rows, each with the arguments it takes in order: `o` is a `[…]`, `m` a
-/// `{…}`, and `x` everything up to a `{…}` and that (`\cmidrule[1pt](lr){1-2}`).
+/// `{…}`, and `x` a `[…]`, a `(…)` and a `{…}`, each if it is there (`\cmidrule[1pt](lr){1-2}`).
 const ROW_COMMANDS: &[(&str, &str)] = &[
     ("hline", ""),
     ("toprule", "o"),
@@ -205,6 +205,39 @@ const ROW_COMMANDS: &[(&str, &str)] = &[
     ("endfoot", ""),
     ("endlastfoot", ""),
 ];
+
+/// The text that comes next, if it is text, consumed.
+fn next_text<'a>(p: &mut Parser<'a>) -> Option<&'a str> {
+    if p.pending.is_some() {
+        return p.pending.take();
+    }
+    p.skip_spaces();
+    let Some(Tok::Text(s)) = p.t.get(p.pos) else { return None };
+    p.pos += 1;
+    Some(s)
+}
+
+/// Skip the `(…)` of a `\cmidrule`, which may have lengths in it: `(l{2pt}r)`.
+fn trim_arg(p: &mut Parser<'_>) {
+    let (start, pending) = (p.pos, p.pending);
+    let mut text = next_text(p).filter(|s| skip_blank(s).starts_with('('));
+    if text.is_none() {
+        (p.pos, p.pending) = (start, pending);
+        return;
+    }
+    loop {
+        if let Some((_, rest)) = text.and_then(|s| s.split_once(')')) {
+            p.pending = Some(rest).filter(|rest| !skip_blank(rest).is_empty());
+            return;
+        }
+        text = match p.t.get(p.pos) {
+            Some(Tok::Text(s)) => Some(s),
+            Some(Tok::Par) | None => return,
+            _ => None,
+        };
+        p.pos += 1;
+    }
+}
 
 /// A cell's tokens without the rules (`\hline`…) and spaces around them, and the text before them
 /// that shared a token with an argument. `after_break`: the cell follows a `\\`, so it may start
@@ -225,16 +258,24 @@ fn trim_cell(toks: &[Tok], after_break: bool) -> (&[Tok], Option<&str>) {
                     let _ = front.opt_arg();
                 }
                 'x' => {
-                    while matches!(toks.get(front.pos), Some(Tok::Text(s)) if s.trim().is_empty() || s.trim_start().starts_with(['(', '['])) {
-                        front.pos += 1;
-                    }
-                    if toks.get(front.pos) == Some(&Tok::Open) {
+                    let _ = front.opt_arg();
+                    trim_arg(&mut front);
+                    front.skip_spaces();
+                    if front.pending.is_none() && toks.get(front.pos) == Some(&Tok::Open) {
                         let _ = front.arg_tokens();
                     }
                 }
-                _ => {
-                    let _ = front.arg_tokens();
-                }
+                // Without braces, the argument is one character and the rest is text.
+                _ => match next_text(&mut front) {
+                    Some(s) => {
+                        let mut rest = skip_blank(s).chars();
+                        rest.next();
+                        front.pending = Some(rest.as_str()).filter(|rest| !skip_blank(rest).is_empty());
+                    }
+                    None => {
+                        let _ = front.arg_tokens();
+                    }
+                },
             }
         }
     }
