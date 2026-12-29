@@ -4,6 +4,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-patterns: a floating window's keys add up when the binding takes only commits
+
+- With `EditPolicy::OnCommit`, each arrow key of a floating window's move or resize in a `DockArea` starts from where the
+  one before left the window, and Enter commits them all. Before, each one started from the window's first place, and
+  Enter gave the window that place back. The window also shows at the size it is given while the keys or the pointer
+  resize it, as with `EditPolicy::WriteThrough`. An edit that the host makes meanwhile keeps that size, unless it sizes
+  or moves the window itself.
+- The Move command during a resize by keys commits the resize, and the Size command during a move commits the move.
+  Before, `DockAreaOutput::edit` told no end of the first one, so an undo history missed it.
+- A dock action during such a resize or move no longer takes back the place that the host gave the window since the last
+  key.
+- A tab or a group dropped on the dock while a floating window is resized by keys follows the commit of that resize, as
+  every other dock action does. Before, the drop's `Set` came first.
+
 ### craft-aaf: OMF files are written in the layout of the Bento specification, and clips in nested scopes are read
 
 - `omf::write` writes Bento version 2: the label, the table of contents, a reference list for each value with
