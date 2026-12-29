@@ -497,22 +497,27 @@ fn write_image(out: impl std::io::Write + Seek, src: &Image, plan: Plan, opts: &
 #[cfg(test)]
 mod preview_tests {
     use super::*;
-    use exr::meta::attribute::Preview;
+    use exr::meta::attribute::{AttributeValue, Preview, Text};
     use exr::prelude::{ImageAttributes, IntegerBounds};
 
-    /// A 2x2 single-part file at (1, 1) in a display window of 8x8, with the given channels.
-    fn staged(channels: &[(&str, SampleType)]) -> Vec<u8> {
+    /// A 2x2 layer at (1, 1) with the given channels.
+    fn staged_layer(mut attrs: LayerAttributes, channels: &[(&str, SampleType)]) -> Layer<AnyChannels<FlatSamples>> {
         let samples = |sample| match sample {
             SampleType::F16 => FlatSamples::F16(vec![f16::from_f32(0.5); 4]),
             _ => FlatSamples::F32(vec![0.5; 4]),
         };
-        let layer = Layer::new(
+        attrs.layer_position = exr::math::Vec2(1, 1);
+        Layer::new(
             (2, 2),
-            LayerAttributes { layer_position: exr::math::Vec2(1, 1), ..Default::default() },
+            attrs,
             Encoding { compression: Compression::Uncompressed, blocks: Blocks::ScanLines, line_order: LineOrder::Increasing },
             AnyChannels::sort(channels.iter().map(|(name, sample)| AnyChannel::new(*name, samples(*sample))).collect()),
-        );
-        let image = exr::image::Image::from_layers(ImageAttributes::new(IntegerBounds::new((0, 0), (8, 8))), vec![layer]);
+        )
+    }
+
+    /// A file with an 8x8 display window shared by its parts.
+    fn staged(layers: Vec<Layer<AnyChannels<FlatSamples>>>) -> Vec<u8> {
+        let image = exr::image::Image::from_layers(ImageAttributes::new(IntegerBounds::new((0, 0), (8, 8))), layers);
         let mut out = Cursor::new(Vec::new());
         image.write().to_buffered(&mut out).unwrap();
         out.into_inner()
@@ -532,7 +537,7 @@ mod preview_tests {
             (&[("R", F16), ("G", F16), ("B", F16), ("Z", F32)], 6),
         ];
         for (channels, pixel) in cases {
-            let bytes = staged(channels);
+            let bytes = staged(vec![staged_layer(LayerAttributes::default(), channels)]);
             let limits = |max_alloc| Limits { max_alloc, ..Limits::default() };
             let size = 8 * 8 * pixel;
             let image = decode(&bytes, &limits(size)).unwrap_or_else(|e| panic!("{channels:?}: {e}"));
@@ -547,6 +552,43 @@ mod preview_tests {
             // The list of parts and a channel on its own do not use the window's size.
             assert_eq!(info(&bytes, &short).unwrap()[0].display_window, (0, 0, 8, 8), "{channels:?}");
             assert_eq!(decode_channels(&bytes, 0, &[channels[0].0], &short).unwrap().dimensions(), (2, 2), "{channels:?}");
+        }
+    }
+
+    #[test]
+    fn choosing_a_smaller_part_can_fit_the_display_window() {
+        use SampleType::{F16, F32};
+        let gray = staged_layer(LayerAttributes::named("gray"), &[("Y", F16)]);
+        let rgba = staged_layer(LayerAttributes::named("rgba"), &[("R", F32), ("G", F32), ("B", F32), ("A", F32)]);
+        let bytes = staged(vec![gray, rgba]);
+        assert_eq!(decode(&bytes, &Limits::default()).unwrap().layout(), ChannelLayout::Rgba);
+
+        let limits = Limits { max_alloc: 8 * 8 * 2, ..Limits::default() };
+        assert!(matches!(decode(&bytes, &limits), Err(CodecError::LimitExceeded(_))));
+        let image = decode_part(&bytes, 0, &limits).unwrap();
+        assert_eq!((image.dimensions(), image.layout(), image.sample_type()), ((8, 8), ChannelLayout::Gray, F16));
+    }
+
+    #[test]
+    fn cryptomatte_uses_the_data_window_under_a_tight_limit() {
+        let mut attrs = LayerAttributes::named("crypto");
+        let key = format!("cryptomatte/{}/name", crate::cryptomatte_key("crypto"));
+        attrs.other.insert(Text::new_or_panic(&key), AttributeValue::Text(Text::new_or_panic("crypto")));
+        let bytes = staged(vec![staged_layer(attrs, &[("crypto00.R", SampleType::F32), ("crypto00.G", SampleType::F32)])]);
+        // Four pixels need 224 bytes including pair lists on 64-bit targets.
+        let limits = Limits { max_alloc: 256, ..Limits::default() };
+        let matte = crate::decode_cryptomatte(&bytes, "crypto", &limits).unwrap();
+        assert_eq!((matte.width, matte.height), (2, 2));
+        assert_eq!(matte.at(0, 0), &[(0.5, 0.5)]);
+    }
+
+    #[test]
+    fn a_multipart_file_with_no_parts_is_malformed() {
+        // EXR magic, version 2 with the multipart flag, then the header list terminator.
+        let bytes = b"\x76\x2f\x31\x01\x02\x10\0\0\0";
+        let limits = Limits::default();
+        for result in [decode(bytes, &limits).map(|_| ()), probe(bytes, &limits).map(|_| ())] {
+            assert!(matches!(&result, Err(CodecError::Malformed { message, .. }) if message == "no parts"), "{result:?}");
         }
     }
 

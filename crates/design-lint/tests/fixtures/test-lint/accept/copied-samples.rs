@@ -39,3 +39,35 @@ mod tests {
         Image::from_f32(1, 1, ChannelLayout::Gray, &[0.5]).unwrap()
     }
 }
+
+impl Reader {
+    #[cfg(test)]
+    const FLOAT: Make = Image::from_f32;
+
+    #[cfg(test)]
+    fn image(&self) -> Make {
+        Image::from_f32
+    }
+}
+
+trait Decode {
+    #[cfg(test)]
+    fn image(&self) -> Make {
+        Image::from_f32
+    }
+}
+
+fn constructors(use_float: bool) -> Reader {
+    #[cfg(test)]
+    let _: Make = Image::from_f32;
+    let make = match use_float {
+        #[cfg(test)]
+        true => Image::from_f32,
+        _ => other,
+    };
+    Reader {
+        make,
+        #[cfg(test)]
+        float: Image::from_f32,
+    }
+}

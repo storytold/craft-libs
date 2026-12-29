@@ -600,7 +600,7 @@ fn a_server_without_places_for_waiting_connections_is_found() {
 #[test]
 fn an_image_made_with_a_copy_of_its_samples_is_found() {
     let found = |dir: &str, path: &str| hits_at(path, &fixture(dir, "copied-samples.rs"));
-    let lines = [6, 10, 14, 18, 24, 29].map(|line| (COPIED_SAMPLES, line));
+    let lines = [6, 10, 14, 18, 24, 29, 33, 37, 39, 42].map(|line| (COPIED_SAMPLES, line));
     assert_eq!(found("reject", "crates/image-codecs/src/codecs/x.rs"), lines);
     assert_eq!(found("reject", "crates/raster-codecs/src/x.rs"), lines);
     assert_eq!(found("accept", "crates/image-codecs/src/codecs/x.rs"), []);
@@ -609,6 +609,8 @@ fn an_image_made_with_a_copy_of_its_samples_is_found() {
     }
     let test_file = Path::new("crates/image-codecs/tests/it/x.rs");
     assert_eq!(analyze_tests(&fixture("reject", "copied-samples.rs"), test_file, true, &|_| true), []);
+    let test_src = format!("#![cfg(test)]\n{}", fixture("reject", "copied-samples.rs"));
+    assert_eq!(hits_at("crates/image-codecs/src/x.rs", &test_src), []);
 
     let marked = |reason: &str| {
         let src =

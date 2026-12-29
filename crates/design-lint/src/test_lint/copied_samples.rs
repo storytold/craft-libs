@@ -98,7 +98,7 @@ impl<'ast> Visit<'ast> for Copies {
                 name.span(),
                 format!(
                     "`Image::{name}` copies the samples, so the decoder holds the picture twice and `Limits::max_alloc` counts it once; \
-                     fill a `Vec<[u8; N]>` from `alloc_zeroed` with `to_ne_bytes` and pass its `into_flattened()` to `Image::from_raw`"
+                     reserve a `Vec<[u8; N]>` with an error path, fill it with `to_ne_bytes` and pass its `into_flattened()` to `Image::from_raw`"
                 ),
             ));
         }

@@ -28,3 +28,16 @@ trait Decode {
 fn passed(samples: Option<&[u16]>) -> Vec<Image> {
     samples.into_iter().map(|line| Image::from_u16(4, 1, ChannelLayout::Gray, line)).flatten().collect()
 }
+
+impl Reader {
+    const FLOAT: Make = Image::from_f32;
+}
+
+fn constructors(use_float: bool) -> Reader {
+    let _: Make = Image::from_f32;
+    let make = match use_float {
+        true => Image::from_f32,
+        _ => other,
+    };
+    Reader { make, float: Image::from_f32 }
+}

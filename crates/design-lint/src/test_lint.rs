@@ -174,6 +174,7 @@
 //!   `craft-raster-codecs` outside test code, called or passed on as a value. They copy the slice that they get, so a
 //!   decoder that fills a buffer of samples for them holds the picture twice, and `Limits::max_alloc` counts it once.
 //!   The rule goes by these names, so it does not follow a renamed import of `Image` or `Self::from_u16`.
+//!   It skips macros whose arguments it cannot read as expressions.
 //!
 //! The five rules from `test/save-key` to `test/wheel-focus` go by names, so a helper, a closure or a rect can hide a
 //! finding on another one of the same name.

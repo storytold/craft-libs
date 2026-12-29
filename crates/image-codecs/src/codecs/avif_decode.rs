@@ -1690,6 +1690,8 @@ mod tests {
         let (w, h, data) = apply(Transform::Clap { w: 1.0, h: 1.0, dx: 1.0, dy: 0.0 });
         assert_eq!((w, h), (1, 1));
         assert!(data == [2] || data == [5]);
+        // The rounded start is 2, but keeping two columns requires starting at 1.
+        assert_eq!(apply(Transform::Clap { w: 1.6, h: 2.0, dx: 1.0, dy: 0.0 }), (2, 2, vec![1, 2, 4, 5]));
         assert_eq!(displayed(3, 2, &[Transform::Rot(3)]).unwrap(), (2, 3));
     }
 
@@ -1699,7 +1701,7 @@ mod tests {
     fn feature_config_an_impossible_clean_aperture_is_refused() {
         let (av1, cfg) = av1_of(QUAD_GBR_LOSSLESS);
         let av1c = bx(b"av1C", &[&[0x81, 0, 0, 0][..], &cfg].concat());
-        let with = |clap: [u32; 8]| build(&[(1, b"av01", &av1, &[1, 2, 3])], &[ispe(33, 17), av1c.clone(), clap_box(clap)], &[]);
+        let with = |data: &[u8], clap: [u32; 8]| build(&[(1, b"av01", data, &[1, 2, 3])], &[ispe(33, 17), av1c.clone(), clap_box(clap)], &[]);
         let minus = |n: i32| (-n) as u32;
         for (clap, size) in [
             ([33, 1, 17, 1, 0, 1, 0, 1], (33, 17)),
@@ -1713,7 +1715,7 @@ mod tests {
             ([133, 4, 17, 1, 0, 1, 0, 1], (33, 17)),
             ([158, 5, 17, 1, 3, 5, 0, 1], (32, 17)),
         ] {
-            let file = with(clap);
+            let file = with(&av1, clap);
             assert_eq!(crate::probe_size(&file).unwrap(), size, "{clap:?}");
             assert_eq!(crate::decode(&file).unwrap().dimensions(), size, "{clap:?}");
         }
@@ -1732,12 +1734,15 @@ mod tests {
             [31, 1, 15, 1, 0, 1, minus(2), 1],
             [31, 1, 15, 1, 0, 1, 2, 1],
         ] {
-            let file = with(clap);
+            let file = with(&av1, clap);
             assert!(matches!(crate::probe_size(&file), Err(CodecError::Malformed { .. })), "{clap:?}");
             assert!(matches!(crate::decode(&file), Err(CodecError::Malformed { .. })), "{clap:?}");
             let stored = crate::decode_with(&file, &DecodeOptions { keep_orientation: true, ..Default::default() }).unwrap();
             assert_eq!(stored.dimensions(), (33, 17), "{clap:?}");
         }
+        let invalid_av1 = with(&[0xff], [34, 1, 17, 1, 0, 1, 0, 1]);
+        let result = crate::decode(&invalid_av1);
+        assert!(matches!(&result, Err(CodecError::Malformed { message, .. }) if message == "clap selects an impossible rectangle"), "{result:?}");
         // The aperture is measured on the image as the transforms before it leave it.
         let clap = Transform::Clap { w: 17.0, h: 33.0, dx: 0.0, dy: 0.0 };
         assert_eq!(displayed(33, 17, &[Transform::Rot(1), clap]).unwrap(), (17, 33));
