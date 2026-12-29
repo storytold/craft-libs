@@ -2,7 +2,7 @@ use super::graph::{
     Edge, Fill, InputAnchors, Outlines, cycle_bezpath, far_end, find, half_segs, leaving_angle, nearest_for, origin, pin_ends, there_and_back, twin,
     unshear, without_spurs,
 };
-use super::index::{Crossings, RectIndex, SHEAR, UNSHEAR, mid};
+use super::index::{Crossings, RectIndex, SHEAR, UNSHEAR, copy_mid, mid};
 use super::touch::join_within;
 use super::*;
 use crate::offset::close_all;
@@ -270,7 +270,7 @@ fn sweep_graph(
     // middles and ends lie within `tol` of each other are such copies, and their ends are one vertex.
     let tol = 16.0 * eps;
     let cell_of = |p: Point| ((p.x / tol).floor() as i64, (p.y / tol).floor() as i64);
-    let mids: Vec<Option<Point>> = pieces.iter().map(|(segs, _)| mid(segs)).collect();
+    let mids: Vec<Option<Point>> = pieces.iter().map(|(segs, _)| copy_mid(segs, tol)).collect();
     let mut by_mid: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
     for (k, m) in mids.iter().enumerate() {
         if let Some(m) = m {
@@ -391,10 +391,12 @@ fn sweep_graph(
         }
         // Coincident pieces the sweep left apart are one edge lying on the inputs of both.
         let key = (ends[0].min(ends[1]), ends[0].max(ends[1]));
-        let here = mid(&segs);
+        // A curve further than `precision` from a line is an edge of its own beside it.
+        let flat = tol.min(precision);
+        let here = copy_mid(&segs, flat);
         let twin_of = between.get(&key).and_then(|v| {
             v.iter().copied().find(|&e| {
-                let other = edges.get(e).and_then(|e| mid(&e.segs));
+                let other = edges.get(e).and_then(|e| copy_mid(&e.segs, flat));
                 matches!((here, other), (Some(a), Some(b)) if a.distance(b) < precision)
             })
         });

@@ -3239,6 +3239,130 @@ fn a_long_curve_passes_its_own_points() {
 }
 
 #[test]
+fn the_middle_of_a_straight_run_is_halfway_between_its_ends() {
+    let cubic = |x: [f64; 4], bulge: f64| {
+        let [a, b, c, d] = x;
+        Seg { c: CubicBez::new((a, 0.0), (b, bulge), (c, bulge), (d, 0.0)), line: false }
+    };
+    let middle = |segs: &[Seg]| copy_mid(segs, 1e-3).expect("a run of segments");
+    let halfway = |segs: &[Seg], x: f64| {
+        let m = middle(segs);
+        assert!((m.x - x).abs() < 1e-9, "{m:?} for {x}: {segs:?}");
+    };
+    // The end handles at any distance, also past the other end.
+    for x in [[0.0, 0.0, 100.0, 100.0], [0.0, 50.0, 100.0, 100.0], [0.0, 0.0, 50.0, 100.0], [0.0, 120.0, 60.0, 100.0]] {
+        for bulge in [0.0, 5e-4] {
+            let s = cubic(x, bulge);
+            halfway(&[s], 50.0);
+            halfway(&[s.reversed()], 50.0);
+        }
+    }
+    let line = |a: f64, b: f64| Seg::line((a, 0.0).into(), (b, 0.0).into());
+    halfway(&[line(0.0, 10.0), line(10.0, 30.0), line(30.0, 100.0)], 50.0);
+    // Half of the parameter: on a curve, on a run that comes back, and on one that ends where it starts.
+    let curved = cubic([0.0, 50.0, 100.0, 100.0], 1.0);
+    assert_eq!(middle(&[curved]), curved.c.eval(0.5));
+    let back = cubic([0.0, 90.0, 90.0, 10.0], 0.0);
+    assert_eq!(middle(&[back]), back.c.eval(0.5));
+    let closed = cubic([0.0, 90.0, 90.0, 0.0], 0.0);
+    assert_eq!(middle(&[closed]), closed.c.eval(0.5));
+    assert_eq!(copy_mid(&[], 1e-3), None);
+}
+
+/// Three lines around one face of area 3200, and the point at `t` along the first.
+fn triangle_of_lines() -> ([Shape; 3], impl Fn(f64) -> (f64, f64)) {
+    let lines = [line((5.0, 0.0), (55.0, 100.0), 0), line((95.0, 0.0), (45.0, 100.0), 1), line((0.0, 10.0), (100.0, 10.0), 2)];
+    (lines, |t| (5.0 + 50.0 * t, 100.0 * t))
+}
+
+/// How far the two handles of a straight cubic reach along it, as parts of its length.
+const HANDLES: &[(f64, f64)] =
+    &[(0.0, 0.0), (0.5, 0.0), (0.0, 0.5), (0.9, 0.0), (0.0, 0.9), (1.0 / 3.0, 1.0 / 3.0), (0.6, 0.6), (0.1, 0.2), (1.2, 0.5), (0.5, 1.2)];
+
+#[test]
+fn a_straight_cubic_over_a_line_keeps_the_face_beside_it() {
+    let (lines, on) = triangle_of_lines();
+    let map = |over: Shape| live_paint(&[lines.as_slice(), &[over]].concat());
+    // Over the end, all and the start of the line, a part of it, and past both of its ends.
+    for (a, b) in [(0.5, 1.0), (0.0, 1.0), (0.0, 0.5), (0.2, 0.7), (-0.2, 1.2)] {
+        let (_, want) = map(line(on(a), on(b), 3));
+        for &(out, back) in HANDLES {
+            let cubic = [on(a), on(a + out * (b - a)), on(b - back * (b - a)), on(b)];
+            let [p, q, r, s] = cubic;
+            for points in [cubic, [s, r, q, p]] {
+                let (faces, edges) = map(curve(points, 3));
+                assert_eq!(faces.len(), 1, "{points:?}");
+                assert!((area(&faces[0]) - 3200.0).abs() < 1e-3, "{points:?}: {}", area(&faces[0]));
+                assert_eq!(edges.len(), want.len(), "{points:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_curve_close_to_a_line_keeps_its_own_edge() {
+    let (lines, on) = triangle_of_lines();
+    let middle = Point::from(on(0.5));
+    for &(out, back) in HANDLES {
+        // Both handles lie 0.7 off the line, so a thin face opens between the line and the curve.
+        let off = |(x, y): (f64, f64)| (x + 0.6, y - 0.3);
+        let points = [on(0.0), off(on(out)), off(on(1.0 - back)), on(1.0)];
+        let (faces, _) = live_paint(&[lines.as_slice(), &[curve(points, 3)]].concat());
+        // Where the curve is as far along as the middle of the line.
+        let c = CubicBez::new(points[0], points[1], points[2], points[3]);
+        let past = |t: &f64| (c.eval(*t) - middle).dot(kurbo::Vec2::new(1.0, 2.0)) >= 0.0;
+        let t = (0..=1000).map(|k| f64::from(k) / 1000.0).find(past).expect("the curve passes the middle of the line");
+        let areas = |p: Point| at(&faces, p.x, p.y).into_iter().map(area).collect::<Vec<_>>();
+        let (thin, wide) = (areas(c.eval(t).midpoint(middle)), areas(Point::new(50.0, 40.0)));
+        assert_eq!((thin.len(), wide.len()), (1, 1), "{points:?}");
+        assert!(thin[0] < 50.0, "{points:?}: {thin:?}");
+        assert!((thin[0] + wide[0] - 3200.0).abs() < 1e-2, "{points:?}: {thin:?} and {wide:?}");
+    }
+}
+
+/// The precision decides whether a curve this close to a line is an edge of its own, also when it is
+/// finer than what the sweep moves a point by.
+#[test]
+fn a_curve_closer_to_a_line_than_the_sweep_tolerance_is_measured_with_the_precision() {
+    // At half of its parameter the curve is 5.6e-6 off the line, and halfway along it 1.5e-6.
+    let shapes = [line((0.0, 0.0), (1.0, 100.0), 0), curve([(0.0, 0.0), (1.5e-5, 0.0), (0.0, 0.0), (1.0, 100.0)], 1)];
+    for (precision, edges) in [(2e-6, 2), (DEFAULT_PRECISION, 1)] {
+        assert_eq!(adjacency(&shapes, precision).expect("a map").edges.len(), edges, "{precision}");
+    }
+}
+
+#[test]
+fn closed_shapes_that_share_a_straight_cubic_side_keep_their_areas() {
+    use crate::BoolOp;
+    let left = PathData::single(SubPath::polyline(&[Point::ORIGIN, Point::new(60.0, 100.0), Point::new(-50.0, 70.0)], true));
+    let on = |t: f64| Point::new(60.0 * t, 100.0 * t);
+    for (a, b) in [(0.0, 1.0), (0.3, 1.0), (0.2, 0.7), (0.0, 0.6)] {
+        for &(out, back) in HANDLES {
+            let mut bp = BezPath::new();
+            bp.move_to(on(a));
+            bp.curve_to(on(a + out * (b - a)), on(b - back * (b - a)), on(b));
+            bp.line_to((90.0, 20.0));
+            bp.close_path();
+            let right = PathData::from_bezpath(&bp);
+            let label = format!("{a} to {b}, handles {out} and {back}");
+            let want = [3900.0 * (b - a), 4600.0];
+            let shapes = [Shape::new(left.clone(), FillRule::NonZero, 0), Shape::new(right.clone(), FillRule::NonZero, 1)];
+            for found in [live_paint(&shapes).0, shape_builder(&shapes, false).regions, crate::regions(&shapes)] {
+                let mut areas: Vec<f64> = found.iter().map(area).collect();
+                areas.sort_by(f64::total_cmp);
+                assert_eq!(areas.len(), want.len(), "{label}: {areas:?}");
+                assert!((areas[0] - want[0]).abs() < 1e-2 && (areas[1] - want[1]).abs() < 1e-2, "{label}: {areas:?}");
+            }
+            let both = want[0] + want[1];
+            for (op, want) in [(BoolOp::Union, both), (BoolOp::Intersect, 0.0), (BoolOp::Difference, want[1]), (BoolOp::Xor, both)] {
+                let got = crate::area(&crate::boolean(&left, FillRule::NonZero, &right, FillRule::NonZero, op), FillRule::NonZero);
+                assert!((got - want).abs() < 1e-2, "{label}: {op:?} {got}");
+            }
+        }
+    }
+}
+
+#[test]
 fn holes_touching_at_a_point_stay_holes() {
     // Two small circles inside a big one, touching each other at (30,85): the big circle's face
     // has both as holes, and every face and region is one of the three.

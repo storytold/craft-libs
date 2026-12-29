@@ -123,6 +123,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   filter region that is smaller than the layer of the shape. Before, the panic reached the caller. After such an error the
   target of `render_node` may hold a part of the node.
 
+### craft-pathops: a straight cubic over a line keeps the faces beside it
+
+- `live_paint`, `shape_builder`, `adjacency` and the other functions that map paths could lose the faces beside a line
+  when a straight cubic lay over it, such as one with a handle at only one end. The cubic and the line are now one edge.
+
 ### craft-svg, `vendor/usvg`: a filter primitive covers its inputs by default, and one without an area stays alone
 
 - In an SVG filter, a primitive that reads only the results of other primitives takes the `x`, `y`, `width` and `height`
