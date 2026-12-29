@@ -4,6 +4,7 @@
 mod common;
 
 mod aspect_locks;
+mod chart_parts;
 mod comments;
 mod notes;
 mod read;
