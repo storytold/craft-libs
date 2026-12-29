@@ -5,9 +5,10 @@
 //! alignment. So a paragraph that holds only display equations is written aligned as they are
 //! justified, and read back the other way.
 
-use super::Document;
+use super::{Document, model};
 use craft_wordmodel::math::MathJc;
 use craft_wordmodel::para::{InlineObject, OBJ};
+use craft_wordmodel::styles::StyleKind;
 use craft_wordmodel::walk::{each_para, each_para_mut};
 use craft_wordmodel::{Align, Block, Blocks, Paragraph};
 use std::sync::Arc;
@@ -42,13 +43,48 @@ fn wanted(doc: &Document, p: &Paragraph) -> Option<Align> {
         MathJc::Right => Align::Right,
         MathJc::Center | MathJc::CenterGroup => Align::Center,
     };
-    // What the file will say of the paragraph. Normal's own alignment is not written (the default
-    // paragraph style states none), so an alignment that is only Normal's reads back as the start
-    // edge.
-    let normal = side(doc.styles.resolve_para(&Default::default()).align);
-    let resolved = side(doc.styles.resolve_para(&p.props).align);
-    let written = if p.props.align.is_none() && resolved == normal { Align::Left } else { resolved };
-    (written != want).then_some(want)
+    (side(written(doc, p)) != want).then_some(want)
+}
+
+/// The style of the document whose whole look the file's style for `id` is written with, when
+/// `id` is a style of one of the paragraph kinds (a heading, the title, a quotation, code): what
+/// it resolves to, Normal's part included (`kind_styles` in the package writer).
+fn written_in_full(id: &str) -> Option<String> {
+    match id {
+        "Title" | "Quote" => Some(id.to_string()),
+        _ if id == model::CODE_STYLE => Some(id.to_string()),
+        _ => id.strip_prefix("Heading").and_then(|n| n.parse::<u8>().ok()).filter(|n| (1..=9).contains(n)).map(|n| format!("Heading{}", n.min(6))),
+    }
+}
+
+/// The alignment the file will say `p` has: its own, else that of the nearest style it derives
+/// from that reaches the file with one. A custom style is written with what it states itself, a
+/// kind's style with all it resolves to, and Normal's own alignment not at all (the default
+/// paragraph style states none), so with nothing else the paragraph reads back at the start edge.
+fn written(doc: &Document, p: &Paragraph) -> Align {
+    if let Some(own) = p.props.align {
+        return own;
+    }
+    let chain = doc.styles.chain(p.props.style.as_deref().unwrap_or("Normal"));
+    for s in chain.into_iter().rev().filter(|s| s.kind == StyleKind::Paragraph) {
+        if let Some(whole) = written_in_full(&s.id) {
+            return doc.styles.para_style_props(&whole).0.align.unwrap_or(Align::Left);
+        }
+        if s.id == "Normal" {
+            break;
+        }
+        if let Some(stated) = s.para.align.filter(|_| model::is_custom_style(doc, &s.id)) {
+            return stated;
+        }
+    }
+    // A paragraph of Normal that is a heading by its outline level alone is written in that
+    // heading's style.
+    if p.props.style.as_deref().is_none_or(|id| id == "Normal")
+        && let model::Kind::Heading(level) = model::para_kind(doc, p).0
+    {
+        return doc.styles.para_style_props(&format!("Heading{level}")).0.align.unwrap_or(Align::Left);
+    }
+    Align::Left
 }
 
 /// `doc` with every paragraph of display equations aligned as they are justified, for the

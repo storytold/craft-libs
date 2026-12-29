@@ -72,6 +72,55 @@ fn a_display_equation_placed_by_normals_alignment_keeps_its_justification() {
     }
 }
 
+/// A display equation alone in a paragraph of style `style`, justified `jc`, with no alignment
+/// of the paragraph's own.
+fn styled_eq(style: &str, jc: MathJc) -> std::sync::Arc<craft_wordmodel::Block> {
+    let mut p = Paragraph::new();
+    p.text = OBJ.to_string();
+    p.objects.push(InlineObject::Equation { linear: "a/b".into(), display: true, math: Math { jc, ..Default::default() } });
+    p.runs = vec![craft_wordmodel::para::Run { len: p.text.len(), props: Default::default() }];
+    p.props.style = Some(style.into());
+    para_block(p)
+}
+
+/// What Normal says is not in the file, but what the paragraph's own style says is, also when
+/// the two agree: the style's alignment places the equation unless the paragraph says otherwise.
+#[test]
+fn a_display_equation_in_a_style_aligned_as_normal_keeps_its_justification() {
+    use craft_wordmodel::styles::{Style, StyleKind};
+    let mut d = Document::new();
+    let styles = std::sync::Arc::make_mut(&mut d.styles);
+    styles.get_mut("Normal").unwrap().para.align = Some(Align::Center);
+    let mut sums =
+        Style { id: "Sums".into(), name: "Sums".into(), kind: StyleKind::Paragraph, based_on: Some("Normal".into()), ..Default::default() };
+    sums.para.align = Some(Align::Center);
+    styles.styles.push(sums);
+    d.body = vec![styled_eq("Sums", MathJc::Left), styled_eq("Sums", MathJc::Center), styled_eq("Sums", MathJc::Right)];
+    let back = import(&export(&d).unwrap()).unwrap();
+    let jc: Vec<MathJc> = placed(&back).into_iter().map(|(jc, _)| jc).collect();
+    assert_eq!(jc, [MathJc::Left, MathJc::Center, MathJc::Right]);
+}
+
+/// A heading's style is written with all it resolves to, Normal's alignment included, so there
+/// Normal's alignment is in the file and the equation's has to be said against it.
+#[test]
+fn a_display_equation_in_a_heading_under_an_aligned_normal_keeps_its_justification() {
+    let mut d = Document::new();
+    let styles = std::sync::Arc::make_mut(&mut d.styles);
+    styles.get_mut("Normal").unwrap().para.align = Some(Align::Right);
+    assert!(styles.get("Heading1").is_some_and(|s| s.para.align.is_none()));
+    // The last is a heading by its outline level alone, in Normal.
+    let mut by_level = styled_eq("Normal", MathJc::Left);
+    if let craft_wordmodel::Block::Para(p) = std::sync::Arc::make_mut(&mut by_level) {
+        p.props.style = None;
+        p.props.outline_level = Some(0);
+    }
+    d.body = vec![styled_eq("Heading1", MathJc::Left), styled_eq("Heading1", MathJc::Center), styled_eq("Heading1", MathJc::Right), by_level];
+    let back = import(&export(&d).unwrap()).unwrap();
+    let jc: Vec<MathJc> = placed(&back).into_iter().map(|(jc, _)| jc).collect();
+    assert_eq!(jc, [MathJc::Left, MathJc::Center, MathJc::Right, MathJc::Left]);
+}
+
 #[test]
 fn an_equation_in_a_sentence_leaves_its_paragraph_alone() {
     let mut d = Document::new();
