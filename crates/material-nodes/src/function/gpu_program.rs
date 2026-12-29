@@ -206,7 +206,7 @@ impl GpuProgram {
             let coefficients = crate::function::gpu_reciprocal_coefficients().into_iter().chain(crate::function::gpu_square_root_coefficients());
             uniforms.extend(coefficients.map(|[a, b, c]| [a, b, c, 0].map(|v| f32::from_bits(v as u32))));
         }
-        let reads_graph_parameter = program.reads_graph_parameter(frame.variables);
+        let reads_graph_parameter = program.reads_bound_input(|name| frame.variables.contains_key(name) || resident.contains_key(name));
         Some(GpuFunction {
             source: self.source.clone(),
             uniforms,

@@ -148,6 +148,23 @@ fn resident_values_cannot_replace_system_variables() {
 }
 
 #[test]
+fn resident_only_reads_count_as_graph_parameter_reads() {
+    let graph = FunctionGraph::input("scale", ValueType::Float);
+    let frame = EvaluationContext {
+        scope: FunctionScope::ValueProcessor,
+        position: [0.0; 2],
+        size: [8.0; 2],
+        images: &[],
+        image_formats: &[],
+        tile: true,
+        variables: &BTreeMap::new(),
+    };
+    let resident = BTreeMap::from([("scale", (ValueType::Float, 1.0))]);
+    let shader = compile_gpu_function(&graph, 0, &[], &frame, &[], &resident, None).unwrap();
+    assert!(shader.reads_graph_parameter);
+}
+
+#[test]
 fn resident_bounds_must_be_nonnegative_numbers() {
     let graph = FunctionGraph::input("scale", ValueType::Float);
     let frame = EvaluationContext {
