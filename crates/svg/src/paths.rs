@@ -535,6 +535,7 @@ pub fn import<K: Kind>(svg: &str, name: &str) -> Result<Imported<K>, Error> {
         uncharged_groups: Vec::new(),
         clips: Vec::new(),
         clip_pieces: 0,
+        clip_shapes: std::collections::HashMap::new(),
         segments: 0,
         selector_checks: 0,
         warnings,
@@ -601,6 +602,9 @@ struct ImportContext<'a, 'input, K> {
     uncharged_groups: Vec<Option<roxmltree::Node<'a, 'input>>>,
     clips: Vec<Clip>,
     clip_pieces: usize,
+    /// The geometry of each shape read for a clip path: many elements can be clipped by one large
+    /// path, which is then read once.
+    clip_shapes: std::collections::HashMap<roxmltree::NodeId, std::rc::Rc<Option<(BezPath, bool)>>>,
     segments: usize,
     selectors: usize,
     selector_checks: usize,
@@ -1072,7 +1076,15 @@ fn clip_region<K>(
             }
             continue;
         }
-        let Some((path, drawable)) = geometry_for(child, context.path_name)? else {
+        let geometry = match context.clip_shapes.get(&child.id()) {
+            Some(geometry) => geometry.clone(),
+            None => {
+                let geometry = std::rc::Rc::new(geometry_for(child, context.path_name)?);
+                context.clip_shapes.insert(child.id(), geometry.clone());
+                geometry
+            }
+        };
+        let Some((path, drawable)) = geometry.as_ref() else {
             continue;
         };
         let mut child_space = space;
@@ -1088,8 +1100,8 @@ fn clip_region<K>(
             let local = parse_transform(raw).map_err(|e| svg_error(context.path_name, &format!("<{tag}> transform: {e}")))?;
             child_space = compose(child_space, local);
         }
-        context.charge_segments(&path)?;
-        let path = transform_path(&path, child_space);
+        context.charge_segments(path)?;
+        let path = transform_path(path, child_space);
         validate_import_path(&path, context.path_name)?;
         let evenodd = child.attribute("clip-rule").or(use_node.and_then(|used| used.attribute("clip-rule"))).or(target.attribute("clip-rule"));
         let rule = if evenodd == Some("evenodd") { FillRule::EvenOdd } else { FillRule::NonZero };
