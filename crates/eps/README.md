@@ -13,10 +13,11 @@ nothing.
 | `Comments::read` | `%%BoundingBox` and `%%HiResBoundingBox` (the first in the header; `(atend)` taken from the trailer, outside embedded documents), `%%Pages`, `%%LanguageLevel`, `%%Creator`, `%%Title` |
 | `Comments::read_with_header_limit` | The same comments with a caller-selected header scan limit capped at 256 KiB; `read` defaults to 64 KiB |
 | `epsi` | The device-independent preview (`%%BeginPreview`, 1, 2, 4 or 8 bits) as an 8-bit grey bitmap |
-| `ascii85::encode`, `ascii85::decode` | The ASCII85 data encoding; lines never start with `%`, decoding is bounded |
+| `ascii85::encode`, `ascii85::decode` | The ASCII85 data encoding; lines never start with `%`, the end mark `~>` stays on one line, decoding is bounded |
 | `ascii85::Decoder` | ASCII85 decoded as it is read from a `BufRead`, with the same results as `decode`; it stops right after `~>` |
+| `ascii85::end_of_data` | The length of ASCII85 data up to and including its `~>`, also when whitespace splits the two characters |
 | `ai_lex::Lexer` | The tokens of `.ai` editing data in a byte slice |
-| `ai_stream::Lexer` | The same tokens, owned, read from an `io::Read`: image samples by the `%%BeginData:` byte count, each token at most `MAX_TOKEN` bytes or a limit the caller gives, and `raw` for the bytes between tokens |
+| `ai_stream::Lexer` | The same tokens, owned, read from an `io::Read`: image samples by the `%%BeginData:` byte count (or, in both lexers, by the size the image's operand line gives, when the count is smaller and `%%EndData` follows there), each token at most `MAX_TOKEN` bytes or a limit the caller gives, and `raw` for the bytes between tokens |
 
 ```rust
 let parts = craft_eps::sections(bytes)?;

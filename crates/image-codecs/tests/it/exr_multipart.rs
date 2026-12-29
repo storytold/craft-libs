@@ -186,6 +186,13 @@ fn half_float_parts_stay_half() {
 }
 
 #[test]
+fn a_multipart_file_without_parts_is_an_error() {
+    // The magic number, version 2 with the multi-part flag, and the end of an empty header list.
+    let file = [0x76, 0x2f, 0x31, 0x01, 2, 0x10, 0, 0, 0];
+    assert!(matches!(decode(&file), Err(craft_image_codecs::CodecError::Malformed { format: Format::OpenExr, .. })));
+}
+
+#[test]
 fn truncated_files_error_never_panic() {
     let bytes = aov_file();
     for end in (8..bytes.len()).step_by(5) {

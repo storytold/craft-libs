@@ -65,7 +65,7 @@ fn blending_options_can_offer_a_mode_excluded_from_effects() {
     let ok = layer.by_label("OK").expect("the OK button");
     layer.click(&ok).idle(4);
     let result = host.borrow_mut().take::<HostedLayerStyle>().and_then(DialogResult::ok).expect("the dialog returns the style");
-    assert_eq!(result.blending.blend, "Pass Through");
+    assert_eq!(result.style.blending.blend, "Pass Through");
 
     let (mut effect, _) = fixture(dialog(LayerStylePage::Effect(EffectId(1)), "Normal").blending_options_modes(layer_modes()));
     open_modes(&mut effect);

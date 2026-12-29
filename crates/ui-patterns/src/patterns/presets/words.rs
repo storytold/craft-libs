@@ -25,6 +25,8 @@ craft_ui::words! {
         count: count "presetFooter.count" = "{n} preset" | "{n} presets";
         empty: "presetBrowser.empty" = "No presets";
         no_match: "presetBrowser.noMatch" = "No presets match";
+        selection_restored: template "presetBrowser.selectionRestored" = "{name} selected";
+        selection_restored_count: count "presetBrowser.selectionRestoredCount" = "{n} preset selected" | "{n} presets selected";
         group_count: count "presetBrowser.groupCount" = "{n} preset" | "{n} presets";
         loaded: template "presetFiles.loaded" = "Loaded {file}";
         saved: template "presetFiles.saved" = "Saved {file}";

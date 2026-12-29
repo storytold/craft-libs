@@ -9,6 +9,7 @@ pub(crate) mod input_cap;
 pub(crate) mod line_bounds;
 pub(crate) mod memo;
 pub(crate) mod resting;
+pub(crate) mod restore_on_escape;
 pub(crate) mod selected_access;
 pub(crate) mod sized;
 pub(crate) mod wheel_escape;

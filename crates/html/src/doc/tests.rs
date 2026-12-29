@@ -2435,7 +2435,7 @@ fn zero_rowspan_covers_an_empty_trailing_row() {
 
 /// A copy's HTML has no style sheet, so its top-level paragraphs and headings carry their own
 /// spacing and indents (as margins and `text-indent`, in points), and a mail client lays the text
-/// out as the app does. A page saved as HTML doesn't write them.
+/// out as the app does. Full-page ordinary paragraphs carry their direct left indents.
 #[test]
 fn the_fragment_writes_a_paragraphs_spacing_and_indents() {
     let chr = craft_wordmodel::CharProps::default();
@@ -2467,7 +2467,35 @@ fn the_fragment_writes_a_paragraphs_spacing_and_indents() {
     assert!(fragment.contains("<p style=\"margin-left:0pt\">Tiny</p>"), "{fragment}");
     assert!(fragment.contains("<h1 style=\"margin-top:24pt\">Heading</h1>"), "{fragment}");
     let page = export(&d);
-    assert!(!page.contains("margin-") && !page.contains("text-indent"), "{page}");
+    assert!(page.contains("<p style=\"margin-left:36pt\">Spaced</p>"), "{page}");
+    assert!(page.contains("<p>Plain</p>"), "{page}");
+    assert!(page.contains("<h1>Heading</h1>"), "{page}");
+    for fragment_only in ["margin-top:", "margin-right:", "margin-bottom:", "text-indent:"] {
+        assert!(!page.contains(fragment_only), "{page}");
+    }
+}
+
+#[test]
+fn full_html_preserves_direct_left_paragraph_indent() {
+    // An inline synthetic document with the reported direct indent and an unindented control.
+    let chr = craft_wordmodel::CharProps::default();
+    let plain = craft_wordmodel::Paragraph::with_text("Baseline", chr.clone());
+    let mut inset = craft_wordmodel::Paragraph::with_text("Inset", chr);
+    inset.props.indent_left = Some(48.0);
+    let mut doc = Document::new();
+    doc.body = vec![craft_wordmodel::para_block(plain), craft_wordmodel::para_block(inset)];
+
+    let page = export(&doc);
+    assert!(page.contains("<p>Baseline</p>"), "{page}");
+    assert!(page.contains("<p style=\"margin-left:48pt\">Inset</p>"), "{page}");
+
+    let reopened = import(&page);
+    let [plain, inset] = reopened.body.as_slice() else { panic!("expected two paragraphs") };
+    let (craft_wordmodel::Block::Para(plain), craft_wordmodel::Block::Para(inset)) = (&**plain, &**inset) else {
+        panic!("expected two ordinary paragraphs");
+    };
+    assert_eq!(plain.props.indent_left, None);
+    assert_eq!(inset.props.indent_left, Some(48.0));
 }
 
 /// Quotes, list items and code keep the fragment's plain markup, while a paragraph between them
@@ -2477,6 +2505,7 @@ fn the_fragment_keeps_quotes_and_lists_plain() {
     let chr = craft_wordmodel::CharProps::default();
     let mut quote = craft_wordmodel::Paragraph::with_text("Quoted", chr.clone()).styled("Quote");
     quote.props.space_after = Some(10.0);
+    quote.props.indent_left = Some(18.0);
     let mut body = craft_wordmodel::Paragraph::with_text("Body", chr.clone());
     body.props.space_after = Some(8.0);
     let mut d = Document::new();
@@ -2484,11 +2513,15 @@ fn the_fragment_keeps_quotes_and_lists_plain() {
     let mut item = craft_wordmodel::Paragraph::with_text("Item", chr).styled("ListParagraph");
     item.props.numbering = Some(craft_wordmodel::props::NumRef { num, level: 0 });
     item.props.space_after = Some(6.0);
+    item.props.indent_left = Some(24.0);
     d.body = vec![craft_wordmodel::para_block(quote), craft_wordmodel::para_block(body), craft_wordmodel::para_block(item)];
     let fragment = export_fragment(&d);
     assert!(fragment.contains("<blockquote>\n<p>Quoted</p>\n</blockquote>"), "{fragment}");
     assert!(fragment.contains("<p style=\"margin-bottom:8pt\">Body</p>"), "{fragment}");
     assert!(fragment.contains("<ul><li>Item</li></ul>"), "{fragment}");
+    let page = export(&d);
+    assert!(page.contains("<blockquote>\n<p>Quoted</p>\n</blockquote>"), "{page}");
+    assert!(page.contains("<ul><li>Item</li></ul>"), "{page}");
 }
 
 /// storytold/wordcraft#7133: two adjacent decimal lists with distinct numbering identities are
@@ -2588,6 +2621,43 @@ fn clipboard_automatic_spacing_is_zero_at_cell_boundaries() {
     assert_eq!(spacing(1, 0), (Some(0.0), Some(AUTO_SPACING)));
     assert_eq!(spacing(1, 1), (Some(AUTO_SPACING), Some(0.0)));
     assert_eq!(spacing(2, 0), (Some(5.0), Some(9.0)));
+}
+
+#[test]
+fn clipboard_line_height_multiples_round_trip_at_the_extremes() {
+    use craft_wordmodel::props::LineSpacing;
+    use craft_wordmodel::{Block, CharProps, Paragraph, para_block};
+
+    let mut doc = Document::new();
+    let multiples = [0.1, 0.5, 50.0, 132.0];
+    doc.body = multiples
+        .iter()
+        .map(|m| {
+            let mut p = Paragraph::with_text("Line", CharProps::default());
+            p.props.line_spacing = Some(LineSpacing::Multiple(*m));
+            para_block(p)
+        })
+        .collect();
+    let imported = import(&export_fragment(&doc));
+    assert_eq!(imported.body.len(), multiples.len());
+    for (block, want) in imported.body.iter().zip(multiples) {
+        let Block::Para(p) = &**block else { panic!("the clipboard keeps the paragraph") };
+        assert_eq!(p.props.line_spacing, Some(LineSpacing::Multiple(want)));
+    }
+}
+
+#[test]
+fn clipboard_cell_paragraph_states_top_and_bottom_margins_together() {
+    use craft_wordmodel::{Block, CharProps, Paragraph, Table, para_block};
+
+    let mut table = Table::new(1, 1, 120.0);
+    table.rows[0].cells[0].blocks = vec![para_block(Paragraph::with_text("Cell", CharProps::default()))];
+    let mut doc = Document::new();
+    doc.body = vec![std::sync::Arc::new(Block::Table(table))];
+    let fragment = export_fragment(&doc);
+    let cell = fragment.split("<td").nth(1).and_then(|s| s.split("</td>").next()).unwrap_or_default();
+    assert!(cell.contains("margin-bottom:0pt"), "{fragment}");
+    assert!(cell.contains("margin-top:"), "{fragment}");
 }
 
 /// A list item's further paragraph keeps its alignment and page break in the fragment, without

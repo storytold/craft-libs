@@ -10,7 +10,7 @@ use craft_ui::style::DataColor;
 use egui::Color32;
 
 use super::filter::{EffectKind, FilterBy, LayerAttribute, LayerFilter, SmartKind, SmartSource};
-use super::panel::MenuTarget;
+use super::panel::{LayerMove, LayerPosition, MenuTarget, RowTransfer};
 use super::tree::LayerRowKey;
 use super::tree::{
     LayerInfo, LayerKind, LayerLocks, LayerPart, LayerProperties, LayerSelection, LayerTree, LayerView, LayersFooterState, MaskInfo, SubRow,
@@ -29,12 +29,14 @@ pub struct FakeLayer {
     pub info: LayerInfo,
     /// Whether a group shows its children.
     pub open: bool,
-    /// Whether the effects and Smart Filter rows show.
+    /// Whether the sub-rows of every group show (one flag for all, as PhotoCraft keeps it).
     pub effects_open: bool,
     /// The effects rows.
     pub effects: Option<SubRows>,
     /// The Smart Filter rows.
     pub smart_filters: Option<SubRows>,
+    /// The mask's effect rows.
+    pub mask_effects: Option<SubRows>,
 }
 
 /// A fake document's layers, kept in plain vectors: the tests' and stories' `LayerTree`. Ids are
@@ -48,6 +50,10 @@ pub struct FakeLayers {
     pub selection: LayerSelection<u32>,
     /// The layer under the pointer on the canvas.
     pub hovered: Option<u32>,
+    /// Refuse a move below a Background row.
+    pub keep_background_at_bottom: bool,
+    /// Refuse one named layer destination, independently of the displayed row slot.
+    pub refused_layer_move: Option<(u32, LayerPosition)>,
     /// The layers with no visible pixels, which only the app knows: the Attribute filter's Empty.
     pub empty: Vec<u32>,
     /// The linked smart objects whose file is not there, which only the app knows: the Smart Object
@@ -58,13 +64,26 @@ pub struct FakeLayers {
     pub order: Option<u64>,
     /// The title the tree gives the row menu's label colour submenu on a group's row; `None` keeps the panel's.
     pub group_color_menu: Option<String>,
+    /// The [tooltip](LayerTree::row_tip) over the empty part of a layer's row, `{name}` standing for the layer's name;
+    /// `None` shows none.
+    pub row_tip: Option<String>,
     /// Only [`LayerKind::Layer`] rows may lie at the top level (VectorCraft).
     pub layers_on_top: bool,
     /// The layer that takes no drop inside it, as a locked one does.
     pub refuses: Option<u32>,
+    /// The layers besides smart objects that take a Smart Filter drop, as layers an app's drop converts to a smart
+    /// object first ([`LayerTree::accepts_filter_drop`]).
+    pub filter_targets: Vec<u32>,
     /// The layers besides smart objects that take dropped Smart Filter rows, as in an app that converts a layer to a
     /// smart object as the filters land on it.
     pub takes_filters: Vec<u32>,
+    /// The footer greys New Layer, as in an app whose document mode takes no new layers.
+    pub new_layer_blocked: bool,
+    /// The keys of the blend modes the blend list disables, as in an app whose document cannot use them; the Mode filter
+    /// keeps them live.
+    pub unavailable_modes: Vec<String>,
+    /// The footer greys the layer style button, as in an app whose active layer is locked.
+    pub style_blocked: bool,
 }
 
 impl FakeLayers {
@@ -87,10 +106,7 @@ impl FakeLayers {
         let mut smart = LayerInfo::new("Smart Object", LayerKind::SmartObject);
         smart.has_smart_filters = true;
         tree.push(6, None, smart, false);
-        tree.layers[5].smart_filters = Some(SubRows {
-            header: SubRow { mask: true, ..SubRow::new("Smart Filters") },
-            items: vec![sub_row("Gaussian Blur"), sub_row("Sharpen")],
-        });
+        tree.layers[5].smart_filters = Some(smart_filters(vec![sub_row("Gaussian Blur"), sub_row("Sharpen")]));
         let mut styled = LayerInfo::new("Styled", LayerKind::Pixel);
         styled.has_effects = true;
         tree.push(7, None, styled, false);
@@ -162,10 +178,8 @@ impl FakeLayers {
             false,
         );
         tree.layer_mut(backdrop).effects_open = true;
-        tree.layer_mut(backdrop).smart_filters = Some(SubRows {
-            header: SubRow { mask: true, ..SubRow::new("Smart Filters") },
-            items: vec![sub_row("Gaussian Blur"), SubRow { on: false, ..sub_row("Unsharp Mask") }, sub_row("Camera Raw Filter")],
-        });
+        tree.layer_mut(backdrop).smart_filters =
+            Some(smart_filters(vec![sub_row("Gaussian Blur"), SubRow { on: false, ..sub_row("Unsharp Mask") }, sub_row("Camera Raw Filter")]));
         let glow = tree.add(Some(photo), named("Glow", LayerKind::Pixel, |i| i.has_effects = true), false);
         tree.layer_mut(glow).effects_open = true;
         tree.layer_mut(glow).effects = Some(effects(&["Outer Glow", "Color Overlay"]));
@@ -294,8 +308,7 @@ impl FakeLayers {
         );
         tree.layer_mut(smart).effects_open = true;
         let filter = |label: &str| SubRow { options: true, ..sub_row(label) };
-        tree.layer_mut(smart).smart_filters =
-            Some(SubRows::new(SubRow { mask: true, ..SubRow::new("Smart Filters") }, vec![filter("Gaussian Blur"), filter("Add Noise")]));
+        tree.layer_mut(smart).smart_filters = Some(smart_filters(vec![filter("Gaussian Blur"), filter("Add Noise")]));
         let masked = tree.add(None, named("Artboard 2", LayerKind::Artboard, |i| i.masks.push(mask(LayerPart::LayerMask, true, true))), true);
         tree.add(Some(masked), named("Sky", LayerKind::Pixel, |_| {}), false);
         tree.add(
@@ -357,6 +370,80 @@ impl FakeLayers {
         tree.selection = LayerSelection::new(vec![sub], Some(sub), LayerPart::Pixels);
         tree
     }
+
+    /// Every look of the eye and lock cells (story `layers_panel_lock_column`): in the open group "Layer 1", which has
+    /// Lock All, two rows with its inherited lock, one of them hidden; then a selected layer with Lock All, a partial
+    /// lock with a hint, a hidden layer, and one that is hidden and locked.
+    pub fn locks() -> Self {
+        let mut tree = Self::default();
+        let color = Some(DataColor::new(Color32::from_rgb(0x4f, 0x80, 0xff)));
+        let row = |name: &str, set: fn(&mut LayerInfo)| {
+            named(name, LayerKind::Path, |i| {
+                i.color = color;
+                i.thumbnail = false;
+                set(i);
+            })
+        };
+        let layer = named("Layer 1", LayerKind::Layer, |i| {
+            i.color = color;
+            i.locks.all = true;
+        });
+        let layer = tree.add(None, layer, true);
+        tree.add(Some(layer), row("Inherited", |i| i.inherited_lock = true), false);
+        let hidden_inherited = |i: &mut LayerInfo| {
+            i.inherited_lock = true;
+            i.visible = false;
+        };
+        tree.add(Some(layer), row("Inherited, Hidden", hidden_inherited), false);
+        let selected = tree.add(None, row("Locked", |i| i.locks.all = true), false);
+        let partial = |i: &mut LayerInfo| {
+            i.locks.position = true;
+            i.lock_hint = Some(String::from("it can still be painted"));
+        };
+        tree.add(None, row("Partly Locked", partial), false);
+        tree.add(None, row("Hidden", |i| i.visible = false), false);
+        let hidden_locked = |i: &mut LayerInfo| {
+            i.locks.all = true;
+            i.visible = false;
+        };
+        tree.add(None, row("Hidden, Locked", hidden_locked), false);
+        tree.add(None, row("Open", |_| {}), false);
+        tree.selection = LayerSelection::new(vec![selected], Some(selected), LayerPart::Pixels);
+        tree
+    }
+
+    /// TextureCraft's rows (stories `layers_panel_headless_stacks`, `layers_panel_mask_slot`,
+    /// `layers_panel_solo_marks`): "Rust" with an open, headless effect stack and a mask with its own stack, both
+    /// opened from disclosure badges on their thumbnails, its mask the view; "Scratches", soloed, with a detail line;
+    /// "Paint" with the empty add-mask slot; "Base" with a detail line. Every stack item has a picture, renames in
+    /// place and has a remove part; "Rust" is active.
+    pub fn stacks() -> Self {
+        let mut tree = Self::default();
+        let rust = tree.add(
+            None,
+            named("Rust", LayerKind::Pixel, |i| {
+                i.masks.push(MaskInfo { in_view: true, ..mask(LayerPart::LayerMask, true, true) });
+                i.stack_thumbs = vec![(LayerPart::Pixels, SubRowGroup::Effects), (LayerPart::LayerMask, SubRowGroup::MaskEffects)];
+                i.detail = Some(String::from("Metal · Material 1"));
+            }),
+            false,
+        );
+        tree.layer_mut(rust).effects_open = true;
+        tree.layer_mut(rust).effects = Some(stack(&["Levels", "Blur"]));
+        tree.layer_mut(rust).mask_effects = Some(stack(&["Edge Wear", "Noise", "Invert"]));
+        tree.add(
+            None,
+            named("Scratches", LayerKind::Pixel, |i| {
+                i.soloed = true;
+                i.detail = Some(String::from("Instance of Rust · Material 1"));
+            }),
+            false,
+        );
+        tree.add(None, named("Paint", LayerKind::Pixel, |i| i.mask_slot = true), false);
+        tree.add(None, named("Base", LayerKind::Pixel, |i| i.detail = Some(String::from("Fill"))), false);
+        tree.selection = LayerSelection::new(vec![rust], Some(rust), LayerPart::Pixels);
+        tree
+    }
 }
 
 impl FakeLayers {
@@ -374,7 +461,7 @@ impl FakeLayers {
     }
 
     fn push(&mut self, id: u32, parent: Option<u32>, info: LayerInfo, open: bool) {
-        self.layers.push(FakeLayer { id, parent, info, open, effects_open: false, effects: None, smart_filters: None });
+        self.layers.push(FakeLayer { id, parent, info, open, effects_open: false, effects: None, smart_filters: None, mask_effects: None });
     }
 
     fn layer(&self, id: &u32) -> Option<&FakeLayer> {
@@ -402,12 +489,74 @@ pub fn sub_row(label: &str) -> SubRow {
     SubRow::new(label)
 }
 
+/// A "Smart Filters" group sharing the filter mask, whose `items` reorder by dragging.
+fn smart_filters(items: Vec<SubRow>) -> SubRows {
+    SubRows { reorderable: true, ..SubRows::new(SubRow { mask: true, ..SubRow::new("Smart Filters") }, items) }
+}
+
+/// A headless, reorderable effect stack, top first, whose items show a picture, rename in place and remove.
+fn stack(names: &[&str]) -> SubRows {
+    let item = |name: &&str| SubRow { picture: true, renamable: true, removable: true, ..sub_row(name) };
+    SubRows { reorderable: true, ..SubRows::headless(names.iter().map(item).collect()) }
+}
+
 fn command(label: &str, command: &str) -> Entry<String> {
     Entry::new(command.to_owned(), label.to_owned())
 }
 
+/// Photoshop's modes in its groups (Normal, Dissolve | Darken, Multiply, … ), Pass Through first
+/// for a group.
+fn listed_blend_modes(group: bool) -> Vec<Entry<String>> {
+    const MODES: [(&str, &str, Option<S>); 27] = [
+        ("normal", "Normal", Some(S::Normal)),
+        ("dissolve", "Dissolve", Some(S::Dissolve)),
+        ("darken", "Darken", Some(S::Darken)),
+        ("multiply", "Multiply", Some(S::Multiply)),
+        ("colorBurn", "Color Burn", Some(S::ColorBurn)),
+        ("linearBurn", "Linear Burn", Some(S::LinearBurn)),
+        ("darkerColor", "Darker Color", None),
+        ("lighten", "Lighten", Some(S::Lighten)),
+        ("screen", "Screen", Some(S::Screen)),
+        ("colorDodge", "Color Dodge", Some(S::ColorDodge)),
+        ("linearDodge", "Linear Dodge (Add)", Some(S::LinearDodge)),
+        ("lighterColor", "Lighter Color", None),
+        ("overlay", "Overlay", Some(S::Overlay)),
+        ("softLight", "Soft Light", Some(S::SoftLight)),
+        ("hardLight", "Hard Light", Some(S::HardLight)),
+        ("vividLight", "Vivid Light", Some(S::VividLight)),
+        ("linearLight", "Linear Light", Some(S::LinearLight)),
+        ("pinLight", "Pin Light", Some(S::PinLight)),
+        ("hardMix", "Hard Mix", Some(S::HardMix)),
+        ("difference", "Difference", Some(S::Difference)),
+        ("exclusion", "Exclusion", Some(S::Exclusion)),
+        ("subtract", "Subtract", None),
+        ("divide", "Divide", None),
+        ("hue", "Hue", Some(S::Hue)),
+        ("saturation", "Saturation", Some(S::Saturation)),
+        ("color", "Color", Some(S::Color)),
+        ("luminosity", "Luminosity", Some(S::Luminosity)),
+    ];
+    let mut modes = Vec::new();
+    if group {
+        modes.push(BlendKeyEntry::new(String::from("passThrough"), S::PassThrough));
+    }
+    modes.extend(MODES.iter().map(|(key, _, shortcut)| match shortcut {
+        Some(shortcut) => BlendKeyEntry::new((*key).to_owned(), *shortcut),
+        None => BlendKeyEntry::unlettered((*key).to_owned()),
+    }));
+    blend_entries(&modes, |mode| match MODES.iter().find(|(key, ..)| *key == mode.key) {
+        Some((_, label, _)) => Label::from(*label),
+        None => Label::from("Pass Through"),
+    })
+}
+
 impl LayerTree for FakeLayers {
     type Id = u32;
+
+    fn accepts_layer_move(&self, movement: &LayerMove<u32>) -> bool {
+        self.refused_layer_move != Some((movement.target, movement.position))
+            && (!self.keep_background_at_bottom || movement.position != LayerPosition::After || !self.info(&movement.target).background)
+    }
 
     fn children(&self, parent: Option<&u32>) -> Vec<u32> {
         self.layers.iter().filter(|layer| layer.parent.as_ref() == parent).map(|layer| layer.id).collect()
@@ -421,7 +570,8 @@ impl LayerTree for FakeLayers {
         self.layer(id).is_some_and(|layer| layer.open)
     }
 
-    fn effects_open(&self, id: &u32) -> bool {
+    /// [`FakeLayer::effects_open`] for every group.
+    fn sub_rows_open(&self, id: &u32, _group: SubRowGroup) -> bool {
         self.layer(id).is_some_and(|layer| layer.effects_open)
     }
 
@@ -453,6 +603,7 @@ impl LayerTree for FakeLayers {
         match group {
             SubRowGroup::Effects => layer.effects.clone(),
             SubRowGroup::SmartFilters => layer.smart_filters.clone(),
+            SubRowGroup::MaskEffects => layer.mask_effects.clone(),
         }
     }
 
@@ -466,50 +617,13 @@ impl LayerTree for FakeLayers {
         })
     }
 
-    /// Photoshop's modes in its groups (Normal, Dissolve | Darken, Multiply, … ), Pass Through first
-    /// for a group.
     fn blend_modes(&self, group: bool, _current: &str) -> Vec<Entry<String>> {
-        const MODES: [(&str, &str, Option<S>); 27] = [
-            ("normal", "Normal", Some(S::Normal)),
-            ("dissolve", "Dissolve", Some(S::Dissolve)),
-            ("darken", "Darken", Some(S::Darken)),
-            ("multiply", "Multiply", Some(S::Multiply)),
-            ("colorBurn", "Color Burn", Some(S::ColorBurn)),
-            ("linearBurn", "Linear Burn", Some(S::LinearBurn)),
-            ("darkerColor", "Darker Color", None),
-            ("lighten", "Lighten", Some(S::Lighten)),
-            ("screen", "Screen", Some(S::Screen)),
-            ("colorDodge", "Color Dodge", Some(S::ColorDodge)),
-            ("linearDodge", "Linear Dodge (Add)", Some(S::LinearDodge)),
-            ("lighterColor", "Lighter Color", None),
-            ("overlay", "Overlay", Some(S::Overlay)),
-            ("softLight", "Soft Light", Some(S::SoftLight)),
-            ("hardLight", "Hard Light", Some(S::HardLight)),
-            ("vividLight", "Vivid Light", Some(S::VividLight)),
-            ("linearLight", "Linear Light", Some(S::LinearLight)),
-            ("pinLight", "Pin Light", Some(S::PinLight)),
-            ("hardMix", "Hard Mix", Some(S::HardMix)),
-            ("difference", "Difference", Some(S::Difference)),
-            ("exclusion", "Exclusion", Some(S::Exclusion)),
-            ("subtract", "Subtract", None),
-            ("divide", "Divide", None),
-            ("hue", "Hue", Some(S::Hue)),
-            ("saturation", "Saturation", Some(S::Saturation)),
-            ("color", "Color", Some(S::Color)),
-            ("luminosity", "Luminosity", Some(S::Luminosity)),
-        ];
-        let mut modes = Vec::new();
-        if group {
-            modes.push(BlendKeyEntry::new(String::from("passThrough"), S::PassThrough));
-        }
-        modes.extend(MODES.iter().map(|(key, _, shortcut)| match shortcut {
-            Some(shortcut) => BlendKeyEntry::new((*key).to_owned(), *shortcut),
-            None => BlendKeyEntry::unlettered((*key).to_owned()),
-        }));
-        blend_entries(&modes, |mode| match MODES.iter().find(|(key, ..)| *key == mode.key) {
-            Some((_, label, _)) => Label::from(*label),
-            None => Label::from("Pass Through"),
-        })
+        let live = |entry: &Entry<String>| entry.value().is_none_or(|key| !self.unavailable_modes.contains(key));
+        listed_blend_modes(group).into_iter().map(|entry| if live(&entry) { entry } else { entry.enabled(false) }).collect()
+    }
+
+    fn filter_blend_modes(&self, _current: &str) -> Vec<Entry<String>> {
+        listed_blend_modes(false)
     }
 
     fn accepts_drop(&self, mv: &ReorderMove<LayerRowKey<u32>>, _: Mods) -> bool {
@@ -524,8 +638,17 @@ impl LayerTree for FakeLayers {
         !self.layers_on_top || rows.iter().all(|row| self.info(row.layer()).kind == LayerKind::Layer)
     }
 
+    fn accepts_filter_drop(&self, transfer: &RowTransfer<u32>) -> bool {
+        self.filter_targets.contains(&transfer.to) || self.takes_smart_filters(&transfer.to)
+    }
+
     fn hovered(&self) -> Option<u32> {
         self.hovered
+    }
+
+    fn row_tip(&self, id: &u32) -> Option<Label> {
+        let name = &self.layers.iter().find(|layer| layer.id == *id)?.info.name;
+        self.row_tip.as_ref().map(|tip| Label::from(tip.replace("{name}", name)))
     }
 
     fn label_color_menu_title(&self, target: &MenuTarget<u32>) -> Option<Label> {
@@ -537,10 +660,12 @@ impl LayerTree for FakeLayers {
     fn footer(&self) -> LayersFooterState {
         let active = self.selection.active.is_some();
         LayersFooterState {
+            new_layer_enabled: !self.new_layer_blocked,
             link_enabled: self.selection.layers.len() > 1,
             mask_label: active.then(|| String::from("Add Layer Mask")),
             delete_enabled: active,
             adjustment_menu: vec![command("Brightness/Contrast", "brightnessContrast"), command("Levels", "levels"), command("Curves", "curves")],
+            style_enabled: !self.style_blocked,
             style_menu: vec![command("Drop Shadow", "dropShadow"), Entry::separator(), command("Stroke", "stroke")],
             ..LayersFooterState::new("Delete Layer")
         }

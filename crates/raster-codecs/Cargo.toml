@@ -16,3 +16,7 @@ craft-image-codecs = { workspace = true }
 craft-dds = { workspace = true }
 thiserror = { workspace = true }
 image = { version = "0.25", default-features = false }
+
+# `peak_memory` measures decodes on Linux only.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+craft-testkit = { workspace = true }

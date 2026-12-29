@@ -99,7 +99,7 @@ impl Component for TargetMark {
     type Output = Response;
 
     fn style(cx: &StyleCx<'_>, _: TargetMarkStyleKey) -> TargetMarkStyle {
-        let accent = cx.tokens.color.accent.solid;
+        let accent = cx.tokens.color.accent.indicator;
         TargetMarkStyle {
             metrics: Metrics::new(),
             ring: cx.color(accent),

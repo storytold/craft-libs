@@ -53,7 +53,8 @@ impl Shot {
 
     /// The text run at `run` stays in its part: it lies in what the story shows, or a scroll region's view cuts it. A
     /// run in a scroll region's content shows through the region's view, so it stays in its part when the whole run
-    /// lies in the content, which scrolls, and what the view shows of it in what the story shows. A run painted under
+    /// lies in the content, which scrolls, and what the view shows of it in what the story shows; the region is the one
+    /// whose view holds the run's clip. A run painted under
     /// an empty clip is not shown at all (a bar member its view cuts moves to the overflow menu), so it cuts nothing.
     fn keeps(&self, run: Rect, clip: Rect) -> bool {
         !clip.is_positive()
@@ -61,7 +62,9 @@ impl Shot {
             || self
                 .scrolls
                 .iter()
-                .filter(|region| region.content.intersects(run))
+                // The run's own region: its content holds the run and its view holds the clip the run was painted
+                // under, so a body run scrolled under a header does not count against the header's strip region.
+                .filter(|region| region.content.intersects(run) && inside(clip, region.view))
                 .min_by(|a, b| a.content.area().total_cmp(&b.content.area()))
                 .is_some_and(|region| {
                     let seen = run.intersect(region.view);
@@ -168,7 +171,8 @@ fn a_tiny_room_breaks_nothing(subject: &Subject) -> Result<(), String> {
 }
 
 /// In a room narrower than the story, every text run that the layout cut has its full text in an accessible name or
-/// description: a cut label is the node's name, a cut description its description.
+/// description: a cut label is the node's name, a cut description its description. Letter case does not count: a
+/// caption role paints its text in capitals, and the name keeps the case the app gave.
 fn elided_text_keeps_its_full_name(subject: &Subject) -> Result<(), String> {
     for story in &subject.stories {
         let width = subject.base(story).fixture.shown().width();
@@ -179,9 +183,11 @@ fn elided_text_keeps_its_full_name(subject: &Subject) -> Result<(), String> {
         fixture.room(Vec2::new(width / 3.0, 300.0));
         fixture.settle();
         let tree = fixture.tree();
-        let read: Vec<&str> = tree.keys().into_iter().flat_map(|key| [tree.name_of(key), tree.description_of(key)]).flatten().collect();
+        let read: Vec<String> =
+            tree.keys().into_iter().flat_map(|key| [tree.name_of(key), tree.description_of(key)]).flatten().map(str::to_lowercase).collect();
         for run in fixture.texts().iter().filter(|run| run.elided) {
-            if !read.iter().any(|text| text.contains(run.text.trim())) {
+            let cut = run.text.trim().to_lowercase();
+            if !read.iter().any(|text| text.contains(&cut)) {
                 return Err(format!("{}: the elided text `{}` is in no accessible name or description", story.name, run.text));
             }
         }
