@@ -391,12 +391,13 @@ pub fn default_sampler(rows: StopRows) -> impl Fn(&GradientStops, f32) -> Srgba 
 }
 
 #[cfg(all(test, feature = "ui"))]
-mod tests {
-    use super::*;
+pub(crate) mod tests {
+    use super::{ColorStop, GradientStops, OpacityStop, Srgba, StopRow, StopRows, midpoint_at, sample};
+    use craft_ui::testing::trial;
 
     /// The diamond of a stored midpoint outside 0.01..=0.99, or of one that is not a number, is where the color and the
     /// opacity are half of each stop.
-    #[test]
+    #[trial]
     fn a_midpoint_marker_is_where_the_segment_mixes_half_and_half() {
         for (stored, marker) in [(0.25, 0.3), (0.0, 0.204), (-3.0, 0.204), (1.0, 0.596), (f32::INFINITY, 0.596), (f32::NAN, 0.4)] {
             let color = vec![ColorStop::new(0.2, Srgba::BLACK).with_midpoint(stored), ColorStop::new(0.6, Srgba::WHITE)];
