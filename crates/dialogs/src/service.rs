@@ -382,7 +382,8 @@ pub enum ReplaceGuard {
     /// Ask with a native message box when the panel did not.
     #[default]
     AskWhenUnasked,
-    /// Never ask (the app asks with `StandardPrompt::replace_file` itself).
+    /// Never ask (the app asks with `StandardPrompt::replace_file` itself). When `Files::save` finds no file at the
+    /// path and another program creates one before the write, the save fails instead of replacing it.
     Never,
 }
 
@@ -1196,11 +1197,11 @@ impl FilePanels {
                 let mut asks = self.replace_guard == ReplaceGuard::AskWhenUnasked && unasked;
                 let mut created = None;
                 // A link that leads to no file is asked about as well.
-                if asks && std::fs::symlink_metadata(&settled).is_err() {
+                if unasked && std::fs::symlink_metadata(&settled).is_err() {
                     // Another program can create the file after this check, so the write never replaces one: a file
-                    // that is there by then gets the question too.
+                    // that is there by then gets the question too, or fails the save where the guard never asks.
                     created = bytes.as_deref().map(|bytes| (self.create_file)(&settled, bytes));
-                    asks = matches!(&created, Some(Err(e)) if e.kind() == std::io::ErrorKind::AlreadyExists);
+                    asks &= matches!(&created, Some(Err(e)) if e.kind() == std::io::ErrorKind::AlreadyExists);
                 }
                 if asks {
                     let question = ReplaceQuestion { answered: path, settled, file_type: filter };
@@ -1837,6 +1838,26 @@ pub(crate) mod service_tests {
             assert_eq!(answered(&service, id), saved);
             assert_eq!(std::fs::read(&path).expect("the file is there"), kept);
         }
+    }
+
+    // Where the guard never asks, a file that another program creates after the check found none fails the save, and stays
+    // as it is.
+    #[trial]
+    fn a_file_created_after_the_check_fails_a_save_that_never_asks() {
+        let scratch = scratch_dir("craft-dialogs-late-file-never-asks");
+        let path = scratch.path().join("Kept.png");
+        let (service, panels, log) = service_with(vec![Answer::Saved { path: path.with_extension(""), filter: None }]);
+        let mut panels = panels.replace_guard(ReplaceGuard::Never);
+        panels.create_file = |path, bytes| {
+            std::fs::write(path, b"theirs")?;
+            craft_atomic::write_new(path, bytes)
+        };
+        let id = service.save(PickRequest::save("export").suggested_extension("png"), b"ours".to_vec());
+        panels.pump(NONE);
+        assert_eq!(log.borrow().len(), 1, "the save panel, and no question");
+        let picked = answered(&service, id);
+        assert!(matches!(picked, Picked::Failed(_)), "{picked:?}");
+        assert_eq!(std::fs::read(&path).expect("the file is there"), b"theirs");
     }
 
     // The Save panel answers a free name, and another program creates the file before the answer is settled: the panel did
