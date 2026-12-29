@@ -181,6 +181,53 @@ fn a_command_the_app_runs_itself_shows_its_chords_and_matches_none() {
     assert_eq!(press(&stealer, "B", &Active::NONE), run("view.grid"));
 }
 
+/// A keymap's basis is equal for the keymap after an edit, for a clone and for one built again from the same parts, and
+/// differs as soon as one of the parts does.
+#[test]
+fn a_basis_tells_a_replaced_keymap_from_an_equal_one() {
+    let catalog = || vec![app("layer.hide", &["Cmd+,"]).with_path(vec!["Layer".into(), "Hide".into()]), app("view.extras", &["Cmd+H"])];
+    let build = |catalog| Keymap::new(catalog, Scopes::new(), Platform::Mac);
+    let mut km = build(catalog());
+    let basis = km.basis();
+    km.assign(&cmd("view.extras"), b("Cmd+J"), Policy::Keep).expect("assigns");
+    km.set_holds(true);
+    assert!(km.has_basis(&basis), "the user's edits and the holds are not part of it");
+    assert!(km.clone().has_basis(&basis) && build(catalog()).has_basis(&basis), "the same parts");
+
+    let edited = |edit: fn(&mut CommandDef)| {
+        let mut catalog = catalog();
+        edit(&mut catalog[0]);
+        build(catalog)
+    };
+    let others = [
+        ("label", edited(|def| def.label = "Conceal".into())),
+        ("path", edited(|def| def.paths[0][0] = "Object".into())),
+        ("own names", edited(|def| def.own_names = vec![(0, 0)])),
+        ("default", edited(|def| def.defaults = vec![b("Cmd+.")])),
+        ("order", build(catalog().into_iter().rev().collect())),
+        ("scopes", Keymap::new(catalog(), Scopes::new().with_panel("Layers"), Platform::Mac)),
+        ("platform", Keymap::new(catalog(), Scopes::new(), Platform::Windows)),
+        ("reserved chords", build(catalog()).with_reserved(vec![chord("Cmd+Q")])),
+        ("shared tool keys", build(catalog()).with_shared_tool_keys(true)),
+    ];
+    for (part, other) in others {
+        assert!(!other.has_basis(&basis), "another {part}");
+    }
+}
+
+/// Reserving other chords brings back a default that only the earlier chords dropped, so keymaps with an equal basis
+/// list the same bindings.
+#[test]
+fn reserving_other_chords_restores_the_defaults_the_earlier_ones_dropped() {
+    let build = || Keymap::new(vec![app("app.quit", &["Cmd+Q"]), app("file.save", &["Cmd+S"])], Scopes::new(), Platform::Mac);
+    let km = build().with_reserved(vec![chord("Cmd+Q")]);
+    assert_eq!((km.bindings(&cmd("app.quit")), km.bindings(&cmd("file.save"))), (vec![], vec![b("Cmd+S")]));
+    let km = km.with_reserved(vec![chord("Cmd+S")]);
+    assert_eq!((km.bindings(&cmd("app.quit")), km.bindings(&cmd("file.save"))), (vec![b("Cmd+Q")], vec![]));
+    assert_eq!(press(&km, "Cmd+Q", &Active::NONE), run("app.quit"));
+    assert!(build().with_reserved(vec![chord("Cmd+S")]).has_basis(&km.basis()));
+}
+
 /// The shown chords are worked out when the bindings change, not per call, and follow every change: a key freed by one
 /// command shows on the command it no longer shadows, and a stolen key leaves the command it was taken from.
 #[test]

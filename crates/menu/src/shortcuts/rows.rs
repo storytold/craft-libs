@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 use craft_i18n::Folder;
 use craft_keymap::chord::{Platform, Trigger};
 use craft_keymap::command::CommandRef;
-use craft_keymap::keymap::{Binding, CommandDef, CommandKind, ConflictKind, Keymap, Overrides};
+use craft_keymap::keymap::{Binding, CommandDef, CommandKind, ConflictKind, Keymap, KeymapBasis, Overrides};
 
 use crate::shortcuts::words::{Say, around_chord};
 use crate::shortcuts::{Area, ClickCells, FixedRow, Layout, Options};
@@ -234,8 +234,11 @@ fn placed(keymap: &Keymap, options: &Options, area: &AreaId) -> Vec<Option<Place
     keymap.catalog().iter().map(|b| lists(area, b, options).then(|| place(b))).collect()
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 struct Key {
+    /// The commands with their names, paths and defaults, the scopes and the platform: an app that replaces its keymap
+    /// while the dialog is open can change a command in place.
+    basis: KeymapBasis,
     query: String,
     match_case: bool,
     /// The language and direction of the labels and shortcut texts.
@@ -249,7 +252,6 @@ struct Key {
     collapsed: BTreeSet<String>,
     opened: BTreeSet<String>,
     overrides: Overrides,
-    platform: Platform,
     /// The keymap's holds: the switch changes the bindings without changing the overrides.
     holds: bool,
     /// Each area's presentation, by id.
@@ -290,7 +292,7 @@ fn presentation(options: &Options) -> Vec<Presentation> {
         .collect()
 }
 
-/// The built lines, rebuilt only when the view, the language, the keymap's overrides or its holds, the options the
+/// The built lines, rebuilt only when the view, the language, the keymap's commands, overrides or holds, the options the
 /// lines read, or the answers of the app's rules change.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct RowCache {
@@ -311,7 +313,6 @@ impl RowCache {
                 && k.filter == view.filter
                 && k.collapsed == *view.collapsed
                 && k.opened == *view.opened
-                && k.platform == keymap.platform()
                 && k.overrides == *keymap.overrides()
                 && k.holds == keymap.holds()
                 && k.presentation == presentation(options)
@@ -319,12 +320,14 @@ impl RowCache {
                 && k.clicks == options.clicks
                 && k.sort_by_label == options.sort_by_label
                 && k.fixed == options.fixed
+                && keymap.has_basis(&k.basis)
         });
         if !fresh {
             let revision = self.built.revision.wrapping_add(1);
             self.built = build(keymap, options, text, view, &placed);
             self.built.revision = revision;
             self.key = Some(Key {
+                basis: keymap.basis(),
                 query: view.query.to_string(),
                 match_case: view.match_case,
                 language: text.language().to_owned(),
@@ -335,7 +338,6 @@ impl RowCache {
                 collapsed: view.collapsed.clone(),
                 opened: view.opened.clone(),
                 overrides: keymap.overrides().clone(),
-                platform: keymap.platform(),
                 holds: keymap.holds(),
                 presentation: presentation(options),
                 layout: options.layout,

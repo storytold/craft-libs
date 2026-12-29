@@ -4,6 +4,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-keymap, craft-menu: an open Keyboard Shortcuts dialog follows a replaced keymap
+
+- When an app replaces the keymap while the dialog is open, the table shows the new names, menu paths and icons of
+  commands that keep their ids and places, and the keyboard pane shows new default shortcuts. Before, both kept the old
+  content until the view or the user's shortcuts changed.
+- New `Keymap::basis` and `Keymap::has_basis` tell a cache built from a keymap whether the catalog, the scopes, the
+  platform, the reserved chords or the shared tool keys are still the same.
+- A second `Keymap::with_reserved` brings back the default shortcuts that only the first call's chords dropped. Before,
+  they stayed dropped.
+
 ### craft-ui-contract: a button keeps its label in a short `SpaceBetween` row
 
 - In a `RowAlign::SpaceBetween` row that does not wrap and is too short for its children, a text that elides or wraps,
