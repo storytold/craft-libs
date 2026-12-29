@@ -140,8 +140,10 @@ fn a_word_before_the_number_is_kept() {
         let label = format!("{prefix}%1{suffix}");
         let d = doc(&number("C", "1", prefix, suffix, ""), &list("C", &["x"], ""));
         assert_eq!(items(&d)[0].3, label);
-        let back = import(&export(&d).unwrap()).unwrap();
-        assert_eq!(items(&back)[0].3, label);
+        // Written back as read, and from the model, as after an edit.
+        for saved in [export(&d), crate::text::tests::export_model(&d)] {
+            assert_eq!(items(&import(&saved.unwrap()).unwrap())[0].3, label);
+        }
     }
 }
 
