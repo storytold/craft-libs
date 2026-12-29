@@ -117,6 +117,81 @@ fn a_skewed_bitmap_outside_near_the_end_of_a_long_clip_edge_is_dropped() {
     assert!(clip_raw(bitmap, &clip).is_empty());
 }
 
+/// A skewed bitmap stays when a corner is on a long diagonal edge of the clip and goes when the corner is past it, also
+/// where the distance from the corner to the ends of the edge is no exact `f64`.
+#[test]
+fn a_skewed_bitmap_at_a_very_long_diagonal_clip_edge_is_kept_only_inside() {
+    use crate::cliprect::{clip_raw, convex};
+    use crate::dib::Rgba;
+
+    // The bitmap's corner (3.5, 6.5) is on the first edge, which has the slope 9; (3.125, 5) is 1/8 to the right of the
+    // second one, which has the slope 1.
+    let on = [(-281_474_976_710_652.5, -2_533_274_790_395_897.5), (281_474_976_710_661.0, 2_533_274_790_395_924.0)];
+    let past = [(-2_251_799_813_685_245.0, -2_251_799_813_685_243.0), (2_251_799_813_685_251.0, 2_251_799_813_685_253.0)];
+    for ([a, b], (x, y), kept) in [(on, (3.5, 6.5), 1), (past, (3.125, 5.0), 0), (past, (3.0, 5.0), 1)] {
+        let clip = convex(&[a, b, (a.0, b.1)]).expect("a triangle is convex");
+        let bitmap = Raw::Bitmap {
+            rect: [x - 1.0, y, 1.0, 1.0],
+            xf: [1.0, 0.25, 0.0, 0.75, x - 1.0, y],
+            mapped_bounds: Some([x - 1.0, y, x, y + 1.0]),
+            img: Rgba { w: 1, h: 1, px: vec![0, 0, 0, 255] },
+            region: Default::default(),
+        };
+        assert_eq!(clip_raw(bitmap, &clip).len(), kept, "corner ({x}, {y})");
+    }
+}
+
+/// The side of an edge is exact where the products of the coordinates are too small for an `f64`, and on the line of a
+/// horizontal or vertical edge.
+#[test]
+fn the_side_of_a_clip_edge_is_exact_for_very_small_and_straight_edges() {
+    use crate::cliprect::exact_side;
+    use std::cmp::Ordering::{Equal, Greater, Less};
+
+    for scale in [1.0, 2f64.powi(-514), 2f64.powi(-900)] {
+        let at = |x: f64, y: f64| (x * scale, y * scale);
+        let near = 3.0 - 2.0 * f64::EPSILON;
+        let cases = [
+            (at(-1.0, -2.0), at(3.0, 3.0), at(near, 3.0 - 10.0 * f64::EPSILON), Less),
+            (at(-1.0, -2.0), at(3.0, 3.0), at(near, 3.0), Greater),
+            (at(-1.0, -2.0), at(3.0, 3.0), at(1.0, 0.5), Equal),
+            // Up, down, right and left: the inside is to the left of the direction, with y up.
+            (at(1.0, 0.0), at(1.0, 5.0), at(1.0, 2.0), Equal),
+            (at(1.0, 0.0), at(1.0, 5.0), at(1.0 + f64::EPSILON, 2.0), Less),
+            (at(1.0, 5.0), at(1.0, 0.0), at(1.0 + f64::EPSILON, 2.0), Greater),
+            (at(0.0, 1.0), at(5.0, 1.0), at(2.0, 1.0 + f64::EPSILON), Greater),
+            (at(5.0, 1.0), at(0.0, 1.0), at(2.0, 1.0 + f64::EPSILON), Less),
+        ];
+        for (a, b, p, side) in cases {
+            assert_eq!(exact_side(a, b, p), Some(side), "{p:?} at the edge {a:?} to {b:?}");
+        }
+    }
+}
+
+#[test]
+fn a_line_along_a_very_long_diagonal_clip_edge_is_kept() {
+    use crate::cliprect::{clip_raw, convex};
+    use crate::geom::Op;
+
+    let (a, b) = ((-844_424_930_131_964.5, -2_533_274_790_395_897.5), (844_424_930_131_976.0, 2_533_274_790_395_924.0));
+    let clip = convex(&[a, b, (a.0, b.1)]).expect("a triangle is convex");
+    // Both ends are on the edge; moved right they are outside, and moved left inside.
+    for (dx, kept) in [(0.0, true), (1.0, false), (-1.0, true)] {
+        let ops = vec![Op::M((3.5 + dx, 6.5)), Op::L((6.5 + dx, 15.5))];
+        let path = Raw::Path {
+            ops: ops.clone(),
+            fill: None,
+            stroke: Some(([0, 0, 0, 255], 1.0)),
+            line: crate::LineStyle::default(),
+            even_odd: true,
+            region: Default::default(),
+        };
+        let clipped = clip_raw(path, &clip);
+        let shown: Vec<_> = clipped.iter().map(|raw| if let Raw::Path { ops, .. } = raw { ops.clone() } else { Vec::new() }).collect();
+        assert_eq!(shown, if kept { vec![ops] } else { Vec::new() }, "moved by {dx}");
+    }
+}
+
 #[test]
 fn a_stroked_path_touching_a_diagonal_clip_edge_keeps_its_close() {
     use crate::cliprect::clip_raw;

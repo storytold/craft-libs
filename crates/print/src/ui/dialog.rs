@@ -1408,15 +1408,18 @@ impl<'a> PrintDialog<'a> {
                                 };
                                 let source = keyed(&titles, |title: &String| title.clone());
                                 // PLAN: assumes `SectionList::foot(self, impl FnOnce(&mut Ui) + 'a) -> Self` (type-w6 request on ty.X70).
-                                let picked = SectionList::new(words.sections.clone(), &source, current.clone()).foot(|ui| preview(ui)).show(
-                                    ui,
-                                    |title| ListRow::new(Label::from(title.clone())),
-                                    |ui| {
-                                        if let Some(section) = sections.iter().find(|section| section.title.as_str() == current) {
-                                            param_rows(ui, form.requests(), &section.title, &section.params, values);
-                                        }
-                                    },
-                                );
+                                let picked = SectionList::new(words.sections.clone(), &source, current.clone())
+                                    .foot(|ui| preview(ui))
+                                    .select_when_narrow(|title| Label::from(title.clone()))
+                                    .show(
+                                        ui,
+                                        |title| ListRow::new(Label::from(title.clone())),
+                                        |ui| {
+                                            if let Some(section) = sections.iter().find(|section| section.title.as_str() == current) {
+                                                param_rows(ui, form.requests(), &section.title, &section.params, values);
+                                            }
+                                        },
+                                    );
                                 if let Some(title) = picked {
                                     write(&mut section_bind, title);
                                 }
