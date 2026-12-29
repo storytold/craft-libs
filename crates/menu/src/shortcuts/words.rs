@@ -392,12 +392,6 @@ impl Say {
     }
 }
 
-/// [`Kbd::text_for`] with the keys named as on a US keyboard.
-#[deprecated(note = "use `craft_ui::display::Kbd::text_for`, which names the key as the user's keyboard layout does")]
-pub fn trigger_text(words: &DisplayWords, trigger: &Trigger, platform: Platform) -> String {
-    Kbd::text_for(trigger, platform, &Layout::new(), words, ChordWrite::default())
-}
-
 /// `s` with `chord`, text inside it, left as it is. Right to left, the parts before and after the chord
 /// change sides.
 pub(crate) fn around_chord(rtl: bool, s: &str, chord: &str) -> String {

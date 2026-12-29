@@ -3767,6 +3767,7 @@ dependencies = [
  "craft-xml",
  "egui",
  "global-hotkey",
+ "icu_properties",
  "serde",
  "serde_json",
  "tempfile",

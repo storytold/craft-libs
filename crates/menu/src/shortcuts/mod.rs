@@ -131,12 +131,16 @@ pub use page::{BindingEdit, ShortcutEdit, ShortcutsPage, ShortcutsPageOutput};
 pub use pages::{DialogSnapshot, DialogTab, ReviewCode, ReviewEntry, ReviewSnapshot};
 pub use recorder::{ChordRecorder, RecorderOutput};
 pub use state::DialogState;
-#[expect(deprecated, reason = "kept for the apps that call it")]
-pub use words::trigger_text;
 pub use words::{ShortcutWords, kys_error_text};
 
 use state::Env;
 use words::Say;
+
+/// [`craft_ui::display::Kbd::text_for`] with the keys named as on a US keyboard.
+#[deprecated(note = "use `craft_ui::display::Kbd::text_for`, which names the key as the user's keyboard layout does")]
+pub fn trigger_text(words: &craft_ui::display::DisplayWords, trigger: &craft_keymap::Trigger, platform: craft_keymap::Platform) -> String {
+    craft_ui::display::Kbd::text_for(trigger, platform, &craft_keymap::Layout::new(), words, craft_ui::display::ChordWrite::default())
+}
 
 /// What the dialog reports for a pass.
 #[derive(Clone, Debug)]

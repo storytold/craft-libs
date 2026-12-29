@@ -18,6 +18,8 @@ serde_json = "1"
 craft-xml = { workspace = true }
 egui = { workspace = true, optional = true }
 craft-i18n = { workspace = true }
+# The script and the kind of a character a key is labeled with.
+icu_properties = "~2.3"
 craft-host = { workspace = true }
 # Chords and command refs are held in `Tracked` models.
 craft-tracked = { workspace = true }

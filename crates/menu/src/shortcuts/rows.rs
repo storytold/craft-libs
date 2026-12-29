@@ -206,6 +206,8 @@ impl Built {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct View<'a> {
     pub query: &'a str,
+    /// The trigger Search by key recorded, which `query` is the text of.
+    pub by_key: Option<Trigger>,
     /// Match Case: the query must be in a command's name with the exact case.
     pub match_case: bool,
     pub area: &'a AreaId,
@@ -240,6 +242,7 @@ struct Key {
     /// while the dialog is open can change a command in place.
     basis: KeymapBasis,
     query: String,
+    by_key: Option<Trigger>,
     match_case: bool,
     /// The language and direction of the labels and shortcut texts.
     language: String,
@@ -307,6 +310,7 @@ impl RowCache {
         let placed = placed(keymap, options, view.area);
         let fresh = self.key.as_ref().is_some_and(|k| {
             k.query == view.query
+                && k.by_key == view.by_key
                 && k.match_case == view.match_case
                 && k.language == text.language()
                 && k.rtl == text.rtl()
@@ -332,6 +336,7 @@ impl RowCache {
             self.key = Some(Key {
                 basis: keymap.basis(),
                 query: view.query.to_string(),
+                by_key: view.by_key,
                 match_case: view.match_case,
                 language: text.language().to_owned(),
                 rtl: text.rtl(),
@@ -555,24 +560,28 @@ pub(crate) fn group(area: &AreaId, b: &CommandDef, submenus: bool, text: &Say, s
 }
 
 /// What a query asks for: the text folded by the env's `Folder`, and the trigger it spells, if any. With Match
-/// Case, the text as typed, which only names match.
+/// Case, the text as typed, which only names match. A trigger that Search by key recorded matches the commands bound
+/// to it and nothing else.
 struct Query {
+    by_key: Option<Trigger>,
     matcher: craft_i18n::matcher::Matcher,
     trigger: Option<Trigger>,
     exact: Option<String>,
 }
 
 impl Query {
-    fn new(q: &str, match_case: bool, platform: Platform, folder: &Folder) -> Query {
+    fn new(view: &View, platform: Platform, folder: &Folder) -> Query {
+        let (q, match_case) = (view.query, view.match_case);
+        let by_key = view.by_key.map(|t| t.effective(platform));
         let matcher = craft_i18n::matcher::Matcher::new(folder, q.trim());
         let trigger = Trigger::parse(q.trim()).ok().map(|t| t.effective(platform));
         let exact = match_case.then(|| q.trim().to_owned());
-        Query { matcher, trigger, exact }
+        Query { by_key, matcher, trigger, exact }
     }
 
     /// Whether the query lists everything: nothing left after folding, and with Match Case nothing typed either.
     fn is_empty(&self) -> bool {
-        self.matcher.is_empty() && self.exact.as_deref().is_none_or(str::is_empty)
+        self.by_key.is_none() && self.matcher.is_empty() && self.exact.as_deref().is_none_or(str::is_empty)
     }
 
     fn hit(&self, s: &str) -> bool {
@@ -591,6 +600,9 @@ impl Query {
     fn matches(&self, b: &CommandDef, bindings: &[Binding], text: &Say, scopes: &craft_keymap::Scopes, platform: Platform) -> bool {
         if self.is_empty() {
             return true;
+        }
+        if let Some(t) = self.by_key {
+            return bindings.iter().any(|x| x.trigger.effective(platform) == t);
         }
         if let Some(hit) = self.exact_hit(&[&b.label, &text.command(b)]) {
             return hit;
@@ -642,7 +654,7 @@ fn build(keymap: &Keymap, options: &Options, text: &Say, view: &View, places: &[
             _ => {}
         }
     }
-    let query = Query::new(view.query, view.match_case, platform, &text.folder());
+    let query = Query::new(view, platform, &text.folder());
     if *view.area == AreaId::Fixed {
         build_fixed(keymap, options, text, view, &query, &mut built);
         return built;
@@ -885,14 +897,18 @@ fn build_fixed(keymap: &Keymap, options: &Options, text: &Say, view: &View, quer
     let platform = keymap.platform();
     let mut groups: Vec<(&str, Vec<FixedLine>)> = Vec::new();
     for f in &options.fixed {
-        if !query.is_empty()
-            && !query.exact_hit(&[&f.label]).unwrap_or_else(|| {
-                query.hit(&f.label)
-                    || query.hit(&f.keys)
-                    || query.hit(&f.group)
-                    || query.trigger.is_some_and(|t| f.chord.is_some_and(|c| c.effective(platform) == t))
-            })
-        {
+        let triggered_by = |t: Trigger| f.chord.is_some_and(|c| c.effective(platform) == t);
+        let listed = match query.by_key {
+            // The keys of a row that names no trigger are known by their text alone.
+            Some(t) => triggered_by(t) || (f.chord.is_none() && query.hit(&f.keys)),
+            None => {
+                query.is_empty()
+                    || query.exact_hit(&[&f.label]).unwrap_or_else(|| {
+                        query.hit(&f.label) || query.hit(&f.keys) || query.hit(&f.group) || query.trigger.is_some_and(triggered_by)
+                    })
+            }
+        };
+        if !listed {
             continue;
         }
         let now_used_by = f.chord.and_then(|c| {

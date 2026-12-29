@@ -143,7 +143,7 @@ pub(crate) enum Target {
     Detail { command: CommandRef, old: Binding },
     /// The detail pane's New Shortcut field: the chord waits for Assign.
     Field { command: CommandRef },
-    /// Search by key: the chord's text becomes the query.
+    /// Search by key: the chord becomes the query.
     Search,
     /// The import review's undecided key code `code` (`key:N`): the key pressed, without modifiers, answers it.
     Code { code: String },
@@ -402,8 +402,9 @@ pub struct DialogState {
     pub(crate) query: String,
     /// Match Case is ticked ([`Options::match_case`]).
     pub(crate) match_case: bool,
-    /// The query is a chord recorded by Search by key, so it finds bindings even with Match Case ticked.
-    pub(crate) query_by_key: bool,
+    /// The trigger Search by key recorded, whose text `query` shows: the rows are those bound to it, with Match Case
+    /// ticked too.
+    pub(crate) query_by_key: Option<Trigger>,
     pub(crate) collapsed: BTreeSet<String>,
     /// The menus of an entry listed as a tree ([`Area::tree`](super::Area::tree)) opened while no search is typed: they
     /// start closed. With a search typed every menu over a hit shows open, and `collapsed` holds the ones closed.
@@ -485,7 +486,7 @@ impl DialogState {
             filter: Filter::All,
             query: String::new(),
             match_case: false,
-            query_by_key: false,
+            query_by_key: None,
             collapsed: BTreeSet::new(),
             tree_open: BTreeSet::new(),
             toggled: None,
@@ -738,7 +739,8 @@ impl DialogState {
     pub(crate) fn lines(&mut self, env: &Env) -> &Built {
         let view = View {
             query: &self.query,
-            match_case: self.match_case && env.options.match_case && !self.query_by_key,
+            by_key: self.query_by_key,
+            match_case: self.match_case && env.options.match_case,
             area: &self.area,
             filter: self.filter,
             collapsed: &self.collapsed,
@@ -773,7 +775,7 @@ impl DialogState {
 
     pub(crate) fn set_query(&mut self, query: String) {
         self.query = query;
-        self.query_by_key = false;
+        self.query_by_key = None;
     }
 
     pub(crate) fn set_match_case(&mut self, on: bool) {
@@ -798,7 +800,7 @@ impl DialogState {
         self.area = env.keymap.bindable(command).map_or(AreaId::All, |b| rows::area_of(&self.areas, b, env.options));
         self.area_from = if self.shows_entry() { AreaFrom::Show } else { AreaFrom::GoTo };
         self.query.clear();
-        self.query_by_key = false;
+        self.query_by_key = None;
         self.filter = Filter::All;
         self.collapsed.clear();
         self.open_menus_over(env, command);
@@ -987,7 +989,7 @@ impl DialogState {
         match rec.target {
             Target::Search => {
                 self.query = env.chord_text(&trigger);
-                self.query_by_key = true;
+                self.query_by_key = Some(trigger);
             }
             Target::Cell { command, old } if self.holds_pending(env) => self.hold_pending(env, command, old, trigger),
             Target::Cell { command, old } => self.commit_cell(env, &command, old, trigger),

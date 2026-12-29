@@ -852,3 +852,23 @@ fn a_shortcut_is_listed_and_found_by_the_layouts_name_of_its_key() {
     rig.fixture.settle();
     assert!(rig.has("Bring to Front: Ctrl+Ğ") && !rig.has("Save: Ctrl+S"), "Search finds the shortcut by the name shown");
 }
+
+/// Search by key lists the commands on the key pressed and no others: neither those on another key whose name is alike
+/// (Ü and U) nor those with the key's letter in their names (L and File).
+#[trial]
+fn search_by_key_finds_only_the_commands_on_that_key() {
+    let mut keymap = fixture::keymap(Platform::Linux);
+    for (command, chord) in [("object.front", "Cmd+["), ("file.save", "Cmd+U")] {
+        keymap.assign(&CommandRef::from(command), Binding::parse(chord).expect("a chord"), Policy::Steal).expect("assigns");
+    }
+    for (mods, key, found) in [(Modifiers::COMMAND, Key::OpenBracket, "Bring to Front"), (Modifiers::NONE, Key::L, "Loop")] {
+        let mut rig = Rig::new(keymap.clone(), fixture::options(), None);
+        rig.fixture.ctx().set_keyboard_layout(Some(KeyboardLayout::new([(Key::OpenBracket, Some('ü'), None)])));
+        rig.pass();
+        assert!(rig.has("Save: Ctrl+U"), "every command is listed at first");
+        rig.click("Search by key");
+        rig.press(mods, key);
+        let rows = rig.names_with(Role::ROW, "");
+        assert!(matches!(&rows[..], [row] if row.starts_with(found)), "only {found} is on the key: {rows:?}");
+    }
+}

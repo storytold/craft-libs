@@ -115,7 +115,7 @@ pub fn text(km: &Keymap, ui: &Ui, title: &str) -> String {
 }
 
 /// [`text`] without a `Ui`, in the interface language of `host` (a command or a file export, which run outside a
-/// frame).
+/// frame). It knows no keyboard layout there, so keys have their US names.
 pub fn text_for(km: &Keymap, host: &Arc<Host>, title: &str) -> String {
     text_in(km, &Say::of_host(host), title)
 }

@@ -6,6 +6,7 @@ use craft_behavior::{CanvasTransform, ColumnKey, ColumnWidth, ItemSource, keyed}
 use craft_ui::contract::{
     CollectionEvent, CollectionProps, CollectionResponse, ColumnEvent, ColumnKind, ColumnSpec, Props as _, ShowCollection as _, ToggleColumn,
 };
+use craft_ui::runtime::access::Role;
 use craft_ui::runtime::drag::{self, DropMark};
 use craft_ui::testing::layout::in_region;
 use craft_ui::testing::{Frames, input, pointer, trial};
@@ -330,6 +331,35 @@ fn a_toggle_column_key_flips_the_column_on_the_selected_rows() {
     scene.events.borrow_mut().clear();
     press(Key::Space, Modifiers::NONE);
     assert!(columns(&scene).iter().all(|(_, column)| *column == SOLO) && !columns(&scene).is_empty(), "Space flips the first toggle column");
+}
+
+/// A toggle cell tells assistive technology its key by the active layout's name, also after a switch.
+#[trial]
+fn a_toggle_cells_shortcut_follows_the_layout() {
+    let rows: Vec<(usize, bool)> = vec![(10, false)];
+    let props = || {
+        CollectionProps::new().columns(vec![
+            ColumnSpec::new(NAME, "Name", ColumnWidth::Fixed(COL)),
+            ColumnSpec::new(MUTE, "Mute", ColumnWidth::Fixed(COL)).kind(ColumnKind::Toggle(
+                ToggleColumn::sweepable().key(craft_keymap::Chord::new(craft_keymap::Mods::SHIFT, craft_keymap::Key::OpenBracket)),
+            )),
+        ])
+    };
+    let scene = Scene::default();
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        let source = keyed(&rows, |row| row.0).with_toggled(|row, column| *column == MUTE && row.1);
+        show_table(ui, props(), &source, &scene);
+    };
+    for typed in ['ü', 'ğ'] {
+        let layout = egui::KeyboardLayout::new([(Key::OpenBracket, Some(typed), None)]);
+        frames.ctx.set_keyboard_layout(Some(layout));
+        frames.idle(3, &mut show);
+        let name = typed.to_uppercase().to_string();
+        let tree = frames.tree();
+        let shortcuts: Vec<Option<&str>> = tree.with_role(Role::SWITCH).into_iter().map(|cell| tree.shortcut_of(cell)).collect();
+        assert_eq!(shortcuts, [Some(format!("Shift+{name}").as_str())]);
+    }
 }
 
 /// The repeats of a held key as the platforms send them: marked, or as presses with no release between them.

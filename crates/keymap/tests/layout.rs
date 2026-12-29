@@ -116,6 +116,27 @@ fn a_key_that_types_an_invisible_character_keeps_its_us_name() {
     }
 }
 
+/// A label is never the name of another key, nor a character that looks like one: a capital the key does not show is
+/// left out. The keys are those of Azerbaijani, Belgian, German and Russian.
+#[test]
+fn a_label_never_names_another_key() {
+    for (typed, label) in [('ı', "ı"), ('µ', "µ"), ('ß', "ß"), ('ü', "Ü"), ('х', "Х")] {
+        let layout = Layout::new().with_table(table(&[(Key::Semicolon, typed)]));
+        let shown = chord("Ctrl+;").display_for(Platform::Linux, &layout);
+        assert_eq!(shown, format!("Ctrl+{label}"));
+        assert!(Chord::parse(&shown).is_err(), "{shown} reads as another shortcut");
+    }
+}
+
+/// Hindi and other layouts have keys that type only a mark, which would be drawn on the `+` before it.
+#[test]
+fn a_mark_is_shown_on_a_dotted_circle() {
+    for typed in ['\u{093C}', '\u{0943}', '\u{064B}'] {
+        let layout = Layout::new().with_table(table(&[(Key::Equals, typed)]));
+        assert_eq!(chord("Ctrl+=").display_for(Platform::Linux, &layout), format!("Ctrl+\u{25CC}{typed}"));
+    }
+}
+
 /// The table names keys and no more: every press means the same chords with it as without, on each layout and after
 /// typing on it.
 #[test]

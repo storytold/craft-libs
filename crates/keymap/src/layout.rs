@@ -49,6 +49,9 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use icu_properties::props::{DefaultIgnorableCodePoint, GeneralCategory, GeneralCategoryGroup, Script};
+use icu_properties::{CodePointMapData, CodePointSetData};
+
 use crate::chord::{Chord, Key, Mods, Platform};
 
 /// What the toolkit reports about one key press.
@@ -211,9 +214,23 @@ fn is_latin_letter(c: char) -> bool {
     c.is_alphabetic() && matches!(c, 'A'..='Z' | 'a'..='z' | '\u{00C0}'..='\u{024F}' | '\u{1E00}'..='\u{1EFF}')
 }
 
-/// Joiners, direction marks and other format characters a layout may have a key for.
-const fn is_invisible(c: char) -> bool {
-    matches!(c, '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{180B}'..='\u{180F}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}')
+/// Whether `c` draws nothing: a joiner, a direction mark or another character fonts leave out.
+fn is_invisible(c: char) -> bool {
+    CodePointSetData::new::<DefaultIgnorableCodePoint>().contains(c)
+}
+
+/// Whether `c` is drawn on the character before it.
+fn is_mark(c: char) -> bool {
+    GeneralCategoryGroup::Mark.contains(CodePointMapData::<GeneralCategory>::new().get(c))
+}
+
+/// The capital a key that types `c` is labeled with, unless it would name another key (dotless `ı` has the capital
+/// `I`) or is of another script (the micro sign has a Greek capital that looks like `M`).
+fn key_capital(c: char) -> Option<char> {
+    let mut upper = c.to_uppercase();
+    let (Some(capital), None) = (upper.next(), upper.next()) else { return None };
+    let script = CodePointMapData::<Script>::new();
+    (Key::from_char(capital).is_none() && script.get(capital) == script.get(c)).then_some(capital)
 }
 
 impl Layout {
@@ -482,10 +499,7 @@ impl Layout {
         {
             return None;
         }
-        let mut upper = typed.to_uppercase();
-        Some(match (upper.next(), upper.next()) {
-            (Some(u), None) => u.to_string(),
-            _ => typed.to_string(),
-        })
+        // On its own a mark would be drawn on the `+` before it: the dotted circle carries it.
+        Some(if is_mark(typed) { format!("\u{25CC}{typed}") } else { key_capital(typed).unwrap_or(typed).to_string() })
     }
 }

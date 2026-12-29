@@ -13,6 +13,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Menus, context menus, tooltips, buttons with a chord, the Keyboard Shortcuts dialog and its search, the shortcut
   names given to assistive technology, and the texts of `craft-imaging` name keys this way too. Before, they always
   showed the US character. The keyboard drawn in the dialog stays a US keyboard.
+- Search by key in the Keyboard Shortcuts dialog lists the commands on the key pressed and no others. Before, a letter also
+  listed every command with that letter in its name.
+- A label keeps the small letter where the capital would name or look like another key: Ctrl+; is `Ctrl+ı`, not `Ctrl+I`,
+  on an Azerbaijani keyboard. A key that types only a mark shows it on a dotted circle.
 - New in craft-keymap: `KeyTable`, `KeyTable::from_egui`, `Layout::set_table`, `Layout::with_table`,
   `Layout::labels_like`, `Chord::spoken_for` and `Chord::display_with_return_for`. `Layout::char_at` gives the
   reported character when there is a table.

@@ -45,7 +45,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 node.full_key(access::part_key(row, toggle.automation_part.unwrap_or(&part)));
             }
             if let Some(chord) = toggle.key {
-                node.shortcut(chord.display(crate::runtime::windows::os_of(ctx)));
+                node.shortcut(chord.display_for(crate::runtime::windows::os_of(ctx), env.keyboard_layout()));
             }
             let decl = access::SubDecl {
                 owner: id,
