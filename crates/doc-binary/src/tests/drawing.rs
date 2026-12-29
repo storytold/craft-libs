@@ -131,10 +131,14 @@ fn inline_officeart_picture_with_crop_and_alt_text() {
 /// The shape Word itself saves for a horizontal line: a gray rectangle, whose properties in the
 /// third table make it a centred rule of Word's standard look.
 fn word_rule(more: &[(u16, u32)]) -> Vec<u8> {
+    picf_shape(&word_rule_shape(more))
+}
+
+fn word_rule_shape(more: &[(u16, u32)]) -> Vec<u8> {
     let look = fopt(&[(0x0181, 0x0099_A8AC), (0x01BF, 0x0010_0010), (0x01FF, 0x0008_0000)], &[]);
     let mut rule = fopt(&[&[(0x0394, 1), (0x0395, 30), (0x03BF, 0x2800_2800)], more].concat(), &[]);
     rule[2..4].copy_from_slice(&0xF122u16.to_le_bytes());
-    picf_shape(&sp(&[fsp(1, 1025, 0xA00), look, rule]))
+    sp(&[fsp(1, 1025, 0xA00), look, rule])
 }
 
 /// The first object of the first paragraph of a file with `data` as its one inline picture.
@@ -160,6 +164,14 @@ fn a_horizontal_line_is_a_rule_across_its_line() {
     assert_eq!(rule(&[(0x0393, 0)]).pct, 0.0, "as wide as the shape");
     // The same rectangle without the flag is not a rule, and shows nothing, as before.
     assert!(inline_object(word_rule(&[(0x03BF, 0x0800_0000)])).is_none());
+}
+
+#[test]
+fn a_horizontal_line_drawn_with_a_picture_is_a_picture() {
+    // No `pib` names the picture.
+    let data = picf_shape(&[word_rule_shape(&[]), fbse_png(&tiny_png())].concat());
+    let object = inline_object(data);
+    assert!(matches!(object, Some(InlineObject::Image { .. })), "{object:?}");
 }
 
 #[test]

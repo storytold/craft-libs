@@ -325,6 +325,8 @@ pub(crate) struct Props {
     /// Crop fractions (left, top, right, bottom).
     pub(crate) crop: [f32; 4],
     pub(crate) fill_color: Option<Rgb>,
+    /// `fillOpacity`: 1 is opaque.
+    pub(crate) fill_opacity: Option<f32>,
     pub(crate) filled: Option<bool>,
     pub(crate) line_color: Option<Rgb>,
     /// Line width in EMUs.
@@ -386,6 +388,7 @@ impl Props {
                 }
                 0x0104 => self.pib = Some(op),
                 0x0181 => self.fill_color = color(op),
+                0x0182 => self.fill_opacity = Some(fixed(op)),
                 // fFilled (bit 4) is valid when fUsefFilled (bit 20) is set.
                 0x01BF if op & (1 << 20) != 0 => self.filled = Some(op & (1 << 4) != 0),
                 0x01BF => {}

@@ -351,6 +351,50 @@ fn horizontal_rules_round_trip() {
 }
 
 #[test]
+fn a_horizontal_rule_keeps_its_transparency_and_outline() {
+    use craft_wordmodel::connector::{HorizontalRule, ShapeExtra};
+    use craft_wordmodel::fill::Fill;
+    use craft_wordmodel::para::ShapeKind;
+    use craft_wordmodel::props::{Align, Rgb};
+    let looks = [
+        (Some(Fill::Solid { color: Rgb(0xFF, 0, 0), transparency: 75.0 }), None),
+        (None, Some(Rgb(0, 0x80, 0xFF))),
+        (Some(Fill::solid(Rgb(0xFF, 0, 0))), Some(Rgb(0, 0x80, 0xFF))),
+    ];
+    let mut d = Document::new();
+    d.body = looks
+        .iter()
+        .map(|(fill, stroke)| {
+            let mut p = para("");
+            let rule = InlineObject::Shape {
+                kind: ShapeKind::Rectangle,
+                w: 200.0,
+                h: 3.0,
+                fill: fill.clone(),
+                stroke: *stroke,
+                stroke_width: 2.0,
+                float: Default::default(),
+                story: None,
+                freeform: None,
+                effects: Default::default(),
+                extra: ShapeExtra { hr: Some(HorizontalRule { pct: 0.0, align: Align::Left, standard: false }), ..Default::default() },
+            };
+            p.insert_object(0, rule, &CharProps::default()).unwrap();
+            para_block(p)
+        })
+        .collect();
+    let r = round(&d);
+    for (i, (fill, stroke)) in looks.iter().enumerate() {
+        let Some(InlineObject::Shape { fill: got_fill, stroke: got_stroke, stroke_width, .. }) = r.body[i].as_para().and_then(|p| p.objects.first())
+        else {
+            panic!("rule {i} is lost: {:?}", r.body[i])
+        };
+        assert_eq!((got_fill, got_stroke), (fill, stroke), "rule {i}");
+        assert!(stroke.is_none() || *stroke_width == 2.0, "rule {i}: {stroke_width}");
+    }
+}
+
+#[test]
 fn inline_pictures_round_trip() {
     let mut d = Document::new();
     let bytes = png();

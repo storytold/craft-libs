@@ -4,6 +4,7 @@
 //! embedded in it. The character 0x01 in the text points here through `sprmCPicLocation`.
 
 use craft_wordmodel::connector::HorizontalRule;
+use craft_wordmodel::fill::Fill;
 use craft_wordmodel::props::{Align, Rgb};
 use md4::Digest;
 
@@ -199,18 +200,30 @@ impl Pictures {
     }
 
     /// Add a horizontal rule `w` × `h` points, as Word stores its own: an inline rectangle whose
-    /// Group Shape properties make it a rule. The offset of its `PICF`, as [`Self::add`] gives.
-    pub(crate) fn add_rule(&mut self, w: f32, h: f32, color: Option<Rgb>, hr: &HorizontalRule) -> Option<u32> {
+    /// Group Shape properties make it a rule. `stroke` is its outline's colour and width in points.
+    /// The offset of its `PICF`, as [`Self::add`] gives.
+    pub(crate) fn add_rule(&mut self, w: f32, h: f32, fill: Option<&Fill>, stroke: Option<(Rgb, f32)>, hr: &HorizontalRule) -> Option<u32> {
         let (w, h) = (w.clamp(0.0, 1584.0), h.clamp(0.0, 1584.0));
         let mut fsp = 1025u32.to_le_bytes().to_vec();
         fsp.extend_from_slice(&0x0A00u32.to_le_bytes());
         let mut look: Vec<(u16, u32)> = Vec::new();
-        if let Some(Rgb(r, g, b)) = color {
-            look.push((0x0181, u32::from_le_bytes([r, g, b, 0])));
+        let colorref = |Rgb(r, g, b)| u32::from_le_bytes([r, g, b, 0]);
+        if let Some(fill) = fill {
+            look.push((0x0181, colorref(fill.main_color())));
+            if let Fill::Solid { transparency, .. } = fill
+                && *transparency > 0.0
+            {
+                // fillOpacity, in 65536ths.
+                look.push((0x0182, ((1.0 - transparency.min(100.0) / 100.0) * 65_536.0).round() as u32));
+            }
         }
         // fFilled and fLine, each with its use bit.
-        look.push((0x01BF, 0x0010_0000 | if color.is_some() { 0x10 } else { 0 }));
-        look.push((0x01FF, 0x0008_0000));
+        look.push((0x01BF, 0x0010_0000 | if fill.is_some() { 0x10 } else { 0 }));
+        if let Some((color, width)) = stroke {
+            look.push((0x01C0, colorref(color)));
+            look.push((0x01CB, (width.clamp(0.0, 100.0) * 12_700.0).round() as u32));
+        }
+        look.push((0x01FF, 0x0008_0000 | if stroke.is_some() { 0x08 } else { 0 }));
         let mut rule: Vec<(u16, u32)> = Vec::new();
         let pct = if hr.pct.is_finite() { hr.pct.clamp(0.0, 100.0) } else { 0.0 };
         if pct < 100.0 {

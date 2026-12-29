@@ -941,7 +941,7 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
                 let fc = ctx.pieces.fc_of_cp(cp).unwrap_or(0);
                 let chpx = ctx.chpx_bins.chpx(ctx.word, fc);
                 let fc_pic = pic_location(chpx);
-                let rule = fc_pic.and_then(|at| media::rule(ctx.data, at));
+                let rule = fc_pic.and_then(|at| pics.rule(ctx.data, at));
                 match fc_pic.and_then(|at| pics.get(ctx.data, at)) {
                     _ if rule.is_some() => {
                         pb.push('\u{FFFC}', anchor_props(ctx, cp));

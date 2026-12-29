@@ -49,6 +49,8 @@ pub(crate) struct Pictures {
     /// fc_pic → the inline picture already materialised (`None`: unreadable or over the cap,
     /// not retried).
     by_fc: HashMap<u32, Option<Inline>>,
+    /// fc_pic → the horizontal rule there (`None`: something else).
+    rules: HashMap<u32, Option<Box<InlineObject>>>,
     /// BLIP store index → media key (`None`: unreadable, not retried).
     by_bse: HashMap<u32, Option<String>>,
     /// (stream, foDelay, record length) of a BLIP record outside the store → media key: store
@@ -72,6 +74,7 @@ impl Default for Pictures {
     fn default() -> Self {
         Pictures {
             by_fc: HashMap::new(),
+            rules: HashMap::new(),
             by_bse: HashMap::new(),
             by_delay: HashMap::new(),
             media: BTreeMap::new(),
@@ -113,6 +116,18 @@ impl Pictures {
             self.by_fc.insert(fc_pic, pic);
         }
         self.by_fc.get(&fc_pic)?.as_ref()
+    }
+
+    /// The horizontal rule at `fc_pic` in the Data stream, if that is one. It is looked for once,
+    /// however many anchors name it, and at no more places than there may be pictures.
+    pub(crate) fn rule(&mut self, data: &[u8], fc_pic: u32) -> Option<InlineObject> {
+        if !self.rules.contains_key(&fc_pic) {
+            if self.rules.len() >= MAX_PICTURES {
+                return None;
+            }
+            self.rules.insert(fc_pic, rule(data, fc_pic).map(Box::new));
+        }
+        self.rules.get(&fc_pic)?.as_deref().cloned()
     }
 
     /// Read the inline picture at `fc_pic`: nothing is decoded or copied beyond what is left of
@@ -207,18 +222,19 @@ const MM_SHAPE: u16 = 0x0064;
 const MM_SHAPEFILE: u16 = 0x0066;
 
 /// The most bytes a horizontal rule's shape takes: it is a rectangle with a few properties. A
-/// larger one is not looked at, as any number of anchors may name it.
+/// larger one is not looked at.
 const MAX_RULE: usize = 4096;
 
 /// The horizontal rule at `fc_pic` in the Data stream, `None` for anything else there. Word keeps
 /// one (Insert, Horizontal Line, or a pasted web page's `<hr>`) as an inline rectangle whose
 /// Group Shape properties say so. A rule drawn with a picture is a picture here.
-pub(crate) fn rule(data: &[u8], fc_pic: u32) -> Option<InlineObject> {
+fn rule(data: &[u8], fc_pic: u32) -> Option<InlineObject> {
     let p = picf(data, fc_pic).filter(|p| p.shape && p.body.len() <= MAX_RULE)?;
     let recs = officeart::children(p.body, &mut 100);
     let sp = recs.iter().find(|r| r.typ == officeart::rt::SP_CONTAINER).map(|r| officeart::shape(r.body, &mut 100))?;
     let props = sp.props;
-    if !props.hr || props.pib.is_some() {
+    // A picture may be there without a `pib` that names it, as [`inline_shape`] allows.
+    if !props.hr || props.pib.is_some() || recs.iter().any(|r| r.typ == officeart::rt::FBSE) {
         return None;
     }
     let align = match props.hr_align {
@@ -233,7 +249,10 @@ pub(crate) fn rule(data: &[u8], fc_pic: u32) -> Option<InlineObject> {
         kind: ShapeKind::Rectangle,
         w: p.w.clamp(0.0, 1584.0),
         h: p.h.clamp(0.25, 1584.0),
-        fill: (props.filled != Some(false)).then(|| Fill::solid(props.fill_color.unwrap_or(RULE_COLOR))),
+        fill: (props.filled != Some(false)).then(|| Fill::Solid {
+            color: props.fill_color.unwrap_or(RULE_COLOR),
+            transparency: props.fill_opacity.map_or(0.0, |o| ((1.0 - o) * 100.0).clamp(0.0, 100.0)),
+        }),
         stroke: (props.line != Some(false)).then(|| props.line_color.unwrap_or(Rgb::BLACK)),
         stroke_width: props.line_width.map_or(0.75, |e| (e as f32 / 12_700.0).clamp(0.0, 100.0)),
         float: Default::default(),

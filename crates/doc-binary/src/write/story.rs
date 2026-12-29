@@ -476,11 +476,10 @@ impl<'d> Text<'d> {
                     None => self.dropped.pictures += 1,
                 }
             }
-            InlineObject::Shape { w, h, fill, extra: ShapeExtra { hr: Some(hr), .. }, .. } => {
+            InlineObject::Shape { w, h, fill, stroke, stroke_width, extra: ShapeExtra { hr: Some(hr), .. }, .. } => {
                 // A rule as wide as its line may have no width of its own.
                 let w = if *w > 0.0 { *w } else { self.look.doc.last_section.text_width() };
-                let color = fill.as_ref().map(|f| f.main_color());
-                match self.pictures.add_rule(w, *h, color, hr) {
+                match self.pictures.add_rule(w, *h, fill.as_ref(), stroke.map(|c| (c, *stroke_width)), hr) {
                     Some(fc) => self.picture(fc, props),
                     None => self.dropped.shapes += 1,
                 }
