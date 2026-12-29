@@ -935,7 +935,7 @@ impl Component for SliderField<'_> {
         let Some(policy) = self.key_policy.filter(|policy| policy.is_valid()) else { return };
         let helper = self.look().slider(&cx.label(), shown_of(cx.value()), None, None);
         while let Some((movement, modifiers)) = cx.intents().take_scalar_move() {
-            if !cx.resolved.enabled || cx.resolved.read_only || (cx.gesture().is_some() && !cx.in_wheel_run()) {
+            if !cx.resolved.enabled || cx.resolved.read_only || cx.in_press_gesture() {
                 continue;
             }
             if let Some(next) = helper.scalar_nudged(policy, cx.value().copied(), movement, modifiers) {

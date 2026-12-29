@@ -6,7 +6,7 @@ use crate::contract::{
     BandFill, BodyCx, Common, Component, Container, ContainerProps, Cx, EndRegion, FooterRegion, Gap, HeaderRegion, HeaderRoom, LeastWidth, Pad,
     Props as _, Role, Scroll, Show as _, ShowContainer as _, WordSetCx as _, WrapWidth,
 };
-use crate::contract::{NoValue, Outcome};
+use crate::contract::{NoValue, Outcome, OutlineLevel};
 use crate::primitives::IconSpec;
 use crate::runtime::env::Label;
 use crate::runtime::overlay::CloseReason;
@@ -52,8 +52,8 @@ impl DialogOutput {
     }
 }
 
-/// The heading level AccessKit reports for a dialog's title.
-const TITLE_LEVEL: usize = 1;
+/// The heading level a screen reader says for a dialog's title.
+const TITLE_LEVEL: OutlineLevel = OutlineLevel::from_one(1);
 
 /// What a footer closure reaches: the footer bar's body context, the dialog's, and a request to close the dialog.
 pub struct FooterCx<'a, 'b, 'c> {
