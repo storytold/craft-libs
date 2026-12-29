@@ -926,11 +926,19 @@ fn with_kept_files(
         super::kept::hrefs(d, &mut wanted);
     }
     // A file linked, or one in a folder linked (an object's).
+    let dir_prefixes: std::collections::HashSet<&str> = wanted.iter().chain(&styles_wanted).map(|w| w.trim_end_matches('/')).collect();
     let linked = |p: &str| {
-        wanted.contains(p)
-            || styles_wanted.contains(p)
-            || wanted.iter().any(|w| p.strip_prefix(w.trim_end_matches('/')).is_some_and(|r| r.starts_with('/')))
-            || styles_wanted.iter().any(|w| p.strip_prefix(w.trim_end_matches('/')).is_some_and(|r| r.starts_with('/')))
+        if wanted.contains(p) || styles_wanted.contains(p) {
+            return true;
+        }
+        let mut cur = p;
+        while let Some((dir, _)) = cur.rsplit_once('/') {
+            if dir_prefixes.contains(dir) {
+                return true;
+            }
+            cur = dir;
+        }
+        false
     };
     let entry = |manifest: &mut String, path: &str, mime: &str| {
         let e = format!("manifest:full-path=\"{}\"", x(path));
@@ -1325,13 +1333,11 @@ fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
     let (content, styles) = (with_font_faces(&content), with_font_faces(&styles));
     let styles = styles_as_read(doc, kept, styles, &mut w.kept_used);
     let styles = match kept.filter(|k| k.pages_as_read(doc)) {
-        Some(k) => {
-            let styles = super::kept::with_pages_as_read(&styles, &k.defs, &k.order);
-            if k.fills_as_read(doc) { styles } else { page_fill_styles(doc, &mut w, styles) }
-        }
+        Some(k) => super::kept::with_pages_as_read(&styles, &k.defs, &k.order),
         None => styles,
     };
     let (content, styles) = with_kept_defs(content, styles, &w.kept_used, &w.kept_defs);
+    let styles = if kept.is_some_and(|k| k.pages_as_read(doc) && !k.fills_as_read(doc)) { page_fill_styles(doc, &mut w, styles) } else { styles };
     let mut manifest = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\" manifest:version=\"1.3\">\n<manifest:file-entry manifest:full-path=\"/\" manifest:version=\"1.3\" manifest:media-type=\"{mime}\"/>\n<manifest:file-entry manifest:full-path=\"content.xml\" manifest:media-type=\"text/xml\"/>\n<manifest:file-entry manifest:full-path=\"styles.xml\" manifest:media-type=\"text/xml\"/>\n<manifest:file-entry manifest:full-path=\"meta.xml\" manifest:media-type=\"text/xml\"/>\n<manifest:file-entry manifest:full-path=\"settings.xml\" manifest:media-type=\"text/xml\"/>\n",
     );
@@ -1575,43 +1581,6 @@ fn set_tag_attributes(open: &str, updates: &[(&str, Option<&str>)], scope: &NsMa
     out
 }
 
-/// The prefixes (including the default `""`) bound to the ODF `style` namespace in `styles`.
-fn style_prefixes(styles: &str) -> Vec<String> {
-    const STYLE_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:style:1.0";
-    let mut out = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    super::xml::events_at(styles.as_bytes(), |ev, _| {
-        if let super::xml::Ev::Start(_, attrs) = ev {
-            for (name, value) in attrs {
-                if value != STYLE_NS {
-                    continue;
-                }
-                let prefix = if let Some(prefix) = name.strip_prefix("xmlns:") {
-                    prefix.to_string()
-                } else if name == "xmlns" {
-                    String::new()
-                } else {
-                    continue;
-                };
-                if seen.insert(prefix.clone()) {
-                    out.push(prefix);
-                }
-            }
-        }
-    });
-    if out.is_empty() {
-        out.push("style".to_string());
-    }
-    out
-}
-
-fn is_style_name(name: &str, local: &str, prefixes: &[String]) -> bool {
-    match name.rsplit_once(':') {
-        Some((prefix, l)) => l == local && prefixes.iter().any(|p| p == prefix),
-        None => local == name && prefixes.iter().any(String::is_empty),
-    }
-}
-
 /// The `>` ending the tag that starts at `from`, ignoring `>` inside quoted values.
 fn tag_end(s: &str, from: usize) -> Option<usize> {
     let bytes = s.as_bytes();
@@ -1749,25 +1718,48 @@ fn update_open_tag(raw: &str, updates: &[(&str, Option<&str>)], scope: &NsMap) -
 }
 
 /// Remove any ODF `style:background-image` children from a page layout properties body.
-fn strip_background_images(body: &str, prefixes: &[String]) -> String {
+fn strip_background_images(body: &str, initial: &NsMap) -> String {
     let mut spans: Vec<(usize, usize)> = Vec::new();
+    let mut scope = initial.clone();
+    let mut frames: Vec<Vec<(String, Option<std::sync::Arc<str>>)>> = Vec::new();
     let mut depth = 0usize;
     let mut removing: Option<(usize, usize)> = None;
     super::xml::events_at(body.as_bytes(), |ev, (start, end)| match ev {
-        super::xml::Ev::Start(name, _) => {
-            if removing.is_none() && is_style_name(&name, "background-image", prefixes) {
+        super::xml::Ev::Start(name, attrs) => {
+            let old = apply_decls(&mut scope, &attrs);
+            let is_bg = removing.is_none() && style_name(&name, "background-image", &scope);
+            let self_closing = body.get(start..end).is_some_and(|raw| raw.trim_end().ends_with("/>"));
+            if is_bg && self_closing {
+                spans.push((start, end));
+                restore_decls(&mut scope, old);
+                return;
+            }
+            if is_bg {
                 removing = Some((start, depth));
             }
             depth = depth.saturating_add(1);
+            if self_closing {
+                depth = depth.saturating_sub(1);
+                restore_decls(&mut scope, old);
+            } else {
+                frames.push(old);
+            }
         }
         super::xml::Ev::End(name) => {
+            let self_closing = body.get(start..end).is_some_and(|raw| raw.trim_end().ends_with("/>"));
+            if self_closing {
+                return;
+            }
             depth = depth.saturating_sub(1);
             if let Some((from, at_depth)) = removing
                 && depth == at_depth
-                && is_style_name(&name, "background-image", prefixes)
+                && style_name(&name, "background-image", &scope)
             {
                 spans.push((from, end));
                 removing = None;
+            }
+            if let Some(old) = frames.pop() {
+                restore_decls(&mut scope, old);
             }
         }
         super::xml::Ev::Text(_) => {}
@@ -1787,7 +1779,6 @@ fn strip_background_images(body: &str, prefixes: &[String]) -> String {
 /// Remove bitmap fill attributes and `style:background-image` children from every kept page
 /// layout, for a non-bitmap fill that takes precedence over an imported bitmap.
 fn clear_page_bitmap_markup(styles: String) -> String {
-    let prefixes = style_prefixes(&styles);
     let layouts = layout_spans(&styles);
     let attrs = [("draw:fill", None), ("draw:fill-image-name", None), ("style:repeat", None), ("draw:opacity", None)];
     let mut out = String::with_capacity(styles.len());
@@ -1796,7 +1787,7 @@ fn clear_page_bitmap_markup(styles: String) -> String {
         out.push_str(&styles[last..open.0]);
         out.push_str(&update_open_tag(&styles[open.0..open.1], &attrs, &scope));
         if let Some(close) = close {
-            out.push_str(&strip_background_images(&styles[open.1..close.0], &prefixes));
+            out.push_str(&strip_background_images(&styles[open.1..close.0], &scope));
             out.push_str(&styles[close.0..close.1]);
             last = close.1;
         } else {
@@ -2153,7 +2144,6 @@ fn page_background(doc: &Document, w: &mut Writer, mut styles: String) -> String
     );
     // Replace or add the bitmap attributes and background child on every layout, preserving
     // unrelated properties and keeping only one background declaration.
-    let prefixes = style_prefixes(&styles);
     let layouts = layout_spans(&styles);
     let mut out = String::with_capacity(styles.len() + bg_el.len() * 4);
     let mut last = 0usize;
@@ -2178,7 +2168,7 @@ fn page_background(doc: &Document, w: &mut Writer, mut styles: String) -> String
             out.push_str(&updated);
             out.push_str(&bg_el);
             if let Some(close) = close {
-                out.push_str(&strip_background_images(&styles[open.1..close.0], &prefixes));
+                out.push_str(&strip_background_images(&styles[open.1..close.0], &scope));
                 out.push_str(&styles[close.0..close.1]);
                 last = close.1;
             } else {
