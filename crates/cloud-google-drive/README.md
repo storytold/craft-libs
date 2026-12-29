@@ -37,8 +37,11 @@ a person's own Google Drive directly, with no service in between and no OAuth cl
   transfer.
 - **Limits.** 256 MB per document; a folder lists its first 5,000 entries.
 - **Logging.** `ureq_proto` dumps the wire at `TRACE` level without redacting it, tokens
-  included. While a host's logger has that on, the backend sends nothing and says why, so a
-  token never reaches a log.
+  included, and `ureq` logs full URLs and `Location` headers there (a resumable upload's
+  session address). When a call starts and the host's logger has either on at `TRACE`, the
+  backend sends nothing and says why. That check can't see a level raised during a call, or a
+  logger that writes records it reported as disabled, so the host's logger must also drop the
+  records of `ureq` and `ureq_proto` below `DEBUG`; then no token reaches a log.
 - **Desktop only.** On the web the crate compiles to nothing: a browser can't receive Google's
   loopback redirect.
 

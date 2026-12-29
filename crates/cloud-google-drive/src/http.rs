@@ -140,8 +140,13 @@ pub trait Transport: Send + Sync {
 /// as responses so [`Response::api_error`] can read Google's message.
 ///
 /// `ureq_proto` dumps every byte on the wire at `TRACE` level, unredacted: bearer tokens, the
-/// token endpoint's form bodies and its answers. While a host's logger has that enabled,
-/// [`Ureq`] sends nothing and says why, so no credential reaches a log.
+/// token endpoint's form bodies and its answers; `ureq` itself logs full URLs and `Location`
+/// headers there, which include a resumable upload's session address. While a host's logger has
+/// either enabled at `TRACE`, [`Ureq`] sends nothing and says why.
+///
+/// That check is made when a call starts, and asks the logger only what it says it would record.
+/// A host that can raise its level while a call runs, or whose logger writes records it
+/// reported as disabled, must itself drop the records of `ureq` and `ureq_proto` below `DEBUG`.
 pub struct Ureq {
     agent: ureq::Agent,
 }
@@ -165,21 +170,21 @@ impl Ureq {
     }
 }
 
-/// Whether the host's logger would record `ureq_proto`'s wire dump.
+/// Whether the host's logger would record `ureq`'s or `ureq_proto`'s `TRACE` output.
 pub fn wire_traced() -> bool {
     WIRE_TARGETS.iter().any(|t| log::log_enabled!(target: t, log::Level::Trace))
 }
 
-/// Where `ureq_proto` logs the bytes it sends and receives (its `util` module), and the crate as
-/// a whole, which a filter can name instead.
-const WIRE_TARGETS: [&str; 2] = ["ureq_proto::util", "ureq_proto"];
+/// Where `ureq_proto` logs the bytes it sends and receives (its `util` module), the crate as a
+/// whole, which a filter can name instead, and `ureq`, which logs full URLs and redirects.
+const WIRE_TARGETS: [&str; 3] = ["ureq_proto::util", "ureq_proto", "ureq"];
 
 impl Transport for Ureq {
     fn send(&self, req: Request) -> Result<Response> {
         // Checked on every call: a host can change its log level while running.
         if wire_traced() {
             return Err(Error::Invalid(
-                "Google Drive is off while TRACE logging is on for ureq_proto: it would record sign-in tokens. Lower that log level to use Google Drive"
+                "Google Drive is off while TRACE logging is on for ureq or ureq_proto: it would record sign-in tokens. Lower that log level to use Google Drive"
                     .into(),
             ));
         }
