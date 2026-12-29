@@ -34,4 +34,4 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 
 [dev-dependencies]
 # Exact integers, to check the side of a clip edge against.
-num-bigint = "0.4.8"
+num-bigint = "0.5.1"
