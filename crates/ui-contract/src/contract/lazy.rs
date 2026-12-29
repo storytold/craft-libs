@@ -476,7 +476,7 @@ fn place_skipped(ui: &mut Ui, env: &Env, (id, memo): (egui::Id, bool), rect: Rec
     // The remembered minimum stands for the requested width, and for the content of a view that fills its column.
     content_facts.asked_width = lazy::AskedWidth::default();
     content_facts.fills_cell = content_facts.fills_cell.map(|_| rect.width());
-    let took = place_view(ui, env, rect, (own, content_facts));
+    let took = place_view(ui, env, id, rect, (own, content_facts));
     if let Some(Shrink::Count(row)) = env.shrink {
         let width = rect.width();
         crate::layout::report_shrink(ui.ctx(), row, id, width, width, Some((width, width)), (GivesWay::Last, None));
@@ -491,7 +491,7 @@ fn place_audit_run<R>(ui: &mut Ui, env: &Env, audited: Audited<'_>, out: R, run:
     let Audited { name, id, view, rect, flow_rect, line_extent, content_facts, scroll, record, shift } = audited;
     let ctx = ui.ctx().clone();
     layout_memory::backstop(&ctx, id, line_extent);
-    place_view(ui, env, flow_rect, (line_extent.y, content_facts));
+    place_view(ui, env, id, flow_rect, (line_extent.y, content_facts));
     if let Some(view) = view {
         lazy::place(&ctx, &view, id, scroll, lazy::Took::Ran);
     }
@@ -710,8 +710,7 @@ fn at_most(region: Rect, rtl: bool, width: f32) -> Rect {
 ///
 /// Any other view reports its extent to the shrinking row around it: what it takes, in the row's counting sweep, and
 /// its least, in the sweep that asks the row's body units for theirs. Like a body unit, it narrows from what it takes
-/// in no room down to what it takes with every leaf at its least. A view of one line also reports that line to the
-/// unwrapped row around it (`layout::report_view_line`).
+/// in no room down to what it takes with every leaf at its least.
 fn place_unit(
     ui: &mut Ui,
     env: &Env,
@@ -722,11 +721,7 @@ fn place_unit(
 ) -> Rect {
     let ctx = ui.ctx().clone();
     let Some((axis, weight)) = fills.filter(|(axis, _)| env.shares() == Some(*axis)) else {
-        let took = place_view(ui, env, rect, content);
-        // Children that take their slots on the row's line reported it themselves.
-        if content.1.centered.is_some() && !children_on_line(&ctx, env, id, ui.is_sizing_pass()) {
-            crate::layout::report_view_line(&ctx, env, rect.height());
-        }
+        let took = place_view(ui, env, id, rect, content);
         match shrink {
             Some(Shrink::Count(row)) => crate::layout::report_shrink(&ctx, row, id, rect.width(), rect.width(), None, (GivesWay::Last, None)),
             Some(Shrink::Least(row)) => crate::layout::report_least(&ctx, row, id, rect.width()),
@@ -737,7 +732,7 @@ fn place_unit(
     if !ran && crate::layout::counting_fills(&ctx, env, axis) && !env.least {
         crate::layout::count_fill_view(&ctx, env, weight);
     }
-    let took = place_view(ui, env, rect, content);
+    let took = place_view(ui, env, id, rect, content);
     if let (Axis::X, Some(Shrink::Count(row))) = (axis, shrink) {
         crate::layout::report_shrink_floor(&ctx, row, id, rect.width(), rect.width(), None);
     }
@@ -750,8 +745,13 @@ fn place_unit(
 /// counts on its line (`layout::take_view_in_flow`), where a memoized view whose content holds it counts it `own` tall.
 /// Once placed, it forwards the width its direct children asked for to the body or the view that holds it. A view whose
 /// direct children all fill a content column fills its cell, as such a child shown there directly does: in a real run what
-/// its content needs past the settled column runs past the cell and does not widen the column.
-fn place_view(ui: &mut Ui, env: &Env, rect: Rect, (own, content): (f32, lazy::ContentFacts)) -> Rect {
+/// its content needs past the settled column runs past the cell and does not widen the column. In an unwrapped `Row` a
+/// view as tall as its one-line children counts on the row's line (`layout::report_view_line`), unless its children took
+/// their slots there and counted themselves (`children_on_line`).
+fn place_view(ui: &mut Ui, env: &Env, id: egui::Id, rect: Rect, (own, content): (f32, lazy::ContentFacts)) -> Rect {
+    if let Some(centered) = content.centered.filter(|_| !children_on_line(ui.ctx(), env, id, ui.is_sizing_pass())) {
+        crate::layout::report_view_line(ui.ctx(), env, rect.height(), centered.height);
+    }
     let mut cell = rect.size();
     if let Some(width) = content.fills_cell {
         crate::layout::fills_next_cell(ui.ctx(), env, width);

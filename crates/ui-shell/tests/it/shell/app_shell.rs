@@ -1450,7 +1450,7 @@ fn named_buttons<const N: usize>(names: &mut [&'static str; N], ui: &mut Ui) {
 }
 
 /// A status bar whose trailing group is a row for each memoized view of buttons stands that group on the line of the bar's
-/// members, in the middle of the slot, which is higher than the buttons: clear of the rule along the slot's top edge.
+/// members, in the middle of the bar, which is higher than the buttons.
 #[trial]
 fn memoized_buttons_that_end_a_status_bar_stand_on_the_members_line() {
     let mut fixture = Fixture::new(|ui| {
