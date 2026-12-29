@@ -563,6 +563,111 @@ fn hold_bindings_clash_only_with_holds() {
     ));
 }
 
+/// A default hold on a chord the user cannot assign (`Hold F1`, `Hold Cmd+Space`) stays through an edit of its command
+/// and the reload of that edit, and can be given back after it was removed.
+#[test]
+fn a_default_hold_on_any_chord_survives_an_edit_and_a_reload() {
+    use craft_keymap::AssignError;
+    let keymap = || {
+        let catalog = vec![app("view.peek", &["Hold F1", "Hold Cmd+Space"]), app("edit.a", &[])];
+        let mut km = Keymap::new(catalog, scopes(), Platform::Windows);
+        km.set_holds(true);
+        km
+    };
+    let (peek, f1) = (cmd("view.peek"), b("Hold F1"));
+    let mut km = keymap();
+    km.assign(&peek, b("K"), Policy::Steal).expect("assign");
+    let reloaded = keymap().with_overrides(km.overrides().clone());
+    assert_eq!(reloaded.bindings(&peek), [f1.clone(), b("Hold Cmd+Space"), b("K")]);
+    assert_eq!(reloaded.hold_of(&chord("F1"), &Active::NONE), Some(peek.clone()));
+    assert!(reloaded.problems().is_empty(), "{:?}", reloaded.problems());
+
+    // Cmd and Ctrl are one modifier on Windows, so either spelling is the default.
+    let mut o = Overrides::new();
+    o.insert("view.peek", vec!["Hold Ctrl+Space".into()]);
+    let respelled = keymap().with_overrides(o);
+    assert_eq!(respelled.hold_of(&chord("Cmd+Space"), &Active::NONE), Some(peek.clone()));
+    assert_eq!(respelled.bindings(&peek).len(), 1, "the stored entry is read, not the defaults");
+
+    assert!(km.remove(&peek, &f1));
+    assert_eq!(km.hold_of(&chord("F1"), &Active::NONE), None);
+    km.assign(&peek, f1.clone(), Policy::Steal).expect("the command's own default can be given back");
+    assert_eq!(km.hold_of(&chord("F1"), &Active::NONE), Some(peek));
+    assert_eq!(km.assign(&cmd("edit.a"), f1.clone(), Policy::Keep), Err(AssignError::NotHoldable(f1.trigger)), "no default of this command");
+}
+
+/// A default hold on a chord outside the hold rules can be restored and reloaded only in the default's scope,
+/// even when that scope differs from the command's home scope.
+#[test]
+fn a_default_hold_stays_in_its_scope() {
+    use craft_keymap::AssignError;
+    let keymap = || {
+        let catalog = vec![in_scope("timeline.peek", "Timeline", &["Hold F1"]), in_scope("timeline.preview", "Timeline", &["Composition: Hold F1"])];
+        let mut km = Keymap::new(catalog, scopes(), Platform::Mac);
+        km.set_holds(true);
+        km
+    };
+    let peek = cmd("timeline.peek");
+    let elsewhere = Binding::in_scope(b("Hold F1").trigger, scope("Composition"));
+    let mut km = keymap();
+    assert_eq!(km.assign(&peek, elsewhere.clone(), Policy::Keep), Err(AssignError::NotHoldable(elsewhere.trigger)));
+    let missing = Binding::in_scope(elsewhere.trigger, scope("Missing"));
+    assert_eq!(km.assign(&peek, missing, Policy::Keep), Err(AssignError::UnknownScope(scope("Missing"))));
+
+    let preview = cmd("timeline.preview");
+    assert!(km.remove(&preview, &elsewhere));
+    assert!(km.bindings(&preview).is_empty());
+    km.assign(&preview, elsewhere.clone(), Policy::Keep).expect("restore the scoped default");
+    assert_eq!(km.bindings(&preview), std::slice::from_ref(&elsewhere));
+    km.assign(&preview, b("K"), Policy::Keep).expect("assign an extra binding");
+    let reloaded = keymap().with_overrides(km.overrides().clone());
+    assert!(reloaded.bindings(&preview).contains(&elsewhere));
+    assert!(reloaded.bindings(&preview).contains(&b("K")));
+
+    let mut o = Overrides::new();
+    o.insert("timeline.peek", vec!["Composition: Hold F1".into(), "Missing: Hold F1".into(), "Hold F1".into(), "K".into()]);
+    let km = keymap().with_overrides(o);
+    assert_eq!(km.bindings(&peek), [b("Hold F1"), b("K")]);
+    let expected = [
+        Problem::NotHoldable { key: "timeline.peek".into(), text: "Composition: Hold F1".into() },
+        Problem::UnknownScope { key: "timeline.peek".into(), text: "Missing: Hold F1".into() },
+    ];
+    assert_eq!(km.problems(), expected);
+}
+
+/// A default press does not make its chord holdable. An invalid hold is refused on assignment and stays in the
+/// overrides as a reported problem without binding.
+#[test]
+fn a_stored_hold_that_cannot_be_held_is_reported() {
+    use craft_keymap::AssignError;
+    let mut o = Overrides::new();
+    o.insert("edit.a", vec!["Hold F1".into(), "Hold H".into()]);
+    let mut km = Keymap::new(vec![app("edit.a", &["F1"])], scopes(), Platform::Mac).with_overrides(o);
+    km.set_holds(true);
+    assert_eq!(km.bindings(&cmd("edit.a")), [b("Hold H")]);
+    assert_eq!(km.problems(), [Problem::NotHoldable { key: "edit.a".into(), text: "Hold F1".into() }]);
+    let hold = b("Hold F1");
+    assert_eq!(km.assign(&cmd("edit.a"), hold.clone(), Policy::Keep), Err(AssignError::NotHoldable(hold.trigger)));
+    km.assign(&cmd("edit.a"), b("K"), Policy::Steal).expect("assign");
+    assert!(km.overrides().get("edit.a").is_some_and(|texts| texts.contains(&"Hold F1".to_string())), "the text stays");
+}
+
+#[test]
+fn a_reserved_chord_takes_precedence_over_a_default_hold() {
+    use craft_keymap::AssignError;
+    let mut km = Keymap::new(vec![app("view.peek", &["Hold F1"])], scopes(), Platform::Mac).with_reserved(vec![chord("F1")]);
+    km.set_holds(true);
+    let peek = cmd("view.peek");
+    let hold = b("Hold F1");
+    assert!(km.bindings(&peek).is_empty());
+    assert_eq!(km.assign(&peek, hold.clone(), Policy::Keep), Err(AssignError::Reserved(hold.trigger)));
+
+    let mut o = Overrides::new();
+    o.insert("view.peek", vec!["Hold F1".into()]);
+    km.set_overrides(o);
+    assert_eq!(km.problems(), [Problem::Reserved { key: "view.peek".into(), text: "Hold F1".into() }]);
+}
+
 /// Two command references are equal when their binding keys are: no parameters and an empty object are the same
 /// command, other parameters tell commands apart. Guards against equality and the key disagreeing.
 #[test]
