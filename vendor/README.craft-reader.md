@@ -184,7 +184,7 @@ overprints. Masks in other color spaces are unchanged. A test in
 bottom and top of a Type 3 glyph in glyph space, from its `d1` box or else the font's `/FontBBox`
 (a `/FontBBox` with no width still counts; a box with no height gives `None`), so a caller can box a
 glyph by its own size instead of the nominal font size. Tests: `self_draw_tests::a_type3_glyph_is_bounded_by_its_d1_box`
-and the three after it.
+and the four after it.
 
 A craft-libs patch, labeled `Craft patch (hard edges)` in code comments, adds
 `RenderSettings::hard_edges` and `RenderSettings::output_pixel` to hayro. With `hard_edges`, the
