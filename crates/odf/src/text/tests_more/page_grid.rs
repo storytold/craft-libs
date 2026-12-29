@@ -80,3 +80,64 @@ fn a_grid_without_standard_mode_has_square_cells() {
     // LibreOffice states the measures of a grid that is off, too.
     assert_eq!(read("none", standard), (None, None));
 }
+
+#[test]
+fn a_kept_page_layouts_grid_reads_the_same_again() {
+    let file = |default_layout: &str| {
+        let styles = format!(
+            r##"<office:document-styles {NS_T}><office:styles>{default_layout}</office:styles><office:automatic-styles><style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="8.5in" fo:page-height="11in" style:layout-grid-mode="both" style:layout-grid-base-height="20pt" style:layout-grid-base-width="12pt"/></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="Standard" style:page-layout-name="pm1"/></office:master-styles></office:document-styles>"##
+        );
+        let content = format!(
+            "<office:document-content {NS_T}><office:body><office:text><text:p>字</text:p></office:text></office:body></office:document-content>"
+        );
+        import(&package(&content, Some(&styles))).unwrap()
+    };
+    let mode = |m: &str| {
+        format!(r#"<style:default-page-layout><style:page-layout-properties style:layout-grid-standard-mode="{m}"/></style:default-page-layout>"#)
+    };
+    let resaved = |d: &Document| import(&crate::text::export(d).unwrap()).unwrap().last_section.doc_grid.unwrap();
+    for default_layout in [String::new(), mode("false"), mode("true")] {
+        let mut d = file(&default_layout);
+        assert_eq!(resaved(&d), d.last_section.doc_grid.unwrap(), "{default_layout}");
+        // And one changed since: its cells are no longer square.
+        d.last_section.doc_grid.as_mut().unwrap().line_pitch = 30.0;
+        assert_eq!(resaved(&d), d.last_section.doc_grid.unwrap(), "changed: {default_layout}");
+    }
+}
+
+#[test]
+fn a_grids_character_pitch_is_measured_from_the_documents_text() {
+    // With no size stated, and with one.
+    for style in ["", r#"<style:style style:name="Standard" style:family="paragraph"><style:text-properties fo:font-size="16pt"/></style:style>"#] {
+        let styles = format!(
+            r##"<office:document-styles {NS_T}><office:styles>{style}</office:styles><office:automatic-styles><style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="8.5in" fo:page-height="11in" style:layout-grid-mode="both" style:layout-grid-base-height="20pt"/></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="Standard" style:page-layout-name="pm1"/></office:master-styles></office:document-styles>"##
+        );
+        let content = format!(
+            "<office:document-content {NS_T}><office:body><office:text><text:p>字</text:p></office:text></office:body></office:document-content>"
+        );
+        let d = import(&package(&content, Some(&styles))).unwrap();
+        let size = d.styles.resolve_char(None, &Default::default()).size;
+        assert_eq!(d.last_section.grid_char_pitch(size), Some(20.0), "{style}");
+    }
+}
+
+#[test]
+fn a_style_without_a_parent_is_on_the_grid_as_the_default_style_is() {
+    let para = |name: &str, props: &str| format!(r#"<style:style style:name="{name}" style:family="paragraph"{props}</style:style>"#);
+    let snap = |on: bool| format!(r#"><style:paragraph-properties style:snap-to-layout-grid="{on}"/>"#);
+    let styles = format!(
+        "<office:document-styles {NS_T}><office:styles>{}{}{}{}{}</office:styles></office:document-styles>",
+        para("Standard", &snap(false)),
+        para("Mine", ">"),
+        para("Under", r#" style:parent-style-name="Standard">"#),
+        para("Heading_20_1", ">"),
+        para("Off", &snap(false)),
+    );
+    let content = format!(
+        r#"<office:document-content {NS_T}><office:automatic-styles>{}</office:automatic-styles><office:body><office:text><text:p text:style-name="Standard">a</text:p><text:p text:style-name="Mine">b</text:p><text:p text:style-name="Under">c</text:p><text:h text:style-name="Heading_20_1" text:outline-level="1">d</text:h><text:p text:style-name="Off">e</text:p><text:p text:style-name="P1">f</text:p></office:text></office:body></office:document-content>"#,
+        para("P1", ">")
+    );
+    let d = import(&package(&content, Some(&styles))).unwrap();
+    assert_eq!(snaps(&d), [false, true, false, true, false, true]);
+    assert_eq!(snaps(&reopened(&d)), snaps(&d));
+}

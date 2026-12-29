@@ -1704,7 +1704,7 @@ impl Styles {
                 let align = chain.iter().find_map(|(_, s)| s.align);
                 let keep_next = chain.iter().find_map(|(_, s)| s.keep_next).unwrap_or(false);
                 let contextual = chain.iter().find_map(|(_, s)| s.contextual);
-                let snap = chain.iter().find_map(|(_, s)| s.snap);
+                let snap = chain.iter().find_map(|(_, s)| s.snap).or_else(|| self.parentless_snap(chain.last()?.1));
                 let shading = chain.iter().find_map(|(_, s)| s.para_shading).or_else(|| {
                     // A parentless kind inherits the default style rather than Standard.
                     chain
@@ -1753,6 +1753,13 @@ impl Styles {
     /// says, else its default style; `None` when neither does.
     pub(super) fn stated_snap(&self) -> Option<bool> {
         self.map.get("Standard").filter(|s| !s.auto).and_then(|s| s.snap).or(self.default_snap)
+    }
+
+    /// Whether a style with no parent sets lines on the layout grid, where that differs from the
+    /// document's: it inherits the default style, not Standard (unstated: on, as LibreOffice).
+    fn parentless_snap(&self, root: &StyleInfo) -> Option<bool> {
+        let default = self.default_snap.unwrap_or(true);
+        (root.parent.is_none() && self.stated_snap().unwrap_or(true) != default).then_some(default)
     }
 
     pub(super) fn named_style(&self, odt: &str) -> Option<NamedStyle> {
@@ -1818,7 +1825,7 @@ impl Styles {
             fmt,
             spacing: s.spacing,
             tabs: s.tabs.clone(),
-            snap: s.snap,
+            snap: s.snap.or_else(|| self.parentless_snap(s)),
             borders: s.para_borders.filter(|b| b.takes_room()),
             shading: shading.flatten(),
             shading_auto: shading == Some(None),
@@ -1899,7 +1906,10 @@ impl Styles {
         });
         let contextual = own().find_map(|(_, s)| s.contextual);
         let rtl = own().find_map(|(_, s)| s.rtl);
-        let snap = own().find_map(|(_, s)| s.snap);
+        let snap = own().find_map(|(_, s)| s.snap).or_else(|| {
+            let (_, root) = chain.last().filter(|(n, _)| named.is_none() && kind == Kind::Normal && *n != "Standard")?;
+            self.parentless_snap(root)
+        });
         let drop_cap = own().find_map(|(_, s)| s.drop_cap);
         let keep_lines = own().find_map(|(_, s)| s.keep_lines);
         let widow_control = own().find_map(|(_, s)| s.widow_control);

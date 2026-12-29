@@ -896,14 +896,17 @@ fn parse_tracked(bytes: &[u8], paper: (f32, f32)) -> Result<Parsed, String> {
     let mut pages = Pages::default();
     if let Some(s) = &styles_xml {
         styles.read(s, false);
+    }
+    styles.read(&content, true);
+    styles.resolve_relative_sizes();
+    // After the styles: the grid's character pitch is measured from the document's text size.
+    if let Some(s) = &styles_xml {
         pages = read_pages(s, paper, styles.doc_size());
     }
     // No page layout at all (no styles.xml, or no master page).
     if pages.first.is_none() {
         pages.first = Some(unstated_page(paper));
     }
-    styles.read(&content, true);
-    styles.resolve_relative_sizes();
     let settings = read_entry(&mut z, "settings.xml");
     // Where tab stops are measured from: as the document's settings say (LibreOffice's own), else
     // the margin, as Word (the standard ties it only to indexes, §19.512.3).
@@ -1355,6 +1358,9 @@ fn unstated_page(paper: (f32, f32)) -> SectionProps {
     }
 }
 
+/// The text size of a document that states none: a new document's (`StyleSheet::builtin`), points.
+const UNSTATED_SIZE: f32 = 12.0;
+
 fn read_pages(xml: &[u8], paper: (f32, f32), font_size: Option<f32>) -> Pages {
     let mut layouts: HashMap<String, Layout> = HashMap::new();
     let mut fill_images: HashMap<String, String> = HashMap::new();
@@ -1485,7 +1491,7 @@ fn read_pages(xml: &[u8], paper: (f32, f32), font_size: Option<f32>) -> Pages {
         // What a layout leaves unsaid: the default paper, and no margins.
         let mut sec = unstated_page(paper);
         apply_layout(a, &mut sec);
-        sec.doc_grid = super::page_grid::read(a, standard_grid, font_size.unwrap_or(craft_wordmodel::props::DEFAULT_FONT_SIZE));
+        sec.doc_grid = super::page_grid::read(a, standard_grid, font_size.unwrap_or(UNSTATED_SIZE));
         sec.line_numbers.clone_from(&lines);
         if pages.first.is_none() {
             pages.doc.page_color = get(a, "fo:background-color").and_then(model::parse_color);
