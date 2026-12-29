@@ -1893,25 +1893,39 @@ fn a_windows_palette_move_uses_the_final_os_rect_after_the_cursor_moves_on() {
     assert_eq!(ended_at(Vec2::ZERO), ended_at(Vec2::new(100.0, 0.0)), "unpressed cursor motion does not move the completed window");
 }
 
-/// On Windows a palette the OS moves docks on the spot under the pointer at its release, wherever over the main window that
-/// is. The release event repeats the last pointer move before the OS took the move, the pointer can have gone on before the
-/// OS did, which leaves the window beside it for the whole move, and the cursor can move on before the app reads the
-/// release.
+/// How the OS runs a move of a palette on Windows, up to its release.
+#[derive(Clone, Copy, Debug, Default)]
+struct OsMove {
+    /// How far from its place under the pointer the window lies: the pointer can go on before the OS takes the move.
+    beside: Vec2,
+    /// Windows shows only an outline and moves the window as the button goes up.
+    outline: bool,
+    /// The system tells the pointer in the points of a display of twice the density of the palette's.
+    denser: bool,
+    /// How far the cursor goes on before the app reads the release.
+    past: Vec2,
+}
+
+/// On Windows a palette the OS moves docks on the spot where the drag showed its mark last, wherever over the main window
+/// that is and however the OS moves the window. The release event repeats the last pointer move before the OS took the
+/// move.
 #[trial]
 fn a_windows_palette_docks_where_it_was_let_go() {
-    // What the drop at `on` does, with the window `beside` its place under the pointer, a release event at `event` and the
-    // cursor `past` the drop as the app reads it.
-    let drops = |on: Pos2, beside: Vec2, event: Pos2, past: Vec2| {
+    let drops = |on: Pos2, event: Pos2, os: OsMove| {
         let system = Arc::new(FakeSystem::new());
         let mut dock = NativeDock::on(Os::Windows, system.clone());
         hand_windows_move_to_os(&mut dock, &system, HANDED_AFTER);
-        dock.windows.child_info(info(true, Rect::from_min_size(on - ROW_AT.to_vec2() + beside, FLOAT_AT.size())));
-        system.set_pointer(Some([on.x, on.y]));
+        let points = |at: Pos2| if os.denser { [at.x / 2.0, at.y / 2.0] } else { [at.x, at.y] };
+        let point_at = |at: Pos2| system.set_pointer_sample(DesktopPointer { points: Some(points(at)), pixels: Some([at.x, at.y]) });
+        let lands = info(true, Rect::from_min_size(on - ROW_AT.to_vec2() + os.beside, FLOAT_AT.size()));
+        let handed = info(true, FLOAT_AT.translate(HANDED_AFTER));
+        dock.windows.child_info(if os.outline { handed } else { lands.clone() });
+        point_at(on);
         for _ in 0..3 {
             dock.frame(vec![]);
         }
-        let read = on + past;
-        system.set_pointer(Some([read.x, read.y]));
+        dock.windows.child_info(lands);
+        point_at(on + os.past);
         system.set_buttons_held(Some(HeldButtons::NONE));
         let mut docked = Vec::new();
         for events in [vec![release(event)], vec![], vec![], vec![], vec![]] {
@@ -1922,14 +1936,17 @@ fn a_windows_palette_docks_where_it_was_let_go() {
     let mut spots = Vec::new();
     for x in (0..=12).map(|step| MAIN_AT.left() + 10.0 + step as f32 * (MAIN_AT.width() - 20.0) / 12.0) {
         let on = Pos2::new(x, OVER_GROUP.y);
-        let expected = drops(on, Vec2::ZERO, ROW_AT, Vec2::ZERO);
-        for (beside, past) in [
-            (Vec2::ZERO, Vec2::ZERO),
-            (Vec2::new(-24.0, 9.0), Vec2::ZERO),
-            (Vec2::new(24.0, -9.0), Vec2::new(100.0, 0.0)),
-            (Vec2::ZERO, Vec2::new(0.0, 700.0)),
+        let expected = drops(on, ROW_AT, OsMove::default());
+        assert_eq!(expected.len(), 1, "the palette docks once at {on:?}");
+        for os in [
+            OsMove::default(),
+            OsMove { beside: Vec2::new(-24.0, 9.0), ..OsMove::default() },
+            OsMove { beside: Vec2::new(24.0, -9.0), past: Vec2::new(100.0, 0.0), ..OsMove::default() },
+            OsMove { past: Vec2::new(0.0, 700.0), ..OsMove::default() },
+            OsMove { outline: true, ..OsMove::default() },
+            OsMove { denser: true, ..OsMove::default() },
         ] {
-            assert_eq!(drops(on, beside, ROW_AT + HANDED_AFTER, past), expected, "at {on:?}, the window {beside:?} off, the cursor {past:?} on");
+            assert_eq!(drops(on, ROW_AT + HANDED_AFTER, os), expected, "at {on:?}, {os:?}");
         }
         if !spots.contains(&expected) {
             spots.push(expected);

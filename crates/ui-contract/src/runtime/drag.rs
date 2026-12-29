@@ -782,7 +782,7 @@ struct LetGo {
 
 impl LetGo {
     /// The release of `button` in the pass of its window, which lies at `origin`. `moved` is where the pointer let go of a
-    /// move the app ran of that window ([`windows::note_let_go`]).
+    /// move of that window ([`windows::note_let_go`]).
     fn of(ctx: &Context, raw: &pointer::PointerFrame, button: PointerButton, origin: Option<WindowPlace>, moved: Option<DesktopPoint>) -> Self {
         let released = raw.releases.iter().rev().find(|released| released.button == button);
         // The primary button drags a window by its title row.

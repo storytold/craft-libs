@@ -190,10 +190,6 @@ impl WindowMode {
 struct WindowMove {
     /// The pressed point in the window's inner coordinates, which stays under the pointer.
     grab: Vec2,
-    /// The pointer's place in the window's inner coordinates as the last pass found it. While the OS runs the move it stays
-    /// the same but for a pass that sees one of the two a step ahead, and it can differ from `grab`: the pointer goes on
-    /// before the OS takes the move.
-    held: Vec2,
     /// Where the window was when the move began; a cancel puts it back there.
     start: Rect,
     /// Where the move put the window last.
@@ -840,8 +836,7 @@ impl BodyHooks<'_> {
             // AppKit's drag takes the press event. The Windows move loop starts from the pointer and needs the button
             // held, so it is handed the move once the drag has started.
             let from_press = tracked && shell.os == Os::Mac;
-            let mut moving =
-                WindowMove { grab: Vec2::ZERO, held: Vec2::ZERO, start: outer, at: outer, tracked, mouse, from_press, begun: !from_press };
+            let mut moving = WindowMove { grab: Vec2::ZERO, start: outer, at: outer, tracked, mouse, from_press, begun: !from_press };
             match phase {
                 PressPhase::Down { start, .. } if from_press => {
                     moving.grab = start.origin.to_vec2();
@@ -864,8 +859,10 @@ impl BodyHooks<'_> {
                 }
                 _ => return,
             }
-            moving.held = moving.grab;
             windows::note_moved_pointer(&ctx, viewport, Some(pointer_of(&moving)));
+            if moving.tracked {
+                windows::note_tracked_pointer(&ctx, viewport);
+            }
             self.mode.moving = Some(moving);
             return;
         };
@@ -912,7 +909,7 @@ impl BodyHooks<'_> {
                 // A finger's or pen's release tells its own place, and so does a mouse's after AppKit's drag. The release
                 // after the Windows move loop repeats the last pointer move before the loop.
                 if ended == GesturePhase::Commit && moving.mouse && !moving.from_press {
-                    windows::note_let_go(&ctx, viewport, if moving.tracked { Some(moving.held.to_pos2()) } else { last_move(&ctx) });
+                    windows::note_let_go(&ctx, viewport, if moving.tracked { None } else { last_move(&ctx) });
                 }
             }
             windows::note_moved_pointer(&ctx, viewport, None);
@@ -923,12 +920,8 @@ impl BodyHooks<'_> {
         let to = if moving.tracked {
             // The OS sends no pointer events while it moves the window: the next pass reads the system pointer again.
             crate::runtime::egui::repaint::request(&ctx);
-            let pointer = host.desktop_pointer();
-            if let Some(pointer) = pointer {
-                moving.held = pointer - facts.inner.min;
-                self.mode.moving = Some(moving);
-            }
-            pointer.map(|pointer| pointer - moving.grab - inset)
+            windows::note_tracked_pointer(&ctx, viewport);
+            host.desktop_pointer().map(|pointer| pointer - moving.grab - inset)
         } else if let Some(pointer) = moving.mouse.then(|| windows::system_pointer(&ctx)).flatten() {
             // The system pointer is in desktop points and does not depend on where the window is, so the window lands
             // with the pressed point under it whatever moves the platform has applied by now. A pointer event is
@@ -951,8 +944,8 @@ impl BodyHooks<'_> {
         moving.at = Rect::from_min_size(to, moving.at.size());
         if !moving.tracked {
             windows::act(&ctx, viewport, WindowAction::SetOuterPosition(to));
+            windows::note_moved_pointer(&ctx, viewport, Some(pointer_of(&moving)));
         }
-        windows::note_moved_pointer(&ctx, viewport, Some(pointer_of(&moving)));
         self.reports.push(change(moving.at, GesturePhase::Update));
         self.mode.moving = Some(moving);
     }

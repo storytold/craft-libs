@@ -46,8 +46,8 @@ pub use hit::{CaptionRegions, HitSink, ResizeEdge, WindowHit};
 pub(crate) use hit::{hit_sink_installed, note_exclusive};
 use hit::{publish_regions, replay_caption_events};
 pub(crate) use host::{
-    DesktopPoint, WindowPlace, clear_source_pointer, end_tracked_move, note_let_go, note_moved_pointer, note_source_pointer, system_point,
-    system_pointer, system_primary_held, take_let_go,
+    DesktopPoint, WindowPlace, clear_source_pointer, end_tracked_move, note_let_go, note_moved_pointer, note_source_pointer, note_tracked_pointer,
+    system_point, system_pointer, system_primary_held, take_let_go,
 };
 pub use host::{KeyEquivalent, WindowFacts, WindowHost};
 #[cfg(feature = "testing")]
@@ -937,9 +937,9 @@ pub(crate) struct Record {
     /// the mount's `ViewportOpen::moved_by_app` before each of the window's passes, its first included.
     moved_by_app: bool,
     /// While the app moves the window: the desktop pointer, at the pressed point of the window where the move last put
-    /// it. The window's reported place lags the move.
+    /// it. The window's reported place lags the move. While the OS moves it: the system's pointer.
     moved_pointer: Option<host::DesktopPoint>,
-    /// Where the pointer let go of a move the app ran, in the pass that ends the move ([`note_let_go`]).
+    /// Where the pointer let go of a move of the window, in the pass that ends the move ([`note_let_go`]).
     let_go: Option<host::DesktopPoint>,
     /// The `movable` flag last set on the OS window.
     movable_applied: Option<bool>,

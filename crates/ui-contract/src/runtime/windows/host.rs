@@ -1031,12 +1031,21 @@ pub(crate) fn note_moved_pointer(ctx: &Context, viewport: ViewportId, desktop: O
     PerViewport::<Record>::with(ctx, viewport, |record| record.moved_pointer = desktop.map(|at| DesktopPoint { at, scale }));
 }
 
+/// Records the system's pointer as the desktop pointer of a move the OS runs of `viewport`'s window. The window need not
+/// lie under it: Windows can move only an outline until the release, and the pointer can go on before the OS takes the
+/// move. Keeps the last position where the platform does not tell the pointer.
+pub(crate) fn note_tracked_pointer(ctx: &Context, viewport: ViewportId) {
+    if let Some(point) = system_point(ctx) {
+        PerViewport::<Record>::with(ctx, viewport, |record| record.moved_pointer = Some(point));
+    }
+}
+
 /// Records where the pointer let go of a move of `viewport`'s window, before the move's own pointer is forgotten: `moved`
-/// in the window's coordinates, else the move's last step. For a move the app steps itself `moved` is the pass's last
-/// pointer move before the release: the release event repeats that place, and the window moved by a step since, so mapped by
-/// where the window lies it is off by that step, however long the pointer rested. For one the Windows move loop ran it is
-/// where the loop held the window: the window lies where it was let go as the release arrives, and the release event repeats
-/// the last pointer move before the loop.
+/// in the window's coordinates, else the last position noted for the move. For a move the app steps itself `moved` is the
+/// pass's last pointer move before the release: the release event repeats that place, and the window moved by a step since,
+/// so mapped by where the window lies it is off by that step, however long the pointer rested. A move the Windows move loop
+/// ran has none: the release event repeats the last pointer move before the loop, so the drop lands where the last pass of
+/// the loop saw the pointer and showed the mark.
 pub(crate) fn note_let_go(ctx: &Context, viewport: ViewportId, moved: Option<Pos2>) {
     let point = moved.and_then(|moved| Some(WindowHost::of(ctx).place(viewport)?.to_desktop(moved)));
     PerViewport::<Record>::with(ctx, viewport, |record| record.let_go = point.or(record.moved_pointer));
