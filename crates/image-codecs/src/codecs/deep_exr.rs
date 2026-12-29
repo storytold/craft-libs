@@ -580,6 +580,23 @@ fn offset_tables(meta: &MetaData, bytes: &[u8], header_index: usize) -> Result<(
     Ok((table_pos, tables_end))
 }
 
+/// The layout of the image that [`flatten`] makes from a part with `channel_count` channels, where
+/// `has` tells whether one has a name. `None` when the part has neither R, G and B nor Y, and more
+/// than one channel.
+pub(super) fn flattened_layout(channel_count: usize, has: impl Fn(&str) -> bool) -> Option<ChannelLayout> {
+    let rgb = has("R") && has("G") && has("B");
+    if !rgb && !has("Y") && channel_count != 1 {
+        return None;
+    }
+    let alpha = has("A") || has("AR") || has("AG") || has("AB");
+    Some(match (rgb, alpha) {
+        (true, true) => ChannelLayout::Rgba,
+        (true, false) => ChannelLayout::Rgb,
+        (false, true) => ChannelLayout::GrayA,
+        (false, false) => ChannelLayout::Gray,
+    })
+}
+
 /// Composite the deep samples into a flat image: per pixel, samples sorted by Z (stable; the
 /// file is assumed messy), front-to-back `over` with premultiplied colour, un-premultiplied
 /// into straight alpha at the end. Without any alpha channel the front-most sample wins,
@@ -587,20 +604,9 @@ fn offset_tables(meta: &MetaData, bytes: &[u8], header_index: usize) -> Result<(
 /// ordering; volume samples (with ZBack) are approximated as point samples.
 pub(crate) fn flatten(deep: &DeepImage, limits: &Limits) -> Result<Image, CodecError> {
     let npx = deep.width as usize * deep.height as usize;
-    let has = |n: &str| deep.channel(n).is_some();
-    let rgb = has("R") && has("G") && has("B");
-    let gray = !rgb && (has("Y") || deep.channels.len() == 1);
-    let layout = if rgb || gray {
-        if has("A") || has("AR") || has("AG") || has("AB") {
-            if rgb { ChannelLayout::Rgba } else { ChannelLayout::GrayA }
-        } else if rgb {
-            ChannelLayout::Rgb
-        } else {
-            ChannelLayout::Gray
-        }
-    } else {
-        return Err(CodecError::unsupported(F, "no R/G/B or Y channels in the deep part"));
-    };
+    let layout =
+        flattened_layout(deep.channels.len(), |name| deep.channel(name).is_some()).ok_or_else(|| unsup("no R/G/B or Y channels in the deep part"))?;
+    let rgb = matches!(layout, ChannelLayout::Rgb | ChannelLayout::Rgba);
     let nc = layout.channels();
     // Admit the flattened output at its true size: nc f32 samples per pixel. The deep decode
     // admitted the data window at four bytes per pixel, before the flattened channel layout
