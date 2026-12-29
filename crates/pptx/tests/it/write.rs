@@ -515,3 +515,11 @@ fn a_link_to_a_bare_fragment_stays_an_internal_fragment_and_a_web_link_stays_ext
     assert!(links.contains(&("#_ftn1", false)), "{links:?}");
     assert!(links.contains(&("https://example.com/", true)), "{links:?}");
 }
+
+#[test]
+fn a_transition_without_an_effect_keeps_its_duration() {
+    let mut p = deck();
+    let t = Some(craft_pptx::Transition { kind: "none".into(), duration_ms: 2000, advance_after_ms: Some(1000), ..Default::default() });
+    std::sync::Arc::make_mut(&mut p.slides[0]).transition = t.clone();
+    assert_eq!(common::import(&common::export(&p)).slides[0].transition, t);
+}
