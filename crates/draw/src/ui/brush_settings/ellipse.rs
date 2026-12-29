@@ -299,7 +299,7 @@ impl Component for TipEllipse<'_> {
                 now = next;
             }
         }
-        if let Some(degrees) = cx.intents().take_set_value().filter(|degrees| degrees.is_finite() && !running) {
+        if let Some(degrees) = cx.intents().take_set_value().filter(|_| !running) {
             cx.set(TipAngle { degrees: degrees.round().clamp(-180.0, 180.0), ..now });
         }
     }

@@ -68,6 +68,8 @@ craft_ui::words! {
         unconstrained: "shape.unconstrained" = "Unconstrained";
         /// The gear's radio that draws a square.
         square: "shape.square" = "Square";
+        /// The Ellipse gear's radio in Square's place.
+        circle: "shape.circle" = "Circle (draw diameter or radius)";
         /// The gear's fixed-size choice: box dimensions or independent Star radii.
         fixed_size: "shape.fixedSize" = "Fixed Size";
         /// The Star gear's outer radius (not a corner radius).

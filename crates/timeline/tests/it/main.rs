@@ -4,6 +4,7 @@
 pub(crate) mod angles;
 pub(crate) mod cell_cursor;
 pub(crate) mod clip_handles;
+pub(crate) mod drops;
 #[cfg(all(feature = "xml", feature = "otio"))]
 pub(crate) mod fcp7;
 #[cfg(all(feature = "xml", feature = "otio"))]

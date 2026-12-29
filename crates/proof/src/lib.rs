@@ -113,6 +113,7 @@ pub mod tr;
 mod user_dict;
 pub mod vi;
 mod vowel_letters;
+mod work;
 
 use std::collections::HashSet;
 use std::ops::Range;

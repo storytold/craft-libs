@@ -13,7 +13,7 @@ use craft_ui::contract::{
 use craft_ui::primitives::{Dashes, FocusKind, FocusRing, PaintShape, StrokeWidth};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::{FocusShape, KeyUse};
-use craft_ui::style::{ComponentStyle, FocusLook, StyleColor, StyleCx};
+use craft_ui::style::{ComponentStyle, Flags, FocusLook, StyleColor, StyleCx};
 use egui::{Pos2, Rect, Response, Vec2};
 
 use crate::ui::object_view::ObjectView;
@@ -257,6 +257,18 @@ impl Component for OffsetHandles<'_> {
             }
         }
         *cx.press_slot::<Grip>() = held;
+        // An assistive technology `SetValue` request sets its handle's value. One during a drag is dropped.
+        let asked = shown.iter().enumerate().find_map(|(at, handle)| Some((at, cx.intents().take_set_value_at(HANDLE.at(handle.key))?)));
+        if let Some((at, value)) =
+            asked.filter(|(at, value)| cx.resolved.enabled && !cx.resolved.read_only && *value != shown[*at].value && cx.gesture().is_none())
+        {
+            let mut next = shown.clone();
+            next[at].value = next[at].min.map_or(value, |min| value.max(min));
+            if next[at].value != shown[at].value {
+                cx.set(next);
+                return;
+            }
+        }
         if let Some(key) = cx.active_part().filter(|part| part.key == HANDLE).and_then(|part| part.index)
             && let Some((direction, mods)) = cx.intents().take_nudge()
             && let Some(handle) = shown.iter().find(|handle| handle.key == key)
@@ -314,7 +326,11 @@ impl Component for OffsetHandles<'_> {
             let node = access.node(HANDLE.at(handle.key), Role::SLIDER);
             node.automation_key(&format!("offset.{i}"));
             node.name = Name::Text(handle.name.as_str().to_owned());
-            node.numeric = Some(Numeric::new(handle.value, handle.min.unwrap_or(f64::MIN)..=f64::MAX).step(1.0).text(format!("{:.1}", handle.value)));
+            let numeric = Numeric::new(handle.value, handle.min.unwrap_or(f64::MIN)..=f64::MAX).step(1.0).text(format!("{:.1}", handle.value));
+            if cx.resolved.read_only {
+                node.flags |= Flags::READ_ONLY;
+            }
+            node.numeric = Some(numeric);
         }
     }
 
