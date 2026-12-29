@@ -215,6 +215,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
   large to read at any resolution (left out)". The warning "pixel layers too large to read (left out)" stays for a layer
   whose stored tiles don't fit in what is left of `max_total`.
 
+### vendor/usvg: a compound emoji in a span with another font no longer ends the app
+
+- An SVG text whose `tspan` has another font is read when the two fonts draw a character with different numbers of glyphs,
+  such as an emoji of several code points or a letter with a combining accent. Before, reading it could panic, or leave
+  out or repeat the glyphs next to that character. In right-to-left text, a letter could lose its dots.
+- A fallback font gives the characters it has also when it draws the text with another number of glyphs. Before, those
+  characters stayed empty boxes. When a font lacks an accent and a fallback font has both the letter and the accent, the
+  letter comes from the fallback font too.
+- The search for fallback fonts goes on after a character that no font has, up to 16 of them. Before, it ended at the first
+  one.
+- An app gets this with the `usvg` entry in its `[patch.crates-io]`. craft-pdf's `write-svg` parses with usvg 0.47, which
+  the entry does not change.
+
 ### vendor/usvg, craft-svg: a drawing whose references form a loop no longer hangs or ends the app
 
 - A gradient, pattern or filter whose `href` leads into a loop further on is read. Before, reading it never ended.
