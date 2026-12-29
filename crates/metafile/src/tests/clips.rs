@@ -141,14 +141,96 @@ fn a_skewed_bitmap_at_a_very_long_diagonal_clip_edge_is_kept_only_inside() {
     }
 }
 
-/// The side of an edge is exact where the products of the coordinates are too small for an `f64`, and on the line of a
-/// horizontal or vertical edge.
+/// A skewed bitmap past a clip edge goes, and one inside stays, where the widths are ordinary and the heights are so
+/// small that their products with the widths round.
 #[test]
-fn the_side_of_a_clip_edge_is_exact_for_very_small_and_straight_edges() {
+fn a_skewed_bitmap_at_a_wide_clip_edge_of_almost_no_height_is_kept_only_inside() {
+    use crate::cliprect::{clip_raw, convex, rect_poly};
+    use crate::dib::Rgba;
+
+    let unit = f64::from_bits(1);
+    let thin = rect_poly([0.0, 0.0, 1.0, 4.0 * unit]);
+    assert_eq!(convex(&thin), Some(thin), "a rectangle of almost no height is convex");
+    let clip = convex(&[(0.0, -12.0 * unit), (0.75, -11.0 * unit), (0.0, 0.0)]).expect("a triangle is convex");
+    let past = [0.25, -12.0 * unit, 0.375_f64.next_up(), -10.0 * unit];
+    let inside = [0.0, -11.0 * unit, 0.1, -2.0 * unit];
+    for (bounds, kept) in [(past, 0), (inside, 1)] {
+        let bitmap = Raw::Bitmap {
+            rect: [bounds[0], bounds[1], bounds[2] - bounds[0], bounds[3] - bounds[1]],
+            xf: [bounds[2] - bounds[0], unit, 0.0, bounds[3] - bounds[1], bounds[0], bounds[1]],
+            mapped_bounds: Some(bounds),
+            img: Rgba { w: 1, h: 1, px: vec![0, 0, 0, 255] },
+            region: Default::default(),
+        };
+        assert_eq!(clip_raw(bitmap, &clip).len(), kept, "bounds {bounds:?}");
+    }
+}
+
+/// `value` as a whole number of the smallest positive `f64`, 2^-1074.
+fn whole(value: f64) -> num_bigint::BigInt {
+    let bits = value.to_bits();
+    let (exponent, fraction) = ((bits >> 52) & 0x7ff, bits & ((1 << 52) - 1));
+    let size = if exponent == 0 { fraction.into() } else { num_bigint::BigInt::from(fraction | 1 << 52) << (exponent - 1) };
+    if value < 0.0 { -size } else { size }
+}
+
+/// The side of generated edges is the one that whole numbers of any size give: for coordinates of every magnitude, with
+/// the point at an end, in the middle or elsewhere and moved by up to two steps of an `f64`.
+#[test]
+fn the_side_of_a_clip_edge_is_the_one_of_whole_number_arithmetic() {
+    use crate::cliprect::{cross, exact_side};
+    use num_bigint::BigInt;
+    use std::cmp::Ordering;
+
+    // SplitMix64 with a fixed seed.
+    let mut state = 11_783_u64;
+    let mut random = move |below: u64| {
+        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mixed = (state ^ (state >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        let mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        (mixed ^ (mixed >> 31)) % below
+    };
+    let (mut sides, mut misjudged) = ([0; 3], 0);
+    for case in 0..40_000 {
+        // Half the axes have coordinates of one magnitude, the others a magnitude for each coordinate.
+        let middle = random(4);
+        let mut axis = || {
+            let shared = (random(2) == 0).then(|| random(2047));
+            let mut coordinate = || {
+                let exponent = shared.unwrap_or_else(|| random(2047));
+                let digits = random(53);
+                let fraction = (random(1 << 52) >> digits) << digits;
+                f64::from_bits(random(2) << 63 | exponent << 52 | fraction)
+            };
+            let (a, b) = (coordinate(), coordinate());
+            let mut p = [a, b, a / 2.0 + b / 2.0, coordinate()][middle as usize];
+            for _ in 0..random(3) {
+                p = if random(2) == 0 { p.next_up() } else { p.next_down() };
+            }
+            [a, b, p.clamp(-f64::MAX, f64::MAX)]
+        };
+        let (x, y) = (axis(), axis());
+        let [a, b, p] = [0, 1, 2].map(|i| (x[i], y[i]));
+        let ([ax, bx, px], [ay, by, py]) = (x.map(whole), y.map(whole));
+        let turn: BigInt = (bx - &ax) * (py - &ay) - (by - ay) * (px - ax);
+        let side = turn.cmp(&BigInt::ZERO);
+        assert_eq!(exact_side(a, b, p), Some(side), "case {case}: {p:?} at the edge {a:?} to {b:?}");
+        sides[(side as i8 + 1) as usize] += 1;
+        misjudged += usize::from(cross(a, b, p).partial_cmp(&0.0) != Some(side));
+    }
+    assert!(sides.iter().all(|&count| count > 1_000), "points before, on and past the edge: {sides:?}");
+    assert!(misjudged > 1_000, "points whose rounded cross product has another sign: {misjudged}");
+    assert_eq!(exact_side((0.0, 0.0), (1.0, 1.0), (f64::NAN, 0.0)), None::<Ordering>, "no side without a number");
+}
+
+/// The side of an edge is exact where the products of the coordinates are too small or too large for an `f64`, on the
+/// line of a horizontal or vertical edge, and for an edge without a length.
+#[test]
+fn the_side_of_a_clip_edge_is_exact_for_very_small_large_and_straight_edges() {
     use crate::cliprect::exact_side;
     use std::cmp::Ordering::{Equal, Greater, Less};
 
-    for scale in [1.0, 2f64.powi(-514), 2f64.powi(-900)] {
+    for scale in [1.0, 2f64.powi(-514), 2f64.powi(-900), 2f64.powi(1000)] {
         let at = |x: f64, y: f64| (x * scale, y * scale);
         let near = 3.0 - 2.0 * f64::EPSILON;
         let cases = [
@@ -161,6 +243,7 @@ fn the_side_of_a_clip_edge_is_exact_for_very_small_and_straight_edges() {
             (at(1.0, 5.0), at(1.0, 0.0), at(1.0 + f64::EPSILON, 2.0), Greater),
             (at(0.0, 1.0), at(5.0, 1.0), at(2.0, 1.0 + f64::EPSILON), Greater),
             (at(5.0, 1.0), at(0.0, 1.0), at(2.0, 1.0 + f64::EPSILON), Less),
+            (at(1.0, 1.0), at(1.0, 1.0), at(2.0, 3.0), Equal),
         ];
         for (a, b, p, side) in cases {
             assert_eq!(exact_side(a, b, p), Some(side), "{p:?} at the edge {a:?} to {b:?}");
