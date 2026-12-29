@@ -1066,6 +1066,24 @@ pub(crate) fn hand_forward_again(ctx: &Context, handed: &Handed) {
     }
 }
 
+/// Gives this pass the texts and widths of `handed`, what a memoized view's last sizing run handed forward, where the
+/// pass holds none under their ids: a pass that takes a kept transcript of the body around the view does not run the
+/// view's sizing run, and the run that the replay audit compares with the view's replay reads them.
+#[cfg(feature = "testing")]
+pub(crate) fn recall_handed(ctx: &Context, handed: &Handed) {
+    let moment = Moment::of(ctx);
+    with(ctx, &moment, |memory| {
+        // The last record under an id stands, as it does after the sizing run.
+        for handing in handed.handings.iter().rev() {
+            if let Handing::Record(id, recorded @ (Recorded::Text(_) | Recorded::Width(_))) = handing
+                && memory.measured.get(id).is_none_or(|found| found.pass != moment.pass)
+            {
+                memory.measured.insert(*id, Found { pass: moment.pass, recorded: recorded.clone(), kept: None });
+            }
+        }
+    });
+}
+
 fn emit(ctx: &Context, id: Id, mut recorded: Recorded) {
     let moment = Moment::of(ctx);
     let pass = moment.pass;

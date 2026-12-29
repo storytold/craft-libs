@@ -813,7 +813,7 @@ impl Component for AngleDial<'_> {
         {
             cx.set(next);
         }
-        if let Some(next) = cx.intents().take_set_value().filter(|next| next.is_finite() && !running) {
+        if let Some(next) = cx.intents().take_set_value().filter(|_| !running) {
             cx.set(self.snap(next, self.step_size()));
         }
     }

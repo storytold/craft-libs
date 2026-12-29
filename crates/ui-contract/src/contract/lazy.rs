@@ -210,6 +210,8 @@ impl Lazy {
         let place = build_place(&ctx, ui, &env, (id, memo, real), content_room, wrap_line);
         if real && memo {
             crate::runtime::memory::claim_id(&ctx, id, "two memoized views share an id in one pass");
+            #[cfg(feature = "testing")]
+            lazy::show_handed(&ctx, id, content_room.width());
         }
         let call = if real { Call::Real(place) } else { Call::Measuring { room: sizing.then_some(available), flow: place.flow } };
         // Scroll owners with queued moves wake the settled regions holding them, as routed intents do.
@@ -251,6 +253,12 @@ impl Lazy {
         let edits = if run.recording { lazy::edits(&ctx) } else { 0 };
         let seen = if run.recording { crate::runtime::inputs::seen(&ctx) } else { Default::default() };
         if run.recording {
+            // The audited run takes the place of a replay, so its content and its room are the ones its last sizing run
+            // served, which may be of an earlier pass.
+            #[cfg(feature = "testing")]
+            if audited.is_some() {
+                lazy::recall_handed(&ctx, id, (key, &env), content_room.width());
+            }
             open_record(&ctx, audited.is_some());
         }
         if memo {

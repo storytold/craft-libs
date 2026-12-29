@@ -114,12 +114,46 @@ observed device behaviour, never GPL driver source.
 `hpgl::lex` also exposes a borrowing HP-GL/2 lexer with PCL/PJL framing,
 label/comment skipping and encoded polyline values. It does not interpret drawing
 commands or replace the existing cutter encoder. The caller supplies numeric
-storage and controls document/geometry budgets; scanning time is proportional to
-input consumed, not capped by this API. PJL language detection copies at most 256
-bytes of a line. Malformed-input recovery retains the original VectorCraft behavior,
-except that only `@PJL ENTER LANGUAGE` selects a language: COMMENT/ECHO/SET text
-mentioning LANGUAGE no longer hides subsequent HP-GL commands. This is not a full
-PJL validator; the remaining permissive language-value handling is unchanged.
+storage and controls document/geometry budgets. For a file in memory, scanning
+time is proportional to input consumed. PJL language detection copies at most 256
+bytes of a line. Only `@PJL ENTER LANGUAGE` selects a language. A value that starts
+with `HPGL` selects HP-GL. Any other value selects PCL. PJL is not validated.
+
+`Lexer::op` reads a file that is in memory. For a file read in pieces, `Lexer::step`
+reads what comes before an instruction one part at a time. On `Step::More`, the caller
+keeps the unread bytes starting at `pos()` and appends more input. `Lexer::state`
+and `Lexer::resume` carry the printer language and an unfinished escape sequence,
+raster block or PJL line to the next piece. The caller combines `Lexer::raster` over
+the pieces. Only `step()` can be resumed. The readers for parameters, labels,
+comments and encoded data take the end of the slice as the end of the instruction,
+so the caller must give them the whole instruction.
+
+In the example, `read_more` appends at least a fixed number of bytes and at least
+as many as the buffer already holds, unless the file ends sooner. This keeps scanning
+time proportional to the input. It returns whether it read any bytes.
+
+```rust
+use craft_plotter::hpgl::lex::{Lexer, State, Step};
+
+let (mut piece, mut at, mut state) = (Vec::new(), 0, State::default());
+let mut file_ended = false;
+let op = loop {
+    let mut lexer = Lexer::resume(&piece[at..], state);
+    let step = lexer.step(true, file_ended);
+    at += lexer.pos();
+    state = lexer.state();
+    match step {
+        Step::Op(op) => break Some(op),
+        Step::Skipped => {}
+        Step::More => {
+            piece.drain(..at);
+            at = 0;
+            file_ended = !read_more(&mut piece)?;
+        }
+        Step::End => break None,
+    }
+};
+```
 
 This module comes from dotCooCoo's VectorCraft `crates/cad/src/hpgl/lex.rs`,
 commit `74ea25cd6c4dffa4cd41f6ee9a76f7afd4225622` (MIT OR Apache-2.0),
