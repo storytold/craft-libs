@@ -890,6 +890,35 @@ mod tests {
     }
 
     #[test]
+    fn every_kind_of_segment_after_a_close_is_closed_at_the_next_move() {
+        let (a, b, c) = (kurbo::Point::new(-10.0, 0.0), kurbo::Point::new(-10.0, -10.0), kurbo::Point::new(0.0, -10.0));
+        for drawn in [PathEl::LineTo(b), PathEl::QuadTo(a, b), PathEl::CurveTo(a, b, c)] {
+            let mut open = kurbo::Rect::new(0.0, 0.0, 10.0, 10.0).to_path(0.1);
+            open.push(drawn);
+            let mut closed = open.clone();
+            closed.close_path();
+            let next = kurbo::Rect::new(30.0, 0.0, 40.0, 10.0).to_path(0.1);
+            open.extend(next.iter());
+            closed.extend(next.iter());
+            assert_eq!(close_all(&open), closed, "{drawn:?}");
+        }
+    }
+
+    #[test]
+    fn a_stroke_region_reports_the_first_error_and_reports_it_from_a_turned_sweep() {
+        let too_far = kurbo::Rect::new(1e14, 0.0, 1.1e14, 10.0).to_path(0.1);
+        let mut not_finite = BezPath::new();
+        not_finite.move_to((0.0, 0.0));
+        not_finite.line_to((f64::INFINITY, 0.0));
+        assert_eq!(try_stroke_region(&[too_far.clone(), not_finite.clone()]), Err(PathOpsError::Degenerate));
+        assert_eq!(try_stroke_region(&[not_finite, too_far.clone()]), Err(PathOpsError::NonFinite));
+        let turns = || crate::sweep_axis::TURNS.with(std::cell::Cell::get);
+        let before = turns();
+        assert_eq!(try_stroke_region(&[bars(false), too_far]), Err(PathOpsError::Degenerate));
+        assert_eq!(turns(), before + 1, "a row of upright bars is swept turned");
+    }
+
+    #[test]
     fn outlines_without_an_area_give_an_empty_stroke_region() {
         let square = kurbo::Rect::new(0.0, 0.0, 10.0, 10.0).to_path(0.1);
         let mut point = BezPath::new();
