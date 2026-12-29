@@ -715,6 +715,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Page Down in such a table goes to the last shown row. Before, it could stay where it was.
 - `ItemLayout::item_count` is how many of the source's entries a layout keeps as items. By default it is all of them.
 
+### craft-imaging, craft-ui-widgets, craft-behavior: RAW Develop shows raws that are still loading
+
+- A filmstrip raw has a `RawFilmState`: ready, loading or unreadable. The tile of a loading raw turns the busy mark, and
+  so does the preview while that raw is shown, so an app can open the workspace with every raw in place at once.
+- `RawDevelopWorkspace::set_item` gives a tile what the app learned once its raw has loaded. The marks and edits made on
+  the tile meanwhile stay, and an undo step from before keeps the settings the raw came with.
+- `craft_behavior::EditHistory::rebase` changes every value a history holds, for a change that undo must not take back.
+- The part of the picture that is developed follows the size of the raw shown, not of the one the workspace opened with.
+- `TileStatus::Loading` turns the busy mark on a tile and reads "Loading".
+
 ### craft-pathops: a Shape Builder map of many areas that share edges takes less time
 
 - A Shape Builder map of 510 strips in two crossing stacks, 20,325 areas in all, takes about 8 s instead of about 18 s.

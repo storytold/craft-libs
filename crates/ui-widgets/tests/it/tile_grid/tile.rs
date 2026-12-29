@@ -51,6 +51,24 @@ fn a_status_tip_shows_on_hover() {
     }
 }
 
+/// The accessible name says "Loading" whether the busy mark is drawn or not.
+#[trial]
+fn a_loading_tile_paints_the_busy_mark() {
+    use craft_ui::tile_grid::TileStatus;
+    let shapes = |status: TileStatus| {
+        let scene = move |ui: &mut egui::Ui| {
+            in_region(ui, Rect::from_min_size(pos2(0.0, 0.0), vec2(200.0, 200.0)), |ui| {
+                Tile::new("Asset").status(status.clone()).show(ui);
+            });
+        };
+        let mut frames = Frames::new();
+        frames.idle(4, &scene);
+        frames.frame_shapes(&scene).len()
+    };
+    let (loading, plain) = (shapes(TileStatus::Loading), shapes(TileStatus::Normal));
+    assert!(loading > plain, "{loading} shapes, {plain} without the mark");
+}
+
 /// The colour the name "Asset" is painted in, on a tile `selected` with `status`.
 fn name_colour(status: craft_ui::tile_grid::TileStatus, selected: bool) -> Option<Color32> {
     let scene = move |ui: &mut egui::Ui| {

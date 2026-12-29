@@ -1,0 +1,123 @@
+//! RAW Develop with raws that are still loading: their tiles and the preview show the busy mark, and a raw that has
+//! loaded keeps the marks and edits its tile was given meanwhile.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use craft_behavior::PixelSize;
+use craft_imaging::raw::{Demosaic, RawDevelopSettings};
+use craft_imaging::save_images::NameInput;
+use craft_imaging::ui::raw_develop::{RawDevelopEvent, RawDevelopOpen, RawDevelopWorkspace, RawFilmItem, RawFilmState, RawTarget};
+use craft_ui::dialog::{DialogHost, FullWindowWorkspace as _, HostedWorkspace, dialog_id};
+use craft_ui::runtime::access::Role;
+use craft_ui::testing::{Fixture, trial};
+use egui::{Key, Modifiers};
+use serde_json::{Value, json};
+
+use super::raw_develop::{Hosted, Source, fixture, focus_canvas};
+
+type Host = Rc<RefCell<DialogHost>>;
+
+fn settings(exposure: f32) -> RawDevelopSettings {
+    RawDevelopSettings { exposure, ..Default::default() }
+}
+
+/// RAW Develop on three raws in `states`, the first shown.
+fn opened(states: [RawFilmState; 3]) -> (Host, Fixture) {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = fixture(&host, &Rc::new(Cell::new(false)));
+    let items = ["one.NEF", "two.NEF", "three.DNG"].into_iter().zip(states).map(|(name, state)| RawFilmItem::new(name).state(state)).collect();
+    let open = RawDevelopOpen::new("one.NEF", PixelSize::new(400, 200), RawTarget::OpenRaw, RawDevelopSettings::default())
+        .demosaic(Demosaic::Ahd)
+        .filmstrip(items, 0);
+    host.borrow_mut().open(HostedWorkspace::new(RawDevelopWorkspace::new(open), Source::new()));
+    fixture.idle(10);
+    (host, fixture)
+}
+
+fn set(host: &Host, fixture: &mut Fixture, field: &str, value: Value) {
+    let ctx = fixture.ctx().clone();
+    assert_eq!(host.borrow_mut().set_json_field(&ctx, dialog_id(RawDevelopWorkspace::KEY), field, value), Ok(()), "{field}");
+    fixture.idle(4);
+}
+
+fn with<R>(host: &Host, act: impl FnOnce(&mut RawDevelopWorkspace) -> R) -> R {
+    act(host.borrow_mut().get_mut::<Hosted>().expect("open").workspace_mut())
+}
+
+/// The accessible names of the filmstrip's tiles.
+fn tiles(fixture: &Fixture) -> Vec<String> {
+    let tree = fixture.tree();
+    tree.keys().into_iter().filter(|key| tree.role_of(*key) == Some(Role::LIST_ITEM)).filter_map(|key| tree.name_of(key).map(str::to_owned)).collect()
+}
+
+#[trial]
+fn every_loading_raw_has_a_tile_and_the_preview_waits_for_the_one_shown() {
+    use RawFilmState::{Loading, Unreadable};
+    let (host, mut fixture) = opened([Loading, Loading, Unreadable]);
+    let names = tiles(&fixture);
+    assert_eq!(names, ["one.NEF, Loading", "two.NEF, Loading", "three.DNG, Unreadable"]);
+    assert!(fixture.by_role(Role::CANVAS).is_empty(), "the busy mark stands in for the preview");
+    assert!(!fixture.by_role(Role::PROGRESS_INDICATOR).is_empty(), "and is named for a screen reader");
+
+    with(&host, |workspace| workspace.set_item(0, RawFilmItem::new("one.NEF"), NameInput::new("one.NEF")));
+    fixture.idle(4);
+    assert!(!fixture.by_role(Role::CANVAS).is_empty(), "the preview comes with the raw");
+    assert!(tiles(&fixture).iter().any(|name| name == "two.NEF, Loading"), "the others keep loading");
+}
+
+#[trial]
+fn a_raw_that_has_loaded_keeps_its_marks_and_edits_and_undo_leaves_its_opening_settings() {
+    use RawFilmState::{Loading, Ready};
+    let (host, mut fixture) = opened([Ready, Loading, Loading]);
+    set(&host, &mut fixture, "select", json!([1]));
+    set(&host, &mut fixture, "exposure", json!(1.0));
+    set(&host, &mut fixture, "rating", json!(4));
+    let opens_with = |name: &str| RawFilmItem::new(name).settings(settings(0.5)).demosaic(Demosaic::Ahd);
+    with(&host, |workspace| {
+        workspace.set_item(1, opens_with("two.NEF"), NameInput::new("two.NEF"));
+        workspace.set_item(2, opens_with("three.DNG"), NameInput::new("three.DNG"));
+    });
+    let held = |index: usize| with(&host, |workspace| workspace.item_settings(index).map(|settings| settings.exposure));
+    assert_eq!((held(1), held(2)), (Some(1.0), Some(0.5)), "the edited raw keeps its edit, the other opens with its own settings");
+    assert_eq!(with(&host, |workspace| (workspace.items()[1].rating, workspace.items()[1].state)), (4, Ready));
+
+    focus_canvas(&mut fixture);
+    fixture.key(Key::Z, Modifiers::COMMAND).idle(4);
+    assert_eq!((held(1), held(2)), (Some(0.5), Some(0.5)), "undo takes the edit back and nothing else");
+}
+
+#[trial]
+fn undo_of_another_photos_edit_leaves_the_settings_a_raw_loaded_with() {
+    use RawFilmState::{Loading, Ready};
+    let (host, mut fixture) = opened([Loading, Ready, Ready]);
+    with(&host, |workspace| workspace.show_item(1, settings(0.0), settings(0.0), Some(Demosaic::Ahd)));
+    fixture.idle(4);
+    set(&host, &mut fixture, "contrast", json!(20.0));
+    set(&host, &mut fixture, "contrast", json!(30.0));
+    with(&host, |workspace| workspace.set_item(0, RawFilmItem::new("one.NEF").settings(settings(0.5)), NameInput::new("one.NEF")));
+    let exposure = || with(&host, |workspace| workspace.item_settings(0).map(|settings| settings.exposure));
+    assert_eq!(exposure(), Some(0.5));
+    let _ = host.borrow_mut().get_mut::<Hosted>().map(Hosted::take_events);
+    set(&host, &mut fixture, "undo", json!(true));
+    set(&host, &mut fixture, "undo", json!(true));
+    set(&host, &mut fixture, "redo", json!(true));
+    assert_eq!((with(&host, |workspace| workspace.session().contrast), exposure()), (20.0, Some(0.5)));
+    let events = host.borrow_mut().get_mut::<Hosted>().map(Hosted::take_events).unwrap_or_default();
+    assert!(!events.iter().any(|event| matches!(event, RawDevelopEvent::Item { .. })), "nothing is reported for the raw that loaded: {events:?}");
+}
+
+#[trial]
+fn a_raw_that_has_loaded_keeps_the_demosaic_chosen_meanwhile() {
+    use RawFilmState::{Loading, Ready};
+    let (host, mut fixture) = opened([Ready, Loading, Loading]);
+    set(&host, &mut fixture, "select", json!([1]));
+    set(&host, &mut fixture, "demosaic", json!("bilinear"));
+    with(&host, |workspace| {
+        for (index, name) in [(1, "two.NEF"), (2, "three.DNG")] {
+            workspace.set_item(index, RawFilmItem::new(name).demosaic(Demosaic::Mhc), NameInput::new(name));
+        }
+    });
+    let demosaics = with(&host, |workspace| workspace.items().iter().map(|item| item.demosaic).collect::<Vec<_>>());
+    assert_eq!(demosaics, [Some(Demosaic::Bilinear), Some(Demosaic::Bilinear), Some(Demosaic::Mhc)]);
+}
