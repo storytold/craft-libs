@@ -1,27 +1,32 @@
 //! The on-screen keyboard pane (`Options::keyboard`): a US ANSI layout coloured by who holds each key with the
-//! chosen modifiers, modifier toggles, the shortcuts of the clicked key and Assign to Selected.
+//! chosen modifiers, modifier toggles, the shortcuts of the clicked key and Assign to Selected. With
+//! [`Options::keyboard_live`](super::Options::keyboard_live) it also answers the real keyboard.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use craft_behavior::ColumnWidth;
+use craft_behavior::edit_history::Step;
 use craft_behavior::nav::NavShape;
-use craft_behavior::{Metrics, PartKey, Roving, Sense};
+use craft_behavior::{EditCommand, Metrics, PartKey, Roving, Sense};
 use craft_keymap::{Binding, Chord, CommandRef, Holder, Key, Keymap, Mods, Overrides, Platform, Scope, Trigger};
 use craft_theme::Variant;
 use craft_theme::variant::{Emphasis, Tone};
 use craft_ui::buttons::{Button, ToggleButton};
 use craft_ui::contract::{
-    Access, Bind, BodyCx, Component, Cx, Input, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Role, Show as _,
-    ShowContainer as _, Sizing, clicked,
+    Access, Bind, BodyCx, Component, Cx, Focus as _, Input, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Role,
+    Show as _, ShowContainer as _, Sizing, clicked,
 };
 use craft_ui::display::{Badge, Text};
 use craft_ui::layout_components::{Grid, Row, Stack};
 use craft_ui::primitives::{PaintShape, StrokeWidth, TextRun, Wrap};
+use craft_ui::runtime::commands::{self, EditCommands, FireSource};
+use craft_ui::runtime::focus::{EditSet, KeyUse};
+use craft_ui::runtime::motion::Animate as _;
 use craft_ui::style::{ComponentStyle, FocusLook, StyleColor, StyleCx, SurfaceKind, SurfaceStyle, TextLook, TypeRole};
-use egui::{CornerRadius, Rect, Response, Ui, Vec2, vec2};
+use egui::{CornerRadius, Pos2, Rect, Response, Ui, Vec2, vec2};
 
-use super::state::{DialogState, Env};
+use super::state::{DialogState, Env, Target};
 use super::words::Say;
 use super::{CapNames, KeyboardPlace};
 
@@ -273,11 +278,22 @@ pub(crate) struct KeyboardState {
     pub mods: Mods,
     /// The key whose shortcuts are listed.
     pub key: Option<Key>,
+    /// A key of the live pane selected a command after the table was drawn: the next pass brings its row into view.
+    pub reveal: bool,
+    /// The Undo and Redo steps the dialog took this pass: the presses that asked for them are no keys of the live pane.
+    pub stepped: Vec<Step>,
+    /// Where the live pane's toggles' row and keys were drawn last.
+    rects: Option<[Rect; 2]>,
     /// Every binding by effective chord, rebuilt when the overrides change.
     index: Option<Arc<(Overrides, Index)>>,
 }
 
 impl KeyboardState {
+    /// Whether `at` is on the live pane's toggles or keys, where a press is part of recording a shortcut.
+    pub(crate) fn holds(&self, at: Pos2) -> bool {
+        !self.hidden && self.rects.is_some_and(|rects| rects.iter().any(|rect| rect.contains(at)))
+    }
+
     fn index(&mut self, keymap: &Keymap) -> Arc<(Overrides, Index)> {
         if let Some(i) = self.index.as_ref().filter(|i| i.0 == *keymap.overrides()) {
             return i.clone();
@@ -314,12 +330,16 @@ struct CapView {
     description: String,
 }
 
+/// A key clicked or pressed, and the modifiers of its own press when it came as a key press: the others take the ones
+/// shown.
+type Pick = (Key, Option<egui::Modifiers>);
+
 /// What the pane reports.
 #[non_exhaustive]
 pub(crate) struct PaneOutput {
     pub response: Response,
-    /// The key clicked this pass.
-    pub key: Option<Key>,
+    /// The keys clicked or pressed this pass, in order.
+    pub picks: Vec<Pick>,
     /// The modifier cap clicked this pass.
     pub toggled: Option<Mod>,
 }
@@ -368,14 +388,32 @@ struct KeyCaps {
     keys: Option<std::sync::Arc<str>>,
     /// How the caps write their commands' names ([`Options::cap_names`](super::Options::cap_names)).
     names: CapNames,
-    key: Option<Key>,
+    /// [`Options::keyboard_live`](super::Options::keyboard_live): a press on a key focuses it, and a key pressed on the
+    /// real keyboard while the caps have the focus counts as a click on its cap.
+    live: bool,
+    /// A shortcut is being recorded: a press on a key leaves the focus with the recorder.
+    recording: bool,
+    /// Control is held on a live pane on a Mac, where a Control-click arrives as a secondary click: the caps take that
+    /// too. Only then, so that they offer no context menu otherwise.
+    control_click: bool,
+    picks: Vec<Pick>,
     toggled: Option<Mod>,
 }
 
 impl KeyCaps {
     /// The keycaps of an empty layout, for the registry's style measurements.
     fn sample() -> Self {
-        KeyCaps { common: craft_ui::contract::Common::new(), caps: Vec::new(), keys: None, names: CapNames::Elided, key: None, toggled: None }
+        KeyCaps {
+            common: craft_ui::contract::Common::new(),
+            caps: Vec::new(),
+            keys: None,
+            names: CapNames::Elided,
+            live: false,
+            recording: false,
+            control_click: false,
+            picks: Vec::new(),
+            toggled: None,
+        }
     }
 
     fn unit(rect: Rect) -> f32 {
@@ -396,14 +434,35 @@ impl KeyCaps {
     fn interactive(view: &CapView) -> bool {
         matches!(view.cap, Cap::Key(_) | Cap::Mod(_))
     }
+
+    /// The drawn keys pressed on the real keyboard this pass, in order: the key each press typed, else the one at its
+    /// place. The keys that move the focus or work the dialog are taken before they reach here.
+    fn pressed_keys(&self, ui: &egui::Context) -> Vec<Pick> {
+        let drawn = |key: &Key| self.caps.iter().any(|view| matches!(view.cap, Cap::Key(cap) if cap == *key));
+        ui.input(|i| {
+            let pressed = i.events.iter().filter_map(|event| {
+                // design: allow[contract/keys](the live keyboard looks up whichever key is pressed: no intent carries it and a claim would take it from its command)
+                let egui::Event::Key { key, physical_key, pressed: true, repeat: false, modifiers } = event else { return None };
+                let key = Key::from_egui(*key).filter(drawn).or_else(|| physical_key.and_then(Key::from_egui).filter(drawn))?;
+                Some((key, Some(*modifiers)))
+            });
+            pressed.collect()
+        })
+    }
 }
 
 impl Component for KeyCaps {
     const ROLE: Role = Role::GROUP;
     const OVERLAYS: bool = false;
-    const KEYS: craft_ui::runtime::focus::KeyUse = craft_ui::runtime::focus::KeyUse::of(Input::Pointer).with_moves();
+    const KEYS: KeyUse = KeyUse::of(Input::Pointer).with_moves();
     type Style = PaneStyle;
     type Output = PaneOutput;
+
+    fn keys(&self) -> KeyUse {
+        // Copy, Cut and Paste are no key presses to an app: the live caps ask for them as edit commands.
+        let edits = EditSet::NONE.with(EditCommand::Cut).with(EditCommand::Copy).with(EditCommand::Paste);
+        if self.live { Self::KEYS.with_edits(edits) } else { Self::KEYS }
+    }
 
     fn style(cx: &StyleCx<'_>, _: Self::StyleKey) -> PaneStyle {
         let classes = [Class::Free, Class::App, Class::Scoped, Class::Both];
@@ -447,7 +506,9 @@ impl Component for KeyCaps {
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let unit = Self::unit(rect);
         for (at, view) in self.caps.iter().enumerate().filter(|(_, view)| Self::interactive(view)) {
-            let part = cx.part(Self::part(at, view), Self::cell(rect, unit, view)).sense(Sense::CLICK | Sense::FOCUS).focusable();
+            let focus = if self.live && !self.recording { Sense::FOCUS | Sense::TAKE_FOCUS } else { Sense::FOCUS };
+            let context = if self.control_click { Sense::CONTEXT_CLICK } else { Sense::CLICK };
+            let part = cx.part(Self::part(at, view), Self::cell(rect, unit, view)).sense(Sense::CLICK | context | focus).focusable();
             if view.marked {
                 part.selected();
             }
@@ -456,10 +517,32 @@ impl Component for KeyCaps {
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        if self.live && cx.response.has_focus() {
+            // With Shift alone held they are Shift+Delete and Shift+Insert, which Windows sends as Cut and Paste.
+            let held = cx.response.ctx.input(|i| i.modifiers);
+            let shift_only = held.shift && !held.command && !held.ctrl && !held.alt;
+            // An edit command carries no modifiers and no place among the key presses: these come first, as shown.
+            while let Some(edit) = cx.intents().take_edit() {
+                let key = match edit {
+                    EditCommand::Cut if shift_only => Key::Delete,
+                    EditCommand::Cut => Key::X,
+                    EditCommand::Copy => Key::C,
+                    EditCommand::Paste if shift_only => Key::Insert,
+                    EditCommand::Paste => Key::V,
+                    _ => continue,
+                };
+                self.picks.push((key, None));
+            }
+            self.picks.extend(self.pressed_keys(&cx.response.ctx));
+        }
         for (at, view) in self.caps.iter().enumerate().filter(|(_, view)| Self::interactive(view)) {
-            if cx.part_activated(Self::part(at, view)).is_some() {
+            if let Some(source) = cx.part_activated(Self::part(at, view)) {
+                // Only a primary press moves the focus by itself: a Mac Control-click has to ask for it.
+                if self.control_click && !self.recording && source == FireSource::Pointer {
+                    cx.focus_part(Self::part(at, view));
+                }
                 match view.cap {
-                    Cap::Key(key) => self.key = Some(key),
+                    Cap::Key(key) => self.picks.push((key, None)),
                     Cap::Mod(m) => self.toggled = Some(m),
                     _ => {}
                 }
@@ -538,7 +621,7 @@ impl Component for KeyCaps {
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> PaneOutput {
-        PaneOutput { response: cx.response.clone(), key: self.key, toggled: self.toggled }
+        PaneOutput { response: cx.response.clone(), picks: self.picks, toggled: self.toggled }
     }
 }
 
@@ -689,16 +772,21 @@ fn cap_views(env: &Env<'_>, state: &KeyboardState, index: &Index, mods: Mods) ->
 }
 
 /// Shows the pane: the modifier toggles, the keys, the clicked key's shortcuts and Assign to Selected.
-pub(crate) fn show(ui: &mut Ui, _cx: &mut BodyCx<'_>, env: &mut Env<'_>, state: &mut DialogState) {
+pub(crate) fn show(ui: &mut Ui, cx: &mut BodyCx<'_>, env: &mut Env<'_>, state: &mut DialogState) {
     let say = env.text;
     let platform = env.keymap.platform();
     let mac = platform.is_mac();
     let words = say.words();
     let mut toggled = None;
-    let mut picked_key = None;
+    let mut picks = Vec::new();
     let mut go = None;
     let mut assign = false;
+    let live = env.options.keyboard_live;
     let mods = state.keyboard.mods;
+    // The toggles keep their own state; what is held counts with them until it is let go.
+    let shown = if live { with_held(mods, ui.input(|i| Mods::from_egui(&i.modifiers, platform))) } else { mods };
+    let recording = state.is_recording();
+    let mut drawn: Option<[Rect; 2]> = None;
     let index = state.keyboard.index(env.keymap);
     // Over the commands, the legend reads under the keys it explains; under them, it heads the pane.
     let legend_below = env.options.keyboard_place == KeyboardPlace::Above;
@@ -711,7 +799,7 @@ pub(crate) fn show(ui: &mut Ui, _cx: &mut BodyCx<'_>, env: &mut Env<'_>, state: 
         }
     };
     Stack::new().fill_width().show(ui, |ui, _| {
-        Row::new().show(ui, |ui, _| {
+        let toggle_row = Row::new().show(ui, |ui, _| {
             let layout = if mac { &words.keyboard_us_macos } else { &words.keyboard_us };
             Text::new(layout.clone()).show(ui);
             for &m in mods_shown(platform) {
@@ -730,39 +818,106 @@ pub(crate) fn show(ui: &mut Ui, _cx: &mut BodyCx<'_>, env: &mut Env<'_>, state: 
             Stack::new().fill_width().show(ui, |ui, _| {
                 let caps = KeyCaps {
                     common: craft_ui::contract::Common::new(),
-                    caps: cap_views(env, &state.keyboard, &index.1, mods),
+                    caps: cap_views(env, &state.keyboard, &index.1, shown),
                     keys: env.key.clone(),
                     names: env.options.cap_names,
-                    key: None,
+                    live,
+                    recording,
+                    control_click: live && mac && ui.input(|i| i.modifiers.ctrl),
+                    picks: Vec::new(),
                     toggled: None,
                 };
                 let pane = caps.id_salt("shortcuts.keyboardCaps").sizing(Sizing::FillWidth).show(ui);
-                picked_key = pane.key;
+                picks = pane.picks;
                 toggled = toggled.or(pane.toggled);
+                // The toggles' row can be wider than the keys' column, so it has a rectangle of its own.
+                let keys = Rect::from_x_y_ranges(ui.max_rect().x_range().union(pane.response.rect.x_range()), pane.response.rect.y_range());
+                drawn = Some([toggle_row.response().rect, keys]);
             });
-            Stack::new().fill_width().show(ui, |ui, _| key_list(ui, env, state, &index.1, mods, &mut go, &mut assign));
+            Stack::new().fill_width().show(ui, |ui, _| key_list(ui, env, state, &index.1, shown, &mut go, &mut assign));
         });
         if legend_below {
             Row::new().show(ui, |ui, _| legend(ui));
         }
     });
+    if !ui.is_sizing_pass() {
+        state.keyboard.rects = drawn.filter(|_| live);
+    }
     if let Some(m) = toggled {
         m.flip(&mut state.keyboard.mods);
     }
-    if let Some(key) = picked_key {
-        state.keyboard.key = Some(key);
+    let mut stepped = state.keyboard.stepped.clone();
+    for (key, own) in picks {
+        // A modifier let go, or pressed, before this pass was not part of the press.
+        let chord = Chord { mods: own.map_or(shown, |own| with_held(mods, Mods::from_egui(&own, platform))), key };
+        if let Some(own) = own
+            && took_step(ui.ctx(), platform, &mut stepped, Chord { mods: Mods::from_egui(&own, platform), key })
+        {
+            continue;
+        }
+        if live {
+            pick(cx, env, state, &index.1, chord);
+        } else {
+            state.keyboard.key = Some(key);
+        }
     }
     if let Some(c) = go {
         state.go_to(env, &c);
     }
     if assign && let (Some(command), Some(key)) = (state.selected.clone(), state.keyboard.key) {
-        let trigger = Trigger::single(Chord { mods, key });
+        let trigger = Trigger::single(Chord { mods: shown, key });
         let binding = match &state.context {
             Some(scope) => Binding::in_scope(trigger, scope.clone()),
             None => Binding::new(trigger),
         };
         state.stop_recording();
         state.commit(env, &command, None, binding);
+    }
+}
+
+/// The toggled modifiers together with the held ones.
+fn with_held(toggled: Mods, held: Mods) -> Mods {
+    Mods { cmd: toggled.cmd || held.cmd, ctrl: toggled.ctrl || held.ctrl, alt: toggled.alt || held.alt, shift: toggled.shift || held.shift }
+}
+
+/// Whether the dialog took an Undo or Redo step for a press of `chord`; each step taken answers for one press.
+fn took_step(ctx: &egui::Context, platform: Platform, stepped: &mut Vec<Step>, chord: Chord) -> bool {
+    let trigger = Trigger::single(chord).effective(platform);
+    let asks = |step: &Step| {
+        let command = match step {
+            Step::Undo => EditCommands::Undo,
+            Step::Redo => EditCommands::Redo,
+            _ => return false,
+        };
+        commands::bindings(ctx, &command.into()).iter().any(|binding| binding.trigger.effective(platform) == trigger)
+    };
+    let at = stepped.iter().position(asks);
+    if let Some(at) = at {
+        stepped.remove(at);
+    }
+    at.is_some()
+}
+
+/// A key of the live pane, clicked or pressed: the shortcut being recorded takes it. Otherwise its shortcuts are listed,
+/// and the command it runs with these modifiers, an application one first, is selected and brought into view.
+fn pick(cx: &mut BodyCx<'_>, env: &mut Env<'_>, state: &mut DialogState, index: &Index, chord: Chord) {
+    if let Some(recording) = &state.recording {
+        // A Mouse cell records buttons; to it a Delete would mean removing the click it records over.
+        if !matches!(recording.target, Target::ClickCell { .. }) {
+            state.feed(env, &[chord], cx.now());
+            if let Some(at) = state.wake() {
+                cx.wake_at(at);
+            }
+        }
+        return;
+    }
+    state.keyboard.key = Some(chord.key);
+    let held = index.get(&chord.effective(env.keymap.platform())).map_or(&[][..], Vec::as_slice);
+    let listed = |h: &&KeyHolder| env.keymap.bindable(&h.holder.command).is_some_and(|b| env.options.visible.is_none_or(|f| f(b)));
+    let first = held.iter().filter(listed).find(|h| h.scope.is_app()).or_else(|| held.iter().find(listed));
+    if let Some(command) = first.map(|h| h.holder.command.clone()) {
+        state.go_to(env, &command);
+        state.keyboard.reveal = true;
     }
 }
 
@@ -776,7 +931,7 @@ fn key_list(ui: &mut Ui, env: &Env<'_>, state: &DialogState, index: &Index, mods
         return;
     };
     Text::new(words.key_key.fill(&[("key", say.key_word(key, platform).as_str())])).show(ui);
-    if env.options.editable {
+    if env.options.editable && env.options.keyboard_assign {
         let chord = say.trigger(&Trigger::single(Chord { mods, key }), platform);
         let selected = state.selected.clone().filter(|c| env.keymap.bindable(c).is_some());
         let tip = match &selected {

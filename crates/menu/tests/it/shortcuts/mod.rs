@@ -5,6 +5,7 @@ pub(crate) mod hold;
 pub(crate) mod hosted;
 pub(crate) mod import_offer;
 pub(crate) mod keyboard;
+pub(crate) mod keyboard_live;
 pub(crate) mod lists;
 pub(crate) mod live_options;
 pub(crate) mod page;

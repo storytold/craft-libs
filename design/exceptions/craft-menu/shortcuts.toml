@@ -1,0 +1,9 @@
+config_version = 1
+
+[[exception]]
+name = "shortcuts-keyboard-pressed-key"
+kind = "marker"
+rule = "contract/keys"
+path = "crates/menu/src/shortcuts/keyboard.rs"
+reason = "The live drawn keyboard looks up whichever key is pressed: no intent carries an arbitrary key press, and claiming the keys would take them from their commands."
+count = 1
