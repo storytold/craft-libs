@@ -5,6 +5,7 @@
 
 use craft_publish::youtube::{CHUNK_UNIT, UploadSession, Uploader, VideoMetadata};
 use craft_publish::{Control, PublishError, http::UreqTransport};
+use craft_testkit::port::ReservedPort;
 use std::io::{BufRead, BufReader, Cursor, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -278,9 +279,8 @@ fn an_app_name_no_header_can_carry_is_cleaned() {
 
 #[test]
 fn a_server_that_is_gone_is_a_network_error() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}/upload/youtube/v3/videos", listener.local_addr().unwrap());
-    drop(listener);
+    let closed = ReservedPort::new().unwrap();
+    let url = format!("http://127.0.0.1:{}/upload/youtube/v3/videos", closed.port());
     let transport = UreqTransport::new("TestApp/1.0");
     let mut control = Recorder::default();
     let e = Uploader::new(&transport, TOKEN).with_upload_url(&url).with_max_failures(2).start(&meta(), 10, "video/mp4", &mut control).unwrap_err();

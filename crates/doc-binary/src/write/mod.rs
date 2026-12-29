@@ -20,6 +20,7 @@ mod story;
 mod styles;
 mod summary;
 mod tables;
+mod time;
 
 use std::collections::HashMap;
 
@@ -421,35 +422,19 @@ fn dop(doc: &Document) -> Vec<u8> {
 
 /// A `DTTM` ([MS-DOC] §2.9.75) from an ISO 8601 date; 0 when there is none.
 pub(crate) fn dttm(iso: &str) -> u32 {
-    use chrono::{Datelike, Timelike};
-    let Some(t) = parse_time(iso) else { return 0 };
+    // A time that jiff can't hold is outside the years of a DTTM too.
+    let Some(t) = time::parse_time(iso).and_then(|s| jiff::Timestamp::from_second(s).ok()) else { return 0 };
+    let t = jiff::tz::Offset::UTC.to_datetime(t);
     let year = t.year();
     if !(1900..=2411).contains(&year) {
         return 0;
     }
-    (t.minute() & 0x3F)
-        | ((t.hour() & 0x1F) << 6)
-        | ((t.day() & 0x1F) << 11)
-        | ((t.month() & 0xF) << 16)
-        | ((((year - 1900) as u32) & 0x1FF) << 20)
-        | ((t.weekday().num_days_from_sunday() & 7) << 29)
-}
-
-/// An ISO 8601 date or date-time (UTC when it doesn't say).
-pub(crate) fn parse_time(iso: &str) -> Option<chrono::NaiveDateTime> {
-    let s = iso.trim();
-    if s.is_empty() {
-        return None;
-    }
-    if let Ok(t) = chrono::DateTime::parse_from_rfc3339(s) {
-        return Some(t.naive_utc());
-    }
-    for f in ["%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%d %H:%M:%S"] {
-        if let Ok(t) = chrono::NaiveDateTime::parse_from_str(s.trim_end_matches('Z'), f) {
-            return Some(t);
-        }
-    }
-    chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").ok().and_then(|d| d.and_hms_opt(0, 0, 0))
+    (t.minute() as u32 & 0x3F)
+        | ((t.hour() as u32 & 0x1F) << 6)
+        | ((t.day() as u32 & 0x1F) << 11)
+        | ((t.month() as u32 & 0xF) << 16)
+        | (((year - 1900) as u32 & 0x1FF) << 20)
+        | ((t.weekday().to_sunday_zero_offset() as u32 & 7) << 29)
 }
 
 /// The compound file holding `streams` at its root. Version 3 (512-byte sectors), the version

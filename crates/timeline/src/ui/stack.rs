@@ -1390,6 +1390,16 @@ impl<'r> TrackRow<'r> {
         .ltr_axis()
     }
 
+    /// Keep the source press when the host previews the clip on a different row.
+    /// The row reports vertical motion even when the proposed time is unchanged, once per change of the pointer's
+    /// position and never while it refuses edits (read-only or disabled). With a grid,
+    /// it chooses the cell directly from pointer movement before any frame rounding.
+    #[must_use]
+    pub fn live_moves(mut self, enabled: bool) -> Self {
+        self.lane.live_moves = enabled;
+        self
+    }
+
     /// The header row of `group` in `cells`, the rects the item context lists: the row the host's row closure returns
     /// for a key [`TrackGroup::find`] knows. Its fold disclosure (`<row key>.fold`) and name (`<row key>.name`) are
     /// focusable parts of the row, as a track's name and buttons are, and report in [`TrackEvent::group`]; its mute
@@ -1713,6 +1723,11 @@ impl Component for TrackRow<'_> {
         }
     }
 
+    /// A group header's disclosure; the switches are components of their own.
+    fn flips_on_activation(&self, _: &Cx<'_, Self>, part: Option<craft_behavior::PartRef>) -> bool {
+        part.is_some_and(|part| part.key == GROUP_FOLD)
+    }
+
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         if self.group.is_some() {
             self.group_update(cx);
@@ -1793,7 +1808,7 @@ impl Component for TrackRow<'_> {
             // The row's value is the clip gesture, so the lane's step runs as the row's own gesture.
             match events.step.take() {
                 Some(LaneStep::Set(edit)) => cx.set(edit),
-                Some(LaneStep::Propose(edit)) => cx.propose(edit),
+                Some(LaneStep::Propose(edit) | LaneStep::Start { edit, .. }) => cx.propose(edit),
                 Some(LaneStep::Commit(last)) => {
                     if let Some(edit) = last {
                         cx.propose(edit);
@@ -1916,9 +1931,28 @@ impl Component for TrackRow<'_> {
         }
     }
 
-    fn finish(self, cx: Cx<'_, Self>) -> TrackOut {
+    fn finish(self, mut cx: Cx<'_, Self>) -> TrackOut {
         let mut event = self.event;
         event.clip = cx.edit_response().events;
+        if self.lane.live_moves && event.pointer.is_some() {
+            // The ordinary edit stream deduplicates equal values. A track row's Move
+            // contains only the time offset: the pointer can cross rows at constant time.
+            // A pass whose pointer has not moved since the last report, and a row that refuses edits, add nothing.
+            let pointer = event.pointer;
+            if let Some(id) = event.clip.iter().find_map(EditEvent::id) {
+                *cx.press_slot::<BodyMove>() = Some(BodyMove { id: Some(id), pointer });
+            } else if event.clip.is_empty()
+                && cx.gesture().is_some()
+                && !cx.resolved.read_only
+                && cx.resolved.enabled
+                && let Some(BodyMove { id: Some(id), pointer: last }) = *cx.press_slot::<BodyMove>()
+                && last != pointer
+                && let Some(edit @ ClipEdit::Move { .. }) = cx.value()
+            {
+                event.clip = EditEvent::update(id, edit.clone()).into();
+                *cx.press_slot::<BodyMove>() = Some(BodyMove { id: Some(id), pointer });
+            }
+        }
         let event = (!event.is_idle()).then_some(event);
         TrackOut { response: cx.response.clone(), event }
     }
@@ -2280,6 +2314,14 @@ fn height_turn(wheel: &Wheel, turn: &mut Option<GestureId>, ctx: &egui::Context)
 /// The `GestureId` of the Alt wheel turn running over a row, held from its first share to its end.
 #[derive(Clone, Copy, Debug, Default)]
 struct HeightTurn(Option<GestureId>);
+
+/// A live clip move keeps its original undo gesture when only its destination row changes, and the pointer its last
+/// reported update was made at, so a pass without pointer motion repeats nothing.
+#[derive(Clone, Copy, Debug, Default)]
+struct BodyMove {
+    id: Option<GestureId>,
+    pointer: Option<MovePointer>,
+}
 
 /// What a track row returns.
 #[non_exhaustive]

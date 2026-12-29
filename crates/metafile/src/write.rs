@@ -14,11 +14,14 @@
 //!   coordinates, behind a placeable header that gives the size. WMF has no clip paths, no
 //!   transparency and no turned images; [`Wmf`] says which of these the picture lost.
 //! - **PICT** ([`PictWriter`]): a QuickDraw version 2 picture written record by record in device
-//!   units: polygons in a color and pixel maps of 24-bit color in 32-bit pixels. The caller
-//!   flattens and fills its own drawing into these.
+//!   units: polygons in a color, polygons that invert what is below them and pixel maps of 24-bit
+//!   color in 32-bit pixels. The caller flattens and fills its own drawing into these.
 //!
 //! The reader reads back what the writers write: the tests round-trip EMF and WMF through
-//! [`crate::parse`], and PICT through [`crate::parse_pict`].
+//! [`crate::parse`], and PICT through [`crate::parse_pict`]. Inversions are the exception:
+//! [`crate::parse`] gives an inverted path of an EMF or a WMF as a white path, and leaves an
+//! inverted polygon of a PICT out, as [`crate::parse_pict`] does. [`crate::parse_pict_blended`]
+//! reads that polygon back.
 
 mod dib;
 mod emf;
@@ -50,6 +53,12 @@ pub enum Op {
         path: BezPath,
         even_odd: bool,
         rgb: [u8; 3],
+    },
+    /// What is below a path's interior, inverted: each RGB channel `d` becomes `255 - d`, and white
+    /// paper black. A reader that plays no mix modes paints the path white.
+    Invert {
+        path: BezPath,
+        even_odd: bool,
     },
     /// A path stroked with a pen.
     Stroke {
@@ -137,6 +146,10 @@ pub struct Wmf {
     pub clips_ignored: bool,
     /// Images with a side over 32,767 pixels were left out.
     pub oversized_images: bool,
+    /// Inverted paths were left out: one record holds 65,535 polygons of at most 65,535 points each
+    /// and 2,000,000 points in all, and a second record would invert back what it shares with the
+    /// first.
+    pub oversized_inversions: bool,
 }
 
 /// Writes `ops` over `region` as an EMF. The header's description names the application and the

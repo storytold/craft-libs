@@ -1,11 +1,14 @@
 //! Step 16's fill of the nodes step 8 created, and of the sub-nodes below them (12.2).
 
+use std::borrow::Cow;
+
 use super::{Access, GridPlace, Name, Numeric, PopupKind, Role, RunDirection, SetPosition, SubNode, scope};
 use crate::runtime::egui::access::{self as adapter, NodeAction, NodeRole, NodeSpec, Toggle, write_node};
 use crate::runtime::env::Label;
 use crate::runtime::inspect::{self, Finding};
 use crate::runtime::{keys, memory::sub};
 use craft_behavior::{PartRef, RoleRule, is_checkable, is_selectable, role_violations};
+use craft_i18n::strip_isolates;
 use craft_theme::Flags;
 use egui::{Context, Id, Rect};
 
@@ -48,6 +51,8 @@ pub(crate) struct Own<'a> {
     /// text part is declared disabled.
     pub input_disabled: bool,
     pub read_only: bool,
+    /// The component is a collection's item: the collection takes the requests on its node, read-only or not.
+    pub item: bool,
     pub focusable: bool,
     pub clickable: bool,
     /// A `Trigger::Context` opener on the component this pass: the node declares the context menu action.
@@ -149,6 +154,11 @@ fn one_line(text: String) -> String {
         return text;
     }
     text.split('\n').map(str::trim).filter(|line| !line.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+/// Returns text without isolate marks, borrowing when possible.
+fn without_isolates(text: &str) -> Cow<'_, str> {
+    if text.contains(|c| matches!(c, '\u{2066}'..='\u{2069}')) { Cow::Owned(strip_isolates(text)) } else { Cow::Borrowed(text) }
 }
 
 /// The expanded state of a node: an explicit value, else open when `OPEN` or `EXPANDED` is shown this pass. A
@@ -318,10 +328,10 @@ pub(crate) fn report(ctx: &Context, own: &Own<'_>) {
     // A cut text the name and the description do not already read (a select's picked entry, cut on its face) is read
     // in full after the description, or is the description where there is none, as the tooltip a sighted user sees
     // shows it (`contract::tooltip`).
-    let cut = own
-        .elided
-        .map(str::trim)
-        .filter(|cut| !cut.is_empty() && ![name.text.as_deref(), described].into_iter().flatten().any(|read| read.contains(cut)));
+    let cut = own.elided.map(str::trim).filter(|cut| !cut.is_empty()).filter(|cut| {
+        let plain = without_isolates(cut);
+        ![name.text.as_deref(), described].into_iter().flatten().any(|read| without_isolates(read).contains(&*plain))
+    });
     let description = match (described, cut) {
         // A description that ends its own sentence is not given a second full stop.
         (Some(described), Some(cut)) => {
@@ -331,6 +341,8 @@ pub(crate) fn report(ctx: &Context, own: &Own<'_>) {
         }
         (described, cut) => described.or(cut).map(str::to_owned),
     };
+    // Isolate marks place text on the screen and say nothing in speech.
+    let description = description.map(|text| without_isolates(&text).into_owned());
     let popup = own.popups.first();
     let expanded = expanded_of(own.flags, access.expanded.or_else(|| popup.filter(|_| !own.popups_by_part).map(|popup| popup.open)));
     let mut relations = access.relations.clone();
@@ -374,12 +386,21 @@ pub(crate) fn report(ctx: &Context, own: &Own<'_>) {
     spec.ltr_axis = own.ltr_axis;
     spec.state = own.state.map(str::to_owned);
     spec.busy |= access.busy;
-    if let Some(expanded) = expanded.filter(|_| own.enabled) {
+    let submenu = own.role == NodeRole::MenuItem && access.has_popup == Some(PopupKind::Menu) && own.toggle.is_none();
+    // Expand and Collapse on the component's own node are its activation, which a read-only component refuses. A
+    // submenu row, a part that opens the popup and an item's collection get the request itself.
+    let expands = own.enabled && (!own.read_only || submenu || own.toggle.is_some() || own.item);
+    if let Some(expanded) = expanded.filter(|_| expands) {
         spec.actions.push(if expanded { NodeAction::Collapse } else { NodeAction::Expand });
     }
     declare_actions(&mut spec, own.focusable, own.clickable, own.context_menu, numeric, access.variable_steps);
     declare_scroll_actions(&mut spec, (own.scrolls.0 || access.pans.0, own.scrolls.1 || access.pans.1));
     custom_actions(&mut spec, &access.custom_actions);
+    // Assistive technology passes over a generic container, so it offers no action: the parts under it carry theirs.
+    if own.role == NodeRole::GenericContainer {
+        spec.actions.clear();
+        spec.custom_actions.clear();
+    }
     write_node(ctx, own.id, &spec);
     // The flag rides beside the node, not in it: the description merges the tip with other texts and hides whether
     // one was there.
@@ -407,7 +428,6 @@ pub(crate) fn report(ctx: &Context, own: &Own<'_>) {
         true,
     );
     keys::register_node(ctx, own.id, own.id, None, own.focusable, numeric.is_some());
-    let submenu = own.role == NodeRole::MenuItem && access.has_popup == Some(PopupKind::Menu) && own.toggle.is_none();
     keys::register_expanded(ctx, own.id, expanded, own.toggle, submenu);
     if !own.enabled {
         keys::register_disabled(ctx, own.id);
@@ -489,7 +509,7 @@ pub fn report_sub(ctx: &Context, decl: &SubDecl<'_>) {
     spec.url = node.url.clone();
     spec.has_popup = node.has_popup;
     spec.current = node.current || flags.contains(Flags::CURRENT);
-    if let Some(expanded) = expanded.filter(|_| decl.enabled) {
+    if let Some(expanded) = expanded.filter(|_| decl.enabled && !node.refuses_expand) {
         spec.actions.push(if expanded { NodeAction::Collapse } else { NodeAction::Expand });
     }
     write_position(&mut spec, node.position, node.level);
@@ -522,6 +542,9 @@ pub fn report_sub(ctx: &Context, decl: &SubDecl<'_>) {
     );
     keys::register_node(ctx, id, decl.owner, Some(node.part), decl.focusable, numeric.is_some());
     keys::register_expanded(ctx, id, expanded, None, false);
+    if node.expands_by_click {
+        keys::register_expands_by_click(ctx, id);
+    }
     if !decl.enabled {
         keys::register_disabled(ctx, id);
     }
