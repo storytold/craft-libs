@@ -1656,8 +1656,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   - A `roughness` that is not finite is an error. It counted as 0.
   - `GpuTraversal::may_continue` returns `true` for a quadrant tree that needs more than one dispatch.
   - A device image without an entry in `input_formats` is drawn in its own format. The device treated it as U16.
-- A function that samples an image exactly at a texel center on the device ignores the texels beside it, as on the CPU.
-  An infinite neighbor made the sample infinite or not a number.
+  - A function that samples an image exactly at a texel center on the device ignores the texels beside it, as on the
+    CPU. An infinite neighbor made the sample infinite or not a number.
 - The error of a canceled cook reads `cook canceled` in every function of the crate. MaterialCraft spells it `cook
   cancelled`.
 
