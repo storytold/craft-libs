@@ -757,7 +757,8 @@ fn canceling_a_pack_install_stops_waiting_for_the_store_lock() {
     let (mut store, _server, pin, _) = setup("cancel-lock");
     let index = store.fetch_pack_index_from(&IndexSource::Pinned(pin), &Cancel::new()).unwrap();
     let dir = store.dir().to_path_buf();
-    let lock = store.lock().unwrap();
+    let holder = FontStore::new(dir.clone(), Caller::User);
+    let lock = holder.lock().unwrap();
     let cancel = Cancel::new();
     let flag = cancel.clone();
     let (contended, waiting) = std::sync::mpsc::channel();

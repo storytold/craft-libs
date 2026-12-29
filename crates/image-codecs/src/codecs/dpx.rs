@@ -29,7 +29,7 @@ use crate::error::CodecError;
 use crate::fidelity::Plan;
 use crate::format::is_cineon;
 use crate::image::{ChannelLayout, DecodeWarning, Image, SampleType};
-use crate::options::{DpxBits, EncodeOptions, Limits};
+use crate::options::{DpxBits, EncodeOptions, Limits, alloc_zeroed};
 
 const F: Format = Format::Dpx;
 /// Generic plus industry header: where our image data starts.
@@ -268,6 +268,21 @@ fn widen(c: u16, max: u64) -> u16 {
     ((u64::from(c) * 2 * 65535 + max) / (2 * max)).min(65535) as u16
 }
 
+/// A line's `bits`-bit codes as the bytes an [`Image`] holds: one a sample at 8 bits, otherwise two in
+/// native order, with 10- and 12-bit codes widened.
+fn store_codes(codes: &[u16], bits: u8, out: &mut [u8]) {
+    if bits == 8 {
+        for (d, &c) in out.iter_mut().zip(codes) {
+            *d = c as u8;
+        }
+        return;
+    }
+    let max = (1u64 << bits) - 1;
+    for (d, &c) in out.as_chunks_mut::<2>().0.iter_mut().zip(codes) {
+        *d = if bits == 16 { c } else { widen(c, max) }.to_ne_bytes();
+    }
+}
+
 /// The inverse of [`widen`]: `round(v × max / 65535)`.
 fn narrow(v: u16, max: u64) -> u16 {
     ((u64::from(v) * 2 * max + 65535) / (2 * 65535)) as u16
@@ -320,25 +335,16 @@ pub(crate) fn decode(bytes: &[u8], limits: &Limits) -> Result<Image, CodecError>
         return Err(err("truncated image data"));
     }
 
-    let mut codes = vec![0u16; per_line.checked_mul(height).ok_or_else(too_large)?];
-    for (y, row) in codes.chunks_exact_mut(per_line.max(1)).enumerate() {
-        let start = y * stride;
-        let line = data.get(start..).ok_or_else(|| err("truncated image data"))?;
-        unpack_line(line, h.order, e.bits, e.packing, row)?;
+    // The codes of one line at a time, and the image's own bytes.
+    let row_bytes = per_line.checked_mul(sample.bytes()).ok_or_else(too_large)?;
+    let mut codes = alloc_zeroed::<u16>(per_line)?;
+    let mut pixels = alloc_zeroed::<u8>(row_bytes.checked_mul(height).ok_or_else(too_large)?)?;
+    for (y, row) in pixels.chunks_exact_mut(row_bytes.max(1)).enumerate() {
+        let line = data.get(y * stride..).ok_or_else(|| err("truncated image data"))?;
+        unpack_line(line, h.order, e.bits, e.packing, &mut codes)?;
+        store_codes(&codes, e.bits, row);
     }
-
-    let mut img = match e.bits {
-        8 => Image::from_u8(h.width, h.height, layout, codes.iter().map(|&c| c as u8).collect())?,
-        16 => Image::from_u16(h.width, h.height, layout, &codes)?,
-        b => {
-            let max = (1u64 << b) - 1;
-            // Reuse the owned codes instead of holding another full-frame sample buffer.
-            for code in &mut codes {
-                *code = widen(*code, max);
-            }
-            Image::from_u16(h.width, h.height, layout, &codes)?
-        }
-    };
+    let mut img = Image::from_raw(h.width, h.height, layout, sample, pixels)?;
     if h.elements > 1 {
         img.warnings.push(DecodeWarning::MoreElements { total: u32::from(h.elements) });
     }
@@ -407,16 +413,17 @@ pub(crate) fn decode_cineon(bytes: &[u8], limits: &Limits) -> Result<Image, Code
     if data.len() < need {
         return Err(err("truncated image data"));
     }
-    let mut codes = vec![0u16; per_line.checked_mul(h).ok_or_else(|| CodecError::LimitExceeded("image too large".into()))?];
-    for (y, row) in codes.chunks_exact_mut(per_line).enumerate() {
+    let too_large = || CodecError::LimitExceeded("image too large".into());
+    let row_bytes = per_line.checked_mul(2).ok_or_else(too_large)?;
+    let mut codes = alloc_zeroed::<u16>(per_line)?;
+    let mut pixels = alloc_zeroed::<u8>(row_bytes.checked_mul(h).ok_or_else(too_large)?)?;
+    for (y, row) in pixels.chunks_exact_mut(row_bytes.max(1)).enumerate() {
         let start = y * line_len;
         let line = data.get(start..start + line_len).ok_or_else(|| err("truncated image data"))?;
-        unpack_line(line, o, 10, 1, row)?;
+        unpack_line(line, o, 10, 1, &mut codes)?;
+        store_codes(&codes, 10, row);
     }
-    for code in &mut codes {
-        *code = widen(*code, 1023);
-    }
-    Image::from_u16(width, height, layout, &codes)
+    Image::from_raw(width, height, layout, SampleType::U16, pixels)
 }
 
 /// Cineon's generic plus film header: where our image data starts.
@@ -783,6 +790,18 @@ mod tests {
                 assert_eq!(img.to_u16_samples().unwrap(), vec![65535, widen(512, 1023), widen(1, 1023)], "{o:?} packing {packing}");
             }
         }
+    }
+
+    /// A refused pixel buffer or line buffer is an error, and does not abort.
+    #[test]
+    fn a_refused_allocation_is_an_error() {
+        use crate::options::refusal;
+        let mut dpx = header(Order::Big, 1, 1, 50, 10, 1);
+        dpx.extend([0; 4]);
+        assert!(refusal::count(|| decode(&dpx, &Limits::default())) > 1);
+        let image = Image::from_u16(1, 1, ChannelLayout::Gray, &[7]).unwrap();
+        let cineon = crate::encode(&image, Format::Cineon, &EncodeOptions::default()).unwrap();
+        assert!(refusal::count(|| decode_cineon(&cineon, &Limits::default())) > 1);
     }
 
     #[test]

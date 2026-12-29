@@ -637,8 +637,11 @@ impl WindowHost {
     /// takes the focus, and one sent behind the others comes last at its level until it takes the focus or the user
     /// presses or moves it. On Windows a palette comes to the front with the window that owns it and lies over it. On X11
     /// a document window marked as belonging to the main window ([`WindowSpec::owned`](super::WindowSpec::owned)) does
-    /// the same. A root over the desktop ([`set_root_over_desktop`](Self::set_root_over_desktop)) comes after every other
-    /// window, also where one of its bars shows: an app that drops on those asks its own shell first.
+    /// the same. Of windows without the focus, one that opened, was shown again, took its level or was pressed since the
+    /// others came to the front lies over them. While something the app drags can cross from one of its windows to another,
+    /// the order the window system tells of them, where it tells one, counts in place of all this but the level. A root
+    /// over the desktop ([`set_root_over_desktop`](Self::set_root_over_desktop)) comes after every other window, also where
+    /// one of its bars shows: an app that drops on those asks its own shell first.
     pub fn viewport_at(&self, at: Pos2) -> Option<ViewportId> {
         self.viewports_at(at).first().copied()
     }
@@ -677,17 +680,86 @@ impl WindowHost {
         system_point(&self.ctx).or_else(|| shared(&self.ctx, |shared| shared.source_pointer))
     }
 
+    /// The app's windows that lie over `viewport`'s at `point`, for a running drag, the frontmost first
+    /// ([`Self::viewports_at`]), title bar and frame included. While there is one, the desktop does not show `viewport`'s
+    /// window there. The window the drag started in counts like any other.
+    ///
+    /// `moved`, the window the drag moves, which the drop looks through, does not count, and neither does a window opened
+    /// from another (a popup or menu). A window the app opened with egui itself covers only the windows below its level or
+    /// that own it, and is covered in the same way. A window that shows a layer of `viewport`'s above the palettes at
+    /// `point` and takes the pointer shows `viewport`'s window there. The window of a popup or such a layer that closed
+    /// stays listed until the next frame: until then the popup's counts like any other, and the layer's still shows
+    /// `viewport`'s.
+    pub(crate) fn covering_for_drag(&self, viewport: ViewportId, point: DesktopPoint, moved: Option<ViewportId>) -> Vec<ViewportId> {
+        let shows_layer = |window: ViewportId| {
+            PerViewport::<Record>::with_existing(&self.ctx, window, |record| {
+                let shows = !record.is_hidden() && !record.awaiting_first_paint && !record.lets_pointer_through();
+                shows && record.lifted && record.opener == Some(viewport)
+            })
+            .unwrap_or(false)
+        };
+        let lies_there = |window: ViewportId| self.place(window).is_some_and(|place| place.inside(point).is_some());
+        let mut windows = viewports::reported(&self.ctx).into_iter().map(|(window, _)| window);
+        if windows.any(|window| shows_layer(window) && lies_there(window) && !self.is_minimized_with_owner(window)) {
+            return Vec::new();
+        }
+        // A window the app opened with egui itself has no known place among the others: only its level tells there.
+        let known = |window: ViewportId| window == ViewportId::ROOT || super::mounted(&self.ctx, window);
+        let lies_over = |window: ViewportId| {
+            let ordered = known(window) && known(viewport);
+            ordered || self.level(window) > self.level(viewport) || owners_below(&self.ctx, window).contains(&viewport)
+        };
+        let counts = |window: &ViewportId| {
+            let opened_from = PerViewport::<Record>::with_existing(&self.ctx, *window, |record| record.opener).flatten();
+            Some(*window) != moved && opened_from.is_none() && lies_over(*window)
+        };
+        self.stacked_at(point).into_iter().take_while(|window| *window != viewport).filter(counts).collect()
+    }
+
+    /// Whether `viewport`'s window shows at `point`, title bar and frame included, or would with no window over it.
+    pub(crate) fn lies_at(&self, viewport: ViewportId, point: DesktopPoint) -> bool {
+        self.stacked_at(point).contains(&viewport)
+    }
+
+    /// Whether `viewport`'s window is minimized, or a window it is kept above, which it is minimized with.
+    fn is_minimized_with_owner(&self, viewport: ViewportId) -> bool {
+        let minimized = |window: ViewportId| self.facts(window).is_some_and(|facts| facts.state == WindowState::Minimized);
+        minimized(viewport) || owners_below(&self.ctx, viewport).into_iter().any(minimized)
+    }
+
+    /// The app's open windows from the one at the back to the one in front, as the app's own order has them, without those
+    /// that only show a layer of another.
+    pub(super) fn back_to_front(&self) -> Vec<ViewportId> {
+        let lifted = |viewport: ViewportId| PerViewport::<Record>::with_existing(&self.ctx, viewport, |record| record.lifted) == Some(true);
+        let open = viewports::reported(&self.ctx).into_iter().map(|(viewport, _)| viewport).filter(|viewport| !lifted(*viewport));
+        let open: Vec<ViewportId> = open.filter(|viewport| self.facts(*viewport).is_some()).collect();
+        let mut windows = self.front_to_back(&open);
+        windows.reverse();
+        windows
+    }
+
+    /// The level `viewport`'s window stands at, a higher number above a lower one: its own, or that of a window it is kept
+    /// above where that is higher.
+    fn level(&self, viewport: ViewportId) -> u8 {
+        let own = |window: ViewportId| match applied_level(&self.ctx, window) {
+            egui::WindowLevel::AlwaysOnBottom => 0,
+            egui::WindowLevel::Normal => 1,
+            egui::WindowLevel::AlwaysOnTop => 2,
+        };
+        owners_below(&self.ctx, viewport).into_iter().map(own).fold(own(viewport), u8::max)
+    }
+
+    /// The size of `viewport`'s window in units of the desktop the windows share, as their points may differ in size; `None`
+    /// before it reported its place.
+    pub(super) fn area(&self, viewport: ViewportId) -> Option<f32> {
+        let facts = self.facts(viewport)?;
+        let size = facts.outer.unwrap_or(facts.inner).size() * self.place(viewport).and_then(|place| place.scale).unwrap_or(1.0);
+        Some(size.x * size.y)
+    }
+
     /// The shown windows under `point`, the topmost first.
     fn stacked_at(&self, point: DesktopPoint) -> Vec<ViewportId> {
-        let (stacking, sunk, raised, had_focus) =
-            shared(&self.ctx, |shared| (shared.stacking.clone(), shared.sunk.clone(), !shared.raised.is_empty(), shared.had_focus.clone()));
-        // A window can take the focus in a pass of its own, before the root's next pass drops the raises.
-        let took_focus = |viewport: &ViewportId| {
-            let focused = PerViewport::<Record>::with_existing(&self.ctx, *viewport, |record| record.facts.is_some_and(|facts| facts.focus_reported));
-            focused == Some(true) && had_focus.iter().all(|(held, _)| held != viewport)
-        };
-        let raised_last = raised && !viewports::reported(&self.ctx).iter().any(|(viewport, _)| took_focus(viewport));
-        let mut under: Vec<(ViewportId, WindowFacts)> = viewports::reported(&self.ctx)
+        let under: Vec<ViewportId> = viewports::reported(&self.ctx)
             .into_iter()
             .filter(|(viewport, _)| {
                 !PerViewport::<Record>::with_existing(&self.ctx, *viewport, |record| {
@@ -699,26 +771,30 @@ impl WindowHost {
             .filter_map(|(viewport, _)| self.facts(viewport).map(|facts| (viewport, facts)))
             .filter(|(viewport, facts)| {
                 let at = point.at_scale(self.place(*viewport).and_then(|place| place.scale));
-                facts.state != WindowState::Minimized && facts.outer.unwrap_or(facts.inner).contains(at)
+                // A window is minimized with the ones it is kept above.
+                !self.is_minimized_with_owner(*viewport) && facts.outer.unwrap_or(facts.inner).contains(at)
             })
+            .map(|(viewport, _)| viewport)
             .collect();
-        // Sizes compare in shared desktop units, as the windows' points may differ in size.
-        let area = |viewport: &ViewportId, facts: &WindowFacts| {
-            let size = facts.outer.unwrap_or(facts.inner).size() * self.place(*viewport).and_then(|place| place.scale).unwrap_or(1.0);
-            size.x * size.y
+        self.front_to_back(&under)
+    }
+
+    /// `windows` in the order the desktop shows them, the one in front first: of two windows one always lies over the
+    /// other. While the window system tells the order ([`Shared::told_order`](super::Shared::told_order)), that one counts
+    /// at each level.
+    fn front_to_back(&self, windows: &[ViewportId]) -> Vec<ViewportId> {
+        let told = shared(&self.ctx, |shared| shared.told_order.clone()).unwrap_or_default();
+        let (stacking, sunk, raised, had_focus) =
+            shared(&self.ctx, |shared| (shared.stacking.clone(), shared.sunk.clone(), !shared.raised.is_empty(), shared.had_focus.clone()));
+        // A window can take the focus in a pass of its own, before the root's next pass drops the raises.
+        let took_focus = |viewport: &ViewportId| {
+            let focused = PerViewport::<Record>::with_existing(&self.ctx, *viewport, |record| record.facts.is_some_and(|facts| facts.focus_reported));
+            focused == Some(true) && had_focus.iter().all(|(held, _)| held != viewport)
         };
+        let raised_last = raised && !viewports::reported(&self.ctx).iter().any(|(viewport, _)| took_focus(viewport));
         // A window the window system keeps above its owners lies over them, at the highest of their levels and with the
         // focus one of them has.
         let owners = |viewport: &ViewportId| owners_below(&self.ctx, *viewport);
-        // It is minimized with each of them.
-        let minimized = |viewport: &ViewportId| self.facts(*viewport).is_some_and(|facts| facts.state == WindowState::Minimized);
-        under.retain(|(viewport, _)| !owners(viewport).iter().any(minimized));
-        // A window at a higher level lies over the ones below it, whichever has the focus.
-        let level = |viewport: &ViewportId| match applied_level(&self.ctx, *viewport) {
-            egui::WindowLevel::AlwaysOnBottom => 0,
-            egui::WindowLevel::Normal => 1,
-            egui::WindowLevel::AlwaysOnTop => 2,
-        };
         // A window raised since the focus last moved lies over the focused one: the stacking order alone tells.
         // One sent behind the others keeps the focus there.
         let sent_back = |viewport: &ViewportId| sunk.iter().position(|(window, _)| window == viewport);
@@ -731,20 +807,23 @@ impl WindowHost {
             // The last window sent back lies behind the ones sent there before it.
             let back = sent_back(viewport).map_or(0, |at| at + 1);
             let owners = owners(viewport);
-            let level = owners.iter().map(level).fold(level(viewport), u8::max);
+            // A window at a higher level lies over the ones below it, whichever has the focus.
+            let level = self.level(*viewport);
+            if let Some(told) = told.iter().position(|stacked| stacked == viewport) {
+                return (level, false, told + 1, std::cmp::Reverse(0));
+            }
             (level, focused(viewport) || owners.iter().any(focused), raised, std::cmp::Reverse(back))
         };
         // A root over the desktop is see-through between its bars, so it gives way to every window there.
         let behind = |viewport: &ViewportId| super::lies_over_desktop(&self.ctx, *viewport);
         // The sizes order the windows that never came to the front. There a window counts as no larger than its owners, and
         // lies over one it ties with. Of two windows over one owner the smaller comes first.
-        let size = |viewport: &ViewportId, facts: &WindowFacts| {
-            let (owners, own) = (owners(viewport), area(viewport, facts));
-            let areas = owners.iter().filter_map(|owner| self.facts(*owner).map(|facts| area(owner, &facts)));
+        let size = |viewport: &ViewportId| {
+            let (owners, own) = (owners(viewport), self.area(*viewport).unwrap_or_default());
+            let areas = owners.iter().filter_map(|owner| self.area(*owner));
             (areas.fold(own, f32::min), owners.len(), own)
         };
-        let mut placed: Vec<_> =
-            under.iter().map(|(viewport, facts)| (*viewport, behind(viewport), height(viewport), size(viewport, facts))).collect();
+        let mut placed: Vec<_> = windows.iter().map(|viewport| (*viewport, behind(viewport), height(viewport), size(viewport))).collect();
         placed.sort_by(|(_, a_behind, a_height, (a_least, a_depth, a_own)), (_, b_behind, b_height, (b_least, b_depth, b_own))| {
             let by_height = a_behind.cmp(b_behind).then_with(|| b_height.cmp(a_height));
             by_height.then_with(|| a_least.total_cmp(b_least)).then_with(|| b_depth.cmp(a_depth)).then_with(|| a_own.total_cmp(b_own))
@@ -917,7 +996,7 @@ fn shared_scale_of(ctx: &Context, facts: &viewports::Facts) -> Option<f32> {
 /// position: the fallback where the platform tells no system pointer. While the app moves that viewport's window the
 /// move's own pointer counts ([`note_moved_pointer`]). `None` keeps the last position.
 pub(crate) fn note_source_pointer(ctx: &Context, viewport: ViewportId, local: Option<Pos2>) {
-    let moved = PerViewport::<Record>::with(ctx, viewport, |record| record.moved_pointer);
+    let moved = PerViewport::<Record>::with(ctx, viewport, |record| record.moved_pointer.or(record.let_go));
     let place = WindowHost::of(ctx).place(viewport);
     if let Some(desktop) = moved.or_else(|| place.zip(local).map(|(place, local)| place.to_desktop(local))) {
         shared(ctx, |shared| shared.source_pointer = Some(desktop));
@@ -950,6 +1029,31 @@ pub(crate) fn note_moved_pointer(ctx: &Context, viewport: ViewportId, desktop: O
     // The window may report another scale before the pointer moves again: the point keeps the one it was worked out at.
     let scale = WindowHost::of(ctx).place(viewport).and_then(|place| place.scale);
     PerViewport::<Record>::with(ctx, viewport, |record| record.moved_pointer = desktop.map(|at| DesktopPoint { at, scale }));
+}
+
+/// Records the system's pointer as the desktop pointer of a move the OS runs of `viewport`'s window. The window need not
+/// lie under it: Windows can move only an outline until the release, and the pointer can go on before the OS takes the
+/// move. Keeps the last position where the platform does not tell the pointer.
+pub(crate) fn note_tracked_pointer(ctx: &Context, viewport: ViewportId) {
+    if let Some(point) = system_point(ctx) {
+        PerViewport::<Record>::with(ctx, viewport, |record| record.moved_pointer = Some(point));
+    }
+}
+
+/// Records where the pointer let go of a move of `viewport`'s window, before the move's own pointer is forgotten: `moved`
+/// in the window's coordinates, else the last position noted for the move. For a move the app steps itself `moved` is the
+/// pass's last pointer move before the release: the release event repeats that place, and the window moved by a step since,
+/// so mapped by where the window lies it is off by that step, however long the pointer rested. A move the Windows move loop
+/// ran has none: the release event repeats the last pointer move before the loop, so the drop lands where the last pass of
+/// the loop saw the pointer and showed the mark.
+pub(crate) fn note_let_go(ctx: &Context, viewport: ViewportId, moved: Option<Pos2>) {
+    let point = moved.and_then(|moved| Some(WindowHost::of(ctx).place(viewport)?.to_desktop(moved)));
+    PerViewport::<Record>::with(ctx, viewport, |record| record.let_go = point.or(record.moved_pointer));
+}
+
+/// Takes what [`note_let_go`] recorded in this pass of `viewport`.
+pub(crate) fn take_let_go(ctx: &Context, viewport: ViewportId) -> Option<DesktopPoint> {
+    PerViewport::<Record>::with(ctx, viewport, |record| record.let_go.take())
 }
 
 /// Ends a tracked OS move of `viewport`'s window ([`Shared::tracked_move`](super::Shared::tracked_move)) when the
