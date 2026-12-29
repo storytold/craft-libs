@@ -640,7 +640,9 @@ two rows. `baseline_shift` in hayro's `renderer.rs` moves a glyph with no rotati
 fraction of a pixel; `fill_glyph` and `stroke_glyph` apply it when `Renderer::snap_baselines` is
 set, and `render_into` sets it up to `SNAP_BASELINES_UP_TO`, 2 device pixels a point (144 dpi).
 Above that (print, OCR rasters, high zoom), and for rotated or skewed glyphs, Type 3 glyphs and
-soft masks, positions stay exact. hayro's `text_baseline_tests` check the three cases.
+soft masks, positions stay exact. So do those of text that also clips (rendering modes 4 to 6), which
+the interpreter announces with `Device::set_text_clips`, because the clip has the exact position.
+hayro's `text_baseline_tests` check these cases.
 
 ## Cooperative opening cancellation
 

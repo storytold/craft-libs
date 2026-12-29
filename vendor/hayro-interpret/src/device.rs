@@ -166,6 +166,10 @@ pub trait Device<'a> {
     /// is called for a paint, and before `push_transparency_group`. The two differ only in a knockout
     /// group.
     fn set_alpha_is_shape(&mut self, _alpha_is_shape: bool) {}
+    /// Craft patch (text baselines): whether the glyphs that follow, until the next call, also become
+    /// part of the clip (text rendering modes 4 to 6). The clip has their exact position, so a device
+    /// that moves glyphs must not move these.
+    fn set_text_clips(&mut self, _clips: bool) {}
     /// PdfCraft patch (39): whether the innermost transparency group is a knockout group. The
     /// interpreter then tells the device the unmasked and color keyed images (`knockout_image_shape`).
     fn in_knockout_group(&mut self) -> bool {

@@ -1156,6 +1156,16 @@ trailer << /Root 1 0 R >>
             pixels("1 0 0 -1 10 30.9", "HHxg", 1.0),
             pixels("1 0 0 -1 10 30.6", "HHxg", 1.0)
         );
+        // Stroked text (render mode 1) as well.
+        assert_eq!(
+            pixels("1 Tr 1 0 0 1 10 15.9", "HHxg", 1.0),
+            pixels("1 Tr 1 0 0 1 10 15.6", "HHxg", 1.0)
+        );
+        // Two pixels a point still is a screen size: 48.2 and 48.4 rows down, both on row 48.
+        assert_eq!(
+            pixels("1 0 0 1 10 15.9", "HHxg", 2.0),
+            pixels("1 0 0 1 10 15.8", "HHxg", 2.0)
+        );
     }
 
     #[test]
@@ -1169,6 +1179,19 @@ trailer << /Root 1 0 R >>
     }
 
     #[test]
+    fn text_that_also_clips_keeps_its_exact_position() {
+        // Modes 4 to 6 fill, stroke or do both, and add the glyphs to the clip at their exact
+        // position. Painted on a whole row they would not match it.
+        for mode in 4..=6 {
+            assert_ne!(
+                pixels(&format!("{mode} Tr 1 0 0 1 10 15.9"), "HHxg", 1.0),
+                pixels(&format!("{mode} Tr 1 0 0 1 10 15.6"), "HHxg", 1.0),
+                "text rendering mode {mode}"
+            );
+        }
+    }
+
+    #[test]
     fn text_drawn_above_screen_sizes_keeps_its_exact_position() {
         // At 3 pixels a point, baselines 72.15 and 72.3 rows down (y = 15.95 and 15.9 pt) would
         // both snap to row 72; kept exact, the 0.15 pixel step must move the ink.
@@ -1176,6 +1199,24 @@ trailer << /Root 1 0 R >>
             pixels("1 0 0 1 10 15.95", "HHxg", 3.0),
             pixels("1 0 0 1 10 15.9", "HHxg", 3.0)
         );
+        // One direction above it is enough, whichever it is.
+        for (x_scale, y_scale, high, low) in [(1.0, 3.0, 15.95, 15.9), (3.0, 1.0, 15.9, 15.6)] {
+            let at = |y: f32| {
+                let pdf = Pdf::new(page(&format!("1 0 0 1 10 {y}"), "HHxg")).unwrap();
+                let render_settings = RenderSettings {
+                    bg_color: WHITE,
+                    x_scale,
+                    y_scale,
+                    ..RenderSettings::default()
+                };
+                let first = pdf.pages().get(0).expect("the fixture has one page");
+                let cache = RenderCache::new();
+                let settings = InterpreterSettings::default();
+                let pixmap = render(first, &cache, &settings, &render_settings);
+                pixmap.data_as_u8_slice().to_vec()
+            };
+            assert_ne!(at(high), at(low), "{x_scale} by {y_scale} pixels a point");
+        }
     }
 
     #[test]

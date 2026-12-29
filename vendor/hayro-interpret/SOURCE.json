@@ -200,7 +200,7 @@
       "path": "src/device.rs",
       "source_sha256": "6f0c1203d1e60724cdd11e9a230249247a70f578c4a7ccb9bf39a23411b32db6",
       "source_git_blob": "36c64a23fd23f6c4abad941077cf93296a67841f",
-      "sha256": "bbdc6cfbe7ccf67508eecc1bc07a55dd17c41fa328279315a06573cbeb9d2601"
+      "sha256": "52dad8a277569c08794a512c4a9dcadf0a22f2d5088d8a132d817d9892d4270e"
     },
     {
       "path": "src/encode.rs",
@@ -380,7 +380,7 @@
       "path": "src/interpret/text.rs",
       "source_sha256": "35eafa80147aea635bdef127c33ace20e1695e11e87c7bfe1e035c886806ff30",
       "source_git_blob": "ddec0400ea7a639c14769ac9ee7e137d000b3efd",
-      "sha256": "22869c470a22c054ef59cc229d03b95c6d0e81ed63d3faba9e3816af93bf6e88"
+      "sha256": "ed16a48a21e633fb157424284701061f7955b13d5902f490e07eecf0ff388d00"
     },
     {
       "path": "src/jpx_opacity_tests.rs",

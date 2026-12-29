@@ -1067,6 +1067,9 @@ pub(crate) struct Renderer {
     /// Craft patch (text baselines): put upright glyphs' baselines on whole pixel rows
     /// (`baseline_shift`); set by `render_into` for screen sizes only (`SNAP_BASELINES_UP_TO`).
     pub(crate) snap_baselines: bool,
+    /// Craft patch (text baselines): the glyphs drawn now also become part of the clip, which has
+    /// their exact position (`Device::set_text_clips`).
+    text_clips: bool,
     /// Craft patch (hard edges): how vector edges are drawn (see [`Edges`]).
     edges: Edges,
     /// Craft patch (skipped images): the page's warning sink, shared with every renderer nested in
@@ -1299,6 +1302,7 @@ impl Renderer {
             image_transparency_stack: Vec::new(),
             ink: InkState::default(),
             snap_baselines: false,
+            text_clips: false,
             edges,
             warning_sink,
         }
@@ -1460,6 +1464,7 @@ impl Renderer {
                 image_transparency_stack: Vec::new(),
                 ink: InkState::default(),
                 snap_baselines: self.snap_baselines,
+            text_clips: false,
                 // Craft patch (hard edges): an image's alpha mask is drawn as an image, which keeps
                 // anti-aliased edges (and draws no strokes).
                 edges: Edges::ANTIALIASED,
@@ -2045,6 +2050,7 @@ impl Renderer {
             image_transparency_stack: Vec::new(),
             ink: InkState::default(),
             snap_baselines: self.snap_baselines,
+            text_clips: false,
             edges: self.edges,
             warning_sink: self.warning_sink.clone(),
         };
@@ -2155,6 +2161,7 @@ impl Renderer {
                 unsupported: false,
             },
             snap_baselines: self.snap_baselines,
+            text_clips: false,
             edges: self.edges,
             warning_sink: self.warning_sink.clone(),
             knockout: Vec::new(),
@@ -2722,7 +2729,7 @@ impl Renderer {
                 self.fill_path(
                     base_outline.as_ref(),
                     // Craft patch (text baselines): the baseline on a whole pixel row.
-                    if self.snap_baselines {
+                    if self.snap_baselines && !self.text_clips {
                         baseline_snapped(transform * glyph_transform)
                     } else {
                         transform * glyph_transform
@@ -2762,7 +2769,7 @@ impl Renderer {
                 self.stroke_path(
                     &(glyph_transform * base_outline.as_ref().clone()),
                     // Craft patch (text baselines): the baseline on a whole pixel row.
-                    if self.snap_baselines {
+                    if self.snap_baselines && !self.text_clips {
                         Affine::translate((0.0, baseline_shift(transform * glyph_transform)))
                             * transform
                     } else {
@@ -3177,6 +3184,10 @@ impl<'a> Device<'a> for Renderer {
         self.ctx.set_alpha_is_shape(alpha_is_shape);
     }
 
+    fn set_text_clips(&mut self, clips: bool) {
+        self.text_clips = clips;
+    }
+
     fn in_knockout_group(&mut self) -> bool {
         self.in_knockout()
     }
@@ -3386,6 +3397,7 @@ fn soft_mask_renderer(
         ink: InkState::default(),
         // Craft patch (text baselines): a soft mask keeps exact positions.
         snap_baselines: false,
+        text_clips: false,
         // Craft patch (hard edges): a soft mask keeps anti-aliased edges, and the page's
         // thinnest-stroke floor (see `Edges::soft_mask`).
         edges,
