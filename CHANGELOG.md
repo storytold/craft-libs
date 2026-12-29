@@ -85,9 +85,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### craft-pathops: an open path whose lobes cancel encloses an area
 
 - `encloses_area` is true for an open path that crosses itself so that the signed areas of its lobes add up to zero,
-  such as a bow tie or an S curve. Before, it was false. It is also true for a path without a signed area that is too
-  complex to measure (`PathOpsError::TooComplex`). A path that only retraces itself encloses nothing if it
-  runs along one straight line or can be measured.
+  such as a bow tie or an S curve. Before, it was false. A path too complex to measure and a path that only
+  retraces itself still enclose nothing.
 - `cut_out` with `fill_closes` cuts a piece that runs over the edge that closes such a path.
 
 ### craft-pathops: a Shape Builder map of many areas that share edges takes less time

@@ -377,8 +377,8 @@ fn the_sweep_of_a_map_is_kept_when_asked_for() {
 
 /// Does `sp`, closed, enclose an area (rather than retrace itself)? The Shape Builder closes the
 /// open subpaths of filled paths that do. A path that crosses itself, such as a bow tie or an S
-/// curve, encloses its lobes also when their signed areas cancel. A path that crosses itself too
-/// often to be measured ([`crate::PathOpsError::TooComplex`]) counts as one that encloses an area.
+/// curve, encloses its lobes also when their signed areas cancel. The Shape Builder leaves a path
+/// it cannot measure open so the other shapes keep their regions.
 pub fn encloses_area(sp: &SubPath) -> bool {
     let mut closed = sp.clone();
     closed.closed = true;
@@ -390,8 +390,7 @@ pub fn encloses_area(sp: &SubPath) -> bool {
         return true;
     }
     // Most paths without a signed area run along one straight line, which needs no sweep.
-    !on_one_line(&closed)
-        && crate::try_area(&PathData::single(closed), FillRule::NonZero).map_or_else(|e| e == crate::PathOpsError::TooComplex, |area| area > least)
+    !on_one_line(&closed) && crate::try_area(&PathData::single(closed), FillRule::NonZero).is_ok_and(|area| area > least)
 }
 
 /// Do the anchors and handles of `sp` all lie on one straight line, but for rounding? What a path this near a

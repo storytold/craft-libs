@@ -2124,16 +2124,33 @@ fn lobes_that_cancel_are_an_enclosed_area() {
         assert_eq!(encloses_area(sp), encloses, "{what}");
     }
 
-    // 2,200 lines across and 2,200 down in one path from (0, 0): 4,840,000 pairs of them can cross. The mirror image
-    // that follows, also from (0, 0), has the opposite signed area.
-    let (step, side) = (|i: u32| f64::from(i) * 0.25, |i: u32| 550.0 * f64::from(i % 2));
-    let half = (0..=2200).map(|i| (side(i), step(i))).chain((0..=2200).map(|i| (step(i), side(i))));
-    let tangle = poly(&half.clone().chain(half.map(|(x, y)| (-x, y))).collect::<Vec<_>>(), false);
+    let tangle = open_tangle();
     let mut closed = BezPath::new();
     SubPath { closed: true, ..tangle.clone() }.to_bezpath_into(&mut closed);
     assert!(closed.area().abs() < 1e-3, "{}", closed.area());
     assert_eq!(crate::try_area(&PathData::single(tangle.clone()), FillRule::NonZero), Err(crate::PathOpsError::TooComplex));
-    assert!(encloses_area(&tangle), "a path too complex to measure");
+    assert!(!encloses_area(&tangle), "a path too complex to measure");
+}
+
+#[test]
+fn shape_builder_keeps_a_rectangle_beside_an_open_tangle() {
+    let rectangle = rect(1000.0, 0.0, 1010.0, 10.0, 0);
+    let bounds = rectangle.path.bounds();
+    let mut tangle = open_tangle();
+    tangle.closed = encloses_area(&tangle);
+    let shapes = [rectangle, Shape::new(PathData::single(tangle), FillRule::NonZero, 1)];
+    let regions = shape_builder(&shapes, false).regions;
+    assert_eq!(regions.len(), 1);
+    assert_eq!(regions[0].sources, vec![0]);
+    assert_eq!(regions[0].path.bounds(), bounds);
+}
+
+fn open_tangle() -> SubPath {
+    // 2,200 lines across and 2,200 down in one path from (0, 0): 4,840,000 pairs of them can cross. The mirror image
+    // that follows, also from (0, 0), has the opposite signed area.
+    let (step, side) = (|i: u32| f64::from(i) * 0.25, |i: u32| 550.0 * f64::from(i % 2));
+    let half = (0..=2200).map(|i| (side(i), step(i))).chain((0..=2200).map(|i| (step(i), side(i))));
+    poly(&half.clone().chain(half.map(|(x, y)| (-x, y))).collect::<Vec<_>>(), false)
 }
 
 /// The edge that closes a filled bow tie is one that a piece can run over, and stays invisible.
