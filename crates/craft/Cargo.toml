@@ -1178,9 +1178,9 @@ update-oci_migration = ["update", "craft-update/oci_migration"]
 
 usd = ["dep:craft-usd"]
 
-vbox = ["dep:craft-vbox"]
-
 utm = ["dep:craft-utm"]
+
+vbox = ["dep:craft-vbox"]
 
 vcard = ["dep:craft-vcard"]
 
