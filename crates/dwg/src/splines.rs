@@ -9,7 +9,7 @@
 use std::io::Cursor;
 
 use acadrust::entities::{EntityCommon, EntityType, Spline};
-use acadrust::{CadDocument, DxfReader, DxfWriter, Handle};
+use acadrust::{CadDocument, DxfReader, Handle};
 
 /// Knot spacings of a DWG spline, and their bits in a DXF SPLINE's group 70.
 const SQUARE_ROOT: (i32, i16) = (1, 64);
@@ -30,7 +30,7 @@ fn spacing_bit(spline: &Spline) -> Option<i16> {
 /// Gives each such spline of `doc` the curve acadrust computes for it, so its DXF writer writes that
 /// curve, the fit points and the knot spacing, whichever version of acadrust it is. A spline it
 /// computes no curve for has its fit points written by every version, and is left as it is.
-pub(crate) fn keep_fit_points(doc: &mut CadDocument) -> acadrust::Result<()> {
+pub(crate) fn keep_fit_points(doc: &mut CadDocument, limit: usize) -> acadrust::Result<()> {
     // The computed curve is only given in a DXF, so the splines are written to one of their own.
     let mut computed = CadDocument::new();
     let mut copies: Vec<Handle> = Vec::new();
@@ -43,8 +43,7 @@ pub(crate) fn keep_fit_points(doc: &mut CadDocument) -> acadrust::Result<()> {
     if copies.is_empty() {
         return Ok(());
     }
-    let mut dxf = Vec::new();
-    DxfWriter::new_binary(&computed).write_to_writer(&mut dxf)?;
+    let dxf = crate::native::spline_dxf(&computed, limit)?;
     let computed = DxfReader::from_reader(Cursor::new(dxf))?.read()?;
     let mut copies = copies.into_iter();
     for entity in doc.entities_mut() {
@@ -82,6 +81,27 @@ mod tests {
         let back = crate::dwg_to_dxf(&dwg).unwrap();
         let doc = DxfReader::from_reader(Cursor::new(back)).unwrap().read().unwrap();
         doc.entities().find_map(|e| if let EntityType::Spline(s) = e { Some(s.clone()) } else { None }).unwrap()
+    }
+
+    fn check_fallback(convert: fn(&mut CadDocument, usize) -> acadrust::Result<()>) {
+        let points = [(0.0, 0.0), (1.0, 0.0), (1.0, 4.0), (2.0, 4.0)];
+        let dwg = crate::dxf_to_dwg_as(&fit_spline(1024 | 8 | UNIFORM.1, &points), "AC1032").unwrap();
+        let options = crate::LimitOptions::fixed(crate::Limits::DEFAULT);
+        let (dxf, notes) = crate::native::dwg_to_dxf_using(&dwg, options, convert).unwrap();
+        assert!(notes.iter().any(|note| note.contains("fit points")), "{notes:?}");
+        let back = DxfReader::from_reader(Cursor::new(dxf)).unwrap().read().unwrap();
+        assert!(back.entities().any(|e| matches!(e, EntityType::Spline(_))));
+    }
+
+    #[test]
+    fn a_failed_fit_conversion_at_the_byte_limit_still_writes_the_drawing() {
+        // Restrict only the intermediate write so the final DXF and its notes are observable.
+        check_fallback(|doc, _| keep_fit_points(doc, 64));
+    }
+
+    #[test]
+    fn a_failed_fit_conversion_after_a_panic_still_writes_the_drawing() {
+        check_fallback(|_, _| panic!("intermediate conversion"));
     }
 
     #[test]

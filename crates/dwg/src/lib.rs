@@ -682,6 +682,14 @@ mod native {
     ///
     /// Returns an error when the input exceeds the limits, decoding fails, or the DXF output exceeds them.
     pub fn dwg_to_dxf_noted_options(bytes: &[u8], options: LimitOptions) -> Result<(Vec<u8>, Vec<String>), String> {
+        dwg_to_dxf_using(bytes, options, super::splines::keep_fit_points)
+    }
+
+    pub(super) fn dwg_to_dxf_using(
+        bytes: &[u8],
+        options: LimitOptions,
+        keep_fit_points: fn(&mut acadrust::CadDocument, usize) -> acadrust::Result<()>,
+    ) -> Result<(Vec<u8>, Vec<String>), String> {
         let limits = options.limits();
         if bytes.len() > limits.max_dwg_bytes {
             return Err(format!(
@@ -715,8 +723,9 @@ mod native {
             let (s, were) = if orphans == 1 { ("", "was") } else { ("s", "were") };
             notes.push(format!("DWG: {orphans} DGN line style component{s} that no line style definition uses {were} left out"));
         }
-        if let Err(e) = guarded(AssertUnwindSafe(|| super::splines::keep_fit_points(&mut doc)))
-            .map_err(|()| "the DWG spline conversion failed on this file".to_string())?
+        if let Err(e) = guarded(AssertUnwindSafe(|| keep_fit_points(&mut doc, limits.max_dxf_bytes)))
+            .map_err(|()| "the DWG spline conversion failed on this file".to_string())
+            .and_then(|result| result.map_err(|e| e.to_string()))
         {
             notes.push(format!("DWG: splines with square-root or uniform knots may have lost their fit points ({e})"));
         }
@@ -2537,6 +2546,16 @@ mod native {
         }
         dxf.splice(end..end, add);
         dxf
+    }
+
+    /// The temporary spline DXF must fit the same byte budget as the final rendition.
+    pub(super) fn spline_dxf(doc: &acadrust::CadDocument, limit: usize) -> acadrust::Result<Vec<u8>> {
+        let mut out = CappedWriter { buf: Vec::new(), limit, exceeded: false };
+        acadrust::DxfWriter::new_binary(doc).write_to_writer(&mut out)?;
+        if out.exceeded {
+            return Err(std::io::Error::other("DXF size limit reached").into());
+        }
+        Ok(out.buf)
     }
 
     /// Collects the DXF text and fails the write once it would grow past `limit`.
