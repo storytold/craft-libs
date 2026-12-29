@@ -114,6 +114,18 @@ impl Rig {
         Rig { fixture, shared }
     }
 
+    /// Replaces the keymap as an app does when its commands change, with the catalog `edit` leaves and the user's
+    /// overrides as they were, and runs the passes that show it.
+    pub(crate) fn replace_commands(&mut self, edit: impl FnOnce(&mut Vec<CommandDef>)) {
+        let mut shared = self.shared.borrow_mut();
+        let mut catalog = shared.km.catalog().to_vec();
+        edit(&mut catalog);
+        let (scopes, platform, overrides) = (shared.km.scopes().clone(), shared.km.platform(), shared.km.overrides().clone());
+        shared.km = Keymap::new(catalog, scopes, platform).with_overrides(overrides);
+        drop(shared);
+        self.pass();
+    }
+
     /// A dialog on the fixture catalog for `platform`, with the options `tune` sets.
     pub(crate) fn tuned(platform: Platform, tune: impl FnOnce(&mut Options)) -> Rig {
         let mut options = options();
