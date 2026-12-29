@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-pathops: merges of a drawing with many areas take less time
+
+- `FaceMerger` finds the faces of its shapes, the size of each region and the edges that faces share once for all of its
+  merges. What is left of one of 510 crossing strips takes about 0.06 s to find instead of about 1 s. The outlines are
+  the same.
+- A region whose source index is past the shapes no longer matches a face by its position. It is united as it is given.
+
 ### Image readers: DDS, DPX, Cineon, FITS and SGI decode without a second full-size buffer
 
 - `craft-image-codecs`: the decoders of DDS with more than 8 bits a channel, DPX, Cineon, 16-bit and float FITS, and SGI
