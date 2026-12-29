@@ -733,6 +733,138 @@ fn a_replaced_font_that_no_record_keeps_gets_another_name() {
     assert_eq!(entries(&f.store.dir.join(STAGING)), [""; 0]);
 }
 
+/// The first name of the replaced font of `family` in the temporary folder of the install that stopped, and the name
+/// that keeps it there without a record.
+fn kept_names(store: &FontStore, family: &InstalledFamily) -> [PathBuf; 2] {
+    let staging = store.dir.join(STAGING);
+    let install = staging.join(&entries(&staging)[0]);
+    [".old", ".old.kept"].map(|ending| install.join(format!("{}{ending}", family.files[0].name)))
+}
+
+/// The font got its other name, but its first one is still there, as when the app stopped between the two steps. It
+/// doesn't go back, whatever is in its place, and only the other name stays, also at the calls after that.
+#[cfg(unix)]
+#[test]
+fn a_replaced_font_that_has_the_name_that_keeps_it_does_not_go_back() {
+    for there in [None, Some(b"mine".as_slice()), Some(b"new".as_slice())] {
+        let f = Fixture::new();
+        let family = f.install(&[&font("My Sans", "Regular", 600)]);
+        stop_install(&f.store, &family);
+        let [old, kept] = kept_names(&f.store, &family);
+        std::fs::hard_link(&old, &kept).unwrap();
+        let first = f.folder(&family).join(&family.files[0].name);
+        if let Some(bytes) = there {
+            std::fs::write(&first, bytes).unwrap();
+        }
+        for start in 1..=3 {
+            drop(f.store.lock().unwrap());
+            sweep_as_old(&f.store);
+            assert_eq!(std::fs::read(&first).ok().as_deref(), there, "start {start}");
+            assert_eq!(entries(kept.parent().unwrap()), [format!("{}.old.kept", family.files[0].name)], "{there:?}, start {start}");
+            assert_eq!(sha256_hex(&std::fs::read(&kept).unwrap()), family.files[0].sha256, "{there:?}, start {start}");
+        }
+    }
+}
+
+/// The first name can't be deleted for a while, and the record can't say so: the font doesn't go back meanwhile.
+#[cfg(unix)]
+#[test]
+fn a_replaced_font_with_a_first_name_that_cannot_go_yet_does_not_go_back() {
+    let f = Fixture::new();
+    if is_superuser(&f) {
+        return; // Modes don't hold root back.
+    }
+    let family = f.install(&[&font("My Sans", "Regular", 600)]);
+    stop_install(&f.store, &family);
+    let [old, kept] = kept_names(&f.store, &family);
+    std::fs::hard_link(&old, &kept).unwrap();
+    let install = kept.parent().unwrap();
+    set_mode(&install.join(INSTALL_RECORD), 0o400);
+    set_mode(install, 0o500);
+    let (first, name) = (f.folder(&family).join(&family.files[0].name), &family.files[0].name);
+    for _ in 0..2 {
+        drop(f.store.lock().unwrap());
+        assert_eq!(entries(install), [INSTALL_RECORD.to_owned(), format!("{name}.old"), format!("{name}.old.kept")]);
+        assert!(!first.exists());
+    }
+    set_mode(install, 0o700);
+    drop(f.store.lock().unwrap());
+    assert_eq!(entries(install), [format!("{name}.old.kept")]);
+    assert_eq!(sha256_hex(&std::fs::read(&kept).unwrap()), family.files[0].sha256);
+    assert!(!first.exists());
+}
+
+/// A file that isn't the replaced font has the name that would keep it: neither is deleted or put back, also once the
+/// user took one of them.
+#[test]
+fn a_replaced_font_stays_beside_another_file_with_the_name_that_keeps_it() {
+    let f = Fixture::new();
+    let family = f.install(&[&font("My Sans", "Regular", 600)]);
+    stop_install(&f.store, &family);
+    let [old, kept] = kept_names(&f.store, &family);
+    std::fs::write(&kept, b"other").unwrap();
+    let assert_kept = || {
+        for start in 1..=3 {
+            drop(f.store.lock().unwrap());
+            #[cfg(unix)]
+            sweep_as_old(&f.store);
+            assert_eq!(sha256_hex(&std::fs::read(&old).unwrap()), family.files[0].sha256, "start {start}");
+            assert!(!f.folder(&family).join(&family.files[0].name).exists(), "start {start}");
+        }
+    };
+    assert_kept();
+    assert_eq!(std::fs::read(&kept).unwrap(), b"other");
+    std::fs::remove_file(&kept).unwrap();
+    assert_kept();
+}
+
+/// The record can't say that the font beside such a file stays: the removal of its family deletes neither of them.
+#[cfg(unix)]
+#[test]
+fn a_removal_deletes_no_replaced_font_beside_another_file_with_the_name_that_keeps_it() {
+    let f = Fixture::new();
+    if is_superuser(&f) {
+        return; // Modes don't hold root back.
+    }
+    let family = f.install(&[&font("My Sans", "Regular", 600)]);
+    stop_install(&f.store, &family);
+    let [old, kept] = kept_names(&f.store, &family);
+    std::fs::write(&kept, b"other").unwrap();
+    set_mode(&kept.parent().unwrap().join(INSTALL_RECORD), 0o400);
+    f.store.remove_family(SOURCE, "My Sans").unwrap();
+    for start in 1..=3 {
+        drop(f.store.lock().unwrap());
+        assert_eq!(sha256_hex(&std::fs::read(&old).unwrap()), family.files[0].sha256, "start {start}");
+        assert_eq!(std::fs::read(&kept).unwrap(), b"other", "start {start}");
+        assert!(!f.folder(&family).join(&family.files[0].name).exists(), "start {start}");
+    }
+}
+
+/// The font has both names already as a removal fails that would give it the second one: it is kept, so the removal
+/// needs no record any more.
+#[cfg(unix)]
+#[test]
+fn a_replaced_font_that_has_the_name_that_keeps_it_needs_no_other_one() {
+    let mut f = Fixture::new();
+    if is_superuser(&f) {
+        return; // Modes don't hold root back.
+    }
+    let (family, _) = removal_that_cannot_go_back(&mut f, |dir| {
+        let [install, removal] = only_stages(dir);
+        let old = entries(&install).into_iter().find(|name| name.ends_with(".old")).unwrap();
+        std::fs::hard_link(install.join(&old), install.join(format!("{old}.kept"))).unwrap();
+        set_mode(&install.join(INSTALL_RECORD), 0o400);
+        std::fs::write(removal.join(old), b"taken").unwrap();
+    });
+    let [_, removal] = only_stages(&f.store.dir);
+    let name = &family.files[0].name;
+    assert_eq!(entries(&removal), [name.clone(), format!("{name}.old")]);
+    drop(f.store.lock().unwrap());
+    let [old, kept] = kept_names(&f.store, &family);
+    assert!(!old.exists());
+    assert_eq!(sha256_hex(&std::fs::read(&kept).unwrap()), family.files[0].sha256);
+}
+
 /// Nothing in the temporary folder of the install can be changed as the removal fails: neither a later install nor a
 /// later removal of the family deletes the replaced font, and it moves to the removed ones once that is possible. The
 /// removal's record, or its whole temporary folder, can be read only, too.

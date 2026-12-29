@@ -808,7 +808,7 @@ impl<'a> Commit<'a> {
         if !left.is_empty() {
             self.stage.keep();
             // The record stays: it can say that they are kept, and the next call deletes one with no use.
-            let keep = |file: &PathBuf| keep_for_user(&self.opened, &file.file_name().unwrap_or_default().to_string_lossy());
+            let keep = |file: &PathBuf| keep_for_user(&self.opened, file);
             let place = self.opened.place();
             places.push(match left.iter().map(keep).fold(Ok(()), std::io::Result::and) {
                 Ok(()) => place,

@@ -389,7 +389,7 @@ fn remove_from_staged_folder<'a>(stage: &Dir, names: impl Iterator<Item = &'a St
 }
 
 /// Whether something is at `path` in the temporary folder open as `stage`.
-fn is_staged(stage: &Dir, path: &Path) -> std::io::Result<bool> {
+pub(super) fn is_staged(stage: &Dir, path: &Path) -> std::io::Result<bool> {
     match find_staged(stage, path) {
         Ok(_) => Ok(true),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
