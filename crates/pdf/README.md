@@ -39,8 +39,11 @@ The default input limit is 512 MiB; callers can preserve their own accepted-file
 Ordinary Flate/LZW/RunLength expansion defaults to 256 MiB per stream and can be lowered,
 including during initial xref reads, object streams, repair and fallback. Known-size image
 pixels and streaming page content have separate backend budgets. `DecodeLimits` can give an
-image higher byte and pixel limits when that image's own encoded data is long enough. These
-controls do not bound total parser memory or execution time.
+image higher byte and pixel limits when that image's own encoded data is long enough.
+`DecodeLimits` also sets how much of a file's structure opening reads: 8,388,607 objects, 256
+cross-reference sections and 100,000 page tree entries by default. Callers can lower or raise
+each. A file past one of the first two is read from its object headers, and a file past the
+third does not open. These controls do not bound total parser memory or execution time.
 
 `open_with_options_and_cancel` and `open_slice_with_options_and_cancel` additionally accept
 `&syntax::Cancellation`. It owns a `Send + Sync + 'static` callback, which runs on the opening
