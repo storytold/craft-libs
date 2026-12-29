@@ -43,10 +43,14 @@ fn threshold(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     ThresholdEditor::new("Threshold", level_at.bind(level)).histogram(&histogram).show(ui).into()
 }
 
+/// How far the drag moves the knob, in drag thresholds.
+const DRAG_THRESHOLDS: f32 = 4.0;
+
 /// Drags the plot's knob toward the last level.
 fn drag_knob(fixture: &mut Fixture) {
     if let Some(knob) = fixture.by_role(Role::SLIDER).first().cloned() {
-        fixture.drag(&knob, vec2(24.0, 0.0)).settle();
+        let travel = DRAG_THRESHOLDS * craft_ui::testing::input::slop(fixture.ctx());
+        fixture.drag(&knob, vec2(travel, 0.0)).settle();
     }
 }
 
