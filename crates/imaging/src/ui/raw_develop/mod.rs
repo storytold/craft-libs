@@ -81,6 +81,10 @@ const SCOPE_KEY: SaveKey = SaveKey::new("craft_imaging.raw_develop.scope");
 /// The saved slot of how the raws are browsed (grid view, sort, filmstrip orientation and what its tiles show).
 const BROWSE_KEY: SaveKey = SaveKey::new("craft_imaging.raw_develop.browse");
 
+/// The zooms the list under the preview offers after Fit in View (1 = 100 %): close steps below 100 %, for a whole raw,
+/// and up to 1600 %, for single pixels.
+const ZOOM_LEVELS: [f64; 12] = [0.0625, 0.125, 0.25, 1.0 / 3.0, 0.5, 2.0 / 3.0, 1.0, 2.0, 3.0, 4.0, 8.0, 16.0];
+
 /// The saved slot of the settings Apply Previous Settings applies: those of the raw last opened or finished with Done.
 const PREVIOUS_KEY: SaveKey = SaveKey::new("craft_imaging.raw_develop.previous");
 
@@ -1460,7 +1464,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                         }
                         body.show(ui, |ui, _| {
                             Row::new().fill_width().show(ui, |ui, _| {
-                                let mut bar = FullWindowZoomBar::new(Bind::bound(&mut view)).progress(progress);
+                                let mut bar = FullWindowZoomBar::new(Bind::bound(&mut view)).levels(&ZOOM_LEVELS).progress(progress);
                                 if let Some(note) = note.clone() {
                                     bar = bar.note(note);
                                 }

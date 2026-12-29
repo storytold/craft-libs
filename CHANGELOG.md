@@ -558,6 +558,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   process ended.
 - `craft-dpx`: `decode` returns `Error::LimitExceeded` when there is no memory for the picture. Before, the process ended.
 
+### craft-imaging, craft-ui-canvas: RAW Develop's zoom list has twelve levels
+
+- The list under the preview goes from 6.25 % to 1600 %, with 33.33, 66.67, 300 and 800 % among them. The other
+  full-window tools keep their six.
+- New `FullWindowZoomBar::levels` names the levels of the list.
+
 ### craft-font-store: no font is deleted without proof after an install or a removal that was cut short
 
 - The fonts of a removal that was cut short are deleted only when the removal was saved. Before, a `manifest.json` that
