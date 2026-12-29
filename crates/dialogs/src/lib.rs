@@ -298,17 +298,16 @@ impl From<Answer> for DialogAnswer {
 /// A [`DialogAnswer`] as its panel closed.
 pub(crate) struct PanelAnswer {
     pub(crate) answer: DialogAnswer,
-    /// No file was at the name a Save panel answered as it closed, so the panel did not ask about replacing one.
+    /// No file was found at the name a Save panel answered as it closed, so the panel cannot have asked about replacing
+    /// one. A symbolic link that leads to no file counts as none, and so does a name that cannot be looked up.
     pub(crate) free: bool,
 }
 
 impl From<DialogAnswer> for PanelAnswer {
     fn from(answer: DialogAnswer) -> Self {
         let free = match &answer.answer {
-            // The document portal puts a file at the name it answers with.
-            Answer::Saved { path, .. } => {
-                !service::in_document_portal(path) && std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-            }
+            // The document portal puts a file at the name it answers with. A panel can follow links, so this does too.
+            Answer::Saved { path, .. } => !service::in_document_portal(path) && std::fs::metadata(path).is_err(),
             _ => false,
         };
         Self { answer, free }

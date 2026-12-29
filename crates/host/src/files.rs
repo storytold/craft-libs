@@ -332,7 +332,8 @@ pub trait Files: Send + Sync {
     /// where they are, so a feature that never asks for its answer blocks no other feature.
     fn take_answer(&self, id: PickId) -> Option<Picked>;
     /// [`take_answer`](Files::take_answer), and whether nobody was asked about replacing a file at the path of a
-    /// [`Picked::Saved`] answer, because no file was there. An app creates such a file without replacing one or following
+    /// [`Picked::Saved`] answer whose file the app writes. Mostly no file was there, but a service that never asks
+    /// answers `true` also for a path where it found one. An app creates such a file without replacing one or following
     /// a link (`craft_atomic::WriteOptions::write_new_no_follow`), and asks when that fails with `AlreadyExists`.
     /// A service that cannot tell keeps the default, which answers `false`.
     fn take_answer_unasked(&self, id: PickId) -> Option<(Picked, bool)> {

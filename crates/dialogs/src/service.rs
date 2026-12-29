@@ -1877,15 +1877,18 @@ pub(crate) mod service_tests {
         }
     }
 
-    // A link that leads to no file and appears once the Save panel closed is asked about: Cancel writes nothing to where it
-    // leads.
+    // A link that leads to no file is asked about, whether it was there as the Save panel closed or appears after that: a
+    // panel that follows links finds no file there. Cancel writes nothing to where it leads.
     #[cfg(unix)]
     #[trial]
-    fn a_link_created_after_the_panel_closed_is_asked_about() {
-        let scratch = scratch_dir("craft-dialogs-late-link");
-        let (path, target) = (scratch.path().join("Late.png"), scratch.path().join("Elsewhere.png"));
-        for writes in [false, true] {
+    fn a_link_that_leads_to_no_file_is_asked_about() {
+        let scratch = scratch_dir("craft-dialogs-link-to-nothing");
+        let (path, target) = (scratch.path().join("Link.png"), scratch.path().join("Elsewhere.png"));
+        for (writes, before) in [(false, false), (true, false), (false, true), (true, true)] {
             let _ = std::fs::remove_file(&path);
+            if before {
+                std::os::unix::fs::symlink(&target, &path).expect("the link");
+            }
             let (service, mut panels, _) = service_with(Vec::new());
             let questions = Rc::new(Cell::new(0));
             let (asked, late, leads_to) = (questions.clone(), path.clone(), target.clone());
@@ -1893,7 +1896,9 @@ pub(crate) mod service_tests {
                 match request {
                     Request::File(_) => {
                         reply.send(Answer::Saved { path: late.clone(), filter: None });
-                        std::os::unix::fs::symlink(&leads_to, &late).expect("another program's link");
+                        if !before {
+                            std::os::unix::fs::symlink(&leads_to, &late).expect("another program's link");
+                        }
                     }
                     Request::Message(_) => {
                         asked.set(asked.get() + 1);
@@ -1905,9 +1910,10 @@ pub(crate) mod service_tests {
             let request = PickRequest::save("export");
             let id = if writes { service.save(request, b"ours".to_vec()) } else { service.pick(request) };
             panels.pump(NONE);
-            assert_eq!(questions.get(), 1, "writes: {writes}");
-            assert_eq!(answered(&service, id), Picked::Cancelled, "writes: {writes}");
+            assert_eq!(questions.get(), 1, "writes: {writes}, before: {before}");
+            assert_eq!(answered(&service, id), Picked::Cancelled, "writes: {writes}, before: {before}");
             assert!(!target.exists(), "nothing is written through the link");
+            assert_eq!(std::fs::read_link(&path).expect("the link is still there"), target);
         }
     }
 
