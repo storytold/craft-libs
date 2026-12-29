@@ -4,6 +4,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-font-store: only the user removes a source, and one address is one source
+
+- `FontStore::remove_user_source` returns `Error::NotAllowed` for an agent, as `add_user_source` and
+  `replace_user_source` do.
+- `fetch_indexes`, `update_indexes` and `refresh_indexes` leave out a source that another app removed while a later
+  source was downloading.
+- `add_user_source`, `replace_user_source` and `remove_user_source` return `Error::Io` while `settings.json` can't be
+  read, and leave the file as it is. Adding a source used to write a new file without the sources it had, and changing
+  one returned `Error::SourceNotListed`.
+- An address that sends the same request as a listed one, such as one with another `#fragment`, is already listed.
+- New `is_source_address` tells whether an address can be added, and `same_source_address` whether two are one source.
+  `craft-font-manager`'s `FakeStore` uses both, so it refuses a bad port or percent escape too.
+
 ### craft-ui-contract: a button keeps its label in a short `SpaceBetween` row
 
 - In a `RowAlign::SpaceBetween` row that does not wrap and is too short for its children, a text that elides or wraps,

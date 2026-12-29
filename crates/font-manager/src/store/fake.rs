@@ -3,6 +3,8 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
+use craft_font_store::{is_source_address, same_source_address};
+
 use super::{
     AtomicBool, Cancel, Condvar, Conflict, Downloaded, Family, HashMap, Index, Installer, MadeAvailable, Mutex, Ordering, Path, PathBuf, Progress,
     RemoveRequest, StoreError, StoreFamily, UserSource, err,
@@ -37,7 +39,7 @@ pub enum Call {
 /// and installs write them into a folder as the real store does: `<dir>/<family>/<file>` for
 /// Google Fonts, `<dir>/<family's folder>/<file>` for other sources. It records the source of each
 /// family it installed, and refuses to download while downloads are off, like the real one.
-/// For source addresses it checks the HTTPS scheme and a nonempty host.
+/// It takes and refuses the same source addresses as the real one.
 pub struct FakeStore {
     dir: PathBuf,
     files: HashMap<String, Vec<u8>>,
@@ -413,16 +415,15 @@ impl FakeStore {
     }
 }
 
-/// Checks the scheme, that there is a host, and that no other source has the address.
+/// Checks the scheme, that the font store takes the address, and that no source but the one at `replacing` has it.
 fn check_new_address(user: &[UserSource], url: &str, replacing: Option<&str>) -> Result<(), StoreError> {
-    let Some(rest) = url.strip_prefix("https://") else {
+    if !url.starts_with("https://") {
         return Err(StoreError("an index address starts with https://".into()));
-    };
-    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    if host.is_empty() || host.starts_with(':') || url.chars().any(|c| c.is_control() || c.is_whitespace() || c == '\\') {
+    }
+    if !is_source_address(url) {
         return Err(StoreError(format!("{url} is not a valid HTTPS address")));
     }
-    if replacing != Some(url) && user.iter().any(|s| s.url == url) {
+    if replacing != Some(url) && user.iter().any(|s| replacing != Some(s.url.as_str()) && same_source_address(&s.url, url)) {
         return Err(StoreError(format!("{url} is already in the list")));
     }
     Ok(())
