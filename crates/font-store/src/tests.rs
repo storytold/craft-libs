@@ -1478,6 +1478,16 @@ mod store {
         assert_eq!(store.user_sources(), listed);
         assert_eq!(std::fs::read(&cache).unwrap(), b"cached index");
 
+        // The cached index can't be moved over a folder on its way out.
+        let aside = cache.with_extension("old");
+        std::fs::create_dir(&aside).unwrap();
+        for dropped in [store.replace_user_source(&address(0), &address(1)), store.remove_user_source(&address(0))] {
+            assert!(matches!(dropped, Err(Error::Io { .. })));
+            assert_eq!(store.user_sources(), listed);
+            assert_eq!(std::fs::read(&cache).unwrap(), b"cached index");
+        }
+        std::fs::remove_dir(&aside).unwrap();
+
         for n in changed.len()..MAX_USER_SOURCES {
             store.add_user_source(&address(n)).unwrap();
         }
@@ -1485,6 +1495,7 @@ mod store {
         assert_eq!(urls(&store).len(), MAX_USER_SOURCES);
         store.replace_user_source(&address(0), &address(1)).unwrap();
         assert_eq!(urls(&store).first(), Some(&address(1)), "a full list still takes a changed address");
+        assert_eq!(entries(&dir.join(INDEX_CACHE)), [""; 0], "the old address's index is gone");
         let _ = std::fs::remove_dir_all(dir);
     }
 
