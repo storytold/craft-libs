@@ -2798,4 +2798,9 @@ fn a_list_items_further_paragraphs_stay_in_it() {
     // Text around another block is still one paragraph with it, and so is code.
     assert_eq!(read("<ul><li>a<div>b</div>c</li></ul>"), [("a\nb\nc".to_string(), Some(0), None)]);
     assert_eq!(read("<ul><li><p>a</p><p>b</p><pre>x\ny</pre></li></ul>"), [("a".to_string(), Some(0), None), ("b\nx\ny".to_string(), None, Some(0))]);
+    assert_eq!(read("<ul><li><p>a</p><p>b</p><div>c</div>d</li></ul>"), [("a".to_string(), Some(0), None), ("b\nc\nd".to_string(), None, Some(0))]);
+    // Code after a sublist is not the sublist's.
+    assert_eq!(read("<ul><li>a<ul><li>b</li></ul><pre>x</pre></li></ul>")[1], ("b".to_string(), Some(1), None));
+    // An empty paragraph has no number either.
+    assert_eq!(read("<ol><li><p>a</p><p>&nbsp;</p></li></ol>"), [("a".to_string(), Some(0), None), (String::new(), None, Some(0))]);
 }

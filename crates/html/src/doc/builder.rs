@@ -582,6 +582,14 @@ fn attr<'a>(attrs: &'a [(String, String)], name: &str) -> Option<&'a str> {
     attrs.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
 }
 
+/// Makes `p` a further paragraph of a list item at `level`: indented like it, without a number.
+fn make_item_paragraph(p: &mut Para, level: u8) {
+    p.list = None;
+    p.item = Some(level);
+    p.spacing.left = Some(p.spacing.left.unwrap_or(0.0) + (f32::from(level) + 1.0) * 36.0);
+    p.spacing.first.get_or_insert(0.0);
+}
+
 impl<'r> Builder<'r> {
     pub(super) fn new(images: ImageLoader<'r>, page: bool) -> Builder<'r> {
         Builder {
@@ -748,7 +756,12 @@ impl<'r> Builder<'r> {
                 p.mark = Some(Box::new(craft_flow::char_props(f)));
             }
             p.inlines.clear();
-            self.para_cont = false;
+            if std::mem::take(&mut self.para_cont)
+                && self.para_own
+                && let Some(l) = p.list
+            {
+                make_item_paragraph(&mut p, l.level);
+            }
             self.container().push(FBlock::Para(p));
             return;
         }
@@ -760,23 +773,19 @@ impl<'r> Builder<'r> {
         let level = p.list.filter(|_| std::mem::take(&mut self.para_cont)).map(|l| l.level);
         let own = self.para_own;
         let c = self.container();
+        // The item's paragraph this one comes right after, unless a sublist or table is between.
         let prev = match c.last_mut() {
-            Some(FBlock::Para(prev)) => Some(prev),
+            Some(FBlock::Para(prev)) if level.is_some() && prev.list.map(|l| l.level).or(prev.item) == level => Some(prev),
             _ => None,
         };
-        // A `<p>` stays a paragraph of the item, and so does text after another such paragraph or
-        // a sublist. The writers have no way to put the other kinds in an item.
+        // A `<p>` stays a paragraph of the item, and so does text after a sublist; other text joins
+        // the paragraph before it. The writers have no way to put the other kinds in an item.
         if let Some(level) = level
             && p.kind == Kind::Normal
-            && (own || !prev.as_ref().is_some_and(|prev| prev.list.is_some_and(|l| l.level == level)))
+            && (own || prev.is_none())
         {
-            p.list = None;
-            p.item = Some(level);
-            p.spacing.left = Some(p.spacing.left.unwrap_or(0.0) + (f32::from(level) + 1.0) * 36.0);
-            p.spacing.first.get_or_insert(0.0);
-        } else if let Some(level) = level
-            && let Some(prev) = prev.filter(|prev| prev.list.map(|l| l.level).or(prev.item).is_some_and(|l| l >= level))
-        {
+            make_item_paragraph(&mut p, level);
+        } else if let Some(prev) = prev {
             let prev_bg = prev.extra.as_ref().and_then(|x| x.shading);
             let cont_bg = p.extra.as_ref().and_then(|x| x.shading);
             if prev_bg != cont_bg {
