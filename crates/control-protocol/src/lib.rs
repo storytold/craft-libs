@@ -1,5 +1,7 @@
 //! Authenticated JSON-lines request framing and dispatch for local control services.
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable))]
+pub mod connections;
+
 pub use craft_jsonrpc::control::{error_reply, ok_reply};
 use serde_json::{Value, json};
 use std::cell::Cell;
@@ -135,7 +137,8 @@ pub fn serve_lines<R: Read, W: Write>(read: R, out: W, token: &str, max_line: us
 /// blank lines or a line sent a byte at a time do not extend it; when it passes, the connection
 /// closes without a reply and nothing is dispatched. After the first authenticated request, each
 /// read waits at most `idle` (`None` waits without limit). A `first_request` too long for the
-/// clock to represent waits without limit. The connection is closed when this returns.
+/// clock to represent waits without limit. The socket is shut down once the connection was served,
+/// so the connection ends then also when another handle to it exists.
 ///
 /// Returns an `InvalidInput` error, before reading anything, when `first_request` or `idle` is
 /// zero, and any error from setting the socket's read timeout.
@@ -166,6 +169,8 @@ pub fn serve_tcp(
         FirstRequestDeadline::expired,
         handle,
     );
+    // The caller's other handle can have a read or a write that waits.
+    connections::close_tcp(&stream);
     timeout_error.take().map_or(Ok(()), Err)
 }
 
@@ -273,13 +278,23 @@ fn serve<R: Read, W: Write>(
 /// Write `reply` and its newline to `out` through a buffer, then flush. `writeln!` with a JSON
 /// value writes each string, number and separator separately, which is one system call apiece on
 /// an unbuffered socket. The buffer holds at most `REPLY_BUFFER` bytes, so a large reply is not
-/// copied whole before it is sent.
+/// copied whole before it is sent. After a failed write or flush, `out` gets no more calls: the
+/// rest of the reply is dropped, so a socket with a write timeout waits for it once.
 pub fn send(out: &mut impl Write, reply: &Value) -> std::io::Result<()> {
     const REPLY_BUFFER: usize = 64 * 1024;
     let mut buffered = BufWriter::with_capacity(REPLY_BUFFER, out);
-    serde_json::to_writer(&mut buffered, reply).map_err(std::io::Error::other)?;
-    buffered.write_all(b"\n")?;
-    buffered.flush()
+    let sent = write_line(&mut buffered, reply);
+    // Dropping a `BufWriter` writes what it still holds; taking it apart does not. After a
+    // successful flush it holds nothing.
+    let _ = buffered.into_parts();
+    sent
+}
+
+/// Write `reply` and its newline to `out`, then flush.
+fn write_line(out: &mut impl Write, reply: &Value) -> std::io::Result<()> {
+    serde_json::to_writer(&mut *out, reply).map_err(std::io::Error::other)?;
+    out.write_all(b"\n")?;
+    out.flush()
 }
 
 #[cfg(test)]
@@ -436,6 +451,36 @@ mod tests {
         assert_eq!(lines, [json!({"ok": true, "result": {"a": [1, 2]}}), json!({"ok": false, "error": "busy"})]);
     }
     #[test]
+    fn send_does_not_write_again_after_a_failed_write() {
+        /// Fails its first write and accepts every later one.
+        #[derive(Default)]
+        struct FailsOnce {
+            calls: usize,
+            accepted: Vec<u8>,
+        }
+        impl Write for FailsOnce {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.calls += 1;
+                if self.calls == 1 {
+                    return Err(std::io::ErrorKind::TimedOut.into());
+                }
+                self.accepted.extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        // The first write of a short reply is the flush, of one that fills the 64 KiB buffer (with
+        // its two quotes) the newline, and of a longer one the reply itself.
+        for (first_write, chars) in [("flush", 4), ("newline", 64 * 1024 - 2), ("reply", 200_000)] {
+            let mut out = FailsOnce::default();
+            assert!(send(&mut out, &json!("a".repeat(chars))).is_err(), "{first_write}");
+            assert_eq!(out.calls, 1, "{first_write}: the failed write is the last one");
+            assert!(out.accepted.is_empty(), "{first_write}");
+        }
+    }
+    #[test]
     #[cfg(not(target_arch = "wasm32"))]
     fn new_tokens_are_valid_and_distinct() {
         let first = new_token().unwrap();
@@ -579,7 +624,53 @@ mod tests {
         assert_eq!(rest, [b'\n'; 6], "the server stops reading at the deadline");
         assert_eq!(last_timeout, Some(HOUR / 2), "the last read waits only for the time left");
     }
+    /// Another handle to the socket, as a child process can hold one on Windows, does not keep a
+    /// served connection open.
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "the test needs a second handle")]
+    fn a_served_connection_ends_while_another_handle_to_it_exists() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        // Only stops a hung test.
+        client.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+        client.write_all(b"{\"method\":\"ping\",\"token\":\"wrong\"}\n").unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        let other = stream.try_clone().unwrap();
+        serve_tcp(stream, "secret", 1024, Duration::from_secs(30), None, |_, _| panic!("must not dispatch")).unwrap();
+        let mut said = String::new();
+        client.read_to_string(&mut said).expect("the connection ends");
+        assert!(said.contains("control authentication failed"), "{said}");
+        drop(other);
+    }
+    #[test]
+    #[expect(clippy::disallowed_methods, reason = "the test needs a second handle")]
+    fn the_end_of_a_served_connection_ends_the_read_that_waits_on_another_handle_to_it() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        client.write_all(b"{\"method\":\"ping\",\"token\":\"secret\"}\n").unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        let other = std::sync::Arc::new(stream.try_clone().unwrap());
+        let mut waits = None;
+        serve_tcp(stream, "secret", 1024, Duration::from_secs(30), None, |_, _| {
+            // Only stops a hung test. Set here, because the first request clears the limit of the socket.
+            other.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+            let reads = std::sync::Arc::clone(&other);
+            let read = std::thread::spawn(move || (&*reads).read(&mut [0; 1]));
+            // Canceling finds the read once it waits, and leaves it waiting while the socket is open.
+            #[cfg(windows)]
+            while !craft_win32::socket::cancel_io(&*other) {
+                assert!(!read.is_finished(), "the read waits for input");
+                std::thread::yield_now();
+            }
+            waits = Some(read);
+            None
+        })
+        .unwrap();
+        let read = waits.expect("the request is dispatched").join().unwrap();
+        assert!(!matches!(&read, Err(e) if matches!(e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock)), "{read:?}");
+    }
+    #[test]
+    #[expect(clippy::disallowed_methods, reason = "each call takes a socket of its own")]
     fn tcp_rejects_zero_wait_times() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let _client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();

@@ -30,7 +30,8 @@ pub mod testing {
     }
 
     /// The rect of the `fx` badge of the layer row whose node is `row`, as the row recorded it last pass: the badge
-    /// is a drag handle, named in the row's description; `None` when the layer has no effects.
+    /// is a drag handle, named in the row's description; `None` when the layer has no effects or the panel leaves
+    /// their parts out.
     pub fn fx_badge_rect(ctx: &Context, row: NodeId) -> Option<Rect> {
         part_rect_of_node(ctx, row, TrailingPart::new(crate::ui::panel::FX_BADGE).part())
     }

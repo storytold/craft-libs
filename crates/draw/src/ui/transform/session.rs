@@ -33,13 +33,14 @@ use std::sync::Arc;
 
 use craft_behavior::Anchor9;
 use craft_behavior::edit_history::{EditHistory, Step};
-use craft_behavior::geometry::quad::{BoxAllow, BoxRules, BoxState, Homography, TransformMode};
+use craft_behavior::geometry::quad::{BoxAllow, BoxRules, BoxState, Homography, Parts, Reading, TransformMode};
 use craft_behavior::kurbo::{Point, Rect};
 use craft_behavior::{EditEvent, Mixed};
 use craft_ui::contract::Entry;
 use craft_ui::runtime::env::Label;
 
 use super::TransformRow;
+use super::transform_fields::FlatBox;
 
 mod settings;
 
@@ -92,7 +93,7 @@ pub enum TransformEdit<W> {
     Box(EditEvent<BoxState>),
     /// The bar's X, Y, W, H, angle and skew fields: the box and the V skew it reads with
     /// (`TransformFields`). Each report is built from the box at the run's start.
-    Fields(EditEvent<TransformRow>),
+    Fields(Box<EditEvent<TransformRow>>),
     /// The right-click menu's or Edit › Transform's mode.
     Mode(TransformMode),
     /// Rotate 180°, Rotate 90° Clockwise or Counter Clockwise, Flip Horizontal or Vertical: turns
@@ -166,14 +167,37 @@ pub struct TransformResult<W> {
 struct TransformDraft<W> {
     /// The source frame: the session's own, or a stored warp's ([`TransformWarp::frame`]) while it is open.
     frame: Rect,
-    /// The frame and box the session had before a warp with its own frame replaced them, for `LeaveWarp`.
-    unwarped: Option<(Rect, BoxState)>,
+    /// The frame, box and reading the session had before a warp with its own frame replaced them, for `LeaveWarp`.
+    unwarped: Option<(Rect, BoxState, Reading)>,
     state: BoxState,
     skew_v: f64,
     /// Consecutive same-direction quarter turns, modulo a full turn; restored by session undo.
     quarter_turns: i8,
     half_turn_scales: bool,
+    /// Whether a typed angle or skew set the reading ([`Reading::typed`]).
+    typed_reading: bool,
+    /// The open box behind the row the fields left with a flat side. The draft keeps it during gestures and while a warp
+    /// is open. At rest outside Warp, it keeps the open box only if `state` still matches the flat box, including after a
+    /// move, a turn or a scale. Undo and redo restore the open box saved with each step.
+    flat: Option<FlatBox>,
     warp: Option<W>,
+}
+
+impl<W> TransformDraft<W> {
+    fn reading(&self) -> Reading {
+        Reading::new(self.skew_v, self.half_turn_scales).as_typed(self.typed_reading)
+    }
+
+    fn set_reading(&mut self, reading: Reading) {
+        (self.skew_v, self.half_turn_scales, self.typed_reading) = (reading.skew_v, reading.half_turn, reading.typed);
+    }
+
+    /// Reads a leaned or distorted box from its corners.
+    fn read_corners(&mut self) {
+        if !self.state.is_square_cornered() {
+            self.set_reading(self.state.corner_reading(self.frame));
+        }
+    }
 }
 
 fn same_preset_box(state: &BoxState, rested: &BoxState) -> bool {
@@ -182,8 +206,10 @@ fn same_preset_box(state: &BoxState, rested: &BoxState) -> bool {
     }
     // Rotation and the projective scale operate in document coordinates. Allow roundoff at that
     // magnitude, capped relative to the shortest edge so a far-away narrow box can still change.
+    // The edges a straight line lacks do not cap it.
     let magnitude = rested.quad.iter().chain([&rested.pivot]).map(|p| p.x.abs().max(p.y.abs())).fold(0.0, f64::max);
-    let shortest_edge = (0..4).map(|i| rested.quad[i].distance(rested.quad[(i + 1) % 4])).fold(f64::INFINITY, f64::min);
+    let shortest_edge =
+        (0..4).map(|i| rested.quad[i].distance(rested.quad[(i + 1) % 4])).filter(|length| *length > 0.0).fold(f64::INFINITY, f64::min);
     let tolerance = (16.0 * f64::EPSILON * magnitude).min(1e-8 * shortest_edge);
     tolerance.is_finite()
         && state
@@ -264,7 +290,18 @@ impl<W: TransformWarp> TransformSession<W> {
     /// A session on `rect` whose box starts at `state`: Content-Aware Move's placed box, a box
     /// reopened after a failed commit.
     pub fn with_state(rect: Rect, state: BoxState) -> Self {
-        let draft = TransformDraft { frame: rect, unwarped: None, state, skew_v: 0.0, quarter_turns: 0, half_turn_scales: false, warp: None };
+        let mut draft = TransformDraft {
+            frame: rect,
+            unwarped: None,
+            state,
+            skew_v: 0.0,
+            quarter_turns: 0,
+            half_turn_scales: false,
+            typed_reading: false,
+            flat: None,
+            warp: None,
+        };
+        draft.read_corners();
         Self {
             allow: BoxAllow::default(),
             history: EditHistory::new(&draft),
@@ -285,15 +322,35 @@ impl<W: TransformWarp> TransformSession<W> {
     }
 
     /// Read a half turn produced by two same-direction quarter-turn presets as both scales
-    /// negative at zero degrees. Other command origins keep the normal geometric decomposition.
+    /// negative at zero degrees. This is for rectangles, which otherwise keep the normal geometric decomposition.
+    /// A leaned or distorted box reads its corners with or without it ([`BoxState::corner_reading`]),
+    /// except one that keeps a typed skew: that box is read as typed and the pair of quarter turns
+    /// reads as for a rectangle.
     /// The hint follows session undo/redo; document geometry and commit results are unchanged.
     pub fn paired_quarter_turn_readout(mut self) -> Self {
         self.paired_quarter_turn_readout = true;
         self
     }
 
-    pub(super) fn half_turn_scales(&self) -> bool {
-        self.paired_quarter_turn_readout && self.draft.half_turn_scales
+    /// How the box without the running gesture's preview is read ([`applied_state`](Self::applied_state)).
+    pub(super) fn reading_at_rest(&self) -> Reading {
+        self.before.as_ref().unwrap_or(&self.draft).reading()
+    }
+
+    /// How the fields and [`parts`](Self::parts) read the draft: a rectangle's half turn only with the
+    /// [paired readout](Self::paired_quarter_turn_readout); a leaned or distorted box reads its corners either way.
+    fn shown_reading(&self) -> Reading {
+        let mut reading = self.draft.reading();
+        reading.half_turn &= self.paired_quarter_turn_readout || !self.draft.state.is_square_cornered();
+        reading
+    }
+
+    /// The row the bar's fields show and edit.
+    pub(super) fn row(&self) -> TransformRow {
+        let mut row = TransformRow::new(self.draft.state, self.draft.skew_v);
+        (row.half_turn_scales, row.typed) = (self.shown_reading().half_turn, self.draft.typed_reading);
+        row.flat = self.draft.flat;
+        row
     }
 
     /// The mode the session opens in (Edit › Transform › Rotate opens in Rotate).
@@ -367,6 +424,13 @@ impl<W: TransformWarp> TransformSession<W> {
     /// The V skew the fields read the box with, in degrees.
     pub fn skew_v(&self) -> f64 {
         self.draft.skew_v
+    }
+
+    /// What the W, H, angle and skew fields read: factors and degrees. A leaned or distorted box reads from its corners
+    /// after a drag ([`BoxState::reading_after`]), else as the fields were typed. A box left at a W or H of 0 keeps the
+    /// signs and the angle of the open box behind it, also after a move, a turn or a scale.
+    pub fn parts(&self) -> Parts {
+        self.row().parts(self.draft.frame)
     }
 
     /// The current mode.
@@ -489,24 +553,30 @@ impl<W: TransformWarp> TransformSession<W> {
             self.end_nudges();
         }
         match edit {
-            TransformEdit::Box(event) => self.gesture(event, now, nudge, |draft, state| {
-                draft.state = *state;
-                draft.quarter_turns = 0;
-                draft.half_turn_scales = false;
-            }),
-            TransformEdit::Fields(event) => self.gesture(event, now, false, |draft, row| {
+            TransformEdit::Box(event) => {
+                // Read against the box the drag began on, so the fields do not depend on the way the pointer took.
+                let from = self.before.as_ref().unwrap_or(&self.draft);
+                let (before, held) = (from.state, from.reading());
+                self.gesture(event, now, nudge, |draft, state| {
+                    draft.state = *state;
+                    draft.quarter_turns = 0;
+                    draft.set_reading(state.reading_after(&before, held, draft.frame));
+                });
+            }
+            TransformEdit::Fields(event) => self.gesture(*event, now, false, |draft, row| {
                 if draft.state != row.state || draft.skew_v != row.skew_v {
                     draft.quarter_turns = 0;
                 }
                 draft.state = row.state;
-                draft.skew_v = row.skew_v;
-                draft.half_turn_scales = row.half_turn_scales;
+                draft.set_reading(Reading::new(row.skew_v, row.half_turn_scales).as_typed(row.typed));
+                draft.flat = row.flat;
             }),
             TransformEdit::Mode(mode) => self.mode = mode,
             TransformEdit::Preset(preset) => {
                 if let Some(state) = self.preset_state(preset) {
+                    let (before, held) = (self.draft.state, self.draft.reading());
                     self.draft.state = state;
-                    self.note_preset_readout(preset);
+                    self.note_preset_readout(preset, &before, held);
                 }
             }
             TransformEdit::Interpolation(interpolation) => self.interpolation = interpolation,
@@ -519,24 +589,26 @@ impl<W: TransformWarp> TransformSession<W> {
             }
             TransformEdit::Warp(warp) => {
                 self.draft.quarter_turns = 0;
-                self.draft.half_turn_scales = false;
+                // The fields read the box again once the warp is left; a rectangle's half turn does not outlast it.
+                self.draft.half_turn_scales &= !self.draft.state.is_square_cornered();
                 self.revision += u64::from(self.draft.warp.is_none());
                 if self.draft.warp.is_none()
                     && let Some(frame) = warp.frame()
                 {
-                    self.draft.unwarped = Some((self.draft.frame, self.draft.state));
+                    self.draft.unwarped = Some((self.draft.frame, self.draft.state, self.draft.reading()));
                     self.draft.frame = frame;
                     self.draft.state = BoxState::from_rect(frame);
+                    self.draft.set_reading(Reading::default());
                 }
                 self.draft.warp = Some(warp);
             }
             TransformEdit::LeaveWarp => {
                 self.draft.quarter_turns = 0;
-                self.draft.half_turn_scales = false;
                 self.revision += u64::from(self.draft.warp.is_some());
-                if let Some((frame, state)) = self.draft.unwarped.take() {
+                if let Some((frame, state, reading)) = self.draft.unwarped.take() {
                     self.draft.frame = frame;
                     self.draft.state = state;
+                    self.draft.set_reading(reading);
                 }
                 self.draft.warp = None;
             }
@@ -559,6 +631,7 @@ impl<W: TransformWarp> TransformSession<W> {
         }
         let run = self.grouped_presets.unwrap_or(PresetRun::Rotations(0)).with(preset);
         self.grouped_presets = Some(run);
+        let (before, held) = (self.draft.state, self.draft.reading());
         // A full turn restores the exact resting box without comparing rounded corners.
         // Runs with a flip keep their existing roundoff allowance.
         self.draft.state = match run {
@@ -569,17 +642,23 @@ impl<W: TransformWarp> TransformSession<W> {
         if matches!(run, PresetRun::Rotations(0)) {
             // Back at the resting box: its readout too, so the run leaves no change behind.
             self.draft.quarter_turns = self.rested.quarter_turns;
-            self.draft.half_turn_scales = self.rested.half_turn_scales;
+            self.draft.set_reading(self.rested.reading());
         } else {
-            self.note_preset_readout(preset);
+            self.note_preset_readout(preset, &before, held);
+            if self.draft.state == self.rested.state {
+                // Two flips: rounding in the reading is no change either.
+                self.draft.set_reading(self.rested.reading());
+            }
         }
         self.changed = self.draft != self.rested;
         self.revision += 1;
     }
 
     /// Tracks a run of same-direction quarter turns for the
-    /// [paired readout](Self::paired_quarter_turn_readout) after `preset` changed the draft's box.
-    fn note_preset_readout(&mut self, preset: TransformPreset) {
+    /// [paired readout](Self::paired_quarter_turn_readout) after `preset` changed the draft's box from
+    /// `before`, read as `held`. A leaned or distorted box is read as after a drag; one that keeps a
+    /// typed reading then goes on to the pair check like a rectangle.
+    fn note_preset_readout(&mut self, preset: TransformPreset, before: &BoxState, held: Reading) {
         let direction = match preset {
             TransformPreset::Rotate90Clockwise => 1,
             TransformPreset::Rotate90CounterClockwise => -1,
@@ -592,6 +671,14 @@ impl<W: TransformWarp> TransformSession<W> {
         } else {
             direction
         };
+        if !self.draft.state.is_square_cornered() {
+            let reading = self.draft.state.reading_after(before, held, self.draft.frame);
+            self.draft.set_reading(reading);
+            // A reading from the corners is final; a typed one goes on to the pair check below.
+            if !reading.typed {
+                return;
+            }
+        }
         let parts = self.draft.state.parts(self.draft.frame, self.draft.skew_v);
         self.draft.half_turn_scales = self.paired_quarter_turn_readout
             && self.draft.quarter_turns.abs() == 2
@@ -799,6 +886,10 @@ impl<W: TransformWarp> TransformSession<W> {
     fn record_rest(&mut self) {
         if !std::mem::take(&mut self.changed) {
             return;
+        }
+        if self.draft.warp.is_none() {
+            // As the fields report it, so that an edit of theirs that changes nothing leaves the draft as it is.
+            self.draft.flat = self.row().carried_flat_box(self.draft.frame);
         }
         let step = EditEvent::set(Mixed::Same(self.rested.clone()), self.draft.clone(), Arc::from(""), None);
         self.history.record(&step);

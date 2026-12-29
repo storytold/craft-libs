@@ -6,7 +6,7 @@ use crate::contract::{
     BandFill, BodyCx, Common, Component, Container, ContainerProps, Cx, EndRegion, FooterRegion, Gap, HeaderRegion, HeaderRoom, LeastWidth, Pad,
     Props as _, Role, Scroll, Show as _, ShowContainer as _, WordSetCx as _, WrapWidth,
 };
-use crate::contract::{NoValue, Outcome};
+use crate::contract::{NoValue, Outcome, OutlineLevel};
 use crate::primitives::IconSpec;
 use crate::runtime::env::Label;
 use crate::runtime::overlay::CloseReason;
@@ -52,8 +52,8 @@ impl DialogOutput {
     }
 }
 
-/// The heading level AccessKit reports for a dialog's title.
-const TITLE_LEVEL: usize = 1;
+/// The heading level a screen reader says for a dialog's title.
+const TITLE_LEVEL: OutlineLevel = OutlineLevel::from_one(1);
 
 /// What a footer closure reaches: the footer bar's body context, the dialog's, and a request to close the dialog.
 pub struct FooterCx<'a, 'b, 'c> {
@@ -179,7 +179,7 @@ pub enum DialogHeaderLook {
     /// A flat title strip: the title row across the dialog's top edge, `size.bar.dialog_title` high, on a strip of
     /// the title surface (`surface.title`), with no rule, its title the dialog's padding less a tight gap in from the
     /// start edge and centred on the close x, which stands unframed in a square in the top end corner that turns red
-    /// under the pointer (`caption.dialog_close`, `TitleActionLook::Corner`): PhotoCraft's.
+    /// under the pointer (`TitleActionLook::Corner`): PhotoCraft's.
     Flat,
 }
 
@@ -355,7 +355,8 @@ pub(crate) fn footer_in(
         }
         None => buttons,
     };
-    let shown = if record_labels { buttons.iter().map(|button| button.label().clone()).collect() } else { Vec::new() };
+    let shown =
+        if record_labels { buttons.iter().filter(|button| button.is_shown()).map(|button| button.label().clone()).collect() } else { Vec::new() };
     let mut close = None;
     let show_content = |ui: &mut Ui, cx: &mut BodyCx<'_>, content: &mut Option<FooterFn<'_>>, close: &mut Option<CloseReason>| {
         if let Some(content) = content.as_mut() {
@@ -366,7 +367,7 @@ pub(crate) fn footer_in(
             bar.show(ui, |ui, bar| content(ui, &mut FooterCx { bar, dialog: cx, close }));
         }
     };
-    if buttons.is_empty() {
+    if buttons.iter().all(|button| !button.is_shown()) {
         show_content(ui, cx, content, &mut close);
     } else {
         let mut bar = FooterBar::buttons(buttons.iter().cloned()).id(cx.resolved.id.with("footer buttons")).enter_activates(enter);

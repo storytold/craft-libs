@@ -1,20 +1,34 @@
 //! Illustrator's Pathfinder panel and Shape Builder regions, over an ordered stack of shapes
 //! (index 0 = back-most, last = front-most).
 
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
+use std::sync::Arc;
 
 use craft_geom::{FillRule, PathData};
-use kurbo::{BezPath, Line, ParamCurve, ParamCurveNearest, PathSeg, Point, Shape as _};
-use linesweeper::topology::{ContourIdx, Contours};
+use kurbo::{BezPath, CubicBez, Line, ParamCurve, ParamCurveNearest, PathSeg, Point, Shape as _};
+use linesweeper::topology::{ContourIdx, Contours, HalfOutputSegVec};
 
 use crate::boolean::{
     Arrangement, DEFAULT_PRECISION, Multi, Seg, Tidy, all_contours_to_path, contours_to_path, eps_for, fill_bezpath, normalize_bez, segs_to_subpath,
-    to_seg, unite_all, unite_all_with,
+    swept_again_to_path, to_seg, unite_all, unite_all_with,
 };
+
+mod faces;
+mod woven;
+
+use faces::{Faces, Known, Rest};
+pub use woven::{Raised, Weave, WovenSplit, pathfinder_woven, regions_woven};
 
 #[cfg(test)]
 thread_local! {
+    /// The faces [`Faces::new`] has gathered the contours of on this thread.
+    static FACE_CONTOURS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The regions whose inside [`Known`] has looked for on this thread.
+    static REGIONS_MEASURED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The pieces of contours whose points and edges [`Faces::unite`] has compared on this thread.
+    static PIECES_COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The face outlines [`regions_of_within`] has built on this thread.
     static FACE_PATHS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -76,7 +90,9 @@ pub enum PathfinderOp {
 pub struct Region {
     /// Face outline (outer contour plus holes, consistently oriented).
     pub path: PathData,
-    /// Indices of the input shapes covering this face, ascending.
+    /// Indices of the input shapes covering this face, the shape in front last. They are ascending,
+    /// except that those of a face from [`regions_woven`] can be in another order, as its
+    /// [`WovenSplit`] says.
     pub sources: Vec<usize>,
 }
 
@@ -93,10 +109,28 @@ impl Region {
 
 /// The arrangement of `shapes`, its faces refit to `precision` and its slivers thinner than it dropped.
 fn arrangement(shapes: &[Shape], precision: f64) -> Option<Arrangement> {
-    let bps: Vec<(BezPath, FillRule)> = shapes.iter().map(|s| (fill_bezpath(&s.path), s.rule)).collect();
-    let mut arr = Arrangement::new(bps).ok()?;
-    arr.tidy.precision = precision;
+    arrangement_of(outlines(shapes), precision)
+}
+
+/// The closed outlines of `shapes`, each with its fill rule.
+fn outlines(shapes: &[Shape]) -> Vec<(BezPath, FillRule)> {
+    shapes.iter().map(|s| (fill_bezpath(&s.path), s.rule)).collect()
+}
+
+/// [`arrangement`] of closed outlines.
+fn arrangement_of(outlines: Vec<(BezPath, FillRule)>, precision: f64) -> Option<Arrangement> {
+    let mut arr = Arrangement::new(outlines).ok()?;
+    arr.refit_to(precision);
     Some(arr)
+}
+
+/// [`arrangement_of`], or [`TooManyPieces`](crate::TooManyPieces) when the sweep cuts the outlines
+/// into more than `max_edges` pieces, found before anything is built from them.
+fn arrangement_within(outlines: Vec<(BezPath, FillRule)>, precision: f64, max_edges: usize) -> Result<Option<Arrangement>, crate::TooManyPieces> {
+    let Ok(within) = Arrangement::new_within(outlines, max_edges) else { return Ok(None) };
+    let mut arr = within.ok_or(crate::TooManyPieces)?;
+    arr.refit_to(precision);
+    Ok(Some(arr))
 }
 
 /// The one item of `it`, if it has exactly one.
@@ -191,17 +225,12 @@ pub fn pathfinder_with(op: PathfinderOp, shapes: &[Shape], precision: f64) -> Ve
         // topmost(m) == Some(i)
         PathfinderOp::Trim => {
             let mut subpaths = vec![Vec::new(); n];
-            each_classified_face(
-                &arr,
-                n,
-                |w| arr.covered(w).next_back(),
-                |i, c, group| {
-                    if let Some(sp) = subpaths.get_mut(i) {
-                        let p = contours_to_path(c, group.iter().copied(), &arr.tidy);
-                        sp.extend(p.subpaths);
-                    }
-                },
-            );
+            each_classified_face(&arr, n, &arr.top.map_sides(|w| arr.covered(w).next_back()), |i, c, group| {
+                if let Some(sp) = subpaths.get_mut(i) {
+                    let p = contours_to_path(c, group.iter().copied(), &arr.tidy);
+                    sp.extend(p.subpaths);
+                }
+            });
             subpaths.into_iter().zip(shapes).filter(|(sp, _)| !sp.is_empty()).flat_map(|(sp, s)| one(PathData::new(sp), s.key)).collect()
         }
         PathfinderOp::Merge => {
@@ -223,7 +252,7 @@ pub fn pathfinder_with(op: PathfinderOp, shapes: &[Shape], precision: f64) -> Ve
             each_classified_group(
                 &arr,
                 keys.len(),
-                |w| arr.covered(w).next_back().and_then(|t| class.get(t).copied()),
+                &arr.top.map_sides(|w| arr.covered(w).next_back().and_then(|t| class.get(t).copied())),
                 |c, owner| contour_trees(c, owner, false),
                 |i, c, group| {
                     if let Some(f) = faces.get_mut(i) {
@@ -241,10 +270,10 @@ pub fn pathfinder_with(op: PathfinderOp, shapes: &[Shape], precision: f64) -> Ve
             each_classified_face(
                 &arr,
                 n - 1,
-                |w| {
+                &arr.top.map_sides(|w| {
                     let mut c = arr.covered(w).rev();
                     if c.next() == Some(n - 1) { c.next() } else { None }
-                },
+                }),
                 |i, c, group| {
                     if let Some(sp) = subpaths.get_mut(i) {
                         let p = contours_to_path(c, group.iter().copied(), &arr.tidy);
@@ -274,11 +303,10 @@ fn regions_of(arr: &Arrangement) -> Vec<Region> {
 /// [`regions_of`] while there are at most `limit` faces: `None` as soon as one more is found,
 /// without building the faces after it.
 fn regions_of_within(arr: &Arrangement, limit: usize) -> Option<Vec<Region>> {
-    let masks = arr.distinct_masks();
-    let refs: Vec<&[usize]> = masks.iter().map(Vec::as_slice).collect();
+    let (masks, sides) = coverages(arr);
     let mut faces: Vec<Vec<PathData>> = vec![Vec::new(); masks.len()];
     let mut found = 0usize;
-    let walk = each_face_until(arr, &refs, |m, c, group| {
+    let walk = each_classified_group_until(arr, masks.len(), &sides, face_groups, |m, c, group| {
         #[cfg(test)]
         FACE_PATHS.with(|n| n.set(n.get() + 1));
         let path = contours_to_path(c, group.iter().copied(), &arr.tidy);
@@ -298,27 +326,62 @@ fn regions_of_within(arr: &Arrangement, limit: usize) -> Option<Vec<Region>> {
         return None;
     }
     let mut out = Vec::new();
-    for (sources, paths) in masks.iter().zip(faces) {
-        out.extend(paths.into_iter().filter(|p| !p.is_empty()).map(|path| Region { path, sources: sources.clone() }));
+    for (sources, paths) in masks.into_iter().zip(faces) {
+        let mut paths = paths.into_iter().filter(|p| !p.is_empty());
+        if let Some(last) = paths.next_back() {
+            out.extend(paths.map(|path| Region { path, sources: sources.clone() }));
+            out.push(Region { path: last, sources });
+        }
     }
     Some(out)
 }
 
-/// Calls `f` with each face of `arr` classified by `classify: impl Fn(&Multi) -> Option<usize>`
-/// into `0..num_classes`: the index of its class, the contour pass it is in, and its contours,
-/// an outer contour and the holes of its class directly inside it ([`face_groups`]).
+/// The class of the face on the clockwise side of each half-edge of an arrangement
+/// ([`Topology::map_sides`](linesweeper::Topology::map_sides)), `None` for a face in no class. It
+/// is found once for all the contour passes: a class costs the number of inputs over the face, and
+/// each pass asks for it several times per edge.
+type Sides = HalfOutputSegVec<Option<usize>>;
+
+/// All distinct non-empty coverages that occur next to some edge of `arr`, each as the inputs it
+/// covers (ascending, as [`Arrangement::covered`] gives them), in the order of their masks sorted,
+/// and the index of the one on each side of every edge.
+fn coverages(arr: &Arrangement) -> (Vec<Vec<usize>>, Sides) {
+    let mut ids = CoverIds::new(vec![]);
+    let mut sides = arr.top.map_sides(|w| ids.add(arr, w));
+    // Masks sort by the first input only one of them covers: the one without it comes first. That
+    // input is the smaller of the first two entries that differ, or the next entry of the longer
+    // list where the shorter one ends.
+    let mut masks: Vec<(usize, Vec<usize>)> = ids.lists.into_iter().enumerate().collect();
+    masks.sort_unstable_by(|(_, a), (_, b)| a.iter().map(Reverse).cmp(b.iter().map(Reverse)));
+    let mut places = vec![None; masks.len()];
+    for (place, (found, _)) in masks.iter().enumerate() {
+        places[*found] = Some(place);
+    }
+    renumber(arr, &mut sides, &places);
+    (masks.into_iter().map(|(_, mask)| mask).collect(), sides)
+}
+
+/// Replaces each class in `sides` by its entry in `classes`.
+fn renumber(arr: &Arrangement, sides: &mut Sides, classes: &[Option<usize>]) {
+    for s in arr.top.segment_indices() {
+        for h in [s.first_half(), s.second_half()] {
+            sides[h] = sides[h].and_then(|i| classes.get(i).copied().flatten());
+        }
+    }
+}
+
+/// Calls `f` with each face of `arr` that `sides` puts in one of the classes `0..num_classes`: the
+/// index of its class, the contour pass it is in, and its contours, an outer contour and the holes
+/// of its class directly inside it ([`face_groups`]). Each class's faces come in the order of that
+/// class's own contour pass.
 ///
-/// A contour pass walks the whole arrangement, so one pass per class would cost classes × edges.
+/// A contour pass walks the whole arrangement, so one pass per class would cost classes × edges
+/// (two blends crossing make thousands of each).
 /// Instead the classes go into batches whose faces share no vertex (so no edge either): one pass
 /// per batch walks each face's contours exactly as its own class's pass would, and the class a
 /// contour bounds is the one of its batch at its first point.
-fn each_classified_face(
-    arr: &Arrangement,
-    num_classes: usize,
-    classify: impl Fn(&Multi) -> Option<usize>,
-    f: impl FnMut(usize, &Contours, &[ContourIdx]),
-) {
-    each_classified_group(arr, num_classes, classify, face_groups, f);
+fn each_classified_face(arr: &Arrangement, num_classes: usize, sides: &Sides, f: impl FnMut(usize, &Contours, &[ContourIdx])) {
+    each_classified_group(arr, num_classes, sides, face_groups, f);
 }
 
 /// [`each_classified_face`] with each contour pass split into groups by `group` instead of
@@ -326,31 +389,21 @@ fn each_classified_face(
 fn each_classified_group(
     arr: &Arrangement,
     num_classes: usize,
-    classify: impl Fn(&Multi) -> Option<usize>,
+    sides: &Sides,
     group: impl Fn(&Contours, &[usize]) -> Vec<(usize, Vec<ContourIdx>)>,
     mut f: impl FnMut(usize, &Contours, &[ContourIdx]),
 ) {
-    let _ = each_classified_group_until(arr, num_classes, classify, group, |m, c, group| {
+    let _ = each_classified_group_until(arr, num_classes, sides, group, |m, c, group| {
         f(m, c, group);
         ControlFlow::Continue(())
     });
-}
-
-/// [`each_classified_face`] until `f` breaks: no face after that one is walked.
-fn each_classified_face_until(
-    arr: &Arrangement,
-    num_classes: usize,
-    classify: impl Fn(&Multi) -> Option<usize>,
-    f: impl FnMut(usize, &Contours, &[ContourIdx]) -> ControlFlow<()>,
-) -> ControlFlow<()> {
-    each_classified_group_until(arr, num_classes, classify, face_groups, f)
 }
 
 /// [`each_classified_group`] until `f` breaks: no group after that one is walked.
 fn each_classified_group_until(
     arr: &Arrangement,
     num_classes: usize,
-    classify: impl Fn(&Multi) -> Option<usize>,
+    sides: &Sides,
     group: impl Fn(&Contours, &[usize]) -> Vec<(usize, Vec<ContourIdx>)>,
     mut f: impl FnMut(usize, &Contours, &[ContourIdx]) -> ControlFlow<()>,
 ) -> ControlFlow<()> {
@@ -361,11 +414,10 @@ fn each_classified_group_until(
     // The classes of the faces around each vertex.
     let mut around: HashMap<(u64, u64), Vec<usize>> = HashMap::new();
     for s in top.segment_indices() {
-        let h = s.first_half();
-        let sides = [classify(top.winding_clockwise(h)), classify(top.winding_counter_clockwise(h))];
-        for end in [h, s.second_half()] {
+        let beside = [sides[s.first_half()], sides[s.second_half()]];
+        for end in [s.first_half(), s.second_half()] {
             let at = around.entry(vertex_key(top.point(end).to_kurbo())).or_default();
-            for m in sides.into_iter().flatten() {
+            for m in beside.into_iter().flatten() {
                 if !at.contains(&m) {
                     at.push(m);
                 }
@@ -392,7 +444,7 @@ fn each_classified_group_until(
         batches = batches.max(batch[m] + 1);
     }
     for b in 0..batches {
-        let c = arr.contours_where(|w| classify(w).is_some_and(|m| batch[m] == b));
+        let c = arr.contours_by_side(|h| sides[h].is_some_and(|m| batch[m] == b));
         let owner: Option<Vec<usize>> = c
             .contours()
             .map(|ct| {
@@ -404,7 +456,7 @@ fn each_classified_group_until(
             // Not expected: every contour starts at a vertex of the arrangement. Fall back to a
             // pass per class for this batch.
             for m in (0..num_classes).filter(|m| batch[*m] == b) {
-                let c = arr.contours_where(|w| classify(w) == Some(m));
+                let c = arr.contours_by_side(|h| sides[h] == Some(m));
                 let owner = vec![m; c.contours().count()];
                 for (_, g) in group(&c, &owner) {
                     if f(m, &c, &g).is_break() {
@@ -421,34 +473,6 @@ fn each_classified_group_until(
         }
     }
     ControlFlow::Continue(())
-}
-
-/// Calls `f` with each face of `arr` whose coverage is one of `masks` (distinct, each the inputs
-/// it covers, ascending as [`Arrangement::covered`] gives them): the index of its mask in
-/// `masks`, the contour pass it is in, and its contours, an outer contour and the holes of its
-/// mask directly inside it ([`face_groups`]). Each mask's faces come in the order of that mask's
-/// own contour pass.
-///
-/// A contour pass walks the whole arrangement, so one pass per mask would cost masks × edges
-/// (two blends crossing make thousands of each). Instead the masks go into batches whose faces
-/// share no vertex (so no edge either): one pass per batch walks each face's contours exactly as
-/// its own mask's pass would, and the mask a contour bounds is the one of its batch at its first
-/// point.
-fn each_face(arr: &Arrangement, masks: &[&[usize]], mut f: impl FnMut(usize, &Contours, &[ContourIdx])) {
-    let _ = each_face_until(arr, masks, |m, c, group| {
-        f(m, c, group);
-        ControlFlow::Continue(())
-    });
-}
-
-/// [`each_face`] until `f` breaks: no face after that one is walked.
-fn each_face_until(arr: &Arrangement, masks: &[&[usize]], f: impl FnMut(usize, &Contours, &[ContourIdx]) -> ControlFlow<()>) -> ControlFlow<()> {
-    if masks.is_empty() {
-        return ControlFlow::Continue(());
-    }
-    // Each mask is found by the inputs it covers.
-    let ids = CoverIds::new(masks.iter().map(|m| m.to_vec()).collect());
-    each_classified_face_until(arr, masks.len(), |w| ids.of(arr, w), f)
 }
 
 /// Lists of inputs, each ascending as [`Arrangement::covered`] gives them, found by the inputs
@@ -470,6 +494,28 @@ impl CoverIds {
 
     fn hash(inputs: impl Iterator<Item = usize>) -> u64 {
         inputs.fold(0xcbf2_9ce4_8422_2325, |h, i| (h ^ i as u64).wrapping_mul(0x0000_0100_0000_01b3).rotate_left(29))
+    }
+
+    /// [`Self::of`], with the list of the inputs that cover winding `w` added when it is not one of
+    /// them. `None` when no input covers it.
+    fn add(&mut self, arr: &Arrangement, w: &Multi) -> Option<usize> {
+        if let Some(i) = self.of(arr, w) {
+            return Some(i);
+        }
+        let list: Vec<usize> = arr.covered(w).collect();
+        if list.is_empty() {
+            return None;
+        }
+        let i = self.lists.len();
+        self.by_hash.entry(Self::hash(list.iter().copied())).or_default().push(i);
+        self.lists.push(list);
+        Some(i)
+    }
+
+    /// The index of `list`, if it is one of them.
+    fn find(&self, list: &[usize]) -> Option<usize> {
+        let same = |&&i: &&usize| self.lists.get(i).is_some_and(|l| l == list);
+        self.by_hash.get(&Self::hash(list.iter().copied()))?.iter().find(same).copied()
     }
 
     /// The index of the list of the inputs that cover winding `w`, if it is one of them.
@@ -592,11 +638,65 @@ pub fn regions_with(shapes: &[Shape], precision: f64) -> Vec<Region> {
 /// [`regions_with`], or `None` when the sweep cuts the shapes into more than `max_edges` pieces
 /// (the faces are then not built).
 pub(crate) fn regions_capped(shapes: &[Shape], precision: f64, max_edges: usize) -> Option<Vec<Region>> {
-    let Some(a) = arrangement(shapes, precision) else { return Some(Vec::new()) };
-    if a.top.segment_indices().nth(max_edges).is_some() {
-        return None;
+    regions_capped_with_sweep(shapes, precision, max_edges, None)
+}
+
+/// Returns the capped regions and, when requested, saves the sweep they come from.
+pub(crate) fn regions_capped_with_sweep(shapes: &[Shape], precision: f64, max_edges: usize, sweep: Option<&mut FilledSweep>) -> Option<Vec<Region>> {
+    let Some(a) = arrangement_within(outlines(shapes), precision, max_edges).ok()? else { return Some(Vec::new()) };
+    let regions = regions_of(&a);
+    if let Some(sweep) = sweep {
+        *sweep = FilledSweep::new(a, shapes);
     }
-    Some(regions_of(&a))
+    Some(regions)
+}
+
+/// [`regions_capped`], or `None` as well when an outline runs through one of the areas
+/// ([`own_edges_inside`]): the areas are then not all bounded by edges. `sweep`, when given, becomes
+/// the sweep they come from.
+pub(crate) fn undivided_regions(shapes: &[Shape], precision: f64, max_edges: usize, sweep: Option<&mut FilledSweep>) -> Option<Vec<Region>> {
+    let Some(a) = arrangement_within(outlines(shapes), precision, max_edges).ok()? else { return Some(Vec::new()) };
+    let regions = if own_edges_inside(&a) { None } else { Some(regions_of(&a)) };
+    if let Some(sweep) = sweep {
+        *sweep = FilledSweep::new(a, shapes);
+    }
+    regions
+}
+
+/// The sweep of the shapes' filled areas that a Shape Builder map was made from, which
+/// [`shape_builder_with_sweep`](crate::shape_builder_with_sweep) gives. [`FaceMerger::with_sweep`]
+/// takes it, so that the merges of the map's faces do not sweep the shapes again. It is empty when
+/// the map was made without such a sweep, as with open paths or closed gaps.
+#[derive(Clone, Default)]
+pub struct FilledSweep {
+    pub(crate) arr: Option<Arc<Arrangement>>,
+    inputs: Arc<[(PathData, FillRule)]>,
+}
+
+impl FilledSweep {
+    fn new(arr: Arrangement, shapes: &[Shape]) -> Self {
+        Self { arr: Some(Arc::new(arr)), inputs: shapes.iter().map(|s| (s.path.clone(), s.rule)).collect() }
+    }
+}
+
+impl std::fmt::Debug for FilledSweep {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("FilledSweep").field(&self.arr.as_ref().map(|a| a.rules.len())).finish()
+    }
+}
+
+/// Does an edge of `arr` have the same shapes filling both its sides and a different winding of a
+/// non-zero filled one, as where its path crosses itself? The faces of `arr`, split only where the
+/// coverage changes, run across such an edge. An edge where two subpaths lie on top of each other
+/// doesn't count when it makes no difference to any fill: the winding is the same on both its
+/// sides, or differs by an even number in an even-odd path.
+fn own_edges_inside(arr: &Arrangement) -> bool {
+    let non_zero = |(i, _): &(usize, i32)| arr.rules.get(*i) == Some(&FillRule::NonZero);
+    arr.top.segment_indices().any(|s| {
+        let h = s.first_half();
+        let (a, b) = (arr.top.winding_clockwise(h), arr.top.winding_counter_clockwise(h));
+        a != b && arr.covered(a).eq(arr.covered(b)) && !a.iter().filter(non_zero).eq(b.iter().filter(non_zero))
+    })
 }
 
 /// [`regions`] when there are at most `limit` of them; `None` when there are more, found as soon
@@ -608,7 +708,8 @@ pub fn regions_within(shapes: &[Shape], limit: usize) -> Option<Vec<Region>> {
     }
 }
 
-/// The face under `point`, if any (Shape Builder hover/click).
+/// The face of [`regions`] under `point`, if any. [`shape_builder`](crate::shape_builder)'s regions
+/// can be smaller, where an outline runs through a face.
 pub fn region_at(shapes: &[Shape], point: Point) -> Option<Region> {
     regions(shapes).into_iter().find(|r| r.contains(point))
 }
@@ -622,45 +723,94 @@ pub fn merge_regions(regions: &[&Region]) -> PathData {
 /// Merges faces of the planar arrangement of a set of shapes (as [`regions`] gives them) into one
 /// path, from the arrangement itself, made once for every merge of the set: the faces' contours
 /// share their edges, so the edges between merged faces vanish (when two faces' copies of an edge
-/// differ in the first merge to unite contours, every point within 16 eps of a point kept before
-/// it moves onto that point first, in that merge and every later one). Uniting the faces' tidied
+/// differ in a merge, every point within 16 eps of a point kept before it moves onto that point
+/// first, in that merge and every later one). Uniting the faces' tidied
 /// outlines ([`merge_regions`]) could leave those edges in, as a hairline gap or a spur, where
 /// neighbouring faces' outlines had been refit apart. Shapes with open paths (faces lines cut, as
 /// [`shape_builder`](crate::shape_builder) gives them) merge in their planar map the same way
-/// (#893), and so do faces with a gap closed paths enclose, which no shape covers (#1691). Either
-/// falls back to [`merge_regions`] when it can't place a face.
+/// (#893), and so do faces with a gap closed paths enclose, which no shape covers (#1691), and
+/// faces of shapes that cross themselves (vectorcraft#12847) or touch at a point inside another
+/// shape (vectorcraft#15023). Either falls back to
+/// [`merge_regions`] when it can't place a face.
 pub struct FaceMerger {
     /// The arrangement (`None`: open paths, or the sweep failed) and the number of shapes.
-    arr: Option<Arrangement>,
+    arr: Option<Arc<Arrangement>>,
     shapes: usize,
+    /// Whether the planar map can split the arrangement's faces ([`own_edges_inside`]).
+    divided: bool,
     /// The shapes, and their planar map once a merge has needed it (open paths, or a gap).
     lines: Option<(Vec<Shape>, std::cell::OnceCell<Option<crate::planar::Map>>)>,
-    /// Whether every merge moves the points of the faces' contours together first: the first
-    /// merge that unites contours decides it (`unite_faces`).
-    snap: std::cell::OnceCell<bool>,
+    /// With `arr`, the map of the edges that bound filled regions, once a merge has needed it.
+    filled: std::cell::OnceCell<Option<crate::planar::Map>>,
+    /// What [`touching`](Self::touching) gives, once a merge has needed it.
+    touching: std::cell::OnceCell<bool>,
+    /// Whether every merge moves the points of the faces' contours together first: set from the
+    /// first merge in which two copies of an edge differ on (`unite_faces`).
+    snap: std::cell::Cell<bool>,
+    /// With `arr`, its faces, once a merge has needed them.
+    faces: std::cell::OnceCell<Faces>,
+    /// What the merges found out about the regions they were given.
+    known: std::cell::RefCell<Known>,
 }
 
 impl FaceMerger {
+    /// Builds a merger that sweeps the shapes as given, without adding gap bridges.
     pub fn new(shapes: &[Shape]) -> Self {
+        Self::with_bridges(shapes, shapes, &FilledSweep::default())
+    }
+
+    /// `shapes` are `inputs` and any temporary bridges across their gaps. `sweep` is theirs, or empty.
+    fn with_bridges(inputs: &[Shape], shapes: &[Shape], sweep: &FilledSweep) -> Self {
         let has_open = crate::has_open_path(shapes);
-        // The Shape Builder's faces come from the planar map only up to its cap.
-        let segments: usize = shapes.iter().flat_map(|s| &s.path.subpaths).map(|sp| sp.segment_count()).sum();
+        // The Shape Builder's faces come from the planar map only up to its cap, which counts the
+        // inputs' segments without the bridges'.
+        let segments: usize = inputs.iter().flat_map(|s| &s.path.subpaths).map(|sp| sp.segment_count()).sum();
         let lines = (segments <= crate::SHAPE_BUILDER_MAX_SEGMENTS).then(|| (shapes.to_vec(), std::cell::OnceCell::new()));
+        let arr = if has_open {
+            None
+        } else {
+            let swept =
+                sweep.arr.as_ref().filter(|_| sweep.inputs.iter().map(|(path, rule)| (path, *rule)).eq(shapes.iter().map(|s| (&s.path, s.rule))));
+            swept.cloned().or_else(|| arrangement(shapes, DEFAULT_PRECISION).map(Arc::new))
+        };
         Self {
-            arr: if has_open { None } else { arrangement(shapes, DEFAULT_PRECISION) },
+            divided: arr.as_deref().is_some_and(own_edges_inside),
+            arr,
             shapes: shapes.len(),
             lines,
-            snap: std::cell::OnceCell::new(),
+            filled: std::cell::OnceCell::new(),
+            touching: std::cell::OnceCell::new(),
+            snap: std::cell::Cell::new(false),
+            faces: std::cell::OnceCell::new(),
+            known: std::cell::RefCell::default(),
         }
     }
 
     /// Merge faces found with Gap Detection using the same temporary bridges as Live Paint.
     /// Source indices stay those of the original inputs; bridges have no fill and are never art.
     pub fn with_gap(shapes: &[Shape], gap: f64) -> Self {
-        Self::new(&crate::planar::gap_inputs(shapes, gap))
+        Self::with_bridges(shapes, &crate::planar::gap_inputs(shapes, gap), &FilledSweep::default())
     }
 
-    /// The union of `faces`.
+    /// Reuse the bridges from the gap search that built these faces. `shapes` must be the
+    /// same original inputs, in arrangement order, with their original keys.
+    pub fn with_gap_report(shapes: &[Shape], report: &crate::GapSearchReport) -> Self {
+        Self::with_sweep(shapes, report, &FilledSweep::default())
+    }
+
+    /// Builds a merger with the bridges in `report` for the original inputs. It reuses the filled sweep from
+    /// [`shape_builder_with_sweep`](crate::shape_builder_with_sweep) when the paths and fill rules
+    /// match in order. With open paths or bridged gaps it skips the supplied sweep and sweeps a
+    /// planar map as needed. Otherwise, if the supplied sweep cannot be reused, the merger sweeps
+    /// the shapes itself. Merges of shapes that cross themselves may still sweep a planar map
+    /// even when they reuse the filled sweep.
+    pub fn with_sweep(shapes: &[Shape], report: &crate::GapSearchReport, sweep: &FilledSweep) -> Self {
+        Self::with_bridges(shapes, &crate::planar::inputs_with_gaps(shapes, &report.gaps), sweep)
+    }
+
+    /// The union of `faces`, which are faces of the shapes in their order in the stack. An edge that a
+    /// raised area makes is not one of theirs: a face of [`regions_woven`] stands for all of the area
+    /// that its shapes cover. [`merge_regions`] unites such faces as they are.
     pub fn merge(&self, faces: &[&Region]) -> PathData {
         self.merge_with(faces, None)
     }
@@ -673,101 +823,116 @@ impl FaceMerger {
     }
 
     fn merge_with(&self, faces: &[&Region], rest: Option<(usize, &[&Region])>) -> PathData {
-        self.exact(faces, rest).or_else(|| self.planar(faces, rest)).filter(|p| !p.is_empty()).unwrap_or_else(|| merge_regions(faces))
+        // `faces` are the map's when they come from `shape_builder`, and the arrangement's when
+        // they come from `regions`: the one they come from gives back the area they cover.
+        /// The most regions a merger keeps from one merge to the next, more than a drawing's faces.
+        const MOST_KNOWN: usize = 1 << 17;
+        let known = {
+            let mut all = self.known.borrow_mut();
+            all.keep_within(MOST_KNOWN);
+            all.find_all(faces)
+        };
+        let size = std::cell::LazyCell::new(|| Size::of(&known, &mut self.known.borrow_mut()));
+        let exact = self.exact(faces, &known, rest);
+        // The slivers between the faces go in with them, which `size` leaves out.
+        let slivers = exact.as_ref().map_or(0.0, |e| e.1);
+        let off = |p: &PathData| size.off(p, slivers);
+        let planar = || self.planar(faces, &known, rest).map(|p| (off(&p), p)).filter(|m| m.0 <= size.slack);
+        let exact = exact.map(|e| e.0);
+        let merged = if self.divided {
+            let exact = exact.map(|p| (off(&p), p)).filter(|m| m.0 <= size.slack);
+            match (planar(), exact) {
+                (Some(map), Some(arr)) => Some(if arr.0 < map.0 { arr.1 } else { map.1 }),
+                (map, arr) => map.or(arr).map(|m| m.1),
+            }
+        } else if let Some(arr) = exact {
+            // A face that outlines touching at a point part from another is a face of the map alone:
+            // the arrangement gives back both. A small one is within what refitting outlines can
+            // change, so the map has to come out much nearer.
+            let off = if self.touching() { off(&arr) } else { 0.0 };
+            let map = if off > 1e-4 * size.slack { planar() } else { None };
+            match map {
+                Some(map) if off > size.slack || map.0 < 0.1 * off => Some(map.1),
+                _ => (off <= size.slack).then_some(arr),
+            }
+        } else {
+            planar().map(|map| map.1)
+        };
+        merged.filter(|p| !p.is_empty()).unwrap_or_else(|| merge_regions(faces))
     }
 
-    /// `faces` merged in the planar map of the shapes: each face found again by a point inside
-    /// it, and the result checked to cover what they cover.
-    fn planar(&self, faces: &[&Region], rest: Option<(usize, &[&Region])>) -> Option<PathData> {
+    /// Whether outlines of the shapes touch, so that the map can part a face of the arrangement.
+    fn touching(&self) -> bool {
+        *self.touching.get_or_init(|| self.lines.as_ref().is_some_and(|(shapes, _)| crate::planar::outlines_touch(shapes)))
+    }
+
+    /// `faces` merged in the planar map of the shapes, each found again by a point inside it. Two
+    /// points in one face of the map show in the area of the result. `known` are the places of `faces`
+    /// ([`Known::find_all`]).
+    fn planar(&self, faces: &[&Region], known: &[usize], rest: Option<(usize, &[&Region])>) -> Option<PathData> {
+        if faces.iter().any(|r| r.sources.iter().any(|&s| s >= self.shapes)) {
+            return None;
+        }
         let (shapes, map) = self.lines.as_ref()?;
-        let map = map.get_or_init(|| crate::planar::map(shapes, true)).as_ref()?;
-        let inside: Vec<Point> = faces.iter().map(|r| crate::planar::interior_point(&r.path)).collect::<Option<_>>()?;
+        // The filled regions `shape_builder` gives are faces of their own map; a gap is in the full one.
+        let gap = faces.iter().chain(rest.iter().flat_map(|(_, merged)| merged.iter())).any(|r| r.sources.is_empty());
+        let map = if self.arr.is_some() && !gap {
+            self.filled.get_or_init(|| crate::planar::filled_map(shapes)).as_ref()?
+        } else {
+            map.get_or_init(|| crate::planar::map(shapes, true)).as_ref()?
+        };
+        let mut all = self.known.borrow_mut();
+        let inside: Vec<Point> = known.iter().map(|&at| all.point(at)).collect::<Option<_>>()?;
         let rest = rest.map(|(shape, merged)| crate::planar::Rest {
             shape,
-            merged: merged.iter().filter_map(|r| crate::planar::interior_point(&r.path)).collect(),
+            merged: all.find_all(merged).into_iter().filter_map(|at| all.point(at)).collect(),
             cover: cover(merged, shapes.len()),
         });
-        let merged = map.merge(&inside, &cover(faces, shapes.len()), rest.as_ref())?;
-        // A face not found as itself (two points in one face of the map) shows in the area.
-        let want: f64 = faces.iter().map(|r| crate::area(&r.path, FillRule::NonZero)).sum();
-        let outlines: f64 = faces.iter().map(|r| r.path.to_bezpath().perimeter(1e-6)).sum();
-        ((crate::area(&merged, FillRule::NonZero) - want).abs() <= 1e-9 * want.max(1.0) + crate::DEFAULT_PRECISION * outlines).then_some(merged)
+        map.merge(&inside, &cover(faces, shapes.len()), rest.as_ref())
     }
 
-    fn exact(&self, faces: &[&Region], rest: Option<(usize, &[&Region])>) -> Option<PathData> {
+    /// `faces` merged in the arrangement, and the area of the slivers merged with them
+    /// ([`Faces::slivers`]). `known` are the places of `faces` ([`Known::find_all`]).
+    fn exact(&self, faces: &[&Region], known: &[usize], rest: Option<(usize, &[&Region])>) -> Option<(PathData, f64)> {
         // A gap no shape covers is no face of the arrangement: it merges in the planar map.
         if faces.iter().any(|r| r.sources.is_empty()) {
             return None;
         }
         let arr = self.arr.as_ref()?;
-        let mut raw = self.contours_of(arr, faces)?;
-        // The faces merged on their own and their corners.
+        let all = self.faces.get_or_init(|| Faces::new(arr));
+        let mut regions = self.known.borrow_mut();
+        let picked = all.pick(faces, known, self.shapes, &mut regions)?;
         let rest = rest.map(|(shape, merged)| {
             let merged: Vec<&Region> = merged.iter().copied().filter(|r| !r.sources.is_empty()).collect();
-            let corners = self
-                .contours_of(arr, &merged)
-                .map(|c| c.elements().iter().filter_map(|el| el.end_point()).map(vertex_key).collect())
-                .unwrap_or_default();
-            Rest { shape, merged, corners }
+            let known = regions.find_all(&merged);
+            let picked = all.pick(&merged, &known, self.shapes, &mut regions);
+            Rest { shape, merged, picked }
         });
-        add_slivers(arr, faces, rest.as_ref(), &mut raw);
-        unite_faces(&raw, &arr.tidy, &self.snap)
-    }
-
-    /// The contours of the faces of `arr` that are `faces`, each found by its coverage and a point
-    /// inside it.
-    fn contours_of(&self, arr: &Arrangement, faces: &[&Region]) -> Option<BezPath> {
-        let mut picks: Vec<(Vec<usize>, Point)> = Vec::with_capacity(faces.len());
-        for r in faces {
-            if r.sources.iter().any(|&s| s >= self.shapes) {
-                return None;
-            }
-            let mut mask = r.sources.clone();
-            mask.sort_unstable();
-            mask.dedup();
-            picks.push((mask, crate::planar::interior_point(&r.path)?));
-        }
-        // `masks` holds the coverages in the order they were first picked, `points` the picked
-        // points of each, and `found` the faces of each that contain one of its points.
-        let mut masks: Vec<&[usize]> = vec![];
-        let mut points: Vec<Vec<Point>> = vec![];
-        let mut index: HashMap<&[usize], usize> = HashMap::new();
-        for (mask, p) in &picks {
-            let m = *index.entry(mask.as_slice()).or_insert_with(|| {
-                masks.push(mask);
-                points.push(Vec::new());
-                masks.len() - 1
-            });
-            if let Some(at) = points.get_mut(m) {
-                at.push(*p);
-            }
-        }
-        let mut found: Vec<Vec<BezPath>> = vec![Vec::new(); masks.len()];
-        each_face(arr, &masks, |m, c, group| {
-            let mut face = BezPath::new();
-            for &i in group {
-                face.extend(c[i].path.iter());
-            }
-            if let (Some(at), Some(out)) = (points.get(m), found.get_mut(m))
-                && at.iter().any(|p| face.winding(*p) != 0)
-            {
-                out.push(face);
-            }
-        });
-        let mut raw = BezPath::new();
-        for face in found.iter().flatten() {
-            raw.extend(face.iter());
-        }
-        Some(raw)
+        let (slivers, area) = all.slivers(arr, &picked, rest.as_ref());
+        all.unite(&picked, slivers, &arr.tidy, &self.snap).map(|p| (p, area))
     }
 }
 
-/// What is left of input `shape` when the faces `merged` merge on their own, and the corners of
-/// those faces ([`add_slivers`]).
-struct Rest<'a> {
-    shape: usize,
-    merged: Vec<&'a Region>,
-    corners: HashSet<(u64, u64)>,
+/// The area faces that don't overlap cover, and how far refitting their outlines can put it off.
+struct Size {
+    area: f64,
+    slack: f64,
+}
+
+impl Size {
+    /// `faces` are the places of the faces in `known`.
+    fn of(faces: &[usize], known: &mut Known) -> Self {
+        let sizes: Vec<(f64, f64)> = faces.iter().filter_map(|&at| known.size(at)).collect();
+        let area: f64 = sizes.iter().map(|s| s.0).sum();
+        let outlines: f64 = sizes.iter().map(|s| s.1).sum();
+        Self { area, slack: 1e-9 * area.max(1.0) + crate::DEFAULT_PRECISION * outlines }
+    }
+
+    /// How far the area of `merged` is from it, or from it and `slivers` together if that is nearer.
+    fn off(&self, merged: &PathData, slivers: f64) -> f64 {
+        let more = crate::area(merged, FillRule::NonZero) - self.area;
+        more.abs().min((more - slivers).abs())
+    }
 }
 
 /// For each of `shapes` inputs, whether it covers one of `faces`.
@@ -781,83 +946,140 @@ pub(crate) fn cover(faces: &[&Region], shapes: usize) -> Vec<bool> {
     cover
 }
 
-/// Adds to `raw` the faces of `arr` that [`regions`] drops as slivers ([`is_sliver`]) when they lie
-/// next to a face with the coverage of one of `faces` and only shapes that cover `faces` cover
-/// them, such as the overlap of two shapes that overlap by less than the precision. Without them,
-/// merging the faces on both sides of a sliver leaves a hairline gap between them. A sliver that
-/// touches none of `faces` stays a contour of its own, which [`unite_faces`] drops.
-///
-/// With `rest`, the merge is what is left of an input when other faces merge on their own: a
-/// sliver goes in only when that input covers it, and not when it has an edge along one of those
-/// faces and only shapes that cover them cover it, as it goes to their merge.
-///
-/// [`is_sliver`]: crate::boolean::is_sliver
-fn add_slivers(arr: &Arrangement, faces: &[&Region], rest: Option<&Rest>, raw: &mut BezPath) {
-    let top = &arr.top;
-    let shapes = arr.rules.len();
-    let cover = cover(faces, shapes);
-    let merged_cover = rest.map(|r| self::cover(&r.merged, shapes)).unwrap_or_default();
-    let picked = CoverIds::new(faces.iter().map(|r| r.sources.clone()).collect());
-    let beside = CoverIds::new(rest.iter().flat_map(|r| r.merged.iter().map(|f| f.sources.clone())).collect());
-    let is_picked = |w: &Multi| picked.of(arr, w).is_some();
-    let within = |w: &Multi, c: &[bool]| arr.covered(w).next().is_some() && arr.covered(w).all(|i| c.get(i) == Some(&true));
-    let ours = |w: &Multi| rest.is_none_or(|r| arr.covered(w).any(|i| i == r.shape));
-    // The coverage of each face next to a picked one, if only shapes of `faces` cover it, and the
-    // ends of the edges along faces of `rest` that would go to their merge.
-    let mut next_to: Vec<Vec<usize>> = Vec::new();
-    let mut taken: HashSet<(u64, u64)> = HashSet::new();
-    for s in top.segment_indices() {
-        let h = s.first_half();
-        let (a, b) = (top.winding_clockwise(h), top.winding_counter_clockwise(h));
-        for (w, other) in [(a, b), (b, a)] {
-            if within(w, &cover) && ours(w) && !is_picked(w) && is_picked(other) && !next_to.iter().any(|m| arr.covered(w).eq(m.iter().copied())) {
-                next_to.push(arr.covered(w).collect());
-            }
-            if let Some(r) = rest
-                && within(w, &merged_cover)
-                && beside.of(arr, other).is_some()
-            {
-                let ends = [h, h.other_half()].map(|e| vertex_key(top.point(e).to_kurbo()));
-                if ends.iter().all(|k| r.corners.contains(k)) {
-                    taken.extend(ends);
-                }
+/// The area of those `slivers` that share an edge with the faces whose contours are `faces`: the
+/// ones the planar map merges with them. One that reaches them only through another sliver would
+/// leave a spike along faces that don't merge.
+fn area_beside(faces: &BezPath, slivers: &[BezPath]) -> f64 {
+    if slivers.is_empty() {
+        return 0.0;
+    }
+    let Ok(eps) = eps_for(slivers.iter().chain([faces])) else { return 0.0 };
+    // How far apart the points of two faces' copies of an edge can lie, as in `unite_faces`.
+    let tol = (16.0 * eps).min(DEFAULT_PRECISION);
+    let cell = |p: Point| ((p.x / tol).floor() as i64, (p.y / tol).floor() as i64);
+    let near = |p: Point, q: Point| p.distance(q) <= tol;
+    // The edges of the slivers by the cell their start lies in, each with the index of its sliver.
+    let mut edges: HashMap<(i64, i64), Vec<(CubicBez, usize)>> = HashMap::new();
+    for (i, sliver) in slivers.iter().enumerate() {
+        for s in sliver.segments() {
+            let c = to_seg(s).c;
+            // The short pieces copies of an edge can differ by are no edges.
+            if [c.p1, c.p2, c.p3].iter().any(|&p| !near(p, c.p0)) {
+                edges.entry(cell(c.p0)).or_default().push((c, i));
             }
         }
     }
-    let along_merged = |path: &BezPath| path.elements().iter().any(|el| el.end_point().is_some_and(|p| taken.contains(&vertex_key(p))));
-    let masks: Vec<&[usize]> = next_to.iter().map(Vec::as_slice).collect();
-    let mut found: Vec<Vec<BezPath>> = vec![Vec::new(); masks.len()];
-    each_face(arr, &masks, |m, c, group| {
-        if contours_to_path(c, group.iter().copied(), &arr.tidy).is_empty()
-            && !group.iter().any(|&i| along_merged(&c[i].path))
-            && let Some(out) = found.get_mut(m)
-        {
-            let mut face = BezPath::new();
-            for &i in group {
-                face.extend(c[i].path.iter());
+    let mut left = vec![true; slivers.len()];
+    let mut area = 0.0;
+    for s in faces.segments() {
+        // The copy of the face on the other side runs back.
+        let back = to_seg(s.reverse()).c;
+        let (cx, cy) = cell(back.p0);
+        let cells = (cx - 1..=cx + 1).flat_map(|x| (cy - 1..=cy + 1).map(move |y| (x, y)));
+        for (c, i) in cells.filter_map(|k| edges.get(&k)).flatten() {
+            let copies = near(c.p0, back.p0) && near(c.p1, back.p1) && near(c.p2, back.p2) && near(c.p3, back.p3);
+            if copies && left.get_mut(*i).is_some_and(std::mem::take) {
+                area += slivers.get(*i).map_or(0.0, |s| s.area().abs());
             }
-            out.push(face);
         }
-    });
-    for face in found.iter().flatten() {
-        raw.extend(face.iter());
     }
+    area
 }
 
-/// The union of the faces whose contours are `raw`, tidied with `tidy`. The points of the
-/// contours move together first ([`snap_points`]) when `snap` holds `true`. When `snap` is empty,
-/// it is set to whether two copies of an edge in `raw` differ.
-fn unite_faces(raw: &BezPath, tidy: &Tidy, snap: &std::cell::OnceCell<bool>) -> Option<PathData> {
+/// The union of the faces whose contours are `raw`, tidied with `tidy`. The points at one crossing
+/// are welded first, as in the faces themselves. Then the points of the contours move together
+/// ([`snap_points`]) when two copies of an edge in `raw` differ, which sets `snap`, or when `snap`
+/// is already set. The edges two faces share go before the sweep ([`without_shared_edges`]).
+fn unite_faces(raw: &BezPath, tidy: &Tidy, snap: &std::cell::Cell<bool>) -> Option<PathData> {
+    let welded = tidy.welds.as_ref().and_then(|w| w.weld_path(raw));
+    let raw = welded.as_ref().unwrap_or(raw);
     // The planar map joins the ends of copies of an edge within 16 eps too.
     let eps = eps_for([raw]).ok()?;
-    let snapped = if snap.get() == Some(&false) {
-        None
-    } else {
-        let (snapped, differ) = snap_points(raw, 16.0 * eps);
-        snap.get_or_init(|| differ).then_some(snapped)
-    };
-    let merged = normalize_bez(snapped.as_ref().unwrap_or(raw), FillRule::NonZero).ok()?;
-    Some(all_contours_to_path(&merged, tidy))
+    let (snapped, differ) = snap_points(raw, 16.0 * eps);
+    if differ {
+        snap.set(true);
+    }
+    let contours = if snap.get() { &snapped } else { raw };
+    let apart = without_shared_edges(contours, (16.0 * eps).min(DEFAULT_PRECISION));
+    let merged = normalize_bez(apart.as_ref().unwrap_or(contours), FillRule::NonZero).ok()?;
+    Some(swept_again_to_path(&merged, tidy))
+}
+
+/// `raw` without its pairs of pieces that run opposite ways between the same two points with their
+/// handles within `tol` of each other, what is left of its contours joined up again. Such a pair
+/// bounds nothing, but linesweeper 0.5 can leave it in where other curves run close to it at one
+/// of its ends (vectorcraft#12847). The caller caps `tol` at [`DEFAULT_PRECISION`], the mean
+/// width below which [`is_sliver`](crate::boolean::is_sliver) drops contours.
+/// `None` when there are none, or a contour is open.
+fn without_shared_edges(raw: &BezPath, tol: f64) -> Option<BezPath> {
+    join_unshared(&closed_pieces(raw)?, false, tol)
+}
+
+/// The pieces of the contours in `raw`, or `None` when one of them is open.
+fn closed_pieces(raw: &BezPath) -> Option<Vec<PathSeg>> {
+    let raw = craft_geom::bez::explicit_moves(raw);
+    let mut pieces: Vec<PathSeg> = Vec::new();
+    for (range, closed) in craft_geom::bez::subpaths(&raw) {
+        let contour = craft_geom::bez::segments(raw.elements().get(range)?);
+        if !is_closed(&contour, closed) {
+            return None;
+        }
+        pieces.extend(contour);
+    }
+    Some(pieces)
+}
+
+/// Whether a contour of `pieces` is closed, by the path (`closed`) or because it ends where it starts.
+fn is_closed(pieces: &[PathSeg], closed: bool) -> bool {
+    closed || pieces.first().map(PathSeg::start) == pieces.last().map(PathSeg::end)
+}
+
+/// [`without_shared_edges`] for the `pieces` of closed contours. With `always`, for contours that
+/// some pairs were already left out of, the pieces are joined up when there are no more pairs too.
+fn join_unshared(pieces: &[PathSeg], always: bool, tol: f64) -> Option<BezPath> {
+    let ends = |s: &PathSeg| (vertex_key(s.start()), vertex_key(s.end()));
+    let mut waiting: HashMap<_, Vec<usize>> = HashMap::new();
+    let mut left = vec![true; pieces.len()];
+    for (i, s) in pieces.iter().enumerate() {
+        let back = to_seg(s.reverse()).c;
+        let copies = |j: usize| pieces.get(j).map(|o| to_seg(*o).c).is_some_and(|o| o.p1.distance(back.p1) <= tol && o.p2.distance(back.p2) <= tol);
+        let (from, to) = ends(s);
+        let others = waiting.entry((to, from)).or_default();
+        if let Some(at) = others.iter().position(|&j| copies(j)) {
+            for k in [i, others.swap_remove(at)] {
+                if let Some(l) = left.get_mut(k) {
+                    *l = false;
+                }
+            }
+        } else {
+            waiting.entry((from, to)).or_default().push(i);
+        }
+    }
+    if !always && left.iter().all(|l| *l) {
+        return None;
+    }
+    // As many pieces end at each point as start there, so a walk over them ends where it started.
+    let mut from: HashMap<_, Vec<usize>> = HashMap::new();
+    for (i, s) in pieces.iter().enumerate().rev().filter(|(i, _)| left.get(*i) == Some(&true)) {
+        from.entry(vertex_key(s.start())).or_default().push(i);
+    }
+    let mut out = BezPath::new();
+    for (i, first) in pieces.iter().enumerate() {
+        if left.get(i) != Some(&true) {
+            continue;
+        }
+        out.move_to(first.start());
+        let mut at = vertex_key(first.start());
+        while let Some((j, s)) = from.get_mut(&at).and_then(Vec::pop).and_then(|j| Some((j, pieces.get(j)?))) {
+            out.push(s.as_path_el());
+            at = vertex_key(s.end());
+            if let Some(l) = left.get_mut(j) {
+                *l = false;
+            }
+        }
+        out.close_path();
+    }
+    Some(out)
 }
 
 /// `raw` with the points of its contours gathered onto points more than `tol` apart: each point
@@ -873,6 +1095,31 @@ fn unite_faces(raw: &BezPath, tidy: &Tidy, snap: &std::cell::OnceCell<bool>) -> 
 /// Copies that share their ends leave at most a hairline contour of their own, which
 /// [`is_sliver`](crate::boolean::is_sliver) drops.
 fn snap_points(raw: &BezPath, tol: f64) -> (BezPath, bool) {
+    let raw = craft_geom::bez::explicit_moves(raw);
+    let found = craft_geom::bez::subpaths(&raw);
+    let contours = found.iter().filter_map(|(range, _)| raw.elements().get(range.clone())).map(craft_geom::bez::segments);
+    let (contours, kept) = snap_pieces(contours, tol);
+    let mut out = BezPath::new();
+    for (pieces, (_, closed)) in contours.iter().zip(&found) {
+        if let Some((first, ..)) = pieces.first() {
+            out.move_to(first.start());
+            pieces.iter().for_each(|(piece, ..)| out.push(piece.as_path_el()));
+            if *closed {
+                out.close_path();
+            }
+        }
+    }
+    let differ = copies_differ(&contours, kept, &HashSet::new(), tol);
+    (out, differ)
+}
+
+/// A piece of a contour after [`snap_pieces`] moved its ends, the segment it was before, and the
+/// indices of the two points it runs between.
+type Snapped = (PathSeg, PathSeg, [usize; 2]);
+
+/// The pieces of each of `contours` with their ends gathered as [`snap_points`] says, and the
+/// number of points kept.
+fn snap_pieces(contours: impl Iterator<Item = Vec<PathSeg>>, tol: f64) -> (Vec<Vec<Snapped>>, usize) {
     let cell = |p: Point| ((p.x / tol).floor() as i64, (p.y / tol).floor() as i64);
     let mut grid: HashMap<(i64, i64), Vec<(usize, Point)>> = HashMap::new();
     let mut snapped: HashMap<(u64, u64), (usize, Point)> = HashMap::new();
@@ -894,23 +1141,15 @@ fn snap_points(raw: &BezPath, tol: f64) -> (BezPath, bool) {
             })
         })
     };
-    let mut out = BezPath::new();
-    // Each contour's pieces, each with the segment it was and the indices of the two points it runs
-    // between.
-    let mut contours: Vec<Vec<(PathSeg, PathSeg, [usize; 2])>> = Vec::new();
-    let raw = craft_geom::bez::explicit_moves(raw);
-    for (range, closed) in craft_geom::bez::subpaths(&raw) {
-        let Some(els) = raw.elements().get(range) else { continue };
+    let mut out: Vec<Vec<Snapped>> = Vec::new();
+    for contour in contours {
         let mut pieces = Vec::new();
-        for s in craft_geom::bez::segments(els) {
+        for s in contour {
             let ((i, a), (j, b)) = (snap(s.start()), snap(s.end()));
             let mut seg = to_seg(s);
             crate::planar::pin_ends(std::slice::from_mut(&mut seg), a, b);
             if a == b && seg.c.p1.distance(a) <= tol && seg.c.p2.distance(a) <= tol {
                 continue;
-            }
-            if pieces.is_empty() {
-                out.move_to(a);
             }
             let piece = if (a, b) == (s.start(), s.end()) {
                 s
@@ -919,16 +1158,11 @@ fn snap_points(raw: &BezPath, tol: f64) -> (BezPath, bool) {
             } else {
                 PathSeg::Cubic(seg.c)
             };
-            out.push(piece.as_path_el());
             pieces.push((piece, s, [i, j]));
         }
-        if !pieces.is_empty() && closed {
-            out.close_path();
-        }
-        contours.push(pieces);
+        out.push(pieces);
     }
-    let differ = copies_differ(&contours, kept, tol);
-    (out, differ)
+    (out, kept)
 }
 
 /// Whether two copies of an edge in `contours` differ. Each piece comes with the segment it was
@@ -936,15 +1170,26 @@ fn snap_points(raw: &BezPath, tol: f64) -> (BezPath, bool) {
 /// chain of pieces between junctions, the points where other than two piece ends meet. Two chains
 /// that run opposite ways between the same two junctions, with the middle and the end of each
 /// piece within `tol` of the other chain, are copies of one edge, and they differ when one is not
-/// the exact reverse of the other, after the move or before it.
-fn copies_differ(contours: &[Vec<(PathSeg, PathSeg, [usize; 2])>], points: usize, tol: f64) -> bool {
+/// the exact reverse of the other, after the move or before it. The points in `joined`
+/// ([`vertex_key`]) are junctions where pieces that `contours` leaves out end.
+fn copies_differ(contours: &[Vec<Snapped>], points: usize, joined: &HashSet<(u64, u64)>, tol: f64) -> bool {
     let mut degree = vec![0usize; points];
     for &v in contours.iter().flatten().flat_map(|(_, _, ends)| ends) {
         if let Some(d) = degree.get_mut(v) {
             *d += 1;
         }
     }
-    let junction = |v: usize| degree.get(v) != Some(&2);
+    let mut left_out = vec![false; points];
+    if !joined.is_empty() {
+        for (_, was, [a, b]) in contours.iter().flatten() {
+            for (v, p) in [(*a, was.start()), (*b, was.end())] {
+                if let Some(l) = left_out.get_mut(v) {
+                    *l |= joined.contains(&vertex_key(p));
+                }
+            }
+        }
+    }
+    let junction = |v: usize| degree.get(v) != Some(&2) || left_out.get(v) == Some(&true);
     // (pieces, the segments they were, first point, last point). A contour through no junction
     // shares no point with another contour.
     let mut chains: Vec<(Vec<PathSeg>, Vec<PathSeg>, usize, usize)> = Vec::new();
@@ -1241,7 +1486,7 @@ fn mid_point(c: &[Seg]) -> Point {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::boolean::CONTOUR_PASSES;
+    use crate::boolean::{CONTOUR_PASSES, COVERS_LISTED};
     use craft_geom::{Rect, SubPath, shapes};
     use proptest::prelude::*;
 
@@ -1277,12 +1522,18 @@ mod tests {
         set.into_iter().collect()
     }
 
-    /// [`Arrangement::distinct_masks`] lists the inputs of each of [`flag_masks`] in its order, and
-    /// [`regions_of`] finds the faces one contour pass per flag mask finds, in the same order.
+    /// [`coverages`] lists the inputs of each of [`flag_masks`] in its order, and [`regions_of`] finds the faces one contour pass per flag mask finds, in the same order.
     fn same_as_one_mask_at_a_time(shapes: &[Shape]) {
         let arr = arrangement(shapes, DEFAULT_PRECISION).expect("arrangement");
         let listed: Vec<Vec<usize>> = flag_masks(&arr).iter().map(|m| m.iter().enumerate().filter(|(_, b)| **b).map(|(i, _)| i).collect()).collect();
-        assert_eq!(arr.distinct_masks(), listed);
+        let (masks, sides) = coverages(&arr);
+        assert_eq!(masks, listed);
+        for s in arr.top.segment_indices() {
+            for h in [s.first_half(), s.second_half()] {
+                let covered: Vec<usize> = arr.covered(arr.top.winding_clockwise(h)).collect();
+                assert_eq!(sides[h].map_or(&[][..], |i| &masks[i]), covered);
+            }
+        }
         assert_eq!(regions_of(&arr), regions_one_mask_at_a_time(&arr));
     }
 
@@ -1493,7 +1744,7 @@ mod tests {
     fn faces_unite_into_one_outline_when_their_copies_of_an_edge_end_a_few_eps_apart() {
         let tidy = Tidy::free(crate::DEFAULT_PRECISION);
         for (bottom, top, nudge) in [(0.0, 3e-6, 4e-7), (3e-6, 3e-6, 4e-7), (0.0, 3e-6, 0.0), (3e-6, 3e-6, 0.0)] {
-            let merged = unite_faces(&faces_apart(bottom, top, nudge), &tidy, &std::cell::OnceCell::new()).unwrap();
+            let merged = unite_faces(&faces_apart(bottom, top, nudge), &tidy, &std::cell::Cell::new(false)).unwrap();
             assert_eq!(merged.subpaths.len(), 1, "ends apart by {bottom} and {top}, nudge {nudge}: {merged:?}");
             assert!((merged.length() - 600.0).abs() < 1e-3, "ends apart by {bottom} and {top}, nudge {nudge}: {} pt of outline", merged.length());
         }
@@ -1507,21 +1758,88 @@ mod tests {
         let raw = faces_matching();
         let as_they_are = all_contours_to_path(&normalize_bez(&raw, FillRule::NonZero).unwrap(), &tidy);
         assert_eq!(as_they_are.subpaths.len(), 1, "{as_they_are:?}");
-        assert_eq!(unite_faces(&raw, &tidy, &std::cell::OnceCell::new()), Some(as_they_are));
+        assert_eq!(unite_faces(&raw, &tidy, &std::cell::Cell::new(false)), Some(as_they_are));
     }
 
-    /// #1770: the first union decides for every later union of the same set whether the points
-    /// move together. After faces whose copies of an edge end apart, the faces whose copies match
-    /// lose their point 5e-6 pt from another point.
+    /// A union whose copies of an edge end apart moves its points together though an earlier union
+    /// of the same set had no need to (vectorcraft#12847).
     #[test]
-    fn later_unions_move_points_as_the_first_union_decided() {
+    fn a_later_union_moves_points_when_its_copies_of_an_edge_differ() {
         let tidy = Tidy::free(crate::DEFAULT_PRECISION);
-        let snap = std::cell::OnceCell::new();
+        let snap = std::cell::Cell::new(false);
+        unite_faces(&faces_matching(), &tidy, &snap).unwrap();
+        let later = unite_faces(&faces_apart(0.0, 3e-6, 4e-7), &tidy, &snap).unwrap();
+        assert_eq!(later.subpaths.len(), 1, "{later:?}");
+        assert!((later.length() - 600.0).abs() < 1e-3, "{} pt of outline", later.length());
+    }
+
+    /// #1770: once a union has moved its points together, every later union of the same set does.
+    /// After faces whose copies of an edge end apart, the faces whose copies match lose their point
+    /// 5e-6 pt from another point.
+    #[test]
+    fn unions_after_one_that_moved_points_move_them_too() {
+        let tidy = Tidy::free(crate::DEFAULT_PRECISION);
+        let snap = std::cell::Cell::new(false);
         let first = unite_faces(&faces_apart(0.0, 3e-6, 0.0), &tidy, &snap).unwrap();
         assert_eq!(first.subpaths.len(), 1, "{first:?}");
         let later = unite_faces(&faces_matching(), &tidy, &snap).unwrap();
         let moved = Point::new(-30.0, 50.0 - 5e-6);
         assert!(later.subpaths.iter().flat_map(|sp| &sp.anchors).all(|a| a.p != moved), "{later:?}");
+    }
+
+    /// The edge two faces share goes, its copies' handles a rounding error apart, and the rest of
+    /// their contours joins up into one. A closed contour that shares no edge stays as it is, and
+    /// so does one beside a contour that isn't closed.
+    #[test]
+    fn contours_join_up_without_the_edge_they_share() {
+        let edge = shared_edge();
+        let raw = faces_apart(0.0, 0.0, 4e-7);
+        let left = without_shared_edges(&raw, 16e-6).expect("a shared edge");
+        assert_eq!(left.elements().iter().filter(|el| matches!(el, kurbo::PathEl::MoveTo(_))).count(), 1, "{left:?}");
+        assert!((left.perimeter(1e-9) - 600.0).abs() < 1e-9, "{left:?}");
+        assert!((left.area() - raw.area()).abs() < 1e-3, "{left:?}");
+        assert!(left.segments().all(|s| s.eval(0.5).distance(edge.eval(0.5)) > 1.0), "{left:?}");
+        let apart = faces_apart(0.0, 0.0, 32e-6);
+        assert_eq!(without_shared_edges(&apart, 16e-6), None);
+        let alone = rect(0.0, 0.0, 10.0, 10.0).to_bezpath();
+        assert_eq!(without_shared_edges(&alone, 16e-6), None);
+        let mut open = raw.clone();
+        open.move_to((0.0, 300.0));
+        open.line_to((50.0, 300.0));
+        assert_eq!(without_shared_edges(&open, 16e-6), None);
+    }
+
+    /// Faces the Shape Builder found in its planar map with Gap Detection merge in the map too when
+    /// the art has as many segments as the map takes and the bridges come on top of them.
+    #[test]
+    fn bridges_do_not_count_toward_the_segment_cap_of_a_merge() {
+        // A tall shape whose left side is a leaning zigzag, one segment under the cap, and a line
+        // down it that ends 4 above its bottom side.
+        let n = u32::try_from(crate::SHAPE_BUILDER_MAX_SEGMENTS).unwrap() - 4;
+        let height = f64::from(n) * 0.25;
+        let mut points = vec![Point::new(100.0, 0.0), Point::new(100.0, height)];
+        points.extend((0..=n).rev().map(|k| Point::new(-f64::from(k % 2) - f64::from(k) / 1024.0, f64::from(k) * 0.25)));
+        let mut shapes = vec![
+            Shape::new(PathData::single(SubPath::polyline(&points, true)), FillRule::NonZero, 0),
+            Shape::new(shapes::line(Point::new(50.0, -10.0), Point::new(50.0, height - 4.0)), FillRule::NonZero, 1),
+        ];
+        let segments: usize = shapes.iter().flat_map(|s| &s.path.subpaths).map(SubPath::segment_count).sum();
+        assert_eq!(segments, crate::SHAPE_BUILDER_MAX_SEGMENTS);
+        let (built, report) = crate::shape_builder_with_gap_report(&shapes, false, 6.0);
+        assert_eq!(report.gaps.len(), 1, "{report:?}");
+        assert_eq!(built.regions.len(), 2, "the line and its bridge cut the shape in two");
+        let faces: Vec<&Region> = built.regions.iter().collect();
+        let merger = FaceMerger::with_gap_report(&shapes, &report);
+        let known = merger.known.borrow_mut().find_all(&faces);
+        let map = merger.planar(&faces, &known, None).expect("the faces merge in the planar map");
+        assert_eq!(map.subpaths.len(), 1, "the line between the faces disappears");
+        let whole = crate::area(&shapes[0].path, FillRule::NonZero);
+        assert!((crate::area(&map, FillRule::NonZero) - whole).abs() < 1e-6 * whole);
+        assert_eq!(merger.merge(&faces), map);
+        assert!(FaceMerger::with_gap(&shapes, 6.0).lines.is_some(), "a merger that finds the gaps itself counts the same");
+        // One more segment of art is past the cap.
+        shapes.push(Shape::new(shapes::line(Point::new(200.0, 0.0), Point::new(200.0, 10.0)), FillRule::NonZero, 2));
+        assert!(FaceMerger::with_gap_report(&shapes, &report).lines.is_none());
     }
 
     /// A merge walks the arrangement once for each batch of the faces' coverages. 49 rectangles in
@@ -1549,6 +1867,179 @@ mod tests {
         assert_eq!(merged.subpaths.len(), 2, "{merged:?}");
         let area = crate::area(&merged, FillRule::NonZero);
         assert!((area - 490.0 * 40.0).abs() < 1e-6, "{area}");
+    }
+
+    /// The merges of one gesture gather the contours of the faces once and measure each region once,
+    /// however many inputs lie under the picked faces.
+    #[test]
+    fn the_merges_of_a_gesture_find_the_faces_once() {
+        let bars = (0..5).flat_map(|k| {
+            let at = 20.0 * f64::from(k);
+            [rect(at, 0.0, at + 15.0, 100.0), rect(0.0, at, 100.0, at + 15.0)]
+        });
+        let v: Vec<Shape> = bars.map(|p| Shape::new(p, FillRule::NonZero, 1)).collect();
+        let faces = regions(&v);
+        let picked: Vec<&Region> = faces.iter().filter(|r| r.sources.len() == 2).collect();
+        assert_eq!(picked.len(), 25);
+        let merger = FaceMerger::new(&v);
+        FACE_CONTOURS.with(|n| n.set(0));
+        REGIONS_MEASURED.with(|n| n.set(0));
+        merger.merge(&picked);
+        let gathered = FACE_CONTOURS.with(std::cell::Cell::get);
+        for shape in 0..v.len() {
+            let kept: Vec<&Region> = faces.iter().filter(|r| r.sources == [shape]).collect();
+            let rest = merger.merge_rest(shape, &kept, &picked);
+            // Each bar loses the five squares where it crosses the others.
+            let area = crate::area(&rest, FillRule::NonZero);
+            assert!((area - (15.0 * 100.0 - 5.0 * 225.0)).abs() < 1e-6, "bar {shape}: {area}");
+        }
+        assert_eq!(FACE_CONTOURS.with(std::cell::Cell::get), gathered, "faces gathered again");
+        assert_eq!(REGIONS_MEASURED.with(std::cell::Cell::get), faces.len(), "regions measured");
+    }
+
+    /// A region the arrangement can't place, because it has a source past the shapes or no inside,
+    /// sends the whole merge to the union of the outlines, which leaves none of the regions out.
+    #[test]
+    fn a_merge_with_a_region_that_is_no_face_unites_the_outlines() {
+        let v = [rect(0.0, 0.0, 20.0, 10.0), rect(10.0, 0.0, 30.0, 10.0)].map(|p| Shape::new(p, FillRule::NonZero, 1));
+        let faces = regions(&v);
+        let merger = FaceMerger::new(&v);
+        let line = PathData::single(SubPath::polyline(&[Point::new(50.0, 0.0), Point::new(60.0, 0.0)], true));
+        for (path, sources) in [(rect(50.0, 0.0, 60.0, 10.0), vec![7]), (line, vec![0]), (rect(-0.125, 0.0, 19.875, 10.0), vec![v.len()])] {
+            let odd = Region { path, sources };
+            let picked: Vec<&Region> = faces.iter().chain([&odd]).collect();
+            let known = merger.known.borrow_mut().find_all(&picked);
+            assert!(merger.exact(&picked, &known, None).is_none(), "{:?}", odd.sources);
+            assert!(merger.planar(&picked, &known, None).is_none(), "{:?}", odd.sources);
+            assert_eq!(merger.merge(&picked), merge_regions(&picked), "{:?}", odd.sources);
+        }
+    }
+
+    #[test]
+    fn a_known_outline_is_looked_up_again_for_a_different_coverage() {
+        let shapes = [rect(0.0, 0.0, 20.0, 10.0), rect(10.0, 0.0, 30.0, 10.0)].map(|p| Shape::new(p, FillRule::NonZero, 1));
+        let arr = arrangement(&shapes, DEFAULT_PRECISION).unwrap();
+        let all = Faces::new(&arr);
+        let faces = regions_of(&arr);
+        let face = faces.iter().find(|r| r.sources == [0]).unwrap();
+        let overlap = faces.iter().find(|r| r.sources == [0, 1]).unwrap();
+        let mut known = Known::default();
+        let places = known.find_all(&[face]);
+        let first = all.pick(&[face], &places, shapes.len(), &mut known).unwrap();
+        assert_eq!(first.faces.len(), 1);
+
+        let other = Region { path: face.path.clone(), sources: overlap.sources.clone() };
+        let same = known.find_all(&[&other]);
+        assert_eq!(same, places);
+        let second = all.pick(&[&other], &same, shapes.len(), &mut known).unwrap();
+        assert!(second.faces.is_empty());
+    }
+
+    /// Two blocks overlap by a sliver that a post cuts in three. The faces left of the post merge on
+    /// their own and take the first part, so what is left of the upper block takes only the part
+    /// right of the post: the middle one has corners on the first.
+    #[test]
+    fn a_sliver_beside_the_faces_merged_on_their_own_stays_out_of_the_rest() {
+        let mut lower = rect(0.0, -10.0, 100.0, 0.009);
+        // A second overlap of the blocks, inside a third shape, puts the lower one over the rest too.
+        lower.subpaths.extend(rect(70.0, 5.0, 80.0, 20.0).subpaths);
+        let v = [rect(0.0, 0.0, 100.0, 10.0), lower, rect(65.0, 4.0, 85.0, 20.0), rect(50.0, -20.0, 60.0, 20.0)];
+        let v = v.map(|p| Shape::new(p, FillRule::NonZero, 0));
+        let arr = arrangement(&v, DEFAULT_PRECISION).unwrap();
+        let all = Faces::new(&arr);
+        let faces = regions(&v);
+        let mut known = Known::default();
+        let mut pick = |r: &[&Region]| {
+            let places = known.find_all(r);
+            all.pick(r, &places, v.len(), &mut known).unwrap()
+        };
+        let left = |r: &&Region| r.contains(Point::new(20.0, 5.0)) || r.contains(Point::new(20.0, -5.0));
+        let merged: Vec<&Region> = faces.iter().filter(left).collect();
+        assert_eq!(merged.len(), 2);
+        let kept: Vec<&Region> = faces.iter().filter(|r| r.sources.contains(&0) && !left(r)).collect();
+        let (picked, theirs) = (pick(&kept), pick(&merged));
+        let rest = Rest { shape: 0, merged, picked: Some(theirs) };
+        let ends = |rest: Option<&Rest>| {
+            let found = all.slivers(&arr, &picked, rest).0;
+            let mut ends: Vec<f64> = found.iter().map(|&f| all.contours(&[f]).control_box().x1.round()).collect();
+            ends.sort_by(f64::total_cmp);
+            ends
+        };
+        assert_eq!(ends(None), [50.0, 60.0, 100.0], "each part lies beside a face like one of the kept ones");
+        assert_eq!(ends(Some(&rest)), [100.0]);
+    }
+
+    /// The merger forgets the regions of earlier merges once it holds more than the limit.
+    #[test]
+    fn known_regions_go_once_there_are_more_than_the_limit() {
+        let faces =
+            regions(&[Shape::new(rect(0.0, 0.0, 20.0, 10.0), FillRule::NonZero, 1), Shape::new(rect(10.0, 0.0, 30.0, 10.0), FillRule::NonZero, 1)]);
+        let mut known = Known::default();
+        assert_eq!(known.find_all(&faces.iter().collect::<Vec<_>>()), [0, 1, 2]);
+        known.keep_within(3);
+        assert!(known.point(2).is_some(), "three regions are within the limit");
+        known.keep_within(2);
+        assert_eq!(known.point(0), None);
+        assert_eq!(known.find_all(&[&faces[2]]), [0]);
+    }
+
+    /// A merge compares only the pieces on the outline of what it merges: the edges between its faces
+    /// are known from the arrangement. The outline is the one that comparing every piece gives.
+    #[test]
+    fn a_merge_leaves_out_the_edges_between_its_faces_before_it_compares_them() {
+        let circle = |x: f64, y: f64| shapes::ellipse(Rect::new(x, y, x + 60.0, y + 60.0));
+        let grid = (0..4).flat_map(|k| [circle(25.0 * f64::from(k), 0.0), circle(25.0 * f64::from(k), 30.0)]);
+        // The last two overlap by less than the precision, which leaves a sliver.
+        let blocks = [rect(200.0, 0.0, 210.0, 10.0), rect(200.0, -10.0, 210.0, 0.009)];
+        let v: Vec<Shape> = grid.chain(blocks).map(|p| Shape::new(p, FillRule::NonZero, 1)).collect();
+        let arr = arrangement(&v, DEFAULT_PRECISION).unwrap();
+        let all = Faces::new(&arr);
+        let faces = regions(&v);
+        let mut known = Known::default();
+        for step in 1..5 {
+            let picked: Vec<&Region> = faces.iter().step_by(step).collect();
+            let places = known.find_all(&picked);
+            let picked = all.pick(&picked, &places, v.len(), &mut known).unwrap();
+            let slivers = all.slivers(&arr, &picked, None).0;
+            let ids: Vec<usize> = picked.faces.iter().chain(&slivers).copied().collect();
+            let raw = all.contours(&ids);
+            PIECES_COMPARED.with(|n| n.set(0));
+            let (snap, whole) = (std::cell::Cell::new(false), std::cell::Cell::new(false));
+            let merged = all.unite(&picked, slivers, &arr.tidy, &snap);
+            assert_eq!(merged, unite_faces(&raw, &arr.tidy, &whole), "every {step}");
+            assert_eq!(snap, whole, "every {step}");
+            let (compared, pieces) = (PIECES_COMPARED.with(std::cell::Cell::get), raw.segments().count());
+            assert!(compared > 0, "every {step}");
+            if step == 1 {
+                assert!(3 * compared < pieces, "{compared} of {pieces} pieces compared");
+            }
+        }
+    }
+
+    /// The class of the face on each side of an edge is found once, however many contour passes the
+    /// batches of classes take.
+    #[test]
+    fn faces_are_classified_once_for_every_batch() {
+        let v: Vec<Shape> = (0..6)
+            .flat_map(|k| {
+                let at = 20.0 * f64::from(k);
+                [rect(at, 0.0, at + 15.0, 200.0), rect(0.0, at + 40.0, 200.0, at + 55.0)]
+            })
+            .map(|p| Shape::new(p, FillRule::NonZero, 1))
+            .collect();
+        let arr = arrangement(&v, DEFAULT_PRECISION).unwrap();
+        CONTOUR_PASSES.with(|n| n.set(0));
+        COVERS_LISTED.with(|n| n.set(0));
+        let faces = regions_of(&arr);
+        let passes = CONTOUR_PASSES.with(std::cell::Cell::get);
+        let listed = COVERS_LISTED.with(std::cell::Cell::get);
+        // The 36 crossings, and each of the 12 bars alone in the pieces between and beside them.
+        assert_eq!(faces.iter().filter(|r| r.sources.len() == 2).count(), 36);
+        assert!(passes > 1, "{passes}");
+        // Finding a coverage lists it once for its hash and once to compare it, and a new one once more.
+        let sides = 2 * arr.top.segment_indices().count();
+        let coverages = 48;
+        assert!(listed <= 2 * sides + 2 * coverages, "{listed} coverages listed for {sides} sides in {passes} passes");
     }
 
     /// The row of 49 rectangles makes 97 faces: within a limit of 97 or more they are [`regions`]'s
@@ -1620,6 +2111,444 @@ mod tests {
         let merged = FaceMerger::new(&v).merge(&[frame]);
         let area = crate::area(&merged, FillRule::NonZero);
         assert!((area - (100.0 * 100.0 - 60.0 * 60.0)).abs() < 1e-6, "{area}");
+    }
+
+    /// A five-pointed star drawn in one stroke, 100 from middle to point: its sides cross around a
+    /// pentagon.
+    fn crossing_star(rule: FillRule) -> Shape {
+        let corners = [0, 2, 4, 1, 3].map(|k| {
+            let a = (-90.0 + 72.0 * f64::from(k)).to_radians();
+            Point::new(100.0 * a.cos(), 100.0 * a.sin())
+        });
+        Shape::new(PathData::single(SubPath::polyline(&corners, true)), rule, 0)
+    }
+
+    /// The edges of a path that crosses itself bound Shape Builder regions inside its filled area,
+    /// and those regions merge as themselves (vectorcraft#12847).
+    #[test]
+    fn a_path_that_crosses_itself_bounds_regions_with_its_own_edges() {
+        let star = [crossing_star(FillRule::NonZero)];
+        let whole = crate::area(&star[0].path, FillRule::NonZero);
+        let faces = crate::shape_builder(&star, false).regions;
+        assert_eq!(faces.len(), 6, "five points and the pentagon between them");
+        assert!(faces.iter().all(|f| f.sources == [0]), "{faces:?}");
+        let face_at = |x: f64, y: f64| faces.iter().find(|f| f.contains(Point::new(x, y))).unwrap();
+        let (top, middle) = (face_at(0.0, -70.0), face_at(0.0, 0.0));
+        let merger = FaceMerger::new(&star);
+        let merged = |picked: &[&Region]| {
+            let m = merger.merge(picked);
+            let want: f64 = picked.iter().map(|r| crate::area(&r.path, FillRule::NonZero)).sum();
+            let got = crate::area(&m, FillRule::NonZero);
+            assert!((got - want).abs() < 1e-6, "{got} of {want}");
+            m.subpaths.len()
+        };
+        assert_eq!(merged(&[top]), 1);
+        assert_eq!(merged(&[top, middle]), 1, "the edge between them goes");
+        let all: Vec<&Region> = faces.iter().collect();
+        assert_eq!(merged(&all), 1);
+        // The area `regions` gives for the whole star still merges as itself.
+        let filled = regions(&star);
+        assert_eq!(filled.len(), 1);
+        let area = crate::area(&merger.merge(&[&filled[0]]), FillRule::NonZero);
+        assert!((area - whole).abs() < 1e-6, "{area} of {whole}");
+    }
+
+    /// A closed ring of six curves, each of which crosses itself: six equal petals around a middle
+    /// area, whose outline winds the other way (vectorcraft#12847).
+    fn petals(turn: f64) -> PathData {
+        let anchors = (0..6)
+            .map(|k| {
+                let a = (60.0 * f64::from(k) + turn).to_radians();
+                let at = Point::new(100.0 * a.cos(), 100.0 * a.sin());
+                craft_geom::Anchor::smooth(at, at + kurbo::Vec2::new(-a.sin(), a.cos()) * 400.0)
+            })
+            .collect();
+        PathData::single(SubPath { anchors, closed: true })
+    }
+
+    /// A loop that one curve makes by crossing itself is a face of its own, whichever way it is
+    /// turned (vectorcraft#12847).
+    #[test]
+    fn the_loops_of_curves_that_cross_themselves_are_faces() {
+        for turn in [0.0, 7.0, 15.0, 30.0, 45.0] {
+            let path = petals(turn);
+            let signed = path.to_bezpath().area().abs();
+            let shapes = [Shape::new(path.clone(), FillRule::NonZero, 0)];
+            for faces in [regions(&shapes), crate::shape_builder(&shapes, false).regions] {
+                let mut areas: Vec<f64> = faces.iter().map(|f| crate::area(&f.path, FillRule::NonZero)).collect();
+                areas.sort_by(f64::total_cmp);
+                let [small @ .., large] = areas.as_slice() else { panic!("turned {turn}: no faces") };
+                assert_eq!(small.len() + 1, 7, "turned {turn}: {areas:?}");
+                let petal = small[0];
+                assert!(small.iter().all(|a| (a - petal).abs() < 0.1), "turned {turn}, equal petals: {areas:?}");
+                // The six petals count against the middle in the area of the whole outline.
+                let sides = [*large, 6.0 * petal];
+                assert!(((sides[0] - sides[1]).abs() - signed).abs() < 1.0, "turned {turn}: {areas:?} of {signed}");
+                let united = crate::area(&crate::unite_all(&[(&path, FillRule::NonZero)]), FillRule::NonZero);
+                assert!((united - sides[0] - sides[1]).abs() < 1.0, "turned {turn}: {united} united, {areas:?}");
+            }
+        }
+    }
+
+    /// Each edge of a path that crosses itself is cut out alone, the loop of one curve included,
+    /// though the path passes the edge's ends twice.
+    #[test]
+    fn cut_out_takes_one_edge_of_a_path_that_crosses_itself() {
+        let length = |p: &PathData| p.to_bezpath().perimeter(1e-6);
+        for path in [crossing_star(FillRule::NonZero).path, petals(0.0), petals(7.0)] {
+            let edges = crate::shape_builder(&[Shape::new(path.clone(), FillRule::NonZero, 0)], true).edges;
+            assert!(edges.len() >= 10, "five points or six petals and the edges between them: {}", edges.len());
+            let total = length(&path);
+            assert!((edges.iter().map(|e| length(&e.path)).sum::<f64>() - total).abs() < 0.01, "the edges are the whole outline");
+            for e in &edges {
+                let piece = &e.path.subpaths[0];
+                let rest = crate::cut_out(&path, piece, true, 0.03).unwrap();
+                let (left, cut) = (length(&rest), length(&e.path));
+                assert!((left + cut - total).abs() < 0.01, "{left} left and {cut} cut of {total}");
+                assert!(rest.subpaths.iter().all(|s| !s.closed));
+                let middle = piece.segment(0).eval(0.5);
+                let off = rest.nearest(middle).map_or(f64::INFINITY, |(.., d)| d);
+                assert!(off > 0.5, "the edge at {middle:?} is gone: {off}");
+            }
+        }
+    }
+
+    /// A line that runs back over where it started is cut to its last side, though the points a
+    /// quarter of the way along that side and at its middle are touched by the sides before it.
+    #[test]
+    fn cut_out_takes_a_side_that_runs_through_points_the_line_passed_before() {
+        let to = |pts: &[(f64, f64)]| SubPath::polyline(&pts.iter().copied().map(Point::from).collect::<Vec<_>>(), false);
+        // The straight side's quarter point is at 25 of 160, where the line starts.
+        for (start, piece) in [(25.0, [(0.0, 0.0), (160.0, 0.0)]), (80.0, [(160.0, 0.0), (0.0, 0.0)])] {
+            let before = [(start, 0.0), (start, 10.0), (0.0, 10.0), (0.0, 0.0)];
+            let path = PathData::single(to(&[&before[..], &[(160.0, 0.0)]].concat()));
+            let rest = crate::cut_out(&path, &to(&piece), false, 0.03).expect("a side of the line");
+            let left: Vec<Point> = rest.subpaths.iter().flat_map(|s| s.anchors.iter().map(|a| a.p)).collect();
+            assert_eq!(left, before.map(Point::from));
+        }
+    }
+
+    #[test]
+    fn cut_out_takes_the_whole_line_with_a_short_end_segment() {
+        let [a, b, c] = [(0.0, 0.0), (0.02, 0.0), (100.0, 0.0)].map(Point::from);
+        for points in [[a, b, c], [c, b, a]] {
+            let path = PathData::single(SubPath::polyline(&points, false));
+            for ends in [[a, c], [c, a]] {
+                let piece = SubPath::polyline(&ends, false);
+                let rest = crate::cut_out(&path, &piece, false, 0.03).unwrap();
+                assert!(rest.subpaths.is_empty());
+            }
+        }
+    }
+
+    /// Two anchors at one place close to the line's end don't stop a cut that runs to that end.
+    #[test]
+    fn cut_out_runs_on_past_two_anchors_at_one_place() {
+        let [a, b, c] = [(0.0, 0.0), (0.015625, 0.0), (100.0, 0.0)].map(Point::from);
+        for points in [[a, b, b, c], [c, b, b, a]] {
+            let path = PathData::single(SubPath::polyline(&points, false));
+            for ends in [[a, c], [c, a]] {
+                let rest = crate::cut_out(&path, &SubPath::polyline(&ends, false), false, 0.03).unwrap();
+                assert!(rest.subpaths.is_empty(), "{rest:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn cut_out_stops_at_the_first_pass_near_the_end() {
+        let [a, b, c] = [(0.0, 0.0), (110.0, 0.0), (100.0, 0.01)].map(Point::from);
+        let path = PathData::single(SubPath::polyline(&[a, b, c], false));
+        let piece = SubPath::polyline(&[a, c], false);
+        let rest = crate::cut_out(&path, &piece, false, 0.03).unwrap();
+        assert_eq!(rest.subpaths.len(), 1);
+        let left = &rest.subpaths[0];
+        assert!(!left.closed);
+        assert_eq!(left.anchors.len(), 3);
+        assert!(left.anchors[0].p.distance(Point::new(100.0, 0.0)) < 0.03);
+        assert_eq!(left.anchors[1].p, b);
+        assert_eq!(left.anchors[2].p, c);
+        assert!((rest.to_bezpath().perimeter(1e-6) - 20.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn cut_out_distinguishes_equal_length_routes() {
+        let to = |pts: &[(f64, f64)]| SubPath::polyline(&pts.iter().copied().map(Point::from).collect::<Vec<_>>(), false);
+        for shared in [20.0, 100.0] {
+            let a = (0.0, 0.0);
+            let b = (shared, 0.0);
+            let top = (shared + 30.0, 40.0);
+            let bottom = (shared + 30.0, -40.0);
+            let c = (shared + 60.0, 0.0);
+            let d = (shared + 80.0, 0.0);
+            let path = PathData::single(to(&[a, b, top, c, d, a, b, bottom, c, d]));
+            for (cut, keep) in [(bottom, top), (top, bottom)] {
+                let piece = to(&[a, b, cut, c, d]);
+                let rest = crate::cut_out(&path, &piece, false, 0.03).expect("the matching route");
+                let distance = |p| rest.nearest(Point::from(p)).map_or(f64::INFINITY, |(.., d)| d);
+                assert!(distance(keep) < 0.03, "the other route remains");
+                assert!(distance(cut) > 0.5, "the matching route is gone");
+            }
+        }
+    }
+
+    #[test]
+    fn cut_out_distinguishes_long_routes_that_differ_in_one_curve() {
+        let points: Vec<Point> = (0..=64).map(|i| Point::new(i as f64 * 10.0, 0.0)).collect();
+        let route = |height| {
+            let mut sp = SubPath::polyline(&points, false);
+            sp.anchors[23].h_out = Point::new(233.0, height);
+            sp.anchors[24].h_in = Point::new(237.0, height);
+            sp
+        };
+        let (top, bottom) = (route(5.0), route(-5.0));
+        let path = PathData::single(SubPath::of(top.anchors.iter().chain(bottom.anchors.iter()).copied().collect(), false));
+        for (cut, keep) in [(&top, &bottom), (&bottom, &top)] {
+            let rest = crate::cut_out(&path, cut, false, 0.03).expect("the matching route");
+            let distance = |sp: &SubPath| rest.nearest(sp.segment(23).eval(0.5)).map_or(f64::INFINITY, |(.., d)| d);
+            assert!(distance(keep) < 0.03, "the other route remains");
+            assert!(distance(cut) > 0.5, "the matching route is gone");
+        }
+    }
+
+    #[test]
+    fn cut_out_takes_the_whole_closed_outline_in_either_direction() {
+        let corners = [(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0)].map(Point::from);
+        let path = PathData::single(SubPath::polyline(&corners, true));
+        let [a, b, c, d] = corners;
+        for points in [[b, c, d, a], [b, a, d, c]] {
+            let piece = SubPath::polyline(&points, true);
+            let rest = crate::cut_out(&path, &piece, false, 0.001).unwrap();
+            assert!(rest.subpaths.is_empty());
+        }
+    }
+
+    /// A subpath drawn twice over passes its piece's ends on the way. It still goes whole, and a
+    /// piece that goes round only once still leaves the other round.
+    #[test]
+    fn cut_out_takes_the_whole_of_a_subpath_that_traces_itself_again() {
+        let to = |pts: &[(f64, f64)], closed| SubPath::polyline(&pts.iter().copied().map(Point::from).collect::<Vec<_>>(), closed);
+        let square = [(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0)];
+        let twice = [square, square].concat();
+        let there_and_back = [(0.0, 0.0), (100.0, 0.0), (0.0, 0.0), (100.0, 0.0)];
+        for (path, rounds) in [(to(&twice, true), 2.0), (to(&there_and_back, false), 3.0)] {
+            let length = PathData::single(path.clone()).length();
+            for piece in [path.clone(), SubPath { anchors: path.anchors.iter().rev().copied().collect(), closed: path.closed }] {
+                let rest = crate::cut_out(&PathData::single(path.clone()), &piece, false, 0.03).expect("the whole subpath");
+                assert!(rest.is_empty(), "{rest:?}");
+            }
+            let once = if path.closed { to(&square, true) } else { to(&there_and_back[..2], false) };
+            let rest = crate::cut_out(&PathData::single(path), &once, false, 0.03).expect("one round");
+            assert!((rest.length() - length * (1.0 - 1.0 / rounds)).abs() < 0.1, "{rest:?}");
+        }
+    }
+
+    /// A loop of one curve, closed by a segment with no length, goes whole: that segment is not left.
+    #[test]
+    fn cut_out_takes_a_whole_loop_of_one_curve() {
+        let mut bp = BezPath::new();
+        bp.move_to((0.0, 0.0));
+        bp.curve_to((120.0, 100.0), (-120.0, 100.0), (0.0, 0.0));
+        let open = PathData::from_bezpath(&bp).subpaths[0].clone();
+        assert_eq!(open.anchors.len(), 2);
+        let path = PathData::single(SubPath { closed: true, ..open.clone() });
+        let edges = crate::shape_builder(&[Shape::new(path.clone(), FillRule::NonZero, 0)], true).edges;
+        assert_eq!(edges.len(), 1);
+        for piece in [&open, &edges[0].path.subpaths[0]] {
+            let rest = crate::cut_out(&path, piece, false, 0.03).expect("the loop");
+            assert!(rest.subpaths.is_empty(), "{rest:?}");
+        }
+    }
+
+    /// An outline that starts part of the way along a curve takes the whole subpath, leaving no
+    /// speck where its two ends meet.
+    #[test]
+    fn cut_out_takes_a_whole_outline_that_starts_inside_a_curve() {
+        use kurbo::ParamCurve;
+        let path = shapes::ellipse(Rect::new(0.0, 0.0, 130.0, 70.0));
+        let ring = &path.subpaths[0];
+        for at in [0.137, 0.31, 0.5, 0.77] {
+            let mut bp = BezPath::new();
+            bp.move_to(ring.segment(0).eval(at));
+            let runs = [(0, at..1.0), (1, 0.0..1.0), (2, 0.0..1.0), (3, 0.0..1.0), (0, 0.0..at)];
+            for c in runs.map(|(k, r)| ring.segment(k).subsegment(r)) {
+                bp.curve_to(c.p1, c.p2, c.p3);
+            }
+            let piece = PathData::from_bezpath(&bp);
+            let rest = crate::cut_out(&path, &piece.subpaths[0], false, 0.001).expect("the outline of the ellipse");
+            assert!(rest.subpaths.is_empty(), "from {at}: {rest:?}");
+        }
+    }
+
+    #[test]
+    fn cut_out_rejects_a_straight_piece_across_a_long_detour() {
+        let to = |pts: &[(f64, f64)]| SubPath::polyline(&pts.iter().copied().map(Point::from).collect::<Vec<_>>(), false);
+        // Every point of the piece is on the path, but the path takes a detour at its middle.
+        let path = PathData::single(to(&[(0.0, 0.0), (50.0, 0.0), (60.0, 100.0), (40.0, 100.0), (50.0, 0.0), (100.0, 0.0)]));
+        let piece = to(&[(0.0, 0.0), (100.0, 0.0)]);
+        assert_eq!(crate::cut_out(&path, &piece, false, 0.03), None);
+    }
+
+    /// Two triangles touch the ends of one side of a sliver, and the blocks above and below it lie
+    /// along its sides: its area counts in a merge of the blocks, and not in one of the triangles.
+    #[test]
+    fn a_sliver_counts_only_beside_a_face_that_shares_an_edge_with_it() {
+        let to = |pts: &[(f64, f64)]| SubPath::polyline(&pts.iter().copied().map(Point::from).collect::<Vec<_>>(), true);
+        let block = |y0: f64, y1: f64| to(&[(0.0, y0), (10.0, y0), (10.0, y1), (0.0, y1)]);
+        let above = PathData::new(vec![block(0.0, 10.0), to(&[(0.0, 0.0), (-20.0, -5.0), (-20.0, -1.0)])]);
+        let below = PathData::new(vec![block(-10.0, 0.009), to(&[(10.0, 0.0), (30.0, -5.0), (30.0, -1.0)])]);
+        let shapes = [Shape::new(above, FillRule::NonZero, 0), Shape::new(below, FillRule::NonZero, 1)];
+        let faces = regions(&shapes);
+        let at = |x: f64, y: f64| faces.iter().find(|r| r.contains(Point::new(x, y))).expect("a face");
+        let merger = FaceMerger::new(&shapes);
+        let slivers = |picked: &[&Region]| {
+            let known = merger.known.borrow_mut().find_all(picked);
+            merger.exact(picked, &known, None).expect("faces of the arrangement").1
+        };
+        assert!((slivers(&[at(5.0, 5.0), at(5.0, -5.0)]) - 0.09).abs() < 1e-4, "the blocks");
+        assert_eq!(slivers(&[at(-15.0, -3.0), at(25.0, -3.0)]), 0.0, "the triangles");
+    }
+
+    /// A third shape cuts the sliver between two blocks in three. The last part meets the picked
+    /// faces only through the middle one, and runs on between two faces that are not picked.
+    #[test]
+    fn a_sliver_that_meets_the_faces_through_another_does_not_count() {
+        let shapes = [rect(0.0, 0.0, 100.0, 10.0), rect(0.0, -10.0, 100.0, 0.009), rect(40.0, -20.0, 60.0, 20.0)];
+        let shapes = shapes.map(|p| Shape::new(p, FillRule::NonZero, 0));
+        let faces = regions(&shapes);
+        let at = |x: f64, y: f64| faces.iter().find(|r| r.contains(Point::new(x, y))).expect("a face");
+        let picked = [at(20.0, 5.0), at(20.0, -5.0), at(50.0, 5.0), at(50.0, -5.0)];
+        let merger = FaceMerger::new(&shapes);
+        let known = merger.known.borrow_mut().find_all(&picked);
+        let slivers = merger.exact(&picked, &known, None).expect("faces of the arrangement").1;
+        assert!((slivers - 0.54).abs() < 1e-4, "{slivers}, not the first two parts");
+    }
+
+    /// One sweep gives the area that is compared with the faces' both with the slivers and without.
+    #[test]
+    fn a_merge_is_measured_with_and_without_its_slivers_in_one_sweep() {
+        use crate::boolean::NORMALIZE_SWEEPS;
+        let triangle = PathData::single(SubPath::polyline(&[(0.0, 0.0), (10.0, 0.0), (0.0, 10.0)].map(Point::from), true));
+        for (area, off) in [(50.0, 0.0), (49.0, 0.0), (48.0, 1.0)] {
+            NORMALIZE_SWEEPS.with(|n| n.set(0));
+            let got = Size { area, slack: 0.0 }.off(&triangle, 1.0);
+            assert!((got - off).abs() < 1e-6, "{got} off {area}, not {off}");
+            assert_eq!(NORMALIZE_SWEEPS.with(std::cell::Cell::get), 1, "sweeps for {area}");
+        }
+    }
+
+    /// The area of a small subpath inside a large one is within what refitting the large outline may
+    /// change, and a merge of the whole face still keeps it.
+    #[test]
+    fn a_small_subpath_inside_a_large_one_stays_in_the_merge_of_the_whole_face() {
+        let square = |at: f64, side: f64| shapes::rectangle(Rect::new(at, at, at + side, at + side));
+        let path = PathData::new([square(0.0, 1000.0), square(100.0, 1.0)].into_iter().flat_map(|p| p.subpaths).collect());
+        let shapes = [Shape::new(path, FillRule::NonZero, 0)];
+        let merger = FaceMerger::new(&shapes);
+        let merged = |r: &Region| crate::area(&merger.merge(&[r]), FillRule::NonZero);
+        let whole = regions(&shapes);
+        assert_eq!(whole.len(), 1);
+        assert!((merged(&whole[0]) - 1e6).abs() < 1e-3, "{}", merged(&whole[0]));
+        let mut parts: Vec<f64> = crate::shape_builder(&shapes, false).regions.iter().map(merged).collect();
+        parts.sort_by(f64::total_cmp);
+        assert_eq!(parts.len(), 2, "{parts:?}");
+        assert!((parts[0] - 1.0).abs() < 1e-3 && (parts[1] - (1e6 - 1.0)).abs() < 1e-3, "{parts:?}");
+    }
+
+    /// The region around a small subpath merges without it, also where another path's two subpaths on
+    /// top of each other lie across the region and bound nothing.
+    #[test]
+    fn a_region_under_coincident_subpaths_merges_without_the_small_subpath_in_it() {
+        let square = |at: f64, side: f64| shapes::rectangle(Rect::new(at, at, at + side, at + side));
+        let join = |parts: [PathData; 2]| PathData::new(parts.into_iter().flat_map(|p| p.subpaths).collect());
+        let shapes = [
+            Shape::new(join([square(0.0, 1000.0), square(100.0, 1.0)]), FillRule::NonZero, 0),
+            Shape::new(join([square(500.0, 200.0), square(500.0, 200.0)]), FillRule::EvenOdd, 1),
+        ];
+        let regions: Vec<Region> = crate::shape_builder(&shapes, false).regions.into_iter().filter(|r| !r.sources.is_empty()).collect();
+        assert_eq!(regions.len(), 2, "the small subpath and the area around it");
+        let around = regions.iter().find(|r| r.contains(Point::new(300.0, 300.0))).expect("the area around it");
+        let merged = FaceMerger::new(&shapes).merge(&[around]);
+        assert_eq!(merged.subpaths.len(), 2, "the outline and the hole");
+        let area = crate::area(&merged, FillRule::NonZero);
+        assert!((area - (1e6 - 1.0)).abs() < 1e-3, "{area}");
+    }
+
+    /// The middle of a ring of looped curves, cut up by a second ring over it, merges back without
+    /// the loops at its corners.
+    #[test]
+    fn faces_whose_outline_turns_where_a_curve_crosses_itself_merge_without_its_loop() {
+        let shapes = [petals(0.0), petals(15.0)].map(|p| Shape::new(p, FillRule::NonZero, 0));
+        let ring = shapes[0].path.to_bezpath();
+        let middle = ring.winding(Point::ORIGIN);
+        let faces = crate::shape_builder(&shapes, false).regions;
+        let inside = |r: &&Region| crate::interior_point(&r.path).is_some_and(|p| ring.winding(p) == middle);
+        let picked: Vec<&Region> = faces.iter().filter(inside).collect();
+        assert!(picked.len() > 1, "{} faces", picked.len());
+        let merged = FaceMerger::new(&shapes).merge(&picked);
+        let alone = crate::shape_builder(&shapes[..1], false).regions;
+        let want = alone.iter().find(|r| r.path.to_bezpath().winding(Point::ORIGIN) != 0).expect("the middle of the ring");
+        let [got, want] = [&merged, &want.path].map(|p| p.to_bezpath().area().abs());
+        assert!((got - want).abs() < 10.0, "{got}, not {want}, as near as refitting lets it be");
+    }
+
+    /// With the even-odd rule the pentagon is a pocket that nothing fills, and no edge runs inside
+    /// a filled area: the filled areas are the regions, as [`regions`] gives them.
+    #[test]
+    fn an_even_odd_path_that_crosses_itself_has_no_edge_inside_its_filled_areas() {
+        let star = [crossing_star(FillRule::EvenOdd)];
+        let filled = undivided_regions(&star, DEFAULT_PRECISION, usize::MAX, None).unwrap();
+        assert_eq!(filled.len(), 5);
+        let faces = crate::shape_builder(&star, false).regions;
+        assert_eq!(faces.len(), 6);
+        assert_eq!(faces.iter().filter(|f| f.sources.is_empty()).count(), 1, "the pentagon");
+        assert_eq!(undivided_regions(&star, DEFAULT_PRECISION, 1, None), None, "more pieces than the limit");
+    }
+
+    /// Two subpaths on top of each other change nothing about an even-odd fill, though the winding
+    /// differs by two across them: they bound no region. A non-zero path's do.
+    #[test]
+    fn coincident_subpaths_of_an_even_odd_path_bound_no_region() {
+        let squares = |rule, inner: usize| {
+            let mut path = rect(0.0, 0.0, 100.0, 100.0);
+            path.subpaths.extend((0..inner).flat_map(|_| rect(30.0, 30.0, 70.0, 70.0).subpaths));
+            [Shape::new(path, rule, 0)]
+        };
+        let areas = |shapes: &[Shape]| {
+            let mut areas: Vec<f64> =
+                crate::shape_builder(shapes, false).regions.iter().map(|r| crate::area(&r.path, FillRule::NonZero).round()).collect();
+            areas.sort_by(f64::total_cmp);
+            areas
+        };
+        assert_eq!(areas(&squares(FillRule::EvenOdd, 2)), [10_000.0]);
+        assert_eq!(areas(&squares(FillRule::EvenOdd, 3)), [1_600.0, 8_400.0], "an odd number of them cuts a hole");
+        assert_eq!(areas(&squares(FillRule::NonZero, 2)), [1_600.0, 8_400.0]);
+        assert!(!FaceMerger::new(&squares(FillRule::EvenOdd, 2)).divided);
+        assert!(FaceMerger::new(&squares(FillRule::NonZero, 2)).divided);
+    }
+
+    /// A path has the same regions whether or not another path in the selection crosses itself: the
+    /// star's own edges divide the star and not the square, whose two inner outlines cancel out.
+    #[test]
+    fn a_path_that_crosses_itself_does_not_divide_another_path() {
+        let inner = [(1030.0, 30.0), (1070.0, 30.0), (1070.0, 70.0), (1030.0, 70.0)].map(Point::from);
+        let mut back = inner;
+        back.reverse();
+        for (rule, second) in [(FillRule::EvenOdd, inner), (FillRule::EvenOdd, back), (FillRule::NonZero, back)] {
+            let mut path = rect(1000.0, 0.0, 1100.0, 100.0);
+            path.subpaths.extend([inner, second].map(|p| SubPath::polyline(&p, true)));
+            let alone = [Shape::new(path, rule, 0)];
+            assert_eq!(crate::shape_builder(&alone, false).regions.len(), 1, "{rule:?}");
+            let shapes = [alone[0].clone(), crossing_star(FillRule::NonZero)];
+            let built = crate::shape_builder(&shapes, true);
+            assert_eq!(built.edges.len(), 12, "{rule:?}: the inner outline is still an edge");
+            let (squares, star): (Vec<&Region>, Vec<&Region>) = built.regions.iter().partition(|r| r.sources == [0]);
+            assert_eq!((squares.len(), star.len()), (1, 6), "{rule:?}");
+            let merger = FaceMerger::new(&shapes);
+            let merged = |faces: &[&Region]| crate::area(&merger.merge(faces), FillRule::NonZero);
+            assert!((merged(&squares) - 1e4).abs() < 1e-6, "{rule:?}: {}", merged(&squares));
+            let both = [squares[0], star[0]];
+            assert!((merged(&both) - 1e4 - merged(&star[..1])).abs() < 1e-6, "{rule:?}: {}", merged(&both));
+        }
     }
 
     #[test]
@@ -1821,6 +2750,83 @@ mod tests {
             assert!(!expected.is_empty(), "{label}");
             assert_eq!(actual, expected, "{label}");
         }
+    }
+
+    /// A merger that takes over the sweep of the map its faces come from merges them as one that
+    /// sweeps the shapes again does, also where a shape crosses itself.
+    #[test]
+    fn a_merger_takes_over_the_sweep_of_the_map() {
+        let squares = vec![
+            Shape::new(rect(0.0, 0.0, 60.0, 60.0), FillRule::NonZero, 1),
+            Shape::new(rect(30.0, 30.0, 90.0, 90.0), FillRule::EvenOdd, 2),
+            Shape::new(rect(50.0, 10.0, 80.0, 50.0), FillRule::NonZero, 3),
+        ];
+        for shapes in [squares, vec![crossing_star(FillRule::NonZero)]] {
+            let (map, report, sweep) = crate::shape_builder_with_sweep(&shapes, false, 0.0);
+            let again = FaceMerger::with_gap_report(&shapes, &report);
+            let merger = FaceMerger::with_sweep(&shapes, &report, &sweep);
+            assert!(Arc::ptr_eq(merger.arr.as_ref().unwrap(), sweep.arr.as_ref().unwrap()));
+            assert_eq!(merger.divided, again.divided);
+            for picked in [&map.regions.iter().collect::<Vec<_>>()[..], &map.regions.iter().step_by(2).collect::<Vec<_>>()] {
+                let merged = merger.merge(picked);
+                assert!(!merged.is_empty());
+                assert_eq!(merged, again.merge(picked));
+            }
+        }
+    }
+
+    #[test]
+    fn a_merger_with_bridged_gaps_skips_the_filled_sweep() {
+        let circle = |x, y, key| Shape::new(shapes::ellipse(Rect::new(x - 10.0, y - 10.0, x + 10.0, y + 10.0)), FillRule::NonZero, key);
+        let side = 20.02;
+        let height = side * 3f64.sqrt() / 2.0;
+        let shapes = [circle(0.0, 0.0, 0), circle(side, 0.0, 1), circle(side / 2.0, height, 2)];
+        let middle = Point::new(side / 2.0, height / 3.0);
+        let (unbridged, _, sweep) = crate::shape_builder_with_sweep(&shapes, false, 0.0);
+        assert!(sweep.arr.is_some());
+        assert!(unbridged.regions.iter().all(|face| !face.contains(middle)));
+
+        let (bridged, report) = crate::shape_builder_with_gap_report(&shapes, false, 0.05);
+        assert!(!report.gaps.is_empty());
+        let pocket = bridged.regions.iter().find(|face| face.contains(middle)).expect("the bridges enclose the pocket");
+        let merger = FaceMerger::with_sweep(&shapes, &report, &sweep);
+        assert!(merger.arr.is_none());
+        let merged = merger.merge(&[pocket]);
+        assert_ne!(merged.to_bezpath().winding(middle), 0);
+        assert_eq!(merged, FaceMerger::with_gap_report(&shapes, &report).merge(&[pocket]));
+    }
+
+    /// A map made without a sweep of its shapes' filled areas, or whose sweep left a shape out,
+    /// gives an empty one, and the merger then sweeps the shapes itself. So does a merger of other
+    /// shapes than the sweep's.
+    #[test]
+    fn a_merger_without_a_sweep_to_take_over_sweeps_the_shapes() {
+        let square = |rule| Shape::new(rect(0.0, 0.0, 60.0, 60.0), rule, 1);
+        let line = Shape::new(PathData::single(SubPath::polyline(&[Point::new(-9.0, 9.0), Point::new(90.0, 40.0)], false)), FillRule::NonZero, 2);
+        let nothing = Shape::new(PathData::default(), FillRule::NonZero, 3);
+        // Three contours and three shapes: the first shape has two of the contours.
+        let mut dotted = square(FillRule::NonZero);
+        dotted.path.subpaths.push(SubPath::polyline(&[Point::new(5.0, 5.0)], false));
+        let apart = Shape::new(rect(100.0, 0.0, 160.0, 60.0), FillRule::NonZero, 2);
+        let split = vec![dotted, apart, nothing.clone()];
+        for shapes in [vec![square(FillRule::NonZero), line], vec![nothing, square(FillRule::NonZero)], split.clone()] {
+            assert!(crate::shape_builder_with_sweep(&shapes, false, 0.0).2.arr.is_none());
+        }
+        let (map, report, sweep) = crate::shape_builder_with_sweep(&split, false, 0.0);
+        let merged = FaceMerger::with_sweep(&split, &report, &sweep).merge(&map.regions.iter().collect::<Vec<_>>());
+        assert_eq!(merged.subpaths.len(), 2);
+        let (_, report, sweep) = crate::shape_builder_with_sweep(&[square(FillRule::NonZero)], false, 0.0);
+        let other = [square(FillRule::EvenOdd)];
+        for (shapes, sweep) in [(&other, &sweep), (&other, &FilledSweep::default())] {
+            let merger = FaceMerger::with_sweep(shapes, &report, sweep);
+            assert_eq!(merger.arr.as_ref().unwrap().rules, [FillRule::EvenOdd]);
+        }
+        let resized = [Shape::new(rect(0.0, 0.0, 80.0, 60.0), FillRule::NonZero, 1)];
+        let merger = FaceMerger::with_sweep(&resized, &report, &sweep);
+        assert!(!Arc::ptr_eq(merger.arr.as_ref().unwrap(), sweep.arr.as_ref().unwrap()));
+        let regions = regions(&resized);
+        let merged = merger.merge(&regions.iter().collect::<Vec<_>>());
+        assert_eq!(merged.bounds(), resized[0].path.bounds());
     }
 
     /// 40 squares in a row, each overlapping the next and each with a fill of its own: Merge walks

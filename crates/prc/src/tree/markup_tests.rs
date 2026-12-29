@@ -114,7 +114,7 @@ fn annotation_reference() -> W {
     })
 }
 
-fn plane(w: &mut W) {
+pub(super) fn plane(w: &mut W) {
     w.uint(86).bit(true);
     base(w, Some("Front"));
     w.uint(9).uint(0).put(0x01, 8);
@@ -241,28 +241,28 @@ fn an_annotation_of_another_type_is_an_error() {
 #[test]
 fn a_view_is_read_past_with_its_flags_only_from_8137() {
     let w = views(&[view(8137)]);
-    read(&w, |c| c.views()).unwrap();
-    truncations_fail(&w, |c| c.views());
-    read_at(&views(&[view(8030)]), 8030, |c| c.views()).unwrap();
+    read(&w, |c| c.views().map(drop)).unwrap();
+    truncations_fail(&w, |c| c.views().map(drop));
+    read_at(&views(&[view(8030)]), 8030, |c| c.views().map(drop)).unwrap();
 }
 
 #[test]
 fn scene_lights_of_each_kind_are_read_past() {
     let w = scene(&[light(731), light(732), light(733), light(734)], 0, 8137);
-    read(&w, |c| c.scene_display_parameters()).unwrap();
-    truncations_fail(&w, |c| c.scene_display_parameters());
+    read(&w, |c| c.scene_display_parameters().map(drop)).unwrap();
+    truncations_fail(&w, |c| c.scene_display_parameters().map(drop));
     let mut old = W::default();
     old.uint(733);
     ref_base(&mut old, None, 5);
     old.uint(1).uint(2).uint(3).double(0.).double(0.).double(1.);
-    read_at(&old, 8020, |c| c.light()).unwrap();
+    read_at(&old, 8020, |c| c.light().map(drop)).unwrap();
 }
 
 #[test]
 fn scene_clipping_planes_are_read_past() {
     let w = scene(&[], 2, 8137);
-    read(&w, |c| c.scene_display_parameters()).unwrap();
-    truncations_fail(&w, |c| c.scene_display_parameters());
+    read(&w, |c| c.scene_display_parameters().map(drop)).unwrap();
+    truncations_fail(&w, |c| c.scene_display_parameters().map(drop));
 }
 
 #[test]

@@ -34,19 +34,28 @@ pub fn apply_keymap(bar: &mut Tracked<MenuBar>, keymap: &Keymap) {
 }
 
 /// An item's state for the frame.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ItemState {
     /// Whether the item can be chosen.
     pub enabled: bool,
     /// Checked or selected; `None` leaves the item's [`ItemKind`] as it is.
     pub checked: Option<bool>,
+    /// The text shown instead of the item's label while the state holds ("Remove photocraft Values"); `None` shows the
+    /// label the model gives.
+    pub title: Option<String>,
 }
 
 impl ItemState {
     /// Set whether the item can be chosen.
     pub fn enabled(mut self, enabled: bool) -> ItemState {
         self.enabled = enabled;
+        self
+    }
+
+    /// Set the title shown instead of the label.
+    pub fn title(mut self, title: Option<String>) -> ItemState {
+        self.title = title;
         self
     }
 
@@ -57,21 +66,39 @@ impl ItemState {
     }
 }
 
-impl Default for ItemState {
-    /// Enabled, the kind left as it is.
-    fn default() -> ItemState {
-        ItemState { enabled: true, checked: None }
+impl ItemState {
+    /// The kind an item of `kind` shows with this state: `checked: Some(..)` makes a plain item a check item and
+    /// selects or clears a radio item; `None` leaves the kind as it is.
+    pub(crate) fn kind_of(&self, kind: ItemKind) -> ItemKind {
+        match (self.checked, kind) {
+            (None, kind) => kind,
+            (Some(on), ItemKind::Radio(_)) => ItemKind::Radio(on),
+            // A frame's bool state cannot say mixed: the item keeps the dash the app gave it.
+            (Some(_), ItemKind::Mixed) => ItemKind::Mixed,
+            (Some(on), ItemKind::Plain | ItemKind::Check(_)) => ItemKind::Check(on),
+        }
     }
 }
 
-/// Set every item's enabled and checked state from `state`, called once per item of the app's
+impl Default for ItemState {
+    /// Enabled, the kind left as it is.
+    fn default() -> ItemState {
+        ItemState { enabled: true, checked: None, title: None }
+    }
+}
+
+/// Set every item's enabled and checked state and title from `state`, called once per item of the app's
 /// commands. `checked: Some(..)` makes a plain item a check item and sets a radio item's
-/// selection. The built-in items and the open documents are left alone. The bar is written, and
-/// its revision moves, only when an item changes.
+/// selection. A title replaces the label while it is given, and the model's label comes back when it goes. The
+/// built-in items and the open documents are left alone. The bar is written, and its revision moves, only when an
+/// item changes.
+///
+/// The in-window menus can ask the state of only the rows they draw instead ([`crate::MenuBarUi::state`],
+/// [`crate::context::rows_with_state`]).
 pub fn apply_state(bar: &mut Tracked<MenuBar>, mut state: impl FnMut(&CommandRef) -> ItemState) {
     let skipped = |it: &Item| Builtin::of(&it.command).is_some() || bar.is_document(&it.command);
-    // One entry per item, depth first, as `for_each_item_mut` walks them.
-    let wanted: Vec<Option<(bool, ItemKind)>> = bar
+    // One entry per item, depth first, as `for_each_item_mut` walks them: enabled, kind and the label to show.
+    let wanted: Vec<Option<(bool, ItemKind, String)>> = bar
         .items()
         .into_iter()
         .map(|it| {
@@ -79,26 +106,31 @@ pub fn apply_state(bar: &mut Tracked<MenuBar>, mut state: impl FnMut(&CommandRef
                 return None;
             }
             let s = state(&it.command);
-            let kind = match (s.checked, it.kind) {
-                (None, kind) => kind,
-                (Some(on), ItemKind::Radio(_)) => ItemKind::Radio(on),
-                // A frame's bool state cannot say mixed: the item keeps the dash the app gave it.
-                (Some(_), ItemKind::Mixed) => ItemKind::Mixed,
-                (Some(on), ItemKind::Plain | ItemKind::Check(_)) => ItemKind::Check(on),
-            };
-            Some((s.enabled, kind))
+            let kind = s.kind_of(it.kind);
+            let label = s.title.or_else(|| it.base_label.clone()).unwrap_or_else(|| it.label.clone());
+            Some((s.enabled, kind, label))
         })
         .collect();
-    let differs = bar.items().into_iter().zip(&wanted).any(|(it, want)| want.is_some_and(|(enabled, kind)| enabled != it.enabled || kind != it.kind));
+    let differs = bar
+        .items()
+        .into_iter()
+        .zip(&wanted)
+        .any(|(it, want)| want.as_ref().is_some_and(|(enabled, kind, label)| *enabled != it.enabled || *kind != it.kind || *label != it.label));
     if !differs {
         return;
     }
     bar.edit(|bar| {
         let mut wanted = wanted.into_iter();
         bar.for_each_item_mut(|it| {
-            if let Some((enabled, kind)) = wanted.next().flatten() {
+            if let Some((enabled, kind, label)) = wanted.next().flatten() {
                 it.enabled = enabled;
                 it.kind = kind;
+                if label != it.label {
+                    // The model's label is kept while a title shows, and cleared when it is back.
+                    let base = it.base_label.take().unwrap_or_else(|| std::mem::take(&mut it.label));
+                    it.base_label = (label != base).then_some(base);
+                    it.label = label;
+                }
             }
         });
     });

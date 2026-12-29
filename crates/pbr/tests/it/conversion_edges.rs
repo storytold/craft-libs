@@ -1,6 +1,8 @@
 use craft_materialx::{Document, Resolved};
 use craft_mesh::Material as Mesh;
-use craft_pbr::{ConvertError, ReportItem, TextureInput, TextureSource, try_from_materialx, try_from_mesh};
+use craft_pbr::{
+    ConvertError, ReportItem, TextureEncoding, TextureInput, TextureSource, try_from_factored_materialx, try_from_materialx, try_from_mesh,
+};
 
 fn document(shader: &str, inputs: &str, nodes: &str, material_inputs: &str) -> Document {
     let text = format!(
@@ -248,5 +250,153 @@ fn images_without_literal_file_values_report_the_skipped_texture() {
             assert!(converted.surface.textures.is_empty());
             assert!(converted.report.items.iter().any(|item| matches!(item, ReportItem::Warning(message) if message.contains("file"))));
         }
+    }
+}
+
+#[test]
+fn standard_surface_image_factors_preserve_base_weight_and_scalar_pbr_inputs() {
+    let doc = document(
+        "standard_surface",
+        r#"<input name="base" type="float" value="0.5"/><input name="base_color" nodename="C"/>
+        <input name="metalness" nodename="MetalFactor"/><input name="specular_roughness" nodename="R"/>"#,
+        r#"<tiledimage name="Base" type="color3"><input name="file" value="albedo.png" colorspace="srgb_texture"/><input name="uvtiling" type="vector2" value="2,3"/></tiledimage>
+        <multiply name="C" type="color3"><input name="in1" nodename="Base"/><input name="in2" type="color3" value="0.5,0.25,0.75" colorspace="lin_rec709"/></multiply>
+        <image name="Metal" type="float"><input name="file" value="metal.png"/></image>
+        <multiply name="MetalFactor" type="float"><input name="in1" type="float" value="0.75"/><input name="in2" nodename="Metal"/></multiply>
+        <image name="Rough" type="float"><input name="file" value="roughness.png"/></image>
+        <multiply name="R" type="float"><input name="in1" nodename="Rough"/><input name="in2" type="float" value="0.25"/></multiply>"#,
+        "",
+    );
+    let factored = doc.read_material_with_factors(None).unwrap();
+    assert!(factored.material.warnings.is_empty(), "{:?}", factored.material.warnings);
+    assert_eq!(factored.image_factors.len(), 3);
+    let converted = try_from_factored_materialx(&factored).unwrap();
+    assert_eq!(converted.surface.material.base_color(), [0.25, 0.125, 0.375]);
+    assert_eq!(converted.surface.material.metallic(), 0.75);
+    assert_eq!(converted.surface.material.roughness(), 0.25);
+    for (input, file) in [(TextureInput::BaseColor, "albedo.png"), (TextureInput::Metallic, "metal.png"), (TextureInput::Roughness, "roughness.png")]
+    {
+        let binding = converted.surface.textures.iter().find(|binding| binding.input == input).unwrap();
+        assert_eq!(binding.source, TextureSource::File(file.into()));
+        if input == TextureInput::BaseColor {
+            assert_eq!(binding.transform.as_ref().map(|t| t.scale), Some([2.0, 3.0]));
+        }
+    }
+}
+
+#[test]
+fn gltf_pbr_image_factors_keep_alpha_emission_and_explicit_ao_multiplication() {
+    let doc = document(
+        "gltf_pbr",
+        r#"<input name="alpha_mode" type="integer" value="2"/><input name="alpha" nodename="A"/>
+        <input name="emissive_strength" type="float" value="0.5"/><input name="emissive" nodename="E"/>
+        <input name="occlusion" nodename="O"/>"#,
+        r#"<image name="Alpha" type="float"><input name="file" value="alpha.png"/></image>
+        <multiply name="A" type="float"><input name="in1" nodename="Alpha"/><input name="in2" type="float" value="0.5"/></multiply>
+        <image name="Emission" type="color3"><input name="file" value="emit.png"/></image>
+        <multiply name="E" type="color3"><input name="in1" nodename="Emission"/><input name="in2" type="color3" value="0.25,0.5,0.75"/></multiply>
+        <image name="AO" type="float"><input name="file" value="ao.png"/></image>
+        <multiply name="O" type="float"><input name="in1" nodename="AO"/><input name="in2" type="float" value="0.25"/></multiply>"#,
+        "",
+    );
+    let converted = try_from_factored_materialx(&doc.read_material_with_factors(None).unwrap()).unwrap();
+    assert_eq!(converted.surface.alpha, 0.5);
+    assert_eq!(converted.surface.emissive, [0.125, 0.25, 0.375]);
+    let ao = converted.surface.textures.iter().find(|binding| binding.input == TextureInput::Occlusion).unwrap();
+    assert_eq!(ao.scale, 1.0);
+    assert!(converted.surface.other_inputs.iter().any(|(name, values)| name == "occlusion" && values == &[0.25]));
+}
+
+/// A surface whose `input` is the float image `gray.png`, tagged sRGB, times the color3 `tint`.
+fn tinted_float_image(shader: &str, inputs: &str, input: &str, tint: &str) -> Result<craft_pbr::Conversion, ConvertError> {
+    let doc = document(
+        shader,
+        &format!(r#"{inputs}<input name="{input}" nodename="Tinted"/>"#),
+        &format!(
+            r#"<image name="Gray" type="float"><input name="file" value="gray.png" colorspace="srgb_texture"/></image>
+            <multiply name="Tinted" type="color3"><input name="in1" type="color3" {tint}/><input name="in2" nodename="Gray"/></multiply>"#
+        ),
+        "",
+    );
+    try_from_factored_materialx(&doc.read_material_with_factors(None).unwrap())
+}
+
+#[test]
+fn a_color_times_a_float_image_binds_the_first_channel_as_linear_data() {
+    let bound = |converted: &craft_pbr::Conversion| {
+        let [binding] = converted.surface.textures.as_slice() else { panic!("{:?}", converted.surface.textures) };
+        assert_eq!(binding.source, TextureSource::File("gray.png".into()));
+        // The image multiplies a color, so its own samples are never decoded as one.
+        assert_eq!(binding.encoding, TextureEncoding::Linear);
+        binding.input.clone()
+    };
+    let tint = r#"value="0.5,0.25,0.75""#;
+
+    let base = tinted_float_image("standard_surface", r#"<input name="base" type="float" value="0.5"/>"#, "base_color", tint).unwrap();
+    assert_eq!((bound(&base), base.surface.material.base_color()), (TextureInput::BaseColorFirst, [0.25, 0.125, 0.375]));
+
+    // 0.5 in sRGB is 0.21404 linear: the constant keeps its own color space.
+    let decoded =
+        tinted_float_image("standard_surface", r#"<input name="base" value="1"/>"#, "base_color", r#"value="0.5,0,1" colorspace="srgb_texture""#)
+            .unwrap();
+    let [r, g, b] = decoded.surface.material.base_color();
+    assert!((r - 0.21404).abs() < 1e-4 && g == 0.0 && (b - 1.0).abs() < 1e-6, "{r} {g} {b}");
+
+    let emission = tinted_float_image("gltf_pbr", r#"<input name="emissive_strength" value="2"/>"#, "emissive", tint).unwrap();
+    assert_eq!((bound(&emission), emission.surface.emissive), (TextureInput::EmissiveFirst, [1.0, 0.5, 1.5]));
+
+    let sheen = tinted_float_image("standard_surface", r#"<input name="sheen" value="0.5"/>"#, "sheen_color", tint).unwrap();
+    assert_eq!((bound(&sheen), sheen.surface.sheen.map(|s| s.color)), (TextureInput::SheenColorFirst, Some([0.25, 0.125, 0.375])));
+
+    // The luminance of a tint times one number is the luminance of the tint times that number.
+    let opacity = tinted_float_image("standard_surface", "", "opacity", r#"value="1,0.5,0""#).unwrap();
+    assert_eq!(bound(&opacity), TextureInput::Opacity);
+    assert!((opacity.surface.alpha - (0.2126 + 0.7152 * 0.5)).abs() < 1e-6, "{}", opacity.surface.alpha);
+
+    // A color input with no factor on the surface refuses the multiplier.
+    let kept = tinted_float_image("standard_surface", "", "specular_color", tint);
+    assert!(matches!(kept, Err(ConvertError::BadValue { ref input, .. }) if input == "specular_color"), "{kept:?}");
+}
+
+#[test]
+fn an_emission_image_multiplier_has_no_upper_bound() {
+    let emission = |values: &str, strength: &str| {
+        let doc = document(
+            "standard_surface",
+            &format!(r#"<input name="emission" value="{strength}"/><input name="emission_color" nodename="E"/>"#),
+            &format!(
+                r#"<image name="Glow" type="color3"><input name="file" value="glow.png"/></image>
+                <multiply name="E" type="color3"><input name="in1" nodename="Glow"/><input name="in2" type="color3" value="{values}"/></multiply>"#
+            ),
+            "",
+        );
+        try_from_factored_materialx(&doc.read_material_with_factors(None).unwrap())
+    };
+    let converted = emission("8,2,0.5", "0.5").unwrap();
+    assert_eq!(converted.surface.emissive, [4.0, 1.0, 0.25]);
+    assert_eq!(converted.surface.textures[0].input, TextureInput::Emissive);
+    // A negative multiplier, and a product past the largest finite number.
+    for (values, strength) in [("8,-2,0.5", "1"), ("1e38,0,0", "100")] {
+        let refused = emission(values, strength);
+        assert!(matches!(refused, Err(ConvertError::BadValue { ref input, .. }) if input == "emission_color"), "{refused:?}");
+    }
+}
+
+#[test]
+fn an_image_multiplier_over_one_is_refused_outside_emission() {
+    for (input, kind, values) in
+        [("base_color", "color3", "2,1,1"), ("sheen_color", "color3", "2,1,1"), ("metalness", "float", "2"), ("specular_roughness", "float", "2")]
+    {
+        let doc = document(
+            "standard_surface",
+            &format!(r#"<input name="sheen" value="1"/><input name="{input}" nodename="F"/>"#),
+            &format!(
+                r#"<image name="T" type="{kind}"><input name="file" value="t.png"/></image>
+                <multiply name="F" type="{kind}"><input name="in1" nodename="T"/><input name="in2" type="{kind}" value="{values}"/></multiply>"#
+            ),
+            "",
+        );
+        let refused = try_from_factored_materialx(&doc.read_material_with_factors(None).unwrap());
+        assert!(matches!(refused, Err(ConvertError::BadValue { input: ref named, .. }) if named == input), "{refused:?}");
     }
 }

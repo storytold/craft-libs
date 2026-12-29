@@ -725,9 +725,9 @@ impl<P: Clone + Send + Sync + 'static> Component for GradientBar<'_, P> {
             tear_off: cx.control().height * TEAR_OFF_SHARE,
             edge: Stateful::new(rest).off(States::new(rest, rest, rest, disabled)),
             hovered: cx.color(colors.text.normal),
-            selected: cx.color(colors.accent.solid),
+            selected: cx.color(colors.accent.indicator),
             ramp_edge: Stateful::new(ramp_rest).off(States::new(ramp_rest, ramp_rest, ramp_rest, ramp_disabled)),
-            drop: cx.color(colors.accent.solid),
+            drop: cx.color(colors.accent.indicator),
         }
     }
 
@@ -847,7 +847,9 @@ impl<P: Clone + Send + Sync + 'static> Component for GradientBar<'_, P> {
         GradientRamp::paint(&ui.content_painter(cx), geo.ramp, egui::CornerRadius::ZERO, &GradientRamp::colors(stops, sampler));
         let dragging = cx.recall::<Held>().drag.is_some();
         let draw = ui.draw();
-        draw.stroke(&PaintShape::Rect(geo.ramp, CornerRadius::ZERO), StrokeWidth::Thin, cx.resolve(&style.ramp_edge));
+        if !draw.disabled_outline(geo.ramp, CornerRadius::ZERO, cx.state()) {
+            draw.stroke(&PaintShape::Rect(geo.ramp, CornerRadius::ZERO), StrokeWidth::Thin, cx.resolve(&style.ramp_edge));
+        }
         let edge_of = |m: StopRef| {
             if self.selected_marker == Some(m) {
                 style.selected

@@ -4,6 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use craft_theme::Srgba;
 
+#[cfg(doc)]
+use crate::model::ItemRole;
 use crate::model::{MenuBar, Node, Row};
 
 /// Edit › Menus: the command ids the user hid and the colour each coloured command has, and the
@@ -41,8 +43,62 @@ impl Customization {
     /// the tint of the rows whose id has a colour. Separators stay; `from_items` tidies them and
     /// drops a submenu left with no rows.
     pub fn apply(&self, rows: &mut Vec<Row>) {
-        let in_hidden = |row: &Row| self.hidden_submenus.iter().any(|path| path.len() > 1 && row.path.starts_with(path));
-        rows.retain(|row| !self.hidden.contains(&row.command.id) && !in_hidden(row));
+        self.hide(rows, None);
+        self.tint(rows);
+    }
+
+    /// [`apply`](Self::apply), with every row of the top-level menu `full` shown (the hidden ones too), and each other
+    /// menu that lost a row ending with a separator and the row `show_all` makes for its path: a "Show All Menu Items"
+    /// row that shows the hidden rows again. A menu whose every row is hidden is gone, so its row goes to the nearest
+    /// menu around it that keeps a row; a top-level menu always keeps its row. A menu that lost nothing gets none.
+    /// Tag each such row of the built bar with [`ItemRole::ShowAllMenuItems`] ([`MenuBar::tag_item`]), so the
+    /// layouts keep it last after the items they move to a menu's end.
+    pub fn apply_showing(&self, rows: &mut Vec<Row>, full: Option<&str>, show_all: impl Fn(&[String]) -> Row) {
+        let lost = self.hide(rows, full);
+        let mut ends: Vec<Vec<String>> = Vec::new();
+        for mut path in lost {
+            // A menu left with no row of its own is dropped by `from_items`: its parent lost it.
+            while path.len() > 1 && !rows.iter().any(|row| row.label != "---" && row.path.starts_with(&path)) {
+                path.pop();
+            }
+            if !ends.contains(&path) {
+                ends.push(path);
+            }
+        }
+        // A row after every other row of its menu ends that menu's level, after its submenus (`from_items`).
+        for path in ends {
+            let at: Vec<&str> = path.iter().map(String::as_str).collect();
+            rows.push(Row::separator(&at));
+            rows.push(show_all(&path));
+        }
+        self.tint(rows);
+    }
+
+    /// Drops the hidden rows outside the top-level menu `full` and returns the paths of the menus that lost one, in
+    /// the order of their first loss.
+    fn hide(&self, rows: &mut Vec<Row>, full: Option<&str>) -> Vec<Vec<String>> {
+        let shown = |row: &Row| full.is_some_and(|top| row.path.first().is_some_and(|first| first == top));
+        let hidden_submenu = |row: &Row| self.hidden_submenus.iter().find(|path| path.len() > 1 && row.path.starts_with(path));
+        let mut lost: Vec<Vec<String>> = Vec::new();
+        rows.retain(|row| {
+            if shown(row) {
+                return true;
+            }
+            // A hidden submenu is a row its parent lost.
+            let menu = match hidden_submenu(row) {
+                Some(path) => path[..path.len() - 1].to_vec(),
+                None if self.hidden.contains(&row.command.id) => row.path.clone(),
+                None => return true,
+            };
+            if !lost.contains(&menu) {
+                lost.push(menu);
+            }
+            false
+        });
+        lost
+    }
+
+    fn tint(&self, rows: &mut [Row]) {
         for row in rows.iter_mut() {
             if let Some(color) = self.colors.get(&row.command.id) {
                 row.tint = Some(*color);

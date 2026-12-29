@@ -4,6 +4,14 @@ pub(crate) mod mock;
 pub(crate) mod overview;
 pub(crate) mod panels;
 pub(crate) mod registry;
+pub(crate) mod scene_browse;
+pub(crate) mod scene_looks;
+pub(crate) mod scene_node_graph;
+pub(crate) mod scene_reader;
+#[cfg(feature = "menu")]
+pub(crate) mod scene_ribbon;
+#[cfg(feature = "timeline")]
+pub(crate) mod scene_timeline;
 pub(crate) mod viewer;
 
 craft_ui::registry!();

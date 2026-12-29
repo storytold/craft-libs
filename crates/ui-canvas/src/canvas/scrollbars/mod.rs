@@ -580,6 +580,11 @@ impl<'a> CanvasScrollbars<'a> {
             }
             let scroll = ScrollSpan::new(content, span.v0..span.v1);
             let range = craft_behavior::scroll::shifted(&scroll, 0.0);
+            // A span already inside the range keeps its center: recomputing it from the range's ends can round it to
+            // a neighboring value, which would move an axis that no pan or limit touched.
+            if range.start == scroll.visible.start {
+                continue;
+            }
             let next = moved(view, doc, axis, &range);
             if next.center.x.is_finite() && next.center.y.is_finite() && next.center != view.center {
                 *view = next;
