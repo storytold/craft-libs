@@ -102,10 +102,11 @@ impl HoverOpen {
         match step {
             Some(HoverStep::Open) => {
                 let shown = with_popups(ctx, |popups| std::mem::take(&mut popups.hover_shown));
-                for (shown_in, other) in shown.into_iter().filter(|(_, other)| Some(*other) != popup) {
+                for (shown_in, (other, seen)) in shown.into_iter().filter(|(_, (other, _))| Some(*other) != popup) {
                     if shown_in != viewport {
                         overlay::request_close_in(ctx, shown_in, other, CloseReason::Requested);
-                    } else if overlay::is_open(ctx, other) {
+                    } else if seen == pass::pass_nr(ctx, viewport) || overlay::is_open(ctx, other) {
+                        // A reveal earlier in this pass has no layer in last frame's open list yet.
                         overlay::request_close(ctx, other, CloseReason::Requested);
                     }
                 }
@@ -118,7 +119,8 @@ impl HoverOpen {
         }
         // One whose close is queued, by the opener that takes its place, no longer has the turn.
         if let Some(popup) = popup.filter(|popup| self.was_open && overlay::peek_close(ctx, *popup).is_none()) {
-            with_popups(ctx, |popups| popups.hover_shown.insert(viewport, popup));
+            let seen = pass::pass_nr(ctx, viewport);
+            with_popups(ctx, |popups| popups.hover_shown.insert(viewport, (popup, seen)));
         }
         step
     }
@@ -181,7 +183,7 @@ fn may_open(ctx: &Context, popup: Option<Id>) -> bool {
     let mouse =
         pointer::with_pass_raw(ctx, |pass| pass.frame.as_ref().is_some_and(|frame| frame.kind == PointerKind::Mouse && frame.buttons.is_empty()));
     let viewport = pass::current_viewport(ctx);
-    let turn = with_popups(ctx, |popups| popups.hover_shown.get(&viewport).copied());
+    let turn = with_popups(ctx, |popups| popups.hover_shown.get(&viewport).map(|&(id, _)| id));
     mouse
         && !drag::running(ctx)
         && !windows::app_away(ctx)
