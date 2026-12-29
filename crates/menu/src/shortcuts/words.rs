@@ -147,6 +147,7 @@ craft_ui::words! {
         key_text_is_not_a_shortcut: template "keyboardShortcuts.keyTextIsNotAShortcut" = "{key}: “{text}” is not a shortcut ({error})";
         key_text_is_reserved_by_the: template "keyboardShortcuts.keyTextIsReservedByThe" = "{key}: {text} is reserved by the system";
         key_the_scope_in_text_is: template "keyboardShortcuts.keyTheScopeInTextIs" = "{key}: the scope in “{text}” is unknown";
+        key_text_cannot_be_held: template "keyboardShortcuts.keyTextCannotBeHeld" = "{key}: “{text}” cannot be used as a hold shortcut for this command";
         key_listed_more_than_once: template "keyboardShortcuts.keyListedMoreThanOnce" = "{key}: listed more than once";
         key_part_of_the_entry_was: template "keyboardShortcuts.keyPartOfTheEntryWas" = "{key}: part of the entry was dropped";
         // Sets.

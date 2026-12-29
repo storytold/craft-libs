@@ -33,6 +33,8 @@ pub(crate) mod faced_axis;
 
 pub(crate) mod mixed;
 
+pub(crate) mod non_finite;
+
 use craft_behavior::{EditEvent, MotionMode};
 use craft_ui::contract::{Bind, Props as _, Show as _};
 use craft_ui::testing::pointer;

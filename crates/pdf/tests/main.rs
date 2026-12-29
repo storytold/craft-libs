@@ -21,6 +21,7 @@ mod plates;
 mod print_color;
 mod settings;
 mod structure_types;
+mod svg_writing;
 mod testing_pdf;
 mod unicode_writing;
 mod upstream_compatibility;
