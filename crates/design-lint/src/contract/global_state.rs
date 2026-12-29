@@ -203,7 +203,7 @@ impl Hits {
 
 pub(super) fn check(cx: &Cx<'_>, out: &mut Vec<Finding>) {
     let normal = cx.path.to_string_lossy().replace('\\', "/");
-    if normal.ends_with("/build.rs") || normal == "build.rs" || normal.contains("/src/bin/") {
+    if normal.ends_with("/build.rs") || normal == "build.rs" || normal.contains("/src/bin/") || is_cfg_test(&cx.file.attrs) {
         return;
     }
     let mut hits = Hits { found: Vec::new(), derive_only: Vec::new(), projection: Vec::new() };

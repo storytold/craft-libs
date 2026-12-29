@@ -7,7 +7,7 @@ use std::sync::Arc;
 use craft_behavior::ColumnWidth;
 use craft_behavior::nav::NavShape;
 use craft_behavior::{Metrics, PartKey, Roving, Sense};
-use craft_keymap::{Binding, Chord, CommandRef, Holder, Key, Keymap, Mods, Overrides, Platform, Scope, Trigger};
+use craft_keymap::{Binding, Chord, CommandRef, Holder, Key, Keymap, KeymapBasis, Mods, Overrides, Platform, Scope, Trigger};
 use craft_theme::Variant;
 use craft_theme::variant::{Emphasis, Tone};
 use craft_ui::buttons::{Button, ToggleButton};
@@ -18,7 +18,7 @@ use craft_ui::contract::{
 use craft_ui::display::{Badge, Text};
 use craft_ui::layout_components::{Grid, Row, Stack};
 use craft_ui::primitives::{PaintShape, StrokeWidth, TextRun, Wrap};
-use craft_ui::style::{ComponentStyle, FocusLook, StyleColor, StyleCx, SurfaceKind, TextLook, TypeRole};
+use craft_ui::style::{ComponentStyle, FocusLook, StyleColor, StyleCx, SurfaceKind, SurfaceStyle, TextLook, TypeRole};
 use egui::{CornerRadius, Rect, Response, Ui, Vec2, vec2};
 
 use super::state::{DialogState, Env};
@@ -273,26 +273,35 @@ pub(crate) struct KeyboardState {
     pub mods: Mods,
     /// The key whose shortcuts are listed.
     pub key: Option<Key>,
-    /// Every binding by effective chord, rebuilt when the overrides change.
-    index: Option<Arc<(Overrides, Index)>>,
+    /// Every binding by effective chord, rebuilt when the overrides change or the app shows another keymap.
+    index: Option<Arc<(IndexKey, Index)>>,
+}
+
+/// What the index was built from.
+#[derive(Clone, Debug)]
+struct IndexKey {
+    basis: KeymapBasis,
+    overrides: Overrides,
 }
 
 impl KeyboardState {
-    fn index(&mut self, keymap: &Keymap) -> Arc<(Overrides, Index)> {
-        if let Some(i) = self.index.as_ref().filter(|i| i.0 == *keymap.overrides()) {
+    fn index(&mut self, keymap: &Keymap) -> Arc<(IndexKey, Index)> {
+        if let Some(i) = self.index.as_ref().filter(|i| i.0.overrides == *keymap.overrides() && keymap.has_basis(&i.0.basis)) {
             return i.clone();
         }
         let platform = keymap.platform();
         let mut map: Index = HashMap::new();
         for b in keymap.catalog() {
             // The pane shows what a press of a key does; a hold does not change that, so the switch needs no new key.
-            for binding in keymap.bindings(&b.command).into_iter().filter(|x| !x.trigger.is_hold()) {
+            // A click is no key of the pane.
+            for binding in keymap.bindings(&b.command) {
+                let Some(chord) = binding.trigger.chord().filter(|_| !binding.trigger.is_hold()) else { continue };
                 let scope = binding.scope_or(&b.scope).clone();
                 let holder = Holder { command: b.command.clone(), binding };
-                map.entry(holder.binding.trigger.chord.effective(platform)).or_default().push(KeyHolder { holder, scope });
+                map.entry(chord.effective(platform)).or_default().push(KeyHolder { holder, scope });
             }
         }
-        let index = Arc::new((keymap.overrides().clone(), map));
+        let index = Arc::new((IndexKey { basis: keymap.basis(), overrides: keymap.overrides().clone() }, map));
         self.index = Some(index.clone());
         index
     }
@@ -348,8 +357,8 @@ pub(crate) struct PaneStyle {
     /// Cap fills by class, and the ink that reads on each: free, application, panel or context, both.
     fills: [StyleColor; 4],
     inks: [StyleColor; 4],
-    /// The thin edge of every cap, so a cap whose fill is the dialog's own still reads as a key.
-    edge: StyleColor,
+    /// The raised plate of every cap, with its edge, so a cap whose fill is the dialog's own still reads as a key.
+    plate: SurfaceStyle,
     /// A modifier cap that is on.
     on_fill: StyleColor,
     on_ink: StyleColor,
@@ -421,7 +430,7 @@ impl Component for KeyCaps {
             // held key is the solid fill of its tone, so the classes read at a glance.
             fills: classes.map(|c| if c == Class::Free { StyleColor(cx.surface(SurfaceKind::Raised).fill) } else { solid(c.tone()).0 }),
             inks: classes.map(|c| if c == Class::Free { cx.ink(craft_ui::style::Ink::OnPanel) } else { solid(c.tone()).1 }),
-            edge: cx.color(cx.tokens.color.line.border),
+            plate: cx.surface(SurfaceKind::Raised),
             on_fill: solid(Tone::Info).0,
             on_ink: solid(Tone::Info).1,
         }
@@ -502,8 +511,7 @@ impl Component for KeyCaps {
                 (style.fills[view.class as usize], style.inks[view.class as usize])
             };
             let shape = PaintShape::Rect(cell, style.radius);
-            draw.fill(&shape, fill);
-            draw.stroke(&shape, StrokeWidth::Thin, style.edge);
+            draw.surface_styled(cell, &SurfaceStyle { fill: fill.egui(), ..style.plate });
             if Self::interactive(view) && cx.part(Self::part(at, view)).hovered {
                 draw.stroke(&shape, StrokeWidth::Medium, ink);
             }

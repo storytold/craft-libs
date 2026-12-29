@@ -1,8 +1,8 @@
 //! The ruler tick rule (`Rulers::ticks`): labelled ticks stay at least `LABEL_STEP_MIN` apart at every zoom.
 
 use craft_behavior::geometry::{SnapOptions, SnapTargets};
-use craft_behavior::kurbo::{Point, Rect as DocRect};
-use craft_behavior::{CancelReason, CanvasView, Mixed, RulerUnits, TickLabels, Ticks};
+use craft_behavior::kurbo::{Point, Rect as DocRect, Size};
+use craft_behavior::{CancelReason, CanvasView, GesturePhase, Mixed, RulerUnits, TickLabels, Ticks};
 use craft_ui::canvas::{
     CENTIMETRE_LABEL_STEP_MIN, Canvas, CanvasTool, INCH_EIGHTHS, INCH_SIXTEENTHS, LABEL_STEP_MIN, LockedZeroMark, PageFrame, Pasteboard,
     RulerNumbers, RulerStrip, RulerText, Rulers, Snap, StepLadder, TickRule, ToolAction, ToolContext, ToolPath, ToolPointer,
@@ -58,6 +58,16 @@ fn labelled_ticks_never_touch_at_any_zoom() {
             assert!(gap >= f64::from(ladder.label_gap) - 1e-9, "the step ladder at zoom {zoom}: labels {gap} points apart");
         }
     }
+}
+
+/// Values too far from the zero point for whole tick numbers give no ticks, on either side of it; far ones still do.
+#[trial]
+fn values_past_the_whole_tick_numbers_give_no_ticks() {
+    let ticks = |from: f64| Rulers::ticks(&RulerUnits::pixels(), TickRule::Metric, 1.0, from..=from + 1000.0);
+    for far in [1e20, f64::MAX, f64::NAN] {
+        assert!(ticks(far).is_empty() && ticks(-far).is_empty(), "{far}");
+    }
+    assert!(!ticks(1e9).is_empty() && !ticks(-1e9).is_empty());
 }
 
 /// A document ruler labels every whole centimetre at 100% (28.35 points each), and thins the labels out when zoomed
@@ -743,6 +753,198 @@ fn a_corner_drag_the_host_cancelled_lands_nothing_at_its_release() {
     assert_eq!(*zero.borrow(), host, "the release after the host's change leaves the zero point where the host put it");
 }
 
+/// How far [`offset_canvas`]'s own snapping moves the zero point, in document units, off the rulers' ticks; the view
+/// shows them at 100%.
+const SNAPPED_BY: Vec2 = Vec2::new(37.25, 28.75);
+
+/// A canvas whose rulers edit `zero` and snap it [`SNAPPED_BY`] off where it would land, with the canvas's rect and how
+/// often that snapping was asked.
+fn offset_canvas(zero: &Rc<RefCell<Point>>) -> (Fixture, Rect, Rc<Cell<usize>>) {
+    let (rect, asked) = (Rc::new(Cell::new(Rect::NOTHING)), Rc::new(Cell::new(0)));
+    let (shown_zero, shown_rect, count) = (Rc::clone(zero), Rc::clone(&rect), Rc::clone(&asked));
+    let mut fixture = Fixture::new(move |ui| {
+        let room = ui.available_rect_before_wrap();
+        shown_rect.set(room);
+        let view = CanvasView::new(room, Point::new(f64::from(room.center().x), f64::from(room.center().y)), 1.0);
+        let snap = |at: Point, _: &CanvasView| {
+            count.set(count.get() + 1);
+            Point::new(at.x + f64::from(SNAPPED_BY.x), at.y + f64::from(SNAPPED_BY.y))
+        };
+        let mut zero = shown_zero.borrow_mut();
+        let rulers = Rulers::new("Rulers", Bind::bound(&mut *zero)).origin_snap(&snap);
+        Canvas::new("Document").view(view).with_rulers(Some(rulers)).show(ui, |_, _| {});
+    });
+    fixture.room(Vec2::new(500.0, 400.0)).settle();
+    (fixture, rect.get(), asked)
+}
+
+/// The app's own snapping moves the cross hairs in the pass that moves the pointer, and the release lands on the point
+/// they show. Over the corner the zero point is back at its start and the snapping is not asked.
+#[trial]
+fn the_apps_origin_snap_moves_the_cross_hairs_and_the_landing() {
+    let zero = Rc::new(RefCell::new(Point::ZERO));
+    let (mut fixture, canvas, asked) = offset_canvas(&zero);
+    let (from, to) = (canvas.min + Vec2::splat(4.0), canvas.center());
+    fixture.frame(vec![craft_ui::testing::pointer::moved(from)]);
+    fixture.frame(vec![craft_ui::testing::pointer::press(from)]);
+    assert_eq!(asked.get(), 0, "a press is no drag");
+    let lines: Vec<[Pos2; 2]> = fixture
+        .frame_shapes_with(vec![craft_ui::testing::pointer::moved(to)])
+        .iter()
+        .filter_map(|shape| match shape {
+            Shape::LineSegment { points, .. } => Some(*points),
+            Shape::Path(path) => <[Pos2; 2]>::try_from(path.points.as_slice()).ok(),
+            _ => None,
+        })
+        .collect();
+    let upright = |x: f32| lines.iter().any(|[a, b]| (a.x - x).abs() < 1.0 && (b.x - x).abs() < 1.0 && (a.y - b.y).abs() > canvas.height() / 2.0);
+    let level = |y: f32| lines.iter().any(|[a, b]| (a.y - y).abs() < 1.0 && (b.y - y).abs() < 1.0 && (a.x - b.x).abs() > canvas.width() / 2.0);
+    let snapped = to + SNAPPED_BY;
+    assert!(upright(snapped.x) && level(snapped.y), "the cross hairs meet at the snapped point: {lines:?}");
+    assert!(!upright(to.x) && !level(to.y), "none stays at the pointer: {lines:?}");
+    let shown = *zero.borrow();
+
+    let before = asked.get();
+    fixture.frame(vec![craft_ui::testing::pointer::moved(from)]);
+    assert_eq!((*zero.borrow(), asked.get()), (Point::ZERO, before), "over the corner the zero point is back at its start");
+    fixture.frame(vec![craft_ui::testing::pointer::moved(to)]);
+    fixture.frame(vec![craft_ui::testing::pointer::release(to)]);
+    fixture.settle();
+    assert_ne!(shown, Point::ZERO);
+    assert_eq!(*zero.borrow(), shown, "the release lands where the cross hairs met");
+}
+
+/// A snap point whose screen position is infinite leaves the zero point at the same landing as a drag without it.
+#[trial]
+fn the_apps_origin_snap_is_ignored_when_the_screen_position_is_infinite() {
+    let drag_landing = |with_snap: bool| {
+        let (zero, rect) = (Rc::new(RefCell::new(Point::ZERO)), Rc::new(Cell::new(Rect::NOTHING)));
+        let (shown_zero, shown_rect) = (Rc::clone(&zero), Rc::clone(&rect));
+        let mut fixture = Fixture::new(move |ui| {
+            let room = ui.available_rect_before_wrap();
+            shown_rect.set(room);
+            let view = CanvasView::new(room, Point::new(f64::from(room.center().x), f64::from(room.center().y)), 1.0);
+            let snap = |_: Point, _: &CanvasView| Point::new(1e40, 0.0);
+            let mut zero = shown_zero.borrow_mut();
+            let rulers = Rulers::new("Rulers", Bind::bound(&mut *zero));
+            let rulers = if with_snap { rulers.origin_snap(&snap) } else { rulers };
+            Canvas::new("Document").view(view).with_rulers(Some(rulers)).show(ui, |_, _| {});
+        });
+        fixture.room(Vec2::new(500.0, 400.0)).settle();
+        let canvas = rect.get();
+        let (from, to) = (canvas.min + Vec2::splat(4.0), canvas.center());
+        fixture.frame(vec![craft_ui::testing::pointer::moved(from)]);
+        fixture.frame(vec![craft_ui::testing::pointer::press(from)]);
+        fixture.frame(vec![craft_ui::testing::pointer::moved(to)]);
+        fixture.frame(vec![craft_ui::testing::pointer::release(to)]);
+        fixture.settle();
+        *zero.borrow()
+    };
+    let unsnapped = drag_landing(false);
+    assert_ne!(unsnapped, Point::ZERO, "the drag moves the zero point");
+    assert_eq!(drag_landing(true), unsnapped, "the release lands where it would without the app's snapping");
+}
+
+/// Where a corner drag with Shift held lands the zero point, `by` off the canvas's middle first when given and then
+/// released in the middle.
+fn shift_drag_landing(by: Option<Vec2>) -> Point {
+    let zero = Rc::new(RefCell::new(Point::ZERO));
+    let (mut fixture, canvas, _) = offset_canvas(&zero);
+    let (from, to) = (canvas.min + Vec2::splat(4.0), canvas.center());
+    fixture.hold(egui::Modifiers::SHIFT);
+    fixture.frame(vec![craft_ui::testing::pointer::moved(from)]);
+    fixture.frame_held(vec![craft_ui::testing::pointer::press(from)]);
+    for at in by.map(|by| to + by).into_iter().chain([to]) {
+        fixture.frame(vec![craft_ui::testing::pointer::moved(at)]);
+    }
+    // The release has Shift too: without it the zero point lands at the pointer, whatever the ticks counted from.
+    fixture.frame_held(vec![craft_ui::testing::pointer::release(to)]);
+    fixture.settle();
+    *zero.borrow()
+}
+
+/// Shift counts the ticks from where the drag began, so a zero point the app snapped off them on the way does not move
+/// the later ones.
+#[trial]
+fn shift_keeps_its_ticks_after_the_apps_origin_snap_moved_the_zero_point() {
+    let straight = shift_drag_landing(None);
+    assert_ne!(straight, Point::ZERO);
+    assert_eq!(shift_drag_landing(Some(Vec2::new(60.0, 20.0))), straight);
+}
+
+/// An arrow key on the focused corner moves one coordinate of the zero point; the other keeps the exact value a snap
+/// gave it.
+#[trial]
+fn an_arrow_key_keeps_the_zero_points_other_coordinate_exact() {
+    let zero = Rc::new(RefCell::new(Point::new(10.0, 12.3456)));
+    let (mut fixture, canvas, _) = offset_canvas(&zero);
+    fixture.click_at(canvas.min + Vec2::splat(4.0)).settle();
+    fixture.key(egui::Key::ArrowRight, egui::Modifiers::NONE).settle();
+    assert_eq!(*zero.borrow(), Point::new(11.0, 12.3456));
+    *zero.borrow_mut() = Point::new(10.0004, 12.0);
+    fixture.settle();
+    fixture.key(egui::Key::ArrowDown, egui::Modifiers::NONE).settle();
+    assert_eq!(*zero.borrow(), Point::new(10.0004, 13.0));
+}
+
+/// The app's snapping gets the view on screen: in the pass a pinch zooms during the drag, the zoomed one.
+#[trial]
+fn the_apps_origin_snap_gets_the_view_a_pinch_zoomed_in_the_same_pass() {
+    let view = Rc::new(Cell::new(CanvasView::new(Rect::ZERO, Point::new(1500.0, 1000.0), 1.0)));
+    let (zero, asked) = (Rc::new(RefCell::new(Point::ZERO)), Rc::new(RefCell::new(Vec::new())));
+    let (shown_view, shown_zero, zooms) = (Rc::clone(&view), Rc::clone(&zero), Rc::clone(&asked));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut given = shown_view.get();
+        given.rect = ui.available_rect_before_wrap();
+        let snap = |at: Point, view: &CanvasView| {
+            zooms.borrow_mut().push(view.zoom);
+            at
+        };
+        let mut zero = shown_zero.borrow_mut();
+        let rulers = Rulers::new("Rulers", Bind::bound(&mut *zero)).origin_snap(&snap);
+        let shown = Canvas::new("Document").document(Size::new(3000.0, 2000.0)).view(given).with_rulers(Some(rulers)).show(ui, |_, _| {});
+        shown_view.set(shown.output.view.unwrap_or(given));
+    });
+    fixture.room(Vec2::new(500.0, 400.0)).settle();
+    let to = view.get().rect.center();
+    // The corner's middle: the view starts inside the rulers, and the room starts at the window's corner.
+    let from = (view.get().rect.min.to_vec2() / 2.0).to_pos2();
+    fixture.frame(vec![craft_ui::testing::pointer::moved(from)]);
+    fixture.frame(vec![craft_ui::testing::pointer::press(from)]);
+    fixture.frame(vec![craft_ui::testing::pointer::moved(to)]);
+    let before = view.get().zoom;
+    assert!(!asked.borrow().is_empty(), "the running drag asked");
+    asked.borrow_mut().clear();
+    fixture.frame(vec![egui::Event::Zoom(1.5)]);
+    let zoomed = view.get().zoom;
+    assert!(zoomed > before * 1.4, "the pinch zooms during the drag: {before} -> {zoomed}");
+    let asked = asked.borrow();
+    assert!(!asked.is_empty() && asked.iter().all(|zoom| (zoom - zoomed).abs() < 1e-9), "{asked:?} instead of {zoomed}");
+}
+
+/// A drag whose edit the host cancelled asks the app's snapping no more, so nothing the app shows for it stays.
+#[trial]
+fn a_cancelled_corner_drag_does_not_ask_the_apps_origin_snap() {
+    let zero = Rc::new(RefCell::new(Point::ZERO));
+    let (mut fixture, canvas, asked) = offset_canvas(&zero);
+    let (from, to) = (canvas.min + Vec2::splat(4.0), canvas.center());
+    fixture.frame(vec![craft_ui::testing::pointer::moved(from)]);
+    fixture.frame(vec![craft_ui::testing::pointer::press(from)]);
+    fixture.frame(vec![craft_ui::testing::pointer::moved(to)]);
+    fixture.settle();
+    let host = Point::new(-5.0, -5.0);
+    *zero.borrow_mut() = host;
+    // The pass that finds the host's change cancels the edit.
+    fixture.frame(vec![]);
+    let before = asked.get();
+    assert_ne!(before, 0, "the running drag asked");
+    fixture.frame(vec![craft_ui::testing::pointer::moved(to + Vec2::splat(10.0))]);
+    fixture.frame(vec![craft_ui::testing::pointer::release(to + Vec2::splat(10.0))]);
+    fixture.settle();
+    assert_eq!(asked.get(), before, "the cancelled drag does not");
+    assert_eq!(*zero.borrow(), host);
+}
+
 /// The strokes of the vertical cross hair that a corner drag shows in `mode` and `contrast`, in paint order, and the
 /// colour of the pasteboard under them.
 fn cross_hair_strokes(mode: craft_theme::Mode, contrast: craft_theme::Contrast) -> (Vec<Color32>, craft_theme::Rgba) {
@@ -1030,5 +1232,140 @@ fn the_arrow_pointer_stays_the_default_arrow_over_the_strips_and_the_corner() {
     for (name, at) in spots {
         assert_eq!(pointer_at(&mut plain, at), None, "{name} keeps the default arrow");
         assert!(pointer_at(&mut shaped, at).is_some(), "by default {name} shows its own pointer");
+    }
+}
+
+/// With the double press guide off, a double press on a strip reports that strip once and places no guide, also when
+/// its second press goes on as a drag; a double press on the corner reports nothing; a single press reports nothing and
+/// a drag out of a strip still places a guide. By default a double press places a guide and reports no strip.
+#[trial]
+fn a_double_press_reports_its_strip_instead_of_a_guide_when_asked_to() {
+    type Reported = Rc<RefCell<(Vec<RulerPart>, Vec<GesturePhase>)>>;
+    /// `place` is what the app sets, `None` when it sets nothing.
+    fn ruled(place: Option<bool>) -> (Fixture, Rect, Reported) {
+        let reported: Reported = Rc::default();
+        let seen = Rc::clone(&reported);
+        let room = Rc::new(Cell::new(Rect::NOTHING));
+        let shown_room = Rc::clone(&room);
+        let zero = RefCell::new(Point::ZERO);
+        let mut fixture = Fixture::new(move |ui| {
+            let at = ui.available_rect_before_wrap();
+            shown_room.set(at);
+            let view = CanvasView::new(at, Point::new(f64::from(at.center().x), f64::from(at.center().y)), 1.0);
+            let mut zero = zero.borrow_mut();
+            let mut rulers = Rulers::new("Rulers", Bind::bound(&mut *zero));
+            if let Some(place) = place {
+                rulers = rulers.double_press_guide(place);
+            }
+            let canvas = Canvas::new("Document").view(view).with_rulers(Some(rulers)).show(ui, |_, _| {});
+            if let Some(rulers) = &canvas.output.rulers {
+                let mut seen = seen.borrow_mut();
+                seen.0.extend(rulers.double_pressed);
+                seen.1.extend(rulers.guide.map(|guide| guide.phase));
+            }
+        });
+        fixture.room(Vec2::new(500.0, 400.0)).settle();
+        let rect = room.get();
+        (fixture, rect, reported)
+    }
+    let press = |fixture: &mut Fixture, at: Pos2, times: usize| {
+        fixture.frame(vec![craft_ui::testing::pointer::moved(at)]);
+        for _ in 0..times {
+            fixture.frame(vec![craft_ui::testing::pointer::press(at)]);
+            fixture.frame(vec![craft_ui::testing::pointer::release(at)]);
+        }
+        fixture.settle();
+    };
+    let spots = |canvas: Rect| {
+        [
+            (egui::pos2(canvas.center().x, canvas.min.y + 4.0), Some(RulerPart::Horizontal)),
+            (egui::pos2(canvas.min.x + 4.0, canvas.center().y), Some(RulerPart::Vertical)),
+            (canvas.min + Vec2::splat(4.0), None),
+        ]
+    };
+    for index in 0..3 {
+        let (mut fixture, canvas, reported) = ruled(Some(false));
+        let (at, strip) = spots(canvas)[index];
+        press(&mut fixture, at, 1);
+        assert_eq!(*reported.borrow(), (vec![], vec![]), "a single press at {at:?} reports nothing");
+
+        let (mut fixture, _, reported) = ruled(Some(false));
+        press(&mut fixture, at, 2);
+        assert_eq!(*reported.borrow(), (Vec::from_iter(strip), vec![]), "a double press at {at:?}");
+
+        let (mut fixture, _, reported) = ruled(None);
+        press(&mut fixture, at, 2);
+        let placed = Vec::from_iter(strip.map(|_| GesturePhase::Commit));
+        assert_eq!(*reported.borrow(), (vec![], placed), "a double press at {at:?} by default");
+    }
+
+    for presses in [1, 2] {
+        let (mut fixture, canvas, reported) = ruled(Some(false));
+        let (at, _) = spots(canvas)[0];
+        fixture.frame(vec![craft_ui::testing::pointer::moved(at)]);
+        if presses == 2 {
+            fixture.frame(vec![craft_ui::testing::pointer::press(at)]);
+            fixture.frame(vec![craft_ui::testing::pointer::release(at)]);
+        }
+        fixture.frame(vec![craft_ui::testing::pointer::press(at)]);
+        for down in [40.0, 80.0] {
+            fixture.frame(vec![craft_ui::testing::pointer::moved(at + Vec2::new(0.0, down))]);
+        }
+        fixture.frame(vec![craft_ui::testing::pointer::release(at + Vec2::new(0.0, 80.0))]);
+        fixture.settle();
+        let end = reported.borrow().1.last().copied();
+        assert_eq!(end, (presses == 1).then_some(GesturePhase::Commit), "a drag from press {presses} places a guide only when it is the first");
+    }
+}
+
+/// A press keeps the double press guide it began with: turning the option on while the button is down starts no guide
+/// from a double press already reported, and turning it off mid-drag still ends the drag's guide, on a release and on
+/// a cancel.
+#[trial]
+fn a_press_keeps_the_double_press_guide_it_began_with() {
+    for (place, cancel) in [(false, false), (true, false), (true, true)] {
+        let option = Rc::new(Cell::new(place));
+        let phases: Rc<RefCell<Vec<GesturePhase>>> = Rc::default();
+        let strips: Rc<Cell<usize>> = Rc::default();
+        let room = Rc::new(Cell::new(Rect::NOTHING));
+        let (asked, seen, reported, shown_room) = (Rc::clone(&option), Rc::clone(&phases), Rc::clone(&strips), Rc::clone(&room));
+        let zero = RefCell::new(Point::ZERO);
+        let mut fixture = Fixture::new(move |ui| {
+            let at = ui.available_rect_before_wrap();
+            shown_room.set(at);
+            let view = CanvasView::new(at, Point::new(f64::from(at.center().x), f64::from(at.center().y)), 1.0);
+            let mut zero = zero.borrow_mut();
+            let rulers = Rulers::new("Rulers", Bind::bound(&mut *zero)).double_press_guide(asked.get());
+            let canvas = Canvas::new("Document").view(view).with_rulers(Some(rulers)).show(ui, |_, _| {});
+            if let Some(rulers) = &canvas.output.rulers {
+                seen.borrow_mut().extend(rulers.guide.map(|guide| guide.phase));
+                reported.set(reported.get() + usize::from(rulers.double_pressed.is_some()));
+            }
+        });
+        fixture.room(Vec2::new(500.0, 400.0)).settle();
+        let at = egui::pos2(room.get().center().x, room.get().min.y + 4.0);
+        let down = |by: f32| at + Vec2::new(0.0, by);
+        fixture.frame(vec![craft_ui::testing::pointer::moved(at)]);
+        fixture.frame(vec![craft_ui::testing::pointer::press(at)]);
+        fixture.frame(vec![craft_ui::testing::pointer::release(at)]);
+        fixture.frame(vec![craft_ui::testing::pointer::press(at)]);
+        if place {
+            fixture.frame(vec![craft_ui::testing::pointer::moved(down(40.0))]);
+            assert!(phases.borrow().contains(&GesturePhase::Begin), "the drag began");
+        }
+        phases.borrow_mut().clear();
+        option.set(!place);
+        for by in [60.0, 80.0] {
+            fixture.frame(vec![craft_ui::testing::pointer::moved(down(by))]);
+        }
+        if cancel {
+            fixture.key(egui::Key::Escape, egui::Modifiers::NONE);
+        }
+        fixture.frame(vec![craft_ui::testing::pointer::release(down(80.0))]);
+        fixture.settle();
+        let end = phases.borrow().last().copied();
+        let expected = place.then_some(if cancel { GesturePhase::Cancel } else { GesturePhase::Commit });
+        assert_eq!(end, expected, "begun with {place}, cancelled {cancel}");
+        assert_eq!(strips.get(), usize::from(!place), "begun with {place}: the strip is reported by the press, not later");
     }
 }

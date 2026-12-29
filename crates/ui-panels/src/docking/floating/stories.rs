@@ -17,7 +17,7 @@ const ICON_CELLS: f32 = 3.0;
 /// A collapsed column of `ICON_CELLS` icon cells, `width` wide when the user resized it, else the rail's width: it
 /// resizes from the rail's width up to the width of the expanded story window.
 fn icon_strip(ui: &Ui, edge: DockEdge, width: Option<f32>) -> WindowColumn {
-    let sizes = IconicSizes::of(ui.ctx());
+    let sizes = IconicSizes::of_scope(ui);
     let widths = (sizes.column.iconic_least, START.width());
     let width = width.unwrap_or(widths.0).clamp(widths.0, widths.1);
     WindowColumn::collapsed(edge, Vec2::new(width, sizes.cell * ICON_CELLS), widths)

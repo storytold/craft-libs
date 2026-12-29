@@ -115,7 +115,7 @@ fn a_device_pixel_picture_keeps_one_texel_to_a_pixel_at_every_scale() {
         let size = Rc::new(Cell::new(Vec2::ZERO));
         let seen = size.clone();
         let mut fixture = Fixture::new(move |ui| {
-            seen.set(Picture::new("Gradient", 1, &image).extent(PictureSize::DevicePixels).show(ui).rect.size());
+            seen.set(Picture::new("Gradient", 1, image).extent(PictureSize::DevicePixels).show(ui).rect.size());
         });
         fixture.scale(Scale::new(scale));
         fixture.settle();
@@ -125,6 +125,29 @@ fn a_device_pixel_picture_keeps_one_texel_to_a_pixel_at_every_scale() {
             "at scale {scale} the picture is {device:?} device pixels, not {SIDE} square"
         );
     }
+}
+
+/// A `DevicePixels` picture measures its image, but not while it shows an empty face: the image is made once the face
+/// is gone.
+#[trial]
+fn a_device_pixel_picture_with_an_empty_face_makes_no_image() {
+    use craft_ui::display::EmptyFace;
+    let (face, made) = (Rc::new(Cell::new(EmptyFace::Waiting)), Rc::new(Cell::new(0)));
+    let (shown, count) = (Rc::clone(&face), Rc::clone(&made));
+    let mut fixture = Fixture::new(move |ui| {
+        let count = Rc::clone(&count);
+        let source = move || {
+            count.set(count.get() + 1);
+            ColorImage::filled([SIDE, SIDE], Color32::WHITE)
+        };
+        Picture::new("Gradient", 1, source).extent(PictureSize::DevicePixels).empty_face(shown.get()).show(ui);
+    });
+    fixture.settle();
+    assert_eq!(made.get(), 0, "a waiting picture makes no image");
+    assert!(fixture.by_label("Gradient").expect("the picture's node").rect.is_positive(), "the face has a size");
+    face.set(EmptyFace::None);
+    fixture.settle();
+    assert_eq!(made.get(), 1, "the image is made once the face is gone");
 }
 
 /// A `Fill` painter picture takes the room its parent gives: wider in a wider room, never wider than the room, and
@@ -223,6 +246,32 @@ fn a_centred_picture_draws_in_the_middle_of_its_room() {
     }
 }
 
+/// A picture with an empty face asks for no render, so a source that fails shows no failure icon, and what the caller
+/// paints over the picture still shows. Without a face the same picture is asked for.
+#[trial]
+fn an_empty_face_asks_for_no_render_and_keeps_what_is_painted_over_it() {
+    use craft_ui::display::EmptyFace;
+    use craft_ui::primitives::textures::{ThumbnailOptions, Thumbnails};
+    for (face, asked) in [(EmptyFace::None, true), (EmptyFace::Unmade, false), (EmptyFace::Waiting, false)] {
+        let jobs = std::sync::Arc::new(craft_host::ManualJobs::new());
+        let order = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (queue, source) = (jobs.clone(), OrderedThumb(std::sync::Arc::clone(&order)));
+        let over = Rc::new(Cell::new(Rect::NOTHING));
+        let seen = Rc::clone(&over);
+        let mut fixture = Fixture::new(move |ui| {
+            let options = ThumbnailOptions::new().lanes(1).jobs(queue.clone());
+            let thumbnails = Thumbnails::<u64>::in_context(ui.ctx(), "picture_empty_face_test", options);
+            let seen = Rc::clone(&seen);
+            Picture::rendered("Poster", 1, &thumbnails, &source).over(move |_, rect| seen.set(rect)).empty_face(face).show(ui);
+        });
+        fixture.settle();
+        jobs.run_next();
+        assert_eq!(!order.lock().expect("the order list").is_empty(), asked, "{face:?}: the render ran");
+        let picture = fixture.by_label("Poster").expect("the picture's node").rect;
+        assert!(over.get().is_positive() && picture.expand(0.5).contains_rect(over.get()), "{face:?}: the overlay paints in the picture");
+    }
+}
+
 /// How many shapes a rendered picture of a transparent image paints: as built, or opted out of its transparency grid.
 fn shapes_of_rendered(opt_out: bool) -> usize {
     use craft_ui::list::ThumbSize;
@@ -244,4 +293,45 @@ fn a_rendered_picture_paints_a_checker_unless_it_opts_out() {
     let with = shapes_of_rendered(false);
     let without = shapes_of_rendered(true);
     assert!(with > without, "the default paints {with} shapes, the opt-out {without}: the grid is the difference");
+}
+
+/// A rendered picture whose render job records its key when it runs, so the order the queue runs them in shows.
+struct OrderedThumb(std::sync::Arc<std::sync::Mutex<Vec<u64>>>);
+
+impl craft_ui::primitives::textures::ThumbSource<u64> for OrderedThumb {
+    fn revision(&self, _: &u64, _: &craft_ui::primitives::textures::ThumbRequest) -> craft_ui::primitives::Revision {
+        craft_ui::primitives::Revision::new(1)
+    }
+
+    fn render(&self, key: &u64, _: &craft_ui::primitives::textures::ThumbRequest) -> craft_ui::primitives::textures::ThumbRender {
+        let (order, key) = (std::sync::Arc::clone(&self.0), *key);
+        craft_ui::primitives::textures::ThumbRender::Later(Box::new(move |_| {
+            order.lock().expect("the order list").push(key);
+            Ok(craft_ui::primitives::LoadedPicture::Image(ColorImage::filled([4, 4], Color32::WHITE)))
+        }))
+    }
+}
+
+/// A rendered picture asked for at a higher priority is made before pictures asked for earlier at the default, which is
+/// how a hover preview overtakes the tiles around it.
+#[trial]
+fn a_rendered_picture_with_a_higher_priority_is_made_before_the_earlier_asked() {
+    use craft_ui::primitives::Priority;
+    use craft_ui::primitives::textures::{ThumbnailOptions, Thumbnails};
+    const URGENT: u64 = 3;
+    let jobs = std::sync::Arc::new(craft_host::ManualJobs::new());
+    let order = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (queue, source) = (jobs.clone(), OrderedThumb(std::sync::Arc::clone(&order)));
+    let mut fixture = Fixture::new(move |ui| {
+        let options = ThumbnailOptions::new().lanes(1).jobs(queue.clone());
+        let thumbnails = Thumbnails::<u64>::in_context(ui.ctx(), "picture_priority_test", options);
+        for key in 1..=URGENT {
+            let picture = Picture::rendered("Tile", key, &thumbnails, &source);
+            if key == URGENT { picture.priority(Priority(Priority::VISIBLE.0 + 50)) } else { picture }.show(ui);
+        }
+    });
+    fixture.settle();
+    jobs.run_next();
+    let first = order.lock().expect("the order list").first().copied();
+    assert_eq!(first, Some(URGENT), "the urgent picture, asked for last, is made first");
 }

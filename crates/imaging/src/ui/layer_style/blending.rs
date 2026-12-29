@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 
 use craft_behavior::{EditEvent, EditEvents};
+use craft_theme::Srgba;
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Bind, EditResponse, Entry, Props as _, Remember, Show as _, ShowContainer as _};
 use craft_ui::form::{Field, FieldGroup, SliderField, SliderFieldLayout, SliderFieldOutput};
@@ -17,7 +18,7 @@ use egui::Ui;
 use super::BlendIfBar;
 use super::labels::LayerStyleWords;
 use super::page::{StyleOp, style_edit};
-use crate::layer_style::{BlendIfRange, Blending, Knockout, LayerStyle};
+use crate::layer_style::{BlendIf, BlendIfRange, Blending, Knockout, LayerStyle};
 
 /// What the Blending Options page reads.
 pub(super) struct BlendingInput<'a> {
@@ -29,8 +30,14 @@ pub(super) struct BlendingInput<'a> {
     pub channel_names: &'a [String],
     /// The Blend If entries' names as the host gives them ([`blend_if_entry_label`]).
     pub blend_if_names: Option<&'a [String]>,
+    /// The Blend If entries the host lists, in list order, each with its [`BlendIf::channel`] as its value. `None`
+    /// lists every entry, named by [`blend_if_entry_label`]. These take the place of `blend_if_names`.
+    pub blend_if_entries: Option<&'a [Entry<usize>]>,
     /// The blend modes the Blend Mode select offers; a separator entry divides the groups.
     pub blend_modes: &'a [Entry<String>],
+    /// The Blend If ramps' end colours by entry position, the key of the "Blend If:" select's labels; an entry past
+    /// the end ramps to white.
+    pub blend_if_ramp_ends: &'a [Srgba],
 }
 
 /// What the Blending Options page reports in one pass.
@@ -106,8 +113,11 @@ impl BlendingOp {
 ///   by side with each name after its box (checked: the channel blends); Knockout (None, Shallow, Deep); the five
 ///   checks in Photoshop's order (Blend Interior Effects as Group, Blend Clipped Layers as Group, Transparency Shapes
 ///   Layer, Layer Mask Hides Effects, Vector Mask Hides Effects).
-/// - Blend If (hidden with no entries): the "Blend If:" select ([`blend_if_entry_label`] names the entries), then
-///   for This Layer and Underlying Layer a [`BlendIfBar`] with its readout.
+/// - Blend If (hidden with no entries listed): the "Blend If:" select ([`blend_if_select_entries`] lists and names
+///   the entries), then for This Layer and Underlying Layer a [`BlendIfBar`] with its readout, both ramping to the
+///   shown entry's colour in `input.blend_if_ramp_ends` (white without one). The bars edit the entry
+///   `input.blend_if_channel` when it is listed; otherwise the first listed entry with host entries, or the last
+///   entry without them.
 ///
 /// Every control shows the style's value and reports its edit; the page maps the edits of the pass to edits of
 /// the style ([`style_edit`]) in `BlendingOutput::edit`.
@@ -180,25 +190,42 @@ pub(super) fn blending_page(ui: &mut Ui, input: &BlendingInput<'_>) -> BlendingO
             });
         });
 
-        let entries = b.blend_if.len();
-        if entries == 0 {
+        let choices = blend_if_select_entries(&b.blend_if, input, &words);
+        // Each listed entry's index in the style, with the value its select entry reports.
+        let listed: Vec<(usize, usize)> = choices
+            .iter()
+            .filter_map(|choice| choice.value().copied())
+            .filter_map(|value| match input.blend_if_entries {
+                Some(_) => Some((b.blend_if.iter().position(|entry| entry.channel == value)?, value)),
+                None => Some((value, value)),
+            })
+            .collect();
+        let (Some(&first), Some(&last)) = (listed.first(), listed.last()) else {
             return;
-        }
-        let shown = input.blend_if_channel.min(entries - 1);
+        };
+        let (shown, shown_value) = match listed.iter().find(|(index, _)| *index == input.blend_if_channel) {
+            Some(&held) => held,
+            None if input.blend_if_entries.is_some() => first,
+            None => last,
+        };
+        let Some(entry) = b.blend_if.get(shown).copied() else {
+            return;
+        };
         Section::fixed(words.blend_if.clone()).strength(HeaderStrength::Caption).show(ui, |ui, _| {
             FieldGroup::new(words.blend_if.clone()).show(ui, |ui, _| {
-                let names: Vec<Entry<usize>> = (0..entries).map(|i| Entry::new(i, blend_if_entry_label(i, entries, input, &words))).collect();
                 Field::new(words.blend_if.clone()).show(ui, |ui, _| {
-                    let edit = Select::new(words.blend_if.clone(), Bind::given(shown), &names).show(ui);
-                    if let Some(&index) = edit.value() {
+                    let edit = Select::new(words.blend_if.clone(), Bind::given(shown_value), &choices).show(ui);
+                    if let Some(&picked) = edit.value()
+                        && let Some(&(index, _)) = listed.iter().find(|(_, value)| *value == picked)
+                    {
                         out.borrow_mut().blend_if_channel = Some(index);
                     }
                 });
-                let entry = b.blend_if[shown];
+                let ramp_end = input.blend_if_ramp_ends.get(shown).copied().unwrap_or(Srgba::WHITE);
                 for (caption, underlying) in [(&words.this_layer, false), (&words.underlying_layer, true)] {
                     let range = if underlying { entry.underlying } else { entry.this_layer };
                     Stack::new().id_salt(("blendIf", shown, underlying)).show(ui, |ui, _| {
-                        let edit = BlendIfBar::new(caption.clone(), Bind::given(range)).show(ui);
+                        let edit = BlendIfBar::new(caption.clone(), Bind::given(range)).ramp_end(ramp_end).show(ui);
                         push(style_edit(&edit, style, |v: &BlendIfRange| {
                             StyleOp::Blending(BlendingOp::BlendIf { entry: shown, underlying, range: *v })
                         }));
@@ -307,6 +334,34 @@ fn advanced_labels(words: &LayerStyleWords) -> [Label; 5] {
         words.layer_mask_hides_effects.clone(),
         words.vector_mask_hides_effects.clone(),
     ]
+}
+
+/// The Blend If select's entries, in list order.
+///
+/// - With the host's `input.blend_if_entries`: each one as given, reporting its [`BlendIf::channel`], except an entry
+///   whose channel no entry of `blend_if` has or an earlier entry already lists. Entries of the style the host does
+///   not list keep their ranges (a Lab host lists Lightness, a and b and leaves out Gray).
+/// - Without them: every entry, reporting its index in `blend_if` and named by [`blend_if_entry_label`] (the host's
+///   `input.blend_if_names` when given, else the channel names).
+fn blend_if_select_entries(blend_if: &[BlendIf], input: &BlendingInput<'_>, words: &LayerStyleWords) -> Vec<Entry<usize>> {
+    let entries = blend_if.len();
+    match input.blend_if_entries {
+        Some(host) => {
+            let mut seen = Vec::new();
+            host.iter()
+                .filter(|choice| match choice.value() {
+                    Some(channel) => {
+                        let listed = !seen.contains(channel) && blend_if.iter().any(|entry| entry.channel == *channel);
+                        seen.push(*channel);
+                        listed
+                    }
+                    None => true,
+                })
+                .cloned()
+                .collect()
+        }
+        None => (0..entries).map(|i| Entry::new(i, blend_if_entry_label(i, entries, input, words))).collect(),
+    }
 }
 
 /// The name of Blend If entry `index` when the style has `entries` entries: the host's Blend If name `index` when it

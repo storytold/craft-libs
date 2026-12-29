@@ -43,10 +43,10 @@ fn bc3_blocks(size: ::dds::Size) -> Option<(usize, usize, usize)> {
 /// https://learn.microsoft.com/en-us/windows/uwp/graphics-concepts/textures-with-alpha-channels
 ///
 /// Reversed endpoints can be exchanged while swapping indices 0↔1 and 2↔3 without changing the
-/// four-colour table. Equal endpoints need index 3 restored from an endpoint-colour texel after
-/// decoding. Only the bounded first surface is copied; alpha bytes are never changed.
+/// four-colour table. Equal endpoints decode index 3 as index 0. Selectors are rewritten before
+/// decoding, so DXT4's unpremultiply and RXGB's swizzle see the right colour for every texel.
+/// Only the bounded first surface is copied; alpha bytes are never changed.
 fn bc3_four_colour_surface(bytes: &[u8], payload_start: usize, size: ::dds::Size) -> Result<Option<Vec<u8>>, ImageError> {
-    let (width, height) = (size.width as usize, size.height as usize);
     let Some((blocks_x, blocks_y, surface_bytes)) = bc3_blocks(size) else { return Ok(None) };
     let Some(end) = payload_start.checked_add(surface_bytes) else { return Ok(None) };
     if end > bytes.len() {
@@ -72,91 +72,15 @@ fn bc3_four_colour_surface(bytes: &[u8], payload_start: usize, size: ::dds::Size
             if color0 > color1 {
                 continue;
             }
-            let mut has_endpoint_texel = false;
-            let mut first_index3 = None;
-            for ly in 0..4 {
-                for lx in 0..4 {
-                    let (x, y) = (bx * 4 + lx, by * 4 + ly);
-                    if x >= width || y >= height {
-                        continue;
-                    }
-                    let texel = ly * 4 + lx;
-                    let index = (block[12 + texel / 4] >> (2 * (texel % 4))) & 3;
-                    if index == 3 {
-                        first_index3.get_or_insert(texel);
-                    } else {
-                        has_endpoint_texel = true;
-                    }
-                }
-            }
-            if !has_endpoint_texel && let Some(texel) = first_index3 {
-                // Every valid texel used index 3. Decode one as index 0 instead; all four
-                // choices have the same endpoint colour, and its alpha is independent.
-                block[12 + texel / 4] &= !(3 << (2 * (texel % 4)));
+            // Equal endpoints make all four choices the endpoint colour. Decode index 3 as
+            // index 0, which dds 0.2 also reads as that colour; alpha is independent.
+            for indices in &mut block[12..16] {
+                let index3 = *indices & (*indices >> 1) & 0x55;
+                *indices &= !(index3 * 3);
             }
         }
     }
     Ok(Some(transformed))
-}
-
-/// Restore index-3 RGB for equal-endpoint blocks by rereading their original selectors. This
-/// avoids a repair list whose size could otherwise approach one entry per output pixel.
-fn restore_bc3_equal_endpoint_rgb(original: &[u8], payload_start: usize, size: ::dds::Size, rgba: &mut [f32]) {
-    let (width, height) = (size.width as usize, size.height as usize);
-    let Some((blocks_x, blocks_y, surface_bytes)) = bc3_blocks(size) else { return };
-    if payload_start.checked_add(surface_bytes).is_none_or(|end| end > original.len()) {
-        return;
-    }
-    for by in 0..blocks_y {
-        for bx in 0..blocks_x {
-            let start = payload_start + (by * blocks_x + bx) * 16;
-            let block = &original[start..start + 16];
-            if block[8..10] != block[10..12] {
-                continue;
-            }
-            let mut source = None;
-            let mut targets = 0_u16;
-            for ly in 0..4 {
-                for lx in 0..4 {
-                    let (x, y) = (bx * 4 + lx, by * 4 + ly);
-                    if x >= width || y >= height {
-                        continue;
-                    }
-                    let texel = ly * 4 + lx;
-                    let index = (block[12 + texel / 4] >> (2 * (texel % 4))) & 3;
-                    let output = y * width + x;
-                    if index == 3 {
-                        targets |= 1 << texel;
-                    } else if source.is_none() {
-                        source = Some(output);
-                    }
-                }
-            }
-            if targets == 0 {
-                continue;
-            }
-            let source = source.or_else(|| {
-                let texel = targets.trailing_zeros() as usize;
-                let (x, y) = (bx * 4 + texel % 4, by * 4 + texel / 4);
-                Some(y * width + x)
-            });
-            let rgb = source.and_then(|source| rgba.get(source * 4..source * 4 + 3)).and_then(|samples| <[f32; 3]>::try_from(samples).ok());
-            let Some(rgb) = rgb else { continue };
-            for ly in 0..4 {
-                for lx in 0..4 {
-                    let texel = ly * 4 + lx;
-                    let (x, y) = (bx * 4 + lx, by * 4 + ly);
-                    if targets & (1 << texel) == 0 || x >= width || y >= height {
-                        continue;
-                    }
-                    let target = (y * width + x) * 4;
-                    if let Some(samples) = rgba.get_mut(target..target + 3) {
-                        samples.copy_from_slice(&rgb);
-                    }
-                }
-            }
-        }
-    }
 }
 
 /// Decode the first surface after validating dimensions, pixels and output-byte limits.
@@ -169,12 +93,11 @@ pub fn decode_first(bytes: &[u8], limits: &Limits) -> Result<Surface, DecodeErro
     let mut rgba = Vec::new();
     rgba.try_reserve_exact(len).map_err(|_| ImageError::OutOfMemory(size.width, size.height))?;
     rgba.resize(len, 0.0_f32);
-    let mut payload_start = 0;
     let mut transformed: Option<Vec<u8>> = None;
-    if decoder.format() == ::dds::Format::BC3_UNORM {
+    if matches!(decoder.format(), ::dds::Format::BC3_UNORM | ::dds::Format::BC3_UNORM_PREMULTIPLIED_ALPHA | ::dds::Format::BC3_UNORM_RXGB) {
         let mut header_reader = std::io::Cursor::new(bytes);
         let _ = ::dds::header::Header::read(&mut header_reader, &Default::default()).map_err(|e| DecodeError::Decode(e.to_string()))?;
-        payload_start = header_reader.position() as usize;
+        let payload_start = header_reader.position() as usize;
         transformed = bc3_four_colour_surface(bytes, payload_start, size)?;
     }
     if let Some(data) = transformed.as_deref() {
@@ -185,9 +108,6 @@ pub fn decode_first(bytes: &[u8], limits: &Limits) -> Result<Surface, DecodeErro
     let view = ::dds::ImageViewMut::new(bytemuck::cast_slice_mut(&mut rgba), size, ::dds::ColorFormat::RGBA_F32)
         .ok_or_else(|| DecodeError::Decode("invalid DDS output dimensions".into()))?;
     decoder.read_surface(view).map_err(error)?;
-    if transformed.is_some() {
-        restore_bc3_equal_endpoint_rgb(bytes, payload_start, size, &mut rgba);
-    }
     Ok(Surface { width: size.width, height: size.height, rgba, source_precision_is_f32: decoder.format().precision() == ::dds::Precision::F32 })
 }
 
@@ -248,8 +168,12 @@ mod tests {
     }
 
     fn bc3_sized(width: u32, height: u32, color0: u16, color1: u16, indices: [u8; 4]) -> Vec<u8> {
+        bc3_format(::dds::Format::BC3_UNORM, width, height, color0, color1, indices)
+    }
+
+    fn bc3_format(format: ::dds::Format, width: u32, height: u32, color0: u16, color1: u16, indices: [u8; 4]) -> Vec<u8> {
         let mut data = Vec::new();
-        ::dds::header::Header::new_image(width, height, ::dds::Format::BC3_UNORM).write(&mut data).unwrap();
+        ::dds::header::Header::new_image(width, height, format).write(&mut data).unwrap();
         for _ in 0..width.div_ceil(4) * height.div_ceil(4) {
             // Nontrivial alpha endpoints and indices: the color repair must leave these alone.
             data.extend_from_slice(&[255, 0, 0xe4, 0x93, 0x3b, 0x62, 0x24, 0x49]);
@@ -286,6 +210,23 @@ mod tests {
         let broken = decode_first(&bc3_sized(5, 3, 0x07e0, 0x07e0, [0xff; 4]), &Limits::default()).unwrap().rgba;
         let expected = decode_first(&bc3_sized(5, 3, 0x07e0, 0x07e0, [0x00; 4]), &Limits::default()).unwrap().rgba;
         assert_eq!(broken, expected, "partial equal-endpoint blocks keep index 3's color and alpha");
+    }
+
+    #[test]
+    fn bc3_variants_use_four_color_interpolation() {
+        // DXT4 (premultiplied) and RXGB (red in the alpha block) are BC3 blocks too. Each
+        // texel's output also depends on its own alpha (DXT4 divides by it, RXGB reads red
+        // from it), so index 3 cannot be copied from another texel of the block.
+        for format in [::dds::Format::BC3_UNORM_PREMULTIPLIED_ALPHA, ::dds::Format::BC3_UNORM_RXGB] {
+            let decode = |color0, color1, indices| decode_first(&bc3_format(format, 4, 4, color0, color1, indices), &Limits::default()).unwrap().rgba;
+            let indices = [0b11_10_01_00, 0b00_01_10_11, 0b10_11_00_01, 0b01_00_11_10];
+            let broken = decode(0x001f, 0xf800, indices);
+            assert_eq!(broken, decode(0xf800, 0x001f, indices.map(|byte| byte ^ 0x55)), "{format:?} reversed endpoints");
+            for indices in [[0xff; 4], [0b11_00_11_00; 4]] {
+                let broken = decode(0x4208, 0x4208, indices);
+                assert_eq!(broken, decode(0x4208, 0x4208, [0x00; 4]), "{format:?} equal endpoints, index 3");
+            }
+        }
     }
 
     #[test]

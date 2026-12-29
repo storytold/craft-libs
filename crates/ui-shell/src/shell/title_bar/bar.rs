@@ -24,7 +24,7 @@ use crate::style::{StyleCx, SurfaceKind};
 use craft_behavior::{PartKey, Sense};
 use craft_host::target::{DoubleClick, WindowState};
 use craft_window::desktop::Desktop;
-use egui::{Rect, Response, Ui};
+use egui::{Rect, Response, Ui, ViewportId};
 use std::sync::Arc;
 
 /// What a title bar reports: the caption clicked and whether the window was asked to close.
@@ -65,7 +65,7 @@ impl Outcome for TitleBarOutput {
 ///   A double click follows the desktop's setting (GNOME's `action-double-click-titlebar`), and elsewhere
 ///   maximizes or restores.
 ///
-/// An end with no caption buttons or lights keeps the content `space.pad.regular` off the window's edge. The leading
+/// By default, an end with no caption buttons or lights keeps the content `space.pad.regular` off the window's edge. The leading
 /// controls, and the trailing controls of a fitted bar, stand `space.gap.item` apart.
 ///
 /// In full screen the bar shows no captions and reserves no room. The free area is the container's move band:
@@ -91,6 +91,10 @@ pub struct TitleBar<'a> {
     /// Whether the window shows as maximized, in place of the running window's state.
     #[prop]
     maximized: Option<bool>,
+    /// Space at either end without caption buttons or traffic lights. A toolbar with its own inset can set
+    /// [`Pad::None`] to avoid a second inset. The default is [`Pad::Regular`].
+    #[prop]
+    edge_pad: Pad,
     /// Whether a bar in a native frame shows the title.
     #[prop(flag)]
     title_when_native: bool,
@@ -113,7 +117,10 @@ pub struct TitleBar<'a> {
 /// The facts of the window a pass of a bar or a page band reads.
 pub(super) struct Window {
     pub(super) frame: Frame,
+    /// The state the bar shows: the one given, else the one the window last reported.
     pub(super) maximized: bool,
+    /// The state given in place of the running window's.
+    given_maximized: Option<bool>,
     pub(super) double_click: DoubleClick,
     pub(super) ends: Ends,
     /// Whether the bar acts on the running window: false in an embedded shell.
@@ -122,6 +129,14 @@ pub(super) struct Window {
     pub(super) given: bool,
     /// The window the bar acts on is in OS full screen, where it has no ends.
     pub(super) full_screen: bool,
+}
+
+impl Window {
+    /// Whether an action on `viewport`'s window restores it rather than maximizes it: the state given, else the one the
+    /// platform tells at the call.
+    fn maximized_now(&self, host: &WindowHost, viewport: ViewportId) -> bool {
+        self.given_maximized.unwrap_or_else(|| host.maximized_now(viewport))
+    }
 }
 
 /// The facts of the window a bar in `cx` draws: `frame` and `maximized` stand in for the running window's when given.
@@ -145,6 +160,7 @@ pub(super) fn window_acting(cx: &BodyCx<'_>, frame: Option<Frame>, maximized: Op
     Window {
         frame,
         maximized: maximized.unwrap_or(state == WindowState::Maximized),
+        given_maximized: maximized,
         double_click: shell.double_click,
         ends,
         acts,
@@ -156,21 +172,21 @@ pub(super) fn window_acting(cx: &BodyCx<'_>, frame: Option<Frame>, maximized: Op
 /// Acts on a double click on the move band of the container `cx` runs in, once a pass: maximizes, restores or
 /// minimizes the window as the platform's setting says. A bar that acts on no window does nothing.
 pub(super) fn act_on_double_click(cx: &BodyCx<'_>, window: &Window) {
-    if window.acts
-        && cx.band_double_pressed()
-        && let Some(action) = windows::double_click_action(&window.frame, window.double_click, window.maximized)
-    {
-        let ctx = cx.memory.ctx().clone();
-        WindowHost::of(&ctx).act(pass::current_viewport(&ctx), action);
+    if window.acts && cx.band_double_pressed() {
+        let host = WindowHost::of(cx.memory.ctx());
+        let viewport = host.current();
+        if let Some(action) = windows::double_click_action(&window.frame, window.double_click, window.maximized_now(&host, viewport)) {
+            host.act(viewport, action);
+        }
     }
 }
 
 /// Shows one end's room and buttons, and acts on a click: Minimize and Maximize go to the window the bar acts on.
 /// Returns the caption clicked in this pass; the caller decides what Close means.
-pub(super) fn show_end(ui: &mut Ui, cx: &BodyCx<'_>, end: &End, window: &Window) -> Option<Caption> {
+pub(super) fn show_end(ui: &mut Ui, cx: &BodyCx<'_>, end: &End, window: &Window, edge_pad: Pad) -> Option<Caption> {
     let tokens = Env::of(ui).tokens.clone();
     let height = SlotSize::TitleBar.resolve(&tokens);
-    let pad = tokens.tokens().space.pad.regular;
+    let pad = crate::contract::pad_of(&tokens, edge_pad);
     // The running window's captions take the glyphs of the desktop's icon theme; a frame given in place of the
     // window's (a story, a preview) draws the family's own.
     let ctx = cx.memory.ctx().clone();
@@ -204,7 +220,7 @@ pub(super) fn show_end(ui: &mut Ui, cx: &BodyCx<'_>, end: &End, window: &Window)
                 host.act(viewport, WindowAction::Minimize);
             }
             Caption::Maximize => {
-                host.act(viewport, WindowAction::SetMaximized(!window.maximized));
+                host.act(viewport, WindowAction::SetMaximized(!window.maximized_now(&host, viewport)));
             }
             _ => {}
         }
@@ -228,6 +244,7 @@ impl<'a> TitleBar<'a> {
             props,
             frame: None,
             maximized: None,
+            edge_pad: Pad::Regular,
             title_when_native: false,
             trailing: None,
             title: None,
@@ -247,8 +264,15 @@ impl<'a> TitleBar<'a> {
         mut leading: impl FnMut(&mut Ui, &mut BodyCx<'_>) + 'a,
         trailing: impl FnMut(&mut Ui, &mut BodyCx<'_>) + 'a,
     ) -> TitleBarOutput {
-        let native_hidden =
-            !self.title_when_native && matches!(self.frame.clone().unwrap_or_else(|| WindowHost::of(ui.ctx()).frame()), Frame::Native);
+        let native = match &self.frame {
+            Some(given) => matches!(given, Frame::Native),
+            None => {
+                // A root over the desktop has no title bar of the OS to show the title in.
+                let host = WindowHost::of(ui.ctx());
+                !host.over_desktop() && matches!(host.frame(), Frame::Native)
+            }
+        };
+        let native_hidden = native && !self.title_when_native;
         self.title = Some(title.clone());
         let centre = self.title_centre;
         let below = self.popups_below;
@@ -290,7 +314,7 @@ impl<'a> TitleBar<'a> {
 
     /// Shows one end of the bar and records its clicked caption: Close is reported, never acted on.
     fn end_of(&mut self, ui: &mut Ui, cx: &BodyCx<'_>, end: &End, window: &Window) {
-        if let Some(caption) = show_end(ui, cx, end, window) {
+        if let Some(caption) = show_end(ui, cx, end, window, self.edge_pad) {
             self.clicked = Some(caption);
             self.close |= caption == Caption::Close;
         }

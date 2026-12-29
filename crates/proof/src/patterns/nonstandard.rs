@@ -26,11 +26,12 @@ impl Patterns {
         !self.changes.is_empty()
     }
 
-    /// Estimate heap storage used by long patterns and replacement records.
+    /// Estimate heap storage used by long patterns, replacement records and normalized exception aliases.
     pub(crate) fn extra_memory(&self) -> u64 {
         let long: usize = self.long.iter().map(|(k, v)| k.len() + v.len()).sum();
         let changes: usize = self.changes.iter().map(|(k, c)| 96 + k.len() + c.left.len() + c.right.len()).sum();
-        (long as u64).saturating_add(changes as u64)
+        let normalized: usize = self.normalized_exceptions.iter().map(|(key, points)| 96 + key.len() + std::mem::size_of_val(points.as_ref())).sum();
+        (long as u64).saturating_add(changes as u64).saturating_add(normalized as u64)
     }
 
     /// Read UTF-8 Libhyphen patterns, including replacement/start/cut declarations.
@@ -111,8 +112,8 @@ impl Patterns {
         if word.len() > super::MAX_WORD_CHARS {
             return None;
         }
-        if let Some(points) = self.exception(&word.iter().collect::<String>()) {
-            return Some(points.iter().map(|&at| Opportunity { at, suffix: "".into() }).collect());
+        if let Some(points) = self.exception_points_for(word) {
+            return Some(points.into_iter().map(|at| Opportunity { at, suffix: "".into() }).collect());
         }
         let mut codes = Vec::with_capacity(word.len() + 2);
         codes.push(1);
