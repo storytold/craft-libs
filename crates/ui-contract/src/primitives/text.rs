@@ -1694,7 +1694,8 @@ pub(crate) mod memo_tests {
             // The least keeps characters of the last paragraph only.
             let least = TextRun::new("A long English name\n7").wrap(Wrap::ElideStart).least(ctx, &env).width;
             let digit = layout("\u{2026}7", Wrap::Line, f32::INFINITY).size().x;
-            assert!((least - digit).abs() < 0.1, "{least} for a digit after the ellipsis, {digit} wide");
+            let pixel = ctx.pixels_per_point().recip();
+            assert!((least - digit).abs() < pixel, "{least} for a digit after the ellipsis, {digit} wide");
         });
     }
 
