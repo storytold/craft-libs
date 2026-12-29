@@ -39,6 +39,10 @@ pub(super) use raster::{decode_raster, probe_raster_pixels};
 /// Filter primitives per filter. A result of every primitive is kept; real filters have 1 to 12
 /// (Inkscape's drop shadow has 5), and 64 leaves headroom for generated ones.
 const MAX_PRIMITIVES: usize = 64;
+/// How far from the origin, in pixels, a filter region or the subregion of a primitive may reach. resvg
+/// rounds each to an `IntRect`, moves it by the corner of the layer, and panics when an edge leaves the
+/// range of `i32`.
+const MAX_REACH: usize = 1 << 29;
 /// Links of one clip-path chain, mask-on-mask chain or nested clip children with their own
 /// clip-path. Each link keeps a layer-sized buffer alive while the next is applied; real files use
 /// one or two, and 16 layers of a 24 MP canvas (1.5 GiB) is the whole budget anyway.
@@ -604,6 +608,10 @@ impl Walk {
             return Err(limit("a filter has too many primitives", MAX_PRIMITIVES));
         }
         let Some(region) = f.rect().transform(ts) else { return Ok(Profile::default()) };
+        let reaches_too_far = |r: usvg::NonZeroRect| [r.left(), r.top(), r.right(), r.bottom()].iter().any(|edge| edge.abs() > MAX_REACH as f32);
+        if reaches_too_far(region) || f.primitives().iter().filter_map(|p| p.rect().transform(ts)).any(reaches_too_far) {
+            return Err(limit("a filter reaches too far from the origin", MAX_REACH));
+        }
         let region = px(f64::from(region.width()).ceil() * f64::from(region.height()).ceil());
         let slot = region.max(own) * 4.0;
         // Buffers a primitive allocates beside its result (resvg 0.45.1 `filter/`): a blur works
@@ -974,6 +982,88 @@ mod filter_region_tests {
                 assert_eq!((shadow.red(), shadow.alpha()), (outside, outside), "{flood} at {right}");
                 assert_eq!(drawn.pixel(right - 20, 40).unwrap().alpha(), 255, "{flood} at {right}");
             }
+        }
+    }
+
+    /// The alpha at `points` of a rectangle that fills a drawing of 100 by 100 and has a filter of `primitives`. `None`
+    /// when it cannot be drawn.
+    fn alphas<const N: usize>(primitives: &str, points: [(u32, u32); N]) -> Option<[u8; N]> {
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+              <filter id="f" x="0" y="0" width="1" height="1">{primitives}</filter>
+              <rect width="100" height="100" filter="url(#f)"/>
+            </svg>"#
+        );
+        let tree = usvg::Tree::from_str(&svg, &usvg::Options::default()).ok()?;
+        let drawn = render(&tree, Transform::default(), 100, 100, 0, 1 << 30).ok()?;
+        let mut alphas = [0; N];
+        for (alpha, (x, y)) in alphas.iter_mut().zip(points) {
+            *alpha = drawn.pixel(x, y)?.alpha();
+        }
+        Some(alphas)
+    }
+
+    /// A blur of a flood is cut at the edges of the flood, unless it has a subregion of its own.
+    #[test]
+    fn a_primitive_is_cut_at_the_subregion_of_its_input() {
+        let flood = r#"<feFlood x="40" y="40" width="20" height="20"/>"#;
+        // Next to an edge of the flood, on its outer and on its inner side.
+        let points = [(62, 50), (57, 50)];
+        let [outside, inside] = alphas(&format!(r#"{flood}<feGaussianBlur stdDeviation="4"/>"#), points).unwrap();
+        assert_eq!(outside, 0);
+        assert!(inside > 0);
+        let whole = r#"x="0" y="0" width="100" height="100""#;
+        let [outside, inside] = alphas(&format!(r#"{flood}<feGaussianBlur stdDeviation="4" {whole}/>"#), points).unwrap();
+        assert!(0 < outside && outside < inside);
+    }
+
+    /// A filter region or a subregion that resvg cannot round is refused. The union of two that reach far to opposite
+    /// sides is drawn.
+    #[test]
+    fn a_filter_that_reaches_too_far_is_refused() {
+        let flood = |x: f32, width: f32| format!(r#"<feFlood x="{x}" y="0" width="{width}" height="9"/>"#);
+        for (region, primitives, drawn) in [
+            (100.0, flood(0.0, 3e9), false),
+            (3e9, flood(0.0, 9.0), false),
+            (100.0, flood(-5e8, 1024.0) + r#"<feFlood x="5e8" y="0" width="1024" height="9"/><feBlend in2="result1"/>"#, true),
+        ] {
+            let svg = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+                  <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="{region}" height="100">{primitives}</filter>
+                  <rect width="100" height="100" filter="url(#f)"/>
+                </svg>"#
+            );
+            let tree = usvg::Tree::from_str(&svg, &usvg::Options::default()).unwrap();
+            let result = render(&tree, Transform::default(), 100, 100, 0, 1 << 30);
+            if drawn {
+                let rect = tree.filters()[0].primitives().last().unwrap().rect();
+                assert!((rect.width() - (1e9 + 1024.0)).abs() <= 64.0, "{rect:?}");
+                assert!(result.is_ok(), "{primitives}: {result:?}");
+            } else {
+                assert_eq!(result.unwrap_err().message, format!("a filter reaches too far from the origin (limit {MAX_REACH})"), "{primitives}");
+            }
+        }
+    }
+
+    /// A primitive with a zero or negative width draws nothing, and those after it are drawn.
+    #[test]
+    fn a_primitive_without_an_area_does_not_end_the_filter() {
+        for width in ["0", "-5"] {
+            let none = format!(r#"<feFlood width="{width}" result="none"/>"#);
+            assert_eq!(alphas(&none, [(50, 50)]), Some([0]), "{width}");
+            let merge = r#"<feMerge><feMergeNode in="none"/><feMergeNode in="SourceGraphic"/></feMerge>"#;
+            assert_eq!(alphas(&format!("{none}{merge}"), [(50, 50)]), Some([255]), "{width}");
+        }
+    }
+
+    /// A flood after a tile of an offscreen result is still drawn.
+    #[test]
+    fn a_tile_of_an_offscreen_result_does_not_end_the_filter() {
+        let offscreen = r#"<feFlood x="110" y="40" width="10" height="20"/>"#;
+        let visible = r#"<feFlood x="40" y="40" width="20" height="20"/>"#;
+        for blur in ["", r#"<feGaussianBlur stdDeviation="2"/>"#] {
+            let primitives = format!("{offscreen}{blur}<feTile/>{visible}");
+            assert_eq!(alphas(&primitives, [(50, 50), (20, 20)]), Some([255, 0]));
         }
     }
 }

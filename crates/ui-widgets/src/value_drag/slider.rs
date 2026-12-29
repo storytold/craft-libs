@@ -298,11 +298,12 @@ pub enum SliderThumb {
 }
 
 impl<'a> Slider<'a> {
-    /// The thumb: a drag on it moves the value. A mixed slider does not declare this part, so read it with
+    /// The thumb: a drag on it moves the value. A slider with no number to show does not declare this part, so read it with
     /// [`Pointer::part_if_declared`](crate::contract::Pointer::part_if_declared).
     pub const THUMB: PartKey = PartKey::new("thumb");
 
-    /// A slider of `value` over `range`.
+    /// A slider of `value` over `range`. A bound NaN or infinity is no number to show: the slider then looks and steps as
+    /// a mixed one does, until an edit gives it a value.
     pub fn new(value: Bind<'a, f64>, range: RangeInclusive<f64>) -> Self {
         Slider {
             common: Common::new(),
@@ -355,13 +356,19 @@ impl<'a> Slider<'a> {
     pub(crate) fn scalar_nudged(&self, policy: ScalarKeyPolicy, value: Option<f64>, movement: NavMove, modifiers: MoveMods) -> Option<f64> {
         let scale = self.track_scale();
         let offset = policy.offset(movement, modifiers)?;
+        let from = track::finite(value.as_ref()).unwrap_or_else(|| self.first_from(&scale));
         if let Some(step) = policy.model_quantum() {
-            return model_grid_landing(value.unwrap_or_else(|| self.first_from(&scale)) + offset, step, (scale.min, scale.max));
+            return model_grid_landing(from + offset, step, (scale.min, scale.max));
         }
-        Some(scale.snap(value.unwrap_or_else(|| self.first_from(&scale)) + offset))
+        Some(scale.snap(from + offset))
     }
 
-    /// The value the first relative edit of a mixed slider counts from.
+    /// The bound value as the slider shows it: `None` while it is mixed or not a finite number.
+    fn number(cx: &Cx<'_, Self>) -> Option<f64> {
+        track::finite(cx.value())
+    }
+
+    /// The value the first relative edit of a slider with no number counts from.
     fn first_from(&self, scale: &Scale) -> f64 {
         self.mixed_start.unwrap_or_else(|| scale.middle())
     }
@@ -620,8 +627,8 @@ impl Component for Slider<'_> {
         let sense = Sense::CLICK | drag;
         let sense = if self.track_press == TrackPress::OnPress { sense | Sense::SETS_ON_PRESS } else { sense };
         cx.part(TRACK, along.area).sense(sense).value_part().pointer_only("the arrow keys step the value");
-        // A mixed value has no thumb: the track takes every press.
-        let Some(value) = cx.value().copied() else {
+        // A value that is mixed or not finite has no thumb: the track takes every press.
+        let Some(value) = track::finite(cx.value()) else {
             self.thumbless = true;
             return;
         };
@@ -679,10 +686,10 @@ impl Component for Slider<'_> {
             }
             snapped.unwrap_or_else(|| scale.snap(scale.at_position(position)))
         };
-        let current = |cx: &Cx<'_, Self>| cx.value().copied().unwrap_or_else(|| self.first_from(&scale));
-        // A mixed value has no thumb to grab, so every press follows the track policy.
-        let press_at = |cx: &Cx<'_, Self>, point: Pos2| match cx.value() {
-            Some(value) => pick.press(&[along.at(scale.position(*value))], along.coord(point)),
+        let current = |cx: &Cx<'_, Self>| Self::number(cx).unwrap_or_else(|| self.first_from(&scale));
+        // With no number there is no thumb to grab, so every press follows the track policy.
+        let press_at = |cx: &Cx<'_, Self>, point: Pos2| match Self::number(cx) {
+            Some(value) => pick.press(&[along.at(scale.position(value))], along.coord(point)),
             None => Some(Press::Jump(0)),
         };
         // Multi-clicks keep the legacy track path: reset wins on Down, and a later drag
@@ -783,7 +790,7 @@ impl Component for Slider<'_> {
             if cx.in_wheel_run() {
                 cx.commit();
             }
-            if let Some(next) = self.key_value(cx.value().copied(), &scale, mv, mods, cx.env.os().is_mac()) {
+            if let Some(next) = self.key_value(Self::number(cx), &scale, mv, mods, cx.env.os().is_mac()) {
                 cx.set(next);
             }
         }
@@ -792,7 +799,7 @@ impl Component for Slider<'_> {
                 continue;
             }
             if let Some(policy) = self.key_policy.filter(|policy| policy.is_valid())
-                && let Some(next) = self.scalar_nudged(policy, cx.value().copied(), movement, modifiers)
+                && let Some(next) = self.scalar_nudged(policy, Self::number(cx), movement, modifiers)
             {
                 if cx.in_wheel_run() {
                     cx.commit();
@@ -814,7 +821,7 @@ impl Component for Slider<'_> {
                 // The ladder steps once per notch, each by the modifiers' scale, at most `MOST_WHEEL_NOTCHES` in all.
                 wheel_notches(&ladder_steps(), ValueAxes::Both, &wheel, rtl, WheelRule::Scaled).and_then(|turn| {
                     let steps = turn.scale * f64::from(turn.direction);
-                    let from = cx.value().copied();
+                    let from = Self::number(cx);
                     let check = self.value.reborrow();
                     let checked = |value, last| {
                         if last {
@@ -846,15 +853,16 @@ impl Component for Slider<'_> {
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         let scale = self.track_scale();
         let range = scale.min..=scale.max;
-        let numeric = match cx.value() {
-            Some(value) => Numeric::new(*value, range),
+        let value = Self::number(cx);
+        let numeric = match value {
+            Some(value) => Numeric::new(value, range),
             None => Numeric::empty(range),
         };
         // A stepper's ladder decides which ways the row can step, and a fixed step would contradict it; otherwise a key
         // policy's own amount is the step the row reports, else the scale's small step.
         match &self.stepper {
             Some(stepper) => {
-                let can_step = |steps| ladder_value(stepper, &scale, cx.value().copied(), steps).is_some();
+                let can_step = |steps| ladder_value(stepper, &scale, value, steps).is_some();
                 access.numeric(numeric).variable_steps(can_step(1.0), can_step(-1.0));
             }
             None => {
@@ -864,13 +872,13 @@ impl Component for Slider<'_> {
         }
         // The key names the slider's own node, the one that takes focus. A keyed slider also names its track
         // `<key>.track`, where a script presses to set the value, and its thumb `<key>.thumb`, which a script grabs and
-        // drags; the thumb reads the slider's value as the slider does. A mixed slider has no thumb to name, and in the
-        // pass that gives it a value the thumb is not yet a part a press can grab.
+        // drags; the thumb reads the slider's value as the slider does. A slider with no number has no thumb to name, and
+        // in the pass that gives it a value the thumb is not yet a part a press can grab.
         if cx.resolved.automation_key.is_some() {
             let node = access.node(TRACK, Role::GRAPHICS_OBJECT);
             node.name = crate::runtime::access::Name::Text(cx.resolved.label.to_owned());
             node.automation_key("track");
-            if cx.value().is_none() || self.thumbless {
+            if value.is_none() || self.thumbless {
                 return;
             }
             let text = self.value_text(cx);
@@ -883,12 +891,13 @@ impl Component for Slider<'_> {
         }
     }
 
-    /// The app's words for the shown value when it gives them, else the value as the slider words it.
+    /// The app's words for the shown value when it gives them, else the value as the slider words it; `None` with no
+    /// number to show.
     fn value_text(&self, cx: &Cx<'_, Self>) -> Option<String> {
-        let value = cx.value()?;
+        let value = Self::number(cx)?;
         match &self.value_text {
             Some(text) => Some(cx.env.resolve(text).as_str().to_owned()),
-            None => self.word_value(value, cx),
+            None => self.word_value(&value, cx),
         }
     }
 
@@ -933,7 +942,7 @@ impl Component for Slider<'_> {
         let flow = cx.flow;
         let scale = self.track_scale();
         let along = self.along(cx.rect, style, flow);
-        let value = cx.value().copied();
+        let value = Self::number(cx);
         let faced = match &self.track_face {
             Some(face) => {
                 face.paint(ui);
@@ -948,7 +957,7 @@ impl Component for Slider<'_> {
             None => cx.resolve(&style.track.filled),
         };
         let draw = ui.draw();
-        // `None` while the value is mixed: the slider then paints neither a fill nor a thumb.
+        // `None` while the value is mixed or not finite: the slider then paints neither a fill nor a thumb.
         let position = value.map(|value| scale.position(value));
         if !faced {
             let fill = position.map(|position| along.reach(position)).and_then(|reach| {
