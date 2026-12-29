@@ -844,7 +844,8 @@ impl TextRun<'_> {
     /// The width of the run at its readable least, using the whole layout already found by `least`.
     fn compute_least_width(&self, ctx: &Context, env: &TextEnv<'_>, whole: f32) -> f32 {
         let full = self.full_text_cow();
-        let ends = shown_ends(&full, 0..full.len());
+        let kept = without_last_breaks(&full, 0..full.len());
+        let ends = shown_ends(&full, kept.clone());
         if ends.len() - 1 <= Self::READABLE_CHARACTERS + 1 {
             return whole;
         }
@@ -863,7 +864,8 @@ impl TextRun<'_> {
                 None => whole,
             }
         } else {
-            width(&cut_pieces(&full, &ends, 0..full.len(), self.wrap, Self::READABLE_CHARACTERS))
+            let count = most_kept(&full, &ends, &kept, self.wrap).min(Self::READABLE_CHARACTERS);
+            width(&cut_pieces(&full, &ends, kept, self.wrap, count))
         };
         least.min(whole)
     }
@@ -971,12 +973,12 @@ impl TextRun<'_> {
     }
 
     /// The cut of `kept` (bytes of `full`) at `wrap`'s place that keeps the most characters within `max_width`, found
-    /// by bisection over the character count; at least the ellipsis alone.
+    /// by bisection over the character count; at least the ellipsis alone. Line breaks that end `kept` are left out.
     fn fit(layout: &dyn Fn(&[Piece]) -> Cut, full: &str, kept: Range<usize>, wrap: Wrap, max_width: f32) -> Cut {
+        let kept = without_last_breaks(full, kept);
         let ends = shown_ends(full, kept.clone());
-        let total = ends.len() - 1;
         let cut = |count: usize| cut_pieces(full, &ends, kept.clone(), wrap, count);
-        let (mut lo, mut hi) = (0, total.saturating_sub(1));
+        let (mut lo, mut hi) = (0, most_kept(full, &ends, &kept, wrap));
         while lo < hi {
             let mid = (lo + hi).div_ceil(2);
             if layout(&cut(mid)).0.size().x <= max_width { lo = mid } else { hi = mid - 1 }
@@ -1137,6 +1139,31 @@ fn is_direction_mark(c: char) -> bool {
 pub(super) fn shown_ends(full: &str, kept: Range<usize>) -> Vec<usize> {
     let text = full.get(kept.clone()).unwrap_or_default();
     text.char_indices().filter(|(_, c)| !is_direction_mark(*c)).map(|(at, _)| kept.start + at).chain([kept.end]).collect()
+}
+
+/// `kept` (bytes of `full`) less the line breaks at its end, with the white space around them.
+fn without_last_breaks(full: &str, kept: Range<usize>) -> Range<usize> {
+    let text = full.get(kept.clone()).unwrap_or_default();
+    let shown = text.trim_end().len();
+    if text.get(shown..).is_some_and(|blank| blank.contains('\n')) { kept.start..kept.start + shown } else { kept }
+}
+
+/// The most characters a cut of `kept` at `wrap`'s place keeps; `ends` is its [`shown_ends`]. A cut shows one row, so
+/// one at the start keeps characters of the last paragraph only, and one in the middle those of the first and the last.
+/// `kept` comes from [`without_last_breaks`].
+fn most_kept(full: &str, ends: &[usize], kept: &Range<usize>, wrap: Wrap) -> usize {
+    let total = ends.len().saturating_sub(1);
+    let most = total.saturating_sub(1);
+    let text = full.get(kept.clone()).unwrap_or_default();
+    let (Some(first), Some(last)) = (text.find('\n'), text.rfind('\n')) else { return most };
+    let head = ends.partition_point(|&at| at < kept.start + first);
+    let tail = total.saturating_sub(ends.partition_point(|&at| at <= kept.start + last));
+    match wrap {
+        Wrap::ElideStart => most.min(tail),
+        // `cut_pieces` takes a quarter of the characters, rounded down, from the end.
+        Wrap::ElideMiddle => most.min(head * 4 / 3).min(tail * 4 + 3),
+        _ => most,
+    }
 }
 
 /// The pieces of `kept` (bytes of `full`; `ends` holds where each of its characters starts, then its end) cut at
@@ -1548,11 +1575,13 @@ pub(crate) mod memo_tests {
             directions.dedup();
             assert_eq!(directions, [false, true, false]);
 
-            // The last row kept ends with the ellipsis when paragraphs follow it.
+            // The last row kept ends with the ellipsis when paragraphs follow it, and the size of the whole text stays.
+            let whole = layout(MIXED, Wrap::Wrap, 1000.0).galley.intrinsic_size();
             for (lines, cut) in [(1, true), (2, true), (3, true), (4, false)] {
                 let clamped = layout(MIXED, Wrap::Clamp(lines), 1000.0);
                 let rows = &clamped.galley.rows;
                 assert_eq!((rows.len(), clamped.elided), (usize::from(lines), cut), "{lines} lines");
+                assert_eq!(clamped.galley.intrinsic_size(), whole, "{lines} lines");
                 let ellipses = rows.iter().map(|row| row.glyphs.iter().filter(|glyph| glyph.chr == '\u{2026}').count());
                 let last = usize::from(cut);
                 assert_eq!(ellipses.collect::<Vec<_>>(), [vec![0; rows.len() - 1], vec![last]].concat(), "{lines} lines");
@@ -1563,9 +1592,17 @@ pub(crate) mod memo_tests {
             let end = layout("A long English name\n123", Wrap::Elide, 60.0);
             let shown = on_screen(&end.galley.rows[0]);
             assert!(end.elided && shown.starts_with('A') && shown.ends_with('\u{2026}'), "{shown:?}");
-            let start = layout("1234567890 1234567890 1234567890\nA long English name", Wrap::ElideStart, 60.0);
-            let shown = on_screen(&start.galley.rows[0]);
-            assert!(start.elided && shown.starts_with('\u{2026}') && shown.ends_with("name"), "{shown:?}");
+            for text in ["1234567890 1234567890 12\nA long English name", "A long English name\n", "A long English name\r\n\r\n"] {
+                let start = layout(text, Wrap::ElideStart, 60.0);
+                let shown = on_screen(&start.galley.rows[0]);
+                assert!(start.elided && shown.starts_with('\u{2026}') && shown.ends_with("name"), "{shown:?}");
+            }
+            let middle = layout("A long English name\n7", Wrap::ElideMiddle, 80.0);
+            assert_eq!(on_screen(&middle.galley.rows[0]), "A long\u{2026}7");
+            // The least keeps characters of the last paragraph only.
+            let least = TextRun::new("A long English name\n7").wrap(Wrap::ElideStart).least(ctx, &env).width;
+            let digit = layout("\u{2026}7", Wrap::Line, f32::INFINITY).size().x;
+            assert!((least - digit).abs() < 0.1, "{least} for a digit after the ellipsis, {digit} wide");
         });
     }
 

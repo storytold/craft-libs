@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract: each paragraph of a right-to-left interface's text has its own reading order
+
+- In a right-to-left interface, a text with an untranslated English paragraph and a Hebrew, Arabic or neutral one laid
+  out both from right to left, so `Show:` appeared as `:Show`. Each paragraph that a line break separates now has its own
+  direction, and its lines still start at the right edge. Apps change nothing.
+- `Wrap::ElideStart` and `Wrap::ElideMiddle` keep the end of the last paragraph of a text that is cut. Before, the cut
+  could show an earlier paragraph with a second ellipsis.
+
 ### craft-svg, `vendor/usvg`: a filter primitive in box units covers the filter region by default
 
 - In an SVG filter with `primitiveUnits="objectBoundingBox"`, a primitive without `x`, `y`, `width` and `height` covers
