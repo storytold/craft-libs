@@ -13,6 +13,7 @@ use craft_behavior::DockSide;
 use craft_behavior::dock::{Action, Column, DockEdge, Layout, Node, ZoneSize, Zones, node_at, zones};
 use egui::{Context, Id, Pos2, Rect, Vec2};
 use std::fmt::Debug;
+use std::hash::Hash;
 
 pub use craft_behavior::dock::SIDE_ZONE_DEPTH_SHARE;
 
@@ -385,7 +386,7 @@ impl<P: Clone> crate::runtime::Shift for DockSpot<P> {
 }
 
 /// Where a drop would land. A group is named by an anchor: any panel in it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum DockSpot<P> {
     /// A tab insertion in the group of `anchor`, before the tab at `index` (the tab count for the end). The hit
@@ -568,6 +569,40 @@ impl<P> Target<P> {
     }
 }
 
+/// What a drop at a place lands on ([`DockTargets::landing`]).
+#[derive(Clone, Debug)]
+pub(crate) struct Landing<P> {
+    pub(crate) spot: DockSpot<P>,
+    /// The rect the spot's mark applies to (see [`DockSpot::mark`]).
+    pub(crate) applies: Rect,
+    /// The drop line of a band ([`DockTargets::register_band`]).
+    pub(crate) line: Option<Rect>,
+    /// The place the drag session keeps while the dock would take the drop (`DropTarget::place`).
+    pub(crate) place: Id,
+}
+
+impl<P: Clone + Hash> Landing<P> {
+    fn of(dock: Id, target: &Target<P>) -> Self {
+        Landing { spot: target.spot.clone(), applies: target.applies, line: target.line, place: dock.with(&target.spot) }
+    }
+}
+
+/// How far past the border of the spot under the pointer a drag keeps it, so a hand at rest on the border does not switch
+/// between two.
+const HOLD: f32 = 4.0;
+
+/// What a dock lays out under its drop spots, as the ground a drop that no spot takes falls on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum Ground {
+    /// A canvas, over which the drop floats.
+    Canvas,
+    /// Panels that lie over a canvas.
+    OverCanvas,
+}
+
+crate::stays!(Ground);
+
 /// The spots of one dock in one pass with their hit rects, and the room the dock laid its panels out in. Spots are
 /// added back to front.
 #[derive(Clone, Debug, PartialEq)]
@@ -581,11 +616,13 @@ pub struct DockTargets<P> {
     clip: Option<Rect>,
     /// The columns that show icons, which a drag's name stays off ([`Self::register_icons`]).
     icons: Vec<Rect>,
+    /// The canvases in the room and the panels over them ([`Self::register_ground`]).
+    ground: Vec<(Ground, Rect)>,
 }
 
 impl<P> Default for DockTargets<P> {
     fn default() -> Self {
-        DockTargets { targets: Vec::new(), room: None, groups: Vec::new(), clip: None, icons: Vec::new() }
+        DockTargets { targets: Vec::new(), room: None, groups: Vec::new(), clip: None, icons: Vec::new(), ground: Vec::new() }
     }
 }
 
@@ -658,6 +695,12 @@ impl<P: Clone> DockTargets<P> {
             .max_by_key(|(order, target)| (target.spot.priority(), *order))?;
         (!matches!(winner.1.spot, DockSpot::Blocked)).then_some(winner.1)
     }
+
+    /// Whether panels lie under `at`, or a boundary between them: the room, but for its bare canvases.
+    fn panels_at(&self, at: Pos2) -> bool {
+        let on = |wanted: Ground| self.ground.iter().any(|(ground, rect)| *ground == wanted && rect.contains(at));
+        self.room.is_some_and(|room| room.contains(at)) && (on(Ground::OverCanvas) || !on(Ground::Canvas))
+    }
 }
 
 /// The registries of the running pass and of the pass before, one per dock.
@@ -720,18 +763,38 @@ impl<P: Clone + Send + 'static> DockTargets<P> {
     /// and an app's own `DropTarget<PanelDrag>` in a panel body, and between docks, by layer order and
     /// registration order.
     pub fn resolve(ctx: &Context, dock: Id, at: Pos2) -> Option<(DockSpot<P>, Rect)> {
-        Self::hit(ctx, dock, at, |target| Some((target.spot.clone(), target.applies)))
+        Self::before(ctx, dock, |targets| targets.at(at).map(|target| (target.spot.clone(), target.applies)))
     }
 
-    /// The drop line of the band a drop at `at` lands on ([`Self::register_band`]), from the registry `resolve` reads;
-    /// `None` where another spot takes the drop.
-    pub(crate) fn line_at(ctx: &Context, dock: Id, at: Pos2) -> Option<Rect> {
-        Self::hit(ctx, dock, at, |target| target.line)
+    /// What a drop at `at` lands on in the dock `dock`, by the spots `resolve` reads: the spot whose place
+    /// ([`Landing::place`]) is `held` until `at` is more than [`HOLD`] past its border, else the spot at `at`.
+    pub(crate) fn landing(ctx: &Context, dock: Id, at: Pos2, held: Option<Id>) -> Option<Landing<P>>
+    where
+        P: Hash,
+    {
+        Self::before(ctx, dock, |targets| {
+            let landing = |at: Pos2| targets.at(at).map(|target| Landing::of(dock, target));
+            let here = landing(at);
+            let held = held.filter(|held| here.as_ref().is_none_or(|here| here.place != *held));
+            // The held spot is within reach where a place that far from the pointer lands on it.
+            let near = held.and_then(|held| {
+                let around = (0..8).map(|step| at + HOLD * Vec2::angled(step as f32 * std::f32::consts::FRAC_PI_4));
+                around.filter_map(landing).find(|landing| landing.place == held)
+            });
+            near.or(here)
+        })
     }
 
-    /// What `f` reads from the target a drop at `at` lands on in the dock `dock`, by the spots of the previous pass.
-    fn hit<R>(ctx: &Context, dock: Id, at: Pos2, f: impl FnOnce(&Target<P>) -> Option<R>) -> Option<R> {
-        Self::with_pass(ctx, |pass| pass.before.iter().find(|(id, _)| *id == dock).and_then(|(_, targets)| targets.at(at)).and_then(f)).flatten()
+    /// Whether panels of the dock `dock`, or a boundary between them, lie under `at`, by the room and the ground of the
+    /// previous pass ([`Self::register_ground`]). `false` over a bare canvas, outside the room and where no room is
+    /// registered.
+    pub(crate) fn over_panels(ctx: &Context, dock: Id, at: Pos2) -> bool {
+        Self::before(ctx, dock, |targets| targets.panels_at(at).then_some(())).is_some()
+    }
+
+    /// What `f` reads from the registry of the dock `dock` in the previous pass.
+    fn before<R>(ctx: &Context, dock: Id, f: impl FnOnce(&DockTargets<P>) -> Option<R>) -> Option<R> {
+        Self::with_pass(ctx, |pass| pass.before.iter().find(|(id, _)| *id == dock).and_then(|(_, targets)| f(targets))).flatten()
     }
 
     /// The union of the column of icons of the dock `dock` that `at` lies on and every adjoining registered column,
@@ -936,6 +999,16 @@ impl<P: Clone + PartialEq + Debug + Send + Sync + 'static> DockTargets<P> {
         }
         Self::journal(ctx, || (dock, room), |ctx, &(dock, room)| Self::register_room(ctx, dock, room));
         Self::with_dock(ctx, dock, |targets| targets.room = Some(room));
+    }
+
+    /// Registers `rect` as `ground` of the dock `dock`: a canvas in its room, or panels over one. A drop that no spot takes
+    /// floats over a bare canvas; anywhere else in the room it leaves the layout as it is.
+    pub fn register_ground(ctx: &Context, dock: Id, ground: Ground, rect: Rect) {
+        if !crate::runtime::measure::effect(ctx, "dock::register_target") {
+            return;
+        }
+        Self::journal(ctx, || (dock, ground, rect), |ctx, &(dock, ground, rect)| Self::register_ground(ctx, dock, ground, rect));
+        Self::with_dock(ctx, dock, |targets| targets.ground.push((ground, rect)));
     }
 
     /// Registers `column`, the rect of a column of the dock `dock` that shows icons (a collapsed column, a tool rail): a
