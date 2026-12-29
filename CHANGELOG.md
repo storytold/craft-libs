@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract: a button keeps its label in a short `SpaceBetween` row
+
+- In a `RowAlign::SpaceBetween` row that does not wrap and is too short for its children, a text that elides or wraps,
+  or a link that elides, narrows before a button beside it, and a field gives its blank length first. Before, the first
+  child kept its width and the button after it showed a cut label while the text still had room.
+
 ### craft-mesh-ops: normals and tangents can return an out-of-memory error
 
 - New `Mesh::try_compute_normals`, `Mesh::try_compute_tangents` and `Mesh::try_compute_tangents_split` return
