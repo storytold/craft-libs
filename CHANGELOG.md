@@ -14,6 +14,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   sRGB color, as it does when the app converted them through another profile. Before, the fields showed values converted
   from the sRGB color, and an edit of one field changed the others.
 
+### craft-ui-widgets, craft-behavior: a `SwatchTable` with a row cap counts only the cells it shows
+
+- Each cell of a `SwatchTable` with `max_rows` tells assistive technology its place among the cells the table shows.
+  Before, the size of the set was the number of all entries, also of those that the row cap cuts off.
+- Page Down in such a table goes to the last shown row. Before, it could stay where it was.
+- `ItemLayout::item_count` is how many of the source's entries a layout keeps as items. By default it is all of them.
+
 ### craft-pathops: a Shape Builder map of many areas that share edges takes less time
 
 - A Shape Builder map of 510 strips in two crossing stacks, 20,325 areas in all, takes about 8 s instead of about 18 s.
@@ -262,6 +269,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the table needs.
 - The radio buttons of New Guide, Color Range, Selective Color, Color Balance, the layer styles and Page Setup wrap
   instead of squeezing the last label.
+
+### craft-ui-contract, craft-ui-patterns: a column ends at its tiles, and a form's line takes one indent
+
+- A `TileGrid`, or another collection that fills its width, in a `Stack` as wide as its content is as high as its rows
+  are at the width it shows at. Before, it kept the height of the rows in the narrower width it asks for, and the space
+  stayed empty under it.
+- In a form with a caption column, only the first row of a line leaves that column free. Before, each check box and each
+  row with a hidden caption that followed another row on its line left it free again.
+- A pair of rows (`Param::beside_next`) that starts with a check box starts in the control column. Before, it started
+  at the left edge of the form. A line of check boxes alone wraps in the control column, also while the rows nested
+  under one of them (`Param::under_row`) are hidden.
+- The wheel over a view keeps its scroll position when a scrolling body in a row of a capped list in that view gets
+  shorter in the same pass. Before, the view scrolled back to the focused control in the body.
 
 ### craft-design-lint: the contract rules leave a test file out, and `layout/radio-row` counts match guards
 

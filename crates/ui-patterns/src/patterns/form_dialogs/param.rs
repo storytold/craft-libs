@@ -2334,6 +2334,8 @@ impl Param {
 
     /// Pairs this field with the next one in its section, wrapping when they cannot fit together.
     /// If only one is visible, it keeps the content width it takes in a pair.
+    /// In a form whose captions share a column, a check box that leads the pair starts in the control column, and one
+    /// after another row stands right after it.
     #[must_use]
     pub fn beside_next(mut self) -> Self {
         self.options.get_or_insert_default().beside_next = true;
