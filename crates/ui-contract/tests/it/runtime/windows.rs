@@ -856,7 +856,8 @@ fn a_window_saved_on_a_display_of_another_scale_reopens_on_the_one_left_on_macos
     });
     let (_, builder) = builder_titled(&out, "Document");
     let opened = Rect::from_min_size(builder.position.expect("the window opens at a position"), builder.inner_size.expect("a size"));
-    assert!(opened.min.x >= 0.0 && opened.max.x <= 1512.0, "the window at {opened:?} lies on the 1512-point built-in display");
+    let built_in = Rect::from_min_size(Pos2::ZERO, Vec2::new(1512.0, 982.0));
+    assert!(built_in.contains_rect(opened), "the window at {opened:?} lies on the 1512 x 982 point built-in display");
 }
 
 /// On macOS a listing of monitors at different scales has no one scale to take a saved position to: a window saved on
