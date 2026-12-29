@@ -252,9 +252,12 @@ pub(crate) fn apply_char(p: &mut CharProps, prl: &Prl, base: &CharProps, fonts: 
             };
         }
         C_CV_UL => {
-            // The automatic colour is the text's own, which the model has as none.
-            if let [r, g, b, auto, ..] = *prl.operand {
-                p.underline_color = (auto == 0).then_some(Rgb(r, g, b));
+            // The automatic colour is the text's own, which the model has as none. Other values of
+            // fAuto are reserved, and leave the colour alone.
+            match *prl.operand {
+                [r, g, b, 0, ..] => p.underline_color = Some(Rgb(r, g, b)),
+                [_, _, _, 0xFF, ..] => p.underline_color = None,
+                _ => {}
             }
         }
         C_SHD80 | C_SHD => {
