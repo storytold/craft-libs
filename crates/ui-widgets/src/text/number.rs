@@ -2263,8 +2263,13 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         Some(self.value.reborrow())
     }
 
-    /// A write-back equal to the proposal at the gesture's precision is the gesture's own write.
+    /// A write-back equal to the proposal at the gesture's precision is the gesture's own write. A NaN is the same as
+    /// another NaN, so a binding that keeps one does not end the gesture.
     fn same_value(&self, proposed: &V, host: &V) -> bool {
+        let nan = |value: &V| value.number().is_some_and(f64::is_nan);
+        if nan(proposed) && nan(host) {
+            return proposed.named() == host.named();
+        }
         if self.round_trip_f32 {
             return proposed.named() == host.named() && proposed.number().map(|v| v as f32) == host.number().map(|v| v as f32);
         }
@@ -2278,9 +2283,10 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         proposed == host || (proposed.named() == host.named() && at_precision(proposed) == at_precision(host))
     }
 
-    /// A drag on the body of a field not in edit (not with `label_scrub_only`), or on its side label with
-    /// `scrub_by_label`, moves by the scrub step per point;
-    /// a drag on the popup slider's chevron moves the value as far as the same drag on the slider.
+    /// Dragging the field body outside edit mode moves by the scrub step per point unless `label_scrub_only` is set.
+    /// With `scrub_by_label`, dragging the side label uses the same step.
+    /// Dragging the popup slider's chevron moves the value as far as the same drag on the slider.
+    /// A stored NaN or infinity scrubs from 0, as a blank field does.
     fn scrub(&self) -> Option<Scrub<V>> {
         let rule = self.rule();
         let field_rule = rule.clone();
@@ -2339,7 +2345,11 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         let (plain, part_write) = (Arc::clone(&write), Arc::clone(&write));
         let mut scrub = Scrub::new(
             drag,
-            move |value: &V| shown_rule.displayed(value.number().unwrap_or(0.0) * scale, clamp_display),
+            // A blank field or a stored NaN or infinity starts the scrub at 0.
+            move |value: &V| {
+                let number = value.number().filter(|number| number.is_finite()).map(|number| number * scale);
+                shown_rule.displayed(number.unwrap_or(0.0), clamp_display)
+            },
             move |number| V::of_number(plain(number, number)),
         )
         .write_from_start(move |start, number| V::of_number(write(start, number)));
