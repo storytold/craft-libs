@@ -117,7 +117,10 @@ pub(super) fn axis(input: &Image, reach: f32, horizontal: bool, tile: bool, sour
 
                 let mut value = block_end[offset].join(block_start) * weight;
                 if edge_weight > 0.0 {
-                    value += (f64::from(get(position - extent)[channel]) + f64::from(get(position + extent)[channel])) * edge_weight;
+                    let left = f64::from(get(position - extent)[channel]);
+                    let right = f64::from(get(position + extent)[channel]);
+                    let sum = Sum::default().plus(value).plus(left * edge_weight).plus(right * edge_weight);
+                    value = if sum.rounded.is_finite() { sum.rounded + sum.lost } else { value + (left + right) * edge_weight };
                 }
 
                 pixel[channel] = value as f32;
@@ -191,6 +194,14 @@ mod tests {
             let output = axis(&input, 1.0, true, true, OutputFormat::F32, OutputFormat::F32);
             assert!(output.data().iter().all(|value| (value * 3.0 - 1.0).abs() < 1e-5), "{row:?}: {:?}", output.data());
         }
+    }
+
+    #[test]
+    fn fractional_edges_keep_a_small_sample_after_cancellation() {
+        let row = [2.0_f32.powi(101), -2.0_f32.powi(100), 1.0];
+        let input = Image::gray(3, 1, |x, _| row[x as usize]);
+        let output = axis(&input, 0.5, true, false, OutputFormat::F32, OutputFormat::F32);
+        assert_eq!(output.get_gray(1, 0, false), 0.25);
     }
 
     #[test]

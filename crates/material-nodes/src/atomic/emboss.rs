@@ -56,3 +56,31 @@ fn emboss(context: &CookContext) -> CookResult {
         pixel
     })])
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use craft_material_document::OutputFormat;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn a_gray_tint_with_an_overflowing_channel_sum_stays_finite() {
+        let inputs = [None, Some(Image::gray(2, 2, |x, _| x as f32))];
+        let params = BTreeMap::from([("intensity".into(), Value::Float(32.0)), ("highlight".into(), Value::Color([f32::MAX; 4]))]);
+        let context = CookContext {
+            w: 2,
+            h: 2,
+            seed: 0,
+            format: OutputFormat::F32,
+            tile: false,
+            inputs: &inputs,
+            input_formats: &[OutputFormat::F32; 2],
+            params: &params,
+            resource: &|_| None,
+            vars: &BTreeMap::new(),
+        };
+        let output = emboss(&context).unwrap();
+        let lit = output[0].get_gray(1, 0, false);
+        assert!(lit.is_finite() && lit > 0.0);
+    }
+}

@@ -33,14 +33,16 @@ pub enum MaterialPass {
     Blur { passes: [super::BlurAxis; 2] },
     /// One filtered resize of a stored bitmap, or the pattern of a node without one.
     Bitmap,
-    /// A box resize of a bitmap whose values were not stored as integers.
+    /// Resizes a bitmap with unquantized values using [`Image::resize`] weights. Aligned reductions use a box average.
+    /// Other resizes use bilinear sampling at the new pixel centers.
     LinearBitmap { tile: bool },
     /// The input without a change.
     Copy,
     /// The distance to the nearest site of the mask, up to `radius` in texels of the shorter side. `units` is the length
     /// of a texel along each axis, and each of `jumps` holds the left, right, upper and lower offsets of one step.
-    /// `metric` selects Euclidean (0), Manhattan (1), or Chebyshev (2) distance. With a source, `combine` weights its
-    /// spread by the distance gradient. When false, the spread source is used on its own.
+    /// `metric` selects Euclidean (0), Manhattan (1), or Chebyshev (2) distance. Without a source, the result falls
+    /// from 1 at a site to 0 at `radius`. With a source, `combine` weights the spread by that falloff. When `combine`
+    /// is false, pixels inside the radius take the nearest site's source sample and pixels at or beyond it keep their own.
     Distance { radius: f32, tile: [bool; 2], units: [f32; 2], jumps: Vec<[i32; 4]>, metric: i32, combine: bool },
     /// One box filter.
     AxisBlur { axis: super::BlurAxis },
@@ -72,9 +74,9 @@ pub enum MaterialPass {
     Warp { scale: [f32; 2], tile: [bool; 2], directional: bool, nearest: bool },
     /// A slope warp with its intensity read from a function.
     DynamicWarp { scale: [f32; 2], tile: [bool; 2], nearest: bool, intensity: crate::function::GpuFunction },
-    /// A directional warp with its intensity, its angle or both read from functions. With an `angle` function, `scale`
-    /// holds the intensity of the node and the factor from intensity to texture coordinates. Otherwise it is the step of
-    /// an intensity of 1.
+    /// A directional warp with its intensity, its angle or both read from functions. If `intensity` is `None`, the
+    /// node's intensity comes from `scale[0]`. If `angle` is `None`, `scale` holds the step for the node's angle at an
+    /// intensity of 1. With an `angle` function, `scale[1]` is the base factor for converting to texture coordinates.
     DynamicDirectionalWarp {
         scale: [f32; 2],
         tile: [bool; 2],
@@ -86,7 +88,8 @@ pub enum MaterialPass {
     /// The input at the position that `matrix` and `translation` give each pixel, with `matte` outside an axis that does
     /// not repeat.
     AffineTransform { nearest: bool, matrix: [f32; 4], translation: [f32; 2], tile: [bool; 2], matte: [f32; 4] },
-    /// A [`Self::AffineTransform`] moved further by the value of a function.
+    /// A [`Self::AffineTransform`] with a two-component `offset` function. Its result is added to the source sample
+    /// position in normalized texture coordinates, with one unit spanning the full width or height of the image.
     DynamicTransform {
         nearest: bool,
         matrix: [f32; 4],

@@ -111,7 +111,7 @@ fn a_glyph_draws_across_open_and_opaque_rows() {
     drawing.composite_glyph(&middle, Affine::IDENTITY, canvas);
     assert_eq!(drawing.opaque.open, 32);
 
-    for (y, row) in drawing.coverage.chunks_exact(64).enumerate() {
+    for (y, row) in drawing.coverage.as_chunks::<64>().0.iter().enumerate() {
         if y < 32 {
             assert!(row.iter().all(|&ink| ink == 255), "row {y}");
         } else {

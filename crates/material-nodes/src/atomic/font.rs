@@ -282,7 +282,7 @@ pub fn text_with_font(context: &CookContext<'_>, bytes: &[u8]) -> CookResult {
 
     let [a, b, c, d] = context.v4("matrix").map(f64::from);
     // A singular matrix draws untransformed.
-    let inverse = if a * d == b * c { Affine::IDENTITY } else { Affine::new([a, b, c, d, 0.0, 0.0]).inverse() };
+    let inverse = if a * d - b * c == 0.0 { Affine::IDENTITY } else { Affine::new([a, b, c, d, 0.0, 0.0]).inverse() };
     let [x, y] = context.v2("position").map(f64::from);
     let size = f64::from(context.f("fontsize").max(0.0));
     super::text::check_draw_scale(&inverse.as_coeffs(), size)?;

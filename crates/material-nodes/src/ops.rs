@@ -113,6 +113,7 @@ pub fn blend_px(mode: i32, bg: [f32; 4], fg: [f32; 4], opacity: f32, color_blend
     if ((0..=2).contains(&mode) && color_blending == 0) || (matches!(mode, 3..=6 | 8) && color_blending != 2) {
         // The color weights use the complement of transparency. Coverage uses the original alpha.
         let alpha = if color_blending == 1 { 1.0 } else { 1.0 - (1.0 - fg[3]) };
+        let alpha = weighed(alpha, opacity);
         let source_weight = alpha * opacity;
         let background_weight = (-alpha).mul_add(opacity, 1.0);
         let mut out = bg;
@@ -122,12 +123,12 @@ pub fn blend_px(mode: i32, bg: [f32; 4], fg: [f32; 4], opacity: f32, color_blend
             out[k] = if clamp { color.clamp(0.0, 1.0) } else { color };
         }
         if blend_alpha {
-            out[3] = (1.0 - bg[3]).mul_add(fg[3] * opacity, bg[3]);
+            out[3] = (1.0 - bg[3]).mul_add(weighed(fg[3], opacity) * opacity, bg[3]);
         }
         return out;
     }
 
-    let t = opacity * fg[3];
+    let t = opacity * weighed(fg[3], opacity);
     let coverage = bg[3] * (1.0 - t) + t;
     let mut o = [0.0; 4];
     for k in 0..3 {
@@ -183,8 +184,10 @@ mod tests {
         let background = [f32::MAX, 0.5, -3.0, 1.0];
         for mode in 0..BLEND_MODES.len() as i32 {
             for color_blending in 0..=3 {
-                let hidden = blend_px(mode, background, [f32::MAX, f32::INFINITY, f32::NAN, 1.0], 0.0, color_blending, true, false);
-                assert_eq!(hidden, background, "mode {mode}, color blending {color_blending}");
+                for alpha in [1.0, f32::INFINITY, f32::NAN] {
+                    let hidden = blend_px(mode, background, [f32::MAX, f32::INFINITY, f32::NAN, alpha], 0.0, color_blending, true, false);
+                    assert_eq!(hidden, background, "mode {mode}, color blending {color_blending}, alpha {alpha}");
+                }
             }
         }
 

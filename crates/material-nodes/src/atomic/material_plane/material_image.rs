@@ -168,7 +168,8 @@ impl MaterialImage {
         false
     }
 
-    /// Read the histogram on another thread, and call `wake` when that ends. Nothing is called after an earlier read.
+    /// Read the histogram on another thread. `wake` runs when the read ends or the thread fails to start, so check
+    /// the histogram again after waking. If a read already finished, `wake` is not called.
     /// On wasm32, this does nothing and never calls `wake`.
     pub fn request_histogram(self: &Arc<Self>, wake: impl FnOnce() + Send + 'static) {
         #[cfg(target_arch = "wasm32")]

@@ -1,4 +1,6 @@
 use super::ChannelRange;
+use crate::output_precision::store_pixel;
+use craft_material_document::OutputFormat;
 
 /// Resolved input and output ranges, midtone curves, and intermediate clamping for a Levels node.
 #[derive(Clone)]
@@ -10,16 +12,21 @@ pub struct LevelsCurve {
 
 impl LevelsCurve {
     /// Splits the output endpoints from the input table when intermediate clamping is enabled, the output spans fit in
-    /// `f32`, and adding each used channel's span to its lower endpoint stores the same normalized 16-bit level as its
-    /// upper endpoint.
+    /// `f32`, and adding each used channel's span to its lower endpoint stores the same level as its upper endpoint
+    /// in both normalized formats, 8-bit and 16-bit.
     /// A device whose endpoints come from functions has to return the upper endpoint itself where the table holds 1.
     pub fn split_output(&self) -> Option<(Self, [f32; 4], [f32; 4])> {
         if !self.clamp || self.ranges.iter().any(|channel| channel.out_span.is_infinite()) {
             return None;
         }
 
-        let stored_level = |value: f32| (value.clamp(0.0, 1.0) * f32::from(u16::MAX)).round() as u16;
-        if self.ranges[..self.channels].iter().any(|channel| stored_level(channel.out_low + channel.out_span) != stored_level(channel.out_high)) {
+        if self.ranges[..self.channels].iter().any(|channel| {
+            let endpoints = [channel.out_low + channel.out_span, channel.out_high, 0.0, 0.0];
+            [OutputFormat::U8, OutputFormat::U16].into_iter().any(|format| {
+                let [reconstructed, upper, ..] = store_pixel(endpoints, format);
+                reconstructed != upper
+            })
+        }) {
             return None;
         }
 
@@ -67,9 +74,9 @@ impl LevelsCurve {
 }
 
 impl ChannelRange {
-    fn bits(&self) -> [u32; 7] {
-        let Self { in_low, in_span, scale, gamma, out_low, out_high, out_span } = *self;
-        [in_low, in_span, scale, gamma, out_low, out_high, out_span].map(f32::to_bits)
+    fn bits(&self) -> [u32; 8] {
+        let Self { in_low, in_high, in_span, scale, gamma, out_low, out_high, out_span } = *self;
+        [in_low, in_high, in_span, scale, gamma, out_low, out_high, out_span].map(f32::to_bits)
     }
 }
 

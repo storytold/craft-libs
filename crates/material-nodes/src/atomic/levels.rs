@@ -87,6 +87,7 @@ pub fn levels_fn(v: f32, in_low: f32, in_mid: f32, in_high: f32, out_low: f32, o
 #[derive(Clone)]
 struct ChannelRange {
     in_low: f32,
+    in_high: f32,
     /// The width of the input range, or 0.0001 for coincident endpoints
     in_span: f32,
     /// The reciprocal of `in_span`, which is infinite for the narrowest ranges
@@ -108,10 +109,18 @@ impl ChannelRange {
         let scale = if scale.is_subnormal() { 0.0_f32.copysign(scale) } else { scale };
         let mid = if in_mid.is_finite() { in_mid.clamp(0.0, 1.0) } else { 0.5 };
         let gamma = if mid <= 0.5 { (9.0 - 16.0 * mid).recip() } else { 16.0 * mid - 7.0 };
-        Self { in_low, in_span, scale, gamma, out_low, out_high, out_span: out_high - out_low }
+        Self { in_low, in_high, in_span, scale, gamma, out_low, out_high, out_span: out_high - out_low }
     }
 
     fn map(&self, value: f32, clamp: bool) -> f32 {
+        if value == self.in_high
+            && self.in_low != self.in_high
+            && self.scale != 0.0
+            && [self.in_low, self.in_high, self.out_low, self.out_high].into_iter().all(f32::is_finite)
+        {
+            return self.out_high;
+        }
+
         let t = (value - self.in_low) * self.scale;
         if !t.is_finite() {
             return self.map_wide(value, clamp);
@@ -138,7 +147,13 @@ impl ChannelRange {
     fn map_wide(&self, value: f32, clamp: bool) -> f32 {
         let t = (f64::from(value) - f64::from(self.in_low)) / f64::from(self.in_span);
         // A nonfinite input or range must not spread NaN through the graph.
-        let t = if t.is_finite() { t } else { 0.0 };
+        let t = if !t.is_finite() {
+            0.0
+        } else if self.scale == 0.0 {
+            0.0_f64.copysign(t)
+        } else {
+            t
+        };
         let t = if clamp { t.clamp(0.0, 1.0) } else { t };
         self.output_wide(t.abs().powf(self.gamma.into()).copysign(t))
     }
@@ -163,6 +178,12 @@ mod levels_tests {
     fn enormous_ranges_flush_the_reciprocal_before_scaling_the_pixel() {
         assert!(levels_fn(3.0, 0.0, 0.5, 2.0_f32.powi(125), 0.0, 1.0) > f32::MIN_POSITIVE);
         assert_eq!(levels_fn(3.0, 0.0, 0.5, 2.0_f32.powi(127), 0.0, 1.0).to_bits(), 0);
+    }
+
+    #[test]
+    fn a_flushed_slope_keeps_the_lower_output_when_the_offset_overflows() {
+        let range = super::ChannelRange::new(-2e38, 0.5, 1e38, 0.0, 1.0);
+        assert_eq!([5e37, 2e38].map(|value| range.map(value, false)), [0.0; 2]);
     }
 
     #[test]
@@ -198,11 +219,32 @@ mod levels_tests {
     }
 
     #[test]
+    fn an_overflowing_output_saturates_when_the_power_is_finite() {
+        let range = super::ChannelRange::new(0.0, 0.5, 1.0, 0.0, 2.0);
+        for (value, expected) in [(2e38, f32::MAX), (-2e38, f32::MIN)] {
+            let normalized = (value - range.in_low) * range.scale;
+            let curved = crate::function::signed_pixel_power(normalized, range.gamma);
+            assert!(normalized.is_finite());
+            assert!(curved.is_finite());
+            assert!(curved.mul_add(range.out_span, range.out_low).is_infinite());
+            assert_eq!(range.map(value, false), expected);
+        }
+    }
+
+    #[test]
     fn the_upper_output_is_exact_beside_a_much_larger_lower_one() {
         for (low, high) in [(1e10, 1.0), (-2e38, 3.0), (1.0, 1e-9)] {
             assert_eq!(levels_fn(1.0, 0.0, 0.5, 1.0, low, high), high);
             assert_eq!(levels_fn(0.0, 0.0, 0.5, 1.0, low, high), low);
         }
+    }
+
+    #[test]
+    fn the_upper_input_maps_exactly_when_its_normalized_value_rounds_down() {
+        let high = 0.0009_f32;
+        let range = super::ChannelRange::new(0.0, 1.0, high, 1e30, 0.0);
+        assert_eq!(range.map(high, true).to_bits(), 0);
+        assert_eq!(range.map(high, false).to_bits(), 0);
     }
 
     #[test]
@@ -224,7 +266,7 @@ mod levels_tests {
         use super::{ChannelRange, LevelsCurve};
 
         let curve = |low, high| LevelsCurve { ranges: [0; 4].map(|_| ChannelRange::new(0.0, 0.5, 1.0, low, high)), channels: 1, clamp: true };
-        assert!(curve(1.0, 0.00000764).split_output().is_none());
+        assert!(curve(1.0, 8.582_137_5e-6).split_output().is_none());
         assert!(curve(0.1, 0.7).split_output().is_some());
     }
 

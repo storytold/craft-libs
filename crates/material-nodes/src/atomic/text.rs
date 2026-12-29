@@ -150,12 +150,11 @@ pub(super) fn check_draw_scale(inverse: &[f64], size: f64) -> Result<(), String>
 }
 
 /// The stored matrix maps output positions to the drawing. A stored half scale draws twice as large.
-/// A singular matrix draws untransformed.
+/// A zero determinant draws untransformed.
 fn drawing_matrix(matrix: [f32; 4], size: f64) -> Result<[f64; 4], String> {
     let [a, b, c, d] = matrix.map(f64::from);
     let determinant = a * d - b * c;
-    let inverse = [d / determinant, -b / determinant, -c / determinant, a / determinant];
-    let inverse = if determinant == 0.0 || !inverse.iter().all(|value| value.is_finite()) { [1.0, 0.0, 0.0, 1.0] } else { inverse };
+    let inverse = if determinant == 0.0 { [1.0, 0.0, 0.0, 1.0] } else { [d / determinant, -b / determinant, -c / determinant, a / determinant] };
     check_draw_scale(&inverse, size)?;
     Ok(inverse)
 }
@@ -310,6 +309,13 @@ mod tests {
         let size = f64::from(scale * 0.5);
         let inverse = drawing_matrix([scale, 0.0, 0.0, scale], size).unwrap();
         assert!((inverse[0] * size - 0.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_nonfinite_matrix_is_refused() {
+        for coefficient in [f32::INFINITY, f32::NAN] {
+            assert!(drawing_matrix([coefficient, 0.0, 0.0, 1.0], 0.5).is_err());
+        }
     }
 
     fn scaled_strokes(content: &str, scale: f32, tile: bool) -> Result<CapsuleRaster, String> {
