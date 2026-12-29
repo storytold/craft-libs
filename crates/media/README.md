@@ -206,6 +206,7 @@ Boxes with 64-bit sizes and with size 0 (runs to the end of the file) are suppor
 | `vp09` + `vpcC` | `Vp9(VpcConfig)` |
 | `apch apcn apcs apco ap4h ap4x` | `ProRes { fourcc }` |
 | `jpeg mjpa mjpb` | `Jpeg { fourcc }` |
+| `cvid CVID` | `Cinepak { fourcc, color_table_id, color_table }` |
 | `AVdn AVdh` | `Dnx { fourcc }` |
 | `mp4a` + `esds` (in `wave` too) | `Aac(AacConfig)`: ASC bytes + decoded object type/rate/channels; `Mp3` for OTI 0x69/0x6B |
 | `.mp3`/`.mp2` | `Mp3`: MPEG-1/2 audio of any layer (each frame header names it; `Track::codec_params()` reports `Mp1`, `Mp2` or `Mp3` from the first frame) |
@@ -696,7 +697,7 @@ Limits, each with a test: a header list of at most 16 MiB (larger is refused), a
 hold.
 
 `Stream::codec_params()` maps `biCompression` and the `WAVEFORMATEX` format tag to a `CodecId`
-(Motion JPEG, H.264, HEVC, MPEG-4 Part 2, MPEG-2, VP8/VP9, AV1, ProRes, DNxHD; PCM, ADPCM, A-law,
+(Cinepak, Motion JPEG, H.264, HEVC, MPEG-4 Part 2, MPEG-2, VP8/VP9, AV1, ProRes, DNxHD; PCM, ADPCM, A-law,
 µ-law, MP2, MP3, AAC, AC-3, Vorbis, FLAC). `extradata` is the bytes after the format header
 as stored. For H.264 and HEVC, `Stream::nal_framing()` says what they are: nothing (parameter sets in
 the chunks), Annex B parameter sets (a file written with global headers) or an `avcC` / `hvcC` record
@@ -736,9 +737,10 @@ let file = w.finish()?; // Write + Seek: sizes and the header list are rewritten
   `avih` counts the first RIFF's frames while `dmlh` and `strh` count all of them, as OpenDML
   asks. The `indx` has room for `MuxOptions::max_riffs` (256) RIFFs, reserved in the header.
 - Streams: video with any `BITMAPINFOHEADER` (`VideoSpec::for_codec` picks the FourCC of an
-  encoder's `CodecParams`: `FMP4`, `H264`, `HEVC`, `MJPG`, `MPG2`, `VP80`, `VP90`, `AV01`; `FMP4` and
-  not `XVID` for MPEG-4 Part 2, which decoders take to name the encoder), and audio
-  with any `WAVEFORMATEX`, timed by its bytes (`AudioTiming::Bytes`: PCM and other fixed-size
+  encoder's `CodecParams`: `FMP4`, `H264`, `HEVC`, `MJPG`, `MPG2`, `VP80`, `VP90`, `AV01`, `cvid`).
+  For MPEG-4 Part 2 it uses `FMP4` because decoders take `XVID` to name the encoder. For Cinepak
+  (`cvid`) a 768-byte RGB palette selects an 8-bit header with a 256-entry colour table.
+  Audio takes any `WAVEFORMATEX`, timed by its bytes (`AudioTiming::Bytes`: PCM and other fixed-size
   sample frames) or a packet a chunk (`AudioTiming::Packets`: MP3, AAC, AC-3). Up to 100 streams.
 - Errors, not panics: no streams, a zero rate, a chunk that does not fit in a RIFF, more RIFFs
   than `max_riffs` (what was written still closes into a readable file).
@@ -1216,8 +1218,9 @@ Always built, with no dependencies, so codec crates share them:
   big_endian)` or `PcmFormat::float(bits, big_endian)`.
 - `CodecParams`: what a decoder needs about a track, whatever its container: `codec`,
   `extradata`, `tag` (the container's four-character code, such as a ProRes profile), the audio
-  fields `sample_rate`, `channels` and `pcm` (`PcmFormat`), and the video fields `width` and
-  `height`. Built with `CodecParams::new(codec)` and the `with_*` methods, or by the demuxers'
+  fields `sample_rate`, `channels` and `pcm` (`PcmFormat`), and the video fields `width`, `height`
+  and `palette` (optional, 256 RGB triplets for paletted video). Built with
+  `CodecParams::new(codec)` and the `with_*` methods, or by the demuxers'
   `codec_params()`, which every container returns in the same form. `extradata` follows
   Matroska's `CodecPrivate`, as ffmpeg's extradata does: the `AudioSpecificConfig` for AAC, the
   `OpusHead` for Opus (MP4's `dOps` is converted), Xiph-laced headers for Vorbis (`xiph_lace`,
