@@ -657,7 +657,7 @@ impl Component for PointPicker<'_> {
             }
         }
         for (axis, key) in AXES.into_iter().enumerate() {
-            if let Some(next) = cx.intents().take_set_value_at(key).filter(|next| next.is_finite() && !running) {
+            if let Some(next) = cx.intents().take_set_value_at(key).filter(|_| !running) {
                 now = with_axis(&now, axis, self.settle(axis, next, self.grid(axis, false)));
                 cx.set(now);
             }
