@@ -688,3 +688,58 @@ fn by_the_whole_path(path: &Path) -> io::Result<File> {
     #[cfg(unix)]
     OpenOptions::new().mode(0o600).open(path)
 }
+
+mod for_some_arguments {
+    impl Shelf<u8> {
+        fn create(path: &Path) -> io::Result<File> {
+            crate::owner_only::open_new_private_file(path)
+        }
+    }
+
+    impl<T> Create for Shelf<T> {
+        fn create(path: &Path) -> io::Result<File> {
+            crate::owner_only::open_new_private_file(path)
+        }
+    }
+
+    fn by_either_method(path: &Path) -> io::Result<File> {
+        #[cfg(windows)]
+        return Shelf::create(path);
+        #[cfg(unix)]
+        OpenOptions::new().mode(0o600).open(path)
+    }
+
+    impl<T> Rack<Vec<T>> {
+        fn create(path: &Path) -> io::Result<File> {
+            File::create_new(path)
+        }
+    }
+
+    impl Create for Rack<Option<u8>> {
+        fn create(path: &Path) -> io::Result<File> {
+            crate::owner_only::open_new_private_file(path)
+        }
+    }
+
+    fn by_the_only_method_for_the_argument(path: &Path) -> io::Result<File> {
+        #[cfg(windows)]
+        return Rack::<Option<u8>>::create(path);
+        #[cfg(unix)]
+        OpenOptions::new().mode(0o600).open(path)
+    }
+}
+
+/// No type has both methods: the two arguments of the first one are the same.
+#[cfg(unix)]
+impl<T> Twins<T, T> {
+    fn create(path: &Path) -> io::Result<File> {
+        OpenOptions::new().mode(0o600).open(path)
+    }
+}
+
+#[cfg(windows)]
+impl Twins<u8, u16> {
+    fn create(path: &Path) -> io::Result<File> {
+        File::create_new(path)
+    }
+}

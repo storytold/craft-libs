@@ -371,6 +371,11 @@ pub(crate) mod reset_tests {
     }
 }
 
+/// Whether a key move waits for the scroll body `owner`.
+pub(crate) fn moves_queued(ctx: &Context, owner: Id) -> bool {
+    pass_state::with::<ScrollMoves, _>(ctx, |moves| moves.0.iter().any(|(id, ..)| *id == owner))
+}
+
 /// The scroll moves addressed to `owner`, in the order they arrived: taken, or left queued when `quiet`.
 pub(crate) fn scroll_moves(ctx: &Context, owner: Id, quiet: bool) -> Vec<(NavMove, MoveMods)> {
     pass_state::with::<ScrollMoves, _>(ctx, |moves| {
