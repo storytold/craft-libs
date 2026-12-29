@@ -55,6 +55,11 @@ pub(super) fn component(angle: f32, cosine: bool, scope: super::FunctionScope, l
     if scope == super::FunctionScope::PixelProcessor { pixel_component(angle, cosine) } else { uniform_component(angle, cosine) }
 }
 
+/// The sine and cosine of `angle` in radians, as a pixel function computes them.
+pub(crate) fn pixel_sin_cos(angle: f32) -> (f32, f32) {
+    (pixel_component(angle, false), pixel_component(angle, true))
+}
+
 fn pixel_component(angle: f32, cosine: bool) -> f32 {
     if !angle.is_finite() {
         return f32::NAN;
@@ -73,6 +78,11 @@ fn pixel_component(angle: f32, cosine: bool) -> f32 {
 
 fn uniform_component(angle: f32, cosine: bool) -> f32 {
     uniform_turn_component(angle * (std::f32::consts::FRAC_1_PI * 0.5), cosine)
+}
+
+/// The sine and cosine of an angle in turns, as a function outside a pixel processor computes them.
+pub(crate) fn uniform_sin_cos_turns(turns: f32) -> (f32, f32) {
+    (uniform_turn_component(turns, false), uniform_turn_component(turns, true))
 }
 
 fn uniform_turn_component(turns: f32, cosine: bool) -> f32 {

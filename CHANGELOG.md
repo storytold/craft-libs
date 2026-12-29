@@ -1633,11 +1633,28 @@ All crates share the workspace version. See [the versioning policy](docs/version
   and return `None` for a graph that needs the CPU. The README lists the declarations the caller supplies with the
   shader and the two differences from the CPU: tiny products of `lerp` and `dot`, and comparisons after a division
   by zero. The crate depends on `craft-material-graph`.
-- `catalog` and `find` give the 28 atomic nodes of a material graph, such as blend, blur, levels, transformation, warp,
+- `catalog` and `find` give the 29 atomic nodes of a material graph, such as blend, blur, levels, transformation, warp,
   distance and text, and `NodeDefinition::cook` evaluates one on the CPU. `atomic::BlurExecutor` lets an app run the
-  same nodes on a device. Moved from MaterialCraft with their tests. The pattern node `fx_map` is not in the crate.
-  It now depends on `craft-font-catalog` without system fonts, `harfrust`, `read-fonts`, `serde`, `unicode-bidi` and
-  `vello_common`.
+  same nodes on a device. Moved from MaterialCraft with their tests. It now depends on `craft-font-catalog` without
+  system fonts, `harfrust`, `read-fonts`, `serde`, `unicode-bidi` and `vello_common`.
+- `find("fx_map")` gives the pattern node, which draws a `PatternGraph` of quadrants, iterations and switches. The
+  `pattern` module cooks it on the CPU, or on a device through the new `BlurExecutor` methods `fx_map_resident`,
+  `fx_map_traversal` and `require_fx_map_gpu`. Moved from MaterialCraft with its tests. The crate now depends on
+  `serde_json`.
+- Patterns differ from MaterialCraft in these cases:
+  - Setting the cancel flag of `pattern::cook_with_executor` or `cook_with_material_inputs` stops the CPU while it places
+    or draws stamps, and an image that the device finishes afterward is an error. The CPU finished both steps first.
+  - A repeating image that a function reads 2^23 texels or more from the origin gives the same value on the device as
+    on the CPU.
+  - When the device draws some of the stamps, declines the others and cannot return its image, the CPU draws the whole
+    pattern. It was an error.
+  - `cook_with_image_dependencies` and the other functions that report live drawing inputs count the inputs of a node
+    whose shape is random or reads a variable that a node above it sets. They missed them when the values of the cook
+    selected no shape.
+- A function that samples an image exactly at a texel center on the device ignores the texels beside it, as on the CPU.
+  An infinite neighbor made the sample infinite or not a number.
+- The error of a canceled cook reads `cook canceled` in every function of the crate. MaterialCraft spells it `cook
+  cancelled`.
 
 ### craft-pathops: filled areas past the edge limit are given up sooner
 

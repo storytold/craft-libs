@@ -122,7 +122,7 @@ impl<'a> PixelKernel<'a> {
 
     /// Every row of the image, or an error as soon as `cancelled` returns true.
     fn pixels(&self, cancelled: impl Fn() -> bool + Sync) -> Result<Vec<f32>, String> {
-        let check_cancel = || if cancelled() { Err(String::from("cook cancelled")) } else { Ok(()) };
+        let check_cancel = || if cancelled() { Err(String::from("cook canceled")) } else { Ok(()) };
         check_cancel()?;
 
         let channels = self.kind.channels();

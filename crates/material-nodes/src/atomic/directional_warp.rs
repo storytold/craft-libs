@@ -121,7 +121,7 @@ async fn sliced_image<F: Future<Output = bool>>(
     for y in 0..h {
         for start in (0..w).step_by(512) {
             if !proceed().await {
-                return Err("cook cancelled".into());
+                return Err("cook canceled".into());
             }
             for x in start..(start + 512).min(w) {
                 let value = pixel(x, y);

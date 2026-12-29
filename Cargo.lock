@@ -3902,6 +3902,7 @@ dependencies = [
  "rayon",
  "read-fonts 0.43.3",
  "serde",
+ "serde_json",
  "stacker",
  "unicode-bidi",
  "vello_common 0.2.0",

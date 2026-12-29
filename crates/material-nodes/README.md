@@ -1,7 +1,7 @@
 # craft-material-nodes
 
-Evaluates the atomic image nodes and the function graphs of a `craft-material-document` material on the
-CPU, and samples and resizes the images they read.
+Evaluates the atomic image nodes, the pattern graphs and the function graphs of a `craft-material-document`
+material on the CPU, and samples and resizes the images they read.
 
 - `function::compile` checks a `FunctionGraph` and turns it into a `Program`. It returns an error for a
   cycle, a missing node, an unknown operation, a call input of the wrong type, or more than 131,072
@@ -21,16 +21,15 @@ CPU, and samples and resizes the images they read.
   `sample_uniform` reads one filtered value from it. `output_precision::apply` rounds an image to an
   8-bit, 16-bit or half-float format.
 
-This crate has no pattern nodes: `find("fx_map")` returns `None`. It does not evaluate a whole graph, and it
-does not run shaders.
+This crate does not evaluate a whole material graph, and it does not run shaders.
 
 ## Image nodes
 
-- `catalog` lists the 28 nodes with their ports, parameters, ranges and defaults, and `find` returns one by its id:
+- `catalog` lists the 29 nodes with their ports, parameters, ranges and defaults, and `find` returns one by its id:
   `bitmap`, `blend`, `blur`, `channels_shuffle`, `curve`, `directional_blur`, `directional_warp`, `distance`, `dot`,
-  `emboss`, `gradient_dynamic`, `gradient_map`, `grayscale_conversion`, `hsl`, `input_color`, `input_grayscale`,
-  `input_value`, `levels`, `normal`, `output`, `pixel_processor`, `sharpen`, `svg`, `text`, `transformation`,
-  `uniform`, `value_processor` and `warp`.
+  `emboss`, `fx_map`, `gradient_dynamic`, `gradient_map`, `grayscale_conversion`, `hsl`, `input_color`,
+  `input_grayscale`, `input_value`, `levels`, `normal`, `output`, `pixel_processor`, `sharpen`, `svg`, `text`,
+  `transformation`, `uniform`, `value_processor` and `warp`.
 - `resolve_params` fills in the defaults and ignores unknown names. It also ignores values of another type, except that
   the `default` parameter of `input_value` accepts the variants recognized by `craft_material_document::ValueType::of`:
   `Bool`, `Int`, `Enum`, `Int2`, `Int3`, `Int4`, `Float`, `Float2`, `Float3`, `Float4`, `Color` and `Text`.
@@ -80,6 +79,37 @@ turns a node into the passes that the executor runs, and returns `None` for a no
 CPU. `atomic::MaterialImage` keeps the result on the device until something on the CPU reads it. When an input needs a
 resize and a side is not a power of two, the executor gets a `pattern::GpuRaster` without stamps, and `next_filter_size`
 gives the sizes to resize it through.
+
+## Pattern graphs
+
+The `fx_map` node draws the `PatternGraph` in its `pattern` parameter. The graph visits its nodes from the root:
+
+- A `Quadrant` draws one stamp and visits up to four children, each in one quarter of its square. A stamp is one of 17
+  shapes (`patterntype` 2 to 18) or an input image (1, or 256 and up).
+- An `Iterate` visits its first child once and its second child `numberadded` times.
+- A `Switch` visits one of its two children.
+- A `Dot` visits its child.
+
+`pattern::definitions` lists the parameters of the pattern nodes. A parameter can be a function, which runs for each
+visit and can read `$pos`, `$number`, `$depth` and `$depthpow2`, draw random numbers, sample the input images and set
+variables for the nodes below it. A stamp whose image input is not connected draws nothing.
+
+A graph that visits too many nodes, or whose stamps cover too many pixels, gives an error.
+
+`NodeDefinition::cook` draws the node on the CPU. These functions of `pattern` do more:
+
+- `cook_with_base_level_inputs`, `cook_with_bound_properties` and `cook_with_image_dependencies` take facts about the
+  inputs that the images do not hold, such as whether an input has smaller filter levels.
+- `cook_with_executor` places the stamps on the CPU and draws them with `BlurExecutor::fx_map`.
+- `cook_with_material_inputs` also places the stamps on the device, with `BlurExecutor::fx_map_traversal`, or places and
+  draws them in one step with `BlurExecutor::fx_map_resident`. The CPU does what the device returns `None` for, unless
+  `BlurExecutor::require_fx_map_gpu` returns `true`.
+
+The last two take a flag that cancels the cook. A canceled cook returns the error `cook canceled`.
+
+The functions of a pattern graph differ between the device and the CPU in two cases. A product of `dot` below the
+smallest normal `f32` is 0 on the device, and the CPU keeps it. The limit of 100,000 counts the passes of loops on the
+device and every operation on the CPU, so the device can finish a function with a long loop that is an error on the CPU.
 
 ## Shaders
 

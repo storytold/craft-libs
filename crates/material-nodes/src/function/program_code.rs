@@ -134,6 +134,18 @@ impl ProgramCode {
         }
     }
 
+    /// Whether the image selector of a pattern node is the same for every stamp. A user input that is not in `variables`
+    /// reads as the zero of its type.
+    pub(crate) fn uses_fixed_image_slot(&self, variables: &std::collections::BTreeMap<String, Value>) -> bool {
+        self.output_is_literal()
+            || self.instructions.iter().all(|op| {
+                op.literal
+                    || op.depends_only_on_operands()
+                    || (op.definition.id.starts_with("get_")
+                        && matches!(&op.value, Some(Value::Text(name)) if !name.starts_with('$') && !variables.contains_key(name)))
+            })
+    }
+
     /// Whether constants and the current image dimensions determine the entire computation.
     pub fn depends_only_on_image_size(&self) -> bool {
         self.instructions.iter().all(|op| {

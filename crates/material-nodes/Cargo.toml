@@ -1,6 +1,6 @@
 [package]
 name = "craft-material-nodes"
-description = "Image nodes, function graphs and texture sampling of procedural materials, evaluated on the CPU or compiled to WGSL"
+description = "Image nodes, pattern graphs, function graphs and texture sampling of procedural materials, evaluated on the CPU or compiled to WGSL"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -28,6 +28,7 @@ harfrust = "0.13"
 rayon = { workspace = true }
 read-fonts = { version = "0.43", default-features = false }
 serde = { workspace = true }
+serde_json = { workspace = true }
 # Grows the stack for nested function calls (MIT OR Apache-2.0).
 stacker = "0.1.25"
 unicode-bidi = "0.3.18"

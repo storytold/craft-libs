@@ -222,7 +222,7 @@ impl NormalizedGray {
         levels.try_reserve_exact(values.len()).map_err(|e| e.to_string())?;
         for block in values.chunks(4096) {
             if !proceed().await {
-                return Err("cook cancelled".into());
+                return Err("cook canceled".into());
             }
             if block.iter().any(|v| v.is_nan()) {
                 return Ok(None);

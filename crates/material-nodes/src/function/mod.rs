@@ -38,6 +38,8 @@ mod node_types;
 mod operation;
 mod output;
 mod pattern_channel_operations;
+mod pattern_expression;
+mod pattern_shader;
 mod pixel_condition;
 mod pixel_shader;
 mod processor;
@@ -63,7 +65,7 @@ mod warnings;
 
 pub(crate) use arithmetic::flush_subnormal;
 pub use binary_exponential::gpu_coefficients as gpu_exp2_coefficients;
-pub(crate) use binary_exponential::signed_pixel_power;
+pub(crate) use binary_exponential::{exp2 as pixel_exp2, signed_pixel_power};
 pub use catalog::{FUNCTIONS, default_value, definition};
 pub use compile::{compile, compile_pixel, compile_with_literal_inputs};
 pub use evaluation_context::EvaluationContext;
@@ -77,6 +79,8 @@ pub use gpu_function_output::GpuFunctionOutput;
 pub use node_interface::{graph_ports, input_identifiers, node_label};
 pub use node_types::node_types;
 pub use output::{can_be_output, output_node};
+pub(crate) use pattern_expression::PatternExpression;
+pub(crate) use pattern_shader::PatternShader;
 pub use pixel_shader::{PixelShader, compile_pixel_shader};
 pub(crate) use processor::pixel_processor;
 pub use processor::{pixel_processor_sliced, pixel_processor_with_dependencies, pixel_processor_with_executor};
@@ -91,6 +95,7 @@ pub(crate) use square_root::evaluate as pixel_sqrt;
 pub use square_root::gpu_coefficients as gpu_square_root_coefficients;
 pub use system_variable::SystemVariable;
 pub use trigonometry::gpu_rotation_coefficients;
+pub(crate) use trigonometry::{pixel_sin_cos, uniform_sin_cos_turns};
 pub use warnings::warnings;
 
 #[cfg(test)]

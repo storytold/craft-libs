@@ -124,9 +124,10 @@ fn sample_normalized(source: &Image, u: f32, v: f32, levels: f64) -> [f32; 4] {
     std::array::from_fn(|i| ((a[i] + (x - x.floor()) * (b[i] - a[i])).round() / levels) as f32)
 }
 
-fn check_cancel(cancel: Option<&AtomicBool>) -> Result<(), String> {
+/// The error `cook canceled` when `cancel` is set.
+pub(crate) fn check_cancel(cancel: Option<&AtomicBool>) -> Result<(), String> {
     if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
-        return Err("cook cancelled".into());
+        return Err("cook canceled".into());
     }
 
     Ok(())

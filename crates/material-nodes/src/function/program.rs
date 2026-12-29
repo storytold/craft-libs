@@ -51,6 +51,57 @@ impl Program {
         self.evaluate_finite(context, state, &mut random, sample)
     }
 
+    /// Pattern expressions borrow inherited variables and export only their explicit assignments.
+    pub(crate) fn evaluate_with_random(
+        &self,
+        context: &EvaluationContext<'_>,
+        state: &mut EvaluationState,
+        random: &mut FunctionRandom,
+    ) -> Result<Value, String> {
+        state.variables.clear();
+        self.evaluate_finite(context, state, random, None)
+    }
+
+    /// [`Self::evaluate_with_random`] for a function that can read the images of the pattern node.
+    pub(crate) fn evaluate_pattern(
+        &self,
+        context: &EvaluationContext<'_>,
+        state: &mut EvaluationState,
+        random: &mut FunctionRandom,
+        sample: &ValueImageSampler<'_>,
+    ) -> Result<Value, String> {
+        state.variables.clear();
+        self.evaluate_finite(context, state, random, Some(sample))
+    }
+
+    /// Evaluate the random seed of a pattern node. `assigned` holds the integers that its earlier properties wrote.
+    pub(crate) fn evaluate_pattern_seed<'a>(
+        &self,
+        context: &EvaluationContext<'_>,
+        state: &mut EvaluationState,
+        random: &mut FunctionRandom,
+        assigned: impl Iterator<Item = (&'a str, i32)>,
+        sample: &ValueImageSampler<'_>,
+    ) -> Result<Value, String> {
+        state.variables.clear();
+        // An integer written by an earlier property occupies a float slot. Published inputs
+        // and values assigned within this seed expression use their ordinary integer words.
+        state.variables.extend(assigned.map(|(name, value)| (name.to_owned(), Value::Int((value as f32).to_bits() as i32))));
+        self.evaluate_finite(context, state, random, Some(sample))
+    }
+
+    /// A quadrant blends its tint components individually, including an undefined channel.
+    pub(crate) fn evaluate_pattern_tint(
+        &self,
+        context: &EvaluationContext<'_>,
+        state: &mut EvaluationState,
+        random: &mut FunctionRandom,
+        sample: &ValueImageSampler<'_>,
+    ) -> Result<Value, String> {
+        state.variables.clear();
+        self.run_with_random(context, state, random, Some(sample))
+    }
+
     fn evaluate_finite(
         &self,
         context: &EvaluationContext<'_>,

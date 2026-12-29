@@ -125,6 +125,31 @@ pub trait BlurExecutor: Send + Sync {
         None
     }
 
+    /// Whether a pattern that the device cannot run is an error. By default the CPU runs it instead.
+    fn require_fx_map_gpu(&self) -> bool {
+        false
+    }
+
+    /// Keep a compatible traversal, its tile lists and rasterization on one device.
+    fn fx_map_resident(
+        &self,
+        _job: &crate::pattern::GpuTraversal<'_>,
+        _params: &crate::pattern::ResidentQuadrants,
+        _format: OutputFormat,
+        _cancel: Option<&AtomicBool>,
+    ) -> Option<(Arc<dyn super::MaterialPlane>, super::BlurExecution)> {
+        None
+    }
+
+    /// Execute a pattern traversal and return compact draw records for raster planning.
+    fn fx_map_traversal(
+        &self,
+        _job: &crate::pattern::GpuTraversal<'_>,
+        _cancel: Option<&AtomicBool>,
+    ) -> Option<(Vec<[u32; crate::pattern::TRAVERSAL_WORDS]>, super::BlurExecution)> {
+        None
+    }
+
     /// Whether a resident image should keep all its inputs for a CPU retry on readback failure.
     fn retain_host_fallback(&self) -> bool {
         true

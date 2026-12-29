@@ -1,5 +1,5 @@
 use crate::{Cook, CookContext, CookResult, NodeDefinition, ParameterDefinition, PortDefinition, PortKind};
-use craft_material_document::{ComponentUsage, Curve, FunctionGraph, Gradient, Value};
+use craft_material_document::{ComponentUsage, Curve, FunctionGraph, Gradient, PatternGraph, Value};
 
 pub(crate) fn no_cook(_: &CookContext) -> CookResult {
     Err("this node is cooked by the graph evaluator".into())
@@ -190,6 +190,10 @@ impl NodeDefinitionBuilder {
 
     pub fn function(self, id: &'static str, label: &'static str, g: FunctionGraph) -> NodeDefinitionBuilder {
         self.push(id, label, Value::Function(Box::new(g)), 0.0, 0.0)
+    }
+
+    pub fn pattern_graph(self, id: &'static str, label: &'static str, graph: PatternGraph) -> NodeDefinitionBuilder {
+        self.push(id, label, Value::PatternGraph(Box::new(graph)), 0.0, 0.0)
     }
 
     pub fn cook(mut self, f: Cook) -> NodeDefinition {

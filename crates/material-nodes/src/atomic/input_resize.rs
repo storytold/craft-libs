@@ -7,11 +7,27 @@ pub(crate) enum InputResize {
     Copy,
     Filter,
     Levels,
+    PatternBackground,
     Sampled,
 }
 
 pub(crate) fn resized_input(context: &CookContext, port: usize, mode: InputResize) -> Option<Image> {
     resized_texture(context, port, mode).map(|(image, _)| image)
+}
+
+/// Resize the background of a pattern node in one step, for a device that draws the stamps without storing the
+/// background first. Returns `None` when the size does not change, when the resize takes more than one step, or when an
+/// enlarged axis repeats.
+pub fn direct_background_sample(image: &Image, target: (u32, u32), source: OutputFormat, tiling: [bool; 2]) -> Option<Image> {
+    let size = (image.width(), image.height());
+    let enlarged_tiled_axis = (target.0 > size.0 && tiling[0]) || (target.1 > size.1 && tiling[1]);
+    if size == target || enlarged_tiled_axis || crate::texture_sampler::next_filter_size(size, target) != target {
+        return None;
+    }
+    let image = prepare_pattern_background(image.clone(), InputResize::PatternBackground, source, false);
+    let filtered = crate::texture_sampler::resize_input_level(&image, target.0, target.1, source, [false; 2]);
+    let enlarged = target.0 > size.0 || target.1 > size.1;
+    Some(prepare_pattern_background(filtered, InputResize::PatternBackground, source, enlarged))
 }
 
 pub(super) fn blur_input(context: &CookContext, intensity: f32) -> (Image, OutputFormat) {
@@ -34,9 +50,36 @@ pub(super) fn converted_color(pixel: [f32; 4]) -> [f32; 4] {
     if pixel[..3].iter().any(|v| v.is_sign_positive()) { clear_zero_signs(pixel) } else { pixel }
 }
 
+fn prepare_pattern_background(image: Image, mode: InputResize, source: OutputFormat, enlarged: bool) -> Image {
+    if mode != InputResize::PatternBackground {
+        return image;
+    }
+    let gray = image.kind() == Kind::Gray;
+    let flush = source == OutputFormat::F32;
+    let enlarged_color = enlarged && !gray && matches!(source, OutputFormat::F16 | OutputFormat::F32);
+    if !flush && !enlarged_color {
+        return image;
+    }
+    let needs_change = |&v: &f32| (flush && v.is_subnormal()) || ((gray || enlarged_color) && v.to_bits() == (-0.0_f32).to_bits());
+    if !image.data().iter().any(needs_change) {
+        return image;
+    }
+    image.map(image.kind(), |pixel| {
+        let pixel = if flush { pixel.map(crate::function::flush_subnormal) } else { pixel };
+        if gray {
+            clear_zero_signs(pixel)
+        } else if enlarged_color {
+            converted_color(pixel)
+        } else {
+            pixel
+        }
+    })
+}
+
 fn resized_texture(context: &CookContext, port: usize, mode: InputResize) -> Option<(Image, OutputFormat)> {
     let mut image = context.input(port)?.clone();
     let mut source = context.input_formats.get(port).copied().unwrap_or(if image.integer_sampling() { OutputFormat::U16 } else { OutputFormat::F32 });
+    image = prepare_pattern_background(image, mode, source, false);
     let target = craft_texture::clamp_size(context.w, context.h);
     let size = (image.width(), image.height());
     // A sampled filter can take its final taps directly from an input up to one level larger on either axis.
@@ -48,6 +91,7 @@ fn resized_texture(context: &CookContext, port: usize, mode: InputResize) -> Opt
         let current = (image.width(), image.height());
         let (w, h) = crate::texture_sampler::next_filter_size(current, target);
         image = crate::texture_sampler::resize_input_level(&image, w, h, source, context.tiling_axes());
+        image = prepare_pattern_background(image, mode, source, (w, h) == target && (w > size.0 || h > size.1));
         // A final reduction can feed the Levels curve directly. An enlargement stores the
         // filtered texels first, which matters when the working image uses half precision.
         if mode == InputResize::Levels && (w, h) == target && w <= current.0 && h <= current.1 {

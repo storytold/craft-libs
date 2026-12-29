@@ -45,6 +45,33 @@ fn scalar_call(graph: &mut FunctionGraph, body: FunctionGraph, wires: &[(&str, u
 }
 
 #[test]
+fn pattern_shader_accepts_string_equality_but_not_numeric_operations() {
+    let variables = BTreeMap::from([("name".into(), Value::Text("first".into()))]);
+    let context = EvaluationContext {
+        scope: super::FunctionScope::FxMap,
+        position: [0.5; 2],
+        size: [1.0; 2],
+        images: &[],
+        image_formats: &[],
+        tile: false,
+        variables: &variables,
+    };
+    for op in ["eq", "noteq", "gt", "gteq", "lr", "lreq", "min", "max", "swizzle1"] {
+        let mut graph = FunctionGraph::default();
+        let name = graph.add("get_string", &[], Some(Value::Text("name".into())));
+        let other = graph.add_constant(Value::Text("second".into()));
+        let operands = [name, other];
+        let operands = if op == "swizzle1" { &operands[..1] } else { &operands[..] };
+        graph.output = Some(graph.add(op, operands, None));
+        let program = compile(&graph, 0).unwrap();
+        let accepted = program.evaluate(&context, &mut EvaluationState::default()).is_ok();
+
+        assert_eq!(accepted, matches!(op, "eq" | "noteq"), "{op}");
+        assert_eq!(super::PatternShader::default().program(&program, &context, false).is_some(), accepted, "{op}");
+    }
+}
+
+#[test]
 fn nested_graph_reads_follow_inherited_values_and_respect_local_arguments() {
     fn reads(graph: &FunctionGraph, input: &str) -> bool {
         compile(graph, 0).unwrap().reads_bound_input(|name| name == input)
@@ -82,6 +109,89 @@ fn nested_graph_reads_follow_inherited_values_and_respect_local_arguments() {
 
     assert_eq!(evaluate(&defaulted, &inputs(0.75)), Ok(Value::Float(0.75)));
     assert!(reads(&defaulted, "gain"));
+}
+
+#[test]
+fn bound_pattern_arithmetic_preserves_nested_arguments_and_shared_random_draws() {
+    use super::{FunctionScope, PatternExpression};
+    use crate::random::FunctionRandom;
+    use craft_material_document::ValueType;
+
+    let mut leaf = FunctionGraph::input("gain", ValueType::Float);
+    let gain = leaf.output.unwrap();
+    leaf.output = Some(leaf.add("rand", &[gain], None));
+    let mut wrapper = FunctionGraph::default();
+    let draw = scalar_call(&mut wrapper, leaf, &[]);
+    wrapper.output = Some(wrapper.add("add", &[draw, draw], None));
+    let mut graph = FunctionGraph::default();
+    let range = graph.add_constant(Value::Float(0.75));
+    let gain = graph.add("rand", &[range], None);
+    let twice = scalar_call(&mut graph, wrapper, &[("gain", gain)]);
+    graph.output = Some(graph.add("vector2", &[twice, gain], None));
+
+    let program = compile(&graph, 0).unwrap();
+    let variables = BTreeMap::from([("gain".into(), Value::Float(0.125))]);
+    let assigned = BTreeSet::from(["gain"]);
+    let context = EvaluationContext {
+        scope: FunctionScope::FxMap,
+        variables: &variables,
+        position: [0.5; 2],
+        size: [16.0; 2],
+        tile: true,
+        images: &[],
+        image_formats: &[],
+    };
+    let mut bound = PatternExpression::bind(&program, &variables, &assigned, None).unwrap();
+    for seed in [0, 19, 105_532] {
+        let mut original = FunctionRandom::image(seed);
+        let mut compact = original;
+        let expected = program.evaluate_with_random(&context, &mut EvaluationState::default(), &mut original).unwrap();
+
+        assert_eq!(bound.evaluate(&mut compact).unwrap(), (expected, None));
+        assert_eq!(compact.draw().to_bits(), original.draw().to_bits());
+    }
+
+    // A free read of the same mutable name and a per-visit position both need live bindings
+    for (name, kind) in [("gain", ValueType::Float), ("$pos", ValueType::Float2), ("$number", ValueType::Float)] {
+        let program = compile(&FunctionGraph::input(name, kind), 0).unwrap();
+        assert!(PatternExpression::bind(&program, &variables, &assigned, None).is_none());
+    }
+}
+
+#[test]
+fn seeded_vector_modulo_preserves_the_period_and_random_stream() {
+    use super::{FunctionScope, PatternExpression};
+    use crate::random::FunctionRandom;
+
+    let mut graph = FunctionGraph::default();
+    let range = graph.add_constant(Value::Float(1.0));
+    let draw = graph.add("rand", &[range], None);
+    let pair = graph.add("vector2", &[draw, draw], None);
+    let offset = graph.add_constant(Value::Float2([0.8125, 0.21875]));
+    let shifted = graph.add("sub", &[pair, offset], None);
+    let period = graph.add_constant(Value::Float2([0.375, -0.1875]));
+    graph.output = Some(graph.add("mod", &[shifted, period], None));
+    let program = compile(&graph, 0).unwrap();
+    let variables = BTreeMap::new();
+    let context = EvaluationContext {
+        scope: FunctionScope::FxMap,
+        variables: &variables,
+        position: [0.5; 2],
+        size: [16.0; 2],
+        tile: true,
+        images: &[],
+        image_formats: &[],
+    };
+    let mut bound = PatternExpression::bind(&program, &variables, &BTreeSet::new(), None).expect("seeded vector modulo should bind");
+    for seed in [0, 19, 42, 329_779] {
+        let mut normal = FunctionRandom::image(seed);
+        let mut prepared = normal;
+        let value = program.evaluate_with_random(&context, &mut EvaluationState::default(), &mut normal).unwrap();
+        let Value::Float2([x, y]) = value else { panic!("expected a two-component offset") };
+        assert!((0.0..0.375).contains(&x) && y > -0.1875 && y <= 0.0);
+        assert_eq!(bound.evaluate(&mut prepared).unwrap(), (value, None));
+        assert_eq!(prepared.draw().to_bits(), normal.draw().to_bits());
+    }
 }
 
 #[test]
@@ -1724,6 +1834,39 @@ fn pixel_random_starts_at_the_normalized_texel_center_and_graph_seed() {
 }
 
 #[test]
+fn pixel_random_draws_share_one_stream() {
+    let mut graph = FunctionGraph::default();
+    let one = graph.add_constant(Value::Float(1.0));
+    let negative = graph.add_constant(Value::Float(-2.0));
+    let factor = graph.add_constant(Value::Float(0.375));
+    let first = graph.add("rand", &[one], None);
+    let second = graph.add("rand", &[one], None);
+    let third = graph.add("rand", &[negative], None);
+    let fourth = graph.add("rand", &[factor], None);
+    let pair1 = graph.add("vector2", &[first, second], None);
+    let pair2 = graph.add("vector2", &[third, fourth], None);
+    graph.output = Some(graph.add("vector4", &[pair1, pair2], None));
+    let variables = BTreeMap::new();
+    let context = EvaluationContext {
+        scope: super::FunctionScope::PixelProcessor,
+        position: [0.5; 2],
+        size: [32.0; 2],
+        images: &[],
+        image_formats: &[],
+        tile: true,
+        variables: &variables,
+    };
+    let program = compile(&graph, 0).unwrap();
+    for (seed, bits) in [(9_091_073, [1060669180, 1057720276, 1034667712, 1054479120]), (3_342_178, [1058664790, 1044635448, 1061348922, 1062659162])]
+    {
+        let mut state = crate::random::FunctionRandom::image(seed);
+        let [a, b, c, d] = bits.map(f32::from_bits);
+        let value = program.evaluate_with_random(&context, &mut EvaluationState::default(), &mut state).unwrap();
+        assert_eq!(value, Value::Float4([a, b, -2.0 * c, 0.375 * d]));
+    }
+}
+
+#[test]
 fn pixel_lerp_fuses_the_scaled_difference() {
     let operands = [0xc04928a6, 0xbfc9a1db, 0xbefff6a8].map(|bits| Value::Float(f32::from_bits(bits)));
     assert_eq!(pixel_operation("lerp", &operands, false), Value::Float(f32::from_bits(0xc07b52ad)));
@@ -2197,6 +2340,38 @@ fn deep_graphs_shared_inputs_and_cycles_do_not_recurse() {
     graph.output = Some(previous);
 
     assert_eq!(evaluate(&graph, &BTreeMap::new()).unwrap(), Value::Float(1_073_741_824.0));
+}
+
+#[test]
+fn pattern_expressions_read_inherited_values_and_keep_only_local_writes() {
+    let mut expression = FunctionGraph::default();
+    let counter = expression.add("get_float1", &[], Some(Value::Text("counter".into())));
+    let one = expression.add_constant(Value::Float(1.0));
+    let next = expression.add("add", &[counter, one], None);
+    expression.output = Some(expression.add("set", &[next], Some(Value::Text("counter".into()))));
+    let increment = compile(&expression, 17).unwrap();
+    let inherited = compile(&FunctionGraph::input("counter", craft_material_document::ValueType::Float), 17).unwrap();
+    let mut state = EvaluationState::default();
+    let mut random = crate::random::FunctionRandom::image(17);
+    for initial in [0.5, -3.0] {
+        let variables = BTreeMap::from([("counter".into(), Value::Float(initial)), ("label".into(), Value::Text("pattern".into()))]);
+        let context = EvaluationContext {
+            scope: super::FunctionScope::FxMap,
+            position: [0.5; 2],
+            size: [16.0; 2],
+            images: &[],
+            image_formats: &[],
+            tile: true,
+            variables: &variables,
+        };
+        let expected = Value::Float(initial + 1.0);
+        assert_eq!(increment.evaluate_with_random(&context, &mut state, &mut random).unwrap(), expected);
+        assert_eq!(state.assignments().get("counter"), Some(&expected));
+        assert!(!state.variables().contains_key("label"));
+        assert_eq!(inherited.evaluate_with_random(&context, &mut state, &mut random).unwrap(), Value::Float(initial));
+        assert!(state.assignments().is_empty());
+        assert!(state.variables().is_empty());
+    }
 }
 
 #[test]

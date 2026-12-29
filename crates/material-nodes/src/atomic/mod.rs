@@ -24,13 +24,14 @@ mod grayscale_conversion;
 mod hsl;
 mod input_color;
 mod input_grayscale;
-mod input_resize;
+pub(crate) mod input_resize;
 mod input_value;
 mod levels;
 mod material_pass;
 mod material_plane;
 mod normal;
 mod output;
+mod pattern_map;
 mod pixel_processor;
 mod sharpen;
 mod svg;
@@ -43,7 +44,8 @@ mod warp;
 mod catalog;
 mod direction;
 
-use blur_execution::accumulate_execution;
+pub(crate) use bitmap_placement::check_cancel;
+pub(crate) use blur_execution::accumulate_execution;
 pub(crate) use catalog::defs;
 use direction::direction;
 

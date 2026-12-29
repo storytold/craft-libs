@@ -109,32 +109,39 @@ fn storage(device: &wgpu::Device, queue: &wgpu::Queue, words: &[u32]) -> wgpu::B
 }
 
 fn value_samples_match_the_cpu(device: &Device) {
-    let image = crate::output_precision::apply(Image::gray(8, 8, |x, y| (x * 8 + y) as f32 / 64.0), OutputFormat::U16);
-    let texels: Vec<u32> = image.gray_data().unwrap().iter().map(|value| value.to_bits()).collect();
-    let images = [Some(image)];
+    let sources = [
+        (OutputFormat::U16, crate::output_precision::apply(Image::gray(8, 8, |x, y| (x * 8 + y) as f32 / 64.0), OutputFormat::U16)),
+        (OutputFormat::F32, Image::gray(8, 8, |x, _| if x == 1 { f32::INFINITY } else { 0.5 })),
+    ];
+    let sources = sources.map(|(format, image)| {
+        let texels: Vec<u32> = image.gray_data().unwrap().iter().map(|value| value.to_bits()).collect();
+        (format, [Some(image)], texels)
+    });
 
-    // The last two are so far away that a number holds no half texel there
-    for uv in [[0.3, 0.7], [0.0, 1.0], [-0.25, -1.3], [1.45, 0.01], [2_097_152.0, 0.0625], [-2_097_152.0, 0.3]] {
-        // Repeating and clamped, each with the nearest texel and with the four around the position
-        for setting in 0..4 {
-            let mut graph = FunctionGraph::input("uv", ValueType::Float2);
-            graph.output = Some(graph.add("samplelum", &[graph.output.unwrap()], Some(Value::Int2([0, setting]))));
-            let frame = EvaluationContext {
-                scope: FunctionScope::ValueProcessor,
-                position: [0.0; 2],
-                size: [8.0; 2],
-                images: &images,
-                image_formats: &[OutputFormat::U16],
-                tile: true,
-                variables: &BTreeMap::from([("uv".into(), Value::Float2(uv))]),
-            };
-            let shader = compile_gpu_function(&graph, 0, &[], &frame, &[Some(([8; 2], Kind::Gray))], &BTreeMap::new(), None).unwrap();
-            let Value::Float(cpu) = compile(&graph, 0).unwrap().evaluate(&frame, &mut EvaluationState::default()).unwrap() else {
-                panic!("a sampled gray value is a number")
-            };
-            let gpu = device.run(&shader, std::slice::from_ref(&texels))[0];
-            assert!((gpu - cpu).abs() < 1.0e-5, "{uv:?}, setting {setting}: {gpu} on the GPU and {cpu} on the CPU");
-        }
+    // The large coordinates hold no half texel. The center read gives the infinite neighbor zero weight.
+    let samples = [[0.3, 0.7], [0.0, 1.0], [-0.25, -1.3], [1.45, 0.01], [2_097_152.0, 0.0625], [-2_097_152.0, 0.3]]
+        .into_iter()
+        .flat_map(|uv| (0..4).map(move |setting| (0, uv, setting)))
+        .chain([(1, [0.0625; 2], 1)]);
+    for (source, uv, setting) in samples {
+        let (format, images, texels) = &sources[source];
+        let mut graph = FunctionGraph::input("uv", ValueType::Float2);
+        graph.output = Some(graph.add("samplelum", &[graph.output.unwrap()], Some(Value::Int2([0, setting]))));
+        let frame = EvaluationContext {
+            scope: FunctionScope::ValueProcessor,
+            position: [0.0; 2],
+            size: [8.0; 2],
+            images,
+            image_formats: &[*format],
+            tile: true,
+            variables: &BTreeMap::from([("uv".into(), Value::Float2(uv))]),
+        };
+        let shader = compile_gpu_function(&graph, 0, &[], &frame, &[Some(([8; 2], Kind::Gray))], &BTreeMap::new(), None).unwrap();
+        let Value::Float(cpu) = compile(&graph, 0).unwrap().evaluate(&frame, &mut EvaluationState::default()).unwrap() else {
+            panic!("a sampled gray value is a number")
+        };
+        let gpu = device.run(&shader, std::slice::from_ref(texels))[0];
+        assert!((gpu - cpu).abs() < 1.0e-5, "{uv:?}, setting {setting}: {gpu} on the GPU and {cpu} on the CPU");
     }
 }
 
