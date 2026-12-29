@@ -1820,6 +1820,16 @@ mod tests {
             assert_eq!(image.dimensions(), (17, 33), "{clap:?}");
             assert_eq!(rgb8(&image), whole_turned, "{clap:?}");
         }
+        // A box with a zero denominator does not state a rectangle. The file is refused, as a HEIF
+        // file with such a box is.
+        for denominator in [1, 3, 5, 7] {
+            let mut clap = [31, 1, 15, 1, 0, 1, 0, 1];
+            clap[denominator] = 0;
+            let file = with(clap);
+            for r in [crate::probe_size(&file).map(|_| ()), crate::decode(&file).map(|_| ())] {
+                assert!(matches!(&r, Err(CodecError::Malformed { .. })), "{clap:?}: {r:?}");
+            }
+        }
         // The aperture is measured on the image as the transforms before it leave it.
         let clap = Transform::Clap { w: (15, 1), h: (31, 1), dx: (0, 1), dy: (0, 1) };
         assert_eq!(displayed(33, 17, &[Transform::Rot(1), clap]), (15, 31));
