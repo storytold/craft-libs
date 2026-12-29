@@ -34,7 +34,9 @@ use crate::runtime::overlay::CloseReason;
 use crate::style::TypeRole;
 use crate::text::TextField;
 use craft_behavior::{DisplayOrder, ItemSource, Value};
-use craft_pdf::settings::{ColorMode, Compatibility, PdfPreset, PdfSettings, ProfileCatalog, Standard, builtin_presets, default_preset_name};
+use craft_pdf::settings::{
+    ColorMode, Compatibility, PdfPreset, PdfSettings, ProfileCatalog, SettingsWarning, Standard, builtin_presets, default_preset_name,
+};
 use craft_theme::variant::Tone;
 use egui::{Response, Ui, Vec2};
 use std::borrow::Cow;
@@ -85,6 +87,10 @@ pub struct PdfExportResult {
     pub options: PdfSettings,
     /// Which artboards to include.
     pub artboards: PdfArtboards,
+    /// What `options` leaves out of the settings the dialog held, because the app can't write it: `tagsLeftOut` for the
+    /// tags in an app without `tagging`. An app that writes the file reports these, since OK may come from automation
+    /// that never drew the dialog; [`PdfExportWords::warning_text`] words them. Empty in the preset editor.
+    pub left_out: Vec<SettingsWarning>,
 }
 
 /// What the user did to the app's presets in this pass; the app carries it out and passes the presets back.
@@ -153,7 +159,7 @@ impl PdfSection {
 }
 
 /// A standard sets the version it allows (unless the chosen one is allowed) and turns off what its files can't have:
-/// editing data, passwords and, for PDF/X-1a and PDF/X-3, PDF layers.
+/// editing data, passwords and, for PDF/X-1a and PDF/X-3, PDF layers and tags.
 pub(crate) fn apply_standard(settings: &mut PdfSettings) {
     let standard = settings.standard;
     if !standard.allows(settings.compatibility) {
@@ -166,10 +172,41 @@ pub(crate) fn apply_standard(settings: &mut PdfSettings) {
     if !standard.allows_layers() {
         settings.create_layers = false;
     }
+    apply_version(settings);
     // PDF/X-3 and PDF/X-4 write the profiles their intent needs; the choice goes back to the default.
     if standard.is_pdfx() && !standard.cmyk_only() {
         settings.output.profiles = None;
     }
+}
+
+/// A PDF version turns off what its files can't have: tags in PDF 1.3.
+pub(crate) fn apply_version(settings: &mut PdfSettings) {
+    if settings.pdf13() {
+        settings.tagged = false;
+    }
+}
+
+/// Whether a save with `settings` leaves out the tags they ask for: the app writes none (`tagging` off). A preset editor
+/// writes no file, so its preset keeps them.
+pub(crate) fn leaves_out_tags(settings: &PdfSettings, mode: PdfExportMode, tagging: bool) -> bool {
+    settings.tagged && !tagging && mode == PdfExportMode::Save
+}
+
+/// `settings` as OK answers with them: without the tags the save leaves out, which the dialog warns about.
+pub(crate) fn submitted(settings: &PdfSettings, mode: PdfExportMode, tagging: bool) -> PdfSettings {
+    let mut options = settings.clone();
+    options.tagged &= !leaves_out_tags(settings, mode, tagging);
+    options
+}
+
+/// What OK answers with for `settings`: the options without what the app can't write, and the warnings that say so.
+pub(crate) fn submission(settings: &PdfSettings, mode: PdfExportMode, tagging: bool, artboards: PdfArtboards) -> PdfExportResult {
+    let left_out = leaves_out_tags(settings, mode, tagging).then(|| SettingsWarning {
+        id: "tagsLeftOut",
+        message: "this app doesn't write tagged PDFs: the file is saved without the tags these settings ask for".to_owned(),
+        values: Vec::new(),
+    });
+    PdfExportResult { options: submitted(settings, mode, tagging), artboards, left_out: left_out.into_iter().collect() }
 }
 
 /// The value `bind` holds, when it is bound and holds one.
@@ -283,13 +320,16 @@ impl DisplayOrder<PdfSection> for Pages<'_> {
 impl ItemSource<PdfSection> for Pages<'_> {}
 
 /// File > Save as PDF: a preset row, Standard and Compatibility, and a list of sections (General, Compression, Marks
-/// and Bleeds, Output, Advanced, Security and Summary) beside the shown section.
+/// and Bleeds, Output, Advanced, Security and Summary) beside the shown section. In a narrow window, a select above
+/// the shown section takes the place of the list.
 ///
 /// - **Presets.** The row lists the built-in presets and the app's `saved_presets`. Choosing one fills every row; a
 ///   change to any value marks the preset as modified, and so do custom flattener options (`custom_flattener`). New,
 ///   Rename and Delete come back as [`PdfPresetEvent`]s, which the app stores and hands back with `saved_presets`.
 /// - **Standard.** A standard sets the PDF version it allows and turns off what its files can't have (editing data,
-///   passwords, PDF layers in PDF/X-1a and PDF/X-3).
+///   passwords, PDF layers and tags in PDF/X-1a and PDF/X-3).
+/// - **Tags.** With `tagging`, for an app that writes tagged PDFs, General has a row that asks for one. PDF 1.3 files
+///   have no tags: choosing that version turns the row off, and it takes no input.
 /// - **Checks.** The checks of [`craft_pdf::settings`] run every pass; while one fails its message shows under the
 ///   sections and OK is disabled. A typed artboard range outside `1..=artboard_count` shows its message beside the
 ///   range field and disables OK.
@@ -375,6 +415,9 @@ pub struct PdfExportDialog<'a> {
     /// The host refused the held answer for the reason, which shows under the rows until the settings change.
     #[prop]
     refusal: Option<(Label, PdfSettings)>,
+    /// The app writes tagged PDFs ([`PdfSettings::tagged`]): General has a row that asks for one.
+    #[prop]
+    tagging: bool,
     /// Whether OK is enabled.
     #[prop]
     ok_enabled: bool,
@@ -410,6 +453,7 @@ impl<'a> PdfExportDialog<'a> {
             hold_ok: false,
             finish_held: false,
             refusal: None,
+            tagging: false,
             ok_enabled: true,
         }
     }
@@ -442,6 +486,7 @@ impl<'a> PdfExportDialog<'a> {
             hold_ok,
             finish_held,
             refusal,
+            tagging,
             ok_enabled,
         } = self;
         let env = Env::of(ui);
@@ -626,6 +671,7 @@ impl<'a> PdfExportDialog<'a> {
                     let chosen = Select::new(words.compatibility.clone(), Bind::given(work.compatibility), &versions).show(ui);
                     if let Some(next) = chosen.value().copied() {
                         work.compatibility = next;
+                        apply_version(work);
                     }
                 });
             });
@@ -645,48 +691,54 @@ impl<'a> PdfExportDialog<'a> {
                 }
                 check_range(text, count).err().map(|error| words.range_error_text(text, count, &error))
             };
-            let settings_error =
-                |settings: &PdfSettings| settings.check(catalog).and_then(|()| settings.check_destination(catalog, color_mode)).err();
-            let warnings = warning_lines(&words, work, catalog, host_warnings);
+            let settings_error = |settings: &PdfSettings| {
+                let options = submitted(settings, mode, tagging);
+                options.check(catalog).and_then(|()| options.check_destination(catalog, color_mode)).err()
+            };
+            let warnings = warning_lines(&words, work, catalog, leaves_out_tags(work, mode, tagging), host_warnings);
             let changed = differences(&words, work, &base);
             let range_text = range_error(&live.artboards);
 
-            // The section list and the shown section.
+            // The section picker and the shown section.
             let mut choice = live.artboards.clone();
             let mut switches = live.switches;
             let sides = if work.bleed.use_document { document_bleed } else { work.bleed.values() };
             let mut linked = live.bleed_linked.unwrap_or_else(|| sides_equal(sides));
             let section = live.section;
             let pages = Pages(&words);
-            let picked = SectionList::new(words.sections.clone(), &pages, section).body_label(section.title(&words).clone()).show(
-                ui,
-                |key| ListRow::new(key.title(&words).clone()),
-                |ui| {
-                    Text::new(section.title(&words).clone()).role(TypeRole::Title).show(ui);
-                    Sections {
-                        words: &words,
-                        units: &units,
-                        length: length_unit,
-                        profiles,
-                        flatteners: flattener_presets,
-                        document_bleed,
-                        work: &mut *work,
-                        artboards: &mut choice,
-                        switches: &mut switches,
-                        bleed_linked: &mut linked,
-                        range_error: range_text.as_deref(),
-                        warnings: &warnings,
-                        changed: &changed,
-                        preset_name: &preset_name,
-                        mode,
-                        custom_flattener,
-                        pressed: &mut presses,
-                        draft: if editor { Some(&mut draft) } else { None },
-                        art_bounds,
-                    }
-                    .show(ui, section);
-                },
-            );
+            let picked = SectionList::new(words.sections.clone(), &pages, section)
+                .body_label(section.title(&words).clone())
+                .select_when_narrow(|key| key.title(&words).clone())
+                .show(
+                    ui,
+                    |key| ListRow::new(key.title(&words).clone()),
+                    |ui| {
+                        Text::new(section.title(&words).clone()).role(TypeRole::Title).show(ui);
+                        Sections {
+                            words: &words,
+                            units: &units,
+                            length: length_unit,
+                            profiles,
+                            flatteners: flattener_presets,
+                            document_bleed,
+                            work: &mut *work,
+                            artboards: &mut choice,
+                            switches: &mut switches,
+                            bleed_linked: &mut linked,
+                            range_error: range_text.as_deref(),
+                            warnings: &warnings,
+                            changed: &changed,
+                            preset_name: &preset_name,
+                            mode,
+                            custom_flattener,
+                            pressed: &mut presses,
+                            draft: if editor { Some(&mut draft) } else { None },
+                            art_bounds,
+                            tagging,
+                        }
+                        .show(ui, section);
+                    },
+                );
             live.section = picked.unwrap_or(section);
             live.artboards = choice;
             live.switches = switches;
@@ -701,7 +753,11 @@ impl<'a> PdfExportDialog<'a> {
             if let Some(error) = &error {
                 Notice::new(Tone::Bad, Label::from(words.error_text(error))).layout(NoticeLayout::Inline).show(ui);
             }
-            if let Some((reason, _)) = refusal.as_ref().filter(|(_, refused)| *refused == *work) {
+            // No row shows a tagged preset's choice in an app that writes no tags, so this shows in every section.
+            if leaves_out_tags(work, mode, tagging) {
+                Notice::new(Tone::Warn, words.warn_tags_left_out.clone()).layout(NoticeLayout::Inline).show(ui);
+            }
+            if let Some((reason, _)) = refusal.as_ref().filter(|(_, refused)| *refused == submitted(work, mode, tagging)) {
                 Notice::new(Tone::Bad, reason.clone()).layout(NoticeLayout::Inline).show(ui);
             }
             let blocked = error.is_some() || name_refused || range_error(&live.artboards).is_some();
@@ -728,9 +784,9 @@ impl<'a> PdfExportDialog<'a> {
         keep_bound(&mut draft_bind, draft.clone());
         // The art's bounds come from the host: the section list never offers them.
         let answered = if art_bounds { PdfArtboards::ArtBounds } else { chosen };
-        let result = shown.accepted.map(|options| PdfExportResult { options, artboards: answered.clone() });
+        let result = shown.accepted.map(|options| submission(&options, mode, tagging, answered.clone()));
         let held = match (pick, latest) {
-            (Some(ResetPick::Accept), Some(options)) if hold_ok && result.is_none() => Some(PdfExportResult { options, artboards: answered }),
+            (Some(ResetPick::Accept), Some(options)) if hold_ok && result.is_none() => Some(submission(&options, mode, tagging, answered)),
             _ => None,
         };
         PdfExportOutput {

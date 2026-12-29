@@ -12,11 +12,12 @@ use craft_ui::runtime::env::Label;
 
 use super::body::Body;
 use super::panel::{ActionSelection, ActionsHost, ActionsPanelState, StepCells};
+use super::words::ActionsWords;
 use crate::actions::{ActionInclude, ActionList};
 
 /// The include column: a toggle on action rows (every step) and step rows.
 pub const INCLUDE_COLUMN: ColumnKey = ColumnKey::new("include");
-/// The dialog column: a toggle on step rows.
+/// The dialog column: a toggle on step rows, and with [`StepCells::IncludeAndGroupDialog`] on action and set rows.
 pub const DIALOG_COLUMN: ColumnKey = ColumnKey::new("dialog");
 /// The column that holds the disclosure, the icon, the name and the trailing items.
 pub(super) const NAME_COLUMN: ColumnKey = ColumnKey::new("name");
@@ -38,6 +39,7 @@ pub(super) struct ActionRows<'a> {
     rows: Vec<Shown>,
     list: &'a ActionList,
     host: Option<&'a dyn ActionsHost>,
+    step_cells: StepCells,
 }
 
 /// Whether the set `name` shows its actions: not collapsed, or holding the action being recorded.
@@ -52,8 +54,9 @@ fn action_open(list: &ActionList, state: &ActionsPanelState, host: Option<&dyn A
 }
 
 impl<'a> ActionRows<'a> {
-    pub(super) fn build(list: &'a ActionList, state: &ActionsPanelState, host: Option<&'a dyn ActionsHost>) -> Self {
-        let mut out = Self { rows: Vec::new(), list, host };
+    pub(super) fn build(body: &Body<'a>, state: &ActionsPanelState) -> Self {
+        let Body { list, host, step_cells, .. } = *body;
+        let mut out = Self { rows: Vec::new(), list, host, step_cells };
         let order = list.display_order();
         for &index in order.iter().filter(|&&index| list.set_of(index).is_none()) {
             out.push_action(state, index, 0);
@@ -146,6 +149,9 @@ impl ItemSource<ActionSelection> for ActionRows<'_> {
                 self.list.action(*index).is_some_and(|action| action.include() == ActionInclude::All)
             }
             (ActionSelection::Set(name), column) if *column == INCLUDE_COLUMN => matches!(set_include(self.list, name), Some(ToggleState::On)),
+            (ActionSelection::Action(_) | ActionSelection::Set(_), column) if *column == DIALOG_COLUMN => {
+                matches!(group_dialog(self.list, self.host, self.step_cells, &row.key), Some(ToggleState::On))
+            }
             _ => match self.recorded_step(at) {
                 Some((action, step)) if *column == INCLUDE_COLUMN => self.list.action(action).is_some_and(|held| held.step_enabled(step)),
                 Some((action, step)) if *column == DIALOG_COLUMN => self.list.action(action).is_some_and(|held| held.dialogs.contains(&step)),
@@ -157,11 +163,38 @@ impl ItemSource<ActionSelection> for ActionRows<'_> {
     fn toggle_enabled(&self, at: usize, column: &ColumnKey) -> bool {
         let Some(row) = self.rows.get(at) else { return false };
         match &row.key {
+            ActionSelection::Step(..) => {
+                self.recorded_step(at).is_some_and(|(action, step)| *column != DIALOG_COLUMN || has_dialog(self.host, action, step))
+            }
+            key if *column == DIALOG_COLUMN => group_dialog(self.list, self.host, self.step_cells, key).is_some(),
             ActionSelection::Action(index) => *column == INCLUDE_COLUMN && self.list.action(*index).is_some_and(|action| !action.steps.is_empty()),
-            ActionSelection::Step(..) => self.recorded_step(at).is_some(),
             ActionSelection::Set(name) => *column == INCLUDE_COLUMN && set_include(self.list, name).is_some(),
         }
     }
+}
+
+/// Whether playback can show a dialog for step `step` of `action`; without a host, every step has one.
+fn has_dialog(host: Option<&dyn ActionsHost>, action: usize, step: usize) -> bool {
+    host.is_none_or(|host| host.has_dialog(action, step))
+}
+
+/// The dialog mark of the action or set `key` over its steps that have a dialog: on when every one shows it, off when
+/// none does, mixed otherwise. `None` when no step has a dialog, and when `cells` gives groups no dialog cell.
+fn group_dialog(list: &ActionList, host: Option<&dyn ActionsHost>, cells: StepCells, key: &ActionSelection) -> Option<ToggleState> {
+    if cells != StepCells::IncludeAndGroupDialog {
+        return None;
+    }
+    let below = |index: usize| match key {
+        ActionSelection::Action(action) => *action == index,
+        ActionSelection::Set(name) => list.set_of(index) == Some(name.as_str()),
+        ActionSelection::Step(..) => false,
+    };
+    let actions = list.actions().iter().enumerate().filter(|(index, _)| below(*index));
+    let mut marks = actions.flat_map(|(index, action)| {
+        (0..action.steps.len()).filter(move |&step| has_dialog(host, index, step)).map(|step| action.dialogs.contains(&step))
+    });
+    let first = marks.next()?;
+    Some(if marks.all(|mark| mark == first) { ToggleState::of(first) } else { ToggleState::Mixed })
 }
 
 /// The include mark of the set `name` over its actions that have steps: on when every one is fully included, off when
@@ -235,34 +268,33 @@ pub(super) fn build_row(body: &Body<'_>, state: &ActionsPanelState, key: &Action
 }
 
 /// The toggle cells of a row: the include cell of an action or set with steps and of a recorded step, the
-/// dialog cell of a recorded step unless the panel leaves the dialog column out.
+/// dialog cell of a recorded step that has a dialog unless the panel leaves the dialog column out, and with
+/// [`StepCells::IncludeAndGroupDialog`] the dialog cell of an action or set with such a step.
 pub(super) fn cells(body: &Body<'_>, key: &ActionSelection) -> Vec<ToggleCell> {
-    let Body { list, words, step_cells, .. } = *body;
-    let include = |state: ToggleState| ToggleCell::check(INCLUDE_COLUMN, state, words.include.clone()).tooltip(words.include_tooltip.clone());
-    match key {
-        ActionSelection::Action(index) => match list.action(*index) {
-            Some(action) if !action.steps.is_empty() => vec![include(include_state(action.include()))],
-            _ => Vec::new(),
+    let Body { list, host, words, step_cells, .. } = *body;
+    let (include, dialog) = match key {
+        ActionSelection::Action(index) => (
+            list.action(*index).filter(|action| !action.steps.is_empty()).map(|action| include_state(action.include())),
+            group_dialog(list, host, step_cells, key),
+        ),
+        ActionSelection::Step(index, step) => match list.action(*index).filter(|action| *step < action.steps.len()) {
+            Some(action) => (
+                Some(ToggleState::of(action.step_enabled(*step))),
+                (step_cells != StepCells::Include && has_dialog(host, *index, *step)).then(|| ToggleState::of(action.dialogs.contains(step))),
+            ),
+            None => (None, None),
         },
-        ActionSelection::Step(index, step) => match list.action(*index) {
-            Some(action) if *step < action.steps.len() => {
-                let note = IconId::new("note");
-                let mut dialog = ToggleCell::new(
-                    DIALOG_COLUMN,
-                    ToggleFace::icons(note.clone(), note),
-                    ToggleState::of(action.dialogs.contains(step)),
-                    words.dialog.clone(),
-                )
-                .tooltip(words.dialog_tooltip.clone());
-                dialog.check_box = true;
-                let mut cells = vec![include(ToggleState::of(action.step_enabled(*step)))];
-                if step_cells == StepCells::IncludeAndDialog {
-                    cells.push(dialog);
-                }
-                cells
-            }
-            _ => Vec::new(),
-        },
-        ActionSelection::Set(name) => set_include(list, name).map_or_else(Vec::new, |state| vec![include(state)]),
-    }
+        ActionSelection::Set(name) => (set_include(list, name), group_dialog(list, host, step_cells, key)),
+    };
+    let include = include.map(|state| ToggleCell::check(INCLUDE_COLUMN, state, words.include.clone()).tooltip(words.include_tooltip.clone()));
+    include.into_iter().chain(dialog.map(|state| dialog_cell(words, state))).collect()
+}
+
+/// The dialog cell showing `state`: a note while on, a dash while mixed.
+fn dialog_cell(words: &ActionsWords, state: ToggleState) -> ToggleCell {
+    let on = IconId::new(if state == ToggleState::Mixed { "minus" } else { "note" });
+    let mut cell =
+        ToggleCell::new(DIALOG_COLUMN, ToggleFace::icons(on, IconId::new("note")), state, words.dialog.clone()).tooltip(words.dialog_tooltip.clone());
+    cell.check_box = true;
+    cell
 }

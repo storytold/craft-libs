@@ -14,6 +14,7 @@ use craft_ui::contract::{Bind, Show as _, ShowContainer as _, THUMB};
 use craft_ui::primitives::Draw;
 use craft_ui::runtime::access::Role;
 use craft_ui::runtime::env::Label;
+use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::input::slop;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Pos2, Rect, Shape, Vec2, pos2, vec2};
@@ -298,6 +299,36 @@ fn track(fixture: &Fixture, axis: Axis) -> Rect {
     let bars = fixture.by_role(Role::SCROLL_BAR);
     let along = |rect: &Rect| if axis == Axis::Y { rect.height() > rect.width() } else { rect.width() > rect.height() };
     bars.into_iter().map(|bar| bar.rect).find(along).expect("the bars show both tracks")
+}
+
+/// Assistive technology sets a bar's number, the start of what shows, and the view scrolls along that bar alone, inside
+/// the document. A request on either bar is dropped while its thumb is held.
+#[trial]
+fn a_set_value_request_on_a_bar_scrolls_the_view_along_it() {
+    let (mut fixture, view, _) = bars_rig(None);
+    let start = view.get();
+    let bars = fixture.by_role(Role::SCROLL_BAR);
+    let vertical = *bars.iter().find(|bar| bar.rect.height() > bar.rect.width()).expect("the vertical bar");
+    let shown = |fixture: &Fixture| fixture.tree().numeric_of(vertical.node).expect("the bar has a range");
+    let most = *shown(&fixture).range.end();
+    assert!(most > 100.0, "the document is longer than the view: {most}");
+    for (asked, expected) in [(100.0, 100.0), (most * 2.0, most), (-5.0, 0.0)] {
+        fixture.access(AccessActionKind::SetValue(asked), &vertical).settle();
+        let value = shown(&fixture).value.expect("the bar has a position");
+        assert!((value - expected).abs() < 0.5, "{asked}: {value}, expected {expected}");
+        assert!((view.get().center.x - start.center.x).abs() < 1e-6 && view.get().zoom == start.zoom, "{:?}", view.get());
+    }
+
+    let before = view.get();
+    let position = shown(&fixture).value.expect("the bar has a position");
+    fixture.access(AccessActionKind::SetValue(position), &vertical).settle();
+    assert_eq!(view.get(), before);
+
+    let threshold = slop(fixture.ctx());
+    fixture.drag_hold_at(grip(vertical.rect, Axis::Y, threshold), Vec2::new(0.0, 3.0 * threshold));
+    let held = view.get();
+    fixture.access(AccessActionKind::SetValue(most), &vertical).settle();
+    assert_eq!(view.get(), held, "a request while the thumb is dragged is dropped");
 }
 
 /// Where a thumb at the start of the track `track` along `axis` is gripped: a little past the track's start.

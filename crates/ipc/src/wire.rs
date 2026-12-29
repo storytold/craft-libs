@@ -9,10 +9,10 @@ use crate::error::LinkError;
 
 /// Longest accepted control line, without the newline. Matches the app control servers.
 pub const MAX_LINE: usize = 4 * 1024 * 1024;
-/// Open connections per server, authenticated or not. Bulk connections count.
+/// Authenticated connections per server. Bulk connections count.
 pub const MAX_CONNECTIONS: usize = 16;
-/// Connections that have not authenticated yet. The other `MAX_CONNECTIONS - this` slots are
-/// reserved for authenticated peers.
+/// Connections beside [`MAX_CONNECTIONS`] that have not authenticated yet. When this many wait, a
+/// new one closes the one that has waited longest.
 pub const MAX_UNAUTHENTICATED: usize = 4;
 pub const EVENT_QUEUE: usize = 256;
 pub const REPLY_DEADLINE_SECS: u64 = 60;
@@ -25,6 +25,10 @@ pub const FRAME_PAYLOAD_MAX: u64 = 256 * 1024 * 1024;
 pub const PROTOCOL_MIN: u32 = 1;
 pub const PROTOCOL_MAX: u32 = 1;
 pub const AUTH_ERROR: &str = "authentication required";
+/// The error of a peer that finds [`MAX_CONNECTIONS`] authenticated ones open.
+pub(crate) const TOO_MANY_CONNECTIONS: &str = "too many control connections";
+/// The error of a peer that has not authenticated and finds no slot to wait in, or lost it to a newer one.
+pub(crate) const TOO_MANY_UNAUTHENTICATED: &str = "too many unauthenticated connections";
 
 const CFRQ: &[u8; 4] = b"CFRQ";
 const CFRM: &[u8; 4] = b"CFRM";
