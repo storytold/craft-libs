@@ -36,15 +36,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@v2.24.0
+        uses: step-security/harden-runner@v2.24.1
         with:
           egress-policy: audit
       - uses: actions/checkout@v7.0.1
-      - uses: step-security/dtolnay-rust-toolchain@v1.0.0
+      - uses: step-security/dtolnay-rust-toolchain@v1.0.1
         with:
           toolchain: stable
       - name: Install ACL tools
-        uses: storytold/craft-common-actions/actions/install-apt-packages@18fba6c22626f6eab1745e9059375e57a446eb45
+        uses: storytold/craft-common-actions/actions/install-apt-packages@fe4810d8e74961e09a50bc9af3f962cdb8502035
         with:
           packages: acl
       - name: Check inherited Linux ACLs
