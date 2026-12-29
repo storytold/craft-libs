@@ -9,7 +9,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `craft_flow::BoxLook` has a new public field, `anchor: craft_wordmodel::props::VAlign`: where the text sits in its
   shape or box, `Top` by default as before. Code that builds a `BoxLook` with every field named has to add it
   (`..Default::default()` already covers it). `from_doc` and `to_doc` carry it from and to `TextBody::anchor`.
-- The ODT writer and reader keep it as `draw:textarea-vertical-align` (`middle`, `bottom`; nothing for the top), for
+- The ODT writer and reader keep it as `draw:textarea-vertical-align` (`top`, `middle`, `bottom`; `justify` is read as the top), for
   shapes and text boxes. Before, a centred or bottom-aligned label came back at the top.
 - A shape with text and no margins of its own is written with the default inner margins as `fo:padding-*`. Before, they
   came back as zero. A shape without text is written as before.

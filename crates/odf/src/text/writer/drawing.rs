@@ -34,10 +34,12 @@ pub(in crate::text) fn box_look_attrs(look: &model::BoxLook, defs: &mut crate::t
 }
 
 /// Where a shape's or text box's text sits between its top and bottom (§20.141
-/// `draw:textarea-vertical-align`); at the top, as without the attribute, nothing.
+/// `draw:textarea-vertical-align`). The top is said too: the style written here may derive from
+/// one of the file's own (Frame, Graphics, the default graphic style), kept as read, whose
+/// alignment would otherwise be the text's.
 fn valign_attr(anchor: craft_wordmodel::props::VAlign) -> &'static str {
     match anchor {
-        craft_wordmodel::props::VAlign::Top => "",
+        craft_wordmodel::props::VAlign::Top => " draw:textarea-vertical-align=\"top\"",
         craft_wordmodel::props::VAlign::Center => " draw:textarea-vertical-align=\"middle\"",
         craft_wordmodel::props::VAlign::Bottom => " draw:textarea-vertical-align=\"bottom\"",
     }
@@ -200,7 +202,10 @@ pub(in crate::text) fn shape_look_attrs(look: &model::BoxLook, has_text: bool, d
             pt(b)
         ));
     }
-    a.push_str(valign_attr(look.anchor));
+    // A shape without text has none to place; one that still says where keeps it.
+    if has_text || look.anchor != craft_wordmodel::props::VAlign::Top {
+        a.push_str(valign_attr(look.anchor));
+    }
     a
 }
 

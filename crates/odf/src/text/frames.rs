@@ -75,7 +75,8 @@ pub(super) struct Graphic {
     /// `bt-lr` is its own `loext:writing-mode`).
     vert: Option<craft_wordmodel::props::TextVert>,
     /// Where a shape's or text box's text sits between its top and bottom (§20.141
-    /// `draw:textarea-vertical-align`; `justify` has no WordCraft form and reads as unstated).
+    /// `draw:textarea-vertical-align`; `justify` has no WordCraft form and reads as the top,
+    /// where its first line is).
     valign: Option<craft_wordmodel::props::VAlign>,
     /// The anchor and position a style gives frames that state none (§20.299 `text:anchor-type`,
     /// `svg:x`, `svg:y` in `style:graphic-properties`: LibreOffice's label and Graphics styles).
@@ -181,7 +182,8 @@ impl Graphic {
             valign: get(a, "draw:textarea-vertical-align").and_then(|v| {
                 use craft_wordmodel::props::VAlign;
                 match v.trim() {
-                    "top" => Some(VAlign::Top),
+                    // Stated, so a parent style's alignment does not show through it.
+                    "top" | "justify" => Some(VAlign::Top),
                     "middle" => Some(VAlign::Center),
                     "bottom" => Some(VAlign::Bottom),
                     _ => None,

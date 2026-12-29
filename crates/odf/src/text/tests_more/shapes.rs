@@ -283,16 +283,52 @@ fn label_body(d: &Document) -> craft_wordmodel::TextBody {
 #[test]
 fn a_shapes_text_keeps_where_it_sits_between_top_and_bottom() {
     use craft_wordmodel::props::VAlign;
-    for (anchor, written) in [(VAlign::Center, Some("middle")), (VAlign::Bottom, Some("bottom")), (VAlign::Top, None)] {
+    for (anchor, written) in [(VAlign::Center, "middle"), (VAlign::Bottom, "bottom"), (VAlign::Top, "top")] {
         let odt = export(&labelled_ellipse("Fixture oval", anchor, None)).unwrap();
         let content = content_of(&odt);
-        // §20.141: what LibreOffice and Word read; text at the top states nothing, as before.
-        match written {
-            Some(v) => assert!(content.contains(&format!(r#"draw:textarea-vertical-align="{v}""#)), "{anchor:?}: {content}"),
-            None => assert!(!content.contains("draw:textarea-vertical-align"), "{content}"),
-        }
+        // §20.141: what LibreOffice and Word read. The top is said too (a style the written one
+        // derives from may say otherwise).
+        assert!(content.contains(&format!(r#"draw:textarea-vertical-align="{written}""#)), "{anchor:?}: {content}");
         assert_eq!(label_body(&import(&odt).unwrap()).anchor, anchor);
     }
+    // A shape without text has none to place, and says nothing of it.
+    let mut bare = labelled_ellipse("", VAlign::Top, None);
+    for b in bare.body.iter_mut() {
+        if let craft_wordmodel::Block::Para(p) = std::sync::Arc::make_mut(b) {
+            for o in &mut p.objects {
+                if let InlineObject::Shape { story, .. } = o {
+                    *story = None;
+                }
+            }
+        }
+    }
+    let content = content_of(&export(&bare).unwrap());
+    assert!(!content.contains("draw:textarea-vertical-align"), "{content}");
+}
+
+/// A text box at the top whose style derives from one of the file's that says the bottom is
+/// still at the top when the paragraph it is in was edited, and so is written from the model
+/// beside the file's styles, kept as read.
+#[test]
+fn text_at_the_top_stays_there_under_a_kept_style_that_says_otherwise() {
+    use craft_wordmodel::props::VAlign;
+    let styles = format!(
+        r#"<office:document-styles {NS_T} {NS_D}><office:styles><style:style style:name="Frame" style:family="graphic"><style:graphic-properties draw:textarea-vertical-align="bottom"/></style:style></office:styles></office:document-styles>"#
+    );
+    let content = format!(
+        r#"<office:document-content {NS_T} {NS_D}><office:automatic-styles><style:style style:name="fr1" style:family="graphic" style:parent-style-name="Frame"><style:graphic-properties draw:textarea-vertical-align="top"/></style:style></office:automatic-styles><office:body><office:text><text:p>Beside <draw:frame draw:style-name="fr1" text:anchor-type="as-char" svg:width="2in" svg:height="1in"><draw:text-box><text:p>box</text:p></draw:text-box></draw:frame></text:p></office:text></office:body></office:document-content>"#
+    );
+    let mut d = import(&package(&content, Some(&styles))).unwrap();
+    assert_eq!(label_body(&d).anchor, VAlign::Top);
+    if let craft_wordmodel::Block::Para(p) = std::sync::Arc::make_mut(&mut d.body[0]) {
+        p.text.insert_str(0, "Edited ");
+        p.runs[0].len += "Edited ".len();
+    }
+    let saved = export(&d).unwrap();
+    assert!(crate::text::tests::styles_of(&saved).contains(r#"draw:textarea-vertical-align="bottom""#), "the file's Frame style is kept");
+    let back = import(&saved).unwrap();
+    assert!(back.body[0].as_para().unwrap().text.starts_with("Edited Beside"));
+    assert_eq!(label_body(&back).anchor, VAlign::Top);
 }
 
 #[test]
@@ -302,13 +338,14 @@ fn a_shapes_text_alignment_is_read_from_its_style_and_the_styles_parent() {
         r#"<office:document-styles {NS_T} {NS_D}><office:styles><style:style style:name="Low" style:family="graphic"><style:graphic-properties draw:textarea-vertical-align="bottom"/></style:style></office:styles></office:document-styles>"#
     );
     let content = format!(
-        r#"<office:document-content {NS_T} {NS_D}><office:automatic-styles><style:style style:name="g1" style:family="graphic"><style:graphic-properties draw:textarea-vertical-align="middle"/></style:style><style:style style:name="g2" style:family="graphic" style:parent-style-name="Low"><style:graphic-properties draw:fill="none"/></style:style><style:style style:name="g3" style:family="graphic"><style:graphic-properties draw:textarea-vertical-align="justify"/></style:style></office:automatic-styles><office:body><office:text><text:p><draw:ellipse draw:style-name="g1" svg:width="1in" svg:height="1in"><text:p>middle</text:p></draw:ellipse><draw:ellipse draw:style-name="g2" svg:width="1in" svg:height="1in"><text:p>bottom</text:p></draw:ellipse><draw:ellipse draw:style-name="g3" svg:width="1in" svg:height="1in"><text:p>justified</text:p></draw:ellipse><draw:frame draw:style-name="g1" svg:width="1in" svg:height="1in"><draw:text-box><text:p>box</text:p></draw:text-box></draw:frame></text:p></office:text></office:body></office:document-content>"#
+        r#"<office:document-content {NS_T} {NS_D}><office:automatic-styles><style:style style:name="g1" style:family="graphic"><style:graphic-properties draw:textarea-vertical-align="middle"/></style:style><style:style style:name="g2" style:family="graphic" style:parent-style-name="Low"><style:graphic-properties draw:fill="none"/></style:style><style:style style:name="g3" style:family="graphic" style:parent-style-name="Low"><style:graphic-properties draw:textarea-vertical-align="justify"/></style:style></office:automatic-styles><office:body><office:text><text:p><draw:ellipse draw:style-name="g1" svg:width="1in" svg:height="1in"><text:p>middle</text:p></draw:ellipse><draw:ellipse draw:style-name="g2" svg:width="1in" svg:height="1in"><text:p>bottom</text:p></draw:ellipse><draw:ellipse draw:style-name="g3" svg:width="1in" svg:height="1in"><text:p>justified</text:p></draw:ellipse><draw:frame draw:style-name="g1" svg:width="1in" svg:height="1in"><draw:text-box><text:p>box</text:p></draw:text-box></draw:frame></text:p></office:text></office:body></office:document-content>"#
     );
     let d = import(&package(&content, Some(&styles))).unwrap();
     let anchors = |d: &Document| -> Vec<VAlign> {
         d.body[0].as_para().unwrap().objects.iter().filter_map(|o| o.text_box()).map(|id| d.parts.get(&id).unwrap().body.anchor).collect()
     };
-    // Spread over the height (`justify`) has no WordCraft form: the top, as unstated.
+    // Spread over the height (`justify`) has no WordCraft form: the top, where its first line
+    // is, whatever the style's parent says.
     assert_eq!(anchors(&d), [VAlign::Center, VAlign::Bottom, VAlign::Top, VAlign::Center]);
     assert_eq!(anchors(&import(&crate::text::tests::export_model(&d).unwrap()).unwrap()), anchors(&d));
 }
