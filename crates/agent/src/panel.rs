@@ -272,11 +272,15 @@ impl AgentPanelState {
     /// On macOS a transcript whose mode lets only its owner use it loses its access control list.
     /// The transcript is still restored if the list can't be removed.
     pub fn set_folder(&mut self, folder: Option<PathBuf>) {
+        let earlier = self.take_queued();
         self.leave_turn();
         // An empty chat in memory is only passed through when one document closes and the next one
         // opens: what is said there of the chat before it still counts.
         if self.folder.is_some() || !self.entries.is_empty() {
             self.chat_file_failed.clear();
+        }
+        for event in earlier {
+            self.take(event);
         }
         if let Err(e) = self.write_transcript() {
             log::warn!("{e}");
@@ -290,18 +294,11 @@ impl AgentPanelState {
         self.usage = Usage::default();
         let mut connection = None;
         if let Some(path) = self.transcript_path()
-            && let Ok((saved, bytes)) = crate::open_and_read(&path)
+            && let Some((saved, file)) = read_transcript(&path)
         {
-            match serde_json::from_slice::<TranscriptFile>(&bytes) {
-                Ok(file) if file.version == 1 => {
-                    crate::drop_access_list(&path, &saved);
-                    self.entries = file.entries;
-                    unfinished_tools_failed(&mut self.entries);
-                    connection = Some(file.connection);
-                }
-                Ok(_) => log::warn!("the saved chat was written by another version"),
-                Err(e) => log::warn!("the saved chat is damaged: {e}"),
-            }
+            crate::drop_access_list(&path, &saved);
+            self.entries = file.entries;
+            connection = Some(file.connection);
         }
         if let Some(w) = &self.worker {
             let _ = w.set_history(self.session_path());
@@ -342,12 +339,8 @@ impl AgentPanelState {
     /// Whether the saved transcript already holds the conversation as it is now.
     fn transcript_is_saved(&self) -> bool {
         self.transcript_path()
-            .and_then(|path| crate::read_file(&path))
-            .and_then(|bytes| serde_json::from_slice::<TranscriptFile>(&bytes).ok())
-            .is_some_and(|mut file| {
-                unfinished_tools_failed(&mut file.entries);
-                file.version == 1 && file.entries == self.entries && file.connection == self.connection
-            })
+            .and_then(|path| read_transcript(&path))
+            .is_some_and(|(_, file)| file.entries == self.entries && file.connection == self.connection)
     }
 
     /// Show `line` under the conversation and announce it.
@@ -610,10 +603,29 @@ impl AgentPanelState {
         }
     }
 
-    /// Start a new conversation. If the transcript can't be cleared, it stays on screen with the
-    /// error, and the program's conversation and token counts are kept.
+    /// Take in what the agent thread has already reported of the chat the person leaves, so that chat
+    /// is saved with it. It is not announced, and its cards are not shown: another chat comes on screen.
+    /// Returned are the events about chats left before this one.
+    fn take_queued(&mut self) -> Vec<ChatEvent> {
+        let queued: Vec<ChatEvent> = self.worker.iter().flat_map(|w| w.events.try_iter()).collect();
+        let (said, cards) = (self.say.len(), self.cards.len());
+        let mut earlier = Vec::new();
+        for event in queued {
+            if matches!(event, ChatEvent::Unsaved { left: true, .. }) {
+                earlier.push(event);
+            } else {
+                self.take(event);
+            }
+        }
+        self.say.truncate(said);
+        self.cards.truncate(cards);
+        earlier
+    }
+
+    /// Start a new conversation; a running turn is stopped. If the transcript can't be cleared, it
+    /// stays on screen with the error, a running turn goes on, and the program's conversation and token
+    /// counts are kept.
     pub fn new_chat(&mut self) {
-        self.leave_turn();
         let old = std::mem::take(&mut self.entries);
         self.chat_file_failed.clear();
         if let Err(e) = self.write_transcript() {
@@ -622,6 +634,7 @@ impl AgentPanelState {
             self.show_file_error(line);
             return;
         }
+        self.leave_turn();
         self.usage = Usage::default();
         if let Some(w) = &self.worker {
             let _ = w.clear();
@@ -662,6 +675,7 @@ impl AgentPanelState {
 
 impl Drop for AgentPanelState {
     fn drop(&mut self) {
+        self.take_queued();
         self.leave_turn();
         self.save();
     }
@@ -859,6 +873,26 @@ fn conversation(ui: &mut Ui, state: &mut AgentPanelState, words: &AgentWords) {
     }
     if let Some(text) = retry {
         state.draft = text;
+    }
+}
+
+/// The saved chat at `path` with the open file it came from, if there is one this version reads. A card
+/// that was saved as running is read back as failed.
+fn read_transcript(path: &std::path::Path) -> Option<(std::fs::File, TranscriptFile)> {
+    let (saved, bytes) = crate::open_and_read(path).ok()?;
+    match serde_json::from_slice::<TranscriptFile>(&bytes) {
+        Ok(mut file) if file.version == 1 => {
+            unfinished_tools_failed(&mut file.entries);
+            Some((saved, file))
+        }
+        Ok(_) => {
+            log::warn!("the saved chat was written by another version");
+            None
+        }
+        Err(e) => {
+            log::warn!("the saved chat is damaged: {e}");
+            None
+        }
     }
 }
 
@@ -1107,7 +1141,9 @@ mod tests {
         assert!(shows(&s, "The chat could not be cleared: "), "the failure is shown");
         // Not as a failed request: its Try again would offer the old request again.
         assert!(!s.entries().iter().any(|e| matches!(e, Entry::Error(_))), "{:?}", s.entries());
-        assert!(matches!(s.entries().last(), Some(Entry::Tool { state: ToolState::Failed, .. })), "the left turn's card still runs");
+        assert!(s.running(), "the turn of the chat that stays was left");
+        s.take(ChatEvent::ToolEnd { id: "1".into(), name: "fill".into(), ok: true, title: String::new(), text: "Filled".into() });
+        assert!(matches!(s.entries().last(), Some(Entry::Tool { state: ToolState::Ok, .. })), "the turn's events are dropped");
         s.set_folder(None);
         assert!(shows(&s, "The last chat could not be saved: "), "{:?}", s.chat_file_failed);
         assert_eq!(s.chat_file_failed.len(), 1, "the failed New chat shows under another chat");
@@ -1276,6 +1312,63 @@ mod tests {
         drop(s);
         assert!(read_back(), "the window closed");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_chat_is_left_with_what_its_turn_had_already_reported() {
+        let dir = craft_testkit::temp::TempDir::new("agent-left-queued").expect("dir");
+        let ctx = egui::Context::default();
+        let left = || {
+            let mut s = state();
+            s.set_folder(Some(dir.path().to_path_buf()));
+            s.entries = vec![Entry::Tool { title: "Run fill".into(), summary: String::new(), state: ToolState::Running }];
+            s.running = true;
+            s.start(&ctx);
+            let (tx, rx) = std::sync::mpsc::channel();
+            s.worker.as_mut().expect("worker").events = rx;
+            for e in [
+                ChatEvent::Unsaved { error: "no room".into(), left: true },
+                ChatEvent::ToolEnd { id: "1".into(), name: "fill".into(), ok: true, title: String::new(), text: "Filled".into() },
+                ChatEvent::Shown(Shown::App(json!({}))),
+                ChatEvent::Error("offline".into()),
+                ChatEvent::Unsaved { error: "no room".into(), left: false },
+                ChatEvent::Done { stopped: false },
+            ] {
+                tx.send(e).expect("queue");
+            }
+            s
+        };
+        let saved = || {
+            let (_, file) = read_transcript(&dir.path().join("transcript.json")).expect("transcript");
+            file.entries
+        };
+        let whole = [Entry::Tool { title: "Run fill".into(), summary: "Filled".into(), state: ToolState::Ok }, Entry::Error("offline".into())];
+
+        let mut s = left();
+        s.set_folder(None);
+        assert_eq!(saved(), whole, "another document");
+        let earlier = "The agent may not remember all of an earlier chat when it is opened again: no room";
+        assert_eq!(s.chat_file_failed, [earlier], "only the line about an earlier chat stays");
+        assert_eq!(s.say.len(), 1, "the chat left is announced: {:?}", s.say.iter().map(|(t, _)| t).collect::<Vec<_>>());
+        assert!(s.take_cards().is_empty(), "a card of the chat left is shown");
+        assert_eq!(s.discarding, 0, "the end of the turn was already taken in");
+
+        std::fs::remove_file(dir.path().join("transcript.json")).expect("remove the first transcript");
+        drop(left());
+        assert_eq!(saved(), whole, "the window closed");
+    }
+
+    #[test]
+    fn a_saved_chat_larger_than_the_limit_of_other_files_counts_as_saved() {
+        let dir = craft_testkit::temp::TempDir::new("agent-large-chat").expect("dir");
+        let mut s = state();
+        s.folder = Some(dir.path().to_path_buf());
+        s.entries.push(Entry::User("a".repeat(64 * 1024 * 1024 + 1)));
+        s.save();
+        assert!(s.transcript_is_saved());
+        // The panel saves as it is dropped: without the large entry that is quick.
+        s.entries.clear();
     }
 
     #[test]

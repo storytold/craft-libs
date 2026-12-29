@@ -39,8 +39,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - When the program's conversation can't be saved after a turn or when the document changes, the panel says that the agent
   may not remember all of that chat when it is opened again. `Worker` reports it with the new `ChatEvent::Unsaved`.
 - A saved conversation that has not changed is no longer deleted when writing it again fails.
-- A New chat that can't clear the saved chat keeps the program's conversation and the token counts too. Before, only the
-  transcript stayed.
+- A New chat that can't clear the saved chat keeps the program's conversation and the token counts too, and a
+  running turn goes on. Before, only the transcript stayed.
+- What the agent had already reported when the person leaves the chat or closes the window is saved with it.
 - A tool that runs when the person leaves the chat or closes the window is saved as failed. Before, it was still shown as
   running when the chat was opened again. One that an earlier version saved as running is shown as failed too.
 - New words: `agent.lastSaveFailed`, `agent.memorySaveFailed` and `agent.earlierMemorySaveFailed`.
