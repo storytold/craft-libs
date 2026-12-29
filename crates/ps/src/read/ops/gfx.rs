@@ -932,10 +932,7 @@ pub fn parse_space(ip: &mut Interp, o: &Obj, depth: usize) -> R<Space> {
             };
             let alt = parse_space(ip, params.get(1).ok_or(PsErr::Ps("rangecheck"))?, depth + 1)?;
             let tint = params.get(2).cloned().ok_or(PsErr::Ps("rangecheck"))?;
-            // A program can't make 2^64 spaces within its step limit, so ids don't wrap.
-            let id = ip.next_space_id;
-            ip.next_space_id = id.wrapping_add(1);
-            Space::Tint { names, alt: Box::new(alt), tint, written: Rc::default(), id }
+            Space::Tint { names, alt: Box::new(alt), tint, written: Rc::default(), id: new_space_id(ip) }
         }
         b"Indexed" | b"I" => {
             let base = parse_space(ip, params.first().ok_or(PsErr::Ps("rangecheck"))?, depth + 1)?;
@@ -958,10 +955,18 @@ pub fn parse_space(ip: &mut Interp, o: &Obj, depth: usize) -> R<Space> {
                 }
                 _ => return err("typecheck"),
             };
-            Space::Indexed { base: Box::new(base), hival, lookup }
+            Space::Indexed { base: Box::new(base), hival, lookup, id: new_space_id(ip) }
         }
         _ => return err("undefined"),
     })
+}
+
+/// An identity for a new colour space.
+fn new_space_id(ip: &mut Interp) -> u64 {
+    // A program can't make 2^64 spaces within its step limit, so ids don't wrap.
+    let id = ip.next_space_id;
+    ip.next_space_id = id.wrapping_add(1);
+    id
 }
 
 /// Evaluate a tint transform (a procedure or a Type 2 function dictionary) on `comps`.
@@ -1034,7 +1039,7 @@ pub fn to_device(ip: &mut Interp, space: &Space, comps: &[f64], depth: usize) ->
             let v = eval_tint(ip, &tint.clone(), comps, alt.comps())?;
             to_device(ip, &alt.clone(), &v, depth + 1)?
         }
-        Space::Indexed { base, hival, lookup } => {
+        Space::Indexed { base, hival, lookup, .. } => {
             let i = (comps.first().copied().unwrap_or(0.0).round().max(0.0) as usize).min(*hival);
             let n = base.comps();
             let v: Vec<f64> = (0..n).map(|k| f64::from(lookup.get(i * n + k).copied().unwrap_or(0)) / 255.0).collect();
@@ -1349,7 +1354,7 @@ pub fn setpattern(ip: &mut Interp) -> R {
     }
     let given = pattern_color(ip, &d)?;
     // An uncoloured pattern without its colour keeps the current one.
-    let whole = ip.gs.pattern_base.as_deref().is_none_or(|base| given.len() == base.comps());
+    let whole = ip.gs.pattern_base.as_deref().map_or(!given.is_empty(), |base| given.len() == base.comps());
     ip.gs.color = if whole { given } else { current };
     ip.gs.pattern = Some(d);
     Ok(())

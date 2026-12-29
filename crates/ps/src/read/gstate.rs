@@ -167,6 +167,8 @@ pub enum Space {
         base: Box<Space>,
         hival: usize,
         lookup: Vec<u8>,
+        /// This space's identity, as in `Tint`.
+        id: u64,
     },
     Lab,
     Pattern,

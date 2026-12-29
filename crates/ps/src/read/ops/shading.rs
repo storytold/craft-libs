@@ -336,15 +336,17 @@ pub fn fill_pattern(ip: &mut Interp, path: &[Seg], eo: bool) -> R<bool> {
 fn tiling(ip: &mut Interp, p: &PDict, path: &[Seg], eo: bool) -> R {
     let uncolored = p.get_name(b"PaintType").and_then(|o| o.num()) == Some(2.0);
     let color = if uncolored { Some(ip.gs.color.clone()) } else { None };
-    // An uncoloured cell's spot ink comes from the base space, which `setcolorspace` can change
-    // under the same pattern and tint: cells for different spot spaces stay apart. The key is
-    // the space's id, not its address: a freed space's address can come back for another.
-    let spot_base = match ip.gs.pattern_base.as_deref() {
-        Some(Space::Tint { id, .. }) if uncolored => *id,
+    // What an uncoloured cell's numbers mean comes from the base space, which `setcolorspace` can
+    // change under the same pattern and numbers: cells for different spaces stay apart. The key is
+    // the space's id, not its address: a freed space's address can come back for another. Device
+    // spaces need none, as each has its own count of numbers.
+    let base = match ip.gs.pattern_base.as_deref() {
+        Some(Space::Tint { id, .. } | Space::Indexed { id, .. }) if uncolored => *id,
+        Some(Space::Lab) if uncolored => u64::MAX,
         _ => 0,
     };
     let tints = color.clone().unwrap_or_default().iter().map(|v| v.to_bits()).collect::<Vec<_>>();
-    let key = (crate::read::obj::Obj::Dict(p.clone()).key(), tints, spot_base, ip.gs.overprint);
+    let key = (crate::read::obj::Obj::Dict(p.clone()).key(), tints, base, ip.gs.overprint);
     let n = match ip.cells.get(&key) {
         Some(n) => *n,
         None => {

@@ -200,7 +200,7 @@ fn paint(ip: &mut Interp, p: Params, space: Space) -> R {
         Space::Gray => Some(ImgSpace::Gray),
         Space::Rgb => Some(ImgSpace::Rgb),
         Space::Cmyk => Some(ImgSpace::Cmyk),
-        Space::Indexed { base, hival, lookup } if matches!(**base, Space::Gray | Space::Rgb | Space::Cmyk) => Some(ImgSpace::Indexed {
+        Space::Indexed { base, hival, lookup, .. } if matches!(**base, Space::Gray | Space::Rgb | Space::Cmyk) => Some(ImgSpace::Indexed {
             base: Box::new(match **base {
                 Space::Rgb => ImgSpace::Rgb,
                 Space::Cmyk => ImgSpace::Cmyk,

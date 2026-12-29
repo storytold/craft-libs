@@ -228,6 +228,24 @@ fn setpattern_takes_the_colour_of_an_uncoloured_pattern() {
     assert!(paint("0.5 setgray 3 0.25 S setpattern", "pop").contains("0.25 g"));
     // Without a colour, the current one stays.
     assert_eq!(paint("0 1 0 setrgbcolor pop S setpattern 7", ""), green);
+    assert_eq!(paint("pop /Pattern setcolorspace 0 1 0 S setcolor S setpattern 7", ""), green);
+}
+
+#[test]
+fn an_uncoloured_pattern_keeps_bases_apart_that_take_the_same_numbers() {
+    // The pattern of each fill, by its name in the page's resources.
+    let patterns = |bases: &[&str], color: &str| {
+        let fills: String = bases.iter().map(|b| format!("{b} setcolorspace {color} S setpattern 20 30 20 30 rectfill\n")).collect();
+        let (c, conv) = run(&format!("{SOLID_PATTERN} {fills}"));
+        assert!(conv.warnings.is_empty(), "{:?}", conv.warnings);
+        c.lines().filter(|l| l.ends_with("scn")).map(String::from).collect::<Vec<_>>()
+    };
+    let one = patterns(&["[/Indexed /DeviceRGB 1 <000000ff0000>]", "[/Indexed /DeviceRGB 1 <0000000000ff>]", "/DeviceGray"], "1");
+    let [red, blue, white] = one.as_slice() else { panic!("{one:?}") };
+    assert!(red != blue && blue != white && red != white, "{one:?}");
+    let three = patterns(&["/DeviceRGB", "[/Lab << >>]"], "1 0 0");
+    let [rgb, lab] = three.as_slice() else { panic!("{three:?}") };
+    assert_ne!(rgb, lab);
 }
 
 #[test]
