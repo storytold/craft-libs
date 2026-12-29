@@ -303,6 +303,7 @@ craft-vmdk = { workspace = true, optional = true }
 craft-qcow2 = { workspace = true, optional = true }
 craft-rfb = { workspace = true, optional = true }
 craft-native-crash = { workspace = true, optional = true }
+craft-mogrt = { workspace = true, optional = true }
 
 [features]
 ui = [
@@ -867,6 +868,8 @@ midi-serde = ["midi", "craft-midi/serde"]
 
 mime = ["dep:craft-mime"]
 mime-detect = ["mime", "craft-mime/detect"]
+
+mogrt = ["dep:craft-mogrt"]
 
 naming = ["dep:craft-naming"]
 

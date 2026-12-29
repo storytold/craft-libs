@@ -327,6 +327,8 @@ pub use craft_metafile as metafile;
 pub use craft_midi as midi;
 #[cfg(feature = "mime")]
 pub use craft_mime as mime;
+#[cfg(feature = "mogrt")]
+pub use craft_mogrt as mogrt;
 #[cfg(feature = "naming")]
 pub use craft_naming as naming;
 #[cfg(feature = "native-crash")]

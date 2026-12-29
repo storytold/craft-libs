@@ -76,8 +76,14 @@ fn open<'a>(bytes: &'a [u8], budget: &mut Budget) -> Result<Archive<'a>, ReadErr
     Ok(zip)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ArchiveLayer {
+    Outer,
+    Nested,
+}
+
 // Never materialize paths. Read even unknown entries to check CRC, encryption and size.
-fn members(bytes: &[u8], budget: &mut Budget, limits: &Limits) -> Result<Vec<(String, Vec<u8>)>, ReadError> {
+fn members(bytes: &[u8], layer: ArchiveLayer, budget: &mut Budget, limits: &Limits) -> Result<Vec<(String, Vec<u8>)>, ReadError> {
     let mut zip = open(bytes, budget)?;
     let mut names = HashSet::new();
     let mut out = Vec::new();
@@ -97,7 +103,7 @@ fn members(bytes: &[u8], budget: &mut Budget, limits: &Limits) -> Result<Vec<(St
         let cap = if is_font {
             budget.font_entries = budget.font_entries.checked_sub(1).ok_or(ReadError::LimitExceeded)?;
             limits.member_bytes.min(budget.font_bytes).min(8 << 20)
-        } else if name == "definition.json" {
+        } else if layer == ArchiveLayer::Outer && name == "definition.json" {
             limits.definition_bytes.min(limits.member_bytes)
         } else {
             limits.member_bytes
@@ -137,7 +143,7 @@ pub(super) fn inspect(bytes: &[u8], collect_footage: bool, ctx: &mut Context) ->
         invalid_candidate: false,
     };
     let mut definition = None;
-    for (name, data) in members(bytes, &mut budget, &ctx.limits)? {
+    for (name, data) in members(bytes, ArchiveLayer::Outer, &mut budget, &ctx.limits)? {
         match name.as_str() {
             "definition.json" => definition = Some(data),
             "thumb.png" if data.starts_with(b"\x89PNG\r\n\x1a\n") => parts.png = Some(data.into()),
@@ -145,7 +151,7 @@ pub(super) fn inspect(bytes: &[u8], collect_footage: bool, ctx: &mut Context) ->
             "thumb.png" | "thumb.mp4" => ctx.issue(IssueCode::UnsupportedPayload, None, "preview"),
             "project.aegraphic" | "project.prgraphic" => {
                 parts.wrappers += 1;
-                for (inner, payload) in members(&data, &mut budget, &ctx.limits)? {
+                for (inner, payload) in members(&data, ArchiveLayer::Nested, &mut budget, &ctx.limits)? {
                     collect(&mut parts, name == "project.aegraphic", collect_footage, &inner, payload, ctx);
                 }
             }
@@ -199,9 +205,9 @@ pub fn ae_collection(t: &crate::Template) -> Result<Vec<(String, Vec<u8>)>, Read
         return Err(ReadError::LimitExceeded);
     }
     let mut budget = Budget::new(&limits);
-    for (name, bytes) in members(&t.package, &mut budget, &limits)? {
+    for (name, bytes) in members(&t.package, ArchiveLayer::Outer, &mut budget, &limits)? {
         if name == "project.aegraphic" {
-            return members(&bytes, &mut budget, &limits);
+            return members(&bytes, ArchiveLayer::Nested, &mut budget, &limits);
         }
     }
     Err(ReadError::InvalidDefinition)

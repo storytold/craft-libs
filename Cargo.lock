@@ -1958,6 +1958,7 @@ dependencies = [
  "craft-metafile",
  "craft-midi",
  "craft-mime",
+ "craft-mogrt",
  "craft-naming",
  "craft-native-crash",
  "craft-nest",

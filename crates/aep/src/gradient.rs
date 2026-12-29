@@ -69,14 +69,18 @@ pub fn gradient_stops(group: PropGroup<'_, '_>) -> Result<Vec<(f64, [f32; 4])>, 
     merged(read(group, false)?)
 }
 fn merged((color, alpha, positions): Channels) -> Read<Vec<(f64, [f32; 4])>> {
-    Ok(positions
-        .into_iter()
-        .map(|x| {
-            let [r, g, b, _] = sample(&color, x);
-            let [a] = sample(&alpha, x);
-            (x, [r as f32, g as f32, b as f32, a as f32])
-        })
-        .collect())
+    let mut out = Vec::with_capacity(positions.len());
+    for x in positions {
+        let (lc, rc) = sample_sides(&color, x);
+        let (la, ra) = sample_sides(&alpha, x);
+        let left = [lc[0] as f32, lc[1] as f32, lc[2] as f32, la[0] as f32];
+        let right = [rc[0] as f32, rc[1] as f32, rc[2] as f32, ra[0] as f32];
+        out.push((x, left));
+        if right != left {
+            out.push((x, right));
+        }
+    }
+    Ok(out)
 }
 
 /// Authored color and opacity stops, in that order, before interpolation.
@@ -241,14 +245,20 @@ fn ramp<const N: usize>(el: &El, key: &str, style: bool) -> Read<Vec<(f64, [f64;
     Ok(stops)
 }
 
-fn sample<const N: usize>(stops: &[(f64, [f64; N])], x: f64) -> [f64; N] {
-    let i = stops.partition_point(|s| s.0 < x);
-    if i == 0 || i == stops.len() {
-        return stops[i.min(stops.len() - 1)].1;
+fn sample_sides<const N: usize>(stops: &[(f64, [f64; N])], x: f64) -> ([f64; N], [f64; N]) {
+    let lo = stops.partition_point(|s| s.0 < x);
+    let hi = stops.partition_point(|s| s.0 <= x);
+    if lo < hi {
+        return (stops[lo].1, stops[hi - 1].1);
     }
-    let (l, a) = stops[i - 1];
-    let (r, b) = stops[i];
-    std::array::from_fn(|k| a[k] + (b[k] - a[k]) * ((x - l) / (r - l)))
+    let value = if lo == 0 || lo == stops.len() {
+        stops[lo.min(stops.len() - 1)].1
+    } else {
+        let (l, a) = stops[lo - 1];
+        let (r, b) = stops[lo];
+        std::array::from_fn(|k| a[k] + (b[k] - a[k]) * ((x - l) / (r - l)))
+    };
+    (value, value)
 }
 
 fn decode(xml: &[u8]) -> Read<Channels> {
@@ -341,7 +351,7 @@ mod tests {
         assert_eq!(status(vec![name(COLORS), record(), name(COLORS), record(), end()]), Some("gradient_duplicate"));
     }
 
-    fn xml() -> String {
+    fn xml_with(alpha: &[&[f64]], color: &[&[f64]]) -> String {
         fn kv(key: &str, value: &str) -> String {
             format!("<prop.pair><key>{key}</key>{value}</prop.pair>")
         }
@@ -357,17 +367,18 @@ mod tests {
             let count = kv("Stops Size", &format!("<int type='unsigned' size='32'>{}</int>", data.len()));
             kv(&format!("{kind} Stops"), &format!("<prop.list>{body}{count}</prop.list>"))
         }
-        let a = stops("Alpha", &[&[0., 0.5, 1.], &[0.25, 0.5, 0.75], &[1., 0.5, 0.]]);
-        let c = stops("Color", &[&[0., 0.5, 1., 0., 0., 1.], &[1., 0.5, 0., 0., 1., 1.]]);
+        let a = stops("Alpha", alpha);
+        let c = stops("Color", color);
         let data = kv("Gradient Color Data", &format!("<prop.list>{a}{c}</prop.list>"));
         let version = kv("Gradient Colors", "<string>1.0</string>");
         format!("<prop.map version='4'><prop.list>{data}{version}</prop.list></prop.map>")
     }
 
-    fn group(animated: bool) -> Chunk<'static> {
-        group_with_xml(animated, xml())
+    fn xml() -> String {
+        xml_with(&[&[0., 0.5, 1.], &[0.25, 0.5, 0.75], &[1., 0.5, 0.]], &[&[0., 0.5, 1., 0., 0., 1.], &[1., 0.5, 0., 0., 1., 1.]])
     }
-    fn group_with_xml(animated: bool, body: String) -> Chunk<'static> {
+
+    fn gcst(animated: bool, body: String) -> Chunk<'static> {
         let mut header = vec![0; 124];
         header[3] = 1;
         let last = if animated { Chunk::list(*b"list", vec![]) } else { Chunk::data(*b"cdat", vec![0; 4]) };
@@ -376,7 +387,17 @@ mod tests {
             vec![Chunk::data(*b"tdsb", 1u32.to_be_bytes().to_vec()), Chunk::data(*b"tdsn", vec![]), Chunk::data(*b"tdb4", header), last],
         );
         let key = Chunk::list(*b"GCky", vec![Chunk::data(*b"Utf8", body.into_bytes())]);
-        Chunk::list(*b"tdgp", vec![name(COLORS), Chunk::list(*b"GCst", vec![prop, key]), end()])
+        Chunk::list(*b"GCst", vec![prop, key])
+    }
+
+    fn group(animated: bool) -> Chunk<'static> {
+        group_with_xml(animated, xml())
+    }
+    fn group_with_xml(animated: bool, body: String) -> Chunk<'static> {
+        Chunk::list(*b"tdgp", vec![name(COLORS), gcst(animated, body), end()])
+    }
+    fn style_group_with_xml(body: String) -> Chunk<'static> {
+        Chunk::list(*b"tdgp", vec![Chunk::data(*b"tdsb", 1u32.to_be_bytes().to_vec()), name("gradientFill/gradient"), gcst(false, body), end()])
     }
 
     #[test]
@@ -423,9 +444,56 @@ mod tests {
         let data = xml().replace("0.5", "0.2");
         let (colors, _, _) = decode_style(data.as_bytes(), true)?;
         for (x, want) in [(0.1, 71.), (0.2, 128.), (0.4, 203.)] {
-            assert!((sample(&colors, x)[2] * 255. - want).abs() < 2.);
+            assert!((sample_sides(&colors, x).0[2] * 255. - want).abs() < 2.);
         }
         assert!(decode_style(xml().replace("0.5", "0").as_bytes(), true).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn style_gradient_stops_preserves_color_and_alpha_discontinuities() -> Read<()> {
+        let hard_color = xml_with(
+            &[&[0., 0.5, 1.], &[1., 0.5, 1.]],
+            &[&[0., 0.5, 1., 0., 0., 1.], &[0.5, 0.5, 1., 0., 0., 1.], &[0.5, 0.5, 0., 0., 1., 1.], &[1., 0.5, 0., 0., 1., 1.]],
+        );
+        let style_chunk = style_group_with_xml(hard_color.clone());
+        let style_props = PropGroup::from_chunk(&style_chunk).ok_or(SHAPE)?;
+        assert_eq!(
+            style_gradient_stops(style_props)?,
+            vec![(0.0, [1., 0., 0., 1.]), (0.5, [1., 0., 0., 1.]), (0.5, [0., 0., 1., 1.]), (1.0, [0., 0., 1., 1.])]
+        );
+        // Separate-channel decoding retains the raw channel stops unchanged.
+        let shape_chunk = group_with_xml(false, hard_color.clone());
+        let shape_props = PropGroup::from_chunk(&shape_chunk).ok_or(SHAPE)?;
+        assert_eq!(gradient_stops(shape_props), Err("gradient_order"));
+        let Some(PropNode::Other(node)) = shape_props.get(COLORS) else { return Err(SHAPE) };
+        let (colors, alphas) = gcst_channels(node)?;
+        assert_eq!(colors, vec![(0.0, [1., 0., 0., 1.]), (0.5, [1., 0., 0., 1.]), (0.5, [0., 0., 1., 1.]), (1.0, [0., 0., 1., 1.])]);
+        assert_eq!(alphas, vec![(0.0, 1.), (1.0, 1.)]);
+
+        let hard_alpha =
+            xml_with(&[&[0., 0.5, 1.], &[0.5, 0.5, 1.], &[0.5, 0.5, 0.], &[1., 0.5, 0.]], &[&[0., 0.5, 1., 0., 0., 1.], &[1., 0.5, 0., 0., 1., 1.]]);
+        let alpha_chunk = style_group_with_xml(hard_alpha);
+        assert_eq!(
+            style_gradient_stops(PropGroup::from_chunk(&alpha_chunk).ok_or(SHAPE)?)?,
+            vec![(0.0, [1., 0., 0., 1.]), (0.5, [0.5, 0., 0.5, 1.]), (0.5, [0.5, 0., 0.5, 0.]), (1.0, [0., 0., 1., 0.])]
+        );
+
+        let combined = xml_with(
+            &[&[0., 0.5, 1.], &[0.5, 0.5, 1.], &[0.5, 0.5, 0.25], &[1., 0.5, 0.25]],
+            &[
+                &[0., 0.5, 1., 0., 0., 1.],
+                &[0., 0.5, 0., 1., 0., 1.],
+                &[0.5, 0.2, 0., 1., 0., 1.],
+                &[0.5, 0.5, 0., 0., 1., 1.],
+                &[1., 0.5, 0., 0., 1., 1.],
+            ],
+        );
+        let combined_chunk = style_group_with_xml(combined);
+        assert_eq!(
+            style_gradient_stops(PropGroup::from_chunk(&combined_chunk).ok_or(SHAPE)?)?,
+            vec![(0.0, [1., 0., 0., 1.]), (0.0, [0., 1., 0., 1.]), (0.5, [0., 1., 0., 1.]), (0.5, [0., 0., 1., 0.25]), (1.0, [0., 0., 1., 0.25]),]
+        );
         Ok(())
     }
 

@@ -70,11 +70,12 @@ fn bindings(bytes: &[u8]) -> Result<Vec<AeBinding>, ReadError> {
         let mut ids = std::collections::HashSet::new();
         for c in panel.children().filter(|n| n.is_list(b"CCtl")) {
             let props: Vec<_> = c.children().filter(|n| n.is_list(b"CPrp")).collect();
-            if props.is_empty() {
-                continue;
-            }
-            if number(c, b"CprC")? as usize != props.len() {
+            let declared = number(c, b"CprC")?;
+            if usize::try_from(declared).ok() != Some(props.len()) {
                 return Err(ReadError::InvalidDefinition);
+            }
+            if declared == 0 {
+                continue;
             }
             // The first string is the stable identifier. Later strings hold display metadata.
             let raw_id = c.child(b"Utf8").and_then(|n| n.bytes()).ok_or(ReadError::InvalidDefinition)?;
@@ -130,11 +131,78 @@ impl AeMogrtPackage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use craft_aep::{AepFile, Chunk};
+    use std::borrow::Cow;
+
+    fn aep_with_controls(controls: Vec<Chunk<'static>>) -> Result<Vec<u8>, ReadError> {
+        let mut idta = vec![0u8; 20];
+        idta[0..2].copy_from_slice(&4u16.to_be_bytes());
+        idta[16..20].copy_from_slice(&42u32.to_be_bytes());
+        let item = Chunk::list(*b"Item", vec![Chunk::data(*b"idta", idta), Chunk::data(*b"cdta", vec![0u8; 4]), Chunk::list(*b"CIF3", controls)]);
+        let file = AepFile { chunks: vec![Chunk::list(*b"Fold", vec![item])], trailer: Cow::Borrowed(&[]) };
+        craft_aep::write(&file).map_err(|_| ReadError::InvalidDefinition)
+    }
+
+    fn prop_chunk(comp: u32, layer: u32, path_json: &[u8]) -> Chunk<'static> {
+        Chunk::list(
+            *b"CPrp",
+            vec![
+                Chunk::data(*b"CCId", comp.to_be_bytes().to_vec()),
+                Chunk::data(*b"CLId", layer.to_be_bytes().to_vec()),
+                Chunk::data(*b"Utf8", path_json.to_vec()),
+            ],
+        )
+    }
+
     #[test]
     fn property_path_is_ordered_by_index() -> Result<(), ReadError> {
         let p = path(br#"{"1":{"matchName":"B","index":1},"0":{"matchName":"A","index":4294967295}}"#)?;
         assert_eq!(p, [("A".into(), u32::MAX), ("B".into(), 1)]);
         assert!(path(br#"{"1":{"matchName":"B","index":1}}"#).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn control_property_count_is_validated_before_skipping_empty_controls() -> Result<(), ReadError> {
+        let empty_zero = Chunk::list(*b"CCtl", vec![Chunk::data(*b"CprC", 0u32.to_be_bytes().to_vec())]);
+        let valid_bound = Chunk::list(
+            *b"CCtl",
+            vec![
+                Chunk::data(*b"CprC", 1u32.to_be_bytes().to_vec()),
+                Chunk::data(*b"CTyp", 2u32.to_be_bytes().to_vec()),
+                Chunk::data(*b"Utf8", b"ctrl-1".to_vec()),
+                prop_chunk(42, 7, br#"{"0":{"matchName":"ADBE Text Properties","index":0}}"#),
+            ],
+        );
+        let parsed = bindings(&aep_with_controls(vec![empty_zero, valid_bound])?)?;
+        assert_eq!(
+            parsed,
+            vec![AeBinding {
+                panel_comp: 42,
+                control_id: "ctrl-1".to_owned(),
+                client_type: 2,
+                target_comp: 42,
+                target_layer: 7,
+                path: vec![("ADBE Text Properties".to_owned(), 0)],
+            }]
+        );
+
+        let empty_declared_one = Chunk::list(*b"CCtl", vec![Chunk::data(*b"CprC", 1u32.to_be_bytes().to_vec())]);
+        assert_eq!(bindings(&aep_with_controls(vec![empty_declared_one])?), Err(ReadError::InvalidDefinition));
+
+        let empty_missing_count = Chunk::list(*b"CCtl", vec![Chunk::data(*b"Utf8", b"ctrl-missing".to_vec())]);
+        assert_eq!(bindings(&aep_with_controls(vec![empty_missing_count])?), Err(ReadError::InvalidDefinition));
+
+        let nonzero_declared_zero = Chunk::list(
+            *b"CCtl",
+            vec![
+                Chunk::data(*b"CprC", 0u32.to_be_bytes().to_vec()),
+                Chunk::data(*b"CTyp", 2u32.to_be_bytes().to_vec()),
+                Chunk::data(*b"Utf8", b"ctrl-2".to_vec()),
+                prop_chunk(42, 7, br#"{"0":{"matchName":"ADBE Text Properties","index":0}}"#),
+            ],
+        );
+        assert_eq!(bindings(&aep_with_controls(vec![nonzero_declared_zero])?), Err(ReadError::InvalidDefinition));
         Ok(())
     }
 }

@@ -158,3 +158,67 @@ fn corrupt_unknown_member_and_ambiguous_case_are_fatal() {
     dup_case.add("Definition.json", data, Compression::Stored).unwrap();
     assert!(matches!(read(dup_case.finish().unwrap().into(), &Options::default()), Err(ReadError::DuplicateMember)));
 }
+
+#[test]
+fn nested_definition_json_uses_member_limit_while_preserving_outer_and_aggregate_limits() {
+    let xml = br#"<AfterEffectsProject><Fold><head bdata="00"/></Fold></AfterEffectsProject>"#;
+    let nested_footage = vec![b'x'; 2048];
+    let package = font_package(&[], &[("test.aepx", xml), ("definition.json", &nested_footage)]);
+
+    // Tightening definition_bytes below the nested footage size still allows the nested asset,
+    // because definition_bytes applies only to the outer template definition.json.
+    let mut options = Options::default();
+    options.limits.definition_bytes = 512;
+    options.limits.member_bytes = 8192;
+    let ae = AeMogrtPackage::read(package.clone(), &options).unwrap();
+    assert_eq!(ae.footage, [("definition.json".to_owned(), nested_footage.clone())]);
+
+    // Outer definition.json exceeding definition_bytes is still rejected even when it fits member_bytes.
+    let mut tiny_def = options.clone();
+    tiny_def.limits.definition_bytes = 32;
+    assert_eq!(AeMogrtPackage::read(package.clone(), &tiny_def).err(), Some(ReadError::LimitExceeded));
+
+    // Nested definition.json is still bounded by member_bytes and aggregate expanded_bytes.
+    let mut small_member = options.clone();
+    small_member.limits.member_bytes = 1024;
+    assert_eq!(AeMogrtPackage::read(package.clone(), &small_member).err(), Some(ReadError::LimitExceeded));
+
+    let mut small_aggregate = options;
+    small_aggregate.limits.expanded_bytes = 2500;
+    assert_eq!(AeMogrtPackage::read(package, &small_aggregate).err(), Some(ReadError::LimitExceeded));
+
+    // With default limits (2 MiB definition_bytes, 64 MiB member_bytes), a >2 MiB nested definition.json
+    // succeeds in both AeMogrtPackage::read and ae_collection.
+    let over_default_def = vec![b'j'; (2 << 20) + 1];
+    let big_nested_pkg = font_package(&[], &[("test.aepx", xml), ("definition.json", &over_default_def)]);
+    let ae_big = AeMogrtPackage::read(big_nested_pkg, &Options::default()).unwrap();
+    assert_eq!(ae_big.footage.len(), 1);
+    assert_eq!(ae_big.footage[0].0, "definition.json");
+    assert_eq!(ae_big.footage[0].1.len(), (2 << 20) + 1);
+    let members = craft_mogrt::ae_collection(&ae_big.report.template).unwrap();
+    assert!(members.iter().any(|(name, data)| name == "definition.json" && data.len() == (2 << 20) + 1));
+}
+
+#[test]
+fn ae_package_rejects_empty_cctl_with_nonzero_cprc_and_skips_zero_cprc() {
+    use craft_aep::{AepFile, Chunk};
+    use std::borrow::Cow;
+
+    let build_aep = |controls: Vec<Chunk<'static>>| -> Vec<u8> {
+        let mut idta = vec![0u8; 20];
+        idta[0..2].copy_from_slice(&4u16.to_be_bytes());
+        idta[16..20].copy_from_slice(&1u32.to_be_bytes());
+        let item = Chunk::list(*b"Item", vec![Chunk::data(*b"idta", idta), Chunk::data(*b"cdta", vec![0u8; 4]), Chunk::list(*b"CIF3", controls)]);
+        let file = AepFile { chunks: vec![Chunk::list(*b"Fold", vec![item])], trailer: Cow::Borrowed(&[]) };
+        craft_aep::write(&file).unwrap()
+    };
+
+    let ok_aep = build_aep(vec![Chunk::list(*b"CCtl", vec![Chunk::data(*b"CprC", 0u32.to_be_bytes().to_vec())])]);
+    let ok_pkg = font_package(&[], &[("test.aep", &ok_aep)]);
+    let parsed = AeMogrtPackage::read(ok_pkg, &Options::default()).unwrap();
+    assert!(parsed.bindings.is_empty());
+
+    let bad_aep = build_aep(vec![Chunk::list(*b"CCtl", vec![Chunk::data(*b"CprC", 1u32.to_be_bytes().to_vec())])]);
+    let bad_pkg = font_package(&[], &[("test.aep", &bad_aep)]);
+    assert_eq!(AeMogrtPackage::read(bad_pkg, &Options::default()).err(), Some(ReadError::InvalidDefinition));
+}
