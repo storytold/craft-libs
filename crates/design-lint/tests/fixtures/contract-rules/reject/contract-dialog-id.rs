@@ -116,6 +116,86 @@ fn after_a_skipped_round(ui: &mut Ui, state: &State) {
     Dialog::new("Three").show(ui, body); // reported
 }
 
+fn after_repeated_round_values(ui: &mut Ui, selected: u32, state: &State) {
+    for number in [1, 1] {
+        if selected != number {
+            return;
+        }
+        if state.open {
+            Dialog::new("One").show(ui, body);
+        }
+    }
+    if selected != 1 {
+        return;
+    }
+    Dialog::new("Help").show(ui, body); // reported
+}
+
+fn after_a_mutable_reference(ui: &mut Ui, state: &State) {
+    let flag = &mut false;
+    *flag = state.open;
+    if *flag {
+        Dialog::new("Open").show(ui, body);
+    }
+    Dialog::new("Help").show(ui, body); // reported
+}
+
+/// The name in the condition is not the one of the loop.
+fn after_a_round_with_a_hidden_name(ui: &mut Ui, state: &State) {
+    for number in [1, 2] {
+        if let Some(number) = state.number(number) && number == 2 {
+            Dialog::new("Two").show(ui, body);
+        }
+    }
+    Dialog::new("Help").show(ui, body); // reported
+}
+
+fn after_a_round_that_can_end_the_loop(ui: &mut Ui, state: &State) {
+    for name in ["One", "Two"] {
+        Dialog::new(name).show(ui, body);
+        if state.quiet {
+            break;
+        }
+    }
+    Dialog::new("Help").show(ui, body); // reported
+}
+
+/// The two names in the guards are parts of different values.
+fn after_two_guards_with_one_name(ui: &mut Ui, state: &State) {
+    if !matches!(state.first, Some(flag) if flag) {
+        if state.first.is_some() && matches!(state.second, Some(flag) if flag) {
+            Dialog::new("One").show(ui, body);
+        }
+        Dialog::new("Help").show(ui, body); // reported
+    }
+}
+
+/// The local and the literal are one value.
+fn behind_a_named_value(ui: &mut Ui, state: &State) {
+    let one = 1;
+    if state.page == 1 {
+        if one == state.page && state.open {
+            Dialog::new("One").show(ui, body);
+        }
+        Dialog::new("Help").show(ui, body); // reported
+    }
+}
+
+/// One of the two conditions can hold without the other.
+fn after_either_condition(ui: &mut Ui, other: &mut Ui, state: &State) {
+    if state.open || state.asks {
+        Dialog::new("One").show(ui, body);
+    }
+    if state.open {
+        Dialog::new("Two").show(ui, body);
+        Dialog::new("Three").show(other, body);
+    }
+    Dialog::new("Help").show(ui, body); // reported
+    if state.open || state.asks {
+        Dialog::new("Four").show(other, body); // reported
+    }
+}
+
 fn after_an_open_loop(ui: &mut Ui, state: &mut State) {
     loop {
         Dialog::prompt("Again?").show(ui, body);

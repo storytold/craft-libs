@@ -144,6 +144,21 @@ fn the_ways_to_a_dialog_are_followed_up_to_a_limit() {
     };
     assert_eq!([returns(100), returns(5_000)].map(|between| reported(&between)), [true, false]);
     assert_eq!([either(3), either(14)].map(|between| reported(&between)), [true, false]);
+    let rounds = |count: usize| {
+        let numbers: Vec<_> = (0..count).map(|at| at.to_string()).collect();
+        format!("for number in [{}] {{ if number == LAST {{ Dialog::new(3).show(ui, body); }} }}", numbers.join(", "))
+    };
+    assert_eq!([rounds(3), rounds(20)].map(|between| reported(&between)), [true, false]);
+    let parts = |count: usize| (0..count).map(|at| format!("(one({at}) || other({at}))")).collect::<Vec<_>>().join(" && ");
+    let split = |count: usize| {
+        let all = parts(count);
+        format!("if {all} {{ Dialog::new(3).show(ui, body); }} if !({all}) {{ Dialog::new(4).show(ui, body); }}")
+    };
+    let accepted = |count: usize| {
+        let src = format!("fn f(ui: &mut Ui) {{ {}\nDialog::new(2).show(ui, body); }}", split(count));
+        !analyze_contract(&src, Path::new(FAMILY), &scope(), false).iter().any(|f| f.rule == "contract/dialog-id")
+    };
+    assert_eq!([2, 9].map(accepted), [true, true], "a condition with too many cases is compared as a whole");
 }
 
 #[test]
