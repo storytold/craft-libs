@@ -506,6 +506,28 @@ fn one_size_for_all_scripts(doc: &mut Document) {
     }
 }
 
+/// A run with one relief says it lacks the other (ODF has one property for both): that is said only
+/// over a style that gives the text the other.
+fn one_relief(doc: &mut Document) {
+    let styles = Arc::clone(&doc.styles);
+    let stories = std::iter::once(&mut doc.body).chain(doc.parts.values_mut().map(|part| &mut part.blocks));
+    for blocks in stories {
+        each_body_para(blocks, 0, &mut |p| {
+            let style = p.props.style.clone();
+            for r in &mut p.runs {
+                let (emboss, engrave) = (r.props.emboss, r.props.engrave);
+                if !matches!((emboss, engrave), (Some(true), Some(false)) | (Some(false), Some(true))) {
+                    continue;
+                }
+                (r.props.emboss, r.props.engrave) = (None, None);
+                let under = styles.resolve_char(style.as_deref(), &r.props);
+                r.props.emboss = emboss.filter(|on| *on || under.emboss);
+                r.props.engrave = engrave.filter(|on| *on || under.engrave);
+            }
+        });
+    }
+}
+
 /// What the runs in `blocks` (and their tables, to 16 levels deep) take their complex sizes from.
 fn size_sources<'a>(blocks: &'a [Arc<craft_wordmodel::Block>], depth: usize, out: &mut std::collections::BTreeSet<SizeSource<'a>>) {
     for b in blocks {
@@ -1166,6 +1188,7 @@ pub fn import_on(bytes: &[u8], page: &SectionProps) -> Result<Document, String> 
     doc.last_section = last;
     page_parts::add(&mut doc, parts);
     one_size_for_all_scripts(&mut doc);
+    one_relief(&mut doc);
     if let Some(t) = track {
         doc.settings.track_changes = t;
     }

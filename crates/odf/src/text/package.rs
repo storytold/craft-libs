@@ -190,7 +190,10 @@ fn custom_styles(doc: &Document, named: &std::collections::BTreeSet<String>, on_
             "<style:style style:name=\"{}\" style:display-name=\"{}\" style:family=\"paragraph\" style:parent-style-name=\"{parent}\"{outline}><style:paragraph-properties{attrs}>{tabs}</style:paragraph-properties><style:text-properties{}/></style:style>",
             super::writer::odf_name(&id),
             x(&super::writer::generated_style(&id).map_or_else(|| st.name.clone(), |(_, d)| d)),
-            props_text(&with_complex_size(doc, &id, &st.chr))
+            props_text(&one_relief(
+                with_complex_size(doc, &id, &st.chr),
+                &doc.styles.resolve_char(Some(&id), &craft_wordmodel::props::CharProps::default())
+            ))
         ));
     }
     s
@@ -229,10 +232,25 @@ fn char_styles(doc: &Document, named: &std::collections::BTreeSet<String>) -> St
             "<style:style style:name=\"{}\" style:display-name=\"{}\" style:family=\"text\"{parent}><style:text-properties{}/></style:style>",
             super::writer::odf_name(&id),
             x(&st.name),
-            props_text(&st.chr)
+            props_text(&one_relief(
+                st.chr.clone(),
+                &doc.styles.resolve_char(None, &craft_wordmodel::props::CharProps { style: Some(id.clone()), ..Default::default() })
+            ))
         ));
     }
     s
+}
+
+/// A style's own text formatting `chr` without the relief it turns off where its text (`looks`) has
+/// the other: ODF's one property for both would turn off that one too.
+fn one_relief(mut chr: craft_wordmodel::props::CharProps, looks: &craft_wordmodel::resolve::ResolvedChar) -> craft_wordmodel::props::CharProps {
+    if looks.engrave {
+        chr.emboss = chr.emboss.filter(|on| *on);
+    }
+    if looks.emboss {
+        chr.engrave = chr.engrave.filter(|on| *on);
+    }
+    chr
 }
 
 /// `text:outline-style` (ODF 1.3 §16.34): the numbering of Heading 1–6, from the list level each

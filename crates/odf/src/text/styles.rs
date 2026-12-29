@@ -89,12 +89,6 @@ impl FmtDelta {
             if self.strike == Some(false) || x.double_strike == Some(false) {
                 x.double_strike = None;
             }
-            // One relief at a time: the one there is says enough.
-            match (x.emboss, x.engrave) {
-                (Some(true), Some(false)) => x.engrave = None,
-                (Some(false), Some(true)) => x.emboss = None,
-                _ => {}
-            }
             f.extra = (x != craft_wordmodel::props::CharProps::default()).then(|| Box::new(x));
         }
     }
@@ -1516,6 +1510,22 @@ impl Styles {
                 }
                 if e.small_caps.is_some() && x.small_caps == Some(false) {
                     x.small_caps = None;
+                }
+                for (said, own) in [
+                    (e.hidden, &mut x.hidden),
+                    (e.outline, &mut x.outline),
+                    (e.shadow, &mut x.shadow),
+                    (e.emboss, &mut x.emboss),
+                    (e.engrave, &mut x.engrave),
+                ] {
+                    if said.is_some() && *own == Some(false) {
+                        *own = None;
+                    }
+                }
+                for (said, own, normal) in [(e.spacing, &mut x.spacing, 0.0), (e.scale, &mut x.scale, 100.0), (d.raise, &mut x.position, 0.0)] {
+                    if said.is_some() && *own == Some(normal) {
+                        *own = None;
+                    }
                 }
             }
         }
