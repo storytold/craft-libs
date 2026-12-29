@@ -257,7 +257,7 @@ pub(crate) fn vml_fill(shape: &El, shapetype: Option<&El>) -> Option<Fill> {
 /// and −100% reverse that. In between, `color2` is at the focus and `color` at both ends, and the
 /// other way round for a negative focus.
 fn focused(ramp: &[GradStop], focus: f32) -> Vec<GradStop> {
-    let part = |from: f32, to: f32, reversed: bool| {
+    let part = |ramp: &[GradStop], from: f32, to: f32, reversed: bool| {
         let place = move |s: &GradStop| GradStop { pos: from + (to - from) * if reversed { 100.0 - s.pos } else { s.pos } / 100.0, ..*s };
         let mut stops: Vec<GradStop> = ramp.iter().map(place).collect();
         if reversed {
@@ -267,10 +267,14 @@ fn focused(ramp: &[GradStop], focus: f32) -> Vec<GradStop> {
     };
     let at = focus.abs();
     if at == 0.0 {
-        part(0.0, 100.0, true)
+        part(ramp, 0.0, 100.0, true)
     } else if at >= 100.0 {
-        part(0.0, 100.0, false)
+        part(ramp, 0.0, 100.0, false)
     } else {
+        // Both halves have the ramp's stops: of a long one, as many as fit twice, with its ends.
+        let (last, most) = (ramp.len().saturating_sub(1), MAX_STOPS / 2 - 1);
+        let ramp: Vec<GradStop> = if last > most { (0..=most).filter_map(|i| ramp.get(i * last / most).copied()).collect() } else { ramp.to_vec() };
+        let part = |from, to, reversed| part(&ramp, from, to, reversed);
         let mut stops = part(0.0, at, focus < 0.0);
         let rest = part(at, 100.0, focus > 0.0);
         // Both halves have the colour at the focus.
@@ -542,6 +546,10 @@ mod tests {
             // The same two colours as a list.
             assert_eq!(stops(v("", &format!(r##"<v:fill type="gradient" colors="0 red;1 blue" {focus}/>"##))), want, "{focus}");
         }
+        // A long list keeps the colours at both ends and at the focus.
+        let long = stops(v("", r##"<v:fill type="gradient" colors="0 red;.2 lime;.4 white;.6 yellow;.8 black;1 blue" focus="50%"/>"##));
+        assert_eq!((long.first(), long.last()), (Some(&(0.0, red)), Some(&(100.0, red))), "{long:?}");
+        assert!(long.contains(&(50.0, blue)), "{long:?}");
         assert_eq!(v("", r##"<v:fill opacity="-2"/>"##), Some(Fill::Solid { color: Rgb::WHITE, transparency: 100.0 }));
         // `colors` lists the stops (fractions or 65536ths).
         assert_eq!(stops(v("", r##"<v:fill type="gradient" colors="0 red;32768f blue;1 red"/>"##)), [(0.0, red), (50.0, blue), (100.0, red)]);
