@@ -17,7 +17,7 @@ const EMPTY_TABLE: &str = "&[]\n";
 /// The most a manifest may hold; the real one is a few KiB.
 const MAX_MANIFEST_BYTES: u64 = 1 << 20;
 /// The most a font or licence file may hold (bytes): the largest CJK collections are a few tens of MiB.
-const MAX_FILE_BYTES: u64 = 64 << 20;
+pub(crate) const MAX_FILE_BYTES: u64 = 64 << 20;
 
 /// Read the regular file `path`, at most `limit` bytes: a device, a FIFO or a file that grows while
 /// it is read can't fill memory or block the build.
@@ -46,7 +46,7 @@ fn read_text_bounded(path: &Path, limit: u64) -> io::Result<String> {
 
 /// Print `cargo::rerun-if-changed` for `path`. Cargo reads one instruction a line, so a path with a
 /// line break (a supplier's file name, or a checkout directory) would print a second one.
-fn rerun_if_changed(cargo: &mut Vec<String>, path: &Path) -> Result<(), Error> {
+pub(crate) fn rerun_if_changed(cargo: &mut Vec<String>, path: &Path) -> Result<(), Error> {
     let shown = path.display().to_string();
     if shown.contains(['\n', '\r']) {
         return Err(Error::LineBreakInPath { path: path.to_path_buf() });
@@ -105,6 +105,8 @@ pub struct Embed {
     elsewhere: Vec<String>,
     serve: Option<Serve>,
     tab: bool,
+    #[cfg(feature = "packed")]
+    pack: bool,
 }
 
 /// Where [`Embed::serve`] copies the faces, and the URL prefix they are served under.
@@ -247,6 +249,18 @@ impl Embed {
         self
     }
 
+    /// Store the selected faces deflated, in files beside the table, and write a table of
+    /// [`PackedFace`](crate::PackedFace)s, which unpack a face's bytes the first time they are read. The names, line
+    /// metrics, axes and characters of a face are stored uncompressed, so they are read without unpacking it.
+    /// `PackedFace` and `PackedFont` must be in scope where the table is included. Faces of one collection share a
+    /// file, which is stored as it is. A later build reuses the files that still match their fonts. Has no effect
+    /// together with [`Embed::serve`].
+    #[cfg(feature = "packed")]
+    pub fn pack(mut self) -> Self {
+        self.pack = true;
+        self
+    }
+
     /// Write the face table to `out_file` and print the `cargo::` lines; returns the faces
     /// embedded.
     ///
@@ -281,7 +295,7 @@ impl Embed {
         };
         for text in self.checked_files() {
             if let Err(e) = rerun_if_changed(cargo, text) {
-                write(&out, EMPTY_TABLE)?;
+                write(&out, self.empty_table())?;
                 return Err(e);
             }
         }
@@ -301,7 +315,7 @@ impl Embed {
         if let Ok(faces) = &mut selected {
             // A face that can't be cut is a broken manifest line: an error even when not required.
             if let Err(e) = self.cut(faces, &out, !required) {
-                write(&out, EMPTY_TABLE)?;
+                write(&out, self.empty_table())?;
                 return Err(e);
             }
             if let Some(dir) = &dir {
@@ -312,26 +326,52 @@ impl Embed {
             (Ok(faces), Some(serve), Some(dir)) => match serve.copy(dir, &faces, cargo) {
                 Ok(table) => Ok((table, faces)),
                 Err(e) => {
-                    write(&out, EMPTY_TABLE)?;
+                    write(&out, self.empty_table())?;
                     return Err(e);
                 }
             },
-            (selected, ..) => selected.and_then(|faces| Ok((table(&faces)?, faces))),
+            (selected, ..) => selected.and_then(|faces| Ok((self.table(&faces, &out)?, faces))),
         };
         let (table, faces) = match selected {
             Ok((table, faces)) => (table, faces.into_iter().map(|face| face.entry).collect()),
-            Err(e) if required => {
-                write(&out, EMPTY_TABLE)?;
+            // Files that can't be written say nothing about the checkout.
+            Err(e) if required || matches!(e, Error::Write { .. }) => {
+                write(&out, self.empty_table())?;
                 return Err(e);
             }
-            Err(Error::NotSet) => (EMPTY_TABLE.to_owned(), Vec::new()),
+            Err(Error::NotSet) => (self.empty_table().to_owned(), Vec::new()),
             Err(e) => {
                 cargo.push(format!("cargo::warning=building without craft-fonts: {e}"));
-                (EMPTY_TABLE.to_owned(), Vec::new())
+                (self.empty_table().to_owned(), Vec::new())
             }
         };
         write(&out, &table)?;
         Ok(faces)
+    }
+
+    /// The source of the table for `faces`, which goes to `out`.
+    #[cfg(feature = "packed")]
+    fn table(&self, faces: &[Face], out: &Path) -> Result<String, Error> {
+        match self.pack {
+            true if faces.is_empty() => Ok(self.empty_table().to_owned()),
+            true => packed_table(faces, &out.with_added_extension("packed")),
+            false => table(faces),
+        }
+    }
+
+    /// The table without faces. A packed one names `PackedFont` too, so its import is used in every build.
+    fn empty_table(&self) -> &'static str {
+        #[cfg(feature = "packed")]
+        if self.pack && self.serve.is_none() {
+            return "{\nconst _: Option<fn(PackedFont)> = None;\n&[]\n}\n";
+        }
+        EMPTY_TABLE
+    }
+
+    /// Without the `packed` feature every table embeds the files as they are.
+    #[cfg(not(feature = "packed"))]
+    fn table(&self, faces: &[Face], _out: &Path) -> Result<String, Error> {
+        table(faces)
     }
 
     /// The tab-title face of `fonts/latin-manifest.txt` ([`TAB_FACE`]), with the [`TAB_ROLE`] role. A checkout without
@@ -758,6 +798,51 @@ fn table(faces: &[Face]) -> Result<String, Error> {
         );
     }
     src.push_str("]\n");
+    Ok(src)
+}
+
+/// How many font files [`packed_table`] deflates at once.
+#[cfg(feature = "packed")]
+const PACKING_THREADS: usize = 4;
+
+/// The generated source of [`Embed::pack`], whose files go into `dir`.
+#[cfg(feature = "packed")]
+fn packed_table(faces: &[Face], dir: &Path) -> Result<String, Error> {
+    // The faces of a collection share a file, so each file is packed once.
+    let mut paths: Vec<&Path> = faces.iter().map(|face| face.path.as_path()).collect();
+    paths.sort_unstable();
+    paths.dedup();
+    let mut sources = std::collections::BTreeMap::new();
+    for paths in paths.chunks(PACKING_THREADS) {
+        let packed: Vec<(&Path, Result<String, Error>)> = std::thread::scope(|scope| {
+            let start = |path| std::thread::Builder::new().name("font-pack".into()).spawn_scoped(scope, move || crate::packed::pack_into(path, dir));
+            let threads: Vec<_> = paths.iter().map(|&path| (path, start(path))).collect();
+            let joined = threads.into_iter().map(|(path, thread)| match thread {
+                Ok(thread) => (path, thread.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))),
+                // The system can start no more threads, so this one packs the file.
+                Err(_) => (path, crate::packed::pack_into(path, dir)),
+            });
+            joined.collect()
+        });
+        for (path, source) in packed {
+            sources.insert(path, source?);
+        }
+    }
+    // The faces hold what they unpack, so the table is a static of its own.
+    let mut src = format!("// Generated by craft-fonts-build. Do not edit.\n{{\nstatic FACES: [PackedFace; {}] = [\n", faces.len());
+    for Face { entry, path, index, .. } in faces {
+        let Some(font) = sources.get(path.as_path()) else { continue };
+        let scripts: Vec<String> = entry.scripts.iter().map(|s| format!("{s:?}")).collect();
+        let _ = writeln!(
+            src,
+            "    PackedFace::new({:?}, {:?}, &[{}], {font}).with_index({index}).with_role({:?}),",
+            entry.family,
+            entry.style,
+            scripts.join(", "),
+            entry.role.as_deref(),
+        );
+    }
+    src.push_str("];\n&FACES\n}\n");
     Ok(src)
 }
 

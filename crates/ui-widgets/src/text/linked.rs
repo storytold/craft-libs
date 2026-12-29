@@ -670,7 +670,7 @@ impl<const N: usize> Component for LinkedFields<'_, N> {
             let unscaled = |value: f64| scale.map_or(value, |(base, _)| base * value / 100.0);
             match child {
                 Part::Number(out) => cx.adopt(&out.edit, &base, |value: &Option<f64>, mine| {
-                    *mine = follow(mode, linked, base, changed, value.map(&unscaled), &ranges);
+                    *mine = follow(mode, linked, base, changed, value.map(unscaled), &ranges);
                 }),
                 Part::Slider(out) => cx.adopt(&out.edit, &base, |value: &f64, mine| {
                     *mine = follow(mode, linked, base, changed, Some(unscaled(*value)), &ranges);

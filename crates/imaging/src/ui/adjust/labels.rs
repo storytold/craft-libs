@@ -169,5 +169,7 @@ craft_ui::words! {
         threshold: "adjust.threshold" = "Threshold";
         gradient_map: "adjust.gradientMap" = "Gradient Map";
         color_lookup: "adjust.colorLookup" = "Color Lookup";
+        /// The Adjustments panel's tooltip on a disabled button: the kind's title and why it can't be used now.
+        disabled_reason: template "adjust.disabledReason" = "{name}: {reason}";
     }
 }

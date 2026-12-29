@@ -16,8 +16,8 @@ use craft_host::target::{Backend, Caps, Os, ShellInfo, WindowChrome, WindowInfo,
 use craft_keymap::{Key, Mods};
 use craft_ui::contract::overlay::{Dismiss, Outside};
 use craft_ui::contract::{
-    Bind, BindMut, Common, Component, Container, ContainerProps, Cx, Mount, Overlay, Props as _, Role, Scroll, Show as _, ShowContainer as _, Sizing,
-    THUMB,
+    Bind, BindMut, Common, Component, Container, ContainerProps, Cx, MemoView, Mount, Overlay, Props as _, Role, Scroll, Show as _,
+    ShowContainer as _, Sizing, THUMB,
 };
 use craft_ui::runtime::InstallSpec;
 use craft_ui::runtime::env::{Direction, RootEnv, Scale, with_env};
@@ -28,8 +28,8 @@ use craft_ui::style::StyleCx;
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::pointer::{moved, part_rect_of_node, press, release, trackpad, wheel};
 use craft_ui::testing::style::os_activation_count;
-use craft_ui::testing::windows::{FakeSystem, NoWindows};
-use craft_ui::testing::{Fixture, Frames, forget_measurements, trial};
+use craft_ui::testing::windows::{FakeSystem, NoWindows, own_windows_on_x11};
+use craft_ui::testing::{Fixture, Frames, MemoRun, forget_measurements, last_frame_memo_runs, trial};
 use craft_ui_test_kit::body::Slab;
 use craft_ui_test_kit::contract::{PlainStyle, Probe, Seen};
 use craft_ui_test_kit::windows::{FilesOver, Out, Windows};
@@ -68,7 +68,11 @@ impl Component for Modal {
     }
 }
 
-impl Container for Modal {}
+impl Container for Modal {
+    fn header(&mut self, ui: &mut egui::Ui, _: &mut craft_ui::contract::BodyCx<'_>) {
+        ui.label("Title");
+    }
+}
 
 /// H4: where the OS resizes undecorated windows, such a window never gets the button release, so the input hook
 /// releases the press when the window's size changes under it. A decorated window keeps its press through the same
@@ -314,6 +318,421 @@ fn a_minimized_window_keeps_its_last_shown_placement() {
     windows.root_info(shown(Pos2::new(200.0, 100.0), Vec2::new(1000.0, 720.0)));
     frames(2);
     assert_eq!(saved(), Some(([1000.0, 720.0], [200.0, 100.0])), "shown again, the window records its placement");
+}
+
+/// A root window that lies over the desktop is placed by the app: its size over the screen is not saved as the window's
+/// placement, no action moves or resizes it, and no room is kept for frame buttons. As a window again, it answers
+/// those actions and records where it is.
+#[trial]
+fn a_root_over_the_desktop_keeps_its_window_placement_and_refuses_to_move() {
+    let store = Arc::new(Mutex::new(Store::in_memory()));
+    let desktop = Desktop { kind: DesktopKind::Other, ssd: None, gtk_theme: None, icon_theme: None };
+    let decision = Decision { frame: Frame::Inset(MacInset::default()), overridden: None, desktop };
+    let shell = ShellInfo::default().os(Os::Mac).caps(Caps::native(Os::Mac));
+    let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())).frame(decision).placement(store.clone()));
+    let at = |min: Pos2, size: Vec2| ViewportInfo {
+        inner_rect: Some(Rect::from_min_size(min, size)),
+        outer_rect: Some(Rect::from_min_size(min, size)),
+        native_pixels_per_point: Some(1.0),
+        ..ViewportInfo::default()
+    };
+    let saved = || main_entry(&store).map(|placement| (placement.normal.size, placement.normal.pos));
+    let placing = [
+        WindowAction::StartMove,
+        WindowAction::StartResize(craft_ui::runtime::windows::ResizeEdge::Right),
+        WindowAction::ToggleMaximize,
+        WindowAction::SetMaximized(true),
+        WindowAction::ToggleFullscreen,
+        WindowAction::SetFullscreen(true),
+        WindowAction::SetOuterPosition(Pos2::new(5.0, 5.0)),
+        WindowAction::SetInnerSize(Vec2::new(300.0, 200.0)),
+        WindowAction::SetMinInnerSize(Vec2::new(2000.0, 1200.0)),
+    ];
+    // What a frame saw: whether the root lies over the desktop, whether room is kept for the frame buttons, and which
+    // of the actions went out.
+    let frame = |ask: &[WindowAction]| {
+        let seen = Cell::new((false, false));
+        let sent = RefCell::new(Vec::new());
+        windows.frame(vec![], vec![], |ui| {
+            let host = WindowHost::of(ui.ctx());
+            seen.set((host.over_desktop(), host.lights_room().is_some()));
+            for action in ask {
+                if host.act(ViewportId::ROOT, action.clone()) {
+                    sent.borrow_mut().push(action.clone());
+                }
+            }
+        });
+        (seen.get(), sent.into_inner())
+    };
+    windows.root_info(at(Pos2::new(120.0, 80.0), Vec2::new(900.0, 700.0)));
+    frame(&[]);
+    assert_eq!(frame(&[]).0, (false, true), "a window keeps the room of its frame buttons");
+    assert_eq!(saved(), Some(([900.0, 700.0], [120.0, 80.0])), "the window's placement is kept");
+
+    WindowHost::of(&windows.ctx).set_root_over_desktop(true);
+    windows.root_info(at(Pos2::new(0.0, 25.0), Vec2::new(1920.0, 1055.0)));
+    frame(&[]);
+    let (seen, sent) = frame(&placing);
+    assert_eq!(seen, (true, false), "over the desktop, no room is kept for frame buttons");
+    assert!(sent.is_empty(), "nothing moves or resizes it: {sent:?}");
+    assert_eq!(saved(), Some(([900.0, 700.0], [120.0, 80.0])), "the placement stays the window's");
+
+    // Minimized, the window reports no place, also in the passes around the switch back.
+    windows.root_info(ViewportInfo { minimized: Some(true), native_pixels_per_point: Some(1.0), ..ViewportInfo::default() });
+    frame(&[]);
+    WindowHost::of(&windows.ctx).set_root_over_desktop(false);
+    frame(&[]);
+    windows.root_info(at(Pos2::new(0.0, 25.0), Vec2::new(1920.0, 1055.0)));
+    frame(&[]);
+    assert_eq!(saved(), Some(([900.0, 700.0], [120.0, 80.0])), "the OS has not reported the window's own place yet");
+    windows.root_info(at(Pos2::new(200.0, 100.0), Vec2::new(1000.0, 720.0)));
+    frame(&[]);
+    assert_eq!(saved(), Some(([1000.0, 720.0], [200.0, 100.0])), "a window again, it records its placement");
+    let (seen, sent) = frame(&placing[..1]);
+    assert_eq!(seen, (false, true), "the frame buttons have their room again");
+    assert_eq!(sent.len(), 1, "a window again, it can be moved");
+}
+
+/// A root that went from full screen to over the desktop is saved as a window, and its size over the screen is never
+/// the normal size a restart from full screen gets.
+#[trial]
+fn a_root_that_left_full_screen_for_the_desktop_restarts_as_a_window() {
+    let store = Arc::new(Mutex::new(Store::in_memory()));
+    let shell = ShellInfo::default().os(Os::Mac).caps(Caps::native(Os::Mac));
+    let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())).placement(store.clone()));
+    let host = WindowHost::of(&windows.ctx);
+    let frame = || windows.frame(vec![], vec![], |_| {});
+    let window = Rect::from_min_size(Pos2::new(120.0, 80.0), Vec2::new(900.0, 700.0));
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1920.0, 1080.0));
+    let work = Rect::from_min_size(Pos2::new(0.0, 25.0), Vec2::new(1920.0, 1055.0));
+    let saved_full = || main_entry(&store).expect("the window's placement is saved").fullscreen;
+    let enter = || {
+        windows.frame(vec![], vec![], |_| assert!(host.act(ViewportId::ROOT, WindowAction::SetFullscreen(true))));
+        windows.root_info(reported_root(screen, false, true));
+        frame();
+    };
+    windows.root_info(reported_root(window, false, false));
+    frame();
+    enter();
+    assert!(saved_full(), "the window is in full screen");
+    windows.ctx.on_exit();
+    let normal = host.standard_for_graceful_restart().and_then(|standard| standard.placement).expect("the window's normal size");
+
+    windows.root_info(reported_root(window, false, false));
+    host.set_root_over_desktop(true);
+    frame();
+    windows.root_info(reported_root(work, false, false));
+    frame();
+    assert!(!saved_full(), "it left full screen");
+    assert!(host.standard_for_graceful_restart().is_none(), "nothing is left of the full screen");
+
+    // Full screen is asked for before the OS reports the window's own place.
+    host.set_root_over_desktop(false);
+    enter();
+    let standard = host.standard_for_graceful_restart().and_then(|standard| standard.placement).expect("the window's normal size");
+    assert_eq!((standard.normal.size, standard.normal.pos), (normal.normal.size, normal.normal.pos));
+    assert!(saved_full(), "the same full screen is recorded again");
+}
+
+/// A root that lay over the whole display reports the same rect in full screen. The full screen is recorded, the
+/// placement stays the window's, and the place it had over the desktop is not recorded when it leaves full screen.
+#[trial]
+fn full_screen_where_the_root_lay_over_the_desktop_is_recorded() {
+    let store = Arc::new(Mutex::new(Store::in_memory()));
+    let shell = ShellInfo::default().os(Os::Mac).caps(Caps::native(Os::Mac));
+    let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())).placement(store.clone()));
+    let host = WindowHost::of(&windows.ctx);
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1920.0, 1080.0));
+    let at = |rect: Rect, fullscreen: bool| {
+        windows.root_info(reported_root(rect, false, fullscreen));
+        windows.frame(vec![], vec![], |_| {});
+        let saved = main_entry(&store).expect("the window's placement is saved");
+        (saved.fullscreen, saved.normal.size, saved.normal.pos)
+    };
+    let window = Rect::from_min_size(Pos2::new(120.0, 80.0), Vec2::new(900.0, 700.0));
+    assert_eq!(at(window, false), (false, [900.0, 700.0], [120.0, 80.0]));
+    host.set_root_over_desktop(true);
+    at(screen, false);
+    host.set_root_over_desktop(false);
+    windows.frame(vec![], vec![], |_| assert!(host.act(ViewportId::ROOT, WindowAction::SetFullscreen(true))));
+    assert_eq!(at(screen, true), (true, [900.0, 700.0], [120.0, 80.0]), "in full screen");
+    assert_eq!(at(screen, false), (false, [900.0, 700.0], [120.0, 80.0]), "back where it lay over the desktop");
+    let moved = Rect::from_min_size(Pos2::new(200.0, 100.0), Vec2::new(1000.0, 720.0));
+    assert_eq!(at(moved, false), (false, [1000.0, 720.0], [200.0, 100.0]), "at a place of its own again");
+}
+
+/// The app turns the layer off in the pass that first reports a new place over the desktop. That place is not recorded
+/// as the window's.
+#[trial]
+fn a_new_place_over_the_desktop_is_not_recorded_when_the_layer_ends_in_its_pass() {
+    let store = Arc::new(Mutex::new(Store::in_memory()));
+    let shell = ShellInfo::default().os(Os::Mac).caps(Caps::native(Os::Mac));
+    let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())).placement(store.clone()));
+    let host = WindowHost::of(&windows.ctx);
+    let at = |rect: Rect, over: bool| {
+        windows.root_info(reported_root(rect, false, false));
+        windows.frame(vec![], vec![], |_| host.set_root_over_desktop(over));
+        main_entry(&store).map(|saved| (saved.normal.size, saved.normal.pos))
+    };
+    let own = Some(([900.0, 700.0], [120.0, 80.0]));
+    let window = Rect::from_min_size(Pos2::new(120.0, 80.0), Vec2::new(900.0, 700.0));
+    assert_eq!(at(window, false), own);
+    at(Rect::from_min_size(Pos2::new(0.0, 25.0), Vec2::new(1920.0, 1055.0)), true);
+    let other = Rect::from_min_size(Pos2::new(1920.0, 25.0), Vec2::new(2560.0, 1415.0));
+    assert_eq!(at(other, false), own, "the pass that turns it off");
+    assert_eq!(at(other, false), own, "the OS has not reported the window's own place yet");
+    let moved = Rect::from_min_size(Pos2::new(200.0, 100.0), Vec2::new(1000.0, 720.0));
+    let moved_saved = Some(([1000.0, 720.0], [200.0, 100.0]));
+    assert_eq!(at(moved, false), moved_saved, "a window again, it records its placement");
+    // The app can also turn it off in the pass that reports the window back at its own place.
+    at(other, true);
+    assert_eq!(at(moved, false), moved_saved, "back at its own place");
+    assert_eq!(at(window, false), own, "moved from there, it records its placement");
+}
+
+/// A root that starts over the desktop has no placement as a window to keep, so the pass that turns the layer off records
+/// where it is.
+#[trial]
+fn a_root_that_starts_over_the_desktop_records_its_first_place_as_a_window() {
+    let store = Arc::new(Mutex::new(Store::in_memory()));
+    let shell = ShellInfo::default().os(Os::Mac).caps(Caps::native(Os::Mac));
+    let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())).placement(store.clone()));
+    let host = WindowHost::of(&windows.ctx);
+    let at = |rect: Rect, over: bool| {
+        windows.root_info(reported_root(rect, false, false));
+        windows.frame(vec![], vec![], |_| host.set_root_over_desktop(over));
+        main_entry(&store).map(|saved| (saved.normal.size, saved.normal.pos))
+    };
+    assert_eq!(at(Rect::from_min_size(Pos2::new(0.0, 25.0), Vec2::new(1920.0, 1055.0)), true), None, "over the desktop");
+    let window = Rect::from_min_size(Pos2::new(120.0, 80.0), Vec2::new(900.0, 700.0));
+    assert_eq!(at(window, false), Some(([900.0, 700.0], [120.0, 80.0])), "a window from this pass on");
+}
+
+/// The app turns the layer off in the pass that first reports the root in full screen. The place the root had over the
+/// desktop is still not recorded when it returns there from full screen.
+#[trial]
+fn full_screen_as_the_layer_ends_does_not_record_where_the_root_lay_over_the_desktop() {
+    let store = Arc::new(Mutex::new(Store::in_memory()));
+    let shell = ShellInfo::default().os(Os::Mac).caps(Caps::native(Os::Mac));
+    let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())).placement(store.clone()));
+    let host = WindowHost::of(&windows.ctx);
+    let at = |rect: Rect, fullscreen: bool, over: bool| {
+        windows.root_info(reported_root(rect, false, fullscreen));
+        windows.frame(vec![], vec![], |_| host.set_root_over_desktop(over));
+        let saved = main_entry(&store).expect("the window's placement is saved");
+        (saved.fullscreen, saved.normal.size, saved.normal.pos)
+    };
+    let window = Rect::from_min_size(Pos2::new(120.0, 80.0), Vec2::new(900.0, 700.0));
+    let work = Rect::from_min_size(Pos2::new(0.0, 25.0), Vec2::new(1920.0, 1055.0));
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1920.0, 1080.0));
+    assert_eq!(at(window, false, false), (false, [900.0, 700.0], [120.0, 80.0]));
+    at(work, false, true);
+    assert_eq!(at(screen, true, false), (true, [900.0, 700.0], [120.0, 80.0]), "in full screen");
+    assert_eq!(at(work, false, false), (false, [900.0, 700.0], [120.0, 80.0]), "back where it lay over the desktop");
+}
+
+/// The same place on the desktop is another rect in egui points after a change of the interface zoom: the size a root
+/// had over the desktop is still not recorded as the window's.
+#[trial]
+fn a_change_of_zoom_does_not_record_where_the_root_lay_over_the_desktop() {
+    let store = Arc::new(Mutex::new(Store::in_memory()));
+    let shell = ShellInfo::default().os(Os::Mac).caps(Caps::native(Os::Mac));
+    let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())).placement(store.clone()));
+    let host = WindowHost::of(&windows.ctx);
+    // Shows a frame that sets `zoom`, with the window at `rect` in points at zoom 1, reported at the zoom before.
+    let measured_at = Cell::new(1.0);
+    let at = |rect: Rect, zoom: f32| {
+        windows.root_env(RootEnv::default().scale(Scale::new(zoom)));
+        windows.root_info(reported_root(rect / measured_at.replace(zoom), false, false));
+        windows.frame(vec![], vec![], |_| {});
+        main_entry(&store).map(|saved| (saved.normal.size, saved.normal.pos))
+    };
+    let window = Rect::from_min_size(Pos2::new(120.0, 80.0), Vec2::new(900.0, 700.0));
+    let work = Rect::from_min_size(Pos2::new(0.0, 25.0), Vec2::new(1920.0, 1055.0));
+    let own = Some(([900.0, 700.0], [120.0, 80.0]));
+    at(window, 1.0);
+    assert_eq!(at(window, 1.0), own);
+    host.set_root_over_desktop(true);
+    at(work, 1.0);
+    at(work, 1.5);
+    host.set_root_over_desktop(false);
+    assert_eq!(at(work, 1.5), own, "the OS has not reported the window's own place yet");
+    assert_eq!(at(work, 1.5), own, "at the new zoom it is still where it lay over the desktop");
+}
+
+/// A palette can send the root to full screen in its own pass. The place the root had over the desktop is not the
+/// window a restart from that full screen gets.
+#[trial]
+fn full_screen_sent_from_a_palette_keeps_the_roots_own_window() {
+    let shell = ShellInfo::default().os(Os::Mac).caps(Caps::native(Os::Mac));
+    let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+    let host = WindowHost::of(&windows.ctx);
+    let palette = Rect::from_min_size(Pos2::new(200.0, 100.0), Vec2::new(300.0, 200.0));
+    windows.child_info(reported_root(palette, false, false));
+    let frame = |send: bool| {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                ui.allocate_exact_size(palette.size(), egui::Sense::hover());
+                if send && ui.ctx().viewport_id() != ViewportId::ROOT {
+                    assert!(host.act(ViewportId::ROOT, WindowAction::SetFullscreen(true)));
+                }
+            });
+        });
+    };
+    windows.root_info(reported_root(Rect::from_min_size(Pos2::new(120.0, 80.0), Vec2::new(900.0, 700.0)), false, false));
+    frame(false);
+    host.set_root_over_desktop(true);
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1920.0, 1080.0));
+    windows.root_info(reported_root(screen, false, false));
+    frame(false);
+    host.set_root_over_desktop(false);
+    frame(true);
+    windows.root_info(reported_root(screen, false, true));
+    frame(false);
+    windows.ctx.on_exit();
+    let standard = host.standard_for_graceful_restart().and_then(|standard| standard.placement).expect("the window's normal size");
+    assert_eq!((standard.normal.size, standard.normal.pos), ([900.0, 700.0], [120.0, 80.0]));
+}
+
+/// Only a native root on macOS goes over the desktop. A browser on a Mac reports the same OS, and has no OS window.
+#[trial]
+fn only_a_native_mac_root_goes_over_the_desktop() {
+    let native = |os: Os| ShellInfo::default().os(os).runtime(Runtime::Native).caps(Caps::native(os));
+    let web = ShellInfo::default().os(Os::Mac).runtime(Runtime::Web).caps(Caps::web());
+    let shells = [("mac", native(Os::Mac), true), ("web", web, false), ("windows", native(Os::Windows), false), ("linux", native(Os::Linux), false)];
+    for (name, shell, goes) in shells {
+        let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+        let host = WindowHost::of(&windows.ctx);
+        for over in [true, false] {
+            host.set_root_over_desktop(over);
+            let seen = Cell::new(false);
+            windows.frame(vec![], vec![], |_| seen.set(host.over_desktop()));
+            assert_eq!(seen.get(), over && goes, "{name}, asked for {over}");
+        }
+    }
+}
+
+/// Over the desktop the root is see-through: a point over another window is that window's even while the root has the
+/// focus, and a modal in the root dims nothing.
+#[trial]
+fn a_root_over_the_desktop_gives_way_to_other_windows_and_its_modal_dims_nothing() {
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Mac), Arc::new(FakeSystem::new())));
+    let main = Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0));
+    let placed = Rect::from_min_size(Pos2::new(200.0, 100.0), Vec2::new(300.0, 200.0));
+    windows.root_info(ViewportInfo { inner_rect: Some(main), outer_rect: Some(main), focused: Some(true), ..ViewportInfo::default() });
+    let room = Cell::new(Rect::NOTHING);
+    let frame = |modal: bool| {
+        windows.frame(vec![], vec![], |ui| {
+            room.set(ui.ctx().content_rect());
+            if modal {
+                let props = ContainerProps::new().mount(Mount::Layer(Overlay::dialog()));
+                Modal { common: Common::new(), props }.id_salt("modal").show(ui, |_, _| {});
+            } else {
+                // A tool window would lie above the focused root by its level.
+                Palette::new("document", Some(WindowSpec::document())).show(ui, |ui, _| {
+                    ui.allocate_exact_size(placed.size(), egui::Sense::hover());
+                });
+            }
+        })
+    };
+    frame(false);
+    windows.child_info(ViewportInfo { inner_rect: Some(placed), outer_rect: Some(placed), focused: Some(false), ..ViewportInfo::default() });
+    let host = WindowHost::of(&windows.ctx);
+    let under = || {
+        frame(false);
+        frame(false);
+        host.viewport_at(placed.center())
+    };
+    // Whether a fill covers the whole root while its modal shows.
+    let dims = || {
+        for _ in 0..3 {
+            frame(true);
+        }
+        let out = frame(true);
+        let root = out.shapes.iter().filter(|(viewport, _)| *viewport == ViewportId::ROOT).flat_map(|(_, shapes)| shapes);
+        let mut covering =
+            root.filter(|shape| matches!(shape, egui::Shape::Rect(part) if part.fill.a() > 0 && part.rect.expand(1.0).contains_rect(room.get())));
+        covering.next().is_some()
+    };
+    assert_eq!(under(), Some(ViewportId::ROOT), "a focused window is the one under its points");
+    assert!(dims(), "a window's modal dims it");
+    host.set_root_over_desktop(true);
+    let found = under();
+    assert!(found.is_some() && found != Some(ViewportId::ROOT), "the other window shows through the root: {found:?}");
+    assert!(!dims(), "over the desktop nothing is dimmed");
+}
+
+/// A memoized view that shows a modal runs when the root goes over the desktop or comes back, also where the window's
+/// frame was native all along, so the dimming it replays is never the one of before.
+#[trial]
+fn a_memoized_modal_follows_the_root_over_the_desktop_and_back() {
+    fn view(_: &mut (), ui: &mut egui::Ui) {
+        let props = ContainerProps::new().mount(Mount::Layer(Overlay::dialog()));
+        Modal { common: Common::new(), props }.id_salt("modal").show(ui, |_, _| {});
+    }
+    for chrome in [WindowChrome::Native, WindowChrome::Integrated] {
+        let window = WindowInfo::new(WindowKind::Main).chrome(chrome);
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Mac).window(window), Arc::new(NoWindows)));
+        // Whether a fill covers the whole root, and whether the view replayed in the frame.
+        let settled = || {
+            let room = Cell::new(Rect::NOTHING);
+            let frame = || {
+                windows.frame(vec![], vec![], |ui| {
+                    room.set(ui.ctx().content_rect());
+                    MemoView::new("held", (), view).show(ui);
+                })
+            };
+            for _ in 0..30 {
+                frame();
+            }
+            let out = frame();
+            let replayed = last_frame_memo_runs(&windows.ctx).iter().any(|(_, _, run)| *run == MemoRun::Replayed);
+            let mut root = out.shapes.iter().filter(|(viewport, _)| *viewport == ViewportId::ROOT).flat_map(|(_, shapes)| shapes);
+            let covers =
+                root.any(|shape| matches!(shape, egui::Shape::Rect(part) if part.fill.a() > 0 && part.rect.expand(1.0).contains_rect(room.get())));
+            (covers, replayed)
+        };
+        assert_eq!(settled(), (true, true), "{chrome:?}: a window's modal dims it");
+        WindowHost::of(&windows.ctx).set_root_over_desktop(true);
+        assert_eq!(settled(), (false, true), "{chrome:?}: over the desktop nothing is dimmed");
+        WindowHost::of(&windows.ctx).set_root_over_desktop(false);
+        assert_eq!(settled(), (true, true), "{chrome:?}: a window again, it is dimmed");
+    }
+}
+
+/// A memoized view that reads only the window's frame runs when the root goes over the desktop, where the frame is
+/// native, and when it comes back.
+#[trial]
+fn a_memoized_view_follows_the_frame_of_a_root_over_the_desktop() {
+    fn view(_: &mut (), ui: &mut egui::Ui) {
+        let (rect, _) = ui.allocate_exact_size(Vec2::splat(20.0), egui::Sense::hover());
+        if WindowHost::of(ui.ctx()).frame() != Frame::Native {
+            ui.painter().circle_filled(rect.center(), 5.0, egui::Color32::WHITE);
+        }
+    }
+    let desktop = Desktop { kind: DesktopKind::Other, ssd: None, gtk_theme: None, icon_theme: None };
+    let decision = Decision { frame: Frame::Inset(MacInset::default()), overridden: None, desktop };
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Mac), Arc::new(FakeSystem::new())).frame(decision));
+    // Whether the view shows a frame of its own, and whether it replayed in the frame.
+    let settled = || {
+        let frame = || {
+            windows.frame(vec![], vec![], |ui| {
+                MemoView::new("held", (), view).show(ui);
+            })
+        };
+        for _ in 0..30 {
+            frame();
+        }
+        let out = frame();
+        let replayed = last_frame_memo_runs(&windows.ctx).iter().any(|(_, _, run)| *run == MemoRun::Replayed);
+        let framed = out.shapes.iter().flat_map(|(_, shapes)| shapes).any(|shape| matches!(shape, egui::Shape::Circle(_)));
+        (framed, replayed)
+    };
+    assert_eq!(settled(), (true, true), "a window's frame");
+    WindowHost::of(&windows.ctx).set_root_over_desktop(true);
+    assert_eq!(settled(), (false, true), "over the desktop the frame is native");
+    WindowHost::of(&windows.ctx).set_root_over_desktop(false);
+    assert_eq!(settled(), (true, true), "a window again, its frame is back");
 }
 
 /// The `main` entry of `store`.
@@ -959,6 +1378,49 @@ fn the_root_frame_changes_at_once_when_the_app_decides_again() {
     assert_eq!(host.frame(), Frame::Native);
 }
 
+/// The interface zoom does not scale the macOS traffic lights: an inset frame, the lights' room and the window's insets
+/// give them the same number of screen points at every zoom, in the main window and in one the app opened.
+#[trial]
+fn the_traffic_lights_keep_their_size_on_screen_at_every_interface_zoom() {
+    let desktop = Desktop { kind: DesktopKind::Other, ssd: None, gtk_theme: None, icon_theme: None };
+    let decision = Decision { frame: Frame::Inset(MacInset::default()), overridden: None, desktop };
+    for in_child in [false, true] {
+        for zoom in [0.75, 1.0, 2.0] {
+            let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Mac), Arc::new(FakeSystem::new())).frame(decision.clone()));
+            windows.root_env(RootEnv::default().scale(Scale::new(zoom)));
+            windows.root_info(ViewportInfo { native_pixels_per_point: Some(1.0), ..ViewportInfo::default() });
+            let seen = Cell::new(None);
+            let look = |ctx: &egui::Context| {
+                let host = WindowHost::of(ctx);
+                let Frame::Inset(inset) = host.frame() else { return };
+                seen.set(Some((inset, host.lights_room(), host.shell().window.insets.left)));
+            };
+            for _ in 0..3 {
+                windows.frame(vec![], vec![], |ui| {
+                    if !in_child {
+                        return look(ui.ctx());
+                    }
+                    let mount = Mount::viewport_with(Overlay::floating(), WindowSpec::document());
+                    Palette { common: Common::new(), props: ContainerProps::new().mount(mount) }
+                        .label("Document")
+                        .id_salt("Document")
+                        .show(ui, |ui, _| look(ui.ctx()));
+                });
+            }
+            let (inset, room, reserved) = seen.get().expect("the window has an inset frame");
+            let room = room.expect("the lights are over the content").size() * zoom;
+            let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+            let at = format!("child window: {in_child}, zoom {zoom}");
+            assert!(near(inset.leading * zoom, 78.0) && near(inset.centre_from_top * zoom, 14.0), "{at}: {inset:?}");
+            assert!(near(room.x, 78.0) && near(room.y, 28.0), "{at}: the room is {room:?} on screen");
+            if !in_child {
+                let expected = craft_window::mac::os_default().leading;
+                assert!(near(reserved * zoom, expected), "{at}: the window reserves {} on screen", reserved * zoom);
+            }
+        }
+    }
+}
+
 /// L-37: the app holds the main window's close to ask about unsaved changes, and the question must reach the user: the
 /// held close keeps the window open and brings it forward from behind the user's other windows, restoring it first;
 /// on Wayland, where no client may focus a window, it asks for attention. A frame with no close request sends nothing.
@@ -1135,6 +1597,13 @@ fn on_x11() -> Windows {
     Windows::with(InstallSpec::new(linux_on(Backend::X11), Arc::new(FakeSystem::new())))
 }
 
+const EVERY_OS: [Os; 3] = [Os::Windows, Os::Linux, Os::Mac];
+
+/// Windows of a native build on `os`, on whatever platform the trials run.
+fn windows_on(os: Os) -> Windows {
+    Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), Arc::new(FakeSystem::new())))
+}
+
 /// How many focus requests `out` sent to `viewport`.
 fn focus_requests(out: &Out, viewport: ViewportId) -> usize {
     out.commands.iter().filter(|(id, command)| *id == viewport && *command == ViewportCommand::Focus).count()
@@ -1216,6 +1685,263 @@ fn a_framework_modal_takes_the_keyboard_from_the_window_it_blocks() {
     windows.child_info(focus(false));
     let sent: usize = (0..PAST_THE_WAIT).map(|_| focus_requests(&modal_frame(&windows), child())).sum();
     assert_eq!(sent, 1, "once");
+}
+
+/// A native dialog opens with a modal while the window the modal blocks still reports the focus. The modal's window does
+/// not come over the dialog. Once the dialog is closed it takes the keyboard, if the blocked window has it.
+#[trial]
+fn a_modal_takes_the_keyboard_only_once_a_native_dialog_is_closed() {
+    for (still_focused, asked) in [(true, 1), (false, 0)] {
+        let windows = on_x11();
+        windows.root_info(focus(true));
+        windows.child_info(focus(false));
+        windows.external_modal(true);
+        let requests = || (0..PAST_THE_WAIT).map(|_| focus_requests(&modal_frame(&windows), child())).sum::<usize>();
+        assert_eq!(requests(), 0, "the dialog is open");
+        windows.root_info(focus(still_focused));
+        windows.external_modal(false);
+        assert_eq!(requests(), asked, "the dialog is closed, and the blocked window has the focus: {still_focused}");
+    }
+}
+
+/// An app modal in the main window takes the keyboard from a blocked window the app opened with egui itself. If that
+/// window takes the focus while a native dialog is open, the main window asks for it once the dialog closes.
+#[trial]
+fn an_app_modal_takes_the_keyboard_from_an_egui_window() {
+    for dialog in [false, true] {
+        let windows = on_x11();
+        windows.root_info(focus(false));
+        windows.child_info(focus(!dialog));
+        let frame = || {
+            windows.frame(vec![], vec![], |ui| {
+                ui.ctx().show_viewport_immediate(child(), ViewportBuilder::default(), |_, _| {});
+            })
+        };
+        let requests = || (0..PAST_THE_WAIT).map(|_| focus_requests(&frame(), ViewportId::ROOT)).sum::<usize>();
+        frame();
+        windows.app_modal(Some(ViewportId::ROOT));
+        if dialog {
+            windows.external_modal(true);
+            assert_eq!(focus_requests(&frame(), ViewportId::ROOT), 0, "the modal and the native dialog open");
+            windows.focus(child());
+            assert_eq!(requests(), 0, "the blocked window took the focus while the native dialog is open");
+            windows.external_modal(false);
+        }
+        assert_eq!(requests(), 1, "the main window takes the focus once, native dialog opened: {dialog}");
+    }
+}
+
+/// A blocked window that the app opens with egui itself in the frame in which a native dialog closes has the focus from its
+/// first pass on, before the root's input lists it. The main window, which shows the app's modal, still asks for the focus
+/// once.
+#[trial]
+fn an_app_modal_takes_the_keyboard_from_an_egui_window_opened_as_a_native_dialog_closes() {
+    let windows = on_x11();
+    windows.root_info(focus(false));
+    windows.child_info(focus(true));
+    let requests = |opened: bool| {
+        let out = windows.frame(vec![], vec![], |ui| {
+            if opened {
+                ui.ctx().show_viewport_immediate(child(), ViewportBuilder::default(), |_, _| {});
+            }
+        });
+        focus_requests(&out, ViewportId::ROOT)
+    };
+    windows.app_modal(Some(ViewportId::ROOT));
+    windows.external_modal(true);
+    assert_eq!((0..PAST_THE_WAIT).map(|_| requests(false)).sum::<usize>(), 0, "the native dialog is open");
+    windows.external_modal(false);
+    assert_eq!((0..PAST_THE_WAIT).map(|_| requests(true)).sum::<usize>(), 1, "the main window takes the focus once");
+}
+
+/// A blocked window still reports the focus. The modal's window takes the keyboard once if the system reports the app
+/// active, and waits while the system reports it inactive.
+#[trial]
+fn a_modal_takes_the_keyboard_only_once_the_system_reports_the_app_active() {
+    for active in [false, true] {
+        let system = Arc::new(FakeSystem::new());
+        let windows = Windows::with(InstallSpec::new(linux_on(Backend::X11), system.clone()));
+        windows.root_info(focus(true));
+        windows.child_info(focus(false));
+        system.set_app_active(Some(active));
+        let requests = || (0..PAST_THE_WAIT).map(|_| focus_requests(&modal_frame(&windows), child())).sum::<usize>();
+        assert_eq!(requests(), usize::from(active), "the blocked window reports the focus while the app is active: {active}");
+        let polls = modal_frame(&windows).root_repaint < std::time::Duration::MAX;
+        assert_eq!(polls, !active, "the system is asked again while the modal waits");
+        system.set_app_active(Some(true));
+        assert_eq!(requests(), usize::from(!active), "the modal takes the keyboard once");
+    }
+}
+
+/// While the system reports the app inactive, only a window the app opened with egui itself still reports the focus, and
+/// the main window's input lists that window without it. The system is asked again as long as the modal waits.
+#[trial]
+fn a_waiting_modal_asks_the_system_again_while_an_egui_windows_listing_lags() {
+    let system = Arc::new(FakeSystem::new());
+    let windows = Windows::with(InstallSpec::new(linux_on(Backend::X11), system.clone()));
+    windows.root_info(focus(false));
+    windows.child_info(focus(true));
+    windows.child_listed(Some(focus(false)));
+    let frame = || {
+        windows.frame(vec![], vec![], |ui| {
+            ui.ctx().show_viewport_immediate(child(), ViewportBuilder::default(), |_, _| {});
+        })
+    };
+    frame();
+    system.set_app_active(Some(false));
+    windows.app_modal(Some(ViewportId::ROOT));
+    let waiting: Vec<Out> = (0..PAST_THE_WAIT).map(|_| frame()).collect();
+    assert_eq!(waiting.iter().map(|out| focus_requests(out, ViewportId::ROOT)).sum::<usize>(), 0, "the app is inactive");
+    let idle = waiting.last().unwrap().root_repaint;
+    assert!(idle < std::time::Duration::MAX, "the system is asked again while the modal waits: {idle:?}");
+    system.set_app_active(Some(true));
+    let sent: usize = (0..PAST_THE_WAIT).map(|_| focus_requests(&frame(), ViewportId::ROOT)).sum();
+    assert_eq!(sent, 1, "the main window takes the keyboard once the app is active");
+}
+
+/// A window that a modal blocks gets the focus, a press or a request to close. A native dialog or an inactive app report
+/// keeps the modal's window from coming forward. When the dialog closes or the app becomes active, the modal's window
+/// takes the keyboard if the blocked window still reports focus.
+#[trial]
+fn a_blocked_window_defers_modal_focus_while_input_is_elsewhere() {
+    let at = Pos2::new(10.0, 10.0);
+    let close = || ViewportInfo { events: vec![ViewportEvent::Close], ..focus(false) };
+    let turns = [
+        ("the focus", focus(true), vec![], 1),
+        ("a press", focus(false), vec![moved(at), press(at), release(at)], 0),
+        ("a close", close(), vec![], 0),
+    ];
+    for (turn, info, events, after) in turns {
+        for (dialog, inactive) in [(false, false), (true, false), (false, true)] {
+            let case = format!("{turn}, native dialog: {dialog}, inactive app: {inactive}");
+            let system = Arc::new(FakeSystem::new());
+            let windows = Windows::with(InstallSpec::new(linux_on(Backend::X11), system.clone()));
+            let frame = |events: Vec<Event>| {
+                windows.frame(events, vec![], |ui| {
+                    ui.ctx().show_viewport_immediate(child(), ViewportBuilder::default(), |cui, _| {
+                        let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal()));
+                        Modal { common: Common::new(), props }.id_salt("modal").show(cui, |_, _| {});
+                    });
+                })
+            };
+            windows.root_info(focus(false));
+            windows.child_info(focus(true));
+            after_frames(PAST_THE_WAIT, || frame(vec![]));
+            windows.external_modal(dialog);
+            if inactive {
+                system.set_app_active(Some(false));
+            }
+            windows.child_info(focus(false));
+            frame(vec![]);
+            let requests = |out: &Out| focus_requests(out, child());
+            windows.root_info(info.clone());
+            let mut asked = requests(&frame(events.clone()));
+            craft_ui::runtime::windows::logic(&windows.ctx);
+            windows.root_info(ViewportInfo { events: vec![], ..info.clone() });
+            asked += (0..3).map(|_| requests(&frame(vec![]))).sum::<usize>();
+            let waits = dialog || inactive;
+            assert_eq!(asked > 0, !waits, "{case}: whether the modal's window comes forward");
+            windows.external_modal(false);
+            if inactive {
+                system.set_app_active(Some(true));
+            }
+            let resumed: usize = (0..3).map(|_| requests(&frame(vec![]))).sum();
+            assert_eq!(resumed, if waits { after } else { 0 }, "{case}: the focus requests once the app can take focus");
+        }
+    }
+}
+
+/// A blocked window activates the app while its pass still sees an inactive report. It requests a root pass, which
+/// reads the updated activity and focus reports and focuses the modal's window once.
+#[trial]
+fn a_blocked_deferred_window_hands_focus_to_the_modal_on_the_next_root_pass() {
+    use craft_ui::runtime::frame::{FrameInput, set_input};
+
+    let system = Arc::new(FakeSystem::new());
+    let windows = Windows::with(InstallSpec::new(linux_on(Backend::X11), system.clone()));
+    let root = ViewportId::ROOT;
+    let ctx = &windows.ctx;
+    let root_pass = |time, child_focused| {
+        set_input(ctx, FrameInput::new(RootEnv::default()).app_modal(Some(root)));
+        let info = ViewportInfo { parent: Some(root), ..focus(child_focused) };
+        let viewports = [(root, focus(false)), (child(), info)].into_iter().collect();
+        let input = egui::RawInput { viewports, focused: false, time: Some(time), ..Default::default() };
+        ctx.run_ui(input, |ui| ui.ctx().show_viewport_deferred(child(), ViewportBuilder::default(), |_, _| {}))
+    };
+    system.set_app_active(Some(true));
+    root_pass(0.0, false).drop_without_applying_deltas();
+    root_pass(1.0, false).drop_without_applying_deltas();
+    system.set_app_active(Some(false));
+    root_pass(2.0, false).drop_without_applying_deltas();
+
+    let child_pass = |time, focused| {
+        let info = ViewportInfo { parent: Some(root), ..focus(focused) };
+        let input = egui::RawInput {
+            viewport_id: child(),
+            viewports: [(root, focus(false)), (child(), info)].into_iter().collect(),
+            focused,
+            time: Some(time),
+            ..Default::default()
+        };
+        ctx.run_ui(input, |_| {})
+    };
+    child_pass(3.0, false).drop_without_applying_deltas();
+
+    let requested = Arc::new(Mutex::new(false));
+    ctx.set_repaint_observer({
+        let requested = requested.clone();
+        move |info| *requested.lock().unwrap() |= info.viewport_id == root && info.delay.is_zero()
+    });
+    system.set_app_active(Some(true));
+    let out = child_pass(4.0, true);
+    assert!(
+        out.viewport_output.get(&root).is_none_or(|root| !root.commands.contains(&ViewportCommand::Focus)),
+        "the child defers focus while the activity report is stale"
+    );
+    assert!(*requested.lock().unwrap(), "the child asks the root to read the system again immediately");
+    out.drop_without_applying_deltas();
+
+    let out = root_pass(5.0, true);
+    let root_output = out.viewport_output.get(&root);
+    let requests = root_output.map_or(0, |root| root.commands.iter().filter(|command| **command == ViewportCommand::Focus).count());
+    assert_eq!(requests, 1, "the root pass focuses the modal once");
+    out.drop_without_applying_deltas();
+}
+
+/// A modal's window that is left out of a discarded pass in the frame its focus is due, whose commands egui drops with it,
+/// gets the focus in the pass that shows it: in its own mount's window and in one opened with egui itself.
+#[trial]
+fn a_modals_window_left_out_of_a_discarded_pass_still_takes_the_keyboard() {
+    for mounted in [true, false] {
+        // The frames in which the modal's window got a focus request, with it left out of the first pass of frame `left_out`.
+        let requests = |left_out: Option<usize>| -> Vec<usize> {
+            let windows = on_x11();
+            windows.root_info(focus(true));
+            windows.child_info(focus(false));
+            (0..PAST_THE_WAIT)
+                .flat_map(|at| {
+                    let leaves_out = Cell::new(left_out == Some(at));
+                    let out = windows.frame(vec![], vec![], |ui| {
+                        if leaves_out.take() {
+                            craft_ui::runtime::frame::discard_pass(ui.ctx(), "the trial leaves the modal out of this pass only");
+                        } else if mounted {
+                            let props = ContainerProps::new().mount(Mount::viewport_with(Overlay::modal(), WindowSpec::dialog()));
+                            Modal { common: Common::new(), props }.label("modal").id_salt("modal").show(ui, |_, _| {});
+                        } else {
+                            ui.ctx().show_viewport_immediate(child(), ViewportBuilder::default().with_title("modal"), |ui, _| {
+                                let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal()));
+                                Modal { common: Common::new(), props }.id_salt("modal").show(ui, |_, _| {});
+                            });
+                        }
+                    });
+                    vec![at; focus_requests(&out, builder_titled(&out, "modal").0)]
+                })
+                .collect()
+        };
+        let sent = requests(None);
+        let &[due] = sent.as_slice() else { panic!("mounted {mounted}: the modal's window takes the keyboard once: {sent:?}") };
+        assert_eq!(requests(Some(due)), sent, "mounted {mounted}: the frame whose first pass left the modal out");
+    }
 }
 
 /// A menu's layer hung from a place near its window's corner: opened in a palette it shows in a popup window.
@@ -2236,6 +2962,771 @@ fn a_popup_window_stays_after_the_press_in_another_window_that_opened_it() {
     assert_eq!(closed.borrow().first(), Some(&CloseReason::Outside), "a later press in the main window closes it");
 }
 
+/// A tool palette with a layer opened from it in a popup window, and a second layer the first one's body may open (a
+/// menu unless the trial says otherwise), while the trial moves the focus between the app's windows and another app.
+struct PaletteLayer {
+    windows: Windows,
+    tool: WindowSpec,
+    overlay: Overlay,
+    open: Cell<bool>,
+    closed: RefCell<Vec<CloseReason>>,
+    inner: Overlay,
+    inner_open: Cell<bool>,
+    inner_closed: RefCell<Vec<CloseReason>>,
+    control: RefCell<Seen>,
+    /// The opacity of the first layer's body in each pass that shows it.
+    opacities: RefCell<Vec<f32>>,
+    /// Whether the first layer's body shows a tool window titled "inner tool".
+    inner_tool: Cell<bool>,
+    /// Whether every frame runs its pass a second time.
+    twice: Cell<bool>,
+    palette: ViewportId,
+    popup: ViewportId,
+}
+
+impl PaletteLayer {
+    /// The palette on `os` with `overlay` open and its window focused.
+    fn open(os: Os, overlay: Overlay) -> Self {
+        Self::open_in(os, WindowSpec::tool(), overlay)
+    }
+
+    /// [`open`](Self::open) with the palette's window opened as `tool` tells.
+    fn open_in(os: Os, tool: WindowSpec, overlay: Overlay) -> Self {
+        let mut bed = Self::with_the_layer_closed(os, tool, overlay);
+        bed.open.set(true);
+        bed.popup = popup_window(&bed.frames(3), bed.palette).expect("the layer opened in the palette shows in a popup window");
+        bed.focus(bed.popup);
+        bed.frames(PAST_THE_WAIT);
+        assert_eq!(*bed.closed.borrow(), [], "{os:?}: the layer stays open while its window has the focus");
+        bed
+    }
+
+    /// The palette on `os`, opened as `tool` tells and focused, before `overlay` opens.
+    fn with_the_layer_closed(os: Os, tool: WindowSpec, overlay: Overlay) -> Self {
+        let shell = ShellInfo::default().os(os).backend(Backend::X11).caps(Caps::native(os));
+        let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+        let mut bed = PaletteLayer {
+            windows,
+            tool,
+            overlay: layer_at_the_menu(overlay),
+            open: Cell::new(false),
+            closed: RefCell::default(),
+            inner: layer_at_the_menu(Overlay::menu()),
+            inner_open: Cell::new(false),
+            inner_closed: RefCell::default(),
+            control: RefCell::default(),
+            opacities: RefCell::default(),
+            inner_tool: Cell::new(false),
+            twice: Cell::new(false),
+            palette: ViewportId::ROOT,
+            popup: ViewportId::ROOT,
+        };
+        // `focus` gives each window its own focus. These facts place the palette on the screen.
+        bed.windows.child_info(focus(false));
+        bed.focus(ViewportId::ROOT);
+        bed.palette = builder_titled(&bed.frames(3), "tool").0;
+        bed.focus(bed.palette);
+        bed.frames(3);
+        bed
+    }
+
+    /// Gives the focus to `window`; one that is not the app's stands for another app.
+    fn focus(&self, window: ViewportId) {
+        self.windows.root_info(focus(window == ViewportId::ROOT));
+        self.windows.focus(window);
+    }
+
+    fn leave_the_app(&self) {
+        self.focus(ViewportId::from_hash_of("another app"));
+    }
+
+    /// Opens the second layer from the first one's body, focuses its popup window and returns it.
+    fn open_inner(&self) -> ViewportId {
+        self.inner_open.set(true);
+        let out = self.frames(3);
+        let inner = out.builders.iter().map(|(id, _)| *id).find(|id| ![ViewportId::ROOT, self.palette, self.popup].contains(id));
+        let inner = inner.expect("the second layer shows in a popup window of its own");
+        self.focus(inner);
+        self.frames(PAST_THE_WAIT);
+        assert_eq!((self.closed.borrow().len(), self.inner_closed.borrow().len()), (0, 0), "both stay open while the second has the focus");
+        inner
+    }
+
+    fn frame(&self, root: Vec<Event>) -> Out {
+        let (mut open, mut inner_open) = (self.open.get(), self.inner_open.get());
+        let mut again = self.twice.get();
+        let out = self.windows.frame(root, vec![], |ui| {
+            if std::mem::take(&mut again) {
+                craft_ui::runtime::frame::discard_pass(ui.ctx(), "test");
+            }
+            Palette::new("tool", Some(self.tool.clone())).show(ui, |ui, _| {
+                let props = ContainerProps::new().mount(Mount::Layer(self.overlay.clone()));
+                let layer = Sheet { common: Common::new(), props, open: Some(Bind::bound(&mut open)), closed: &self.closed };
+                layer.id_salt("layer").show(ui, |ui, _| {
+                    if !ui.is_sizing_pass() {
+                        self.opacities.borrow_mut().push(ui.opacity());
+                    }
+                    Probe::new(&self.control).show(ui);
+                    let props = ContainerProps::new().mount(Mount::Layer(self.inner.clone()));
+                    let inner = Sheet { common: Common::new(), props, open: Some(Bind::bound(&mut inner_open)), closed: &self.inner_closed };
+                    inner.id_salt("inner").show(ui, |_, _| {});
+                    if self.inner_tool.get() {
+                        Palette::new("inner tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+                    }
+                });
+            });
+        });
+        self.open.set(open);
+        self.inner_open.set(inner_open);
+        out
+    }
+
+    fn frames(&self, count: usize) -> Out {
+        after_frames(count, || self.frame(vec![]))
+    }
+
+    /// The levels `window` is sent in the next `count` frames, each with the frame that sent it.
+    fn levels_sent(&self, count: usize) -> Vec<(usize, ViewportId, egui::WindowLevel)> {
+        let sent = |at| {
+            let commands = self.frame(vec![]).commands;
+            commands.into_iter().filter_map(move |(id, command)| match command {
+                ViewportCommand::WindowLevel(level) => Some((at, id, level)),
+                _ => None,
+            })
+        };
+        (0..count).flat_map(sent).collect()
+    }
+}
+
+/// On Windows a layer in a popup window of a palette shows whole from its first pass and goes at once, as a partly
+/// transparent window does not blend with the desktop there. It fades on another platform, and so does a layer on Windows
+/// that covers the palette's own window.
+#[trial]
+fn a_popup_window_of_a_palette_does_not_fade_on_windows() {
+    let cases = [
+        (Os::Windows, Overlay::tooltip(), false),
+        (Os::Windows, Overlay::popover(), false),
+        (Os::Windows, Overlay::full_window(FocusPolicy::DIALOG), true),
+        (Os::Linux, Overlay::tooltip(), true),
+    ];
+    for (os, overlay, fades) in cases {
+        let what = format!("{os:?}, {:?}", overlay.rank);
+        let bed = PaletteLayer::with_the_layer_closed(os, WindowSpec::tool(), overlay);
+        let partial = |opacities: &[f32]| opacities.iter().any(|opacity| (0.01..0.99).contains(opacity));
+        // The first opening of a layer starts at its end, so the second one is looked at.
+        for open in [true, false] {
+            bed.open.set(open);
+            bed.frames(PAST_THE_WAIT);
+        }
+        bed.opacities.take();
+        bed.open.set(true);
+        bed.frames(PAST_THE_WAIT);
+        let opening = bed.opacities.take();
+        assert!(opening.last().is_some_and(|opacity| *opacity > 0.99), "{what}: the layer shows: {opening:?}");
+        assert_eq!(partial(&opening), fades, "{what}: opening: {opening:?}");
+        bed.open.set(false);
+        bed.frames(PAST_THE_WAIT);
+        let closing = bed.opacities.take();
+        assert_eq!(partial(&closing), fades, "{what}: closing: {closing:?}");
+        assert!(fades || closing.is_empty(), "{what}: the layer goes at once: {closing:?}");
+    }
+}
+
+/// The tooltip of a control in a palette goes in the frame the pointer leaves the control on Windows, where its window
+/// cannot fade, and fades out on another platform.
+#[trial]
+fn a_tooltips_window_goes_with_the_pointer_on_windows() {
+    use craft_ui::contract::tooltip::{DELAY, attach};
+    for (os, fades) in [(Os::Windows, false), (Os::Linux, true)] {
+        let shell = ShellInfo::default().os(os).backend(Backend::X11).caps(Caps::native(os));
+        let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+        windows.root_info(focus(false));
+        windows.child_info(focus(true));
+        let control = Cell::new(Rect::NOTHING);
+        let tooltip = craft_ui::contract::Tooltip::from("Hint");
+        let frame = |events| {
+            windows.frame(vec![], events, |ui| {
+                Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                    let response = ui.allocate_response(Vec2::splat(20.0), egui::Sense::hover());
+                    control.set(response.rect);
+                    attach(&response, &tooltip);
+                });
+            })
+        };
+        let shows = |out: &Out| out.texts.iter().flat_map(|(_, texts)| texts).any(|text| text.text == "Hint");
+        after_frames(3, || frame(vec![]));
+        frame(vec![moved(control.get().center())]);
+        // The kit runs sixty frames a second.
+        let rest = (DELAY * 60.0) as usize + PAST_THE_WAIT;
+        assert!(shows(&after_frames(rest, || frame(vec![]))), "{os:?}: a rest shows the tooltip");
+        let left = control.get().max + Vec2::splat(100.0);
+        assert_eq!(shows(&frame(vec![moved(left)])), fades, "{os:?}: whether the tooltip still shows as the pointer leaves");
+        assert!(!shows(&after_frames(PAST_THE_WAIT, || frame(vec![]))), "{os:?}: the tooltip is gone in the end");
+    }
+}
+
+/// A popover opened from a palette stays open while the user works in another app, and is still open when the app gets
+/// the focus back. A press in the main window then closes it.
+#[trial]
+fn a_popover_of_a_palette_stays_open_while_the_app_is_inactive() {
+    for os in [Os::Windows, Os::Linux, Os::Mac] {
+        let bed = PaletteLayer::open(os, Overlay::popover());
+        bed.leave_the_app();
+        let away = bed.frames(PAST_THE_WAIT);
+        assert_eq!(*bed.closed.borrow(), [], "{os:?}: the app losing the focus closes no popover");
+        assert_eq!(popup_window(&away, bed.palette), Some(bed.popup), "{os:?}: the popover's window stays with its palette");
+        assert_eq!(focus_requests(&away, bed.palette), 0, "{os:?}: the inactive app asks for no focus");
+        bed.focus(ViewportId::ROOT);
+        let back = bed.frames(PAST_THE_WAIT);
+        assert_eq!(*bed.closed.borrow(), [], "{os:?}: the app getting the focus back closes no popover");
+        assert_eq!(popup_window(&back, bed.palette), Some(bed.popup), "{os:?}: the popover is there on return");
+        let at = Pos2::new(250.0, 250.0);
+        bed.frame(vec![moved(at)]);
+        bed.frame(vec![press(at), release(at)]);
+        bed.frames(2);
+        assert_eq!(*bed.closed.borrow(), [CloseReason::Outside], "{os:?}: a press in the main window closes the popover");
+    }
+}
+
+/// A menu and a list of choices opened from a palette close when the user switches to another app, as system menus do.
+#[trial]
+fn a_menu_of_a_palette_closes_when_the_app_loses_the_focus() {
+    for overlay in [Overlay::menu(), Overlay::dropdown().dismiss(Dismiss::new())] {
+        let keys = overlay.keys;
+        let bed = PaletteLayer::open(Os::Windows, overlay);
+        bed.leave_the_app();
+        bed.frames(PAST_THE_WAIT);
+        assert_eq!(*bed.closed.borrow(), [CloseReason::Outside], "{keys:?}: the app losing the focus closes the layer");
+    }
+}
+
+/// Opens `overlay` from a palette on `os`, gives its new popup window the focus for a frame, then runs `away` frames in
+/// which no window of the app has the focus. Returns the bed with the focus still away.
+fn opened_then_without_focus(os: Os, overlay: Overlay, away: usize) -> PaletteLayer {
+    let mut bed = PaletteLayer::with_the_layer_closed(os, WindowSpec::tool(), overlay);
+    bed.open.set(true);
+    bed.popup = popup_window(&bed.frame(vec![]), bed.palette).expect("the layer opened in the palette shows in a popup window");
+    bed.focus(bed.popup);
+    bed.frame(vec![]);
+    bed.leave_the_app();
+    bed.frames(away);
+    bed
+}
+
+/// A menu or a list of choices whose new window has the focus, loses it for a moment and gets it back, or gives it back
+/// to the palette, stays open: the focus settles among the app's windows, and the user went nowhere.
+#[trial]
+fn a_menu_of_a_palette_stays_open_while_the_focus_settles_after_it_opens() {
+    for os in [Os::Windows, Os::Linux, Os::Mac] {
+        for overlay in [Overlay::menu(), Overlay::dropdown().dismiss(Dismiss::new())] {
+            let keys = overlay.keys;
+            for to_the_palette in [false, true] {
+                let bed = opened_then_without_focus(os, overlay.clone(), 2);
+                bed.focus(if to_the_palette { bed.palette } else { bed.popup });
+                let out = bed.frames(PAST_THE_WAIT);
+                assert_eq!(*bed.closed.borrow(), [], "{os:?} {keys:?}, to the palette: {to_the_palette}: no rule closes the layer");
+                assert_eq!(popup_window(&out, bed.palette), Some(bed.popup), "{os:?} {keys:?}: its window shows");
+            }
+        }
+    }
+}
+
+/// A menu or a list of choices closes when the user switches to another app right after it opened: the focus that stays
+/// away past the wait closes it.
+#[trial]
+fn a_menu_of_a_palette_closes_when_the_app_loses_the_focus_right_after_it_opens() {
+    for overlay in [Overlay::menu(), Overlay::dropdown().dismiss(Dismiss::new())] {
+        let keys = overlay.keys;
+        let bed = opened_then_without_focus(Os::Windows, overlay, PAST_THE_WAIT);
+        assert_eq!(*bed.closed.borrow(), [CloseReason::Outside], "{keys:?}: the app losing the focus closes the layer");
+    }
+}
+
+/// A menu opened from inside a palette's popover closes with the app's focus and leaves the popover open.
+#[trial]
+fn a_menu_in_a_palettes_popover_closes_alone_when_the_app_loses_the_focus() {
+    let bed = PaletteLayer::open(Os::Windows, Overlay::popover());
+    bed.open_inner();
+    bed.leave_the_app();
+    bed.frames(PAST_THE_WAIT);
+    assert_eq!(*bed.inner_closed.borrow(), [CloseReason::Outside], "the menu closes");
+    assert_eq!(*bed.closed.borrow(), [], "the popover stays open");
+}
+
+/// On Windows the palette owns the window of a layer that stays open while the app is inactive, and the window stands as
+/// an ordinary one throughout: Windows keeps it above the palette, behind the other app's windows. A menu closes then
+/// and has no owner.
+#[trial]
+fn a_windows_palette_owns_the_popups_that_stay_open_while_the_app_is_inactive() {
+    let kept_open = Overlay::menu().dismiss(Dismiss::new().outside(Outside::Keep));
+    for (overlay, stays) in [(Overlay::popover(), true), (kept_open, true), (Overlay::menu(), false)] {
+        let keys = overlay.keys;
+        let bed = PaletteLayer::open(Os::Windows, overlay);
+        let builder = |out: &Out| out.builders.iter().find(|(id, _)| *id == bed.popup).map(|(_, builder)| (builder.owner, builder.window_level));
+        let owned = Some((Some(bed.palette), Some(egui::WindowLevel::Normal)));
+        let active = builder(&bed.frames(1));
+        assert_eq!(active == owned, stays, "{keys:?}: the active app's popup: {active:?}");
+        if stays {
+            bed.leave_the_app();
+            assert_eq!(builder(&bed.frames(PAST_THE_WAIT)), owned, "{keys:?}: the inactive app's popup keeps its owner and level");
+        } else {
+            assert_eq!(active.and_then(|(owner, _)| owner), None, "a menu's window has no owner");
+        }
+    }
+}
+
+/// On Windows a tooltip of an owned palette has no owner, and neither has the popover of a palette without one: the
+/// palette changes its level with the app's focus, and its popover follows a frame later.
+#[trial]
+fn a_windows_popup_that_takes_no_pointer_or_hangs_from_an_unowned_palette_has_no_owner() {
+    let builder = |bed: &PaletteLayer, out: &Out, window| {
+        let found = out.builders.iter().find(|(id, _)| *id == window).map(|(_, builder)| (builder.owner, builder.window_level));
+        found.unwrap_or_else(|| panic!("{window:?} shows beside {:?}", bed.palette))
+    };
+    let tooltip = PaletteLayer::open(Os::Windows, Overlay::tooltip());
+    assert_eq!(builder(&tooltip, &tooltip.frames(1), tooltip.popup), (None, Some(egui::WindowLevel::AlwaysOnTop)), "the tooltip");
+
+    let bed = PaletteLayer::open_in(Os::Windows, WindowSpec::tool().owned(false), Overlay::popover());
+    assert_eq!(builder(&bed, &bed.frames(1), bed.popup), (None, Some(egui::WindowLevel::AlwaysOnTop)), "the active app's popover");
+    bed.leave_the_app();
+    let sent: Vec<_> = bed.levels_sent(PAST_THE_WAIT).into_iter().map(|(_, window, level)| (window, level)).collect();
+    let below = egui::WindowLevel::AlwaysOnBottom;
+    assert_eq!(sent, [(bed.palette, below), (bed.popup, below)], "the popover goes behind the other app after its palette");
+}
+
+/// The focus that leaves the app and is back in the next frame takes the palette down and up again. Its popover goes
+/// the same way a frame behind it, so it ends above the palette.
+#[trial]
+fn a_popover_ends_above_its_palette_when_the_focus_is_back_at_once() {
+    let bed = PaletteLayer::open(Os::Linux, Overlay::popover());
+    bed.leave_the_app();
+    bed.frame(vec![]);
+    bed.focus(bed.popup);
+    let sent = bed.levels_sent(PAST_THE_WAIT);
+    let of = |window| sent.iter().filter(|(_, id, _)| *id == window).map(|(at, _, level)| (*at, *level)).collect::<Vec<_>>();
+    let (below, top) = (egui::WindowLevel::AlwaysOnBottom, egui::WindowLevel::AlwaysOnTop);
+    let [(down, one), (up, other)] = of(bed.palette)[..] else { panic!("the palette goes down and up: {sent:?}") };
+    assert_eq!((one, other), (below, top), "the palette goes down and up: {sent:?}");
+    assert_eq!(of(bed.popup), [(down + 1, below), (up + 1, top)], "the popover follows a frame behind: {sent:?}");
+    assert!(bed.windows.in_front(bed.popup, bed.palette), "the popover ends above its palette");
+}
+
+/// A list or a popover opened from a palette before the palette's window got the focus is in front of the palette again
+/// once the focus arrives and brings the palette forward. The window system keeps no order between the two there.
+#[trial]
+fn a_layer_comes_in_front_of_a_palette_that_takes_the_focus_after_it_opened() {
+    for os in [Os::Linux, Os::Mac] {
+        for overlay in [Overlay::dropdown().dismiss(Dismiss::new()), Overlay::popover().dismiss(Dismiss::new())] {
+            let keys = overlay.keys;
+            let mut bed = PaletteLayer::with_the_layer_closed(os, WindowSpec::tool(), overlay);
+            bed.focus(ViewportId::ROOT);
+            bed.frames(3);
+            bed.open.set(true);
+            bed.popup = popup_window(&bed.frames(2), bed.palette).expect("the layer opened in the palette shows in a popup window");
+            bed.focus(bed.palette);
+            assert!(bed.windows.in_front(bed.palette, bed.popup), "{os:?} {keys:?}: the focus brings the palette forward");
+            let sent = bed.levels_sent(PAST_THE_WAIT);
+            assert_eq!(*bed.closed.borrow(), [], "{os:?} {keys:?}: the layer stays open");
+            assert!(bed.windows.in_front(bed.popup, bed.palette), "{os:?} {keys:?}: the layer is in front again");
+            assert!(sent.iter().all(|(_, window, _)| *window == bed.popup), "{os:?} {keys:?}: only the layer's window moves: {sent:?}");
+            assert_eq!(sent.len(), 2, "{os:?} {keys:?}: it leaves its level and comes back to it once: {sent:?}");
+        }
+    }
+}
+
+/// A press on a palette that has the focus already brings the palette forward too: a popover that a press outside keeps
+/// open comes in front of it again, and so does a menu opened from the popover, above the popover.
+#[trial]
+fn the_layers_of_a_palette_come_in_front_of_it_again_after_a_press_or_the_focus() {
+    let keep = Dismiss::new().outside(Outside::Keep);
+    let bed = PaletteLayer::open(Os::Mac, Overlay::popover().dismiss(keep));
+    bed.focus(bed.palette);
+    bed.frames(PAST_THE_WAIT);
+    bed.focus(bed.palette);
+    assert!(bed.windows.in_front(bed.palette, bed.popup), "the press brings the palette forward");
+    bed.windows.send(bed.palette, vec![press(Pos2::new(5.0, 5.0)), release(Pos2::new(5.0, 5.0))]);
+    bed.frames(PAST_THE_WAIT);
+    assert_eq!(*bed.closed.borrow(), [], "a press outside keeps the popover open");
+    assert!(bed.windows.in_front(bed.popup, bed.palette), "the popover is in front after the press");
+
+    let mut bed = PaletteLayer::open(Os::Mac, Overlay::popover().dismiss(keep));
+    bed.inner = layer_at_the_menu(Overlay::menu());
+    let inner = bed.open_inner();
+    bed.focus(bed.palette);
+    bed.frames(PAST_THE_WAIT);
+    assert_eq!((bed.closed.borrow().len(), bed.inner_closed.borrow().len()), (0, 0), "both layers stay open");
+    assert!(bed.windows.in_front(bed.popup, bed.palette), "the popover is in front of the palette");
+    assert!(bed.windows.in_front(inner, bed.popup), "the menu is in front of the popover");
+}
+
+/// A tool window shown from inside a palette's popover stays above the popover when both come in front of the palette
+/// again.
+#[trial]
+fn a_tool_window_in_a_palettes_popover_stays_above_it_after_the_palette_takes_the_focus() {
+    let bed = PaletteLayer::open(Os::Linux, Overlay::popover().dismiss(Dismiss::new()));
+    bed.inner_tool.set(true);
+    let tool = builder_titled(&bed.frames(PAST_THE_WAIT), "inner tool").0;
+    bed.focus(bed.palette);
+    bed.frames(PAST_THE_WAIT);
+    assert_eq!(*bed.closed.borrow(), [], "the popover is open");
+    assert!(bed.windows.in_front(bed.popup, bed.palette), "the popover is in front of the palette");
+    assert!(bed.windows.in_front(tool, bed.popup), "the tool window is in front of the popover");
+}
+
+/// Shows a popover that stays open on a press outside.
+fn show_kept_popover(ui: &mut egui::Ui, name: &'static str, mut open: bool, closed: &RefCell<Vec<CloseReason>>) {
+    let overlay = layer_at_the_menu(Overlay::popover().dismiss(Dismiss::new().outside(Outside::Keep)));
+    let props = ContainerProps::new().mount(Mount::Layer(overlay));
+    let layer = Sheet { common: Common::new(), props, open: Some(Bind::bound(&mut open)), closed };
+    layer.id_salt(name).show(ui, |_, _| {});
+}
+
+/// Two popovers of one palette keep their order when they come in front of the palette again: the one that opened last is
+/// above the other after the press that opened it, and after a later press on the palette.
+#[trial]
+fn the_popovers_of_a_palette_keep_their_order_after_a_press_on_the_palette() {
+    let windows = on_x11();
+    windows.child_info(focus(false));
+    windows.root_info(focus(false));
+    let closed = RefCell::default();
+    let frame = |second: bool| {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                show_kept_popover(ui, "first", true, &closed);
+                show_kept_popover(ui, "second", second, &closed);
+            });
+        })
+    };
+    let press_on = |palette| {
+        windows.focus(palette);
+        windows.send(palette, vec![press(Pos2::new(5.0, 5.0)), release(Pos2::new(5.0, 5.0))]);
+    };
+    let palette = builder_titled(&frame(false), "tool").0;
+    windows.focus(palette);
+    let first = popup_window(&after_frames(PAST_THE_WAIT, || frame(false)), palette).expect("the first popover shows in a window");
+    press_on(palette);
+    let out = after_frames(PAST_THE_WAIT, || frame(true));
+    let second = out.builders.iter().map(|(id, _)| *id).find(|id| ![ViewportId::ROOT, palette, first].contains(id));
+    let second = second.expect("the second popover shows in a window");
+    let in_order = || windows.in_front(first, palette) && windows.in_front(second, first);
+    assert!(in_order(), "the second popover is above the first after the press that opened it");
+    press_on(palette);
+    after_frames(PAST_THE_WAIT, || frame(true));
+    assert!(in_order(), "both are in front of the palette in the same order after another press");
+    windows.focus(first);
+    after_frames(PAST_THE_WAIT, || frame(true));
+    assert!(windows.in_front(first, second), "a click on the first popover brings it above the second");
+    press_on(palette);
+    after_frames(PAST_THE_WAIT, || frame(true));
+    assert!(windows.in_front(second, palette) && windows.in_front(first, second), "a press on the palette keeps that order");
+}
+
+/// Both palettes' popovers keep their order above their own palette when the app regains focus and they take their
+/// topmost level again.
+#[trial]
+fn each_palettes_popovers_keep_their_order_when_the_app_regains_focus() {
+    let windows = on_x11();
+    windows.child_info(focus(false));
+    windows.root_info(focus(true));
+    let closed = RefCell::default();
+    let titles = ["tool", "other"];
+    let frame = |open: usize| {
+        windows.frame(vec![], vec![], |ui| {
+            for (index, title) in titles.into_iter().enumerate() {
+                Palette::new(title, Some(WindowSpec::tool())).show(ui, |ui, _| {
+                    show_kept_popover(ui, "first", open > 2 * index, &closed);
+                    show_kept_popover(ui, "second", open > 2 * index + 1, &closed);
+                });
+            }
+        })
+    };
+    let out = after_frames(PAST_THE_WAIT, || frame(0));
+    let palettes = titles.map(|title| builder_titled(&out, title).0);
+    let mut popovers = Vec::new();
+    for open in 1..=4 {
+        let out = after_frames(PAST_THE_WAIT, || frame(open));
+        let popup = out.builders.iter().map(|(id, _)| *id).find(|id| *id != ViewportId::ROOT && !palettes.contains(id) && !popovers.contains(id));
+        popovers.push(popup.expect("the next popover shows in a window"));
+    }
+    let check_order = |when| {
+        for (palette, pair) in palettes.into_iter().zip(popovers.as_chunks::<2>().0) {
+            assert!(windows.in_front(pair[0], palette) && windows.in_front(pair[1], pair[0]), "{when}: both popovers are in order above {palette:?}");
+        }
+    };
+    check_order("before leaving the app");
+    windows.root_info(focus(false));
+    windows.focus(ViewportId::from_hash_of("another app"));
+    after_frames(PAST_THE_WAIT, || frame(4));
+    windows.root_info(focus(true));
+    windows.focus(ViewportId::ROOT);
+    after_frames(PAST_THE_WAIT, || frame(4));
+    assert!(closed.borrow().is_empty(), "the popovers stay open");
+    check_order("after returning to the app");
+}
+
+/// The popover of a palette the user leaves for another topmost window stays behind that window. It comes forward when
+/// the user returns to its palette. The change of focus can reach the app in the same root frame as the palette press.
+#[trial]
+fn a_covered_popover_stays_behind_the_window_the_user_turned_to() {
+    for direct in [false, true] {
+        for same_frame in [false, true] {
+            check_covered_popover(direct, same_frame);
+        }
+    }
+}
+
+fn check_covered_popover(direct: bool, same_frame: bool) {
+    let windows = on_x11();
+    windows.child_info(focus(false));
+    windows.root_info(focus(false));
+    let closed = RefCell::default();
+    let egui_window = ViewportId::from_hash_of("other topmost window");
+    let frame = |open: bool| {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                show_kept_popover(ui, "layer", open, &closed);
+            });
+            if direct {
+                let builder = ViewportBuilder::default().with_window_level(egui::WindowLevel::AlwaysOnTop);
+                ui.ctx().show_viewport_immediate(egui_window, builder, |_, _| {});
+            } else {
+                Palette::new("other", Some(WindowSpec::tool())).show(ui, |_, _| {});
+            }
+        })
+    };
+    let out = frame(false);
+    let tool = builder_titled(&out, "tool").0;
+    let other = if direct { egui_window } else { builder_titled(&out, "other").0 };
+    windows.focus(tool);
+    let out = after_frames(PAST_THE_WAIT, || frame(true));
+    let popover = out.builders.iter().map(|(id, _)| *id).find(|id| ![ViewportId::ROOT, tool, other].contains(id));
+    let popover = popover.expect("the popover shows in a window");
+    windows.focus(popover);
+    after_frames(PAST_THE_WAIT, || frame(true));
+    windows.focus(tool);
+    assert!(windows.in_front(tool, popover), "direct {direct}, same frame {same_frame}: the palette covers the popover");
+    if same_frame {
+        windows.send(tool, vec![press(Pos2::new(5.0, 5.0)), release(Pos2::new(5.0, 5.0))]);
+    } else {
+        frame(true);
+    }
+    windows.focus(other);
+    after_frames(PAST_THE_WAIT, || frame(true));
+    assert!(windows.in_front(other, popover), "direct {direct}, same frame {same_frame}: the window the user turned to is in front");
+    windows.focus(tool);
+    after_frames(PAST_THE_WAIT, || frame(true));
+    assert!(windows.in_front(popover, tool), "direct {direct}, same frame {same_frame}: the popover is in front of its palette on return");
+}
+
+/// A window that opens with the focus while a palette's popover waits to come forward stays in front of the popover.
+#[trial]
+fn a_covered_popover_stays_behind_a_window_that_opens_with_the_focus() {
+    let windows = on_x11();
+    windows.child_info(focus(false));
+    windows.root_info(focus(false));
+    let closed = RefCell::default();
+    let opened = ViewportId::from_hash_of("opened topmost window");
+    let frame = |other: bool| {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| show_kept_popover(ui, "layer", true, &closed));
+            if other {
+                let builder = ViewportBuilder::default().with_window_level(egui::WindowLevel::AlwaysOnTop);
+                ui.ctx().show_viewport_immediate(opened, builder, |_, _| {});
+            }
+        })
+    };
+    let out = after_frames(PAST_THE_WAIT, || frame(false));
+    let tool = builder_titled(&out, "tool").0;
+    let popover = popup_window(&out, tool).expect("the popover shows in a window");
+    windows.focus(tool);
+    frame(false);
+    windows.focus(opened);
+    after_frames(PAST_THE_WAIT, || frame(true));
+    assert!(windows.in_front(opened, popover), "the window that opened is in front");
+}
+
+/// A press on a palette that only closes a menu still puts the palette over a popover that stays open, and the popover
+/// comes in front again.
+#[trial]
+fn a_popover_comes_in_front_of_its_palette_after_a_press_that_closes_a_menu() {
+    let windows = on_x11();
+    windows.child_info(focus(false));
+    windows.root_info(focus(false));
+    let (closed, menu_closed) = (RefCell::default(), RefCell::<Vec<CloseReason>>::default());
+    let frame = |menu: bool| {
+        let mut menu = menu && menu_closed.borrow().is_empty();
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                show_kept_popover(ui, "popover", true, &closed);
+                let layer = Sheet { common: Common::new(), props: menu_layer(), open: Some(Bind::bound(&mut menu)), closed: &menu_closed };
+                layer.id_salt("menu").show(ui, |_, _| {});
+            });
+        })
+    };
+    let palette = builder_titled(&frame(false), "tool").0;
+    windows.focus(palette);
+    let popover = popup_window(&after_frames(PAST_THE_WAIT, || frame(false)), palette).expect("the popover shows in a window");
+    after_frames(PAST_THE_WAIT, || frame(true));
+    windows.focus(palette);
+    assert!(windows.in_front(palette, popover), "the press brings the palette forward");
+    windows.send(palette, vec![press(Pos2::new(5.0, 5.0)), release(Pos2::new(5.0, 5.0))]);
+    after_frames(PAST_THE_WAIT, || frame(true));
+    assert_eq!(menu_closed.borrow().len(), 1, "the press closes the menu");
+    assert_eq!(*closed.borrow(), [], "the popover stays open");
+    assert!(windows.in_front(popover, palette), "the popover is in front after the press");
+}
+
+/// No window of a palette's layer is raised where it stays above the palette: on Windows a popover is owned by the
+/// palette, and a list stands at a higher level. While another app is in front, none is raised either.
+#[trial]
+fn a_layer_that_stays_above_its_palette_or_behind_another_app_is_not_raised() {
+    for overlay in [Overlay::dropdown().dismiss(Dismiss::new()), Overlay::popover().dismiss(Dismiss::new())] {
+        let bed = PaletteLayer::open(Os::Windows, overlay);
+        bed.focus(bed.palette);
+        assert_eq!(bed.levels_sent(PAST_THE_WAIT), [], "the window system keeps the layer above its palette");
+    }
+
+    let bed = PaletteLayer::open(Os::Linux, Overlay::popover().dismiss(Dismiss::new().outside(Outside::Keep)));
+    bed.leave_the_app();
+    bed.frames(PAST_THE_WAIT);
+    bed.windows.send(bed.palette, vec![press(Pos2::new(5.0, 5.0)), release(Pos2::new(5.0, 5.0))]);
+    assert_eq!(bed.levels_sent(PAST_THE_WAIT), [], "no window comes in front of the other app");
+}
+
+/// Where no window system keeps a popover above its palette, the popover's window takes each new level in a later frame
+/// than the palette's: commands of one frame reach the windows in no set order, and the last to take a level is in front.
+/// A frame that runs its pass twice is still one frame: the popover doesn't follow in the second pass.
+#[trial]
+fn a_popover_takes_its_level_after_its_palette_as_the_app_loses_and_regains_the_focus() {
+    let (below, plain) = (egui::WindowLevel::AlwaysOnBottom, egui::WindowLevel::Normal);
+    for (os, inactive, twice) in [(Os::Linux, below, false), (Os::Linux, below, true), (Os::Mac, plain, false), (Os::Mac, plain, true)] {
+        let bed = PaletteLayer::open(os, Overlay::popover());
+        let follows = |level: egui::WindowLevel| {
+            // The windows report the new focus in this frame, and the palette takes the level in the next one's first pass.
+            bed.twice.set(false);
+            assert_eq!(bed.levels_sent(1), [], "{os:?}: no window changes level before the focus is known");
+            bed.twice.set(twice);
+            let sent = bed.levels_sent(PAST_THE_WAIT);
+            let [(first, palette, one), (second, popup, other)] = sent[..] else { panic!("{os:?}: each window takes one level: {sent:?}") };
+            assert_eq!((palette, popup), (bed.palette, bed.popup), "{os:?}: the palette leads: {sent:?}");
+            assert_eq!((one, other), (level, level), "{os:?}: both take the level");
+            assert!(first < second, "{os:?}: the popover follows in a later frame: {sent:?}");
+        };
+        bed.leave_the_app();
+        follows(inactive);
+        bed.focus(bed.popup);
+        follows(egui::WindowLevel::AlwaysOnTop);
+        assert!(bed.windows.in_front(bed.popup, bed.palette), "{os:?}: the popover stands above its palette on return");
+    }
+}
+
+/// A popover that a modal lowered never comes above the modal's window as the user leaves the app and returns: it takes
+/// no topmost level on the way, and on return it is lowered with its palette, before the modal's window is raised.
+#[trial]
+fn a_popover_under_a_modal_stays_lowered_as_the_app_loses_and_regains_the_focus() {
+    let bed = PaletteLayer::open(Os::Linux, Overlay::popover().dismiss(Dismiss::new().modal(false)));
+    bed.windows.app_modal(Some(ViewportId::ROOT));
+    bed.focus(ViewportId::ROOT);
+    let lowered = bed.levels_sent(PAST_THE_WAIT);
+    let popup = |sent: &[(usize, ViewportId, egui::WindowLevel)]| {
+        sent.iter().filter(|(_, id, _)| *id == bed.popup).map(|(at, _, level)| (*at, *level)).collect::<Vec<_>>()
+    };
+    assert!(matches!(popup(&lowered)[..], [(_, egui::WindowLevel::Normal)]), "the modal lowers the popover: {lowered:?}");
+    bed.leave_the_app();
+    let away = bed.levels_sent(PAST_THE_WAIT);
+    assert!(matches!(popup(&away)[..], [(_, egui::WindowLevel::AlwaysOnBottom)]), "the popover goes behind the other app at once: {away:?}");
+    bed.focus(ViewportId::ROOT);
+    let back = bed.levels_sent(PAST_THE_WAIT);
+    let palette = back.iter().find(|(_, id, _)| *id == bed.palette).map(|(at, _, level)| (*at, *level));
+    assert_eq!(popup(&back).first().copied(), palette, "the popover is lowered in its palette's frame: {back:?}");
+}
+
+/// A popover opened from a palette's popover takes each new level a frame after the popover it hangs from, and the frame
+/// it waits for comes without any input.
+#[trial]
+fn a_popover_in_a_palettes_popover_asks_for_the_frame_it_takes_its_level_in() {
+    let mut bed = PaletteLayer::open(Os::Linux, Overlay::popover());
+    bed.inner = layer_at_the_menu(Overlay::popover());
+    let inner = bed.open_inner();
+    bed.leave_the_app();
+    let level = |out: &Out, window| out.builders.iter().find(|(id, _)| *id == window).and_then(|(_, builder)| builder.window_level);
+    let below = Some(egui::WindowLevel::AlwaysOnBottom);
+    let waits = (0..PAST_THE_WAIT).map(|_| bed.frame(vec![])).find(|out| level(out, bed.popup) == below).expect("the outer popover follows");
+    assert_eq!(level(&waits, inner), Some(egui::WindowLevel::AlwaysOnTop), "the inner popover waits for the outer one");
+    assert_eq!(waits.root_repaint, std::time::Duration::ZERO, "the root runs again at once");
+    assert_eq!(level(&bed.frame(vec![]), inner), below, "the inner popover follows in the next frame");
+}
+
+/// A layer opened from a popover in the frame the popover still waits for its palette's level comes up once, after the
+/// popover, and does not go down again.
+#[trial]
+fn a_layer_opened_while_its_popover_waits_for_a_level_comes_up_once_above_it() {
+    let mut bed = PaletteLayer::open(Os::Linux, Overlay::popover());
+    bed.inner = layer_at_the_menu(Overlay::popover());
+    bed.leave_the_app();
+    bed.frames(PAST_THE_WAIT);
+    bed.focus(bed.popup);
+    bed.frame(vec![]);
+    bed.inner_open.set(true);
+    let mut levels = Vec::new();
+    for _ in 0..PAST_THE_WAIT {
+        let shown = bed.frame(vec![]).builders.into_iter().find(|(id, _)| ![ViewportId::ROOT, bed.palette, bed.popup].contains(id));
+        levels.extend(shown.map(|(id, builder)| (id, builder.window_level)));
+    }
+    levels.dedup();
+    let &(inner, last) = levels.last().expect("the layer opens in a popup window of its own");
+    let top = Some(egui::WindowLevel::AlwaysOnTop);
+    assert_eq!((last, levels.iter().filter(|(_, level)| *level == top).count()), (top, 1), "the layer comes up once: {levels:?}");
+    assert!(bed.windows.in_front(bed.popup, bed.palette), "the popover stands above its palette");
+    assert!(bed.windows.in_front(inner, bed.popup), "the layer opened from the popover stands above it");
+}
+
+/// A tool window shown from inside a palette's popover follows the popover, and is above it when the user returns.
+#[trial]
+fn a_tool_window_in_a_palettes_popover_stands_above_it_on_return() {
+    let bed = PaletteLayer::open(Os::Linux, Overlay::popover());
+    bed.inner_tool.set(true);
+    let tool = builder_titled(&bed.frames(3), "inner tool").0;
+    bed.leave_the_app();
+    bed.frames(PAST_THE_WAIT);
+    bed.focus(bed.popup);
+    bed.frames(PAST_THE_WAIT);
+    assert_eq!(*bed.closed.borrow(), [], "the popover is open");
+    assert!(bed.windows.in_front(bed.popup, bed.palette), "the popover stands above its palette");
+    assert!(bed.windows.in_front(tool, bed.popup), "the tool window stands above the popover it is shown from");
+}
+
+/// A popover and the tool window in its body, opened in the frame their palette comes back up, come up once: the tool
+/// window opens at the level its popover opens at.
+#[trial]
+fn a_tool_window_that_opens_with_its_popover_as_the_user_returns_comes_up_once() {
+    let bed = PaletteLayer::with_the_layer_closed(Os::Linux, WindowSpec::tool(), Overlay::popover());
+    bed.inner_tool.set(true);
+    bed.leave_the_app();
+    bed.frames(PAST_THE_WAIT);
+    bed.focus(bed.palette);
+    bed.frame(vec![]);
+    bed.open.set(true);
+    let level = |out: Out| out.builders.into_iter().find(|(_, b)| b.title.as_deref() == Some("inner tool")).map(|(_, b)| b.window_level);
+    let mut levels: Vec<_> = (0..PAST_THE_WAIT).filter_map(|_| level(bed.frame(vec![]))).collect();
+    levels.dedup();
+    let (below, top) = (Some(egui::WindowLevel::AlwaysOnBottom), Some(egui::WindowLevel::AlwaysOnTop));
+    assert_eq!(levels, [below, top], "the tool window opens low with its popover and comes up once");
+}
+
+/// A tool window that opens together with the popover around it stands above the active app from the start, also when
+/// that frame runs its pass twice.
+#[trial]
+fn a_tool_window_that_opens_with_its_popover_takes_the_active_apps_level() {
+    let bed = PaletteLayer::with_the_layer_closed(Os::Linux, WindowSpec::tool(), Overlay::popover());
+    bed.inner_tool.set(true);
+    bed.twice.set(true);
+    bed.open.set(true);
+    let levels = |out: Out| out.builders.into_iter().filter(|(id, _)| ![ViewportId::ROOT, bed.palette].contains(id)).map(|(_, b)| b.window_level);
+    let opened: Vec<_> = (0..4).flat_map(|_| levels(bed.frame(vec![])).collect::<Vec<_>>()).collect();
+    assert!(!opened.is_empty() && opened.iter().all(|level| *level == Some(egui::WindowLevel::AlwaysOnTop)), "{opened:?}");
+}
+
 /// A scroll region in the body of a tool window takes the wheel over it: the body is the base of the window's own
 /// viewport, not a layer above it.
 #[trial]
@@ -2530,6 +4021,14 @@ impl Palette {
         Palette { common: Common::new(), props: ContainerProps::new().mount(mount) }.label(title).id_salt(title)
     }
 
+    /// A dialog window the user resizes, opened at its content's size; a resize leaves it at least `least`.
+    fn resizable(title: &'static str, least: Vec2) -> Self {
+        let overlay = Overlay::dialog().resizable(true).min_size(least);
+        let mount = Mount::viewport_with(overlay, WindowSpec::dialog());
+        let props = ContainerProps::new().mount(mount).sizing(craft_ui::contract::Sizing::Content);
+        Palette { common: Common::new(), props }.label(title).id_salt(title)
+    }
+
     /// A full-window container in a dialog window of its own, as a workspace that opens its own window mounts.
     fn full_window(title: &'static str) -> Self {
         Self::full_window_with(title, WindowSpec::dialog())
@@ -2697,8 +4196,9 @@ fn a_palette_drops_its_level_when_the_system_reports_the_app_inactive() {
 /// On Windows a tool palette's window is owned by the main window it was opened from, which Windows keeps it above, so
 /// it stands as an ordinary window whether the app is active or not: at the bottom of the stack it would go behind the
 /// main window while the user works in another app on another monitor. A palette with a taskbar entry has no owner
-/// and still goes to the bottom, as does a palette-level document window, which is never owned. On Linux, where the owner
-/// does nothing, the tool palette goes to the bottom too.
+/// and still goes to the bottom. A palette-level document window that asks for an owner has one, with a taskbar entry too,
+/// and keeps its place above the main window while the app is inactive (photocraft#27049). On Linux, where the owner does
+/// nothing for it, the tool palette goes to the bottom.
 #[trial]
 fn an_owned_palette_stays_ordinary_on_windows_while_the_app_is_inactive() {
     let level_and_owner = |os: Os, spec: WindowSpec| {
@@ -2733,9 +4233,9 @@ fn an_owned_palette_stays_ordinary_on_windows_while_the_app_is_inactive() {
     assert_eq!(active, (on_top, None), "a palette with a taskbar entry has no owner and stands on top");
     assert_eq!(away, (bottom, None), "an unowned palette goes to the bottom once the app is inactive");
 
-    let document = WindowSpec::document().level(WindowLevel::Palette).taskbar(false).owned(true);
+    let document = WindowSpec::document().level(WindowLevel::Palette).owned(true);
     let (active, away) = level_and_owner(Os::Windows, document);
-    assert_eq!((active.1, away), (None, (bottom, None)), "a palette-level document window is never owned, so a modal can cover it");
+    assert_eq!((active, away), ((normal, root), (normal, root)), "the main window keeps its floating document above it in every state");
 
     let (active, away) = level_and_owner(Os::Linux, WindowSpec::tool());
     assert_eq!((active.0, away.0), (on_top, bottom), "on Linux the tool palette still leaves the top once the app is inactive");
@@ -2996,7 +4496,13 @@ fn an_owned_tool_palette_stays_maximized_when_its_document_changes_taskbar_entry
 /// palette stands above the app's windows again once the modal closes.
 #[trial]
 fn a_palette_stands_behind_the_window_that_holds_a_modal() {
-    let windows = Windows::new();
+    for os in EVERY_OS {
+        palette_behind_a_modal_on(os);
+    }
+}
+
+fn palette_behind_a_modal_on(os: Os) {
+    let windows = windows_on(os);
     windows.root_info(ViewportInfo { focused: Some(true), ..ViewportInfo::default() });
     let frame = |modal: bool| {
         let out = windows.frame(vec![], vec![], |ui| {
@@ -3017,21 +4523,21 @@ fn a_palette_stands_behind_the_window_that_holds_a_modal() {
         (builder_titled(&out, "tool").1.window_level, raise)
     };
     let (on_top, normal) = (Some(egui::WindowLevel::AlwaysOnTop), Some(egui::WindowLevel::Normal));
-    assert_eq!(frame(false), (on_top, vec![]), "no modal: the palette stands above the main window");
+    assert_eq!(frame(false), (on_top, vec![]), "{os:?}: no modal: the palette stands above the main window");
     let frames: Vec<_> = (0..4).map(|_| frame(true)).collect();
-    assert_eq!(frames.last().map(|(level, _)| *level), Some(normal), "the modal open: the palette is an ordinary window");
+    assert_eq!(frames.last().map(|(level, _)| *level), Some(normal), "{os:?}: the modal open: the palette is an ordinary window");
     let raises: Vec<usize> = frames.iter().enumerate().filter(|(_, (_, raise))| !raise.is_empty()).map(|(at, _)| at).collect();
     let lowered = frames.iter().position(|(level, _)| *level == normal);
-    assert_eq!(raises.len(), 1, "the main window is raised once: {frames:?}");
-    assert!(lowered.is_some_and(|lowered| raises[0] > lowered), "the raise follows the frame that lowered the palette: {frames:?}");
+    assert_eq!(raises.len(), 1, "{os:?}: the main window is raised once: {frames:?}");
+    assert!(lowered.is_some_and(|lowered| raises[0] > lowered), "{os:?}: the raise follows the frame that lowered the palette: {frames:?}");
     let level = |level| ViewportCommand::WindowLevel(level);
     assert_eq!(
         frames[raises[0]].1,
         vec![level(egui::WindowLevel::AlwaysOnTop), level(egui::WindowLevel::Normal)],
-        "the raise stands the main window above every window and back, without focus"
+        "{os:?}: the raise stands the main window above every window and back, without focus"
     );
     frame(false);
-    assert_eq!(frame(false), (on_top, vec![]), "the modal closed: the palette stands above again");
+    assert_eq!(frame(false), (on_top, vec![]), "{os:?}: the modal closed: the palette stands above again");
 }
 
 /// A Windows palette hides while its document owner shows an inline app modal, and returns once the modal closes.
@@ -3356,13 +4862,15 @@ fn a_palette_level_modals_popup_shows_above_the_main_windows_inline_modal() {
         assert_ne!(builder.visible, Some(false), "{os:?}: the ordinary tool palette opens visible");
         let inline: Vec<_> = (0..4).map(|_| frame(true, false, false)).collect();
         let visibility = |frames: &[Out], window| frames.iter().flat_map(|out| visibility_commands(out, window)).collect::<Vec<_>>();
-        assert_eq!(visibility(&inline, tool), [false], "{os:?}: the inline modal hides the tool palette");
+        // On Windows the palette stays beside its owner's modal, and hides for the newer one in another window.
+        let hides_first = os != Os::Windows;
+        assert_eq!(visibility(&inline, tool), [false][..usize::from(hides_first)], "{os:?}: the tool palette under the inline modal");
 
         let both: Vec<_> = (0..8).map(|_| frame(true, true, false)).collect();
         let last = both.last().expect("both modals had time to settle");
         let (dialog, _) = builder_titled(last, "palette modal");
         assert_eq!(visibility(&both, dialog), [true], "{os:?}: the palette-level modal appears");
-        assert!(visibility(&both, tool).is_empty(), "{os:?}: the ordinary tool palette stays hidden while both modals show");
+        assert_eq!(visibility(&both, tool), [false][usize::from(hides_first)..], "{os:?}: the tool palette is hidden while both modals show");
 
         let menu: Vec<_> = (0..4).map(|_| frame(true, true, true)).collect();
         let last = menu.last().expect("the menu had time to settle");
@@ -3557,6 +5065,428 @@ fn a_main_window_menu_returns_inline_when_a_palette_level_modal_overlaps_it() {
     check(Os::Linux);
 }
 
+/// A main window with a floating document window over its middle, and app-modal dialogs in the main window.
+struct DialogUnderDocument {
+    windows: Windows,
+    /// The window over the middle, a document unless a trial puts a tool palette there.
+    floating: WindowSpec,
+    system: Arc<FakeSystem>,
+    /// Whether the main window has the focus; the document's never does unless the kit gives it the focus.
+    focused: Cell<bool>,
+    dialogs: Cell<usize>,
+    opacity: Cell<f32>,
+    /// Whether a tooltip of the main window shows after the dialogs.
+    tooltip: Cell<bool>,
+    /// Whether the body of the dialog opened last runs first.
+    top_first: Cell<bool>,
+    /// How far to the right of the middle the document stands.
+    aside: Cell<f32>,
+    /// Whether a tool palette stands over the middle too.
+    tools: Cell<bool>,
+    /// Whether the dialogs fill the main window.
+    full_window: Cell<bool>,
+    /// Whether the main window is full screen.
+    fullscreen: Cell<bool>,
+}
+
+impl DialogUnderDocument {
+    const TITLES: [&str; 2] = ["Levels", "Alert"];
+
+    fn on(os: Os) -> Self {
+        Self::with(os, WindowSpec::document().level(WindowLevel::Palette).owned(true))
+    }
+
+    fn with(os: Os, floating: WindowSpec) -> Self {
+        let system = Arc::new(FakeSystem::new());
+        let shell = ShellInfo::default().os(os).caps(Caps::native(os));
+        let shell = if os == Os::Linux { shell.backend(Backend::X11) } else { shell };
+        let windows = Windows::with(InstallSpec::new(shell, system.clone()));
+        windows.root_env(RootEnv::default().motion(craft_behavior::MotionMode::Off));
+        let bed = DialogUnderDocument {
+            windows,
+            floating,
+            system,
+            focused: Cell::new(true),
+            dialogs: Cell::new(0),
+            opacity: Cell::new(1.0),
+            tooltip: Cell::new(false),
+            top_first: Cell::new(false),
+            aside: Cell::new(0.0),
+            tools: Cell::new(false),
+            full_window: Cell::new(false),
+            fullscreen: Cell::new(false),
+        };
+        after_frames(4, || bed.frame());
+        bed
+    }
+
+    fn frame(&self) -> Out {
+        let desktop = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+        self.windows.root_info(ViewportInfo {
+            focused: Some(self.focused.get()),
+            fullscreen: Some(self.fullscreen.get()),
+            inner_rect: Some(desktop),
+            ..ViewportInfo::default()
+        });
+        let place = Rect::from_center_size(desktop.center(), Vec2::splat(500.0));
+        // The passes of the windows shown next report this place.
+        let stands_at = |place: Rect| {
+            self.windows.child_info(ViewportInfo {
+                focused: Some(false),
+                inner_rect: Some(place),
+                outer_rect: Some(place),
+                ..ViewportInfo::default()
+            });
+        };
+        let document = place.translate(Vec2::new(self.aside.get(), 0.0));
+        // The root's input lists every window at the one place given before the frame.
+        stands_at(if self.tools.get() { place } else { document });
+        self.windows.frame(vec![], vec![], |ui| {
+            stands_at(document);
+            Palette::new("document", Some(self.floating.clone())).show(ui, |_, _| {});
+            stands_at(place);
+            if self.tools.get() {
+                Palette::new("tools", Some(WindowSpec::tool().owned(true))).show(ui, |_, _| {});
+            }
+            let mut titles = Self::TITLES[..self.dialogs.get()].to_vec();
+            if self.top_first.get() {
+                titles.reverse();
+            }
+            for title in &titles {
+                let overlay = if self.full_window.get() { Overlay::full_window(FocusPolicy::DIALOG) } else { Overlay::modal().movable(true) };
+                let overlay = overlay.opacity(self.opacity.get());
+                let props = ContainerProps::new().mount(Mount::Layer(overlay)).header(craft_ui::contract::HeaderRegion::new());
+                Modal { common: Common::new(), props }.id_salt(title).show(ui, |ui, _| {
+                    ui.label(*title);
+                });
+            }
+            if self.tooltip.get() {
+                let props = ContainerProps::new().mount(Mount::Layer(layer_at_the_menu(Overlay::tooltip())));
+                Modal { common: Common::new(), props }.id_salt("tooltip").show(ui, |ui, _| {
+                    ui.label("tooltip");
+                });
+            }
+        })
+    }
+
+    /// The user clicks the document window, which comes in front of the dialogs' windows.
+    fn click_document(&self) {
+        let document = builder_titled(&self.frame(), "document").0;
+        self.windows.focus(document);
+    }
+
+    /// Checks that the next frames bring the upper dialog in front in a later frame than the lower one, which stands above
+    /// the document.
+    fn raises_in_order(&self, when: &str) {
+        let frames: Vec<Out> = (0..8).map(|_| self.frame()).collect();
+        let last = frames.last().expect("the dialogs had time to settle");
+        let document = builder_titled(last, "document").0;
+        let [lower, upper] =
+            Self::TITLES.map(|title| Self::lifted(last, title).unwrap_or_else(|| panic!("{when}: {title} shows in a window of its own")));
+        let raised = |window: ViewportId| {
+            let raises = |out: &Out| out.commands.iter().any(|(id, command)| *id == window && matches!(command, ViewportCommand::WindowLevel(_)));
+            frames.iter().rposition(raises)
+        };
+        assert!(raised(upper) > raised(lower), "{when}: the lower dialog comes in frame {:?}, the upper in {:?}", raised(lower), raised(upper));
+        assert!(self.windows.in_front(lower, document) && self.windows.in_front(upper, lower), "{when}: they stand in the dialogs' order");
+    }
+
+    /// The window above the document that belongs to the dialog `title`. A dialog's window also paints the dialogs above it,
+    /// after its own dialog, so the first title it paints is its own.
+    fn lifted(out: &Out, title: &str) -> Option<ViewportId> {
+        let document = builder_titled(out, "document").0;
+        let mut others = out.builders.iter().map(|(id, _)| *id).filter(|id| ![ViewportId::ROOT, document].contains(id));
+        let own_title = |id: ViewportId| texts_of(out, id).into_iter().map(|(text, _)| text).find(|text| Self::TITLES.contains(&text.as_str()));
+        others.find(|id| own_title(*id).as_deref() == Some(title))
+    }
+}
+
+/// A dialog of the main window shows above a floating document window, which keeps its place in front of the main window:
+/// the document is neither lowered, hidden nor covered by a raised main window. A second dialog shows above the first,
+/// and a click that brings the document forward brings the dialogs in front of it again (photocraft#27049).
+#[trial]
+fn a_dialog_shows_above_a_floating_document_that_stays_in_front_of_the_main_window() {
+    for os in [Os::Windows, Os::Linux, Os::Mac] {
+        let bed = DialogUnderDocument::on(os);
+        let (document, before) = builder_titled(&bed.frame(), "document").clone_level();
+        bed.dialogs.set(1);
+        let frames: Vec<Out> = (0..8).map(|_| bed.frame()).collect();
+        for out in &frames {
+            assert_eq!(builder_titled(out, "document").1.window_level, before, "{os:?}: the document keeps its level under the dialog");
+            assert!(visibility_commands(out, document).all(|shown| shown), "{os:?}: the document stays shown under the dialog");
+            assert!(
+                !out.commands.iter().any(|(id, command)| *id == ViewportId::ROOT && matches!(command, ViewportCommand::WindowLevel(_))),
+                "{os:?}: the main window is not raised over the document"
+            );
+        }
+        let last = frames.last().expect("the dialog had time to settle");
+        let levels = DialogUnderDocument::lifted(last, "Levels").unwrap_or_else(|| panic!("{os:?}: the dialog shows in a window of its own"));
+        assert!(bed.windows.in_front(levels, document), "{os:?}: the dialog is in front of the document");
+
+        bed.dialogs.set(2);
+        let last = after_frames(8, || bed.frame());
+        let alert = DialogUnderDocument::lifted(&last, "Alert").unwrap_or_else(|| panic!("{os:?}: the second dialog shows in a window of its own"));
+        assert_eq!(DialogUnderDocument::lifted(&last, "Levels"), Some(levels), "{os:?}: the first dialog stays above the document");
+        assert!(bed.windows.in_front(alert, levels), "{os:?}: the second dialog is in front of the first");
+
+        bed.windows.focus(document);
+        after_frames(8, || bed.frame());
+        assert!(bed.windows.in_front(levels, document), "{os:?}: a click on the document leaves the dialog in front of it");
+        assert!(bed.windows.in_front(alert, levels), "{os:?}: and the second dialog in front of the first");
+    }
+}
+
+/// Off Windows a tool palette hides under a dialog of the main window, so the dialog over it opens no window of its own,
+/// not even for the frame before the palette hides.
+#[trial]
+fn a_dialog_over_a_tool_palette_opens_no_window_of_its_own() {
+    for os in [Os::Linux, Os::Mac] {
+        let bed = DialogUnderDocument::with(os, WindowSpec::tool());
+        let palette = builder_titled(&bed.frame(), "document").0;
+        bed.dialogs.set(1);
+        for at in 0..8 {
+            let out = bed.frame();
+            assert!(texts_of(&out, ViewportId::ROOT).iter().any(|(text, _)| text == "Levels"), "{os:?}: the dialog shows in frame {at}");
+            assert!(out.builders.iter().all(|(id, _)| [ViewportId::ROOT, palette].contains(id)), "{os:?}: only in the main window in frame {at}");
+        }
+    }
+}
+
+/// A document window without an owner that keeps it above the main window, which stands on top of the ordinary windows,
+/// does not cover the main window's dialog either: the dialog's window is topmost too.
+#[trial]
+fn a_dialog_shows_above_a_floating_document_without_an_owner() {
+    for os in [Os::Windows, Os::Linux, Os::Mac] {
+        let bed = DialogUnderDocument::with(os, WindowSpec::document().level(WindowLevel::Palette));
+        bed.dialogs.set(1);
+        let last = after_frames(8, || bed.frame());
+        let document = builder_titled(&last, "document").0;
+        let dialog = DialogUnderDocument::lifted(&last, "Levels").unwrap_or_else(|| panic!("{os:?}: the dialog shows in a window of its own"));
+        assert!(bed.windows.in_front(dialog, document), "{os:?}: the dialog is in front of the document");
+        bed.click_document();
+        after_frames(8, || bed.frame());
+        assert!(bed.windows.in_front(dialog, document), "{os:?}: also after a click on the document");
+    }
+}
+
+/// Of two dialogs that open in one frame, the upper one comes in front in a later frame than the lower one, both when they
+/// open and when a click brings the document forward: a window system gets one frame's raises in no set order.
+#[trial]
+fn dialogs_opened_together_come_in_front_of_a_floating_document_one_after_the_other() {
+    for os in [Os::Windows, Os::Linux, Os::Mac] {
+        let bed = DialogUnderDocument::on(os);
+        bed.dialogs.set(2);
+        bed.raises_in_order("opened");
+        bed.click_document();
+        bed.raises_in_order("after a click on the document");
+    }
+}
+
+/// The same holds where the app shows the upper dialog's body before the lower one's.
+#[trial]
+fn a_dialog_shown_before_the_one_beneath_it_still_comes_in_front_after_it() {
+    for os in [Os::Windows, Os::Linux, Os::Mac] {
+        let bed = DialogUnderDocument::on(os);
+        bed.top_first.set(true);
+        bed.dialogs.set(1);
+        after_frames(8, || bed.frame());
+        bed.dialogs.set(2);
+        after_frames(8, || bed.frame());
+        bed.click_document();
+        bed.raises_in_order("after a click on the document");
+    }
+}
+
+/// On Windows the document and the dialog above it keep their level and owner while another app is active, so neither
+/// goes behind the main window or in front of that app (photocraft#27049).
+#[trial]
+fn a_dialog_and_its_document_keep_their_places_while_the_app_is_inactive() {
+    let bed = DialogUnderDocument::on(Os::Windows);
+    bed.dialogs.set(1);
+    let active = after_frames(8, || bed.frame());
+    let dialog = DialogUnderDocument::lifted(&active, "Levels").expect("the dialog shows above the document");
+    bed.system.set_app_active(Some(false));
+    bed.focused.set(false);
+    for _ in 0..8 {
+        let away = bed.frame();
+        for title in ["document", "Levels"] {
+            let id = if title == "document" { builder_titled(&away, title).0 } else { dialog };
+            let builder = &away.builders.iter().find(|(shown, _)| *shown == id).unwrap_or_else(|| panic!("{title} stays shown")).1;
+            assert_eq!((builder.window_level, builder.owner), (Some(egui::WindowLevel::Normal), Some(ViewportId::ROOT)), "{title}");
+            assert!(
+                !away.commands.iter().any(|(to, command)| *to == id && matches!(command, ViewportCommand::WindowLevel(_))),
+                "{title} is not moved"
+            );
+        }
+    }
+}
+
+/// A dialog over a tool palette alone, which cannot show above that palette while another app is active or while it is
+/// translucent, leaves a floating document beside it shown.
+#[trial]
+fn a_dialog_over_a_tool_palette_leaves_a_document_beside_it_shown_on_windows() {
+    let inactive = |bed: &DialogUnderDocument| {
+        bed.system.set_app_active(Some(false));
+        bed.focused.set(false);
+    };
+    let translucent = |bed: &DialogUnderDocument| bed.opacity.set(0.6);
+    type Change<'a> = &'a dyn Fn(&DialogUnderDocument);
+    let cases: [(&str, Change); 2] = [("another app is active", &inactive), ("the dialog is translucent", &translucent)];
+    for (case, change) in cases {
+        let bed = DialogUnderDocument::on(Os::Windows);
+        bed.aside.set(1000.0);
+        bed.tools.set(true);
+        after_frames(4, || bed.frame());
+        bed.dialogs.set(1);
+        let opened = after_frames(8, || bed.frame());
+        assert!(DialogUnderDocument::lifted(&opened, "Levels").is_some(), "{case}: the dialog showed above the palette before");
+        let document = builder_titled(&opened, "document").0;
+        change(&bed);
+        let frames: Vec<Out> = (0..8).map(|_| bed.frame()).collect();
+        assert_eq!(DialogUnderDocument::lifted(&frames[7], "Levels"), None, "{case}: the dialog stays in the main window");
+        assert!(frames.iter().flat_map(|out| visibility_commands(out, document)).all(|shown| shown), "{case}: the document stays shown");
+    }
+}
+
+/// A dialog that shows only in the main window, because it fills that window or the window is full screen, makes a floating
+/// document over it make way and leaves one beside it as it is. One that fills the window is under a document over any part
+/// of the window.
+#[trial]
+fn only_a_document_over_a_dialog_of_the_main_window_makes_way_for_it() {
+    for os in [Os::Windows, Os::Linux, Os::Mac] {
+        // At 500 points aside the document is over the main window's edge, clear of what the dialog shows in the middle.
+        let cases = [(true, 0.0, true), (true, 500.0, true), (true, 1000.0, false), (false, 0.0, true), (false, 500.0, false)];
+        for (full_window, aside, makes_way) in cases {
+            let case = format!("{os:?}, full-window dialog: {full_window}, document {aside} points aside");
+            let bed = DialogUnderDocument::with(os, WindowSpec::document().level(WindowLevel::Palette).owned(true).over_full_screen(true));
+            bed.full_window.set(full_window);
+            bed.fullscreen.set(!full_window);
+            bed.aside.set(aside);
+            let (document, before) = builder_titled(&after_frames(4, || bed.frame()), "document").clone_level();
+            bed.dialogs.set(1);
+            let frames: Vec<Out> = (0..8).map(|_| bed.frame()).collect();
+            let hidden = frames.iter().flat_map(|out| visibility_commands(out, document)).last() == Some(false);
+            let lowered = frames.iter().any(|out| builder_titled(out, "document").1.window_level != before);
+            assert_eq!(DialogUnderDocument::lifted(&frames[7], "Levels"), None, "{case}: the dialog shows only in the main window");
+            assert_eq!(hidden || lowered, makes_way, "{case}: the document makes way only over the dialog");
+        }
+    }
+}
+
+/// A dialog dragged over a floating document follows the pointer: its window lags the pointer by at most the steps of the
+/// last frames and never swings past it, and it ends with the pressed point under the pointer (photocraft#27049).
+#[trial]
+fn a_dialog_dragged_over_a_floating_document_follows_the_pointer() {
+    for os in [Os::Windows, Os::Linux] {
+        let bed = DialogUnderDocument::on(os);
+        bed.dialogs.set(1);
+        let opened = after_frames(8, || bed.frame());
+        let dialog = DialogUnderDocument::lifted(&opened, "Levels").expect("the dialog shows above the document");
+        let place = || bed.windows.facts(dialog).inner_rect.expect("the dialog's window has a place").min;
+        let (start, grab) = (place(), Vec2::new(40.0, 10.0));
+        let step = Vec2::new(-6.0, 4.0);
+        // The window system reports the pointer in the window it is over, wherever that window is by then.
+        let send = |event: fn(Pos2) -> Event, pointer: Pos2| bed.windows.send(dialog, vec![event((pointer - place()).to_pos2())]);
+        send(moved, start + grab);
+        bed.frame();
+        send(press, start + grab);
+        bed.frame();
+        for at in 1..=24 {
+            let pointer = start + grab + step * at as f32;
+            send(moved, pointer);
+            bed.frame();
+            let lag = (pointer - grab - place()).dot(step.normalized()) / step.length();
+            assert!((-0.5..=4.5).contains(&lag), "{os:?}: {lag} steps behind the pointer after {at} steps");
+        }
+        let end = start + grab + step * 24.0;
+        // The window catches up under a pointer that stands still, and the release repeats the pointer's last move in it.
+        let last = (end - place()).to_pos2();
+        bed.windows.send(dialog, vec![moved(last)]);
+        after_frames(4, || bed.frame());
+        bed.windows.send(dialog, vec![release(last)]);
+        after_frames(3, || bed.frame());
+        assert!((place() + grab - end).length() < 1.0, "{os:?}: the pressed point ends under the pointer");
+    }
+}
+
+/// A dialog whose own window cannot open stays reachable: the floating document makes way for it, hidden where its owner
+/// keeps it above the main window and lowered elsewhere, and returns once the dialog closes.
+#[trial]
+fn a_floating_document_makes_way_for_a_dialog_that_cannot_show_above_it() {
+    for os in [Os::Windows, Os::Linux] {
+        let bed = DialogUnderDocument::on(os);
+        bed.dialogs.set(1);
+        let opened = after_frames(8, || bed.frame());
+        let dialog = DialogUnderDocument::lifted(&opened, "Levels").expect("the dialog shows above the document");
+        let (document, before) = builder_titled(&opened, "document").clone_level();
+        bed.dialogs.set(0);
+        after_frames(4, || bed.frame());
+        bed.windows.refuse(dialog);
+        bed.dialogs.set(1);
+        let frames: Vec<Out> = (0..8).map(|_| bed.frame()).collect();
+        let hidden = frames.iter().flat_map(|out| visibility_commands(out, document)).last() == Some(false);
+        let level = builder_titled(frames.last().expect("the dialog had time to settle"), "document").1.window_level;
+        assert!(hidden || level != before, "{os:?}: the document makes way for the dialog");
+        let built = |out: &Out| out.builders.iter().any(|(id, _)| *id == dialog);
+        let opening = frames.iter().rposition(built).expect("the dialog's window was asked for");
+        let next = &frames[opening + 1];
+        let made_way = visibility_commands(next, document).last() == Some(false) || builder_titled(next, "document").1.window_level != before;
+        assert!(made_way, "{os:?}: at once in the frame after the window failed to open");
+        bed.dialogs.set(0);
+        let frames: Vec<Out> = (0..8).map(|_| bed.frame()).collect();
+        let shown = frames.iter().flat_map(|out| visibility_commands(out, document)).last();
+        let level = builder_titled(frames.last().expect("the document had time to return"), "document").1.window_level;
+        assert_eq!((shown.unwrap_or(true), level), (true, before), "{os:?}: the document returns to its place");
+    }
+}
+
+/// A translucent dialog stays in the main window on Windows, so the floating document makes way for it, and returns once
+/// the dialog closes.
+#[trial]
+fn a_floating_document_makes_way_for_a_translucent_dialog_on_windows() {
+    let bed = DialogUnderDocument::on(Os::Windows);
+    let document = builder_titled(&bed.frame(), "document").0;
+    let shown = |frames: &[Out]| frames.iter().flat_map(|out| visibility_commands(out, document)).collect::<Vec<bool>>();
+    bed.opacity.set(0.6);
+    bed.dialogs.set(1);
+    let frames: Vec<Out> = (0..8).map(|_| bed.frame()).collect();
+    let last = frames.last().expect("the dialog had time to settle");
+    assert_eq!(DialogUnderDocument::lifted(last, "Levels"), None, "the dialog has no window of its own");
+    assert_eq!(shown(&frames), [false], "the document hides once and stays so, so it does not cover the dialog");
+    bed.dialogs.set(0);
+    let frames: Vec<Out> = (0..8).map(|_| bed.frame()).collect();
+    assert_eq!(shown(&frames), [true], "the document returns");
+}
+
+/// Another layer that shows after the dialog in the main window leaves the document and the dialog above it as they are.
+#[trial]
+fn a_tooltip_shown_after_a_dialog_keeps_the_document_in_place() {
+    for os in [Os::Windows, Os::Linux, Os::Mac] {
+        let bed = DialogUnderDocument::on(os);
+        bed.dialogs.set(1);
+        let opened = after_frames(8, || bed.frame());
+        let (document, before) = builder_titled(&opened, "document").clone_level();
+        bed.tooltip.set(true);
+        for out in (0..6).map(|_| bed.frame()) {
+            assert!(texts_of(&out, ViewportId::ROOT).iter().any(|(text, _)| text == "tooltip"), "{os:?}: the tooltip shows");
+            assert!(visibility_commands(&out, document).all(|shown| shown), "{os:?}: the document stays shown");
+            assert_eq!(builder_titled(&out, "document").1.window_level, before, "{os:?}: the document keeps its level");
+            assert!(DialogUnderDocument::lifted(&out, "Levels").is_some(), "{os:?}: the dialog stays above the document");
+        }
+    }
+}
+
+/// A window and the level it was built at.
+trait CloneLevel {
+    fn clone_level(self) -> (ViewportId, Option<egui::WindowLevel>);
+}
+
+impl CloneLevel for (ViewportId, &ViewportBuilder) {
+    fn clone_level(self) -> (ViewportId, Option<egui::WindowLevel>) {
+        (self.0, self.1.window_level)
+    }
+}
+
 /// A main-window menu lifted over a palette-level document loses its topmost level under an inline modal.
 #[trial]
 fn a_lifted_main_window_menu_lowers_under_an_inline_modal() {
@@ -3601,8 +5531,8 @@ fn a_lifted_main_window_menu_lowers_under_an_inline_modal() {
         let last = frames.last().expect("the inline modal had time to settle");
         assert!(texts_of(last, ViewportId::ROOT).iter().any(|(text, _)| text == "Inline modal"), "{os:?}: the modal shows in the main window");
         assert!(
-            last.builders.iter().all(|(id, builder)| !is_menu_window(*id) || builder.window_level != on_top),
-            "{os:?}: no menu window stays topmost under the inline modal"
+            last.builders.iter().all(|(id, builder)| id != lift || builder.window_level != on_top),
+            "{os:?}: the menu window does not stay topmost under the inline modal"
         );
         let normal = Some(egui::WindowLevel::Normal);
         let lowered = frames
@@ -3820,7 +5750,7 @@ fn a_windows_palettes_popup_hides_while_the_palettes_document_owner_holds_a_moda
                     });
                 });
                 if modal {
-                    let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal()));
+                    let props = ContainerProps::new().mount(Mount::Layer(Overlay::full_window(FocusPolicy::DIALOG)));
                     Modal { common: Common::new(), props }.id_salt("inline modal").show(ui, |_, _| {});
                 }
             });
@@ -3882,7 +5812,7 @@ fn a_windows_palettes_popup_reshows_when_it_opens_its_own_modal() {
                     });
                 });
                 if document_modal {
-                    let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal()));
+                    let props = ContainerProps::new().mount(Mount::Layer(Overlay::full_window(FocusPolicy::DIALOG)));
                     Modal { common: Common::new(), props }.id_salt("document modal").show(ui, |_, _| {});
                 }
             });
@@ -3939,7 +5869,7 @@ fn a_windows_palettes_popup_hides_while_the_palettes_document_owner_is_minimized
         windows.frame(root_events, vec![], |ui| {
             Palette::new("document", Some(WindowSpec::document())).show(ui, |ui, _| {
                 Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
-                    let overlay = layer_at_the_menu(Overlay::menu().dismiss(Dismiss::new().outside(Outside::Keep).modal(false)));
+                    let overlay = layer_at_the_menu(Overlay::menu().dismiss(Dismiss::new().modal(false)));
                     let props = ContainerProps::new().mount(Mount::Layer(overlay));
                     Modal { common: Common::new(), props }.id_salt("menu").show(ui, |ui, _| {
                         ui.label("Palette menu");
@@ -4091,6 +6021,75 @@ fn a_press_blocked_by_a_windows_palettes_modal_restores_its_minimized_owner() {
     assert!(pressed.commands.contains(&(owner, ViewportCommand::Minimized(false))), "the blocked press restores the modal palette's document owner");
 }
 
+/// A refused close restores the minimized document that owns the Windows palette holding the modal once the app has
+/// focus, no native dialog holds the input, and the system no longer reports the app inactive. The same modal must remain on top.
+/// It does so too while the root's input still lists the document as not minimized, behind the document's own pass.
+#[trial]
+fn a_refused_close_restores_the_modal_palettes_owner_when_the_app_can_take_focus() {
+    let modal = Some("palette modal");
+    let other = Some("replacement modal");
+    // `before`: the modal until the frame of the refused close.
+    let cases = [(modal, modal, false), (modal, None, false), (modal, modal, true), (modal, None, true), (modal, other, false)];
+    let cases = cases.into_iter().chain([(None, modal, false), (other, modal, false)]);
+    let cases = cases.flat_map(|case| [(case, true), (case, false)]).flat_map(|(case, dialog)| [(case, dialog, false), (case, dialog, true)]);
+    for ((before, after, away), dialog, lags) in cases {
+        let case = format!("native dialog: {dialog}, before: {before:?}, after: {after:?}, away: {away}, the listing lags: {lags}");
+        let os = Os::Windows;
+        let system = Arc::new(FakeSystem::new());
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), system.clone()));
+        windows.root_env(RootEnv::default().motion(craft_behavior::MotionMode::Off));
+        windows.root_info(focus(false));
+        let frame = |modal: Option<&str>| {
+            windows.frame(vec![], vec![], |ui| {
+                Palette::new("owner", Some(WindowSpec::document())).show(ui, |ui, _| {
+                    Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                        if let Some(salt) = modal {
+                            let props = ContainerProps::new().mount(Mount::FullWindow);
+                            Modal { common: Common::new(), props }.id_salt(salt).show(ui, |_, _| {});
+                        }
+                    });
+                });
+                craft_ui::runtime::windows::logic(ui.ctx());
+            })
+        };
+        let first = frame(modal);
+        let owner = builder_titled(&first, "owner").0;
+        let tool = builder_titled(&first, "tool").0;
+        windows.focus(tool);
+        windows.child_info(ViewportInfo { minimized: Some(true), ..windows.facts(owner) });
+        if lags {
+            windows.child_listed(Some(ViewportInfo { minimized: Some(false), ..windows.facts(owner) }));
+        }
+        after_frames(4, || frame(before));
+
+        let restores = |out: &Out| out.commands.iter().filter(|(id, command)| *id == owner && *command == ViewportCommand::Minimized(false)).count();
+        windows.external_modal(dialog);
+        if !dialog {
+            system.set_app_active(Some(false));
+        }
+        windows.root_info(ViewportInfo { events: vec![ViewportEvent::Close], ..focus(false) });
+        let refused = frame(modal);
+        assert!(refused.commands.contains(&(ViewportId::ROOT, ViewportCommand::CancelClose)), "{case}: the blocked close is refused");
+        assert_eq!(restores(&refused), 0, "{case}: focus is held elsewhere");
+        windows.root_info(focus(false));
+        assert_eq!(restores(&frame(after)), 0, "{case}: focus is still held elsewhere");
+
+        if away {
+            windows.focus(ViewportId::from_hash_of("another app"));
+        }
+        windows.external_modal(false);
+        if !dialog {
+            system.set_app_active(Some(true));
+        }
+        if away {
+            assert_eq!(restores(&frame(after)), 0, "{case}: the app's windows still lack focus");
+            windows.focus(tool);
+        }
+        assert_eq!(restores(&frame(after)), usize::from(after == modal), "{case}: the first frame when the app can take focus");
+        assert_eq!((0..4).map(|_| restores(&frame(after))).sum::<usize>(), 0, "{case}: later frames");
+    }
+}
+
 /// A popup has no shown window while its Windows taskbar palette is minimized. Its window shows again on restore.
 #[trial]
 fn a_windows_popup_hides_while_its_taskbar_palette_is_minimized() {
@@ -4128,6 +6127,48 @@ fn a_windows_popup_hides_while_its_taskbar_palette_is_minimized() {
         .last()
         .unwrap_or_else(|| builder.is_some_and(|builder| builder.visible != Some(false)));
     assert!(shown, "the popup window is shown after the palette is restored");
+}
+
+/// A Windows palette opened in a window the app built with egui itself hides while the document that window's builder names
+/// as its owner is minimized. The palette of a window without an owner stays.
+#[trial]
+fn a_windows_palette_hides_while_the_owner_its_windows_builder_names_is_minimized() {
+    let os = Os::Windows;
+    let window = ViewportId::from_hash_of("egui window");
+    for (owned, expected) in [(true, vec![false, true]), (false, vec![])] {
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), Arc::new(FakeSystem::new())));
+        windows.root_info(ViewportInfo { focused: Some(true), ..ViewportInfo::default() });
+        let frame = || {
+            windows.frame(vec![], vec![], |ui| {
+                Palette::new("document", Some(WindowSpec::document())).show(ui, |ui, _| {
+                    let document = ui.ctx().viewport_id();
+                    // The body can run in the main window before the document's window opens.
+                    if document == ViewportId::ROOT {
+                        return;
+                    }
+                    let builder = ViewportBuilder::default().with_title("egui window");
+                    let builder = if owned { builder.with_owner(document) } else { builder };
+                    ui.ctx().show_viewport_immediate(window, builder, |ui, _| {
+                        Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+                    });
+                });
+            })
+        };
+        let settle = || (0..4).map(|_| frame()).collect::<Vec<_>>();
+        let opening = settle();
+        let document = builder_titled(&opening[3], "document").0;
+        let (tool, builder) = builder_titled(&opening[3], "tool");
+        assert_eq!(builder.owner, Some(window), "premise: the palette belongs to the egui window");
+        // Only the document uses the root children's facts: the windows nested in it have their own.
+        windows.child_info(ViewportInfo { minimized: Some(true), ..windows.facts(document) });
+        let minimized = [document, window, tool].map(|id| windows.facts(id).minimized == Some(true));
+        assert_eq!(minimized, [true, false, false], "premise: owned: {owned}: only the document is minimized");
+        let mut frames = settle();
+        windows.child_info(ViewportInfo { minimized: Some(false), ..windows.facts(document) });
+        frames.extend(settle());
+        let visibility: Vec<_> = frames.iter().flat_map(|out| visibility_commands(out, tool)).collect();
+        assert_eq!(visibility, expected, "owned: {owned}: the palette's visibility as the document is minimized and restored");
+    }
 }
 
 /// A replacement Windows palette opens hidden while its document owner is minimized and shows when it is restored.
@@ -4235,26 +6276,244 @@ fn a_windows_palette_hides_while_the_app_shows_its_own_modal_in_its_owner() {
 /// and Windows left such a dialog hidden behind its opener.
 #[trial]
 fn a_dialog_opened_from_a_dialogs_window_comes_in_front_of_it() {
-    let windows = Windows::new();
+    for os in EVERY_OS {
+        nested_dialog_in_front_on(os);
+    }
+}
+
+/// An open dialog whose window can show another dialog.
+fn nested_dialog_bed(windows: Windows) -> Windows {
     let place = Some(Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::splat(300.0)));
     windows.child_info(ViewportInfo { focused: Some(true), inner_rect: place, outer_rect: place, ..ViewportInfo::default() });
+    after_frames(10, || nested_dialog_frame(&windows, false));
+    windows
+}
+
+fn nested_dialog_frame(windows: &Windows, nested: bool) -> Out {
+    windows.frame(vec![], vec![], |ui| nested_dialogs(ui, nested))
+}
+
+fn nested_dialogs(ui: &mut egui::Ui, nested: bool) {
     let dialog = || ContainerProps::new().mount(Mount::viewport_with(Overlay::modal(), WindowSpec::dialog()));
-    let frame = |nested: bool| {
+    Modal { common: Common::new(), props: dialog() }.label("opener").id_salt("opener").show(ui, |ui, _| {
+        if nested {
+            Modal { common: Common::new(), props: dialog() }.label("nested").id_salt("nested").show(ui, |_, _| {});
+        }
+    });
+}
+
+/// The app loses the focus in the frame in which a native dialog closes: a dialog opened under it comes forward once the
+/// app has the focus again.
+#[trial]
+fn a_nested_dialog_stays_back_when_the_app_loses_the_focus_as_a_native_dialog_closes() {
+    let windows = nested_dialog_bed(windows_on(Os::Windows));
+    windows.external_modal(true);
+    let nested = builder_titled(&after_frames(4, || nested_dialog_frame(&windows, true)), "nested").0;
+    let raises = || {
+        let raise = ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop);
+        let commands = (0..4).flat_map(|_| nested_dialog_frame(&windows, true).commands);
+        commands.filter(|(id, command)| *id == nested && *command == raise).count()
+    };
+    windows.external_modal(false);
+    windows.root_info(focus(false));
+    windows.focus(ViewportId::from_hash_of("another app"));
+    assert_eq!(raises(), 0, "another app has the focus");
+    windows.focus(nested);
+    assert_eq!(raises(), 1, "the app has the focus again");
+}
+
+/// A nested dialog that opened while the app was away waits for its raise. A window the app opened with egui itself gets
+/// the focus, and its pass runs after the dialog's: the dialog is raised in that frame.
+#[trial]
+fn a_nested_dialog_is_raised_in_the_frame_in_which_a_later_pass_reports_the_focus() {
+    let windows = nested_dialog_bed(windows_on(Os::Windows));
+    let frame = |nested| {
         windows.frame(vec![], vec![], |ui| {
-            Modal { common: Common::new(), props: dialog() }.label("opener").id_salt("opener").show(ui, |ui, _| {
-                if nested {
-                    Modal { common: Common::new(), props: dialog() }.label("nested").id_salt("nested").show(ui, |_, _| {});
-                }
+            nested_dialogs(ui, nested);
+            ui.ctx().show_viewport_immediate(child(), ViewportBuilder::default(), |_, _| {});
+        })
+    };
+    after_frames(4, || frame(false));
+    windows.root_info(focus(false));
+    windows.focus(ViewportId::from_hash_of("another app"));
+    // The main window's input lists no window with the focus: only the egui window's own pass reports it.
+    windows.child_listed(Some(focus(false)));
+    let nested = builder_titled(&after_frames(PAST_THE_WAIT, || frame(true)), "nested").0;
+    let raises = |out: &Out| {
+        let raise = (nested, ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
+        out.commands.iter().filter(|command| **command == raise).count()
+    };
+    assert_eq!(raises(&frame(true)), 0, "another app has the focus");
+    windows.focus(child());
+    assert_eq!(raises(&frame(true)), 1, "the egui window has the focus");
+    assert_eq!((0..4).map(|_| raises(&frame(true))).sum::<usize>(), 0, "later frames");
+}
+
+/// The window with the focus closes as a nested dialog opens and another app takes the focus. The main window's input
+/// still lists the closed window with the focus: the dialog is not raised over the other app.
+#[trial]
+fn a_nested_dialog_is_not_raised_for_the_focus_of_a_window_that_closed() {
+    let windows = nested_dialog_bed(windows_on(Os::Linux));
+    let frame = |tool: bool, nested: bool| {
+        windows.frame(vec![], vec![], |ui| {
+            if tool {
+                Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+            }
+            nested_dialogs(ui, nested);
+        })
+    };
+    after_frames(4, || frame(true, false));
+    windows.root_info(focus(false));
+    windows.focus(ViewportId::from_hash_of("another app"));
+    windows.child_listed(Some(focus(true)));
+    let opening = frame(false, true);
+    windows.child_listed(None);
+    let nested = builder_titled(&opening, "nested").0;
+    let raises = |out: &Out| {
+        let raise = (nested, ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
+        out.commands.iter().filter(|command| **command == raise).count()
+    };
+    assert_eq!(raises(&opening), 0, "the frame in which the focused window closed");
+    windows.focus(nested);
+    assert_eq!((0..4).map(|_| raises(&frame(false, true))).sum::<usize>(), 1, "the app has the focus again");
+}
+
+/// A dialog opened from another dialog's window takes the focus as it opens: it is raised in that frame, though the main
+/// window's input does not list it yet. On Windows an app modal's window shows only in a later frame.
+#[trial]
+fn a_nested_dialog_that_opens_with_the_focus_is_raised_at_once() {
+    let windows = nested_dialog_bed(windows_on(Os::Linux));
+    let nested = builder_titled(&after_frames(4, || nested_dialog_frame(&windows, true)), "nested").0;
+    after_frames(4, || nested_dialog_frame(&windows, false));
+    // No other window has the focus from the frame in which the dialog opens again.
+    windows.root_info(focus(false));
+    windows.focus(nested);
+    let raise = (nested, ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
+    let raises = || nested_dialog_frame(&windows, true).commands.iter().filter(|command| **command == raise).count();
+    assert_eq!(raises(), 1, "the frame in which the dialog opens");
+    assert_eq!((0..4).map(|_| raises()).sum::<usize>(), 0, "later frames");
+}
+
+/// Two dialogs opened one from the other come forward, the inner one in a later frame: the commands of one frame reach
+/// the windows in no set order. They open while the app is inactive and wait for it, or both in one frame while it is
+/// active.
+#[trial]
+fn nested_dialogs_come_forward_opener_first() {
+    for inactive in [true, false] {
+        come_forward_opener_first(inactive);
+    }
+}
+
+fn come_forward_opener_first(inactive: bool) {
+    let system = Arc::new(FakeSystem::new());
+    let shell = ShellInfo::default().os(Os::Windows).caps(Caps::native(Os::Windows));
+    let windows = nested_dialog_bed(Windows::with(InstallSpec::new(shell, system.clone())));
+    let dialog = |title: &'static str| {
+        let props = ContainerProps::new().mount(Mount::viewport_with(Overlay::modal(), WindowSpec::dialog()));
+        Modal { common: Common::new(), props }.label(title).id_salt(title)
+    };
+    let frame = |inner: bool| {
+        windows.frame(vec![], vec![], |ui| {
+            dialog("opener").show(ui, |ui, _| {
+                dialog("nested").show(ui, |ui, _| {
+                    if inner {
+                        dialog("inner").show(ui, |_, _| {});
+                    }
+                });
             });
         })
     };
-    for _ in 0..10 {
-        frame(false);
+    if inactive {
+        system.set_app_active(Some(false));
+        after_frames(4, || frame(false));
+        after_frames(4, || frame(true));
     }
+    system.set_app_active(Some(true));
+    let outs: Vec<Out> = (0..PAST_THE_WAIT).map(|_| frame(true)).collect();
+    let last = outs.last().unwrap();
+    let (nested, inner) = (builder_titled(last, "nested").0, builder_titled(last, "inner").0);
+    // The frames in which the window is raised.
+    let raised = |window: ViewportId| -> Vec<usize> {
+        let raise = (window, ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
+        outs.iter().enumerate().flat_map(|(at, out)| out.commands.iter().filter(|command| **command == raise).map(move |_| at)).collect()
+    };
+    let (first, second) = (raised(nested), raised(inner));
+    let (&[first], &[second]) = (first.as_slice(), second.as_slice()) else {
+        panic!("each is raised once, opened while the app is inactive: {inactive}: {first:?}, {second:?}")
+    };
+    assert!(first < second, "the opener is raised in an earlier frame, opened while the app is inactive: {inactive}: {first}, {second}");
+    assert!(outs[first].root_repaint < std::time::Duration::MAX, "the frame of the inner dialog's raise is asked for");
+}
+
+/// A dialog opened from another dialog's window while the app is away, with no native dialog open, is not raised over
+/// another app. It comes in front of its opener once the app is back.
+#[trial]
+fn a_nested_dialog_opened_while_the_app_is_away_comes_forward_once_it_is_back() {
+    for system_tells in [true, false] {
+        let system = Arc::new(FakeSystem::new());
+        let shell = ShellInfo::default().os(Os::Windows).caps(Caps::native(Os::Windows));
+        let windows = nested_dialog_bed(Windows::with(InstallSpec::new(shell, system.clone())));
+        if system_tells {
+            system.set_app_active(Some(false));
+        } else {
+            windows.root_info(focus(false));
+            windows.focus(ViewportId::from_hash_of("another app"));
+        }
+        let outs = || (0..PAST_THE_WAIT).map(|_| nested_dialog_frame(&windows, true)).collect::<Vec<_>>();
+        let away = outs();
+        let nested = builder_titled(away.last().unwrap(), "nested").0;
+        let raises = |outs: &[Out]| {
+            let raise = (nested, ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
+            outs.iter().flat_map(|out| &out.commands).filter(|command| **command == raise).count()
+        };
+        assert_eq!(raises(&away), 0, "the app is away, told by the system: {system_tells}");
+        if system_tells {
+            system.set_app_active(Some(true));
+        } else {
+            windows.focus(nested);
+        }
+        assert_eq!(raises(&outs()), 1, "the app is back, told by the system: {system_tells}");
+    }
+}
+
+/// A dialog opened under a native dialog comes forward when a window the app opened with egui itself has the focus once
+/// the native dialog closes.
+#[trial]
+fn a_nested_dialog_comes_forward_when_an_egui_window_has_the_focus() {
+    let system = Arc::new(FakeSystem::new());
+    let shell = ShellInfo::default().os(Os::Windows).caps(Caps::native(Os::Windows));
+    let windows = nested_dialog_bed(Windows::with(InstallSpec::new(shell, system.clone())));
+    let frame = |nested| {
+        windows.frame(vec![], vec![], |ui| {
+            ui.ctx().show_viewport_immediate(child(), ViewportBuilder::default(), |_, _| {});
+            nested_dialogs(ui, nested);
+        })
+    };
+    after_frames(4, || frame(false));
+    windows.external_modal(true);
+    let nested = builder_titled(&after_frames(4, || frame(true)), "nested").0;
+    windows.root_info(focus(false));
+    windows.focus(child());
+    let raises = || {
+        let raise = ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop);
+        (0..PAST_THE_WAIT).flat_map(|_| frame(true).commands).filter(|(id, command)| *id == nested && *command == raise).count()
+    };
+    assert_eq!(raises(), 0, "the native dialog is open");
+    windows.external_modal(false);
+    system.set_app_active(Some(false));
+    assert_eq!(raises(), 0, "the native dialog is closed and the system reports the app inactive");
+    let idle = frame(true).root_repaint;
+    assert!(idle < std::time::Duration::MAX, "the system is asked again while the raise waits: {idle:?}");
+    system.set_app_active(Some(true));
+    assert_eq!(raises(), 1, "the system reports the app active");
+}
+
+fn nested_dialog_in_front_on(os: Os) {
+    let windows = nested_dialog_bed(windows_on(os));
     // What the two windows are told about their levels, whether they show and their focus, in order.
     let mut told = Vec::new();
     for _ in 0..30 {
-        let out = frame(true);
+        let out = nested_dialog_frame(&windows, true);
         let named = |id: ViewportId| {
             let title = out.builders.iter().find(|(own, _)| *own == id).and_then(|(_, builder)| builder.title.clone())?;
             ["opener", "nested"].into_iter().find(|name| *name == title)
@@ -4267,15 +6526,62 @@ fn a_dialog_opened_from_a_dialogs_window_comes_in_front_of_it() {
     let raised = told
         .iter()
         .position(|told| *told == ("nested", ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop)))
-        .unwrap_or_else(|| panic!("the nested dialog's window comes in front: {told:?}"));
+        .unwrap_or_else(|| panic!("{os:?}: the nested dialog's window comes in front: {told:?}"));
     assert!(
         told.iter().position(|told| *told == ("nested", ViewportCommand::Visible(true))).is_none_or(|shown| shown < raised),
-        "the nested dialog's window comes in front once it shows: {told:?}"
+        "{os:?}: the nested dialog's window comes in front once it shows: {told:?}"
     );
     assert!(
         told.iter().rposition(|(name, _)| *name == "opener").is_none_or(|last| last < raised),
-        "the nested dialog's window comes in front after the opener's window was last told anything: {told:?}"
+        "{os:?}: the nested dialog's window comes in front after the opener's window was last told anything: {told:?}"
     );
+}
+
+/// A dialog opened from another dialog's window comes forward once the native dialog closes and the app has the focus
+/// again, if it still shows.
+#[trial]
+fn a_nested_dialog_comes_forward_only_after_a_native_dialog_closes() {
+    for (closes, away) in [(false, false), (true, false), (false, true)] {
+        let system = Arc::new(FakeSystem::new());
+        let shell = ShellInfo::default().os(Os::Windows).caps(Caps::native(Os::Windows));
+        let windows = nested_dialog_bed(Windows::with(InstallSpec::new(shell, system.clone())));
+        windows.external_modal(true);
+        let frame = |nested| nested_dialog_frame(&windows, nested);
+        let opening: Vec<_> = (0..10).map(|_| frame(true)).collect();
+        let nested = builder_titled(opening.last().unwrap(), "nested").0;
+        let raises = |out: &Out| {
+            out.commands
+                .iter()
+                .filter(|(id, command)| *id == nested && *command == ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop))
+                .count()
+        };
+        assert_eq!(opening.iter().map(raises).sum::<usize>(), 0, "the native dialog is open");
+        if closes {
+            assert_eq!(raises(&frame(false)), 0, "the nested dialog closes while the native dialog is open");
+        }
+        if away {
+            windows.root_info(focus(false));
+            windows.focus(ViewportId::from_hash_of("another app"));
+            assert_eq!((0..PAST_THE_WAIT).map(|_| raises(&frame(true))).sum::<usize>(), 0, "the native dialog is still open");
+        }
+        windows.external_modal(false);
+        // The windows can still report the focus in the frame in which the system first reports the app inactive.
+        system.set_app_active(Some(false));
+        assert_eq!(raises(&frame(!closes)), 0, "the app is inactive as the native dialog closes");
+        let idle = after_frames(PAST_THE_WAIT, || frame(!closes)).root_repaint;
+        let polls = idle < std::time::Duration::MAX;
+        // Once the nested dialog closes, its opener is the top modal and waits to take the keyboard.
+        assert_eq!(polls, !away, "the system is asked again while a raise or a modal waits and a window reports the focus: {idle:?}");
+        system.set_app_active(Some(true));
+        let active: usize = (0..2).map(|_| raises(&frame(!closes))).sum();
+        assert_eq!(active, usize::from(!closes && !away), "the app is active after the native dialog closes");
+        if away {
+            assert_eq!(raises(&frame(true)), 0, "the app is still away");
+            windows.focus(nested);
+            assert_eq!((0..4).map(|_| raises(&frame(true))).sum::<usize>(), 1, "the app has the focus again");
+        }
+        assert_eq!((0..4).map(|_| raises(&frame(!closes))).sum::<usize>(), 0, "later frames");
+    }
 }
 
 /// A dialog that opens in a window of its own stands above a palette within the frames the app asks for, so an idle app
@@ -4393,6 +6699,15 @@ fn a_dialogs_own_window_stays_above_palettes_lowered_after_it_opened() {
     assert_eq!(raises(8, true), 0, "nothing is raised while the app is away");
     windows.root_info(ViewportInfo { focused: Some(true), ..ViewportInfo::default() });
     assert_eq!(raises(8, true), 1, "raised once above the palettes as the app gets the focus back");
+    // The main window still reports the focus it lost to a native dialog, which the raise would cover.
+    windows.external_modal(true);
+    assert_eq!(raises(8, false), 0, "nothing is raised while a native dialog is open");
+    windows.external_modal(false);
+    assert_eq!(raises(8, false), 0, "no palette was lowered meanwhile");
+    windows.external_modal(true);
+    assert_eq!(raises(8, true), 0, "nor above a palette that opens while a native dialog is open");
+    windows.external_modal(false);
+    assert_eq!(raises(8, true), 1, "raised once above that palette as the native dialog closes");
 }
 
 #[trial]
@@ -4427,6 +6742,177 @@ fn document_focus_activates_the_system_reader_only_when_the_app_gains_focus() {
         windows.focus(focused);
         frame();
         assert_eq!(os_activation_count(&windows.ctx), activations);
+    }
+}
+
+/// The app is active while a window it opened with egui itself has the focus: its palette stays above its windows, and the
+/// system reader is activated only as the focus comes back from another app. Once that window closes, its focus no longer
+/// counts.
+#[trial]
+fn a_focused_window_opened_with_egui_keeps_the_app_active() {
+    let (other, another_app) = (ViewportId::from_hash_of("other"), ViewportId::from_hash_of("another app"));
+    let (active, away) = (Some(egui::WindowLevel::AlwaysOnTop), Some(egui::WindowLevel::AlwaysOnBottom));
+    for os in [Os::Windows, Os::Linux] {
+        let windows = windows_on(os);
+        windows.child_info(focus(false));
+        let (shows, closes_in_a_repeat) = (Cell::new(true), Cell::new(false));
+        let frame = || {
+            windows.frame(vec![], vec![], |ui| {
+                if shows.get() {
+                    ui.ctx().show_viewport_immediate(other, ViewportBuilder::default(), |_, _| {});
+                }
+                if closes_in_a_repeat.take() {
+                    craft_ui::runtime::frame::discard_pass(ui.ctx(), "the trial closes the window in the repeated pass");
+                    shows.set(false);
+                }
+                // Unowned: Windows keeps an owned palette ordinary in every state.
+                Palette::new("tool", Some(WindowSpec::tool().owned(false))).show(ui, |_, _| {});
+            })
+        };
+        let level = |out: &Out| builder_titled(out, "tool").1.window_level;
+        for (step, window, expected, activations) in [
+            ("the main window", ViewportId::ROOT, active, 1),
+            ("from the main window to the egui window", other, active, 1),
+            ("another app", another_app, away, 1),
+            ("from another app to the egui window", other, active, 2),
+            ("back to the main window", ViewportId::ROOT, active, 2),
+            ("the egui window again", other, active, 2),
+        ] {
+            windows.root_info(focus(window == ViewportId::ROOT));
+            windows.focus(window);
+            let out = after_frames(4, frame);
+            assert_eq!((level(&out), os_activation_count(&windows.ctx)), (expected, activations), "{os:?}: {step}");
+        }
+        shows.set(false);
+        assert_eq!(level(&after_frames(2, frame)), away, "{os:?}: the frame after the focused egui window closed");
+        shows.set(true);
+        assert_eq!(level(&after_frames(2, frame)), active, "{os:?}: the frame after the egui window opened with the focus");
+        closes_in_a_repeat.set(true);
+        assert_eq!(level(&after_frames(2, frame)), away, "{os:?}: the frame after one whose repeated pass closed the egui window");
+    }
+}
+
+/// A focused window that another egui window shows in its first pass and leaves out of the repeated one has closed: the
+/// palette goes to the bottom, as when the app is inactive.
+#[trial]
+fn a_focused_child_left_out_of_a_repeated_pass_no_longer_keeps_the_app_active() {
+    let windows = on_x11();
+    let nested = ViewportId::from_hash_of("nested");
+    windows.root_info(focus(false));
+    windows.child_info(focus(false));
+    windows.focus(nested);
+    let (shows, repeats) = (Cell::new(true), Cell::new(false));
+    let frame = || {
+        windows.frame(vec![], vec![], |ui| {
+            ui.ctx().show_viewport_immediate(child(), ViewportBuilder::default(), |ui, _| {
+                if shows.get() {
+                    ui.ctx().show_viewport_immediate(nested, ViewportBuilder::default(), |_, _| {});
+                }
+                if repeats.take() {
+                    craft_ui::runtime::frame::discard_pass(ui.ctx(), "the repeated pass leaves out the focused child");
+                    shows.set(false);
+                }
+            });
+            Palette::new("tool", Some(WindowSpec::tool().owned(false))).show(ui, |_, _| {});
+        })
+    };
+    let level = |out: &Out| builder_titled(out, "tool").1.window_level;
+    assert_eq!(level(&after_frames(4, frame)), Some(egui::WindowLevel::AlwaysOnTop), "the nested window has the focus");
+    repeats.set(true);
+    assert_eq!(level(&after_frames(2, frame)), Some(egui::WindowLevel::AlwaysOnBottom), "the frame after the nested window closed");
+}
+
+/// A focused window that only a discarded pass leaves out, opened by a mount or with egui itself, keeps the app active: in
+/// the pass that takes its place the palette keeps its level, and the system reader is not activated again.
+#[trial]
+fn a_focused_window_left_out_of_only_a_discarded_pass_keeps_the_app_active() {
+    for (os, mounted) in [(Os::Windows, true), (Os::Windows, false), (Os::Linux, true), (Os::Linux, false)] {
+        let windows = windows_on(os);
+        windows.root_info(focus(false));
+        windows.child_info(focus(false));
+        let leaves_out = Cell::new(false);
+        let frame = || {
+            windows.frame(vec![], vec![], |ui| {
+                if leaves_out.take() {
+                    craft_ui::runtime::frame::discard_pass(ui.ctx(), "the trial leaves the window out of this pass only");
+                } else if mounted {
+                    Palette::new("window", Some(WindowSpec::document())).show(ui, |_, _| {});
+                } else {
+                    ui.ctx().show_viewport_immediate(child(), ViewportBuilder::default().with_title("window"), |_, _| {});
+                }
+                // Unowned: Windows keeps an owned palette ordinary in every state.
+                Palette::new("tool", Some(WindowSpec::tool().owned(false))).show(ui, |_, _| {});
+            })
+        };
+        let state = |out: &Out| (builder_titled(out, "tool").1.window_level, os_activation_count(&windows.ctx));
+        let active = (Some(egui::WindowLevel::AlwaysOnTop), 1);
+        windows.focus(builder_titled(&frame(), "window").0);
+        assert_eq!(state(&after_frames(4, frame)), active, "{os:?}, mounted {mounted}: the window has the focus");
+        leaves_out.set(true);
+        assert_eq!(state(&frame()), active, "{os:?}, mounted {mounted}: the frame whose first pass left the window out");
+        assert!(!leaves_out.get(), "{os:?}, mounted {mounted}: the pass that left the window out ran");
+        assert_eq!(state(&after_frames(4, frame)), active, "{os:?}, mounted {mounted}: the frames after it");
+    }
+}
+
+/// A modal's window that only a discarded pass leaves out still lowers the palettes in the pass that takes its place.
+#[trial]
+fn a_modals_window_left_out_of_only_a_discarded_pass_keeps_the_palettes_lowered() {
+    let windows = on_x11();
+    windows.root_info(focus(true));
+    windows.child_info(focus(false));
+    let leaves_out = Cell::new(false);
+    let frame = || {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+            if leaves_out.take() {
+                craft_ui::runtime::frame::discard_pass(ui.ctx(), "the trial leaves the dialog out of this pass only");
+                return;
+            }
+            let props = ContainerProps::new().mount(Mount::viewport_with(Overlay::modal(), WindowSpec::dialog()));
+            Modal { common: Common::new(), props }.label("dialog").id_salt("dialog").show(ui, |_, _| {});
+        })
+    };
+    let level = |out: &Out| builder_titled(out, "tool").1.window_level;
+    assert_eq!(level(&after_frames(10, frame)), Some(egui::WindowLevel::Normal), "the dialog lowers the palette");
+    leaves_out.set(true);
+    assert_eq!(level(&frame()), Some(egui::WindowLevel::Normal), "the frame whose first pass left the dialog out");
+}
+
+/// An egui window shown a second time in one pass closes only the windows its first run showed, and the ones opened from
+/// those: another window shown between the two runs still counts while it has the focus.
+#[trial]
+fn an_egui_window_shown_twice_in_a_pass_closes_only_the_windows_inside_it() {
+    let [nested, innermost, sibling] = ["nested", "innermost", "sibling"].map(ViewportId::from_hash_of);
+    for (focused, after_the_second_run) in [
+        (sibling, egui::WindowLevel::AlwaysOnTop),
+        (child(), egui::WindowLevel::AlwaysOnTop),
+        (nested, egui::WindowLevel::AlwaysOnBottom),
+        (innermost, egui::WindowLevel::AlwaysOnBottom),
+    ] {
+        let windows = on_x11();
+        windows.root_info(focus(false));
+        windows.child_info(focus(false));
+        windows.focus(focused);
+        let twice = Cell::new(false);
+        let frame = || {
+            windows.frame(vec![], vec![], |ui| {
+                ui.ctx().show_viewport_immediate(child(), ViewportBuilder::default(), |ui, _| {
+                    ui.ctx().show_viewport_immediate(nested, ViewportBuilder::default(), |ui, _| {
+                        ui.ctx().show_viewport_immediate(innermost, ViewportBuilder::default(), |_, _| {});
+                    });
+                });
+                ui.ctx().show_viewport_immediate(sibling, ViewportBuilder::default(), |_, _| {});
+                if twice.get() {
+                    ui.ctx().show_viewport_immediate(child(), ViewportBuilder::default(), |_, _| {});
+                }
+                Palette::new("tool", Some(WindowSpec::tool().owned(false))).show(ui, |_, _| {});
+            })
+        };
+        let level = |out: &Out| builder_titled(out, "tool").1.window_level;
+        assert_eq!(level(&after_frames(4, frame)), Some(egui::WindowLevel::AlwaysOnTop), "{focused:?} has the focus, each window shown once");
+        twice.set(true);
+        assert_eq!(level(&after_frames(4, frame)), Some(after_the_second_run), "{focused:?} has the focus, the first window shown twice");
     }
 }
 
@@ -4547,6 +7033,534 @@ fn a_palette_shown_again_after_a_restore_gives_the_focus_back_to_the_main_window
     windows.focus(tool);
     let back: usize = (0..4).map(|_| focus_to_root(&frame(&windows, false, false))).sum();
     assert_eq!(back, 0, "a palette the user focused with Ctrl+F6 keeps the focus");
+
+    // A native dialog opens as the palette takes the focus: the main window would come over it.
+    let (windows, frame, tool) = restored();
+    windows.external_modal(true);
+    windows.focus(tool);
+    let back: usize = (0..4).map(|_| focus_to_root(&frame(&windows, false, false))).sum();
+    assert_eq!(back, 0, "the main window leaves the focus to the native dialog");
+}
+
+/// A palette shown again after a restore gives the focus back to the window that had it, one the app opened with egui
+/// itself. While the document window that window's builder names as its owner is minimized, Windows hides it, and it gets no
+/// focus. The document's own pass tells that it is minimized when it runs before the palette's. When it runs after, the
+/// root's listing of it does.
+#[trial]
+fn a_window_hidden_by_its_minimized_owner_gets_no_focus_back_from_a_palette() {
+    let window = ViewportId::from_hash_of("egui window");
+    for (owned, minimized, document_first, asked) in
+        [(true, true, true, 0), (true, true, false, 0), (true, false, true, 1), (true, false, false, 1), (false, true, true, 1)]
+    {
+        let case = format!("owned: {owned}, minimized: {minimized}, the document's pass first: {document_first}");
+        let windows = windows_on(Os::Windows);
+        let owner = Cell::new(None);
+        let frame = |main_minimized: bool| {
+            windows.root_info(ViewportInfo { minimized: Some(main_minimized), ..focus(false) });
+            let document = |ui: &mut egui::Ui| {
+                Palette::new("document", Some(WindowSpec::document())).show(ui, |ui, _| {
+                    // The body can run in the main window before the document's window opens.
+                    let document = ui.ctx().viewport_id();
+                    if document != ViewportId::ROOT {
+                        owner.set(Some(document));
+                    }
+                });
+            };
+            windows.frame(vec![], vec![], |ui| {
+                if document_first {
+                    document(ui);
+                }
+                Palette::new("host", Some(WindowSpec::document())).show(ui, |ui, _| {
+                    let Some(document) = owner.get().filter(|_| ui.ctx().viewport_id() != ViewportId::ROOT) else { return };
+                    let builder = ViewportBuilder::default().with_title("egui window");
+                    let builder = if owned { builder.with_owner(document) } else { builder };
+                    ui.ctx().show_viewport_immediate(window, builder, |_, _| {});
+                });
+                Palette::new("tool", Some(WindowSpec::tool().owned(false))).show(ui, |_, _| {});
+                if !document_first {
+                    document(ui);
+                }
+            })
+        };
+        windows.focus(window);
+        let tool = builder_titled(&after_frames(4, || frame(false)), "tool").0;
+        after_frames(3, || frame(true));
+        let shown = (0..3).any(|_| frame(false).commands.contains(&(tool, ViewportCommand::Visible(true))));
+        assert!(shown, "premise: {case}: the main window restored: the palette is shown again");
+        // The windows opened from the main one share these facts, and the window nested in the host has its own.
+        windows.child_info(ViewportInfo { minimized: Some(minimized), ..ViewportInfo::default() });
+        if document_first {
+            windows.child_listed(Some(ViewportInfo { minimized: Some(false), ..ViewportInfo::default() }));
+        }
+        assert_ne!(windows.facts(window).minimized, Some(true), "premise: {case}: the egui window itself is not minimized");
+        windows.focus(tool);
+        let back: usize = (0..4).map(|_| focus_requests(&frame(false), window)).sum();
+        assert_eq!(back, asked, "{case}: how often the egui window asks for the focus");
+    }
+}
+
+/// The document window that the builder of an egui window names as its owner is restored as a palette, shown again after a
+/// restore of the main window, takes the focus. The palette's pass runs before the document's, whose last pass still told
+/// that it is minimized. The egui window gets the focus back once the document's own pass tells that it is restored, but
+/// not if it stays minimized, a modal blocks the egui window or the palette lost the focus meanwhile.
+#[trial]
+fn a_window_gets_the_focus_back_from_a_palette_once_its_owner_is_restored() {
+    let window = ViewportId::from_hash_of("egui window");
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Owner {
+        /// The root's input lists it as restored before its own pass runs.
+        Restored,
+        /// Its own pass runs restored while the root's input still lists it as minimized.
+        ListedLate,
+        /// It is restored a frame after the palette took the focus.
+        RestoredLater,
+        /// As `RestoredLater`, and the palette loses the focus as it is restored, and gets it again.
+        FocusLost,
+        /// As `RestoredLater`, and another window opens with an app modal in the same frame.
+        BehindModal,
+        /// The root's input lists it as restored, but its own passes find it minimized.
+        StaysMinimized,
+    }
+    let cases = [
+        (Owner::Restored, 1),
+        (Owner::ListedLate, 1),
+        (Owner::RestoredLater, 1),
+        (Owner::FocusLost, 0),
+        (Owner::BehindModal, 0),
+        (Owner::StaysMinimized, 0),
+    ];
+    for host_first in [true, false] {
+        for (case, asked) in cases {
+            let windows = windows_on(Os::Windows);
+            let owner = Cell::new(None);
+            let modal = Cell::new(false);
+            let frame = |main_minimized: bool| {
+                windows.root_info(ViewportInfo { minimized: Some(main_minimized), ..focus(false) });
+                let host = |ui: &mut egui::Ui| {
+                    Palette::new("host", Some(WindowSpec::document())).show(ui, |ui, _| {
+                        let Some(document) = owner.get().filter(|_| ui.ctx().viewport_id() != ViewportId::ROOT) else { return };
+                        let builder = ViewportBuilder::default().with_title("egui window").with_owner(document);
+                        ui.ctx().show_viewport_immediate(window, builder, |_, _| {});
+                    });
+                };
+                windows.frame(vec![], vec![], |ui| {
+                    if host_first {
+                        host(ui);
+                    }
+                    Palette::new("tool", Some(WindowSpec::tool().owned(false))).show(ui, |_, _| {});
+                    if !host_first {
+                        host(ui);
+                    }
+                    Palette::new("document", Some(WindowSpec::document())).show(ui, |ui, _| {
+                        // The body can run in the main window before the document's window opens.
+                        let document = ui.ctx().viewport_id();
+                        if document != ViewportId::ROOT {
+                            owner.set(Some(document));
+                        }
+                    });
+                    if modal.get() {
+                        ui.ctx().show_viewport_immediate(child(), ViewportBuilder::default(), |cui, _| {
+                            let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal()));
+                            Modal { common: Common::new(), props }.id_salt("modal").show(cui, |_, _| {});
+                        });
+                    }
+                })
+            };
+            let case_text = format!("{case:?}, the egui window's pass first: {host_first}");
+            let minimized = |on: bool| ViewportInfo { minimized: Some(on), ..ViewportInfo::default() };
+            windows.focus(window);
+            let tool = builder_titled(&after_frames(4, || frame(false)), "tool").0;
+            after_frames(3, || frame(true));
+            let shown = (0..3).any(|_| frame(false).commands.contains(&(tool, ViewportCommand::Visible(true))));
+            assert!(shown, "premise: {case_text}: the main window restored: the palette is shown again");
+            windows.child_info(minimized(true));
+            frame(false);
+            assert_ne!(windows.facts(window).minimized, Some(true), "premise: {case_text}: the egui window itself is not minimized");
+
+            let at_once = matches!(case, Owner::Restored | Owner::ListedLate);
+            windows.child_info(minimized(!at_once));
+            windows.child_listed(Some(minimized(!matches!(case, Owner::Restored | Owner::StaysMinimized))));
+            windows.focus(tool);
+            let mut back = focus_requests(&frame(false), window);
+            assert_eq!(back, usize::from(at_once), "{case_text}: whether the egui window asks for the focus in the first frame");
+            if case != Owner::StaysMinimized {
+                windows.child_info(minimized(false));
+                windows.child_listed(None);
+            }
+            if case == Owner::FocusLost {
+                windows.focus(ViewportId::from_hash_of("no window"));
+                back += focus_requests(&frame(false), window);
+                windows.focus(tool);
+            }
+            modal.set(case == Owner::BehindModal);
+            back += (0..4).map(|_| focus_requests(&frame(false), window)).sum::<usize>();
+            assert_eq!(back, asked, "{case_text}: how often the egui window asks for the focus");
+        }
+    }
+}
+
+/// A palette shown again after a restore reports the focus while the system reports the app inactive: the main window does
+/// not ask for a focus that another app may have, nor once the app is active again, which the user did by choosing the
+/// palette. The same holds when the palette reports no focus until the app is active again. While the app stays active, the
+/// main window asks unless the user pressed the palette.
+#[trial]
+fn a_palette_gives_no_focus_back_while_the_app_is_inactive() {
+    for (left, late, pressed, asked) in [(true, false, false, 0), (true, true, false, 0), (false, false, false, 1), (false, false, true, 0)] {
+        let system = Arc::new(FakeSystem::new());
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Windows).caps(Caps::native(Os::Windows)), system.clone()));
+        let frame = |minimized: bool, root_focused: bool| {
+            windows.root_info(ViewportInfo { minimized: Some(minimized), focused: Some(root_focused), ..ViewportInfo::default() });
+            windows.frame(vec![], vec![], |ui| {
+                Palette::new("tool", Some(WindowSpec::tool().owned(false))).show(ui, |_, _| {});
+            })
+        };
+        system.set_app_active(Some(true));
+        let tool = builder_titled(&after_frames(4, || frame(false, true)), "tool").0;
+        after_frames(3, || frame(true, false));
+        let shown = (0..3).any(|_| frame(false, true).commands.contains(&(tool, ViewportCommand::Visible(true))));
+        assert!(shown, "premise: the main window restored: the palette is shown again");
+        if !late {
+            windows.focus(tool);
+        }
+        if left {
+            system.set_app_active(Some(false));
+            let away: usize = (0..2).map(|_| focus_requests(&frame(false, false), ViewportId::ROOT)).sum();
+            assert_eq!(away, 0, "the app is inactive: the main window does not ask for the focus");
+        }
+        windows.focus(tool);
+        system.set_app_active(Some(true));
+        if pressed {
+            let at = Pos2::new(10.0, 10.0);
+            windows.send(tool, vec![moved(at), press(at), release(at)]);
+        }
+        let back: usize = (0..4).map(|_| focus_requests(&frame(false, false), ViewportId::ROOT)).sum();
+        let case = format!("left the app: {left}, focused the palette late: {late}, pressed it: {pressed}");
+        assert_eq!(back, asked, "{case}: how often the main window asks for the focus");
+    }
+}
+
+/// The app becomes active in the pass that shows a palette again, after the main window's pass has read that it is not. That
+/// older report ends no focus return: the main window asks for the focus once the palette has it. It also asks when the app
+/// becomes active only in the pass in which the palette takes the focus. When the user leaves the app after the pass that
+/// found it active, the return ends, and the main window does not ask once the app is active again, also when that is in
+/// the pass in which the palette takes the focus.
+#[trial]
+fn a_report_from_before_a_palette_was_shown_again_ends_no_focus_return() {
+    for (active_as_shown, takes_early, leaves, asked) in
+        [(true, false, false, 1), (false, true, false, 1), (true, true, false, 0), (true, false, true, 0)]
+    {
+        let case = format!(
+            "active in the pass that shows the palette: {active_as_shown}, the palette takes the focus under an inactive report: {takes_early}, \
+             leaves the app: {leaves}"
+        );
+        let system = Arc::new(FakeSystem::new());
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Windows).caps(Caps::native(Os::Windows)), system.clone()));
+        let activates = Cell::new(false);
+        let frame = |minimized: bool, root_focused: bool| {
+            windows.root_info(ViewportInfo { minimized: Some(minimized), ..focus(root_focused) });
+            windows.frame(vec![], vec![], |ui| {
+                if activates.get() {
+                    system.set_app_active(Some(true));
+                }
+                Palette::new("tool", Some(WindowSpec::tool().owned(false))).show(ui, |_, _| {});
+            })
+        };
+        system.set_app_active(Some(true));
+        let tool = builder_titled(&after_frames(4, || frame(false, true)), "tool").0;
+        after_frames(3, || frame(true, false));
+        activates.set(active_as_shown);
+        let shown = (0..3).any(|_| {
+            system.set_app_active(Some(false));
+            frame(false, true).commands.contains(&(tool, ViewportCommand::Visible(true)))
+        });
+        assert!(shown, "premise: {case}: the main window restored: the palette is shown again");
+        let mut back = 0;
+        if takes_early {
+            activates.set(true);
+            system.set_app_active(Some(false));
+            windows.focus(tool);
+            back += focus_requests(&frame(false, false), ViewportId::ROOT);
+        }
+        activates.set(false);
+        if leaves {
+            system.set_app_active(Some(false));
+            assert_eq!(focus_requests(&frame(false, false), ViewportId::ROOT), 0, "{case}: the app is inactive: the main window does not ask");
+        }
+        system.set_app_active(Some(true));
+        windows.focus(tool);
+        back += (0..4).map(|_| focus_requests(&frame(false, false), ViewportId::ROOT)).sum::<usize>();
+        assert_eq!(back, asked, "{case}: how often the main window asks for the focus");
+    }
+}
+
+/// A popup window that has the focus closes in a pass that began with a report of an inactive app, and the app is active by
+/// then. The window it was opened from asks for the focus once the next report finds the app active. It does not when that
+/// report finds the app inactive, when a deferred window whose own pass has not run since has the focus by then, or when
+/// the popup window opens again.
+#[trial]
+fn a_popup_window_closed_under_an_old_report_gives_its_focus_back_after_the_next_one() {
+    let other = ViewportId::from_hash_of("deferred window");
+    for (leaves, taken, reopens, asked) in [(false, false, false, 1), (true, false, false, 0), (false, true, false, 0), (false, false, true, 0)] {
+        let case = format!("leaves the app: {leaves}, another window takes the focus: {taken}, the popup opens again: {reopens}");
+        let system = Arc::new(FakeSystem::new());
+        let shell = ShellInfo::default().os(Os::Windows).backend(Backend::X11).caps(Caps::native(Os::Windows));
+        let windows = Windows::with(InstallSpec::new(shell, system.clone()));
+        windows.child_info(focus(false));
+        let (open, activates, deferred, closed) = (Cell::new(false), Cell::new(false), Cell::new(false), RefCell::new(Vec::new()));
+        let frame = || {
+            let mut is_open = open.get();
+            windows.root_info(focus(false));
+            windows.frame(vec![], vec![], |ui| {
+                if activates.take() {
+                    system.set_app_active(Some(true));
+                }
+                Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                    let sheet = Sheet { common: Common::new(), props: menu_layer(), open: Some(Bind::bound(&mut is_open)), closed: &closed };
+                    sheet.id_salt("popup").show(ui, |_, _| {});
+                });
+                // The root's input lists a window only once its own pass has run in a frame.
+                if deferred.get() {
+                    ui.ctx().show_viewport_deferred(other, ViewportBuilder::default(), |_, _| {});
+                } else {
+                    ui.ctx().show_viewport_immediate(other, ViewportBuilder::default(), |_, _| {});
+                }
+            })
+        };
+        system.set_app_active(Some(true));
+        let palette = builder_titled(&after_frames(4, frame), "tool").0;
+        let popup_in = |out: &Out| out.builders.iter().map(|(id, _)| *id).find(|id| ![ViewportId::ROOT, palette, other].contains(id));
+        windows.focus(palette);
+        after_frames(3, frame);
+        open.set(true);
+        let Some(popup) = popup_in(&after_frames(2, frame)) else { panic!("premise: {case}: the layer shows in a popup window") };
+        windows.focus(popup);
+        after_frames(2, frame);
+        deferred.set(true);
+        assert_eq!(popup_in(&after_frames(2, frame)), Some(popup), "premise: {case}: the popup window is open with the focus");
+        open.set(false);
+        activates.set(true);
+        system.set_app_active(Some(false));
+        let closing = frame();
+        assert_eq!(popup_in(&closing), None, "premise: {case}: the popup window closed");
+        assert_eq!(focus_requests(&closing, palette), 0, "{case}: the palette waits for the next report");
+        if leaves {
+            system.set_app_active(Some(false));
+            assert_eq!(focus_requests(&frame(), palette), 0, "{case}: the app is inactive: the palette does not ask");
+        }
+        if taken {
+            windows.focus(other);
+        }
+        open.set(reopens);
+        system.set_app_active(Some(true));
+        let outs: Vec<Out> = (0..4).map(|_| frame()).collect();
+        assert_eq!(popup_in(&outs[0]).is_some(), reopens, "premise: {case}: whether the popup window shows");
+        let back: usize = outs.iter().map(|out| focus_requests(out, palette)).sum();
+        assert_eq!(back, asked, "{case}: how often the palette asks for the focus");
+    }
+}
+
+/// A palette shown again takes the focus from a deferred window, whose own pass comes some frames later and gives it the
+/// focus back. When the user pressed the palette meanwhile, the palette keeps the focus.
+#[trial]
+fn a_press_in_a_palette_ends_the_focus_return_of_a_window_whose_pass_comes_later() {
+    let window = ViewportId::from_hash_of("deferred window");
+    for (pressed, asked) in [(false, 1), (true, 0)] {
+        let windows = windows_on(Os::Windows);
+        let deferred = Cell::new(false);
+        let frame = |minimized: bool| {
+            windows.root_info(ViewportInfo { minimized: Some(minimized), ..focus(false) });
+            windows.frame(vec![], vec![], |ui| {
+                Palette::new("tool", Some(WindowSpec::tool().owned(false))).show(ui, |_, _| {});
+                // The root's input lists a window only once its own pass has run in a frame.
+                if deferred.get() {
+                    ui.ctx().show_viewport_deferred(window, ViewportBuilder::default(), |_, _| {});
+                } else {
+                    ui.ctx().show_viewport_immediate(window, ViewportBuilder::default(), |_, _| {});
+                }
+            })
+        };
+        windows.focus(window);
+        let tool = builder_titled(&after_frames(4, || frame(false)), "tool").0;
+        after_frames(3, || frame(true));
+        let shown = (0..3).any(|_| frame(false).commands.contains(&(tool, ViewportCommand::Visible(true))));
+        assert!(shown, "premise: pressed: {pressed}: the main window restored: the palette is shown again");
+        deferred.set(true);
+        windows.focus(tool);
+        frame(false);
+        if pressed {
+            let at = Pos2::new(10.0, 10.0);
+            windows.send(tool, vec![moved(at), press(at), release(at)]);
+        }
+        let last = after_frames(4, || frame(false));
+        let mut viewports: egui::ViewportIdMap<ViewportInfo> = last.builders.iter().map(|(id, _)| (*id, windows.facts(*id))).collect();
+        viewports.insert(ViewportId::ROOT, focus(false));
+        viewports.insert(window, ViewportInfo { parent: Some(ViewportId::ROOT), ..focus(false) });
+        let time = Some(windows.ctx.input(|input| input.time));
+        let out = windows.ctx.run_ui(egui::RawInput { viewport_id: window, viewports, time, ..Default::default() }, |_| {});
+        let commands = out.viewport_output.get(&window).map(|viewport| viewport.commands.clone()).unwrap_or_default();
+        out.drop_without_applying_deltas();
+        let requests = commands.iter().filter(|command| **command == ViewportCommand::Focus).count();
+        assert_eq!(requests, asked, "pressed: {pressed}: how often the deferred window asks for the focus in its own pass");
+    }
+}
+
+/// A palette opened from a deferred window, shown again after a restore, reports the focus in a pass that runs without the
+/// main window's. The app was active in the main window's last pass, and the user has switched to another app since: the
+/// main window does not ask for the focus, then or once the app is active again. While the app stays active, it asks once.
+#[trial]
+fn a_palette_in_a_deferred_window_gives_no_focus_back_under_an_old_report_of_an_active_app() {
+    let panel = ViewportId::from_hash_of("panel");
+    for (left, asked) in [(false, 1), (true, 0)] {
+        let system = Arc::new(FakeSystem::new());
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Windows).caps(Caps::native(Os::Windows)), system.clone()));
+        system.set_app_active(Some(true));
+        let frame = |minimized: bool, root_focused: bool| {
+            windows.root_info(ViewportInfo { minimized: Some(minimized), ..focus(root_focused) });
+            windows.frame(vec![], vec![], |ui| ui.ctx().show_viewport_deferred(panel, ViewportBuilder::default(), |_, _| {}))
+        };
+        // Runs the panel's pass after the main window's, which sent out `last`, and returns the commands it sends to `to`.
+        let panel_pass = |last: &Out, root_focused: bool, to: ViewportId| -> Vec<ViewportCommand> {
+            let mut viewports: egui::ViewportIdMap<ViewportInfo> = last.builders.iter().map(|(id, _)| (*id, windows.facts(*id))).collect();
+            viewports.insert(ViewportId::ROOT, focus(root_focused));
+            viewports.insert(panel, ViewportInfo { parent: Some(ViewportId::ROOT), ..focus(false) });
+            let time = Some(windows.ctx.input(|input| input.time));
+            let out = windows.ctx.run_ui(egui::RawInput { viewport_id: panel, viewports, time, ..Default::default() }, |ui| {
+                Palette::new("tool", Some(WindowSpec::tool().owned(false))).show(ui, |_, _| {});
+            });
+            let commands = out.viewport_output.get(&to).map(|viewport| viewport.commands.clone()).unwrap_or_default();
+            out.drop_without_applying_deltas();
+            commands
+        };
+        windows.focus(ViewportId::from_hash_of("no window"));
+        for _ in 0..4 {
+            panel_pass(&frame(false, true), true, ViewportId::ROOT);
+        }
+        let tool = builder_titled(&frame(false, true), "tool").0;
+        for _ in 0..3 {
+            panel_pass(&frame(true, false), false, ViewportId::ROOT);
+        }
+        let shown = (0..3).any(|_| panel_pass(&frame(false, true), true, tool).contains(&ViewportCommand::Visible(true)));
+        assert!(shown, "premise: left the app: {left}: the main window restored: the palette is shown again");
+        let last = frame(false, true);
+        windows.focus(tool);
+        system.set_app_active(Some(!left));
+        let requests = panel_pass(&last, false, ViewportId::ROOT).into_iter().filter(|command| *command == ViewportCommand::Focus).count();
+        assert_eq!(requests, asked, "left the app: {left}: how often the main window asks for the focus in the panel's pass");
+        if left {
+            let away = focus_requests(&frame(false, false), ViewportId::ROOT);
+            system.set_app_active(Some(true));
+            let back: usize = (0..3).map(|_| focus_requests(&frame(false, false), ViewportId::ROOT)).sum();
+            assert_eq!((away, back), (0, 0), "how often the main window asks while the app is inactive and once it is active again");
+        }
+    }
+}
+
+/// A palette shown again after a restore reports the focus, and a third window takes it before the pass of the window that
+/// had it: that window does not ask for the focus. Without the third window it asks once.
+#[trial]
+fn a_window_that_takes_the_focus_before_the_recipient_runs_ends_the_focus_return() {
+    let (window, third) = (ViewportId::from_hash_of("egui window"), ViewportId::from_hash_of("third window"));
+    for (taken, asked) in [(false, 1), (true, 0)] {
+        let windows = windows_on(Os::Windows);
+        let takes = Cell::new(false);
+        let frame = |minimized: bool| {
+            windows.root_info(ViewportInfo { minimized: Some(minimized), ..focus(false) });
+            windows.frame(vec![], vec![], |ui| {
+                Palette::new("tool", Some(WindowSpec::tool().owned(false))).show(ui, |_, _| {});
+                if takes.get() {
+                    windows.focus(third);
+                }
+                ui.ctx().show_viewport_immediate(third, ViewportBuilder::default(), |_, _| {});
+                ui.ctx().show_viewport_immediate(window, ViewportBuilder::default(), |_, _| {});
+            })
+        };
+        windows.focus(window);
+        let tool = builder_titled(&after_frames(4, || frame(false)), "tool").0;
+        after_frames(3, || frame(true));
+        let shown = (0..3).any(|_| frame(false).commands.contains(&(tool, ViewportCommand::Visible(true))));
+        assert!(shown, "premise: a third window takes the focus: {taken}: the main window restored: the palette is shown again");
+        windows.focus(tool);
+        takes.set(taken);
+        let back: usize = (0..3).map(|_| focus_requests(&frame(false), window)).sum();
+        assert_eq!(back, asked, "a third window takes the focus: {taken}: how often the egui window asks for the focus");
+    }
+}
+
+/// A palette opened from a deferred window takes the focus as it is shown again. Its own pass does not run with the main
+/// window's. The egui window that had the focus gets it back once the document window that owns it is restored, but not
+/// when the palette lost the focus by then, nor when the system reports the app inactive before the egui window's own pass
+/// takes the focus back.
+#[trial]
+fn a_palette_in_a_deferred_window_gives_the_focus_back_while_only_the_main_window_runs() {
+    let (window, panel) = (ViewportId::from_hash_of("egui window"), ViewportId::from_hash_of("panel"));
+    for (leaves, moves, asked) in [(false, false, 1), (false, true, 0), (true, false, 0)] {
+        let case = format!("the user leaves the app: {leaves}, focuses another window: {moves}");
+        let system = Arc::new(FakeSystem::new());
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Windows).caps(Caps::native(Os::Windows)), system.clone()));
+        let owner = Cell::new(None);
+        let frame = |main_minimized: bool| {
+            windows.root_info(ViewportInfo { minimized: Some(main_minimized), ..focus(false) });
+            windows.frame(vec![], vec![], |ui| {
+                Palette::new("document", Some(WindowSpec::document())).show(ui, |ui, _| {
+                    // The body can run in the main window before the document's window opens.
+                    let document = ui.ctx().viewport_id();
+                    if document != ViewportId::ROOT {
+                        owner.set(Some(document));
+                    }
+                });
+                Palette::new("host", Some(WindowSpec::document())).show(ui, |ui, _| {
+                    let Some(document) = owner.get().filter(|_| ui.ctx().viewport_id() != ViewportId::ROOT) else { return };
+                    let builder = ViewportBuilder::default().with_title("egui window").with_owner(document);
+                    ui.ctx().show_viewport_immediate(window, builder, |_, _| {});
+                });
+                ui.ctx().show_viewport_deferred(panel, ViewportBuilder::default(), |_, _| {});
+            })
+        };
+        // Runs the panel's pass after the main window's, which sent out `last`, and tells whether it shows the palette again.
+        let panel_pass = |last: &Out| {
+            let mut viewports: egui::ViewportIdMap<ViewportInfo> = last.builders.iter().map(|(id, _)| (*id, windows.facts(*id))).collect();
+            viewports.insert(ViewportId::ROOT, focus(false));
+            viewports.insert(panel, ViewportInfo { parent: Some(ViewportId::ROOT), ..focus(false) });
+            let time = Some(windows.ctx.input(|input| input.time));
+            let out = windows.ctx.run_ui(egui::RawInput { viewport_id: panel, viewports, time, ..Default::default() }, |ui| {
+                Palette::new("tool", Some(WindowSpec::tool().owned(false))).show(ui, |_, _| {});
+            });
+            let tool = out.viewport_output.values().find(|viewport| viewport.builder.title.as_deref() == Some("tool"));
+            let shown = tool.is_some_and(|tool| tool.commands.contains(&ViewportCommand::Visible(true)));
+            out.drop_without_applying_deltas();
+            shown
+        };
+        let both = |main_minimized: bool| {
+            let out = frame(main_minimized);
+            (panel_pass(&out), out)
+        };
+        windows.focus(window);
+        for _ in 0..4 {
+            both(false);
+        }
+        let tool = builder_titled(&frame(false), "tool").0;
+        for _ in 0..3 {
+            both(true);
+        }
+        let shown = (0..3).any(|_| both(false).0);
+        assert!(shown, "premise: {case}: the main window restored: the palette is shown again");
+        windows.child_info(ViewportInfo { minimized: Some(!leaves), ..ViewportInfo::default() });
+        let last = frame(false);
+        windows.focus(tool);
+        panel_pass(&last);
+        if leaves {
+            system.set_app_active(Some(false));
+        }
+        let first = focus_requests(&frame(false), window);
+        assert_eq!(first, 0, "{case}: the owner is minimized or the app inactive: the egui window does not ask for the focus");
+        if moves {
+            windows.focus(ViewportId::from_hash_of("another window"));
+        }
+        windows.child_info(ViewportInfo { minimized: Some(false), ..ViewportInfo::default() });
+        system.set_app_active(Some(true));
+        let back: usize = (0..3).map(|_| focus_requests(&frame(false), window)).sum();
+        assert_eq!(back, asked, "{case}: how often the egui window asks for the focus");
+    }
 }
 
 /// Two palettes shown again after a restore: the one that takes the focus gives it back once, the other gives none
@@ -4754,6 +7768,57 @@ fn a_tool_palette_moved_to_a_windowless_root_drops_while_the_app_is_inactive() {
     let inactive = settled(ViewportId::from_hash_of("no window"));
     let builder = builder_titled(&inactive, "tool").1;
     assert_eq!(builder.window_level, Some(egui::WindowLevel::AlwaysOnBottom), "the inactive app's unowned palette goes to the bottom");
+}
+
+/// On Windows, a palette that moves from a document window to a windowless root loses its OS owner, and no longer owns
+/// the window of its open popover: the popover changes its level with the palette from then on.
+#[trial]
+fn a_popover_follows_its_palette_that_moves_to_a_windowless_root() {
+    let os = Os::Windows;
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), Arc::new(FakeSystem::new())).windowless_root());
+    let (open, closed) = (Cell::new(false), RefCell::default());
+    let tool = egui::Id::unique("tool");
+    let show_tool = |ui: &mut egui::Ui| {
+        Palette::new("tool", Some(WindowSpec::tool())).id(tool).show(ui, |ui, _| {
+            let mut shown = open.get();
+            let props = ContainerProps::new().mount(Mount::Layer(layer_at_the_menu(Overlay::popover())));
+            let layer = Sheet { common: Common::new(), props, open: Some(Bind::bound(&mut shown)), closed: &closed };
+            layer.id_salt("layer").show(ui, |_, _| {});
+            open.set(shown);
+        });
+    };
+    let frame = |from_document: bool| {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("doc", Some(WindowSpec::document())).show(ui, |ui, _| {
+                if from_document {
+                    show_tool(ui);
+                }
+            });
+            if !from_document {
+                show_tool(ui);
+            }
+        })
+    };
+    windows.child_info(focus(false));
+    let first = after_frames(3, || frame(true));
+    let (palette, doc) = (builder_titled(&first, "tool").0, builder_titled(&first, "doc").0);
+    windows.focus(palette);
+    after_frames(3, || frame(true));
+    open.set(true);
+    let opened = after_frames(3, || frame(true));
+    let popup = opened.builders.iter().map(|(id, _)| *id).find(|id| ![ViewportId::ROOT, palette, doc].contains(id));
+    let popup = popup.expect("the popover shows in a popup window");
+    let settled = |focused, from_document| {
+        windows.focus(focused);
+        let out = after_frames(PAST_THE_WAIT, || frame(from_document));
+        let builder = out.builders.iter().find(|(id, _)| *id == popup).map(|(_, builder)| (builder.owner, builder.window_level));
+        builder.expect("the popover stays open")
+    };
+    assert_eq!(settled(popup, true), (Some(palette), Some(egui::WindowLevel::Normal)), "the owned palette owns the popover's window");
+    // A window that lost its owner names itself.
+    assert_eq!(settled(popup, false), (Some(popup), Some(egui::WindowLevel::AlwaysOnTop)), "the moved palette owns it no more");
+    let away = settled(ViewportId::from_hash_of("another app"), false);
+    assert_eq!(away, (Some(popup), Some(egui::WindowLevel::AlwaysOnBottom)), "the popover goes behind the other app with its palette");
 }
 
 /// A windowless root's focus goes back to the document window that had it last, which is resolved when the palette is
@@ -5016,6 +8081,178 @@ fn a_content_sized_window_takes_its_content_size_once_it_reported_its_place() {
         taken.x >= CONTENT.x && taken.y >= CONTENT.y && taken.x < GIVEN.x && taken.y < GIVEN.y,
         "the window takes its content's size, not the room the OS gave it: {taken:?}"
     );
+}
+
+/// The resizable dialog window of `least` over a body of `content`, and what it asks the OS for.
+struct SizedDialog {
+    windows: Windows,
+    content: Cell<Vec2>,
+    least: Vec2,
+}
+
+impl SizedDialog {
+    fn new(content: Vec2, least: Vec2) -> Self {
+        Self { windows: Windows::new(), content: Cell::new(content), least }
+    }
+
+    fn frame(&self) -> Out {
+        self.windows.frame(vec![], vec![], |ui| {
+            Palette::resizable("sized", self.least).show(ui, |ui, _| {
+                ui.allocate_exact_size(self.content.get(), egui::Sense::hover());
+            });
+        })
+    }
+
+    /// The window reports that it stands at `size`.
+    fn report(&self, size: Vec2) {
+        self.report_as(size, 1.0, false);
+    }
+
+    /// The window reports that it stands at `size` on a display of `scale`, and whether it is maximized.
+    fn report_as(&self, size: Vec2, scale: f32, maximized: bool) {
+        let rect = Some(Rect::from_min_size(Pos2::new(100.0, 100.0), size));
+        let (scale, maximized) = (Some(scale), Some(maximized));
+        let info = ViewportInfo { inner_rect: rect, outer_rect: rect, native_pixels_per_point: scale, maximized, ..ViewportInfo::default() };
+        self.windows.child_info(info);
+    }
+
+    /// The window reports that, and runs a few frames.
+    fn seen_at(&self, size: Vec2, scale: f32, maximized: bool) {
+        self.report_as(size, scale, maximized);
+        self.sent();
+    }
+
+    /// The last size the window is sent in a few frames.
+    fn sent(&self) -> Option<Vec2> {
+        (0..4).fold(None, |last, _| self.sent_in_a_frame().or(last))
+    }
+
+    /// The size the window is sent in one frame.
+    fn sent_in_a_frame(&self) -> Option<Vec2> {
+        let mut sizes = self.frame().commands.into_iter().filter_map(|(id, command)| match command {
+            ViewportCommand::InnerSize(size) if id != ViewportId::ROOT => Some(size),
+            _ => None,
+        });
+        sizes.next_back()
+    }
+}
+
+/// A dialog window the user can resize follows its content's size until the user resizes it, and then keeps the size
+/// the user gave it, also when its content changes.
+#[trial]
+fn a_resizable_dialog_window_keeps_the_size_the_user_gives_it() {
+    let dialog = SizedDialog::new(Vec2::new(300.0, 200.0), Vec2::new(240.0, 120.0));
+    dialog.frame();
+    dialog.report(Vec2::new(800.0, 600.0));
+    let opened = dialog.sent().expect("the window takes its content's size");
+    dialog.report(opened);
+    assert_eq!(dialog.sent(), None, "the window stands at its content's size");
+    dialog.content.set(Vec2::new(320.0, 200.0));
+    let grown = dialog.sent().expect("the window follows its content");
+    assert!(grown.x > opened.x, "it grows with its content: {opened:?} to {grown:?}");
+    dialog.report(grown);
+    dialog.sent();
+    dialog.report(grown + Vec2::splat(150.0));
+    assert_eq!(dialog.sent(), None, "the window keeps the user's size");
+    dialog.content.set(Vec2::new(340.0, 260.0));
+    assert_eq!(dialog.sent(), None, "it keeps it when its content changes");
+    dialog.report(grown);
+    assert_eq!(dialog.sent(), None, "it stays the user's back at the size it was given");
+}
+
+/// Content that changes while nothing may be sent to a resizable dialog window sizes the window afterwards.
+#[trial]
+fn a_resizable_dialog_window_takes_a_content_size_that_had_to_wait() {
+    let dialog = SizedDialog::new(Vec2::new(300.0, 200.0), Vec2::new(240.0, 120.0));
+    dialog.frame();
+    dialog.report(Vec2::new(800.0, 600.0));
+    let opened = dialog.sent().expect("the window takes its content's size");
+    dialog.report(opened);
+    dialog.sent();
+    dialog.report_as(opened, 1.0, true);
+    dialog.content.set(Vec2::new(340.0, 240.0));
+    assert_eq!(dialog.sent(), None, "nothing is sent to a maximized window");
+    dialog.report(opened);
+    let grown = dialog.sent().expect("the waiting size goes out");
+    assert!(grown.x > opened.x, "it is the new content's size: {opened:?} to {grown:?}");
+}
+
+/// A size that is not the user's does not make a resizable dialog window the user's: the one the OS gives in place of
+/// the size sent, the old one of a window that moves to a display of another scale, and the maximized one a restored
+/// window still reports.
+#[trial]
+fn a_resizable_dialog_window_still_follows_its_content_after_a_size_not_the_users() {
+    let follows_after = |reports: fn(&SizedDialog, Vec2), what: &str| {
+        let dialog = SizedDialog::new(Vec2::new(300.0, 200.0), Vec2::new(240.0, 120.0));
+        dialog.frame();
+        dialog.report(Vec2::new(800.0, 600.0));
+        let opened = (0..4).find_map(|_| dialog.sent_in_a_frame()).expect("the window takes its content's size");
+        reports(&dialog, opened);
+        dialog.report(opened);
+        dialog.sent();
+        dialog.content.set(Vec2::new(340.0, 240.0));
+        assert!(dialog.sent().is_some_and(|grown| grown.x > opened.x), "{what}");
+    };
+    follows_after(|dialog, opened| dialog.seen_at(opened * 1.5, 1.0, false), "a size the OS gives in place of the one sent");
+    follows_after(
+        |dialog, opened| {
+            dialog.seen_at(opened, 1.0, false);
+            dialog.seen_at(opened * 2.0, 2.0, false);
+        },
+        "the old size on a display of another scale",
+    );
+    follows_after(
+        |dialog, opened| {
+            dialog.seen_at(opened, 1.0, false);
+            dialog.seen_at(opened * 3.0, 1.0, true);
+            dialog.seen_at(opened * 3.0, 1.0, false);
+        },
+        "the maximized size of a restored window",
+    );
+}
+
+/// A change of the interface zoom is no resize by the user: the OS window keeps its pixels, so it reports fewer points
+/// at the same native scale, and a resizable dialog window not yet resized by the user is sent its content's size again.
+/// One the user resized stays the user's.
+#[trial]
+fn a_resizable_dialog_window_follows_its_content_through_a_change_of_the_interface_scale() {
+    const ZOOM: f32 = 1.25;
+    let after_zoom = |user_resizes: bool| {
+        let dialog = SizedDialog::new(Vec2::new(300.0, 200.0), Vec2::new(240.0, 120.0));
+        dialog.frame();
+        dialog.report(Vec2::new(800.0, 600.0));
+        let opened = (0..4).find_map(|_| dialog.sent_in_a_frame()).expect("the window takes its content's size");
+        dialog.report(opened);
+        assert_eq!(dialog.sent(), None, "the window stands at its content's size");
+        if user_resizes {
+            dialog.report(opened + Vec2::splat(100.0));
+            assert_eq!(dialog.sent(), None, "the window keeps the user's size");
+        }
+        let stands = if user_resizes { opened + Vec2::splat(100.0) } else { opened };
+        dialog.windows.root_env(RootEnv::default().scale(Scale::new(ZOOM)));
+        // The OS window keeps its pixels, so it stands at fewer points.
+        let shrunk = stands / ZOOM;
+        dialog.report(shrunk);
+        (shrunk, dialog.sent())
+    };
+    let (shrunk, sent) = after_zoom(false);
+    let sent = sent.expect("the window is sent its content's size again");
+    assert!(sent.x > shrunk.x, "the window is not left cut off at {shrunk:?}: it is sent {sent:?}");
+    assert_eq!(after_zoom(true).1, None, "the size of a window the user resized is kept through a change of the scale");
+}
+
+/// A resizable dialog window with less content than the least size a resize leaves opens at its content's size: the
+/// OS is never told a least size above it.
+#[trial]
+fn a_resizable_dialog_window_opens_at_a_content_size_below_its_least_size() {
+    let dialog = SizedDialog::new(Vec2::new(150.0, 80.0), Vec2::new(500.0, 400.0));
+    let least = || builder_titled(&dialog.frame(), "sized").1.min_inner_size;
+    assert_eq!(least(), None, "no least size goes out before the content's size is known");
+    dialog.report(Vec2::new(800.0, 600.0));
+    let opened = dialog.sent().expect("the window takes its content's size");
+    assert!(opened.x < dialog.least.x && opened.y < dialog.least.y, "the content is smaller than the least size: {opened:?}");
+    let least = least().expect("a least size goes out");
+    assert!(least.x <= opened.x && least.y <= opened.y, "the least size {least:?} leaves the window at {opened:?}");
 }
 
 /// photocraft#16595: a full-window container in a window of its own keeps the size the window has. Its body takes
@@ -5567,44 +8804,1721 @@ fn a_palettes_monitor_asked_across_a_zoom_change_stays_the_monitor_under_it() {
 
 /// A palette's window over the main window is the window under a point inside it while it is shown. While the app's
 /// state hides it (under the main window's modal) or the window is minimized, the main window is the one under that
-/// point, and the palette's window is not listed.
+/// point, and the palette's window is not listed. On Windows only a modal that fills the main window hides the palette;
+/// under a dialog it stays shown, and stays the window under the point.
 #[trial]
 fn a_hidden_or_minimized_window_is_under_no_point() {
-    let windows = Windows::new();
-    let main = Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0));
-    let placed = Rect::from_min_size(Pos2::new(200.0, 100.0), Vec2::new(300.0, 200.0));
-    windows.root_info(ViewportInfo { inner_rect: Some(main), outer_rect: Some(main), ..ViewportInfo::default() });
-    let frame = |modal: bool| {
+    for os in [Os::Windows, Os::Linux, Os::Mac] {
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), Arc::new(FakeSystem::new())));
+        let main = Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0));
+        let placed = Rect::from_min_size(Pos2::new(200.0, 100.0), Vec2::new(300.0, 200.0));
+        windows.root_info(ViewportInfo { inner_rect: Some(main), outer_rect: Some(main), ..ViewportInfo::default() });
+        let frame = |modal: Option<&Overlay>| {
+            windows.frame(vec![], vec![], |ui| {
+                Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                    ui.allocate_exact_size(placed.size(), egui::Sense::hover());
+                });
+                if let Some(overlay) = modal {
+                    let props = ContainerProps::new().mount(Mount::Layer(overlay.clone()));
+                    Modal { common: Common::new(), props }.id_salt("modal").show(ui, |_, _| {});
+                }
+            })
+        };
+        let (id, _) = builder_titled(&frame(None), "tool");
+        windows.child_info(ViewportInfo { inner_rect: Some(placed), outer_rect: Some(placed), ..ViewportInfo::default() });
+        let host = WindowHost::of(&windows.ctx);
+        let under = |modal: Option<&Overlay>| {
+            for _ in 0..3 {
+                frame(modal);
+            }
+            let point = windows.facts(id).outer_rect.map_or(placed.center(), |rect| rect.center());
+            (host.viewport_at(point), host.viewports_at(point).contains(&id))
+        };
+        let (shown, hidden) = ((Some(id), true), (Some(ViewportId::ROOT), false));
+        assert_eq!(under(None), shown, "{os:?}: the shown palette is under its own center");
+        let facts = windows.facts(id);
+        assert!(
+            facts.outer_rect.is_some_and(|rect| rect.width() > 0.0 && rect.height() > 0.0 && main.contains_rect(rect)),
+            "{os:?}: the palette lies over the main window: {facts:?}"
+        );
+        let under_dialog = if os == Os::Windows { shown } else { hidden };
+        assert_eq!(under(Some(&Overlay::modal())), under_dialog, "{os:?}: a dialog of the main window hides the palette except on Windows");
+        assert_eq!(under(None), shown, "{os:?}: the dialog closed: the palette is under the point");
+        let filling = Overlay::full_window(FocusPolicy::DIALOG);
+        assert_eq!(under(Some(&filling)), hidden, "{os:?}: the palette hidden under the modal: the main window is under the point");
+        assert_eq!(under(None), shown, "{os:?}: the modal closed: the palette is under the point again");
+        windows.child_info(ViewportInfo { minimized: Some(true), ..windows.facts(id) });
+        assert_eq!(under(None), hidden, "{os:?}: the palette minimized: the main window is under the point");
+    }
+}
+
+/// A window that passes the pointer to the windows behind it (a tooltip's) is under no point: the main window's points
+/// behind it are not covered. The same window that takes the pointer covers them.
+#[trial]
+fn a_window_that_passes_the_pointer_covers_nothing() {
+    for passes_pointer in [true, false] {
+        let windows = Windows::new();
+        let main = Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0));
+        let placed = Rect::from_min_size(Pos2::new(200.0, 100.0), Vec2::new(300.0, 200.0));
+        windows.root_info(ViewportInfo { inner_rect: Some(main), outer_rect: Some(main), ..ViewportInfo::default() });
+        let frame = || {
+            windows.frame(vec![], vec![], |ui| {
+                Palette::new("tool", Some(WindowSpec::tool().passes_pointer(passes_pointer))).show(ui, |ui, _| {
+                    ui.allocate_exact_size(placed.size(), egui::Sense::hover());
+                });
+            })
+        };
+        let (id, _) = builder_titled(&frame(), "tool");
+        windows.child_info(ViewportInfo { inner_rect: Some(placed), outer_rect: Some(placed), ..ViewportInfo::default() });
+        for _ in 0..3 {
+            frame();
+        }
+        let shown = windows.facts(id).outer_rect.expect("the palette's window has a place");
+        let host = WindowHost::of(&windows.ctx);
+        assert_eq!(host.viewports_at(shown.center()).contains(&id), !passes_pointer, "listed (passes the pointer: {passes_pointer})");
+        assert_eq!(host.covered_at(ViewportId::ROOT, shown.center()), !passes_pointer, "covered (passes the pointer: {passes_pointer})");
+    }
+}
+
+/// A window the app opens with egui itself stands as its builder says: one that stays on top, or on Windows one the main
+/// window owns, lies over the focused main window. A hidden one, one that passes the pointer and one whose owner Windows
+/// minimized are not listed. Raising a window that stays on top leaves it there, until its builder names another level.
+#[trial]
+fn a_window_opened_with_egui_lies_where_its_builder_puts_it() {
+    let other = ViewportId::from_hash_of("other");
+    let top = || ViewportBuilder::default().with_window_level(egui::WindowLevel::AlwaysOnTop);
+    let windows_on = |os: Os| {
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), Arc::new(FakeSystem::new())));
+        let at = |rect: Rect, focused: bool| ViewportInfo {
+            inner_rect: Some(rect),
+            outer_rect: Some(rect),
+            focused: Some(focused),
+            ..ViewportInfo::default()
+        };
+        windows.root_info(at(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0)), true));
+        windows.child_info(at(Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(200.0, 150.0)), false));
+        windows
+    };
+    let frame = |windows: &Windows, builder: &ViewportBuilder| {
         windows.frame(vec![], vec![], |ui| {
-            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
-                ui.allocate_exact_size(placed.size(), egui::Sense::hover());
+            ui.ctx().show_viewport_immediate(other, builder.clone(), |_, _| {});
+        })
+    };
+    let under = |windows: &Windows, builder: &ViewportBuilder| {
+        after_frames(3, || frame(windows, builder));
+        WindowHost::of(&windows.ctx).viewports_under(ViewportId::ROOT, Pos2::new(150.0, 150.0))
+    };
+    let owned = ViewportBuilder::default().with_owner(ViewportId::ROOT);
+    let passes = top().with_mouse_passthrough(true);
+    for (case, os, builder, expected) in [
+        ("an ordinary window", Os::Linux, ViewportBuilder::default(), vec![ViewportId::ROOT, other]),
+        ("a window that stays on top", Os::Linux, top(), vec![other, ViewportId::ROOT]),
+        ("a window that passes the pointer", Os::Linux, passes, vec![ViewportId::ROOT]),
+        ("a hidden window", Os::Linux, top().with_visible(false), vec![ViewportId::ROOT]),
+        ("an owned window on Windows", Os::Windows, owned.clone(), vec![other, ViewportId::ROOT]),
+        ("an owned window on Linux", Os::Linux, owned.clone(), vec![ViewportId::ROOT, other]),
+    ] {
+        assert_eq!(under(&windows_on(os), &builder), expected, "{case}");
+    }
+    let main = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0)));
+    for (os, listed) in [(Os::Windows, vec![]), (Os::Linux, vec![other])] {
+        let windows = windows_on(os);
+        windows.root_info(ViewportInfo { inner_rect: main, outer_rect: main, minimized: Some(true), ..ViewportInfo::default() });
+        assert_eq!(under(&windows, &owned), listed, "the owner is minimized on {os:?}");
+    }
+
+    let windows = windows_on(Os::Linux);
+    under(&windows, &top());
+    assert!(WindowHost::of(&windows.ctx).act(other, WindowAction::Raise), "the window is raised");
+    let sent = frame(&windows, &top()).commands.into_iter().filter_map(|(id, command)| match command {
+        ViewportCommand::WindowLevel(level) if id == other => Some(level),
+        _ => None,
+    });
+    // A window system ignores the level a window has, so the window leaves it first.
+    let levels: Vec<_> = sent.collect();
+    assert_eq!(levels, [egui::WindowLevel::Normal, egui::WindowLevel::AlwaysOnTop], "the raised window comes back to its level");
+    assert_eq!(under(&windows, &top()), [other, ViewportId::ROOT], "after the raise");
+    let ordinary = ViewportBuilder::default().with_window_level(egui::WindowLevel::Normal);
+    assert_eq!(under(&windows, &ordinary), [ViewportId::ROOT, other], "once its builder makes it ordinary");
+}
+
+/// An egui command the app sends to a window it opened itself counts over the window's builder, which egui does not
+/// change with it, until the builder names another value or the backend replaces the window. Made ordinary, the window
+/// lies in front of the focused main window on Windows and behind it on Linux.
+#[trial]
+fn a_command_to_a_window_opened_with_egui_counts_over_its_builder() {
+    let other = ViewportId::from_hash_of("other");
+    for (os, ordinary) in [(Os::Windows, vec![other, ViewportId::ROOT]), (Os::Linux, vec![ViewportId::ROOT, other])] {
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), Arc::new(FakeSystem::new())));
+        let at = |rect: Rect, focused: bool| ViewportInfo {
+            inner_rect: Some(rect),
+            outer_rect: Some(rect),
+            focused: Some(focused),
+            ..ViewportInfo::default()
+        };
+        windows.root_info(at(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0)), true));
+        windows.child_info(at(Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(200.0, 150.0)), false));
+        let top = ViewportBuilder::default().with_window_level(egui::WindowLevel::AlwaysOnTop);
+        let hidden = top.with_visible(false).with_mouse_passthrough(false);
+        let frame = |builder: &ViewportBuilder, command: Option<ViewportCommand>| {
+            windows.frame(vec![], vec![], |ui| {
+                ui.ctx().show_viewport_immediate(other, builder.clone(), |_, _| {});
+                if let Some(command) = command.clone() {
+                    ui.ctx().send_viewport_cmd_to(other, command);
+                }
+            })
+        };
+        let under = |builder: &ViewportBuilder, command: Option<ViewportCommand>| {
+            frame(builder, command);
+            after_frames(2, || frame(builder, None));
+            WindowHost::of(&windows.ctx).viewports_under(ViewportId::ROOT, Pos2::new(150.0, 150.0))
+        };
+        assert_eq!(under(&hidden, None), [ViewportId::ROOT], "the builder hides the window on {os:?}");
+        for (command, expected, case) in [
+            (ViewportCommand::Visible(true), vec![other, ViewportId::ROOT], "shown by a command"),
+            (ViewportCommand::MousePassthrough(true), vec![ViewportId::ROOT], "made to pass the pointer by a command"),
+            (ViewportCommand::MousePassthrough(false), vec![other, ViewportId::ROOT], "made to take the pointer by a command"),
+            (ViewportCommand::WindowLevel(egui::WindowLevel::Normal), ordinary.clone(), "made ordinary by a command"),
+            (ViewportCommand::Visible(false), vec![ViewportId::ROOT], "hidden by a command"),
+        ] {
+            assert_eq!(under(&hidden, Some(command)), expected, "{case} on {os:?}");
+        }
+        let shown = hidden.with_visible(true);
+        assert_eq!(under(&shown, None), ordinary, "shown by its builder, at the level the command gave it on {os:?}");
+        let replaced = shown.with_taskbar(false);
+        assert_eq!(under(&replaced, None), [other, ViewportId::ROOT], "replaced by a window at the builder's level on {os:?}");
+    }
+}
+
+/// A window hidden by a command and shown again by one that no pass put out, as eframe takes the commands of a hidden
+/// main window, is listed from the time it reports the focus, also once it loses it.
+#[trial]
+fn a_hidden_window_that_reports_the_focus_is_shown() {
+    let windows = Windows::new();
+    let (other, another) = (ViewportId::from_hash_of("other"), ViewportId::from_hash_of("another"));
+    let info = |size: f32| {
+        let rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(size)));
+        ViewportInfo { inner_rect: rect, outer_rect: rect, focused: Some(false), ..ViewportInfo::default() }
+    };
+    windows.root_info(info(600.0));
+    windows.child_info(info(300.0));
+    let listed = |hide: bool| {
+        let hide = Cell::new(hide);
+        after_frames(3, || {
+            windows.frame(vec![], vec![], |ui| {
+                for window in [other, another] {
+                    ui.ctx().show_viewport_immediate(window, ViewportBuilder::default(), |_, _| {});
+                }
+                if hide.take() {
+                    ui.ctx().send_viewport_cmd_to(other, ViewportCommand::Visible(false));
+                }
+            })
+        });
+        WindowHost::of(&windows.ctx).viewports_under(ViewportId::ROOT, Pos2::new(100.0, 100.0)).contains(&other)
+    };
+    assert!(!listed(true), "hidden by the command");
+    windows.focus(other);
+    assert!(listed(false), "with the focus");
+    windows.focus(another);
+    assert!(listed(false), "after another window took the focus");
+}
+
+/// A window raised without the focus lies in front of the others at its level, the focused one included, until a window
+/// takes the focus, the focused one is pressed or moves, or another window is raised.
+#[trial]
+fn a_raised_window_lies_in_front_until_the_focus_moves() {
+    let shell = ShellInfo::default().os(Os::Linux).caps(Caps::native(Os::Linux));
+    let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+    let (first, second) = (ViewportId::from_hash_of("first"), ViewportId::from_hash_of("second"));
+    let info = |size: f32, focused: bool| {
+        let rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(size)));
+        ViewportInfo { inner_rect: rect, outer_rect: rect, focused: Some(focused), ..ViewportInfo::default() }
+    };
+    windows.root_info(info(600.0, false));
+    windows.child_info(info(300.0, false));
+    let top = ViewportBuilder::default().with_window_level(egui::WindowLevel::AlwaysOnTop);
+    let under = || {
+        after_frames(3, || {
+            windows.frame(vec![], vec![], |ui| {
+                for window in [first, second] {
+                    ui.ctx().show_viewport_immediate(window, top.clone(), |_, _| {});
+                }
+            })
+        });
+        WindowHost::of(&windows.ctx).viewports_under(ViewportId::ROOT, Pos2::new(100.0, 100.0))
+    };
+    let raise = |window: ViewportId| assert!(WindowHost::of(&windows.ctx).act(window, WindowAction::Raise), "the window is raised");
+    under();
+    // The windows are of one size and none had the focus: only the raise tells their order.
+    for (raised, behind) in [(first, second), (second, first)] {
+        raise(raised);
+        assert_eq!(under(), [raised, behind, ViewportId::ROOT], "without the focus in either window");
+    }
+    windows.focus(first);
+    assert_eq!(under(), [first, second, ViewportId::ROOT], "after the first window took the focus");
+    raise(second);
+    assert_eq!(under(), [second, first, ViewportId::ROOT], "the second window raised over the focused first one");
+    windows.send(first, vec![press(Pos2::new(20.0, 20.0)), release(Pos2::new(20.0, 20.0))]);
+    assert_eq!(under(), [first, second, ViewportId::ROOT], "after a press in the focused first window");
+    raise(second);
+    assert_eq!(under(), [second, first, ViewportId::ROOT], "the second window raised again");
+    let moved_to = Some(Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::splat(300.0)));
+    windows.child_info(ViewportInfo { inner_rect: moved_to, outer_rect: moved_to, ..info(300.0, false) });
+    assert_eq!(under(), [first, second, ViewportId::ROOT], "after the focused first window moved");
+}
+
+/// The facts of an unfocused window that covers a square of the desktop, `size` wide, with its corner at (`at`, `at`).
+fn square(at: f32, size: f32) -> ViewportInfo {
+    let rect = Some(Rect::from_min_size(Pos2::new(at, at), Vec2::splat(size)));
+    ViewportInfo { inner_rect: rect, outer_rect: rect, focused: Some(false), ..ViewportInfo::default() }
+}
+
+/// The windows under a point of the main window, the topmost first, after a few frames that open `opened` with egui. The
+/// app sends `command` in the first one.
+fn opened_under(windows: &Windows, opened: &[(ViewportId, ViewportBuilder)], command: Option<(ViewportId, ViewportCommand)>) -> Vec<ViewportId> {
+    let command = Cell::new(command);
+    after_frames(3, || {
+        windows.frame(vec![], vec![], |ui| {
+            for (window, builder) in opened {
+                ui.ctx().show_viewport_immediate(*window, builder.clone(), |_, _| {});
+            }
+            if let Some((window, command)) = command.take() {
+                ui.ctx().send_viewport_cmd_to(window, command);
+            }
+        })
+    });
+    WindowHost::of(&windows.ctx).viewports_under(ViewportId::ROOT, Pos2::new(100.0, 100.0))
+}
+
+/// A window that stops staying on top comes in front of the focused window on Windows and macOS, until a press in the
+/// focused one, whether a command, its builder or `SetLevel` changes its level. On Linux it lies behind it.
+#[trial]
+fn a_window_that_stops_staying_on_top_lies_in_front_of_the_focused_one() {
+    enum By {
+        Command,
+        Builder,
+        SetLevel,
+    }
+    let (first, second) = (ViewportId::from_hash_of("first"), ViewportId::from_hash_of("second"));
+    let top = || ViewportBuilder::default().with_window_level(egui::WindowLevel::AlwaysOnTop);
+    let ordinary = || ViewportBuilder::default().with_window_level(egui::WindowLevel::Normal);
+    for (os, comes) in [(Os::Windows, true), (Os::Mac, true), (Os::Linux, false)] {
+        for (by, name) in [(By::Command, "a command"), (By::Builder, "its builder"), (By::SetLevel, "SetLevel")] {
+            let windows = windows_on(os);
+            windows.root_info(square(0.0, 600.0));
+            windows.child_info(square(0.0, 300.0));
+            let mut opened = [(first, ViewportBuilder::default()), (second, top())];
+            opened_under(&windows, &opened, None);
+            windows.focus(first);
+            assert_eq!(opened_under(&windows, &opened, None), [second, first, ViewportId::ROOT], "the second window stays on top on {os:?}");
+            let mut command = None;
+            match by {
+                By::Command => command = Some((second, ViewportCommand::WindowLevel(egui::WindowLevel::Normal))),
+                By::Builder => opened[1].1 = ordinary(),
+                By::SetLevel => {
+                    let set = WindowHost::of(&windows.ctx).act(second, WindowAction::SetLevel(WindowLevel::Normal));
+                    assert!(set, "the level is set on {os:?}");
+                }
+            }
+            let expected = if comes { [second, first, ViewportId::ROOT] } else { [first, second, ViewportId::ROOT] };
+            assert_eq!(opened_under(&windows, &opened, command), expected, "made ordinary by {name} on {os:?}");
+            windows.send(first, vec![press(Pos2::new(20.0, 20.0)), release(Pos2::new(20.0, 20.0))]);
+            assert_eq!(opened_under(&windows, &opened, None), [first, second, ViewportId::ROOT], "after a press in the focused window on {os:?}");
+        }
+    }
+}
+
+/// A window whose builder puts it on top in the frame that `SetLevel` makes it ordinary takes the builder's level first, so
+/// it comes in front of the focused one as it leaves that level.
+#[trial]
+fn a_level_set_as_the_builder_changes_it_counts_from_the_builders_level() {
+    let (first, second) = (ViewportId::from_hash_of("first"), ViewportId::from_hash_of("second"));
+    for os in [Os::Windows, Os::Mac] {
+        let windows = windows_on(os);
+        windows.root_info(square(0.0, 600.0));
+        windows.child_info(square(0.0, 300.0));
+        let mut opened = [(first, ViewportBuilder::default()), (second, ViewportBuilder::default())];
+        opened_under(&windows, &opened, None);
+        windows.focus(first);
+        assert_eq!(opened_under(&windows, &opened, None), [first, second, ViewportId::ROOT], "both ordinary on {os:?}");
+        opened[1].1 = ViewportBuilder::default().with_window_level(egui::WindowLevel::AlwaysOnTop);
+        assert!(WindowHost::of(&windows.ctx).act(second, WindowAction::SetLevel(WindowLevel::Normal)), "the level is set on {os:?}");
+        assert_eq!(opened_under(&windows, &opened, None), [second, first, ViewportId::ROOT], "through the topmost level on {os:?}");
+    }
+}
+
+/// On Windows a focused window sent to the bottom and back to the ordinary level lies behind the others until it is
+/// pressed or takes the focus again. On macOS it comes back in front of them.
+#[trial]
+fn a_focused_window_sent_to_the_bottom_and_back_lies_behind_on_windows() {
+    let (first, second) = (ViewportId::from_hash_of("first"), ViewportId::from_hash_of("second"));
+    let opened = [(first, ViewportBuilder::default()), (second, ViewportBuilder::default())];
+    let (in_front, behind) = ([first, second, ViewportId::ROOT], [second, ViewportId::ROOT, first]);
+    for (os, back) in [(Os::Windows, behind), (Os::Mac, in_front)] {
+        let windows = windows_on(os);
+        windows.root_info(square(0.0, 600.0));
+        windows.child_info(square(0.0, 300.0));
+        opened_under(&windows, &opened, None);
+        windows.focus(first);
+        assert_eq!(opened_under(&windows, &opened, None), in_front, "with the focus on {os:?}");
+        let there_and_back = || {
+            let level = |level| Some((first, ViewportCommand::WindowLevel(level)));
+            assert_eq!(opened_under(&windows, &opened, level(egui::WindowLevel::AlwaysOnBottom)), behind, "at the bottom on {os:?}");
+            assert_eq!(opened_under(&windows, &opened, level(egui::WindowLevel::Normal)), back, "back at the ordinary level on {os:?}");
+        };
+        there_and_back();
+        windows.send(first, vec![press(Pos2::new(20.0, 20.0)), release(Pos2::new(20.0, 20.0))]);
+        assert_eq!(opened_under(&windows, &opened, None), in_front, "after a press in it on {os:?}");
+        there_and_back();
+        windows.focus(second);
+        opened_under(&windows, &opened, None);
+        windows.focus(first);
+        assert_eq!(opened_under(&windows, &opened, None), in_front, "after it took the focus again on {os:?}");
+    }
+}
+
+/// The commands an app sends from its logic while no pass runs, as eframe runs it while every window is hidden, count like
+/// those a pass puts out: they show a window, put it on top and let the pointer through.
+#[trial]
+fn a_command_sent_from_the_apps_logic_without_a_pass_counts() {
+    let windows = Windows::new();
+    let other = ViewportId::from_hash_of("other");
+    let opened = [(other, ViewportBuilder::default().with_visible(false))];
+    let main = ViewportInfo { focused: Some(true), ..square(0.0, 600.0) };
+    windows.root_info(main.clone());
+    windows.child_info(square(0.0, 300.0));
+    assert_eq!(opened_under(&windows, &opened, None), [ViewportId::ROOT], "its builder hides the other window");
+    let from_logic = |commands: &[ViewportCommand]| {
+        let viewports = [(ViewportId::ROOT, main.clone()), (other, windows.facts(other))].into_iter().collect();
+        let output = windows.ctx.run_logic(&egui::RawInput { viewports, ..egui::RawInput::default() }, |ctx| {
+            for command in commands {
+                ctx.send_viewport_cmd_to(other, command.clone());
+            }
+            craft_ui::runtime::windows::logic(ctx);
+        });
+        assert_eq!(output.viewport_commands.get(&other).map(Vec::as_slice), Some(commands), "the commands reach the window");
+        WindowHost::of(&windows.ctx).viewports_under(ViewportId::ROOT, Pos2::new(100.0, 100.0))
+    };
+    let shown = from_logic(&[ViewportCommand::Visible(true), ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop)]);
+    assert_eq!(shown, [other, ViewportId::ROOT], "shown on top");
+    assert_eq!(opened_under(&windows, &opened, None), [other, ViewportId::ROOT], "in the frames after it");
+    assert_eq!(from_logic(&[ViewportCommand::MousePassthrough(true)]), [ViewportId::ROOT], "made to pass the pointer");
+}
+
+/// Windows replaces a window opened with egui when the window that owns it is replaced: the new one has the level and the
+/// pointer passthrough its builder names, not those a command gave the one before. On Linux the window stays.
+#[trial]
+fn a_window_replaced_with_its_owner_loses_what_commands_gave_it_on_windows() {
+    let (owner, owned) = (ViewportId::from_hash_of("owner"), ViewportId::from_hash_of("owned"));
+    let top = ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop);
+    for os in [Os::Windows, Os::Linux] {
+        for command in [top.clone(), ViewportCommand::MousePassthrough(true)] {
+            let windows = windows_on(os);
+            windows.root_info(ViewportInfo { focused: Some(true), ..square(0.0, 600.0) });
+            windows.child_info(square(0.0, 300.0));
+            let mut opened = [(owner, ViewportBuilder::default()), (owned, ViewportBuilder::default().with_owner(owner))];
+            let ordinary = |under: &[ViewportId]| under.first() == Some(&ViewportId::ROOT) && under.contains(&owned);
+            assert!(ordinary(&opened_under(&windows, &opened, None)), "an ordinary window on {os:?}");
+            assert!(!ordinary(&opened_under(&windows, &opened, Some((owned, command.clone())))), "after {command:?} on {os:?}");
+            opened[0].1 = ViewportBuilder::default().with_taskbar(false);
+            let under = opened_under(&windows, &opened, None);
+            assert_eq!(ordinary(&under), os == Os::Windows, "{command:?}, then its owner is replaced on {os:?}: {under:?}");
+        }
+    }
+}
+
+/// A focused window that the app moves or resizes, by a command or in its builder, does not come in front of a window
+/// raised over it. One that the user resizes does.
+#[trial]
+fn a_focused_window_the_app_moves_stays_behind_a_raised_one() {
+    let windows = windows_on(Os::Linux);
+    let (first, second) = (ViewportId::from_hash_of("first"), ViewportId::from_hash_of("second"));
+    windows.root_info(square(0.0, 600.0));
+    windows.child_info(square(0.0, 300.0));
+    let mut opened = [(first, ViewportBuilder::default()), (second, ViewportBuilder::default())];
+    opened_under(&windows, &opened, None);
+    windows.focus(first);
+    opened_under(&windows, &opened, None);
+    assert!(WindowHost::of(&windows.ctx).act(second, WindowAction::Raise), "the window is raised");
+    let raised = [second, first, ViewportId::ROOT];
+    assert_eq!(opened_under(&windows, &opened, None), raised, "after the raise");
+    let place = |min: f32, size: f32| Some(Rect::from_min_size(Pos2::new(min, min), Vec2::splat(size)));
+    let to = Some((first, ViewportCommand::OuterPosition(Pos2::new(40.0, 40.0))));
+    assert_eq!(opened_under(&windows, &opened, to), raised, "moved by a command");
+    assert_eq!(windows.facts(first).outer_rect, place(40.0, 300.0), "the command moved the window");
+    let to = Some((first, ViewportCommand::InnerSize(Vec2::splat(250.0))));
+    assert_eq!(opened_under(&windows, &opened, to), raised, "resized by a command");
+    assert_eq!(windows.facts(first).outer_rect, place(40.0, 250.0), "the command resized the window");
+    opened[0].1 = ViewportBuilder::default().with_position(Pos2::new(60.0, 60.0));
+    assert_eq!(opened_under(&windows, &opened, None), raised, "moved by its builder");
+    assert_eq!(windows.facts(first).outer_rect, place(60.0, 250.0), "the builder moved the window");
+    // The window system resizes a window that is smaller than its new least size.
+    let to = Some((first, ViewportCommand::MinInnerSize(Vec2::splat(280.0))));
+    assert_eq!(opened_under(&windows, &opened, to), raised, "given a least size");
+    windows.child_info(square(60.0, 280.0));
+    assert_eq!(opened_under(&windows, &opened, None), raised, "resized to its least size");
+    // A size and the one before it, sent together, leave the window as it is: no size stays on its way.
+    let queue = |size: f32| windows.ctx.send_viewport_cmd_to(first, ViewportCommand::InnerSize(Vec2::splat(size)));
+    queue(200.0);
+    queue(280.0);
+    assert_eq!(opened_under(&windows, &opened, None), raised, "resized there and back");
+    windows.child_info(square(60.0, 200.0));
+    assert_eq!(opened_under(&windows, &opened, None), [first, second, ViewportId::ROOT], "resized by the user");
+}
+
+/// A focused window that runs its passes apart from the main window's, and another window that is raised over it. Both
+/// lie at the main window's corner, 300 points wide.
+struct RaisedOver {
+    windows: Windows,
+    focused: ViewportId,
+    raised: ViewportId,
+    builder: ViewportBuilder,
+}
+
+impl RaisedOver {
+    fn new(builder: ViewportBuilder) -> Self {
+        let (focused, raised) = (ViewportId::from_hash_of("focused"), ViewportId::from_hash_of("raised"));
+        let over = Self { windows: windows_on(Os::Linux), focused, raised, builder };
+        over.windows.root_info(square(0.0, 600.0));
+        over.windows.child_info(square(0.0, 300.0));
+        let opened = [(focused, over.builder.clone()), (raised, ViewportBuilder::default())];
+        opened_under(&over.windows, &opened, None);
+        over.windows.focus(focused);
+        opened_under(&over.windows, &opened, None);
+        over
+    }
+
+    /// A pass of the main window that sends the focused one `command`.
+    fn main_pass(&self, command: Option<ViewportCommand>) {
+        // The fake window system gives every child the place of a command to one. The raised window keeps its own.
+        self.windows.child_info(square(0.0, 300.0));
+        self.windows.frame(vec![], vec![], |ui| {
+            ui.ctx().show_viewport_deferred(self.focused, self.builder.clone(), |_, _| {});
+            ui.ctx().show_viewport_immediate(self.raised, ViewportBuilder::default(), |_, _| {});
+            if let Some(command) = command.clone() {
+                ui.ctx().send_viewport_cmd_to(self.focused, command);
+            }
+        });
+    }
+
+    /// A pass of the focused window's own at `time` seconds, which finds it `size` wide with its corner at (`at`, `at`).
+    fn own_pass(&self, time: f64, at: f32, size: f32) {
+        self.own_pass_of(time, square(at, size));
+    }
+
+    /// A pass of the focused window's own at `time` seconds, which finds it as `own` says.
+    fn own_pass_of(&self, time: f64, own: ViewportInfo) {
+        use craft_ui::runtime::frame::{FrameInput, set_input};
+        set_input(&self.windows.ctx, FrameInput::new(RootEnv::new()));
+        let own = ViewportInfo { focused: Some(true), ..own };
+        let viewports = [(ViewportId::ROOT, square(0.0, 600.0)), (self.focused, own), (self.raised, square(0.0, 300.0))].into_iter().collect();
+        let input = egui::RawInput { viewport_id: self.focused, viewports, time: Some(time), ..egui::RawInput::default() };
+        self.windows.ctx.run_ui(input, |_| {}).textures_delta.clear();
+    }
+
+    /// Raises the other window over the focused one.
+    fn raise(&self) {
+        assert!(WindowHost::of(&self.windows.ctx).act(self.raised, WindowAction::Raise), "the window is raised");
+        // The first of these passes puts the raise out, so the second is the first that a move could end it in.
+        self.main_pass(None);
+        self.main_pass(None);
+        assert_eq!(self.front(), Some(self.raised), "after the raise");
+    }
+
+    fn front(&self) -> Option<ViewportId> {
+        WindowHost::of(&self.windows.ctx).viewports_under(ViewportId::ROOT, Pos2::new(100.0, 100.0)).first().copied()
+    }
+}
+
+/// A focused window that the app gives a size outside its limits stays behind a window raised over it, whether the window
+/// system keeps it within the limits or gives it that size, and whether a command or its builder set them.
+#[trial]
+fn a_focused_window_sized_past_its_limits_by_the_app_stays_behind_a_raised_one() {
+    let limited = ViewportBuilder::default().with_min_inner_size([280.0, 280.0]).with_max_inner_size([320.0, 320.0]);
+    for (builder, commands, by) in [
+        (limited, vec![], "its builder"),
+        (
+            ViewportBuilder::default(),
+            vec![ViewportCommand::MinInnerSize(Vec2::splat(280.0)), ViewportCommand::MaxInnerSize(Vec2::splat(320.0))],
+            "commands",
+        ),
+    ] {
+        for (asked, limit) in [(250.0, 280.0), (400.0, 320.0)] {
+            for got in [limit, asked] {
+                let over = RaisedOver::new(builder.clone());
+                over.main_pass(None);
+                over.own_pass(1.0, 0.0, 300.0);
+                for command in &commands {
+                    over.main_pass(Some(command.clone()));
+                }
+                over.raise();
+                over.main_pass(Some(ViewportCommand::InnerSize(Vec2::splat(asked))));
+                over.own_pass(1.1, 0.0, got);
+                assert_eq!(over.front(), Some(over.raised), "sent to {asked} and found at {got}, with limits set by {by}");
+                over.own_pass(1.2, 0.0, 300.0);
+                assert_eq!(over.front(), Some(over.focused), "then resized by the user, with limits set by {by}");
+            }
+        }
+    }
+    // Where the window system does not hold the limits, the window can come to one before it comes to a size past it.
+    let over = RaisedOver::new(ViewportBuilder::default().with_max_inner_size([320.0, 320.0]));
+    over.main_pass(None);
+    over.own_pass(1.0, 0.0, 300.0);
+    over.raise();
+    for size in [320.0, 400.0] {
+        over.main_pass(Some(ViewportCommand::InnerSize(Vec2::splat(size))));
+    }
+    for (time, size) in [(1.1, 320.0), (1.2, 400.0)] {
+        over.own_pass(time, 0.0, size);
+        assert_eq!(over.front(), Some(over.raised), "sent to its limit and past it, found at {size}");
+    }
+}
+
+/// A window that is replaced in the frame its builder changes its size is held to the limit its builder names, not to one
+/// a command gave the window before it: a focused window stays behind one raised over it when it comes to that limit.
+#[trial]
+fn a_focused_window_replaced_with_a_size_past_its_limit_stays_behind_a_raised_one() {
+    let limited = ViewportBuilder::default().with_max_inner_size([320.0, 320.0]);
+    let mut over = RaisedOver::new(limited.clone());
+    over.main_pass(None);
+    over.own_pass(1.0, 0.0, 300.0);
+    over.main_pass(Some(ViewportCommand::MaxInnerSize(Vec2::splat(500.0))));
+    over.raise();
+    over.builder = limited.with_inner_size([400.0, 400.0]).with_taskbar(false);
+    over.main_pass(None);
+    over.own_pass(1.1, 0.0, 320.0);
+    assert_eq!(over.front(), Some(over.raised), "replaced, and held to its builder's limit");
+    over.own_pass(1.2, 0.0, 300.0);
+    assert_eq!(over.front(), Some(over.focused), "then resized by the user");
+}
+
+/// A limit that is not finite on both axes takes the window's limit away and resizes nothing: a focused window comes in
+/// front of one raised over it when the user gives it the size the finite axis names.
+#[trial]
+fn a_focused_window_given_a_limit_with_one_finite_axis_comes_in_front_when_the_user_resizes_it() {
+    for (command, height) in [
+        (ViewportCommand::MaxInnerSize(Vec2::new(f32::INFINITY, 250.0)), 250.0),
+        (ViewportCommand::MinInnerSize(Vec2::new(f32::NEG_INFINITY, 350.0)), 350.0),
+    ] {
+        let over = RaisedOver::new(ViewportBuilder::default());
+        over.main_pass(None);
+        over.own_pass(1.0, 0.0, 300.0);
+        over.raise();
+        over.main_pass(Some(command.clone()));
+        over.own_pass(1.1, 0.0, 300.0);
+        assert_eq!(over.front(), Some(over.raised), "after {command:?}");
+        let rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, height)));
+        over.own_pass_of(1.2, ViewportInfo { inner_rect: rect, outer_rect: rect, ..square(0.0, 300.0) });
+        assert_eq!(over.front(), Some(over.focused), "resized by the user after {command:?}");
+    }
+}
+
+/// A focused window that the app gives no size gets the size of a point from the backend, and stays behind a window raised
+/// over it there and once the app gives it its size back.
+#[trial]
+fn a_focused_window_given_no_size_by_the_app_stays_behind_a_raised_one() {
+    let over = RaisedOver::new(ViewportBuilder::default());
+    // At two desktop units a point, a point is more than the rounding a sent size allows for.
+    let found = |time, size| over.own_pass_of(time, ViewportInfo { native_pixels_per_point: Some(2.0), ..square(0.0, size) });
+    over.main_pass(None);
+    found(1.0, 300.0);
+    over.raise();
+    for (time, asked, got) in [(1.1, 0.0, 1.0), (1.2, 300.0, 300.0)] {
+        over.main_pass(Some(ViewportCommand::InnerSize(Vec2::splat(asked))));
+        found(time, got);
+    }
+    assert_eq!(over.front(), Some(over.raised), "back at its size");
+    found(1.3, 290.0);
+    assert_eq!(over.front(), Some(over.focused), "then resized by the user");
+}
+
+/// A focused window that the app sends away and back in separate passes stays behind a window raised over it while it
+/// reports the way there and back. Once it has lain for a while at the place it was sent back to, or a unit from it, the
+/// user can move it or resize it to the place it was first sent to, and it comes in front.
+#[trial]
+fn a_focused_window_sent_away_and_back_comes_in_front_when_the_user_takes_it_there() {
+    let corner = |at: f32| ViewportCommand::OuterPosition(Pos2::new(at, at));
+    let inner = |size: f32| ViewportCommand::InnerSize(Vec2::splat(size));
+    for (away, back, (at, size), (rest_at, rest_size)) in [
+        (corner(10.0), corner(0.0), (10.0, 300.0), (0.0, 300.0)),
+        (corner(10.0), corner(0.0), (10.0, 300.0), (1.0, 300.0)),
+        (inner(200.0), inner(300.0), (0.0, 200.0), (0.0, 300.0)),
+        (inner(200.0), inner(300.0), (0.0, 200.0), (0.0, 301.0)),
+    ] {
+        let over = RaisedOver::new(ViewportBuilder::default());
+        over.main_pass(None);
+        over.own_pass(1.0, rest_at, rest_size);
+        over.raise();
+        let there_and_back = || {
+            over.main_pass(Some(away.clone()));
+            over.main_pass(Some(back.clone()));
+        };
+        there_and_back();
+        // The window's next pass can come late and find it on its way.
+        over.own_pass(1.1, rest_at, rest_size);
+        over.own_pass(2.0, at, size);
+        assert_eq!(over.front(), Some(over.raised), "on its way by {away:?}");
+        over.own_pass(2.1, rest_at, rest_size);
+        assert_eq!(over.front(), Some(over.raised), "back by {back:?}");
+        there_and_back();
+        over.own_pass(3.0, rest_at, rest_size);
+        over.own_pass(4.0, rest_at, rest_size);
+        assert_eq!(over.front(), Some(over.raised), "at rest at {rest_at}, {rest_size} wide, after {back:?}");
+        over.own_pass(4.1, at, size);
+        assert_eq!(over.front(), Some(over.focused), "taken from {rest_at}, {rest_size} wide, by the user where {away:?} sent it");
+    }
+}
+
+/// A focused window stays behind a window raised over it when the app moves or resizes it by a unit or less on each axis.
+#[trial]
+fn a_focused_window_moved_or_resized_by_a_unit_or_less_by_the_app_stays_behind_a_raised_one() {
+    for (command, at, size) in [
+        (ViewportCommand::OuterPosition(Pos2::new(1.0, 1.0)), 1.0, 300.0),
+        (ViewportCommand::OuterPosition(Pos2::new(0.5, 0.5)), 0.5, 300.0),
+        (ViewportCommand::InnerSize(Vec2::splat(301.0)), 0.0, 301.0),
+    ] {
+        let over = RaisedOver::new(ViewportBuilder::default());
+        over.main_pass(None);
+        over.own_pass(1.0, 0.0, 300.0);
+        over.raise();
+        over.main_pass(Some(command.clone()));
+        over.own_pass(1.1, at, size);
+        assert_eq!(over.front(), Some(over.raised), "after reporting the place set by {command:?}");
+    }
+}
+
+/// A focused window that the user drags or resizes by less than half a unit a pass comes in front of a window raised over
+/// it once the steps add up to more.
+#[trial]
+fn a_slow_user_move_or_resize_brings_the_focused_window_in_front() {
+    for (by, size_by, action) in [(0.25, 0.0, "drag"), (0.0, 0.25, "resize")] {
+        let over = RaisedOver::new(ViewportBuilder::default());
+        over.main_pass(None);
+        over.own_pass(1.0, 0.0, 300.0);
+        over.raise();
+        over.own_pass(1.1, by, 300.0 + size_by);
+        assert_eq!(over.front(), Some(over.raised), "after the first step of the user {action}");
+        over.own_pass(1.2, 2.0 * by, 300.0 + 2.0 * size_by);
+        assert_eq!(over.front(), Some(over.focused), "after the second step of the user {action}");
+    }
+}
+
+/// A focused window that the app sends to two places a unit apart stays behind a window raised over it while it reports the
+/// one and then the other: at the first it has yet to come to the second.
+#[trial]
+fn a_focused_window_that_reports_two_nearby_sent_places_stays_behind() {
+    let corner = |at| ViewportCommand::OuterPosition(Pos2::new(at, at));
+    let inner = |size| ViewportCommand::InnerSize(Vec2::splat(size));
+    let moved = ([corner(1.0), corner(2.0)], [(1.0, 300.0), (2.0, 300.0)], "move");
+    let resized = ([inner(301.0), inner(302.0)], [(0.0, 301.0), (0.0, 302.0)], "resize");
+    for (commands, places, action) in [moved, resized] {
+        let over = RaisedOver::new(ViewportBuilder::default());
+        over.main_pass(None);
+        over.own_pass(1.0, 0.0, 300.0);
+        over.raise();
+        for command in commands {
+            over.main_pass(Some(command));
+        }
+        for ((time, step), (at, size)) in [(1.1, "first"), (1.2, "second")].into_iter().zip(places) {
+            over.own_pass(time, at, size);
+            assert_eq!(over.front(), Some(over.raised), "after reporting the {step} app {action}");
+        }
+    }
+}
+
+/// A step of less than half a unit that the app sent a window does not count toward a move by the user once the window has
+/// come to rest there.
+#[trial]
+fn a_small_settled_app_move_does_not_add_to_a_later_user_move() {
+    let over = RaisedOver::new(ViewportBuilder::default());
+    over.main_pass(None);
+    over.own_pass(1.0, 0.0, 300.0);
+    over.raise();
+    over.main_pass(Some(ViewportCommand::OuterPosition(Pos2::new(0.25, 0.25))));
+    over.own_pass(1.1, 0.25, 300.0);
+    assert_eq!(over.front(), Some(over.raised), "after reporting the small app move");
+    over.own_pass(2.0, 0.25, 300.0);
+    assert_eq!(over.front(), Some(over.raised), "after the small app move settles");
+    over.own_pass(2.1, 0.5, 300.0);
+    assert_eq!(over.front(), Some(over.raised), "after a small user move from the settled app position");
+}
+
+/// An app that sends a focused window the place it has in every frame does not keep a size it sent before on its way: once
+/// the window has rested, the user can give it that size, and it comes in front of a window raised over it.
+#[trial]
+fn a_place_sent_in_every_frame_does_not_keep_an_earlier_size_on_its_way() {
+    let over = RaisedOver::new(ViewportBuilder::default());
+    over.main_pass(None);
+    over.own_pass(1.0, 0.0, 300.0);
+    over.raise();
+    for size in [200.0, 300.0] {
+        over.main_pass(Some(ViewportCommand::InnerSize(Vec2::splat(size))));
+    }
+    for time in [1.1, 1.3, 1.5, 1.7] {
+        over.main_pass(Some(ViewportCommand::OuterPosition(Pos2::ZERO)));
+        over.own_pass(time, 0.0, 300.0);
+        assert_eq!(over.front(), Some(over.raised), "at rest at {time} seconds");
+    }
+    over.own_pass(1.8, 0.0, 200.0);
+    assert_eq!(over.front(), Some(over.focused), "resized by the user to the earlier size");
+}
+
+/// A size or corner that the app sent a focused window can arrive after the user moved or resized the window: a window
+/// raised in between stays in front. One that has not come for a while, though the user drags on, was refused, and the
+/// user can take the window there. One sent again has its time again.
+#[trial]
+fn a_sent_place_that_comes_after_a_user_move_leaves_a_raised_window_in_front() {
+    let inner = ViewportCommand::InnerSize(Vec2::splat(200.0));
+    let corner = ViewportCommand::OuterPosition(Pos2::new(40.0, 40.0));
+    // The place at the start of the user's action, at its end, and once the sent size or corner came.
+    let sized = (inner, (10.0, 300.0), (20.0, 300.0), (20.0, 200.0));
+    let moved = (corner, (0.0, 280.0), (0.0, 260.0), (40.0, 260.0));
+    for (command, first, second, sent) in [sized, moved] {
+        for (time, again, stays) in [(1.4, false, true), (1.8, false, false), (1.8, true, true)] {
+            let over = RaisedOver::new(ViewportBuilder::default());
+            over.main_pass(None);
+            over.own_pass(1.0, 0.0, 300.0);
+            over.main_pass(Some(command.clone()));
+            over.own_pass(1.1, first.0, first.1);
+            over.own_pass(1.3, second.0, second.1);
+            assert_eq!(over.front(), Some(over.focused), "moved or resized by the user after {command:?}");
+            over.raise();
+            if again {
+                over.main_pass(Some(command.clone()));
+            }
+            over.own_pass(time, sent.0, sent.1);
+            let expected = if stays { over.raised } else { over.focused };
+            assert_eq!(over.front(), Some(expected), "at {time} seconds after {command:?}, sent again: {again}");
+        }
+    }
+}
+
+/// A size the window system refused is no longer on its way half a second after the user moved the focused window: a limit
+/// that allows it does not send it again, and a later limit resizes the window from the size it has.
+#[trial]
+fn a_refused_size_is_forgotten_after_a_user_move_whatever_limit_follows() {
+    let dragged = || {
+        let over = RaisedOver::new(ViewportBuilder::default());
+        over.main_pass(None);
+        over.own_pass(1.0, 0.0, 300.0);
+        over.main_pass(Some(ViewportCommand::InnerSize(Vec2::splat(200.0))));
+        over.own_pass(1.1, 10.0, 300.0);
+        over.raise();
+        over
+    };
+    let over = dragged();
+    over.main_pass(Some(ViewportCommand::MinInnerSize(Vec2::splat(100.0))));
+    over.own_pass(1.8, 10.0, 200.0);
+    assert_eq!(over.front(), Some(over.focused), "resized by the user to the refused size, which the limit allows");
+    let over = dragged();
+    // The main window's passes come to a time past the wait.
+    for _ in 0..120 {
+        over.main_pass(None);
+    }
+    over.main_pass(Some(ViewportCommand::MaxInnerSize(Vec2::splat(250.0))));
+    over.own_pass(2.5, 10.0, 250.0);
+    assert_eq!(over.front(), Some(over.raised), "resized from its own size by a later limit");
+}
+
+/// A limit sent while the window can still come to an earlier size, which the limit allows, resizes a window that did not
+/// take that size from the size it has: a window raised over it stays in front. The earlier size keeps its time.
+#[trial]
+fn a_limit_sent_while_an_earlier_size_is_on_its_way_leaves_a_raised_window_in_front() {
+    let limit = Vec2::splat(250.0);
+    for by_builder in [false, true] {
+        for (time, stays) in [(1.4, true), (1.8, false)] {
+            let mut over = RaisedOver::new(ViewportBuilder::default());
+            over.main_pass(None);
+            over.own_pass(1.0, 0.0, 300.0);
+            over.main_pass(Some(ViewportCommand::InnerSize(Vec2::splat(200.0))));
+            over.own_pass(1.1, 10.0, 300.0);
+            over.raise();
+            if by_builder {
+                over.builder = ViewportBuilder::default().with_max_inner_size(limit);
+                over.main_pass(None);
+            } else {
+                over.main_pass(Some(ViewportCommand::MaxInnerSize(limit)));
+            }
+            over.own_pass(1.3, 10.0, 250.0);
+            assert_eq!(over.front(), Some(over.raised), "resized by the limit, set by its builder: {by_builder}");
+            over.own_pass(time, 10.0, 200.0);
+            let expected = if stays { over.raised } else { over.focused };
+            assert_eq!(over.front(), Some(expected), "at the earlier size at {time} seconds, limit set by its builder: {by_builder}");
+        }
+    }
+}
+
+/// A focused window that a limit resized from the size it had did not take the size sent before the limit. That size can
+/// still come for half a second, also when the user moved nothing. After that the user can give the window that size, and it
+/// comes in front of a window raised over it. A size sent after the limit, the same one or another, is not given up.
+#[trial]
+fn a_size_refused_before_a_limit_is_forgotten_after_the_limit_resized_the_window() {
+    let sized = |size: f32| ViewportCommand::InnerSize(Vec2::splat(size));
+    // The sizes sent before and after the window reports the limit's size, then the size it reports last, and when.
+    for (before, after, size, time, stays) in [
+        (None, None, 200.0, 1.7, true),
+        (None, None, 200.0, 1.9, false),
+        (None, Some(200.0), 200.0, 1.9, true),
+        (Some(200.0), None, 200.0, 1.9, true),
+        (Some(230.0), None, 230.0, 1.9, true),
+        (Some(230.0), None, 200.0, 1.9, false),
+    ] {
+        let over = RaisedOver::new(ViewportBuilder::default());
+        over.main_pass(None);
+        over.own_pass(1.0, 0.0, 300.0);
+        over.main_pass(Some(sized(200.0)));
+        over.own_pass(1.1, 0.0, 300.0);
+        over.raise();
+        over.main_pass(Some(ViewportCommand::MaxInnerSize(Vec2::splat(250.0))));
+        over.main_pass(before.map(sized));
+        over.own_pass(1.3, 0.0, 250.0);
+        assert_eq!(over.front(), Some(over.raised), "resized by the limit");
+        over.main_pass(after.map(sized));
+        over.own_pass(time, 0.0, size);
+        let expected = if stays { over.raised } else { over.focused };
+        assert_eq!(over.front(), Some(expected), "at {size} at {time} seconds, sent before and after the report: {before:?}, {after:?}");
+    }
+}
+
+/// A limit can resize a focused window by little, or by less than counts as a resize. The size sent before the limit, which
+/// the window refused, still has only half a second to come, from when the limit resized the window and not from an earlier
+/// report of the size it had. The limit's small step does not add to a later one by the user. Where the window system rounds
+/// the limit to the size the window has, the time counts from the first report, and a limit that comes later than that is
+/// still the app's.
+#[trial]
+fn a_size_refused_before_a_limit_is_forgotten_after_a_limit_that_hardly_resizes_the_window() {
+    // The limit, the size the window reports at 1.3 seconds, then the size it reports last, and when.
+    for (limit, got, size, time, stays) in [
+        (299.8, 299.8, 200.0, 1.75, true),
+        (299.8, 299.8, 200.0, 1.9, false),
+        (299.8, 299.8, 299.6, 1.9, true),
+        (298.6, 298.6, 200.0, 1.75, true),
+        (298.6, 298.6, 200.0, 1.9, false),
+        (299.8, 300.0, 200.0, 1.65, true),
+        (299.8, 300.0, 200.0, 1.75, false),
+        (298.6, 300.0, 298.6, 1.8, true),
+    ] {
+        let over = RaisedOver::new(ViewportBuilder::default());
+        over.main_pass(None);
+        over.own_pass(1.0, 0.0, 300.0);
+        over.main_pass(Some(ViewportCommand::InnerSize(Vec2::splat(200.0))));
+        over.own_pass(1.1, 0.0, 300.0);
+        over.raise();
+        over.main_pass(Some(ViewportCommand::MaxInnerSize(Vec2::splat(limit))));
+        over.own_pass(1.2, 0.0, 300.0);
+        over.own_pass(1.3, 0.0, got);
+        assert_eq!(over.front(), Some(over.raised), "at {got} after the limit of {limit}");
+        over.own_pass(time, 0.0, size);
+        let expected = if stays { over.raised } else { over.focused };
+        assert_eq!(over.front(), Some(expected), "at {size} at {time} seconds, at {got} before, after the limit of {limit}");
+    }
+}
+
+/// A size the window refused has half a second to come from a move by the user, also when the window lay near a limit
+/// before the move and the limit resizes it after the move.
+#[trial]
+fn a_limit_that_comes_after_a_user_move_gives_a_refused_size_no_more_time() {
+    for (time, stays) in [(1.75, true), (1.9, false)] {
+        let over = RaisedOver::new(ViewportBuilder::default());
+        over.main_pass(None);
+        over.own_pass(1.0, 0.0, 300.0);
+        over.main_pass(Some(ViewportCommand::InnerSize(Vec2::splat(200.0))));
+        over.own_pass(1.1, 0.0, 300.0);
+        over.main_pass(Some(ViewportCommand::MaxInnerSize(Vec2::splat(298.6))));
+        over.own_pass(1.2, 0.0, 300.0);
+        over.own_pass(1.3, 10.0, 300.0);
+        assert_eq!(over.front(), Some(over.focused), "moved by the user");
+        over.raise();
+        over.own_pass(1.6, 10.0, 298.6);
+        assert_eq!(over.front(), Some(over.raised), "resized by the limit");
+        over.own_pass(time, 10.0, 200.0);
+        let expected = if stays { over.raised } else { over.focused };
+        assert_eq!(over.front(), Some(expected), "at the refused size at {time} seconds");
+    }
+}
+
+/// A focused window that the app moves to a display of another scale stays behind a window raised over it, also where the
+/// lower title bar there leaves its content where it was on the desktop.
+#[trial]
+fn a_window_sent_to_a_display_of_another_scale_stays_behind_where_only_its_frame_moves() {
+    let over = RaisedOver::new(ViewportBuilder::default());
+    let found = |time: f64, scale: f32, frame: f32, content: f32| {
+        let rect = |top: f32| Some(Rect::from_min_max(Pos2::new(0.0, top), Pos2::new(300.0, content + 300.0)));
+        let info = ViewportInfo { native_pixels_per_point: Some(scale), inner_rect: rect(content), outer_rect: rect(frame), ..square(0.0, 300.0) };
+        over.own_pass_of(time, info);
+    };
+    over.main_pass(None);
+    found(1.0, 2.0, 0.0, 30.0);
+    over.raise();
+    // In points of the first display: 30 desktop units.
+    over.main_pass(Some(ViewportCommand::OuterPosition(Pos2::new(0.0, 15.0))));
+    found(1.1, 1.0, 30.0, 60.0);
+    assert_eq!(over.front(), Some(over.raised), "moved by the app");
+    found(1.2, 1.0, 50.0, 80.0);
+    assert_eq!(over.front(), Some(over.focused), "then moved by the user");
+}
+
+/// A corner and a size sent together can arrive one after the other. The one that has not come yet is still on its way,
+/// also when it is only a unit from where the window lies: a window raised over the focused one stays in front.
+#[trial]
+fn a_nearby_sent_place_is_not_taken_for_reached_when_another_arrives() {
+    let corner = |at: f32| ViewportCommand::OuterPosition(Pos2::new(at, at));
+    let inner = |size: f32| ViewportCommand::InnerSize(Vec2::splat(size));
+    let corner_first = ([corner(40.0), inner(301.0)], [(40.0, 300.0), (40.0, 301.0)]);
+    let size_first = ([inner(200.0), corner(1.0)], [(0.0, 200.0), (1.0, 200.0)]);
+    for (commands, places) in [corner_first, size_first] {
+        let over = RaisedOver::new(ViewportBuilder::default());
+        over.main_pass(None);
+        over.own_pass(1.0, 0.0, 300.0);
+        over.raise();
+        for command in &commands {
+            over.main_pass(Some(command.clone()));
+        }
+        for ((time, step), (at, size)) in [(1.1, "first"), (1.2, "second")].into_iter().zip(places) {
+            over.own_pass(time, at, size);
+            assert_eq!(over.front(), Some(over.raised), "after the {step} arrival of {commands:?}");
+        }
+    }
+}
+
+/// Steps by which the user moves a focused window, each too small to count, add up while a size the app sent arrives, is
+/// given up, comes to rest or is sent again: the window comes in front of one raised over it.
+#[trial]
+fn small_user_moves_add_up_across_the_end_of_a_sent_size() {
+    let inner = |size: f32| ViewportCommand::InnerSize(Vec2::splat(size));
+    let limited = [Some(inner(200.0)), Some(ViewportCommand::MaxInnerSize(Vec2::splat(299.8)))];
+    let sized = [Some(inner(299.8)), None];
+    // The commands, whether the size is sent again between the steps, and when the second step comes.
+    for (commands, again, time) in [(&limited, false, 1.9), (&limited, false, 1.4), (&sized, false, 1.9), (&sized, true, 1.4)] {
+        let over = RaisedOver::new(ViewportBuilder::default());
+        over.main_pass(None);
+        over.own_pass(1.0, 0.0, 300.0);
+        over.raise();
+        for command in commands {
+            over.main_pass(command.clone());
+        }
+        over.own_pass(1.1, 0.0, 299.8);
+        over.own_pass(1.2, 0.3, 299.8);
+        if again {
+            over.main_pass(Some(inner(299.8)));
+        }
+        if time > 1.8 {
+            // This pass finds the size given up or at rest.
+            over.own_pass(1.8, 0.3, 299.8);
+        }
+        assert_eq!(over.front(), Some(over.raised), "after the first step, with {commands:?}");
+        over.own_pass(time, 0.6, 299.8);
+        assert_eq!(over.front(), Some(over.focused), "after the second step at {time} seconds, with {commands:?}, sent again: {again}");
+    }
+}
+
+/// AppKit keeps the bottom-left corner of a window that gets a size. The small step of its top edge is the app's then, and
+/// does not add to a later one by the user.
+#[trial]
+fn a_small_sent_size_that_moves_the_top_edge_does_not_add_to_a_later_user_move() {
+    let over = RaisedOver::new(ViewportBuilder::default());
+    let found = |time: f64, top: f32| {
+        let rect = Some(Rect::from_min_size(Pos2::new(0.0, top), Vec2::splat(299.8)));
+        over.own_pass_of(time, ViewportInfo { inner_rect: rect, outer_rect: rect, ..square(0.0, 299.8) });
+    };
+    over.main_pass(None);
+    over.own_pass(1.0, 0.0, 300.0);
+    over.raise();
+    over.main_pass(Some(ViewportCommand::InnerSize(Vec2::splat(299.8))));
+    found(1.1, 0.2);
+    found(1.8, 0.2);
+    found(1.9, 0.55);
+    assert_eq!(over.front(), Some(over.raised), "after a small user move");
+    found(2.0, 0.8);
+    assert_eq!(over.front(), Some(over.focused), "once the user's steps add up");
+}
+
+/// A focused window shown inside a deferred window's pass comes in front of a window raised before that pass when the user
+/// moves it, also before the main window's next pass. A window raised in that pass stays in front.
+#[trial]
+fn a_move_of_a_window_inside_a_deferred_one_ends_an_earlier_raise() {
+    use craft_ui::runtime::frame::{FrameInput, set_input};
+    let windows = windows_on(Os::Linux);
+    let [host, focused, raised] = ["host", "focused", "raised"].map(ViewportId::from_hash_of);
+    windows.root_info(square(0.0, 600.0));
+    windows.child_info(square(0.0, 300.0));
+    let opened = [host, focused, raised].map(|window| (window, ViewportBuilder::default()));
+    opened_under(&windows, &opened, None);
+    windows.focus(focused);
+    opened_under(&windows, &opened, None);
+    let raise = |ui: &egui::Ui| assert!(WindowHost::of(ui.ctx()).act(raised, WindowAction::Raise), "the window is raised");
+    let main_pass = |raises: bool| {
+        windows.frame(vec![], vec![], |ui| {
+            ui.ctx().show_viewport_deferred(host, ViewportBuilder::default(), |_, _| {});
+            ui.ctx().show_viewport_immediate(raised, ViewportBuilder::default(), |_, _| {});
+            if raises {
+                raise(ui);
+            }
+        });
+    };
+    let host_pass = |at: f32, raises: bool| {
+        windows.child_info(square(at, 300.0));
+        set_input(&windows.ctx, FrameInput::new(RootEnv::new()));
+        let viewports = [ViewportId::ROOT, host, focused, raised].map(|window| (window, windows.facts(window))).into_iter().collect();
+        let input = egui::RawInput { viewport_id: host, viewports, ..egui::RawInput::default() };
+        let mut output = windows.ctx.run_ui(input, |ui| {
+            ui.ctx().show_viewport_immediate(focused, ViewportBuilder::default(), |_, _| {});
+            if raises {
+                raise(ui);
+            }
+        });
+        output.textures_delta.clear();
+    };
+    let front = || WindowHost::of(&windows.ctx).viewports_under(ViewportId::ROOT, Pos2::new(100.0, 100.0)).first().copied();
+    host_pass(0.0, false);
+    main_pass(false);
+    host_pass(0.0, false);
+    main_pass(true);
+    assert_eq!(front(), Some(raised), "after the raise");
+    host_pass(0.0, false);
+    assert_eq!(front(), Some(raised), "after a pass that reports no move");
+    host_pass(10.0, false);
+    assert_eq!(front(), Some(focused), "in the pass that reports the move");
+    main_pass(false);
+    assert_eq!(front(), Some(focused), "after the main window's next pass");
+    host_pass(20.0, true);
+    assert_eq!(front(), Some(raised), "raised in the pass that reports a move");
+    main_pass(false);
+    assert_eq!(front(), Some(raised), "after the main window's pass that follows it");
+}
+
+/// A move of the focused window ends only the raises before it: a window raised after it stays in front, also where the
+/// main window's listing of the moved window is older than that window's own pass.
+#[trial]
+fn a_window_raised_after_a_move_of_the_focused_one_stays_in_front() {
+    use craft_ui::runtime::frame::{FrameInput, set_input};
+    let windows = windows_on(Os::Linux);
+    let (first, second) = (ViewportId::from_hash_of("first"), ViewportId::from_hash_of("second"));
+    windows.root_info(square(0.0, 600.0));
+    windows.child_info(square(0.0, 300.0));
+    let opened = [(first, ViewportBuilder::default()), (second, ViewportBuilder::default())];
+    opened_under(&windows, &opened, None);
+    windows.focus(first);
+    opened_under(&windows, &opened, None);
+    // From here on the first window runs its passes apart from the main window's, whose input lists it where it was.
+    let main_pass_with = |builder: &ViewportBuilder| {
+        windows.frame(vec![], vec![], |ui| {
+            ui.ctx().show_viewport_deferred(first, builder.clone(), |_, _| {});
+            ui.ctx().show_viewport_immediate(second, ViewportBuilder::default(), |_, _| {});
+        });
+    };
+    let main_pass = || main_pass_with(&ViewportBuilder::default());
+    let own_pass_sized = |at: f32, size: f32| {
+        set_input(&windows.ctx, FrameInput::new(RootEnv::new()));
+        let own = ViewportInfo { focused: Some(true), ..square(at, size) };
+        let viewports = [(ViewportId::ROOT, square(0.0, 600.0)), (first, own), (second, square(0.0, 300.0))].into_iter().collect();
+        let mut output = windows.ctx.run_ui(egui::RawInput { viewport_id: first, viewports, ..egui::RawInput::default() }, |_| {});
+        output.textures_delta.clear();
+    };
+    let own_pass = |at: f32| own_pass_sized(at, 300.0);
+    let front = || WindowHost::of(&windows.ctx).viewports_under(ViewportId::ROOT, Pos2::new(100.0, 100.0)).first().copied();
+    main_pass();
+    own_pass(0.0);
+    own_pass(10.0);
+    assert_eq!(front(), Some(first), "the focused window lies in front");
+    assert!(WindowHost::of(&windows.ctx).act(second, WindowAction::Raise), "the window is raised");
+    // The first of these passes puts the raise out, so the second is the first that a move could end it in.
+    main_pass();
+    main_pass();
+    assert_eq!(front(), Some(second), "after the raise");
+    own_pass(10.0);
+    assert_eq!(front(), Some(second), "after the moved window's next pass");
+    own_pass(20.0);
+    assert_eq!(front(), Some(first), "after another move");
+    assert!(WindowHost::of(&windows.ctx).act(second, WindowAction::Raise), "the window is raised again");
+    main_pass();
+    main_pass();
+    // The backend resizes the window as its builder says before the window's own pass runs with that builder.
+    main_pass_with(&ViewportBuilder::default().with_inner_size([200.0, 200.0]));
+    own_pass_sized(20.0, 200.0);
+    assert_eq!(front(), Some(second), "after its builder resized the focused window");
+    own_pass_sized(30.0, 200.0);
+    assert_eq!(front(), Some(first), "after a move of the resized window");
+    // A pass puts a raise out as it ends, so a move that the first window's next pass reports came after it.
+    windows.frame(vec![], vec![], |ui| {
+        ui.ctx().show_viewport_deferred(first, ViewportBuilder::default(), |_, _| {});
+        ui.ctx().show_viewport_immediate(second, ViewportBuilder::default(), |_, _| {});
+        WindowHost::of(ui.ctx()).act(second, WindowAction::Raise);
+    });
+    assert_eq!(front(), Some(second), "raised in the main window's pass");
+    own_pass_sized(40.0, 200.0);
+    assert_eq!(front(), Some(first), "after a move before the main window's next pass");
+    // The builder's level reaches the window without a pass of its own.
+    main_pass_with(&ViewportBuilder::default().with_window_level(egui::WindowLevel::AlwaysOnBottom));
+    assert_ne!(front(), Some(first), "sent to the bottom by its builder");
+}
+
+/// A focused window that was sent to the bottom and back, and loses and takes the focus in passes of its own, comes in
+/// front of the others though the main window's pass never saw it without the focus.
+#[trial]
+fn a_window_sent_behind_comes_in_front_when_its_own_passes_take_the_focus_again() {
+    use craft_ui::runtime::frame::{FrameInput, set_input};
+    let windows = windows_on(Os::Windows);
+    let (first, second) = (ViewportId::from_hash_of("first"), ViewportId::from_hash_of("second"));
+    windows.root_info(square(0.0, 600.0));
+    windows.child_info(square(0.0, 300.0));
+    let opened = [(first, ViewportBuilder::default()), (second, ViewportBuilder::default())];
+    opened_under(&windows, &opened, None);
+    windows.focus(first);
+    opened_under(&windows, &opened, None);
+    // From here on the first window runs its passes apart from the main window's.
+    let main_pass = |level: Option<egui::WindowLevel>| {
+        windows.frame(vec![], vec![], |ui| {
+            ui.ctx().show_viewport_deferred(first, ViewportBuilder::default(), |_, _| {});
+            ui.ctx().show_viewport_immediate(second, ViewportBuilder::default(), |_, _| {});
+            if let Some(level) = level {
+                ui.ctx().send_viewport_cmd_to(first, ViewportCommand::WindowLevel(level));
+            }
+        });
+    };
+    let own_pass = |focused: bool| {
+        set_input(&windows.ctx, FrameInput::new(RootEnv::new()));
+        let own = ViewportInfo { focused: Some(focused), ..square(0.0, 300.0) };
+        let viewports = [(ViewportId::ROOT, square(0.0, 600.0)), (first, own), (second, square(0.0, 300.0))].into_iter().collect();
+        let mut output = windows.ctx.run_ui(egui::RawInput { viewport_id: first, viewports, ..egui::RawInput::default() }, |_| {});
+        output.textures_delta.clear();
+    };
+    let front = || WindowHost::of(&windows.ctx).viewports_under(ViewportId::ROOT, Pos2::new(100.0, 100.0)).first().copied();
+    main_pass(Some(egui::WindowLevel::AlwaysOnBottom));
+    main_pass(Some(egui::WindowLevel::Normal));
+    own_pass(true);
+    main_pass(None);
+    assert_eq!(front(), Some(second), "back at the ordinary level with the focus it kept");
+    own_pass(false);
+    own_pass(true);
+    assert_eq!(front(), Some(first), "as its own pass takes the focus again");
+    main_pass(None);
+    assert_eq!(front(), Some(first), "after the main window's next pass");
+}
+
+/// A press in the focused window, and a move of it, ends another window's raise from the focused window's own pass on:
+/// what it asks in that pass already sees itself in front.
+#[trial]
+fn a_press_or_a_move_ends_a_raise_in_the_focused_windows_own_pass() {
+    let shell = ShellInfo::default().os(Os::Linux).caps(Caps::native(Os::Linux));
+    let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+    let (first, second) = (ViewportId::from_hash_of("first"), ViewportId::from_hash_of("second"));
+    let info = |at: f32, size: f32| {
+        let rect = Some(Rect::from_min_size(Pos2::new(at, at), Vec2::splat(size)));
+        ViewportInfo { inner_rect: rect, outer_rect: rect, focused: Some(false), ..ViewportInfo::default() }
+    };
+    windows.root_info(info(0.0, 600.0));
+    windows.child_info(info(0.0, 300.0));
+    // The front window at a point both cover, as the first window's own pass finds it.
+    let front_in_pass = || {
+        let front = Cell::new(None);
+        windows.frame(vec![], vec![], |ui| {
+            for window in [first, second] {
+                ui.ctx().show_viewport_immediate(window, ViewportBuilder::default(), |ui, _| {
+                    if window == first {
+                        front.set(WindowHost::of(ui.ctx()).viewports_under(ViewportId::ROOT, Pos2::new(100.0, 100.0)).first().copied());
+                    }
+                });
+            }
+        });
+        front.get()
+    };
+    let raise_second = || {
+        assert!(WindowHost::of(&windows.ctx).act(second, WindowAction::Raise), "the window is raised");
+        front_in_pass();
+        assert_eq!(front_in_pass(), Some(second), "the raised window lies over the focused first one");
+    };
+    front_in_pass();
+    windows.focus(first);
+    front_in_pass();
+    raise_second();
+    windows.send(first, vec![press(Pos2::new(20.0, 20.0)), release(Pos2::new(20.0, 20.0))]);
+    assert_eq!(front_in_pass(), Some(first), "in the pass that brings the press");
+    raise_second();
+    windows.child_info(info(10.0, 300.0));
+    assert_eq!(front_in_pass(), Some(first), "in the pass that reports the move");
+}
+
+/// A focused window that moves to a display of another scale comes in front of a window raised over it. One whose scale
+/// changes while the corner of its frame stays where it is on the desktop does not, though its rects in points, its size
+/// and the height of its title bar change.
+#[trial]
+fn a_focused_window_moved_to_a_display_of_another_scale_ends_a_raise() {
+    let shell = ShellInfo::default().os(Os::Linux).caps(Caps::native(Os::Linux));
+    let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+    let (first, second) = (ViewportId::from_hash_of("first"), ViewportId::from_hash_of("second"));
+    // The frame's corner is at the pixel `corner` of the desktop, with a title bar 30 points high.
+    let info = |corner: f32, size: f32, scale: f32| {
+        let outer = Rect::from_min_size(Pos2::new(corner, corner) / scale, Vec2::splat(size));
+        let inner = Rect::from_min_max(outer.min + Vec2::new(0.0, 30.0), outer.max);
+        ViewportInfo {
+            inner_rect: Some(inner),
+            outer_rect: Some(outer),
+            native_pixels_per_point: Some(scale),
+            focused: Some(false),
+            ..ViewportInfo::default()
+        }
+    };
+    windows.root_info(info(0.0, 900.0, 1.0));
+    windows.child_info(info(40.0, 300.0, 1.0));
+    let under = || {
+        after_frames(3, || {
+            windows.frame(vec![], vec![], |ui| {
+                for window in [first, second] {
+                    ui.ctx().show_viewport_immediate(window, ViewportBuilder::default(), |_, _| {});
+                }
+            })
+        });
+        WindowHost::of(&windows.ctx).viewports_under(ViewportId::ROOT, Pos2::new(200.0, 200.0)).first().copied()
+    };
+    let raise_second = || {
+        assert!(WindowHost::of(&windows.ctx).act(second, WindowAction::Raise), "the window is raised");
+        assert_eq!(under(), Some(second), "the raised window lies over the focused first one");
+    };
+    under();
+    windows.focus(first);
+    under();
+    raise_second();
+    // Without the frame, the content's corner alone does not tell a move: the title bar's height follows the scale.
+    for (scale, framed) in [(2.0, true), (2.0, false), (1.0, false), (1.0, true)] {
+        let placed = info(40.0, 300.0, scale);
+        windows.child_info(ViewportInfo { outer_rect: placed.outer_rect.filter(|_| framed), ..placed });
+        assert_eq!(under(), Some(second), "the corner stayed at scale {scale} (frame reported: {framed})");
+    }
+    windows.child_info(info(120.0, 300.0, 2.0));
+    assert_eq!(under(), Some(first), "the corner moved with the scale");
+    // A maximized window's frame starts 8 points outside its display.
+    windows.child_info(info(-8.0, 300.0, 1.0));
+    under();
+    raise_second();
+    windows.child_info(info(-16.0, 300.0, 2.0));
+    assert_eq!(under(), Some(second), "only the border around the maximized window grew with the scale");
+}
+
+/// On Windows a window raised without the focus brings the windows it owns to the front with it, over the focused main
+/// window. On Linux it comes to the front alone.
+#[trial]
+fn a_raised_window_brings_the_windows_it_owns_on_windows() {
+    let (raised, owned) = (ViewportId::from_hash_of("raised"), ViewportId::from_hash_of("owned"));
+    for (os, expected) in [(Os::Windows, [owned, raised, ViewportId::ROOT]), (Os::Linux, [raised, ViewportId::ROOT, owned])] {
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), Arc::new(FakeSystem::new())));
+        let info = |size: f32, focused: bool| {
+            let rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(size)));
+            ViewportInfo { inner_rect: rect, outer_rect: rect, focused: Some(focused), ..ViewportInfo::default() }
+        };
+        windows.root_info(info(600.0, true));
+        windows.child_info(info(300.0, false));
+        let under = || {
+            after_frames(3, || {
+                windows.frame(vec![], vec![], |ui| {
+                    ui.ctx().show_viewport_immediate(raised, ViewportBuilder::default(), |_, _| {});
+                    ui.ctx().show_viewport_immediate(owned, ViewportBuilder::default().with_owner(raised), |_, _| {});
+                })
             });
-            if modal {
-                let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal()));
-                Modal { common: Common::new(), props }.id_salt("modal").show(ui, |_, _| {});
+            WindowHost::of(&windows.ctx).viewports_under(ViewportId::ROOT, Pos2::new(100.0, 100.0))
+        };
+        assert_eq!(under().first(), Some(&ViewportId::ROOT), "the focused main window lies in front on {os:?}");
+        assert!(WindowHost::of(&windows.ctx).act(raised, WindowAction::Raise), "the window is raised on {os:?}");
+        assert_eq!(under(), expected, "after the raise on {os:?}");
+    }
+}
+
+/// A window the app opens with egui itself, larger than the main window and without the focus, lies in front of the main
+/// window while it is the one that had the focus last.
+#[trial]
+fn a_window_opened_with_egui_that_had_the_focus_last_lies_in_front() {
+    let windows = Windows::new();
+    let other = ViewportId::from_hash_of("other");
+    let info = |size: f32, focused: bool| {
+        let rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(size)));
+        ViewportInfo { inner_rect: rect, outer_rect: rect, focused: Some(focused), ..ViewportInfo::default() }
+    };
+    let under = |main_focused: bool, other_focused: bool| {
+        windows.root_info(info(300.0, main_focused));
+        windows.child_info(info(500.0, other_focused));
+        for _ in 0..3 {
+            windows.frame(vec![], vec![], |ui| {
+                ui.ctx().show_viewport_immediate(other, ViewportBuilder::default(), |_, _| {});
+            });
+        }
+        WindowHost::of(&windows.ctx).viewports_under(ViewportId::ROOT, Pos2::new(100.0, 100.0))
+    };
+    under(false, true);
+    assert_eq!(under(false, false), [other, ViewportId::ROOT], "after the other window had the focus");
+    under(true, false);
+    assert_eq!(under(false, false), [ViewportId::ROOT, other], "after the main window had the focus");
+}
+
+/// The windows under a point of a window are found at each window's own scale: outside macOS a window's points are its
+/// physical pixels over that scale. A window that reports no place on the desktop has none under its points.
+#[trial]
+fn the_windows_under_a_point_of_a_window_are_found_at_their_own_scales() {
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Windows), Arc::new(FakeSystem::new())));
+    let at = |rect: Rect, scale: f32, focused: bool| ViewportInfo {
+        inner_rect: Some(rect),
+        outer_rect: Some(rect),
+        native_pixels_per_point: Some(scale),
+        focused: Some(focused),
+        ..ViewportInfo::default()
+    };
+    let main = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+    // At 2 pixels per point the window covers the pixels from (500, 200) to (900, 500).
+    let child = Rect::from_min_size(Pos2::new(250.0, 100.0), Vec2::new(200.0, 150.0));
+    let other = ViewportId::from_hash_of("other");
+    let frame = || {
+        windows.frame(vec![], vec![], |ui| {
+            ui.ctx().show_viewport_immediate(other, ViewportBuilder::default(), |_, _| {});
+        })
+    };
+    windows.root_info(at(main, 1.0, false));
+    windows.child_info(at(child, 2.0, true));
+    for _ in 0..3 {
+        frame();
+    }
+    let host = WindowHost::of(&windows.ctx);
+    assert_eq!(host.viewports_under(ViewportId::ROOT, Pos2::new(700.0, 400.0)), [other, ViewportId::ROOT], "the focused window lies in front");
+    assert_eq!(host.viewports_under(ViewportId::ROOT, Pos2::new(300.0, 150.0)), [ViewportId::ROOT], "the other window's pixels start further right");
+    assert_eq!(host.viewports_under(other, Pos2::new(100.0, 100.0)), [other, ViewportId::ROOT], "a point of the other window lies over the main one");
+    assert_eq!(host.viewports_under(other, Pos2::new(180.0, 20.0)), [other], "past the main window's right edge only the other window lies there");
+    windows.root_info(ViewportInfo { focused: Some(false), ..ViewportInfo::default() });
+    frame();
+    assert!(host.viewports_under(ViewportId::ROOT, Pos2::new(700.0, 400.0)).is_empty(), "the main window reports no place");
+}
+
+/// Of overlapping windows none of which had the focus, the smallest on the desktop lies in front. A window's size in its
+/// own points does not tell: the main window has fewer points here and covers more pixels.
+#[trial]
+fn the_smallest_of_overlapping_windows_is_found_in_pixels() {
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Windows), Arc::new(FakeSystem::new())));
+    let at = |size: Vec2, scale: f32| {
+        let rect = Some(Rect::from_min_size(Pos2::ZERO, size));
+        ViewportInfo { inner_rect: rect, outer_rect: rect, native_pixels_per_point: Some(scale), focused: Some(false), ..ViewportInfo::default() }
+    };
+    windows.root_info(at(Vec2::splat(300.0), 2.0));
+    windows.child_info(at(Vec2::splat(500.0), 1.0));
+    let other = ViewportId::from_hash_of("other");
+    for _ in 0..3 {
+        windows.frame(vec![], vec![], |ui| {
+            ui.ctx().show_viewport_immediate(other, ViewportBuilder::default(), |_, _| {});
+        });
+    }
+    let under = WindowHost::of(&windows.ctx).viewports_under(ViewportId::ROOT, Pos2::new(100.0, 100.0));
+    assert_eq!(under, [other, ViewportId::ROOT], "500 pixels wide lies in front of 600 pixels wide");
+}
+
+/// On Windows a tool palette's window comes to the front with the main window that owns it, and lies over the main
+/// window that has the focus, so a document window that had the focus before lies behind both; one that has the focus
+/// lies over both. On Linux a palette stays on top and the other windows come to the front alone.
+#[trial]
+fn a_window_comes_to_the_front_with_its_owner_on_windows() {
+    let (main_window, palette_window, document_window) = ("main", "palette", "document");
+    for (os, focused_palette, focused_document) in [
+        (Os::Windows, [palette_window, main_window, document_window], [document_window, palette_window, main_window]),
+        (Os::Linux, [palette_window, document_window, main_window], [palette_window, document_window, main_window]),
+    ] {
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), Arc::new(FakeSystem::new())));
+        let size = Vec2::new(400.0, 300.0);
+        let info = |min: Pos2, size: Vec2, focused: bool| {
+            let rect = Some(Rect::from_min_size(min, size));
+            ViewportInfo { inner_rect: rect, outer_rect: rect, focused: Some(focused), ..ViewportInfo::default() }
+        };
+        let main = |focused: bool| windows.root_info(info(Pos2::ZERO, Vec2::new(1200.0, 800.0), focused));
+        main(false);
+        let frame = || {
+            windows.frame(vec![], vec![], |ui| {
+                for (title, spec) in [(palette_window, WindowSpec::tool()), (document_window, WindowSpec::document())] {
+                    Palette::new(title, Some(spec)).show(ui, |ui, _| {
+                        ui.allocate_exact_size(size, egui::Sense::hover());
+                    });
+                }
+            })
+        };
+        let first = frame();
+        let (palette, document) = (builder_titled(&first, palette_window).0, builder_titled(&first, document_window).0);
+        windows.child_info(info(Pos2::new(200.0, 100.0), size, false));
+        let under = || {
+            for _ in 0..3 {
+                frame();
+            }
+            let shared = windows.facts(palette).outer_rect.expect("the child windows report one place");
+            let host = WindowHost::of(&windows.ctx);
+            let name = |viewport: ViewportId| match viewport {
+                ViewportId::ROOT => main_window,
+                viewport if viewport == palette => palette_window,
+                viewport => {
+                    assert_eq!(viewport, document, "one of the three windows");
+                    document_window
+                }
+            };
+            host.viewports_at(shared.center()).into_iter().map(name).collect::<Vec<_>>()
+        };
+        windows.focus(document);
+        assert_eq!(under(), focused_document, "with the focus in the document window on {os:?}");
+        windows.focus(palette);
+        assert_eq!(under(), focused_palette, "with the focus in the palette on {os:?}");
+        windows.focus(ViewportId::ROOT);
+        main(true);
+        assert_eq!(under(), [palette_window, main_window, document_window], "with the focus in the main window on {os:?}");
+    }
+}
+
+/// On Windows a tool palette that opens while another app has the focus lies over the main window that owns it, though
+/// only the main window had the focus before.
+#[trial]
+fn a_palette_opened_without_the_focus_lies_over_its_owner_on_windows() {
+    let shell = ShellInfo::default().os(Os::Windows).caps(Caps::native(Os::Windows));
+    let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+    let info = |size: f32, focused: bool| {
+        let rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(size)));
+        ViewportInfo { inner_rect: rect, outer_rect: rect, focused: Some(focused), ..ViewportInfo::default() }
+    };
+    let frame = |open: bool| {
+        windows.frame(vec![], vec![], |ui| {
+            if open {
+                Palette::new("palette", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                    ui.allocate_exact_size(Vec2::splat(300.0), egui::Sense::hover());
+                });
             }
         })
     };
-    let (id, _) = builder_titled(&frame(false), "tool");
-    windows.child_info(ViewportInfo { inner_rect: Some(placed), outer_rect: Some(placed), ..ViewportInfo::default() });
-    let host = WindowHost::of(&windows.ctx);
-    let under = |modal: bool| {
-        for _ in 0..3 {
-            frame(modal);
+    windows.root_info(info(600.0, true));
+    after_frames(3, || frame(false));
+    windows.root_info(info(600.0, false));
+    windows.child_info(info(300.0, false));
+    windows.focus(ViewportId::from_hash_of("another app's window"));
+    let palette = builder_titled(&frame(true), "palette").0;
+    after_frames(3, || frame(true));
+    let under = WindowHost::of(&windows.ctx).viewports_under(ViewportId::ROOT, Pos2::new(100.0, 100.0));
+    assert_eq!(under, [palette, ViewportId::ROOT], "the owned palette lies over the main window that had the focus");
+}
+
+/// The facts of a window of `size` at the desktop's corner, at scale 1: the search for its X11 window needs its place in
+/// pixels.
+fn x11_info(size: f32, focused: bool) -> ViewportInfo {
+    let rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(size)));
+    ViewportInfo { inner_rect: rect, outer_rect: rect, focused: Some(focused), native_pixels_per_point: Some(1.0), ..ViewportInfo::default() }
+}
+
+/// A document window that belongs to the main window, at the palette level.
+fn floating_document() -> WindowSpec {
+    WindowSpec::document().level(WindowLevel::Palette).owned(true)
+}
+
+/// A main window on X11 with ordinary document windows and one titled "floating", which the window manager keeps above
+/// the main window once it is marked as belonging to it. All of them overlap.
+struct DocumentsOnX11 {
+    windows: Windows,
+    documents: &'static [&'static str],
+    /// The windows by title.
+    titled: Vec<(&'static str, ViewportId)>,
+}
+
+impl DocumentsOnX11 {
+    /// The floating window and `documents`, open and not marked.
+    fn open(documents: &'static [&'static str]) -> Self {
+        let shell = ShellInfo::default().os(Os::Linux).backend(Backend::X11).caps(Caps::native(Os::Linux));
+        let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+        windows.root_info(x11_info(600.0, false));
+        windows.child_info(x11_info(300.0, false));
+        let mut bed = DocumentsOnX11 { windows, documents, titled: vec![("main", ViewportId::ROOT)] };
+        let first = bed.frame();
+        bed.titled.extend(documents.iter().chain(&["floating"]).map(|title| (*title, builder_titled(&first, title).0)));
+        bed
+    }
+
+    fn frame(&self) -> Out {
+        self.windows.frame(vec![], vec![], |ui| {
+            let ordinary = self.documents.iter().map(|title| (*title, WindowSpec::document()));
+            for (title, spec) in ordinary.chain([("floating", floating_document())]) {
+                Palette::new(title, Some(spec)).show(ui, |ui, _| {
+                    ui.allocate_exact_size(Vec2::splat(300.0), egui::Sense::hover());
+                });
+            }
+        })
+    }
+
+    fn window(&self, title: &str) -> ViewportId {
+        self.titled.iter().find(|(held, _)| *held == title).expect("the window is open").1
+    }
+
+    /// Focuses the windows titled `titles`, one after the other.
+    fn focus(&self, titles: &[&str]) {
+        for title in titles {
+            let window = self.window(title);
+            self.windows.focus(window);
+            self.windows.root_info(x11_info(600.0, window == ViewportId::ROOT));
+            after_frames(3, || self.frame());
         }
-        let point = windows.facts(id).outer_rect.map_or(placed.center(), |rect| rect.center());
-        (host.viewport_at(point), host.viewports_at(point).contains(&id))
-    };
-    assert_eq!(under(false), (Some(id), true), "the shown palette is under its own center");
-    let shown = windows.facts(id);
-    assert!(
-        shown.outer_rect.is_some_and(|rect| rect.width() > 0.0 && rect.height() > 0.0 && main.contains_rect(rect)),
-        "the palette lies over the main window: {shown:?}"
-    );
-    assert_eq!(under(true), (Some(ViewportId::ROOT), false), "the palette hidden under the modal: the main window is under the point");
-    assert_eq!(under(false), (Some(id), true), "the modal closed: the palette is under the point again");
-    windows.child_info(ViewportInfo { minimized: Some(true), ..windows.facts(id) });
-    assert_eq!(under(false), (Some(ViewportId::ROOT), false), "the palette minimized: the main window is under the point");
+    }
+
+    /// The window manager takes the marks from now on.
+    fn mark(&self) {
+        own_windows_on_x11(&self.windows.ctx);
+        let out = after_frames(3, || self.frame());
+        let level = builder_titled(&out, "floating").1.window_level;
+        assert_eq!(level, Some(egui::WindowLevel::Normal), "a marked window stands among the ordinary ones");
+    }
+
+    /// The titles of the windows under a point all of them lie at, the topmost first.
+    fn under(&self) -> Vec<&'static str> {
+        let shared = self.windows.facts(self.window("floating")).outer_rect.expect("the child windows report one place");
+        let under = WindowHost::of(&self.windows.ctx).viewports_at(shared.center());
+        let title = |viewport: ViewportId| self.titled.iter().find(|(_, held)| *held == viewport).expect("a window of the bed").0;
+        under.into_iter().map(title).collect()
+    }
+}
+
+/// On X11 a floating document window marked as belonging to the main window comes to the front with it and lies over it,
+/// whichever of the two takes the focus. An ordinary document window comes to the front alone.
+#[trial]
+fn a_document_window_marked_on_x11_comes_to_the_front_with_the_main_window() {
+    let bed = DocumentsOnX11::open(&["document"]);
+    bed.mark();
+    bed.focus(&["document"]);
+    assert_eq!(bed.under(), ["document", "floating", "main"], "with the focus in the ordinary document window");
+    bed.focus(&["floating"]);
+    assert_eq!(bed.under(), ["floating", "main", "document"], "with the focus in the floating window");
+    bed.focus(&["document", "main"]);
+    assert_eq!(bed.under(), ["floating", "main", "document"], "with the focus in the main window");
+}
+
+/// The mark on X11 comes some time after the window opened. It moves neither the window in front nor its owner, and a
+/// window behind its owner then lies over it.
+#[trial]
+fn a_mark_on_x11_leaves_the_window_in_front_where_it_is() {
+    let bed = DocumentsOnX11::open(&["document"]);
+    bed.focus(&["main", "document", "floating"]);
+    bed.mark();
+    assert_eq!(bed.under(), ["floating", "document", "main"], "the main window stays behind the document window");
+
+    let bed = DocumentsOnX11::open(&["document"]);
+    bed.focus(&["floating", "document", "main"]);
+    bed.mark();
+    assert_eq!(bed.under(), ["floating", "main", "document"], "the marked window lies over the main window in front");
+}
+
+/// On X11 a window raised over the focused one, which was marked as belonging to the main window while it had the focus,
+/// does not bring the main window in front of the windows between the two.
+#[trial]
+fn a_raise_over_a_window_marked_on_x11_leaves_its_owner_where_it_is() {
+    let bed = DocumentsOnX11::open(&["document", "other"]);
+    bed.focus(&["main", "document", "floating"]);
+    bed.mark();
+    assert!(WindowHost::of(&bed.windows.ctx).act(bed.window("other"), WindowAction::Raise), "the window is raised");
+    after_frames(3, || bed.frame());
+    assert_eq!(bed.under(), ["other", "floating", "document", "main"], "only the raised window moved");
+}
+
+/// A window kept above the main window lies over it before either had the focus, also where it is the larger one.
+#[trial]
+fn an_owned_window_larger_than_its_owner_lies_over_it_before_either_had_the_focus() {
+    for os in [Os::Windows, Os::Linux] {
+        let shell = ShellInfo::default().os(os).backend(Backend::X11).caps(Caps::native(os));
+        let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+        if os == Os::Linux {
+            own_windows_on_x11(&windows.ctx);
+        }
+        windows.root_info(x11_info(300.0, false));
+        windows.child_info(x11_info(500.0, false));
+        windows.focus(ViewportId::from_hash_of("another app's window"));
+        let out = after_frames(4, || {
+            windows.frame(vec![], vec![], |ui| {
+                Palette::new("floating", Some(floating_document())).show(ui, |ui, _| {
+                    ui.allocate_exact_size(Vec2::splat(500.0), egui::Sense::hover());
+                });
+            })
+        });
+        let floating = builder_titled(&out, "floating").0;
+        let under = WindowHost::of(&windows.ctx).viewports_under(ViewportId::ROOT, Pos2::new(100.0, 100.0));
+        assert_eq!(under, [floating, ViewportId::ROOT], "on {os:?}");
+    }
+}
+
+/// Of two windows kept above one smaller main window, the smaller lies in front before any of the three had the focus.
+#[trial]
+fn the_smaller_of_two_windows_over_one_owner_lies_in_front_before_either_had_the_focus() {
+    // Each of the two windows is the smaller one once, so no other order between them passes.
+    for (left, right, smaller) in [(400.0, 500.0, "left"), (500.0, 400.0, "right")] {
+        let shell = ShellInfo::default().os(Os::Windows).caps(Caps::native(Os::Windows));
+        let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+        windows.root_info(x11_info(300.0, false));
+        windows.focus(ViewportId::from_hash_of("another app's window"));
+        let out = after_frames(4, || {
+            windows.frame(vec![], vec![], |ui| {
+                for (title, size) in [("left", left), ("right", right)] {
+                    // The window's own pass reads the facts given here.
+                    windows.child_info(x11_info(size, false));
+                    Palette::new(title, Some(floating_document())).show(ui, |ui, _| {
+                        ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
+                    });
+                }
+            })
+        });
+        let under = WindowHost::of(&windows.ctx).viewports_under(ViewportId::ROOT, Pos2::new(100.0, 100.0));
+        assert_eq!(under.len(), 3, "all three windows lie there");
+        assert_eq!(under[0], builder_titled(&out, smaller).0, "the smaller window of {left} and {right}");
+        assert_eq!(under[2], ViewportId::ROOT, "the main window lies behind both");
+    }
+}
+
+/// Of overlapping windows the one at the highest level the window system has them at lies in front, whatever sets the
+/// level: a focused document window that stays on top lies over an unfocused palette at the same level, and a main window
+/// that stays on top lies over a focused document. On Windows a palette stays over the main window that owns it, and on
+/// Linux the palette of an app without the focus lies behind its other windows. A main window given the palette level
+/// keeps the level it was sent when the app loses the focus.
+#[trial]
+fn a_window_that_stays_on_top_lies_over_the_ordinary_windows() {
+    let (main_window, palette_window, document_window) = ("main", "palette", "document");
+    let cases = [
+        (Os::Linux, WindowLevel::Normal, WindowLevel::AlwaysOnTop, true, [document_window, palette_window, main_window]),
+        (Os::Windows, WindowLevel::AlwaysOnTop, WindowLevel::Normal, true, [palette_window, main_window, document_window]),
+        (Os::Linux, WindowLevel::Normal, WindowLevel::Normal, false, [document_window, main_window, palette_window]),
+        (Os::Linux, WindowLevel::Palette, WindowLevel::Normal, false, [main_window, document_window, palette_window]),
+    ];
+    for (os, main_level, document_level, active, expected) in cases {
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), Arc::new(FakeSystem::new())));
+        let size = Vec2::new(400.0, 300.0);
+        let info = |min: Pos2, size: Vec2| {
+            let rect = Some(Rect::from_min_size(min, size));
+            ViewportInfo { inner_rect: rect, outer_rect: rect, focused: Some(false), ..ViewportInfo::default() }
+        };
+        windows.root_info(info(Pos2::ZERO, Vec2::new(1200.0, 800.0)));
+        let frame = || {
+            windows.frame(vec![], vec![], |ui| {
+                for (title, spec) in [(palette_window, WindowSpec::tool()), (document_window, WindowSpec::document().level(document_level))] {
+                    Palette::new(title, Some(spec)).show(ui, |ui, _| {
+                        ui.allocate_exact_size(size, egui::Sense::hover());
+                    });
+                }
+            })
+        };
+        let first = frame();
+        let (palette, document) = (builder_titled(&first, palette_window).0, builder_titled(&first, document_window).0);
+        windows.child_info(info(Pos2::new(200.0, 100.0), size));
+        windows.focus(palette);
+        after_frames(3, frame);
+        windows.focus(document);
+        after_frames(3, frame);
+        let host = WindowHost::of(&windows.ctx);
+        assert!(host.act(ViewportId::ROOT, WindowAction::SetLevel(main_level)), "the main window takes its level on {os:?}");
+        after_frames(3, frame);
+        if !active {
+            windows.focus(ViewportId::from_hash_of("another app's window"));
+            after_frames(3, frame);
+        }
+        let shared = windows.facts(palette).outer_rect.expect("the child windows report one place");
+        let name = |viewport: ViewportId| match viewport {
+            ViewportId::ROOT => main_window,
+            viewport if viewport == palette => palette_window,
+            viewport => {
+                assert_eq!(viewport, document, "one of the three windows");
+                document_window
+            }
+        };
+        let under: Vec<_> = host.viewports_at(shared.center()).into_iter().map(name).collect();
+        assert_eq!(under, expected, "{os:?}, the main window {main_level:?}, the document {document_level:?}, the app active: {active}");
+        assert_eq!(host.covered_at(document, Pos2::new(100.0, 100.0)), expected[0] != document_window, "the document's point is covered on {os:?}");
+    }
 }
 
 /// The OS windows the runtime opens carry the app id the app installed, as its main window does: docks and Wayland
@@ -5844,10 +10758,12 @@ fn the_focused_window_has_the_keys_and_its_text_field_types() {
     let focused = |on| ViewportInfo { focused: Some(on), ..ViewportInfo::default() };
     windows.root_info(focused(false));
     windows.child_info(focused(true));
+    assert!(!host.focused(child()), "a window that has run no pass has no focus");
     for _ in 0..2 {
         frame();
     }
     assert_eq!(host.key_window(), child(), "the focused child window has the keys");
+    assert!(host.focused(child()) && !host.focused(ViewportId::ROOT), "the focus is told without a window position");
     assert!(!host.typing(), "nothing is focused in it yet");
     focus.set(Some(field));
     for _ in 0..3 {
@@ -5877,6 +10793,78 @@ fn the_focused_window_has_the_keys_and_its_text_field_types() {
     windows.child_info(ViewportInfo::default());
     frame();
     assert_eq!(host.key_window(), ViewportId::ROOT, "with no window reported focused, the main window has the keys");
+}
+
+/// The web tells the page's focus in the input and not in the window's facts: a page without the keys is not focused,
+/// and a memoized view that read the focus runs again when it changes.
+#[trial]
+fn a_window_that_does_not_tell_its_focus_has_the_focus_of_its_input() {
+    use craft_ui::contract::MemoProps;
+    use craft_ui::runtime::frame::{FrameInput, set_input};
+
+    #[derive(MemoProps)]
+    struct FocusReader;
+
+    fn read_focus(_: &mut FocusReader, ui: &mut egui::Ui) -> bool {
+        let _ = ui.allocate_space(Vec2::new(12.0, 10.0));
+        WindowHost::of(ui.ctx()).focused(ViewportId::ROOT)
+    }
+
+    let frames = Frames::new();
+    let read = |focused: bool| {
+        set_input(&frames.ctx, FrameInput::new(RootEnv::default()));
+        let input = egui::RawInput { focused, ..egui::RawInput::default() };
+        let mut seen = None;
+        let show = |ui: &mut egui::Ui| seen = MemoView::new("focus-reader", FocusReader, read_focus).show(ui);
+        frames.ctx.run_ui(input, show).drop_without_applying_deltas();
+        (WindowHost::of(&frames.ctx).focused(ViewportId::ROOT), seen)
+    };
+    for _ in 0..4 {
+        assert_eq!(read(true), (true, Some(true)), "the page has the focus");
+    }
+    let replayed = |run: &MemoRun| *run == MemoRun::Replayed;
+    assert!(last_frame_memo_runs(&frames.ctx).iter().any(|(_, _, run)| replayed(run)), "the view replays while the focus stays");
+    assert_eq!(read(false), (false, Some(false)), "the page lost the focus");
+}
+
+/// The root's input lists a new window, with its focus, before the window runs its first pass.
+#[trial]
+fn a_window_listed_before_its_first_pass_is_not_focused() {
+    use craft_ui::runtime::frame::{FrameInput, set_input};
+
+    let frames = Frames::new();
+    let host = WindowHost::of(&frames.ctx);
+    let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0));
+    let mut input = egui::RawInput::default();
+    input.viewports.entry(ViewportId::ROOT).or_default().focused = Some(false);
+    input.viewports.insert(child(), ViewportInfo { focused: Some(true), inner_rect: Some(rect), ..ViewportInfo::default() });
+    for _ in 0..2 {
+        set_input(&frames.ctx, FrameInput::new(RootEnv::default()));
+        frames.ctx.run_ui(input.clone(), |_| {}).drop_without_applying_deltas();
+    }
+    assert!(host.facts(child()).is_some_and(|facts| facts.focused), "the root's input lists the window as focused");
+    assert!(!host.focused(child()), "the window has run no pass");
+}
+
+/// The focus a window's own pass read stands until its next pass, though the root's input still lists the window without
+/// it.
+#[trial]
+fn a_late_listing_does_not_take_a_windows_focus_away() {
+    let windows = Windows::new();
+    let host = WindowHost::of(&windows.ctx);
+    let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0));
+    let info = |on| ViewportInfo { focused: Some(on), inner_rect: Some(rect), ..ViewportInfo::default() };
+    windows.root_info(info(false));
+    windows.child_info(info(true));
+    windows.child_listed(Some(info(false)));
+    let mut before_the_child = (None, false);
+    for _ in 0..3 {
+        windows.frame(vec![], vec![], |ui| {
+            before_the_child = (host.facts(child()).map(|facts| facts.focused), host.focused(child()));
+            ui.ctx().show_viewport_immediate(child(), ViewportBuilder::default(), |_, _| {});
+        });
+    }
+    assert_eq!(before_the_child, (Some(false), true), "the root lists the window without the focus its last pass had");
 }
 
 /// A floating panel opened from the body of a full-window container lies above the container, in its family's tier,
@@ -6627,11 +11615,788 @@ fn a_canceled_contact_lets_its_press_go(modal: bool) {
     assert_eq!(seen.borrow().activations, 0, "modal {modal}: the canceled contact does not activate what it pressed");
 }
 
+/// What the dialog of a [`DialogOverPalette`] shows besides its button.
+#[derive(Clone, Copy, PartialEq)]
+enum Within {
+    Nothing,
+    /// A menu whose row says "Item".
+    Menu,
+    /// A dialog that says "Second", opened from the dialog's body.
+    Dialog,
+    /// The same dialog opened from the window, before the first one's body runs.
+    DialogBeside,
+    /// The menu at half opacity.
+    TranslucentMenu,
+    /// A floating layer whose text says "Item", at the menu's place.
+    Floating,
+    /// The floating layer at another place in the window's points.
+    FloatingAt(Rect),
+    /// The floating layer with a paint callback made anew in each pass.
+    Painted,
+}
+
+/// A dialog in a layer of a window that owns a palette window, on Windows unless a trial says otherwise.
+struct DialogOverPalette {
+    windows: Windows,
+    tool: WindowSpec,
+    /// Whether a document window holds both, instead of the main window.
+    in_document: bool,
+    /// The dialog, with its place in its window's points.
+    dialog: RefCell<Option<Overlay>>,
+    within: Cell<Within>,
+    /// The layer the palette shows, which says "Popup".
+    popup: RefCell<Option<Overlay>>,
+    /// Whether another window shows a modal opened after the dialog.
+    elsewhere: Cell<bool>,
+    /// Whether a second palette, at the first one's place, shows.
+    late: Cell<bool>,
+    /// Whether the window with the dialog also shows a modeless dialog window and a popover, which says "Popover", over
+    /// the palette.
+    beside_dialog: Cell<bool>,
+    /// Where a memoized view shows a dialog, which says "Dialog" too.
+    memo: Cell<Option<Pos2>>,
+    focused: Cell<bool>,
+    placed: Cell<bool>,
+    /// What the main window gets in the next frame.
+    events: RefCell<Vec<Event>>,
+    button: RefCell<Seen>,
+    tool_button: RefCell<Seen>,
+    /// The button events the window with the dialog received.
+    buttons: RefCell<Vec<bool>>,
+    /// Whether the palette shows, by the commands sent to it.
+    shown: Cell<bool>,
+    tool_window: Cell<Option<ViewportId>>,
+}
+
+impl DialogOverPalette {
+    /// Where the content of the window with the dialog starts on the desktop. A document window has it left of and above
+    /// the corner its palette opens in.
+    fn origin(&self) -> Vec2 {
+        if self.in_document { Vec2::new(-60.0, -40.0) } else { Vec2::new(150.0, 90.0) }
+    }
+
+    fn new(in_document: bool) -> Self {
+        Self::with(Os::Windows, WindowSpec::tool(), in_document)
+    }
+
+    /// The palette over the top left of its owner, with the dialog closed.
+    fn with(os: Os, tool: WindowSpec, in_document: bool) -> Self {
+        let shell = ShellInfo::default().os(os).backend(Backend::X11).caps(Caps::native(os));
+        let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+        windows.root_env(RootEnv::default().motion(craft_behavior::MotionMode::Off));
+        let bed = DialogOverPalette {
+            windows,
+            tool,
+            in_document,
+            dialog: RefCell::new(None),
+            within: Cell::new(Within::Nothing),
+            popup: RefCell::new(None),
+            elsewhere: Cell::new(false),
+            late: Cell::new(false),
+            beside_dialog: Cell::new(false),
+            memo: Cell::new(None),
+            focused: Cell::new(true),
+            placed: Cell::new(true),
+            events: RefCell::default(),
+            button: RefCell::default(),
+            tool_button: RefCell::default(),
+            buttons: RefCell::default(),
+            shown: Cell::new(true),
+            tool_window: Cell::new(None),
+        };
+        bed.settle();
+        bed
+    }
+
+    /// A dialog across the palette's edge.
+    fn over(&self) -> Overlay {
+        self.over_with(Overlay::modal())
+    }
+
+    /// `overlay` across the palette's edge.
+    fn over_with(&self, overlay: Overlay) -> Overlay {
+        let palette = self.tool_window.get().and_then(|tool| self.windows.facts(tool).outer_rect);
+        let Some(palette) = palette else { panic!("the palette has a place") };
+        overlay.placed(Rect::from_min_size(palette.center() - self.origin(), Vec2::new(200.0, 150.0)))
+    }
+
+    /// A dialog that no palette covers.
+    fn beside() -> Overlay {
+        Overlay::modal().placed(Rect::from_min_size(Pos2::new(500.0, 400.0), Vec2::new(200.0, 150.0)))
+    }
+
+    fn open(&self, dialog: Overlay) -> Out {
+        *self.dialog.borrow_mut() = Some(dialog);
+        self.settle()
+    }
+
+    fn close(&self) -> Out {
+        *self.dialog.borrow_mut() = None;
+        self.settle()
+    }
+
+    fn settle(&self) -> Out {
+        after_frames(8, || self.frame())
+    }
+
+    /// The contents of the window that owns the palette.
+    fn contents(&self, ui: &mut egui::Ui) {
+        ui.ctx().input(|input| {
+            let button = |event: &Event| if let Event::PointerButton { pressed, .. } = event { Some(*pressed) } else { None };
+            self.buttons.borrow_mut().extend(input.events.iter().filter_map(button));
+        });
+        Palette::new("tool", Some(self.tool.clone())).show(ui, |ui, _| {
+            Probe::new(&self.tool_button).sense(Sense::CLICK).show(ui);
+            if let Some(popup) = self.popup.borrow().clone() {
+                let props = ContainerProps::new().mount(Mount::Layer(layer_at_the_menu(popup.dismiss(Dismiss::new().modal(false)))));
+                Modal { common: Common::new(), props }.id_salt("popup").show(ui, |ui, _| _ = ui.label("Popup"));
+            }
+        });
+        if self.late.get() {
+            Palette::new("late", Some(self.tool.clone())).show(ui, |_, _| {});
+        }
+        if self.beside_dialog.get() {
+            Palette::new("modeless", Some(WindowSpec::dialog())).show(ui, |_, _| {});
+            let props = ContainerProps::new().mount(Mount::Layer(self.over_with(Overlay::popover().dismiss(Dismiss::new().modal(false)))));
+            Modal { common: Common::new(), props }.id_salt("popover").show(ui, |ui, _| _ = ui.label("Popover"));
+        }
+        if let Some(at) = self.memo.get() {
+            _ = craft_ui::contract::MemoView::new("dialog view", DialogAt { x: at.x, y: at.y }, dialog_at).show(ui);
+        }
+        let Some(dialog) = self.dialog.borrow().clone() else { return };
+        let second = |ui: &mut egui::Ui| {
+            let props = ContainerProps::new().mount(Mount::Layer(self.over()));
+            Modal { common: Common::new(), props }.id_salt("second").show(ui, |ui, _| _ = ui.label("Second"));
+        };
+        if self.within.get() == Within::DialogBeside {
+            second(ui);
+        }
+        let props = ContainerProps::new().mount(Mount::Layer(dialog));
+        Modal { common: Common::new(), props }.id_salt("dialog").show(ui, |ui, _| {
+            ui.label("Dialog");
+            Probe::new(&self.button).sense(Sense::CLICK).show(ui);
+            let within = self.within.get();
+            let overlay = match within {
+                Within::Menu => Overlay::menu(),
+                Within::TranslucentMenu => {
+                    let mut menu = Overlay::menu();
+                    menu.opacity = 0.5;
+                    menu
+                }
+                Within::Floating | Within::FloatingAt(_) | Within::Painted => Overlay::floating().modeless(),
+                Within::Dialog => return second(ui),
+                Within::Nothing | Within::DialogBeside => return,
+            };
+            let overlay = if let Within::FloatingAt(rect) = within { overlay.placed(rect) } else { layer_at_the_menu(overlay) };
+            let props = ContainerProps::new().mount(Mount::Layer(overlay));
+            Modal { common: Common::new(), props }.id_salt("menu").show(ui, |ui, _| {
+                let rect = ui.label("Item").rect;
+                if within == Within::Painted {
+                    ui.painter().add(egui::PaintCallback { rect, callback: Arc::new(()) });
+                }
+            });
+        });
+    }
+
+    fn frame(&self) -> Out {
+        let window = Rect::from_min_size(Pos2::ZERO + self.origin(), Vec2::new(800.0, 600.0));
+        let window = self.placed.get().then_some(window);
+        let facts = |focused, place: Option<Rect>| ViewportInfo {
+            focused: Some(focused && self.focused.get()),
+            inner_rect: place,
+            outer_rect: place,
+            ..ViewportInfo::default()
+        };
+        self.windows.root_info(facts(!self.in_document, window));
+        let palette = Rect::from_min_size(Pos2::ZERO + self.origin(), Vec2::splat(300.0));
+        self.windows.child_info(if self.in_document { facts(true, window) } else { facts(false, Some(palette)) });
+        let out = self.windows.frame(self.events.take(), vec![], |ui| {
+            if self.in_document {
+                Palette::new("document", Some(WindowSpec::document())).show(ui, |ui, _| self.contents(ui));
+            } else {
+                self.contents(ui);
+            }
+            if self.elsewhere.get() {
+                Palette::new("other", Some(WindowSpec::document())).show(ui, |ui, _| {
+                    let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal()));
+                    Modal { common: Common::new(), props }.id_salt("newer").show(ui, |_, _| {});
+                });
+            }
+        });
+        let tool = self.palette_in(&out);
+        self.tool_window.set(Some(tool));
+        if let Some(shown) = visibility_commands(&out, tool).last() {
+            self.shown.set(shown);
+        }
+        out
+    }
+
+    fn palette_in(&self, out: &Out) -> ViewportId {
+        builder_titled(out, "tool").0
+    }
+
+    /// The window that holds the dialog's layer.
+    fn owner_in(&self, out: &Out) -> ViewportId {
+        if self.in_document { builder_titled(out, "document").0 } else { ViewportId::ROOT }
+    }
+
+    /// The first window above the palettes that paints `text` in `out`.
+    fn lifted(&self, out: &Out, text: &str) -> Option<ViewportId> {
+        self.lifted_all(out, text).first().copied()
+    }
+
+    /// The windows above the palettes that paint `text` in `out`.
+    fn lifted_all(&self, out: &Out, text: &str) -> Vec<ViewportId> {
+        let inline = [self.owner_in(out), self.palette_in(out)];
+        let paints = |(id, texts): &&(ViewportId, Vec<_>)| {
+            !inline.contains(id) && texts.iter().any(|painted: &craft_ui_test_kit::windows::PaintedText| painted.text == text)
+        };
+        out.texts.iter().filter(paints).map(|(id, _)| *id).collect()
+    }
+
+    /// The lifted window's point over the middle of the dialog's button.
+    fn button_in(&self, window: ViewportId) -> Pos2 {
+        self.button.borrow().rect.center() + self.origin() - self.place(window)
+    }
+
+    /// Where the content of a child window starts on the desktop.
+    fn place(&self, window: ViewportId) -> Vec2 {
+        let Some(place) = self.windows.facts(window).inner_rect else { panic!("the window has a place") };
+        place.min.to_vec2()
+    }
+}
+
+/// A palette beside a dialog in a layer of the window that owns the palette stays shown on Windows, in the frame the
+/// dialog opens and after, for a dialog of the main window and of a document window.
+#[trial]
+fn a_windows_palette_stays_shown_beside_its_owners_dialog() {
+    for in_document in [false, true] {
+        let bed = DialogOverPalette::new(in_document);
+        *bed.dialog.borrow_mut() = Some(DialogOverPalette::beside());
+        for _ in 0..8 {
+            let out = bed.frame();
+            assert!(bed.shown.get(), "in a document {in_document}: the palette stays shown");
+            assert_eq!(bed.lifted(&out, "Dialog"), None, "in a document {in_document}: the dialog that nothing covers stays in its window");
+        }
+        bed.close();
+        assert!(bed.shown.get(), "in a document {in_document}: the palette stays when the dialog closes");
+    }
+}
+
+/// A dialog that lies over a palette its window owns shows in a window in front of the palette, at its place on the
+/// desktop, and the palette stays shown behind it. A click in that window reaches the dialog's button.
+#[trial]
+fn a_windows_dialog_shows_in_front_of_a_palette_its_window_owns() {
+    for in_document in [false, true] {
+        let bed = DialogOverPalette::new(in_document);
+        bed.dialog.replace(Some(bed.over()));
+        for _ in 0..8 {
+            bed.frame();
+            assert!(bed.shown.get(), "in a document {in_document}: the palette stays shown from the first frame");
+        }
+        let out = bed.frame();
+        let Some(window) = bed.lifted(&out, "Dialog") else { panic!("in a document {in_document}: the dialog shows above the palette") };
+        assert!(bed.windows.in_front(window, bed.palette_in(&out)), "in a document {in_document}: the dialog is in front");
+        let at = |id: ViewportId| texts_of(&out, id).into_iter().find(|(text, _)| text == "Dialog").map(|(_, at)| at);
+        let (Some(inside), Some(inline)) = (at(window), at(bed.owner_in(&out))) else {
+            panic!("in a document {in_document}: both windows paint the dialog")
+        };
+        assert_eq!(inside + bed.place(window), inline + bed.origin(), "in a document {in_document}: the dialog has one place on the desktop");
+
+        let button = bed.button_in(window);
+        for events in [vec![moved(button)], vec![press(button)], vec![release(button)], vec![]] {
+            bed.windows.send(window, events);
+            bed.frame();
+        }
+        bed.frame();
+        assert_eq!(bed.button.borrow().activations, 1, "in a document {in_document}: the click runs the dialog's button once");
+        let out = bed.close();
+        assert_eq!(bed.lifted(&out, "Dialog"), None, "in a document {in_document}: the window goes with the dialog");
+        assert!(bed.shown.get(), "in a document {in_document}: the palette stays shown after the dialog");
+    }
+}
+
+/// A translucent dialog over a palette shows only in its own window, as one that fades in does, and the palette hides
+/// meanwhile. Once the dialog is opaque it shows in front of the palette, which comes back.
+#[trial]
+fn a_windows_palette_comes_back_behind_a_dialog_once_the_dialog_is_opaque() {
+    let bed = DialogOverPalette::new(false);
+    let mut translucent = bed.over();
+    translucent.opacity = 0.5;
+    let out = bed.open(translucent);
+    assert_eq!(bed.lifted(&out, "Dialog"), None, "the translucent dialog stays in its window");
+    assert!(!bed.shown.get(), "the palette hides while the dialog is translucent");
+    let out = bed.open(bed.over());
+    let Some(window) = bed.lifted(&out, "Dialog") else { panic!("the opaque dialog shows above the palette") };
+    assert!(bed.shown.get(), "the palette comes back");
+    assert!(bed.windows.in_front(window, bed.palette_in(&out)), "the dialog is in front of the palette that came back");
+}
+
+/// The palette that stays shown behind a dialog takes no input: a click on its button does nothing until the dialog
+/// closes.
+#[trial]
+fn a_windows_palette_behind_its_owners_dialog_takes_no_input() {
+    let bed = DialogOverPalette::new(false);
+    let click = |out: &Out| {
+        let (tool, at) = (bed.palette_in(out), bed.tool_button.borrow().rect.center());
+        for events in [vec![moved(at)], vec![press(at)], vec![release(at)], vec![]] {
+            bed.windows.send(tool, events);
+            bed.frame();
+        }
+        bed.settle()
+    };
+    let out = click(&bed.open(bed.over()));
+    assert_eq!(bed.tool_button.borrow().activations, 0, "the dialog blocks the palette's button");
+    assert!(bed.lifted(&out, "Dialog").is_some(), "the dialog stays open in front of the palette");
+    assert!(bed.shown.get(), "the palette stays shown after the click");
+    click(&bed.close());
+    assert_eq!(bed.tool_button.borrow().activations, 1, "the button works again without the dialog");
+}
+
+/// The window that shows a dialog above a palette is an ordinary window that the dialog's window owns, as the palette
+/// is: a system dialog that opens from the dialog comes in front of it, and no topmost window hides that dialog.
+#[trial]
+fn a_windows_dialog_above_a_palette_leaves_the_front_to_a_system_dialog() {
+    for in_document in [false, true] {
+        let bed = DialogOverPalette::new(in_document);
+        let out = bed.open(bed.over());
+        let Some(window) = bed.lifted(&out, "Dialog") else { panic!("in a document {in_document}: the dialog shows above the palette") };
+        let Some((_, builder)) = out.builders.iter().find(|(id, _)| *id == window) else { panic!("the window has a builder") };
+        assert_eq!(builder.window_level, Some(egui::WindowLevel::Normal), "in a document {in_document}: the window's level");
+        assert_eq!(builder.owner, Some(bed.owner_in(&out)), "in a document {in_document}: the window's owner");
+    }
+}
+
+/// A click on the palette behind a dialog brings the palette's window in front of the other ordinary windows. The
+/// dialog's window, and that of a second dialog over it, come in front again, once for the click.
+#[trial]
+fn a_windows_dialog_comes_in_front_of_a_palette_that_a_click_raised() {
+    let bed = DialogOverPalette::new(false);
+    bed.within.set(Within::Dialog);
+    let out = bed.open(bed.over());
+    let palette = bed.palette_in(&out);
+    let Some(first) = bed.lifted(&out, "Dialog") else { panic!("the dialog shows above the palette") };
+    let Some(second) = bed.lifted_all(&out, "Second").into_iter().find(|window| *window != first) else { panic!("the second dialog does too") };
+    bed.windows.focus(palette);
+    assert!(bed.windows.in_front(palette, second), "the click raises the palette");
+    let outs: Vec<Out> = (0..8).map(|_| bed.frame()).collect();
+    assert!(bed.windows.in_front(first, palette), "the dialog is in front of the palette again");
+    assert!(bed.windows.in_front(second, first), "the second dialog is in front of the first");
+    let raised = |out: &Out| out.commands.iter().any(|(id, command)| *id == first && matches!(command, ViewportCommand::WindowLevel(_)));
+    assert_eq!(outs.iter().filter(|out| raised(out)).count(), 1, "the dialog's window is raised once for the click");
+}
+
+/// A lifted dialog comes in front of a palette that covered it once the native dialog closes.
+#[trial]
+fn a_windows_dialog_comes_in_front_of_a_palette_after_a_native_dialog_closes() {
+    for away in [false, true] {
+        comes_in_front_after_a_native_dialog(away);
+    }
+}
+
+/// `away`: the app loses the focus while the native dialog is open and has it again before the dialog closes.
+fn comes_in_front_after_a_native_dialog(away: bool) {
+    let bed = DialogOverPalette::new(false);
+    let out = bed.open(bed.over());
+    let palette = bed.palette_in(&out);
+    let Some(dialog) = bed.lifted(&out, "Dialog") else { panic!("the dialog shows above the palette") };
+    let levels = || {
+        (0..8)
+            .map(|_| bed.frame().commands.iter().filter(|(id, command)| *id == dialog && matches!(command, ViewportCommand::WindowLevel(_))).count())
+            .sum::<usize>()
+    };
+    bed.windows.external_modal(true);
+    bed.windows.focus(palette);
+    assert!(bed.windows.in_front(palette, dialog), "the palette covers the lifted dialog");
+    assert_eq!(levels(), 0, "the native dialog is open");
+    if away {
+        bed.windows.focus(ViewportId::from_hash_of("another app"));
+        bed.settle();
+        bed.windows.focus(palette);
+        bed.settle();
+    }
+    bed.windows.external_modal(false);
+    assert_eq!(levels(), 2, "the lifted dialog leaves its level and comes back to it once");
+    assert!(bed.windows.in_front(dialog, palette), "the lifted dialog is in front of the palette again");
+}
+
+/// The dialog's window comes in front again after a click on a popover of the palette, after a second press on the
+/// palette that comes before the focus goes back, and after the app raises the palette.
+#[trial]
+fn a_windows_dialog_comes_in_front_of_windows_raised_without_new_focus_on_the_palette() {
+    let bed = DialogOverPalette::new(false);
+    bed.popup.replace(Some(Overlay::popover()));
+    let out = bed.settle();
+    let Some(popover) = bed.lifted(&out, "Popup") else { panic!("the popover shows in a window of its own") };
+    let out = bed.open(bed.over());
+    let palette = bed.palette_in(&out);
+    let Some(dialog) = bed.lifted(&out, "Dialog") else { panic!("the dialog shows above the palette") };
+
+    // The popover took the focus when it opened.
+    bed.windows.focus(palette);
+    bed.settle();
+    bed.windows.focus(popover);
+    assert!(bed.windows.in_front(popover, dialog), "the click raises the popover");
+    bed.settle();
+    assert!(bed.windows.in_front(dialog, popover), "the dialog is in front of the popover again");
+
+    bed.windows.focus(palette);
+    bed.settle();
+    bed.windows.focus(palette);
+    assert!(bed.windows.in_front(palette, dialog), "the second press raises the palette, which still has the focus");
+    bed.windows.send(palette, vec![press(bed.tool_button.borrow().rect.center())]);
+    bed.settle();
+    assert!(bed.windows.in_front(dialog, palette), "the dialog is in front after the second press");
+
+    assert!(WindowHost::of(&bed.windows.ctx).act(palette, WindowAction::Raise), "the palette takes the action");
+    let raised = |out: &Out| out.commands.iter().any(|(id, command)| *id == dialog && matches!(command, ViewportCommand::WindowLevel(_)));
+    assert!((0..8).any(|_| raised(&bed.frame())), "the dialog's window comes in front after the app raises the palette");
+    assert!(bed.windows.in_front(dialog, palette), "the dialog is in front of the palette the app raised");
+}
+
+/// Windows does not always show a new ordinary window in front, so the dialog's window comes in front of the palette
+/// once more after it opens, and then stays as it is.
+#[trial]
+fn a_windows_dialog_that_opens_above_a_palette_is_put_in_front_once() {
+    let bed = DialogOverPalette::new(false);
+    *bed.dialog.borrow_mut() = Some(bed.over());
+    let outs: Vec<Out> = (0..12).map(|_| bed.frame()).collect();
+    let Some(window) = outs.last().and_then(|out| bed.lifted(out, "Dialog")) else { panic!("the dialog shows above the palette") };
+    let raised = |out: &&Out| out.commands.iter().any(|(id, command)| *id == window && matches!(command, ViewportCommand::WindowLevel(_)));
+    assert_eq!(outs.iter().filter(raised).count(), 1, "the frames that raise the dialog's window");
+}
+
+/// The dialog of a main or document window kept above the ordinary windows shows in a topmost window without an owner,
+/// from the first frame: Windows takes the topmost level from the owner of a window that leaves it. Once its window goes
+/// back among the ordinary ones, the dialog's window opens anew as an owned one and comes in front of the palette. It loses
+/// its owner when its window goes above them again.
+#[trial]
+fn a_topmost_window_keeps_its_level_under_its_windows_dialog() {
+    for (in_document, level) in [(false, WindowLevel::AlwaysOnTop), (true, WindowLevel::Palette)] {
+        let bed = DialogOverPalette::new(in_document);
+        let owner = bed.owner_in(&bed.frame());
+        let host = WindowHost::of(&bed.windows.ctx);
+        assert!(host.act(owner, WindowAction::SetLevel(level)), "in a document {in_document}: the window takes the level");
+        bed.settle();
+        *bed.dialog.borrow_mut() = Some(bed.over());
+        let outs: Vec<Out> = (0..8).map(|_| bed.frame()).collect();
+        let Some(window) = outs.last().and_then(|out| bed.lifted(out, "Dialog")) else { panic!("the dialog shows above the palette") };
+        let built = |out: &Out| out.builders.iter().find(|(id, _)| *id == window).map(|(_, builder)| (builder.owner, builder.window_level));
+        for shown in outs.iter().filter_map(built) {
+            assert_eq!(shown, (None, Some(egui::WindowLevel::AlwaysOnTop)), "in a document {in_document}: the window's owner and level");
+        }
+
+        assert!(host.act(owner, WindowAction::SetLevel(WindowLevel::Normal)), "in a document {in_document}: the window leaves the level");
+        let outs: Vec<Out> = (0..8).map(|_| bed.frame()).collect();
+        let owned = |out: &Out| built(out) == Some((Some(owner), Some(egui::WindowLevel::Normal)));
+        let Some(first) = outs.iter().position(owned) else { panic!("in a document {in_document}: the window gets its owner") };
+        let to_front = |(id, command): &(ViewportId, ViewportCommand)| {
+            *id == window && matches!(command, ViewportCommand::WindowLevel(egui::WindowLevel::Normal))
+        };
+        assert!(outs[first].commands.iter().any(to_front), "in a document {in_document}: the new window comes in front of the palette");
+
+        assert!(host.act(owner, WindowAction::SetLevel(level)), "in a document {in_document}: the window takes the level again");
+        // A window that names itself as its owner opens anew without one.
+        let again = (Some(window), Some(egui::WindowLevel::AlwaysOnTop));
+        assert_eq!(built(&bed.settle()), Some(again), "in a document {in_document}: the dialog's window has no owner again");
+    }
+}
+
+/// A click on a modeless dialog window of the main window, and a popover of the main window that leaves the topmost
+/// level for the modal, do not stay in front of the modal dialog that shows above a palette.
+#[trial]
+fn a_windows_dialog_comes_in_front_of_its_windows_other_windows() {
+    let bed = DialogOverPalette::new(false);
+    bed.beside_dialog.set(true);
+    let out = bed.settle();
+    let modeless = builder_titled(&out, "modeless").0;
+    let Some(popover) = bed.lifted(&out, "Popover") else { panic!("the popover shows above the palette") };
+    let out = bed.open(bed.over());
+    let Some(dialog) = bed.lifted(&out, "Dialog") else { panic!("the dialog shows above the palette") };
+    assert!(bed.windows.in_front(dialog, popover), "the dialog is in front of the popover");
+    bed.windows.focus(modeless);
+    assert!(bed.windows.in_front(modeless, dialog), "the click raises the modeless dialog");
+    bed.settle();
+    assert!(bed.windows.in_front(dialog, modeless), "the dialog is in front of the modeless dialog again");
+}
+
+/// A dialog's window that keeps the focus the system gave it raises the window of a second dialog over it once, not in
+/// every frame.
+#[trial]
+fn a_windows_dialogs_window_with_the_focus_raises_the_one_above_it_once() {
+    let bed = DialogOverPalette::new(false);
+    bed.within.set(Within::Dialog);
+    let out = bed.open(bed.over());
+    let Some(first) = bed.lifted(&out, "Dialog") else { panic!("the dialog shows above the palette") };
+    let Some(second) = bed.lifted_all(&out, "Second").into_iter().find(|window| *window != first) else { panic!("the second dialog does too") };
+    bed.windows.focus(first);
+    let raised = |out: &Out| out.commands.iter().any(|(id, command)| *id == second && matches!(command, ViewportCommand::WindowLevel(_)));
+    let count = (0..8).filter(|_| raised(&bed.frame())).count();
+    assert_eq!(count, 1, "the frames that raise the second dialog's window");
+    assert!(bed.windows.in_front(second, first), "the second dialog is in front of the first");
+}
+
+/// A palette whose window the system replaces while a dialog shows above it opens in front, as any new window does, and
+/// the dialog's window comes in front of the new one.
+#[trial]
+fn a_windows_dialog_comes_in_front_of_a_palette_whose_window_is_replaced() {
+    let mut bed = DialogOverPalette::new(false);
+    let out = bed.open(bed.over());
+    let Some(window) = bed.lifted(&out, "Dialog") else { panic!("the dialog shows above the palette") };
+    let raised = |out: &Out| out.commands.iter().any(|(id, command)| *id == window && matches!(command, ViewportCommand::WindowLevel(_)));
+    assert!(!raised(&bed.frame()), "the dialog's window stays as it is before the change");
+    // A taskbar entry changes the window's style, for which the system needs a new window.
+    bed.tool = WindowSpec::tool().taskbar(true);
+    assert!((0..8).any(|_| raised(&bed.frame())), "the dialog's window comes in front of the new palette window");
+}
+
+/// A menu and a second dialog opened over a dialog that shows in front of a palette come in front of that dialog's
+/// window, also when the second dialog's body runs first in the pass.
+#[trial]
+fn a_layer_over_a_windows_dialog_above_a_palette_shows_above_it() {
+    // The menu opens at the window's top left.
+    let low = Overlay::modal().placed(Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(250.0, 200.0)));
+    for (within, text) in [(Within::Menu, "Item"), (Within::Dialog, "Second"), (Within::DialogBeside, "Second")] {
+        let bed = DialogOverPalette::new(false);
+        let out = bed.open(if within == Within::Menu { low.clone() } else { bed.over() });
+        assert!(bed.lifted(&out, "Dialog").is_some(), "{text}: the dialog shows above the palette");
+        bed.within.set(within);
+        let out = bed.settle();
+        let Some(first) = bed.lifted(&out, "Dialog") else { panic!("{text}: the dialog still shows above the palette") };
+        let Some(second) = bed.lifted_all(&out, text).into_iter().find(|window| *window != first) else {
+            panic!("{text}: the newer layer has a window of its own")
+        };
+        assert!(bed.windows.in_front(second, first), "{text}: the newer layer is in front of the dialog");
+        assert!(bed.shown.get(), "{text}: the palette stays shown");
+        // Both windows come in front of a palette that opens now, and keep their order.
+        bed.late.set(true);
+        let out = bed.settle();
+        let late = builder_titled(&out, "late").0;
+        assert!(bed.windows.in_front(first, late), "{text}: the dialog is in front of a palette that opened later");
+        assert!(bed.windows.in_front(second, first), "{text}: the newer layer is still in front of the dialog");
+    }
+}
+
+/// A layer over a dialog that gets no window of its own, a translucent menu or a floating layer opened in the dialog,
+/// shows in the dialog's window above the palette, at its place in the main window, and goes when it closes.
+#[trial]
+fn a_windows_dialog_above_a_palette_shows_the_layers_over_it() {
+    let cases = [("translucent menu", Within::TranslucentMenu), ("floating layer", Within::Floating), ("painted layer", Within::Painted)];
+    for (case, within) in cases {
+        let bed = DialogOverPalette::new(false);
+        let out = bed.open(Overlay::modal().placed(Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(250.0, 200.0))));
+        let Some(window) = bed.lifted(&out, "Dialog") else { panic!("{case}: the dialog shows above the palette") };
+        bed.within.set(within);
+        let out = bed.settle();
+        let at = |id: ViewportId| texts_of(&out, id).into_iter().find(|(text, _)| text == "Item").map(|(_, at)| at);
+        let (Some(inside), Some(inline)) = (at(window), at(ViewportId::ROOT)) else { panic!("{case}: both windows paint the layer") };
+        assert_eq!(inside + bed.place(window), inline + bed.origin(), "{case}: the layer has one place on the desktop");
+        assert!((0..8).any(|_| !bed.frame().root_repaint.is_zero()), "{case}: the main window comes to rest");
+        assert_eq!(bed.lifted_all(&out, "Item"), [window], "{case}: only the dialog's window shows the layer above the palette");
+        bed.within.set(Within::Nothing);
+        let out = bed.settle();
+        assert!(bed.lifted_all(&out, "Item").is_empty(), "{case}: the paint goes with the layer");
+    }
+}
+
+/// A dialog dragged off the palette keeps its window until the button comes up: the release goes to the dialog, once,
+/// and the dialog shows only in its own window after it.
+#[trial]
+fn a_windows_dialog_dragged_off_a_palette_gets_its_release() {
+    let bed = DialogOverPalette::new(false);
+    let out = bed.open(bed.over());
+    let Some(window) = bed.lifted(&out, "Dialog") else { panic!("the dialog shows above the palette") };
+    let at = bed.button_in(window);
+    bed.windows.send(window, vec![moved(at), press(at)]);
+    bed.frame();
+    bed.frame();
+    let out = bed.open(DialogOverPalette::beside());
+    assert_eq!(bed.lifted(&out, "Dialog"), Some(window), "the window stays while the button is held in it");
+    assert_eq!(*bed.buttons.borrow(), [true], "the button is still down");
+    bed.windows.send(window, vec![release(at)]);
+    let out = bed.settle();
+    assert_eq!(*bed.buttons.borrow(), [true, false], "the dialog's window gets the release once");
+    assert_eq!(bed.lifted(&out, "Dialog"), None, "the window goes after the release");
+    assert!(bed.shown.get(), "the palette stayed shown");
+}
+
+/// While the app is away a dialog leaves the desktop to the other app and shows only in its own window: a palette over
+/// it hides, one beside it stays, and the dialog is in front of the palette again when the app returns.
+#[trial]
+fn a_windows_dialog_above_a_palette_leaves_the_desktop_while_the_app_is_away() {
+    for covered in [true, false] {
+        let bed = DialogOverPalette::new(false);
+        bed.open(if covered { bed.over() } else { DialogOverPalette::beside() });
+        bed.focused.set(false);
+        let out = after_frames(PAST_THE_WAIT, || bed.frame());
+        assert_eq!(bed.lifted(&out, "Dialog"), None, "covered {covered}: no window of the dialog stays on the desktop");
+        assert_eq!(bed.shown.get(), !covered, "covered {covered}: only a palette over the dialog hides");
+        bed.focused.set(true);
+        let out = bed.settle();
+        assert_eq!(bed.lifted(&out, "Dialog").is_some(), covered, "covered {covered}: the dialog is as before");
+        assert!(bed.shown.get(), "covered {covered}: the palette shows again");
+    }
+}
+
+/// A popover, which its palette owns, stays shown with the palette beside the dialog of the palette's owner. A tooltip's
+/// window has no owner and hides.
+#[trial]
+fn an_owned_popover_of_a_windows_palette_stays_with_it_beside_its_owners_dialog() {
+    for (popup, stays) in [(Overlay::popover(), true), (Overlay::tooltip(), false)] {
+        let bed = DialogOverPalette::new(false);
+        bed.popup.replace(Some(popup));
+        let out = bed.settle();
+        let Some(window) = bed.lifted(&out, "Popup") else { panic!("stays {stays}: the popup shows in a window of its own") };
+        bed.dialog.replace(Some(DialogOverPalette::beside()));
+        let outs: Vec<Out> = (0..8).map(|_| bed.frame()).collect();
+        assert!(bed.shown.get(), "stays {stays}: the palette stays shown");
+        let hidden = outs.iter().flat_map(|out| visibility_commands(out, window)).any(|shown| !shown);
+        assert_eq!(hidden, !stays, "stays {stays}: the popup's window");
+    }
+}
+
+/// A palette hides for a dialog that cannot show in front of it: on the other platforms, for a palette without an owner,
+/// where the dialog's place is unknown, for a dialog that fills its window or whose window above the palettes does not
+/// open, for the app's own modal, and while a newer modal shows in another window. It comes back when the cause goes.
+#[trial]
+fn a_palette_hides_for_a_dialog_that_cannot_show_in_front_of_it() {
+    let check = |case: &str, bed: DialogOverPalette, dialog: Overlay| {
+        assert!(bed.shown.get(), "{case}: the palette shows before the dialog");
+        let out = bed.open(dialog);
+        assert!(!bed.shown.get(), "{case}: the palette hides");
+        assert_eq!(bed.lifted(&out, "Dialog"), None, "{case}: the dialog stays in its window");
+        bed.close();
+        assert!(bed.shown.get(), "{case}: the palette returns after the dialog");
+    };
+    let beside = DialogOverPalette::beside;
+    check("on Linux", DialogOverPalette::with(Os::Linux, WindowSpec::tool(), false), beside());
+    check("on macOS", DialogOverPalette::with(Os::Mac, WindowSpec::tool(), false), beside());
+    check("without an owner", DialogOverPalette::with(Os::Windows, WindowSpec::tool().owned(false), false), beside());
+    let unplaced = DialogOverPalette::new(false);
+    unplaced.placed.set(false);
+    unplaced.settle();
+    check("without a place", unplaced, beside());
+    check("over the whole window", DialogOverPalette::new(false), Overlay::full_window(FocusPolicy::DIALOG));
+    let refused = DialogOverPalette::new(false);
+    let over = refused.over();
+    let out = refused.open(over.clone());
+    let Some(window) = refused.lifted(&out, "Dialog") else { panic!("the dialog shows above the palette") };
+    refused.close();
+    refused.windows.refuse(window);
+    check("where the window does not open", refused, over);
+    let own = DialogOverPalette::new(false);
+    own.windows.app_modal(Some(ViewportId::ROOT));
+    own.open(beside());
+    assert!(!own.shown.get(), "the app's own modal: the palette hides");
+    own.windows.app_modal(None);
+    own.settle();
+    assert!(own.shown.get(), "the app's own modal: the palette returns when that modal closes");
+    for (in_document, across) in [(false, false), (false, true), (true, true)] {
+        let case = format!("a newer modal elsewhere (document window {in_document}, dialog over the palette {across})");
+        let newer = DialogOverPalette::new(in_document);
+        newer.open(if across { newer.over() } else { beside() });
+        assert!(newer.shown.get(), "{case}: the palette shows with the dialog alone");
+        newer.elsewhere.set(true);
+        newer.settle();
+        assert!(!newer.shown.get(), "{case}: the palette hides");
+        newer.elsewhere.set(false);
+        let out = newer.settle();
+        assert!(newer.shown.get(), "{case}: the palette returns when that modal closes");
+        assert_eq!(newer.lifted(&out, "Dialog").is_some(), across, "{case}: the dialog shows above a palette it covers");
+    }
+}
+
+/// The top left of a dialog that a memoized view shows, in its window's points.
+#[derive(craft_ui::contract::MemoProps)]
+struct DialogAt {
+    x: f32,
+    y: f32,
+}
+
+fn dialog_at(at: &mut DialogAt, ui: &mut egui::Ui) {
+    let place = Rect::from_min_size(Pos2::new(at.x, at.y), Vec2::new(200.0, 150.0));
+    let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal().placed(place)));
+    Modal { common: Common::new(), props }.id_salt("dialog").show(ui, |ui, _| _ = ui.label("Dialog"));
+}
+
+/// A dialog in a memoized view that has nothing new to show comes in front of the palette again once a newer modal in
+/// another window closes, in the main window and in a document window.
+#[trial]
+fn a_settled_windows_dialog_shows_above_a_palette_that_comes_back() {
+    for in_document in [false, true] {
+        let bed = DialogOverPalette::new(in_document);
+        let Some(palette) = bed.tool_window.get().and_then(|tool| bed.windows.facts(tool).outer_rect) else { panic!("the palette has a place") };
+        bed.memo.set(Some(palette.center() - bed.origin()));
+        let out = bed.settle();
+        assert!(bed.lifted(&out, "Dialog").is_some(), "document window {in_document}: the dialog shows above the palette");
+        bed.elsewhere.set(true);
+        bed.settle();
+        assert!(!bed.shown.get(), "document window {in_document}: the palette hides for the newer modal");
+        bed.elsewhere.set(false);
+        let out = bed.settle();
+        assert!(bed.shown.get(), "document window {in_document}: the palette returns");
+        assert!(bed.lifted(&out, "Dialog").is_some(), "document window {in_document}: the dialog shows above the palette again");
+    }
+}
+
+/// A floating layer over a dialog shows in the dialog's window, so a palette under the part that reaches past the dialog
+/// hides: the palette would cover that part. One that the layer does not cover there stays shown.
+#[trial]
+fn a_palette_hides_for_the_part_of_a_layer_past_a_windows_dialog() {
+    let bed = DialogOverPalette::new(false);
+    bed.open(bed.over());
+    // The dialog's top left is the middle of the palette, which covers the window's top left.
+    let corner = Pos2::new(150.0, 150.0);
+    let cases = [
+        ("inside the dialog", corner + Vec2::splat(20.0), true),
+        ("past the dialog over the palette", corner + Vec2::new(-60.0, 20.0), false),
+        ("past the dialog beside the palette", corner + Vec2::new(150.0, 20.0), true),
+    ];
+    for (case, at, shown) in cases {
+        bed.within.set(Within::FloatingAt(Rect::from_min_size(at, Vec2::new(100.0, 40.0))));
+        bed.settle();
+        assert_eq!(bed.shown.get(), shown, "{case}");
+        bed.within.set(Within::Nothing);
+        bed.settle();
+        assert!(bed.shown.get(), "{case}: the palette shows without the layer");
+    }
+}
+
+/// With reduced motion a press beside a dialog that stays open flashes the dialog's edge in its window above the
+/// palette, as it does in the main window.
+#[trial]
+fn a_windows_dialog_above_a_palette_flashes_for_a_press_beside_it() {
+    let bed = DialogOverPalette::new(false);
+    bed.windows.root_env(RootEnv::default().motion(craft_behavior::MotionMode::Reduced));
+    let out = bed.open(bed.over());
+    let Some(window) = bed.lifted(&out, "Dialog") else { panic!("the dialog shows above the palette") };
+    let outlines = |out: &Out, id: ViewportId| {
+        let shapes = out.shapes.iter().filter(|(of, _)| *of == id).flat_map(|(_, shapes)| shapes);
+        shapes.filter(|shape| matches!(shape, egui::Shape::Rect(rect) if !rect.stroke.is_empty())).count()
+    };
+    let at_rest = [outlines(&out, ViewportId::ROOT), outlines(&out, window)];
+    let beside = Pos2::new(700.0, 550.0);
+    let mut flashed = [false; 2];
+    for events in [vec![moved(beside)], vec![press(beside)], vec![release(beside)]].into_iter().chain(std::iter::repeat_n(vec![], 30)) {
+        *bed.events.borrow_mut() = events;
+        let out = bed.frame();
+        flashed[0] |= outlines(&out, ViewportId::ROOT) > at_rest[0];
+        flashed[1] |= outlines(&out, window) > at_rest[1];
+    }
+    assert_eq!(flashed, [true, true], "the edge flashes in the main window and above the palette");
+}
+
 /// A palette window hides while the root window shows an app-modal layer, returns in the frames after it closes, and
 /// one that opens meanwhile opens hidden.
 #[trial]
 fn a_palette_hides_while_the_root_shows_a_modal_or_popup_and_returns_when_it_closes() {
-    let windows = Windows::new();
+    for os in EVERY_OS {
+        palette_hides_under_a_modal_on(os);
+    }
+}
+
+fn palette_hides_under_a_modal_on(os: Os) {
+    let windows = windows_on(os);
     let frame = |modal: bool, second: bool| {
         windows.frame(vec![], vec![], |ui| {
             Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
@@ -6653,20 +12418,26 @@ fn a_palette_hides_while_the_root_shows_a_modal_or_popup_and_returns_when_it_clo
     for _ in 0..4 {
         frame(false, false);
     }
-    assert_eq!((0..2).find_map(|_| visibility(&frame(false, false))), None, "no layer: the palette stays as it is");
+    assert_eq!((0..2).find_map(|_| visibility(&frame(false, false))), None, "{os:?}: no layer: the palette stays as it is");
     let hidden = (0..3).filter_map(|_| visibility(&frame(true, false))).reduce(|_, latest| latest);
-    assert_eq!(hidden, Some(false), "the palette hides under the modal");
+    assert_eq!(hidden, Some(false), "{os:?}: the palette hides under the modal");
     let out = frame(true, true);
-    assert_eq!(builder_titled(&out, "second").1.visible, Some(false), "a palette opened meanwhile opens hidden");
+    assert_eq!(builder_titled(&out, "second").1.visible, Some(false), "{os:?}: a palette opened meanwhile opens hidden");
     let back = (0..3).filter_map(|_| visibility(&frame(false, false))).reduce(|_, latest| latest);
-    assert_eq!(back, Some(true), "the palette returns once the modal closed");
+    assert_eq!(back, Some(true), "{os:?}: the palette returns once the modal closed");
 }
 
 /// A window-rank layer of the root window with a focus scope of its own (a floating pane, a bar over a canvas) is no
 /// modal or popup: a palette that opens while it shows opens visible, and one already open stays.
 #[trial]
 fn a_palette_stays_while_the_root_shows_a_floating_pane() {
-    let windows = Windows::new();
+    for os in EVERY_OS {
+        palette_stays_beside_a_pane_on(os);
+    }
+}
+
+fn palette_stays_beside_a_pane_on(os: Os) {
+    let windows = windows_on(os);
     let frame = |pane: bool, second: bool| {
         windows.frame(vec![], vec![], |ui| {
             if pane {
@@ -6681,19 +12452,19 @@ fn a_palette_stays_while_the_root_shows_a_floating_pane() {
     };
     let hidden = |out: &Out| out.commands.iter().any(|(id, command)| *id != ViewportId::ROOT && *command == ViewportCommand::Visible(false));
     let first = frame(false, false);
-    assert_ne!(builder_titled(&first, "tool").1.visible, Some(false), "the palette opens visible");
-    assert!(!hidden(&first), "the palette shows before the pane opens");
+    assert_ne!(builder_titled(&first, "tool").1.visible, Some(false), "{os:?}: the palette opens visible");
+    assert!(!hidden(&first), "{os:?}: the palette shows before the pane opens");
     for _ in 0..3 {
-        assert!(!hidden(&frame(false, false)), "the palette shows before the pane opens");
+        assert!(!hidden(&frame(false, false)), "{os:?}: the palette shows before the pane opens");
     }
     for _ in 0..4 {
-        assert!(!hidden(&frame(true, false)), "the palette does not hide when the pane opens beside it");
+        assert!(!hidden(&frame(true, false)), "{os:?}: the palette does not hide when the pane opens beside it");
     }
     let out = frame(true, true);
-    assert!(!hidden(&out), "neither palette hides in the frame that opens the second");
-    assert_ne!(builder_titled(&out, "second").1.visible, Some(false), "a palette opened beside the pane opens visible");
+    assert!(!hidden(&out), "{os:?}: neither palette hides in the frame that opens the second");
+    assert_ne!(builder_titled(&out, "second").1.visible, Some(false), "{os:?}: a palette opened beside the pane opens visible");
     for _ in 0..3 {
-        assert!(!hidden(&frame(true, true)), "neither palette hides under the pane");
+        assert!(!hidden(&frame(true, true)), "{os:?}: neither palette hides under the pane");
     }
 }
 
@@ -6702,7 +12473,13 @@ fn a_palette_stays_while_the_root_shows_a_floating_pane() {
 /// bring the palette over anything it guards.
 #[trial]
 fn a_palette_stays_shown_beside_a_floating_layer_of_the_root() {
-    let windows = Windows::new();
+    for os in EVERY_OS {
+        palette_stays_beside_a_floating_layer_on(os);
+    }
+}
+
+fn palette_stays_beside_a_floating_layer_on(os: Os) {
+    let windows = windows_on(os);
     let frame = |floating: bool| {
         windows.frame(vec![], vec![], |ui| {
             Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
@@ -6727,19 +12504,19 @@ fn a_palette_stays_shown_beside_a_floating_layer_of_the_root() {
     for _ in 0..3 {
         follow(&mut shown, frame(false));
     }
-    assert!(shown, "the palette shows before the floating layer opens");
+    assert!(shown, "{os:?}: the palette shows before the floating layer opens");
     for _ in 0..4 {
         follow(&mut shown, frame(true));
     }
-    assert!(shown, "the palette is not hidden beside the floating layer");
+    assert!(shown, "{os:?}: the palette is not hidden beside the floating layer");
 }
 
-/// Whether the palette titled "tool" shows after each frame of `menu` (opened on the frames it is true), with the main
-/// window's inside at the desktop's corner and the palette's window at `palette`.
-fn palette_shown_beside_a_menu_of_the_root(palette: Rect, menu: &[bool]) -> Vec<bool> {
+/// Whether the palette titled "tool" shows on `os` after each frame of `menu` (opened on the frames it is true), with
+/// the main window's inside at the desktop's corner and the palette's window at `palette`.
+fn palette_shown_beside_a_menu_of_the_root(os: Os, palette: Rect, menu: &[bool]) -> Vec<bool> {
     let root = ViewportInfo { inner_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))), ..ViewportInfo::default() };
     let palette = ViewportInfo { inner_rect: Some(palette), outer_rect: Some(palette), ..ViewportInfo::default() };
-    palette_shown_beside_a_root_menu_in(Windows::new(), root, palette, menu)
+    palette_shown_beside_a_root_menu_in(windows_on(os), root, palette, menu)
 }
 
 /// [`palette_shown_beside_a_menu_of_the_root`] in `windows`, with the main window's info `root` and the palette's
@@ -6778,8 +12555,10 @@ fn palette_shown_beside_a_root_menu_in(windows: Windows, root: ViewportInfo, pal
 #[trial]
 fn a_palette_away_from_a_menu_of_the_root_stays_shown() {
     let palette = Rect::from_min_size(Pos2::new(600.0, 100.0), Vec2::new(150.0, 300.0));
-    let seen = palette_shown_beside_a_menu_of_the_root(palette, &[false, false, false, true, true, true, true]);
-    assert!(seen.iter().all(|shown| *shown), "the palette shows in every frame: {seen:?}");
+    for os in EVERY_OS {
+        let seen = palette_shown_beside_a_menu_of_the_root(os, palette, &[false, false, false, true, true, true, true]);
+        assert!(seen.iter().all(|shown| *shown), "{os:?}: the palette shows in every frame: {seen:?}");
+    }
 }
 
 /// On macOS a window's points are the desktop points every window shares, whatever its display's backing scale: a
@@ -6803,8 +12582,10 @@ fn a_palette_on_another_density_away_from_a_root_menu_stays_shown_on_macos() {
 #[trial]
 fn a_palette_under_a_menu_of_the_root_stays_shown() {
     let palette = Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(300.0, 300.0));
-    let seen = palette_shown_beside_a_menu_of_the_root(palette, &[false, false, false, true, true, true, false, false, false]);
-    assert!(seen.iter().all(|shown| *shown), "the palette shows in every frame: {seen:?}");
+    for os in EVERY_OS {
+        let seen = palette_shown_beside_a_menu_of_the_root(os, palette, &[false, false, false, true, true, true, false, false, false]);
+        assert!(seen.iter().all(|shown| *shown), "{os:?}: the palette shows in every frame: {seen:?}");
+    }
 }
 
 /// Where the app cannot place a window (Wayland), a palette window under a menu the root window shows hides while the
@@ -8291,6 +14072,59 @@ fn a_root_menu_above_a_palette_leaves_the_keys_with_the_main_window() {
     assert_eq!(bed.closed.borrow().first(), Some(&CloseReason::Escape), "a key pressed in the menu's window reaches the menu");
 }
 
+/// The window of a menu above a palette takes the focus while a native dialog is open: the main window asks for it back
+/// only once the dialog is closed and the app is active. So it does when the menu's window had the focus before the
+/// dialog and gets it again.
+#[trial]
+fn a_root_menu_above_a_palette_gives_the_focus_back_after_a_native_dialog() {
+    let system = Arc::new(FakeSystem::new());
+    system.set_app_active(Some(true));
+    let bed = MenuUnderPalette::in_windows(Windows::with(InstallSpec::new(linux_on(Backend::X11), system.clone())));
+    bed.open.set(true);
+    after_frames(2, || bed.frame(vec![]));
+    let window = bed.window();
+    let requests = || (0..3).map(|_| focus_requests(&bed.frame(vec![]), ViewportId::ROOT)).sum::<usize>();
+    bed.windows.external_modal(true);
+    bed.windows.focus(window);
+    let main = Rect::from_min_size(Pos2::ZERO + MenuUnderPalette::ORIGIN, Vec2::new(800.0, 600.0));
+    bed.windows.root_info(ViewportInfo { focused: Some(false), inner_rect: Some(main), ..ViewportInfo::default() });
+    assert_eq!(requests(), 0, "the dialog is open");
+    assert!(MenuUnderPalette::lifted(&bed.frame(vec![])).is_some(), "premise: the menu's window stays open");
+    system.set_app_active(Some(false));
+    bed.windows.external_modal(false);
+    let inactive = bed.frame(vec![]);
+    assert_eq!(MenuUnderPalette::lifted(&inactive).map(|(id, _)| id), Some(window), "premise: the same menu window stays open");
+    assert_eq!(bed.windows.facts(window).focused, Some(true), "premise: the menu's window still reports the focus");
+    assert_eq!(focus_requests(&inactive, ViewportId::ROOT), 0, "the dialog is closed and the system reports the app inactive");
+    system.set_app_active(Some(true));
+    assert_eq!(requests(), 1, "the system reports the app active again");
+
+    // The main window still reports the focus it lost to the native dialog.
+    bed.windows.root_info(ViewportInfo { focused: Some(true), inner_rect: Some(main), ..ViewportInfo::default() });
+    bed.windows.external_modal(true);
+    bed.windows.focus(ViewportId::from_hash_of("the dialog"));
+    assert_eq!(requests(), 0, "the dialog has the focus");
+    bed.windows.external_modal(false);
+    bed.windows.focus(window);
+    assert_eq!(requests(), 1, "the menu's window has the focus again after the dialog");
+}
+
+/// On macOS a menu's window can open while the main window still reports the focus it lost to a native dialog. The
+/// main window sends no focus request.
+#[trial]
+fn a_root_menu_above_a_palette_leaves_the_focus_with_a_native_dialog_on_macos() {
+    let bed = MenuUnderPalette::in_windows(windows_on(Os::Mac));
+    bed.windows.external_modal(true);
+    bed.open.set(true);
+    let outs: Vec<Out> = (0..4).map(|_| bed.frame(vec![])).collect();
+    assert!(outs.iter().any(|out| MenuUnderPalette::lifted(out).is_some()), "premise: the menu's window opens");
+    assert_eq!(
+        outs.iter().map(|out| focus_requests(out, ViewportId::ROOT)).sum::<usize>(),
+        0,
+        "the main window leaves the focus to the native dialog"
+    );
+}
+
 /// macOS gives a window that appears the focus: the main window asks for it back in the frame its menu's window opens
 /// in, and an app without the focus opens no such window and asks for nothing.
 #[trial]
@@ -8897,11 +14731,17 @@ fn a_palette_stays_shown_under_a_menu_and_the_submenus_it_opens() {
 }
 
 /// A palette-level document window (a floating document kept above the main window) stays shown while the root window
-/// shows an app-modal layer, where a dialog may preview on its document, and a menu over its window: it stands as an
-/// ordinary window under the modal, which is raised in front of it, and above the main window again once each closed.
+/// shows an app-modal layer, where a dialog may preview on its document, and a menu over its window: it keeps its place
+/// above the main window, which is not raised in front of it, while each is open and once each closed.
 #[trial]
 fn a_palette_level_document_window_stays_shown_under_a_modal_or_menu_of_the_root() {
-    let windows = Windows::new();
+    for os in EVERY_OS {
+        document_window_stays_under_a_layer_on(os);
+    }
+}
+
+fn document_window_stays_under_a_layer_on(os: Os) {
+    let windows = windows_on(os);
     windows.root_info(ViewportInfo {
         focused: Some(true),
         inner_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))),
@@ -8927,31 +14767,38 @@ fn a_palette_level_document_window_stays_shown_under_a_modal_or_menu_of_the_root
     let level = |out: &Out| builder_titled(out, "document").1.window_level;
     let on_top = Some(egui::WindowLevel::AlwaysOnTop);
     for _ in 0..4 {
-        assert!(!hidden(&frame(false, false)), "the document window shows before any layer opens");
+        assert!(!hidden(&frame(false, false)), "{os:?}: the document window shows before any layer opens");
     }
     let under_modal: Vec<Out> = (0..4).map(|_| frame(true, false)).collect();
-    assert!(!under_modal.iter().any(hidden), "the document window stays shown under the modal");
-    assert_eq!(under_modal.last().and_then(level), Some(egui::WindowLevel::Normal), "under the modal it is an ordinary window");
+    assert!(!under_modal.iter().any(hidden), "{os:?}: the document window stays shown under the modal");
+    assert!(under_modal.iter().all(|out| level(out) == on_top), "{os:?}: it stands above the main window under the modal");
     assert!(
-        under_modal
+        !under_modal
             .iter()
             .flat_map(|out| &out.commands)
             .any(|(id, command)| *id == ViewportId::ROOT && matches!(command, ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop))),
-        "the main window, which holds the dialog, is raised above the document window"
+        "{os:?}: the main window is not raised above the document window"
     );
     let after: Vec<Out> = (0..3).map(|_| frame(false, false)).collect();
-    assert!(!after.iter().any(hidden), "the document window does not hide as the modal closes");
-    assert_eq!(after.last().and_then(level), on_top, "it stands above the main window again");
+    assert!(!after.iter().any(hidden), "{os:?}: the document window does not hide as the modal closes");
+    assert_eq!(after.last().and_then(level), on_top, "{os:?}: it stands above the main window again");
     let menu: Vec<Out> = (0..4).map(|_| frame(false, true)).chain((0..3).map(|_| frame(false, false))).collect();
-    assert!(!menu.iter().any(hidden), "the document window stays shown under the menu and as it closes");
-    assert_eq!(menu.last().and_then(level), on_top, "it stands above the main window after the menu");
+    assert!(!menu.iter().any(hidden), "{os:?}: the document window stays shown under the menu and as it closes");
+    assert_eq!(menu.last().and_then(level), on_top, "{os:?}: it stands above the main window after the menu");
 }
 
 /// A palette-level document window opened while the main window's modal is already up, after the modal's window was
-/// raised above the palettes it lowered, gets the modal's window raised above it too, once.
+/// raised above the palettes it lowered, gets the modal's window raised above it too, once. The modal covers its whole
+/// window, so it has no window of its own above the documents.
 #[trial]
 fn a_document_window_opened_under_a_raised_modal_of_the_root_gets_the_modal_raised_above_it() {
-    let windows = Windows::new();
+    for os in EVERY_OS {
+        modal_raised_above_a_later_document_on(os);
+    }
+}
+
+fn modal_raised_above_a_later_document_on(os: Os) {
+    let windows = windows_on(os);
     windows.root_info(ViewportInfo {
         focused: Some(true),
         inner_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))),
@@ -8965,7 +14812,7 @@ fn a_document_window_opened_under_a_raised_modal_of_the_root_gets_the_modal_rais
             if second {
                 Palette::new("second", Some(WindowSpec::document().level(WindowLevel::Palette))).show(ui, |_, _| {});
             }
-            let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal()));
+            let props = ContainerProps::new().mount(Mount::Layer(Overlay::full_window(FocusPolicy::DIALOG)));
             Modal { common: Common::new(), props }.id_salt("dialog").show(ui, |_, _| {});
         })
     };
@@ -8976,18 +14823,20 @@ fn a_document_window_opened_under_a_raised_modal_of_the_root_gets_the_modal_rais
             .count()
     };
     let first: Vec<Out> = (0..6).map(|_| frame(false)).collect();
-    assert!(raises(&first) > 0, "the main window, which holds the dialog, is raised above the first document window");
+    assert!(raises(&first) > 0, "{os:?}: the main window, which holds the dialog, is raised above the first document window");
     let opened: Vec<Out> = (0..6).map(|_| frame(true)).collect();
-    assert!(raises(&opened) > 0, "it is raised again above the document window opened under the modal");
+    assert!(raises(&opened) > 0, "{os:?}: it is raised again above the document window opened under the modal");
     let later: Vec<Out> = (0..6).map(|_| frame(true)).collect();
-    assert_eq!(raises(&later), 0, "and not again while the same windows stay lowered");
+    assert_eq!(raises(&later), 0, "{os:?}: and not again while the same windows stay lowered");
 }
 
 #[trial]
 fn a_modal_raise_waits_for_a_new_root_frame() {
-    let (scheduled, resumed) = raise_after_another_palette(true);
-    assert_eq!(scheduled, 0, "an extra pass must not send the raise in the palette's own root frame");
-    assert!(resumed > 0, "the modal raises in front of the palette in a later root frame");
+    for os in EVERY_OS {
+        let (scheduled, resumed) = raise_after_another_palette(os, true);
+        assert_eq!(scheduled, 0, "{os:?}: an extra pass must not send the raise in the palette's own root frame");
+        assert!(resumed > 0, "{os:?}: the modal raises in front of the palette in a later root frame");
+    }
 }
 
 #[trial]
@@ -9074,15 +14923,17 @@ fn a_dialog_waits_for_a_lifted_menu_above_an_owned_palette_on_windows() {
 
 #[trial]
 fn a_modal_raise_waits_for_the_app_to_return_to_the_foreground() {
-    let (while_away, resumed) = raise_after_another_palette(false);
-    assert_eq!(while_away, 0, "a scheduled raise must not put the modal above another app");
-    assert!(resumed > 0, "when the app regains focus the modal still raises above the palettes");
+    for os in EVERY_OS {
+        let (while_away, resumed) = raise_after_another_palette(os, false);
+        assert_eq!(while_away, 0, "{os:?}: a scheduled raise must not put the modal above another app");
+        assert!(resumed > 0, "{os:?}: when the app regains focus the modal still raises above the palettes");
+    }
 }
 
-/// Open a second palette-level document under a settled modal and count the raises in the
-/// scheduling frame or while the app is away, then after normal painting resumes.
-fn raise_after_another_palette(extra_pass: bool) -> (usize, usize) {
-    let windows = Windows::new();
+/// Open a second palette-level document on `os` under a settled modal that covers its window, and count the raises in
+/// the scheduling frame or while the app is away, then after normal painting resumes.
+fn raise_after_another_palette(os: Os, extra_pass: bool) -> (usize, usize) {
+    let windows = windows_on(os);
     if !extra_pass {
         windows.ctx.options_mut(|options| options.max_passes = std::num::NonZeroUsize::MIN);
     }
@@ -9099,7 +14950,7 @@ fn raise_after_another_palette(extra_pass: bool) -> (usize, usize) {
             if second {
                 Palette::new("second", Some(WindowSpec::document().level(WindowLevel::Palette))).show(ui, |_, _| {});
             }
-            let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal()));
+            let props = ContainerProps::new().mount(Mount::Layer(Overlay::full_window(FocusPolicy::DIALOG)));
             Modal { common: Common::new(), props }.id_salt("dialog").show(ui, |_, _| {});
             if discard.replace(false) {
                 ui.ctx().request_discard("relayout within the same root frame");
@@ -9112,12 +14963,12 @@ fn raise_after_another_palette(extra_pass: bool) -> (usize, usize) {
             .filter(|(id, command)| *id == ViewportId::ROOT && *command == ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop))
             .count()
     };
-    assert!((0..6).map(|_| raises(&frame(false, false))).sum::<usize>() > 0, "the original palette lowered");
+    assert!((0..6).map(|_| raises(&frame(false, false))).sum::<usize>() > 0, "{os:?}: the original palette lowered");
     let scheduling = raises(&frame(true, extra_pass));
     let early = if extra_pass {
         scheduling
     } else {
-        assert_eq!(scheduling, 0, "the second palette schedules a later raise");
+        assert_eq!(scheduling, 0, "{os:?}: the second palette schedules a later raise");
         focus_main(false);
         let away = (0..3).map(|_| raises(&frame(true, false))).sum();
         focus_main(true);
@@ -9296,7 +15147,13 @@ fn a_palette_press_does_not_dismiss_the_root_menu_it_opens() {
 /// opens hidden and appears in the frames after.
 #[trial]
 fn a_palette_opened_as_the_roots_modal_or_popup_closes_appears() {
-    let windows = Windows::new();
+    for os in EVERY_OS {
+        palette_opened_as_a_modal_closes_appears_on(os);
+    }
+}
+
+fn palette_opened_as_a_modal_closes_appears_on(os: Os) {
+    let windows = windows_on(os);
     let frame = |modal: bool, palette: bool| {
         windows.frame(vec![], vec![], |ui| {
             if modal {
@@ -9314,7 +15171,7 @@ fn a_palette_opened_as_the_roots_modal_or_popup_closes_appears() {
     let out = frame(false, true);
     let (tool, builder) = builder_titled(&out, "tool");
     let mut shown = builder.visible != Some(false);
-    assert!(!shown, "it opens hidden while the palettes yield");
+    assert!(!shown, "{os:?}: it opens hidden while the palettes yield");
     for out in [out].into_iter().chain((0..3).map(|_| frame(false, true))) {
         for (id, command) in out.commands {
             if let (true, ViewportCommand::Visible(visible)) = (id == tool, command) {
@@ -9322,7 +15179,7 @@ fn a_palette_opened_as_the_roots_modal_or_popup_closes_appears() {
             }
         }
     }
-    assert!(shown, "it appears once the modal is gone");
+    assert!(shown, "{os:?}: it appears once the modal is gone");
 }
 
 /// A key automation holds is in `keys::held` while it is held and not after its release.
@@ -9393,6 +15250,37 @@ fn a_double_click_on_an_app_drawn_frame_follows_the_setting() {
         assert_eq!(double_click_action(frame, DoubleClick::Nothing, false), None, "{frame:?}");
     }
     assert_eq!(double_click_action(&Frame::Native, DoubleClick::Zoom, false), None, "the OS acts on its own frame");
+}
+
+/// `ToggleMaximize` and `WindowHost::maximized_now` go by the state the platform tells of the window with that title, and
+/// by the reported one where it tells none. In full screen, `maximized_now` is false whatever the platform tells.
+#[trial]
+fn toggle_maximize_goes_by_the_state_the_platform_tells() {
+    let toggled = |asked: &str, reported: bool, fullscreen: bool| {
+        let system = Arc::new(FakeSystem::new());
+        system.set_window_maximized(asked, !reported);
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Mac).caps(Caps::native(Os::Mac)), system));
+        windows.root_info(ViewportInfo {
+            title: Some("Poster".to_owned()),
+            ..reported_root(Rect::from_min_size(Pos2::new(100.0, 60.0), Vec2::new(800.0, 510.0)), reported, fullscreen)
+        });
+        windows.frame(vec![], vec![], |_| {});
+        let now = Cell::new(false);
+        let out = windows.frame(vec![], vec![], |ui| {
+            let host = WindowHost::of(ui.ctx());
+            now.set(host.maximized_now(ViewportId::ROOT));
+            host.act(ViewportId::ROOT, WindowAction::ToggleMaximize);
+        });
+        let sent = out.commands.into_iter().find_map(|(_, command)| match command {
+            ViewportCommand::Maximized(on) => Some(on),
+            _ => None,
+        });
+        (now.get(), sent)
+    };
+    assert_eq!(toggled("Poster", true, false), (false, Some(true)), "the window is not zoomed any more");
+    assert_eq!(toggled("Poster", false, false), (true, Some(false)), "the user zoomed the window");
+    assert_eq!(toggled("Another window", true, false), (true, Some(false)), "nothing is told of this window");
+    assert_eq!(toggled("Poster", false, true), (false, None), "full screen is not maximized, and the toggle is refused there");
 }
 
 /// What the hosted child window's passes saw: its last pass's pointer, events and OS files, and the clicks since the

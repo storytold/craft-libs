@@ -32,4 +32,7 @@ jobs:
       craft-fonts-ref: ''
       require-craft-fonts: false
       timeout-minutes: 30
+      # The same property test cases on every run (docs/development.md, "Property tests").
+      env: PROPTEST_RNG_SEED=1592629887
+      # gate-profiles: allow(matrix.arguments only turns on a feature of craft-pbr)
       command: cargo test -p craft-pbr --locked ${{ matrix.arguments }}

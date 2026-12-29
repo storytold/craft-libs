@@ -642,7 +642,10 @@ impl MeterBridge<'_> {
             let column = if video && !scale_start { (inner.max.x - x).max(label_width) } else { label_width };
             let mut value = hi;
             // Starting at the high end keeps 0 dB at the top even when the range is not a multiple of the step.
-            while value >= lo {
+            for _ in 0..=((hi - lo) / step).ceil() as usize {
+                if value < lo {
+                    break;
+                }
                 // The video look centres each number on its level on the bars, kept inside the well; the standard look
                 // spreads them so the first and last stand within the bars' height.
                 let y = if video {

@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 use raw_window_handle::RawWindowHandle;
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 
-use crate::service::{ends_with_extension, matches_suffix_pattern, normal, supported_suffix};
+use crate::service::{ends_with_extension, matches_suffix_pattern, normal, suggested_type, supported_suffix};
 use crate::{Answer, DialogAnswer, FileDialog, Filter, SaveHint};
 
 /// How soon an empty answer means the dialog never showed: a portal that fails answers at once
@@ -38,7 +38,7 @@ pub(crate) const CLOSED_AT_ONCE: &str = "the system file dialog closed at once";
 
 /// The cause of a Save whose file type the portal did not report and the typed name does not
 /// tell: no dialog can answer it, and a guessed type would write the wrong format.
-const AMBIGUOUS: &str = "ambiguous file type";
+pub(crate) const AMBIGUOUS: &str = "ambiguous file type";
 
 /// The portal's bus name.
 const PORTAL: &str = "org.freedesktop.portal.Desktop";
@@ -63,6 +63,8 @@ pub(crate) struct SaveRequest {
     pub current: Option<usize>,
     /// The suffix removed from the shown name, when the recipient settles the picked type.
     omitted_suffix: Option<String>,
+    /// The whole suggested name, which the dialog may show without its suffix.
+    suggested: Option<String>,
 }
 
 impl SaveRequest {
@@ -80,7 +82,7 @@ impl SaveRequest {
             .or_else(|| {
                 let name = suggested.as_deref()?;
                 if hint.picked_type {
-                    suggested_type(&dialog.filters, name)
+                    suggested_type(dialog.filters.iter().map(|filter| filter.extensions.as_slice()), name)
                 } else {
                     dialog.filters.iter().position(|filter| filter.extensions.iter().any(|ext| ends_with_extension(name, ext)))
                 }
@@ -109,6 +111,7 @@ impl SaveRequest {
             filters: dialog.filters.clone(),
             current: current.filter(|_| !dialog.filters.is_empty()),
             omitted_suffix: stripped.map(|(_, suffix)| suffix),
+            suggested,
         }
     }
 
@@ -120,35 +123,29 @@ impl SaveRequest {
             let (index, _) = matches.next()?;
             matches.next().is_none().then_some(index)
         });
-        let omitted = self.omitted_suffix.as_deref().filter(|_| saved.path.file_name().and_then(|name| name.to_str()) == self.name.as_deref());
+        let untouched = saved.path.file_name().and_then(|name| name.to_str()) == self.name.as_deref();
+        // A name left as the dialog showed it stands for the whole suggested one.
+        let ambiguous = |path: &Path| SaveOutcome::Ambiguous {
+            path: self.suggested.as_deref().filter(|_| untouched).map_or_else(|| path.to_path_buf(), |name| path.with_file_name(name)),
+            started_on: self.current,
+        };
+        let omitted = self.omitted_suffix.as_deref().filter(|_| untouched);
         let settled_portal_path = if let Some(suffix) = omitted {
             let chosen = filter.and_then(|index| self.filters.get(index)).or_else(|| self.filters.first());
             let offered = chosen.map_or(&[][..], |filter| filter.extensions.as_slice());
             let settled = with_untouched_suffix(&saved.path, suffix, offered);
             if filter.is_none() && self.filters.iter().skip(1).any(|f| with_untouched_suffix(&saved.path, suffix, &f.extensions) != settled) {
-                return SaveOutcome::Unavailable(AMBIGUOUS.into());
+                return ambiguous(&saved.path);
             }
             Some(settled)
         } else {
             if filter.is_none() && is_ambiguous(&self.filters, &saved.path) {
-                return SaveOutcome::Unavailable(AMBIGUOUS.into());
+                return ambiguous(&saved.path);
             }
             None
         };
-        SaveOutcome::Saved(DialogAnswer { answer: Answer::Saved { path: saved.path, filter }, settled_portal_path })
+        SaveOutcome::Saved(DialogAnswer { answer: Answer::Saved { path: saved.path, filter }, settled_portal_path, given: None })
     }
-}
-
-/// Starts on the type that lists the longest matching literal suffix, with the first type winning ties.
-fn suggested_type(filters: &[Filter], name: &str) -> Option<usize> {
-    filters
-        .iter()
-        .enumerate()
-        .flat_map(|(index, filter)| filter.extensions.iter().map(move |extension| (index, extension)))
-        .filter(|(_, extension)| ends_with_extension(name, extension))
-        .filter_map(|(index, extension)| supported_suffix(extension).map(|suffix| (index, suffix.len())))
-        .max_by_key(|&(index, length)| (length, std::cmp::Reverse(index)))
-        .map(|(index, _)| index)
 }
 
 /// The portal leaves the entered name alone when the filter changes. Remove an offered lowercase
@@ -230,7 +227,12 @@ pub(crate) enum SaveOutcome {
     /// The portal could not show the dialog: the caller shows rfd's.
     UseRfd(String),
     /// The file type picked is ambiguous: no dialog can answer.
-    Unavailable(String),
+    Ambiguous {
+        /// The path the user gave, for the in-app chooser to start from.
+        path: PathBuf,
+        /// The type the dialog started on, which the user may have changed.
+        started_on: Option<usize>,
+    },
 }
 
 /// What a portal response means for a Save.
@@ -454,7 +456,7 @@ fn is_ambiguous(filters: &[Filter], path: &Path) -> bool {
 /// When the request hid a suffix under the picked-type hint, an unchanged name also comes with its
 /// settled path.
 /// An unreachable portal or one that can't show the dialog returns [`SaveOutcome::UseRfd`].
-/// A reply with no usable type and no unambiguous name returns [`SaveOutcome::Unavailable`].
+/// A reply with no usable type and no unambiguous name returns [`SaveOutcome::Ambiguous`].
 // pc: apps/photocraft/src/portal_save.rs:174 save_as, services.rs:244-280; apps/wordcraft/src/portal_save.rs:471 save_as
 pub(crate) fn save_as(req: SaveRequest, cancel: &Cancel) -> SaveOutcome {
     let conn = match zbus::blocking::connection::Builder::session().and_then(|b| b.build()) {

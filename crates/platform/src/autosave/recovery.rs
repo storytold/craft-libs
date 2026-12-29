@@ -59,8 +59,8 @@ pub fn recovery_dir(
 /// update is still offered. Returns the folder this process uses: `legacy` only when `dir`
 /// doesn't exist and nothing can be moving (the move failed, or its lock can't be made). Two
 /// launches at once are kept apart by `recovery-migration.lock` beside `dir`, waiting at most 5 s;
-/// entries move through `.moving` and `.held` names so a half-done move is finished by the next
-/// launch.
+/// with a link in place of that file, nothing moves and `dir` is returned. Entries move through
+/// `.moving` and `.held` names so a half-done move is finished by the next launch.
 // pc: apps/photocraft/src/app_dirs.rs:133 adopt_legacy_recovery, :138 adopt_legacy_recovery_waiting (MIGRATION_LOCK :115, MIGRATION_WAIT :118)
 #[cfg(not(target_arch = "wasm32"))]
 pub fn adopt_legacy_recovery(legacy: &Path, dir: &Path) -> PathBuf {
@@ -132,26 +132,9 @@ impl RecoveryStore {
     /// instance file in it that marks this run as alive. Removes orphaned temporary files that
     /// are older than the store's age limit.
     pub fn open(dir: impl Into<PathBuf>) -> std::io::Result<Self> {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static STORES: AtomicU64 = AtomicU64::new(0);
         let dir = dir.into();
         create_private_dir(&dir)?;
-        let n = STORES.fetch_add(1, Ordering::Relaxed);
-        let pid = std::process::id();
-        let nanos = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-        let session = format!("{nanos:x}_{pid:x}_{n:x}");
-        // The session string is in the name: a PID namespace can hand a new run its crashed
-        // predecessor's PID and counter.
-        let instance = format!("instance-{nanos:x}-{pid:x}-{n:x}.lock");
-        let path = dir.join(&instance);
-        let lock = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&path)?;
-        if let Err(e) = lock.try_lock() {
-            let _ = std::fs::remove_file(&path);
-            return Err(match e {
-                std::fs::TryLockError::Error(e) => e,
-                std::fs::TryLockError::WouldBlock => std::io::Error::new(std::io::ErrorKind::WouldBlock, "the instance lock is held"),
-            });
-        }
+        let InstanceLock { session, instance, lock } = lock_instance(&dir, |_| {})?;
         sweep_temp_files(&dir, ORPHAN_AGE);
         Ok(Self { dir, session, adopted: std::sync::Mutex::new(HashMap::new()), instance, lock })
     }
@@ -267,13 +250,16 @@ impl RecoveryStore {
             return false;
         }
         let path = self.dir.join(instance);
-        let Ok(file) = std::fs::OpenOptions::new().read(true).write(true).open(&path) else { return false };
+        // Opened only to write, as `open` does: a run can hold a lock file that can't be read.
+        let Ok(file) = craft_atomic::open_existing_lock_file(std::fs::OpenOptions::new().write(true), &path) else { return false };
         match file.try_lock() {
             Err(std::fs::TryLockError::WouldBlock) => true,
             Ok(()) => {
+                // Removed while the lock is held, so a run that starts sees after its own lock that the file is gone.
+                if craft_atomic::is_named_by(&path, &file) {
+                    let _ = std::fs::remove_file(&path);
+                }
                 let _ = file.unlock();
-                drop(file);
-                let _ = std::fs::remove_file(&path);
                 false
             }
             // No file locks on this file system: offered, as if the run were gone.
@@ -303,6 +289,50 @@ impl Drop for RecoveryStore {
         let _ = self.lock.unlock();
         let _ = std::fs::remove_file(self.dir.join(&self.instance));
     }
+}
+
+/// The lock that marks a run as alive.
+#[cfg(not(target_arch = "wasm32"))]
+struct InstanceLock {
+    session: String,
+    /// The lock file's name.
+    instance: String,
+    lock: std::fs::File,
+}
+
+/// How many names [`lock_instance`] tries.
+#[cfg(not(target_arch = "wasm32"))]
+const INSTANCE_TRIES: u32 = 16;
+
+/// Creates and locks an instance file in `dir`. Another run that lists leftovers can take the lock of a file that is
+/// not locked yet, and removes the file then. So the lock counts only while the name still leads to the locked file,
+/// and each further try takes a new name. `opened` runs with the path after each open.
+#[cfg(not(target_arch = "wasm32"))]
+fn lock_instance(dir: &Path, mut opened: impl FnMut(&Path)) -> std::io::Result<InstanceLock> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static STORES: AtomicU64 = AtomicU64::new(0);
+    let pid = std::process::id();
+    for _ in 0..INSTANCE_TRIES {
+        let n = STORES.fetch_add(1, Ordering::Relaxed);
+        let nanos = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        let session = format!("{nanos:x}_{pid:x}_{n:x}");
+        // The session string is in the name: a PID namespace can hand a new run its crashed
+        // predecessor's PID and counter.
+        let instance = format!("instance-{nanos:x}-{pid:x}-{n:x}.lock");
+        let path = dir.join(&instance);
+        let lock = craft_atomic::open_lock_file(&path)?;
+        opened(&path);
+        match lock.try_lock() {
+            Ok(()) if craft_atomic::is_named_by(&path, &lock) => return Ok(InstanceLock { session, instance, lock }),
+            // The run that looked at the file removes it.
+            Ok(()) | Err(std::fs::TryLockError::WouldBlock) => {}
+            Err(std::fs::TryLockError::Error(e)) => {
+                let _ = std::fs::remove_file(&path);
+                return Err(e);
+            }
+        }
+    }
+    Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "the instance lock is held"))
 }
 
 /// The sidecar on disk: [`RecoveryMeta`] plus the lock name of the run that wrote it.
@@ -391,4 +421,58 @@ pub(super) fn sweep_temp_files(dir: &Path, min_age: Duration) {
 pub fn sanitize_key(key: &str) -> String {
     let s: String = key.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
     if s.is_empty() { "untitled".into() } else { s }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "tests fail by panicking")]
+
+    use super::*;
+
+    fn scratch(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("craft-recovery-{label}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    // Another run lists leftovers between the creation of a starting run's lock file and its lock.
+    #[test]
+    fn a_run_whose_new_lock_file_was_removed_takes_another() {
+        let dir = scratch("removed");
+        let other = RecoveryStore::open(&dir).unwrap();
+        let mut opened = Vec::new();
+        let run = lock_instance(&dir, |path| {
+            if opened.is_empty() {
+                let name = path.file_name().unwrap().to_str().unwrap();
+                assert!(!other.held_by_another(name));
+                assert!(!path.exists());
+            }
+            opened.push(path.to_path_buf());
+        })
+        .unwrap();
+        assert!(other.held_by_another(&run.instance), "the starting run holds a lock file that was removed");
+        assert_eq!(opened.len(), 2);
+        assert_ne!(opened[0], opened[1]);
+        drop((run, other));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // The other run still holds the lock when the starting run asks for it.
+    #[test]
+    fn a_run_whose_new_lock_file_is_looked_at_takes_another() {
+        let dir = scratch("looked-at");
+        let other = RecoveryStore::open(&dir).unwrap();
+        let mut looking = None;
+        let run = lock_instance(&dir, |path| {
+            if looking.is_none() {
+                let file = craft_atomic::open_lock_file(path).unwrap();
+                file.try_lock().unwrap();
+                looking = Some(file);
+            }
+        });
+        let run = run.unwrap();
+        assert!(other.held_by_another(&run.instance));
+        drop((run, looking, other));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

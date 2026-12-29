@@ -2169,4 +2169,22 @@ impl StackDialog for HostedPrint {
         }
         Ok(())
     }
+
+    /// Sets the fields in turn, each over the values the ones before it left. A refusal puts back the settings, the
+    /// sections' values and the dialog's own fields as they were before the first, and drops what the list recorded: the
+    /// chosen printer, a preset to apply, the Done choice, the rows edited and what they asked of the app.
+    fn set_json_fields(&mut self, ctx: &egui::Context, fields: &[(String, serde_json::Value)]) -> Result<(), String> {
+        let values = (self.state.settings.clone(), self.fields.clone(), self.section.clone(), self.sheet_index, self.preset_name.clone());
+        let recorded = (self.requests.clone(), self.printer_chosen.clone(), self.done_chosen);
+        let presets = self.preset_events.len();
+        for (field, value) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, field, value.clone()) {
+                (self.state.settings, self.fields, self.section, self.sheet_index, self.preset_name) = values;
+                (self.requests, self.printer_chosen, self.done_chosen) = recorded;
+                self.preset_events.truncate(presets);
+                return Err(refusal);
+            }
+        }
+        Ok(())
+    }
 }
