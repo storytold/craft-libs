@@ -21,6 +21,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `GradientRamp::colors` also samples that place, so the bar draws the turn in the ramp.
 - `sample` centers a midpoint that is not a number. Before, it gave a color that was not a number.
 
+### craft-image-codecs: the resolution of a TIFF with only an XResolution, and of the page that opens
+
+- `decode`, `decode_tiff_page` and `tiff_directory_resolution` use a TIFF directory's XResolution for both axes when its
+  YResolution is absent or cannot be read. They gave no resolution.
+- `file_resolution` reads the TIFF page that `decode` opens, so a thumbnail stored before it no longer gives its own
+  resolution. It reads BigTIFF files too. Like `decode`, it assumes inches when the page's ResolutionUnit cannot be
+  read. Previously, `file_resolution` gave no resolution in that case.
+- `file_resolution` swaps the horizontal and vertical values of a JPEG, PNG, WebP or TIFF whose orientation turns it a
+  quarter, as `decode` and `probe_size` do. It gave them as stored.
+- `probe_size` turns a PNG whose orientation is in an `eXIf` chunk after the image data, as `decode` does. It gave the
+  stored size.
+
 ### craft-metafile: turned EMF+ images at a clip edge and more hatch styles are drawn
 
 - A turned or skewed EMF+ image that crosses a convex clip keeps its pixels and gets the clip as a path in `clips`.
