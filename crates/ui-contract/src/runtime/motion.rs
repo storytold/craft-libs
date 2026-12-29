@@ -291,7 +291,7 @@ pub(crate) fn layer_fading(ctx: &Context, base: Id) -> bool {
 
 /// Ends the open tween of the overlay layer `id` closed, with no fade: its hosts skip it from now on until it opens.
 pub(crate) fn close_layer(ctx: &Context, id: Id) {
-    let slot = memory::sub(memory::sub(id, "presence"), ("anim", "open"));
+    let slot = anim_slot(ctx, memory::sub(id, "presence"), "open");
     if store::take::<Tween<f32>>(ctx, slot).is_some() {
         store::put(ctx, slot, Tween::at(0.0_f32));
     }
@@ -317,7 +317,7 @@ pub(crate) fn layer_presence(ctx: &Context, base: Id, owner: Id, policy: MotionP
 
 /// Ends the overlay layer `base` with no exit: it forgets its openness, so its next opening starts as its first one did.
 pub(crate) fn end_layer(ctx: &Context, base: Id) {
-    let _ = store::take::<Tween<f32>>(ctx, memory::sub(base, ("anim", "open")));
+    let _ = store::take::<Tween<f32>>(ctx, anim_slot(ctx, base, "open"));
     // A record of a run that found the layer up does not hold for the next one.
     note_unsettled(ctx);
 }
