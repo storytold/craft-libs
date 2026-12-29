@@ -592,9 +592,13 @@ fn create_polygon_alerts_once_for_sides_or_a_star_ratio_typed_past_its_range() {
             HostedAlert::new(alert).json_fields()?.get("message")?.as_str().map(str::to_owned)
         };
 
-        for (name, typed, kept) in
-            [("Sides", "101", (100, 1.0)), ("Sides", "2", (3, 1.0)), ("Star Ratio", "0", (3, 0.01)), ("Star Ratio", "101", (3, 1.0))]
-        {
+        let (sides_range, ratio_range) = ("between 3 and 100 is", "between 1 % and 100 % is");
+        for (name, typed, kept, range) in [
+            ("Sides", "101", (100, 1.0), sides_range),
+            ("Sides", "2", (3, 1.0), sides_range),
+            ("Star Ratio", "0", (3, 0.01), ratio_range),
+            ("Star Ratio", "101", (3, 1.0), ratio_range),
+        ] {
             let what = format!("{kind:?} {name} {typed}");
             type_into(&mut fixture, name, typed);
             let (sides, ratio) = sides_and_ratio(&host);
@@ -602,7 +606,10 @@ fn create_polygon_alerts_once_for_sides_or_a_star_ratio_typed_past_its_range() {
             assert!((ratio - kept.1).abs() < 1e-9, "{what}: Star Ratio keeps the nearest end, got {ratio}");
             let message = take(&host);
             if alerts {
-                assert!(message.as_deref().is_some_and(|m| m.contains("Closest value inserted")), "{what}: the range alert, got {message:?}");
+                let message = message.unwrap_or_else(|| panic!("{what}: the range alert"));
+                // The percent sign may follow a no-break space.
+                let plain = message.replace(['\u{a0}', '\u{202f}'], " ");
+                assert!(plain.contains(range) && plain.contains("Closest value inserted"), "{what}: names its own range, got {message:?}");
                 assert!(take(&host).is_none(), "{what}: the alert is taken once");
             } else {
                 assert!(message.is_none(), "{what}: a star raises no alert, got {message:?}");
