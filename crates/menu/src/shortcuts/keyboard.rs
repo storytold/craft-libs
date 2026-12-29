@@ -801,7 +801,7 @@ fn key_list(ui: &mut Ui, env: &Env<'_>, state: &DialogState, index: &Index, mods
             let text = say.trigger(&holder.holder.binding.trigger, platform);
             let shade = if *chord == current { craft_ui::display::Shade::Normal } else { craft_ui::display::Shade::Muted };
             Text::new(text).shade(shade).id_salt(("shortcuts.keyChord", at)).show(ui);
-            if clicked(&craft_ui::buttons::Link::new(name).wrap(Wrap::Wrap).id_salt(("shortcuts.keyHolder", at)).show(ui)) {
+            if clicked(&craft_ui::buttons::Link::new(name.clone()).wrap(Wrap::Wrap).id_salt(("shortcuts.keyHolder", at)).show(ui)) {
                 *go = Some(holder.holder.command.clone());
             }
         });
