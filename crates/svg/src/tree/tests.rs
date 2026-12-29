@@ -641,6 +641,20 @@ fn a_rule_counts_when_a_farther_ancestor_matches() {
 }
 
 #[test]
+fn rules_apply_by_specificity_whatever_their_order_in_the_sheet() {
+    // The selectors match the same elements, and the first one is more specific.
+    let rules =
+        |important: &str| [format!(".c:first-child:first-child{{fill:red{important}}}"), format!(".c:first-child{{fill:url(#next){important}}}")];
+    // The first important value holds, and of the others the last.
+    for (important, expected) in [(" !important", true), ("", false)] {
+        let [specific, general] = rules(important);
+        for css in [format!("{specific}{general}"), format!("{general}{specific}")] {
+            assert_eq!(patterns_are_deep(&css, "<rect class='c'/>"), expected, "{css}");
+        }
+    }
+}
+
+#[test]
 fn an_attribute_with_a_prefix_counts_when_the_conversion_reads_it() {
     for (own, expected) in [
         ("s:fill='url(#next)'", true),
