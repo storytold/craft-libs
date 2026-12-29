@@ -318,7 +318,7 @@ impl Component for Text {
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         if let Some(value) = self.numeric {
-            access.numeric(Numeric::new(value, value..=value).text(cx.resolved.label));
+            access.numeric(Numeric::new(value, value..=value).settable(false).text(cx.resolved.label));
         }
     }
 
