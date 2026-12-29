@@ -291,6 +291,7 @@ craft-cpio = { workspace = true, optional = true }
 craft-iso9660 = { workspace = true, optional = true }
 craft-libvirt-xml = { workspace = true, optional = true }
 craft-ovf = { workspace = true, optional = true }
+craft-utm = { workspace = true, optional = true }
 craft-vbox = { workspace = true, optional = true }
 craft-vmx = { workspace = true, optional = true }
 craft-http-server = { workspace = true, optional = true }
@@ -1178,6 +1179,8 @@ update-oci_migration = ["update", "craft-update/oci_migration"]
 usd = ["dep:craft-usd"]
 
 vbox = ["dep:craft-vbox"]
+
+utm = ["dep:craft-utm"]
 
 vcard = ["dep:craft-vcard"]
 
