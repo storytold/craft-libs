@@ -38,6 +38,8 @@ pub struct FullWindowView {
     size: Size,
     pixels_per_point: f32,
     scheme: ZoomScheme,
+    /// The room the canvas leaves around a fitted image, in points; `None` before a canvas has shown the view.
+    margin: Option<f64>,
 }
 
 impl Default for FullWindowView {
@@ -57,6 +59,7 @@ impl FullWindowView {
             size: Size::ZERO,
             pixels_per_point: 1.0,
             scheme: ZoomScheme::PHOTOSHOP,
+            margin: None,
         }
     }
 
@@ -103,9 +106,21 @@ impl FullWindowView {
         self
     }
 
-    /// What the view commands act on: the image, fitted by the view's policy (an editor fit up to 4×, `FIT_MAX`).
+    /// The view on a canvas whose theme leaves `margin` points around a fitted image (`space.inset.fit`).
+    #[must_use]
+    pub(crate) fn with_margin(mut self, margin: f64) -> Self {
+        self.margin = Some(margin);
+        self
+    }
+
+    /// What the view commands act on: the image, fitted by the view's policy (an editor fit up to 4×, `FIT_MAX`) with
+    /// the margin of the canvas that showed it.
     pub fn target(&self) -> ViewTarget {
-        ViewTarget::new(self.size).fit_ceiling(FIT_MAX).fit(self.policy)
+        let target = ViewTarget::new(self.size).fit_ceiling(FIT_MAX).fit(self.policy);
+        match self.margin {
+            Some(margin) => target.fit_margin(margin),
+            None => target,
+        }
     }
 
     /// The view after the canvas reported `next` this pass (a wheel zoom, a pan, a tool); a change of the zoom or the
@@ -148,12 +163,18 @@ impl FullWindowView {
     }
 
     /// [`toggle_fit`](Self::toggle_fit) for a click this pass's canvas took: the view the canvas found switches, in
-    /// place of what the canvas made of the click (the Zoom tool's own step), on the rect, image size and pixel scale
-    /// the canvas settled this view on. `shown` is the view on screen while a zoom eases
+    /// place of what the canvas made of the click (the Zoom tool's own step), on the rect, image size, pixel scale
+    /// and fit margin the canvas settled this view on. `shown` is the view on screen while a zoom eases
     /// ([`easing_view`](crate::canvas::easing_view)): the image point it shows at `at` stays there.
     pub fn toggle_fit_from(&mut self, found: &FullWindowView, shown: Option<CanvasView>, at: Pos2) {
         let settled = *self;
-        *self = FullWindowView { size: settled.size, pixels_per_point: settled.pixels_per_point, scheme: settled.scheme, ..*found };
+        *self = FullWindowView {
+            size: settled.size,
+            pixels_per_point: settled.pixels_per_point,
+            scheme: settled.scheme,
+            margin: settled.margin,
+            ..*found
+        };
         self.view.rect = settled.view.rect;
         if self.fit {
             let target = self.target();
