@@ -358,6 +358,8 @@ pub(crate) struct RowEnv<'r> {
     /// `<dialog key>.cell`, which each command's shortcut cell is keyed under by its command's key; `None` without a
     /// dialog key.
     cells_key: Option<std::sync::Arc<str>>,
+    /// The dialog's key, which the add buttons are keyed under.
+    dialog_key: Option<std::sync::Arc<str>>,
 }
 
 impl RowEnv<'_> {
@@ -777,6 +779,14 @@ impl CommandRow<'_> {
                 .id_salt((add_salt, line.key.as_str()))
                 .label(name.clone())
                 .tooltip(name);
+            // `<dialog key>.add.<command key>`, the fixed word first: a command's id may end in `.add`, and its row's
+            // key must not read as a button's.
+            let add = match self.env.dialog_key.as_deref() {
+                Some(dialog) => {
+                    add.automation_key(craft_ui::runtime::access::part_key(&craft_ui::runtime::access::part_key(dialog, add_salt), &line.key))
+                }
+                None => add,
+            };
             if clicked(&ui.child((add_salt, line.key.as_str()), rect, add)) {
                 act = Some(record(None));
             }
@@ -899,6 +909,7 @@ pub(in crate::shortcuts) fn show(ui: &mut Ui, now: f64, env: &mut Env<'_>, state
         words,
         rows_key: env.part_key("row"),
         cells_key: env.part_key("cell"),
+        dialog_key: env.key.clone(),
     };
     let mut columns = vec![
         ColumnSpec::new(COMMAND, command_heading(env, state), ColumnWidth::fill(1.0)),

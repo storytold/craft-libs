@@ -65,6 +65,14 @@ impl Env<'_> {
         self.key.as_deref().map(|key| craft_ui::runtime::access::part_key(key, part))
     }
 
+    /// `control` keyed as the dialog's part `part`, when the dialog has a key.
+    pub(crate) fn keyed<W: craft_ui::contract::Props>(&self, control: W, part: &str) -> W {
+        match self.part_key(part) {
+            Some(key) => control.automation_key(key),
+            None => control,
+        }
+    }
+
     pub(crate) fn has_app_tab(&self, id: Option<&str>) -> bool {
         id.is_some_and(|id| self.tabs.as_ref().is_some_and(|tabs| (0..tabs.len()).any(|i| tabs.describe(i).is_some_and(|(tab, _)| tab == id))))
     }

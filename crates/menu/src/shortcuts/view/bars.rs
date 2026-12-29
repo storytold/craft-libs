@@ -46,12 +46,13 @@ fn pending(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState) {
         let text = around_chord(env.text.rtl(), text, &p.chord);
         let mut notice =
             Notice::new(Tone::Warn, text).id_salt(("shortcuts.pending", p.chord.as_str())).layout(NoticeLayout::Inline).announce(Politeness::Polite);
+        notice = env.keyed(notice, "pending");
         let mut actions = Vec::new();
         if !p.holders.is_empty() {
-            notice = notice.action(NoticeAction::new(words.accept_and_go_to_conflict.clone()));
+            notice = notice.action(NoticeAction::new(words.accept_and_go_to_conflict.clone()).part("takeAndGo"));
             actions.push(Action::TakeAndGo);
         }
-        notice = notice.action(NoticeAction::new(words.undo_changes.clone()));
+        notice = notice.action(NoticeAction::new(words.undo_changes.clone()).part("undo"));
         actions.push(Action::Drop);
         match notice.show(ui).action.and_then(|at| actions.get(at)) {
             Some(Action::TakeAndGo) => state.accept_pending_and_go(env),
@@ -62,9 +63,8 @@ fn pending(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState) {
     let accept = Button::new(words.accept.clone())
         .id_salt("shortcuts.accept")
         .enabled(state.cell_open())
-        .tooltip(words.give_this_command_the_pressed_shortcut.clone())
-        .show(ui);
-    if clicked(&accept) {
+        .tooltip(words.give_this_command_the_pressed_shortcut.clone());
+    if clicked(&env.keyed(accept, "accept").show(ui)) {
         state.accept_pending(env);
     }
 }
@@ -83,19 +83,20 @@ fn instructions(ui: &mut Ui, env: &Env<'_>, state: &DialogState) {
 fn prompt(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState) {
     let Some(p) = state.prompt.clone() else { return };
     let words = env.text.words();
-    let (text, yes, no) = match &p {
-        Prompt::ResetAll => (words.restore_every_default_shortcut_in_this.as_str().to_owned(), words.reset_all.clone(), None),
-        Prompt::DeleteSet(set) => (words.delete_the_set_set.fill(&[("set", set)]), words.delete.clone(), None),
+    // Each question's own answer has a key of its own (`<dialog>.prompt.delete`).
+    let (text, yes, part, no) = match &p {
+        Prompt::ResetAll => (words.restore_every_default_shortcut_in_this.as_str().to_owned(), words.reset_all.clone(), "resetAll", None),
+        Prompt::DeleteSet(set) => (words.delete_the_set_set.fill(&[("set", set)]), words.delete.clone(), "delete", None),
         Prompt::SaveChanges { set, .. } => {
-            (words.save_changes_to_set.fill(&[("set", &env.shown_set_label(set))]), words.save.clone(), Some(words.dont_save.clone()))
+            (words.save_changes_to_set.fill(&[("set", &env.shown_set_label(set))]), words.save.clone(), "save", Some(words.dont_save.clone()))
         }
     };
-    let mut notice = Notice::new(Tone::Info, text).id_salt("shortcuts.prompt").layout(NoticeLayout::Inline).announce(Politeness::Polite);
-    notice = notice.action(NoticeAction::new(yes).default_action());
+    let notice = Notice::new(Tone::Info, text).id_salt("shortcuts.prompt").layout(NoticeLayout::Inline).announce(Politeness::Polite);
+    let mut notice = env.keyed(notice, "prompt").action(NoticeAction::new(yes).default_action().part(part));
     if let Some(no) = no.clone() {
-        notice = notice.action(NoticeAction::new(no));
+        notice = notice.action(NoticeAction::new(no).part("dontSave"));
     }
-    notice = notice.action(NoticeAction::new(words.cancel.clone()));
+    notice = notice.action(NoticeAction::new(words.cancel.clone()).part("cancel"));
     let answer = notice.show(ui).action.map(|at| match (at, no.is_some()) {
         (0, _) => Answer::Yes,
         (1, true) => Answer::No,
@@ -118,19 +119,20 @@ fn conflict_bar(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState) {
     let words = env.text.words();
     let text = conflict.notice_text(env);
     let keep = conflict.can_keep && env.options.allow_keep;
-    let mut notice = Notice::new(Tone::Warn, text)
+    let notice = Notice::new(Tone::Warn, text)
         .id_salt(("shortcuts.conflict", conflict.revision, keep))
         .layout(NoticeLayout::Inline)
         .announce(Politeness::Polite);
+    let mut notice = env.keyed(notice, "conflict");
     let mut actions = Vec::new();
-    for (available, label, action) in [
-        (conflict.can_steal, &words.take_it, Action::Take),
-        (conflict.can_steal, &words.accept_and_go_to_conflict, Action::TakeAndGo),
-        (keep, &words.keep_both, Action::Keep),
-        (true, &words.undo_changes, Action::Dismiss),
+    for (available, label, part, action) in [
+        (conflict.can_steal, &words.take_it, "takeIt", Action::Take),
+        (conflict.can_steal, &words.accept_and_go_to_conflict, "takeAndGo", Action::TakeAndGo),
+        (keep, &words.keep_both, "keepBoth", Action::Keep),
+        (true, &words.undo_changes, "undo", Action::Dismiss),
     ] {
         if available {
-            notice = notice.action(NoticeAction::new(label.clone()));
+            notice = notice.action(NoticeAction::new(label.clone()).part(part));
             actions.push(action);
         }
     }
@@ -149,16 +151,17 @@ fn message(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState) {
     let words = env.text.words();
     let text = around_chord(env.text.rtl(), &m.text, m.chord.as_deref().unwrap_or_default());
     let tone = if m.refused { Tone::Warn } else { Tone::Info };
-    let mut notice = Notice::new(tone, text).id_salt("shortcuts.message").layout(NoticeLayout::Inline).dismiss().announce(Politeness::Polite);
+    let notice = Notice::new(tone, text).id_salt("shortcuts.message").layout(NoticeLayout::Inline).dismiss().announce(Politeness::Polite);
+    let mut notice = env.keyed(notice, "message");
     let goto = m.goto.clone();
     // Under `single_undo`, where the footer has Undo that one takes back the reassignment the message reports: the
     // message offers no second.
     let undo = m.undo && message_undoes(env.options) && state.can_undo() && !state.modal();
     if goto.is_some() {
-        notice = notice.action(NoticeAction::new(words.go_to_conflict.clone()));
+        notice = notice.action(NoticeAction::new(words.go_to_conflict.clone()).part("goToConflict"));
     }
     if undo {
-        notice = notice.action(NoticeAction::new(words.undo.clone()));
+        notice = notice.action(NoticeAction::new(words.undo.clone()).part("undo"));
     }
     let out = notice.show(ui);
     match (out.action, &goto) {
@@ -187,7 +190,7 @@ fn info(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState) {
         if clashes > 0 {
             let n = clashes as u64;
             let text = words.count_clashes.text(n, &n.to_string());
-            conflicts = super::warn_link(ui, text, "clashes", 0);
+            conflicts = super::warn_link(ui, env, text, ("clashes", 0), "clashes");
         }
         if shadows > 0 {
             let n = shadows as u64;

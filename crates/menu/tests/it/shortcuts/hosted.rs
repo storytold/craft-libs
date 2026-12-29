@@ -3,13 +3,14 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use craft_keymap::{Binding, CommandRef, Platform};
-use craft_menu::shortcuts::HostedShortcuts;
+use craft_keymap::{Binding, CommandDef, CommandRef, Keymap, Overrides, Platform, Profiles, Scope, Scopes};
+use craft_menu::shortcuts::{CellEdit, ClickCells, DialogState, HoldSetting, HostedShortcuts, Layout, ShortcutsDialog};
+use craft_ui::contract::Role;
 use craft_ui::dialog::{DialogHost, DialogResult};
 use craft_ui::testing::{Fixture, trial};
 use serde_json::json;
 
-use super::fixture::keymap;
+use super::fixture::{builtins, keymap, options};
 
 /// A keyed dialog keys a command's shortcut cell `<key>.cell.<command key>`: a click on it records, and the recording
 /// field, which holds key focus, carries the cell's key, so one key names the cell before and while it records.
@@ -248,4 +249,246 @@ fn reset_all_restores_the_defaults_in_the_dialog_and_ok_hands_them_back() {
     fixture.click(&ok).settle();
     let Some(DialogResult::Ok(answer)) = host.borrow_mut().take::<HostedShortcuts>() else { panic!("OK answers") };
     assert_eq!(answer.keymap.bindings(&save), defaults.bindings(&save), "OK hands back the default");
+}
+
+/// Presses the one control keyed `shortcuts.<part>`.
+fn press(fixture: &mut Fixture, part: &str) {
+    let target = keyed(fixture, &format!("shortcuts.{part}"));
+    fixture.click(&target).settle();
+}
+
+/// Each of `parts` names one control under the dialog's key.
+fn keyed_parts(fixture: &Fixture, parts: &[&str]) {
+    for part in parts {
+        let _ = keyed(fixture, &format!("shortcuts.{part}"));
+    }
+}
+
+/// No key names two controls of the window.
+fn keys_are_unique(fixture: &Fixture) {
+    let tree = fixture.tree();
+    let mut keys: Vec<&str> = tree.keys().into_iter().filter_map(|node| tree.key_of(node)).collect();
+    keys.sort_unstable();
+    let twice: Vec<&&str> = keys.windows(2).filter_map(|pair| (pair[0] == pair[1]).then_some(&pair[0])).collect();
+    assert!(twice.is_empty(), "keys that name two controls: {twice:?}");
+}
+
+/// The shortcuts dialog open on a host under the key `shortcuts`.
+struct Keyed {
+    host: Rc<RefCell<DialogHost>>,
+    fixture: Fixture,
+    id: craft_ui::dialog::DialogId,
+}
+
+/// Opens `dialog` under the key `shortcuts` in a room of `size`.
+fn opened(dialog: HostedShortcuts, size: egui::Vec2) -> Keyed {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(size);
+    let id = host.borrow_mut().open(dialog.automation_key("shortcuts"));
+    fixture.settle();
+    Keyed { host, fixture, id }
+}
+
+impl Keyed {
+    /// Sets an automation field of the open dialog.
+    fn set(&mut self, field: &str, value: serde_json::Value) {
+        let ctx = self.fixture.ctx().clone();
+        assert_eq!(self.host.borrow_mut().set_json_field(&ctx, self.id, field, value), Ok(()), "{field}");
+        self.fixture.settle();
+    }
+
+    /// The bindings of a command in the open dialog's keymap.
+    fn held(&self, command: &str) -> Vec<Binding> {
+        let command = CommandRef::parse_key(command).expect("a command key");
+        self.host.borrow().get::<HostedShortcuts>().map(|dialog| dialog.keymap().bindings(&command).to_vec()).unwrap_or_default()
+    }
+}
+
+/// The detail pane's controls and its typed entry have keys under the dialog's, so a script can press them without
+/// their translated words.
+/// Over 1 s on a busy machine: each step clicks and settles the whole dialog in a debug build, and the pane has many controls to press.
+#[trial]
+fn the_detail_pane_and_typed_entry_are_keyed() {
+    let mut dialog = opened(HostedShortcuts::new(keymap(Platform::Mac)), egui::vec2(1000.0, 700.0));
+    dialog.set("command", json!("file.save"));
+    let fixture = &mut dialog.fixture;
+    keyed_parts(fixture, &["detail.replace.0", "detail.remove.0", "detail.new", "detail.typeMore", "detail.context"]);
+    keyed_parts(fixture, &["detail.assign", "detail.useDefault", "detail.clear"]);
+    keys_are_unique(fixture);
+
+    // The button that records over a shortcut and the recorder in its place are one control.
+    press(fixture, "detail.replace.0");
+    let recorder = keyed(fixture, "shortcuts.detail.replace.0");
+    assert_eq!(fixture.tree().focused_key(), recorder.node, "the recorder under the button's key has the keys");
+    fixture.key(egui::Key::Escape, egui::Modifiers::NONE).settle();
+
+    press(&mut dialog.fixture, "detail.clear");
+    assert!(dialog.held("file.save").is_empty(), "Clear took the shortcuts away");
+    press(&mut dialog.fixture, "detail.useDefault");
+    assert!(!dialog.held("file.save").is_empty(), "Use Default put them back");
+
+    press(&mut dialog.fixture, "detail.typeMore");
+    keyed_parts(&dialog.fixture, &["detail.type"]);
+    dialog.fixture.type_text("F9");
+    dialog.fixture.key(egui::Key::Enter, egui::Modifiers::NONE).settle();
+    press(&mut dialog.fixture, "detail.assign");
+    assert!(dialog.held("file.save").contains(&Binding::parse("F9").expect("a chord")), "Assign gave Save the typed shortcut");
+
+    dialog.set("pressed", json!("L"));
+    keyed_parts(&dialog.fixture, &["detail.shadow.0"]);
+    dialog.set("pressed", json!("Cmd+E"));
+    keyed_parts(&dialog.fixture, &["detail.holder.0"]);
+}
+
+/// The search by key and the drawn keyboard's toggles, button and holder links have keys under the dialog's.
+/// Over 1 s on a busy machine: each step clicks and settles the whole dialog in a debug build, here with every keycap drawn.
+#[trial]
+fn the_search_by_key_and_the_drawn_keyboard_are_keyed() {
+    let mut options = options();
+    options.keyboard = true;
+    let mut dialog = opened(HostedShortcuts::new(keymap(Platform::Mac)).options(options), egui::vec2(1400.0, 1000.0));
+    dialog.set("command", json!("file.save"));
+
+    press(&mut dialog.fixture, "searchKey");
+    keyed_parts(&dialog.fixture, &["searchRecorder"]);
+    press(&mut dialog.fixture, "searchKey");
+
+    // A key and a modifier Save does not hold, so only the toggle and Assign to Selected can give it the chord.
+    let chord = Binding::parse("Cmd+J").expect("a chord");
+    let plain = Binding::parse("J").expect("a chord");
+    assert!(!dialog.held("file.save").iter().any(|held| *held == chord || *held == plain), "the premise: Save has no J");
+    press(&mut dialog.fixture, "key.J");
+    keyed_parts(&dialog.fixture, &["assignKey", "mods.Cmd", "mods.Ctrl", "mods.Alt", "mods.Shift"]);
+    keys_are_unique(&dialog.fixture);
+    press(&mut dialog.fixture, "mods.Cmd");
+    press(&mut dialog.fixture, "assignKey");
+    let held = dialog.held("file.save");
+    assert!(held.contains(&chord) && !held.contains(&plain), "Save got the clicked key with the toggled modifier: {held:?}");
+
+    press(&mut dialog.fixture, "key.S");
+    dialog.set("command", json!("file.export"));
+    assert!(dialog.fixture.tree().find_key("shortcuts.detail.replace.1").is_empty(), "the premise: Export has one shortcut");
+    press(&mut dialog.fixture, "keyHolder.0");
+    keyed_parts(&dialog.fixture, &["detail.replace.1"]);
+}
+
+/// The conflict's answers, the message's and the link to the clashing commands have keys under the dialog's.
+/// Over 1 s on a busy machine: each step clicks and settles the whole dialog in a debug build, and the answers are pressed one after another.
+#[trial]
+fn the_answers_to_a_conflict_and_its_message_are_keyed() {
+    let mut dialog = opened(HostedShortcuts::new(keymap(Platform::Mac)), egui::vec2(1000.0, 700.0));
+    dialog.set("command", json!("file.save"));
+
+    dialog.set("replace", json!({"old": "Cmd+S", "new": "Cmd+E"}));
+    keyed_parts(&dialog.fixture, &["conflict.takeIt", "conflict.takeAndGo", "conflict.keepBoth", "conflict.undo"]);
+    keys_are_unique(&dialog.fixture);
+    press(&mut dialog.fixture, "conflict.takeIt");
+    assert!(dialog.held("file.export").is_empty(), "Take It moved the key");
+    keyed_parts(&dialog.fixture, &["message.goToConflict", "message.undo"]);
+    press(&mut dialog.fixture, "message.undo");
+    assert!(!dialog.held("file.export").is_empty(), "the message's Undo gave it back");
+    dialog.set("replace", json!({"old": "Cmd+S", "new": "Cmd+E"}));
+    press(&mut dialog.fixture, "conflict.keepBoth");
+    keyed_parts(&dialog.fixture, &["clashes"]);
+}
+
+/// The form for a new set and the three questions have keys under the dialog's.
+/// Over 1 s on a busy machine: each step clicks and settles the whole dialog in a debug build, and the form and three questions open in turn.
+#[trial]
+fn the_set_form_and_the_questions_are_keyed() {
+    let mut profiles = Profiles::default();
+    for name in ["Mine", "Other"] {
+        profiles.save_as(name, Overrides::new(), &builtins()).expect("a new set");
+    }
+    let mut dialog = opened(HostedShortcuts::new(keymap(Platform::Mac)).sets(profiles, builtins()), egui::vec2(1000.0, 700.0));
+    // A change to the set, so Reset All can be pressed and leaving the set asks to save it.
+    dialog.set("command", json!("file.save"));
+    press(&mut dialog.fixture, "detail.clear");
+    let fixture = &mut dialog.fixture;
+
+    let new_set = fixture.by_label("New Set…").expect("New Set… shows");
+    fixture.click(&new_set).settle();
+    keyed_parts(fixture, &["setForm.name", "setForm.basedOn", "setForm.ok", "setForm.cancel"]);
+    keys_are_unique(fixture);
+    press(fixture, "setForm.cancel");
+    assert!(fixture.tree().find_key("shortcuts.setForm.name").is_empty(), "Cancel closed the form");
+
+    press(fixture, "delete");
+    keyed_parts(fixture, &["prompt.delete", "prompt.cancel"]);
+    press(fixture, "prompt.cancel");
+    press(fixture, "resetAll");
+    keyed_parts(fixture, &["prompt.resetAll"]);
+    press(fixture, "prompt.cancel");
+    let picker = fixture.by_role(Role::COMBO_BOX).into_iter().find(|node| fixture.tree().name_of(node.node) == Some("Set:"));
+    fixture.click(&picker.expect("the set picker")).settle();
+    let mine = fixture.by_role(Role::LIST_BOX_OPTION).into_iter().find(|entry| fixture.tree().name_of(entry.node) == Some("Mine"));
+    fixture.click(&mine.expect("the other set")).settle();
+    keyed_parts(fixture, &["prompt.save", "prompt.dontSave", "prompt.cancel"]);
+    keys_are_unique(fixture);
+}
+
+/// A shortcut waiting in its cell has its two answers and the Accept button keyed under the dialog's key.
+/// Over 1 s on a busy machine: each step clicks and settles the whole dialog in a debug build, from the first recording to the answer.
+#[trial]
+fn the_answers_to_a_waiting_shortcut_are_keyed() {
+    let mut options = options();
+    options.cell_edit = CellEdit::Pending;
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(egui::vec2(1400.0, 1000.0));
+    host.borrow_mut().open(HostedShortcuts::new(keymap(Platform::Mac)).options(options).automation_key("shortcuts"));
+    fixture.settle();
+    press(&mut fixture, "cell.file.save");
+    fixture.key(egui::Key::E, egui::Modifiers::MAC_CMD | egui::Modifiers::COMMAND).settle();
+    keyed_parts(&fixture, &["pending.takeAndGo", "pending.undo", "accept"]);
+    keys_are_unique(&fixture);
+    press(&mut fixture, "pending.undo");
+    assert!(fixture.tree().find_key("shortcuts.pending.undo").is_empty(), "Undo Changes dropped the waiting shortcut");
+}
+
+/// The command lists key their detail column's buttons as the detail pane does.
+#[trial]
+fn the_command_lists_buttons_are_keyed_as_the_detail_panes() {
+    let mut options = options();
+    options.layout = Layout::CommandLists;
+    let mut state = DialogState::new();
+    state.select(&CommandRef::from("file.save"));
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(egui::vec2(1000.0, 700.0));
+    host.borrow_mut().open(HostedShortcuts::new(keymap(Platform::Mac)).options(options).state(state).automation_key("shortcuts"));
+    fixture.settle();
+    keyed_parts(&fixture, &["detail.assign", "detail.remove", "detail.new", "detail.typeMore"]);
+    keys_are_unique(&fixture);
+}
+
+/// The add buttons are keyed with the fixed word before the command: a command's id may end in that word, and its row's
+/// key must not have the form of a button's.
+#[trial]
+fn the_add_buttons_are_keyed_before_the_command() {
+    let ids = ["markers.add", "markers.addHold", "markers.addClick"];
+    let catalog = ids.map(|id| CommandDef::new(id, id, Scope::app())).to_vec();
+    let mut keymap = Keymap::new(catalog, Scopes::new(), Platform::Mac);
+    let mut options = options();
+    options.clicks = ClickCells::Column;
+    let mut holds = HoldSetting::new(true, 0.5, 0.2..=2.0);
+    let mut state = DialogState::new();
+    let mut fixture = Fixture::new(move |ui| {
+        ShortcutsDialog::new(&mut keymap).options(&options).holds(&mut holds).automation_key("shortcuts").show(ui, &mut state);
+    });
+    fixture.room(egui::vec2(1400.0, 1000.0));
+    fixture.settle();
+    keys_are_unique(&fixture);
+    for part in ["add", "addHold", "addClick"] {
+        for id in ids {
+            keyed_parts(&fixture, &[&format!("{part}.{id}")]);
+        }
+    }
+    press(&mut fixture, "add.markers.add");
+    assert!(fixture.tree().find_key("shortcuts.add.markers.add").is_empty(), "the add button opened the cell's recorder");
+    keyed_parts(&fixture, &["cell.markers.add", "row.markers.add"]);
 }
