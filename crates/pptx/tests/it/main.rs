@@ -5,6 +5,7 @@ mod common;
 
 mod aspect_locks;
 mod comments;
+mod media_click;
 mod notes;
 mod read;
 mod timing;
