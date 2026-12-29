@@ -46,9 +46,9 @@ pub(crate) use body::{
     leaf_fill_room, members_line, needs_fill_least, next_grid_cell, next_grid_row, note_leaf_least, note_spread_child, note_spread_cut,
     note_view_fill, open_cuts, open_first_lines, open_view_children, open_view_fill, open_view_flow, place_in_cell, report_asked_width,
     report_bracket_control, report_cut, report_fill_least, report_held, report_least, report_line_break, report_overhang, report_rows_extent,
-    report_shrink, report_shrink_floor, report_stack_rank, room_moved, row_alone_room, run_body_measured, shares_y, shrink_cap, spread_alone_room,
-    spread_asks, spread_cap, spread_holds, stack_dropped, stack_ranked, take_asked_width, take_bracket, take_cell, take_in_flow, take_shortfall,
-    take_view_content_fill, take_view_fill, take_view_in_flow, view_cell, view_fill_axis, view_line, wrapped_region,
+    report_shrink, report_shrink_floor, report_stack_rank, report_view_line, room_moved, row_alone_room, run_body_measured, shares_y, shrink_cap,
+    spread_alone_room, spread_asks, spread_cap, spread_holds, stack_dropped, stack_ranked, take_asked_width, take_bracket, take_cell, take_in_flow,
+    take_shortfall, take_view_content_fill, take_view_fill, take_view_in_flow, view_cell, view_fill_axis, view_line, wrapped_region,
 };
 #[doc(hidden)]
 pub use body::{place_in_flow, room_in_flow, view_room};

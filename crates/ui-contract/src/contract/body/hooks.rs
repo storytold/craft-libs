@@ -1775,7 +1775,7 @@ struct BodyPlan<'p> {
     animated: bool,
     is_open: bool,
     content_column: bool,
-    /// The body's shared line, from the body step on as high as the least height a centred row sets its children on.
+    /// The body's shared line.
     line: Option<f32>,
     body_rect: Rect,
     label_rect: Rect,
@@ -2232,7 +2232,7 @@ impl BodyHooks<'_> {
         if plan.real && !end_full_height(props) {
             end.max.y = (end.max.y - plan.bars_inset.y).max(end.min.y);
             let down = plan.body_rect.min.y - end.min.y;
-            line = layout::members_line(&plan.ctx, plan.layout_id, plan.line).map(|line| RowLine {
+            line = layout::members_line(&plan.ctx, plan.layout_id).map(|line| RowLine {
                 centre: line.centre.map(|centre| centre + down),
                 height: line.height.map(|height| height + down),
                 ..line
@@ -2455,7 +2455,6 @@ impl BodyHooks<'_> {
         // A row that centres its line sets its children on the middle of its least height, as on a line it shares.
         let centred = props.center_line && least > 0.0 && super::size::unwrapped_row(props);
         let (shared, least) = if centred { (Some(plan.line.unwrap_or(0.0).max(least)), 0.0) } else { (plan.line, least) };
-        plan.line = shared;
         let run = BodyRun {
             ctx: &plan.ctx,
             id: plan.id,

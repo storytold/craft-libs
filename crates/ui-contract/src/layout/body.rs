@@ -3063,6 +3063,18 @@ pub(crate) fn take_view_in_flow(ui: &mut Ui, env: &Env, rect: Rect, own: f32, ce
     wrap_took(ui, env, rect);
 }
 
+/// Counts a memoized view of one line, `height` tall, on the line of the unwrapped `Row` body that places it under `env`:
+/// the row's line lies at least as low as the view's middle, as for a one-line child shown without the view
+/// (`place_in_cell`). A row that holds only such views has a line of its own, by which the row around it places it.
+pub(crate) fn report_view_line(ctx: &egui::Context, env: &Env, height: f32) {
+    let Some(line) = env.row_line.filter(|line| line.places) else { return };
+    pass_state::with::<RowLines, _>(ctx, |rows| {
+        if let Some(took) = rows.0.get_mut(&line.body) {
+            took.add(Some(height / 2.0), height);
+        }
+    });
+}
+
 /// `rect`, which a child placed under `env` took in flow in `ui`, across the width of the `Grid` cell a memoized view
 /// takes when the child is a direct child of that view's content (`Scoped::view_cell`), from `ui`'s start edge: the
 /// rect the same child takes shown in the cell, while the view's extent stays what the child took. Any other rect stays
@@ -3797,14 +3809,17 @@ fn row_line(ctx: &egui::Context, sizing: bool, id: Id, shared: Option<f32>) -> O
     Some((found.took.x, found.took.y)).filter(|(_, height)| same && *height > 0.0)
 }
 
-/// The line the members of the unwrapped `Row` body `body` sit on in the real run, where the body shares the line
-/// `shared` with its container's regions: what the container's end region sets its children on, so the end content meets
-/// the members' line as the members meet each other. It is the line this pass's measuring run found, or the middle of
-/// `shared` where that run shared another line (a bar measured lower than the slot it fills). `None` for any other body
-/// and for a row whose members took no height.
-pub(crate) fn members_line(ctx: &egui::Context, body: Id, shared: Option<f32>) -> Option<RowLine> {
-    layout_memory::measured(ctx, sub(body, "line")).filter(|found| found.took.y > 0.0)?;
-    Some(on_line(body, row_line(ctx, false, body, shared), shared)).filter(|line| line.centre.is_some())
+/// The line the members of the unwrapped `Row` body `body` sit on in this pass's measuring run, with the line it shares
+/// with its container's regions already in it: what the container's end region sets its children on, so the end
+/// content meets the members' line as the members meet each other. `None` for any other body.
+pub(crate) fn members_line(ctx: &egui::Context, body: Id) -> Option<RowLine> {
+    layout_memory::measured(ctx, sub(body, "line")).map(|found| found.took).filter(|took| took.y > 0.0).map(|took| RowLine {
+        body,
+        centre: Some(took.x),
+        height: Some(took.y),
+        settled: true,
+        places: true,
+    })
 }
 
 /// The line a row's children `took` give it, as (centre, height): `None` when they took no height. A row whose

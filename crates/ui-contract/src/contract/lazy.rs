@@ -710,7 +710,8 @@ fn at_most(region: Rect, rtl: bool, width: f32) -> Rect {
 ///
 /// Any other view reports its extent to the shrinking row around it: what it takes, in the row's counting sweep, and
 /// its least, in the sweep that asks the row's body units for theirs. Like a body unit, it narrows from what it takes
-/// in no room down to what it takes with every leaf at its least.
+/// in no room down to what it takes with every leaf at its least. A view of one line also reports that line to the
+/// unwrapped row around it (`layout::report_view_line`).
 fn place_unit(
     ui: &mut Ui,
     env: &Env,
@@ -722,6 +723,10 @@ fn place_unit(
     let ctx = ui.ctx().clone();
     let Some((axis, weight)) = fills.filter(|(axis, _)| env.shares() == Some(*axis)) else {
         let took = place_view(ui, env, rect, content);
+        // Children that take their slots on the row's line reported it themselves.
+        if content.1.centered.is_some() && !children_on_line(&ctx, env, id, ui.is_sizing_pass()) {
+            crate::layout::report_view_line(&ctx, env, rect.height());
+        }
         match shrink {
             Some(Shrink::Count(row)) => crate::layout::report_shrink(&ctx, row, id, rect.width(), rect.width(), None, (GivesWay::Last, None)),
             Some(Shrink::Least(row)) => crate::layout::report_least(&ctx, row, id, rect.width()),
