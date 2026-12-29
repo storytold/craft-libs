@@ -12,6 +12,7 @@ use std::sync::Arc;
 #[derive(Clone, Copy)]
 enum Step {
     Idle,
+    CheckParts(bool),
     Begin,
     Propose(u8),
     ProposeNoted(u8, &'static str),
@@ -42,9 +43,15 @@ impl Component for Dragger<'_> {
         Some(self.value.reborrow())
     }
 
+    fn parts(&mut self, _: egui::Rect, cx: &mut craft_ui::contract::PartsCx<'_, Self>) {
+        if let Step::CheckParts(running) = self.step {
+            assert_eq!(cx.gesture_running(), running, "parts see the gesture left by the previous pass");
+        }
+    }
+
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         match self.step {
-            Step::Idle => {}
+            Step::Idle | Step::CheckParts(_) => {}
             Step::Begin => cx.begin(),
             Step::Propose(to) => cx.propose(to),
             Step::ProposeNoted(to, note) => cx.propose_with(to, note),
@@ -162,4 +169,28 @@ fn a_gesture_note_is_set_by_accepted_proposals_and_ends_with_the_gesture() {
     assert_eq!(craft_ui::runtime::edit::gesture_note::<u8, &'static str>(&ctx, id), Some("second"));
     show(Step::Commit, true, &mut value);
     assert_eq!(craft_ui::runtime::edit::gesture_note::<u8, &'static str>(&ctx, id), None, "no note after the gesture");
+}
+
+/// Parts can keep a drag handle present while the gesture runs, even when a pass makes no proposal.
+#[trial]
+fn parts_see_the_running_gesture_until_commit_or_cancel() {
+    let mut frames = Frames::new();
+    let mut value = 4u8;
+    let mut show = |step| {
+        frames.frame(Vec::new(), |ui| {
+            let mut before = None;
+            Dragger { common: Common::new(), value: Bind::bound(&mut value), step, before: &mut before }.id_salt("drag").show(ui);
+        });
+    };
+    show(Step::CheckParts(false));
+    show(Step::Begin);
+    show(Step::CheckParts(true));
+    show(Step::Propose(7));
+    show(Step::CheckParts(true));
+    show(Step::Commit);
+    show(Step::CheckParts(false));
+    show(Step::Propose(9));
+    show(Step::CheckParts(true));
+    show(Step::Cancel);
+    show(Step::CheckParts(false));
 }

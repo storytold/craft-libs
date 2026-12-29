@@ -4,7 +4,7 @@ use super::words::BarWords;
 use crate::buttons::IconButton;
 use crate::contract::{
     Access, BodyCx, BodyLayout, Common, Component, Container, ContainerProps, Cx, EndRegion, Gap, HeaderRegion, InBar, NoValue, Outcome, Pad,
-    PadEdges, Politeness, Props as _, Role, Scroll, Show as _, ShowContainer as _, Sizing, WordSetCx as _,
+    PadEdges, Politeness, PressKeepsFocus, Props as _, Role, Scroll, Show as _, ShowContainer as _, Sizing, WordSetCx as _,
 };
 use crate::layout::RowAlign;
 use crate::layout_components::Row;
@@ -73,7 +73,8 @@ type TrailingFn<'a> = Box<dyn FnMut(&mut Ui, &mut BodyCx<'_>) + 'a>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, crate::contract::MemoProps)]
 #[non_exhaustive]
 pub enum BarKind {
-    /// A strip of tools or commands.
+    /// A strip of tools or commands. They act on what holds the keyboard, so a pointer press on one leaves key focus
+    /// there (`PressKeepsFocus`): Space after a tool pick still reaches the app's chord.
     Tool,
     /// The options of the active tool.
     Options,
@@ -341,6 +342,14 @@ impl<'a> Bar<'a> {
         self
     }
 
+    /// Sets the bar's inset without changing the size or spacing of its controls.
+    /// A two-line transport can keep full-sized keys inside a smaller frame.
+    #[must_use]
+    pub fn pad(mut self, pad: Pad) -> Self {
+        self.props = self.props.pad(pad);
+        self
+    }
+
     /// Applies the kind's padding to `edges` only: a bar of several rows set in a container that gives it a pad of its
     /// own above and under it (a media bin's header) keeps the kind's padding at its ends alone.
     #[must_use]
@@ -373,6 +382,16 @@ impl<'a> Bar<'a> {
     pub fn commit_cancel(mut self, commit: impl Into<Label>, cancel: impl Into<Label>) -> Self {
         self.commit_cancel = Some((commit.into(), cancel.into()));
         self.props = self.props.end(EndRegion::new().gap(Gap::Stack)).command_scope(BarCommands::SCOPE);
+        self
+    }
+
+    /// Puts the end group (the [`commit_cancel`](Self::commit_cancel) buttons, the [`trailing`](Self::trailing) group)
+    /// right after the last member while the bar has room for both, instead of at the bar's end edge. In a shorter bar
+    /// the group stays in view at the end edge while the members scroll. Call it after the calls that add the group; a
+    /// bar without one is unchanged.
+    #[must_use]
+    pub fn end_after_members(mut self) -> Self {
+        self.props.end = self.props.end.map(|end| end.after_body(true));
         self
     }
 
@@ -465,6 +484,9 @@ impl Component for Bar<'_> {
 
     fn content_env(&self, _: &Cx<'_, Self>, values: &mut crate::runtime::env::AppValues) {
         values.set(InBar(true));
+        if self.kind == BarKind::Tool {
+            values.set(PressKeepsFocus::new(true));
+        }
         if self.look == BarLook::OverPicture {
             values.set(crate::buttons::ControlPlace::OverPicture);
             // A track over a picture fills in the accent, as a player's progress does, so it reads on the scrim.

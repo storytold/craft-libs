@@ -8,7 +8,8 @@ protocol.
 
 - **Endpoint**: from the instance record (`schemas/instance-record.schema.json`). Unix domain socket file
   (mode 0600, directory 0700) on Linux and macOS; named pipe with an owner-only SDDL descriptor on
-  Windows; loopback TCP only when the user opts in (`--control <port>`, legacy).
+  Windows; loopback TCP only when the user opts in (`--control <port>`, legacy). A record file is at most
+  4 MiB; a larger one is not listed.
 - **Control framing**: one UTF-8 JSON object per line, max 4 MiB per line. A request has `method`
   (string), optional `id` (number or string), optional `params` (object). A reply has the request's
   `id`, `ok` (bool), and `result` or `error`. Malformed input gets one error line and the connection is

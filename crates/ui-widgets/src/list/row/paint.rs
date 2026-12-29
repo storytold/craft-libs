@@ -4,12 +4,13 @@ use super::placement::{Placed, Sizes, StatusMeasure, action_link};
 use super::show::{LINK, STATUS_ACTION, TEXT_CELL, TOGGLE};
 use super::style::{ListRowStyle, RowForm, row_ink_of};
 use super::thumb::{RowThumb, ThumbPaint, ThumbTargetLook, target_at};
-use super::trailing::{TrailingFace, TrailingItem, accent_run, cell_key, disabled_run, field_key, trailing_run};
+use super::trailing::{TrailingFace, TrailingItem, cell_key, field_key, trailing_run};
 use super::{LabelUnderline, ListRow, ProgressLayout, RowRun, StripeLook, ThumbTarget};
 use crate::buttons::{IconButton, ToggleButton};
 use crate::choice::Checkbox;
-use crate::contract::{Bind, Cx, PaintUi, Pointer as _, Props as _, Role, Styled as _, item_part_open};
+use crate::contract::{Bind, Cx, PaintUi, Pointer as _, Props as _, Role, Show, Styled as _, item_part_open};
 use crate::controls::disclosure::Disclosure;
+use crate::display::lamp::{LampInks, lamp_face_unlit};
 use crate::list::toggle::{ToggleFace, ToggleState};
 use crate::notices::tone_icon;
 use crate::primitives::{ContentPainterCx, DocText, Draw, IconSpec, PaintShape, RectSide, RuleKind, Span, StrokeWidth, TextRun, Wrap};
@@ -18,11 +19,19 @@ use craft_behavior::{Flow, IconId, Mixed, PartRef};
 use craft_theme::{ControlSize, Rgba, Stateful, States, over};
 use egui::{CornerRadius, Pos2, Rect, Vec2};
 
+/// Paints `face` for the row's part `key`, in `on_fill` where the row's fill has a paired ink and as on the panel
+/// elsewhere.
+pub(super) fn part_face<C: Show>(ui: &mut PaintUi<'_>, key: PartRef, face: C, on_fill: Option<&Stateful<StyleColor>>) {
+    match on_fill {
+        Some(ink) => ui.face_on_fill(key, face, ink),
+        None => ui.face(key, face),
+    }
+}
+
 impl ListRow<'_> {
     /// Whether the trailing part `key` shows: a `revealed` one only on a hovered or `selected` row, while it has focus,
-    /// while the menu it opens is open, or while it is a toggle that is `on`. A part that does not show is neither
-    /// painted nor exposed, and a part `parts` did not declare this pass never shows: a heading or a spacer declares
-    /// none, and a slot placed only at paint has no part to paint a face for.
+    /// while the menu it opens is open, or while it is a toggle that is `on`. A declared part can be
+    /// accessible before hover. Headings and spacers declare no such parts.
     pub(super) fn part_shown(cx: &Cx<'_, Self>, key: PartRef, revealed: bool, on: bool, selected: bool, menu_open: bool) -> bool {
         if cx.part_if_declared(key).is_none() {
             return false;
@@ -36,9 +45,21 @@ impl ListRow<'_> {
             || item_part_open(&cx.ctx, cx.id, key)
     }
 
+    /// The ink the faces of the row's parts take for `part_face`: on a selection's or a command highlight's fill they read
+    /// in the ink paired with that fill and tint it. `None` elsewhere, and under a status tone, whose fill covers that
+    /// one, so there they look as on the panel.
+    pub(super) fn on_fill_ink(&self, cx: &Cx<'_, Self>) -> Option<Stateful<StyleColor>> {
+        cx.resolve(&cx.style.fill_ink).filter(|_| self.status_tone.is_none()).map(|ink| {
+            let disabled = cx.resolve(&cx.style.part_on_fill);
+            Stateful::new(ink).off(States::new(ink, ink, ink, disabled))
+        })
+    }
+
     pub(super) fn paint_trailing(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, placed: &Placed) {
         let side = Vec2::splat(cx.style.sizes.icon);
         let selected = cx.resolved.selected == Some(true) || cx.env.facts_of(cx.id).is_some_and(|facts| facts.flags.contains(Flags::SELECTED));
+        let on_fill = self.on_fill_ink(cx);
+        let on_fill = on_fill.as_ref();
         let drags = &self.drags;
         let handle = |part: &super::TrailingPart| drags.iter().any(|(spot, _)| *spot == super::RowDragSpot::Trailing(*part));
         for (at, (trailing, slot)) in self.trailing.iter_mut().zip(&placed.items).enumerate() {
@@ -52,7 +73,8 @@ impl ListRow<'_> {
                         icon.color.get_or_insert(ink);
                         ui.draw().icon(shape, &icon);
                     } else {
-                        let run = if *accent { accent_run(text, *strong).color(cx.style.accent_text) } else { trailing_run(text, *strong) };
+                        let ink = if *accent { cx.style.accent_text } else { cx.resolve(&cx.style.cell_muted.color) };
+                        let run = trailing_run(text, *strong).color(ink);
                         ui.draw().text(*slot, &run);
                     }
                 }
@@ -84,23 +106,36 @@ impl ListRow<'_> {
                         // A part that shows a state that holds rests in the control's ink, a rail action in the faint one.
                         TrailingFace::Icon(icon) => {
                             let role = if *rests_on { GlyphRole::Control } else { GlyphRole::PanelRail };
-                            ui.face(key, IconButton::new(icon.clone()).focusable(false).enabled(*enabled).glyphs(role))
+                            part_face(ui, key, IconButton::new(icon.clone()).focusable(false).enabled(*enabled).glyphs(role), on_fill);
                         }
-                        TrailingFace::Disclosure { open } => ui.face(key, Disclosure::new(Bind::given(*open)).node(false).enabled(*enabled)),
+                        TrailingFace::Disclosure { open } => {
+                            part_face(ui, key, Disclosure::new(Bind::given(*open)).node(false).enabled(*enabled), on_fill);
+                        }
                         TrailingFace::Strong(text) => {
                             let part = StateSet::new(if *enabled { State::Rest } else { State::Disabled }, Flags::empty(), StateMix::REST);
-                            let run = match part.resolve(&cx.style.part_text) {
-                                Some(ink) => disabled_run(text).color(ink),
-                                None => trailing_run(text, true),
-                            };
-                            ui.draw().text(*slot, &run);
+                            let own = part.resolve(&cx.style.part_text);
+                            let on_fill = on_fill.map(|ink| part.resolve(ink)).filter(|_| own.is_some());
+                            let ink = on_fill.or(own).unwrap_or_else(|| cx.resolve(&cx.style.cell_muted.color));
+                            let draw = ui.draw();
+                            draw.text(*slot, &trailing_run(text, true).color(ink));
+                            // The parts of a disabled row lie inside the row's own outline.
+                            if cx.resolved.enabled
+                                && let Some(pressed) = cx.part_if_declared(key)
+                            {
+                                // The part is as wide as its text, so the outline stands a little off the letters.
+                                let around = pressed.rect.expand2(Vec2::new(draw.width(StrokeWidth::Thick), 0.0));
+                                match on_fill {
+                                    Some(ink) => draw.disabled_outline_in(around, CornerRadius::ZERO, &part, ink),
+                                    None => draw.disabled_outline(around, CornerRadius::ZERO, &part),
+                                };
+                            }
                         }
                         TrailingFace::Toggle { icon, on_icon, on } => {
                             let mut button = ToggleButton::new(name.clone(), Bind::given(*on)).icon(icon.clone()).icon_only().enabled(*enabled);
                             if let Some(on_icon) = on_icon {
                                 button = button.on_icon(on_icon.clone());
                             }
-                            ui.face(key, button);
+                            part_face(ui, key, button, on_fill);
                         }
                     }
                 }
@@ -124,6 +159,10 @@ impl ListRow<'_> {
                         state => Mixed::Same(state == ToggleState::On),
                     };
                     ui.face(part, Checkbox::new(Bind::given(value)).size(ControlSize::Sm));
+                }
+                ToggleFace::Lamp => {
+                    let face = Rect::from_center_size(cell.center(), Vec2::splat(icon));
+                    toggle_lamp(&ui.draw(), cx, part, face, toggle.state, self.on_fill_ink(cx).as_ref());
                 }
                 ToggleFace::Icons { on, off } => {
                     if toggle.outlined_off && toggle.state == ToggleState::Off {
@@ -242,7 +281,7 @@ impl ListRow<'_> {
             let color = glyph_ink(cx, LINK.at(at as u64), *linked);
             ui.draw().icon(side, &IconSpec::svg(id).color(color));
         }
-        if let (Some(status), Some(slot)) = (&self.thumb_status, self.badge_slot(placed, &style.sizes, cx.env.direction().is_rtl()))
+        if let (Some(status), Some(slot)) = (&self.thumb_status, self.badge_slot(placed, &style.sizes, cx.flow.is_rtl()))
             && let Some(icon) = tone_icon(status.tone)
         {
             let form = RowForm::of(self.option, self.command);
@@ -294,7 +333,7 @@ impl ListRow<'_> {
     /// Paints the stripe at the start of the content, the corner mark in the trailing top corner (in `ink`) and the
     /// outline of the row's run.
     pub(super) fn paint_marks(&self, draw: &Draw<'_>, cx: &Cx<'_, Self>, placed: &Placed, ink: StyleColor) {
-        let rtl = cx.env.direction().is_rtl();
+        let rtl = cx.flow.is_rtl();
         let rect = cx.rect;
         if let Some((color, width)) = self.stripe {
             let sizes = &cx.style.sizes;
@@ -342,12 +381,13 @@ impl ListRow<'_> {
     ) -> (f32, Rect, Rect) {
         let style = cx.style;
         let sizes = &style.sizes;
-        let rtl = cx.env.direction().is_rtl();
+        let rtl = cx.flow.is_rtl();
         let wrapped = self.lines.as_ref().map(|lines| {
             let run = lines.run().role(style.detail.role).color(cx.resolve(&style.detail.color)).wrap(self.lines_wrap());
-            draw.layout(&run, self.text_block(label, sizes, 0.0).0.width())
+            let layout = draw.layout(&run, self.text_block(label, sizes, 0.0).0.width());
+            (run, layout)
         });
-        let lines = wrapped.as_ref().map_or(0.0, |layout| sizes.gap + layout.size().y);
+        let lines = wrapped.as_ref().map_or(0.0, |(_, layout)| sizes.gap + layout.size().y);
         let band = label;
         let (label, mut top) = self.text_block(label, sizes, lines + self.below_height(sizes));
         let label_height = self.label_field.as_ref().and_then(|field| field.size).map_or(sizes.label_line, |size| size.ideal.y);
@@ -369,18 +409,20 @@ impl ListRow<'_> {
             let look = if muted { &style.cell_muted } else { &style.text };
             let ink = hue.unwrap_or_else(|| cx.resolve(&look.color));
             let width = (label.width() - beside).max(0.0);
+            // A heading's detail at the left end of the line leaves the room right of it.
+            let from = if rtl { label.right() - width } else { label.left() };
             match (self.document_run(cx.resolved.label, ink.egui()), document, &self.document) {
                 (Some(run), Some(height), Some(rows)) => {
                     // The document line is centred on the label's line, which is the band's middle in a row of a label
                     // alone; measure made the row tall enough for it.
                     let runs = [run];
                     let text = DocText { align: rows.align, ..DocText::new(&runs).elide() };
-                    draw.doc(Rect::from_min_size(Pos2::new(label.left(), top + (sizes.label_line - height) / 2.0), Vec2::new(width, height)), &text);
+                    draw.doc(Rect::from_min_size(Pos2::new(from, top + (sizes.label_line - height) / 2.0), Vec2::new(width, height)), &text);
                 }
                 _ => {
                     let cut = if self.elide_middle { Wrap::ElideMiddle } else { Wrap::Elide };
                     let run = self.label_run(cx.resolved.label).role(look.role).color(ink).wrap(cut);
-                    let room = Rect::from_min_size(Pos2::new(label.left(), top), Vec2::new(width, sizes.label_line));
+                    let room = Rect::from_min_size(Pos2::new(from, top), Vec2::new(width, sizes.label_line));
                     let after = self.detail_after_label();
                     if self.underline == LabelUnderline::Dashed || after.is_some() {
                         let shown = draw.layout(&run, room.width());
@@ -397,10 +439,13 @@ impl ListRow<'_> {
                             let used = shown.size().x + sizes.gap;
                             let left = (room.width() - used).max(0.0);
                             if left > 0.0 {
-                                let start = if rtl { room.left() } else { room.left() + used };
+                                // The label stands where its paragraph starts, which a row that keeps its axis does not
+                                // turn: with room left, a label off the room's left edge reads from the right.
+                                let from_right = x > room.left();
+                                let start = if from_right { room.left() } else { room.left() + used };
                                 let run = TextRun::new(detail.as_str()).role(style.detail.role).color(cx.resolve(&style.detail.color)).elide();
                                 let shown = draw.layout(&run, left);
-                                let x = if rtl { start + left - shown.size().x } else { start };
+                                let x = if from_right { start + left - shown.size().x } else { start };
                                 draw.galley(Pos2::new(x, top + (sizes.label_line - shown.size().y) / 2.0), &shown);
                             }
                         }
@@ -421,8 +466,9 @@ impl ListRow<'_> {
             draw.text(Rect::from_min_size(Pos2::new(label.left(), top), Vec2::new(label.width(), sizes.detail_line)), &run);
             top += sizes.detail_line;
         }
-        if let Some(layout) = wrapped {
-            let x = if rtl { label.right() - layout.size().x } else { label.left() };
+        if let Some((run, layout)) = wrapped {
+            // Under the label, at the side its paragraph starts at.
+            let x = draw.text_x(label, &run, &layout);
             draw.galley(Pos2::new(x, top + sizes.gap), &layout);
         }
         (top + lines, label_rect, name)
@@ -468,7 +514,7 @@ impl ListRow<'_> {
 
     pub(super) fn paint_cells(&self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, placed: &Placed) {
         let sizes = &cx.style.sizes;
-        let rtl = cx.env.direction().is_rtl();
+        let rtl = cx.flow.is_rtl();
         for (column, color) in &self.cell_swatches {
             let room = if self.label_column(&self.cells) == Some(column) {
                 placed.label
@@ -518,7 +564,7 @@ impl ListRow<'_> {
     /// paired ink on a selected row), then the action link in the link look of its own part's state.
     pub(super) fn paint_statuses(&self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, placed: &Placed) {
         let sizes = &cx.style.sizes;
-        let rtl = cx.env.direction().is_rtl();
+        let rtl = cx.flow.is_rtl();
         let role = cx.style.cell.role;
         let form = RowForm::of(self.option, self.command);
         for (at, _, cell) in &placed.statuses {
@@ -561,7 +607,7 @@ impl ListRow<'_> {
     /// is: a press past it acts on the row.
     pub(super) fn paint_cell_fields(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, placed: &Placed) {
         let sizes = &cx.style.sizes;
-        let rtl = cx.env.direction().is_rtl();
+        let rtl = cx.flow.is_rtl();
         let label = self.label_column(&self.cells).cloned();
         let band = placed.label.y_range();
         let suffixes: Vec<_> = self
@@ -627,11 +673,26 @@ fn glyph_ink(cx: &Cx<'_, ListRow<'_>>, part: PartRef, on: bool) -> StyleColor {
     StateSet::new(cell.state, row.flags, StateMix::new(cell.t.hover, cell.t.press, row.t.on)).resolve(&look.color)
 }
 
-/// The down-right clipping mark: a stem down from the top, then a leg toward the reading end with an arrowhead.
-pub(super) fn draw_clip_arrow(draw: &Draw<'_>, slot: Rect, rtl: bool, ink: StyleColor) {
+/// A lamp toggle cell's face in `face`: lit while on, half lit while mixed, unlit while off, in the accent, with the
+/// hover and press of its own part as the other faces have them, and its disabled ink from `on_fill` (`on_fill_ink`).
+fn toggle_lamp(draw: &Draw<'_>, cx: &Cx<'_, ListRow<'_>>, part: PartRef, face: Rect, state: ToggleState, on_fill: Option<&Stateful<StyleColor>>) {
+    let level = match state {
+        ToggleState::On => 1.0,
+        ToggleState::Mixed => 0.5,
+        ToggleState::Off => 0.0,
+    };
+    let cell = cx.part_state(part);
+    let mark = (cx.resolved.enabled && !cell.is_disabled() && state == ToggleState::Off).then_some(cx.style.lamp_mark);
+    let inks = LampInks { mark, disabled: on_fill.map_or_else(|| draw.disabled_ink(), |ink| ink.off.disabled) };
+    lamp_face_unlit(draw, face, level, draw.role(|c| c.accent.indicator), cx.style.toggle_box_fill, &cell, inks);
+}
+
+/// The clipping mark: a short arm at the top on the thumbnail's side, then a stem down to an arrowhead that points at
+/// the layer below, the clipping base. The arm reaches right, or left when `mirrored`.
+pub(super) fn draw_clip_arrow(draw: &Draw<'_>, slot: Rect, mirrored: bool, ink: StyleColor) {
     let side = slot.width().min(slot.height());
     let square = Rect::from_center_size(slot.center(), Vec2::splat(side));
-    let at = |x: f32, y: f32| Pos2::new(if rtl { square.right() - x * side } else { square.left() + x * side }, square.top() + y * side);
-    draw.stroke(&PaintShape::Path(vec![at(0.2, 0.2), at(0.2, 0.7), at(0.8, 0.7)]), StrokeWidth::Medium, ink);
-    draw.stroke(&PaintShape::Path(vec![at(0.6, 0.45), at(0.85, 0.7), at(0.6, 0.95)]), StrokeWidth::Medium, ink);
+    let at = |x: f32, y: f32| Pos2::new(if mirrored { square.right() - x * side } else { square.left() + x * side }, square.top() + y * side);
+    draw.stroke(&PaintShape::Path(vec![at(0.75, 0.2), at(0.45, 0.2), at(0.45, 0.8)]), StrokeWidth::Medium, ink);
+    draw.stroke(&PaintShape::Path(vec![at(0.2, 0.55), at(0.45, 0.8), at(0.7, 0.55)]), StrokeWidth::Medium, ink);
 }

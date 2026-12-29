@@ -1,12 +1,12 @@
 //! Reader for `.cdr` drawings of versions 1 to 27 (`.cdr`, and `.cdt` templates): the `WL` files
 //! of versions 1 and 2, the RIFF chunk tree of versions 3 on with its compressed lists, the ZIP
 //! packages of versions 14 on with their data streams, then pages, layers, guidelines, groups,
-//! curves, rectangles, ellipses, arcs and polygons with uniform fills and outlines, bitmaps
-//! from version 6 with their transparency masks, and the artistic and paragraph text of versions
-//! 7 to 15. It also reads
-//! `.cmx` exchange files with 32-bit coordinates ([`read_cmx`]): their pages, layers, groups and
-//! curves with uniform fills and outlines. [`preview()`] gives the picture a `.cdr` file keeps of its
-//! drawing, without reading the drawing.
+//! curves, rectangles, ellipses, arcs and polygons with uniform fills and outlines, arrowheads from
+//! version 3, pattern (vector ones included) and texture fills and bitmaps from version 6 with their transparency masks,
+//! linear and radial fountain fills from version 13, and the artistic and paragraph text of versions 7 and later. It also reads `.cmx` exchange files with
+//! 32-bit coordinates ([`read_cmx`]): their pages, layers, groups and curves with uniform fills,
+//! outlines and arrowheads. [`preview()`] gives the picture a `.cdr` file keeps of its drawing,
+//! without reading the drawing. [`read_with_blends`] also reads blend chains and step settings.
 //!
 //! Every record layout the reader relies on is listed in `PROVENANCE.md` with its public source
 //! and status; code cites the row ids (R1 ...). Reading is bounded by [`Limits`], never recurses and does not
@@ -19,33 +19,45 @@
 
 use std::fmt;
 
+mod arrows;
 mod bitmap;
+mod blends;
 mod build;
 mod bytes;
 mod cmx;
 mod cmx_write;
+mod crop;
+mod fountain;
 mod geometry;
 mod inline;
+mod json;
 mod layout;
 mod limits;
+mod linked;
+mod links;
 pub mod model;
 mod package;
 mod preview;
 mod records;
 mod riff;
+mod script;
+mod shadows;
 mod styles;
 #[cfg(any(test, feature = "synth"))]
 pub mod synth;
 #[cfg(any(test, feature = "synth"))]
 pub mod synth_cmx;
 mod text;
+mod text16;
+mod tiles;
 mod wl;
 mod write;
 mod zip;
 
+use build::Extent;
 pub use cmx_write::{MAX_CURVE_POINTS, Written};
 pub use limits::Limits;
-pub use model::{Drawing, Warning};
+pub use model::{Blended, Drawing, Warning};
 pub use preview::{Preview, PreviewFormat, preview};
 pub use write::{WRITTEN_VERSION, WriteError, write};
 
@@ -99,21 +111,43 @@ impl std::error::Error for Error {}
 
 /// Read a drawing within `limits`.
 pub fn read(bytes: &[u8], limits: Limits) -> Result<Drawing, Error> {
+    read_drawing(bytes, limits, Extent::Drawing).map(|read| read.drawing)
+}
+
+/// Read a drawing and its blend chains within `limits`. Each chain identifies objects in the
+/// drawing and gives the step settings for each neighboring pair. The drawing holds the original
+/// objects in their usual lists. Blends that are read are excluded from
+/// [`model::LeftOut::linked_groups`]. Versions 1 and 2 return an empty list of blends.
+pub fn read_with_blends(bytes: &[u8], limits: Limits) -> Result<Blended, Error> {
+    read_drawing(bytes, limits, Extent::Blends)
+}
+
+/// Read a drawing, its blend chains and its live drop shadows within `limits`. A shape can have
+/// transparency that a picture grades, as a drop shadow turned into art has. The reader gives the
+/// picture as [`model::Shape::opacity_picture`]. [`read`] and [`read_with_blends`] count the shadows in
+/// [`model::LeftOut::linked_groups`] and return such a shape opaque, both with a warning. An app that
+/// calls this function shows the shadows and the pictures itself, or reports them. Versions 1 and 2
+/// return no blends and no shadows.
+pub fn read_with_effects(bytes: &[u8], limits: Limits) -> Result<Blended, Error> {
+    read_drawing(bytes, limits, Extent::Effects)
+}
+
+fn read_drawing(bytes: &[u8], limits: Limits, extent: Extent) -> Result<Blended, Error> {
     if bytes.len() > limits.input {
         return Err(Error::Limit("input size"));
     }
     let mut budget = limits::Budget::new(limits);
     // Versions 1 and 2 are not RIFF files (R40).
     if wl::is_wl(bytes) {
-        return wl::drawing(bytes, &mut budget);
+        return wl::drawing(bytes, &mut budget).map(|drawing| Blended { drawing, blends: Vec::new(), shadows: Vec::new() });
     }
     let mut warnings = Vec::new();
     // Versions 14 on save a ZIP package around the RIFF stream (R24, R25, R26).
     let (stream, streams) = if zip::is_zip(bytes) { package::open(bytes, &mut budget)? } else { (std::borrow::Cow::Borrowed(bytes), None) };
     let ix = riff::Index::build(&stream, streams, &mut budget, &mut warnings)?;
-    let mut drawing = build::drawing(&ix, &mut budget, &mut warnings)?;
-    ix.stream_warnings(&mut drawing.warnings);
-    Ok(drawing)
+    let mut read = build::drawing(&ix, &mut budget, &mut warnings, extent)?;
+    ix.stream_warnings(&mut read.drawing.warnings);
+    Ok(read)
 }
 
 /// Read a `.cmx` exchange file within `limits`. Files in big-endian byte order and files with

@@ -1,30 +1,41 @@
 //! The link host: the control server an app runs for agents while its settings let them in.
+//!
+//! [`AgentLink::sync`] runs on the UI thread and touches no file: it hands the token and connection
+//! file work to the app's [`Jobs`] ([`work`]) and takes in what finished.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::Receiver;
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
+use craft_host::queue::{JobQueue, Priority, QueueOptions, QueueOrder};
+use craft_host::{Jobs, ThreadJobs, Wake};
 use craft_ui::runtime::motion;
 use craft_ui::runtime::windows::WindowHost;
 use egui::ViewportId;
 use serde::{Serialize, Serializer};
 
-use super::{
-    AgentSettings, Connection, TOKEN_FILE, publish_connection_if_absent, read_connection, remove_connection, replace_unreadable_connection,
-    write_connection,
-};
+use super::AgentSettings;
 use crate::control::ControlRequest;
 use crate::security;
-use crate::server::{self, Listening};
+use crate::server::Listening;
+use work::{Job, Outcome, Report, Work};
+
+pub(crate) mod work;
 
 /// How long after a failed start [`AgentLink::sync`] tries again with the same settings, so
 /// freeing a taken port is enough. A refused token file is not tried again: see [`AgentLink::sync`].
 pub const RETRY: Duration = Duration::from_secs(5);
 
-/// A token check that Windows ended with a timeout may recover, but repeating a slow check at the
-/// port retry cadence would stall the UI every few seconds (photocraft#17006).
+/// A token check that the system ended with a timeout may recover, but takes long each time, so it
+/// is repeated less often than [`RETRY`] (photocraft#17006).
 const TOKEN_RETRY: Duration = Duration::from_secs(60);
+
+/// How long dropping the link waits for its last file work, the connection file's removal. A folder
+/// that doesn't answer by then (a network drive that is gone) keeps the file, which names a port
+/// nothing listens on.
+const CLOSE_WAIT: Duration = Duration::from_secs(5);
 
 /// How long recovery keeps the refusal of an unchanged token file before checking it again. A
 /// change to the file's size, time, mode, attributes or contents is checked at once; a change to a
@@ -75,13 +86,18 @@ impl fmt::Display for LinkProblem {
 }
 
 /// Where the link stands, for the Agents page and `ui.inspect`. Serialised as
-/// `{"port", "launchFlags", "error"}`, `error` being the problem's `Display` text.
+/// `{"port", "launchFlags", "error"}`, `error` being the problem's `Display` text, with
+/// `"starting": true` while [`Self::starting`].
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct AgentLinkStatus {
     /// The port agents can connect on while the server runs.
     pub port: Option<u16>,
+    /// The settings let agents in and the server is being started, off the UI thread. A retry of a
+    /// failed start keeps showing [`Self::problem`] instead.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub starting: bool,
     /// The launch options (`--control`) manage the connection; the settings don't.
     pub launch_flags: bool,
     /// Why agents can't connect, or what could not be applied.
@@ -96,7 +112,7 @@ fn problem_text<S: Serializer>(problem: &Option<LinkProblem>, s: S) -> Result<S:
     }
 }
 
-/// What one [`AgentLink::sync`] did, for the app to follow.
+/// What one [`AgentLink::sync`] did or found done, for the app to follow.
 #[derive(Debug, Default)]
 #[non_exhaustive]
 pub struct LinkUpdate {
@@ -109,30 +125,20 @@ pub struct LinkUpdate {
     pub changed: bool,
 }
 
-/// The server while it runs; dropping it stops the server and removes the connection file when
-/// the file still names this server.
+/// The server while it runs.
 struct Running {
+    /// Names the server in this process ([`work::Started::id`]).
+    id: u64,
     server: Listening,
     dir: PathBuf,
-    token: String,
     /// The `controlPort` setting it was started for (0 is any).
     port_pref: u32,
 }
 
-impl Drop for Running {
-    fn drop(&mut self) {
-        // Another link in this process may have published its own server since: same pid, other port.
-        if read_connection(&self.dir).is_ok_and(|c| c.is_some_and(|c| c.port == self.server.addr.port())) {
-            remove_connection(&self.dir, std::process::id());
-        }
-        log::info!("agent connection on {} stopped", self.server.addr);
-    }
-}
-
 /// The control server an app runs for agents while its settings let them in, and the connection
 /// file the app's `<id>-cli mcp` finds it by. The token stays in the settings folder across
-/// launches ([`TOKEN_FILE`]). Dropping the link stops the server and removes the connection file
-/// if it still names this link's server.
+/// launches ([`super::TOKEN_FILE`]). Dropping the link stops the server and removes the connection
+/// file if it still names this link's server, waiting at most 5 s for the folder to answer.
 pub struct AgentLink {
     dir: Option<PathBuf>,
     app: String,
@@ -143,29 +149,22 @@ pub struct AgentLink {
     applied: Option<Option<AgentSettings>>,
     retry_at: Option<Instant>,
     retry: Duration,
-    /// The token a failed start already read and checked, for its retries with the same settings;
-    /// cleared once a start succeeds or the settings change. The check reads the file on the UI
-    /// thread, which every retry of a taken port would otherwise do again.
-    checked_token: Option<String>,
-    /// The token file as the last check that accepted it found it. Recovery ([`Self::republish`])
-    /// checks the file's permissions again only when its size, time, mode or attributes, or
-    /// contents differ, so the UI thread does not read them every [`RETRY`].
-    /// On Windows a change to the file's access list alone is checked at the next start.
-    token_verified: Option<TokenStamp>,
-    /// The token file as the last recovery check that refused it found it, the refusal, and when
-    /// that check ran; recovery checks that unchanged file again after [`REFUSED_RECHECK`]. Kept apart from
-    /// [`Self::token_verified`], so a refused file is never published. The later check sees a
-    /// change to a Windows access list alone. On Unix a file open to group or others has no stamp
-    /// (see [`stamped`]), so recovery checks it at each retry; that check reads the file's mode
-    /// only. A check that failed for a passing reason (another program had the file open) holds the
-    /// refusal for at most [`REFUSED_RECHECK`] as well.
-    token_refused: Option<(TokenStamp, String, Instant)>,
     /// [`REFUSED_RECHECK`], or a test's replacement.
     refused_recheck: Duration,
-    /// How many times recovery checked the token file's permissions, for tests.
-    token_checks: u32,
     /// When [`Self::sync`] next checks that the connection file still exists while the server runs.
     check_at: Option<Instant>,
+    /// A start's result has not been taken in yet.
+    starting: bool,
+    /// A check's result has not been taken in yet.
+    checking: bool,
+    /// What the app reported about the applied settings ([`Self::note`]).
+    noted: Option<LinkProblem>,
+    /// Where the file work runs.
+    jobs: Arc<dyn Jobs>,
+    work: Arc<Work>,
+    /// Runs [`Work::run`] on one lane of `jobs`; made with the first job. Every submission has the
+    /// same key, so runs never overlap and one waiting run covers every job pushed before it.
+    queue: Option<JobQueue<(), Vec<Report>>>,
     status: AgentLinkStatus,
 }
 
@@ -187,27 +186,39 @@ impl AgentLink {
             applied: None,
             retry_at: None,
             retry: RETRY,
-            checked_token: None,
-            token_verified: None,
-            token_refused: None,
             refused_recheck: REFUSED_RECHECK,
-            token_checks: 0,
             check_at: None,
+            starting: false,
+            checking: false,
+            noted: None,
+            jobs: Arc::new(ThreadJobs),
+            work: Arc::default(),
+            queue: None,
             status: AgentLinkStatus::default(),
         }
+    }
+
+    /// Runs the link's file work on `jobs` instead of threads of its own (the default is
+    /// [`ThreadJobs`]). With [`craft_host::InlineJobs`] each [`Self::sync`] and the drop do their
+    /// work before they return, however long that takes, for a test that reads the result at once.
+    /// Call it before the first sync.
+    #[must_use]
+    pub fn jobs(mut self, jobs: Arc<dyn Jobs>) -> Self {
+        self.jobs = jobs;
+        self
     }
 
     /// How many times recovery has checked the token file's permissions.
     #[doc(hidden)]
     pub fn token_checks(&self) -> u32 {
-        self.token_checks
+        self.work.token_checks()
     }
 
     /// The server `--control` started: the status names its port and the launch options, and
     /// [`Self::sync`] changes nothing.
     pub fn from_launch(server: Listening) -> Self {
         let mut link = Self::new(None, String::new());
-        link.status = AgentLinkStatus { port: Some(server.addr.port()), launch_flags: true, problem: None };
+        link.status = AgentLinkStatus { port: Some(server.addr.port()), launch_flags: true, ..AgentLinkStatus::default() };
         link.launch = Some(server);
         link
     }
@@ -228,202 +239,250 @@ impl AgentLink {
 
     /// Brings the server in line with `want` (`None`: agents may not connect): start it, restart it
     /// on another port, stop it, or keep it while other settings change. Does nothing while `want`
-    /// equals the last call's and no retry of a failed start is due. A token file refused as it is
-    /// (open to others, a damaged token) is replaced by a new one (`fresh_token`). One that still
-    /// can't be used (a folder in its place, a folder that can't be written) schedules no retry:
-    /// that lasts until someone changes it, and each check runs on the UI thread, where a slow one
-    /// retried every [`RETRY`] was a stall every few seconds (photocraft#17006). A timed-out check is transient:
-    /// it leaves the token untouched and schedules a slower retry. Changing the settings tries again.
+    /// equals the last call's and no retry of a failed start is due.
+    ///
+    /// The files are read and written off the calling thread, on the link's [`Jobs`]
+    /// ([`Self::jobs`]). A start or a check of the connection file ends later: the link asks the
+    /// root window for a frame when its result changes something, and that frame's sync reports it
+    /// ([`LinkUpdate::requests`], [`LinkUpdate::changed`]). A server that ran stops before sync
+    /// returns; its connection file goes right after. A result the settings have overtaken is
+    /// dropped, along with the server it made.
+    ///
+    /// A token file refused as it is (open to others, a damaged token) is replaced by a new one
+    /// (`fresh_token`). One that still can't be used (a folder in its place, a folder that can't be
+    /// written) schedules no retry: that lasts until someone changes it (photocraft#17006). A
+    /// timed-out check is transient: it leaves the token untouched and schedules a slower retry.
+    /// Changing the settings tries again.
     pub fn sync(&mut self, want: Option<&AgentSettings>, host: &WindowHost) -> LinkUpdate {
         let mut update = LinkUpdate::default();
         if self.launch.is_some() {
             return update;
         }
         let now = motion::now();
-        let retry_due = self.retry_at.is_some_and(|at| now >= at);
         let unchanged = self.applied.as_ref().is_some_and(|applied| applied.as_ref() == want);
-        if unchanged && !retry_due {
-            update.changed = self.republish(now, host);
-            return update;
+        // A start is overtaken once it is for another port or agents are kept out, also when it ended since the last
+        // sync. Other settings leave it alone, as they do a running server.
+        let port_wanted = |want: Option<&AgentSettings>| want.filter(|w| w.allow_agent_control).map(|w| w.control_port);
+        if self.starting && port_wanted(want) != port_wanted(self.applied.as_ref().and_then(Option::as_ref)) {
+            self.cancel();
         }
-        // Only a retry with the same settings reuses the token its failed start checked: after a
-        // change (agents off and on again, another port) the file may hold another token by now.
-        if !unchanged {
-            self.checked_token = None;
-        }
-        let before = (self.status.clone(), self.applied.clone().flatten());
-        self.applied = Some(want.cloned());
-        self.retry_at = None;
-        if !matches!(self.status.problem, Some(LinkProblem::Publish(_))) {
-            self.status.problem = None;
-        }
-        if let Err(problem) = self.apply(want, host, &mut update) {
-            self.status.problem = Some(problem);
-        } else if update.requests.is_some() || self.running.is_none() {
-            self.status.problem = None;
+        self.collect(host, &mut update);
+        let start_kept = self.starting;
+        if unchanged && self.retry_at.is_none_or(|at| now < at) {
+            // A frame that came early used up the one asked for at the retry's time.
+            if let Some(at) = self.retry_at {
+                host.repaint_in(ViewportId::ROOT, (at - now).as_secs_f64());
+            }
+            self.check_connection(now, host);
         } else {
-            // The server kept running: a connection check that is due runs now, and the next one stays scheduled.
-            self.republish(now, host);
+            let before = (self.status.clone(), self.applied.take().flatten());
+            self.applied = Some(want.cloned());
+            self.retry_at = None;
+            let noted = if unchanged { None } else { self.noted.take() };
+            // A retry keeps showing why the last try failed until it has ended. A server that keeps running keeps
+            // its publish problem until a check has published it.
+            let settled = !unchanged && !start_kept && !matches!(self.status.problem, Some(LinkProblem::Publish(_)));
+            if settled || (noted.is_some() && noted == self.status.problem) {
+                self.status.problem = None;
+            }
+            if let Err(problem) = self.apply(want, unchanged, host, &mut update) {
+                self.status.problem = Some(problem);
+            } else if self.running.is_some() {
+                // The server kept running: a connection check that is due runs now, and the next one stays scheduled.
+                self.check_connection(now, host);
+            } else if !unchanged && !start_kept {
+                self.status.problem = None;
+            }
+            self.status.starting = self.starting && self.status.problem.is_none();
+            self.status.port = self.port();
+            update.changed |= self.status != before.0 || want != before.1.as_ref();
         }
-        self.status.port = self.running.as_ref().map(|r| r.server.addr.port());
-        update.changed = self.status != before.0 || want != before.1.as_ref();
+        if self.queue.as_ref().is_some_and(JobQueue::runs_inline) {
+            self.collect(host, &mut update);
+        }
+        // A thread that could not start leaves the work waiting: try again later, also in an idle window.
+        if let Some(queue) = self.queue.as_ref().filter(|queue| queue.counts().queued > 0) {
+            queue.resume();
+            host.repaint_in(ViewportId::ROOT, self.retry.as_secs_f64());
+        }
         update
     }
 
-    fn apply(&mut self, want: Option<&AgentSettings>, host: &WindowHost, update: &mut LinkUpdate) -> Result<(), LinkProblem> {
+    /// The running server's port.
+    fn port(&self) -> Option<u16> {
+        self.running.as_ref().map(|r| r.server.addr.port())
+    }
+
+    fn apply(&mut self, want: Option<&AgentSettings>, retrying: bool, host: &WindowHost, update: &mut LinkUpdate) -> Result<(), LinkProblem> {
         let Some(want) = want else {
-            update.stopped = self.running.take().is_some();
+            update.stopped = self.stop();
             return Ok(());
         };
         // Allow Agent Control off refuses every control server, this one as `--control`.
         if !want.allow_agent_control {
-            update.stopped = self.running.take().is_some();
+            update.stopped = self.stop();
             return Err(LinkProblem::NotAllowed);
         }
         let Some(dir) = self.dir.clone() else {
-            update.stopped = self.running.take().is_some();
+            update.stopped = self.stop();
             return Err(LinkProblem::NoSettingsFolder);
         };
-        if self.running.as_ref().is_some_and(|r| r.port_pref == want.control_port) {
+        if self.starting || self.running.as_ref().is_some_and(|r| r.port_pref == want.control_port) {
             return Ok(());
         }
-        update.stopped = self.running.take().is_some();
+        update.stopped = self.stop();
         // A setting outside 0..=65535 names no port; a retry would not change that, so none is scheduled.
         let Ok(port) = u16::try_from(want.control_port) else {
             return Err(LinkProblem::PortOutOfRange(want.control_port));
         };
-        let result = self.start(&dir, port, want.control_port, host);
-        self.started(result, host, update)
+        self.starting = true;
+        let start = work::Start {
+            generation: self.work.generation(),
+            dir,
+            port,
+            port_pref: want.control_port,
+            app: self.app.clone(),
+            // Only a retry with the same settings reuses the token its failed start checked: after a
+            // change (agents off and on again, another port) the file may hold another token by now.
+            fresh: !retrying,
+            retry: self.retry,
+            shown: if retrying { self.status.problem.clone() } else { None },
+            host: host.clone(),
+        };
+        self.submit(Job::Start(start), host);
+        Ok(())
     }
 
-    fn started(
-        &mut self,
-        result: Result<(Running, Receiver<ControlRequest>), LinkProblem>,
-        host: &WindowHost,
-        update: &mut LinkUpdate,
-    ) -> Result<(), LinkProblem> {
-        match result {
-            Ok((running, requests)) => {
-                log::info!("agents can connect on {}", running.server.addr);
-                self.running = Some(running);
-                update.requests = Some(requests);
-                self.check_at = Some(motion::now() + self.retry);
-                host.repaint_in(ViewportId::ROOT, self.retry.as_secs_f64());
-                Ok(())
-            }
-            Err(problem @ LinkProblem::TokenFile(_)) => {
-                log::warn!("{problem}");
-                Err(problem)
-            }
-            Err(problem) => {
-                log::warn!("{problem}");
-                let delay = if matches!(problem, LinkProblem::TokenFileTimeout(_)) { TOKEN_RETRY } else { self.retry };
-                self.retry_at = Some(motion::now() + delay);
-                host.repaint_in(ViewportId::ROOT, delay.as_secs_f64());
-                Err(problem)
+    /// Hands `job` to the queue, made with the first job: only a sync knows the window to wake.
+    fn submit(&mut self, job: Job, host: &WindowHost) {
+        self.queue.get_or_insert_with(|| {
+            let (work, host) = (Arc::clone(&self.work), host.clone());
+            // The queue wakes after every run; only a result that changes something needs a frame.
+            let wake = Wake::new(move || {
+                if let Some(seconds) = work.take_frame() {
+                    host.repaint_in(ViewportId::ROOT, seconds);
+                }
+            });
+            JobQueue::new(Arc::clone(&self.jobs), wake, QueueOptions { lanes: 1, name: "agent-link", order: QueueOrder::OldestFirst })
+        });
+        self.send(job);
+    }
+
+    /// [`Self::submit`] once the queue is there.
+    fn send(&self, job: Job) {
+        let Some(queue) = &self.queue else { return };
+        self.work.push(job);
+        let work = Arc::clone(&self.work);
+        queue.submit((), Priority::VISIBLE, move |_| work.run());
+    }
+
+    /// Drops what the jobs under way will report, and stops the server of a start that this link has
+    /// not taken in, also while its connection file is being written.
+    fn cancel(&mut self) {
+        self.starting = false;
+        self.checking = false;
+        if let Some(started) = self.work.cancel() {
+            self.take_down(started.id, started.server, started.dir);
+        }
+    }
+
+    /// Stops the running server; whether one ran.
+    fn stop(&mut self) -> bool {
+        let Some(running) = self.running.take() else { return false };
+        self.cancel();
+        self.take_down(running.id, running.server, running.dir);
+        true
+    }
+
+    /// Stops `server` now and has its connection file removed.
+    fn take_down(&self, id: u64, server: Listening, dir: PathBuf) {
+        let addr = server.addr;
+        drop(server);
+        self.send(Job::Remove { id, dir, port: addr.port() });
+        log::info!("agent connection on {addr} stopped");
+    }
+
+    /// Takes in what the jobs have finished, and reports it in `update`.
+    fn collect(&mut self, host: &WindowHost, update: &mut LinkUpdate) {
+        while let Some(finished) = self.queue.as_ref().and_then(JobQueue::try_recv) {
+            for Report { generation, ended, outcome } in finished.result {
+                if generation != self.work.generation() {
+                    continue;
+                }
+                let before = self.status.clone();
+                match outcome {
+                    Outcome::Start(result) => self.started(result, ended, host, update),
+                    Outcome::Check(result) => self.checked(result),
+                }
+                update.changed |= self.status != before;
             }
         }
     }
 
-    /// The token from the settings folder (created `0600` when missing), the server, then the
-    /// connection file. Any failure leaves nothing running.
-    /// A retry of a failed start reuses the token that start checked ([`Self::checked_token`]).
-    /// The token file is the link's own, so one refused as it is gets a new token (see
-    /// [`fresh_token`]).
-    fn start(&mut self, dir: &Path, port: u16, port_pref: u32, host: &WindowHost) -> Result<(Running, Receiver<ControlRequest>), LinkProblem> {
-        let token_file = dir.join(TOKEN_FILE);
-        // A retry does not read the token file again, so recovery checks that file before trusting it.
-        let (token, checked) = match self.checked_token.clone() {
-            Some(token) => (token, None),
-            None => {
-                let (token, stamp) = stamped(&token_file, || fresh_token(&token_file));
-                (token?, stamp)
+    fn started(&mut self, result: Result<(), LinkProblem>, ended: Instant, host: &WindowHost, update: &mut LinkUpdate) {
+        self.starting = false;
+        self.status.starting = false;
+        if let Err(problem) = result {
+            log::warn!("{problem}");
+            if let Some(delay) = retry_delay(&problem, self.retry) {
+                self.retry_at = Some(ended + delay);
+                host.repaint_in(ViewportId::ROOT, delay.as_secs_f64());
             }
-        };
-        self.checked_token = Some(token.clone());
-        let (requests, server) = server::listen(port, token.clone(), host.clone()).map_err(|e| LinkProblem::Listen { port, error: e.to_string() })?;
-        let running = Running { server, dir: dir.to_path_buf(), token, port_pref };
-        let connection = Connection::new(running.server.addr.port(), token_file, self.app.clone());
-        write_connection(dir, &connection).map_err(|e| LinkProblem::Publish(e.to_string()))?;
-        self.checked_token = None;
-        self.token_refused = None;
-        // A start that read the token file checked it; recovery checks it again only once it changes.
-        self.token_verified = checked.filter(|stamp| String::from_utf8_lossy(&stamp.bytes).trim().to_ascii_lowercase() == running.token);
-        Ok((running, requests))
+            self.status.problem = Some(problem);
+        } else if let Some(work::Started { id, server, requests, dir, port_pref }) = self.work.take_started() {
+            log::info!("agents can connect on {}", server.addr);
+            self.running = Some(Running { id, server, dir, port_pref });
+            self.status.problem = self.noted.clone();
+            update.requests = Some(requests);
+            self.check_at = Some(motion::now() + self.retry);
+            host.repaint_in(ViewportId::ROOT, self.retry.as_secs_f64());
+        }
+        self.status.port = self.port();
     }
 
-    /// Writes the connection file again when it is missing while the server runs. Two windows that
-    /// share a settings folder publish one file, and the window it names removes it when it closes;
-    /// the window still open publishes itself again here. Checks at most once per retry interval
-    /// ([`RETRY`]) and asks for a repaint for the next check, so an idle window still checks. A
-    /// write that fails is shown as [`LinkProblem::Publish`] until a later check publishes the
-    /// file. Returns whether the status changed.
-    fn republish(&mut self, now: Instant, host: &WindowHost) -> bool {
-        let Some(running) = &self.running else {
-            return false;
-        };
+    /// Has the connection file written again when it is missing while the server runs. Two windows
+    /// that share a settings folder publish one file, and the window it names removes it when it
+    /// closes; the window still open publishes itself again here. Checks at most once per retry
+    /// interval ([`RETRY`]) and asks for a repaint for the next check, so an idle window still
+    /// checks. No check is added while one is under way.
+    fn check_connection(&mut self, now: Instant, host: &WindowHost) {
+        let Some(running) = &self.running else { return };
         if let Some(at) = self.check_at.filter(|at| now < *at) {
             host.repaint_in(ViewportId::ROOT, (at - now).as_secs_f64());
-            return false;
+            return;
         }
         self.check_at = Some(now + self.retry);
         host.repaint_in(ViewportId::ROOT, self.retry.as_secs_f64());
-        let before = self.status.problem.clone();
-        let published = match read_connection(&running.dir) {
-            Ok(Some(_)) => Ok(()),
-            Ok(None) => {
-                let token_file = running.dir.join(TOKEN_FILE);
-                let found = token_stamp(&token_file);
-                let recheck = self.refused_recheck;
-                let refused = self
-                    .token_refused
-                    .as_ref()
-                    .filter(|(stamp, _, at)| found.as_ref() == Some(stamp) && now.saturating_duration_since(*at) < recheck);
-                let verdict = match (&found, &self.token_verified, refused) {
-                    (Some(found), Some(checked), _) if found == checked => Ok(()),
-                    // The same refused file: the refusal stands until the file changes or REFUSED_RECHECK passes.
-                    (_, _, Some((_, refusal, _))) => Err(refusal.clone()),
-                    _ => {
-                        self.token_checks += 1;
-                        let (verdict, stamp) = stamped(&token_file, || check_token(&token_file, &running.token));
-                        // Recovery creates no file, so a stamp with nothing found before the check is not kept.
-                        // The stamp must also match the file found before the check: one that went and came back
-                        // during the check was not the file checked.
-                        let stamp = stamp.filter(|stamp| found.as_ref() == Some(stamp));
-                        self.token_verified = stamp.clone().filter(|_| verdict.is_ok());
-                        self.token_refused = match (&verdict, stamp) {
-                            (Err(refusal), Some(stamp)) => Some((stamp, refusal.clone(), now)),
-                            _ => None,
-                        };
-                        verdict
-                    }
-                };
-                verdict.map_err(std::io::Error::other).and_then(|()| {
-                    let connection = Connection::new(running.server.addr.port(), token_file, self.app.clone());
-                    let published = publish_connection_if_absent(&running.dir, &connection)?
-                        // A file that does not read as a connection (another version, damaged) is replaced, and one
-                        // that vanished is published again, without overwriting a connection published since.
-                        || (read_connection(&running.dir)?.is_none() && replace_unreadable_connection(&running.dir, &connection)?);
-                    if published {
-                        log::info!("agent connection on {} published again", running.server.addr);
-                    }
-                    Ok(())
-                })
-            }
-            Err(e) => Err(e),
+        if self.checking {
+            return;
+        }
+        let check = work::Check {
+            generation: self.work.generation(),
+            id: running.id,
+            dir: running.dir.clone(),
+            port: running.server.addr.port(),
+            app: self.app.clone(),
+            refused_recheck: self.refused_recheck,
+            shown: self.status.problem.clone(),
         };
-        match published {
-            Ok(()) if matches!(self.status.problem, Some(LinkProblem::Publish(_))) => self.status.problem = None,
+        self.checking = true;
+        self.submit(Job::Check(check), host);
+    }
+
+    /// A check that failed is shown as [`LinkProblem::Publish`] until a later one publishes the file.
+    fn checked(&mut self, result: Result<(), String>) {
+        self.checking = false;
+        match result {
+            Ok(()) if matches!(self.status.problem, Some(LinkProblem::Publish(_))) => self.status.problem = self.noted.clone(),
             Ok(()) => {}
-            Err(e) => {
-                let problem = Some(LinkProblem::Publish(e.to_string()));
-                if problem != self.status.problem {
-                    log::warn!("{}", LinkProblem::Publish(e.to_string()));
+            Err(error) => {
+                let problem = LinkProblem::Publish(error);
+                if self.status.problem.as_ref() != Some(&problem) {
+                    log::warn!("{problem}");
+                    self.status.problem = Some(problem);
                 }
-                self.status.problem = problem;
             }
         }
-        self.status.problem != before
     }
 
     /// Where the link stands.
@@ -432,9 +491,38 @@ impl AgentLink {
     }
 
     /// The app reports what it could not apply (a folder it could not use); shown until the next
-    /// change.
+    /// change of the settings. A start or a check that fails meanwhile shows its own problem until
+    /// one succeeds.
     pub fn note(&mut self, problem: LinkProblem) {
+        self.status.starting = false;
+        self.noted = Some(problem.clone());
         self.status.problem = Some(problem);
+    }
+}
+
+impl Drop for AgentLink {
+    fn drop(&mut self) {
+        self.cancel();
+        self.stop();
+        // The file must be gone when the app has closed: dropping the queue would drop its removal. The queue
+        // finishes its waiting work on the thread that asks, so that is a thread this one can stop waiting for. The
+        // removal is then not lost: the run that is stuck takes it from `Work` when the folder answers again.
+        let Some(queue) = self.queue.take().filter(|queue| queue.counts().queued + queue.counts().running > 0) else { return };
+        let (done, finished) = mpsc::channel();
+        let closing = std::thread::Builder::new().name("agent-link-close".to_owned()).spawn(move || done.send(queue.finish(CLOSE_WAIT)));
+        if closing.is_err() || finished.recv_timeout(CLOSE_WAIT) != Ok(true) {
+            log::warn!("the agent connection's settings folder doesn't answer; its connection file may stay");
+        }
+    }
+}
+
+/// How long after `problem` ended a start the next one runs, with `retry` for a port that may come
+/// free. `None`: only a change of the settings starts again.
+fn retry_delay(problem: &LinkProblem, retry: Duration) -> Option<Duration> {
+    match problem {
+        LinkProblem::TokenFile(_) => None,
+        LinkProblem::TokenFileTimeout(_) => Some(TOKEN_RETRY),
+        _ => Some(retry),
     }
 }
 
@@ -559,6 +647,7 @@ pub(crate) mod tests {
     use craft_ui::testing::trial;
 
     use super::*;
+    use crate::agents::TOKEN_FILE;
 
     fn token_error(kind: std::io::ErrorKind) -> security::TokenFileError {
         security::TokenFileError { error: security::AutomationError::Io("token check failed".into()), kind: Some(kind) }
@@ -569,13 +658,11 @@ pub(crate) mod tests {
         let mut link = AgentLink::new(None, "test");
         let host = WindowHost::of(&egui::Context::default());
         let mut update = LinkUpdate::default();
-        let error = link.started(Err(token_problem(token_error(std::io::ErrorKind::TimedOut))), &host, &mut update).unwrap_err();
-        assert!(matches!(error, LinkProblem::TokenFileTimeout(_)));
-        assert!(
-            link.retry_at.is_some_and(|at| at.saturating_duration_since(motion::now()) > RETRY),
-            "token checks must not stall the UI at the ordinary port-retry cadence"
-        );
-        assert!(link.checked_token.is_none() && link.running.is_none() && update.requests.is_none());
+        let ended = motion::now();
+        link.started(Err(token_problem(token_error(std::io::ErrorKind::TimedOut))), ended, &host, &mut update);
+        assert!(matches!(link.status.problem, Some(LinkProblem::TokenFileTimeout(_))));
+        assert!(link.retry_at.is_some_and(|at| at > ended + RETRY), "slow token checks run less often than port retries");
+        assert!(link.running.is_none() && update.requests.is_none());
     }
 
     #[trial]
@@ -583,10 +670,10 @@ pub(crate) mod tests {
         let mut link = AgentLink::new(None, "test");
         let host = WindowHost::of(&egui::Context::default());
         let mut update = LinkUpdate::default();
-        let error = link.started(Err(token_problem(token_error(std::io::ErrorKind::PermissionDenied))), &host, &mut update).unwrap_err();
-        assert!(matches!(error, LinkProblem::TokenFile(_)));
+        link.started(Err(token_problem(token_error(std::io::ErrorKind::PermissionDenied))), motion::now(), &host, &mut update);
+        assert!(matches!(link.status.problem, Some(LinkProblem::TokenFile(_))));
         assert!(link.retry_at.is_none());
-        assert!(link.checked_token.is_none() && link.running.is_none() && update.requests.is_none());
+        assert!(link.running.is_none() && update.requests.is_none());
     }
 
     #[trial]
