@@ -138,6 +138,16 @@ impl TextEditorCommand {
         (TextEditorCommand::Strikethrough, CharToggle::Strikethrough),
     ];
 
+    /// The alignment commands; the editor offers them only on the canvas of a host that aligns
+    /// ([`TextEditorHost::takes_alignment`](super::TextEditorHost::takes_alignment)).
+    pub(super) const ALIGNMENTS: [TextEditorCommand; 5] = [
+        TextEditorCommand::AlignLeft,
+        TextEditorCommand::AlignCenter,
+        TextEditorCommand::AlignRight,
+        TextEditorCommand::JustifyLeft,
+        TextEditorCommand::JustifyAll,
+    ];
+
     /// The formatting key the command stands for; `None` for `Commit`, `Cancel` and `CharacterPanel`. Tracking at a
     /// caret is kerning.
     pub(super) fn style_key(self, selection_is_empty: bool) -> Option<StyleKey> {
