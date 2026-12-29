@@ -195,6 +195,8 @@ impl<'a, K: Clone + Eq + Hash + Debug + Send + Sync + 'static> PathsPanel<'a, K>
                     .id(list)
                     .allow_empty(true)
                     .escape_clears(false)
+                    // Select All still belongs to the document when several paths can be selected.
+                    .select_all(false)
                     .select(if several { SelectMode::Multi } else { SelectMode::Single })
                     .rename(true)
                     .rename_column(NAME)
