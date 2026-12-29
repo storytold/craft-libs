@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-pathops: a straight cubic over a line keeps the faces beside it
+
+- `live_paint`, `shape_builder`, `adjacency` and the other functions that map paths could lose the faces beside a line
+  when a straight cubic lay over it, such as one with a handle at only one end. The cubic and the line are now one edge.
+
 ### craft-svg: the checks and the path reader use a plain `href` before `xlink:href`
 
 - Of two references on one element the plain `href` counts, in either order, as in usvg 0.48. The depth check of
