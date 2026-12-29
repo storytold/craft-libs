@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::fmt::{self, Debug, Display, Formatter};
 use std::hash::{Hash, Hasher};
 use std::ops::Deref;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use hayro_write::hayro_syntax::page::Page;
 use hayro_write::hayro_syntax::PdfVersion as HayroPdfVersion;
@@ -273,11 +273,7 @@ impl PdfSerializerContext {
                     root_ref_mappings.insert(assigned_ref, *should_ref);
                 }
 
-                Ok(EmbeddedPdfChunk {
-                    root_ref_mappings,
-                    original_chunk: result.chunk,
-                    new_chunk: OnceLock::new(),
-                })
+                Ok(EmbeddedPdfChunk::new(result.chunk, root_ref_mappings))
             });
 
             chunk_container.mixed.embedded_pdfs.push(deferred_chunk);

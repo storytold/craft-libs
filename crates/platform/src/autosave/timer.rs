@@ -1,8 +1,9 @@
 //! The autosave timer and its interval choices.
 
+use craft_host::time::Instant;
 use serde::Deserialize;
 use std::collections::{BTreeSet, HashMap};
-use web_time::{Duration, Instant};
+use std::time::Duration;
 
 /// PhotoCraft's default interval, `fileHandling.autosaveMinutes = 10` (minimum 1).
 pub const DEFAULT_INTERVAL: Duration = Duration::from_secs(10 * 60);

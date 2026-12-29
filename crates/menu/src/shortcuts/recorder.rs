@@ -14,6 +14,8 @@ use craft_ui::contract::{
 use craft_ui::primitives::{TextRun, Wrap};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::{self, FocusTarget, KeepKeys, KeyUse};
+use craft_ui::runtime::overlay;
+use craft_ui::runtime::pointer::{self, RecordedClick};
 use craft_ui::style::{ComponentStyle, FocusLook, Ink, StyleCx, SurfaceKind, SurfaceLook, TextLook, TypeRole};
 use egui::{Rect, Response, Vec2};
 
@@ -34,6 +36,8 @@ pub struct RecorderOutput {
     pub chords: Vec<Chord>,
     /// A click or Enter asked to start recording.
     pub started: bool,
+    /// The button presses taken this pass while recording clicks ([`ChordRecorder::clicks`]), in order.
+    pub clicks: Vec<RecordedClick>,
 }
 
 impl Outcome for RecorderOutput {
@@ -64,8 +68,8 @@ fn field_style(cx: &StyleCx<'_>, recording: bool) -> FieldStyle {
     let well = cx.surface(SurfaceKind::Well);
     let fill = if recording { cx.tone_fill(craft_theme::variant::Tone::Accent) } else { cx.color(cx.tokens.color.surface.sunken) };
     let control = cx.control();
-    // The accent well reads in the accent ink, the pair the theme tables for it.
-    let ink = if recording { cx.tone(craft_theme::variant::Tone::Accent) } else { cx.ink(Ink::OnPanel) };
+    // The accent well reads in the ink the theme pairs with the accent fill.
+    let ink = if recording { cx.tone_on_fill(craft_theme::variant::Tone::Accent) } else { cx.ink(Ink::OnPanel) };
     FieldStyle {
         metrics: Metrics::new().min_size(Vec2::splat(control.height)),
         surface: SurfaceLook::new(Stateful::new(fill)).kind(SurfaceKind::Well).radius(well.radius),
@@ -86,6 +90,12 @@ pub struct ChordRecorder {
     shown: Label,
     chords: Vec<Chord>,
     started: bool,
+    /// While recording, the field also takes every button press in the window ([`pointer::record_clicks`]) and
+    /// reports it in [`RecorderOutput::clicks`]; with `false` a plain primary press stays the control's under
+    /// the pointer and is reported as passed on.
+    #[prop(must_use, name = "clicks")]
+    click_mode: Option<bool>,
+    clicks: Vec<RecordedClick>,
     /// Whether a recording may take focus when the field does not have it.
     #[prop(vis = "pub(crate)")]
     take_focus: bool,
@@ -118,12 +128,19 @@ impl Component for ChordRecorder {
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         if self.recording {
             if !cx.response.has_focus() {
-                if !self.take_focus {
+                // A dialog opened over the recorder's own has the keys: the recorder waits under it, still recording,
+                // and takes the focus back only once nothing covers it.
+                if !self.take_focus || overlay::covered_by_modal(&cx.response.ctx) {
                     return;
                 }
                 focus::request(&cx.response.ctx, FocusTarget::Id(cx.response.id));
             }
             self.chords.extend(cx.intents().take_chords());
+            if let Some(plain_binds) = self.click_mode {
+                let ctx = cx.response.ctx.clone();
+                self.clicks.extend(pointer::take_recorded_clicks(&ctx, cx.response.id));
+                pointer::record_clicks(&ctx, cx.response.id, !plain_binds);
+            }
             if cx.take_claimed(ESCAPE[0]) {
                 self.chords.push(ESCAPE[0]);
             }
@@ -143,14 +160,24 @@ impl Component for ChordRecorder {
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> RecorderOutput {
-        RecorderOutput { response: cx.response.clone(), chords: self.chords, started: self.started }
+        RecorderOutput { response: cx.response.clone(), chords: self.chords, started: self.started, clicks: self.clicks }
     }
 }
 
 impl ChordRecorder {
     /// A recorder named `label` showing `shown`.
     pub fn new(label: impl Into<Label>, recording: bool, shown: impl Into<Label>) -> Self {
-        ChordRecorder { common: Common::new(), recording, shown: shown.into(), chords: Vec::new(), started: false, take_focus: true }.label(label)
+        ChordRecorder {
+            common: Common::new(),
+            recording,
+            shown: shown.into(),
+            chords: Vec::new(),
+            started: false,
+            click_mode: None,
+            clicks: Vec::new(),
+            take_focus: true,
+        }
+        .label(label)
     }
 
     /// The width the field has under a component's measure, as [`ChordRecorder::child`] will show it.

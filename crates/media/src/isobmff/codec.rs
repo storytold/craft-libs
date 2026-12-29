@@ -61,6 +61,15 @@ pub enum CodecConfig {
     },
     /// Advanced Professional Video (`apv1` + `apvC`).
     Apv(ApvConfig),
+    /// Cinepak (`cvid`).
+    Cinepak {
+        #[allow(missing_docs)]
+        fourcc: FourCc,
+        #[allow(missing_docs)]
+        color_table_id: i16,
+        #[allow(missing_docs)]
+        color_table: Option<Vec<u8>>,
+    },
     #[allow(missing_docs)]
     Aac(AacConfig),
     /// MPEG-1/2 audio (esds object type 0x69/0x6B, or QuickTime `.mp3` / `.mp2`). Usually layer
@@ -121,6 +130,7 @@ impl CodecConfig {
             CodecConfig::Eac3 { .. } => CodecId::Eac3,
             CodecConfig::Dnx { .. } => CodecId::Dnxhd,
             CodecConfig::Apv(_) => CodecId::Apv,
+            CodecConfig::Cinepak { .. } => CodecId::Cinepak,
             CodecConfig::Timecode(_) | CodecConfig::Unknown { .. } => CodecId::Unknown,
         }
     }
@@ -156,6 +166,7 @@ impl CodecConfig {
             CodecConfig::Jpeg { .. } => "mjpeg",
             CodecConfig::Dnx { .. } => "dnxhd",
             CodecConfig::Apv(_) => "apv",
+            CodecConfig::Cinepak { .. } => "cinepak",
             CodecConfig::Aac(_) => "aac",
             CodecConfig::Mp3 => "mp3",
             CodecConfig::Pcm(_) => "pcm",
@@ -168,6 +179,40 @@ impl CodecConfig {
             CodecConfig::Unknown { .. } => "unknown",
         }
     }
+
+    /// A decoded 256-color RGB palette from this configuration, if it provides one.
+    pub fn palette(&self) -> Option<[u8; 768]> {
+        match self {
+            CodecConfig::Cinepak { color_table: Some(table), .. } => parse_qt_palette(table),
+            _ => None,
+        }
+    }
+}
+
+/// Parses a QuickTime color table payload into 256 RGB triplets.
+pub(crate) fn parse_qt_palette(table: &[u8]) -> Option<[u8; 768]> {
+    if table.len() < 8 {
+        return None;
+    }
+    let flags = u16::from_be_bytes([table[4], table[5]]);
+    let size = u16::from_be_bytes([table[6], table[7]]);
+    let entries = usize::from(size).checked_add(1)?;
+    let payload = &table[8..];
+    if payload.len() < entries.checked_mul(8)? {
+        return None;
+    }
+    let mut palette = [0; 768];
+    for position in 0..entries.min(256) {
+        let entry = &payload[position * 8..(position + 1) * 8];
+        let index = if flags & 0x8000 != 0 { position } else { usize::from(u16::from_be_bytes([entry[0], entry[1]])) };
+        if index >= 256 {
+            continue;
+        }
+        palette[index * 3] = entry[2];
+        palette[index * 3 + 1] = entry[4];
+        palette[index * 3 + 2] = entry[6];
+    }
+    Some(palette)
 }
 
 mod audio;
@@ -190,6 +235,76 @@ pub use video::{
 mod tests {
     use super::*;
     use crate::isobmff::DolbyVisionConfig;
+
+    fn color_table() -> Vec<u8> {
+        let mut table = vec![0; 16];
+        table[4..6].copy_from_slice(&1u16.to_be_bytes());
+        table
+    }
+
+    #[test]
+    fn cinepak_writer_normalizes_custom_table_id_to_zero() {
+        let fourcc = FourCc(*b"cvid");
+        let entry = SampleEntry {
+            format: fourcc,
+            data_reference_index: 1,
+            codec: CodecConfig::Cinepak { fourcc, color_table_id: 7, color_table: Some(color_table()) },
+            video: Some(VideoParams { width: 4, height: 4, depth: 8, ..Default::default() }),
+            audio: None,
+            bitrate: None,
+        };
+        let mut bytes = BoxBuf::new();
+        entry.write(&mut bytes, true).expect("write");
+        let parsed = parse_sample_entry(fourcc, &bytes.buf[8..], FourCc(*b"vide"), true).expect("parse");
+        assert!(matches!(parsed.codec, CodecConfig::Cinepak { color_table_id: 0, color_table: Some(_), .. }));
+    }
+
+    #[test]
+    fn cinepak_writer_does_not_write_bare_id_zero() {
+        let mut entry = SampleEntry::cinepak(4, 4);
+        entry.codec = CodecConfig::Cinepak { fourcc: FourCc(*b"cvid"), color_table_id: 0, color_table: None };
+        let mut bytes = BoxBuf::new();
+        entry.write(&mut bytes, true).expect("write");
+        let parsed = parse_sample_entry(entry.format, &bytes.buf[8..], FourCc(*b"vide"), true).expect("parse");
+        assert!(matches!(parsed.codec, CodecConfig::Cinepak { color_table_id: -1, color_table: None, .. }));
+    }
+
+    #[test]
+    fn cinepak_opens_without_missing_or_truncated_color_tables() {
+        use crate::isobmff::{Brand, Mp4Writer, TrackConfig, WriteSample, WriterOptions, open};
+        use std::io::Cursor;
+
+        let format = FourCc(*b"cvid");
+        let mut entry = SampleEntry::cinepak(4, 4);
+        entry.codec = CodecConfig::Cinepak { fourcc: format, color_table_id: 0, color_table: None };
+        let mut bytes = BoxBuf::new();
+        entry.write(&mut bytes, true).expect("write");
+        bytes.buf[84..86].copy_from_slice(&0i16.to_be_bytes());
+        let parsed = parse_sample_entry(format, &bytes.buf[8..], FourCc(*b"vide"), true).expect("missing table is not fatal");
+        assert!(matches!(parsed.codec, CodecConfig::Cinepak { color_table_id: 0, color_table: None, .. }));
+
+        let mut valid = SampleEntry::cinepak(4, 4);
+        valid.codec = CodecConfig::Cinepak { fourcc: format, color_table_id: 0, color_table: Some(color_table()) };
+        let mut bytes = BoxBuf::new();
+        valid.write(&mut bytes, true).expect("write");
+        bytes.buf.truncate(bytes.buf.len() - 1);
+        let parsed = parse_sample_entry(format, &bytes.buf[8..], FourCc(*b"vide"), true).expect("truncated table is not fatal");
+        assert!(matches!(parsed.codec, CodecConfig::Cinepak { color_table_id: 0, color_table: None, .. }));
+
+        entry.codec = CodecConfig::Cinepak { fourcc: format, color_table_id: 0, color_table: Some(vec![0; 8]) };
+        let mut bytes = BoxBuf::new();
+        assert!(entry.write(&mut bytes, true).is_err(), "the writer still refuses malformed tables");
+
+        let mut writer = Mp4Writer::new(Cursor::new(Vec::new()), WriterOptions::new(Brand::Mov)).expect("writer");
+        let track = writer.add_track(TrackConfig::new(SampleEntry::cinepak(4, 4), 100)).expect("track");
+        writer.write_sample(track, WriteSample { data: &[0], duration: 1, composition_offset: 0, is_sync: true }).expect("sample");
+        let mut mov = writer.finish().expect("finish").into_inner();
+        let cvid = mov.windows(4).position(|window| window == b"cvid").expect("Cinepak sample entry");
+        mov[cvid + 80..cvid + 82].copy_from_slice(&0i16.to_be_bytes());
+        let file = open(mov.as_slice()).expect("MOV with bare ctab id 0");
+        assert_eq!(file.tracks[0].codec_params().codec, CodecId::Cinepak);
+        assert!(file.tracks[0].codec_params().palette.is_none());
+    }
 
     fn roundtrip(e: &SampleEntry, qt: bool, handler: &[u8; 4]) -> SampleEntry {
         let mut b = BoxBuf::new();

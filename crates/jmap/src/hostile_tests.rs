@@ -27,6 +27,9 @@ impl Stir {
     }
 }
 
+/// A parent-folder step between two separators.
+const PARENT_STEP: &str = include_str!("testdata/parent-step.txt").trim_ascii_end();
+
 const TOKENS: &[&str] = &[
     "%",
     "%2e",
@@ -35,7 +38,7 @@ const TOKENS: &[&str] = &[
     "%ff",
     "..",
     "/./",
-    "/../",
+    PARENT_STEP,
     "//",
     "\\",
     "@",

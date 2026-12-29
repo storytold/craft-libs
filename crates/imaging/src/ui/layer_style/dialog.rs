@@ -17,9 +17,10 @@ use egui::{Response, Ui};
 
 use super::blending::{BlendingInput, blending_page};
 use super::contour::{ContourAction, ContourRequest, ContourSampler};
+use super::gradient::{GradientAction, GradientPresetGroup, GradientRequest};
 use super::labels::LayerStyleWords;
 use super::list::{LayerStyleCommand, ListAction, effect_list};
-use super::page::{PageInput, effect_page, push_edit};
+use super::page::{PageInput, PatternPickerFn, effect_page, push_edit};
 use super::styles::styles_page;
 use craft_behavior::{EditEvent, EditEvents, Mixed};
 
@@ -61,6 +62,12 @@ pub struct LayerStyleOutput {
     /// over the request as a child of the Layer Style dialog, previews from its current contour and answers with
     /// [`LayerStyleDialog::set_contour`].
     pub edit_contour: Option<ContourRequest>,
+    /// A gradient field's thumbnail was clicked (with [`LayerStyleDialog::gradient_dialog`]): the host opens its
+    /// Gradient Editor over the request as a child of the Layer Style dialog and answers with
+    /// [`LayerStyleDialog::set_gradient`] (OK), or leaves the gradient as it was (Cancel).
+    pub edit_gradient: Option<GradientRequest>,
+    /// A request for the host's gradient presets from a gradient field's gear menu or New button.
+    pub gradient_action: Option<GradientAction>,
     /// A parameter value the page shows from a default the draft lacks (a Pattern Overlay with no pattern shows the
     /// first one): the instance, the parameter's key and the value. It is not an edit:
     /// [`apply_view`](LayerStyleOutput::apply_view) writes it into the draft without an undo step.
@@ -94,6 +101,8 @@ impl LayerStyleOutput {
         if let Some(page) = self.page {
             draft.page = page;
         }
+        // List actions ran on the pass's copy of the draft. Deleting the dragged instance moves the page off it.
+        draft.end_left_pattern_drag();
         if let Some(channel) = self.blend_if_channel {
             draft.blend_if_channel = channel;
         }
@@ -137,36 +146,49 @@ pub struct LayerStyleDialog<'a> {
     draft: &'a LayerStyleDraft,
     channel_names: &'a [String],
     blend_if_names: Option<&'a [String]>,
+    blend_if_entries: Option<&'a [Entry<usize>]>,
     specs: Option<&'a [EffectSpec]>,
     blend_keys: Option<&'a HashMap<String, String>>,
     blend_modes: &'a [Entry<String>],
     blending_options_modes: Option<&'a [Entry<String>]>,
     patterns: Option<&'a PresetSource<'a, String>>,
+    pattern_picker: Option<&'a PatternPickerFn<'a>>,
+    group_titles: Option<&'a HashMap<EffectKind, Label>>,
     user_contours: &'a [Contour],
     sampler: Option<ContourSampler>,
     style_presets: Option<&'a PresetSource<'a, String>>,
     gradient_presets: &'a [(String, GradientStops)],
+    gradient_groups: &'a [GradientPresetGroup],
+    gradient_dialog: bool,
+    blend_if_ramp_ends: &'a [Srgba],
 }
 
 impl<'a> LayerStyleDialog<'a> {
     /// The body named `label` over `draft`; `channel_names` are the document's colour channels ("R", "G", "B"; "C", "M",
-    /// "Y", "K"; "L", "a", "b"; "Gray") for the Channels checks, and for Blend If without
-    /// [`blend_if_names`](Self::blend_if_names).
+    /// "Y", "K"; "L", "a", "b"; "Gray") for the Channels checks, one check each, and for Blend If without
+    /// [`blend_if_names`](Self::blend_if_names) and [`blend_if_entries`](Self::blend_if_entries). An empty list draws
+    /// the "Channels:" label with no check.
     pub fn new(label: impl Into<Label>, draft: &'a LayerStyleDraft, channel_names: &'a [String]) -> Self {
         LayerStyleDialog {
             label: label.into(),
             draft,
             channel_names,
             blend_if_names: None,
+            blend_if_entries: None,
             specs: None,
             blend_keys: None,
             blend_modes: &[],
             blending_options_modes: None,
             patterns: None,
+            pattern_picker: None,
+            group_titles: None,
             user_contours: &[],
             sampler: None,
             style_presets: None,
             gradient_presets: &[],
+            gradient_groups: &[],
+            gradient_dialog: false,
+            blend_if_ramp_ends: &[],
         }
     }
 
@@ -180,9 +202,46 @@ impl<'a> LayerStyleDialog<'a> {
         self
     }
 
+    /// The Blend If entries the select lists, in this order and shown as given: each [`Entry`]'s value is the
+    /// [`BlendIf::channel`](crate::layer_style::BlendIf::channel) it stands for (`Entry::new(0, "Gray")`,
+    /// `Entry::new(1, "Red")`, …; for Lab `Entry::new(1, "Lightness")`, `Entry::new(2, "a")`, `Entry::new(3, "b")`).
+    /// An entry of the style that none of them names is not listed and keeps its ranges; an entry whose channel the
+    /// style lacks is skipped, and of several with one channel only the first is listed. When
+    /// [`LayerStyleDraft::blend_if_channel`] is not a listed entry, the page shows the first listed one. Without this
+    /// the select lists every entry, named from the channel names with Gray first unless there are as many entries as
+    /// names, or by [`blend_if_names`](Self::blend_if_names) when given; these entries take its place. The Channels
+    /// checks keep the channel names either way.
+    pub fn blend_if_entries(mut self, entries: &'a [Entry<usize>]) -> Self {
+        self.blend_if_entries = Some(entries);
+        self
+    }
+
+    /// The colour each Blend If entry's bars ramp to from black, by the entry's position in the style's Blend If
+    /// list (white, red, green, blue for Gray, Red, Green, Blue in an RGB document). An entry past the end of `colors`
+    /// ramps to white, as every entry does by default.
+    pub fn blend_if_ramp_ends(mut self, colors: &'a [Srgba]) -> Self {
+        self.blend_if_ramp_ends = colors;
+        self
+    }
+
     /// The gradient presets a Gradient field's select offers, by name. Without presets the field shows only the editor.
     pub fn gradient_presets(mut self, presets: &'a [(String, GradientStops)]) -> Self {
         self.gradient_presets = presets;
+        self
+    }
+
+    /// The gradient presets in folders, for the popup of a gradient field ([`gradient_dialog`](Self::gradient_dialog));
+    /// without folders the popup lists [`gradient_presets`](Self::gradient_presets) at its top level.
+    pub fn gradient_groups(mut self, groups: &'a [GradientPresetGroup]) -> Self {
+        self.gradient_groups = groups;
+        self
+    }
+
+    /// The host opens a Gradient Editor dialog for [`LayerStyleOutput::edit_gradient`]: each Gradient field shows as a
+    /// [`GradientField`](super::GradientField), a thumbnail with the arrow to the presets and the Check field that
+    /// follows it in the spec (Gradient Overlay's Reverse) beside it, instead of the preset select over the stop bar.
+    pub fn gradient_dialog(mut self, on: bool) -> Self {
+        self.gradient_dialog = on;
         self
     }
 
@@ -219,6 +278,20 @@ impl<'a> LayerStyleDialog<'a> {
         self
     }
 
+    /// The host's settings for the picker of every Pattern field ([`PatternPickerFn`]): a gear menu, the field's
+    /// thumbnail size, groups closed until the user opens one. Without them the picker keeps its defaults.
+    pub fn pattern_picker(mut self, adjust: &'a PatternPickerFn<'a>) -> Self {
+        self.pattern_picker = Some(adjust);
+        self
+    }
+
+    /// The title of an effect page's group by effect, in place of the effect's name that heads the page above it
+    /// (Pattern Overlay's group titled "Pattern"); an effect without one keeps its name.
+    pub fn group_titles(mut self, titles: &'a HashMap<EffectKind, Label>) -> Self {
+        self.group_titles = Some(titles);
+        self
+    }
+
     /// The host's contour library, after the built-in presets in every contour picker.
     pub fn user_contours(mut self, contours: &'a [Contour]) -> Self {
         self.user_contours = contours;
@@ -247,15 +320,21 @@ impl<'a> LayerStyleDialog<'a> {
             draft,
             channel_names,
             blend_if_names,
+            blend_if_entries,
             specs,
             blend_keys,
             blend_modes,
             blending_options_modes,
             patterns,
+            pattern_picker,
+            group_titles,
             user_contours,
             sampler,
             style_presets,
             gradient_presets,
+            gradient_groups,
+            gradient_dialog,
+            blend_if_ramp_ends,
         } = self;
         let env = Env::of(ui);
         let words = env.words::<LayerStyleWords>();
@@ -306,11 +385,17 @@ impl<'a> LayerStyleDialog<'a> {
                     blend_modes,
                     blending_options_modes: blending_options_modes.unwrap_or(blend_modes),
                     patterns,
+                    pattern_picker,
+                    group_titles,
                     user_contours,
                     sampler,
                     gradient_presets,
+                    gradient_groups,
+                    gradient_dialog,
                     channel_names,
                     blend_if_names,
+                    blend_if_entries,
+                    blend_if_ramp_ends,
                     words: &words,
                     units: &units,
                 };
@@ -353,6 +438,8 @@ impl<'a> LayerStyleDialog<'a> {
             reset_to_default: extras.reset_to_default,
             contour_action: extras.contour_action,
             edit_contour: extras.edit_contour,
+            edit_gradient: extras.edit_gradient,
+            gradient_action: extras.gradient_action,
             fill_default: extras.fill_default,
             range_alert: extras.range_alert,
             invalid_entry: extras.invalid_entry,
@@ -396,6 +483,12 @@ impl<'a> LayerStyleDialog<'a> {
         Self::set_param_by_key(draft, key, StyleValue::Contour(contour))
     }
 
+    /// Answers a [`GradientRequest`] the dialog made: sets the gradient parameter its key names to `stops`. Returns
+    /// false, changing nothing, for a key that names no instance of `draft`.
+    pub fn set_gradient(draft: &mut LayerStyleDraft, key: &str, stops: GradientStops) -> bool {
+        Self::set_param_by_key(draft, key, StyleValue::Gradient(stops))
+    }
+
     fn set_param_by_key(draft: &mut LayerStyleDraft, key: &str, value: StyleValue) -> bool {
         let Some((id, field)) = key.split_once('/') else { return false };
         let Some(id) = EffectId::from_key(id).filter(|id| draft.style.effect(*id).is_some()) else { return false };
@@ -419,11 +512,17 @@ struct PageEnv<'a> {
     blend_modes: &'a [Entry<String>],
     blending_options_modes: &'a [Entry<String>],
     patterns: &'a PresetSource<'a, String>,
+    pattern_picker: Option<&'a PatternPickerFn<'a>>,
+    group_titles: Option<&'a HashMap<EffectKind, Label>>,
     user_contours: &'a [Contour],
     sampler: Option<ContourSampler>,
     gradient_presets: &'a [(String, GradientStops)],
+    gradient_groups: &'a [GradientPresetGroup],
+    gradient_dialog: bool,
     channel_names: &'a [String],
     blend_if_names: Option<&'a [String]>,
+    blend_if_entries: Option<&'a [Entry<usize>]>,
+    blend_if_ramp_ends: &'a [Srgba],
     words: &'a LayerStyleWords,
     units: &'a craft_ui::runtime::env::Units,
 }
@@ -437,6 +536,8 @@ struct Extras {
     reset_to_default: Option<EffectId>,
     contour_action: Option<ContourAction>,
     edit_contour: Option<ContourRequest>,
+    edit_gradient: Option<GradientRequest>,
+    gradient_action: Option<GradientAction>,
     fill_default: Option<(EffectId, String, StyleValue)>,
     range_alert: Option<(RangeAlert, egui::Id)>,
     invalid_entry: Option<(RangeAlert, egui::Id)>,
@@ -529,7 +630,9 @@ impl Work {
                     blend_if_channel: self.next.blend_if_channel,
                     channel_names: env.channel_names,
                     blend_if_names: env.blend_if_names,
+                    blend_if_entries: env.blend_if_entries,
                     blend_modes: env.blending_options_modes,
+                    blend_if_ramp_ends: env.blend_if_ramp_ends,
                 };
                 let out = blending_page(ui, &input);
                 push_edit(&mut self.edit, out.edit);
@@ -548,9 +651,13 @@ impl Work {
                     style: &draft.style,
                     blend_modes: env.blend_modes,
                     patterns: env.patterns,
+                    pattern_picker: env.pattern_picker,
+                    group_title: env.group_titles.and_then(|titles| titles.get(&instance.kind)),
                     user_contours: env.user_contours,
                     sampler: env.sampler,
                     gradient_presets: env.gradient_presets,
+                    gradient_groups: env.gradient_groups,
+                    gradient_dialog: env.gradient_dialog,
                     words,
                     units: env.units,
                 };
@@ -559,6 +666,8 @@ impl Work {
                 self.extras.pick_color = out.pick_color;
                 self.extras.contour_action = out.contour_action;
                 self.extras.edit_contour = out.edit_contour;
+                self.extras.edit_gradient = out.edit_gradient;
+                self.extras.gradient_action = out.gradient_action;
                 self.extras.make_default = out.make_default.map(|params| (instance.kind, params));
                 self.extras.reset_to_default = out.reset_to_default.then_some(id);
                 self.extras.fill_default = out.fill_default.map(|(key, value)| (id, key, value));

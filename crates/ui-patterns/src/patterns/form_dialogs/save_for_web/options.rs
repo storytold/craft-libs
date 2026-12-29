@@ -46,6 +46,13 @@ craft_ui::words! {
     }
 }
 
+craft_ui::words! {
+    /// The optional button that opens the host's output settings.
+    struct OutputSettingsWords {
+        open: "saveForWeb.outputSettings" = "Output Settings…";
+    }
+}
+
 /// The range of a percent slider.
 const PERCENT: RangeInclusive<f64> = 0.0..=100.0;
 /// The range of Quality.
@@ -113,6 +120,8 @@ pub(super) struct Kit<'k> {
     pub(super) optimize: bool,
     /// The table menu has Save Color Table… and Load Color Table….
     pub(super) table_files: bool,
+    /// "Output Settings…" shows.
+    pub(super) output_settings: bool,
     /// The document has slices: the Slices choice shows.
     pub(super) has_slices: bool,
 }
@@ -127,6 +136,8 @@ pub(super) struct Asked {
     /// The Optimize rows opened: the host answers the opening size.
     pub(super) optimize_open: bool,
     pub(super) optimize_request: Option<OptimizeRequest>,
+    /// Output Settings… was pressed: the host opens its settings.
+    pub(super) output_settings: bool,
 }
 
 /// The settings column over `options`; the Output size `live.link`, the Color Table's selection, the Preset row's
@@ -161,6 +172,10 @@ pub(super) fn show(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, 
             }
             if has_slices {
                 slices_rows(ui, words, options, vector);
+            }
+            if kit.output_settings {
+                let words = Env::of(ui).words::<OutputSettingsWords>();
+                asked.output_settings |= clicked(&Button::new(words.open.clone()).id_salt("output-settings").show(ui));
             }
         });
         size_section(ui, words, sizing, units, &mut live.link, options, document);
@@ -703,14 +718,14 @@ fn size_section(
                     }
                 });
             }
-            WebDocument::Vector { artboards } => vector_rows(ui, words, options, artboards),
+            WebDocument::Vector { artboards, artboard_fill_control } => vector_rows(ui, words, options, artboards, *artboard_fill_control),
         }
     });
 }
 
 /// A vector document's rows of Image Size: Anti-aliasing, Clip to Artboard and, while clipped with more than one
 /// artboard, the Artboard.
-fn vector_rows(ui: &mut Ui, words: &SaveForWebWords, options: &mut SaveForWebOptions, artboards: &[String]) {
+fn vector_rows(ui: &mut Ui, words: &SaveForWebWords, options: &mut SaveForWebOptions, artboards: &[String], artboard_fill_control: bool) {
     let entries = [
         Entry::new(WebAntiAlias::None, words.anti_alias_none.clone()),
         Entry::new(WebAntiAlias::Art, words.anti_alias_art.clone()),
@@ -723,6 +738,17 @@ fn vector_rows(ui: &mut Ui, words: &SaveForWebWords, options: &mut SaveForWebOpt
     });
     if let Some(on) = check(ui, &words.clip_to_artboard, "clip", options.clip_to_artboard) {
         options.clip_to_artboard = on;
+    }
+    if artboard_fill_control
+        && let Some(on) = Checkbox::new(Bind::given(options.include_artboard_fill))
+            .label(words.include_artboard_fill.clone())
+            .id_salt("include-artboard-fill")
+            .enabled(options.clip_to_artboard)
+            .show(ui)
+            .value()
+            .copied()
+    {
+        options.include_artboard_fill = on;
     }
     if options.clip_to_artboard && artboards.len() > 1 {
         let entries: Vec<Entry<usize>> = artboards.iter().enumerate().map(|(at, name)| Entry::new(at, Label::from(name.clone()))).collect();
