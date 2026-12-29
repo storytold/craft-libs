@@ -159,6 +159,7 @@ impl AtomicFs for RealFs {
             use std::os::unix::fs::OpenOptionsExt;
             // Apply the policy at creation: chmod afterward cannot revoke an already-open
             // handle to private payload, and ordinary new documents need no chmod at all.
+            // file/private-mode: allow(on macOS the callers replace a file that has to stay private and got an access control list)
             options.mode(match permissions {
                 NewFilePermissions::Private => 0o600,
                 NewFilePermissions::PlatformDefault => 0o666,

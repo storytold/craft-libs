@@ -475,7 +475,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   reads the file there only when another process created it first.
 - An app's agent link does not remove a token file that another process made while its own create failed, also when that
   file is still empty or can't be read yet. The link then tries again a minute later. A change of the settings ends that
-  wait, also one made while a start is under way: if that start fails, the next one follows at once.
+  wait, also one made while a start is under way: if that start fails, the next one follows at once. So does a file that
+  is gone and can't be made, also when it goes while the link reads it.
 - New `craft_atomic::WriteOptions::write_new_no_follow` is `write_new` for a name where a symbolic link counts as an
   existing file.
 - New `craft_owner_only::remove_access_list_of` on macOS removes the list of an open file or folder.
@@ -515,6 +516,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   with another extension, which would hide it. It moves no copies while it can't list one of the two folders.
 - A recovery copy that a cut-short move left aside in the new folder is put back by a later launch, also when the
   earlier folder is gone by then. It gets a free key when a copy with another extension has its key.
+- A recovery copy that has moved, but whose name in the move could not be removed, is not offered a second time. Neither
+  is one that was copied to another volume by a move that was cut short, and its sidecar follows it. The name stays when
+  the store would not offer the copy under its new one.
+- The sidecar of a copy that was set aside gets its name back before the copy does, so the copy keeps its key beside one
+  with another extension. A sidecar without its copy waits in the earlier folder while the new one has only another copy
+  or an empty file of the same key.
+- When the earlier folder was set aside with such a copy in it and another program made the folder again, the next launch
+  offers the copy. It waits while a file in the new folder has its key.
 - `RecoveryStore::leftovers` does not list an empty file without a readable sidecar.
 - New in `craft_owner_only` on macOS: `has_access_list`, `remove_access_list`, `restrict_to_owner_where_kept`,
   `open_new_file_without_list`, `replace_if_listed`, `create_private_dir_where_kept` and
@@ -561,6 +570,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - New `craft_platform::owner_only::open_new_private_file` and `sddl_of_file`, and
   `craft_win32::security::create_shared_file` and `delete_shared_file`.
 
+### craft-design-lint: `file/private-mode` also checks macOS
+
+- `test-lint` reports owner-only modes on macOS when neither the function nor any function it calls in the same
+  file uses the right `craft_owner_only` helper. `open_new_file_without_list` and `replace_if_listed` cover new files.
+  `create_private_dir*_where_kept` covers new folders. `remove_access_list*` and
+  `restrict_to_owner_where_kept` cover new folders and existing files or folders.
+- A comparison such as `meta.mode() & 0o077 == 0` also needs an existing-file helper on macOS. `has_access_list`
+  counts too. All callers in the file can supply the check for a function with no `pub`, other than a method or one
+  that an import gives another name.
+  The marker `// file/private-mode: allow(<reason>)` covers these findings.
+
 ### craft-design-lint: `file/private-mode` reports files that are private on Unix only
 
 - `test-lint` reports `.mode(..)` with a mode for the owner alone, outside test code, when the function has no code for
@@ -569,6 +589,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - It also reads the values of associated constants. A module `owner_only` counts only as the one of `craft_platform`, or
   as one named from `crate`, `self` or `super`. An app that exports it from a module of its own imports it from
   `craft_platform` in the files that use it, or marks the finding.
+- When a call can also mean a method that is there for some arguments of its type only, that method has to give an
+  access list too.
 
 ### craft-pdf: a damaged encrypted PDF opens when its catalog is in an object stream
 
