@@ -373,7 +373,8 @@ pub(crate) fn main_path(b: &CommandDef) -> Vec<PathPart<'_>> {
 pub(crate) const PATH_SEPARATOR: &str = " \u{203a} ";
 
 /// The translated menus between a group header that stands for `depth` parts of the main path `path` and the command's
-/// own name ([`Row::prefix`]).
+/// own name ([`Row::prefix`]). Empty parts are left out; none for a `depth` past the last menu, such as [`group`]'s
+/// `usize::MAX`.
 pub(crate) fn submenus_below(path: &[PathPart<'_>], depth: usize, text: &Say) -> Vec<String> {
     path.get(depth..path.len().saturating_sub(1))
         .unwrap_or_default()

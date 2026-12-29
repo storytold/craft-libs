@@ -11,8 +11,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   scripts of the same name in two folders had the same name in the summary.
 - The message about a shortcut in use dropped a holder whose shown name matched another's. The message and the detail
   pane now name holders of the same label with their menus when they have any.
-- In `Layout::CommandLists` the line under the New Shortcut field names every command that Assign takes the shortcut
-  from. Before, it named the first one.
+- In `Layout::CommandLists` the line under the New Shortcut field names every command that the shortcut conflicts
+  with. Before, it named the first one.
 - Empty parts of a menu path are left out of the names in the table and the summary.
 - Where the summary writes the scope of a shortcut that has another scope than its command, it names a panel by the
   label from `Scopes::with_labelled_panel`. Before, it used the panel's id.
