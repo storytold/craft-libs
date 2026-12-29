@@ -165,7 +165,7 @@ fn a_refused_list_keeps_a_running_position_edit() {
     let stops = vec![stop(72.0, TabAlign::Left, TabLeader::None), stop(144.0, TabAlign::Left, TabLeader::None)];
     let (mut fixture, dialog, _) = shown(TabStopsDialog::new(stops.clone(), 36.0));
     let ctx = fixture.ctx().clone();
-    press(&mut fixture, "Tab stop position:");
+    press(&mut fixture, "Position");
     fixture.key(Key::A, Modifiers::COMMAND).type_text("200").idle(4);
     assert!(dialog.borrow_mut().set_json_fields(&ctx, &refused_list(36.0)).is_err());
     fixture.idle(4);
@@ -176,8 +176,8 @@ fn a_refused_list_keeps_a_running_position_edit() {
     dialog.borrow_mut().new_stop();
     assert!(dialog.borrow_mut().set_json_fields(&ctx, &refused_list(36.0)).is_err());
     fixture.idle(4);
-    let labels = ["Default tab stops:", "Tab stop position:"];
-    assert_eq!(focused(&fixture, &labels), Some("Tab stop position:"), "the new stop's position takes the focus");
+    let labels = ["Default tab stops:", "Position"];
+    assert_eq!(focused(&fixture, &labels), Some("Position"), "the new stop's position takes the focus");
 }
 
 #[trial]
