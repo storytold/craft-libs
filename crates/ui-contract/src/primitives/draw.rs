@@ -85,7 +85,7 @@ pub(crate) type Painted = (Arc<egui::Galley>, f32);
 pub(super) fn painted_on(ctx: &egui::Context, layer: LayerId, layout: &TextLayout) -> Painted {
     let scale = areas::layer_to_screen(ctx, layer).scaling;
     (scale.is_finite() && scale > 0.0 && (scale - 1.0).abs() > SHARP_SCALE_TOLERANCE)
-        .then(|| super::text::galley_at_scale(ctx, &layout.galley, scale, layout.starts_right))
+        .then(|| super::text::galley_at_scale(ctx, &layout.galley, layout.order.as_ref(), scale, layout.starts_right))
         .flatten()
         .map_or_else(|| (layout.galley.clone(), 1.0), |galley| (galley, scale))
 }
