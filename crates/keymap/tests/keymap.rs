@@ -531,13 +531,42 @@ fn a_default_hold_on_any_chord_survives_an_edit_and_a_reload() {
     // Cmd and Ctrl are one modifier on Windows, so either spelling is the default.
     let mut o = Overrides::new();
     o.insert("view.peek", vec!["Hold Ctrl+Space".into()]);
-    assert_eq!(keymap().with_overrides(o).hold_of(&chord("Cmd+Space"), &Active::NONE), Some(peek.clone()));
+    let respelled = keymap().with_overrides(o);
+    assert_eq!(respelled.hold_of(&chord("Cmd+Space"), &Active::NONE), Some(peek.clone()));
+    assert_eq!(respelled.bindings(&peek).len(), 1, "the stored entry is read, not the defaults");
 
     assert!(km.remove(&peek, &f1));
     assert_eq!(km.hold_of(&chord("F1"), &Active::NONE), None);
     km.assign(&peek, f1.clone(), Policy::Steal).expect("the command's own default can be given back");
     assert_eq!(km.hold_of(&chord("F1"), &Active::NONE), Some(peek));
     assert_eq!(km.assign(&cmd("edit.a"), f1.clone(), Policy::Keep), Err(AssignError::NotHoldable(f1.trigger)), "no default of this command");
+}
+
+/// A default hold on such a chord is accepted in the scope of the default only.
+#[test]
+fn a_default_hold_stays_in_its_scope() {
+    use craft_keymap::AssignError;
+    let keymap = || {
+        let mut km = Keymap::new(vec![in_scope("timeline.peek", "Timeline", &["Hold F1"])], scopes(), Platform::Mac);
+        km.set_holds(true);
+        km
+    };
+    let peek = cmd("timeline.peek");
+    let elsewhere = Binding::in_scope(b("Hold F1").trigger, scope("Composition"));
+    let mut km = keymap();
+    assert_eq!(km.assign(&peek, elsewhere.clone(), Policy::Keep), Err(AssignError::NotHoldable(elsewhere.trigger)));
+    let missing = Binding::in_scope(elsewhere.trigger, scope("Missing"));
+    assert_eq!(km.assign(&peek, missing, Policy::Keep), Err(AssignError::UnknownScope(scope("Missing"))));
+
+    let mut o = Overrides::new();
+    o.insert("timeline.peek", vec!["Composition: Hold F1".into(), "Missing: Hold F1".into(), "Hold F1".into(), "K".into()]);
+    let km = keymap().with_overrides(o);
+    assert_eq!(km.bindings(&peek), [b("Hold F1"), b("K")]);
+    let expected = [
+        Problem::NotHoldable { key: "timeline.peek".into(), text: "Composition: Hold F1".into() },
+        Problem::UnknownScope { key: "timeline.peek".into(), text: "Missing: Hold F1".into() },
+    ];
+    assert_eq!(km.problems(), expected);
 }
 
 /// A stored hold that is neither holdable nor a default of its command is not bound, stays in the overrides and is

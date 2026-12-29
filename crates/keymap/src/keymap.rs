@@ -110,7 +110,8 @@ pub enum AssignError {
         trigger: Trigger,
     },
     /// A hold uses a letter, digit or punctuation key, with optional Shift and Alt. Space, Backtick, Cmd and Ctrl are
-    /// excluded. The command's own default holds are accepted on any chord.
+    /// excluded. The command's own default holds are accepted on any chord that is not reserved, in the scope of the
+    /// default.
     NotHoldable(Trigger),
 }
 
@@ -783,7 +784,7 @@ impl Keymap {
     }
 
     /// What is wrong with the stored overrides: load notes, unknown commands, texts that do not
-    /// parse, reserved chords, unknown scopes, duplicate entries.
+    /// parse, reserved chords, unknown scopes, chords that cannot be held, duplicate entries.
     pub fn problems(&self) -> Vec<Problem> {
         let mut out = self.overrides.load_notes().to_vec();
         for (key, texts) in self.overrides.iter() {
@@ -801,8 +802,8 @@ impl Keymap {
                 match Binding::parse(&text) {
                     Err(error) => out.push(Problem::BadBinding { key, text, error }),
                     Ok(b) if self.reserves(&b.trigger) => out.push(Problem::Reserved { key, text }),
-                    Ok(b) if !self.accepts_hold(i, &b.trigger, b.scope_or(home)) => out.push(Problem::NotHoldable { key, text }),
                     Ok(b) if !self.usable_scope(b.scope_or(home), home) => out.push(Problem::UnknownScope { key, text }),
+                    Ok(b) if !self.accepts_hold(i, &b.trigger, b.scope_or(home)) => out.push(Problem::NotHoldable { key, text }),
                     Ok(_) => {}
                 }
             }
@@ -988,12 +989,12 @@ impl Keymap {
         if let Some((t, _)) = new.iter().find(|(t, _)| self.reserves(t)) {
             return Err(AssignError::Reserved(*t));
         }
-        if let Some((t, _)) = new.iter().find(|(t, s)| !self.accepts_hold(i, t, s)) {
-            return Err(AssignError::NotHoldable(*t));
-        }
         let home = &self.catalog[i].scope;
         if let Some((_, s)) = new.iter().find(|(_, s)| !self.usable_scope(s, home)) {
             return Err(AssignError::UnknownScope(s.clone()));
+        }
+        if let Some((t, _)) = new.iter().find(|(t, s)| !self.accepts_hold(i, t, s)) {
+            return Err(AssignError::NotHoldable(*t));
         }
         let clashes = self.clashes(i, new);
         let holders: Vec<Holder> =
