@@ -491,6 +491,16 @@ pub(crate) fn close(ctx: &Context, viewport: ViewportId) {
     command(ctx, viewport, ViewportCommand::Close);
 }
 
+/// Asks the root to close in `output`, whose pass has already handed its commands over: one sent to the context now
+/// would go out with the next pass.
+pub(crate) fn close_root_in(ctx: &Context, output: &mut egui::FullOutput) {
+    if let Some(root) = output.viewport_output.get_mut(&ViewportId::ROOT) {
+        root.commands.push(ViewportCommand::Close);
+        root.repaint_delay = std::time::Duration::ZERO;
+    }
+    ctx.request_repaint_of(ViewportId::ROOT);
+}
+
 /// egui's resize direction for `edge`.
 pub(crate) fn resize_direction(edge: crate::runtime::windows::ResizeEdge) -> egui::viewport::ResizeDirection {
     use crate::runtime::windows::ResizeEdge;

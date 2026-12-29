@@ -82,8 +82,9 @@ pub fn in_app(ctx: &Context, desktop: Rect) -> Option<Rect> {
 /// main window's corner. For a new window that is in the main window's points; the rect of an open native window is
 /// kept in the points of its own scale ([`in_app`]), so a point to move it to is given with that scale, `placed`. A
 /// window that shows in the app window ([`allowed`]) is in the main window's points, also while it has a placement.
-/// The point a drop is delivered at is taken where the window lay at the release. With the point, how many points there one
-/// of the running window's is. `None` while one of the two windows has not reported its place.
+/// The point a drop is delivered at lies on the desktop where the button went up, also when the window moved since
+/// ([`drag::since_release`]). With the point, how many points there one of the running window's is. `None` while one of the
+/// two windows has not reported its place.
 #[doc(hidden)]
 pub fn to_main(ctx: &Context, at: Pos2, placed: Option<f32>) -> Option<(Pos2, f32)> {
     let host = WindowHost::of(ctx);
@@ -463,28 +464,58 @@ impl Drawn {
     }
 }
 
+/// The space in which the displays of the desktop lie side by side: points on macOS, pixels elsewhere. A place in it
+/// stays the same place when its window comes to a display of another scale.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum DesktopSpace {
+    Points,
+    Pixels,
+}
+
+impl DesktopSpace {
+    fn of(ctx: &Context) -> Self {
+        if WindowHost::of(ctx).shell().os == Os::Mac { Self::Points } else { Self::Pixels }
+    }
+
+    /// Units of the space per point of `place`.
+    fn per_point(self, place: &Placement) -> f32 {
+        match self {
+            Self::Points => 1.0,
+            Self::Pixels => place.scale.max(f32::EPSILON),
+        }
+    }
+
+    /// The outer top-left corner of `place`, where it is known.
+    fn position(self, place: &Placement) -> Option<[f32; 2]> {
+        place.position().map(|pos| pos.map(|v| v * self.per_point(place)))
+    }
+}
+
 /// App edits on individual axes, retained until the host can apply them.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Edits {
+    /// In [`DesktopSpace`] units: the window can come to a display of another scale before the edit is applied.
     pos: [Option<f32>; 2],
     clear_pos: bool,
+    /// In points: a window keeps its size in them on every display.
     size: [Option<f32>; 2],
 }
 
 impl Edits {
-    fn update(&mut self, app: &Placement, base: Option<&Placement>) {
+    fn update(&mut self, app: &Placement, base: Option<&Placement>, space: DesktopSpace) {
         let Some(base) = base else {
             // Before the first geometry report, every axis supplied by the app is pending.
-            *self = Self { pos: app.position().map_or([None; 2], |pos| pos.map(Some)), clear_pos: false, size: app.normal.size.map(Some) };
+            *self = Self { pos: space.position(app).map_or([None; 2], |pos| pos.map(Some)), clear_pos: false, size: app.normal.size.map(Some) };
             return;
         };
         // A change of more than half a physical pixel, as the window host sends one.
         let scale = app.scale.max(1.0);
         let changed = |a: f32, b: f32| (a - b).abs() * scale > SETTLED;
-        match (app.position(), base.position()) {
+        let moved = |a: f32, b: f32| (a - b).abs() * scale / space.per_point(app) > SETTLED;
+        match (space.position(app), space.position(base)) {
             (Some(app), Some(base)) => {
                 for i in 0..2 {
-                    if changed(app[i], base[i]) {
+                    if moved(app[i], base[i]) {
                         self.pos[i] = Some(app[i]);
                         self.clear_pos = false;
                     }
@@ -507,13 +538,14 @@ impl Edits {
         }
     }
 
-    fn apply(self, next: &mut Placement, app: &Placement) {
+    fn apply(self, next: &mut Placement, app: &Placement, space: DesktopSpace) {
         if self.clear_pos {
             next.position_px = None;
         } else if self.pos != [None; 2]
-            && let Some(at) = next.position().or_else(|| app.position())
+            && let Some(at) = space.position(next).or_else(|| space.position(app))
         {
-            let at = std::array::from_fn(|i| self.pos[i].unwrap_or(at[i]));
+            let per_point = space.per_point(next);
+            let at: [f32; 2] = std::array::from_fn(|i| self.pos[i].unwrap_or(at[i]) / per_point);
             next.normal.pos = at;
             next.position_px = Some(at.map(|v| (v * next.scale).round() as i32));
         }
@@ -549,6 +581,7 @@ pub fn recorded<P: Clone>(
     moving: bool,
 ) -> Option<Action<P>> {
     let last = last_draw(ctx, viewport);
+    let space = DesktopSpace::of(ctx);
     let can_place = WindowHost::of(ctx).shell().caps.contains(Caps::WINDOW_COMMANDS);
     let state = shell_of(ctx, viewport).window.state;
     let mut drawn = Drawn {
@@ -568,7 +601,7 @@ pub fn recorded<P: Clone>(
     if can_place && let (Some(last), Some(app)) = (&last, &window.native) {
         drawn.pending = last.pending;
         if edited {
-            drawn.pending.update(app, last.latest().or(last.after.as_ref()));
+            drawn.pending.update(app, last.latest().or(last.after.as_ref()), space);
         }
         if column.held.is_none()
             && column.fitted.is_none()
@@ -580,7 +613,7 @@ pub fn recorded<P: Clone>(
             let expanded = last.previous(window, can_place, state).unwrap_or(app);
             if last.column.collapsed.is_some() {
                 if strip.left() != rect.left()
-                    && let Some([x, _]) = expanded.position()
+                    && let Some([x, _]) = space.position(expanded)
                 {
                     drawn.pending.pos[0].get_or_insert(x);
                 }
@@ -613,7 +646,7 @@ pub fn recorded<P: Clone>(
     }
     drawn.seen = drawn.placement(ctx, viewport, previous);
     if let (Some(seen), Some(app)) = (&mut drawn.seen, &window.native) {
-        drawn.pending.apply(seen, app);
+        drawn.pending.apply(seen, app, space);
     }
     PerViewport::<NativePlacement>::with(ctx, viewport, |kept| kept.0 = Some(drawn));
     action
@@ -640,7 +673,7 @@ fn merged<P: Clone>(
     {
         next.normal.size = placed.normal.size;
     }
-    drawn.pending.apply(&mut next, app);
+    drawn.pending.apply(&mut next, app, DesktopSpace::of(ctx));
     let at = next.position().map(Pos2::from);
     let rect = Rect::from_min_size(at.unwrap_or(Pos2::ZERO), next.normal.size.into());
     let shown = column.shown(rect, drawn.chrome, drawn.rtl);
@@ -678,25 +711,26 @@ fn merged<P: Clone>(
 /// for the window in `viewport` and after the runtime drops it.
 pub fn native_place<P>(ctx: &Context, window: &Floating<P>, viewport: ViewportId) -> Option<Placement> {
     let drawn = last_draw(ctx, viewport)?;
+    let space = DesktopSpace::of(ctx);
     let can_place = WindowHost::of(ctx).shell().caps.contains(Caps::WINDOW_COMMANDS);
     if drawn.edited(window) && can_place {
         // As the next draw merges them: the axes the app changed, over the latest runtime geometry and window state.
         let app = window.native.as_ref()?;
         let base = drawn.latest().or(drawn.after.as_ref());
         let mut pending = drawn.pending;
-        pending.update(app, base);
+        pending.update(app, base, space);
         if drawn.column.fitted.is_some() {
             // A fitted column sets its own size.
             pending.size = [None; 2];
         }
         let mut next = drawn.placement(ctx, viewport, base.cloned()).unwrap_or_else(|| app.clone());
-        pending.apply(&mut next, app);
+        pending.apply(&mut next, app, space);
         return Some(next);
     }
     let previous = drawn.previous(window, can_place, shell_of(ctx, viewport).window.state);
     let mut next = drawn.placement(ctx, viewport, previous.cloned()).or_else(|| previous.cloned());
     if can_place && let (Some(next), Some(app)) = (&mut next, &window.native) {
-        drawn.pending.apply(next, app);
+        drawn.pending.apply(next, app, space);
     }
     let _ = PerViewport::<NativePlacement>::with_existing(ctx, viewport, |kept| {
         if let Some(drawn) = &mut kept.0 {

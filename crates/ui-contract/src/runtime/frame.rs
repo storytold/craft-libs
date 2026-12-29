@@ -1149,7 +1149,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput, (lifted, admitted)
     let absorbed = overlay::absorb_presses(ctx, viewport, &mut events);
     Arrived::into_input(ctx, events, input);
     // H4: release after an OS resize.
-    let (released, caption_pointed) = windows::input_hook(ctx, input, physical_press);
+    let (released, caption_pointed) = windows::input_hook(ctx, input, physical_press, absorbed);
     if caption_pointed {
         crate::runtime::egui::input::note_physical_pointer(ctx, viewport);
     }
@@ -1233,7 +1233,8 @@ pub(crate) fn begin_pass(ui: &mut Ui) {
     ime::begin(&ctx, focus::focused_rec(&ctx).filter(|rec| rec.stop.text).map(|rec| rec.stop.root));
     // Lead-1: an Escape over a captured press cancels the press and reaches no component. Any other Escape the key
     // stage took ends egui's own drag, as egui's Escape would have before any widget runs.
-    let dragging = drag::held(&ctx);
+    // A drag whose release was seen is only waiting for its drop to be delivered: an Escape no longer cancels it.
+    let dragging = drag::cancellable(&ctx);
     let escapes = keys::begin(&ctx, pointer::press_captured(&ctx) || dragging);
     if escapes.cancels_press {
         pointer::cancel_press(&ctx, craft_behavior::PressCancel::Escape);

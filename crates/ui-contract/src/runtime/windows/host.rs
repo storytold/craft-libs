@@ -680,9 +680,9 @@ impl WindowHost {
         system_point(&self.ctx).or_else(|| shared(&self.ctx, |shared| shared.source_pointer))
     }
 
-    /// Whether the desktop shows another window of the app than `viewport`'s at `point`, for a running drag: the frontmost
-    /// one there ([`Self::viewports_at`]), title bar and frame included. The window the drag started in counts like any
-    /// other.
+    /// The app's windows that lie over `viewport`'s at `point`, for a running drag, the frontmost first
+    /// ([`Self::viewports_at`]), title bar and frame included. While there is one, the desktop does not show `viewport`'s
+    /// window there. The window the drag started in counts like any other.
     ///
     /// `moved`, the window the drag moves, which the drop looks through, does not count, and neither does a window opened
     /// from another (a popup or menu). A window the app opened with egui itself covers only the windows below its level or
@@ -690,7 +690,7 @@ impl WindowHost {
     /// `point` and takes the pointer shows `viewport`'s window there. The window of a popup or such a layer that closed
     /// stays listed until the next frame: until then the popup's counts like any other, and the layer's still shows
     /// `viewport`'s.
-    pub(crate) fn covered_for_drag(&self, viewport: ViewportId, point: DesktopPoint, moved: Option<ViewportId>) -> bool {
+    pub(crate) fn covering_for_drag(&self, viewport: ViewportId, point: DesktopPoint, moved: Option<ViewportId>) -> Vec<ViewportId> {
         let shows_layer = |window: ViewportId| {
             PerViewport::<Record>::with_existing(&self.ctx, window, |record| {
                 let shows = !record.is_hidden() && !record.awaiting_first_paint && !record.lets_pointer_through();
@@ -701,7 +701,7 @@ impl WindowHost {
         let lies_there = |window: ViewportId| self.place(window).is_some_and(|place| place.inside(point).is_some());
         let mut windows = viewports::reported(&self.ctx).into_iter().map(|(window, _)| window);
         if windows.any(|window| shows_layer(window) && lies_there(window) && !self.is_minimized_with_owner(window)) {
-            return false;
+            return Vec::new();
         }
         // A window the app opened with egui itself has no known place among the others: only its level tells there.
         let known = |window: ViewportId| window == ViewportId::ROOT || super::mounted(&self.ctx, window);
@@ -709,11 +709,11 @@ impl WindowHost {
             let ordered = known(window) && known(viewport);
             ordered || self.level(window) > self.level(viewport) || owners_below(&self.ctx, window).contains(&viewport)
         };
-        let counts = |window: ViewportId| {
-            let opened_from = PerViewport::<Record>::with_existing(&self.ctx, window, |record| record.opener).flatten();
-            Some(window) != moved && opened_from.is_none() && lies_over(window)
+        let counts = |window: &ViewportId| {
+            let opened_from = PerViewport::<Record>::with_existing(&self.ctx, *window, |record| record.opener).flatten();
+            Some(*window) != moved && opened_from.is_none() && lies_over(*window)
         };
-        self.stacked_at(point).into_iter().take_while(|window| *window != viewport).any(counts)
+        self.stacked_at(point).into_iter().take_while(|window| *window != viewport).filter(counts).collect()
     }
 
     /// Whether `viewport`'s window is minimized, or a window it is kept above, which it is minimized with.

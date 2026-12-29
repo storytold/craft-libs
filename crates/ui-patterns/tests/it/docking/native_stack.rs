@@ -537,7 +537,8 @@ fn a_tab_let_go_over_a_palette_that_then_moves_floats_where_it_was_let_go() {
                     desk.frame(events);
                 }
                 if moves {
-                    let there = RIGHT_AT.translate(Vec2::new(80.0, 60.0));
+                    // Along its title row, which stays under the release.
+                    let there = RIGHT_AT.translate(Vec2::new(-60.0, 0.0));
                     desk.windows.own_info(desk.right, at_scale(os, info(there), scales.right));
                 }
                 for _ in 0..3 {

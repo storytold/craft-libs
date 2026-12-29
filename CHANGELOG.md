@@ -4,6 +4,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### Windows: closes, presses, raises and places follow what the windows did last
+
+- A windowless root is no longer asked to close when an egui plugin registered after the runtime discards the pass that
+  left out the last document window. The close now goes by the output of the pass.
+- A press that a menu of one window absorbs also closes the menus that are open in the app's other windows.
+- A window that a deferred window raises in the pass in which it takes the focus stays in front while the main window's
+  input still lists the deferred window without the focus.
+- `DocumentWindow::cascaded` takes the scale of the window whose corner is the previous rect's. Before, it took the scale
+  of a palette on top of that window.
+- An app move of a native dock window that the OS holds minimized, maximized or in full screen lands on the pixel the app
+  gave (the point on macOS) when the window comes back on a display of another scale.
+- The strip of a collapsed native dock window that keeps to the end edge no longer moves sideways for a pass when the OS
+  resizes it as the app edits its place.
+
 ### craft-ui-patterns: a floating window's keys add up when the binding takes only commits
 
 - With `EditPolicy::OnCommit`, each arrow key of a floating window's move or resize in a `DockArea` starts from where the
@@ -3548,9 +3562,9 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - A tab let go over a floating panel that covers another window's tab strip no longer joins that strip: where the panel takes
   no drop, the tab tears off.
 - Once the button went up over a target, a loss of the focus no longer takes the drop away before the target gets it, as an
-  Escape did not. That holds for every framework drag. `drag::cancel` and `drag::cancel_from` with `CancelReason::Escape` or
-  `CancelReason::Blur` then end nothing; with any other reason they end the session.
-  Files dropped from the system that still wait for the place of the pointer stay as well.
+  Escape did not. That holds for every framework drag.
+- A window that comes over the place of the release before the drop is delivered neither takes the drop nor keeps it from the
+  window under it.
 - On X11 the main window is found in that order by its id (`X11Window::in_order`, `NativeWindow::of_x11_id`). The other
   windows are found by their titles (`NativeWindow::on_x11`), so two of them with one title keep the place the app knows,
   as does one the app titles through egui itself.

@@ -16,6 +16,7 @@ use craft_behavior::{Buttons, CancelReason, CopyKeys, Cursor, CursorIcon, Cursor
 use craft_keymap::Mods;
 use egui::{Context, Id, Pos2, Rect, Vec2, ViewportId};
 use std::any::{Any, TypeId};
+use std::collections::VecDeque;
 use std::marker::PhantomData;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -463,8 +464,16 @@ struct Session {
     /// A same-window release, adjudicated against the layers shown in its pass, then delivered in the next.
     /// The pointer and modifiers are those of the release even if the pointer moves on before delivery.
     local_release: Option<(Option<Pos2>, Mods)>,
-    /// A release that a target in another window holds.
-    foreign_release: Option<ForeignRelease>,
+    /// A release that a target in another window holds: the pointer as a desktop point (`None` where the source window
+    /// reported no place on the desktop) and the modifiers of the release, which that window's delivery pass reads even
+    /// if the pointer, the keys or the source window moved since.
+    foreign_release: Option<(Option<DesktopPoint>, Mods)>,
+    /// The release of a drag whose button went up while it still waited for the last drop ([`Board::queued`]).
+    let_go: Option<LetGo>,
+    /// The windows other than the source's that the place of the release lay in as the button went up
+    /// ([`windows_under`]), each with the windows that lay over it there. Empty until the release is kept in
+    /// `foreign_release` or `let_go`.
+    under_release: Vec<(ViewportId, Vec<ViewportId>)>,
     /// A target took the drop.
     taken: bool,
 
@@ -501,45 +510,17 @@ struct Session {
     released_over: Option<Front>,
 }
 
-/// A release that a target in another window holds, as it was when the button went up: that window's delivery pass reads
-/// it even if the pointer, the keys or the windows changed since.
-struct ForeignRelease {
-    /// Where the pointer was on the desktop; `None` where the source window reported no place on the desktop.
-    point: Option<DesktopPoint>,
-    mods: Mods,
-    /// The windows other than the source's that the release reached ([`foreign_point`]), each with where it lay and the
-    /// place in its own points.
-    reached: Vec<(ViewportId, WindowPlace, Pos2)>,
-}
-
-impl ForeignRelease {
-    /// The release that the end hook of the source window `source` sees in `raw`. `origin` is where that window lies, and
-    /// `let_go` where the system had the pointer at the release, if it told.
-    fn seen(ctx: &Context, source: ViewportId, raw: &pointer::PointerFrame, origin: Option<WindowPlace>, let_go: Option<DesktopPoint>) -> Self {
-        let button = board(ctx, |board| board.session.as_ref().map(|session| session.button));
-        let released = raw.releases.iter().rev().find(|released| Some(released.button) == button);
-        let point = if let_go.is_some() {
-            let_go
-        } else if released.is_some_and(|released| released.synthesized) {
-            windows::system_point(ctx)
-        } else {
-            released.map(|released| released.pos).or(raw.pos).zip(origin).map(|(at, origin)| origin.to_desktop(at))
-        };
-        let others = pass::live_viewports(ctx).into_iter().filter(|window| *window != source);
-        let host = WindowHost::of(ctx);
-        let reached = |point| others.filter_map(|window| Some((window, host.place(window)?, foreign_point(ctx, window, point)?))).collect();
-        let reached = point.map(reached);
-        ForeignRelease { point, mods: released.map_or(raw.mods, |released| released.mods), reached: reached.unwrap_or_default() }
+impl Session {
+    /// Whether the end of a pass of its window saw its button up: the drag is over for the user, and only its drop is on
+    /// its way.
+    fn is_let_go(&self) -> bool {
+        self.let_go.is_some() || self.released.is_some()
     }
 
-    /// Where the release reached `viewport`'s window, in its points.
-    fn at(&self, viewport: ViewportId) -> Option<Pos2> {
-        self.reached.iter().find(|(window, ..)| *window == viewport).map(|(.., at)| *at)
-    }
-
-    /// Where `viewport`'s window lay, if the release reached it.
-    fn place_of(&self, viewport: ViewportId) -> Option<WindowPlace> {
-        self.reached.iter().find(|(window, ..)| *window == viewport).map(|(_, place, _)| *place)
+    /// The desktop point of a release kept for a target in another window. The outer `None` while no release is kept; the
+    /// inner one where the source window reported no place on the desktop.
+    fn released_at(&self) -> Option<Option<DesktopPoint>> {
+        self.foreign_release.map(|(desktop, _)| desktop).or(self.let_go.map(|up| up.desktop))
     }
 }
 
@@ -554,13 +535,13 @@ enum Front {
 }
 
 impl Front {
-    /// A `point` of `None` counts as outside every window while the source's window has a place: its pointer is not noted
-    /// yet.
-    fn under(ctx: &Context, point: Option<DesktopPoint>) -> Self {
+    /// A `point` of `None` counts as outside every window while the window of the drag's `source` has a place: its
+    /// pointer is not noted yet.
+    fn under(ctx: &Context, source: Option<ViewportId>, point: Option<DesktopPoint>) -> Self {
         let host = WindowHost::of(ctx);
         match point {
             Some(point) => host.front_at(point).map_or(Self::NoWindow, Self::Window),
-            None if source_viewport(ctx).and_then(|source| host.place(source)).is_some() => Self::NoWindow,
+            None if source.and_then(|source| host.place(source)).is_some() => Self::NoWindow,
             None => Self::Unknown,
         }
     }
@@ -599,21 +580,61 @@ struct Ended {
     /// The session's window, whose space `at` lies in.
     viewport: ViewportId,
     /// Where `viewport`'s window lay on the desktop: at the release for a release no target took or a drop taken in the
-    /// source's own window, at the delivery for a drop taken in another window. Another window places `at` with it
-    /// even after the source moved.
+    /// source's own window or after the source's window closed, at the delivery for another drop taken in another window.
+    /// Another window places `at` with it even after the source moved.
     origin: Option<WindowPlace>,
     /// What the topmost target under a release no target took refused.
     refused: Option<Arc<dyn Any + Send + Sync>>,
+    /// The root frame before the one the end is read in ([`Board::record_end`]).
     frame: u64,
 }
 
 #[derive(Default)]
 pub(crate) struct Board {
     session: Option<Session>,
-    ended: Option<Ended>,
+    /// The drags that started while the drop of `session` still waited for its target, oldest first: each becomes the
+    /// session once the one before it ends. Only the last one can still be held.
+    queued: VecDeque<Session>,
+    /// The ends still to be read or read in this frame, oldest first, no two with the same frame.
+    ended: Vec<Ended>,
     /// The sessions started on this context. [`end_detached`] compares it, so a later session is not ended for an
     /// earlier one.
     started: u64,
+}
+
+impl Board {
+    /// The drag the user holds now: the last one waiting for the drops before it, else the session.
+    fn newest(&mut self) -> Option<&mut Session> {
+        self.queued.back_mut().or(self.session.as_mut())
+    }
+
+    /// Takes out [`newest`](Self::newest).
+    fn take_newest(&mut self) -> Option<Session> {
+        self.queued.pop_back().or_else(|| self.session.take())
+    }
+
+    /// Takes out the newest drag that `source` started.
+    fn take_of(&mut self, source: Id) -> Option<Session> {
+        match self.queued.iter().rposition(|drag| drag.source == source) {
+            Some(at) => self.queued.remove(at),
+            None => self.session.take_if(|drag| drag.source == source),
+        }
+    }
+
+    /// Records how a session ended, to be read in the next frame. Two sessions can end in one frame (a drop is taken in
+    /// one window, and a drag starts and ends in another): the later end is then read a frame after the earlier one, so a
+    /// reader by payload type sees both.
+    fn record_end(&mut self, mut ended: Ended) {
+        if let Some(last) = self.ended.last() {
+            ended.frame = ended.frame.max(last.frame.saturating_add(1));
+        }
+        self.ended.push(ended);
+    }
+
+    /// The end that is read in `frame`.
+    fn end_read_in(&self, frame: u64) -> Option<&Ended> {
+        self.ended.iter().find(|ended| ended.frame.saturating_add(1) == frame)
+    }
 }
 
 /// A target that accepted in one pass.
@@ -652,15 +673,96 @@ pub(crate) struct Targets {
     component: bool,
     winner_window: bool,
     pointer: Option<Pos2>,
+    /// What this pass's targets of a drag from another window were asked for as the pass began.
+    asked_at: Option<Aim>,
+    /// What every target was asked for in the pass that found the winner. `None` when that changed within the pass: the
+    /// source window's release came between two targets.
+    won_at: Option<Aim>,
     /// The targets of this pass that refused at the release, in order, with their layer position, the overlay scope they
     /// draw in and what they refused: the end hook keeps the topmost one a modal does not hold, and a later target on the
     /// same layer lies over an earlier one.
     refused: Vec<Refused>,
 }
 
+impl Targets {
+    /// Whether the winner is the target under `aim`.
+    fn won_for(&self, aim: Aim) -> bool {
+        self.won_at.is_some_and(|won| won.matches(aim))
+    }
+}
+
 /// A target that refused at the release: its layer position, the overlay scope it draws in (`None` for one a modal
 /// never holds) and what it refused.
 type Refused = (usize, Option<Option<Id>>, Option<Arc<dyn Any + Send + Sync>>);
+
+/// The pointer and the modifiers a target is asked with: those of the release once the source window saw it.
+#[derive(Clone, Copy)]
+struct Aim {
+    /// The pointer on the desktop, which stays when the target's window moves.
+    desktop: Option<DesktopPoint>,
+    /// The pointer in the target's window.
+    local: Option<Pos2>,
+    mods: Mods,
+}
+
+impl Aim {
+    /// The aim of a drag from another window in the running viewport; `None` in the source's window and without a drag.
+    fn foreign(ctx: &Context) -> Option<Self> {
+        let viewport = pass::current_viewport(ctx);
+        let released = board(ctx, |board| {
+            let session = board.session.as_ref().filter(|session| session.viewport != viewport)?;
+            Some(session.released_at())
+        })?;
+        let desktop = released.unwrap_or_else(|| WindowHost::of(ctx).drag_point());
+        Some(Aim { desktop, local: session_pointer(ctx), mods: release_mods(ctx, &pointer::frame_raw(ctx)) })
+    }
+
+    /// Whether both ask for the same place with the same keys. The place on the desktop is enough: a target found under
+    /// the release keeps the drop when its window moves before the delivery.
+    fn matches(self, other: Self) -> bool {
+        self.mods == other.mods && (self.local == other.local || (self.desktop.is_some() && self.desktop == other.desktop))
+    }
+}
+
+/// How the button of a drag that still waits for the last drop went up: every window reads it from here once the drag
+/// runs, since by then the events of the release are over and the pointer, the keys and the windows may have moved on.
+#[derive(Clone, Copy)]
+struct LetGo {
+    at: Option<Pos2>,
+    /// `at` on the desktop.
+    desktop: Option<DesktopPoint>,
+    /// Where the window lay on the desktop at the release.
+    origin: Option<WindowPlace>,
+    /// What lay in front there at the release, for a drag for the front window only ([`front_window_only`]).
+    front: Front,
+    mods: Mods,
+    /// The root frame the drag runs from, the one of the release while it still waits. Its window resolves the release in
+    /// a later frame, once every other window had a pass to find the target under it.
+    runs_from: u64,
+}
+
+impl LetGo {
+    /// The release of `button` in the pass of its window, which lies at `origin`. `moved` is where the pointer let go of a
+    /// move the app ran of that window ([`windows::note_let_go`]).
+    fn of(ctx: &Context, raw: &pointer::PointerFrame, button: PointerButton, origin: Option<WindowPlace>, moved: Option<DesktopPoint>) -> Self {
+        let released = raw.releases.iter().rev().find(|released| released.button == button);
+        let desktop = if moved.is_some() {
+            moved
+        } else if released.is_some_and(|released| released.synthesized) {
+            windows::system_point(ctx)
+        } else {
+            released.map(|released| released.pos).or(raw.pos).zip(origin).map(|(at, origin)| origin.to_desktop(at))
+        };
+        LetGo {
+            at: release_of(ctx, raw, Some(button)).0,
+            desktop,
+            origin,
+            front: Front::under(ctx, Some(pass::current_viewport(ctx)), desktop),
+            mods: released.map_or(raw.mods, |released| released.mods),
+            runs_from: pass::root_frame_nr(ctx),
+        }
+    }
+}
 
 fn board<R>(ctx: &Context, f: impl FnOnce(&mut Board) -> R) -> R {
     pass_state::with::<Board, _>(ctx, f)
@@ -704,13 +806,19 @@ pub fn start(
     let viewport = WindowHost::of(ctx).viewport_of(source).unwrap_or_else(|| pass::current_viewport(ctx));
     let began = pass::root_frame_nr(ctx);
     board(ctx, |board| {
-        if board.session.as_ref().is_none_or(|session| session.taken) {
+        // A drop on its way to its target ends within the next frames; the new drag runs from then on, after the drags
+        // that wait already.
+        let waits = match board.queued.back() {
+            Some(last) => last.is_let_go(),
+            None => board.session.as_ref().is_some_and(|session| !session.taken && !session.os && session.is_let_go()),
+        };
+        if waits || (board.queued.is_empty() && board.session.as_ref().is_none_or(|session| session.taken)) {
             let buttons = pointer::buttons_of(ctx, viewport);
             let button = [PointerButton::Primary, PointerButton::Secondary, PointerButton::Middle, PointerButton::Extra1, PointerButton::Extra2]
                 .into_iter()
                 .find(|button| buttons.contains(Buttons::of(*button)))
                 .unwrap_or(PointerButton::Primary);
-            board.session = Some(Session {
+            let drag = Session {
                 source,
                 moving: Moving { viewport: Some(viewports::viewport_id(source)) },
                 viewport,
@@ -723,6 +831,8 @@ pub fn start(
                 released: None,
                 local_release: None,
                 foreign_release: None,
+                let_go: None,
+                under_release: Vec::new(),
                 taken: false,
                 would_take: false,
                 os: false,
@@ -736,9 +846,12 @@ pub fn start(
                 refused: None,
                 front_window: false,
                 released_over: None,
-            });
-            // The end of the last drag stays readable until the frame after it, which may be this drag's first.
-            board.ended = board.ended.take().filter(|ended| ended.frame + 1 >= began);
+            };
+            if waits {
+                board.queued.push_back(drag);
+            } else {
+                board.session = Some(drag);
+            }
             board.started += 1;
         }
     });
@@ -755,7 +868,7 @@ pub fn start(
 /// overlap calls it once the session started.
 pub fn front_window_only(ctx: &Context) {
     board(ctx, |board| {
-        if let Some(session) = &mut board.session {
+        if let Some(session) = board.newest() {
             session.front_window = true;
         }
     });
@@ -781,33 +894,38 @@ pub(crate) fn reaches_window(ctx: &Context) -> bool {
         Some(None) => {
             let (viewport, host) = (pass::current_viewport(ctx), WindowHost::of(ctx));
             let own = if runs_elsewhere(ctx, viewport) { None } else { host.place(viewport).zip(session_pointer(ctx)) };
-            Front::under(ctx, own.map(|(place, at)| place.to_desktop(at)).or_else(|| host.drag_point()))
+            Front::under(ctx, source_viewport(ctx), own.map(|(place, at)| place.to_desktop(at)).or_else(|| host.drag_point()))
         }
     };
     front.takes(ctx)
 }
 
 /// For a running session for the front window only ([`front_window_only`]), what lay in front under its release once that
-/// is resolved ([`Session::released_over`]). `None` for any other session and without one.
+/// is resolved ([`Session::released_over`]), or from the start for a drag let go before it ran ([`LetGo::front`]). `None`
+/// for any other session and without one.
 fn front_window_session(ctx: &Context) -> Option<Option<Front>> {
-    board(ctx, |board| board.session.as_ref().filter(|session| session.front_window).map(|session| session.released_over))
+    board(ctx, |board| {
+        let session = board.session.as_ref().filter(|session| session.front_window)?;
+        Some(session.released_over.or(session.let_go.map(|up| up.front)))
+    })
 }
 
 /// Keeps the frontmost window under the release that the source's end hook resolved in this pass, for a session for the
-/// front window only. `origin` is where the source's window lies.
+/// front window only. `origin` is where the source's window lies. A drag let go before it ran has its own
+/// ([`LetGo::front`]): the windows may have moved since.
 fn note_released_over(ctx: &Context, origin: Option<WindowPlace>) {
     let frame = pass::root_frame_nr(ctx);
     let released = board(ctx, |board| {
-        let session = board.session.as_ref()?;
+        let session = board.session.as_ref().filter(|session| session.let_go.is_none())?;
         (session.front_window && session.released == Some(frame) && session.released_over.is_none())
-            .then(|| (session.local_release, session.foreign_release.as_ref().map(|release| release.point)))
+            .then_some((session.local_release, session.foreign_release))
     });
     let Some((local, foreign)) = released else { return };
     let point = match foreign {
-        Some(point) => point,
+        Some((desktop, _)) => desktop,
         None => local.and_then(|(at, _)| at).zip(origin).map(|(at, origin)| origin.to_desktop(at)),
     };
-    let front = Front::under(ctx, point.or_else(|| WindowHost::of(ctx).drag_point()));
+    let front = Front::under(ctx, source_viewport(ctx), point.or_else(|| WindowHost::of(ctx).drag_point()));
     board(ctx, |board| {
         if let Some(session) = &mut board.session {
             session.released_over = Some(front);
@@ -826,7 +944,7 @@ fn operation(ctx: &Context, mods: Mods, copy: CopyKeys) -> DropOperation {
 pub fn amend<P: Clone + Send + Sync + 'static>(ctx: &Context, change: impl FnOnce(&mut P)) -> bool {
     let frame = pass::root_frame_nr(ctx);
     board(ctx, |board| {
-        let Some(session) = board.session.as_mut().filter(|session| session.began == frame) else { return false };
+        let Some(session) = board.newest().filter(|session| session.began == frame) else { return false };
         let slot = if session.payload.is::<P>() { Some(&mut session.payload) } else { session.also.iter_mut().find(|also| also.is::<P>()) };
         let Some(slot) = slot else { return false };
         let Some(mut payload) = slot.downcast_ref::<P>().cloned() else { return false };
@@ -868,18 +986,22 @@ pub fn started(ctx: &Context) -> u64 {
     board(ctx, |board| board.started)
 }
 
-type DragState = (u64, Option<(usize, Vec<usize>, Option<u64>, bool)>, Option<u64>, [bool; 2]);
+type DragState = (u64, Option<(usize, Vec<usize>, Option<u64>, bool)>, Option<u64>, [bool; 3]);
 
 /// What a drag reader sees of the session, as the tracked input `Drag` compares it: the sessions started,
 /// the payloads of the running one, the state of any deferred delivery, the frame of the last end while
-/// [`ended_with`] still reads it, so a view that read the end runs again once it no longer does, and whether the
-/// session reaches the running viewport's window-wide targets and whether a target in another window holds the pointer
-/// ([`held_elsewhere`], which turns them off).
+/// [`ended_with`] still reads it, so a view that read the end runs again once it no longer does, and three facts of the
+/// running viewport. The first two decide whether its window-wide targets take the drag, also under a still pointer:
+/// whether the session reaches them, and whether a target in another window holds the pointer ([`held_elsewhere`]), as when
+/// a window between the two leaves. The third is whether the viewport found its target for what a drag from another window
+/// asks now, so a view with that target runs again to take the drop.
 pub(crate) fn state(ctx: &Context) -> DragState {
     let frame = pass::root_frame_nr(ctx);
-    let window_wide = [reaches_window(ctx), held_elsewhere(ctx)];
+    let aim = Aim::foreign(ctx);
+    let found = PerViewport::<Targets>::with(ctx, pass::current_viewport(ctx), |targets| aim.is_some_and(|aim| targets.won_for(aim)));
+    let reaches = [reaches_window(ctx), held_elsewhere(ctx), found];
     board(ctx, |board| {
-        let ended = board.ended.as_ref().filter(|ended| ended.frame + 1 == frame).map(|ended| ended.frame);
+        let ended = board.end_read_in(frame).map(|ended| ended.frame);
         let payloads = board.session.as_ref().map(|session| {
             (
                 Arc::as_ptr(&session.payload) as *const () as usize,
@@ -888,7 +1010,7 @@ pub(crate) fn state(ctx: &Context) -> DragState {
                 session.dropped == Some(frame),
             )
         });
-        (board.started, payloads, ended, window_wide)
+        (board.started, payloads, ended, reaches)
     })
 }
 
@@ -910,7 +1032,7 @@ pub(crate) fn drop_phase(ctx: &Context) -> Option<(u64, bool)> {
         let dropped = if session.os {
             session.dropped.is_some() || session.waiting_for_pointer
         } else {
-            session.released.is_some() || release == Some(session.button)
+            session.is_let_go() || release == Some(session.button)
         };
         Some((session.began, dropped))
     })
@@ -927,46 +1049,44 @@ pub(crate) fn running(ctx: &Context) -> bool {
 }
 
 /// Whether a session runs whose drop goes to the window of the app that the desktop shows in front at the pointer. The OS
-/// itself places the files it drags ([`foreign_point`]).
+/// itself places the files it drags ([`covered`]).
 pub(crate) fn crosses_windows(ctx: &Context) -> bool {
     board(ctx, |board| board.session.as_ref().is_some_and(|session| !session.os))
 }
 
-/// Whether the user still holds what the running session drags. Once its release was seen, or the OS handed over the files
-/// it drags, the drag is over for the user and only waits for the delivery of its drop: an Escape or a loss of the focus
-/// then takes nothing away ([`cancel`]). A host still ends the session, as its state no longer fits the drop.
-pub(crate) fn held(ctx: &Context) -> bool {
-    running(ctx)
-        && !delivering(ctx)
-        && board(ctx, |board| board.session.as_ref().is_some_and(|session| session.dropped.is_none() && !session.waiting_for_pointer))
-}
-
 /// Whether the running session's release has been seen and its drop only waits to be delivered: the drag is over for
-/// the user, so its ghost and mark no longer paint.
+/// the user, so an Escape no longer cancels it and its ghost and mark no longer paint.
 pub(crate) fn delivering(ctx: &Context) -> bool {
-    board(ctx, |board| board.session.as_ref().is_some_and(|session| session.local_release.is_some() || session.released.is_some()))
+    board(ctx, |board| board.session.as_ref().is_some_and(Session::is_let_go))
 }
 
 /// Whether a released drag's drop is still on its way: the session's button went up in this pass or its release was
-/// seen, and no target has taken the drop yet. A drop is delivered in the pass after its release, so input that
-/// released a drag has not been processed until then; a release no target takes ends the session in its own pass.
+/// seen, and no target has taken the drop yet, or a drag let go meanwhile waits for the last drop. A drop is delivered
+/// in a pass after its release, so input that released a drag has not been processed until then; a release no target
+/// takes ends the session in the pass that resolves it.
 pub(crate) fn awaiting_delivery(ctx: &Context) -> bool {
     let release = pointer::frame_raw(ctx).release;
     board(ctx, |board| {
-        board.session.as_ref().is_some_and(|session| !session.os && !session.taken && (session.released.is_some() || release == Some(session.button)))
+        board.queued.iter().any(Session::is_let_go)
+            || board.session.as_ref().is_some_and(|session| !session.os && !session.taken && (session.is_let_go() || release == Some(session.button)))
     })
 }
 
+/// Whether an Escape cancels a drag: the newest one, which runs or waits for the last drop, was not seen let go.
+pub(crate) fn cancellable(ctx: &Context) -> bool {
+    board(ctx, |board| board.newest().is_some_and(|session| !session.is_let_go()))
+}
+
 /// Ends the session without a drop; the source's press ends with it, in the window the session started in, so nobody
-/// gets a drop. A pass of another window may call it. An Escape or a loss of the focus ends no session whose release was
-/// seen: its drop is on its way.
+/// gets a drop. A pass of another window may call it.
 pub fn cancel(ctx: &Context, reason: CancelReason) {
-    if matches!(reason, CancelReason::Escape | CancelReason::Blur) && !held(ctx) {
-        return;
+    if let Some(session) = board(ctx, Board::take_newest) {
+        end_press_of(ctx, &session, reason);
     }
-    let Some(session) = board(ctx, |board| board.session.take()) else {
-        return;
-    };
+}
+
+/// Ends the press of the cancelled `session` in the window it started in.
+fn end_press_of(ctx: &Context, session: &Session, reason: CancelReason) {
     let press = match reason {
         CancelReason::Escape => PressCancel::Escape,
         CancelReason::Removed => PressCancel::Removed,
@@ -985,11 +1105,9 @@ pub fn cancel(ctx: &Context, reason: CancelReason) {
 /// captured press of the running pass's viewport as [`cancel`] does. A session another source started runs on, and no
 /// press ends then. Returns whether a session ended.
 pub fn cancel_from(ctx: &Context, source: Id, reason: CancelReason) -> bool {
-    if !sourced_by(ctx, source) {
-        return false;
-    }
-    cancel(ctx, reason);
-    !running(ctx)
+    let Some(session) = board(ctx, |board| board.take_of(source)) else { return false };
+    end_press_of(ctx, &session, reason);
+    true
 }
 
 /// Ends the session `source` started as the session counted `started` by [`started`], without a drop, for a host whose
@@ -998,8 +1116,8 @@ pub fn cancel_from(ctx: &Context, source: Id, reason: CancelReason) -> bool {
 pub fn end_detached(ctx: &Context, source: Id, started: u64) -> bool {
     // The session drops outside the board, so a payload's destructor may read the drag state.
     let ended = board(ctx, |board| {
-        let ends = board.started == started && board.session.as_ref().is_some_and(|session| session.source == source);
-        if ends { board.session.take() } else { None }
+        let ends = board.started == started && board.newest().is_some_and(|session| session.source == source);
+        if ends { board.take_newest() } else { None }
     });
     // The ghost and the drop mark leave at the next pass, also in a window with no input.
     if ended.is_some() {
@@ -1011,38 +1129,66 @@ pub fn end_detached(ctx: &Context, source: Id, started: u64) -> bool {
 /// Ends the session `source` started without a drop, for a host that ends `source`'s press
 /// (`primitives::cancel_press_of`); a session another source started runs on.
 pub(crate) fn cancel_of(ctx: &Context, source: Id) {
-    board(ctx, |board| {
-        if board.session.as_ref().is_some_and(|session| session.source == source) {
-            board.session = None;
-        }
-    });
+    // The session drops outside the board, so a payload's destructor may read the drag state.
+    drop(board(ctx, |board| board.take_of(source)));
 }
 
 /// Ends a session whose window closed under its held button, without a drop: `live` are the windows open as the root's
-/// frame begins, and a closed one has no pass left to see the release. A session whose release was seen runs on to its
-/// delivery, and files the OS drags end by their own rule ([`os_files`]).
+/// frame begins, and a closed one has no pass left to resolve the release. A session whose release was resolved runs on to
+/// its delivery, and files the OS drags end by their own rule ([`os_files`]). A drag let go before it ran is resolved here
+/// in its closed window's place: a target of another window under its release still takes the drop.
 pub(crate) fn end_closed(ctx: &Context, live: &[ViewportId]) {
+    let frame = pass::root_frame_nr(ctx);
     // The session drops outside the board, so a payload's destructor may read the drag state.
     let ended = board(ctx, |board| {
         let closed = |session: &Session| {
             !session.os && session.released.is_none() && session.viewport != ViewportId::ROOT && !live.contains(&session.viewport)
         };
-        if board.session.as_ref().is_some_and(closed) { board.session.take() } else { None }
+        if let Some(session) = board.session.as_mut().filter(|session| closed(session))
+            && let Some(up) = session.let_go
+        {
+            session.last_pointer = up.at;
+            session.last_origin = up.origin;
+            session.released = Some(frame);
+            session.foreign_release = Some((up.desktop, up.mods));
+        }
+        let held = |session: &Session| closed(session) && session.let_go.is_none();
+        // A drag that waits behind another one was let go.
+        let queued = if board.queued.back().is_some_and(held) { board.queued.pop_back() } else { None };
+        [queued, board.session.take_if(|session| held(session))]
     });
-    if ended.is_some() {
+    if ended.iter().any(Option::is_some) {
         windows::clear_source_pointer(ctx);
     }
 }
 
-/// The begin hook: retire drag results after their reporting frame and cancel sessions whose window lost focus.
+/// The begin hook: retire drag results after their reporting frame, run the next drag that waited for a drop and cancel
+/// sessions whose window lost focus.
 pub(crate) fn begin(ctx: &Context) {
     let frame = pass::root_frame_nr(ctx);
-    let (source, expired) = board(ctx, |board| {
-        let expired = board.ended.as_ref().is_some_and(|ended| frame > ended.frame.saturating_add(1));
-        (board.session.as_ref().map(|session| session.viewport), if expired { board.ended.take() } else { None })
+    let (source, expired, waits) = board(ctx, |board| {
+        let read = board.ended.partition_point(|ended| frame > ended.frame.saturating_add(1));
+        let expired: Vec<Ended> = board.ended.drain(..read).collect();
+        if board.session.is_none() {
+            board.session = board.queued.pop_front();
+            if let Some(up) = board.session.as_mut().and_then(|session| session.let_go.as_mut()) {
+                up.runs_from = frame;
+            }
+        }
+        // A drop on its way needs the next frame also where its window closed and no longer asks for one.
+        let on_its_way = board.session.as_ref().is_some_and(Session::is_let_go);
+        let waits = on_its_way || !board.queued.is_empty() || board.ended.last().is_some_and(|ended| ended.frame >= frame);
+        // Once the button is seen up, a window that comes to the front no longer cancels the drop.
+        let held = board.newest().filter(|session| !session.is_let_go());
+        (held.map(|session| session.viewport), expired, waits)
     });
     // A payload destructor may read drag state again.
     drop(expired);
+    if waits {
+        crate::runtime::egui::repaint::request_of(ctx, ViewportId::ROOT);
+    }
+    let aim = Aim::foreign(ctx);
+    PerViewport::<Targets>::with(ctx, pass::current_viewport(ctx), |targets| targets.asked_at = aim);
     if source == Some(pass::current_viewport(ctx)) && pointer::with_pass_raw(ctx, |pointer| pointer.focus_lost) {
         cancel(ctx, CancelReason::Blur);
     }
@@ -1082,8 +1228,6 @@ fn os_files(ctx: &Context) {
             session.dropped_at = position.filter(|_| has_drop);
             session.waiting_for_pointer = has_drop && !positioned;
             board.session = Some(session);
-            // As for a drag a component starts: the end of the last drag stays readable until the frame after it.
-            board.ended = board.ended.take().filter(|ended| ended.frame + 1 >= frame);
             board.started += 1;
         }
         Some(session) if session.os => {
@@ -1143,6 +1287,8 @@ fn os_session(files: Vec<OsFile>, viewport: ViewportId, frame: u64) -> Session {
         released: None,
         local_release: None,
         foreign_release: None,
+        let_go: None,
+        under_release: Vec::new(),
         taken: false,
         would_take: false,
         os: true,
@@ -1181,61 +1327,68 @@ pub(crate) fn runs_elsewhere(ctx: &Context, viewport: ViewportId) -> bool {
 
 /// The pointer in `viewport` for a drag that started in another window: the desktop pointer mapped into this
 /// window, when it lies inside and, for a drag other than OS files, no other window of the app covers this one there
-/// ([`foreign_point`]). While the drop waits for its delivery, the place where the button went up, if it reached this
-/// window then. `None` without a session, in the source window, outside this window, where it is covered, or in a window
-/// that only shows the drop mark of another one.
+/// ([`covered`]). Once the drag is let go, only a window its release reaches ([`release_reaches`]) has it. `None` without a
+/// session, in the source window, outside this window, where it is covered, or in a window that only shows the drop mark of
+/// another one.
 #[doc(hidden)]
 pub fn cross_window_pointer(ctx: &Context, viewport: ViewportId) -> Option<Pos2> {
-    if !runs_elsewhere(ctx, viewport) {
-        return None;
-    }
-    if let Some(released) = foreign_release_in(ctx, viewport) {
-        return released;
-    }
-    if windows::shows_mark(ctx, viewport) {
+    if !runs_elsewhere(ctx, viewport) || windows::shows_mark(ctx, viewport) {
         return None;
     }
     let host = WindowHost::of(ctx);
     let at = host.pointer_in(viewport)?;
-    host.drag_point().is_none_or(|point| !covered(ctx, viewport, point)).then_some(at)
-}
-
-/// Where a release that a target in another window holds reached `viewport`'s window. The outer `None` while no such
-/// release waits for its delivery.
-fn foreign_release_in(ctx: &Context, viewport: ViewportId) -> Option<Option<Pos2>> {
-    board(ctx, |board| board.session.as_ref()?.foreign_release.as_ref().map(|release| release.at(viewport)))
-}
-
-/// The place `point` of a drag that started in another window, in `viewport`'s window: `None` outside it, where another
-/// window of the app covers it ([`covered`]), and in a window that only shows the drop mark of another one.
-fn foreign_point(ctx: &Context, viewport: ViewportId, point: DesktopPoint) -> Option<Pos2> {
-    if windows::shows_mark(ctx, viewport) {
-        return None;
-    }
-    let at = WindowHost::of(ctx).place(viewport)?.inside(point)?;
-    (!covered(ctx, viewport, point)).then_some(at)
+    let live = || host.drag_point().is_none_or(|point| !covered(ctx, viewport, point));
+    release_reaches(ctx, viewport).unwrap_or_else(live).then_some(at)
 }
 
 /// Whether another window of the app, such as a palette, lies over `viewport`'s at `point` for the running drag
-/// ([`WindowHost::covered_for_drag`]): the one the drag started in too, but not the one it moves. Every window maps
+/// ([`WindowHost::covering_for_drag`]): the one the drag started in too, but not the one it moves. Every window maps
 /// the same desktop pointer and their targets have no order between windows, so a covered window would take the drop the
 /// person aimed at the window over it (a main window that floats a release no spot takes, under a palette's tab row).
 /// Never for files the OS drags: their targets find the pointer through the system pointer ([`os_files_pointer`]), which
 /// no window over them filters, and the drop must reach the window whose target showed the mark. The source's own window
 /// is asked only in a session for the front window ([`front_window_only`]).
 fn covered(ctx: &Context, viewport: ViewportId, point: DesktopPoint) -> bool {
-    crosses_windows(ctx) && WindowHost::of(ctx).covered_for_drag(viewport, point, moving_window(ctx))
+    crosses_windows(ctx) && !WindowHost::of(ctx).covering_for_drag(viewport, point, moving_window(ctx)).is_empty()
+}
+
+/// Whether a target of `viewport`'s window can take the release kept for another window than the source's; `None` while no
+/// release is kept. The window must have lain under the release as the button went up, and it is covered there while a
+/// window that lay over it then still does. So a window that comes to the place later neither takes the drop nor blocks it,
+/// and one that leaves no longer blocks it.
+fn release_reaches(ctx: &Context, viewport: ViewportId) -> Option<bool> {
+    let (point, over_it) = board(ctx, |board| {
+        let session = board.session.as_ref()?;
+        let over_it = session.under_release.iter().find(|(window, _)| *window == viewport).map(|(_, over_it)| over_it.clone());
+        Some((session.released_at()?, over_it))
+    })?;
+    Some(point.zip(over_it).is_some_and(|(point, over_it)| {
+        over_it.is_empty()
+            || !WindowHost::of(ctx).covering_for_drag(viewport, point, moving_window(ctx)).iter().any(|window| over_it.contains(window))
+    }))
+}
+
+/// The windows other than `source`'s that a release at `point` lies in, each with the windows that lie over it there
+/// ([`WindowHost::covering_for_drag`]). `moved` is the window the drag moves.
+fn windows_under(ctx: &Context, source: ViewportId, point: Option<DesktopPoint>, moved: Option<ViewportId>) -> Vec<(ViewportId, Vec<ViewportId>)> {
+    let Some(point) = point else { return Vec::new() };
+    let host = WindowHost::of(ctx);
+    let lies_under = |window: &ViewportId| {
+        *window != source && !windows::shows_mark(ctx, *window) && host.place(*window).is_some_and(|place| place.inside(point).is_some())
+    };
+    let under = pass::live_viewports(ctx).into_iter().filter(lies_under);
+    under.map(|window| (window, host.covering_for_drag(window, point, moved))).collect()
 }
 
 /// The pointer of the running session in screen space, whatever its payload: the pointer `dragging_of` pairs with a
 /// payload, where the button went up in the pass of its release (`PointerFrame::pick_pos`); for an OS drop, where the
-/// files were dropped in the pass that takes it; for a release a target in another window holds, where the button went
-/// up, mapped into that window (`None` when it lay outside, or where that window was covered then: [`foreign_point`]).
-/// `None` without a session or a pointer.
+/// files were dropped in the pass that takes it; for a release a target in another window holds, and for a drag let go
+/// before it ran, where the button went up, mapped into the running window (`None` when it lies outside, or the release does
+/// not reach the window: [`release_reaches`]). `None` without a session or a pointer.
 pub(crate) fn session_pointer(ctx: &Context) -> Option<Pos2> {
     let frame = pass::root_frame_nr(ctx);
     let viewport = pass::current_viewport(ctx);
-    let (os, button, dropped_at, local_release, foreign) = board(ctx, |board| {
+    let (os, button, dropped_at, local_release, foreign_release) = board(ctx, |board| {
         board.session.as_ref().map(|session| {
             (
                 session.os,
@@ -1243,16 +1396,17 @@ pub(crate) fn session_pointer(ctx: &Context) -> Option<Pos2> {
                 session
                     .dropped_at
                     .filter(|_| session.viewport == viewport && session.dropped.is_some_and(|drop| drop == frame || drop == frame.saturating_add(1))),
-                session.local_release.filter(|_| session.viewport == viewport),
-                session.viewport != viewport,
+                session.local_release.map(|(at, _)| at).or(session.let_go.map(|up| up.at)).filter(|_| session.viewport == viewport),
+                session.released_at().filter(|_| session.viewport != viewport),
             )
         })
     })?;
-    if let Some((at, _)) = local_release {
+    if let Some(at) = local_release {
         return at;
     }
-    if foreign && let Some(released) = foreign_release_in(ctx, viewport) {
-        return released;
+    if let Some(desktop) = foreign_release {
+        let desktop = desktop.filter(|_| release_reaches(ctx, viewport) == Some(true))?;
+        return WindowHost::of(ctx).place(viewport)?.inside(desktop);
     }
     // An OS file drag has no button of its own.
     let own = release_of(ctx, &pointer::frame_raw(ctx), (!os).then_some(button)).0;
@@ -1306,18 +1460,15 @@ pub(crate) fn moves_viewport(ctx: &Context) -> bool {
     board(ctx, |board| board.session.as_ref().is_some_and(|session| session.moving.viewport == Some(viewport)))
 }
 
-/// The point `at` where the running window takes a drop, in its points of now: the window can have moved between the
-/// release, which `at` is the place of, and this pass, which delivers the drop. `at` itself while no drop is on its way.
+/// The point `at` where the running window takes a drop of a drag that started in it, in its points of now: the window
+/// can have moved between the release, which `at` is the place of, and this pass, which delivers the drop. `at` itself for
+/// a drag from another window, whose release is placed by the desktop, and while no drop is on its way.
 #[doc(hidden)]
 pub fn since_release(ctx: &Context, at: Pos2) -> Pos2 {
     let viewport = pass::current_viewport(ctx);
     let then = board(ctx, |board| {
-        let session = board.session.as_ref()?;
-        if session.viewport == viewport {
-            session.last_origin.filter(|_| session.local_release.is_some())
-        } else {
-            session.foreign_release.as_ref()?.place_of(viewport)
-        }
+        let session = board.session.as_ref().filter(|session| session.viewport == viewport && session.local_release.is_some())?;
+        session.last_origin
     });
     then.zip(WindowHost::of(ctx).place(viewport)).map_or(at, |(then, now)| now.local(then.to_desktop(at)))
 }
@@ -1350,7 +1501,7 @@ pub(crate) fn marked_window(ctx: &Context, moving: ViewportId) -> Option<(u64, O
 /// taken the drop.
 #[doc(hidden)]
 pub fn sourced_by(ctx: &Context, source: Id) -> bool {
-    board(ctx, |board| board.session.as_ref().is_some_and(|session| session.source == source))
+    board(ctx, |board| board.queued.iter().chain(&board.session).any(|session| session.source == source))
 }
 
 /// Starts a session whose source is the container `source`, as the title row of a dock window does, with no payload
@@ -1428,16 +1579,25 @@ pub(crate) fn take_ordinal(ctx: &Context, owner: Id) -> u32 {
 /// modifiers. Unlike a plain pointer pick, a deferred drop may be delivered after the keys changed.
 pub fn drop_modifiers(ctx: &Context) -> Mods {
     crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Drag);
-    let session = board(ctx, |board| {
-        let session = board.session.as_ref()?;
-        let held = session.local_release.map(|(_, mods)| mods).or(session.foreign_release.as_ref().map(|release| release.mods));
-        Some((held, (!session.os).then_some(session.button)))
-    });
-    match session {
-        Some((Some(mods), _)) => mods,
-        Some((None, button)) => release_of(ctx, &pointer::frame(ctx), button).1,
-        None => pointer::frame(ctx).pick_mods,
+    match held_mods(ctx) {
+        Some(mods) => mods,
+        None => release_mods(ctx, &pointer::frame(ctx)),
     }
+}
+
+/// The modifiers kept from the session's release, once it is seen.
+fn held_mods(ctx: &Context) -> Option<Mods> {
+    board(ctx, |board| {
+        let session = board.session.as_ref()?;
+        let kept = session.local_release.map(|(_, mods)| mods).or(session.foreign_release.map(|(_, mods)| mods));
+        kept.or(session.let_go.map(|up| up.mods))
+    })
+}
+
+/// [`drop_modifiers`] in the pass of `frame`, for a caller that reads it for no view.
+fn release_mods(ctx: &Context, frame: &pointer::PointerFrame) -> Mods {
+    let button = board(ctx, |board| board.session.as_ref().map(|session| (!session.os).then_some(session.button)));
+    held_mods(ctx).unwrap_or_else(|| button.map_or(frame.pick_mods, |button| release_of(ctx, frame, button).1))
 }
 
 /// The operation the release's modifiers pick over a target that copies with `copy`.
@@ -1469,18 +1629,23 @@ fn released(ctx: &Context) -> bool {
     let frame = pass::root_frame_nr(ctx);
     // A release of another button later in the pass does not hide the session button's own release.
     let releases = pointer::frame_raw(ctx).releases;
-    let session = board(ctx, |board| board.session.as_ref().map(|session| (session.os, session.button, ready_to_deliver(session, viewport, frame))));
+    let session = board(ctx, |board| {
+        board.session.as_ref().map(|session| (session.os, session.button, session.let_go.is_some() || ready_to_deliver(session, viewport, frame)))
+    });
     session
         .is_some_and(|(os, button, ready)| (!os && !button_held(ctx, button) && releases.iter().any(|released| released.button == button)) || ready)
 }
 
 /// Takes the drop of the payload whose type is `payload` for `owner`'s `ordinal`th target when it won last pass and the
 /// session's release has been resolved: the drop ends the session's chance of another target taking it, and the
-/// source reads `op` in the next frame.
+/// source reads `op` in the next frame. A drop from another window waits until the winner is the one at its release, not
+/// at the place the pointer had before.
 pub(crate) fn take_drop(ctx: &Context, owner: Id, ordinal: u32, op: DropOperation, payload: TypeId) -> bool {
     let frame = pass::root_frame_nr(ctx);
     let viewport = pass::current_viewport(ctx);
-    let won = PerViewport::<Targets>::with(ctx, viewport, |targets| targets.winner == Some((owner, ordinal)));
+    let aim = Aim::foreign(ctx);
+    let won =
+        PerViewport::<Targets>::with(ctx, viewport, |targets| targets.winner == Some((owner, ordinal)) && aim.is_none_or(|aim| targets.won_for(aim)));
     // Internal pointer releases first resolve all current-pass registrations. A target cannot
     // mutate the app before a modal shown later in the same pass has had its say.
     if !won || !board(ctx, |board| board.session.as_ref().is_some_and(|session| ready_to_deliver(session, viewport, frame))) {
@@ -1488,17 +1653,17 @@ pub(crate) fn take_drop(ctx: &Context, owner: Id, ordinal: u32, op: DropOperatio
     }
     let source = source_viewport(ctx);
     let host = WindowHost::of(ctx);
-    let origin = source.and_then(|source| host.place(source));
+    // A source window that closed since lay where it was at the release.
+    let placed = source.and_then(|source| host.place(source));
+    let origin = placed.or_else(|| board(ctx, |board| board.session.as_ref().and_then(|session| session.last_origin)));
     let local = board(ctx, |board| board.session.as_ref().is_some_and(|session| session.local_release.is_some() && session.viewport == viewport));
-    // The source reads a release a target in another window took where the button went up, also where that window has no
-    // pointer (outside it or covered there): a whole-window target needs none.
-    let foreign = board(ctx, |board| {
+    // A drop taken in another window lies in that window's space; the source reads it in its own. A window-wide target
+    // also takes a release beside its window's content, which only the desktop places.
+    let released = board(ctx, |board| {
         let session = board.session.as_ref().filter(|session| session.viewport != viewport)?;
-        session.foreign_release.as_ref().and_then(|release| release.point)
+        session.released_at().flatten()
     });
-    let foreign = foreign.zip(origin).map(|(point, origin)| origin.local(point));
-    // A drop taken in another window lies in that window's space; the source reads it in its own.
-    let pointer = foreign.or_else(|| {
+    let pointer = released.zip(origin).map(|(released, origin)| origin.local(released)).or_else(|| {
         session_pointer(ctx).map(|pos| match source {
             Some(source) if source != viewport => origin.zip(host.place(viewport)).map_or(pos, |(origin, here)| origin.local(here.to_desktop(pos))),
             _ => pos,
@@ -1506,19 +1671,44 @@ pub(crate) fn take_drop(ctx: &Context, owner: Id, ordinal: u32, op: DropOperatio
     });
     board(ctx, |board| {
         let Some(session) = board.session.as_mut() else { return false };
-        if session.taken || board.ended.as_ref().is_some_and(|ended| ended.frame == frame) {
+        if session.taken {
             return false;
         }
         session.taken = true;
         let values = std::iter::once(&session.payload).chain(&session.also).filter(|value| (***value).type_id() == payload).cloned().collect();
-        // Windows without a place on the desktop: the source's own pointer at the release is in its space already.
-        let at = session.dropped_at.or(pointer).or(session.last_pointer).unwrap_or_default();
+        let at = session.dropped_at.or(pointer);
         // A same-window release lies where the source window lay at the release; a drop from another window was placed
-        // in the source's space where it lies now.
-        let origin = if local { session.last_origin } else { origin };
-        board.ended = Some(Ended { source: session.source, values, op: Some(op), at, viewport: session.viewport, origin, refused: None, frame });
+        // in the source's space where it lies now, or where it lay at the release when it closed since. No other window
+        // can place a release whose point is not known.
+        let origin = if local { session.last_origin } else { origin.filter(|_| at.is_some()) };
+        let at = at.unwrap_or_default();
+        let ended = Ended { source: session.source, values, op: Some(op), at, viewport: session.viewport, origin, refused: None, frame };
+        board.record_end(ended);
         true
     })
+}
+
+/// The topmost layer at the screen place `at` for a target on `zone`'s layer. The layer the drag moves is not over
+/// anything. `through` is a target that takes OS files under a modal.
+///
+/// Targets outside the last pass's modal see through its body and scrim, as it may not show in this pass. The end hook
+/// drops the registrations a modal shown in this pass holds: all below it, or those under its body for `through`.
+fn top_layer_for(ctx: &Context, zone: Layer, at: Pos2, through: bool) -> Option<Layer> {
+    match (moving_layer(ctx).filter(|_| !through), overlay::top_modal_in(ctx, pass::current_viewport(ctx))) {
+        (Some(moving), _) => areas::layer_at_without(ctx, at, moving),
+        (None, Some(modal)) => match overlay::entry(ctx, modal.id).filter(|entry| !areas::within_layer(ctx, zone, entry.layer)) {
+            Some(entry) => through.then(|| crate::runtime::sampler::layer_at(ctx, at)).flatten().or_else(|| {
+                areas::interactive_layers(ctx, modal.cover)
+                    .into_iter()
+                    .rev()
+                    .find(|(layer, rect)| rect.contains(at) && !areas::within_layer(ctx, *layer, entry.layer))
+                    .map(|(layer, _)| layer)
+            }),
+            None => areas::layer_at_under_modal(ctx, at, modal.cover),
+        },
+        (None, None) if through => areas::layer_at_under_modal(ctx, at, None),
+        (None, None) => areas::layer_at(ctx, at),
+    }
 }
 
 /// `target` of `owner` over `zone`, for the payload whose type is `payload_type`: it accepts only where the pointer
@@ -1536,25 +1726,7 @@ pub(crate) fn target_of<T: DropTarget<dyn Any + Send + Sync>>(
     let ordinal = take_ordinal(ctx, owner);
     let (payload, screen) = dragging_of(ctx, payload_type)?;
     let at = areas::layer_map(ctx, zone.layer).map_or(screen, |map| map.to_layer(screen));
-    let top = if carries_os_files(ctx) && target.under_modal() {
-        // A target that takes OS files under a modal sees through the modal's scrim, not through its body.
-        areas::layer_at_under_modal(ctx, screen, overlay::top_modal_in(ctx, pass::current_viewport(ctx)).and_then(|modal| modal.cover))
-    } else {
-        match (moving_layer(ctx), overlay::top_modal_in(ctx, pass::current_viewport(ctx))) {
-            (Some(moving), _) => areas::layer_at_without(ctx, screen, moving),
-            // Targets outside the last pass's modal see through its body and scrim. The end hook drops registrations
-            // whose overlay scope a modal shown in this pass blocks.
-            (None, Some(modal)) => match overlay::entry(ctx, modal.id).filter(|entry| !areas::within_layer(ctx, zone.layer, entry.layer)) {
-                Some(entry) => areas::interactive_layers(ctx, modal.cover)
-                    .into_iter()
-                    .rev()
-                    .find(|(layer, rect)| rect.contains(screen) && !areas::within_layer(ctx, *layer, entry.layer))
-                    .map(|(layer, _)| layer),
-                None => areas::layer_at_under_modal(ctx, screen, modal.cover),
-            },
-            (None, None) => areas::layer_at(ctx, screen),
-        }
-    };
+    let top = top_layer_for(ctx, zone.layer, screen, carries_os_files(ctx) && target.under_modal());
     // The owner's own transformed body over the zone is the zone's.
     let own = top.is_some_and(|top| top == zone.layer || crate::runtime::pointer::is_body_of(ctx, top, owner, zone.layer));
     if moves_viewport(ctx) || !zone.rect.contains(at) || !own {
@@ -1759,7 +1931,7 @@ pub(crate) fn ended<P: Clone + 'static>(ctx: &Context, source: Id) -> Option<Fin
     crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Drag);
     let frame = pass::root_frame_nr(ctx);
     board(ctx, |board| {
-        let ended = board.ended.as_ref().filter(|ended| ended.source == source && ended.frame + 1 == frame)?;
+        let ended = board.end_read_in(frame).filter(|ended| ended.source == source)?;
         let payload = ended.values.iter().find_map(|value| value.downcast_ref::<P>().cloned())?;
         Some((ended.op, ended.at, payload, ended.refused.clone()))
     })
@@ -1774,7 +1946,7 @@ pub fn ended_with<P: Clone + 'static>(ctx: &Context, layer: Layer) -> Option<Dra
     crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Drag);
     let frame = pass::root_frame_nr(ctx);
     let (op, at, from, origin, payload, refused) = board(ctx, |board| {
-        let ended = board.ended.as_ref().filter(|ended| ended.frame + 1 == frame)?;
+        let ended = board.end_read_in(frame)?;
         let payload = ended.values.iter().find_map(|value| value.downcast_ref::<P>().cloned())?;
         Some((ended.op, ended.at, ended.viewport, ended.origin, payload, ended.refused.clone()))
     })?;
@@ -1788,18 +1960,27 @@ pub fn ended_with<P: Clone + 'static>(ctx: &Context, layer: Layer) -> Option<Dra
 
 /// The end hook: resolves this pass's registrations for the next pass, records the mark, requests the cursor,
 /// and ends the session once its button is up. The session ends in the source window; when a target in another
-/// window holds the drop, it waits there for one more frame so that window's pass takes it.
+/// window holds the drop, it waits there for two more frames: one in which that window finds the target under the
+/// release, and one in which the target takes the drop.
 pub(crate) fn end_pass(ctx: &Context) {
     let viewport = pass::current_viewport(ctx);
     let position = os_files_pointer(ctx, viewport, pointer::frame_raw(ctx).pos);
     // A modal this pass showed holds input: targets on layers below it, and on the window, never accept, except OS
-    // files on a target that takes them there.
+    // files on a target that takes them there. A component's target takes them beside the modal's body, not under it.
     let os = carries_os_files(ctx);
-    let scopes: Vec<(Option<Id>, bool)> = PerViewport::<Targets>::with(ctx, viewport, |targets| {
-        targets.this.iter().map(|registration| (registration.scope, os && registration.reach.under_modal)).collect()
+    let scopes: Vec<(Option<Id>, Layer, Option<TargetReach>)> = PerViewport::<Targets>::with(ctx, viewport, |targets| {
+        let through = |reach: TargetReach| Some(reach).filter(|reach| os && reach.under_modal);
+        targets.this.iter().map(|registration| (registration.scope, registration.layer, through(registration.reach))).collect()
     });
-    let open: Vec<bool> =
-        scopes.iter().map(|(scope, through)| *through || overlay::key_layer_at_end(ctx, scope.as_slice()) != LayerKeys::Blocked).collect();
+    let at = if os { session_pointer(ctx) } else { None };
+    let under_body = |layer: Layer| at.is_some_and(|at| overlay::modal_body_at_end(ctx, layer, at));
+    let open: Vec<bool> = scopes
+        .iter()
+        .map(|(scope, layer, through)| {
+            overlay::key_layer_at_end(ctx, scope.as_slice()) != LayerKeys::Blocked || through.is_some_and(|reach| reach.window || !under_body(*layer))
+        })
+        .collect();
+    let aim = Aim::foreign(ctx);
     let refusals = PerViewport::<Targets>::with(ctx, viewport, |targets| std::mem::take(&mut targets.refused));
     // The topmost refusing target a modal this pass showed does not hold; on one layer, the one shown last.
     let refused = refusals
@@ -1825,39 +2006,50 @@ pub(crate) fn end_pass(ctx: &Context) {
             ((registration.owner, registration.ordinal), (registration.shown.clone(), registration.op, registration.tokens.clone()))
         });
         targets.winner = best.as_ref().map(|(key, _)| *key);
+        targets.won_at = aim.filter(|aim| targets.asked_at.is_some_and(|asked| asked.matches(*aim)));
         targets.this.clear();
         targets.asked.clear();
         best.map(|(_, won)| won)
     });
     let over_this_window = pointer::frame_raw(ctx).pos.is_some();
     let frame = pass::root_frame_nr(ctx);
-    let held = board(ctx, |board| board.session.as_ref().map(|session| (session.os, session.button, session.dropped)))
-        .is_none_or(|(os, button, dropped)| if os { dropped != Some(frame) } else { button_held(ctx, button) });
+    let let_go = board(ctx, |board| board.session.as_ref().and_then(|session| session.let_go));
+    // A drag let go before it ran counts as held in its first frame: no other window has looked for its target yet.
+    let held = board(ctx, |board| board.session.as_ref().map(|session| (session.os, session.button, session.dropped))).is_none_or(
+        |(os, button, dropped)| {
+            if os { dropped != Some(frame) } else { let_go.map_or_else(|| button_held(ctx, button), |up| frame <= up.runs_from) }
+        },
+    );
     let source = source_viewport(ctx);
     let is_source = source == Some(viewport);
     let origin = source.and_then(|source| WindowHost::of(ctx).place(source));
     if is_source {
         windows::note_source_pointer(ctx, viewport, pointer::frame_raw(ctx).pos);
     }
-    let let_go = windows::take_let_go(ctx, viewport);
     let elsewhere = is_source && held_elsewhere(ctx);
     let foreign_target = is_source && !held && (elsewhere || foreign_winner(ctx, viewport));
     let raw = pointer::frame_raw(ctx);
-    let foreign_release = foreign_target.then(|| ForeignRelease::seen(ctx, viewport, &raw, origin, let_go));
     let button = board(ctx, |board| board.session.as_ref().and_then(|session| (!session.os).then_some(session.button)));
-    let (release_pos, release_mods) = release_of(ctx, &raw, button);
-    let release = if held { raw.pos } else { release_pos.or(raw.pos) };
+    let moved = windows::take_let_go(ctx, viewport);
+    note_queued_release(ctx, viewport, &raw, moved);
+    let (release_pos, release_mods) = let_go.map_or_else(|| release_of(ctx, &raw, button), |up| (up.at, up.mods));
+    let foreign_release = button.filter(|_| foreign_target).map(|button| let_go.unwrap_or_else(|| LetGo::of(ctx, &raw, button, origin, moved)));
+    // A drag let go before it ran keeps the windows that lay under its release then.
+    let under_release = foreign_release.filter(|_| let_go.is_none()).map(|up| windows_under(ctx, viewport, up.desktop, moving_window(ctx)));
+    let release = if held && let_go.is_none() { raw.pos } else { release_pos.or(raw.pos) };
     let take_local = is_source && !held && !foreign_target && !os && winner.is_some();
     let local_delivery = is_source
         && board(ctx, |board| {
             board.session.as_ref().is_some_and(|session| session.local_release.is_some() && session.released.is_some_and(|released| frame > released))
         });
     let running = board(ctx, |board| {
+        let mut untaken = None;
         if let Some(session) = &mut board.session {
             // Kept from the release on: a session a target in another window holds reports where it was let go.
             if is_source && session.released.is_none() && release.is_some() {
                 session.last_pointer = release;
-                session.last_origin = origin;
+                // A queued drag's button went up in an earlier pass: its point lies where the window lay then.
+                session.last_origin = let_go.filter(|up| up.at.is_some()).map_or(origin, |up| up.origin);
             }
             if let Some((_, refused)) = refused {
                 session.refused = refused;
@@ -1865,7 +2057,7 @@ pub(crate) fn end_pass(ctx: &Context) {
             // A drop a target took ends the session at the source's end hook in the frame it was taken, so a drag started
             // in the next frame runs.
             let expired = session.released.is_some_and(|released| {
-                frame > released + 1 || (is_source && frame > released && (session.taken || session.local_release.is_some()))
+                frame > released + 2 || (is_source && frame > released && (session.taken || session.local_release.is_some()))
             });
             let ended_here = is_source && !held && session.released.is_none();
             if expired || (ended_here && !foreign_target && !take_local) {
@@ -1873,7 +2065,7 @@ pub(crate) fn end_pass(ctx: &Context) {
                 if !session.taken && !session.os {
                     let values = std::iter::once(&session.payload).chain(&session.also).cloned().collect();
                     let at = session.last_pointer.unwrap_or_default();
-                    board.ended = Some(Ended {
+                    untaken = Some(Ended {
                         source: session.source,
                         values,
                         op: None,
@@ -1889,11 +2081,15 @@ pub(crate) fn end_pass(ctx: &Context) {
                 board.started += u64::from(board.session.is_some());
             } else if ended_here {
                 session.released = Some(frame);
-                session.foreign_release = foreign_release;
+                session.foreign_release = foreign_release.map(|up| (up.desktop, up.mods));
+                session.under_release.extend(under_release.into_iter().flatten());
                 if take_local {
                     session.local_release = Some((release, release_mods));
                 }
             }
+        }
+        if let Some(ended) = untaken {
+            board.record_end(ended);
         }
         if let Some(session) = &mut board.session {
             match &winner {
@@ -1914,7 +2110,8 @@ pub(crate) fn end_pass(ctx: &Context) {
         crate::runtime::egui::repaint::request(ctx);
     }
     if running && is_source {
-        if take_local {
+        // Each of a release's passes until its delivery needs another one, also with the pointer idle.
+        if delivering(ctx) {
             crate::runtime::egui::repaint::request(ctx);
         }
         // The windows the pointer may be over resolve their targets again.
@@ -1947,6 +2144,25 @@ pub(crate) fn end_pass(ctx: &Context) {
         } else {
             cursor::request(ctx, Cursor::System(CursorIcon::NotAllowed), CursorPriority::Drag);
         }
+    }
+}
+
+/// Keeps the release of the drag that waits for the last drop when its button is up at the end of a pass of its window.
+/// `moved` is where the pointer let go of a move the app ran of that window.
+fn note_queued_release(ctx: &Context, viewport: ViewportId, raw: &pointer::PointerFrame, moved: Option<DesktopPoint>) {
+    let waiting = board(ctx, |board| {
+        let drag = board.queued.back().filter(|drag| drag.viewport == viewport && drag.let_go.is_none())?;
+        Some((drag.button, drag.moving.viewport))
+    });
+    if let Some((button, moving)) = waiting.filter(|(button, _)| !button_held(ctx, *button)) {
+        let up = LetGo::of(ctx, raw, button, WindowHost::of(ctx).place(viewport), moved);
+        let under_release = windows_under(ctx, viewport, up.desktop, moving);
+        board(ctx, |board| {
+            if let Some(drag) = board.queued.back_mut() {
+                drag.let_go = Some(up);
+                drag.under_release = under_release;
+            }
+        });
     }
 }
 

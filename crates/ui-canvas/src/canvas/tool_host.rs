@@ -1278,9 +1278,8 @@ impl<'m> ToolHost<'m> {
             .caps_lock(lock_keys::caps_lock(ctx))
             .in_pass(ctx);
         tool.cancel(reason, &mut cx);
-        // The runtime ends a session only on its button's release, Escape or blur: a cancel made here ends it too, unless
-        // the button is up and `reason` is Escape or Blur: that drop is still delivered. A session another source ran
-        // when the tool asked for one is not the gesture's, and runs on.
+        // The runtime ends a session only on its button's release, Escape or blur: a cancel made here ends it too. A
+        // session another source ran when the tool asked for one is not the gesture's, and runs on.
         if active.started {
             drag::cancel_from(ctx, canvas, reason);
         }
@@ -2237,8 +2236,7 @@ impl<'a, 't: 'a> Run<'a, 't> {
             self.call_as(active.stand_in, Some(active.last), |tool, cx| tool.cancel(reason, cx));
             self.ending = None;
             self.ended_session = false;
-            // The runtime ends a session only on its button's release, Escape or blur; a cancel made here ends it too,
-            // unless the button is up and `reason` is Escape or Blur: that drop is still delivered.
+            // The runtime ends a session only on its button's release, Escape or blur; a cancel made here ends it too.
             // It returns at once when the runtime ended the session already. A canvas shown again after a pass away
             // (`Removed`) leaves the session running: the button still holds it, and its release drops it.
             // A session another source ran when the tool asked for one is not the gesture's, and runs on.
