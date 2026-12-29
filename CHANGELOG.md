@@ -4,14 +4,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-design-lint: the contract rules leave a test file out, and `layout/radio-row` counts match guards
-
-- A file with `#![cfg(test)]` is test code to the contract rules (`behavior/*`, `props/*`, `style/*`, `contract/*`,
-  `api/non-exhaustive`), as a `#[cfg(test)]` module is. `contract/unsafe-allow` still reads both. Calls in a
-  test-only trait, trait function, constant or static count as test code too.
-- `layout/radio-row` counts the radio buttons that the guard of a `match` arm shows. It no longer counts those of a
-  function declared in the row's body, which shows them where it is called.
-
 ### craft-ui-contract: a document canvas leaves Alt presses to the Alt variant of a command
 
 - A document canvas leaves Alt with Home, End, Page Up, Page Down, a Ctrl or Cmd arrow or a Ctrl or Cmd Enter to the
@@ -104,6 +96,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the table needs.
 - The radio buttons of New Guide, Color Range, Selective Color, Color Balance, the layer styles and Page Setup wrap
   instead of squeezing the last label.
+
+### craft-design-lint: the contract rules leave a test file out, and `layout/radio-row` counts match guards
+
+- A file with `#![cfg(test)]` is test code to the contract rules (`behavior/*`, `props/*`, `style/*`, `contract/*`,
+  `api/non-exhaustive`), as a `#[cfg(test)]` module is. `contract/unsafe-allow` still reads both. Calls in a
+  test-only trait, trait function, constant or static count as test code too.
+- `layout/radio-row` counts the radio buttons that the guard of a `match` arm shows. It no longer counts those of a
+  function declared in the row's body, which shows them where it is called.
 
 ### craft-design-lint: `layout/radio-row` finds a row of radio buttons that does not wrap
 
