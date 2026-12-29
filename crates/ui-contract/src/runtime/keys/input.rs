@@ -1179,6 +1179,11 @@ pub(crate) fn input_hook(
             let mut read = raw_input::key_event(alt_gr.as_ref().unwrap_or(&arrived.event), os, latin, stage.alt.last.unwrap_or(Mods::NONE));
             if let KeyEvent::Access(request) = &mut read {
                 request.1.clone_from(&arrived.reported);
+                // A request for a node of a layer that already fades out reaches neither the router nor egui, whose
+                // own widget would take the focus on it.
+                if stage.nodes.get(&request.node()).or_else(|| stage.last_nodes.get(&request.node())).is_some_and(|node| node.exiting) {
+                    return false;
+                }
             }
             place_release(&mut read, &stage.down);
             // Sensing commits a release during the pass, after the key stage. Let it finish before a later Escape;

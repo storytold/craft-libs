@@ -486,6 +486,9 @@ struct Node {
     /// The node sat behind a modal layer as its pass ended (`access::hide_behind_modal`): it is inert, and a request
     /// that names it reaches no one, as a press on it does.
     inert: bool,
+    /// The node was drawn in a layer that fades out (`overlay::drawing_exiting`): a request that names it reaches no
+    /// one, and egui never sees it, so a delayed request cannot act on a row the user dismissed or move the focus.
+    exiting: bool,
 }
 
 #[derive(Default)]
