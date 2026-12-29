@@ -11,6 +11,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+craft-math = { workspace = true }
 craft-xml = { workspace = true }
 jiff = { workspace = true }
 kurbo = { workspace = true }
