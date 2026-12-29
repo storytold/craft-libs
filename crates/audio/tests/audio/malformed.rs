@@ -273,6 +273,19 @@ fn a_caf_with_a_few_bytes_after_its_last_chunk_decodes() {
     }
 }
 
+/// Only bytes too few for a chunk header are left out: a chunk that states more than the file
+/// holds is still refused.
+#[test]
+fn a_caf_whose_last_chunk_is_cut_off_is_refused() {
+    let data = [&[0; 4][..], &[0x40, 0, 0].repeat(5)].concat();
+    let with_last = |held: usize| caf(&[caf_desc(b"lpcm", 3, 1, 1, 24), (b"data", data.len() as i64, data.clone()), (b"free", 8, vec![0; held])]);
+    assert_eq!(decode(&with_last(8), None).unwrap().1.frames(), 5);
+    for held in [0, 1, 7] {
+        let r = decode(&with_last(held), None);
+        assert!(matches!(r, Err(AudioError::Malformed(_))), "{held} of 8 bytes: {:?}", r.map(|x| x.0));
+    }
+}
+
 /// soundcraft #1332: frames per packet times channels sizes the decoder's output buffer, and the
 /// frames bound alone left many channels free to multiply it.
 #[test]
