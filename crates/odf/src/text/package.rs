@@ -892,8 +892,8 @@ fn with_kept_files(
     taken: &dyn Fn(&str) -> bool,
     files: &mut Vec<(String, std::sync::Arc<Vec<u8>>)>,
     manifest: &mut String,
-) {
-    let Some(k) = kept else { return };
+) -> Result<(), String> {
+    let Some(k) = kept else { return Ok(()) };
     let mut wanted = w.kept_files_used.clone();
     // Styles' references are collected separately: a body that fills the shared reference cap
     // must not hide an image referenced only by a retained style or page layout.
@@ -954,14 +954,14 @@ fn with_kept_files(
         false
     }
     let mut dirs = DirNode::default();
-    // Retained references go into the trie, with a bounded number of segments and nodes.
-    const MAX_DIR_SEGMENTS: usize = 32;
+    // Retained references go into the trie, with a bounded total node count. No path is
+    // silently dropped: an index that does not fit is an explicit export error.
     const MAX_DIR_NODES: usize = 100_000;
     let mut nodes = 0usize;
     for w in wanted.iter().chain(&styles_wanted) {
         let segments = w.trim_end_matches('/').split('/').filter(|s| !s.is_empty()).count();
-        if segments > MAX_DIR_SEGMENTS || nodes >= MAX_DIR_NODES {
-            continue;
+        if nodes.saturating_add(segments) > MAX_DIR_NODES {
+            return Err("ODT: too many retained path references to package".to_string());
         }
         nodes += segments;
         insert_dir(&mut dirs, w);
@@ -987,6 +987,7 @@ fn with_kept_files(
             files.push((path.clone(), bytes.clone()));
         }
     }
+    Ok(())
 }
 
 /// `office:text`'s statement that the text holds the file's soft page breaks (§19.857
@@ -1390,7 +1391,7 @@ fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
         w.objects.iter().map(|(d, _, _)| d).chain(w.object_dirs.iter().map(|(d, _)| d)).map(|d| format!("{}/", d.trim_end_matches('/'))).collect();
     let taken = |p: &str| w.pictures.iter().any(|(n, _, _)| n == p) || dirs.iter().any(|d| p.starts_with(d.as_str()));
     let mut kept_files: Vec<_> = kept_files.into_iter().filter(|(p, _)| !taken(p)).collect();
-    with_kept_files(doc, kept, &styles, &w, &taken, &mut kept_files, &mut manifest);
+    with_kept_files(doc, kept, &styles, &w, &taken, &mut kept_files, &mut manifest)?;
     for (path, mime) in &kept_entries {
         if (path.ends_with('/') && kept_files.iter().any(|(p, _)| p.starts_with(path.as_str()))) || kept_files.iter().any(|(p, _)| p == path) {
             manifest.push_str(&format!("<manifest:file-entry manifest:full-path=\"{}\" manifest:media-type=\"{}\"/>\n", x(path), x(mime)));
@@ -1534,38 +1535,85 @@ fn scan_open_attrs(open: &str) -> (usize, Vec<(usize, usize, String)>) {
     (name_end, attrs)
 }
 
-type NsMap = std::collections::HashMap<String, std::sync::Arc<str>>;
-
-fn ns(value: String) -> std::sync::Arc<str> {
-    std::sync::Arc::from(value)
+#[derive(Clone, Debug, Default)]
+struct NsScope {
+    top: Option<std::sync::Arc<NsBinding>>,
 }
 
-fn scope_with_tag_decls(open: &str, attrs: &[(usize, usize, String)], scope: &NsMap) -> NsMap {
+#[derive(Debug)]
+struct NsBinding {
+    prefix: std::sync::Arc<str>,
+    uri: Option<std::sync::Arc<str>>,
+    parent: Option<std::sync::Arc<NsBinding>>,
+}
+
+impl NsScope {
+    fn get(&self, prefix: &str) -> Option<std::sync::Arc<str>> {
+        let mut cur = self.top.as_ref();
+        while let Some(b) = cur {
+            if b.prefix.as_ref() == prefix {
+                return b.uri.clone();
+            }
+            cur = b.parent.as_ref();
+        }
+        None
+    }
+    fn has(&self, prefix: &str) -> bool {
+        let mut cur = self.top.as_ref();
+        while let Some(b) = cur {
+            if b.prefix.as_ref() == prefix {
+                return true;
+            }
+            cur = b.parent.as_ref();
+        }
+        false
+    }
+    fn insert(&mut self, prefix: String, uri: Option<std::sync::Arc<str>>) {
+        self.top = Some(std::sync::Arc::new(NsBinding { prefix: std::sync::Arc::from(prefix), uri, parent: self.top.clone() }));
+    }
+    /// Visible prefix → URI bindings, newest wins.
+    fn visible(&self) -> Vec<(std::sync::Arc<str>, std::sync::Arc<str>)> {
+        let mut out = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut cur = self.top.as_ref();
+        while let Some(b) = cur {
+            if seen.insert(b.prefix.clone())
+                && let Some(uri) = &b.uri
+            {
+                out.push((b.prefix.clone(), uri.clone()));
+            }
+            cur = b.parent.as_ref();
+        }
+        out
+    }
+}
+
+fn scope_with_tag_decls(open: &str, attrs: &[(usize, usize, String)], scope: &NsScope) -> NsScope {
     let mut out = scope.clone();
     for (start, end, name) in attrs {
         if name == "xmlns" {
             if let Some(value) = attr_value(&open[*start..*end]) {
-                out.insert(String::new(), ns(craft_xml::unescape(&value)));
+                out.insert(String::new(), Some(craft_xml::unescape(&value).into()));
             }
         } else if let Some(prefix) = name.strip_prefix("xmlns:")
             && let Some(value) = attr_value(&open[*start..*end])
         {
-            out.insert(prefix.to_string(), ns(craft_xml::unescape(&value)));
+            out.insert(prefix.to_string(), Some(craft_xml::unescape(&value).into()));
         }
     }
     out
 }
 
-fn resolve_attr(name: &str, scope: &NsMap) -> (Option<std::sync::Arc<str>>, String) {
+fn resolve_attr(name: &str, scope: &NsScope) -> (Option<std::sync::Arc<str>>, String) {
     if let Some((prefix, local)) = name.split_once(':') {
-        let uri = scope.get(prefix).cloned().or_else(|| known_ns(prefix).map(|s| ns(s.to_string())));
+        let uri = scope.get(prefix).or_else(|| known_ns(prefix).map(|s| std::sync::Arc::from(s)));
         (uri, local.to_string())
     } else {
         (None, name.to_string())
     }
 }
 
-fn set_tag_attributes(open: &str, updates: &[(&str, Option<&str>)], scope: &NsMap) -> String {
+fn set_tag_attributes(open: &str, updates: &[(&str, Option<&str>)], scope: &NsScope) -> String {
     let (name_end, attrs) = scan_open_attrs(open);
     let local = scope_with_tag_decls(open, &attrs, scope);
     // Each update names an ODF attribute: it is written under a prefix bound to the ODF
@@ -1589,14 +1637,16 @@ fn set_tag_attributes(open: &str, updates: &[(&str, Option<&str>)], scope: &NsMa
             Some(uri) => {
                 if local.get(canonical).is_some_and(|u| u.as_ref() == uri.as_str()) {
                     canonical.to_string()
-                } else if let Some(picked) = local.iter().find(|(p, u)| !p.is_empty() && u.as_ref() == uri.as_str()).map(|(p, _)| p.clone()) {
+                } else if let Some(picked) =
+                    local.visible().into_iter().find(|(p, u)| !p.is_empty() && u.as_ref() == uri.as_str()).map(|(p, _)| p.to_string())
+                {
                     picked
                 } else {
                     // The canonical prefix is occupied by a foreign namespace: allocate an
                     // unused prefix and declare it on this element.
                     let mut prefix = canonical.to_string();
                     let mut n = 1usize;
-                    while local.contains_key(&prefix) || decls.iter().any(|(p, _)| p == &prefix) {
+                    while local.has(&prefix) || decls.iter().any(|(p, _)| p == &prefix) {
                         prefix = format!("{canonical}{n}");
                         n += 1;
                     }
@@ -1671,86 +1721,61 @@ fn tag_end(s: &str, from: usize) -> Option<usize> {
 struct LayoutSpan {
     open: (usize, usize),
     close: Option<(usize, usize)>,
-    scope: std::sync::Arc<NsMap>,
+    scope: NsScope,
 }
 
-fn style_name(name: &str, local: &str, scope: &NsMap) -> bool {
+fn style_name(name: &str, local: &str, scope: &NsScope) -> bool {
     let (prefix, tag_local) = name.split_once(':').unwrap_or(("", name));
     tag_local == local && scope.get(prefix).is_some_and(|uri| uri.as_ref() == STYLE_NS)
 }
 
-fn attr_decls(attrs: &[(String, String)]) -> Vec<(String, Option<String>)> {
-    let mut changes = Vec::new();
+fn apply_decls(scope: &mut NsScope, attrs: &[(String, String)]) -> bool {
+    let mut changed = false;
     for (name, value) in attrs {
         if name == "xmlns" {
-            changes.push((String::new(), Some(value.clone())));
+            scope.insert(String::new(), Some(value.as_str().into()));
+            changed = true;
         } else if let Some(prefix) = name.strip_prefix("xmlns:") {
-            changes.push((prefix.to_string(), Some(value.clone())));
+            scope.insert(prefix.to_string(), Some(value.as_str().into()));
+            changed = true;
         }
     }
-    changes
-}
-
-fn apply_decls(scope: &mut NsMap, attrs: &[(String, String)]) -> Vec<(String, Option<std::sync::Arc<str>>)> {
-    let mut old = Vec::new();
-    for (prefix, value) in attr_decls(attrs) {
-        let prev = scope.get(&prefix).cloned();
-        if let Some(value) = value {
-            scope.insert(prefix.clone(), ns(value));
-        }
-        old.push((prefix, prev));
-    }
-    old
-}
-
-fn restore_decls(scope: &mut NsMap, old: Vec<(String, Option<std::sync::Arc<str>>)>) {
-    for (prefix, prev) in old.into_iter().rev() {
-        if let Some(prev) = prev {
-            scope.insert(prefix, prev);
-        } else {
-            scope.remove(&prefix);
-        }
-    }
+    changed
 }
 
 /// The `style:page-layout-properties` elements of `styles`, as ordered, non-overlapping spans
 /// with the namespace bindings in scope on each element.
 fn layout_spans(styles: &str) -> Result<Vec<LayoutSpan>, String> {
     let mut out = Vec::new();
-    let mut scope: NsMap = std::collections::HashMap::new();
-    // A snapshot of the current scope, reused (shared `Arc`) across sibling layouts until a
-    // declaration changes; a large root namespace map is not copied per layout.
-    let mut snapshot: Option<std::sync::Arc<NsMap>> = None;
-    let mut frames: Vec<Vec<(String, Option<std::sync::Arc<str>>)>> = Vec::new();
+    let mut scope = NsScope::default();
+    // Each element saves a cheap `NsScope` snapshot (an `Arc` pointer); restoring is O(1) and
+    // layouts share the same binding nodes, so no namespace map is copied per layout.
+    let mut frames: Vec<NsScope> = Vec::new();
     let mut depth = 0usize;
-    let mut open: Option<((usize, usize), std::sync::Arc<NsMap>)> = None;
+    let mut open: Option<((usize, usize), NsScope)> = None;
     let mut last_end = 0usize;
     super::xml::events_at(styles.as_bytes(), |ev, (start, end)| match ev {
         super::xml::Ev::Start(name, attrs) => {
             last_end = last_end.max(end);
-            let old = apply_decls(&mut scope, &attrs);
-            if !old.is_empty() {
-                snapshot = None;
-            }
+            let saved = scope.clone();
+            apply_decls(&mut scope, &attrs);
             let self_closing = styles.get(start..end).is_some_and(|raw| raw.trim_end().ends_with("/>"));
             if style_name(&name, "page-layout-properties", &scope) {
-                let snap = snapshot.get_or_insert_with(|| std::sync::Arc::new(scope.clone())).clone();
                 if self_closing {
                     if depth == 0 {
-                        out.push(LayoutSpan { open: (start, end), close: None, scope: snap });
+                        out.push(LayoutSpan { open: (start, end), close: None, scope: scope.clone() });
                     }
                 } else {
                     if depth == 0 {
-                        open = Some(((start, end), snap));
+                        open = Some(((start, end), scope.clone()));
                     }
                     depth = depth.saturating_add(1);
                 }
             }
             if self_closing {
-                restore_decls(&mut scope, old);
-                snapshot = None;
+                scope = saved;
             } else {
-                frames.push(old);
+                frames.push(saved);
             }
         }
         super::xml::Ev::End(name) => {
@@ -1767,12 +1792,8 @@ fn layout_spans(styles: &str) -> Result<Vec<LayoutSpan>, String> {
                     out.push(LayoutSpan { open: open_span, close: Some((start, end)), scope: open_scope });
                 }
             }
-            if let Some(old) = frames.pop() {
-                let changed = !old.is_empty();
-                restore_decls(&mut scope, old);
-                if changed {
-                    snapshot = None;
-                }
+            if let Some(saved) = frames.pop() {
+                scope = saved;
             }
         }
         super::xml::Ev::Text(_) => {}
@@ -1786,7 +1807,7 @@ fn layout_spans(styles: &str) -> Result<Vec<LayoutSpan>, String> {
     Ok(out)
 }
 
-fn update_open_tag(raw: &str, updates: &[(&str, Option<&str>)], scope: &NsMap) -> String {
+fn update_open_tag(raw: &str, updates: &[(&str, Option<&str>)], scope: &NsScope) -> String {
     let end = tag_end(raw, 0).unwrap_or_else(|| raw.len().saturating_sub(1));
     let bytes = raw.as_bytes();
     let mut slash = false;
@@ -1804,20 +1825,21 @@ fn update_open_tag(raw: &str, updates: &[(&str, Option<&str>)], scope: &NsMap) -
 }
 
 /// Remove any ODF `style:background-image` children from a page layout properties body.
-fn strip_background_images(body: &str, initial: &NsMap) -> String {
+fn strip_background_images(body: &str, initial: &NsScope) -> String {
     let mut spans: Vec<(usize, usize)> = Vec::new();
     let mut scope = initial.clone();
-    let mut frames: Vec<Vec<(String, Option<std::sync::Arc<str>>)>> = Vec::new();
+    let mut frames: Vec<NsScope> = Vec::new();
     let mut depth = 0usize;
     let mut removing: Option<(usize, usize)> = None;
     super::xml::events_at(body.as_bytes(), |ev, (start, end)| match ev {
         super::xml::Ev::Start(name, attrs) => {
-            let old = apply_decls(&mut scope, &attrs);
+            let saved = scope.clone();
+            apply_decls(&mut scope, &attrs);
             let is_bg = removing.is_none() && style_name(&name, "background-image", &scope);
             let self_closing = body.get(start..end).is_some_and(|raw| raw.trim_end().ends_with("/>"));
             if is_bg && self_closing {
                 spans.push((start, end));
-                restore_decls(&mut scope, old);
+                scope = saved;
                 return;
             }
             if is_bg {
@@ -1826,9 +1848,9 @@ fn strip_background_images(body: &str, initial: &NsMap) -> String {
             depth = depth.saturating_add(1);
             if self_closing {
                 depth = depth.saturating_sub(1);
-                restore_decls(&mut scope, old);
+                scope = saved;
             } else {
-                frames.push(old);
+                frames.push(saved);
             }
         }
         super::xml::Ev::End(name) => {
@@ -1844,8 +1866,8 @@ fn strip_background_images(body: &str, initial: &NsMap) -> String {
                 spans.push((from, end));
                 removing = None;
             }
-            if let Some(old) = frames.pop() {
-                restore_decls(&mut scope, old);
+            if let Some(saved) = frames.pop() {
+                scope = saved;
             }
         }
         super::xml::Ev::Text(_) => {}
