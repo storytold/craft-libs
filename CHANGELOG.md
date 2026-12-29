@@ -167,6 +167,38 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Text that a program lists only as `text/plain`, `text/plain;charset=utf-8` or `STRING` is read from those programs
   too, and HTML that any X11 program lists only as `text/html;charset=utf-8` is read.
 
+### craft-svg: the depth check follows inherited paint and loops of references
+
+- `tree::height`, and with it `tree::parse` and `tree::preflight`, counts a pattern or marker that a shape in a pattern,
+  marker or mask inherits from an element around the definition. Before, a chain of thousands of such patterns
+  passed the check, and the conversion went as deep as the chain.
+- An element of a loop of references counts with everything the loop leads to. Before, the depth depended on where the
+  check entered the loop, and could be less than what is converted.
+- `clip-path`, `mask` and `filter` with the value `inherit` count with what the parent names. The paint of a shape counts
+  in its markers when the drawing uses `context-fill` or `context-stroke`, and the paint and markers of a `<use>` count
+  in what it copies, in its mask and in its filters.
+- The check reads styles as the conversion does: the first of two `!important` values holds, and an `inherit` holds
+  against a later value when the parent's value is `!important`. A rule whose selector the conversion does not read, such
+  as `:last-child`, takes the place of nothing. Before, the check could follow a value that the conversion does not use.
+- A property that names an id several elements have counts with the deepest of them, because the conversion follows the
+  last one. An attribute in another namespace, such as `x:fill`, no longer hides the one that is converted, and one in
+  the SVG namespace under a prefix, such as `s:fill`, counts as the attribute without a prefix does.
+- An id in `url()` or `href` is read as the conversion reads it, also with a space after the quote or a `)` in the quotes.
+- The style sheets are read and matched by the parser that the conversion uses. A drawing now opens when its style
+  sheets name elements and have a selector that is not supported, an `@media` block, another medium, more than 10,000
+  rules or a rule that the end of the sheet cuts short. Before, these were refused with `Error::Stylesheet`.
+- The steps that a selector makes back to a farther ancestor take nothing from the 5,000,000 selector tests of a drawing,
+  and neither does a selector that the conversion does not read.
+- A drawing whose references form a long loop can now be refused with `Error::TooDeep`: its depth is an upper limit.
+  In a loop, what a marker or context paint can bring back counts each time.
+
+### craft-svg: a selector with several steps finds every element it matches
+
+- In the style sheets that `paths::import` reads, a descendant step or a `~` step tries the farther elements when the
+  nearest one does not lead to a match. Before, `.a > .b .c` missed a `.c` whose nearest `.b` has another parent, so a
+  shape could lose its style.
+- An attribute selector keeps a quote inside its value, as in `[id="a'"]`.
+
 ### craft-svg: the checks and the path reader use a plain `href` before `xlink:href`
 
 - Of two references on one element the plain `href` counts, in either order, as in usvg 0.48. The depth check of
