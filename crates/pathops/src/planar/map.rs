@@ -11,6 +11,7 @@ use crate::weld::stub_limits;
 
 /// What is left of input `shape` when the faces that hold `merged` merge on their own, with the
 /// inputs that cover them marked in `cover` ([`Map::merge`]).
+/// If any point in `merged` has no face, the separate merge takes no slivers.
 pub(crate) struct Rest {
     pub(crate) shape: usize,
     pub(crate) merged: Vec<Point>,
@@ -537,8 +538,9 @@ impl Map {
     /// the faces' outlines can leave them in when its sweep rounds their shared corners apart
     /// (#893). A sliver next to a merged face that only inputs marked in `cover` fill merges with
     /// them, so it doesn't stay as a hairline gap between them. With `rest`, a sliver goes in only
-    /// when its input covers it, and not when the merge of the faces merged on their own takes it
-    /// in. Outer outlines come out positive, holes negative. None when a point is in no face.
+    /// when its input covers it and the separate merge does not take it. That merge takes slivers
+    /// only if every point in `rest.merged` is in a face. Outer outlines come out positive and holes
+    /// negative. Returns `None` when a point in `inside` is in no face.
     pub(crate) fn merge(&self, inside: &[Point], cover: &[bool], rest: Option<&Rest>) -> Option<PathData> {
         let halves = 2 * self.edges.len();
         // The face on each half-edge's side; holes bound the face around them. Slivers come after
@@ -570,7 +572,11 @@ impl Map {
             *picked.get_mut(face_at(p)?)? = true;
         }
         let mut other = vec![false; self.faces.len()];
-        for i in rest.iter().flat_map(|r| &r.merged).filter_map(|&p| face_at(p)) {
+        for &p in rest.iter().flat_map(|r| &r.merged) {
+            let Some(i) = face_at(p) else {
+                other.fill(false);
+                break;
+            };
             if let Some(o) = other.get_mut(i) {
                 *o = true;
             }
