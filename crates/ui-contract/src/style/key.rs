@@ -18,8 +18,10 @@ pub enum Ink {
     /// On panels, raised and sunken surfaces: the normal text colour.
     #[default]
     OnPanel,
-    /// On strong fills and scrims: the colour that reads on them.
+    /// Over pictures and scrims: `text.on_picture`, white in every theme.
     OnDark,
+    /// On an accent fill (a brand rail): `text.on_accent_fill`.
+    OnAccentFill,
     /// Accent-coloured text on panels and sunken surfaces: a prominent readout.
     Accent,
     /// The secondary text colour on panels and sunken surfaces: a glyph that marks its neighbour without drawing the
@@ -38,8 +40,16 @@ impl Ink {
             Ink::OnDark => 1,
             Ink::Accent => 2,
             Ink::Muted => 3,
+            Ink::OnAccentFill => 4,
             Ink::Tone(tone) => 16 + tone as u64,
         }
+    }
+}
+
+impl Ink {
+    /// Whether the ink reads on a fill of its own colour, an accent fill or a scrim, where `accent.indicator` would vanish.
+    pub const fn on_fill(self) -> bool {
+        matches!(self, Ink::OnDark | Ink::OnAccentFill)
     }
 }
 
@@ -55,8 +65,9 @@ pub enum TextInk {
     Muted,
     /// `text.faint`: a hidden item.
     Dimmed,
-    /// `text.disabled`, exempt from the text contrast minimum: an item that is out of effect but still takes a
-    /// press, read clearly apart from `Dimmed`'s faint (an undone history step under `RedoStepInk::Disabled`).
+    /// `text.disabled`, exempt from the text contrast minimum at standard contrast and 4.5:1 at high contrast: an item
+    /// that is out of effect but still takes a press, read clearly apart from `Dimmed`'s faint (an undone history step
+    /// under `RedoStepInk::Disabled`).
     Disabled,
     /// `accent.text` for a row's label, with its icon and text cells in `text.normal`: a row that reads as a link,
     /// such as a start page's recent file. Elsewhere it reads as `Normal`.
@@ -105,6 +116,11 @@ impl EnvKey {
     /// sizes, follow the language.
     pub(crate) fn with_words(self, generation: u64) -> Self {
         self.folded(generation)
+    }
+
+    /// This key with the key of the scope `env` folded in, for a context that takes an input from that scope.
+    pub(crate) fn with_env(self, env: EnvKey) -> Self {
+        self.folded(env.0)
     }
 
     /// This key with one more input folded in: a face's styles depend on the host's ink as well.

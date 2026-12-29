@@ -53,7 +53,7 @@ pub enum TypeRole {
     /// The title of a start page of the app's own (FilmCraft's Import page): the heading's style unless the app sets
     /// its own (`typography.page_title`).
     PageTitle,
-    /// Standard-size document tab titles in the semibold look, unless the app asks for regular-width titles: the
+    /// Document tab titles in the semibold look, unless the app asks for regular-width titles: the
     /// label's size and line height, in the condensed face ([`FontSlot::UiCondensed`]).
     TabTitle,
     /// A message box's title (`PromptLook::Message`): the heading's size in the regular face unless the app sets its own

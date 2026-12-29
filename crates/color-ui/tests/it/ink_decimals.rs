@@ -134,14 +134,14 @@ fn ink_channels_are_whole_percents_by_default() {
     }
 }
 
-/// The step stays one percent, ten with Shift, by each control's own rule: from 74.61 an arrow in the number field goes
-/// to the next multiple in its direction, and one on the slider to the whole percent nearest to the value one step away.
-/// The wheel and a slider drag land on whole percents.
+/// The step stays one percent, ten with Shift, by each control's own rule: from 74.61 an arrow in the number field and one
+/// on the slider go to the next whole percent in their direction. With Shift the field goes to the next multiple of ten,
+/// and the slider nine more percents. The wheel and a slider drag land on whole percents.
 #[trial]
 fn keys_the_wheel_and_drags_keep_whole_steps() {
     // Left and Right move the caret of a focused number field, so both controls take Up and Down.
     let keys = [(Key::ArrowUp, Modifiers::NONE), (Key::ArrowDown, Modifiers::NONE), (Key::ArrowUp, Modifiers::SHIFT)];
-    for (role, landings) in [(Role::SPIN_BUTTON, [75.0, 74.0, 80.0]), (Role::SLIDER, [76.0, 74.0, 85.0])] {
+    for (role, landings) in [(Role::SPIN_BUTTON, [75.0, 74.0, 80.0]), (Role::SLIDER, [75.0, 74.0, 84.0])] {
         for ((key, modifiers), to) in keys.into_iter().zip(landings) {
             let (mut fixture, kept) = panel(InkDecimals::Hundredths, ColorPanelMode::CmykSliders, picked(&cmyk(), &INKS));
             let cyan = control(&fixture, role, "Cyan");
@@ -197,6 +197,30 @@ fn alt_and_the_wheel_over_a_number_field_keep_whole_steps() {
             assert_eq!(values(&kept), [to, INKS[1], INKS[2], INKS[3]], "{name}: a wheel notch with {modifiers:?}");
         }
     }
+}
+
+#[trial]
+fn full_picker_whole_ink_steps_and_access_values_land_on_integers() {
+    for (decimals, stepped, assigned) in [(InkDecimals::Whole, 75.0, 12.0), (InkDecimals::Hundredths, 75.61, 12.34)] {
+        let (mut fixture, kept) = picker(decimals, ColorPickerLayout::Full, picked(&cmyk(), &INKS));
+        let cyan = control(&fixture, Role::SPIN_BUTTON, "Cyan");
+        fixture.access(AccessActionKind::Focus, &cyan).settle();
+        fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+        assert_eq!(values(&kept)[0], stepped, "{decimals:?}: keyboard step");
+
+        let (mut fixture, kept) = picker(decimals, ColorPickerLayout::Full, picked(&cmyk(), &INKS));
+        let cyan = control(&fixture, Role::SPIN_BUTTON, "Cyan");
+        fixture.access(AccessActionKind::Focus, &cyan).settle();
+        fixture.frame(vec![moved(cyan.center()), wheel_lines(1.0)]).settle();
+        assert_eq!(values(&kept)[0], stepped, "{decimals:?}: wheel notch");
+        fixture.access(AccessActionKind::SetValue(12.34), &cyan).settle();
+        assert_eq!(values(&kept)[0], assigned, "{decimals:?}: accessibility value");
+    }
+    let (mut fixture, kept) = picker(InkDecimals::Whole, ColorPickerLayout::Full, picked(&cmyk(), &[74.0, 0.0, 0.0, 0.0]));
+    let cyan = control(&fixture, Role::SPIN_BUTTON, "Cyan");
+    fixture.access(AccessActionKind::Focus, &cyan).settle();
+    fixture.key(Key::ArrowUp, Modifiers::SHIFT).settle();
+    assert_eq!(values(&kept)[0], 84.0, "Shift+Up keeps the ten-point step");
 }
 
 /// The picker's two layouts take the same decimals, and only for the inks: Lab lightness beside them stays whole. An

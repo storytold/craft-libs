@@ -28,7 +28,8 @@ interleaved file frames before editorial processing. Keep the input stable while
 Clean-room: written from public specifications only. The AAF SDK, pyaaf2, the OMF Toolkit and
 other implementations were not consulted. Where a specification leaves a layout open (how a
 nested sequence is written, how several video tracks share a slot), what Premiere Pro does was
-read off files it exports.
+read off files it exports. The byte orders and the reference lists of a Bento container, and the
+object that holds the OMF header, were read off OMF 2.0 files that audio programs wrote.
 
 | Format | Document | Edition | Used for |
 |---|---|---|---|
@@ -54,7 +55,12 @@ tagged top-level). 512-byte or 4096-byte sectors.
 
 OMF: a composition mob with a timecode slot and a sound slot per track, in samples; transitions as
 `SimpleMonoAudioDissolve`; gain as `MonoAudioGain`; master, file (`WAVD` / `AIFD`, embedded `WAVE`
-data or a locator) and tape mobs.
+data or a locator) and tape mobs. The writer makes big-endian Bento containers of version 2. The reader
+takes big-endian and little-endian containers of version 2, and the big-endian version 1 layout that
+earlier versions of this crate wrote, which differs from the Bento specification (see `omf::bento`).
+It follows nested scopes (`NEST`) and scope references (`SREF`) that start where their slot starts.
+A clip of a master mob with a sequence takes the part of the sequence at its time, and a
+transition there is imported as a cut. The reader does not read OMF 1.0 files.
 
 Not represented: speed changes, video effects other than transitions, OMF picture and markers.
 

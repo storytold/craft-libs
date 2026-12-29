@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use crate::decode::{self, Compression, Error, Limits, MAX_HEADER_ATTRIBUTES, SampleType, Samples, Window, f16};
 use crate::seek::{Index, Request, read_planes};
 use crate::write::{
-    Channel, Metadata, Part, RowSamples, TilePart, TileWriter, compress_in_parallel, write_scanlines, write_scanlines_with_metadata,
+    Channel, Metadata, Part, RowSamples, TilePart, TileWriter, compress_in_parallel, worker_refusal, write_scanlines, write_scanlines_with_metadata,
     write_scanlines_with_workers, write_tiles, write_tiles_with_workers,
 };
 
@@ -363,6 +363,101 @@ fn parallel_tile_compression_writes_the_serial_bytes() {
         };
         assert!(write(1) == write(3), "{compression:?}");
     }
+}
+
+/// A system without a thread to spare gives the file that all the workers give, whether it refuses
+/// the first worker or a later one.
+#[test]
+fn a_refused_worker_leaves_its_blocks_to_the_other_threads() {
+    // Seven blocks, more than one worker keeps in flight.
+    let window = Window { width: 2048, height: 100, ..WINDOW };
+    let part = Part { name: None, data_window: window, channels: &[FLOAT, HALF, UINT], compression: Compression::Zip16 };
+    let scanlines = || {
+        let mut out = Cursor::new(Vec::new());
+        write_scanlines_with_workers(&mut out, window, &[part], &Metadata::default(), 3, sample_row).map(|()| out.into_inner())
+    };
+    let tiled = TilePart { part, tile_width: 256, tile_height: 64 };
+    let tiles = || {
+        let mut out = Cursor::new(Vec::new());
+        write_tiles_with_workers(&mut out, window, &[tiled], &Metadata::default(), 3, |_, tile, writer| fill_tile(tiled, tile, writer))
+            .map(|()| out.into_inner())
+    };
+    let (whole_scanlines, whole_tiles) = (scanlines().unwrap(), tiles().unwrap());
+    for allowed in [0, 1] {
+        let (written, refused) = worker_refusal::after(allowed, scanlines);
+        assert!(refused > 0, "{allowed} workers allowed: none was refused for scan lines");
+        assert!(written.unwrap() == whole_scanlines, "{allowed} workers allowed: the scan lines differ");
+        let (written, refused) = worker_refusal::after(allowed, tiles);
+        assert!(refused > 0, "{allowed} workers allowed: none was refused for tiles");
+        assert!(written.unwrap() == whole_tiles, "{allowed} workers allowed: the tiles differ");
+    }
+}
+
+/// The workers that did start compress the blocks, two of them in flight per worker. The calling
+/// thread compresses only when none started, one block at a time.
+#[test]
+fn the_started_workers_compress_the_blocks() {
+    use exr::block::chunk::{Chunk, CompressedBlock, CompressedScanLineBlock};
+    use exr::block::{BlockIndex, UncompressedBlock};
+    use exr::math::Vec2;
+
+    let caller = std::thread::current().id();
+    for (allowed, ahead) in [(0, 1), (1, 2)] {
+        let blocks = (0..8).map(|y| (y, BlockIndex { layer: 0, pixel_position: Vec2(0, y), pixel_size: Vec2(1, 1), level: Vec2(0, 0) }));
+        let fills = Cell::new(0);
+        let mut fills_at_write = Vec::new();
+        let on_caller = AtomicUsize::new(0);
+        let (written, refused) = worker_refusal::after(allowed, || {
+            compress_in_parallel(
+                &AtomicBool::new(false),
+                3,
+                blocks,
+                |_| true,
+                |index| {
+                    fills.set(fills.get() + 1);
+                    Ok(UncompressedBlock { index, data: vec![0; 16] })
+                },
+                |_| {
+                    if std::thread::current().id() == caller {
+                        on_caller.fetch_add(1, Ordering::AcqRel);
+                    }
+                    Ok(Chunk {
+                        layer_index: 0,
+                        compressed_block: CompressedBlock::ScanLine(CompressedScanLineBlock { y_coordinate: 0, compressed_pixels_le: Vec::new() }),
+                    })
+                },
+                |_, _| {
+                    fills_at_write.push(fills.get());
+                    Ok(())
+                },
+            )
+        });
+        written.unwrap();
+        assert!(refused > 0, "{allowed} workers allowed: none was refused");
+        assert_eq!(fills_at_write.len(), 8, "{allowed} workers allowed");
+        assert_eq!(fills_at_write[0], ahead, "{allowed} workers allowed: blocks filled before the first write");
+        assert_eq!(on_caller.into_inner(), if allowed == 0 { 8 } else { 0 }, "{allowed} workers allowed: blocks compressed by the caller");
+    }
+}
+
+/// With no worker, an error from the caller's rows still ends the write.
+#[test]
+fn a_callback_error_ends_a_write_without_workers() {
+    let window = Window { width: 2048, height: 100, ..WINDOW };
+    let part = Part { name: None, data_window: window, channels: &[FLOAT], compression: Compression::Zip16 };
+    let mut rows = 0;
+    let (written, refused) = worker_refusal::after(0, || {
+        write_scanlines_with_workers(&mut Cursor::new(Vec::new()), window, &[part], &Metadata::default(), 3, |part, row, channel, samples| {
+            if row == 40 {
+                return Err(Error::Encode("no row".into()));
+            }
+            rows += 1;
+            sample_row(part, row, channel, samples)
+        })
+    });
+    assert!(refused > 0, "no worker was refused");
+    assert!(written.unwrap_err().to_string().contains("no row"));
+    assert_eq!(rows, 40, "rows were read after the error");
 }
 
 #[test]

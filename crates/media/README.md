@@ -4,8 +4,8 @@ Media containers and bit-level I/O for the Craft apps: an MSB-first bit reader a
 clean-room ISO BMFF (MP4), QuickTime (MOV), Matroska (MKV, WebM), MXF and AVI demuxers and muxers,
 an MPEG-2 Systems (transport and program stream) demuxer and transport stream muxer, and Ogg and
 Sierra VMD demuxers, written from the public specifications. No `unsafe`, no panics on malformed
-input, builds for `wasm32-unknown-unknown`. Dependencies: `thiserror` (for `isobmff`), `chrono`
-(for `mxf`), `serde` (optional).
+input, builds for `wasm32-unknown-unknown`. Dependencies: `thiserror` (for `isobmff`), `jiff`
+(for `mxf`), `serde` (optional), and `libc` on Unix (for `FileReader`).
 
 Codecs are in separate crates that depend on this one: [`craft-audio`](../audio/README.md) for
 audio; `craft-video` for video. What both need lives here: the containers, the
@@ -22,7 +22,7 @@ that codec crates use to describe a file and configure a decoder.
 | `ogg` | `craft_media::ogg` | none |
 | `avi` | `craft_media::avi` | none |
 | `bink` | `craft_media::bink` | none |
-| `mxf` | `craft_media::mxf` | `chrono` |
+| `mxf` | `craft_media::mxf` | `jiff` |
 | `mpegts` | `craft_media::mpegts` | none |
 | `vmd` | `craft_media::vmd` | none |
 | (none) | `Container`, `CodecId`, `CodecParams`, `PcmFormat`, `xiph_lace`, `ByteSource`, `ReadSeekSource`, `craft_media::interleave`, `craft_media::timing`, `craft_media::dolby_vision` | none |
@@ -225,6 +225,11 @@ fields the record repeats from the SPS, including the High-profile chroma format
 fields, and `HevcSps::picture_size` is the picture size inside the conformance window. A NAL unit of
 the wrong type, an empty one, one longer than 65,535 bytes or a length size other than 1, 2 or 4 is
 an error.
+
+`avc_sps_with_colour(sps, colour)` returns an H.264 SPS with a `ColourDescription` (H.273 code points and
+the range) in its VUI, for encoders that write none. A description the SPS already has is replaced, and
+the rest of the SPS is kept. A NAL unit of another type, an SPS that is cut short, has data after its last
+field or uses a reserved `pic_order_cnt_type`, and one of the withdrawn profile 144 are errors.
 
 Video entries also parse `colr` (`nclx`/`nclc`/ICC), `pasp`, `clap`, `fiel`, `gama` and `btrt` into
 `VideoParams`, and QuickTime's `logs` box into `VideoParams::log_transfer_function`: the CoreMedia log
@@ -975,7 +980,7 @@ refused frame writes nothing.
 A clean-room MXF demuxer and writer from FilmCraft's `filmcraft-mxf` (storytold/filmcraft@4bec22b):
 OP1a and OP-Atom, index tables, AVC / VC-3 / ProRes / MPEG-2 pictures and PCM sound. No GPL/LGPL
 code (FFmpeg, libMXF, bmx, MXFLib) was consulted; FFmpeg is a fixture generator and test oracle
-only. One dependency: `chrono`, for the calendar dates the writer stores.
+only. One dependency: `jiff`, for the calendar dates the writer stores.
 
 ### Specifications
 
@@ -1260,6 +1265,10 @@ always built, so a crate that uses only `bitstream` can name it too. `isobmff::B
 `Vec<u8>`, `&T`, `Arc<T>`, `Box<T>` and `std::fs::File` (not on wasm). `ReadSeekSource` adapts any
 `Read + Seek`; it is `Send + Sync` when the reader is `Send`. Implement the trait once for a
 custom source (a web `Blob`, a network range reader) to use every container with it.
+
+`ByteSource::check_memory(bytes)` is asked before a reader allocates, and an error from it ends the
+read. By default every allocation may go ahead. `craft-affinity` asks it; the containers of this crate
+do not. A source that wraps another one passes the call on, as `&T`, `Arc<T>` and `Box<T>` do.
 
 ## Interleaving live streams
 

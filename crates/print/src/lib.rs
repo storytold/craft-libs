@@ -14,18 +14,26 @@ pub mod browser;
 /// Direct local-CUPS transport, independent of command-line spooler selection.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod cups;
+/// Sheets drawn by the application, sent through GDI (Windows).
+mod drawn;
 #[cfg(any(test, windows))]
 mod font_names;
 #[cfg(any(test, windows))]
 mod grayscale;
 #[cfg(any(test, windows))]
 mod image_tiles;
+#[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
+mod lookups;
+#[cfg(any(target_os = "macos", test))]
+mod mac_custom_papers;
 /// Plan the two passes of manual two-sided printing and handle spooler replies.
 pub mod manual_duplex;
+pub mod postscript;
 /// Print as image: the pixel grid a printed region is drawn on.
 pub mod raster;
 pub mod spool;
 pub mod submission;
+pub use drawn::{DrawnSheet, MAX_DRAWN_PAGES, SheetPainter, draw_refused, submit_drawn};
 
 pub(crate) mod dev_mode;
 #[cfg(any(test, windows))]
@@ -46,7 +54,10 @@ pub(crate) mod windows_route;
 #[cfg(any(test, windows))]
 pub(crate) mod xml;
 
-pub use windows_paper::{WindowsPaper, WindowsPaperCatalog, margins_from_imageable_mm, windows_form_for_settings, windows_paper_catalog};
+pub use windows_paper::{
+    WindowsPaper, WindowsPaperCatalog, WindowsPaperSize, margins_from_imageable_mm, windows_form_for_settings, windows_paper_catalog,
+    windows_paper_sizes,
+};
 
 /// Native Windows driver settings, printable geometry and explicit RGB/GDI transport.
 /// Callers perform ICC conversion and compose page pixels/vector strokes. Other platforms
@@ -106,6 +117,24 @@ pub struct PrinterPaper {
     pub width: f64,
     /// The height the driver lists, in points.
     pub height: f64,
+}
+
+/// The user's macOS Manage Custom Sizes entries, with dimensions in points. Missing, malformed
+/// or oversized preferences add nothing. This reads only the preferences file; it neither changes
+/// printer settings nor queries a device. Other platforms return no entries.
+/// At most 400 distinct name/size entries are returned, sorted by name, with names capped at
+/// 128 characters and positive, finite sides no greater than 200 inches (14,400 points).
+pub fn mac_custom_papers() -> Vec<PrinterPaper> {
+    #[cfg(target_os = "macos")]
+    {
+        let Some(folder) = std::env::var_os("HOME") else { return Vec::new() };
+        let path = std::path::PathBuf::from(folder).join("Library/Preferences/com.apple.print.custompapers.plist");
+        mac_custom_papers::read(&path)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Vec::new()
+    }
 }
 
 /// One paper offered by a Windows queue, with an identity when the driver has a distinct named option.
@@ -176,7 +205,9 @@ pub enum OutputColor {
 }
 
 /// How a Windows job reaches the printer's driver. The route is chosen before anything is sent,
-/// and a job that fails on one route is not sent again on the other.
+/// and a submission that fails on one route is not sent again on the other. An application that
+/// draws its own sheets can then call [`draw_refused`], which prints a job that was never sent as
+/// vectors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum WindowsRoute {
@@ -452,11 +483,15 @@ pub struct PrinterOption {
     pub key: String,
     /// What the driver calls it (`Paper tray`); the keyword when it gives no name.
     pub label: String,
-    /// The driver's group (`Paper Handling`); empty outside a group.
+    /// The driver's group (`Paper Handling`); empty outside a group and for an option
+    /// listed by `lpoptions`, which names no groups.
     pub group: String,
     /// The choices: keyword and label (`Tray2`, `Tray 2`).
     pub choices: Vec<(String, String)>,
-    /// The choice the printer uses when a job doesn't say.
+    /// The choice the printer uses when a job doesn't say. For options listed by the `lpoptions`
+    /// fallback, this is empty when a custom value is starred. For PPD-supplied options, the PPD
+    /// default is retained when the current value is not among the choices. It is also empty for
+    /// the macOS tray's [`AUTO_SELECT`] (see [`apply_queue_defaults`]).
     pub default: String,
 }
 
@@ -613,9 +648,11 @@ fn local_ppd(printer: &str) -> Option<String> {
     Some(ppd_text(&bytes))
 }
 
-/// The driver's job options for a CUPS queue or saved instance, from its PPD or client listing;
-/// empty when it has none or on other platforms. Reads files and runs `lpoptions`, so call it
-/// when the user asks, not every frame.
+/// The driver's job options for a CUPS queue or saved instance, without the ones Craft sets itself
+/// ([`HANDLED_OPTIONS`]). They come from the queue's local PPD or, when that gives none
+/// of them (a remote server's queue, a sandbox that hides `/etc`), from `lpoptions -p NAME -l`, which
+/// lists the choices too. Empty when neither gives any or on other platforms. Reads files and runs
+/// `lpoptions`, so call it when the user asks, not every frame.
 pub fn printer_options(printer: &str) -> Vec<PrinterOption> {
     #[cfg(all(unix, not(target_arch = "wasm32")))]
     {
@@ -992,8 +1029,8 @@ pub fn xps_driver(printer: &str) -> Option<bool> {
 /// The papers `printer`'s driver offers, read for that one printer. On Windows they are the
 /// `PageMediaSize` options of its PrintCapabilities, listed once each, with sizes under 1 inch or
 /// over 200 inches left out; empty when no queue has that name or the driver can't be read. It can
-/// wait on the device, so ask off the UI thread. Elsewhere empty: a CUPS queue's papers are in the
-/// options of its PPD ([`printer_options`]).
+/// wait on the device, so ask off the UI thread. Elsewhere empty: `cups::media_catalog`
+/// lists a CUPS queue's papers.
 pub fn printer_papers(printer: &str) -> Vec<PrinterPaper> {
     #[cfg(windows)]
     {
@@ -1093,7 +1130,6 @@ pub struct Cancel(std::sync::Arc<std::sync::atomic::AtomicU8>);
 
 const PENDING: u8 = 0;
 const CANCELLED: u8 = 1;
-#[cfg(any(test, windows, all(unix, not(target_arch = "wasm32"))))]
 const SENDING: u8 = 2;
 #[cfg(any(test, windows, all(unix, not(target_arch = "wasm32"))))]
 const CANCELLED_MESSAGE: &str = "the print job was cancelled before anything was sent to the printer";
@@ -1115,9 +1151,20 @@ impl Cancel {
         }
     }
 
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Acquire) == CANCELLED
+    }
+
+    /// Lets the job be cancelled again after a submission that sent nothing, until the next one
+    /// starts sending. A job that was cancelled stays cancelled.
+    pub(crate) fn reopen(&self) {
+        use std::sync::atomic::Ordering::{AcqRel, Acquire};
+        let _ = self.0.compare_exchange(SENDING, PENDING, AcqRel, Acquire);
+    }
+
     #[cfg(any(test, windows))]
     pub(crate) fn check_cancelled(&self) -> Result<(), Error> {
-        if self.0.load(std::sync::atomic::Ordering::Acquire) == CANCELLED { Err(Error::Spool(CANCELLED_MESSAGE.into())) } else { Ok(()) }
+        if self.is_cancelled() { Err(Error::Spool(CANCELLED_MESSAGE.into())) } else { Ok(()) }
     }
 
     /// The last point before anything reaches the spooler: the job is being sent from here on,

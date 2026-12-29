@@ -405,3 +405,56 @@ fn select_all_takes_every_listed_row_with_focus_and_leaves_a_text_field_alone() 
     assert!(seen.selections().is_empty(), "with the text field focused the collection reports no selection change");
     assert_eq!(sorted(), vec![3], "and its selection is unchanged");
 }
+
+/// Select All keeps the lead on the row it was on: the change sets every shown item with the lead's key last, which
+/// `Set` makes the lead, as Finder and the Adobe panels keep the clicked row current.
+#[trial]
+fn select_all_keeps_the_lead_where_it_is() {
+    let (seen, layout) = (Seen::default(), Ragged { rows: vec![2, 2], hidden_from: 4 });
+    let source = Count(4);
+    let selection = RefCell::new(Selection::<usize>::single(1));
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        let mut held = selection.borrow().clone();
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            let probe = Probe::new(CollectionProps::new().select(SelectMode::Multi), layout.clone(), &seen.digits).selection(Bind::bound(&mut held));
+            seen.take(probe.id_salt("probe").show_items(ui, &source, &mut |_, _| Row::new()));
+        });
+        *selection.borrow_mut() = held;
+    };
+    frames.idle(3, &mut show);
+    focus(&mut frames, &seen, &mut show);
+    seen.events.borrow_mut().clear();
+    frames.frame(vec![input::key_press(Key::A, Modifiers::COMMAND)], &mut show);
+    frames.frame(vec![craft_ui::testing::focus::key_release(Key::A, Modifiers::COMMAND)], &mut show);
+    let changes = seen.selections();
+    assert!(matches!(changes.as_slice(), [SelectionChange::Set(keys)] if *keys == [0, 2, 3, 1]), "one change, the lead's key last: {changes:?}");
+    assert_eq!(selection.borrow().lead, Some(1), "the lead stays on item 1");
+    assert!(seen.lead_keys().is_empty(), "and does not move");
+}
+
+/// A multi-select collection with `select_all` off leaves Select All with the commands around it: with the collection
+/// focused, Cmd/Ctrl+A changes no selection (a layers list whose app's Select All selects pixels).
+#[trial]
+fn select_all_off_leaves_the_selection_alone_with_focus() {
+    let (seen, layout) = (Seen::default(), Ragged { rows: vec![3, 1, 2], hidden_from: 6 });
+    let source = Count(6);
+    let selection = RefCell::new(Selection::<usize>::single(1));
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        let mut held = selection.borrow().clone();
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            let props = CollectionProps::new().select(SelectMode::Multi).select_all(false);
+            let probe = Probe::new(props, layout.clone(), &seen.digits).selection(Bind::bound(&mut held));
+            seen.take(probe.id_salt("probe").show_items(ui, &source, &mut |_, _| Row::new()));
+        });
+        *selection.borrow_mut() = held;
+    };
+    frames.idle(3, &mut show);
+    focus(&mut frames, &seen, &mut show);
+    seen.events.borrow_mut().clear();
+    frames.frame(vec![input::key_press(Key::A, Modifiers::COMMAND)], &mut show);
+    frames.frame(vec![craft_ui::testing::focus::key_release(Key::A, Modifiers::COMMAND)], &mut show);
+    assert!(seen.selections().is_empty(), "the focused collection reports no selection change");
+    assert_eq!(selection.borrow().items, vec![1], "and its selection is unchanged");
+}

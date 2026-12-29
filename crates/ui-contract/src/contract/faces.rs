@@ -13,6 +13,14 @@ impl<C: Component> FacesCx for Cx<'_, C> {
         DocumentFaces::face(&self.core.ctx, key, job)
     }
 
+    fn retry_failed_document_face(&self, key: &str) {
+        DocumentFaces::retry_failed(&self.core.ctx, key)
+    }
+
+    fn settle_failed_document_face(&self, key: &str) {
+        DocumentFaces::settle_failed(&self.core.ctx, key)
+    }
+
     fn document_face_bytes(&self, key: &str) -> Option<FaceBytes> {
         DocumentFaces::bytes(&self.core.ctx, key)
     }
@@ -28,6 +36,14 @@ impl<C: Component> FacesCx for MeasureCx<'_, C> {
         L: FnOnce() -> Option<FaceBytes> + Send + 'static,
     {
         DocumentFaces::face(self.ui.ctx(), key, job)
+    }
+
+    fn retry_failed_document_face(&self, key: &str) {
+        DocumentFaces::retry_failed(self.ui.ctx(), key)
+    }
+
+    fn settle_failed_document_face(&self, key: &str) {
+        DocumentFaces::settle_failed(self.ui.ctx(), key)
     }
 
     fn document_face_bytes(&self, key: &str) -> Option<FaceBytes> {
