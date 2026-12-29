@@ -42,6 +42,13 @@ pub fn export(doc: &Document) -> String {
         o.push_str("\\usepackage{amssymb}\n");
     }
     o.push_str("\\usepackage{hyperref}\n");
+    if w.uses.long_lettered_list {
+        // LaTeX labels these two levels with letters and stops at the 27th item.
+        for (level, letter) in [("ii", "alph"), ("iv", "Alph")] {
+            let c = format!("{{enum{level}}}");
+            o.push_str(&format!("\\renewcommand{{\\theenum{level}}}{{\\ifnum\\value{c}>26 \\arabic{c}\\else\\{letter}{c}\\fi}}\n"));
+        }
+    }
     let pdf = [("pdftitle", &meta.title), ("pdfauthor", &meta.author), ("pdfsubject", &meta.subject), ("pdfkeywords", &meta.keywords)];
     let set: Vec<String> = pdf.iter().filter(|(_, v)| !v.trim().is_empty()).map(|(k, v)| format!("{k}={{{}}}", escape_text(v.trim()))).collect();
     if !set.is_empty() {
@@ -64,6 +71,8 @@ struct Uses {
     color: bool,
     multirow: bool,
     math: bool,
+    /// A list labelled with letters has more items than there are letters.
+    long_lettered_list: bool,
 }
 
 #[derive(Default)]
@@ -79,18 +88,31 @@ pub(super) struct Writer {
     counts: std::collections::HashMap<u32, model::ListCounter>,
 }
 
+/// The highest number a list goes on from. LaTeX's counters end at 2^31 and it writes out a
+/// thousand as one letter; a list further on counts from 1.
+const MAX_COUNTED: u32 = 1_000_000;
+
+/// An open list.
+struct OpenList {
+    ordered: bool,
+    /// [`ListInfo::list`](model::ListInfo::list).
+    list: u32,
+    /// The number LaTeX showed last.
+    shown: u32,
+}
+
 const SECTIONS: [&str; 6] = ["section", "subsection", "subsubsection", "paragraph", "subparagraph", "subparagraph"];
 
 impl Writer {
     fn blocks(&mut self, blocks: &[FBlock]) {
-        let mut lists: Vec<(bool, u32)> = Vec::new();
+        let mut lists: Vec<OpenList> = Vec::new();
         let mut i = 0;
         while let Some(b) = blocks.get(i) {
             let list = if let FBlock::Para(p) = b { p.list } else { None };
             match list {
                 Some(li) => {
                     let depth = (li.level.min(3) + 1) as usize;
-                    while lists.len() > depth || (lists.len() == depth && lists.last() != Some(&(li.ordered, li.list))) {
+                    while lists.len() > depth || (lists.len() == depth && lists.last().is_none_or(|l| (l.ordered, l.list) != (li.ordered, li.list))) {
                         self.close_list(&mut lists);
                     }
                     let mut counted = self.count(li);
@@ -102,13 +124,18 @@ impl Writer {
                         let env = if li.ordered { "enumerate" } else { "itemize" };
                         let indent = "  ".repeat(lists.len());
                         self.out.push_str(&format!("{indent}\\begin{{{env}}}\n"));
-                        let counted = counted.get(lists.len()).copied().unwrap_or(0);
-                        lists.push((li.ordered, li.list));
+                        let counted = counted.get(lists.len()).copied().filter(|n| *n <= MAX_COUNTED).unwrap_or(0);
+                        lists.push(OpenList { ordered: li.ordered, list: li.list, shown: counted });
                         if li.ordered && counted > 0 {
                             // `enumi` to `enumiv`: how many lists that number are open.
-                            let counter = ["i", "ii", "iii", "iv"].get(lists.iter().filter(|l| l.0).count() - 1).unwrap_or(&"iv");
+                            let counter = ["i", "ii", "iii", "iv"].get(lists.iter().filter(|l| l.ordered).count() - 1).unwrap_or(&"iv");
                             self.out.push_str(&format!("{indent}  \\setcounter{{enum{counter}}}{{{counted}}}\n"));
                         }
+                    }
+                    let lettered = matches!(lists.iter().filter(|l| l.ordered).count(), 2 | 4);
+                    if let Some(l) = lists.last_mut() {
+                        l.shown = l.shown.saturating_add(1);
+                        self.uses.long_lettered_list |= l.ordered && lettered && l.shown > 26;
                     }
                 }
                 None => {
@@ -169,7 +196,8 @@ impl Writer {
     }
 
     /// The number each level of `li`'s list has shown at `li`, by how deep its lists are nested
-    /// here (four deep at most), counting it. A list with no identity starts at its start.
+    /// here (four deep at most), counting it. Deeper levels are items of the fourth list, which
+    /// LaTeX numbers in one row, whatever number the model has for them. A list with no identity starts at its start.
     fn count(&mut self, li: model::ListInfo) -> [u32; 4] {
         let mut unknown = model::ListCounter::default();
         let counter = if li.list == 0 { &mut unknown } else { self.counts.entry(li.list).or_default() };
@@ -184,8 +212,8 @@ impl Writer {
         shown
     }
 
-    fn close_list(&mut self, lists: &mut Vec<(bool, u32)>) {
-        if let Some((ordered, _)) = lists.pop() {
+    fn close_list(&mut self, lists: &mut Vec<OpenList>) {
+        if let Some(OpenList { ordered, .. }) = lists.pop() {
             let env = if ordered { "enumerate" } else { "itemize" };
             self.out.push_str(&format!("{}\\end{{{env}}}\n", "  ".repeat(lists.len())));
             if lists.is_empty() && !self.in_cell {
@@ -429,6 +457,7 @@ impl Writer {
         self.uses.color |= sub.uses.color;
         self.uses.multirow |= sub.uses.multirow;
         self.uses.math |= sub.uses.math;
+        self.uses.long_lettered_list |= sub.uses.long_lettered_list;
         let s = sub.out.trim().trim_end_matches("\\par").trim_end().to_string();
         s.lines().filter(|l| !l.trim().is_empty()).collect::<Vec<_>>().join("\n")
     }

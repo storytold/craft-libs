@@ -754,3 +754,32 @@ fn an_exported_list_counts_on_after_other_text() {
     let numbers = ["one", "two", "inner", "inner two", "three", "cell", "five", "inner again", "other"].map(shown);
     assert_eq!(numbers, [1, 2, 1, 2, 3, 4, 5, 1, 1], "{written}");
 }
+
+/// LaTeX stops at a number its label or its counter can't hold: a letter has 26, a counter 31 bits.
+#[test]
+fn an_exported_list_has_only_numbers_latex_can_show() {
+    // An item and an item in it, whose list starts at `start` and has `items` items.
+    let written = |start: u32, items: usize| {
+        let mut d = Document::new();
+        let numbering = std::sync::Arc::make_mut(&mut d.numbering);
+        let num = numbering.add_list(craft_wordmodel::ListKind::Numbered);
+        numbering.abstracts.last_mut().unwrap().levels[1].start = start;
+        d.body = std::iter::once(0)
+            .chain(std::iter::repeat_n(1, items))
+            .map(|level| {
+                let mut p = craft_wordmodel::Paragraph::with_text("item", Default::default());
+                p.props.numbering = Some(craft_wordmodel::props::NumRef { num, level });
+                craft_wordmodel::para_block(p)
+            })
+            .collect();
+        export(&d)
+    };
+    let past_letters = |s: &str| s.contains(r"\renewcommand{\theenumii}");
+    assert!(!past_letters(&written(1, 26)));
+    assert!(!past_letters(&written(26, 1)));
+    for (start, items) in [(1, 27), (27, 1), (20, 10)] {
+        assert!(past_letters(&written(start, items)), "{items} from {start}");
+    }
+    assert!(written(27, 1).contains(r"\setcounter{enumii}{26}"));
+    assert!(!written(u32::MAX, 1).contains(r"\setcounter"));
+}

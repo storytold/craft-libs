@@ -6,7 +6,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### craft-latex: an exported numbered list goes on after other text
 
-- Export: the items of a numbered list after a normal paragraph or a table were a new `enumerate`, which counted from 1. It now goes on from the number the list had reached (`\setcounter`), also in table cells, and a list that starts at another number keeps it.
+- Export: the items of a numbered list after a normal paragraph or a table were a new `enumerate`, which counted from 1. It now goes on from the number the list had reached (`\setcounter`), also in table cells, and a list that starts at another number (up to a million) keeps it. A nested list labelled with letters shows numbers after `z`, where LaTeX stopped with an error.
 - Export: two lists with nothing between them are written as two lists.
 - craft-flow: `ListCounter::numbers` gives the number each level last showed.
 
