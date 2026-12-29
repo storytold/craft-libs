@@ -393,8 +393,8 @@ pub fn route_root(ctx: &Context, handle: impl FnOnce() -> Option<NativeWindow>) 
     }
 }
 
-/// The root window on X11, or a window marked as belonging to it ([`own_on_x11`]).
-#[derive(Clone, Copy)]
+/// The root window on X11, or a window marked as belonging to another app window ([`own_on_x11`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum OnX11 {
     /// A window of the X server.
     Server(X11Window),
@@ -448,27 +448,36 @@ pub(crate) fn script_x11_root(ctx: &Context) {
     shared(ctx, |shared| shared.x11_root = Some(OnX11::Scripted));
 }
 
-/// Marks the owned document, tool window or lifted modal `viewport` as belonging to the root window on X11, where
-/// egui's owner does nothing, so the window manager keeps it above the root. Runs after the window's pass until it succeeds: the
-/// window is found by its title and place, which may just have changed ([`X11Search`]). The window manager does not list
-/// a hidden window, so the search waits until it shows.
+/// Finds the X11 owner already known to this app. A persistent popup can use a palette or another popup that was
+/// marked in a preceding pass, keeping the ownership chain aligned with its actual openers.
+pub(super) fn x11_opener(ctx: &Context, owner: ViewportId) -> Option<OnX11> {
+    if owner == ViewportId::ROOT {
+        shared(ctx, |shared| shared.x11_root)
+    } else {
+        PerViewport::<Record>::with_existing(ctx, owner, |record| record.x11_owned).flatten()
+    }
+}
+
+/// Marks an eligible window as belonging to its X11 owner, where egui's owner does nothing. Finds the window by title
+/// and place after it shows, and retries with a bounded backoff while the window manager has yet to list it.
 pub(super) fn own_on_x11(ctx: &Context, viewport: ViewportId) {
     use craft_host::target::WindowKind;
 
-    let Some(root) = shared(ctx, |shared| shared.x11_root) else { return };
     let now = pass::now(ctx);
     let target = PerViewport::<Record>::with(ctx, viewport, |record| {
+        let owner = record.x11_owner?;
         let tool = record.kind == Some(WindowKind::Tool) && record.opener.is_none();
-        let floats = record.kind == Some(WindowKind::Document) || tool || record.lifted;
-        let wanted = floats && record.has_os_owner && record.owner == Some(ViewportId::ROOT) && record.x11_owned.is_none();
-        record.title.clone().zip(record.facts).filter(|_| wanted && !record.hidden)
+        let root_child = record.owner == Some(ViewportId::ROOT) && (record.kind == Some(WindowKind::Document) || tool || record.lifted);
+        let persistent_popup = record.opener.is_some() && !record.lifted;
+        let wanted = (root_child || persistent_popup) && record.x11_owned.is_none() && !record.hidden;
+        record.title.clone().zip(record.facts).filter(|_| wanted).map(|(title, facts)| (owner, title, facts))
     });
-    let Some((title, facts)) = target else { return };
+    let Some((owner, title, facts)) = target else { return };
     let Some(origin) = client_origin(ctx, &facts) else { return };
     if !PerViewport::<Record>::with(ctx, viewport, |record| record.x11_search.is_due(&title, origin, now)) {
         return;
     }
-    let owned = root.own_titled(&title, origin);
+    let owned = owner.own_titled(&title, origin);
     let wait = PerViewport::<Record>::with(ctx, viewport, |record| {
         record.x11_owned = owned;
         if owned.is_some() {
