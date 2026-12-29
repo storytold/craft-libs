@@ -1234,7 +1234,7 @@ pub(crate) fn begin_pass(ui: &mut Ui) {
     // Lead-1: an Escape over a captured press cancels the press and reaches no component. Any other Escape the key
     // stage took ends egui's own drag, as egui's Escape would have before any widget runs.
     // A drag whose release was seen is only waiting for its drop to be delivered: an Escape no longer cancels it.
-    let dragging = drag::running(&ctx) && !drag::delivering(&ctx);
+    let dragging = drag::cancellable(&ctx);
     let escapes = keys::begin(&ctx, pointer::press_captured(&ctx) || dragging);
     if escapes.cancels_press {
         pointer::cancel_press(&ctx, craft_behavior::PressCancel::Escape);
