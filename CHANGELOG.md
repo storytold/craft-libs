@@ -30,6 +30,26 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `testing::snapshot::Renderer::finish` frees the textures of the finished context before it returns. With the new pin,
   egui's test renderer keeps a freed texture until its next step.
 
+### craft-ui-patterns: Save for Web tells the app which preset was picked
+
+- Picking a preset in Save for Web files a `ColorTableEdit::Preset(name)` event after any `Restore` from the pick's
+  settings. An app that keeps color table edits with its presets replaces its table with the preset's table, or
+  restores the generated table when the preset has none. Other apps can ignore the event.
+- A preset pick requests fresh encodes with a new revision even when the settings stay the same.
+- `SaveForWebResult::table_events` contains the table events still pending when a hosted dialog confirms the settings.
+  Apply them before using the result's options.
+
+### craft-font-catalog, craft-ui-contract: a Linux or FreeBSD system without installed fonts causes no panic
+
+- When fontconfig has no font, `system::collection()` holds the font store's fonts, and the catalog lists the store's
+  files with it. Before, fontique panicked and the collection was empty. A panic hook reported that as an internal
+  error at startup.
+- When fontique can't read the system's fonts for another reason, the collection still holds the font store's fonts, on
+  every platform.
+- With the `system_fonts` feature, the index of the installed fonts in `craft-ui-contract` is empty on such a system.
+  Before, building it panicked.
+- New `has_fonts` in `craft-font-os-fontconfig` tells whether fontconfig has any font.
+
 ### craft-image-codecs: the rows of a PNG can be read from a saved place
 
 - New: `PngDecodeRows::seek_rows` gives a `PngSeekRows`, which reads rows one at a time from the last saved place at or
