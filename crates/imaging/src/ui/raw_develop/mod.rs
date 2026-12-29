@@ -466,9 +466,6 @@ pub struct RawDevelopWorkspace {
     held_before: bool,
     /// How before and after show.
     compare: RawBeforeAfter,
-    /// The view the preview still shows for the next pass, after one was picked while a gesture ran on it: its canvases
-    /// report there where the ended gesture puts the picture back.
-    leaving: Option<RawBeforeAfter>,
     before_pane: compare::BeforePane,
     tool: RawTool,
     zoom_tool: Option<ZoomTool>,
@@ -541,7 +538,6 @@ impl RawDevelopWorkspace {
             before: false,
             held_before: false,
             compare: RawBeforeAfter::default(),
-            leaving: None,
             before_pane: compare::BeforePane::default(),
             tool: RawTool::default(),
             zoom_tool: None,
@@ -971,31 +967,29 @@ impl RawDevelopWorkspace {
         (rect, self.view.device_zoom())
     }
 
-    /// Shows the before and after view `compare` from the next pass on, or from the one after it where a gesture ended.
+    /// Shows the before and after view `compare`.
     fn set_compare(&mut self, ctx: &Context, compare: RawBeforeAfter) {
-        if self.end_gesture(ctx, CancelReason::Removed) {
-            self.leaving = self.leaving.or(Some(self.compare));
-            ctx.request_repaint();
-        }
+        self.end_gesture(ctx, CancelReason::Removed);
         self.compare = compare;
     }
 
-    /// Ends the gesture on the canvases, the active tool's or a momentary one's, through the host that runs it. Returns
-    /// whether one ran.
-    fn end_gesture(&mut self, ctx: &Context, reason: CancelReason) -> bool {
-        let before = self.before_pane.cancel(ctx, reason);
-        let Some(canvas) = self.canvas else { return before };
+    /// Ends the gesture on the canvases, the active tool's or a momentary one's, through the host that runs it, and puts
+    /// the view back where a drag of the before picture found it.
+    fn end_gesture(&mut self, ctx: &Context, reason: CancelReason) {
+        if let Some(back) = self.before_pane.cancel(ctx, reason) {
+            self.view = self.view.took(back);
+        }
+        let Some(canvas) = self.canvas else { return };
         let size = [self.size.width, self.size.height];
         // These tools request no URLs, so the cancel response has nothing to open.
-        let ended = match self.tool {
-            RawTool::Hand => FullWindowCanvas::cancel(ctx, canvas, None, reason).cancelled,
-            RawTool::Zoom => self.zoom_tool.as_mut().is_some_and(|zoom| FullWindowCanvas::cancel(ctx, canvas, Some(zoom), reason).cancelled),
+        let _ = match self.tool {
+            RawTool::Hand => Some(FullWindowCanvas::cancel(ctx, canvas, None, reason)),
+            RawTool::Zoom => self.zoom_tool.as_mut().map(|zoom| FullWindowCanvas::cancel(ctx, canvas, Some(zoom), reason)),
             RawTool::Sampler => {
                 let mut pass = self.sampler_tool.pass(&self.samplers, size);
-                FullWindowCanvas::cancel(ctx, canvas, Some(&mut pass), reason).cancelled
+                Some(FullWindowCanvas::cancel(ctx, canvas, Some(&mut pass), reason))
             }
         };
-        before || ended
     }
 
     /// Applies what the Color Sampler tool asked for to the points.
@@ -1106,6 +1100,8 @@ struct Batch {
     copied: bool,
     /// The options a Save Images started in the batch leaves for the next save, written once the batch succeeds.
     save_options: Option<SaveImagesOptions>,
+    /// The before and after view to show, which ends a drag on the preview.
+    compare: Option<RawBeforeAfter>,
 }
 
 /// What a batch of automation fields can change, kept so a refused batch puts it back.
@@ -1374,6 +1370,8 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                         _ => {}
                     }
                 }
+                // A command that ended a drag of the before picture put the view back.
+                view = w.view;
 
                 // One develop for each settings, demosaic, visible part and zoom: Before and a samplers change start none.
                 // A develop still running for older settings runs on and shows; the newest settings' job is submitted
@@ -1424,7 +1422,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 let navigation = w.navigation;
                 let checkerboard = w.checkerboard;
                 let tool = w.tool;
-                let compare = w.leaving.unwrap_or(w.compare);
+                let compare = w.compare;
                 let show_strip = w.filmstrip.len() > 1;
                 let items = w.filmstrip.clone();
                 let browse = RefCell::new(w.browse.clone().unwrap_or_default());
@@ -1545,10 +1543,18 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                             };
                             // Two pictures: the before one first, so the view settles on the preview's own part.
                             let mut after_pane = None;
-                            let mut painted = None;
+                            let (mut painted, mut before_canvas, mut clicked) = (None, None, None::<FullWindowView>);
                             if !grid_on && let Some([before, after]) = compare.panes(ui) {
                                 let look = (navigation, checkerboard, tool == RawTool::Zoom);
-                                w.before_pane.show(ui, (compare, before), (source.before(), &mut view), look, words);
+                                let was = view;
+                                let pane = w.before_pane.show(ui, (compare, before), (source.before(), &mut view), look, words);
+                                // A click's zoom eases from the next pass on: until then both show the view it found.
+                                if FullWindowCanvas::ease_waits(ui.ctx(), pane) {
+                                    clicked = Some(std::mem::replace(&mut view, was));
+                                } else if let Some(preview) = w.canvas {
+                                    FullWindowCanvas::share_ease(ui.ctx(), pane, preview);
+                                }
+                                before_canvas = Some(pane);
                                 painted = Some(view);
                                 after_pane = Some(ui.new_child(egui::UiBuilder::new().max_rect(after).id_salt("after-pane")));
                             }
@@ -1581,8 +1587,20 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                                 }
                             };
                             // The preview moved after the before picture was painted: both paint again with where it went.
-                            if painted.is_some_and(|painted| compare::apart(&painted, &view)) {
+                            // A click's zoom waits for the next pass, so neither has moved yet.
+                            let preview = out.response.id;
+                            let waits = FullWindowCanvas::ease_waits(ui.ctx(), preview);
+                            if !waits && painted.is_some_and(|painted| compare::apart(&painted, &view)) {
                                 ui.ctx().request_discard("the before picture follows the preview");
+                            }
+                            if let Some(before) = before_canvas {
+                                let (from, to) = if clicked.is_some() { (before, preview) } else { (preview, before) };
+                                FullWindowCanvas::share_ease(ui.ctx(), from, to);
+                            }
+                            if let Some(clicked) = clicked {
+                                let mut next = clicked.view();
+                                next.rect = view.view().rect;
+                                view = view.took(next);
                             }
                             canvas_id = Some(out.response.id);
                             hover = out.hover.map(|point| [point.x, point.y]);
@@ -1659,7 +1677,6 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 }
             });
 
-        self.leaving = None;
         let output = shown.output;
         let mut events = std::mem::take(&mut self.queued);
         for step in actions.borrow().iter().filter_map(|action| if let Action::Step(step) = action { Some(*step) } else { None }) {
@@ -1816,7 +1833,10 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
             }
             "beforeAfter" => {
                 let compare = serde_json::from_value(value.clone()).map_err(|_| FieldRefusal::Rejects(&value).message(field))?;
-                self.set_compare(ctx, compare);
+                match self.batch.as_mut() {
+                    Some(batch) => batch.compare = Some(compare),
+                    None => self.set_compare(ctx, compare),
+                }
                 Ok(())
             }
             "demosaic" => {
@@ -1967,6 +1987,14 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
             }
         }
         let batch = self.batch.take().unwrap_or_default();
+        if let Some(compare) = batch.compare {
+            let view = self.view;
+            self.set_compare(ctx, compare);
+            // A view the batch set stands, wherever the drag it ended began.
+            if view != checkpoint.view {
+                self.view = view;
+            }
+        }
         self.save_scope(ctx);
         if let Some(options) = batch.save_options {
             set_saved_value(ctx, &SAVE_OPTIONS_KEY, Some(options));

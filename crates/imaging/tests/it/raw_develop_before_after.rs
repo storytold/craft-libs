@@ -50,10 +50,15 @@ fn center(host: &Host, fixture: &Fixture) -> Point {
 
 /// The size on screen of the picture painted in each of `panes`.
 fn painted(shapes: &[Shape], panes: &[Rect]) -> Vec<Vec2> {
+    placed(shapes, panes).iter().map(Rect::size).collect()
+}
+
+/// The picture painted in each of `panes`, from the middle of its pane.
+fn placed(shapes: &[Shape], panes: &[Rect]) -> Vec<Rect> {
     let picture = |pane: &Rect| {
         let textured = shapes.iter().filter(|shape| matches!(shape, Shape::Mesh(mesh) if mesh.texture_id != TextureId::default()));
         let parts = textured.map(Shape::visual_bounding_rect).filter(|part| pane.contains(part.center()));
-        parts.fold(Rect::NOTHING, Rect::union).size()
+        parts.fold(Rect::NOTHING, Rect::union).translate(-pane.center().to_vec2())
     };
     panes.iter().map(picture).collect()
 }
@@ -196,4 +201,89 @@ fn the_before_half_lies_on_a_ground_of_its_own_without_a_transparency_grid() {
     let half = Rect::from_min_max(canvas.min, egui::pos2(canvas.center().x, canvas.bottom()));
     let covered = |shape: &Shape| matches!(shape, Shape::Rect(rect) if rect.fill.is_opaque() && rect.rect.expand(1.0).contains_rect(half) && rect.rect.width() < half.width() + 2.0);
     assert!(fixture.frame_shapes().iter().any(covered), "the picture after the settings does not show through a transparent one before them");
+}
+
+/// The view beside the before picture, at a zoom a drag can move, and a drag of the before picture held.
+fn dragging(host: &Host, fixture: &mut Fixture, source: &Source) -> (Point, Point) {
+    set(host, fixture, source, json!("leftRight")).expect("a view");
+    focus_canvas(fixture);
+    for _ in 0..4 {
+        fixture.key(Key::Equals, Modifiers::COMMAND).idle(2);
+    }
+    let start = center(host, fixture);
+    let pane = canvases(fixture)[0];
+    fixture.drag_hold_at(pane.center(), Vec2::new(-40.0, -20.0)).idle(2);
+    let dragged = center(host, fixture);
+    assert!((dragged - start).hypot() > 1.0, "the drag moves both pictures");
+    (start, dragged)
+}
+
+fn set_all(host: &Host, fixture: &mut Fixture, source: &Source, fields: &[(&str, Value)]) -> Result<(), String> {
+    let fields: Vec<(String, Value)> = fields.iter().map(|(name, value)| ((*name).to_owned(), value.clone())).collect();
+    let set = host.borrow_mut().get_mut::<Hosted>().expect("open").workspace_mut().set_json_fields(fixture.ctx(), source, &fields);
+    fixture.idle(6);
+    set
+}
+
+#[trial]
+fn a_zoom_click_on_either_picture_moves_both_together_all_the_way() {
+    for pane in [0, 1] {
+        let (host, mut fixture, source) = shown();
+        set(&host, &mut fixture, &source, json!("leftRight")).expect("a view");
+        focus_canvas(&mut fixture);
+        // A picture smaller than its pane, so its size on screen is its zoom.
+        for _ in 0..3 {
+            fixture.key(Key::Minus, Modifiers::COMMAND).idle(2);
+        }
+        fixture.key(Key::Z, Modifiers::NONE).idle(2);
+        let panes = canvases(&fixture);
+        let at = panes[pane].center() + Vec2::new(30.0, 10.0);
+        fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::press(at)]);
+        let was = placed(&fixture.frame_shapes(), &panes);
+        let mut sizes = vec![placed(&fixture.frame_shapes_with(vec![pointer::release(at)]), &panes)];
+        for _ in 0..40 {
+            sizes.push(placed(&fixture.frame_shapes(), &panes));
+        }
+        let end = sizes.last().expect("frames").clone();
+        assert!(end[1].width() > was[1].width() + 1.0, "pane {pane}: the click zooms: {was:?} {end:?}");
+        let between = sizes.iter().filter(|now| now[1].width() > was[1].width() + 0.5 && now[1].width() < end[1].width() - 0.5).count();
+        assert!(between > 1, "pane {pane}: the zoom eases: {sizes:?}");
+        for now in &sizes {
+            let apart = (now[0].min - now[1].min).abs().max((now[0].max - now[1].max).abs()).max_elem();
+            assert!(apart < 1.5, "pane {pane}: both pictures lie alike in every frame, but {apart} points: {now:?}");
+        }
+    }
+}
+
+#[trial]
+fn a_drag_of_the_before_picture_ended_behind_the_grid_does_not_come_back_later() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = fixture(&host, &Rc::new(Cell::new(false)));
+    let source = Source::new();
+    host.borrow_mut().open(HostedWorkspace::new(RawDevelopWorkspace::new(open(RawTarget::OpenRaw)), source.clone()));
+    fixture.idle(10);
+    let (start, _) = dragging(&host, &mut fixture, &source);
+    set_all(&host, &mut fixture, &source, &[("beforeAfter", json!("single")), ("browse", json!({"grid": true}))]).expect("the fields");
+    set_all(&host, &mut fixture, &source, &[("browse", json!({"grid": false}))]).expect("the field");
+    assert!((center(&host, &fixture) - start).hypot() < 1.0, "the preview is where the drag found it");
+    set_all(&host, &mut fixture, &source, &[("view", json!(400.0))]).expect("the field");
+    set(&host, &mut fixture, &source, json!("leftRight")).expect("a view");
+    assert_eq!(field(&host, "view"), 400.0, "a later zoom stays");
+}
+
+#[trial]
+fn a_refused_batch_leaves_a_drag_of_the_before_picture_alone() {
+    let (host, mut fixture, source) = shown();
+    let (start, dragged) = dragging(&host, &mut fixture, &source);
+    let refused = set_all(&host, &mut fixture, &source, &[("beforeAfter", json!("single")), ("exposure", json!("much"))]);
+    assert!(refused.is_err());
+    assert_eq!(field(&host, "beforeAfter"), "leftRight");
+    assert!((center(&host, &fixture) - dragged).hypot() < 1.0, "the view stays where the drag has it");
+    let at = canvases(&fixture)[0].center();
+    fixture.frame(vec![pointer::moved(at + Vec2::new(-80.0, -40.0))]).idle(2);
+    assert!((center(&host, &fixture) - start).hypot() > (dragged - start).hypot() + 1.0, "and the drag goes on");
+
+    set_all(&host, &mut fixture, &source, &[("beforeAfter", json!("single")), ("exposure", json!(1.0))]).expect("the fields");
+    assert_eq!(field(&host, "beforeAfter"), "single");
+    assert!((center(&host, &fixture) - start).hypot() < 1.0, "a batch that succeeds ends the drag");
 }

@@ -1,6 +1,6 @@
 //! The before and after views of the preview: side by side or split in the middle, their key, button and menu.
 
-use craft_behavior::{CancelReason, IconId, Proposal};
+use craft_behavior::{CancelReason, CanvasView, IconId, Proposal};
 use craft_ui::buttons::{ActiveLook, IconButton, ToggleButton};
 use craft_ui::canvas::{NavigationOptions, RasterDisplay, RasterSource, ZoomTool};
 use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, Trigger};
@@ -145,7 +145,7 @@ pub(super) struct BeforePane {
 
 impl BeforePane {
     /// Shows `source`, the picture before the settings, at `rect` through the `view` it shares with the preview. The Zoom
-    /// tool works in it with `zooming`; otherwise a drag moves the picture.
+    /// tool works in it with `zooming`; otherwise a drag moves the picture. Returns the canvas's id.
     pub(super) fn show(
         &mut self,
         ui: &mut Ui,
@@ -153,7 +153,7 @@ impl BeforePane {
         (source, view): (&dyn RasterSource, &mut FullWindowView),
         (navigation, checker, zooming): (NavigationOptions, Option<Checker>, bool),
         words: &RawDevelopWords,
-    ) {
+    ) -> Id {
         let mut pane = ui.new_child(UiBuilder::new().max_rect(rect).id_salt("before-pane"));
         let mut canvas = FullWindowCanvas::new(Bind::bound(view), source)
             .navigation(navigation)
@@ -167,17 +167,20 @@ impl BeforePane {
             zoom.options = navigation;
             canvas = canvas.tool(zoom);
         }
-        self.canvas = Some(canvas.show(&mut pane).response.id);
+        let id = canvas.show(&mut pane).response.id;
+        self.canvas = Some(id);
+        id
     }
 
-    /// Ends a gesture on the pane. Returns whether one ran.
-    pub(super) fn cancel(&mut self, ctx: &Context, reason: CancelReason) -> bool {
-        let Some(canvas) = self.canvas else { return false };
+    /// Ends a gesture on the pane. Returns the view it puts back: the pane may not show again to report it.
+    pub(super) fn cancel(&mut self, ctx: &Context, reason: CancelReason) -> Option<CanvasView> {
+        let canvas = self.canvas?;
         // The zoom and the hand request no URLs, so the cancel response has nothing to open.
-        match self.zoom.as_mut().filter(|_| self.zooming) {
-            Some(zoom) => FullWindowCanvas::cancel(ctx, canvas, Some(zoom), reason).cancelled,
-            None => FullWindowCanvas::cancel(ctx, canvas, None, reason).cancelled,
-        }
+        let _ = match self.zoom.as_mut().filter(|_| self.zooming) {
+            Some(zoom) => FullWindowCanvas::cancel(ctx, canvas, Some(zoom), reason),
+            None => FullWindowCanvas::cancel(ctx, canvas, None, reason),
+        };
+        FullWindowCanvas::take_cancelled_view(ctx, canvas)
     }
 }
 
