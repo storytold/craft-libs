@@ -1628,6 +1628,7 @@ impl BodyHooks<'_> {
         #[cfg(feature = "testing")]
         crate::runtime::measure::count_body(ctx, id);
         layout_memory::begin_measure(ctx, id);
+        layout::open_cuts(ctx, id);
         self.reached = None;
         let available = match at.at {
             ShowAt::Rect(rect) => rect,
@@ -1680,7 +1681,8 @@ impl BodyHooks<'_> {
         let wide = self.wide();
         let record =
             |key: Id, took: Vec2| layout_memory::emit_record(ctx, key, layout_memory::Measured { wide, ..layout_memory::Measured::new(room, took) });
-        record(id, self.body_size.unwrap_or(Vec2::ZERO));
+        let took = layout_memory::Measured { wide, ..layout_memory::Measured::new(room, self.body_size.unwrap_or(Vec2::ZERO)) };
+        layout_memory::emit_record(ctx, id, layout_memory::Measured { cut: layout::close_cuts(ctx, id), ..took });
         if let Some(first) = self.first_line {
             record(sub(id, "first"), Vec2::new(0.0, first));
         }

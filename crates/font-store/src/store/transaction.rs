@@ -22,7 +22,7 @@ mod unfinished;
 mod unfinished_installs;
 use unfinished::Record;
 pub(super) use unfinished::{WHOLE, forget};
-use unfinished_installs::{delete_superseded, forget_install, is_waiting, note_install, old_name};
+use unfinished_installs::{delete_superseded, forget_install, is_waiting, keep_for_user, note_install, old_name};
 
 const LOCK_POLL: Duration = Duration::from_millis(10);
 /// The ledger's name in a removal's stage. Managed file names cannot start with a dot.
@@ -254,7 +254,16 @@ impl FontStore {
         }
         // What is at the path of a stage that was renamed isn't the store's.
         if result.is_err() || !taken.stage.in_place() {
-            forget(&taken.stage, &stage.dir);
+            // The record goes, and nothing else keeps the earlier files of the fonts from going back. After an
+            // error they are kept, or the record stays until they are.
+            if result.is_ok()
+                && let Err(error) = record.delete_waiting(&self.dir)
+            {
+                log::warn!("cannot delete the earlier files of the removed fonts: {error}");
+            }
+            if !taken.needs_record {
+                forget(&taken.stage, &stage.dir);
+            }
             stage.keep_for_recovery();
             return result;
         }
@@ -297,7 +306,7 @@ impl FontStore {
         if let Err(restore) = self.write_manifest(&before) {
             // The manifest lists the files as removed, so they stay out, in the stage.
             taken.kept = true;
-            record.keep_waiting(&self.dir, &taken.stage);
+            taken.needs_record = !record.keep_waiting(&self.dir, &taken.stage, &stage.dir);
             return Err(kept_in(&taken.stage.place(), &error, "restoring manifest.json", std::io::Error::other(restore)));
         }
         Err(error)
@@ -582,12 +591,14 @@ pub(super) struct TakenOut<'a> {
     ledger: Option<PathBuf>,
     /// The files stay out.
     pub(super) kept: bool,
+    /// The removal failed, and its record has to stay: an earlier file of the fonts isn't kept yet.
+    pub(super) needs_record: bool,
 }
 
 impl<'a> TakenOut<'a> {
     pub(super) fn new(folder: &'a Folder, stage: &Stage) -> Result<Self, Error> {
         let stage = open_stage(&stage.dir).map_err(io("opening the temporary folder"))?;
-        Ok(Self { folder, stage, moved: Vec::new(), ledger: None, kept: false })
+        Ok(Self { folder, stage, moved: Vec::new(), ledger: None, kept: false, needs_record: false })
     }
 
     /// Moves each file in the folder from the first path to the second; one that isn't there is
@@ -776,8 +787,8 @@ impl<'a> Commit<'a> {
     }
 
     /// Moves `files` from the temporary folder, which is swept, to one in [`REMOVING`], and tells
-    /// where they are. What can't move there stays until a sweep. No other folder will do: font scans
-    /// skip only these two.
+    /// where they are. What can't move there is kept where it is ([`keep_for_user`]), and the sweep passes over
+    /// the folder until the user took it. No other folder will do: font scans skip only these two.
     fn keep_for_recovery(&self, files: &[PathBuf]) -> String {
         let recovery = Stage::in_dir(&store_of(self.stage).join(REMOVING)).and_then(|stage| {
             let opened = open_stage(&stage.dir).map_err(io("opening the recovery folder"))?;
@@ -796,9 +807,16 @@ impl<'a> Commit<'a> {
         }
         if !left.is_empty() {
             self.stage.keep();
-            // The user gets the path, so no later call moves the files or keeps the folder.
-            forget_install(&self.opened);
-            places.push(format!("{} (move them soon: a later install deletes this folder)", self.opened.place()));
+            // The record stays: it can say that they are kept, and the next call deletes one with no use.
+            let keep = |file: &PathBuf| keep_for_user(&self.opened, file);
+            let place = self.opened.place();
+            places.push(match left.iter().map(keep).fold(Ok(()), std::io::Result::and) {
+                Ok(()) => place,
+                Err(error) => {
+                    log::warn!("cannot record that the fonts in {place} are kept: {error}");
+                    format!("{place} (move them soon: a later call can put them back or delete them)")
+                }
+            });
         }
         places.join(" and ")
     }
