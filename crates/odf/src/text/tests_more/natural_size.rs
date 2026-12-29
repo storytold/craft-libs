@@ -8,8 +8,13 @@ use crate::text::tests::{NS_T, content_of, export_model, zip_of};
 
 /// A 400 × 200 pixel picture, a JPEG or a PNG, stating `ppi` pixels per inch, if any.
 fn picture(jpeg: bool, ppi: Option<u16>) -> Vec<u8> {
+    picture_of(400, 200, jpeg, ppi)
+}
+
+/// [`picture`], `w` × `h` pixels.
+fn picture_of(w: u32, h: u32, jpeg: bool, ppi: Option<u16>) -> Vec<u8> {
     let mut b = Vec::new();
-    let img = image::RgbImage::from_pixel(400, 200, image::Rgb([200, 80, 40]));
+    let img = image::RgbImage::from_pixel(w, h, image::Rgb([200, 80, 40]));
     img.write_to(&mut std::io::Cursor::new(&mut b), if jpeg { image::ImageFormat::Jpeg } else { image::ImageFormat::Png }).unwrap();
     if jpeg {
         // The JFIF density: its unit (1 = inch, 0 = none), then across and down.
@@ -105,4 +110,32 @@ fn a_wrap_outline_is_measured_in_the_pictures_own_size() {
     let (_, _, polygon) = look(&crate::text::import(&saved).unwrap());
     let polygon = polygon.expect("the outline");
     assert!(polygon.iter().zip(triangle).all(|(a, b)| (i64::from(a[0]) - b.0).abs() < 100 && (i64::from(a[1]) - b.1).abs() < 100), "{polygon:?}");
+}
+
+/// A picture whose own size is larger than a frame can be keeps its crop, and one whose size is
+/// under a hundredth of a point has an outline with a size.
+#[test]
+fn pictures_of_extreme_own_sizes_keep_their_crop_and_outline() {
+    let saved = export_model(&document(&picture_of(4000, 20, true, Some(72)), r#"fo:clip="rect(0pt, 0pt, 0pt, 2000pt)""#, "")).unwrap();
+    let (crop, ..) = look(&crate::text::import(&saved).unwrap());
+    assert!((crop[0] - 0.5).abs() < 0.01, "{crop:?}");
+    let saved = export_model(&document(&picture_of(1, 1, true, Some(15_000)), r#"style:wrap-contour="true""#, "")).unwrap();
+    let xml = content_of(&saved);
+    let outline = &xml[xml.find("<draw:contour-polygon").expect("an outline")..];
+    let width: f32 = value(outline, "svg:width").trim_end_matches("pt").parse().unwrap();
+    assert!(width > 0.0, "{outline}");
+}
+
+/// Only an outline that goes round the picture's rectangle says no more than having none.
+#[test]
+fn an_outline_through_the_corners_that_crosses_is_kept() {
+    let outline = |points: &str| {
+        let polygon = format!(
+            r#"<draw:contour-polygon svg:width="400px" svg:height="200px" svg:viewBox="0 0 21600 21600" draw:points="{points}" draw:recreate-on-edit="false"/>"#
+        );
+        look(&document(&picture(true, None), r#"style:wrap-contour="true""#, &polygon)).2
+    };
+    assert_eq!(outline("21600,0 21600,21600 0,21600 0,0"), None);
+    assert_eq!(outline("0,21600 21600,21600 21600,0 0,0"), None);
+    assert!(outline("0,0 21600,21600 0,21600 21600,0").is_some());
 }

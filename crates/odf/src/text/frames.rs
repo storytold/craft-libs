@@ -92,7 +92,8 @@ fn clip_rect(v: &str) -> Option<[f32; 4]> {
         .map(|p| if p.trim() == "auto" { Some(0.0) } else { length(p).filter(|v| v.is_finite()) })
         .collect::<Option<Vec<f32>>>()?;
     let [t, r, b, l]: [f32; 4] = parts.try_into().ok()?;
-    Some([t, r, b, l].map(|v| v.clamp(0.0, MAX_LEN)))
+    // Not held to the size a frame can have: a picture's own size can be larger.
+    Some([t, r, b, l].map(|v| v.max(0.0)))
 }
 
 /// A frame's contour (§10.4.11 `draw:contour-polygon`: its `draw:points` in its `svg:viewBox`)
@@ -137,7 +138,9 @@ pub(super) fn contour_xml(img: &craft_flow::Img) -> String {
     let natural = if img.object.is_some() { None } else { natural_size(&img.data) };
     let (w, h, points) = match (natural, own) {
         (Some(n), own) => {
-            let (w, h) = n.px.map_or_else(|| (pt(n.pt.0), pt(n.pt.1)), |(w, h)| (format!("{w}px"), format!("{h}px")));
+            // A picture of few pixels and a high resolution is smaller than `pt` can say.
+            let len = |v: f32| if v < 1.0 { format!("{v}pt") } else { pt(v) };
+            let (w, h) = n.px.map_or_else(|| (len(n.pt.0), len(n.pt.1)), |(w, h)| (format!("{w}px"), format!("{h}px")));
             let points = own.unwrap_or(&FRAME_CORNERS).iter().map(|p| on_whole_picture(*p, crop_of(img))).collect();
             (w, h, points)
         }
@@ -183,8 +186,14 @@ pub(super) fn contour_in_frame(
     let points: Vec<(i64, i64)> = outline.points.iter().map(|[x, y]| (map(*x, l, r), map(*y, t, b))).collect();
     // Within what rounding moves a corner by.
     let at = |v: i64, corner: i32| (v - i64::from(corner)).abs() <= 100;
-    let is_corner = |c: &[i32; 2]| points.iter().any(|p| at(p.0, c[0]) && at(p.1, c[1]));
-    if points.len() == 4 && FRAME_CORNERS.iter().all(is_corner) {
+    // From any corner, either way round; corners in another order cross.
+    let rectangle = |from: usize, step: usize| {
+        points.iter().enumerate().all(|(i, p)| {
+            let [x, y] = FRAME_CORNERS[(from + i * step) % 4];
+            at(p.0, x) && at(p.1, y)
+        })
+    };
+    if points.len() == 4 && (0..4).any(|from| rectangle(from, 1) || rectangle(from, 3)) {
         return None;
     }
     craft_wordmodel::wrap::WrapPolygon::new(outline.edited, points).map(std::sync::Arc::new)
