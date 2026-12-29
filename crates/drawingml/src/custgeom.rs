@@ -503,7 +503,7 @@ pub fn read_cxn_lst(cg: &El, w_emu: f64, h_emu: f64) -> Vec<ConnectionSite> {
 }
 
 /// Write custom paths as `a:custGeom`. Coordinates are integers in the file, so small path spaces
-/// are scaled up. `sites` go out as `a:cxnLst` in the shape's space `ext` (EMU).
+/// are scaled up when a coordinate has a fraction. `sites` go out as `a:cxnLst` in the shape's space `ext` (EMU).
 pub fn write_cust_geom(w: &mut Writer, paths: &[CustomPath], sites: &[ConnectionSite], ext: (i64, i64)) {
     w.open("a:custGeom", &[]);
     for list in ["a:avLst", "a:gdLst", "a:ahLst"] {
@@ -526,7 +526,9 @@ pub fn write_cust_geom(w: &mut Writer, paths: &[CustomPath], sites: &[Connection
     for p in paths {
         let (pw, ph) = (finite(p.w).abs(), finite(p.h).abs());
         let m = pw.max(ph);
-        let k = if m > 0.0 && m < 20_000.0 { 100_000.0 / m } else { 1.0 };
+        let commands = parse_path(&p.d);
+        let whole = [pw, ph].iter().chain(commands.iter().flat_map(|(_, v)| v)).all(|v| v.fract() == 0.0);
+        let k = if m > 0.0 && m < 20_000.0 && !whole { 100_000.0 / m } else { 1.0 };
         let r = |v: f64| (finite(v) * k).round().clamp(-2.0e9, 2.0e9) as i64;
         let fill = match p.fill {
             FillMode::Norm => None,
@@ -537,7 +539,7 @@ pub fn write_cust_geom(w: &mut Writer, paths: &[CustomPath], sites: &[Connection
             FillMode::DarkenLess => Some("darkenLess"),
         };
         w.tag("a:path").attr("w", r(pw).max(0)).attr("h", r(ph).max(0)).attr_opt("fill", fill).attr_opt("stroke", (!p.stroke).then_some("0")).open();
-        for (c, v) in parse_path(&p.d) {
+        for (c, v) in commands {
             let pts: Vec<(i64, i64)> = v
                 .chunks(2)
                 .filter_map(|c| match c {
@@ -662,15 +664,20 @@ mod tests {
 
     #[test]
     fn write_then_read_path() {
-        let p = CustomPath { w: 100.0, h: 50.0, d: "M 0 0 L 100 0 C 100 10 90 50 50 50 Q 0 50 0 0 Z".into(), fill: FillMode::Norm, stroke: true };
-        let mut w = Writer::new();
-        write_cust_geom(&mut w, std::slice::from_ref(&p), &[], (0, 0));
-        let d = parse(w.as_str().as_bytes()).unwrap();
-        let back = read_cust_geom(&d, 1.0, 1.0);
-        assert_eq!(back.len(), 1);
-        // Scaled by 1000 (100 → 100000).
-        assert_eq!(back[0].w, 100_000.0);
-        assert_eq!(back[0].d, "M 0 0 L 100000 0 C 100000 10000 90000 50000 50000 50000 Q 0 50000 0 0 Z");
+        let back = |d: &str| {
+            let p = CustomPath { w: 100.0, h: 50.0, d: d.into(), fill: FillMode::Norm, stroke: true };
+            let mut w = Writer::new();
+            write_cust_geom(&mut w, std::slice::from_ref(&p), &[], (0, 0));
+            let mut back = read_cust_geom(&parse(w.as_str().as_bytes()).unwrap(), 1.0, 1.0);
+            assert_eq!(back.len(), 1);
+            back.remove(0)
+        };
+        // Whole numbers stay as they are.
+        let whole = "M 0 0 L 100 0 C 100 10 90 50 50 50 Q 0 50 0 0 Z";
+        assert_eq!((back(whole).w, back(whole).h, back(whole).d.as_str()), (100.0, 50.0, whole));
+        // The file has no fractions, so a path with them is scaled by 1000 (100 → 100000).
+        let half = back("M 0.5 0 L 100 0 Z");
+        assert_eq!((half.w, half.h, half.d.as_str()), (100_000.0, 50_000.0, "M 500 0 L 100000 0 Z"));
     }
 
     #[test]
