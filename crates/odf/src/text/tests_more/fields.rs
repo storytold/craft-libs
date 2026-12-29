@@ -223,6 +223,10 @@ fn a_fields_options_are_kept() {
     assert!(xml.contains(r#"<text:file-name text:display="name-and-extension">"#), "{xml}");
     let back: Vec<String> = fields(&import(&saved).unwrap()).into_iter().map(|(c, _)| c).collect();
     assert_eq!(back, codes);
+    // After another switch, too.
+    d.body = vec![field_para(&[("NUMPAGES \\* MERGEFORMAT \\* ROMAN", Some("x"))])];
+    let back = import(&export(&d).unwrap()).unwrap();
+    assert_eq!(fields(&back)[0].0, "NUMPAGES \\* ROMAN");
 }
 
 #[test]

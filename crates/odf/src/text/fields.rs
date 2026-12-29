@@ -244,7 +244,7 @@ pub(super) fn element(instr: &str, result: &str, data_style: Option<&str>) -> Op
             Some(format!("<text:chapter text:display=\"{display}\" text:outline-level=\"{level}\">{result}</text:chapter>"))
         }
         "PAGE" => {
-            let arabic = || switch_arg(instr, '*').is_some_and(|f| f.eq_ignore_ascii_case("arabic")).then_some("1");
+            let arabic = || format_switches(instr).any(|f| f.eq_ignore_ascii_case("arabic")).then_some("1");
             let fmt = num_format(instr).or_else(arabic).map(|f| format!(" style:num-format=\"{f}\"")).unwrap_or_default();
             Some(format!("<text:page-number{fmt} text:select-page=\"current\">{result}</text:page-number>"))
         }
@@ -503,23 +503,25 @@ pub(super) fn xe_instr(key1: Option<&str>, key2: Option<&str>, value: &str) -> O
 /// the code gives (`AUTHOR "Jane Doe"`), or in another letter case (`\* Upper`).
 fn changes_text(instr: &str) -> bool {
     let given = instr.split_whitespace().nth(1).is_some_and(|w| !w.starts_with('\\'));
-    let recased = |switch: &str| {
-        let format = switch.split_whitespace().next().unwrap_or("");
-        ["Upper", "Lower", "FirstCap", "Caps"].iter().any(|f| format.eq_ignore_ascii_case(f))
-    };
-    given || instr.split("\\*").skip(1).any(recased)
+    let recased = |switch: &str| ["Upper", "Lower", "FirstCap", "Caps"].iter().any(|f| switch.eq_ignore_ascii_case(f));
+    given || format_switches(instr).any(recased)
 }
 
 /// The `style:num-format` of field code `instr`'s number format switch, when it is one
 /// of letters.
 fn num_format(instr: &str) -> Option<&'static str> {
-    match switch_arg(instr, '*')?.as_str() {
+    format_switches(instr).find_map(|f| match f {
         "roman" => Some("i"),
         "ROMAN" => Some("I"),
         "alphabetic" => Some("a"),
         "ALPHABETIC" => Some("A"),
         _ => None,
-    }
+    })
+}
+
+/// What each format switch (`\*`) of field code `instr` says: there can be several, in any order.
+fn format_switches(instr: &str) -> impl Iterator<Item = &str> {
+    instr.split("\\*").skip(1).filter_map(|s| s.split_whitespace().next()).map(|f| f.trim_matches('"'))
 }
 
 /// The number format switch of a field element with attributes `a`: the other way round from
@@ -532,17 +534,6 @@ fn number_switch(a: &Attrs) -> Option<&'static str> {
         "A" => Some("ALPHABETIC"),
         _ => None,
     }
-}
-
-/// The argument of switch `\sw` in field code `instr` (quoted or one word).
-fn switch_arg(instr: &str, sw: char) -> Option<String> {
-    let at = instr.find(&format!("\\{sw}"))?;
-    let rest = instr.get(at + 2..)?.trim_start();
-    let arg = match rest.strip_prefix('"') {
-        Some(q) => q.split('"').next()?,
-        None => rest.split_whitespace().next()?,
-    };
-    Some(arg.chars().take(64).collect())
 }
 
 /// The sequence (`SEQ`) field code `instr` counts, if it is one.
