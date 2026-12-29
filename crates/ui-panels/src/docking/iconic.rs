@@ -7,8 +7,8 @@ use super::dock_column::{
 };
 use super::group::GripMarks;
 use super::{
-    CardInset, DockSizes, DockSpot, DockTargets, DockWords, DragUnit, Flyout, FlyoutHeight, GroupAt, PanelKey, PanelSpec, Splitter, start_group_drag,
-    start_icon_drag,
+    CardInset, ColumnsBeside, DockSizes, DockSpot, DockTargets, DockWords, DragUnit, Flyout, FlyoutHeight, GroupAt, PanelKey, PanelSpec, Splitter,
+    start_group_drag, start_icon_drag,
 };
 use crate::buttons::{ActiveLook, IconButton};
 use crate::contract::overlay::{Anchor, PlacementKind, Popup, popup_ended};
@@ -493,6 +493,9 @@ pub struct IconicColumn<'a, P: Value + Hash + 'static> {
     /// sit inside the card, inset by that on its outer side and by [`DockSizes::card`] on its top and bottom.
     #[prop]
     card: Option<CardInset>,
+    /// The docked columns beside this one: a band of a shared edge reaches as far into each as that column's own.
+    #[prop]
+    beside: ColumnsBeside,
     /// The look of the dock's panel tabs ([`DockConfig::tab_look`](super::DockConfig::tab_look)): the column's bar
     /// lies on the surface the groups' tab strips do.
     #[prop]
@@ -626,6 +629,7 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
             mode: IconicMode::Flyouts,
             within: Rect::NOTHING,
             card: None,
+            beside: ColumnsBeside::default(),
             tab_look: PanelTabLook::Plain,
             active_look: None,
             framed: false,
@@ -1459,39 +1463,39 @@ impl<P: Value + Debug + Hash + 'static> IconicColumn<'_, P> {
 
     /// Registers the drop spots of the column the way an expanded column registers them: the bands of a dock
     /// column's two edges (a new column beside it), the seam on the separator between two icon groups (a new group
-    /// between them), the top of the first group and the bottom of the last down to the column's foot (a new group
-    /// above or below), and the cells of each icon group (join its tabs). A floating column registers no edge bands:
-    /// nothing goes beside it. The column's rect keeps a drag's name off the icons.
+    /// between them), the top of the first group with the bar over it and the bottom of the last down to the column's foot
+    /// (a new group above or below), and the cells of each icon group (join its tabs). A floating column registers no edge
+    /// bands: nothing goes beside it. The column's rect keeps a drag's name off the icons.
     fn register(&self, ctx: &egui::Context, rect: Rect, rtl: bool, plan: &Plan, sizes: &IconicSizes) {
         let anchor = |group: usize| self.column.groups.get(group).and_then(|group| group.panels.first());
         let Some(first) = anchor(0) else { return };
         DockTargets::<P>::register_icons(ctx, self.dock, rect);
         if self.bar == ColumnBar::Own {
-            register_edges(ctx, self.dock, first, rect, rtl, &sizes.column);
+            register_edges(ctx, self.dock, first, (rect, sizes.column.edge_reach(true, rect.width())), self.beside, rtl, &sizes.column);
         }
         let half = sizes.column.seam_band * 0.5;
-        // How far the top and bottom bands reach into a group's cells: a quarter of a short group leaves its middle
-        // to the join.
+        // How far a band reaches into a group's cells: a quarter of a short group leaves its middle to the join.
         let reach = |group: &Rect| half.min(group.height() * 0.25);
         let mut above: Option<(&P, Rect)> = None;
         for (at, group) in &plan.groups {
             let Some(panel) = anchor(*at) else { continue };
             DockTargets::register(ctx, self.dock, DockSpot::group(panel.clone(), DockSide::Center), *group);
             if let Some((before, over)) = above {
-                let middle = (over.bottom() + group.top()) * 0.5;
-                let seam = Rect::from_x_y_ranges(group.x_range(), (middle - half)..=(middle + half));
-                DockTargets::register(ctx, self.dock, DockSpot::seam(before.clone(), panel.clone()), seam);
+                let seam = Rect::from_x_y_ranges(group.x_range(), (over.bottom() - reach(&over))..=(group.top() + reach(group)));
+                // The mark's line lies in the middle of the separator.
+                let separator = Rect::from_x_y_ranges(group.x_range(), over.bottom()..=group.top());
+                DockTargets::register_in(ctx, self.dock, DockSpot::seam(before.clone(), panel.clone()), seam, separator);
             }
             above = Some((panel, *group));
         }
         if let Some((_, top)) = plan.groups.first() {
-            let band = Rect::from_x_y_ranges(top.x_range(), plan.body.top()..=(top.top() + reach(top)));
+            let band = Rect::from_x_y_ranges(top.x_range(), rect.top()..=(top.top() + reach(top)));
             DockTargets::register_in(ctx, self.dock, DockSpot::group(first.clone(), DockSide::Top), band, *top);
         }
         if let Some((at, bottom)) = plan.groups.last()
             && let Some(last) = anchor(*at)
         {
-            let band = Rect::from_x_y_ranges(bottom.x_range(), (bottom.bottom() - reach(bottom))..=plan.body.bottom().max(bottom.bottom()));
+            let band = Rect::from_x_y_ranges(bottom.x_range(), (bottom.bottom() - reach(bottom))..=rect.bottom().max(bottom.bottom()));
             DockTargets::register_in(ctx, self.dock, DockSpot::group(last.clone(), DockSide::Bottom), band, *bottom);
         }
     }

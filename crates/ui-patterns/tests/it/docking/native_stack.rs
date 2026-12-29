@@ -13,7 +13,7 @@ use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::trial;
 use craft_ui::testing::windows::FakeSystem;
 use craft_ui_test_kit::windows::{Out, Windows};
-use egui::{Event, Pos2, Rect, Ui, Vec2, ViewportCommand, ViewportId, ViewportInfo};
+use egui::{Event, Modifiers, Pos2, Rect, Ui, Vec2, ViewportCommand, ViewportId, ViewportInfo};
 use std::sync::Arc;
 
 /// The systems with palettes in OS windows. Windows keeps a palette above the main window by owning it, the others by
@@ -28,15 +28,22 @@ const MAIN_AT: Rect = Rect { min: Pos2::new(100.0, 100.0), max: Pos2::new(1100.0
 const LEFT_AT: Rect = Rect { min: Pos2::new(200.0, 200.0), max: Pos2::new(450.0, 500.0) };
 const RIGHT_AT: Rect = Rect { min: Pos2::new(600.0, 200.0), max: Pos2::new(850.0, 500.0) };
 
-/// Panels named by their number, of which the left palette's stays in the app window if `keeps_left`.
+/// Panels named by their number, of which the left palette's stays in the app window if `keeps_left` and the right one's takes
+/// no other panel if `right_alone`.
 #[derive(PlainData)]
 struct Specs {
     keeps_left: bool,
+    right_alone: bool,
 }
 
 impl PanelSpecs<usize> for Specs {
     fn spec(&self, panel: &usize) -> PanelSpec {
         PanelSpec::new(format!("Panel {panel}")).allow_native(!(self.keeps_left && *panel == LEFT))
+    }
+
+    fn permissions(&self, panel: &usize) -> Permissions {
+        let takes = !(self.right_alone && *panel == RIGHT);
+        Permissions::ALL.accepts_tabs(takes).accepts_splits(takes).shares_column(takes)
     }
 }
 
@@ -98,7 +105,12 @@ struct Desk {
     right: ViewportId,
     /// Whether the main window got the pointer of a drag from a palette in the last frame.
     main_reached: bool,
+    /// The keys held in every window from the next frame on.
+    held: Modifiers,
 }
+
+/// The key that floats a dragged panel wherever it is let go.
+const FLOATS: Modifiers = Modifiers { ctrl: true, command: true, ..Modifiers::NONE };
 
 impl Desk {
     /// The desk on `os`, with the right palette's window reporting `right` once it opens.
@@ -118,10 +130,11 @@ impl Desk {
         windows.root_info(at_scale(os, info(MAIN_AT), scales.main));
         let in_main = |rect: Rect| over(rect.translate(-MAIN_AT.min.to_vec2()), points(os, scales.main));
         let mut palette = Floating::single(100, vec![LEFT], 0, in_main(LEFT_AT));
-        let specs = Tracked::new(Specs { keeps_left: left(&mut palette) });
+        let specs = Tracked::new(Specs { keeps_left: left(&mut palette), right_alone: false });
         let floating = vec![palette, Floating::single(101, vec![RIGHT], 0, in_main(RIGHT_AT))];
         let workspace = Arc::new(Workspace::new(Layout::new(Some(Node::tabs(vec![DOCKED], 0)), floating)));
-        let mut desk = Desk { windows, workspace, specs, left: ViewportId::ROOT, right: ViewportId::ROOT, main_reached: false };
+        let mut desk =
+            Desk { windows, workspace, specs, left: ViewportId::ROOT, right: ViewportId::ROOT, main_reached: false, held: Modifiers::NONE };
         let mut opened = Vec::new();
         for _ in 0..3 {
             let out = desk.frame(vec![]);
@@ -149,7 +162,16 @@ impl Desk {
 
     /// One frame; `left` events go to the window the left palette shows in.
     fn frame(&mut self, mut left: Vec<Event>) -> Out {
-        let root = if self.left == ViewportId::ROOT { std::mem::take(&mut left) } else { Vec::new() };
+        self.windows.child_modifiers(self.held);
+        for event in &mut left {
+            if let Event::PointerButton { modifiers, .. } = event {
+                *modifiers = self.held;
+            }
+        }
+        let mut root = vec![Event::ModifiersChanged(self.held)];
+        if self.left == ViewportId::ROOT {
+            root.append(&mut left);
+        }
         if !left.is_empty() {
             self.windows.send(self.left, left);
         }
@@ -236,6 +258,34 @@ fn a_tab_dragged_from_one_palette_onto_another_joins_it_and_not_the_main_window_
     }
 }
 
+/// A palette in an OS window takes a tab as a group on top at its title row. One that takes no other panel keeps the drop from
+/// the main window under it: nothing floats or docks there.
+#[trial]
+fn a_tab_let_go_over_another_palette_goes_on_top_at_its_title_row_and_stays_where_the_palette_takes_none() {
+    for os in SYSTEMS {
+        for right_alone in [false, true] {
+            let mut desk = Desk::on(os, info(RIGHT_AT));
+            desk.specs = Tracked::new(Specs { keeps_left: false, right_alone });
+            let before = desk.workspace.layout().clone();
+            let from = desk.tab_of(desk.left).center();
+            let at = if right_alone { RIGHT_AT.center() } else { Pos2::new(RIGHT_AT.center().x, RIGHT_AT.min.y + 6.0) };
+            let mark = desk.hover(from, at - LEFT_AT.min.to_vec2());
+            assert_eq!(mark.is_some(), !right_alone, "{os:?}, right_alone {right_alone}: only a palette that takes the tab marks it");
+            for events in [vec![release(at - LEFT_AT.min.to_vec2())], vec![], vec![], vec![]] {
+                desk.frame(events);
+            }
+            let layout = desk.workspace.layout();
+            if right_alone {
+                assert_eq!(*layout, before, "{os:?}: the tab stays in its palette");
+                continue;
+            }
+            let window = layout.floating.iter().find(|window| window.contains(&LEFT)).expect("the tab floats");
+            let groups: Vec<_> = window.column.groups.iter().map(|group| group.panels.clone()).collect();
+            assert_eq!(groups, [vec![LEFT], vec![RIGHT]], "{os:?}: a group above the palette's own");
+        }
+    }
+}
+
 /// The right palette's OS title bar lies outside its content and over the main window's dock. A tab dragged onto it and
 /// let go there never reaches the main window, which neither docks it nor floats it: no window takes it, so the palette
 /// it came from tears it off where it was let go. Beside the title bar the main window gets the same drag.
@@ -268,20 +318,20 @@ fn a_tab_let_go_over_a_palettes_title_bar_does_not_reach_the_main_window_under_i
     }
 }
 
-/// A panel alone in its palette, let go by its tab where nothing takes it, moves its OS window under the pointer: over
-/// another palette's own title row, on the main window or off it, over its own title row and over the bare desktop, on
-/// monitors of any scales.
+/// A panel alone in its palette, let go by its tab where it floats, moves its OS window under the pointer: over its own title
+/// row, over the bare desktop and, with the key that floats it, over another palette's title row, on the main window or off
+/// it, on monitors of any scales.
 #[trial]
-fn a_lone_tab_let_go_where_nothing_takes_it_moves_its_window_there() {
+fn a_lone_tab_let_go_where_it_floats_moves_its_window_there() {
     let off_main = Rect::from_min_size(Pos2::new(1300.0, 900.0), RIGHT_AT.size());
     let low = Rect::from_min_size(Pos2::new(600.0, 760.0), RIGHT_AT.size());
     let title_of = |rect: Rect| Pos2::new(rect.center().x, rect.min.y + 6.0);
     let places = [
-        (RIGHT_AT, title_of(RIGHT_AT)),
-        (off_main, title_of(off_main)),
-        (low, title_of(low)),
-        (RIGHT_AT, title_of(LEFT_AT)),
-        (RIGHT_AT, Pos2::new(1500.0, 300.0)),
+        (RIGHT_AT, title_of(RIGHT_AT), FLOATS),
+        (off_main, title_of(off_main), FLOATS),
+        (low, title_of(low), FLOATS),
+        (RIGHT_AT, title_of(LEFT_AT), Modifiers::NONE),
+        (RIGHT_AT, Pos2::new(1500.0, 300.0), Modifiers::NONE),
     ];
     let scales = [
         Scales::ONE,
@@ -292,8 +342,9 @@ fn a_lone_tab_let_go_where_nothing_takes_it_moves_its_window_there() {
     ];
     let mut wrong = Vec::new();
     for os in SYSTEMS {
-        for ((right_at, at), scales) in places.into_iter().flat_map(|place| scales.map(|scales| (place, scales))) {
+        for ((right_at, at, held), scales) in places.into_iter().flat_map(|place| scales.map(|scales| (place, scales))) {
             let mut desk = Desk::scaled(os, info(right_at), scales);
+            desk.held = held;
             let own = points(os, scales.left);
             let from = desk.tab_of(desk.left).center();
             let over = Pos2::ZERO + (at - LEFT_AT.min) / own;
@@ -328,7 +379,7 @@ fn a_lone_tab_let_go_where_nothing_takes_it_moves_its_window_there() {
     assert!(wrong.is_empty(), "the title row is under the pointer and the layout keeps that place:\n{}", wrong.join("\n"));
 }
 
-/// A lone panel kept in the app window, which has a placement of an OS window from before, let go over another palette's
+/// A lone panel kept in the app window, which has a placement of an OS window from before, floated over another palette's
 /// title row lands in the main window under the pointer, whatever the scales of the placement and the monitors.
 #[trial]
 fn a_lone_tab_kept_in_the_app_window_lands_under_the_pointer_whatever_its_saved_scale() {
@@ -340,6 +391,7 @@ fn a_lone_tab_kept_in_the_app_window_lands_under_the_pointer_whatever_its_saved_
                 palette.native = Some(Placement::new(palette.rect.size().into(), saved));
                 true
             });
+            desk.held = FLOATS;
             let from = desk.left_handle(Role::TAB).center();
             let to = Pos2::ZERO + (at - MAIN_AT.min) / points(os, main);
             desk.drag(from, to);
@@ -352,7 +404,7 @@ fn a_lone_tab_kept_in_the_app_window_lands_under_the_pointer_whatever_its_saved_
     assert!(wrong.is_empty(), "the title row is under the pointer:\n{}", wrong.join("\n"));
 }
 
-/// A lone panel kept in the app window, let go over a palette beside the main window's content, goes to the place the mark in
+/// A lone panel kept in the app window, floated over a palette beside the main window's content, goes to the place the mark in
 /// that palette covers on the screen, inside the main window. A placement of an OS window from before then has that place,
 /// whatever scale it was saved at.
 #[trial]
@@ -368,6 +420,7 @@ fn a_lone_tab_kept_in_the_app_window_goes_inside_it_where_the_mark_showed() {
                 palette.native = Some(Placement::new(palette.rect.size().into(), saved));
                 true
             });
+            desk.held = FLOATS;
             let from = desk.left_handle(Role::TAB).center();
             let mark = desk.hover(from, to).expect("the other palette marks the place");
             for events in [vec![release(to)], vec![], vec![]] {
@@ -391,7 +444,7 @@ fn a_lone_tab_kept_in_the_app_window_goes_inside_it_where_the_mark_showed() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// The mark in another palette of a palette in an OS window starts where that window goes, and is as wide in the other
+/// The mark in another palette of a palette in an OS window that floats over it starts where that window goes, and is as wide in the other
 /// palette's points as the window in its own, expanded or collapsed: a window keeps its size in points on a monitor of
 /// another scale.
 #[trial]
@@ -406,6 +459,7 @@ fn the_mark_of_a_palette_over_another_starts_where_its_window_goes_and_is_as_wid
                 palette.column.iconic = collapsed;
                 false
             });
+            desk.held = FLOATS;
             let own = points(os, left);
             let from = desk.left_handle(if collapsed { Role::BUTTON } else { Role::TAB }).center();
             let window = |desk: &Desk| desk.windows.facts(desk.left).inner_rect.expect("the palette's window reports its place");
@@ -430,7 +484,7 @@ fn the_mark_of_a_palette_over_another_starts_where_its_window_goes_and_is_as_wid
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// A palette let go over another palette's title row keeps to the edge of the main window nearer the pointer when it is
+/// A palette floated over another palette's title row keeps to the edge of the main window nearer the pointer when it is
 /// collapsed, before the drag or after it, also where a point of its own scale is larger or smaller than one of the main
 /// window's.
 #[trial]
@@ -448,6 +502,7 @@ fn a_collapsed_palette_keeps_to_the_main_windows_nearer_edge_at_every_scale() {
                 palette.edge = collapsed.then_some(if edge == DockEdge::End { DockEdge::Start } else { DockEdge::End });
                 false
             });
+            desk.held = FLOATS;
             let from = desk.left_handle(if collapsed { Role::BUTTON } else { Role::TAB }).center();
             let at = Pos2::new(MAIN_AT.min.x + x, right_at.min.y + 6.0);
             // A collapsed window is as wide as the strip, at the side of its rect the strip keeps to.
@@ -496,8 +551,9 @@ fn a_collapsed_palette_opens_at_its_saved_place_and_stays_there_at_every_scale()
             (native.normal.pos, native.position_px) = (at.into(), Some([(at.x * scale) as i32, (at.y * scale) as i32]));
             palette.native = Some(native);
             let workspace = Arc::new(Workspace::new(Layout::new(Some(Node::tabs(vec![DOCKED], 0)), vec![palette])));
-            let specs = Tracked::new(Specs { keeps_left: false });
-            let mut desk = Desk { windows, workspace, specs, left: ViewportId::ROOT, right: ViewportId::ROOT, main_reached: false };
+            let specs = Tracked::new(Specs { keeps_left: false, right_alone: false });
+            let mut desk =
+                Desk { windows, workspace, specs, left: ViewportId::ROOT, right: ViewportId::ROOT, main_reached: false, held: Modifiers::NONE };
             let first = desk.frame(vec![]);
             let (palette, builder) = first.builders.iter().find(|(viewport, _)| *viewport != ViewportId::ROOT).expect("the palette opens");
             let strip = Rect::from_min_size(builder.position.expect("at a place"), builder.inner_size.expect("with a size"));
@@ -551,7 +607,7 @@ fn a_tab_that_leaves_its_palette_as_it_is_let_go_docks_on_the_main_windows_spot(
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// A lone panel let go over another palette's title row floats where the button went up, though that palette's window moves
+/// A lone panel floated over another palette's title row lands where the button went up, though that palette's window moves
 /// before the drop is delivered.
 #[trial]
 fn a_tab_let_go_over_a_palette_that_then_moves_floats_where_it_was_let_go() {
@@ -561,6 +617,7 @@ fn a_tab_let_go_over_a_palette_that_then_moves_floats_where_it_was_let_go() {
         for scales in [Scales::ONE, Scales { right: 2.0, ..Scales::ONE }] {
             let float = |moves: bool| {
                 let mut desk = Desk::scaled(os, info(RIGHT_AT), scales);
+                desk.held = FLOATS;
                 let from = desk.tab_of(desk.left).center();
                 let to = Pos2::ZERO + (at - LEFT_AT.min);
                 for events in [vec![moved(from)], vec![press(from)], vec![moved(from.lerp(to, 0.5))], vec![moved(to)], vec![], vec![release(to)]] {
