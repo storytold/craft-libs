@@ -163,7 +163,32 @@ fn corrupt_unknown_member_and_ambiguous_case_are_fatal() {
 fn nested_definition_json_uses_member_limit_while_preserving_outer_and_aggregate_limits() {
     let xml = br#"<AfterEffectsProject><Fold><head bdata="00"/></Fold></AfterEffectsProject>"#;
     let nested_footage = vec![b'x'; 2048];
-    let package = font_package(&[], &[("test.aepx", xml), ("definition.json", &nested_footage)]);
+    let definition = serde_json::to_vec(&serde_json::json!({
+        "capsuleID": "test",
+        "capsuleName": "Font case",
+        "authorApp": "aefx",
+        "clientControls": [],
+        "apiVersion": "2.3",
+        "sourceInfoLocalized": {"en_US": {}},
+        "usedFontsLocalized": {"en_US": []},
+        "usedEffects": []
+    }))
+    .unwrap();
+    let mut wrapper_zip = Writer::new();
+    wrapper_zip.add("test.aepx", xml, Compression::Deflated).unwrap();
+    wrapper_zip.add("definition.json", &nested_footage, Compression::Deflated).unwrap();
+    let wrapper = wrapper_zip.finish().unwrap();
+    let mut outer_zip = Writer::new();
+    outer_zip.add("definition.json", &definition, Compression::Stored).unwrap();
+    outer_zip.add("project.aegraphic", &wrapper, Compression::Stored).unwrap();
+    let package: Arc<[u8]> = outer_zip.finish().unwrap().into();
+
+    let outer_expanded = (definition.len() + wrapper.len()) as u64;
+    let total_expanded = outer_expanded + (xml.len() + nested_footage.len()) as u64;
+    // Keep the outer wrapper and outer expanded total well below the nested limits so
+    // both limit checks below genuinely reach nested archive extraction.
+    assert!((wrapper.len() as u64) < 1024);
+    assert!(outer_expanded < 1024);
 
     // Tightening definition_bytes below the nested footage size still allows the nested asset,
     // because definition_bytes applies only to the outer template definition.json.
@@ -178,14 +203,19 @@ fn nested_definition_json_uses_member_limit_while_preserving_outer_and_aggregate
     tiny_def.limits.definition_bytes = 32;
     assert_eq!(AeMogrtPackage::read(package.clone(), &tiny_def).err(), Some(ReadError::LimitExceeded));
 
-    // Nested definition.json is still bounded by member_bytes and aggregate expanded_bytes.
+    // Nested definition.json is bounded by member_bytes (not definition_bytes) at the exact boundary.
     let mut small_member = options.clone();
-    small_member.limits.member_bytes = 1024;
+    small_member.limits.member_bytes = nested_footage.len() as u64 - 1;
     assert_eq!(AeMogrtPackage::read(package.clone(), &small_member).err(), Some(ReadError::LimitExceeded));
+    small_member.limits.member_bytes = nested_footage.len() as u64;
+    assert!(AeMogrtPackage::read(package.clone(), &small_member).is_ok());
 
+    // Aggregate expanded_bytes budget is shared across both archive layers at the exact boundary.
     let mut small_aggregate = options;
-    small_aggregate.limits.expanded_bytes = 2500;
-    assert_eq!(AeMogrtPackage::read(package, &small_aggregate).err(), Some(ReadError::LimitExceeded));
+    small_aggregate.limits.expanded_bytes = total_expanded - 1;
+    assert_eq!(AeMogrtPackage::read(package.clone(), &small_aggregate).err(), Some(ReadError::LimitExceeded));
+    small_aggregate.limits.expanded_bytes = total_expanded;
+    assert!(AeMogrtPackage::read(package, &small_aggregate).is_ok());
 
     // With default limits (2 MiB definition_bytes, 64 MiB member_bytes), a >2 MiB nested definition.json
     // succeeds in both AeMogrtPackage::read and ae_collection.
