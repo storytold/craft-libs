@@ -884,6 +884,6 @@ mod tests {
     #[test]
     fn an_embedded_png_with_a_cut_palette_is_an_error() {
         let bytes = craft_png::test_support::cut_palette_png(3, 2).unwrap();
-        assert!(matches!(source_pixels(&bytes, 3, 2), Err(Error::Malformed(_))));
+        assert!(matches!(source_pixels(Src::Bytes(&[]), &bytes, 3, 2), Err(Error::Malformed(_))));
     }
 }
