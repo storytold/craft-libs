@@ -1,0 +1,22 @@
+[package]
+name = "craft-mogrt"
+description = "Read motion graphics template packages with bounded diagnostics and original project bytes"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+craft-aep.workspace = true
+craft-zip.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+skrifa.workspace = true
+thiserror.workspace = true
+
+[package.metadata.craft]
+reads = ["crates/ui-contract/fonts/inter/Inter-Regular.ttf"]

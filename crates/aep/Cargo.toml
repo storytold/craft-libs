@@ -7,6 +7,9 @@ license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 
+[dependencies]
+craft-xml.workspace = true
+
 [lints]
 workspace = true
 
