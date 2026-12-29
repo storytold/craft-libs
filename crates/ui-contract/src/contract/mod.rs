@@ -47,7 +47,7 @@ pub use crate::bind_tracked;
 pub use crate::layout::{BodyLayout, RowAlign};
 pub use crate::primitives::FacesCx;
 pub use crate::runtime::access::{
-    Access, FieldLabel, GridPlace, Name, Numeric, Politeness, PopupKind, Role, RunDirection, SetPosition, SubNode, announce,
+    Access, FieldLabel, GridPlace, Name, Numeric, OutlineLevel, Politeness, PopupKind, Role, RunDirection, SetPosition, SubNode, announce,
 };
 pub use crate::runtime::commands::{CommandSet, Commands};
 pub use crate::runtime::keys::MenuKey;
@@ -79,8 +79,8 @@ pub use container::InMenu;
 pub use container::{
     BandFill, Bracket, Collapse, ContainerProps, ContentAlign, DragBand, EndRegion, EnterConfirms, FooterPlace, FooterRegion, Gap, HeaderEdge,
     HeaderParts, HeaderRegion, HeaderRoom, LeastHeight, LeastWidth, MostHeight, Mount, MoveBandCursor, Notch, POPOVER_PAD, POPUP_PAD, Pad, PadEdges,
-    PaneEdge, PastEnd, PressKeepsFocus, QuietHeader, Scroll, ScrollAnchor, ScrollAxes, ScrollIndicator, SectionRhythm, ShellPane, Sizing, ThemeScope,
-    WrapWidth,
+    PaneEdge, PanelRules, PastEnd, PressKeepsFocus, QuietHeader, Scroll, ScrollAnchor, ScrollAxes, ScrollIndicator, SectionRhythm, ShellPane, Sizing,
+    ThemeScope, WrapWidth,
 };
 pub use craft_tracked::{PlainData, Revision, Tracked};
 pub use craft_ui_macros::{CommandSet, Component, Pattern, PlainData, Props, register_contract};
@@ -148,6 +148,7 @@ pub use craft_behavior::Input;
 use craft_behavior::{CellSpace, ItemLayout, ItemSource, PartRef, Proposal, ScrollPos, SelectionModel, Sense};
 use egui::{Id, IdSalt, Pos2, Rect, Ui, Vec2};
 use run::ShowAt;
+use std::any::TypeId;
 use std::hash::Hash;
 use std::ops::Deref;
 
@@ -176,6 +177,8 @@ pub enum IdSource {
     /// Derived from the parent scope and the order of its siblings.
     #[default]
     Auto,
+    /// An automatic id whose sibling order is tracked under the enclosing pattern's type.
+    AutoFor(TypeId),
     /// A salt added to the parent scope's id.
     Salt(IdSalt),
     /// The caller's id.
@@ -371,6 +374,11 @@ pub enum EscapeEdit {
 pub trait Component: Meta + Sized {
     /// The AccessKit role.
     const ROLE: Role;
+    /// The role used only for control feedback timing. A row shown as a list-box
+    /// option can request immediate paint without changing its component type.
+    fn feedback_role(&self) -> Role {
+        Self::ROLE
+    }
     /// Roles `access` may pick per instance.
     const ALT_ROLES: &'static [Role] = &[];
     /// How input reaches the component.
@@ -515,6 +523,14 @@ pub trait Component: Meta + Sized {
     /// Whether the content is made to be cut where it does not fit: an elided line or a path. In a row too short for
     /// its children such a component narrows to its least before any other gives way, so labels beside it stay whole.
     fn cut_first(&self) -> bool {
+        false
+    }
+
+    /// Whether the component breaks its content onto more lines where it does not fit, so it shows whole at its least (a
+    /// link that wraps). In a row too short for its children it narrows before the labels beside it are cut. A
+    /// component that takes no click or focus and is taller at its least does so without saying it. A bar does not narrow
+    /// it first, and one that keeps its line there reports that line as its least.
+    fn wraps_whole(&self) -> bool {
         false
     }
 
@@ -730,6 +746,19 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
     /// request and label rect as a run's does. A member has no stop and no focusable part, shows no popup, edits no
     /// value and takes no rich tooltip.
     const MEMBERS: bool = false;
+
+    /// Opt draw-only items into a shared run in a transformed body. Unlike [`Self::MEMBERS`], these items can
+    /// extend past their row and use the body's view to clip their accessible bounds. A row with a rich
+    /// tooltip ([`ItemCx::tip`]) or an auto-height detail body ([`ItemCx::detail`]) keeps its own run.
+    ///
+    /// Switching between a shared run and a row's own run changes the row's accessibility ID even if
+    /// its key stays the same. Keep batching, the presence of a body transform and each row's eligibility
+    /// stable while an assistive client holds a target. If adding or removing a rich tooltip or opening
+    /// or closing a detail changes the run, reacquire the row from the updated tree before retrying
+    /// a click or focus request.
+    fn batch_transformed_items(&self) -> bool {
+        false
+    }
 
     /// Plain data: selection mode, reorder, rename, columns.
     fn items(&self) -> &CollectionProps;

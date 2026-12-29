@@ -3,7 +3,8 @@
 
 use craft_behavior::Sense;
 use craft_ui::contract::{
-    Common, Component, Container, ContainerProps, Cx, MeasureCx, OverlayUi, PaintUi, PartsCx, Props as _, Role, Show as _, ShowContainer as _, Sizing,
+    Common, Component, Container, ContainerProps, Cx, IdSource, MeasureCx, OverlayUi, PaintUi, PartsCx, Props as _, Role, Show as _,
+    ShowContainer as _, Sizing,
 };
 use craft_ui::runtime::env::{AppValues, EnvValue};
 use craft_ui::style::StyleCx;
@@ -13,9 +14,38 @@ use craft_ui::testing::memory::scoped;
 use craft_ui::testing::{Frames, is_measuring, trial};
 use craft_ui_test_kit::contract::{PlainStyle, Probe, Seen};
 use egui::{Rect, Response, UiBuilder, Vec2};
+use std::any::TypeId;
 use std::cell::{Cell, RefCell};
 
 type Log = RefCell<Vec<&'static str>>;
+
+#[trial]
+fn hiding_one_pattern_keeps_other_patterns_automatic_ids() {
+    struct FirstPattern;
+    struct SecondPattern;
+
+    let first = IdSource::AutoFor(TypeId::of::<FirstPattern>());
+    let second = IdSource::AutoFor(TypeId::of::<SecondPattern>());
+    let mut frames = Frames::new();
+    let seen = RefCell::new(Seen::default());
+    let mut previous = None;
+    for show_first in [true, false] {
+        frames.frame(vec![], |ui| {
+            if show_first {
+                Probe::new(&seen).id_source(first).show(ui);
+                ui.scope_builder(UiBuilder::new().id_salt(TypeId::of::<SecondPattern>()), |ui| Probe::new(&seen).show(ui));
+            }
+            let a = Probe::new(&seen).id_source(second).show(ui).id;
+            let b = Probe::new(&seen).id_source(second).show(ui).id;
+            let bare = Probe::new(&seen).show(ui).id;
+            assert!(a != b && a != bare && b != bare);
+            let current = (a, b, bare);
+            if let Some(previous) = previous.replace(current) {
+                assert_eq!(current, previous);
+            }
+        });
+    }
+}
 
 /// A style-affecting app value the body hands to its children.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, EnvValue, craft_ui::contract::MemoProps)]

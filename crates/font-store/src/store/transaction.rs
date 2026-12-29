@@ -5,11 +5,11 @@ use std::fs::TryLockError;
 use std::time::Duration;
 
 use super::folder::{
-    BeforeMove, Dir, Folder, STAGE_NAMES, create_staged, find_staged, move_between, move_staged, open_or_create_folder, open_stage, read_staged,
-    remove_stage, remove_staged, sweep_stages,
+    BeforeMove, Dir, Folder, STAGE_NAMES, create_staged, find_staged, move_between, open_or_create_folder, open_stage, read_staged,
+    remove_empty_stage, remove_stage, remove_staged, sweep_stages,
 };
 use super::os_fonts::LEDGER;
-use super::own::regular_file_sha256;
+use super::own::{is_own_source, regular_file_sha256, same_face};
 use super::{
     AtomicU64, Error, Family, File, FontFile, FontStore, Index, InstalledFamily, InstalledFile, LOCK, MANIFEST, MAX_MANIFEST_BYTES, Manifest,
     Ordering, Path, PathBuf, REMOVING, STAGING, STALE, SystemTime, Write, io, read_limited, safe_dir, safe_file_name, sha256_hex,
@@ -17,6 +17,12 @@ use super::{
 use crate::cancel::Cancel;
 use crate::index::MAX_FILE_BYTES;
 use crate::language_packs::PackRemovalRoot;
+
+mod unfinished;
+mod unfinished_installs;
+use unfinished::Record;
+pub(super) use unfinished::{WHOLE, forget};
+use unfinished_installs::{delete_superseded, forget_install, is_waiting, keep_for_user, note_install, old_name};
 
 const LOCK_POLL: Duration = Duration::from_millis(10);
 /// The ledger's name in a removal's stage. Managed file names cannot start with a dot.
@@ -27,22 +33,89 @@ impl Manifest {
     fn safe(mut self) -> Self {
         self.families
             .retain(|f| safe_dir(&f.dir) && f.files.iter().all(|x| safe_file_name(&x.name)) && f.license_file.as_deref().is_none_or(safe_file_name));
+        self.removed.retain(|id| Stage::valid_name(id));
+        self.dropped.retain(|id, _| Stage::valid_name(id));
         self
+    }
+
+    /// The names in [`REMOVING`] that the manifest says something about. A new removal takes none of them,
+    /// or that would count for it.
+    pub(super) fn taken_stages(&self) -> Vec<String> {
+        self.removed.iter().chain(self.dropped.keys()).cloned().collect()
+    }
+}
+
+/// The store's lock, held until this is dropped.
+pub(crate) struct StoreLock<'a> {
+    store: &'a FontStore,
+    file: Option<File>,
+    settled: Settled,
+}
+
+/// What the call that took the lock did as it settled what earlier ones left.
+#[derive(Default)]
+struct Settled {
+    /// It can have changed fonts.
+    changed: bool,
+    /// The copies in the OS user font folder that it withdrew for removals that were saved.
+    withdrawn: Vec<Withdrawn>,
+}
+
+/// The copies of one family that were withdrawn for a removal that had stopped.
+struct Withdrawn {
+    source: String,
+    family: String,
+    /// The names of their files in the store.
+    files: Vec<String>,
+}
+
+impl StoreLock<'_> {
+    /// Whether taking the lock withdrew copies of the family `name` of `source`, of the store files `files`
+    /// when given or of another build of their styles: a removal that is tried again was finished by that.
+    pub(super) fn has_withdrawn(&self, source: &str, name: &str, files: Option<&[String]>) -> bool {
+        let is_asked =
+            |copy: &String| files.is_none_or(|files| files.iter().any(|file| file == copy || (is_own_source(source) && same_face(file, copy))));
+        self.withdrawn_files(source, name).any(is_asked)
+    }
+
+    /// Whether taking the lock withdrew the copy of the store file `file` of the family `name` of `source`. The
+    /// ledger still lists it when it couldn't be saved after that.
+    pub(super) fn has_withdrawn_copy(&self, source: &str, name: &str, file: &str) -> bool {
+        self.withdrawn_files(source, name).any(|withdrawn| withdrawn == file)
+    }
+
+    /// The store files of the family `name` of `source` whose copies went as the lock was taken.
+    fn withdrawn_files(&self, source: &str, name: &str) -> impl Iterator<Item = &String> {
+        let is_of_family = move |w: &&Withdrawn| w.source == source && w.family.to_lowercase() == name.to_lowercase();
+        self.settled.withdrawn.iter().filter(is_of_family).flat_map(|withdrawn| &withdrawn.files)
+    }
+}
+
+impl Drop for StoreLock<'_> {
+    /// Unlocks the store first: a scan can run an app's callback
+    /// ([`Catalog::notify_when_ready`](craft_font_catalog::Catalog::notify_when_ready)), which may lock the
+    /// store itself.
+    fn drop(&mut self) {
+        drop(self.file.take());
+        if self.settled.changed {
+            self.store.rescan();
+        }
     }
 }
 
 impl FontStore {
+    /// Scans the catalog again. Never called with the store locked ([`StoreLock`]).
     pub(super) fn rescan(&self) {
         if let Some(catalog) = &self.catalog {
             catalog.rescan();
         }
     }
 
-    pub(crate) fn lock(&self) -> Result<File, Error> {
+    pub(crate) fn lock(&self) -> Result<StoreLock<'_>, Error> {
         self.lock_with_cancel(None)
     }
 
-    pub(crate) fn lock_with_cancel(&self, cancel: Option<&Cancel>) -> Result<File, Error> {
+    pub(crate) fn lock_with_cancel(&self, cancel: Option<&Cancel>) -> Result<StoreLock<'_>, Error> {
         if cancel.is_some_and(Cancel::is_cancelled) {
             return Err(Error::Cancelled);
         }
@@ -52,7 +125,7 @@ impl FontStore {
     }
 
     /// [`FontStore::lock_with_cancel`] that makes no store folder: `None` when there is none.
-    pub(super) fn lock_existing(&self, cancel: Option<&Cancel>) -> Result<Option<File>, Error> {
+    pub(super) fn lock_existing(&self, cancel: Option<&Cancel>) -> Result<Option<StoreLock<'_>>, Error> {
         if cancel.is_some_and(Cancel::is_cancelled) {
             return Err(Error::Cancelled);
         }
@@ -68,7 +141,7 @@ impl FontStore {
         craft_atomic::open_lock_file(&self.dir.join(LOCK))
     }
 
-    fn wait_for_lock(&self, file: File, cancel: Option<&Cancel>) -> Result<File, Error> {
+    fn wait_for_lock(&self, file: File, cancel: Option<&Cancel>) -> Result<StoreLock<'_>, Error> {
         if let Some(cancel) = cancel {
             loop {
                 if cancel.is_cancelled() {
@@ -99,8 +172,15 @@ impl FontStore {
                 Err(TryLockError::Error(e)) => return Err(io("locking the font store")(e)),
             }
         }
+        let mut lock = StoreLock { store: self, file: Some(file), settled: Settled::default() };
         self.sweep_committed_pack_removals();
-        Ok(file)
+        let some_wait = self.settle_unfinished_installs(&mut lock.settled);
+        self.settle_unfinished_removals(&mut lock.settled);
+        if some_wait {
+            // What waited for a removal that is settled now.
+            self.settle_unfinished_installs(&mut lock.settled);
+        }
+        Ok(lock)
     }
 
     /// The manifest, without entries that aren't safe to act on. A manifest that can't be read
@@ -132,14 +212,32 @@ impl FontStore {
     }
 
     pub(super) fn write_manifest(&self, manifest: &Manifest) -> Result<(), Error> {
-        let manifest = Manifest { version: 1, families: manifest.families.clone() };
+        self.write_manifest_with(manifest, None, None)
+    }
+
+    /// [`FontStore::write_manifest`], which also saves the removal whose temporary folder is `saved`. The
+    /// folders of earlier ones that are gone leave [`Manifest::removed`] and [`Manifest::dropped`]. `changed`
+    /// is the source and name of a family that the caller takes files of out of the manifest, which is noted
+    /// there for the removals of it that wait ([`FontStore::note_dropped`]).
+    pub(super) fn write_manifest_with(&self, manifest: &Manifest, changed: Option<(&str, &str)>, saved: Option<&Stage>) -> Result<(), Error> {
+        let removing = self.dir.join(REMOVING);
+        let is_gone = |id: &str| std::fs::symlink_metadata(removing.join(id)).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+        let saved = saved.and_then(|stage| stage.dir.file_name()).map(|id| id.to_string_lossy().into_owned());
+        let removed = manifest.removed.iter().filter(|id| !is_gone(id)).cloned().collect();
+        let dropped = manifest.dropped.iter().filter(|(id, _)| !is_gone(id)).map(|(id, files)| (id.clone(), files.clone())).collect();
+        let mut manifest = Manifest { version: 1, families: manifest.families.clone(), removed, dropped };
+        if let Some(family) = changed {
+            self.note_dropped(&mut manifest, family, saved.as_deref());
+        }
+        manifest.removed.extend(saved);
         let bytes = serde_json::to_vec_pretty(&manifest).map_err(|e| io("saving the manifest")(std::io::Error::other(e)))?;
         self.write_file(MANIFEST, &bytes)
     }
 
     /// Moves files out of `folder`, each from the first path to the second one, in `stage`, and
     /// records `removal`. When a step fails, everything goes back; what can't go back stays in
-    /// `stage`, which the error names.
+    /// `stage`, which the error names. When the process ends before this is through, the next call
+    /// that locks the store finishes it or undoes it.
     pub(super) fn commit_removal(
         &self,
         stage: Stage,
@@ -149,27 +247,32 @@ impl FontStore {
         before: BeforeMove<'_>,
     ) -> Result<(), Error> {
         let mut taken = TakenOut::new(folder, &stage)?;
-        let result = taken.take(moving, before).and_then(|()| self.record_removal(&stage, &mut taken, removal));
+        let record = self.note_removal(removal, moving, &taken.stage, &stage.dir)?;
+        let result = taken.take(moving, before).and_then(|()| self.record_removal(&stage, &mut taken, removal, &record));
         if !taken.kept {
             return result.map_err(|error| self.put_removal_back(stage, taken, error));
         }
-        let in_place = taken.stage.in_place();
-        // Closes the stage, which moves below.
-        drop(taken);
         // What is at the path of a stage that was renamed isn't the store's.
-        if result.is_err() || !in_place {
+        if result.is_err() || !taken.stage.in_place() {
+            // The record goes, and nothing else keeps the earlier files of the fonts from going back. After an
+            // error they are kept, or the record stays until they are.
+            if result.is_ok()
+                && let Err(error) = record.delete_waiting(&self.dir)
+            {
+                log::warn!("cannot delete the earlier files of the removed fonts: {error}");
+            }
+            if !taken.needs_record {
+                forget(&taken.stage, &stage.dir);
+            }
             stage.keep_for_recovery();
             return result;
         }
-        // Committed removals can be swept like install stages if cleanup is interrupted.
-        if let Ok(cleanup) = Stage::new(&self.dir) {
-            // Windows doesn't move a folder while a file in it is mapped, but it moves the files.
-            if move_staged((&stage.dir, STAGE_NAMES - 1), (&cleanup.dir.join("removal"), STAGE_NAMES)).is_err() {
-                for (_, to) in moving {
-                    let _ = to.file_name().map(|name| move_staged((to, STAGE_NAMES), (&cleanup.dir.join(name), STAGE_NAMES)));
-                }
-            }
-        }
+        // What can't be deleted now stays in the stage with the record, and the next call tries again.
+        stage.keep();
+        record.finish(&self.dir, &taken.stage, &stage.dir);
+        // Closes the stage, which goes once it is empty.
+        drop(taken);
+        let _ = remove_empty_stage(&stage.dir);
         result
     }
 
@@ -177,8 +280,9 @@ impl FontStore {
     /// then the user's withdrawal of the copies in the OS user font folder. `taken` is kept once
     /// the manifest on disk no longer lists the files, also when the withdrawal failed and the
     /// earlier manifest can't be saved. Otherwise it goes back with [`FontStore::put_removal_back`].
-    pub(super) fn record_removal(&self, stage: &Stage, taken: &mut TakenOut<'_>, removal: &Removal<'_>) -> Result<(), Error> {
-        let Removal { manifest, source, name, copies } = *removal;
+    /// `record` is the one that [`FontStore::note_removal`] wrote.
+    pub(super) fn record_removal(&self, stage: &Stage, taken: &mut TakenOut<'_>, removal: &Removal<'_>, record: &Record) -> Result<(), Error> {
+        let Removal { manifest, source, name, copies, .. } = *removal;
         let before = self.read_manifest();
         if let Some(ledger) = self.without_references(source, name, copies)? {
             let backup = stage.dir.join(LEDGER_BACKUP);
@@ -194,7 +298,7 @@ impl FontStore {
             }
             taken.ledger = Some(backup);
         }
-        self.write_manifest(manifest)?;
+        self.write_manifest_with(manifest, Some((source, name)), Some(stage))?;
         let Err(error) = self.withdraw_for_removal(source, name, copies) else {
             taken.kept = true;
             return Ok(());
@@ -202,6 +306,7 @@ impl FontStore {
         if let Err(restore) = self.write_manifest(&before) {
             // The manifest lists the files as removed, so they stay out, in the stage.
             taken.kept = true;
+            taken.needs_record = !record.keep_waiting(&self.dir, &taken.stage, &stage.dir);
             return Err(kept_in(&taken.stage.place(), &error, "restoring manifest.json", std::io::Error::other(restore)));
         }
         Err(error)
@@ -223,6 +328,10 @@ impl FontStore {
             self.clear_ledger_cache();
         }
         let (place, in_place) = (taken.stage.place(), taken.stage.in_place());
+        if failed.is_some() || !in_place || !stage.remove_on_drop.get() {
+            // What stays is kept for recovery, not for the next call to put back or delete.
+            forget(&taken.stage, &stage.dir);
+        }
         // Closes the stage, which is deleted with `stage`.
         drop(taken);
         let Some((what, restore)) = failed else {
@@ -254,11 +363,14 @@ impl FontStore {
         craft_atomic::atomic_write(&path, bytes).map_err(io(format!("saving {name}")))
     }
 
-    /// Deletes the old folders in [`STAGING`], and nothing when a link is in its place.
+    /// Deletes the old folders in [`STAGING`], and nothing when a link is in its place. One with fonts that
+    /// an install that stopped had moved out stays until they are back.
     pub(crate) fn sweep_staging(&self) {
-        sweep_stages(&self.dir.join(STAGING), |stage| {
-            let modified = stage.modified().map(|t| t.into_std());
-            modified.is_ok_and(|t| SystemTime::now().duration_since(t).is_ok_and(|d| d > STALE))
+        sweep_stages(&self.dir.join(STAGING), |staging, name, there| {
+            let modified = there.modified().map(|t| t.into_std());
+            let is_old = modified.is_ok_and(|t| SystemTime::now().duration_since(t).is_ok_and(|d| d > STALE));
+            // A link or a file there isn't an install's.
+            is_old && !(there.is_dir() && is_waiting(staging, name))
         });
     }
 }
@@ -460,6 +572,10 @@ pub(super) struct Removal<'a> {
     pub(super) manifest: &'a Manifest,
     pub(super) source: &'a str,
     pub(super) name: &'a str,
+    /// The family's folder in the store.
+    pub(super) dir: &'a str,
+    /// The files that `manifest` no longer lists.
+    pub(super) unlisted: &'a [String],
     /// The store files whose copies in the OS user font folder go too; `None` for all.
     pub(super) copies: Option<&'a [String]>,
 }
@@ -475,12 +591,14 @@ pub(super) struct TakenOut<'a> {
     ledger: Option<PathBuf>,
     /// The files stay out.
     pub(super) kept: bool,
+    /// The removal failed, and its record has to stay: an earlier file of the fonts isn't kept yet.
+    pub(super) needs_record: bool,
 }
 
 impl<'a> TakenOut<'a> {
     pub(super) fn new(folder: &'a Folder, stage: &Stage) -> Result<Self, Error> {
         let stage = open_stage(&stage.dir).map_err(io("opening the temporary folder"))?;
-        Ok(Self { folder, stage, moved: Vec::new(), ledger: None, kept: false })
+        Ok(Self { folder, stage, moved: Vec::new(), ledger: None, kept: false, needs_record: false })
     }
 
     /// Moves each file in the folder from the first path to the second; one that isn't there is
@@ -500,6 +618,11 @@ impl<'a> TakenOut<'a> {
     fn put_back(&self, from: &Path, to: &Path) -> std::io::Result<()> {
         self.folder.put_in(&self.stage, to, from)
     }
+}
+
+/// The store that the temporary folder `stage` is in.
+fn store_of(stage: &Stage) -> &Path {
+    stage.dir.ancestors().nth(STAGE_NAMES).unwrap_or(&stage.dir)
 }
 
 /// A file moved into a family folder.
@@ -522,6 +645,8 @@ pub(super) struct Commit<'a> {
     opened: Dir,
     created_folder: bool,
     moved: Vec<MovedIn>,
+    /// The temporary folder has the record of the install.
+    noted: bool,
     kept: bool,
 }
 
@@ -531,21 +656,27 @@ impl<'a> Commit<'a> {
     pub(super) fn apply(mut folder: Folder, stage: &'a Stage, staged: &[Staged], before: BeforeMove<'_>) -> Result<Self, Error> {
         let opened = open_stage(&stage.dir).map_err(io("opening the temporary folder"))?;
         let created_folder = folder.create().map_err(io("creating the family folder"))?;
-        let mut commit = Self { folder, stage, opened, created_folder, moved: Vec::new(), kept: false };
+        let mut commit = Self { folder, stage, opened, created_folder, moved: Vec::new(), noted: false, kept: false };
         for file in staged {
-            if let Err(error) = commit.move_in(file, before) {
+            if let Err(error) = commit.move_in(file, staged, before) {
                 return Err(commit.undo(error));
             }
         }
         Ok(commit)
     }
 
-    fn move_in(&mut self, Staged { name, path: from, sha256 }: &Staged, before: BeforeMove<'_>) -> Result<(), Error> {
+    /// Moves one of the files `staged` in, and what it replaces out.
+    fn move_in(&mut self, Staged { name, path: from, sha256 }: &Staged, staged: &[Staged], before: BeforeMove<'_>) -> Result<(), Error> {
         let dest = self.folder.path().join(name);
         before(from, &dest).map_err(io(format!("installing {name}")))?;
         let mut backup = None;
         if self.folder.find(&dest).is_ok() {
-            let old = self.stage.dir.join(format!("{name}.old"));
+            // So that the replaced file goes back when the process ends before the new one is in.
+            if !self.noted {
+                note_install(store_of(self.stage), &self.folder, staged, &self.opened)?;
+                self.noted = true;
+            }
+            let old = self.stage.dir.join(old_name(name));
             self.folder.move_out(&dest, &self.opened, &old).map_err(io(format!("replacing {name}")))?;
             backup = Some(old);
         }
@@ -564,6 +695,10 @@ impl<'a> Commit<'a> {
     /// Keeps the files, and gives the folder back.
     pub(super) fn keep(mut self) -> Folder {
         self.kept = true;
+        // A replaced file has no place to go back to any more, also when the new one is removed later.
+        forget_install(&self.opened);
+        let names: Vec<&str> = self.moved.iter().filter_map(|moved| moved.dest.file_name()?.to_str()).collect();
+        delete_superseded(store_of(self.stage), &self.folder, &names);
         self.take_folder()
     }
 
@@ -652,11 +787,10 @@ impl<'a> Commit<'a> {
     }
 
     /// Moves `files` from the temporary folder, which is swept, to one in [`REMOVING`], and tells
-    /// where they are. What can't move there stays until a sweep. No other folder will do: font scans
-    /// skip only these two.
+    /// where they are. What can't move there is kept where it is ([`keep_for_user`]), and the sweep passes over
+    /// the folder until the user took it. No other folder will do: font scans skip only these two.
     fn keep_for_recovery(&self, files: &[PathBuf]) -> String {
-        let store = self.stage.dir.ancestors().nth(STAGE_NAMES).unwrap_or(&self.stage.dir);
-        let recovery = Stage::in_dir(&store.join(REMOVING)).and_then(|stage| {
+        let recovery = Stage::in_dir(&store_of(self.stage).join(REMOVING)).and_then(|stage| {
             let opened = open_stage(&stage.dir).map_err(io("opening the recovery folder"))?;
             Ok((opened, stage))
         });
@@ -673,7 +807,16 @@ impl<'a> Commit<'a> {
         }
         if !left.is_empty() {
             self.stage.keep();
-            places.push(format!("{} (move them soon: a later install deletes this folder)", self.opened.place()));
+            // The record stays: it can say that they are kept, and the next call deletes one with no use.
+            let keep = |file: &PathBuf| keep_for_user(&self.opened, file);
+            let place = self.opened.place();
+            places.push(match left.iter().map(keep).fold(Ok(()), std::io::Result::and) {
+                Ok(()) => place,
+                Err(error) => {
+                    log::warn!("cannot record that the fonts in {place} are kept: {error}");
+                    format!("{place} (move them soon: a later call can put them back or delete them)")
+                }
+            });
         }
         places.join(" and ")
     }

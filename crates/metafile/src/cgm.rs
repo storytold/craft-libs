@@ -21,15 +21,28 @@
 //! black, red, green, blue, yellow, cyan and magenta, and line types 2 to 5 repeat at multiples of
 //! the line's width or of the nominal width, whichever is larger.
 //!
-//! A polygon set inside a figure adds its boundary to the figure, which is outlined as one shape:
-//! the edges the polygon set flags hidden are outlined with the rest.
+//! A figure is outlined where its boundary has edges:
+//!
+//! - Its lines and closed shapes, with the edge attributes at END FIGURE.
+//! - The edges a polygon set flags visible, with the edge attributes at the polygon set.
+//! - The straight line over the gap between two lines, or back to the start of the region, when
+//!   CONNECTING EDGE comes before it, with the edge attributes at that element.
+//!
+//! The other gaps, closing lines and hidden edges only bound the fill. A hollow figure shows them as
+//! part of its interior.
 
+mod outline;
+
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::f64::consts::{FRAC_PI_2, TAU};
+use std::io;
 use std::sync::Arc;
 
+use self::outline::{Edge, Outline, Stroke, dash_bytes, end_point};
+use crate::parts::{Body, Input};
 use crate::text::{Font, HAlign, Text, VAlign};
-use crate::{Cap, Item, Join, LineStyle, MAX_BITMAP_SIDE, MAX_BYTES, Picture, Seg, TruncationReason};
+use crate::{Cap, Item, Join, Limits, LineStyle, MAX_BITMAP_SIDE, MAX_BYTES, Picture, Seg, TruncationReason, limits};
 
 /// Why a file is not read.
 #[derive(Debug, thiserror::Error, Clone, PartialEq, Eq)]
@@ -73,6 +86,11 @@ pub struct CgmNotes {
     /// Text in a selected or alternate character set other than ASCII, Latin-1, UTF-8 and UTF-16,
     /// or text with SHIFT OUT or an escape sequence, was read as Latin-1.
     pub unsupported_char_set: bool,
+    /// The first picture or the metafile's defaults have elements of the bundled attributes model
+    /// (ASPECT SOURCE FLAGS, a bundle index or a bundle's representation), which WebCGM prohibits.
+    /// They were not applied: everything is drawn in its individual attributes, also where the file
+    /// asks for a bundle's.
+    pub bundled_attributes: bool,
     /// Drawing elements left out because their parameters are cut short, describe no shape or overflow a stroke width or dash length,
     /// and descriptor, control and attribute elements whose parameters are cut short or out of range.
     pub damaged_elements: u32,
@@ -82,14 +100,15 @@ pub struct CgmNotes {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Cgm {
     /// In points, y down. `skipped_records` counts the drawing elements not played (connecting
-    /// edges, B-splines, hyperbolic and parabolic arcs, symbols, tiles, GDPs and segment copies).
+    /// edges that follow no line of a figure, B-splines, hyperbolic and parabolic arcs, symbols,
+    /// tiles, GDPs and segment copies).
     pub picture: Picture,
     pub notes: CgmNotes,
 }
 
-/// Most items one picture makes.
+/// Most items a picture gets for each chunk of its file ([`Limits`]).
 const MAX_ITEMS: usize = 1 << 20;
-/// Most path segments one picture keeps.
+/// Most path segments a picture keeps for each chunk of its file.
 const MAX_SEGS: usize = 1 << 23;
 /// The farthest offset in an element's parameters at which a left-out pad byte is recorded: past
 /// the most bytes a cell array's parameters before its rows take (three points of two 64-bit
@@ -115,7 +134,7 @@ const MAX_HEADER_PARTITIONS: usize = 1 << 16;
 const MAX_FONTS: usize = 256;
 /// Most characters kept from one string of text.
 const MAX_CHARS: usize = 16_384;
-/// Most elements one file may hold (a small file can't keep the reader busy for minutes).
+/// Most elements each chunk of a file may hold (a small file can't keep the reader busy for minutes).
 const MAX_ELEMENTS: usize = 1 << 24;
 /// Most colors one picture's color table holds.
 const MAX_TABLE: usize = 1 << 16;
@@ -125,6 +144,9 @@ const MAX_DASHES: usize = 64;
 /// The shortest length a defined line type may repeat at, as a fraction of the picture's longer
 /// side: a shorter one draws solid.
 const MIN_DASH_PERIOD: f64 = 1e-5;
+/// How far apart two ends of a figure's lines may be and still meet, as a fraction of the picture's
+/// longer side: about two steps of an `f32` there, which is as far as rounding moves an arc's ends.
+const MEETS: f64 = 2.5e-7;
 /// Points a millimeter.
 const PT_PER_MM: f64 = 72.0 / 25.4;
 /// The cap height as a fraction of the type size.
@@ -148,15 +170,22 @@ pub fn is_cgm(bytes: &[u8]) -> bool {
     false
 }
 
-/// Does `bytes` begin like a clear text CGM: BEGMF (or BEG_MF) after any white space and
+/// Does `file` begin like a clear text CGM: BEGMF (or BEG_MF) after any white space and
 /// `%`-delimited comments, in either case?
-fn is_clear_text(bytes: &[u8]) -> bool {
-    let mut rest = bytes.trim_ascii_start();
-    while let Some(comment) = rest.strip_prefix(b"%") {
-        let Some(end) = comment.iter().position(|b| *b == b'%') else { return false };
-        rest = comment.get(end + 1..).unwrap_or_default().trim_ascii_start();
-    }
-    rest.iter().filter(|b| **b != b'_').take(5).map(u8::to_ascii_uppercase).eq(*b"BEGMF")
+fn is_clear_text(file: &mut Body<'_>) -> bool {
+    let mut bytes = (0..file.len()).map_while(|at| file.slice(at, 1)?.first().copied());
+    let first = loop {
+        match bytes.next() {
+            Some(b'%') => {
+                if !bytes.any(|b| b == b'%') {
+                    return false;
+                }
+            }
+            Some(b) if b.is_ascii_whitespace() => {}
+            other => break other,
+        }
+    };
+    first.into_iter().chain(bytes).filter(|b| *b != b'_').take(5).map(|b| b.to_ascii_uppercase()).eq(*b"BEGMF")
 }
 
 /// The class and id of the element at `at`, moving `at` past it without reading its
@@ -204,30 +233,37 @@ fn element_id(b: &[u8], at: &mut usize, partitions: &mut usize) -> Option<(u8, u
 /// Read the first picture of a binary CGM. A picture without a metric scale is scaled so its
 /// longer side is `abstract_side` points (72 when that is not a positive number).
 pub fn parse(bytes: &[u8], abstract_side: f64) -> Result<Cgm, CgmError> {
-    parse_with(bytes, abstract_side, MAX_ELEMENT)
+    // Memory is refused only by `Limits::with_room`.
+    Limits::default().parse_cgm(bytes, abstract_side).unwrap_or(Err(CgmError::NoPicture))
+}
+
+/// [`Limits::parse_cgm`] for a file in memory or read in parts.
+pub(crate) fn parse_input(input: Input<'_>, abstract_side: f64, limits: Limits) -> io::Result<Result<Cgm, CgmError>> {
+    limits.run(|| parse_with(input, abstract_side, MAX_ELEMENT))
 }
 
 /// [`parse`] with `max_element` as the most bytes one element's joined parameters may take.
-pub(crate) fn parse_with(bytes: &[u8], abstract_side: f64, max_element: usize) -> Result<Cgm, CgmError> {
-    let mut els = Elements::new(bytes);
-    els.max = max_element;
+pub(crate) fn parse_with(input: Input<'_>, abstract_side: f64, max_element: usize) -> Result<Cgm, CgmError> {
+    let head = input.head;
+    let input_len = input.body.len();
+    let mut els = Elements { file: input.body, at: 0, done: false, max: max_element };
     let strings = match els.next() {
         Some(Ok(e)) if (e.class, e.id) == (0, 1) => string_encoding(&e.params),
         _ => {
             // The character encoding's BEGIN METAFILE is the bytes 3/0 2/0.
-            return Err(if is_clear_text(bytes) || bytes.starts_with(&[0x30, 0x20]) { CgmError::NotBinary } else { CgmError::NotCgm });
+            return Err(if is_clear_text(&mut els.file) || head.starts_with(&[0x30, 0x20]) { CgmError::NotBinary } else { CgmError::NotCgm });
         }
     };
     let side = if abstract_side.is_finite() && abstract_side > 0.0 { abstract_side } else { 72.0 };
     let mut p = Player::new(side);
-    p.input_len = bytes.len();
+    p.input_len = input_len;
     p.strings = strings;
     let mut count = 0usize;
     for e in els.by_ref() {
         count += 1;
         // Damage after a picture's END PICTURE leaves the picture complete.
         let e = match e {
-            Ok(e) if count <= MAX_ELEMENTS => e,
+            Ok(e) if count <= limits::count(MAX_ELEMENTS) => e,
             Ok(_) | Err(Broken::TooLong) => {
                 if !p.ended {
                     p.cut(TruncationReason::OpcodeLimitExceeded);
@@ -260,7 +296,7 @@ pub(crate) fn parse_with(bytes: &[u8], abstract_side: f64, max_element: usize) -
 struct Element<'a> {
     class: u8,
     id: u8,
-    params: std::borrow::Cow<'a, [u8]>,
+    params: Cow<'a, [u8]>,
     /// Offsets in `params`, up to [`MAX_PAD_AT`], where an odd-length partition ended and its pad
     /// byte was left out.
     pads: Vec<usize>,
@@ -278,7 +314,7 @@ enum Broken {
 /// The elements of a binary CGM in order. An element that runs past the end of the file, or
 /// whose parameters grow past [`MAX_ELEMENT`], ends the walk with an error.
 struct Elements<'a> {
-    b: &'a [u8],
+    file: Body<'a>,
     at: usize,
     done: bool,
     /// Most bytes one element's joined parameters may take.
@@ -287,19 +323,19 @@ struct Elements<'a> {
 
 impl<'a> Elements<'a> {
     fn new(b: &'a [u8]) -> Self {
-        Self { b, at: 0, done: false, max: MAX_ELEMENT }
+        Self { file: Body::Memory(b), at: 0, done: false, max: MAX_ELEMENT }
     }
 
     fn word(&mut self) -> Option<u16> {
-        let w = self.b.get(self.at..self.at.checked_add(2)?)?;
+        let w = self.file.slice(self.at, 2)?;
         self.at += 2;
         Some(u16::from_be_bytes([*w.first()?, *w.get(1)?]))
     }
 
     /// `n` bytes of data and, after an odd count, the pad byte.
-    fn data(&mut self, n: usize) -> Option<&'a [u8]> {
-        let d = self.b.get(self.at..self.at.checked_add(n)?)?;
-        self.at += n + (n & 1);
+    fn data(&mut self, n: usize) -> Option<Cow<'a, [u8]>> {
+        let d = self.file.kept(self.at, n)?;
+        self.at = self.at.checked_add(n + (n & 1))?;
         Some(d)
     }
 
@@ -308,7 +344,7 @@ impl<'a> Elements<'a> {
         let (class, id, len) = ((h >> 12) as u8, ((h >> 5) & 0x7F) as u8, usize::from(h & 0x1F));
         if len < 31 {
             let d = self.data(len).ok_or(Broken::Eof)?;
-            return Ok(Element { class, id, params: std::borrow::Cow::Borrowed(d), pads: Vec::new() });
+            return Ok(Element { class, id, params: d, pads: Vec::new() });
         }
         // The long form: partitions of up to 32767 bytes, each but the last flagged.
         let mut joined: Vec<u8> = Vec::new();
@@ -321,15 +357,15 @@ impl<'a> Elements<'a> {
                 if d.len() > self.max {
                     return Err(Broken::TooLong);
                 }
-                return Ok(Element { class, id, params: std::borrow::Cow::Borrowed(d), pads });
+                return Ok(Element { class, id, params: d, pads });
             }
             first = false;
             if joined.len() + d.len() > self.max {
                 return Err(Broken::TooLong);
             }
-            joined.extend_from_slice(d);
+            joined.extend_from_slice(&d);
             if w & 0x8000 == 0 {
-                return Ok(Element { class, id, params: std::borrow::Cow::Owned(joined), pads });
+                return Ok(Element { class, id, params: Cow::Owned(joined), pads });
             }
             // Only the offsets a cell array's parameters can reach are kept.
             if d.len() % 2 == 1 && joined.len() <= MAX_PAD_AT {
@@ -343,7 +379,7 @@ impl<'a> Iterator for Elements<'a> {
     type Item = Result<Element<'a>, Broken>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if self.done || self.at >= self.b.len() {
+        if self.done || self.at >= self.file.len() {
             return None;
         }
         let r = self.read();
@@ -909,10 +945,12 @@ impl Path {
     }
 
     /// The segments, or an empty path; an error means a coordinate did not fit in f32.
-    fn done(self) -> Result<Option<Vec<Seg>>, ()> {
+    fn done(mut self) -> Result<Option<Vec<Seg>>, ()> {
         if self.bad {
             return Err(());
         }
+        // An item counts the segments it has, so it does not keep room for more.
+        self.segs.shrink_to_fit();
         Ok((self.segs.len() > 1).then_some(self.segs))
     }
 }
@@ -992,7 +1030,9 @@ struct Player {
     in_picture: bool,
     seen_picture: bool,
     ended: bool,
+    /// The boundary of the figure being built, and which of it is outlined.
     figure: Option<Path>,
+    outline: Outline,
     text: Option<PendingText>,
     /// Path segments kept, and bytes of the items kept: their segments, pixels and text, the
     /// items themselves, their dashes and their clip regions.
@@ -1019,6 +1059,7 @@ impl Player {
             seen_picture: false,
             ended: false,
             figure: None,
+            outline: Outline::default(),
             text: None,
             segs: 0,
             kept: 0,
@@ -1182,6 +1223,9 @@ impl Player {
     /// entries before the cut.
     fn set(&mut self, st: &mut State, class: u8, id: u8, params: &[u8]) -> Option<()> {
         let p = &mut Params::new(params);
+        // The representations of the line, marker, text, fill and edge bundles, their indexes and
+        // ASPECT SOURCE FLAGS (WebCGM 2.1, T.17.11 to T.17.15, T.20.1, .5, .9, .21, .26 and .35).
+        self.notes.bundled_attributes |= matches!((class, id), (2, 11..=15) | (5, 1 | 5 | 9 | 21 | 26 | 35));
         match (class, id) {
             (5, id) => return attribute(st, id, p),
             (1, 3) => st.vdc_real_type = p.e()? == 1,
@@ -1276,7 +1320,12 @@ impl Player {
                 (1, boxed.saturating_add(held).saturating_add(region_bytes(&t.region)))
             }
         };
-        if self.pic.items.len() >= MAX_ITEMS || self.segs + n > MAX_SEGS || self.kept.saturating_add(bytes) > MAX_BYTES {
+        let over = self.pic.items.len() >= limits::count(MAX_ITEMS)
+            || self.segs.saturating_add(n) > limits::count(MAX_SEGS)
+            || self.kept.saturating_add(bytes) > limits::count(MAX_BYTES);
+        // The item itself goes into the list, which can have to grow for it.
+        let taken = bytes.saturating_sub(held).saturating_add(limits::growth(&self.pic.items, 1));
+        if over || !self.has_room_for_bytes(taken) {
             self.cut(TruncationReason::OpcodeLimitExceeded);
             return false;
         }
@@ -1290,13 +1339,47 @@ impl Player {
     /// the figure being built.
     fn remaining_segs(&self) -> usize {
         let held = self.figure.as_ref().map_or(0, |f| f.segs.len());
-        let by_bytes = MAX_BYTES.saturating_sub(self.kept).saturating_sub(ITEM_RESERVE) / std::mem::size_of::<Seg>();
-        MAX_SEGS.saturating_sub(self.segs).min(by_bytes).saturating_sub(held)
+        let by_bytes = self.bytes_left() / std::mem::size_of::<Seg>();
+        limits::count(MAX_SEGS).saturating_sub(self.segs).min(by_bytes).saturating_sub(held)
+    }
+
+    /// Bytes still available for the figure being built and the items it becomes.
+    fn bytes_left(&self) -> usize {
+        limits::count(MAX_BYTES).saturating_sub(self.kept).saturating_sub(self.outline.bytes()).saturating_sub(ITEM_RESERVE)
+    }
+
+    /// Whether `bytes` more for the outline of the figure being built are within the picture's limit,
+    /// and the caller has room for them.
+    fn outline_fits(&self, bytes: usize) -> bool {
+        let held = self.figure.as_ref().map_or(0, |f| limits::bytes_of::<Seg>(f.segs.len()));
+        held.saturating_add(bytes) <= self.bytes_left() && self.has_room_for_bytes(bytes)
+    }
+
+    /// Whether `segs` segments more for the figure being built, and `runs` bytes more for the runs
+    /// of its outline, are together within the bytes a picture may keep.
+    fn figure_fits(&self, segs: usize, runs: usize) -> bool {
+        let held = self.figure.as_ref().map_or(0, |f| f.segs.len()).saturating_add(segs);
+        limits::bytes_of::<Seg>(held).saturating_add(runs) <= self.bytes_left()
+    }
+
+    /// Whether the caller has room for `segs` segments more, beside the items kept and the figure
+    /// being built.
+    fn has_room(&self, segs: usize) -> bool {
+        self.has_room_for_bytes(limits::bytes_of::<Seg>(segs))
+    }
+
+    /// [`Player::has_room`] for `bytes` more. The figure and the list of items count with the room they
+    /// have allocated, also where nothing is in it yet.
+    fn has_room_for_bytes(&self, bytes: usize) -> bool {
+        let figure = self.figure.as_ref().map_or(0, |f| limits::bytes_of::<Seg>(f.segs.capacity())).saturating_add(self.outline.bytes());
+        let unused = limits::bytes_of::<Item>(self.pic.items.capacity().saturating_sub(self.pic.items.len()));
+        limits::may_hold(self.kept.saturating_add(unused).saturating_add(figure).saturating_add(bytes))
     }
 
     /// Stop before expanding a point list past the picture's remaining budget.
     fn segment_limit(&mut self) {
         self.figure = None;
+        self.outline = Outline::default();
         self.cut(TruncationReason::OpcodeLimitExceeded);
     }
 
@@ -1389,56 +1472,96 @@ impl Player {
         self.push(Item::Path { segs, fill: None, stroke: Some((c, w as f32)), line, even_odd: true, region, clips: Vec::new() });
     }
 
+    /// The color that the interior style fills with, if it fills.
+    fn fill(&mut self) -> Option<[u8; 4]> {
+        self.notes.fills_approximated |= matches!(self.st.interior, 2 | 3 | 5 | 6);
+        (!matches!(self.st.interior, 0 | 4)).then(|| self.st.rgba(self.st.fill_color))
+    }
+
+    /// The stroke of the edge attributes, while edges are visible.
+    fn edge_stroke(&self) -> Option<Stroke> {
+        let st = &self.st;
+        st.edge_visible.then(|| {
+            let w = self.size(st.edge_width, st.edge_spec, self.nominal());
+            Stroke { paint: (st.rgba(st.edge_color), w as f32), line: self.style(st.edge_type, w, st.edge_cap, st.edge_join) }
+        })
+    }
+
+    /// The stroke of a hollow interior, which draws its boundary in the fill color.
+    fn hollow_stroke(&self) -> Option<Stroke> {
+        (self.st.interior == 0).then(|| {
+            let w = self.nominal();
+            Stroke { paint: (self.st.rgba(self.st.fill_color), w as f32), line: self.style(1, w, Cap::Round, Join::Round) }
+        })
+    }
+
+    /// Keep `segs` with a fill, a stroke or both.
+    fn push_path(&mut self, segs: Vec<Seg>, fill: Option<[u8; 4]>, stroke: Option<Stroke>) {
+        if fill.is_none() && stroke.is_none() {
+            return;
+        }
+        let (stroke, line) = stroke.map_or_else(|| (None, LineStyle::default()), |s| (Some(s.paint), s.line));
+        let region = self.region();
+        self.push(Item::Path { segs, fill, stroke, line, even_odd: true, region, clips: Vec::new() });
+    }
+
     /// Fill `segs` by the interior style and outline `edges` (or `segs`) with the edge
     /// attributes while edges are visible.
     fn area(&mut self, segs: Vec<Seg>, edges: Option<Vec<Seg>>) {
-        let fill_color = self.st.rgba(self.st.fill_color);
-        let fill = match self.st.interior {
-            0 | 4 => None,
-            2 | 3 | 5 | 6 => {
-                self.notes.fills_approximated = true;
-                Some(fill_color)
-            }
-            _ => Some(fill_color),
-        };
-        let region = self.region();
-        let st = &self.st;
-        let (edge, line) = if st.edge_visible {
-            let w = self.size(st.edge_width, st.edge_spec, self.nominal());
-            (Some((st.rgba(st.edge_color), w as f32)), self.style(st.edge_type, w, st.edge_cap, st.edge_join))
-        } else if st.interior == 0 {
-            // A hollow interior draws its boundary in the fill color.
-            let w = self.nominal();
-            (Some((fill_color, w as f32)), self.style(1, w, Cap::Round, Join::Round))
-        } else {
-            (None, LineStyle::default())
-        };
-        match (edges, edge) {
-            (Some(edges), Some(stroke)) => {
-                if fill.is_some() {
-                    self.push(Item::Path {
-                        segs,
-                        fill,
-                        stroke: None,
-                        line: LineStyle::default(),
-                        even_odd: true,
-                        region: region.clone(),
-                        clips: Vec::new(),
-                    });
-                }
+        let fill = self.fill();
+        let stroke = self.edge_stroke().or_else(|| self.hollow_stroke());
+        match edges {
+            Some(edges) if stroke.is_some() => {
+                self.push_path(segs, fill, None);
                 if edges.len() > 1 {
-                    self.push(Item::Path { segs: edges, fill: None, stroke: Some(stroke), line, even_odd: true, region, clips: Vec::new() });
+                    self.push_path(edges, None, stroke);
                 }
             }
-            (_, stroke) if fill.is_some() || stroke.is_some() => {
-                self.push(Item::Path { segs, fill, stroke, line, even_odd: true, region, clips: Vec::new() });
-            }
-            _ => {}
+            _ => self.push_path(segs, fill, stroke),
+        }
+    }
+
+    /// How far apart two ends of a figure's lines may be and still meet, points.
+    fn near(&self) -> f32 {
+        self.map.map_or(0.0, |m| (m.side * MEETS) as f32)
+    }
+
+    /// The edge that the edge attributes in effect now give to the figure being built. `None` when
+    /// their stroke is past the picture's limits, which stops the parse and drops the figure.
+    fn own_edge(&mut self) -> Option<Edge> {
+        let Some(stroke) = self.edge_stroke() else { return Some(Edge::Hidden) };
+        if self.outline.strokes.last() == Some(&stroke) {
+            return Some(Edge::Own(self.outline.strokes.len() - 1));
+        }
+        let bytes = limits::growth(&self.outline.strokes, 1).saturating_add(dash_bytes(&stroke));
+        if !self.outline_fits(bytes) {
+            self.segment_limit();
+            return None;
+        }
+        Some(self.outline.own(stroke))
+    }
+
+    /// Outline the last shape added to the figure, whose boundary starts at `at`, with `edge` where
+    /// `flags` say so. Each flag holds from its segment, counted from `at`, up to the next flag's.
+    fn flag_edges(&mut self, at: usize, flags: &[(usize, bool)], edge: Edge) {
+        if self.figure.is_none() {
+            return;
+        }
+        let growth = limits::growth(&self.outline.runs, flags.len());
+        // The flags are still held while the runs are made from them.
+        if growth > 0 && !self.outline_fits(growth.saturating_add(std::mem::size_of_val(flags))) {
+            self.segment_limit();
+            return;
+        }
+        self.outline.runs.reserve(flags.len());
+        for &(from, visible) in flags {
+            self.outline.mark(at + from, if visible { edge } else { Edge::Hidden });
         }
     }
 
     /// Add `segs` to the figure being built (a line going on from where its boundary is with
     /// `join`; a closed shape, with none, after the boundary open before it is closed). The
+    /// straight line over a gap has the edge of the CONNECTING EDGE before it, or none. The
     /// figure counts against the segments a picture may keep: past them the parse
     /// stops and the figure is dropped. Does nothing when no figure is being built.
     fn add_to_figure(&mut self, segs: Vec<Seg>, join: bool) {
@@ -1446,22 +1569,41 @@ impl Player {
             return;
         }
         // A closed shape is a region of its own: the boundary open before it is closed, as
-        // NEW REGION closes it, so its closing edge is outlined too.
+        // NEW REGION closes it.
         let closes = !join && self.figure.as_ref().is_some_and(|f| f.segs.last().is_some_and(|s| !matches!(s, Seg::Close)));
-        if segs.len() + usize::from(closes) > self.remaining_segs() {
+        let more = segs.len() + usize::from(closes);
+        // The edge can change at the closing line, after it, and on both sides of each gap.
+        let gaps = if join { segs.iter().filter(|s| matches!(s, Seg::Move(..))).count() } else { 0 };
+        let runs = 2 * gaps + usize::from(closes) + usize::from(closes || self.outline.last() != Edge::AtEnd);
+        let runs_growth = limits::growth(&self.outline.runs, runs);
+        let growth = self.figure.as_ref().map_or(0, |f| limits::growth(&f.segs, more)).saturating_add(runs_growth);
+        if more > self.remaining_segs() || !self.figure_fits(more, runs_growth) || !self.has_room_for_bytes(growth) {
             self.segment_limit();
             return;
+        }
+        self.outline.runs.reserve(runs);
+        if let Some(fig) = self.figure.as_mut() {
+            fig.segs.reserve(more);
         }
         if closes {
             self.new_region();
         }
+        let near = self.near();
         let Some(fig) = self.figure.as_mut() else { return };
-        let joined = join && fig.segs.last().is_some_and(|s| !matches!(s, Seg::Close));
-        for (i, s) in segs.into_iter().enumerate() {
+        let mut joined = join && fig.segs.last().is_some_and(|s| !matches!(s, Seg::Close));
+        self.outline.mark(fig.segs.len(), Edge::AtEnd);
+        for s in segs {
             match s {
-                Seg::Move(x, y) if i == 0 && joined => fig.segs.push(Seg::Line(x, y)),
+                Seg::Move(x, y) if joined => {
+                    let edge = self.outline.gap(fig.segs.last().and_then(end_point), Some((x, y)), near);
+                    self.outline.mark(fig.segs.len(), edge);
+                    fig.segs.push(Seg::Line(x, y));
+                    self.outline.mark(fig.segs.len(), Edge::AtEnd);
+                }
                 s => fig.segs.push(s),
             }
+            // The lines of one element are joined like those of several.
+            joined = join;
         }
     }
 
@@ -1487,22 +1629,92 @@ impl Player {
         Some(())
     }
 
+    /// Close the region that is open in the figure being built, if one is. The closing line has the
+    /// edge of the CONNECTING EDGE before it, or none.
     fn new_region(&mut self) {
-        if let Some(fig) = &mut self.figure
-            && fig.segs.last().is_some_and(|s| !matches!(s, Seg::Close))
-        {
+        let near = self.near();
+        let Some(fig) = self.figure.as_ref().filter(|f| f.segs.last().is_some_and(|s| !matches!(s, Seg::Close))) else { return };
+        let start = fig.segs.iter().rev().find(|s| matches!(s, Seg::Move(..))).and_then(end_point);
+        let edge = self.outline.gap(fig.segs.last().and_then(end_point), start, near);
+        let runs = usize::from(self.outline.last() != edge);
+        let runs_growth = limits::growth(&self.outline.runs, runs);
+        let growth = limits::growth(&fig.segs, 1).saturating_add(runs_growth);
+        // Without a run more, the closing line is counted when the figure becomes an item.
+        if (runs_growth > 0 && !self.figure_fits(1, runs_growth)) || (growth > 0 && !self.has_room_for_bytes(growth)) {
+            self.segment_limit();
+        }
+        if let Some(fig) = &mut self.figure {
+            self.outline.mark(fig.segs.len(), edge);
             fig.close();
         }
     }
 
     fn end_figure(&mut self) {
         self.new_region();
-        if let Some(fig) = self.figure.take() {
-            match fig.done() {
-                Ok(Some(segs)) => self.area(segs, None),
-                Ok(None) => {}
-                Err(()) => self.notes.damaged_elements = self.notes.damaged_elements.saturating_add(1),
+        if self.outline.runs.is_empty() {
+            // Every segment has the same edge.
+            if let Some(fig) = self.figure.take() {
+                match fig.done() {
+                    Ok(Some(segs)) => self.area(segs, None),
+                    Ok(None) => {}
+                    Err(()) => self.damaged(),
+                }
             }
+        } else {
+            self.end_outlined_figure();
+        }
+        self.outline = Outline::default();
+    }
+
+    /// Fill the figure being built, and outline the segments that have edges. Consecutive edges that
+    /// look the same are one item. The outline counts against the picture's limits beside the
+    /// boundary, and past them the parse stops and the figure is dropped.
+    fn end_outlined_figure(&mut self) {
+        // Edges of polygon sets and connecting edges already have their strokes: one more takes room
+        // only when a segment is drawn with it.
+        let ends = self.figure.as_ref().is_some_and(|f| self.outline.ends(&f.segs));
+        let Some(end) = (if ends { self.own_edge() } else { Some(Edge::Hidden) }) else { return };
+        let Some(fig) = self.figure.as_ref() else { return };
+        let (mut last, mut items, mut count, mut dashes) = (None, 0usize, 0usize, 0usize);
+        let hidden = self.outline.walk(&fig.segs, end, |stroke, _| {
+            if last.is_none() || !self.outline.same(last, Some(stroke)) {
+                items += 1;
+                dashes = dashes.saturating_add(self.outline.strokes.get(stroke).map_or(0, dash_bytes));
+            }
+            count += 1;
+            last = Some(stroke);
+        });
+        let whole = !hidden && items <= 1;
+        let mut edges = Vec::new();
+        if !whole {
+            // The item with the fill or the hollow boundary comes first.
+            let first = match self.st.interior {
+                0 => hidden,
+                interior => interior != 4,
+            };
+            // Each item has a clip rectangle, a copy of its dashes and, until it is kept, an entry in `edges`.
+            // The item that comes first is within `ITEM_RESERVE`. The dashes of a hollow boundary, at
+            // most `MAX_DASHES`, are within the rest of it and the lists of the outline, which end here.
+            let item = std::mem::size_of::<Item>() + std::mem::size_of::<[f32; 4]>() + std::mem::size_of::<(usize, Vec<Seg>)>();
+            let bytes = limits::bytes_of::<Seg>(count).saturating_add(items.saturating_mul(item)).saturating_add(dashes);
+            let kept = self.pic.items.len().saturating_add(items).saturating_add(usize::from(first));
+            if count > self.remaining_segs() || kept > limits::count(MAX_ITEMS) || !self.outline_fits(bytes) {
+                self.segment_limit();
+                return;
+            }
+            edges = self.outline.edges(&fig.segs, end, items);
+        }
+        let Some(Ok(Some(segs))) = self.figure.take().map(Path::done) else { return };
+        let strokes = std::mem::take(&mut self.outline).strokes;
+        let fill = self.fill();
+        if whole {
+            // The boundary is its own outline.
+            return self.push_path(segs, fill, last.and_then(|at| strokes.get(at)).cloned());
+        }
+        let interior = if hidden { self.hollow_stroke() } else { None };
+        self.push_path(segs, fill, interior);
+        for (at, segs) in edges {
+            self.push_path(segs, None, strokes.get(at).cloned());
         }
     }
 
@@ -1537,7 +1749,11 @@ impl Player {
         let points = |player: &mut Self, p: &mut Params, min: usize, limit: usize| {
             let mut v = Vec::new();
             while p.left() > 0 {
-                if v.len() >= limit {
+                // The path made of the points grows as this list does. A polygon's has one segment more,
+                // and that of curves takes less than their points.
+                let grown = limits::grown(&v, 1 + usize::from(id == 7));
+                let room = if id == 26 { limits::bytes_of::<[f64; 2]>(grown) } else { limits::bytes_of::<Seg>(grown) };
+                if v.len() >= limit || !player.has_room_for_bytes(room) {
                     player.segment_limit();
                     return None;
                 }
@@ -1636,7 +1852,11 @@ impl Player {
                 }
                 self.open(path)?;
             }
-            // GDP, connecting edges, hyperbolic and parabolic arcs, B-splines, symbols and tiles.
+            // CONNECTING EDGE, after a line of a figure
+            21 if self.figure.as_ref().is_some_and(|f| f.segs.last().is_some_and(|s| !matches!(s, Seg::Close))) => {
+                self.outline.link = Some(self.own_edge()?);
+            }
+            // GDP, other connecting edges, hyperbolic and parabolic arcs, B-splines, symbols and tiles.
             10 | 21..=25 | 27..=29 => self.pic.skipped_records += 1,
             _ => {}
         }
@@ -1721,6 +1941,10 @@ impl Player {
         let mut contour_at = 0usize;
         let mut first_run: Option<usize> = None;
         let mut starts_visible = false;
+        // In a figure, where the edges change between visible and hidden: the segment that follows
+        // each point has the point's flag.
+        let flagged = self.st.edge_visible && self.figure.is_some();
+        let mut flags: Vec<(usize, bool)> = Vec::new();
         while p.left() > 0 {
             // Reserve this point, any preceding closure, and the final closing edge before
             // decoding the next record, even if its coordinates or flag are damaged.
@@ -1734,7 +1958,10 @@ impl Player {
             let (pt, flag) = (p.point(st)?, p.e()?);
             let connected = matches!(prev, Some((_, 1))) && draw_edges;
             let last_edge = if draw_edges && matches!(flag, 1 | 3) { 1 + usize::from(!connected) } else { 0 };
-            if needed + last_edge > budget {
+            let room = limits::grown(&fill.segs, 2 + closing).saturating_add(limits::grown(&edges.segs, edge + last_edge));
+            let turns = flagged && flags.last().is_none_or(|f| f.1 != matches!(flag, 1 | 3));
+            let flag_room = limits::bytes_of::<(usize, bool)>(limits::grown(&flags, usize::from(turns))).div_ceil(std::mem::size_of::<Seg>());
+            if needed + last_edge > budget || !self.has_room(room.saturating_add(flag_room)) {
                 self.segment_limit();
                 return None;
             }
@@ -1782,6 +2009,9 @@ impl Player {
             } else {
                 fill.line_to(q);
             }
+            if turns {
+                flags.push((fill.segs.len(), matches!(flag, 1 | 3)));
+            }
             prev = Some((q, flag));
         }
         if let (Some((a, flag)), Some(s)) = (prev, start) {
@@ -1800,11 +2030,16 @@ impl Player {
         }
         let Some(segs) = fill.done().ok()? else { return Some(()) };
         let edges = edges.done().ok()?.unwrap_or_default();
-        if self.figure.is_some() {
-            self.add_to_figure(segs, false);
-        } else {
+        if self.figure.is_none() {
             self.area(segs, Some(edges));
+            return Some(());
         }
+        // Without a visible edge the set needs no stroke.
+        let edge = if flags.iter().any(|f| f.1) { self.own_edge()? } else { Edge::Hidden };
+        let len = segs.len();
+        self.add_to_figure(segs, false);
+        let at = self.figure.as_ref().map_or(0, |f| f.segs.len().saturating_sub(len));
+        self.flag_edges(at, if flagged { &flags } else { &[(0, false)] }, edge);
         Some(())
     }
 
@@ -2018,12 +2253,12 @@ impl Player {
         }
         let n = u64::from(nx) * u64::from(ny);
         // A side past the one renderers draw is left out before it is decoded.
-        if n > MAX_CELLS || nx > MAX_BITMAP_SIDE || ny > MAX_BITMAP_SIDE || self.kept.saturating_add(n as usize * 4) > MAX_BYTES {
+        if n > MAX_CELLS || nx > MAX_BITMAP_SIDE || ny > MAX_BITMAP_SIDE || self.kept.saturating_add(n as usize * 4) > limits::count(MAX_BYTES) {
             self.pic.dropped_images += 1;
             return Some(());
         }
         // A picture already at its item limit keeps no more bitmaps: the array is not decoded.
-        if self.pic.items.len() >= MAX_ITEMS {
+        if self.pic.items.len() >= limits::count(MAX_ITEMS) {
             self.pic.dropped_images += 1;
             self.cut(TruncationReason::OpcodeLimitExceeded);
             return Some(());
@@ -2060,7 +2295,21 @@ impl Player {
         if in_file % 2 == 1 {
             p.at += 1;
         }
-        let Some(rgba_px) = cells(p.rest(), st, nx, ny, comps, bits, mode == 1) else {
+        let data = p.rest();
+        if mode == 1 {
+            // Rows start on words. The last row only needs its cell bytes.
+            let row = nx as usize * comps * bits as usize;
+            let need = (ny as usize - 1) * row.div_ceil(16) * 2 + row.div_ceil(8);
+            if data.len() < need {
+                self.pic.dropped_images += 1;
+                return Some(());
+            }
+        }
+        if !self.has_room_for_bytes(n as usize * 4) {
+            self.cut(TruncationReason::OpcodeLimitExceeded);
+            return Some(());
+        }
+        let Some(rgba_px) = cells(data, st, nx, ny, comps, bits, mode == 1) else {
             self.pic.dropped_images += 1;
             return Some(());
         };
@@ -2718,6 +2967,430 @@ mod tests {
         player.primitive(1, &params, &[]);
         assert_eq!(player.pic.truncation_reason, Some(TruncationReason::OpcodeLimitExceeded));
         assert_eq!(player.notes.damaged_elements, 0);
+    }
+
+    /// `count` 16-bit integers.
+    fn ints(values: &[i16]) -> Vec<u8> {
+        values.iter().flat_map(|v| v.to_be_bytes()).collect()
+    }
+
+    #[test]
+    fn each_chunk_gets_the_segments_and_the_bytes_of_a_picture() {
+        let player = || {
+            let mut player = Player::new(576.0);
+            player.begin_body();
+            (player.segs, player.kept) = (MAX_SEGS, MAX_BYTES);
+            player.primitive(1, &ints(&[0, 0, 10, 0]), &[]);
+            player.primitive(9, &ints(&[0, 0, 10, 10, 10, 0, 1, 1, 8, 1, 0x0100]), &[]);
+            (player.pic.items.len(), player.pic.truncated)
+        };
+        assert_eq!(player(), (0, true));
+        assert_eq!(Limits::for_chunks(2usize.try_into().unwrap()).run(player).unwrap(), (2, false));
+    }
+
+    #[test]
+    fn each_chunk_gets_the_items_of_a_picture() {
+        let mut player = Player::new(576.0);
+        player.begin_body();
+        let item =
+            || Item::Path { segs: Vec::new(), fill: None, stroke: None, line: LineStyle::default(), even_odd: true, region: None, clips: Vec::new() };
+        player.pic.items.reserve_exact(MAX_ITEMS + 2);
+        player.pic.items.resize_with(MAX_ITEMS, item);
+        Limits::for_chunks(2usize.try_into().unwrap())
+            .run(|| {
+                assert!(player.push(item()));
+                player.primitive(9, &ints(&[0, 0, 10, 10, 10, 0, 1, 1, 8, 1, 0x0100]), &[]);
+                assert_eq!((player.pic.items.len(), player.pic.dropped_images, player.pic.truncated), (MAX_ITEMS + 2, 0, false));
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn an_open_figure_shares_room_with_a_marker() {
+        let setup = || {
+            let mut player = Player::new(576.0);
+            player.begin_body();
+            player.st.clip_on = false;
+            player.st.interior = 1;
+            let mut figure = Path::default();
+            figure.move_to([0.0, 0.0]);
+            figure.line_to([10.0, 0.0]);
+            figure.line_to([10.0, 10.0]);
+            figure.close();
+            player.figure = Some(figure);
+            // The list of items does not grow, so an item takes the bytes that `kept` counts.
+            player.pic.items.reserve_exact(1);
+            player
+        };
+        let mut marker = setup();
+        marker.marker([0.0, 0.0]).unwrap();
+        let mut closed = setup();
+        closed.end_figure();
+        assert_eq!(closed.pic.items.len(), 1);
+
+        let limits = Limits::for_chunks(2usize.try_into().unwrap()).with_room(|_| false);
+        let refused = limits.run(|| {
+            let mut player = setup();
+            player.kept = MAX_BYTES - marker.kept;
+            player.marker([0.0, 0.0]).unwrap();
+            assert!(player.pic.items.is_empty());
+        });
+        assert_eq!(refused.unwrap_err().kind(), io::ErrorKind::OutOfMemory);
+        limits
+            .run(|| {
+                let mut player = setup();
+                player.kept = MAX_BYTES - closed.kept;
+                player.end_figure();
+                assert_eq!(player.pic.items.len(), 1);
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn a_picture_without_room_stops_before_a_primitive_is_built() {
+        let limits = Limits::for_chunks(2usize.try_into().unwrap()).with_room(|_| false);
+        // A polyline, a polygon set and a rectangle in a figure.
+        let set = [0, 0, 1, 10, 0, 1, 10, 10, 3];
+        for (id, params, figure) in [(1, ints(&[0, 0, 10, 0, 20, 0]), false), (8, ints(&set), false), (11, ints(&[0, 0, 10, 10]), true)] {
+            let out = limits.run(|| {
+                let mut player = Player::new(576.0);
+                player.begin_body();
+                player.figure = figure.then(Path::default);
+                player.kept = MAX_BYTES;
+                player.primitive(id, &params, &[]);
+                assert!(player.pic.truncated && player.pic.items.is_empty() && player.figure.is_none(), "{id}");
+            });
+            assert_eq!(out.unwrap_err().kind(), io::ErrorKind::OutOfMemory, "{id}");
+        }
+    }
+
+    /// Whether `read` is refused memory when a picture has room for `room` bytes and the caller gives
+    /// no more. The figure being built has one segment and an allocated list for `allocated` of them.
+    fn refused(room: usize, allocated: usize, read: impl Fn(&mut Player)) -> bool {
+        let limits = Limits::for_chunks(2usize.try_into().unwrap()).with_room(|_| false);
+        let out = limits.run(|| {
+            let mut player = Player::new(576.0);
+            player.begin_body();
+            player.kept = MAX_BYTES - room;
+            let mut figure = Path { segs: Vec::with_capacity(allocated), bad: false };
+            figure.move_to([0.0, 0.0]);
+            player.figure = Some(figure);
+            read(&mut player);
+        });
+        out.is_err_and(|e| e.kind() == io::ErrorKind::OutOfMemory)
+    }
+
+    #[test]
+    fn an_open_figure_counts_the_segments_it_has_room_for() {
+        let seg = std::mem::size_of::<Seg>();
+        let ask = |player: &mut Player| assert_eq!(player.has_room(1), !limits::refused());
+        assert!(!refused(65 * seg, 64, ask));
+        assert!(refused(65 * seg - 1, 64, ask));
+    }
+
+    #[test]
+    fn a_figure_counts_the_growth_of_its_segments() {
+        let seg = std::mem::size_of::<Seg>();
+        // The list of four segments doubles for the fifth one.
+        let add = |player: &mut Player| player.add_to_figure(vec![Seg::Line(1.0, 1.0); 4], true);
+        assert!(!refused(8 * seg, 4, add));
+        assert!(refused(8 * seg - 1, 4, add));
+        // It has room for all of them at once.
+        let add = |player: &mut Player| player.add_to_figure(vec![Seg::Line(1.0, 1.0); 99], true);
+        assert!(!refused(100 * seg, 4, add));
+        assert!(refused(100 * seg - 1, 4, add));
+    }
+
+    #[test]
+    fn a_primitive_being_read_counts_the_growth_of_its_path() {
+        let seg = std::mem::size_of::<Seg>();
+        // Five points of a polyline, and a polygon and a polygon set of four points and a closing
+        // segment. The list of each grows from four segments to eight, and the figure has room for them.
+        // Three joined curves have ten points, in a list that grows to sixteen.
+        let points = 16 * std::mem::size_of::<[f64; 2]>();
+        let curves = [2, 0, 0, 1, 1, 2, 1, 3, 0, 4, 1, 5, 1, 6, 0, 7, 1, 8, 1, 9, 0];
+        for (id, params, room) in [
+            (1, ints(&[0, 0, 10, 0, 20, 0, 30, 0, 40, 0]), 8 * seg),
+            (7, ints(&[0, 0, 10, 0, 10, 10, 0, 10]), 8 * seg),
+            (8, ints(&[0, 0, 1, 10, 0, 1, 10, 10, 1, 0, 10, 3]), 8 * seg),
+            (26, ints(&curves), points),
+        ] {
+            let play = |player: &mut Player| player.primitive(id, &params, &[]);
+            assert!(!refused(64 * seg + room, 64, play), "{id}");
+            assert!(refused(64 * seg + room - 1, 64, play), "{id}");
+        }
+    }
+
+    #[test]
+    fn the_visible_edges_of_a_polygon_set_count_the_growth_of_their_path() {
+        // Four points: the fill takes five segments, in a list that grows to eight. So do the edges,
+        // which take four when the one back to the first point is hidden.
+        for (last, segs) in [(3, 8 + 8), (2, 8 + 4)] {
+            let set = ints(&[0, 0, 1, 10, 0, 1, 10, 10, 1, 0, 10, last]);
+            let play = |player: &mut Player| {
+                player.figure = None;
+                player.st.edge_visible = true;
+                player.pic.items.reserve_exact(1);
+                player.primitive(8, &set, &[]);
+            };
+            let room = std::mem::size_of::<Item>() + segs * std::mem::size_of::<Seg>();
+            assert!(!refused(room, 1, play), "{last}");
+            assert!(refused(room - 1, 1, play), "{last}");
+        }
+    }
+
+    #[test]
+    fn closing_a_figure_asks_for_room_before_its_list_grows() {
+        let close = |player: &mut Player| {
+            player.add_to_figure(vec![Seg::Line(1.0, 1.0); 3], true);
+            player.new_region();
+            assert_eq!(player.figure.is_some(), !limits::refused());
+        };
+        // The closing line is no edge, which starts the list of the outline's runs.
+        let room = 8 * std::mem::size_of::<Seg>() + 4 * std::mem::size_of::<(usize, Edge)>();
+        assert!(!refused(room, 4, close));
+        assert!(refused(room - 1, 4, close));
+    }
+
+    /// A player whose picture can still take `room` bytes, with an empty figure.
+    fn figure_with_room(room: usize) -> Player {
+        let mut player = Player::new(576.0);
+        player.begin_body();
+        player.kept = MAX_BYTES - ITEM_RESERVE - room;
+        player.figure = Some(Path::default());
+        player
+    }
+
+    #[test]
+    fn the_segments_of_a_disjoint_polyline_count_beside_the_runs_of_their_edges() {
+        let segs: Vec<Seg> = (0..200u8).map(f32::from).flat_map(|x| [Seg::Move(x, 0.0), Seg::Line(x, 1.0)]).collect();
+        let mut player = figure_with_room(MAX_BYTES / 2);
+        player.add_to_figure(segs.clone(), true);
+        assert_eq!(player.figure.as_ref().map(|f| f.segs.len()), Some(segs.len()));
+        let runs = player.outline.bytes();
+        assert_eq!(runs, 2 * 200 * std::mem::size_of::<(usize, Edge)>());
+        let room = std::mem::size_of_val(segs.as_slice()) + runs;
+        for (room, fits) in [(room, true), (room - 1, false)] {
+            let mut player = figure_with_room(room);
+            player.add_to_figure(segs.clone(), true);
+            assert_eq!((player.figure.is_some(), player.pic.truncated), (fits, !fits), "{room}");
+        }
+    }
+
+    #[test]
+    fn the_line_that_closes_a_region_counts_beside_the_run_of_its_edge() {
+        // The closing line is a fourth segment, and it starts the list of runs with room for four.
+        let room = 4 * std::mem::size_of::<Seg>() + 4 * std::mem::size_of::<(usize, Edge)>();
+        for (room, fits) in [(room, true), (room - 1, false)] {
+            let mut player = figure_with_room(room);
+            player.figure.as_mut().expect("the figure").move_to([0.0, 0.0]);
+            player.add_to_figure(vec![Seg::Line(9.0, 0.0), Seg::Line(9.0, 9.0)], true);
+            assert_eq!(player.figure.as_ref().map(|f| f.segs.len()), Some(3), "{room}");
+            assert_eq!(player.outline.bytes(), 0, "{room}");
+            player.new_region();
+            assert_eq!((player.figure.is_some(), player.pic.truncated), (fits, !fits), "{room}");
+        }
+    }
+
+    #[test]
+    fn a_figure_whose_last_line_returns_to_its_start_is_kept_while_its_item_fits() {
+        // The boundary meets its start, so the closing line starts no run. The figure is one item, and the
+        // room kept for a second one takes the closing line.
+        let mut player = figure_with_room(4 * std::mem::size_of::<Seg>());
+        player.st.interior = 1;
+        player.figure.as_mut().expect("the figure").move_to([0.0, 0.0]);
+        player.add_to_figure(vec![Seg::Line(9.0, 0.0), Seg::Line(9.0, 9.0), Seg::Line(0.0, 0.0)], true);
+        player.end_figure();
+        assert_eq!((player.pic.items.len(), player.pic.truncated), (1, false));
+    }
+
+    /// A player in the body of a picture with visible edges, and an open figure of one line.
+    fn figure_of_a_line() -> Player {
+        let mut player = Player::new(576.0);
+        player.begin_body();
+        player.st.interior = 1;
+        player.st.edge_visible = true;
+        player.figure = Some(Path::default());
+        player.primitive(1, &ints(&[0, 0, 10, 0, 10, 10]), &[]);
+        player
+    }
+
+    #[test]
+    fn the_outline_of_a_figure_counts_against_the_segments_beside_its_boundary() {
+        // The boundary takes four segments with its closing line, and the outline three.
+        for (budget, items) in [(7, 2), (6, 0)] {
+            let mut player = figure_of_a_line();
+            player.segs = MAX_SEGS - budget;
+            player.end_figure();
+            assert_eq!((player.pic.items.len(), player.pic.truncated), (items, items == 0), "{budget}");
+            assert!(player.figure.is_none() && player.outline.runs.is_empty(), "{budget}");
+        }
+    }
+
+    #[test]
+    fn a_figure_is_kept_with_its_outline_or_not_at_all() {
+        let item =
+            || Item::Path { segs: Vec::new(), fill: None, stroke: None, line: LineStyle::default(), even_odd: true, region: None, clips: Vec::new() };
+        // The fill and the outline are two items.
+        for (left, kept) in [(2, 2), (1, 0)] {
+            let mut player = figure_of_a_line();
+            player.pic.items.resize_with(MAX_ITEMS - left, item);
+            player.end_figure();
+            assert_eq!((player.pic.items.len(), player.pic.truncated), (MAX_ITEMS - left + kept, kept == 0), "{left}");
+        }
+        let mut player = figure_of_a_line();
+        player.end_figure();
+        let [_, Item::Path { segs, .. }] = player.pic.items.as_slice() else { panic!("a fill and its outline") };
+        assert_eq!((segs.len(), segs.capacity()), (3, 3));
+    }
+
+    #[test]
+    fn the_flags_of_a_polygon_set_count_beside_the_runs_made_from_them() {
+        let flags: Vec<(usize, bool)> = (0..100).map(|i| (i, i % 2 == 0)).collect();
+        let flag = |player: &mut Player| player.flag_edges(0, &flags, Edge::AtEnd);
+        // The figure has one segment allocated, and each flag is kept twice for a while.
+        let room = std::mem::size_of::<Seg>() + 100 * (std::mem::size_of::<(usize, bool)>() + std::mem::size_of::<(usize, Edge)>());
+        assert!(!refused(room, 1, flag));
+        assert!(refused(room - 1, 1, flag));
+    }
+
+    #[test]
+    fn the_strokes_of_a_figure_count_against_its_bytes() {
+        let connect = |player: &mut Player| {
+            player.st.edge_type = 2;
+            player.primitive(21, &[], &[]);
+            player.pic.truncated
+        };
+        let mut player = figure_of_a_line();
+        // The list of strokes starts with room for four, and a dash has two lengths. The figure's
+        // three segments and the runs reserved for the line count too.
+        let stroke = 4 * std::mem::size_of::<Stroke>() + 2 * std::mem::size_of::<f32>();
+        let room = stroke + 3 * std::mem::size_of::<Seg>() + player.outline.bytes() + ITEM_RESERVE;
+        player.kept = MAX_BYTES - room;
+        assert!(!connect(&mut player));
+        assert_eq!(player.outline.link, Some(Edge::Own(0)));
+        // The same attributes keep one stroke.
+        assert!(!connect(&mut player));
+        assert_eq!(player.outline.strokes.len(), 1);
+        let mut player = figure_of_a_line();
+        player.kept = MAX_BYTES - room + 1;
+        assert!(connect(&mut player));
+        assert!(player.figure.is_none() && player.outline.strokes.is_empty());
+        assert_eq!(player.notes.damaged_elements, 0);
+    }
+
+    #[test]
+    fn the_attributes_at_end_figure_take_room_only_when_an_edge_has_them() {
+        // The visible edges of the polygon set have the attributes in effect at it. A line after it has
+        // those at END FIGURE, whose dashes are past the room that is left.
+        for (line, kept) in [(false, (1, false)), (true, (0, true))] {
+            let mut player = figure_with_room(MAX_BYTES / 2);
+            player.st.interior = 1;
+            player.st.edge_visible = true;
+            player.primitive(8, &ints(&[0, 0, 1, 10, 0, 1, 10, 10, 3]), &[]);
+            if line {
+                player.primitive(1, &ints(&[0, 0, 10, 0, 10, 10]), &[]);
+                player.new_region();
+            }
+            player.st.edge_type = 2;
+            let held = player.figure.as_ref().map_or(0, |f| std::mem::size_of_val(f.segs.as_slice()));
+            player.kept = MAX_BYTES - ITEM_RESERVE - player.outline.bytes() - held;
+            player.end_figure();
+            assert_eq!((player.pic.items.len(), player.pic.truncated), kept, "{line}");
+        }
+    }
+
+    #[test]
+    fn a_polygon_set_without_a_visible_edge_keeps_no_stroke() {
+        // Four segments, and the flag that hides them beside the list of runs made from it.
+        let runs = 4 * std::mem::size_of::<(usize, Edge)>();
+        let mut player = figure_with_room(4 * std::mem::size_of::<Seg>() + runs + std::mem::size_of::<(usize, bool)>());
+        player.st.edge_visible = true;
+        player.st.edge_type = 2;
+        player.primitive(8, &ints(&[0, 0, 0, 10, 0, 0, 10, 10, 2]), &[]);
+        assert_eq!((player.figure.as_ref().map(|f| f.segs.len()), player.pic.truncated), (Some(4), false));
+        assert_eq!((player.outline.strokes.len(), player.outline.last()), (0, Edge::Hidden));
+    }
+
+    #[test]
+    fn a_hollow_figure_with_a_long_dash_pattern_is_kept_whole_or_not_at_all() {
+        // Line type 1 has the longest pattern there is, which the hollow boundary takes. The figure gives
+        // that boundary and its edges, or nothing, however much room is left.
+        let mut seen = [false; 2];
+        for room in (0..4096).step_by(4) {
+            let mut player = figure_of_a_line();
+            player.st.interior = 0;
+            Arc::make_mut(&mut player.st.dashes).insert(1, Dashes { repeat: 64.0, spec: Spec::Scaled, parts: vec![1.0; MAX_DASHES] });
+            player.st.edge_type = 2;
+            player.kept = MAX_BYTES - room;
+            player.end_figure();
+            let whole = player.pic.items.len() == 2;
+            assert_eq!((player.pic.items.len(), player.pic.truncated), if whole { (2, false) } else { (0, true) }, "{room}");
+            seen[usize::from(whole)] = true;
+        }
+        assert_eq!(seen, [true; 2]);
+    }
+
+    #[test]
+    fn the_list_of_items_counts_with_its_unused_room() {
+        let item = std::mem::size_of::<Item>();
+        let ask = |player: &mut Player| {
+            player.figure = None;
+            player.pic.items.reserve_exact(3);
+            assert_eq!(player.has_room(0), !limits::refused());
+        };
+        assert!(!refused(3 * item, 1, ask));
+        assert!(refused(3 * item - 1, 1, ask));
+    }
+
+    #[test]
+    fn a_kept_path_has_no_room_for_more_segments() {
+        let mut player = Player::new(576.0);
+        player.begin_body();
+        player.primitive(1, &ints(&[0, 0, 10, 0, 20, 0, 30, 0, 40, 0]), &[]);
+        let [Item::Path { segs, .. }] = player.pic.items.as_slice() else { panic!("expected one path") };
+        assert_eq!((segs.len(), segs.capacity()), (5, 5));
+    }
+
+    #[test]
+    fn a_cell_array_asks_for_room_only_when_it_can_decode() {
+        thread_local! {
+            static ASKED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+        }
+        let limits = Limits::for_chunks(2usize.try_into().unwrap()).with_room(|bytes| {
+            ASKED.set(ASKED.get() + bytes);
+            false
+        });
+        // The packed array has no second row. Its first row takes a full word.
+        for (rows, precision, mode) in [(1, 3, 1), (1, 8, 2), (1, 8, 0), (2, 8, 1)] {
+            limits
+                .run(|| {
+                    let mut player = Player::new(576.0);
+                    player.begin_body();
+                    player.kept = MAX_BYTES;
+                    player.run_length = RUN_LENGTH_BASE;
+                    player.primitive(9, &ints(&[0, 0, 10, 10, 10, 0, 1, rows, precision, mode, 0x0100]), &[]);
+                    assert_eq!(player.pic.dropped_images, 1);
+                })
+                .unwrap();
+        }
+        assert_eq!(ASKED.get(), 0);
+
+        let out = limits.run(|| {
+            let mut player = Player::new(576.0);
+            player.begin_body();
+            player.kept = MAX_BYTES - 4;
+            let mut figure = Path::default();
+            figure.move_to([0.0, 0.0]);
+            player.figure = Some(figure);
+            // There is one padded row and one last row without a pad byte.
+            let mut params = ints(&[0, 0, 10, 10, 10, 0, 1, 2, 8, 1, 0x0100]);
+            params.push(1);
+            player.primitive(9, &params, &[]);
+            assert_eq!(player.pic.dropped_images, 0);
+        });
+        assert_eq!(ASKED.get(), 2 * MAX_BYTES as u64);
+        assert_eq!(out.unwrap_err().kind(), io::ErrorKind::OutOfMemory);
     }
 
     #[test]

@@ -10,15 +10,60 @@ const ESC: u8 = 0x1b;
 /// The most digits of a number that count: longer ones are read as their first digits.
 const MAX_DIGITS: usize = 18;
 
+/// The bytes of a PJL line that can name a language.
+const PJL_COMMAND: usize = 256;
+
+/// The bytes after a device-control escape that can hold its parameters.
+const CONTROL_PARAMETERS: usize = 80;
+
 /// What the bytes being read hold.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Mode {
     /// HP-GL instructions.
+    #[default]
     Hpgl,
     /// PCL or HP RTL: escape sequences and their data, nothing to draw.
     Pcl,
     /// After a Universal Exit Language: PJL lines until a language starts.
     Pjl,
+}
+
+/// The printer data that has been read in part. A `sequence` is the two characters after the escape.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Open {
+    #[default]
+    Nothing,
+    /// A parameterized PCL sequence: its next value follows.
+    Values([u8; 2]),
+    /// The data of a PCL sequence: `left` bytes of it follow, then another value unless `last`.
+    Data { sequence: [u8; 2], left: u64, last: bool },
+    /// A PJL line: the rest of it follows.
+    Line,
+}
+
+/// Where a [`Lexer`] stands in the printer data between instructions: the printer language, and what
+/// is left of a PJL line or an escape sequence. The default is the start of a file, and the state
+/// inside and right after an instruction.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct State {
+    mode: Mode,
+    open: Open,
+}
+
+/// What [`Lexer::step`] read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// An instruction's mnemonic, in upper case.
+    Op([u8; 2]),
+    /// A part of what comes before the next instruction. Ending an escape sequence can read no bytes.
+    Skipped,
+    /// Nothing: the next part may go on past the last byte. Read on from [`Lexer::pos`] with more
+    /// bytes after these. The part is read again from its start, so a caller that at least doubles
+    /// the bytes it holds each time reads a long number in time proportional to its length.
+    More,
+    /// The file ends here, or a strict step stops at input it can neither read as a two-letter
+    /// mnemonic nor skip.
+    End,
 }
 
 /// One item of a PE (Polyline Encoded) instruction.
@@ -41,11 +86,15 @@ pub struct Pe {
     absolute: bool,
 }
 
+/// Reads the instructions of an HP-GL file from a slice. Only [`Lexer::step`] can be continued in
+/// another slice. The readers for parameters, labels, comments and encoded data need the whole
+/// instruction.
 pub struct Lexer<'a> {
     b: &'a [u8],
     at: usize,
-    mode: Mode,
-    /// The file holds HP RTL or PCL raster image data.
+    state: State,
+    /// The lexer read HP RTL or PCL raster image data or a start raster escape such as `ESC*r1A`.
+    /// A caller reading a file in pieces combines the flags from its lexers.
     pub raster: bool,
 }
 
@@ -55,8 +104,20 @@ fn separator(c: u8) -> bool {
 }
 
 impl<'a> Lexer<'a> {
+    /// Reads a file from its start.
     pub fn new(b: &'a [u8]) -> Self {
-        Self { b, at: 0, mode: Mode::Hpgl, raster: false }
+        Self::resume(b, State::default())
+    }
+
+    /// Continues [`Lexer::step`] with the state left by the earlier bytes ([`Lexer::state`]). The
+    /// slice `b` starts at the first unread byte. [`Lexer::raster`] starts as `false` for this slice.
+    pub fn resume(b: &'a [u8], state: State) -> Self {
+        Self { b, at: 0, state, raster: false }
+    }
+
+    /// What the bytes read so far leave for a lexer of the bytes that follow them.
+    pub fn state(&self) -> State {
+        self.state
     }
 
     fn peek(&self) -> Option<u8> {
@@ -66,11 +127,6 @@ impl<'a> Lexer<'a> {
     /// Restrict a format probe to the given absolute byte boundary; playback uses the full input.
     pub(super) fn limit_probe(&mut self, end: usize) {
         self.b = &self.b[..end.min(self.b.len())];
-    }
-
-    /// An artificial probe boundary may split a two-letter instruction after its first letter.
-    pub(super) fn incomplete_probe_mnemonic(&self) -> bool {
-        self.b.len().saturating_sub(self.at) == 1 && self.peek().is_some_and(|c| c.is_ascii_alphabetic())
     }
 
     /// Whether everything has been read.
@@ -87,62 +143,131 @@ impl<'a> Lexer<'a> {
     /// escape sequences may come before it (anything else gives `None`, as the end does).
     pub fn op(&mut self, strict: bool) -> Option<[u8; 2]> {
         loop {
-            let c = self.peek()?;
-            if c == ESC {
-                self.escape();
-                continue;
+            match self.step(strict, true) {
+                Step::Op(op) => return Some(op),
+                Step::Skipped => {}
+                Step::More | Step::End => return None,
             }
-            match self.mode {
-                Mode::Pcl => {
-                    self.at += 1;
-                    continue;
-                }
-                Mode::Pjl => {
-                    if separator(c) {
-                        self.at += 1;
-                    } else if c == b'@' {
-                        self.pjl_line();
-                    } else {
-                        self.mode = Mode::Hpgl;
-                    }
-                    continue;
-                }
-                Mode::Hpgl => {}
-            }
-            let next = self.b.get(self.at + 1).copied();
-            if c.is_ascii_alphabetic()
-                && let Some(n) = next.filter(u8::is_ascii_alphabetic)
-            {
-                self.at += 2;
-                return Some([c.to_ascii_uppercase(), n.to_ascii_uppercase()]);
-            }
-            if strict && !(separator(c) || c == b';' || c < 0x20) {
-                return None;
-            }
-            self.at += 1;
         }
     }
 
-    /// One `@PJL` line: an `ENTER LANGUAGE` command picks what follows.
-    fn pjl_line(&mut self) {
+    /// One step of [`Lexer::op`], for a file read in pieces: reads the next mnemonic, or one part of
+    /// what comes before it. `last`: no bytes of the file follow these.
+    ///
+    /// Raster data, PJL lines and PCL text of any length are read as far as the bytes go, and
+    /// [`Lexer::state`] keeps the rest of them for the lexer of the bytes that follow
+    /// ([`Lexer::resume`]). A caller holds a few hundred bytes at most, unless a number in an escape
+    /// sequence is longer.
+    pub fn step(&mut self, strict: bool, last: bool) -> Step {
+        if self.done() {
+            return if last { Step::End } else { Step::More };
+        }
+        let start = (self.at, self.state, self.raster);
+        if let Some(whole) = self.printer_data() {
+            if !whole && !last {
+                (self.at, self.state, self.raster) = start;
+                return Step::More;
+            }
+            return Step::Skipped;
+        }
+        let Some(c) = self.peek() else { return Step::End };
+        if c.is_ascii_alphabetic() {
+            match self.b.get(self.at + 1) {
+                Some(n) if n.is_ascii_alphabetic() => {
+                    self.at += 2;
+                    return Step::Op([c.to_ascii_uppercase(), n.to_ascii_uppercase()]);
+                }
+                None if !last => {
+                    self.state = start.1;
+                    return Step::More;
+                }
+                _ if strict => return Step::End,
+                _ => self.at += 1,
+            }
+            return Step::Skipped;
+        }
+        let before = self.at;
+        if strict {
+            self.skip_while(|c| c != ESC && (separator(c) || c == b';' || c < 0x20));
+        } else {
+            self.skip_while(|c| c != ESC && !c.is_ascii_alphabetic());
+        }
+        if self.at == before { Step::End } else { Step::Skipped }
+    }
+
+    /// Reads one part of the printer data at the current byte and returns whether the part is whole.
+    /// Returns `None` without reading any bytes when there is no printer data here.
+    fn printer_data(&mut self) -> Option<bool> {
+        match self.state.open {
+            Open::Values(sequence) => return Some(self.pcl_value(sequence)),
+            Open::Data { sequence, left, last } => {
+                self.pcl_data(sequence, left, last);
+                return Some(true);
+            }
+            Open::Line => {
+                self.line_end();
+                return Some(true);
+            }
+            Open::Nothing => {}
+        }
+        let c = self.peek()?;
+        match self.state.mode {
+            _ if c == ESC => Some(self.escape()),
+            Mode::Pcl => {
+                self.skip_while(|c| c != ESC);
+                Some(true)
+            }
+            Mode::Pjl if separator(c) => {
+                self.skip_while(separator);
+                Some(true)
+            }
+            Mode::Pjl if c == b'@' => Some(self.pjl_line()),
+            Mode::Pjl => {
+                self.state.mode = Mode::Hpgl;
+                None
+            }
+            Mode::Hpgl => None,
+        }
+    }
+
+    /// Reads the bytes up to the first one `skip` is false for.
+    fn skip_while(&mut self, skip: impl Fn(u8) -> bool) {
         let rest = &self.b[self.at..];
-        let end = rest.iter().position(|&c| c == b'\n').map_or(rest.len(), |n| n + 1);
+        self.at += rest.iter().position(|&c| !skip(c)).unwrap_or(rest.len());
+    }
+
+    /// Reads an `@PJL` line and returns whether the part that can name a language is whole.
+    /// An `ENTER LANGUAGE` command picks the language that follows.
+    fn pjl_line(&mut self) -> bool {
         // A command names its language within its first 256 bytes; longer lines aren't copied.
-        let line = String::from_utf8_lossy(&rest[..end.min(256)]).to_ascii_uppercase();
+        let start = &self.b[self.at..self.b.len().min(self.at + PJL_COMMAND)];
+        let end = start.iter().position(|&c| c == b'\n');
+        let whole = end.is_some() || start.len() == PJL_COMMAND;
+        let line = String::from_utf8_lossy(&start[..end.unwrap_or(start.len())]).to_ascii_uppercase();
         // COMMENT/ECHO text may mention LANGUAGE without changing the printer language.
         if let Some((command, language)) = line.split_once("LANGUAGE")
             && command.split_ascii_whitespace().eq(["@PJL", "ENTER"])
         {
             let lang = language.trim_start_matches([' ', '\t', '=']).trim();
-            self.mode = if lang.starts_with("HPGL") { Mode::Hpgl } else { Mode::Pcl };
+            self.state.mode = if lang.starts_with("HPGL") { Mode::Hpgl } else { Mode::Pcl };
         }
-        self.at += end;
+        self.line_end();
+        whole
     }
 
-    /// An escape sequence at the current byte, with the data it carries.
-    fn escape(&mut self) {
+    /// The rest of a PJL line, as much of it as there is.
+    fn line_end(&mut self) {
+        let rest = &self.b[self.at..];
+        let end = rest.iter().position(|&c| c == b'\n');
+        self.at += end.map_or(rest.len(), |n| n + 1);
+        self.state.open = if end.is_some() { Open::Nothing } else { Open::Line };
+    }
+
+    /// Reads an escape sequence at the current byte, up to the values of a parameterized one, and
+    /// returns whether that part is whole.
+    fn escape(&mut self) -> bool {
         self.at += 1;
-        let Some(c) = self.peek() else { return };
+        let Some(c) = self.peek() else { return false };
         self.at += 1;
         match c {
             // Universal Exit Language (`ESC%-12345X`) and the language switches (`ESC%#B` to HP-GL,
@@ -150,63 +275,86 @@ impl<'a> Lexer<'a> {
             b'%' => {
                 let (_, end) = self.value();
                 match end {
-                    Some(b'X') => self.mode = Mode::Pjl,
-                    Some(b'B') => self.mode = Mode::Hpgl,
-                    Some(b'A') => self.mode = Mode::Pcl,
+                    Some(b'X') => self.state.mode = Mode::Pjl,
+                    Some(b'B') => self.state.mode = Mode::Hpgl,
+                    Some(b'A') => self.state.mode = Mode::Pcl,
                     _ => {}
                 }
+                return end.is_some() || !self.done();
             }
             // Reset: PCL follows, until a language switch.
-            b'E' => self.mode = Mode::Pcl,
+            b'E' => self.state.mode = Mode::Pcl,
             // HP-GL device control: `ESC.` and a letter, with parameters up to a colon.
             b'.' => {
-                let Some(kind) = self.peek() else { return };
+                let Some(kind) = self.peek() else { return false };
                 self.at += 1;
                 if !b"()YZBEJKLORUX".contains(&kind) {
-                    let rest = &self.b[self.at..self.b.len().min(self.at + 80)];
-                    if let Some(n) = rest.iter().position(|&c| c == b':')
-                        && rest[..n].iter().all(|c| c.is_ascii_digit() || matches!(c, b';' | b' ' | b','))
-                    {
-                        self.at += n + 1;
+                    let rest = &self.b[self.at..self.b.len().min(self.at + CONTROL_PARAMETERS)];
+                    let parameter = |c: &u8| c.is_ascii_digit() || matches!(c, b';' | b' ' | b',');
+                    match rest.iter().position(|c| !parameter(c)) {
+                        Some(n) if rest[n] == b':' => self.at += n + 1,
+                        Some(_) => {}
+                        None => return rest.len() == CONTROL_PARAMETERS,
                     }
                 }
             }
-            // Parameterized PCL: a group character, then values each ending in a letter (upper case
-            // ends the sequence); `W`, `*b…V` (raster data by plane) and `&p…X` (transparent print
-            // data) are followed by that many bytes of data. Without a group character (`ESC(8U`,
-            // `ESC)0N`), one value and the letter ending it.
-            0x21..=0x2f => {
-                let Some(group) = self.peek().filter(|g| (0x60..=0x7e).contains(g)) else {
-                    self.value();
-                    return;
-                };
-                self.at += 1;
-                loop {
-                    let (v, end) = self.value();
-                    let Some(end) = end else { return };
-                    let upper = end.to_ascii_uppercase();
-                    if upper == b'W' || (c, group, upper) == (b'*', b'b', b'V') || (c, group, upper) == (b'&', b'p', b'X') {
-                        let n = v.max(0.0).min((self.b.len() - self.at) as f64) as usize;
-                        if (c, group) == (b'*', b'b') && n > 0 {
-                            self.raster = true;
-                        }
-                        self.at += n;
-                    }
-                    if (c, group, end) == (b'*', b'r', b'A') {
-                        self.raster = true;
-                    }
-                    if !end.is_ascii_lowercase() {
-                        return;
-                    }
+            // Parameterized PCL: a group character, then the values [`Lexer::pcl_value`] reads.
+            // Without a group character (`ESC(8U`, `ESC)0N`), one value and the letter ending it.
+            0x21..=0x2f => match self.peek().filter(|g| (0x60..=0x7e).contains(g)) {
+                Some(group) => {
+                    self.at += 1;
+                    self.state.open = Open::Values([c, group]);
                 }
-            }
+                None => return self.value().1.is_some() || !self.done(),
+            },
             // A two-character escape.
             _ => {}
         }
+        true
     }
 
-    /// A PCL value (`[+-]digits[.digits]`, any part missing) and the character that ends it; `None`
-    /// when that is not a letter or `@` (which is then left unread).
+    /// Reads one value of a parameterized PCL sequence and returns whether the value is whole.
+    /// An uppercase letter ends the sequence. For `W`, `*b…V` (raster data by plane) and `&p…X`
+    /// (transparent print data), the value counts the bytes that follow. A count without a digit is
+    /// missing. A missing count or a count below one, including a negative count, has no data.
+    /// The fractional part is dropped, and a count past the end of the file takes the rest of the file.
+    fn pcl_value(&mut self, sequence: [u8; 2]) -> bool {
+        self.state.open = Open::Nothing;
+        let (v, end) = self.value();
+        let Some(end) = end else { return !self.done() };
+        if (&sequence, end) == (b"*r", b'A') {
+            self.raster = true;
+        }
+        let last = !end.is_ascii_lowercase();
+        let upper = end.to_ascii_uppercase();
+        let data = upper == b'W' || matches!((&sequence, upper), (b"*b", b'V') | (b"&p", b'X'));
+        if data && v >= 1.0 {
+            self.state.open = Open::Data { sequence, left: v as u64, last };
+        } else if !last {
+            self.state.open = Open::Values(sequence);
+        }
+        true
+    }
+
+    /// The data of a PCL sequence, as much of it as there is.
+    fn pcl_data(&mut self, sequence: [u8; 2], left: u64, last: bool) {
+        let unread = self.b.len().saturating_sub(self.at);
+        let n = usize::try_from(left).unwrap_or(usize::MAX).min(unread);
+        self.at += n;
+        self.raster |= &sequence == b"*b" && n > 0;
+        let left = left - n as u64;
+        self.state.open = if left > 0 {
+            Open::Data { sequence, left, last }
+        } else if last {
+            Open::Nothing
+        } else {
+            Open::Values(sequence)
+        };
+    }
+
+    /// Reads a PCL value (`[+-]digits[.digits]`, any part missing) and its ending letter or `@`.
+    /// Other bytes are left unread. The value is cut only if there is no ending character and the
+    /// slice is exhausted.
     fn value(&mut self) -> (f64, Option<u8>) {
         let v = self.number_here().unwrap_or(0.0);
         match self.peek() {
@@ -482,6 +630,155 @@ mod tests {
         assert_eq!(lex.pe(&mut state), Some(PeItem::Point { x: 1.0, y: 2.0, up: true, absolute: true }));
         assert_eq!(lex.pe(&mut state), None);
         assert_eq!(lex.op(true), Some(*b"PU"));
+    }
+}
+
+#[cfg(test)]
+mod step_tests {
+    use super::*;
+
+    /// The instructions of a file and the byte after each one, whether it holds raster data, and
+    /// where the reading stopped.
+    type Played = (Vec<([u8; 2], usize)>, bool, usize);
+
+    fn whole(file: &[u8], strict: bool) -> Played {
+        let mut lex = Lexer::new(file);
+        let mut ops = Vec::new();
+        while let Some(op) = lex.op(strict) {
+            ops.push((op, lex.pos()));
+        }
+        (ops, lex.raster, lex.pos())
+    }
+
+    /// Plays `file` from pieces of `size` bytes → what it holds, and the most bytes held at once.
+    fn in_pieces(file: &[u8], strict: bool, size: usize) -> (Played, usize) {
+        let (mut at, mut end, mut state, mut held) = (0, 0, State::default(), 0);
+        let (mut ops, mut raster) = (Vec::new(), false);
+        loop {
+            held = held.max(end - at);
+            let mut lex = Lexer::resume(&file[at..end], state);
+            let step = lex.step(strict, end == file.len());
+            at += lex.pos();
+            state = lex.state();
+            raster |= lex.raster;
+            match step {
+                Step::Op(op) => ops.push((op, at)),
+                Step::Skipped => {}
+                Step::More => {
+                    assert!(end < file.len(), "asked for more after the last byte");
+                    end = file.len().min(end + size);
+                }
+                Step::End => return ((ops, raster, at), held),
+            }
+        }
+    }
+
+    #[test]
+    fn a_file_in_pieces_gives_the_instructions_of_the_whole() {
+        let long = "x".repeat(300);
+        let files = [
+            format!("\x1b%-12345X@PJL COMMENT {long} LANGUAGE=PCL\r\n@PJL ENTER LANGUAGE=HPGL2\n \r\nIN;;SP PU;"),
+            format!("\x1b%-12345X@PJL ENTER LANGUAGE=HPGL2 {long}PD;\nIN;"),
+            format!("\x1b%-12345X@PJL ENTER LANGUAGE=PCL {long}\nPD\x1bEPD{long}\x1b%0BIN;"),
+            "\x1b%-12345X@PJL ENTER LANGUAGE=PCL".to_string(),
+            "\x1b%-12345XIN;".to_string(),
+            "\x1b*r1A\x1b*b3m6wPD\x1b%0B2vPU0W\x1b%0BIN;\x1b&p4XPD;;SP;".to_string(),
+            "\x1b*b9V12\x1b%0BPDIN;".to_string(),
+            "\x1b*b99999999999999999999Wshort".to_string(),
+            "\x1b.r12,3:IN;\x1b.YSP;\x1b(8UPU;\x1b0PD;\x1b*z1a2BPA;\x1b*b-3WPR;\x1b*b?PE".to_string(),
+            format!("IN;\x1b.r{}:SP;", "1".repeat(79)),
+            format!("IN;\x1b.r{}:SP;", "1".repeat(80)),
+            "IN;12 P,3?PU4D;SP;Q".to_string(),
+            "IN;\x1b".to_string(),
+            "IN;\x1b.".to_string(),
+            "IN;\x1b*b".to_string(),
+            String::new(),
+        ];
+        for file in files.iter().map(String::as_bytes) {
+            for strict in [true, false] {
+                let expected = whole(file, strict);
+                for size in 1..=file.len().max(1) {
+                    let (played, _) = in_pieces(file, strict, size);
+                    assert_eq!(played, expected, "pieces of {size}, strict {strict}: {}", file.escape_ascii());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn incomplete_and_complete_parts_keep_their_boundaries() {
+        let pjl = format!("\x1b%-12345X@PJL ENTER LANGUAGE=HPGL2 {}PD;\nIN;", "x".repeat(300));
+        // The instruction, the byte where the reading stops (each strict and loose) and raster data.
+        let cases = [
+            ("\x1b.rSP;", [Some((*b"SP", 5)); 2], [6, 6], false),
+            ("IN;\x1b.r12", [Some((*b"IN", 2)); 2], [6, 8], false),
+            ("IN;Q", [Some((*b"IN", 2)); 2], [3, 4], false),
+            ("IN;Q1", [Some((*b"IN", 2)); 2], [3, 5], false),
+            ("IN;\x1b*b12", [Some((*b"IN", 2)); 2], [8, 8], false),
+            ("\x1b*b2.9WPDIN;", [Some((*b"IN", 11)); 2], [12, 12], true),
+            ("\x1b*b-3WIN;", [Some((*b"IN", 8)); 2], [9, 9], false),
+            ("\x1b*b?IN;", [None, Some((*b"IN", 6))], [3, 7], false),
+            (pjl.as_str(), [Some((*b"IN", pjl.len() - 1)); 2], [pjl.len(); 2], false),
+        ];
+        for (file, ops, stops, raster) in cases {
+            let file = file.as_bytes();
+            for (i, strict) in [true, false].into_iter().enumerate() {
+                let expected = (Vec::from_iter(ops[i]), raster, stops[i]);
+                assert_eq!(whole(file, strict), expected, "whole, strict {strict}: {}", file.escape_ascii());
+                for size in 1..=file.len() {
+                    let (played, _) = in_pieces(file, strict, size);
+                    assert_eq!(played, expected, "pieces of {size}, strict {strict}: {}", file.escape_ascii());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn printer_data_of_any_length_is_not_held() {
+        const SIZE: usize = 64;
+        let long = "PD;".repeat(10_000);
+        for (before, after) in [
+            ("\x1b*b30000W", "\x1b%0B"),
+            ("\x1b*b30000w", "0W\x1b%0B"),
+            ("\x1b&p30000X", ""),
+            ("\x1bE", "\x1b%0B"),
+            ("\x1b%-12345X@PJL COMMENT ", "\n"),
+        ] {
+            let file = [before, &long, after, "IN;"].concat();
+            let (played, held) = in_pieces(file.as_bytes(), true, SIZE);
+            assert_eq!(played, whole(file.as_bytes(), true));
+            assert_eq!(played.0, [(*b"IN", file.len() - 1)], "{}", before.escape_debug());
+            assert!(held <= PJL_COMMAND + SIZE, "{held} bytes held after {}", before.escape_debug());
+        }
+    }
+
+    #[test]
+    fn a_step_that_needs_more_bytes_reads_nothing() {
+        for cut in ["\x1b", "\x1b%0", "\x1b*", "\x1b.", "\x1b.r1", "\x1b(8", "P"] {
+            let mut lex = Lexer::new(cut.as_bytes());
+            assert_eq!(lex.step(true, false), Step::More, "{}", cut.escape_debug());
+            assert_eq!((lex.pos(), lex.state()), (0, State::default()), "{}", cut.escape_debug());
+        }
+        for (bytes, read) in [
+            ("\x1b%-12345X", 9),
+            ("\x1bE", 2),
+            ("\x1b*b", 3),
+            ("\x1b*b5W", 5),
+            ("\x1b.R", 3),
+            ("\x1b.r1:", 5),
+            ("\x1b(8U", 4),
+            ("\x1b*b12", 3),
+            ("\x1b%-12345X@PJL\nP", 14),
+            ("\x1b%-12345X@PJL ENTER", 9),
+        ] {
+            let mut lex = Lexer::new(bytes.as_bytes());
+            while lex.pos() < read {
+                assert_eq!(lex.step(true, false), Step::Skipped, "{}", bytes.escape_debug());
+            }
+            let state = lex.state();
+            assert_eq!((lex.step(true, false), lex.pos(), lex.state()), (Step::More, read, state), "{}", bytes.escape_debug());
+            assert!(!lex.raster);
+        }
     }
 }
 

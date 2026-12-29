@@ -2334,6 +2334,8 @@ impl Param {
 
     /// Pairs this field with the next one in its section, wrapping when they cannot fit together.
     /// If only one is visible, it keeps the content width it takes in a pair.
+    /// In a form whose captions share a column, a check box that leads the pair starts in the control column, and one
+    /// after another row stands right after it.
     #[must_use]
     pub fn beside_next(mut self) -> Self {
         self.options.get_or_insert_default().beside_next = true;
@@ -2488,6 +2490,31 @@ impl Param {
     /// Whether the row's value is saved with the form.
     pub fn is_remembered(&self) -> bool {
         !self.option().not_remembered
+    }
+
+    /// The numbers a number row takes, in words for a refusal ("a whole number from 1 to 9"), within the bounds
+    /// [`accepts`](Self::accepts) checks; `None` for a row that holds no single number.
+    pub(crate) fn numbers_taken(&self) -> Option<String> {
+        fn within<T: std::fmt::Display>(what: &str, min: Option<T>, max: Option<T>) -> String {
+            match (min, max) {
+                (Some(min), Some(max)) => format!("{what} from {min} to {max}"),
+                (Some(min), None) => format!("{what} of at least {min}"),
+                (None, Some(max)) => format!("{what} of at most {max}"),
+                (None, None) => what.to_owned(),
+            }
+        }
+        Some(match &self.kind {
+            ParamKind::Range { min, max, .. } => {
+                let typed = self.options.as_deref().and_then(|options| options.numeric_range.as_ref());
+                let (min, max) = typed.map_or((*min, *max), |range| (*range.start(), *range.end()));
+                within("a number", Some(min), Some(max))
+            }
+            ParamKind::Angle { min, max, .. } | ParamKind::OptionalNumber { min, max, .. } => within("a number", Some(*min), Some(*max)),
+            ParamKind::Number { min, max, .. } => within("a number", *min, *max),
+            ParamKind::Int { min, max, .. } => within("a whole number", *min, *max),
+            ParamKind::Channel { names, .. } => within("a whole number", Some(0), Some(names.len().checked_sub(1)?)),
+            _ => return None,
+        })
     }
 
     /// Whether `value` is one the field `key` of this row can hold: the row's own value, the unit id of a row with

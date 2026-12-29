@@ -20,11 +20,15 @@
 pub mod color;
 pub mod drawing_write;
 pub mod guard;
+#[cfg(feature = "paths")]
+mod href;
 pub mod neutral_document;
 pub mod path_data;
 #[cfg(feature = "paths")]
 pub mod paths;
 pub mod preflight;
+#[cfg(feature = "paths")]
+mod selector_index;
 pub mod sniff;
 pub mod svgz;
 #[cfg(feature = "tree-core")]

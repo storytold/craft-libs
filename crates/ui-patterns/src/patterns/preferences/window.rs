@@ -4,19 +4,21 @@
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
+use super::caption::CaptionText;
 #[cfg(doc)]
 use super::model::PreferencesModel;
 use super::model::{Closed, PreferencesDraft, PreferencesOutput};
-use super::page::{PreferencesLayout, PreferencesPage, SuggestionMemory};
+use super::page::{LineText, PreferencesLayout, PreferencesPage, SuggestionMemory};
 use super::words::{PreferencesCaptionWords, PreferencesWords};
 use crate::buttons::Button;
-use crate::contract::{Bind, EnterConfirms, Props as _, SaveKey, Scroll, Show as _, ShowContainer as _, clicked, reset_scroll};
+use crate::contract::{Bind, EnterConfirms, Props as _, SaveKey, Scroll, Show as _, ShowContainer as _, clicked, reset_scroll, scroll_extent};
 use crate::dialog::{ButtonPlace, Dialog, DialogOutput};
-use crate::display::{Shade, Text};
+use crate::display::Text;
 use crate::layout_components::{Row, Stack};
 use crate::notices::{Notice, NoticeLayout};
 use crate::runtime::access::part_key;
 use crate::runtime::env::{AppValues, Env, Label, with_values};
+use crate::runtime::focus::{fill_slot, is_focused};
 use crate::runtime::frame::request_repaint;
 use crate::runtime::memory::{Remember as _, StageAccess};
 use crate::runtime::overlay::{Backdrop, CloseReason};
@@ -105,15 +107,26 @@ impl PreferencesState {
     /// Shows the setting `key` of the page `page` as a pick from the search's results panel does: the panel closes, the
     /// search clears, the page shows and the setting's row is highlighted for about two seconds. No value changes. A
     /// host's automation picks a result ([`results`](fn@super::results)) through it. [`PreferencesLayout::Cards`]
-    /// brings the page's card into view, again when it was in view before, and highlights no row. A pick the host
-    /// queues here waits for the next pass that shows the page, also in a window shown later; a pick the results panel
-    /// made is dropped when the host stops showing the window before its page shows, and starts nothing on reopening.
+    /// brings the page's card into view, again when it was in view before, and highlights no row.
+    /// [`PreferencesLayout::Tabs`] shows the page and highlights no row either. A pick the host queues here waits for
+    /// the next pass that shows the page, also in a window shown later; a pick the results panel made is dropped when
+    /// the host stops showing the window before its page shows, and starts nothing on reopening.
     pub fn pick_result(&mut self, page: &str, key: &str) {
         page.clone_into(&mut self.selected);
         self.scrolled_to.clear();
         self.search.clear();
         self.results = None;
         self.located = Some(super::results::Located::new(page, key));
+    }
+
+    /// [`pick_result`](Self::pick_result) that also gives the keyboard focus to the setting's control, for an app that
+    /// opens the window at a setting (a Show Me button). The focus goes to the first control of the row when its page
+    /// shows, instead of to the control the window opens on, and it stays where it is when the row has no control that
+    /// takes it, as a disabled row. [`PreferencesLayout::Cards`] and [`PreferencesLayout::Tabs`], which highlight no
+    /// row, move no focus either.
+    pub fn focus_result(&mut self, page: &str, key: &str) {
+        self.pick_result(page, key);
+        self.located = self.located.take().map(super::results::Located::focused);
     }
 }
 
@@ -153,6 +166,7 @@ impl PreferencesState {
 /// - **Descriptions.** With [`descriptions`](PreferencesWindow::descriptions), the line under the page shows the
 ///   description of the row with a visible focus ring or the row under the pointer, in that order. The line includes
 ///   disabled rows and rows the host draws. The live region announces a description each time focus enters its row.
+///   Tab goes from the row to a description too long for the line, and Page Up, Page Down, Home and End scroll it.
 ///   By default, each description shows under its control.
 /// - **Nested dialogs.** While [`PreferencesModel::nested_open`] is true the window takes no input and refuses to
 ///   close; [`PreferencesModel::nested`] draws the nested dialogs with the body's `Ui`, inside the window's own
@@ -215,7 +229,8 @@ pub struct PreferencesWindow<'a> {
     /// Shows the description ([`RowSpec::description`](super::RowSpec::description)) under the page and above the
     /// buttons. The line names the row with a visible focus ring or the row under the pointer, in that order. Text
     /// wraps and scrolls beyond three caption lines or one third of the page's available height, whichever is less.
-    /// Scrolling starts at the top whenever the description changes.
+    /// Scrolling starts at the top whenever the description changes. Text the line cuts is the Tab stop after its row:
+    /// Page Up, Page Down, Home and End scroll it, and the line keeps its row while the text has the focus.
     /// The line keeps naming that row while the pointer is between rows or off them. It clears when the row is no
     /// longer shown or the line names a row without a description. The live region announces the description once
     /// each time focus enters its row, regardless of whether the ring shows. By default, each description shows
@@ -419,6 +434,7 @@ impl<'a> PreferencesWindow<'a> {
             reset: false,
         });
         let mut dialog = Dialog::new(title.clone())
+            .id_source(crate::contract::IdSource::AutoFor(std::any::TypeId::of::<PreferencesWindow<'static>>()))
             .collection_body()
             .resizable(true)
             .overlay(|overlay| overlay.size(size).min_size(least))
@@ -523,11 +539,13 @@ impl<'a> PreferencesWindow<'a> {
                 // The page fills the space above the description. Both layout passes use the last description.
                 let last = cx.memory_at::<DescriptionMemory>(DESCRIPTION_PART).clone();
                 let caption_id = cx.key(DESCRIPTION_PART);
+                let caption_text = cx.key((DESCRIPTION_PART, "text"));
+                let reading = is_focused(ui.ctx(), caption_text);
                 let mut description = None;
                 Stack::new().fill().enabled(!nested).show(ui, |ui, body| {
                     let mut shown_page = PreferencesPage::new(Bind::bound(&mut session.work)).layout(layout);
                     if descriptions {
-                        shown_page = shown_page.descriptions();
+                        shown_page = shown_page.descriptions().line(LineText { id: caption_text, reading });
                     }
                     let shown_page = match search_slot {
                         Some(slot) => shown_page.search_in(slot),
@@ -549,8 +567,14 @@ impl<'a> PreferencesWindow<'a> {
                         let three_lines = Text::new("M\nM\nM").role(TypeRole::Caption).measure_in(ui, Proposal::Ideal).y;
                         let height = three_lines.min(body.rect.height().max(0.0) / 3.0);
                         let caption = Stack::new().id(caption_id).label(env.words::<PreferencesCaptionWords>().label.clone());
-                        caption.fill_width().scroll(Scroll::vertical()).room_height(height).show(ui, |ui, _| {
-                            Text::new(text.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+                        let caption = caption.fill_width().scroll(Scroll::vertical()).room_height(height);
+                        // Tab reaches the text from the row it describes, before the rows whose focus replaces it.
+                        fill_slot(&ui.ctx().clone(), caption_text, || {
+                            caption.show(ui, |ui, _| {
+                                // The text keeps a focus it has when the window grows until the whole of it shows.
+                                let cut = scroll_extent(ui.ctx(), caption_id).y > height + 0.5;
+                                CaptionText::new(text.clone(), cut || reading).id(caption_text).show(ui);
+                            });
                         });
                     }
                 });

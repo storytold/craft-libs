@@ -592,7 +592,7 @@ impl Component for ColorWheel<'_> {
                 }
             }
         }
-        if let Some(value) = cx.intents().take_set_value_at(RING).filter(|value| value.is_finite() && !running) {
+        if let Some(value) = cx.intents().take_set_value_at(RING).filter(|_| !running) {
             now.values[0] = value.round().rem_euclid(360.0) as f32;
             cx.set(now);
         }
