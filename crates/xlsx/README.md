@@ -103,7 +103,11 @@ workbook-level built-in Excel writes beside a sheet's (`Database`), which formul
 cell spells it); a name whose formula can't be read is left out with a warning, and so is every name
 whose formula uses a left-out name. A reference may name an XLM macro sheet (`Macro1!$A$1`, where
 macro names point), and a 3-D span is spelled by its ends whatever chart sheets lie between them.
-Its cell formulas are decoded from their tokens into the text an `.xlsx` file holds (`_xlfn.` and
+Its cells are read from the documented records and from the short ones (types 12 to 18, which give no
+column: the cell follows the previous one), as the SheetJS notes on
+[XLSB short records](https://github.com/SheetJS/notes/tree/main/xlsb_short_records) and their two
+sample files show them. Its cell formulas are decoded from their tokens into the text an `.xlsx`
+file holds (`_xlfn.` and
 `_xlpm.` names as written, apart from the four ISO/IEC 29500 functions `.xlsx` names bare, no
 implicit `@`, the spaces and line breaks typed in the formula, numbers as Excel spells them), with
 `FormulaKind::Shared` or `FormulaKind::Array` and their ranges, and `BrtCellMeta` as the cell

@@ -1204,17 +1204,27 @@ pub(crate) fn worksheet(
                 sheet.rows += 1;
                 col = None;
             }
-            1..=11 | 62 => {
+            1..=18 | 62 => {
                 if !data {
                     return Err(invalid("cell outside worksheet data"));
                 }
                 let current = row.as_mut().ok_or_else(|| invalid("cell before row header"))?;
-                let c = b.u32()?;
+                // A short record (BrtShortBlank to BrtShortIsst) is records 1 to 7 without the column:
+                // its cell follows the previous one (we take the first of a row as column A). A short
+                // error's code has three zero bytes after it, and no formula.
+                let short_error = id == 14;
+                let (id, c) = match id {
+                    12..=18 => (id - 11, col.map_or(0, |previous| previous + 1)),
+                    _ => (id, b.u32()?),
+                };
                 if c >= MAX_COLS || col.is_some_and(|previous| c <= previous) {
                     return Err(invalid("column is out of bounds or unordered"));
                 }
                 let style = b.u32()?;
                 let value = value(id, &mut b, strings, limits, budget)?;
+                if short_error && b.rest.len() == 3 {
+                    b.take(3)?;
+                }
                 let at = CellRef::new(current.index, c);
                 let formula = if (8..=11).contains(&id) {
                     let (rgce, rgcb) = cell_formula(&mut b)?;
