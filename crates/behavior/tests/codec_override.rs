@@ -189,6 +189,24 @@ fn refuse_letters_keeps_arithmetic_operators_and_leaves_numeric_only_strict() {
     }
 }
 
+/// photocraft#25895: a field that answers unreadable text keeps the decimal mark its locale does not write, so the
+/// text reaches the reader, while letters still stay out.
+#[test]
+fn refuse_letters_but_marks_keeps_the_other_decimal_mark_and_refuses_letters() {
+    for (decimal, other) in [('.', ','), (',', '.')] {
+        let original = NumberCodec::new(Reader::new().decimal(decimal), 2);
+        let (letters, marks) = (original.clone().refuse_letters(), original.clone().refuse_letters_but_marks());
+        assert!(marks.refuses_letters(), "it is a letter-refusing codec");
+        assert!(marks.filter(other) && !letters.filter(other), "only the marks codec keeps {other:?}");
+        for c in "0123456789+-*/aq ".chars().chain([decimal]) {
+            assert_eq!(marks.filter(c), letters.filter(c), "the rest of the alphabet is the letter-refusing one: {c:?}");
+        }
+        let typed = format!("4{other}6");
+        assert_eq!(marks.parse(&typed, &None), original.parse(&typed, &None), "filtering must not alter parsing");
+        assert_ne!(marks, letters);
+    }
+}
+
 /// photocraft#19862: a field that reads unit text refuses only the letters no registered unit spells, so "12 cm"
 /// still types and reads, while `q` never reaches the text.
 #[test]
@@ -216,4 +234,23 @@ fn refuse_letters_but_units_keeps_unit_spellings_and_refuses_other_letters() {
     let plain = original.clone().refuse_letters();
     assert!(!plain.filter('c') && !plain.filter(' '), "plain refuse_letters keeps refusing unit letters and spaces");
     assert_ne!(units, plain);
+}
+
+/// The second reader of `or_parse_from` gets the value the reader got, so it can read relative input.
+#[test]
+fn a_second_reader_gets_the_value_relative_input_applies_to() {
+    let from = |text: &str, start: Option<f64>| (text.ends_with('!')).then(|| start.unwrap_or(-1.0));
+    let codec = NumberCodec::default().or_parse_from(from);
+    assert_eq!(codec.parse("+5!", &Some(10.0)), Ok(Some(10.0)));
+    assert_eq!(codec.parse("+5!", &None), Ok(Some(-1.0)));
+    for signed in [
+        codec.clone().absolute_plus(),
+        codec.clone().explicit_plus(),
+        codec.clone().leading_plus_absolute(true),
+        NumberCodec::new(Reader::new().leading_plus_absolute(true), 2).or_parse_from(from),
+    ] {
+        assert_eq!(signed.parse("+5!", &Some(10.0)), Ok(Some(-1.0)), "a sign is not relative input");
+        assert_eq!(signed.parse("*2!", &Some(10.0)), Ok(Some(10.0)), "other operators stay relative");
+    }
+    assert_eq!(codec.clone().or_parse(|_| Some(1.0)).parse("+5!", &Some(10.0)), Ok(Some(1.0)), "one second reader");
 }

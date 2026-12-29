@@ -476,13 +476,14 @@ fn remap_mods(mods: &[(usize, Mods)], kept: &[bool]) -> Vec<(usize, Mods)> {
     mods.iter().map(|(at, held)| (kept.get(..*at).unwrap_or(kept).iter().filter(|stays| **stays).count(), *held)).collect()
 }
 
-/// Whether `press`, a page key (Page Up or Down, Home, End) or an arrow with Cmd, Ctrl or Alt, of the window's document
-/// canvas `canvas`, focused or the unfocused window's key target, belongs to the command the window's keymap binds it to:
-/// that app shortcut goes ahead of the canvas's page scroll (Q370) and of its nudge. A page key does when its command runs
-/// now (`commands::runs_now`). An arrow does when its binding applies to the canvas (`commands::binds_on_canvas`), also
-/// while the command is disabled, so a repeated Zoom Out nudges nothing at the smallest zoom; another panel's binding
-/// leaves the arrow a nudge. A plain arrow and one with Shift alone are the canvas's steps whatever is bound to them. A
-/// canvas's editor part keeps its keys as its input.
+/// Whether `press`, a page key (Page Up or Down, Home, End), an arrow with Cmd, Ctrl or Alt, or Enter with Cmd or Ctrl,
+/// of the window's document canvas `canvas`, focused or the unfocused window's key target, belongs to the command the
+/// window's keymap binds it to: that app shortcut goes ahead of the canvas's page scroll (Q370), of its nudge and of the
+/// forced submit (`Intent::SubmitForce`). A page key or Enter does when its command runs now (`commands::runs_now`). An
+/// arrow does when its binding applies to the canvas (`commands::binds_on_canvas`), also while the command is disabled,
+/// so a repeated Zoom Out nudges nothing at the smallest zoom; another panel's binding leaves the arrow a nudge. A plain
+/// arrow and one with Shift alone are the canvas's steps whatever is bound to them. A canvas's editor part keeps its keys
+/// as its input.
 fn canvas_key_runs(ctx: &Context, canvas: &StopRec, press: &Press) -> bool {
     let keys = &canvas.stop.keys;
     if !keys.chrome_key || keys.is_document_editor() {
@@ -491,6 +492,7 @@ fn canvas_key_runs(ctx: &Context, canvas: &StopRec, press: &Press) -> bool {
     let (viewport, chord) = (crate::runtime::egui::pass::current_viewport(ctx), Chord { mods: press.mods, key: press.key });
     match press.key {
         Key::PageUp | Key::PageDown | Key::Home | Key::End => commands::runs_now(ctx, viewport, &chord),
+        Key::Enter if press.mods.cmd || press.mods.ctrl => commands::runs_now(ctx, viewport, &chord),
         key if is_arrow(key) && (press.mods.cmd || press.mods.ctrl || press.mods.alt) => {
             commands::binds_on_canvas(ctx, viewport, canvas.stop.id, &chord)
         }

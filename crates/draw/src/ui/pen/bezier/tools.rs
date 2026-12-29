@@ -90,10 +90,9 @@ impl BezierTool {
         matches!(self, BezierTool::AddAnchor | BezierTool::DeleteAnchor | BezierTool::AutoAddDelete)
     }
 
-    /// Whether the tool has the arrow and ⌘A keys: Direct, DirectConvert, Convert and Curvature. Add and Delete have
-    /// Delete only, Auto Add/Delete none.
+    /// Whether the tool has the arrow and ⌘A keys: all but Anchors and Auto Add/Delete.
     pub(super) fn keyed(self) -> bool {
-        matches!(self, BezierTool::Direct | BezierTool::DirectConvert | BezierTool::Convert | BezierTool::Curvature)
+        !matches!(self, BezierTool::Anchors | BezierTool::AutoAddDelete)
     }
 
     /// Whether Delete and Backspace report [`AnchorDelete`](super::AnchorDelete) for the selection. Under Anchors and
@@ -117,13 +116,14 @@ impl BezierTool {
     }
 
     /// Whether a handle drag always moves that handle alone, as Convert Point's does: Convert and DirectConvert. Under
-    /// the other tools only ⌥ does.
+    /// the other tools only ⌥ does. These tools' handle drags also snap to guides and the grid only.
     pub(super) fn converts_handles(self) -> bool {
         matches!(self, BezierTool::Convert | BezierTool::DirectConvert)
     }
 
     /// Whether a click with ⌥ on an anchor picks its whole subpath: Delete Anchor with ⌥, where the swapped Add
-    /// Anchor has nothing to do on an anchor.
+    /// Anchor has nothing to do on an anchor. With only ⌥ held, a drag from it moves a copy of the
+    /// subpath of a path that takes copies.
     pub(super) fn picks_subpath(self, mods: Mods) -> bool {
         self == BezierTool::DeleteAnchor && mods.alt
     }

@@ -6,7 +6,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 use egui::{Context, FontData, FontDefinitions, FontFamily, FontProvider};
 
 use super::{CjkRows, SEMIBOLD, Stack, SystemFonts, TAB_TITLE, row_face};
-use crate::fonts::faces::{Installed, RowFaces, on_baseline};
+use crate::fonts::faces::{Installed, InstalledFaces, RowFaces, on_baseline};
 use crate::fonts::served::loader;
 use crate::fonts::system::installed_system_font_provider;
 use crate::fonts::system::ui_face::{self, SYSTEM_UI_REGULAR, SYSTEM_UI_SEMIBOLD, SystemUiFace};
@@ -24,6 +24,8 @@ struct State {
     facts: StackFacts,
     /// The provider that serves the stack's faces after the system fonts, swapped in place by every install.
     installed: Option<Arc<Installed>>,
+    /// The provider that serves the stack's packed faces ahead of the system fonts, swapped in place by every install.
+    leading: Arc<Installed>,
     /// A stack installed before the OS face resolved, to install again with it.
     pending: Option<Stack>,
     /// The stack installed last, which answers what the context can draw ([`installed_covers`]).
@@ -138,18 +140,26 @@ impl Stack {
 
     /// [`Self::install`] without fetching; `miss` is asked for characters no face has.
     pub(in crate::fonts) fn install_faces(&self, ctx: &Context, miss: Option<Arc<dyn FontProvider>>) {
-        let (installed, added, replaced, rows) = memory::with::<State, _>(ctx, |state| {
+        let (installed, added, leading, replaced, rows) = memory::with::<State, _>(ctx, |state| {
             let replaced = (state.pending.take(), state.stack.replace(self.clone()));
             state.pending = self.system_ui_pending.then(|| self.clone());
             let rows = Arc::clone(&state.system_rows);
+            let leading = Arc::clone(&state.leading);
             match &state.installed {
-                Some(installed) => (Arc::clone(installed), false, replaced, rows),
+                Some(installed) => (Arc::clone(installed), false, leading, replaced, rows),
                 None => {
                     let installed = Arc::new(Installed::default());
                     state.installed = Some(Arc::clone(&installed));
-                    (installed, true, replaced, rows)
+                    (installed, true, leading, replaced, rows)
                 }
             }
+        });
+        // egui compares the definitions, which don't list the packed faces, and keeps the faces it chose while they match.
+        let packed_changed = replaced.1.as_ref().is_some_and(|old| {
+            let same_faces = old.packed.len() == self.packed.len()
+                && self.packed.iter().all(|(name, face)| old.packed.get(name).is_some_and(|before| before.same_font(face)));
+            let same_places = old.definitions.families == self.definitions.families && old.cjk_rows == self.cjk_rows;
+            !same_faces || (!self.packed.is_empty() && !same_places)
         });
         drop(replaced);
         load_with(ctx, self.checked_definitions(), self.providers(false));
@@ -157,11 +167,16 @@ impl Stack {
         if added && system.is_none() {
             egui_fonts::add_provider(ctx, Arc::clone(&installed) as Arc<dyn FontProvider>);
         }
-        installed.set(self.after_system.clone(), miss);
+        let (first, packed) = if system.is_some() { (self.packed_provider(), None) } else { (None, self.packed_provider()) };
+        // The context may still ask this provider for an earlier stack that had system fonts.
+        leading.set(InstalledFaces { packed: first, ..InstalledFaces::default() });
+        installed.set(InstalledFaces { packed, faces: self.after_system.clone(), miss });
         if let Some(system) = system {
-            let mut providers = system.into_iter().collect::<Vec<_>>();
+            let mut providers: Vec<_> = std::iter::once(leading as Arc<dyn FontProvider>).chain(system).collect();
             providers.push(installed as Arc<dyn FontProvider>);
             egui_fonts::set_providers(ctx, providers);
+        } else if packed_changed {
+            egui_fonts::reload_providers(ctx);
         }
         if let Some(start) = start_index {
             start(ctx);
@@ -204,12 +219,11 @@ impl Stack {
     }
 
     fn providers(&self, with_system: bool) -> Vec<Arc<dyn FontProvider>> {
-        let mut providers: Vec<Arc<dyn FontProvider>> = if with_system {
+        let mut providers: Vec<Arc<dyn FontProvider>> = self.packed_provider().into_iter().collect();
+        if with_system {
             let rows = Arc::new(RwLock::new(cjk_row_faces(&self.definitions, self.cjk_rows)));
-            self.system_lookup(rows).into_iter().flatten().collect()
-        } else {
-            Vec::new()
-        };
+            providers.extend(self.system_lookup(rows).flatten());
+        }
         providers.push(Arc::new(self.after_system.clone()));
         providers
     }
