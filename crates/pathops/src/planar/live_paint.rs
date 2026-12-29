@@ -992,16 +992,16 @@ fn coordinates_that_overflow_do_not_part_a_curve_from_the_line_it_lies_on() {
     }
 }
 
-/// A loop has no chord, and one that ends a hair from its start has a chord whose squared length
-/// rounds. The line beside each of them still measures the space between the two.
+/// The line supplies the axis beside the round loop. For the two flat curves, only the short
+/// chord supplies an axis. Squaring its length rounds enough to overstate the gap.
 #[test]
 fn a_loop_and_the_line_beside_it_are_as_far_apart_as_the_line_shows() {
     let line = PathSeg::Line(kurbo::Line::new((-1.0, 1.0), (19.0, 21.0)));
     let round = PathSeg::Cubic(kurbo::CubicBez::new((0.0, 0.0), (20.0, 10.0), (10.0, 0.0), (0.0, 0.0)));
-    let flat = PathSeg::Line(kurbo::Line::new((-1.0, 0.9), (1.0, 0.9)));
+    let flat = PathSeg::Cubic(kurbo::CubicBez::new((0.0, 0.9), (1.0, 0.9), (-1.0, 0.9), (0.0, 0.9)));
     let nearly_round = PathSeg::Cubic(kurbo::CubicBez::new((0.0, 0.0), (1.0, 0.0), (-1.0, 0.0), (2.6e-162, 0.0)));
-    for (line, curve, below, above) in [(line, round, 1.4, 1.5), (flat, nearly_round, 0.8, 1.0)] {
-        for (a, b) in [(line, curve), (curve, line)] {
+    for (first, second, below, above) in [(line, round, 1.4, 1.5), (flat, nearly_round, 0.8, 1.0)] {
+        for (a, b) in [(first, second), (second, first)] {
             assert!(apart_across(a, b, below) && !apart_across(a, b, above), "{above}");
         }
     }
@@ -1026,7 +1026,7 @@ fn corners_out_of_reach_of_each_other_hold_no_nearest_place() {
     assert!(can_stay_nearest((&a, &b), &pieces, 1.2));
 }
 
-/// An open curve that runs beside a slanted bank, farther from it than the contact distance.
+/// A curve runs beside a slanted bank at gaps on both sides of the contact tolerance.
 #[test]
 fn a_curve_beside_a_bank_costs_the_contact_search_little() {
     // The full chord strips overlap, but splitting one cubic lets the strips show the gap.
@@ -1035,6 +1035,13 @@ fn a_curve_beside_a_bank_costs_the_contact_search_little() {
     let bent = PathSeg::Quad(kurbo::QuadBez::new((0.0, 0.0), (49.0, 51.0), (100.0, 100.0)));
     for (bank, open) in [(beside(0.0), beside(0.01)), (slope(0.01), bent), (bent, slope(0.01))] {
         assert_eq!(bank_contacts(bank, open, 0.001, &mut 64), Ok(vec![]));
+        assert_eq!(bank_contacts(bank, open, 0.001, &mut 1), Err(TooManyPieces));
+    }
+    // The pairs stay disjoint but come close enough for the nearest-point search.
+    for (bank, open) in [(beside(0.0), beside(0.0005)), (slope(0.0005), bent), (bent, slope(0.0005))] {
+        assert_eq!(bank_contacts(bank, open, 0.001, &mut 511), Err(TooManyPieces));
+        let contacts = bank_contacts(bank, open, 0.001, &mut 513).unwrap();
+        assert_eq!(contacts.len(), 1);
     }
 }
 
@@ -1166,7 +1173,7 @@ fn stay_apart(s: PathSeg, t: PathSeg, max_gap: f64) -> Option<usize> {
         if across.hypot() > max_gap || apart_across(s, t, max_gap) {
             continue;
         }
-        if looked + pending.len() >= 32 {
+        if looked + pending.len() + 2 > 32 {
             return None;
         }
         if a.width().max(a.height()) >= b.width().max(b.height()) {
