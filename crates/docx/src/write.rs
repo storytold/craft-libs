@@ -14,7 +14,7 @@ mod props;
 mod save_cost;
 mod sdt;
 mod story;
-pub(crate) use story::written_toc_span;
+pub(crate) use story::{with_toc_links_styled, written_toc_span};
 mod watermark;
 mod wordart;
 

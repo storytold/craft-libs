@@ -24,7 +24,7 @@ mod toc;
 
 pub(super) use drawing::spin_attrs;
 pub(super) use section::note_pr_inner;
-pub(crate) use toc::written_toc_span;
+pub(crate) use toc::{with_toc_links_styled, written_toc_span};
 
 pub(super) const MAX_DEPTH: usize = 24;
 

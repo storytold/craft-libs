@@ -29,6 +29,8 @@ pub(crate) fn write_parts(doc: &Document, flavor: Flavor, options: WriteOptions)
     } else {
         doc
     };
+    let styled = super::with_toc_links_styled(doc);
+    let doc = styled.as_ref().unwrap_or(doc);
     let txbx_links: HashMap<u32, (u32, u32)> = doc
         .text_box_chains()
         .iter()
