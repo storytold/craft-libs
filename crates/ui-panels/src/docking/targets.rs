@@ -139,11 +139,19 @@ pub enum CardInset {
 /// The columns beside a docked column, each as how far the band along its near edge reaches into it
 /// ([`DockSizes::edge_reach`]); `None` where no column stands.
 #[derive(Clone, Copy, Debug, Default, PartialEq, crate::contract::MemoProps)]
+#[non_exhaustive]
 pub struct ColumnsBeside {
     /// The column before this one in reading order.
     pub start: Option<f32>,
     /// The column after it.
     pub end: Option<f32>,
+}
+
+impl ColumnsBeside {
+    /// The columns before and after one in reading order.
+    pub fn new(start: Option<f32>, end: Option<f32>) -> Self {
+        ColumnsBeside { start, end }
+    }
 }
 
 impl DockSizes {

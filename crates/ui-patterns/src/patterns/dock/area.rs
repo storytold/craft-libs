@@ -3734,7 +3734,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             let place = docked_place(plan.edge, at);
             let outer = at.checked_sub(1).and_then(|outer| reaches.get(outer)).map(|[_, inner]| *inner);
             let inner = reaches.get(at + 1).map(|[outer, _]| *outer);
-            let beside = if start { ColumnsBeside { start: outer, end: inner } } else { ColumnsBeside { start: inner, end: outer } };
+            let beside = if start { ColumnsBeside::new(outer, inner) } else { ColumnsBeside::new(inner, outer) };
             let at = ColumnAt { cell, edge: plan.edge, bar: ColumnBar::Own, within: plan.within, open: plan.open.clone(), card, bare: false, beside };
             self.shown_column(ui, &name, column, at, place);
         }
@@ -3826,6 +3826,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let area = if bare { area.without_dividers() } else { area };
         let area = area.show(ui, |ui, split| {
             DockTargets::<P>::register_room(&ctx, scene.dock, split.rect);
+            if scene.layout.root.is_none() {
+                DockTargets::<P>::register_ground(&ctx, scene.dock, Ground::Open, split.rect);
+            }
             // The leaves of this run only: a measuring run of the area lays them out too, and registers nothing.
             let mut leaves: Vec<(Vec<bool>, Rect)> = Vec::new();
             let mut heights: Vec<(P, f32, [f32; 2])> = Vec::new();
@@ -3851,7 +3854,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                         continue;
                     }
                 }
-                if stripless(&anchor) {
+                // An app may mark its canvas by its permissions alone (`Permissions::PROTECTED`).
+                let rights = scene.permissions(&anchor);
+                if stripless(&anchor) || !(rights.movable || rights.accepts_tabs) {
                     DockTargets::<P>::register_ground(&ctx, scene.dock, Ground::Open, rect);
                 }
                 self.leaf(ui, split, node, rect);

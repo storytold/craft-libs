@@ -73,7 +73,12 @@ fn column(groups: &[usize]) -> Column<usize> {
 
 /// `root` under the window a drag starts from and `others`.
 fn bed(root: Node<usize>, others: Vec<Floating<usize>>, config: DockConfig) -> Bed {
-    let mut floating = vec![Floating::single(100, vec![DRAGGED, REST], 0, SOURCE_AT)];
+    bed_from(SOURCE_AT, root, others, config)
+}
+
+/// [`bed`] with the window a drag starts from at `source`.
+fn bed_from(source: Rect, root: Node<usize>, others: Vec<Floating<usize>>, config: DockConfig) -> Bed {
+    let mut floating = vec![Floating::single(100, vec![DRAGGED, REST], 0, source)];
     floating.extend(others);
     bed_in(ROOM, Layout::new(Some(root), floating), Specs, config)
 }
@@ -136,7 +141,7 @@ fn handle(bed: &Bed, unit: Unit) -> Pos2 {
             let last = tab(bed, REST);
             Pos2::new(last.right() + 8.0, last.center().y)
         }
-        Unit::Window => SOURCE_AT.min + Vec2::new(40.0, 12.0),
+        Unit::Window => bed.workspace.borrow().layout().floating[0].rect.min + Vec2::new(40.0, 12.0),
     }
 }
 
@@ -281,7 +286,9 @@ fn minimized_groups_join_on_their_rows_and_the_room_under_them_takes_a_group() {
 fn a_collapsed_columns_edges_leave_its_icons_to_the_join() {
     for direction in [Direction::Ltr, Direction::Rtl] {
         let icons = column(&[20, 30]).with_iconic(true);
-        let mut bed = bed(docked(vec![column(&[40]), icons]), Vec::new(), DockConfig::default());
+        // Over the canvas in both directions.
+        let source = Rect::from_min_size(Pos2::new(420.0, 300.0), Vec2::new(160.0, 180.0));
+        let mut bed = bed_from(source, docked(vec![column(&[40]), icons]), Vec::new(), DockConfig::default());
         bed.fixture.direction(direction).settle();
         let icon = |panel: usize| {
             let (tree, name) = (bed.fixture.tree(), format!("Panel {panel}"));
