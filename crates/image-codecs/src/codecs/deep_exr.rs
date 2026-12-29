@@ -617,7 +617,11 @@ pub(crate) fn flatten(deep: &DeepImage, limits: &Limits) -> Result<Image, CodecE
     // window is its crop, and the composition lives on the whole stage. The pixels are written
     // at the crop's offset, and the rest stays transparent.
     let (sw, sh) = deep.stage.unwrap_or((deep.width, deep.height));
-    let (dx, dy) = if deep.stage.is_some() { (deep.origin.0.max(0) as usize, deep.origin.1.max(0) as usize) } else { (0, 0) };
+    let offset = |origin: i32, size: u32, stage: u32| {
+        let at = u32::try_from(origin).ok().filter(|at| at.checked_add(size).is_some_and(|end| end <= stage));
+        at.map(|at| at as usize).ok_or_else(|| err("the data window is outside the stage"))
+    };
+    let (dx, dy) = (offset(deep.origin.0, deep.width, sw)?, offset(deep.origin.1, deep.height, sh)?);
     // The display stage can be larger than the data window; admit it at the real f32 layout size
     // before allocating, since the earlier deep-decode check used four bytes per pixel and did
     // not know the flattened channel count.
@@ -693,9 +697,6 @@ pub(crate) fn flatten(deep: &DeepImage, limits: &Limits) -> Result<Image, CodecE
         // Un-premultiply into straight alpha (the deep colours are premultiplied).
         let straight = |c: f32| if a_clamped > 1e-6 { c / a_clamped } else { 0.0 };
         let (x, y) = (p % deep.width as usize + dx, p / deep.width as usize + dy);
-        if x >= sw as usize {
-            continue; // past the stage's right edge
-        }
         let base = (y * sw as usize + x) * nc;
         // Written by layout: RGB(A), gray(+A) — a fixed RGBA quadruple would put a luminance
         // copy into a GrayA image's alpha slot.
@@ -739,6 +740,26 @@ mod tests {
         assert!(matches!(read_exact(&mut cur, 1, "x"), Err(CodecError::Malformed { .. })));
         cur.set_position(u64::MAX);
         assert!(matches!(read_exact(&mut cur, 1, "x"), Err(CodecError::Malformed { .. })));
+    }
+
+    /// Flattening writes the crop at its offset on the stage. It returns an error when the crop does
+    /// not fit there and when the image's buffer cannot be allocated.
+    #[test]
+    fn a_crop_is_flattened_at_its_offset_on_the_stage() {
+        let deep = |origin| DeepImage {
+            width: 2,
+            height: 1,
+            stage: Some((3, 2)),
+            origin,
+            channels: vec![DeepChannel { name: "Y".into(), sample: SampleType::F32, samples: vec![0.25, 4.0] }],
+            counts: vec![0, 1, 2],
+        };
+        let limits = Limits::default();
+        assert_eq!(flatten(&deep((1, 1)), &limits).unwrap().to_f32_samples().unwrap(), [0.0, 0.0, 0.0, 0.0, 0.25, 4.0]);
+        for origin in [(2, 0), (0, 2), (-1, 0), (0, -1), (i32::MAX, 0)] {
+            assert!(matches!(flatten(&deep(origin), &limits), Err(CodecError::Malformed { .. })), "{origin:?}");
+        }
+        assert_eq!(crate::options::refusal::count(|| flatten(&deep((1, 1)), &limits)), 1);
     }
 
     /// What the writer stores before compressing: the byte split, then the +128 predictor.

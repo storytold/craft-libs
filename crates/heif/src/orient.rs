@@ -8,7 +8,7 @@
 use heic_rs::props::Transform;
 use heic_rs::props::simple::{Clap, Mirror, Rotation};
 
-use crate::{Error, Sample};
+use crate::{Error, Sample, zeroed};
 
 /// Interleaved samples, `ch` per pixel, row-major.
 pub struct Pixels<T> {
@@ -19,9 +19,9 @@ pub struct Pixels<T> {
 }
 
 impl<T: Sample> Pixels<T> {
-    fn remap(&self, width: usize, height: usize, src: impl Fn(usize, usize) -> (usize, usize)) -> Pixels<T> {
+    fn remap(&self, width: usize, height: usize, src: impl Fn(usize, usize) -> (usize, usize)) -> Result<Pixels<T>, Error> {
         let ch = self.ch;
-        let mut data = vec![T::default(); width * height * ch];
+        let mut data = zeroed::<T>(width * height * ch)?;
         for (y, row) in data.chunks_exact_mut(width * ch).enumerate() {
             for (x, px) in row.chunks_exact_mut(ch).enumerate() {
                 let (sx, sy) = src(x, y);
@@ -31,7 +31,7 @@ impl<T: Sample> Pixels<T> {
                 }
             }
         }
-        Pixels { width, height, ch, data }
+        Ok(Pixels { width, height, ch, data })
     }
 }
 
@@ -127,17 +127,17 @@ pub fn apply<T: Sample>(mut img: Pixels<T>, transforms: &[Transform]) -> Result<
         img = match *t {
             Transform::Crop(c) => {
                 let (left, top, cw, ch) = crop_rect(w, h, c)?;
-                img.remap(cw, ch, |x, y| (x + left, y + top))
+                img.remap(cw, ch, |x, y| (x + left, y + top))?
             }
             // Counter-clockwise: the right column becomes the top row.
-            Transform::Rotate(Rotation::Ccw90) => img.remap(h, w, |x, y| (w - 1 - y, x)),
-            Transform::Rotate(Rotation::Ccw180) => img.remap(w, h, |x, y| (w - 1 - x, h - 1 - y)),
-            Transform::Rotate(Rotation::Ccw270) => img.remap(h, w, |x, y| (y, h - 1 - x)),
+            Transform::Rotate(Rotation::Ccw90) => img.remap(h, w, |x, y| (w - 1 - y, x))?,
+            Transform::Rotate(Rotation::Ccw180) => img.remap(w, h, |x, y| (w - 1 - x, h - 1 - y))?,
+            Transform::Rotate(Rotation::Ccw270) => img.remap(h, w, |x, y| (y, h - 1 - x))?,
             Transform::Rotate(Rotation::None) => img,
             // `axis = 0` (heic-rs's `LeftRight`): top and bottom exchanged, as libheif reads it.
-            Transform::Mirror(Mirror::LeftRight) => img.remap(w, h, |x, y| (x, h - 1 - y)),
+            Transform::Mirror(Mirror::LeftRight) => img.remap(w, h, |x, y| (x, h - 1 - y))?,
             // `axis = 1`: left and right exchanged.
-            Transform::Mirror(Mirror::TopBottom) => img.remap(w, h, |x, y| (w - 1 - x, y)),
+            Transform::Mirror(Mirror::TopBottom) => img.remap(w, h, |x, y| (w - 1 - x, y))?,
         };
     }
     Ok(img)
@@ -168,6 +168,12 @@ mod tests {
         let p = apply(img(), &[Transform::Crop(clap(2, 1, 1, 0))]).unwrap();
         // The half-pixel top rounds down a row.
         assert_eq!((p.width, p.height, p.data), (2, 1, vec![5, 6]));
+    }
+
+    #[test]
+    fn a_buffer_there_is_no_memory_for_is_an_error() {
+        assert!(matches!(zeroed::<u16>(usize::MAX), Err(Error::Limit(_))));
+        assert_eq!(zeroed::<[u8; 2]>(2).unwrap(), [[0; 2]; 2]);
     }
 
     #[test]

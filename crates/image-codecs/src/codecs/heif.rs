@@ -115,6 +115,15 @@ mod tests {
         assert!(matches!(crate::decode_as(F, b""), Err(CodecError::Malformed { .. } | CodecError::Unsupported { .. })));
     }
 
+    /// A refused 8-bit copy of the decoded picture is an error, and does not abort.
+    #[cfg(all(feature = "corpus", feature = "heif"))]
+    #[test]
+    fn a_refused_allocation_is_an_error() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../corpus/heif/heic-rs/checker-64.heic");
+        let file = std::fs::read(path).unwrap_or_else(|e| panic!("{path}: {e}: run `cargo xtask corpus --all`"));
+        assert_eq!(crate::options::refusal::count(|| decode(&file, &Limits::default(), false)), 1);
+    }
+
     /// Found by the `decode_heif` fuzz target: a malformed box makes heic-rs 0.1.1 slice out of range
     /// (`boxes.rs:130`, "slice index starts at 24 but ends at 16"). It must be an error, not a crash.
     #[cfg(feature = "heif")]

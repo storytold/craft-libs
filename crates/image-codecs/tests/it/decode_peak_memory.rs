@@ -35,6 +35,18 @@ fn a_radiance_hdr_decode_holds_its_samples_once() {
     });
 }
 
+/// PQ and HLG pictures of the AVIF and HEIF decoders become linear light in this function.
+#[test]
+fn linear_light_is_written_into_one_buffer() {
+    peak_memory::isolated("decode_peak_memory::linear_light_is_written_into_one_buffer", || {
+        let encoded = gray(SampleType::U16).convert(ChannelLayout::Rgb, SampleType::U16);
+        let pq = Cicp { primaries: 9, transfer: 16, matrix: 0, full_range: true };
+        let (image, grown) = peak_memory::growth(|| craft_image_codecs::cicp::linearize(encoded, pq).unwrap());
+        assert_eq!(image.sample_type(), SampleType::F32);
+        stays_below("PQ", image.data().len() as u64, grown, 3);
+    });
+}
+
 #[cfg(feature = "jpegls")]
 #[test]
 fn a_jpeg_ls_decode_holds_its_samples_once() {

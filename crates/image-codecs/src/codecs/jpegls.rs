@@ -804,6 +804,17 @@ mod tests {
             let expected: Vec<u8> = (0..=max).map(|v| (u32::from(v) * 255 / u32::from(max)) as u8).collect();
             assert_eq!(image.data(), expected);
         }
+        // 9 to 16 bits: the high bits are repeated below the code.
+        for precision in 9..=16 {
+            let max = (1i32 << precision) - 1;
+            let f = Frame { precision, width: 3, height: 1, components: vec![1] };
+            let mut pixels = Pixels::new(&f).unwrap();
+            pixels.put(&f, 0, 0, &[0, 0x155, max]);
+            pixels.done[0] = true;
+            let code = 0x155u32 << (16 - precision);
+            let expected = [0, (code | code >> precision) as u16, 65535];
+            assert_eq!(finish(Some(f), Some(pixels)).unwrap().to_u16_samples().unwrap(), expected, "{precision}");
+        }
     }
 
     /// `max_alloc` counts one byte a sample for an 8-bit image, because no wider copy is held.

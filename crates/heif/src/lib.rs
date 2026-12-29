@@ -123,7 +123,9 @@ pub struct Decoded {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct DecodedNeBytes {
+    /// Pixels in a row of `data`, after any transform.
     pub width: u32,
+    /// Rows in `data`, after any transform.
     pub height: u32,
     /// Four channels (RGBA) instead of three (RGB).
     pub has_alpha: bool,
@@ -131,6 +133,7 @@ pub struct DecodedNeBytes {
     pub bit_depth: u8,
     /// The samples of [`Decoded::data`], each as two bytes in native order.
     pub data: Vec<u8>,
+    /// As [`Decoded::colour`].
     pub colour: Colour,
     /// As [`Decoded::icc`].
     pub icc: Option<Vec<u8>>,
@@ -158,6 +161,15 @@ impl Sample for [u8; 2] {
     fn from_u16(v: u16) -> Self {
         v.to_ne_bytes()
     }
+}
+
+/// `len` zero samples, or an error when there is no memory for them.
+#[cfg(feature = "decode")]
+pub(crate) fn zeroed<T: Sample>(len: usize) -> Result<Vec<T>, Error> {
+    let mut out = Vec::new();
+    out.try_reserve_exact(len).map_err(|_| Error::Limit(format!("no memory for {len} samples")))?;
+    out.resize(len, T::default());
+    Ok(out)
 }
 
 /// Why a file could not be decoded.
@@ -544,8 +556,7 @@ fn decode_item<T: Sample>(ctx: &Context<'_>, id: u32, options: &Options, with_al
         Chroma::Libheif if options.apply_transforms && orient::odd_crop(dw, dh, &p.transforms)? => ycc::Upsampling::Bilinear,
         Chroma::Libheif => ycc::Upsampling::Nearest,
     };
-    let data = ycc::to_rgb16(&planes, signal, alpha_id.is_some(), mode)
-        .ok_or_else(|| Error::Malformed("the decoded pictures don't cover the image".into()))?;
+    let data = ycc::to_rgb16(&planes, signal, alpha_id.is_some(), mode)?;
     let bit_depth = planes.bit_depth();
     let has_alpha = alpha_id.is_some();
     let mut img = orient::Pixels { width: w, height: h, ch: if has_alpha { 4 } else { 3 }, data };

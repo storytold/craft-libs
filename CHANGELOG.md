@@ -22,13 +22,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `craft-image-codecs`: the JPEG-LS, AVIF, HEIF, OpenEXR, deep OpenEXR and Radiance HDR decoders no longer copy the
   finished 16-bit or float picture into the image. JPEG-LS writes each decoded line into the image instead of keeping
   whole planes, so an 8-bit JPEG-LS image is limited by its own size: `Limits::max_alloc` no longer has to allow two
-  bytes a pixel. An OpenEXR image that opens on a larger display window needs one buffer of the window's size, and the
-  file's channels are freed before it is allocated.
-- These buffers still exist beside the image: the channels that the `exr` crate returns, the coded pictures of AVIF and
-  HEIF, and the 16-bit picture that an 8-bit AVIF or HEIF image is made from.
-- `craft-heif`: `decode_ne_bytes` returns the picture as bytes, two for each 16-bit sample, in native order.
-- `craft-dpx`: `decode` returns `Error::LimitExceeded` when the memory for the picture cannot be had. Before, the process
-  ended.
+  bytes a pixel. An OpenEXR image that opens on a larger display window needs one buffer of the window's size. The
+  channels of a flat file are freed before that buffer is allocated. `cicp::linearize`, which turns PQ and HLG pictures
+  into linear light, writes the new image directly.
+- These buffers still exist beside the image: the channels of an OpenEXR file, the coded pictures of AVIF and HEIF, and
+  the 16-bit picture that an 8-bit or linear-light AVIF or HEIF image is made from.
+- `craft-heif`: `decode_ne_bytes` returns the picture as bytes, two for each 16-bit sample, in native order. The decoder
+  returns `Error::Limit` when there is no memory for the RGB picture or for a crop, rotation or mirror of it. Before, the
+  process ended.
+- `craft-dpx`: `decode` returns `Error::LimitExceeded` when there is no memory for the picture. Before, the process ended.
 
 ### craft-ui-contract: a document canvas leaves Alt presses to the Alt variant of a command
 

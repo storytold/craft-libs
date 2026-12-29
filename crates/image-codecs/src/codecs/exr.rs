@@ -531,6 +531,13 @@ mod preview_tests {
             let file = encode(&img, Plan { layout: img.layout(), sample: img.sample_type() }, &EncodeOptions::default()).unwrap();
             assert_eq!(decode(&file, &Limits::default()).unwrap().data(), img.data());
             assert_eq!(crate::options::refusal::count(|| decode(&file, &Limits::default())), 1);
+            // On a 3 x 2 display window: the window's own buffer comes second.
+            let tag = b"displayWindow\0box2i\0";
+            let at = file.windows(tag.len()).position(|w| w == tag).unwrap() + tag.len() + 4 + 8;
+            let mut cropped = file.clone();
+            cropped[at..at + 8].copy_from_slice(&[2i32.to_le_bytes(), 1i32.to_le_bytes()].concat());
+            assert_eq!(decode(&cropped, &Limits::default()).unwrap().dimensions(), (3, 2));
+            assert_eq!(crate::options::refusal::count(|| decode(&cropped, &Limits::default())), 2);
         }
     }
 
