@@ -276,6 +276,7 @@ fn local_arcs_may_have_layer_offsets() {
             ("</Part>(scale = 2)", vec!["/Part"]),
             ("</Part> (customData = { string note = \") }\" })", vec!["/Part"]),
             ("[</Part> (offset = 10), </Other>]", vec!["/Part", "/Other"]),
+            ("[</Part> (customData = { string note = \") }\" }), </Other>]", vec!["/Part", "/Other"]),
         ] {
             let source = format!("#usda 1.0\ndef \"User\" (\n    prepend {key} = {arcs}\n    active = false\n) {{}}\ndef \"Part\" {{}}\n");
             let layer = read_layer(source.as_bytes()).unwrap_or_else(|error| panic!("{key} = {arcs}: {error}"));
