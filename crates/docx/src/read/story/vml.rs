@@ -137,21 +137,23 @@ impl Reader<'_> {
         if children.is_empty() {
             return None;
         }
-        self.fit_vml_letters(&children, h / ch_h);
+        self.fit_vml_letters(&children, f64::from(h) / f64::from(ch_h));
         Some(InlineObject::Group { w, h, float, ch_w, ch_h, children, canvas: None })
     }
 
     /// The WordArt among a group's `members` in the size it is shown in: a unit of the group's
     /// space is `unit` points high, and a member's own height says nothing about points.
-    fn fit_vml_letters(&mut self, members: &[craft_wordmodel::para::GroupChild], unit: f32) {
+    fn fit_vml_letters(&mut self, members: &[craft_wordmodel::para::GroupChild], unit: f64) {
         for m in members {
             match &m.obj {
-                InlineObject::Group { h, ch_h, children, .. } => self.fit_vml_letters(children, unit * h / ch_h.max(f32::MIN_POSITIVE)),
+                InlineObject::Group { h, ch_h, children, .. } => {
+                    self.fit_vml_letters(children, unit * f64::from(*h) / f64::from(ch_h.max(f32::MIN_POSITIVE)));
+                }
                 InlineObject::Shape { h, story: Some(id), extra: ShapeExtra { warp: Some(_), .. }, .. } => {
                     let Some(part) = self.doc.parts.get_mut(id) else { continue };
                     for p in part.blocks.iter_mut() {
                         let Some(old) = p.as_para() else { continue };
-                        let props = CharProps { size: Some(vml_letter_size(h * unit)), ..old.props_of_char(0).clone() };
+                        let props = CharProps { size: Some(vml_letter_size(f64::from(*h) * unit)), ..old.props_of_char(0).clone() };
                         *p = para_block(Paragraph::with_text(&old.text, props));
                     }
                 }
@@ -364,7 +366,7 @@ impl Reader<'_> {
             // The letters fill the box (`fitshape`): sized to its height.
             let props = CharProps {
                 font,
-                size: Some(vml_letter_size(h)),
+                size: Some(vml_letter_size(f64::from(h))),
                 color: attr("fillcolor").and_then(vml_color).map(TextColor::Rgb),
                 ..CharProps::default()
             };
@@ -651,8 +653,10 @@ fn vml_coordpair(e: &El, name: &str) -> Option<(f32, f32)> {
 }
 
 /// The font size of WordArt letters that fill a shape `h` points high.
-fn vml_letter_size(h: f32) -> f32 {
-    craft_wordmodel::geom::finite(h * 0.75).clamp(8.0, 200.0)
+fn vml_letter_size(h: f64) -> f32 {
+    // Limited before it is an `f32`, which a group with a tiny space would overflow.
+    let size = (h * 0.75).clamp(8.0, 200.0) as f32;
+    if size.is_nan() { 8.0 } else { size }
 }
 
 fn vml_textbox(e: &El, depth: usize) -> Option<(&El, &El)> {

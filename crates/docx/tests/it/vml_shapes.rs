@@ -264,6 +264,8 @@ fn wordart_in_a_vml_group_is_as_large_as_on_its_own() {
     assert_eq!(font_size(&group(20, &art("width:4000;height:800"))), alone);
     let nested = format!(r#"<v:group style="width:4000;height:1600" coordsize="100,40">{}</v:group>"#, art("width:100;height:20"));
     assert_eq!(font_size(&group(20, &nested)), alone, "in a group in the group");
+    let tiny = format!(r#"<v:group style="width:400pt;height:100pt" coordsize="1000,1e-34">{}</v:group>"#, art("width:1000;height:800"));
+    assert!(font_size(&tiny) > alone, "far higher than the group");
 }
 
 #[test]
