@@ -1973,15 +1973,15 @@ pub(crate) fn measures_afresh(ctx: &Context) -> bool {
     with(ctx, &Moment::of(ctx), |memory| memory.afresh > 0)
 }
 
-#[cfg(test)]
-#[test]
+#[cfg(feature = "suite")]
+#[crate::testing::trial]
 fn measuring_afresh_restores_the_outer_scope_after_unwinding() {
     let ctx = Context::default();
     let depth = || with(&ctx, &Moment::of(&ctx), |memory| memory.afresh);
     measuring_afresh(&ctx, || {
         assert_eq!(depth(), 1);
         let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            measuring_afresh(&ctx, || panic!("measurement interrupted"));
+            measuring_afresh(&ctx, || std::panic::resume_unwind(Box::new("measurement interrupted")));
         }));
         assert!(unwound.is_err());
         assert_eq!(depth(), 1);

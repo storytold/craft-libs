@@ -414,7 +414,7 @@ fn a_session_starts_once_and_a_document_switch_discards_it() {
 }
 
 /// photocraft#11803: with Snap To Document Bounds on, a box drag started on the pasteboard starts on the document.
-#[test]
+#[trial]
 fn a_box_drag_starts_on_the_document_bounds_the_canvas_snaps_to() {
     let box_from = |rig: &mut Rig, press: (f64, f64), to: (f64, f64)| {
         rig.tool.borrow_mut().clear();
