@@ -1266,6 +1266,98 @@ fn host_model_values_stay_in_the_fields_and_through_an_edit() {
     }
 }
 
+#[trial]
+fn custom_tab_keeps_host_hsb_values_through_an_edit() {
+    let values = ModelValues::new("hsb", &[180.0, 60.0, 70.0]);
+    let names = ["Hue", "Saturation", "Brightness"];
+    let dialogs = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&dialogs);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(vec2(900.0, 700.0));
+    let dialog = ColorPickerDialog::new("fill", "Fill", SWATCH_RED).layout(ColorPickerDialogLayout::Tabbed).tab(ColorPickerTab::Custom);
+    dialogs.borrow_mut().open(dialog);
+    fixture.idle(6);
+    let ctx = fixture.ctx().clone();
+    let id = dialog_id(("color-picker", "fill"));
+    assert_eq!(dialogs.borrow_mut().set_json_field(&ctx, id, "model", serde_json::json!("hsb")), Ok(()));
+    dialogs.borrow_mut().get_mut::<ColorPickerDialog>().expect("the picker").set_color(PickedColor::in_model(SWATCH_BLUE, values));
+    fixture.idle(4);
+    assert_ne!(values, HsbModel.from_srgb(SWATCH_BLUE));
+    assert_eq!(field_numbers(&fixture, &names), [180.0, 60.0, 70.0]);
+
+    let saturation = channel_field(&fixture, "Saturation");
+    fixture.click(&saturation).key(Key::A, Modifiers::COMMAND).type_text("45").key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(field_numbers(&fixture, &names), [180.0, 45.0, 70.0]);
+    let current = dialogs.borrow().get::<ColorPickerDialog>().and_then(ColorPickerDialog::current).expect("the edited color");
+    assert_eq!(current.model, Some(ModelValues::new("hsb", &[180.0, 45.0, 70.0])));
+}
+
+#[trial]
+fn a_web_color_edit_drops_cmyk_swatch_values() {
+    use craft_cms::convert::CmykConverter;
+    use craft_color_ui::{CmykModel, web_safe};
+
+    let swatch = PickedSwatch::new(1, 1);
+    let values = ModelValues::new("cmyk", &[10.0, 20.0, 30.0, 40.0]);
+    let (dialogs, mut fixture) = swatch_picker_with(|dialog| dialog.swatch_values(move |at| (at == swatch).then_some(values)));
+    let cell = fixture.by_label("Blue B").expect("the swatch view shows Blue B");
+    fixture.click(&cell).idle(4);
+    let ctx = fixture.ctx().clone();
+    let id = dialog_id(("color-picker", "fill"));
+    assert_eq!(dialogs.borrow_mut().set_json_field(&ctx, id, "webColors", serde_json::json!(true)), Ok(()));
+    assert_eq!(dialogs.borrow_mut().set_json_field(&ctx, id, "swatches", serde_json::json!(false)), Ok(()));
+    fixture.idle(4);
+    let current = dialogs.borrow().get::<ColorPickerDialog>().and_then(ColorPickerDialog::current);
+    assert_eq!(current, Some(PickedColor::in_model(SWATCH_BLUE, values)));
+    assert_eq!(field_numbers(&fixture, &["Cyan", "Magenta", "Yellow", "Black"]), [10.0, 20.0, 30.0, 40.0]);
+
+    let cmyk = CmykModel::new(CmykConverter::coated().clone());
+    let unsnapped = cmyk.to_srgb(&[50.0, 20.0, 30.0, 40.0]);
+    let snapped = Srgba::from_rgb_array(web_safe(unsnapped.to_rgb_array()));
+    assert!(!unsnapped.same_rgb8(snapped), "the Cyan edit needs a web snap");
+    let cyan = channel_field(&fixture, "Cyan");
+    fixture.click(&cyan).key(Key::A, Modifiers::COMMAND).type_text("50").key(Key::Tab, Modifiers::NONE).settle();
+    assert!(dialogs.borrow_mut().confirm::<ColorPickerDialog>(&ctx));
+    let answer = dialogs.borrow_mut().take::<ColorPickerDialog>().and_then(DialogResult::ok).expect("an OK answer");
+    assert_eq!(answer.picked, PickedColor::rgb(snapped));
+}
+
+#[trial]
+fn refused_swatches_leave_the_earlier_pick_and_its_values() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use craft_theme::FloatRgbModel;
+
+    let values = ModelValues::new("cmyk", &[10.0, 20.0, 30.0, 40.0]);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&calls);
+    let infinite = Srgba::rgb(f32::INFINITY, 0.0, 0.0);
+    let libraries = vec![PickerLibrary::new("Inks", vec![(Label::from("Blue"), SWATCH_BLUE), (Label::from("Infinite"), infinite)])];
+    let mut dialog = ColorPickerDialog::new("fill", "Fill", SWATCH_RED)
+        .working_rgb(FloatRgbModel::raw())
+        .swatch_view(PickerSwatches::new(libraries, "No swatches"))
+        .swatch_values(move |_| {
+            seen.fetch_add(1, Ordering::Relaxed);
+            Some(values)
+        });
+    let swatch = PickedSwatch::new(0, 0);
+    assert_eq!(dialog.pick_swatch(swatch), Some(()));
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+
+    let missing = PickedSwatch::new(0, 2);
+    assert_eq!(dialog.pick_swatch(missing), None);
+    assert_eq!(dialog.restore_swatch(missing), None);
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    let picked = Some(PickedColor::in_model(SWATCH_BLUE, values));
+    assert_eq!(dialog.current(), picked);
+    assert_eq!(dialog.picked_swatch(), Some(swatch));
+
+    assert_eq!(dialog.pick_swatch(PickedSwatch::new(0, 1)), None);
+    assert_eq!(dialog.current(), picked);
+    assert_eq!(dialog.picked_swatch(), Some(swatch));
+}
+
 /// Without the opening color in the compare block, a click on its current half sets the first color shown again, with
 /// the model values the host gave for it, also after the host set another color.
 #[trial]

@@ -573,12 +573,13 @@ impl ColorPickerDialog {
         self
     }
 
-    /// The model values each swatch of the [`swatch_view`](Self::swatch_view) stands for (the inks of a CMYK swatch, the
-    /// values of a Lab one). A pick keeps them with the swatch's color: the fields of that model show them as given,
-    /// also when the dialog's own converter gives the color other values, an edit of one field leaves the others as they
-    /// are, and OK answers them. With Only Web Colors on, an edit that snaps the color to a web color drops them, as for
-    /// typed values. It is asked for the swatch picked; `None` picks the color alone. Set it before
-    /// [`pick_swatch`](Self::pick_swatch).
+    /// The model values for a picked swatch, such as its CMYK inks. The fields show these even if the dialog would
+    /// convert the color differently. If any channel is non-finite, the fields convert the color. An edit keeps the
+    /// other channels. With [`lab_values_as_shown`](Self::lab_values_as_shown), it rounds the other Lab channels to
+    /// their displayed precision.
+    /// OK returns the kept values. A [`working_rgb`](Self::working_rgb) model that changes the color drops the values,
+    /// as does an edit that snaps the color to a web color with Only Web Colors on. The callback returns `None` to
+    /// pick the color alone. Set it before [`pick_swatch`](Self::pick_swatch).
     #[must_use]
     pub fn swatch_values(mut self, values: impl Fn(PickedSwatch) -> Option<ModelValues> + Send + Sync + 'static) -> ColorPickerDialog {
         self.swatch_values = Some(Box::new(values));

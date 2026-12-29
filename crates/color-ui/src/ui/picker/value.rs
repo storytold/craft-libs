@@ -63,11 +63,12 @@ impl Rules<'_> {
     }
 
     /// The values the host gave with `picked`, when `picked` is still one of its colors and the values are of `model`.
+    /// If any channel is non-finite, the fields fall back to converting the color.
     /// A float RGB model's values are the color itself, so they always have to give it.
     fn given_values(&self, picked: &PickedColor, model: &dyn ColorModel) -> Option<ModelValues> {
         let values = picked.model.filter(|values| values.model == model.id())?;
         let trusted = self.space == ShownSpace::Encoded && model.channel_precision() != ChannelPrecision::Float32;
-        (trusted && self.is_given(picked)).then_some(values)
+        (trusted && channels_are_finite(&values, model) && self.is_given(picked)).then_some(values)
     }
 
     pub(super) fn same(&self, a: Srgba, b: Srgba) -> bool {
@@ -79,6 +80,10 @@ impl Rules<'_> {
         let color = if self.web { snapped(color, WEB_LEVELS) } else { color };
         self.constrain.as_ref().map_or(color, |constrain| (constrain.0)(color))
     }
+}
+
+fn channels_are_finite(values: &ModelValues, model: &dyn ColorModel) -> bool {
+    values.values.iter().take(model.channels().len()).all(|value| value.is_finite())
 }
 
 /// `values` with every hue at the end of a full turn (360° in a 0° to 360° channel) set to 0°.
@@ -94,12 +99,14 @@ pub(crate) fn hue_wrapped(values: &ModelValues, model: &dyn ColorModel) -> Model
 }
 
 impl PickedColor {
-    /// The colour in `model`: the kept values while they are of `model` and still give the colour's 8-bit sRGB (greys
-    /// keep their hue, black its hue and saturation, a typed Lab colour outside sRGB its values), otherwise converted.
+    /// Keeps finite values in `model` if they still match the color, comparing exact sRGB for float models and 8-bit
+    /// sRGB otherwise. This preserves hue for grays, hue and saturation for black, and Lab values outside sRGB.
+    /// If the stored values cannot be kept, converts the color to `model`.
     pub(super) fn values_in(&self, model: &dyn ColorModel) -> ModelValues {
         match self.model {
             Some(values)
                 if values.model == model.id()
+                    && channels_are_finite(&values, model)
                     && match model.channel_precision() {
                         ChannelPrecision::Float32 => model.to_srgb(&values.values).to_rgb_array() == self.color.to_rgb_array(),
                         _ => model.to_srgb(&values.values).same_rgb8(self.color),
@@ -395,6 +402,18 @@ pub(crate) mod exact_review_tests {
         assert_eq!(Some(rgb.shown_values(&RgbModel, &rules)), rgb.model);
         assert_eq!(rgb.area_values(&RgbModel, &rules), RgbModel.from_srgb(color));
         assert_eq!(lab.shown_values(&HsbModel, &rules), HsbModel.from_srgb(color));
+
+        let infinite_values = ModelValues::new(LabModel.id(), &[40.0, 20.0, f32::INFINITY]);
+        let infinite = PickedColor { color, model: Some(infinite_values) };
+        let with_infinite = Rules { given: [Some(infinite), None, None], ..rules.clone() };
+        assert_eq!(infinite.shown_values(&LabModel, &with_infinite), LabModel.from_srgb(color));
+
+        let matching = PickedColor { color: LabModel.to_srgb(&infinite_values.values), ..infinite };
+        let converted = LabModel.from_srgb(matching.color);
+        let with_matching = Rules { given: [Some(matching), None, None], ..rules.clone() };
+        let without_given = Rules { given: [None; 3], ..rules.clone() };
+        assert_eq!(matching.shown_values(&LabModel, &with_matching), converted);
+        assert_eq!(matching.shown_values(&LabModel, &without_given), converted);
 
         let moved = PickedColor { color: Srgba::rgb(1.0, 0.0, 0.0), ..lab };
         assert_eq!(moved.shown_values(&LabModel, &rules), LabModel.from_srgb(moved.color));
