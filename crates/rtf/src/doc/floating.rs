@@ -175,7 +175,8 @@ fn colorref(c: Rgb) -> u32 {
 }
 
 impl Writer {
-    /// A floating picture: its frame, then the picture in line for readers without shapes.
+    /// A floating picture: its frame, then the picture in line for readers without shapes, unless
+    /// it is hidden.
     pub(super) fn floating(&mut self, img: &model::Img, out: &mut String) {
         let mut pict = String::new();
         self.picture(img, &mut pict);
@@ -187,7 +188,12 @@ impl Writer {
         open_frame(75, (img.w, img.h), Some(f), out);
         turned(f, out);
         prop(out, "pib", &pict);
-        out.push_str(&format!("}}{{\\shprslt{pict}}}}}"));
+        out.push('}');
+        // The copy has nothing to hide it.
+        if !f.hidden {
+            out.push_str(&format!("{{\\shprslt{pict}}}"));
+        }
+        out.push('}');
     }
 
     /// A text box or drawing shape.

@@ -43,6 +43,8 @@ pub(super) struct ShapeSt {
     /// The picture of a picture frame (`pib`); its `\pict` is being read.
     picture: Option<model::Img>,
     in_picture: bool,
+    /// The picture can't be read: one in `\shprslt` that can goes in the frame instead.
+    wants_copy: bool,
     /// The `\sn` and `\sv` of the property being read.
     sn: String,
     sv: String,
@@ -122,7 +124,18 @@ fn points(v: i64, per: f32) -> f32 {
     (v.clamp(-31_680 * 12_700, 31_680 * 12_700) as f32 / per).clamp(-1584.0, 1584.0)
 }
 
+/// Whether an image says its size, or is a metafile, which the reader has checked.
+fn readable(img: &model::Img) -> bool {
+    matches!(&*img.ext, "emf" | "wmf") || model::image_px(&img.data).is_some()
+}
+
 impl ShapeSt {
+    /// The shape's width and height in points.
+    fn size(&self) -> (f32, f32) {
+        let [l, t, r, b] = self.rect;
+        (points(r.saturating_sub(l), TWIPS), points(b.saturating_sub(t), TWIPS))
+    }
+
     /// Where the shape is and how text goes round it.
     fn float(&self) -> Float {
         let p = &self.props;
@@ -298,6 +311,13 @@ impl Reader {
                 s.picture = Some(img);
                 None
             }
+            // The copy of a frame's picture that can't be read takes its place, if it can be.
+            Some(s) if s.wants_copy => {
+                if readable(&img) && !s.picture.as_ref().is_some_and(readable) {
+                    s.picture = Some(img);
+                }
+                None
+            }
             _ => Some(img),
         }
     }
@@ -358,6 +378,9 @@ impl Reader {
         }
         if self.shape.as_deref().is_some_and(|s| self.depth() < s.shp_depth) {
             self.end_shape_text();
+            if self.shape.as_deref().is_some_and(|s| s.wants_copy) {
+                self.place_picture();
+            }
             // Only a shape read has its picture skipped: one that wasn't keeps the next picture.
             let read = self.shape.take().is_some_and(|s| s.read);
             self.shape_read_at = read.then_some(self.depth());
@@ -424,27 +447,38 @@ impl Reader {
         s.sv.clear();
     }
 
+    /// The open shape's picture goes in the paragraph, in the frame's place.
+    fn place_picture(&mut self) {
+        let Some(s) = self.shape.as_deref_mut() else { return };
+        let Some(mut img) = s.picture.take() else { return };
+        let f = s.float();
+        img.float = (f != Float::default()).then(|| Box::new(f));
+        // The frame's size; one without any is as large as the picture.
+        let (w, h) = s.size();
+        if w > 0.0 && h > 0.0 {
+            (img.w, img.h) = (w, h);
+        }
+        s.read = true;
+        self.para.inlines.push(Inline::Image(img));
+        self.para_has = true;
+    }
+
     /// The `\shpinst` group closed: a shape of a known type or a picture goes in the paragraph,
     /// and its `\shprslt` copy will be skipped.
     pub(super) fn finish_shape(&mut self) {
         self.end_shape_text();
         let Some(s) = self.shape.as_deref_mut() else { return };
-        let [l, t, r, b] = s.rect;
-        let (w, h) = (points(r.saturating_sub(l), TWIPS), points(b.saturating_sub(t), TWIPS));
         if s.props.shape_type == Some(PICTURE_FRAME)
-            && let Some(mut img) = s.picture.take()
+            && let Some(img) = &s.picture
         {
-            let f = s.float();
-            img.float = (f != Float::default()).then(|| Box::new(f));
-            // The frame's size; one without any is as large as the picture.
-            if w > 0.0 && h > 0.0 {
-                (img.w, img.h) = (w, h);
+            if readable(img) {
+                self.place_picture();
+            } else {
+                s.wants_copy = true;
             }
-            s.read = true;
-            self.para.inlines.push(Inline::Image(img));
-            self.para_has = true;
             return;
         }
+        let (w, h) = s.size();
         let Some(kind) = s.props.shape_type.and_then(kind) else { return };
         let p = &s.props;
         let mut look = model::BoxLook::default();

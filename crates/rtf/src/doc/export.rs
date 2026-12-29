@@ -214,13 +214,12 @@ impl Marker<'_> {
         // is dropped with its note, and so is a picture.
         let hidden_runs: Vec<std::ops::Range<usize>> =
             p.run_ranges().filter(|(_, props)| model::is_hidden(&self.doc.styles, props)).map(|(r, _)| r).collect();
-        // A marker says nothing of tracked changes, so a deleted picture is dropped, as one in line is.
-        let deleted_runs: Vec<std::ops::Range<usize>> = p.run_ranges().filter(|(_, props)| props.del.is_some()).map(|(r, _)| r).collect();
+        // A deleted picture has no mark in the flow, which leaves it out: it stays for that.
+        let deleted = |off: usize| p.run_ranges().any(|(r, props)| r.contains(&off) && props.del.is_some());
         for off in p.object_offsets().into_iter().rev() {
             let Some(obj) = q.object_at(off).cloned() else { continue };
             let tok = match obj {
                 InlineObject::NoteRef { .. } | InlineObject::Image { .. } if hidden_runs.iter().any(|r| r.contains(&off)) => Some(String::new()),
-                InlineObject::Image { .. } if deleted_runs.iter().any(|r| r.contains(&off)) => Some(String::new()),
                 InlineObject::NoteRef { id, .. } if note == Some(id) => Some(String::from("S")),
                 InlineObject::NoteRef { .. } if note.is_some() => Some(String::new()),
                 InlineObject::NoteRef { id, kind, .. } => self.doc.parts.get(&id).map(|part| {
@@ -234,7 +233,7 @@ impl Marker<'_> {
                     Some(self.token(Mark::RangeEnd { id, ann }))
                 }
                 // A note has no floating pictures.
-                o if note.is_none() => floating::picture(self.doc, &o).map(|img| self.token(Mark::Picture(img))),
+                o if note.is_none() && !deleted(off) => floating::picture(self.doc, &o).map(|img| self.token(Mark::Picture(img))),
                 _ => None,
             };
             let Some(tok) = tok else { continue };
