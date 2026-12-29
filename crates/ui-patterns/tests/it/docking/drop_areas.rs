@@ -182,6 +182,15 @@ fn check(bed: &mut Bed, units: &[Unit], places: &[(&str, Pos2, usize, Landed)]) 
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
 }
 
+/// Drops the panel at every place, and the group and the window at every other one each: `drop_marks` has every unit at every
+/// kind of place.
+fn check_all(bed: &mut Bed, places: &[(&str, Pos2, usize, Landed)]) {
+    check(bed, &[Unit::Panel], places);
+    for (at, place) in places.iter().enumerate() {
+        check(bed, &[if at % 2 == 0 { Unit::Group } else { Unit::Window }], std::slice::from_ref(place));
+    }
+}
+
 /// The body of a docked group joins but for a band at the start and end, for a new column, and one at the bottom, for a
 /// group below. The tab row under a seam and what lies right under the tabs join too.
 #[trial]
@@ -203,7 +212,7 @@ fn the_body_of_a_docked_group_joins_but_for_bands_at_its_sides_and_its_bottom() 
         ("the top of the lower tab row", Pos2::new(x, below.top() + 1.0), 30, Joins),
         ("the column bar", Pos2::new(x, sizes(&bed).bar * 0.5), 20, Beside(DockSide::Top)),
     ];
-    check(&mut bed, &UNITS, &places);
+    check_all(&mut bed, &places);
 }
 
 /// A floating window is one column: its sides join, and only its bottom and its title row take a group.
@@ -221,7 +230,7 @@ fn a_floating_window_joins_at_its_sides_and_takes_a_group_at_its_bottom_and_its_
         ("above the bottom band", Pos2::new(x, group.bottom() - 32.0), 50, Joins),
         ("the title row", Pos2::new(x, OTHER_AT.top() + 12.0), 50, Beside(DockSide::Top)),
     ];
-    check(&mut bed, &UNITS, &places);
+    check_all(&mut bed, &places);
 }
 
 /// A frame in the row under the canvas takes frames on every side, in bands as narrow as a column's.
@@ -239,7 +248,7 @@ fn a_frame_beside_the_canvas_takes_frames_in_narrow_bands_on_every_side() {
         ("the top band", Pos2::new(left.center().x, left.top() + strip + 18.0), 50, Beside(DockSide::Top)),
         ("under the top band", Pos2::new(left.center().x, left.top() + strip + 30.0), 50, Joins),
     ];
-    check(&mut bed, &UNITS, &places);
+    check_all(&mut bed, &places);
 }
 
 /// With `side_edge_zones` a frame's bands are a fifth of its body deep on every side, and the nearer edge takes a corner.
@@ -265,7 +274,7 @@ fn a_frame_windows_frames_have_deep_bands_that_meet_diagonally() {
         ("a corner nearer the bottom", Pos2::new(body.left() + 34.0, body.bottom() - 20.0), 30, Beside(DockSide::Bottom)),
         ("the tab row", Pos2::new(x, group.top() + sizes.strip * 0.5), 30, Joins),
     ];
-    check(&mut bed, &UNITS, &places);
+    check_all(&mut bed, &places);
 }
 
 /// Groups that show only their tab rows: each row joins, a drop on the line between them goes there, and one in the empty
@@ -284,7 +293,7 @@ fn minimized_groups_join_on_their_rows_and_the_room_under_them_takes_a_group() {
         ("the second row", Pos2::new(x, second.y), 30, Joins),
         ("the room under the rows", Pos2::new(x, ROOM.y * 0.6), 30, Beside(DockSide::Bottom)),
     ];
-    check(&mut bed, &UNITS, &places);
+    check_all(&mut bed, &places);
 }
 
 /// A column collapsed to icons beside an expanded one, in both directions of reading: its bar and its foot take a group,
