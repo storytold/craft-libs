@@ -2478,6 +2478,82 @@ fn gap_detection_bridges_loose_ends_the_map_would_join() {
     }
 }
 
+/// Four petals round the center of a circle, each with a round end of radius `r` that touches the
+/// circle from inside. Their outlines are closed, or open with both ends at the center.
+fn petals_in_circle(radius: f64, r: f64, closed: bool) -> Vec<kurbo::BezPath> {
+    use kurbo::{Affine, BezPath};
+    let c = (radius - r) / std::f64::consts::SQRT_2;
+    let (side, k) = (c - r, r * 0.552_284_749_8);
+    let mut petal = BezPath::new();
+    petal.move_to((0.0, 0.0));
+    petal.curve_to((-25.0, -25.0), (-side, 145.0 - c), (-side, 5.0 - c));
+    petal.line_to((-side, -c));
+    petal.curve_to((-side, -c - k), (k - c, -c - r), (-c, -c - r));
+    petal.curve_to((-c - k, -c - r), (-c - r, -c - k), (-c - r, -c));
+    petal.curve_to((-c - r, k - c), (-c - k, r - c), (-c, r - c));
+    petal.line_to((5.0 - c, r - c));
+    petal.curve_to((145.0 - c, r - c), (-25.0, -25.0), (0.0, 0.0));
+    if closed {
+        petal.close_path();
+    }
+    (0..4).map(|i| Affine::rotate(f64::from(i) * std::f64::consts::FRAC_PI_2) * petal.clone()).collect()
+}
+
+/// Merging the areas between a circle and the petals that touch it leaves an outline that runs along
+/// every petal. The gap search passes over the curves that lie on each other within its budget.
+#[test]
+fn art_merged_round_petals_that_touch_a_circle_leaves_the_gap_search_its_budget() {
+    let shape = |path: &kurbo::BezPath, key| Shape::new(PathData::from_bezpath(path), FillRule::NonZero, key);
+    let mut drawn = vec![circle(0.0, 0.0, 583.75, 0)];
+    drawn.extend(petals_in_circle(583.75, 208.7235, true).iter().zip(1..).map(|(p, key)| shape(p, key)));
+    let regions = shape_builder(&drawn, false).regions;
+    let between: Vec<&Region> =
+        [(300.0, 0.0), (0.0, 300.0), (-300.0, 0.0), (0.0, -300.0)].into_iter().flat_map(|(x, y)| at(&regions, x, y)).collect();
+    assert_eq!(between.len(), 4);
+    let merged = crate::FaceMerger::new(&drawn).merge(&between);
+    let petals: kurbo::BezPath = petals_in_circle(583.75, 208.7235, true).into_iter().flatten().collect();
+    let mut s = vec![shape(&petals, 0), Shape::new(merged, FillRule::NonZero, 1)];
+    s.extend(petals_in_circle(583.75, 208.7235, false).iter().zip(2..).map(|(p, key)| shape(p, key)));
+    for gap in [0.01, 1.0, 3.0, 12.0] {
+        let (gaps, [closed, _]) = gap_search_work(&s, gap);
+        assert!(gaps.is_ok() && closed <= 400_000, "gap {gap}: {closed}");
+    }
+}
+
+/// Two curves 0.014 pt apart that run at a slant: their upright boxes overlap until they are as small
+/// as the space between the curves.
+#[test]
+fn curves_side_by_side_at_a_slant_cost_the_gap_search_little() {
+    let blade = |side: f64, key| {
+        let mut path = kurbo::BezPath::new();
+        path.move_to((side, -side));
+        path.curve_to((side + 30.0, 40.0 - side), (side + 60.0, 50.0 - side), (side + 100.0, 100.0 - side));
+        path.line_to((side * 1e4 + 100.0, 100.0 - side * 1e4));
+        path.line_to((side * 1e4, -side * 1e4));
+        path.close_path();
+        Shape::new(PathData::from_bezpath(&path), FillRule::NonZero, key)
+    };
+    let (gaps, [closed, _]) = gap_search_work(&[blade(0.005, 0), blade(-0.005, 1)], 1.0);
+    assert_eq!(gaps.map(|g| g.len()), Ok(1));
+    assert!(closed <= 10_000, "{closed}");
+}
+
+/// Two curved horns overlap at the top and end in tips 1 pt apart at the bottom, where the way across
+/// runs along both horns. A curved claw ends in a tip 1 pt from the side of a circle that it crosses.
+#[test]
+fn a_gap_at_the_tip_of_a_curve_is_bridged_between_contours_that_touch() {
+    let closed = |d: &str, key| Shape::new(PathData::from_bezpath(&kurbo::BezPath::from_svg(d).unwrap()), FillRule::NonZero, key);
+    let horns = [closed("M5 -50C-65 -50 -65 50 -0.5 50C-45 40 -45 -40 5 -40Z", 0), closed("M-5 -50C65 -50 65 50.5 0.5 50.5C45 40 45 -40 -5 -40Z", 1)];
+    let claw = [circle(0.0, 0.0, 40.0, 0), closed("M-30 0C-70 -20 -10 -60 0 -41C0 -90 -90 -40 -30 10Z", 1)];
+    for (name, s, tip, side) in
+        [("horns", horns, Point::new(-0.5, 50.0), Point::new(0.5, 50.5)), ("claw", claw, Point::new(0.0, -41.0), Point::new(0.0, -40.0))]
+    {
+        let gaps = find_gaps(&s, 3.0);
+        let joins = |[p, q]: &[Point; 2]| p.distance(tip).min(q.distance(tip)) < 0.01 && p.distance(side).min(q.distance(side)) < 0.01;
+        assert!(gaps.len() == 1 && gaps.iter().all(joins), "{name}: {gaps:?}");
+    }
+}
+
 #[test]
 fn nearly_equal_curves_leave_the_gap_search_its_budget() {
     let s = [circle(0.0, 0.0, 40.0, 0), circle(0.0, 0.0, 40.0002, 1), rect(60.0, 0.0, 70.0, 10.0, 2), rect(71.0, 0.0, 80.0, 10.0, 3)];

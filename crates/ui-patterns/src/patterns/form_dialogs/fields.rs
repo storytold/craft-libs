@@ -6,6 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+use crate::dialog::whole_number;
+
 /// One dialog value. The variants are the kinds a [`Param`](super::Param) produces; a dialog with
 /// its own body uses the same map with the kinds it needs.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -63,11 +65,6 @@ fn int_is_number(int: i64, number: f64) -> bool {
 fn whole(number: f64) -> Option<i64> {
     const MOST: f64 = 9_007_199_254_740_991.0;
     (number.fract() == 0.0 && number.abs() <= MOST).then_some(number as i64)
-}
-
-/// The whole number `value` is, also when it is written with a zero fraction (`4.0`), as automation can send it.
-pub(super) fn whole_number(value: &serde_json::Value) -> Option<i64> {
-    value.as_i64().or_else(|| value.as_f64().and_then(whole))
 }
 
 impl From<bool> for FieldValue {

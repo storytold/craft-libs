@@ -1,7 +1,7 @@
 //! `ParamDialog`: a dialog from a parameter list, with an optional preview, and `HostedParamDialog`, the same dialog
 //! owned by a `DialogHost`. A command form is a `ParamDialog` without a preview.
 
-use super::fields::{DialogFields, FieldValue, whole_number};
+use super::fields::{DialogFields, FieldValue};
 use crate::patterns::presets::{
     NameCheck, NamedPresetEvent, NamedPresetRow, PickerField, PresetError, PresetEvent, PresetFns, PresetKind, PresetPicker, PresetRow, PresetSource,
     PresetWords,
@@ -22,7 +22,7 @@ use crate::contract::{
 
 use crate::dialog::{
     Alert, ButtonPlace, Dialog, DialogId, DialogResult, DialogStack, DrawnColors, FieldRefusal, FooterHooks, HeldAnswer, HeldOk, HoldsOk,
-    StackDialog, dialog_id,
+    StackDialog, dialog_id, whole_number,
 };
 
 use crate::display::{Shade, Text};
