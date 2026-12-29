@@ -43,6 +43,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the samples that `PngDecodeRows::step_stream` gives. Interlaced and animated files are refused.
 - A palette PNG whose palette is cut inside a color or has more than 256 colors is an error. It made the decoder panic.
 
+### craft-ui-contract: a `Grid` row of tiles ends at the tiles it shows
+
+- In a `Grid` sized from its content or in an unbounded room, a collection such as `TileGrid` that fills a `Content`
+  or `Even` column sets its row height from the items that fit across that column. This also applies to collections in
+  memoized views and to grids with `GridFit::Fixed`.
+- In a grid sized from its content, the collection keeps to its column beside a `Fill` column.
+
 ### craft-ui-contract, craft-ui-canvas, craft-timeline, craft-draw, craft-pages, craft-imaging, craft-audio: `SetValue` reaches every control that offers it
 
 - An AccessKit `SetValue` request now edits these controls, which offered it and ignored it. The value is kept inside

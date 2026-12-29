@@ -378,6 +378,10 @@ struct Entry {
     /// earlier pass does not hold. Each keeps what its run handed forward (`layout_memory::handing_forward`), which a
     /// replay hands forward again.
     measures: SmallVec<[(Measured, u64, Handed); MEASURES]>,
+    /// What the last sizing run or its replay handed forward. A real run keeps it, unlike `measures`, and the replay
+    /// audit's run reads its texts and widths in a pass that measures nothing (`recall_handed`).
+    #[cfg(feature = "testing")]
+    handed: Option<LastHanded>,
     /// The minimum width a flexible Grid measured for this child in its original column.
     grid_minimum: Option<GridMinimum>,
     /// What the child registered with the focus service in the last real run that showed it. Out of view the
@@ -454,11 +458,21 @@ pub(crate) struct ContentFacts {
     /// The widest content of its direct children in a content column's cell, when each of them fills the column's width:
     /// the view then fills its cell, as such a child shown there directly does (`layout::fills_next_cell`).
     pub(crate) fills_cell: Option<f32>,
+    /// The widths at which direct collections measure their rows in a content column.
+    pub(crate) held_widths: Option<egui::Rangef>,
 }
 
 impl Default for ContentFacts {
     fn default() -> Self {
-        Self { one_line: true, single_grid_fill: false, centered: None, own_height: None, asked_width: AskedWidth::default(), fills_cell: None }
+        Self {
+            one_line: true,
+            single_grid_fill: false,
+            centered: None,
+            own_height: None,
+            asked_width: AskedWidth::default(),
+            fills_cell: None,
+            held_widths: None,
+        }
     }
 }
 
@@ -639,6 +653,20 @@ struct MeasuredRun {
     size: Vec2,
 }
 
+/// What the last sizing run of a memoized view, or its replay, handed forward (`Entry::handed`).
+#[cfg(feature = "testing")]
+#[derive(Clone)]
+struct LastHanded {
+    /// The key of the content it sized.
+    key: Key,
+    /// The pass it ran in.
+    pass: u64,
+    /// The width of the room the view was shown in after it, in the same pass. A content column sizes a view in one
+    /// room and shows it in another.
+    shown_in: Option<f32>,
+    handed: Handed,
+}
+
 /// The last real run of a memoized view.
 struct Settled {
     record: Record,
@@ -743,6 +771,10 @@ impl Entry {
         if self.measures.len() == MEASURES {
             self.measures.remove(0);
         }
+        #[cfg(feature = "testing")]
+        {
+            self.handed = Some(LastHanded { key: measured.key, pass, shown_in: None, handed: handed.clone() });
+        }
         self.measures.push((measured, pass, handed));
     }
 
@@ -754,6 +786,10 @@ impl Entry {
         let at =
             self.measures.iter().position(|(kept, _, handed)| kept.of(Key::Memo(inputs, geometry_key(ctx, env, &handed.app_values)), flow, room))?;
         let (measured, _, handed) = self.measures.remove(at);
+        #[cfg(feature = "testing")]
+        {
+            self.handed = Some(LastHanded { key: measured.key, pass, shown_in: None, handed: handed.clone() });
+        }
         self.measures.push((measured, pass, handed.clone()));
         Some((measured, handed))
     }
@@ -1021,6 +1057,30 @@ pub(crate) fn content_facts(ctx: &Context, id: Id, sizing: bool) -> ContentFacts
             })
             .unwrap_or_default()
     })
+}
+
+/// Gives this pass the texts and widths the last sizing run of the memoized view `id` handed forward, for the run that
+/// the replay audit compares with the view's replay, in a pass that has not measured the view
+/// (`layout_memory::recall_handed`). They serve only content of the same `key` in a room of the `width` the view was
+/// shown in after that sizing run (`show_handed`).
+#[cfg(feature = "testing")]
+pub(crate) fn recall_handed(ctx: &Context, id: Id, (key, env): (Key, &Env), width: f32) {
+    let Key::Memo(inputs, _) = key else { return };
+    let Some(last) = with(ctx, |store, _, _| store.entries.get(&id).and_then(|entry| entry.handed.clone())) else { return };
+    if last.shown_in == Some(width) && last.key == Key::Memo(inputs, geometry_key(ctx, env, &last.handed.app_values)) {
+        crate::runtime::layout_memory::recall_handed(ctx, &last.handed);
+    }
+}
+
+/// Notes the `width` of the room the memoized view `id` is shown in, by a real run or its replay, for what a sizing run
+/// of this pass handed forward (`recall_handed`).
+#[cfg(feature = "testing")]
+pub(crate) fn show_handed(ctx: &Context, id: Id, width: f32) {
+    with(ctx, |store, pass_nr, _| {
+        if let Some(last) = store.entries.get_mut(&id).and_then(|entry| entry.handed.as_mut()).filter(|last| last.pass == pass_nr) {
+            last.shown_in = Some(width);
+        }
+    });
 }
 
 /// The extent the child `id` took in this pass's measuring run once it ran, else in the last real run that showed it,
