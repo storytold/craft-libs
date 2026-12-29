@@ -66,6 +66,12 @@ mod aria;
 mod selection;
 use selection::EditorRuns;
 
+/// Marks a range input whose node has no value.
+const UNSET: &str = "data-craft-unset";
+
+/// What a range input with no value reads as when its node gives no text: the dash a control with no value shows.
+const NO_VALUE: &str = "\u{2014}";
+
 type Listener = Closure<dyn FnMut(Event)>;
 struct DomLifetime {
     observer: MutationObserver,
@@ -153,6 +159,10 @@ impl Mirror {
                 }
                 if element.closest("[inert]").ok().flatten().is_some() || element.get_attribute("aria-disabled").as_deref() == Some("true") {
                     return;
+                }
+                if let Some(release) = event.dyn_ref::<KeyboardEvent>().and_then(|key_event| missed_release(key_event, &mut forwarded.borrow_mut())) {
+                    queue.borrow_mut().push(release);
+                    ctx.request_repaint();
                 }
                 if let Some(key_event) = event.dyn_ref::<KeyboardEvent>()
                     && let Some(key) = shortcut(key_event, &element, &mut forwarded.borrow_mut(), craft_keymap::egui::platform(&ctx))
@@ -407,6 +417,9 @@ impl Mirror {
                 }
             }
         }
+        // A range input always holds a number: with no value, the browser puts it in the middle of the range.
+        let unset = input == Some("range") && now.is_none();
+        attr(e, UNSET, unset.then_some(""));
         attr(e, "role", kind);
         // ARIA gives a button no value, and `aria-label` hides its text, so a button's text value leads its description.
         // A valid `aria-describedby` reference overrides `aria-description` (an open tooltip adds one), so then the
@@ -458,7 +471,9 @@ impl Mirror {
         for (name, num) in [("aria-valuenow", now), ("aria-valuemin", min), ("aria-valuemax", max)] {
             attr(e, name, num.map(|v| v.to_string()).as_deref());
         }
-        attr(e, "aria-valuetext", n.value().filter(|_| now.is_some()));
+        // Read out in place of the browser's middle of the range.
+        let unset_text = unset.then(|| n.value().filter(|text| !text.is_empty()).unwrap_or(NO_VALUE));
+        attr(e, "aria-valuetext", unset_text.or_else(|| n.value().filter(|_| now.is_some())));
         attr(e, "tabindex", n.supports_action(Action::Focus).then_some("0"));
         for action in [
             Action::Focus,
@@ -518,6 +533,14 @@ fn clear_password(element: &Element) {
     }
 }
 
+/// The release the app is still owed for a forwarded key that goes down anew: its `keyup` went to an element outside the
+/// mirror. The key is no longer the app's then, so its new press and repeats go where a first press does.
+fn missed_release(event: &KeyboardEvent, forwarded: &mut HashSet<egui::Key>) -> Option<egui::Event> {
+    let key = egui::Key::from_name(&event.key())?;
+    let owed = event.type_() == "keydown" && !event.repeat() && forwarded.remove(&key);
+    owed.then_some(egui::Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers: egui::Modifiers::NONE })
+}
+
 fn shortcut(event: &KeyboardEvent, element: &Element, forwarded: &mut HashSet<egui::Key>, platform: craft_keymap::Platform) -> Option<egui::Event> {
     use egui::Key;
     let key = Key::from_name(&event.key())?;
@@ -526,7 +549,8 @@ fn shortcut(event: &KeyboardEvent, element: &Element, forwarded: &mut HashSet<eg
         craft_keymap::Mods { alt: event.alt_key(), ctrl: event.ctrl_key(), shift: event.shift_key(), cmd: platform.is_mac() && event.meta_key() }
             .to_egui(platform);
     if pressed {
-        let editing = element.dyn_ref::<HtmlInputElement>().is_some() || element.dyn_ref::<HtmlTextAreaElement>().is_some();
+        let input = element.dyn_ref::<HtmlInputElement>();
+        let editing = input.is_some() || element.dyn_ref::<HtmlTextAreaElement>().is_some();
         let editing_key = matches!(
             key,
             Key::A
@@ -547,11 +571,15 @@ fn shortcut(event: &KeyboardEvent, element: &Element, forwarded: &mut HashSet<eg
                 | Key::PageUp
                 | Key::PageDown
         );
+        // The app handles arrows on an unset range input and keeps handling repeats after the input gains a value.
+        let range_arrow =
+            matches!(key, Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown) && input.is_some_and(|input| input.type_() == "range");
+        let range_step = range_arrow && (element.has_attribute(UNSET) || event.repeat() && forwarded.contains(&key));
         let function_key = event.key().strip_prefix('F').is_some_and(|n| n.parse::<u8>().is_ok_and(|n| (1..=35).contains(&n)));
         if event.is_composing()
             || event.get_modifier_state("AltGraph")
             || key == Key::Tab
-            || !(key == Key::Escape || function_key || (modifiers.command || modifiers.ctrl) && !(editing && editing_key))
+            || !(key == Key::Escape || function_key || range_step || (modifiers.command || modifiers.ctrl) && !(editing && editing_key))
         {
             return None;
         }
