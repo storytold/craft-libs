@@ -60,6 +60,40 @@ fn decode_within(
     opacity: JpxOpacity,
     max_allocation: u64,
 ) -> Option<FilterResult<'static>> {
+    match read(data, params, limit, max_pixels, opacity, max_allocation, false)? {
+        Read::Image(image) => Some(image),
+        Read::Opacity(_) => None,
+    }
+}
+
+/// Craft patch (image masks and the soft mask): whether [`decode`] returns the image with an alpha,
+/// from the headers alone. `None` when they show that it returns no image. The samples can still fail
+/// to decode after `Some`.
+pub(crate) fn has_opacity(data: &[u8], params: &ImageDecodeParams, max_pixels: u64, opacity: JpxOpacity) -> Option<bool> {
+    match read(data, params, usize::MAX, max_pixels, opacity, u64::MAX, true)? {
+        Read::Opacity(has_opacity) => Some(has_opacity),
+        Read::Image(_) => None,
+    }
+}
+
+/// What [`read`] returns.
+enum Read {
+    /// Whether the image has an alpha.
+    Opacity(bool),
+    /// The decoded image.
+    Image(FilterResult<'static>),
+}
+
+/// [`decode_within`], or with `headers_only` whether the image it returns has an alpha.
+fn read(
+    data: &[u8],
+    params: &ImageDecodeParams,
+    limit: usize,
+    max_pixels: u64,
+    opacity: JpxOpacity,
+    max_allocation: u64,
+    headers_only: bool,
+) -> Option<Read> {
     use crate::object::stream::ImageColorSpace;
 
     // Craft patch: with a /ColorSpace, only the codestream of a file with a palette is decoded.
@@ -239,6 +273,9 @@ fn decode_within(
             _ => return None,
         };
     }
+    if headers_only {
+        return Some(Read::Opacity(has_alpha));
+    }
     // PdfCraft patch: the decoder sizes its output from the codestream's own dimensions, not the
     // image dictionary's, and allocates it infallibly. Refuse more than `max_pixels` pixels or
     // more than `limit` bytes before decoding, and reserve the buffer fallibly.
@@ -345,7 +382,7 @@ fn decode_within(
         data = scale(&data, bpc, cs.num_components(), width, height)?;
     }
 
-    Some(FilterResult {
+    Some(Read::Image(FilterResult {
         data: Cow::Owned(data),
         image_data: Some(ImageData {
             alpha,
@@ -354,7 +391,7 @@ fn decode_within(
             width,
             height,
         }),
-    })
+    }))
 }
 
 /// Craft patch: the bytes of a `width` x `height` image whose color samples are repacked to `bpc`
@@ -1324,9 +1361,35 @@ mod tests {
     use crate::object::stream::{ImageColorSpace, ImageDecodeParams};
     use alloc::vec::Vec;
 
-    /// Decodes an image using its opacity as a soft mask (`/SMaskInData 1`).
+    /// Decodes an image using its opacity as a soft mask (`/SMaskInData 1`), which its headers must
+    /// tell of as well.
     fn decode(data: &[u8], params: &ImageDecodeParams, limit: usize, max_pixels: u64) -> Option<FilterResult<'static>> {
-        super::decode(data, params, limit, max_pixels, JpxOpacity::Use)
+        let decoded = super::decode(data, params, limit, max_pixels, JpxOpacity::Use);
+        if let Some(image) = decoded.as_ref().and_then(|decoded| decoded.image_data.as_ref()) {
+            assert_eq!(super::has_opacity(data, params, max_pixels, JpxOpacity::Use), Some(image.alpha.is_some()));
+        }
+        decoded
+    }
+
+    #[test]
+    fn the_headers_tell_whether_an_image_has_opacity() {
+        let has_opacity = |file: &[u8], num_components, opacity| {
+            let params = ImageDecodeParams { is_indexed: num_components == Some(1), num_components, ..ImageDecodeParams::default() };
+            super::has_opacity(file, &params, 1 << 28, opacity)
+        };
+        for opacity in [JpxOpacity::Ignore, JpxOpacity::Use, JpxOpacity::Premultiplied] {
+            // Three colors, and three colors with an opacity.
+            assert_eq!(has_opacity(&channels_jp2(&[8; 3], SRGB, &[]), Some(3), opacity), Some(false));
+            let last = definitions(&[[0, 1], [0, 2], [0, 3], [1, 0]]);
+            assert_eq!(has_opacity(&channels_jp2(&[8; 4], SRGB, &[(b"cdef", &last)]), Some(3), opacity), Some(true));
+            // The opacity in a palette is read only when it is asked for.
+            let palette = channels_jp2(&[8], GRAY, &[(b"pclr", &palette_of(&[64, 200])), (b"cdef", &definitions(&[[0, 1], [1, 0]]))]);
+            assert_eq!(has_opacity(&palette, Some(1), opacity), Some(opacity != JpxOpacity::Ignore));
+            // Headers of an image that isn't decoded, for its data or its size.
+            assert_eq!(has_opacity(&[0xff, 0x4f, 0xff], Some(3), opacity), None);
+            let params = ImageDecodeParams { num_components: Some(3), ..ImageDecodeParams::default() };
+            assert_eq!(super::has_opacity(&channels_jp2(&[8; 3], SRGB, &[]), &params, 15, opacity), None);
+        }
     }
 
     #[test]

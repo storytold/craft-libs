@@ -45,6 +45,22 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `end_nested_content`. `knockout_erase_wanted` is still asked before each transparency group, and `true` now only gives
   the group a layer of its own.
 
+### craft-pdf: images and Type 3 glyphs keep the soft mask that applies to them
+
+- An image with JPEG 2000 data and `/SMaskInData` 1 or 2 is drawn through the soft mask of the graphics state when its
+  data has no opacity, unless it has an `/SMask` or a stencil `/Mask`. Before, it was drawn without that soft mask.
+- The soft mask of text in a Type 3 font applies to the stencils and transparency groups in an uncolored glyph (`d1`).
+  Before, they were drawn without it. The same holds for a path that the glyph fills and strokes at once with `AIS` true
+  or in a knockout group.
+- In a knockout group, a stencil in an uncolored glyph replaces what is under it also when the text is faded, unless
+  `AIS` is true. Debug builds no longer panic there.
+- The opacity of the text applies once to a transparency group in an uncolored glyph, also where its parts overlap.
+- For an app with its own `hayro_interpret::Device`: a stencil or a transparency group in an uncolored glyph comes in a
+  transparency group with the opacity, soft mask and blend mode of the text when one of them has an effect or the device
+  is in a knockout group. A device whose `collects_type3_glyph_shapes` is `true` gets it as before.
+- `hayro_syntax::object::Stream::image_has_opacity` is new. It tells from the headers of JPEG 2000 data whether the
+  decoded image has an opacity.
+
 ### craft-owner-only, craft-win32, craft-ipc: private files on Windows are handled through the handle that is held
 
 - `create_private_file`, `create_private_file_unsynced` and `create_private_file_for_current_user` name, check and, after
