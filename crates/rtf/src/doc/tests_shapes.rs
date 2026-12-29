@@ -249,6 +249,18 @@ fn a_floating_picture_is_saved_with_its_place() {
         assert_eq!(placed(&d), (72.0, 36.0, f));
         assert_eq!(d.body[0].as_para().unwrap().plain_text(), "Before  after");
     }
+    // A hidden picture has no visible copy.
+    let hidden = craft_wordmodel::para::Float { hidden: true, ..float.clone() };
+    let rtf = saved(hidden.clone());
+    assert_eq!(placed(&import(rtf.as_bytes()).unwrap()).2, hidden);
+    assert!(!rtf.contains("\\shprslt"), "{rtf}");
+    // A deleted one is left out, as one in line is.
+    let mut d = import(saved(float.clone()).as_bytes()).unwrap();
+    let craft_wordmodel::Block::Para(p) = std::sync::Arc::make_mut(&mut d.body[0]) else { panic!() };
+    for r in &mut p.runs {
+        r.props.del = Some(0);
+    }
+    assert_eq!(images(&import(export(&d).as_bytes()).unwrap()), 0);
     // A place RTF has no word for, and no place at all: in line, as the text is.
     for f in [craft_wordmodel::para::Float { h_rel: Anchor::RightMargin, ..float }, Default::default()] {
         let rtf = saved(f);
