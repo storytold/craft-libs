@@ -695,3 +695,23 @@ fn an_egui_ui_with_no_root_env_builds_the_default_root_once_per_pass() {
     assert!(seen.iter().all(|(_, (_, enabled, disabled))| *enabled && !*disabled), "enabled and disabled Uis read their own state: {seen:?}");
     assert_eq!((seen[2].1).0, Scale::new(2.0), "a new scale reaches the next pass: {seen:?}");
 }
+
+/// The next pass has the number a query between passes sees. That query must not furnish the next pass's metrics.
+#[trial]
+fn a_default_root_read_between_passes_does_not_hide_a_new_font_stack() {
+    use craft_ui::runtime::env::Env;
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let _ = Env::of(ui);
+    });
+    output.textures_delta.clear();
+    let before = Env::of_root(&ctx);
+    craft_ui::fonts::load(&ctx, craft_ui::fonts::deflated_default_definitions());
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let after = Env::of(ui);
+        assert!(after.line_ratio > before.line_ratio, "the next pass measures the installed fonts");
+        assert_ne!(after.key, before.key, "the new line metrics change the environment key");
+        assert_eq!(Env::of_root(ui.ctx()).key, after.key);
+    });
+    output.textures_delta.clear();
+}

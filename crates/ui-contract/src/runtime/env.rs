@@ -1261,7 +1261,9 @@ impl Env {
     pub fn of_root(ctx: &Context) -> Env {
         let viewport = pass::current_viewport(ctx);
         let found = PerViewport::<ViewportEnvs>::with(ctx, viewport, |envs| envs.root.clone());
-        found.unwrap_or_else(|| Env::fallback_root(ctx, viewport))
+        // A context-only query can run between passes, when the counter already names the next pass.
+        // Only a lookup with a Ui may populate that pass's fallback.
+        found.unwrap_or_else(|| Env::from_root(ctx, &RootEnv::fallback(ctx), None, scale::pixels_per_point(ctx)))
     }
 
     /// The root env of `viewport` when no begin hook installed one (an app that shows craft components in its own egui
