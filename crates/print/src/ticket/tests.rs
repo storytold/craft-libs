@@ -109,7 +109,6 @@ fn copies_past_a_drivers_limit_are_arranged() {
     assert_eq!(offered(&capabilities_xml(true, COLOR, COLLATE)).most_copies, None);
 }
 
-#[cfg(windows)]
 #[trial]
 fn repeated_copies_need_a_known_effective_default_for_duplex_capable_drivers() {
     let ticket = |features: &str| format!(r#"<psf:PrintTicket xmlns:psf="{NS_PSF}" xmlns:psk="{NS_PSK}">{features}</psf:PrintTicket>"#);
@@ -807,7 +806,6 @@ fn konica_duplex_choices_are_checked_against_validated_sides_binding_and_orienta
             };
             assert!(xml.contains(expected));
             verify_job_options(&xml, &job, 3, available).unwrap();
-            #[cfg(windows)]
             assert_eq!(one_job_sides(&xml, false), Some(d != Duplex::Off));
             let bad = xml.replace(expected, "None");
             assert!(verify_job_options(&bad, &job, 3, available).is_err());

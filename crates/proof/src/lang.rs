@@ -170,11 +170,8 @@ impl ProofLang {
             } else {
                 ProofLang::De
             }
-        } else if tag.split_once('@').is_some_and(|(_, m)| m.eq_ignore_ascii_case("latin")) {
-            // POSIX `sr_RS@latin`: the Latin-script language (`sr-latn`).
-            PackLocale::new(&format!("{primary}-latn")).map_or(ProofLang::Other, ProofLang::Pack)
         } else {
-            PackLocale::new(tag).map_or(ProofLang::Other, ProofLang::Pack)
+            document_pack_locale(tag, primary).map_or(ProofLang::Other, ProofLang::Pack)
         }
     }
 
@@ -418,6 +415,83 @@ pub(crate) fn without_index<T: Clone>(items: &[T], index: usize) -> Vec<T> {
     items.iter().enumerate().filter(|(i, _)| *i != index).map(|(_, p)| p.clone()).collect()
 }
 
+const PACK_PRIMARY_ALIASES: &[(&str, &[&str])] = &[
+    ("nb", &["no", "nor", "nob"]),
+    ("nn", &["nno"]),
+    ("he", &["iw", "heb"]),
+    ("ro", &["mo", "mol", "ron", "rum"]),
+    ("nl", &["dut", "nld"]),
+    ("fr", &["fra", "fre"]),
+    ("sv", &["swe"]),
+];
+
+pub(crate) const NORWEGIAN_PACK_PREFIX_ALIASES: &[(&str, &str)] = &[("no-bok", "nb"), ("no-nyn", "nn")];
+pub(crate) const NORWEGIAN_PACK_TAG_ALIASES: &[(&str, &str)] = &[("no-NO-NY", "nn-no"), ("no-NO-x-lvariant-NY", "nn-no")];
+
+pub(crate) fn legacy_pack_primaries(primary: &str) -> &'static [&'static str] {
+    PACK_PRIMARY_ALIASES.iter().find_map(|&(canonical, aliases)| (primary == canonical).then_some(aliases)).unwrap_or_default()
+}
+
+fn canonical_pack_primary(primary: &str) -> Option<&'static str> {
+    PACK_PRIMARY_ALIASES.iter().find_map(|&(canonical, aliases)| aliases.iter().any(|alias| primary.eq_ignore_ascii_case(alias)).then_some(canonical))
+}
+
+/// The canonical written form and the suffix to keep, for a tag with dash separators.
+fn norwegian_pack_alias_parts(tag: &str) -> Option<(&'static str, &str)> {
+    if let Some(&(_, canonical)) = NORWEGIAN_PACK_TAG_ALIASES.iter().find(|(legacy, _)| legacy.eq_ignore_ascii_case(tag)) {
+        return Some((canonical, ""));
+    }
+    NORWEGIAN_PACK_PREFIX_ALIASES.iter().find_map(|&(legacy, canonical)| {
+        let prefix = tag.get(..legacy.len())?;
+        let suffix = &tag[legacy.len()..];
+        (legacy.eq_ignore_ascii_case(prefix) && (suffix.is_empty() || suffix.starts_with('-'))).then_some((canonical, suffix))
+    })
+}
+
+pub(crate) fn norwegian_pack_alias(tag: &str) -> Option<String> {
+    norwegian_pack_alias_parts(tag).map(|(canonical, suffix)| format!("{canonical}{suffix}"))
+}
+
+/// The primary language of a normalized resource name, distinguishing Norwegian written forms.
+pub(crate) fn pack_written_primary(tag: &str) -> &str {
+    let primary = tag.split('-').next().unwrap_or_default();
+    if primary == "no" { norwegian_pack_alias_parts(tag).and_then(|(canonical, _)| canonical.split('-').next()).unwrap_or("nb") } else { primary }
+}
+
+/// An installed dictionary's matching name, including its written form and region.
+pub(crate) fn resource_locale(name: &str) -> String {
+    let name = name.to_ascii_lowercase().replace('_', "-");
+    if let Some(canonical) = norwegian_pack_alias(&name) {
+        return canonical;
+    }
+    let primary = name.split('-').next().unwrap_or_default();
+    if let Some(canonical) = canonical_pack_primary(primary) {
+        return format!("{canonical}{}", &name[primary.len()..]);
+    }
+    name
+}
+
+/// Resolves aliases used in document tags to the names of the corresponding proof packs.
+fn document_pack_locale(tag: &str, primary: &str) -> Option<PackLocale> {
+    if primary.eq_ignore_ascii_case("no") {
+        let base = tag.split(['.', '@']).next().unwrap_or(tag).replace('_', "-");
+        if let Some(canonical) = norwegian_pack_alias(&base) {
+            return PackLocale::new(&canonical);
+        }
+    }
+    let canonical = canonical_pack_primary(primary).unwrap_or(primary);
+    // POSIX `sr_RS@latin`: the Latin-script language (`sr-latn`).
+    if tag.split_once('@').is_some_and(|(_, modifier)| modifier.eq_ignore_ascii_case("latin")) {
+        return PackLocale::new(&format!("{canonical}-latn"));
+    }
+    if canonical == primary {
+        PackLocale::new(tag)
+    } else {
+        let suffix = tag.strip_prefix(primary)?;
+        PackLocale::new(&format!("{canonical}{suffix}"))
+    }
+}
+
 /// The region of a tag: the first two-letter or three-digit subtag after the language and
 /// script, before any singleton; a POSIX `.UTF-8` or `@…` tail is ignored.
 pub(crate) fn region(tag: &str) -> Option<&str> {
@@ -491,6 +565,35 @@ pub fn normalize_tag(tag: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_document_tags_resolve_to_the_proof_pack() {
+        for (legacy, canonical) in [
+            ("no", "nb"),
+            ("NOR_no", "nb-NO"),
+            ("no-bok", "nb"),
+            ("no-nyn", "nn"),
+            ("NO_BOK_Latn_NO", "nb-Latn-NO"),
+            ("no-nyn-u-co-phonebk", "nn"),
+            ("NOB", "nb"),
+            ("nno", "nn"),
+            ("no_NO_NY.UTF-8", "nn-NO"),
+            ("no-NO-x-lvariant-NY", "nn-NO"),
+            ("IW_il.UTF-8", "he-IL"),
+            ("heb", "he"),
+            ("mo-MD", "ro-MD"),
+            ("mol", "ro"),
+            ("ron", "ro"),
+            ("rum", "ro"),
+            ("nld_Latn_BE", "nl-Latn-BE"),
+            ("dut", "nl"),
+            ("fra-CA-u-co-phonebk", "fr-CA"),
+            ("fre", "fr"),
+            ("swe-FI", "sv-FI"),
+        ] {
+            assert_eq!(ProofLang::from_tag(Some(legacy)), ProofLang::Pack(PackLocale::new(canonical).unwrap()), "{legacy}");
+        }
+    }
 
     /// The regions CLDR gives `pt_PT` as parent write like Portugal: they read the `pt-pt` pack,
     /// however the tag is written; other regions, no region and private use stay Brazilian.

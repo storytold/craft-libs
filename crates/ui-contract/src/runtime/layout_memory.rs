@@ -976,15 +976,16 @@ impl PartialEq for Handing {
 
 pub(crate) type AppValueReads = SmallVec<[TypeId; 2]>;
 
-/// Adds the types of the values keyed when read that a run read. A read of the whole scope stands for each of them.
+/// Adds the types of the values keyed when read that a run read. A read of the whole scope stands for each of them, but
+/// not for a read of the panel around it.
 pub(crate) fn extend_app_value_reads(reads: &mut AppValueReads, extra: &[TypeId]) {
-    let whole = crate::runtime::env::AppValues::whole_scope();
+    let (whole, panel) = (crate::runtime::env::AppValues::whole_scope(), crate::runtime::env::AppValues::enclosing_panel());
     for &ty in extra {
-        if reads.contains(&ty) || reads.contains(&whole) {
+        if reads.contains(&ty) || (ty != panel && reads.contains(&whole)) {
             continue;
         }
         if ty == whole {
-            reads.clear();
+            reads.retain(|read| *read == panel);
         }
         reads.push(ty);
     }
@@ -2600,6 +2601,10 @@ pub(crate) mod guard {
             "flow starts: opened by each sweep of the body and closed by its first child in flow; a child reads its body's at its own start, and its measure key holds what it read",
         ),
         ("layout::body::Brackets", "bracket reports: opened by each sweep of the bracketed row and taken after its body"),
+        (
+            "layout::body::AskedWidths",
+            "asked widths: emptied by each sweep of the body and taken after it; what the container asks for goes through emit_record",
+        ),
         ("layout::body::Cursors", "grid and spread cursors: opened and closed by the body's own run"),
         ("layout::body::ShrinkReports", "shrink reports: opened and closed by the row's own first sweep; the widths go through emit_record"),
         ("layout::body::LeastReports", "least reports: opened and closed by the row's own least sweep; the widths go through emit_record"),

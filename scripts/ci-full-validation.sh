@@ -22,8 +22,10 @@ if [[ "$configuration" = default ]]; then
     cargo fmt --check
   fi
   cargo clippy --workspace --all-targets --locked -- -D warnings
+  # gate-profiles: allow(full validation runs the plain pre-merge command, docs/full-validation.md)
   cargo test --workspace --locked
 else
   cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+  # gate-profiles: allow(full validation runs the plain pre-merge command, docs/full-validation.md)
   cargo test --workspace --all-features --locked
 fi

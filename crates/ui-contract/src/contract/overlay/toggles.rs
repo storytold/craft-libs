@@ -53,13 +53,13 @@ impl PartBuilder<'_> {
     }
 }
 
-/// Step 9, before `update`: what the component's parts declared with `PartBuilder::toggles`. A press on the part
-/// (the release of a click, for a part that declared `on_click`) or Enter or Space on it when focused toggles its
-/// popup; a release over a row of a popup a press opened picks that row. AccessKit Expand and Collapse
-/// on its sub-node open and close it, Alt+Down opens the popup of the focused toggling part (else the first one that
-/// is closed), and Alt+Up closes the open ones. Opening one popup of the component closes the others. Each toggle
-/// keeps the popup's open state for the part's `expanded`. A click a toggling part took is not left as the root's
-/// activation.
+/// Step 9, before `update`: what the component's parts declared with `PartBuilder::toggles`. A primary press on the
+/// part (the release of a click, for a part that declared `on_click`) or Enter or Space on it when focused toggles its
+/// popup, and another button's press does not; a release over a row of a popup a press opened picks that row. AccessKit
+/// Expand and Collapse on its sub-node open and close it, Alt+Down opens the popup of the focused toggling part (else
+/// the first one that is closed), and Alt+Up closes the open ones. Opening one popup of the component closes the others.
+/// Each toggle keeps the popup's open state for the part's `expanded`. A click a toggling part took is not left as the
+/// root's activation.
 pub(crate) fn drive_toggles(core: &mut CxCore<'_>, overlays: bool, name: &str) {
     if core.toggles.is_empty() {
         return;
@@ -93,7 +93,9 @@ pub(crate) fn drive_toggles(core: &mut CxCore<'_>, overlays: bool, name: &str) {
         let blocked = result.is_some_and(|result| crate::contract::steps::scrub_press_blocked(core, result.press));
         let phase = result.map(|result| result.press.phase);
         let on_press = toggle.decl.on_press;
-        let by_pointer = match phase.filter(|_| !blocked) {
+        // A part that senses another button (`Sense::CONTEXT_CLICK`) has that press's phases too.
+        let primary = |phase: &craft_behavior::PressPhase| phase.start().is_some_and(|start| start.button == craft_behavior::PointerButton::Primary);
+        let by_pointer = match phase.filter(|phase| !blocked && primary(phase)) {
             Some(phase) if on_press => matches!(phase, craft_behavior::PressPhase::Down { .. }),
             Some(phase) => phase.is_click(),
             None => false,
