@@ -26,7 +26,8 @@ impl Default for DecodeLimits {
     }
 }
 
-/// Decode one frame into straight-alpha RGBA pixels. Animated images use the first frame.
+/// Decode one frame into straight-alpha RGBA pixels. Animated images use the first frame. An HDR picture (HLG or
+/// PQ) comes out as sRGB, with its highlights above diffuse white rolled off.
 pub fn decode_rgba(bytes: &[u8], limits: DecodeLimits) -> Result<RgbaImage, CodecError> {
     decode_rgba_with_dpi(bytes, limits).map(|(pixels, _)| pixels)
 }
@@ -50,7 +51,8 @@ pub fn decode_rgba_with_dpi(bytes: &[u8], limits: DecodeLimits) -> Result<(RgbaI
         return Err(CodecError::LimitExceeded(format!("{output_bytes} RGBA bytes exceed max {}", limits.max_alloc_bytes)));
     }
     let dpi = decoded.meta.dpi.filter(|&(x, y)| x.is_finite() && y.is_finite() && x > 0.0 && y > 0.0);
-    let pixels = RgbaImage::from_raw(decoded.width(), decoded.height(), decoded.to_rgba8())
+    let (width, height) = decoded.dimensions();
+    let pixels = RgbaImage::from_raw(width, height, crate::light::screen_rgba8(&decoded))
         .ok_or_else(|| CodecError::malformed("image", "decoded RGBA dimensions do not match its pixel buffer"))?;
     Ok((pixels, dpi))
 }

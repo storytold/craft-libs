@@ -3,7 +3,8 @@
 Compatibility facade for the small raster-format modules in older Craft app versions. The
 format readers and writers are implemented once in [`craft-image-codecs`](../image-codecs/README.md);
 these modules forward calls and adapt the older `Image` and `Limits` types. The `common` RGBA
-image facade also delegates to that crate.
+image facade also delegates to that crate, and turns an HDR picture (HLG or PQ) into sRGB with its
+highlights above diffuse white rolled off.
 
 ```toml
 craft-raster-codecs = { git = "https://github.com/storytold/craft-libs", rev = "<commit>" }
