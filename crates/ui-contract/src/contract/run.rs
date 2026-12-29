@@ -260,6 +260,12 @@ pub(crate) trait ShapeHooks<C: Component> {
         0.0
     }
 
+    /// How much wider than the size it measured to the shape would be with everything in it at the width it asks for:
+    /// `overflow`, and what the children of a body that fill its width asked for past their own room.
+    fn asked_past(&self) -> f32 {
+        self.overflow()
+    }
+
     /// What the shape lays out before the component's `parts` runs, from its rect and content rect: a collection's
     /// rows this pass, for `PartsCx::rect_of`; a container's header slots, for `PartsCx::header_slot`.
     fn geometry(
@@ -693,6 +699,7 @@ pub(crate) trait ErasedPass<'a> {
     fn position(&self) -> Option<SetPosition>;
     fn scrolls(&self) -> (bool, bool);
     fn overflow(&self) -> f32;
+    fn asked_past(&self) -> f32;
     fn sensed(&mut self);
     fn updated(&mut self);
     fn apply(&mut self);
@@ -775,16 +782,17 @@ struct Pass<'p, 'r, 'a> {
     injected: Option<commands::FireSource>,
 }
 
-/// Tells the grid that places the component under `place` the width its content wants, where that is past its room: the
-/// grid asks its columns for their least then, whether or not the component fills its column. A root of a `size` that
-/// `place_root` replaces with zero reports nothing. What a body scrolls along x is no overflow: its measuring run takes
-/// at most the view.
+/// Tells the body that places the component under `place` the width its content wants, where that is past its room: a
+/// grid asks its columns for their least then, whether or not the component fills its column, and the container of a
+/// `Stack` or `Row` passes the request on. `counted` is what the parent already counts of it (`expand_for_overflow`).
+/// A root of a `size` that `place_root` replaces with zero reports nothing. What a body scrolls along x is no
+/// overflow: its measuring run takes at most the view.
 #[inline(never)]
-fn report_wanted_width(p: &Pass<'_, '_, '_>, ctx: &Context, (at, place): (ShowAt, &Env), size: Vec2) {
-    let past = p.p.overflow();
+fn report_wanted_width(p: &Pass<'_, '_, '_>, ctx: &Context, (at, place): (ShowAt, &Env), size: Vec2, counted: f32) {
+    let past = p.p.asked_past();
     let rejected = p.inert && !steps::guard(size, ShapeKind::Body, false);
     if past > 0.0 && !p.dropped && !rejected && matches!(at, ShowAt::Flow) {
-        crate::layout::report_asked_width(ctx, place, p.measured.x + past);
+        crate::layout::report_asked_width(ctx, place, crate::runtime::lazy::AskedWidth::of(p.measured.x + past, (past - counted).max(0.0)));
     }
 }
 
@@ -1025,16 +1033,18 @@ fn place_root(p: &Pass<'_, '_, '_>, ui: &mut Ui, (at, place): (ShowAt, &Env), en
         return (rect, false);
     }
     let first = |height: f32| p.p.first_line(&ctx, id, height);
-    // In a content-sized column a fill-width child takes its measured width in the flow and shows across the width
-    // the column settles on, so it never sets that width.
-    let held = !inert
-        && matches!(at, ShowAt::Flow)
-        && ((env.content_column && p.p.fills_width()) || (crate::layout::in_grid_content_column(&ctx, place) && p.p.fills_width_only()));
+    // A fill-width child takes its measured width in flow and shows across the settled content column. The grid
+    // counts its content only where no other cell sets the column's width.
+    let fills_cell = !inert && matches!(at, ShowAt::Flow) && p.p.fills_width_only() && crate::layout::in_grid_content_column(&ctx, place);
+    let held = fills_cell || (!inert && matches!(at, ShowAt::Flow) && env.content_column && p.p.fills_width());
+    if fills_cell {
+        crate::layout::fills_next_cell(&ctx, place, p.measured.x);
+    }
     let rect = if held {
         // The column's settled width, read before the child takes its place in it. A sizing or measuring run has no
         // settled width yet: there the child shows at its own size.
         let column = (!ui.is_sizing_pass() && !crate::runtime::measure::active(ui.ctx()))
-            .then(|| crate::layout::flow_room(ui, place).x)
+            .then(|| crate::layout::flow_fill_room(ui, place).x)
             .filter(|width| width.is_finite())
             .unwrap_or(0.0);
         let line = p.p.first_is_row_line();
@@ -1298,7 +1308,7 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
     // root, or a fill-width one held at its measured width. A root that fills the flow keeps to the room it fills, and
     // a unit its row dropped takes no place.
     let overflow = if !p.dropped && (held || !p.p.fills_width()) { p.p.overflow() } else { 0.0 };
-    report_wanted_width(p, &ctx, (at, place), size);
+    report_wanted_width(p, &ctx, (at, place), size, overflow);
     expand_for_overflow(ui, (host_at.unwrap_or(p.at), place), rect, overflow, rtl);
     // The component sits where the interface puts it; a component whose axis keeps its order flows its content left to right.
     let rtl = rtl && !resolved.ltr_axis;
@@ -2288,11 +2298,11 @@ fn measure_step(
             None => reads::note(ctx, key, id, measuring, &[ideal]),
         }
     }
-    // In the least measure of a body every leaf in flow takes its least. In a stack a leaf wider than the stack's room
-    // takes the room, down to its least.
+    // In the least measure of a body every leaf in flow takes its least, one that fills its room too. In a stack a leaf
+    // wider than the stack's room takes the room, down to its least.
     let leaf_in_flow = shape == ShapeKind::Leaf && in_flow;
     let least = |t: &mut dyn Erased| ask(t, Proposal::Min, None, Vec2::ZERO).0.x;
-    let cap = match leaf_in_flow && env.least {
+    let cap = match shape == ShapeKind::Leaf && matches!(at, ShowAt::Flow) && env.least {
         true => {
             let least = least(&mut *t);
             Some(cap.map_or(least, |cap| cap.min(least)))

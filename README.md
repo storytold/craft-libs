@@ -397,6 +397,8 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
 - [`craft-naming`](crates/naming/README.md): file-name templates: `{name}`, `{num}`, `{seq:3}`,
   `{date:%Y%m%d}`, folder and photo-metadata tokens and typed text, expanded into a name every file
   system can hold, and safe folder levels. The caller fills the input; no I/O. From LightCraft.
+- [`craft-native-crash`](crates/native-crash/src/lib.rs): crashes that are not Rust panics (fatal signals, unhandled
+  Windows exceptions), written to the crash log that `craft_platform::logs::crash` writes panics to.
 - [`craft-nest`](crates/nest/README.md): nesting, packing shapes onto a sheet or roll: the bottom-left
   box skyline, and the voxel skyline for concave shapes. No I/O and no units of its own; which
   shapes, which rotations and what to do with one that does not fit stay in the apps. From
