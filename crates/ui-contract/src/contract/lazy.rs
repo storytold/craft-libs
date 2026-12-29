@@ -140,11 +140,7 @@ impl Lazy {
         // new content runs it once and the discard pass its new size asks for replays that run. A view that fills the
         // row takes no part in its shrink step, as a body that fills it does not.
         let shrink = env.shrink.filter(|_| memo);
-        let cap = match shrink {
-            Some(Shrink::Apply(row)) if share.is_none() => crate::layout::shrink_cap(&ctx, row, id).filter(|cap| cap.narrowed),
-            _ => None,
-        };
-        let available = room_of(ui, &env, (id, memo), cap.map(|cap| cap.width));
+        let available = room_of(ui, &env, (id, memo), narrowed_width(&ctx, shrink.filter(|_| share.is_none()), id));
         let wrap_offset = (real && memo)
             .then(|| lazy::last_extent(&ctx, id))
             .flatten()
@@ -585,6 +581,12 @@ fn flow_around(ui: &Ui, env: &Env, memo: bool, id: egui::Id, sizing: bool, room_
 /// Where content of `size` starts in `region`: at its start edge, the right one in a right-to-left layout.
 fn at_start(region: Rect, rtl: bool, size: Vec2) -> Pos2 {
     Pos2::new(if rtl { region.max.x - size.x } else { region.min.x }, region.min.y)
+}
+
+/// The width that the shrinking row of `shrink` narrows its unit `id` to, when its shrink step does.
+fn narrowed_width(ctx: &egui::Context, shrink: Option<Shrink>, id: egui::Id) -> Option<f32> {
+    let Some(Shrink::Apply(row)) = shrink else { return None };
+    crate::layout::shrink_cap(ctx, row, id).filter(|cap| cap.narrowed).map(|cap| cap.width)
 }
 
 /// The room of the child `id` in `ui`, a memoized view's when `memo`: the flow region at most `cap` wide. A memoized
