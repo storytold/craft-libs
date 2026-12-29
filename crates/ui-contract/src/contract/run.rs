@@ -1671,10 +1671,20 @@ fn paint_step(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &mut HostStep
     e.content_env(&mut h.values);
     steps::unfade(ui, e.core(), fade);
     ui.set_clip_rect(h.outer_clip);
-    if bar_rule.is_none() && e.shape() != ShapeKind::Item {
+    if bar_rule.is_none() && !rings_after_content(e) {
         steps::paint_focus(ui, e.core_ref(), p.style);
     }
     ui.set_clip_rect(h.inside);
+}
+
+/// Whether the focus ring goes over the content: a collection's, and that of a container's own part, which the band of
+/// its header would cover.
+fn rings_after_content(e: &dyn ErasedPass<'_>) -> bool {
+    match e.shape() {
+        ShapeKind::Item => true,
+        ShapeKind::Body => steps::rings_part(e.core_ref()),
+        _ => false,
+    }
 }
 
 /// Step 14, content: a body's regions or a collection's rows.
@@ -1727,7 +1737,7 @@ fn paint_over_step(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &HostSte
         let shape = if e.shape() == ShapeKind::Item { None } else { steps::own_shape(e.core_ref(), decls) };
         steps::paint_disabled_outline(ui, env, e.core_ref(), p.style, shape, None);
     }
-    if e.shape() == ShapeKind::Item && h.line.filter(|_| p.facts.rule && !h.cut).is_none() {
+    if rings_after_content(e) && h.line.filter(|_| p.facts.rule && !h.cut).is_none() {
         steps::paint_focus(ui, e.core_ref(), p.style);
     }
     // Every member of the root's arena has joined: its widgets take their senses.

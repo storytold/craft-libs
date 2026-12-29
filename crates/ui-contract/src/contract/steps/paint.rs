@@ -168,11 +168,16 @@ pub(crate) fn paint_part_layers(ui: &Ui, env: &Env, core: &CxCore<'_>) {
     }
 }
 
-/// Step 13, paint, after `C::paint`: the focus ring of the focused component or its active part, when focus is
-/// keyboard-visible. An active part's ring takes the shape the part declared (`focus_shape`), else its rect; the
-/// component's own ring takes the shape it declared (`Cx::focus_shape`), else its rect with its surface's corners. Never
-/// on `Well` surfaces. A collection with no active part rings itself, empty or not, around the shape it declared
-/// (`Collection::rings_lead`), else its rect.
+/// Whether the focus ring, showing or fading, is around one of the component's parts and not around the component.
+pub(crate) fn rings_part(core: &CxCore<'_>) -> bool {
+    core.active.or(core.state.fading_part).is_some()
+}
+
+/// Step 13, paint, after `C::paint` (after `C::paint_over` for a collection and for a container's part): the focus ring
+/// of the focused component or its active part, when focus is keyboard-visible. An active part's ring takes the shape
+/// the part declared (`focus_shape`), else its rect; the component's own ring takes the shape it declared
+/// (`Cx::focus_shape`), else its rect with its surface's corners. Never on `Well` surfaces. A collection with no active
+/// part rings itself, empty or not, around the shape it declared (`Collection::rings_lead`), else its rect.
 pub(crate) fn paint_focus(ui: &Ui, core: &CxCore<'_>, style: &dyn StyleView) {
     let Some(look) = style.focus() else { return };
     let ppp = ui.ctx().pixels_per_point();
