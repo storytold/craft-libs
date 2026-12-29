@@ -77,7 +77,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   takes about 0.06 s to make instead of about 2 s.
 - `start_nearest` and the refits that keep a closed path's start (such as Simplify) start a path that crosses itself at
   the start point on the way through the crossing that comes first along the old path. Before, a figure eight could
-  start on the later one.
+  start on the later one. That includes a segment that crosses itself at a small angle beside the start point, a long
+  one that crosses itself close to its ends, and a mirrored loop.
 
 ### craft-design-lint, craft-platform: `file/private-mode` follows more calls, and a FIFO does not stop a recovery move
 
