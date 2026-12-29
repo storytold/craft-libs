@@ -89,6 +89,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
   retraces itself still enclose nothing.
 - `cut_out` with `fill_closes` cuts a piece that runs over the edge that closes such a path.
 
+### craft-geom, craft-pathops: an open path fills up to the straight line between its ends
+
+- Path operations close a filled open path with a straight line, as a fill draws it: `try_boolean`, `unite_all`,
+  `area`, `pathfinder` (but for Divide, which cuts along open paths), `regions`, `thinner_than`, `stencil_bridges`, `encloses_area` and `cut_out` with `fill_closes`.
+  Before, the outgoing handle of the last anchor and the incoming handle of the first one bent that line. A path drawn
+  with a pen tool can have such handles. The operations that build the fill do not read those two handles, so one that
+  is not a finite number no longer gives `PathOpsError::NonFinite`.
+- `SubPath::closed_for_fill` gives a subpath closed that way. A caller that closes a filled open subpath itself uses it
+  instead of setting `closed`, which makes those two handles part of the outline.
+
 ### craft-pathops: a Shape Builder map of many areas that share edges takes less time
 
 - A Shape Builder map of 510 strips in two crossing stacks, 20,325 areas in all, takes about 8 s instead of about 18 s.

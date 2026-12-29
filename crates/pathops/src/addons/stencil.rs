@@ -94,8 +94,7 @@ pub fn stencil_bridges(art: &[(&PathData, FillRule)], spec: BridgeSpec) -> Resul
     if too_large(art) {
         return Err(PathOpsError::TooComplex);
     }
-    let closed: Vec<PathData> =
-        art.iter().map(|(p, _)| PathData::new(p.subpaths.iter().map(|sp| SubPath { closed: true, ..sp.clone() }).collect())).collect();
+    let closed: Vec<PathData> = art.iter().map(|(p, _)| PathData::new(p.subpaths.iter().map(SubPath::closed_for_fill).collect())).collect();
     let refs: Vec<(&PathData, FillRule)> = closed.iter().zip(art).map(|(p, (_, r))| (p, *r)).collect();
     bridge_region(try_unite_all(&refs)?, spec)
 }
