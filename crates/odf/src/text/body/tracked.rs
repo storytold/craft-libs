@@ -170,6 +170,11 @@ impl Body<'_> {
         // The host paragraph now ends at the first deleted paragraph's mark.
         cur.mark_del = Some(Box::new(mark.clone()));
         cur.mark_ins = first_mark_ins;
+        // The host paragraph ends here: its equations are decided with its words, and the rest of
+        // it starts its own list.
+        if let Some(unsure) = self.display_unsure.last_mut() {
+            super::drawing::equations_in_text(&mut cur, &std::mem::take(unsure));
+        }
         self.finish_para(cur);
         for (k, mut p) in it.enumerate() {
             if k + 2 == n {

@@ -89,13 +89,14 @@ fn a_formula_inside_a_sentence_is_inline() {
     assert_eq!(back.body[0].as_para().unwrap().text.replace(OBJ, "#"), "Half is # of it.");
 }
 
-/// A package whose paragraphs are `paras` (the content of each `text:p`) and whose formula
-/// objects are `maths`, numbered from 1; [`formula_frame`] puts one in a paragraph.
-fn formula_doc(paras: &[String], maths: &[String]) -> Document {
+/// A package whose text is `lead` (what stands before the paragraphs: tracked changes) and then
+/// `paras` (the content of each `text:p`), and whose formula objects are `maths`, numbered from
+/// 1; [`formula_frame`] puts one in a paragraph.
+fn formula_doc(lead: &str, paras: &[String], maths: &[String]) -> Document {
     use crate::text::tests::{NS_T, zip_of};
     let body: String = paras.iter().map(|p| format!("<text:p>{p}</text:p>")).collect();
     let content = format!(
-        r#"<office:document-content {NS_T} xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:xlink="http://www.w3.org/1999/xlink"><office:body><office:text>{body}</office:text></office:body></office:document-content>"#
+        r#"<office:document-content {NS_T} xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:xlink="http://www.w3.org/1999/xlink"><office:body><office:text>{lead}{body}</office:text></office:body></office:document-content>"#
     );
     let names: Vec<String> = (1..=maths.len()).map(|n| format!("Object {n}/content.xml")).collect();
     let mut files: Vec<(&str, &[u8])> = vec![("mimetype", b"application/vnd.oasis.opendocument.text"), ("content.xml", content.as_bytes())];
@@ -123,7 +124,7 @@ fn a_formula_beside_a_field_or_a_ruby_is_inline() {
         format!("<text:page-count></text:page-count>{}", formula_frame(3)),
     ];
     let math = block_formula("<mfrac><mn>1</mn><mn>2</mn></mfrac>");
-    let back = formula_doc(&paras, &[math.clone(), math.clone(), math]);
+    let back = formula_doc("", &paras, &[math.clone(), math.clone(), math]);
     let display: Vec<bool> = equations(&back).into_iter().map(|(_, display)| display).collect();
     assert_eq!(display, [false, false, true]);
 }
@@ -137,7 +138,33 @@ fn a_foreign_formula_leaves_our_own_display_equation_beside_it() {
     let theirs = block_formula("<msup><mi>x</mi><mn>2</mn></msup>");
     let paras =
         [format!("Area: {} where {} holds.", formula_frame(1), formula_frame(2)), format!("First {} then {}", formula_frame(3), formula_frame(4))];
-    let back = formula_doc(&paras, &[ours.clone(), theirs.clone(), theirs, ours]);
+    let back = formula_doc("", &paras, &[ours.clone(), theirs.clone(), theirs, ours]);
+    let display: Vec<bool> = equations(&back).into_iter().map(|(_, display)| display).collect();
+    assert_eq!(display, [true, false, false, true]);
+}
+
+/// A tracked deletion of two paragraphs splits the paragraph it is in. Each half is a paragraph
+/// with its own equations: a formula from elsewhere in one half is decided there, and does not
+/// decide for our own display equation in the other.
+#[test]
+fn a_deletion_that_splits_a_paragraph_leaves_each_half_its_own_equations() {
+    let region = |id: &str| {
+        format!(
+            r#"<text:changed-region text:id="{id}"><text:deletion><office:change-info><dc:creator xmlns:dc="http://purl.org/dc/elements/1.1/">Ada</dc:creator></office:change-info><text:p>gone one</text:p><text:p>gone two</text:p></text:deletion></text:changed-region>"#
+        )
+    };
+    let lead = format!("<text:tracked-changes>{}{}</text:tracked-changes>", region("d1"), region("d2"));
+    let ours =
+        block_formula(&format!(r#"<mfrac><mi>a</mi><mi>b</mi></mfrac><annotation encoding="{}">a/b</annotation>"#, craft_math::mathml::UNICODEMATH));
+    let theirs = block_formula("<msup><mi>x</mi><mn>2</mn></msup>");
+    let paras = [
+        format!(r#"Area: {} <text:change text:change-id="d1"/>where {} holds."#, formula_frame(1), formula_frame(2)),
+        format!(r#"First {} <text:change text:change-id="d2"/>then {} here."#, formula_frame(3), formula_frame(4)),
+    ];
+    let back = formula_doc(&lead, &paras, &[ours.clone(), theirs.clone(), theirs, ours]);
+    // Each host paragraph became two, with one equation each.
+    let per_para: Vec<usize> = back.body.iter().filter_map(|b| b.as_para()).map(|p| p.objects.len()).collect();
+    assert_eq!(per_para, [1, 1, 1, 1]);
     let display: Vec<bool> = equations(&back).into_iter().map(|(_, display)| display).collect();
     assert_eq!(display, [true, false, false, true]);
 }
