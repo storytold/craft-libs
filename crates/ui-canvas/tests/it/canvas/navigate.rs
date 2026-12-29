@@ -673,8 +673,8 @@ fn alt_wheel_sideways_pans_sideways_and_keeps_the_other_alt_gestures() {
                 let at = view.get();
                 wheel_line(&mut fixture, &view, 1.0, Mods { alt: true, ..Mods::SHIFT }.to_egui(os));
                 assert!(
-                    view.get().zoom != at.zoom && view.get().center.x == at.center.x,
-                    "{os:?}: Shift + Alt still steps the zoom ladder: {at:?} -> {:?}",
+                    (view.get().zoom - 2.0).abs() < 1e-3 && view.get().center.x == at.center.x,
+                    "{os:?}: Shift + Alt still steps the zoom ladder to the next rung: {at:?} -> {:?}",
                     view.get()
                 );
             }
@@ -685,6 +685,44 @@ fn alt_wheel_sideways_pans_sideways_and_keeps_the_other_alt_gestures() {
         wheel_line(&mut fixture, &view, 1.0, Modifiers::ALT);
         assert!((view.get().zoom / before.zoom - WheelNavigation::NOTCH).abs() < 1e-3, "{os:?}: with the option off Alt still zooms");
     }
+}
+
+/// A trackpad's vertical swipe with `modifiers`, in points a frame toward the document's lower edge over five
+/// frames, lifting `pause` seconds after the last motion.
+fn vertical_swipe(fixture: &mut Fixture, modifiers: Modifiers, per_frame: f32, pause: f64) {
+    let event = |phase: TouchPhase, dy: f32| egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: Vec2::new(0.0, -dy),
+        phase,
+        modifiers,
+        source: egui::MouseWheelSource::Trackpad,
+    };
+    fixture.frame(vec![event(TouchPhase::Start, per_frame)]);
+    for _ in 0..4 {
+        fixture.frame(vec![event(TouchPhase::Move, per_frame)]);
+    }
+    if pause > 0.0 {
+        fixture.advance(pause);
+    }
+    fixture.frame(vec![event(TouchPhase::End, 0.0)]);
+}
+
+/// With Touchpad Glide on, a fast Alt + vertical trackpad swipe that alt_wheel_sideways pans sideways glides
+/// sideways after the lift, not along the device's vertical axis.
+#[trial]
+fn alt_wheel_sideways_touchpad_glide_glides_sideways() {
+    let mut options = NavigationOptions::default();
+    options.alt_wheel_sideways = true;
+    options.touchpad_glide = true;
+    let (mut fixture, view, _, _) = wheel_rig(Platform::Linux, options);
+    fixture.frame(vec![pointer::moved(view.get().rect.center())]);
+    vertical_swipe(&mut fixture, Modifiers::ALT, 30.0, 0.0);
+    let lifted = view.get();
+    fixture.idle(1);
+    let gliding = view.get();
+    assert!(gliding.center.x > lifted.center.x + 1.0, "the sideways pan glides on sideways: {lifted:?} -> {gliding:?}");
+    assert!((gliding.center.y - lifted.center.y).abs() < 1e-3, "the glide does not run along the vertical axis: {lifted:?} -> {gliding:?}");
+    assert_eq!(gliding.zoom, lifted.zoom, "the glide does not zoom");
 }
 
 type LatchRig = (Fixture, Rc<Cell<CanvasView>>, Rc<Cell<Option<egui::Id>>>);
