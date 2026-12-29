@@ -425,7 +425,7 @@ pub struct DockDropTarget<'a, P> {
     pub in_space: Option<InSpace<'a, P>>,
     /// Whether a floating window of these panels shows in an OS window of its own (`native::allowed`). Without it a float
     /// stays in the app window.
-    pub shows_natively: Option<&'a dyn Fn(&[P]) -> bool>,
+    pub shows_natively: Option<OfPanels<'a, P>>,
     /// A release that no spot takes floats the unit, except over the unit's own group (`DockConfig::float_on_empty_drop`).
     pub float_on_empty: bool,
     /// A floating window dragged by its title bar docks on a spot (`DockConfig::title_bar_docks`). Off: it only moves.
@@ -438,6 +438,9 @@ pub struct DockDropTarget<'a, P> {
 
 /// See [`DockDropTarget::in_space`].
 type InSpace<'a, P> = &'a dyn Fn(Pos2, Option<&Floating<P>>) -> (Pos2, f32);
+
+/// See [`DockDropTarget::shows_natively`].
+type OfPanels<'a, P> = &'a dyn Fn(&[P]) -> bool;
 
 impl<'a, P> DockDropTarget<'a, P> {
     /// The target of `dock` over `layout`: it docks on spots and floats nothing until `space` is set.
