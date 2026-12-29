@@ -167,9 +167,10 @@ fn segment_crossings(a: &CubicBez, b: &CubicBez, open_a: Open, open_b: Open, bud
     Some(found)
 }
 
-/// Where segment `c` crosses itself, as its two parameters in order: a cubic loops over itself at
-/// most once. `None` when it doesn't, or only at a cusp or an end.
-pub(crate) fn self_crossing(c: &CubicBez) -> Option<(f64, f64)> {
+/// The two parameters, in order, at which the whole cubic of `c` passes one point, inside the segment
+/// or not: a cubic loops over itself at most once. `None` when it has no loop. Rounding can give a
+/// curve that has none two parameters that do not meet.
+pub(crate) fn loop_ends(c: &CubicBez) -> Option<(f64, f64)> {
     // In powers of t, c(t) = a t³ + b t² + k t + p0. Two parameters s and t meet where
     // a (s² + st + t²) + b (s + t) + k = 0: with u = s + t and v = st, crossing that with `a` gives u,
     // and dotting it with `a` gives v; s and t are the roots of z² - u z + v.
@@ -178,8 +179,8 @@ pub(crate) fn self_crossing(c: &CubicBez) -> Option<(f64, f64)> {
     let b = (p2 - p1 * 2.0 + p0) * 3.0;
     let k = (p1 - p0) * 3.0;
     let (ab, aa) = (a.cross(b), a.dot(a));
-    // A curve with no loop can leave these near zero, however long and thin a loop is: the checks
-    // at the end drop what that gives.
+    // A curve with no loop can leave these near zero, however long and thin a loop is: the callers
+    // drop what that gives.
     if ab == 0.0 || aa == 0.0 {
         return None;
     }
@@ -189,7 +190,13 @@ pub(crate) fn self_crossing(c: &CubicBez) -> Option<(f64, f64)> {
     if !disc.is_finite() || disc <= 1e-12 {
         return None;
     }
-    let (s, t) = ((u - disc.sqrt()) / 2.0, (u + disc.sqrt()) / 2.0);
+    Some(((u - disc.sqrt()) / 2.0, (u + disc.sqrt()) / 2.0))
+}
+
+/// Where segment `c` crosses itself, as its two parameters in order. `None` when it doesn't, or only
+/// at a cusp or an end.
+fn self_crossing(c: &CubicBez) -> Option<(f64, f64)> {
+    let (s, t) = loop_ends(c)?;
     let inside = |x: f64| END < x && x < 1.0 - END;
     // The two places are one point, and the curve passes it in two directions (a straight curve
     // that doubles back on itself meets itself along its length, not at a crossing).

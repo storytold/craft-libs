@@ -9,7 +9,7 @@ use craft_geom::path::measured_arclen;
 use craft_geom::{Anchor, AnchorKind, Anchors, PathData, SubPath};
 use kurbo::{CubicBez, Line, ParamCurve, ParamCurveNearest, PathSeg, Point, Rect, Vec2};
 
-use crate::addons::pathtools::self_crossing;
+use crate::addons::pathtools::loop_ends;
 use crate::boolean::{Seg, segs_to_subpath};
 use crate::fit::{
     end_tangent, fit_cubics_with_origin, fit_single, fit_single_from, is_straight, largest_second_difference, sample, start_tangent, unit,
@@ -209,14 +209,22 @@ fn nearest_on(c: CubicBez, p: Point) -> Option<(f64, f64)> {
     (hit.distance_sq.is_finite() && hit.t.is_finite()).then(|| (hit.distance_sq.sqrt(), hit.t))
 }
 
-/// The visits of `c` nearest `p` as (distance, parameter), in order: two when `c` crosses itself there.
+/// The visits of `c` nearest `p` as (distance, parameter), in order: two when `c` loops over itself
+/// and both of its branches come within [`START_TIE`] of the least distance to `p`.
 fn visits(c: CubicBez, p: Point) -> impl Iterator<Item = (f64, f64)> {
     let near = nearest_on(c, p);
     let again = near.and_then(|(d, t)| {
-        let (s, u) = self_crossing(&c)?;
-        let other = if (t - s).abs() < (t - u).abs() { u } else { s };
-        let away = c.eval(other).distance(p);
-        (away <= d + START_TIE).then_some((away, other))
+        // The middle of the loop is where one branch becomes the other. Where no point of the other
+        // branch is nearer than the middle, it only leads away from the visit found.
+        let (s, u) = loop_ends(&c)?;
+        let middle = f64::midpoint(s, u);
+        if !(0.0 < middle && middle < 1.0) {
+            return None;
+        }
+        let (from, to) = if t < middle { (middle, 1.0) } else { (0.0, middle) };
+        let (away, part) = nearest_on(c.subsegment(from..to), p)?;
+        let nearer = away + START_LEVEL < c.eval(middle).distance(p);
+        (nearer && away <= d + START_TIE).then_some((away, from + (to - from) * part))
     });
     let swapped = near.zip(again).is_some_and(|(near, again)| again.1 < near.1);
     let order = if swapped { [again, near] } else { [near, again] };
@@ -227,6 +235,8 @@ fn visits(c: CubicBez, p: Point) -> impl Iterator<Item = (f64, f64)> {
 /// the segment, the next segment there that is not a single point gives the other direction, among the
 /// [`MAX_POINTS_PASSED`] next to it.
 fn pass_at(sp: &SubPath, (i, t): Place) -> Pass {
+    #[cfg(test)]
+    tests::count_passes();
     let n = sp.anchors.len();
     let c = sp.segment(i);
     let at = c.eval(t);
@@ -321,13 +331,14 @@ fn place_of(places: &[AngledPlace], pass: &Pass) -> Place {
     alike().filter(|p| p.distance <= least + START_LEVEL).min_by(first).map_or((usize::MAX, f64::INFINITY), |p| p.at)
 }
 
-/// Of the candidates (distance, point, pass through it, value), the value of the nearest, with a
-/// finite distance: of those within [`START_TIE`] of each other, the one that is earliest along
-/// `orig` from its first anchor, then the first given. A distinct point is looked for along
-/// `orig` once while the places kept stay within [`MAX_PLACES_KEPT`].
-fn earliest_nearest<T>(candidates: impl IntoIterator<Item = (f64, Point, Pass, T)>, orig: &SubPath) -> Option<T> {
-    // (distance, place along `orig` once a tie needs it, point, pass, value)
-    type Best<T> = (f64, Option<Place>, Point, Pass, T);
+/// Of the candidates (distance, point, value), the value of the nearest, with a finite distance: of
+/// those within [`START_TIE`] of each other, the one that is earliest along `orig` from its first
+/// anchor, then the first given. Only a tie asks `pass` how the path passes a candidate's point. A
+/// distinct point is looked for along `orig` once while the places kept stay within
+/// [`MAX_PLACES_KEPT`].
+fn earliest_nearest<T>(candidates: impl IntoIterator<Item = (f64, Point, T)>, pass: impl Fn(&T) -> Pass, orig: &SubPath) -> Option<T> {
+    // (distance, place along `orig` once a tie needs it, point, value)
+    type Best<T> = (f64, Option<Place>, Point, T);
     let mut best: Option<Best<T>> = None;
     // Places along `orig` by the bits of the point, so many ties at one point search `orig` once,
     // and each point's match by the bits of the pass, so a path that repeats itself matches once.
@@ -350,20 +361,20 @@ fn earliest_nearest<T>(candidates: impl IntoIterator<Item = (f64, Point, Pass, T
             place_of(near.get(&at).map_or(&[][..], Vec::as_slice), pass)
         })
     };
-    for (d, p, pass, x) in candidates {
+    for (d, p, x) in candidates {
         if !d.is_finite() {
             continue;
         }
         match &mut best {
-            None => best = Some((d, None, p, pass, x)),
-            Some((bd, bplace, bp, bpass, _)) if (d - *bd).abs() <= START_TIE => {
-                let held = *bplace.get_or_insert_with(|| place(*bp, bpass));
-                let at = place(p, &pass);
+            None => best = Some((d, None, p, x)),
+            Some((bd, bplace, bp, bx)) if (d - *bd).abs() <= START_TIE => {
+                let held = *bplace.get_or_insert_with(|| place(*bp, &pass(bx)));
+                let at = place(p, &pass(&x));
                 if at.0 < held.0 || (at.0 == held.0 && at.1 < held.1) {
-                    best = Some((d, Some(at), p, pass, x));
+                    best = Some((d, Some(at), p, x));
                 }
             }
-            Some((bd, ..)) if d < *bd => best = Some((d, None, p, pass, x)),
+            Some((bd, ..)) if d < *bd => best = Some((d, None, p, x)),
             Some(_) => {}
         }
     }
@@ -404,19 +415,19 @@ fn start_near(mut sp: SubPath, start: Point, orig: &SubPath, split: bool, within
     }
     let within = within.start.min(n)..within.end.min(n);
     // The anchors of the segments `within`: each one's first, and the last one's end.
-    let anchors =
-        || (within.start..=within.end).map(|j| j % n).map(|j| (sp.anchors[j].p.distance(start), sp.anchors[j].p, pass_at(&sp, (j, 0.0)), j));
+    let anchors = || (within.start..=within.end).map(|j| j % n).map(|j| (sp.anchors[j].p.distance(start), sp.anchors[j].p, j));
+    let leaving = |&j: &usize| pass_at(&sp, (j, 0.0));
     // An anchor within [`START_SNAP`] of `start` starts the path, before any segment through there.
-    let snapped = if within.is_empty() { None } else { earliest_nearest(anchors().filter(|(d, ..)| *d <= START_SNAP), orig) };
+    let snapped = if within.is_empty() { None } else { earliest_nearest(anchors().filter(|(d, ..)| *d <= START_SNAP), leaving, orig) };
     if let Some(first) = snapped {
         sp.anchors.rotate_left(first);
         return (sp, None, first);
     }
     let hits = within.clone().flat_map(|i| {
-        let (c, sp) = (sp.segment(i), &sp);
-        visits(c, start).map(move |(d, t)| (d, c.eval(t), pass_at(sp, (i, t)), (i, t)))
+        let c = sp.segment(i);
+        visits(c, start).map(move |(d, t)| (d, c.eval(t), (i, t)))
     });
-    let Some((i, t)) = earliest_nearest(hits, orig) else { return (sp, None, 0) };
+    let Some((i, t)) = earliest_nearest(hits, |&at| pass_at(&sp, at), orig) else { return (sp, None, 0) };
     let c = sp.segment(i);
     let at = c.eval(t);
     let (first, cut) = if at.distance(c.p0) <= START_SNAP {
@@ -435,7 +446,7 @@ fn start_near(mut sp: SubPath, start: Point, orig: &SubPath, split: bool, within
         sp.anchors.insert(i + 1, mid);
         (i + 1, Some(i))
     } else {
-        (earliest_nearest(anchors(), orig).unwrap_or(0), None)
+        (earliest_nearest(anchors(), leaving, orig).unwrap_or(0), None)
     };
     sp.anchors.rotate_left(first);
     (sp, cut, first)
@@ -2797,6 +2808,27 @@ mod tests {
         static PLACES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         /// Places that [`place_of`] compared with the way through a candidate.
         static MATCHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        /// Calls of [`pass_at`].
+        static PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    pub(super) fn count_passes() {
+        PASSES.set(PASSES.get() + 1);
+    }
+
+    /// Only places that tie for the start need their directions: a path of 1000 anchors restarted at
+    /// one of them, or on a side, looks at a few places and not at each anchor and side.
+    #[test]
+    fn directions_are_found_only_for_places_that_tie() {
+        let points: Vec<Point> = (0..1000).map(|i| (Vec2::from_angle(f64::from(i) * TAU / 1000.0) * 500.0).to_point()).collect();
+        let orig = SubPath::polyline(&points, true);
+        for start in [points[500], points[500].midpoint(points[501])] {
+            PASSES.set(0);
+            let got = start_nearest(orig.clone(), start, &orig);
+            let passes = PASSES.get();
+            assert!(got.anchors[0].p.distance(start) < 1e-9);
+            assert!(passes <= 8, "directions of {passes} places found");
+        }
     }
 
     pub(super) fn count_matches(n: usize) {
@@ -2981,9 +3013,9 @@ mod tests {
         );
         // Each passes the point in a direction of its own.
         let pass = |i: i32| [Vec2::from_angle(f64::from(i) * 1e-6); 2];
-        let candidates = (0..1000).map(|i| (0.0, Point::new(0.0, 0.0), pass(i), i));
+        let candidates = (0..1000).map(|i| (0.0, Point::new(0.0, 0.0), i));
         PLACES.set(0);
-        let got = earliest_nearest(candidates, &orig);
+        let got = earliest_nearest(candidates, |&i| pass(i), &orig);
         let places = PLACES.get();
         assert_eq!(got, Some(0));
         assert_eq!(places, 1, "searches of the old path for 1000 candidates at one point");
@@ -3023,6 +3055,57 @@ mod tests {
         }
     }
 
+    /// Restarts a closed path at a point on the second branch of its first segment `c`, `off` points
+    /// along from where `c` crosses itself, and checks that it starts on the first branch. `c` is
+    /// mirrored about x = 0 and passes it upward in x before `before`, and again before its end.
+    fn assert_starts_on_the_first_branch(c: CubicBez, before: f64, off: f64) {
+        let (mut lo, mut hi) = (0.0, before);
+        assert!(c.eval(lo).x < 0.0 && c.eval(hi).x > 0.0);
+        for _ in 0..80 {
+            let mid = f64::midpoint(lo, hi);
+            if c.eval(mid).x < 0.0 { lo = mid } else { hi = mid }
+        }
+        let first = start_tangent(&c.subsegment(lo..0.5));
+        let start = c.eval(1.0 - lo) + end_tangent(&c.subsegment(0.5..1.0 - lo)) * off;
+        assert!(c.subsegment(0.0..0.5).nearest(start, 1e-15).distance_sq.sqrt() < START_TIE, "the first branch is as near");
+        assert!(c.p0.distance(start) > START_SNAP && c.p3.distance(start) > START_SNAP, "no anchor is near");
+        let anchors = [Anchor::with_handles(c.p0, c.p0, c.p1), Anchor::with_handles(c.p3, c.p2, c.p3), Anchor::corner(Point::new(0.0, -80.0))];
+        let orig = SubPath::new(anchors.to_vec(), true);
+        for turn in 0..3 {
+            let mut sp = orig.clone();
+            sp.anchors.rotate_left(turn);
+            let got = start_nearest(sp, start, &orig);
+            assert!(got.anchors[0].p.distance(start) < START_TIE, "turned by {turn}");
+            assert!(start_tangent(&got.segment(0)).dot(first) > 0.9, "turned by {turn}: on the second branch");
+        }
+    }
+
+    /// The branches of a loop smaller than [`START_TIE`] are still told apart by their directions,
+    /// though the far side of the loop is as near as they are.
+    #[test]
+    fn a_tiny_loop_starts_on_its_first_branch() {
+        // With z = t - 0.5 and r = 1/32, x is (z³ - r² z) / 64 and y is r (z² - r²) / 64.
+        let r = 1.0_f64 / 32.0;
+        let (x, dx) = ((r * r / 2.0 - 0.125) / 64.0, (0.75 - r * r) / 192.0);
+        let (y, dy) = (r * (0.25 - r * r) / 64.0, -r / 192.0);
+        let c = CubicBez::new((x, y), (x + dx, y + dy), (-x - dx, y + dy), (-x, y));
+        assert_starts_on_the_first_branch(c, 0.5 - r / 2.0, 9e-8);
+    }
+
+    /// Where a segment crosses itself at a small angle, its first branch is as near as the second one
+    /// also at a point hundreds of times farther from the crossing than that.
+    #[test]
+    fn a_shallow_self_crossing_starts_on_its_first_branch_beside_it() {
+        assert_starts_on_the_first_branch(CubicBez::new((-50.0, 0.0), (90.0, 1e5), (-90.0, 1e5), (50.0, 0.0)), 0.4, 4e-4);
+    }
+
+    /// A long segment can cross itself within a millionth of its parameter from its ends and still
+    /// some way from its anchors.
+    #[test]
+    fn a_self_crossing_beside_the_ends_of_a_long_segment_starts_on_its_first_branch() {
+        assert_starts_on_the_first_branch(CubicBez::new((-0.1, 0.0), (1e5, 1e5), (-1e5, 1e5), (0.1, 0.0)), 1e-3, 2e-7);
+    }
+
     /// An anchor drawn twice at a crossing has a segment with no direction between its copies. The way
     /// through the crossing there is still told from the other one when the refit drops the copy.
     #[test]
@@ -3054,17 +3137,18 @@ mod tests {
             })
             .collect();
         let orig = SubPath::polyline(&points, true);
-        let candidate = |point, segment| (0.0, point, pass_at(&orig, (segment, 0.0)), segment);
+        let candidate = |point, segment| (0.0, point, segment);
+        let pass = |&segment: &usize| pass_at(&orig, (segment, 0.0));
         let last = 4 * (visits - 1);
         let [first_a, first_b, last_a, last_b] = [candidate(a, 0), candidate(b, 2), candidate(a, last), candidate(b, last + 2)];
 
         PLACES.set(0);
-        let grouped = earliest_nearest([last_a, first_a, last_b, first_b], &orig);
+        let grouped = earliest_nearest([last_a, first_a, last_b, first_b], pass, &orig);
         assert_eq!(PLACES.get(), 2);
         assert_eq!(grouped, Some(0));
 
         PLACES.set(0);
-        let interleaved = earliest_nearest([last_a, last_b, first_a, first_b], &orig);
+        let interleaved = earliest_nearest([last_a, last_b, first_a, first_b], pass, &orig);
         assert_eq!(PLACES.get(), 4);
         assert_eq!(interleaved, grouped);
     }
