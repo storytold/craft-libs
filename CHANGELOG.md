@@ -7,6 +7,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### craft-rtf: headings of RTF files look as the file says
 
 - Opening an RTF file from Word or LibreOffice gives headings, titles, quotes and code paragraphs the size, bold, italic and font of the file's own styles. They took WordCraft's instead: a 14-point bold heading became a 20-point one that was not bold.
+- Export: a document whose heading, title, quote or code styles were changed is saved with their size, bold and italic.
 
 ### craft-pathops: a point inside a thin curved wall
 

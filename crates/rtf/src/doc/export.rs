@@ -1,5 +1,5 @@
 use super::state::{MARK_CLOSE, MARK_OPEN, MAX_COLUMN_TWIPS, MAX_NOTE_BLOCKS, MAX_SECTION_COLUMNS};
-use super::styles::{style_fmt, styled};
+use super::styles::{styled, turned_off, written_look};
 use super::{
     Align, Arc, Block, Blocks, Document, FBlock, FTable, Fmt, HashSet, Inline, InlineObject, Kind, Meta, Para, Paragraph, RevMark, Rgb, VAlign, model,
 };
@@ -572,11 +572,16 @@ impl Writer {
     /// Character formatting control words of `f` (no revision marks).
     fn char_ctl(&mut self, f: &Fmt) -> String {
         let mut ctl = String::new();
+        let off = turned_off(f);
         if f.bold {
             ctl.push_str("\\b");
+        } else if self.base.bold && off.0 {
+            ctl.push_str("\\b0");
         }
         if f.italic {
             ctl.push_str("\\i");
+        } else if self.base.italic && off.1 {
+            ctl.push_str("\\i0");
         }
         if f.underline || f.link.is_some() {
             ctl.push_str("\\ul");
@@ -711,7 +716,7 @@ impl Writer {
         } else {
             out.push(' ');
         }
-        self.base = style_fmt(p.kind);
+        self.base = written_look(&self.styles, p.kind);
         self.inlines(&p.inlines, out);
         self.base = Fmt::default();
         // A tracked paragraph mark is the `\par` inside the revision's group.
@@ -793,18 +798,21 @@ impl Writer {
         let widow_off = p.extra.as_ref().is_some_and(|x| x.widow_control == Some(false));
         out.push_str(if widow_off { "\\nowidctlpar" } else { "\\widctlpar" });
         match p.kind {
-            Kind::Quote => out.push_str("\\li720\\ri720\\i"),
+            Kind::Quote => out.push_str("\\li720\\ri720"),
             Kind::Code => {
                 let f = self.t.font(model::MONO_FONT);
-                out.push_str(&format!("\\sa0\\f{f}\\fs20"));
+                out.push_str(&format!("\\sa0\\f{f}"));
             }
             Kind::Rule => out.push_str("\\brdrb\\brdrs\\brdrw15\\brsp20"),
-            Kind::Heading(n) => {
-                let sz = HEAD_SIZES.get(usize::from(n.clamp(1, 6)) - 1).copied().unwrap_or(12.0);
-                out.push_str(&format!("\\sb240\\sa80\\keepn\\b\\fs{}", (sz * 2.0) as i32));
-            }
-            Kind::Title => out.push_str("\\sa80\\fs56"),
+            Kind::Heading(_) => out.push_str("\\sb240\\sa80\\keepn"),
+            Kind::Title => out.push_str("\\sa80"),
             Kind::Normal => {}
+        }
+        let look = written_look(&self.styles, p.kind);
+        out.push_str(if look.bold { "\\b" } else { "" });
+        out.push_str(if look.italic { "\\i" } else { "" });
+        if let Some(s) = look.size {
+            out.push_str(&format!("\\fs{}", (s * 2.0).round().clamp(2.0, 3276.0) as i32));
         }
         out
     }

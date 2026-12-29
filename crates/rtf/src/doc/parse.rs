@@ -3,6 +3,7 @@ use std::collections::BinaryHeap;
 
 use super::reader::Reader;
 use super::state::{CommentData, Dest, HeaderFooter, HfPages, MARK_CLOSE, MARK_OPEN, MAX_PICT, NoteData, PageGeom};
+use super::styles::style_id;
 use super::{Arc, Block, Blocks, Cell, Document, FBlock, Flow, Fmt, HashMap, InlineObject, Kind, Para, Paragraph, model};
 
 /// Parse RTF bytes into the flow model.
@@ -452,13 +453,7 @@ pub fn import(bytes: &[u8]) -> Result<Document, String> {
         Arc::make_mut(&mut doc.styles).default_chr.font = default_font;
     }
     for (kind, look) in &looks {
-        let id = match kind {
-            Kind::Heading(n) => format!("Heading{n}"),
-            Kind::Title => "Title".into(),
-            Kind::Quote => "Quote".into(),
-            Kind::Code => model::CODE_STYLE.into(),
-            Kind::Normal | Kind::Rule => continue,
-        };
+        let Some(id) = style_id(*kind) else { continue };
         // A colour is on the text itself: the reader takes none from a style.
         if let Some(st) = Arc::make_mut(&mut doc.styles).get_mut(&id) {
             st.chr = model::char_props(look);

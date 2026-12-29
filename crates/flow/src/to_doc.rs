@@ -1094,6 +1094,10 @@ pub fn to_doc_in(flow: &Flow, section: craft_wordmodel::SectionProps) -> Documen
 /// `blocks` as document blocks of `doc` (their pictures go into its media), for a header,
 /// footer or other part an importer adds itself.
 pub fn part_blocks(doc: &mut Document, blocks: &[FBlock]) -> Blocks {
+    // The body may have no code to have brought in the style.
+    if doc.styles.get(CODE_STYLE).is_none() && uses_kind(blocks, Kind::Code, 0) {
+        Arc::make_mut(&mut doc.styles).upsert(code_style());
+    }
     let mut out = Builder::new(doc, blocks).blocks(blocks, 0);
     if out.is_empty() {
         out.push(para_block(Paragraph::new()));

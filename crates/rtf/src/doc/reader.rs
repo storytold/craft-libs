@@ -553,8 +553,14 @@ impl Reader {
         // Headings, code, titles and quotes keep their style formatting implicit, in the text's
         // formatting and in the formatting before a tracked change alike. The document's style
         // looks as the file's of that kind does, where the file says how ([`Self::kind_looks`]).
-        let look = self.kind_looks().iter().find(|(k, _)| *k == p.kind).map(|(_, f)| f.clone());
-        let filed = look.is_some();
+        // A bare flow (`parse`) has no styles to look so: only the paragraph's own style counts,
+        // and what the kind doesn't imply stays on the text.
+        let look = if self.marks_on {
+            self.kind_looks().iter().find(|(k, _)| *k == p.kind).map(|(_, f)| f.clone())
+        } else {
+            (self.style_kind(&self.st) == Some(p.kind)).then(|| self.kind_look(p.kind, self.st.style)).flatten()
+        };
+        let filed = self.marks_on && look.is_some();
         let base = look.unwrap_or_else(|| style_fmt(p.kind));
         for i in &mut p.inlines {
             if let Inline::Text(_, f) = i {

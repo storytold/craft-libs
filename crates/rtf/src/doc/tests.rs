@@ -1932,6 +1932,52 @@ fn the_files_heading_and_title_styles_become_the_documents() {
     assert_eq!((style.size, style.bold), (14.0, true));
 }
 
+/// What the file's styles say of size, bold and italic is in the document's styles after an
+/// import, so the writer has to say it for them.
+#[test]
+fn the_look_of_the_files_styles_is_saved() {
+    let rtf = br"{\rtf1\ansi{\stylesheet{\s1\i\fs28 heading 1;}{\s8\b\fs30 Quote;}}
+\pard\plain\s1\i\fs28 Heading\par
+\pard\plain\s8\b\fs30 Said {\b0 quietly}\par}";
+    let looks = |d: &Document| -> Vec<(String, f32, bool, bool)> {
+        d.body
+            .iter()
+            .filter_map(|b| b.as_para())
+            .flat_map(|p| p.run_ranges().map(|(r, props)| (p.text[r].to_string(), d.styles.resolve_char(p.props.style.as_deref(), props))))
+            .map(|(t, c)| (t, c.size, c.bold, c.italic))
+            .collect()
+    };
+    let d = import(rtf).unwrap();
+    let want = [("Heading", 14.0, false, true), ("Said ", 15.0, true, false), ("quietly", 15.0, false, false)];
+    assert_eq!(looks(&d), want.map(|(t, s, b, i)| (t.to_string(), s, b, i)));
+    let saved = export(&d);
+    // In our reader a quote is italic unless the file's style is another look, so read what is
+    // written of the text itself.
+    assert!(saved.contains(r"\s1") && saved.contains(r"\i\fs28 Heading"), "{saved}");
+    assert!(saved.contains(r"\b\fs30 Said {\b0 quietly}"), "{saved}");
+}
+
+/// The flow has no styles to hold their look, so its text keeps it.
+#[test]
+fn the_flow_keeps_the_formatting_its_kind_does_not_imply() {
+    let f = parse(br"{\rtf1{\stylesheet{\s1\i heading 1;}}\pard\s1\i x\par}").unwrap();
+    let FBlock::Para(p) = &f.blocks[0] else { panic!() };
+    assert!(matches!(&p.inlines[..], [Inline::Text(_, f)] if f.italic), "{p:?}");
+}
+
+/// Code text in the code font keeps it when the file's Code style has another font, and a header
+/// alone with code has the style too.
+#[test]
+fn code_keeps_its_font_and_its_look_in_a_header() {
+    let rtf = br"{\rtf1\ansi{\fonttbl{\f0 Arial;}{\f1 Courier New;}}{\stylesheet{\s0 Normal;}{\s9\f0\i\fs20 Code;}}
+{\header\pard\plain\s9\f0\i\fs20 Arial {\f1 mono}\par}\pard\plain Text\par}";
+    let d = import(rtf).unwrap();
+    let p = d.parts.values().find_map(|p| p.blocks.first()?.as_para()).unwrap();
+    let looks: Vec<(String, bool)> =
+        p.runs.iter().map(|r| d.styles.resolve_char(p.props.style.as_deref(), &r.props)).map(|c| (c.font.to_string(), c.italic)).collect();
+    assert_eq!(looks, [("Arial".to_string(), true), (model::MONO_FONT.to_string(), true)]);
+}
+
 /// Our writer states one look for headings whatever the document's is, so it isn't taken for it.
 #[test]
 fn a_file_we_wrote_keeps_the_documents_own_heading_styles() {
