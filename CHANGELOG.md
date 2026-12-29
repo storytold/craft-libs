@@ -19,6 +19,22 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A component that takes clicks or the focus and wraps its content tells the row so with `Component::wraps_whole`.
   `MeasureCx::widest_word`, `least_wrapped` and `least_doc` give the least of a text that wraps.
 
+### craft-font-store: a removed or replaced font stays away when its old file can't be deleted
+
+- After an install that was cut short, the old file of a font could go back into the family's folder although the font
+  had been removed or replaced since. That happened when the file could not be deleted or moved, and when the folder of
+  removals was renamed during the removal. The install's record now says that the file doesn't go back, and later calls
+  try again to delete it. A file that is kept for the user stays in its temporary folder, also when the record of an
+  earlier removal still names it, and so does an old file whose install record is damaged. When the install's record
+  can't say that a file is kept, the file gets another name there, and until that works no later call deletes it. When
+  it has both names after a stop at that point, it doesn't go back either.
+- A replaced file that an install which failed could neither put back nor move to `.removing/` stays under `.staging/`
+  until the user takes it. Before, a later install deleted it after an hour.
+- When the record of a removal is damaged and removed fonts are still beside it, an old file that `manifest.json` does
+  not list waits. Before, it went back.
+- `FontStore::remove_user_source` and `replace_user_source` return an error when the source's cached index can't be
+  removed, and the list stays as it was. Before, the old index could show up again under the same address.
+
 ### craft-ui-contract: a button keeps its label in a short `SpaceBetween` row
 
 - In a `RowAlign::SpaceBetween` row that does not wrap and is too short for its children, a text that elides or wraps,
@@ -126,6 +142,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   merges. What is left of one of 510 crossing strips takes about 0.06 s to find instead of about 1 s. The outlines are
   the same.
 - A region whose source index is past the shapes no longer matches a face by its position. It is united as it is given.
+- A region that matches no face of the shapes stays in a merge. Before, a merge of shapes whose outlines cross without
+  touching left it out.
+- When one of the `merged` regions of `FaceMerger::merge_rest` matches no face, the rest takes the thin overlaps between
+  the regions, because the merge of `merged` leaves them out. Before, a gap as wide as the overlap could be left.
+- A merge takes in the thin overlap between two of its faces also when another of its faces lies under the same shapes as
+  the overlap. Before, that left a gap as wide as the overlap, less than 0.01 pt. An overlap that shares no edge with a
+  merged face stays out.
 
 ### Image readers: DDS, DPX, Cineon, FITS and SGI decode without a second full-size buffer
 
@@ -139,6 +162,23 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A FITS image of 8- or 16-bit integers opens as F32 when a value other than a blank pixel is negative or above 65535
   after `BZERO` is added. When the F32 samples exceed `Limits::max_alloc`, the image is now refused before they are
   allocated. Before, it was refused afterward.
+
+### Image readers: JPEG-LS, AVIF, HEIF, OpenEXR and Radiance HDR decode without a second full-size buffer
+
+- `craft-image-codecs`: the JPEG-LS, AVIF, HEIF, OpenEXR, deep OpenEXR and Radiance HDR decoders no longer copy the
+  finished 16-bit or float picture into the image. JPEG-LS writes each decoded line into the image instead of keeping
+  whole planes, so an 8-bit JPEG-LS image is limited by its own size: `Limits::max_alloc` no longer has to allow two
+  bytes a pixel. A flat OpenEXR file writes each decompressed block into the image, at its place in the display window
+  when the image opens on one. It no longer holds whole channels, or an image of the data window's size, beside it. The
+  same goes for `decode_exr_part` and `decode_exr_channels`. `cicp::linearize`, which turns PQ and HLG pictures into
+  linear light, writes the new image directly.
+- These buffers still exist beside the image: the blocks of an OpenEXR file that are being decompressed, the samples of
+  a deep OpenEXR file, the coded pictures of AVIF and HEIF, and the 16-bit picture that an 8-bit or linear-light AVIF or
+  HEIF image is made from.
+- `craft-heif`: `decode_ne_bytes` returns the picture as bytes, two for each 16-bit sample, in native order. The decoder
+  returns `Error::Limit` when there is no memory for the RGB picture or for a crop, rotation or mirror of it. Before, the
+  process ended.
+- `craft-dpx`: `decode` returns `Error::LimitExceeded` when there is no memory for the picture. Before, the process ended.
 
 ### craft-font-store: no font is deleted without proof after an install or a removal that was cut short
 
@@ -7034,6 +7074,19 @@ Breaking (migrate as shown):
 - `Mesh::validate` adds a submesh's start and count as `u64`, so on 32-bit targets such as
   `wasm32` a range whose sum overflows `usize` is reported as out of range instead of
   overflowing. The remaps rely on this check.
+
+### craft-scraft-format: a plugin's own values of driven parameters
+
+- `Insert::own_params: BTreeMap<String, f32>`: the plugin's own values of parameters the host was driving when `state`
+  was captured, so an app can return a parameter to what the user set once no automation lane drives it, also after
+  reopening. This only stores the values: SoundCraft fills and applies them in its own change
+  (storytold/soundcraft#2917). `Insert::set_state_bytes` clears them, since they belong to the state it replaces.
+- It is skipped when empty, and sessions without it load and keep their previous required version. A nonempty map
+  declares format version 6, preventing an older reader from silently dropping these user settings on save. Clearing
+  the last map restores the previous content-driven minimum version.
+- Breaking: `Insert` gains a public field, so struct literals and exhaustive patterns of it need the new field.
+  Affected app: SoundCraft (the literal in `window_view`, `crates/ui-egui/src/panels/plugins.rs`). There is no additive
+  form: the file is this struct's serde form.
 
 ### craft-behavior, craft-ui-canvas, craft-draw: a guide drawn across one board pulls only there
 
