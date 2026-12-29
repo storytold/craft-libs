@@ -845,7 +845,9 @@ impl FontStore {
                 record.finish(&self.dir, &taken.stage, &dir);
             } else {
                 let _ = remove_staged(&taken.stage, &dir.join(LEDGER_BACKUP));
-                forget(&taken.stage, &dir);
+                if !taken.needs_record {
+                    forget(&taken.stage, &dir);
+                }
             }
             // Closes the stage, which is deleted below.
             drop(taken);

@@ -149,16 +149,27 @@ impl FontStore {
 
     /// Saves the sources the user added as `change` leaves them; an error it returns saves nothing. The cached index of
     /// the source at `dropped`, which `change` takes out of the list, goes under the same lock: no download of a source
-    /// added there again comes between the two.
+    /// added there again comes between the two. The index gets another name first, and its own again when the list
+    /// can't be saved. When it can't be renamed, the list stays as it was: a source added there later would show the
+    /// old index as its own.
     fn change_sources(&self, dropped: Option<&str>, change: impl FnOnce(&mut Vec<UserSource>) -> Result<(), Error>) -> Result<(), Error> {
         let _lock = self.lock()?;
         let mut settings = self.readable_settings()?;
         change(&mut settings.user_sources)?;
-        self.write_settings(&settings)?;
-        if let Some(url) = dropped {
-            let _ = std::fs::remove_file(self.user_cache(url));
+        let Some(url) = dropped else { return self.write_settings(&settings) };
+        let cache = self.user_cache(url);
+        let aside = cache.with_extension("old");
+        match std::fs::rename(&cache, &aside) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return self.write_settings(&settings),
+            renamed => renamed.map_err(io("removing the saved index of the font source"))?,
         }
-        Ok(())
+        let saved = self.write_settings(&settings);
+        // The next download saves an index that can't get its name back, and nothing reads one that stays aside.
+        let cleared = if saved.is_ok() { std::fs::remove_file(&aside) } else { std::fs::rename(&aside, &cache) };
+        if let Err(error) = cleared {
+            log::warn!("cannot clear the saved index of a font source at {}: {error}", aside.display());
+        }
+        saved
     }
 
     /// Saves `settings`; the caller holds the store's lock.
@@ -198,14 +209,13 @@ impl FontStore {
     /// If the trimmed `new_url` exactly matches the listed address, nothing changes. A different
     /// spelling of the same request, such as a different `#fragment`, is accepted. The source keeps
     /// its place in the list and is otherwise treated as newly added. Its old `last_sha256` is
-    /// dropped. If its cached index file can't be deleted, it stays until the next download from
-    /// that address. Families installed from it stay installed.
+    /// dropped, and so is its cached index. Families installed from it stay installed.
     ///
     /// [`Error::NotAllowed`] for an agent, [`Error::BadUrl`] for an invalid new HTTPS address,
     /// [`Error::SourceListed`] for one that another source has ([`crate::same_source_address`]),
     /// [`Error::SourceNotListed`] when `url` isn't in the list, and [`Error::Io`] when
-    /// `settings.json`, which has the list, can't be read. The list stays as it was after each of
-    /// them.
+    /// `settings.json`, which has the list, can't be read or the cached index can't be removed.
+    /// The list stays as it was after each of them.
     pub fn replace_user_source(&self, url: &str, new_url: &str) -> Result<(), Error> {
         let source = self.new_user_source(new_url)?;
         if source.url == url {
@@ -237,10 +247,10 @@ impl FontStore {
         Ok(UserSource { url: url.to_string(), added_at, last_sha256: None })
     }
 
-    /// Removes a source the user added, and its cached index, from the user's own action. If the
-    /// cached index file can't be deleted, it stays until the next download from that address.
-    /// Families installed from it stay installed. [`Error::NotAllowed`] for an agent, and
-    /// [`Error::Io`] when `settings.json`, which has the list, can't be read.
+    /// Removes a source the user added, and its cached index, from the user's own action. Families
+    /// installed from it stay installed. [`Error::NotAllowed`] for an agent, and [`Error::Io`] when
+    /// `settings.json`, which has the list, can't be read or that index can't be removed. The source
+    /// stays in the list after each of them.
     pub fn remove_user_source(&self, url: &str) -> Result<(), Error> {
         if self.caller != Caller::User {
             return Err(Error::NotAllowed);

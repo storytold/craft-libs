@@ -17,6 +17,37 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - New `is_source_address` tells whether an address can be added, and `same_source_address` whether two are one source.
   `craft-font-manager`'s `FakeStore` uses both, so it refuses a bad port or percent escape too.
 
+### craft-ui-widgets: a text that wraps takes more lines before the button beside it is cut
+
+- In a row too short for its children that does not wrap, a text that wraps narrows to its widest word before a button
+  beside it loses a part of its label. Before, both narrowed by the same share. In a bar nothing changes.
+- A link that wraps, document text (`Text::spans`), `SelectableText` with `multiline` and `DetailText` with `wraps`
+  report their widest word as their least width, and document text that elides its readable least. Before, they
+  reported their whole line, so a short row cut the button beside them.
+- An elided text in a `RowAlign::SpaceBetween` row narrows before a button inside a `Row` or a `Stack` in that row. Before,
+  the button could be cut in a row a few points too narrow.
+- A container inside a short row is measured again when the row gives it more room and a text or a label in it was cut.
+- The least width of Chinese and Japanese text that wraps is that of about four characters. Before, a sentence without a
+  space counted as one word.
+- A component that takes clicks or the focus and wraps its content tells the row so with `Component::wraps_whole`.
+  `MeasureCx::widest_word`, `least_wrapped` and `least_doc` give the least of a text that wraps.
+
+### craft-font-store: a removed or replaced font stays away when its old file can't be deleted
+
+- After an install that was cut short, the old file of a font could go back into the family's folder although the font
+  had been removed or replaced since. That happened when the file could not be deleted or moved, and when the folder of
+  removals was renamed during the removal. The install's record now says that the file doesn't go back, and later calls
+  try again to delete it. A file that is kept for the user stays in its temporary folder, also when the record of an
+  earlier removal still names it, and so does an old file whose install record is damaged. When the install's record
+  can't say that a file is kept, the file gets another name there, and until that works no later call deletes it. When
+  it has both names after a stop at that point, it doesn't go back either.
+- A replaced file that an install which failed could neither put back nor move to `.removing/` stays under `.staging/`
+  until the user takes it. Before, a later install deleted it after an hour.
+- When the record of a removal is damaged and removed fonts are still beside it, an old file that `manifest.json` does
+  not list waits. Before, it went back.
+- `FontStore::remove_user_source` and `replace_user_source` return an error when the source's cached index can't be
+  removed, and the list stays as it was. Before, the old index could show up again under the same address.
+
 ### craft-ui-contract: a button keeps its label in a short `SpaceBetween` row
 
 - In a `RowAlign::SpaceBetween` row that does not wrap and is too short for its children, a text that elides or wraps,
@@ -59,7 +90,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   takes about 0.06 s to make instead of about 2 s.
 - `start_nearest` and the refits that keep a closed path's start (such as Simplify) start a path that crosses itself at
   the start point on the way through the crossing that comes first along the old path. Before, a figure eight could
-  start on the later one.
+  start on the later one. That includes a segment that crosses itself at a small angle beside the start point, a long
+  one that crosses itself close to its ends, and a mirrored loop.
 
 ### craft-design-lint, craft-platform: `file/private-mode` follows more calls, and a FIFO does not stop a recovery move
 
@@ -124,6 +156,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   merges. What is left of one of 510 crossing strips takes about 0.06 s to find instead of about 1 s. The outlines are
   the same.
 - A region whose source index is past the shapes no longer matches a face by its position. It is united as it is given.
+- A region that matches no face of the shapes stays in a merge. Before, a merge of shapes whose outlines cross without
+  touching left it out.
+- When one of the `merged` regions of `FaceMerger::merge_rest` matches no face, the rest takes the thin overlaps between
+  the regions, because the merge of `merged` leaves them out. Before, a gap as wide as the overlap could be left.
+- A merge takes in the thin overlap between two of its faces also when another of its faces lies under the same shapes as
+  the overlap. Before, that left a gap as wide as the overlap, less than 0.01 pt. An overlap that shares no edge with a
+  merged face stays out.
 
 ### Image readers: DDS, DPX, Cineon, FITS and SGI decode without a second full-size buffer
 
