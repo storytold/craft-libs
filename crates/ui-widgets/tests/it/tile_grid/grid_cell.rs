@@ -2,6 +2,7 @@
 //! its row is as high as the lines of tiles it shows there.
 
 use craft_behavior::{ColumnWidth, DisplayOrder, ItemSource, Sense, SizeHint, keyed};
+use craft_i18n::Direction;
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, BodyCx, Common, Component, Container, ContainerProps, Cx, EndRegion, Role};
 use craft_ui::contract::{Gap, LeastWidth, MemoView, Pad, Scroll, Sizing};
@@ -366,15 +367,139 @@ fn tiles_below_a_wide_button_in_a_header_lie_across_it() {
         Grid::new(&[ColumnWidth::Content])
             .gap(Gap::Tight)
             .show(ui, |ui, _| {
+                let mut tiles = Rect::NOTHING;
                 let stack = Stack::new().fill_width().pad(Pad::None).header(|ui, _| {
                     Button::new(WIDE).show(ui);
-                    two_tiles(&mut false, ui);
+                    tiles = two_tiles(&mut false, ui);
                 });
-                let stack = stack.show(ui, |ui, _| _ = Button::new("Body").show(ui)).output.rect;
-                [stack, Button::new("After").show(ui).rect]
+                let body = stack.show(ui, |ui, _| Button::new("Body").show(ui).rect).inner.expect("the stack shows");
+                [tiles, body, Button::new("After").show(ui).rect]
             })
             .inner
     });
+}
+
+/// Where a container holds its tiles.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Region {
+    Header,
+    Footer,
+    /// The footer in a column at the end edge.
+    FooterBeside,
+    End,
+}
+
+/// The rects of a container that fills its cell and holds the tiles in `region`, and of the button in its body.
+fn tiles_in_region(ui: &mut Ui, region: Region, memo: bool) -> [Rect; 2] {
+    let mut body = Rect::NOTHING;
+    let content = |ui: &mut Ui, _: &mut BodyCx<'_>| body = Button::new("Body").show(ui).rect;
+    let around = if region == Region::End {
+        let props = ContainerProps::new().sizing(Sizing::FillWidth).end(EndRegion::new());
+        TilesAtEnd { common: Common::new(), props, memo }.show(ui, content).output.rect
+    } else {
+        let held = |ui: &mut Ui, _: &mut BodyCx<'_>| _ = tiles(ui, memo, false);
+        let stack = Stack::new().fill_width().pad(Pad::None);
+        let stack = match region {
+            Region::Header => stack.header(held),
+            Region::Footer => stack.footer(held),
+            _ => stack.footer(held).footer_beside(),
+        };
+        stack.show(ui, content).output.rect
+    };
+    [around, body]
+}
+
+/// What follows the tiles in a region of a container starts a gap after the last tile, whether the column is wider or
+/// narrower than the tiles ask for, and in an `Even` column that is wider than the room beside the other one.
+#[trial]
+fn a_region_ends_at_the_tiles_it_shows() {
+    const ONE: &[ColumnWidth] = &[ColumnWidth::Content];
+    const TWO: &[ColumnWidth] = &[ColumnWidth::Even; 2];
+    let regions = [Region::Header, Region::Footer, Region::FooterBeside, Region::End];
+    let columns = [(ONE, WIDE), (ONE, "A button as wide as one tile and a half"), (ONE, "Go"), (TWO, WIDE)];
+    let cases = regions.into_iter().flat_map(|region| [false, true].map(|memo| (region, memo)));
+    for ((region, memo), (columns, name)) in cases.flat_map(|case| columns.map(|column| (case, column))) {
+        for (fill_width, direction) in [(false, Direction::Ltr), (true, Direction::Ltr), (true, Direction::Rtl)] {
+            let what = format!("{region:?}, memo {memo}, {} columns, {name}, fill width {fill_width}, {direction:?}", columns.len());
+            let seen = Rc::new(Cell::new([Rect::NOTHING; 3]));
+            let held = Rc::clone(&seen);
+            let mut fixture = Fixture::new(move |ui: &mut Ui| {
+                let grid = Grid::new(columns).gap(Gap::Tight);
+                let grid = if fill_width { grid.fill_width() } else { grid };
+                grid.show(ui, |ui, _| {
+                    let [around, body] = tiles_in_region(ui, region, memo);
+                    for _ in 1..columns.len() {
+                        craft_ui::layout::empty_cell(ui);
+                    }
+                    held.set([around, body, Button::new(name).show(ui).rect]);
+                });
+            });
+            fixture.direction(direction).room(Vec2::new(ROOM, 1200.0)).settle();
+            let [around, body, next] = seen.get();
+            let last = fixture.by_label("Tile 1").unwrap_or_else(|| panic!("{what}: the tile shows")).rect;
+            let after = if region == Region::Header { body.top() } else { around.bottom() };
+            assert!((0.0..MOST_GAP).contains(&(after - last.bottom())), "{what}: {last:?} ends a gap before {after}, in {around:?}");
+            assert!((0.0..MOST_GAP).contains(&(next.top() - around.bottom())), "{what}: the next row follows: {around:?} {next:?}");
+            if matches!(region, Region::Header | Region::Footer) {
+                let first = fixture.by_label("Tile 0").unwrap_or_else(|| panic!("{what}: the tile shows")).rect;
+                let start = if direction == Direction::Rtl { around.right() - first.right() } else { first.left() - around.left() };
+                assert!((0.0..MOST_GAP).contains(&start), "{what}: the tiles start at the start edge: {first:?} {around:?}");
+            }
+        }
+    }
+}
+
+/// An end region is as high as the tiles in it, in a container in no grid too.
+#[trial]
+fn an_end_region_is_as_high_as_its_tiles() {
+    for sizing in [Sizing::Content, Sizing::FillWidth] {
+        let ([around, next], fixture) = settled("tiles in an end region", ROOM, move |ui| {
+            let props = ContainerProps::new().sizing(sizing).end(EndRegion::new());
+            let around = TilesAtEnd { common: Common::new(), props, memo: false };
+            let around = around.show(ui, |ui, _| _ = Button::new("Body").show(ui)).output.rect;
+            Some([around, Button::new("After").show(ui).rect])
+        });
+        let last = fixture.by_label("Tile 1").unwrap_or_else(|| panic!("{sizing:?}: the tile shows")).rect;
+        assert!((0.0..MOST_GAP).contains(&(around.bottom() - last.bottom())), "{sizing:?}: it ends at its tiles: {around:?} {last:?}");
+        assert!(around.bottom() <= next.top(), "{sizing:?}: the next child starts below it: {around:?} {next:?}");
+    }
+}
+
+/// The header of an indented stack wraps its tiles at the width it measured them at.
+#[trial]
+fn an_indented_header_ends_at_the_tiles_it_shows() {
+    let ([body], fixture) = settled("tiles in an indented header", ROOM, |ui| {
+        Grid::new(&[ColumnWidth::Even; 2])
+            .gap(Gap::Tight)
+            .show(ui, |ui, _| {
+                let stack = Stack::new().fill_width().pad(Pad::None).indent(1).header(|ui, _| _ = two_tiles(&mut false, ui));
+                let body = stack.show(ui, |ui, _| Button::new("Body").show(ui).rect).inner.expect("the stack shows");
+                craft_ui::layout::empty_cell(ui);
+                Button::new(WIDE).show(ui);
+                [body]
+            })
+            .inner
+    });
+    let last = fixture.by_label("Tile 1").expect("the tile shows").rect;
+    assert!((0.0..MOST_GAP).contains(&(body.top() - last.bottom())), "the body follows the last tile: {last:?} {body:?}");
+}
+
+/// A footer is as high as the tiles in it, below the body and beside it, in a stack in no grid too.
+#[trial]
+fn a_footer_is_as_high_as_its_tiles() {
+    for (fill, beside) in [(false, false), (true, false), (true, true)] {
+        let what = format!("fill {fill}, beside {beside}");
+        let ([stack, next], fixture) = settled(&what, ROOM, move |ui| {
+            let stack = Stack::new().pad(Pad::None).footer(|ui, _| _ = two_tiles(&mut false, ui));
+            let stack = if fill { stack.fill_width() } else { stack };
+            let stack = if beside { stack.footer_beside() } else { stack };
+            let stack = stack.show(ui, |ui, _| _ = Button::new("Body").show(ui)).output.rect;
+            Some([stack, Button::new("After").show(ui).rect])
+        });
+        let last = fixture.by_label("Tile 1").unwrap_or_else(|| panic!("{what}: the tile shows")).rect;
+        assert!((0.0..MOST_GAP).contains(&(stack.bottom() - last.bottom())), "{what}: the stack ends at its tiles: {stack:?} {last:?}");
+        assert!(stack.bottom() <= next.top(), "{what}: the next child starts below the stack: {stack:?} {next:?}");
+    }
 }
 
 /// A container that fills its width, with tiles in its end region.
@@ -385,6 +510,7 @@ struct TilesAtEnd {
     common: Common,
     #[container]
     props: ContainerProps,
+    memo: bool,
 }
 
 impl Component for TilesAtEnd {
@@ -407,50 +533,7 @@ impl Component for TilesAtEnd {
 
 impl Container for TilesAtEnd {
     fn end(&mut self, ui: &mut Ui, _: &mut BodyCx<'_>) {
-        two_tiles(&mut false, ui);
-    }
-}
-
-/// The row of a container with tiles in its end region is as high as the lines of tiles it shows.
-#[trial]
-fn tiles_in_an_end_region_keep_the_row_to_their_lines() {
-    let ([around, wide, next], fixture) = settled("tiles in the end region", ROOM, |ui| {
-        Grid::new(&[ColumnWidth::Content])
-            .gap(Gap::Tight)
-            .show(ui, |ui, _| {
-                let props = ContainerProps::new().sizing(Sizing::FillWidth).end(EndRegion::new());
-                let around = TilesAtEnd { common: Common::new(), props };
-                let around = around.show(ui, |ui, _| _ = Button::new("Body").show(ui)).output.rect;
-                [around, Button::new(WIDE).show(ui).rect, Button::new("After").show(ui).rect]
-            })
-            .inner
-    });
-    let last = fixture.by_label("Tile 1").expect("the tile shows").rect;
-    assert!((0.0..MOST_GAP).contains(&(around.bottom() - last.bottom())), "the container ends at its tiles: {around:?} {last:?}");
-    for (above, below) in [(around, wide), (wide, next)] {
-        let gap = below.top() - above.bottom();
-        assert!((0.0..MOST_GAP).contains(&gap), "a row follows the one before it a gap apart, not {gap}");
-    }
-}
-
-/// Tiles in a column at the end of a stack keep the width they ask for, and the stack is as high as their lines.
-#[trial]
-fn tiles_beside_a_stacks_body_keep_the_row_to_their_lines() {
-    let ([stack, wide, next], fixture) = settled("tiles beside the body", ROOM, |ui| {
-        Grid::new(&[ColumnWidth::Content])
-            .gap(Gap::Tight)
-            .show(ui, |ui, _| {
-                let stack = Stack::new().fill_width().pad(Pad::None).footer(|ui, _| _ = two_tiles(&mut false, ui)).footer_beside();
-                let stack = stack.show(ui, |ui, _| _ = Button::new("Body").show(ui)).output.rect;
-                [stack, Button::new(WIDE).show(ui).rect, Button::new("After").show(ui).rect]
-            })
-            .inner
-    });
-    let last = fixture.by_label("Tile 1").expect("the tile shows").rect;
-    assert!((0.0..MOST_GAP).contains(&(stack.bottom() - last.bottom())), "the stack ends at its tiles: {stack:?} {last:?}");
-    for (above, below) in [(stack, wide), (wide, next)] {
-        let gap = below.top() - above.bottom();
-        assert!((0.0..MOST_GAP).contains(&gap), "a row follows the one before it a gap apart, not {gap}");
+        tiles(ui, self.memo, false);
     }
 }
 

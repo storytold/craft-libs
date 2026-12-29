@@ -315,6 +315,20 @@ impl<'b> BodyHooks<'b> {
         inner
     }
 
+    /// A container laid out across a grid column keeps its regions to the width it measured at, from the start edge,
+    /// since its cell can reach past the room the grid has left.
+    pub(super) fn fit_regions_to_room(&self, mut inner: Rect, room: Vec2) -> Rect {
+        let width = room.x.max(0.0);
+        if self.cell.is_some() && width < inner.width() {
+            if self.frame_rtl {
+                inner.min.x = inner.max.x - width;
+            } else {
+                inner.max.x = inner.min.x + width;
+            }
+        }
+        inner
+    }
+
     /// Whether the container's body is laid out across the width it is offered: the container is given the width,
     /// passes it on, or is held across the width its column settled on.
     pub(super) fn wide(&self) -> bool {

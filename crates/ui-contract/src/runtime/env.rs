@@ -352,8 +352,7 @@ pub struct Scoped {
     /// and the one a child placed in flow closes.
     pub(crate) flow_body: Option<Id>,
     /// The body of the container whose header, footer or end region places the scope's direct children. A collection
-    /// there reports to it, as one in the body does (`layout::report_view_held_cell`). `None` in a region that keeps its
-    /// measured width: a footer in the end region or in the body.
+    /// there reports to it, as one in the body does (`layout::report_view_held_cell`).
     pub(crate) region_of: Option<Id>,
     /// The `Stack` body that places the scope's direct children in flow and the gap it leaves between them; it holds
     /// only while that body is the scope's flow (`flow_of`).
