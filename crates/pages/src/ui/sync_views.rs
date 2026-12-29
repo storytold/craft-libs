@@ -215,5 +215,8 @@ fn follow(leader: &PageViewState, follower: &mut PageViewState, last_offset: &mu
         }
         *last_current = Some(leader.current);
     }
-    *follower != before
+    let changed = *follower != before;
+    // The view takes this back in its pass, so it is left out of what counts as a change.
+    follower.follows = follower.offset == leader.offset;
+    changed
 }

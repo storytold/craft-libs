@@ -128,6 +128,9 @@ pub struct PageViewState {
     pub turn: Option<bool>,
     /// A view with pages placed `offset`, or a follower copied it from one, so a new view keeps it even at 0.
     pub(crate) placed: bool,
+    /// A follower shows the leader's offset in this pass, so a reading order copied with it does not move the view.
+    #[serde(skip)]
+    pub(crate) follows: bool,
 }
 
 /// Where the creative set's page view ([`ComponentSet::Creative`](craft_theme::ComponentSet::Creative)) takes its
@@ -230,6 +233,7 @@ impl PageViewState {
             go_to: None,
             turn: None,
             placed: false,
+            follows: false,
         }
     }
 
@@ -977,6 +981,9 @@ struct Memory {
     discrete_thumb: Option<ThumbPosition>,
     layout: Option<(LayoutKey, Arc<Placed>)>,
     offset: Option<(f64, f64)>,
+    /// The page count and horizontal offset the reading-start rule placed, while the view stays there: pages that arrive
+    /// later (the first page's partner) are placed again.
+    start: Option<(usize, f64)>,
 }
 
 /// The mapping between the layout's screen points and the canvas view's document units: the view shows the shown
@@ -1113,6 +1120,7 @@ fn run_pass(
     if reposition {
         state.go_to(state.current);
     }
+    let regrown = mem.start.is_some_and(|(pages, x)| pages < count && state.offset.0 == x);
     // The layout the canvas was given its view for: what this pass draws, whatever the pass makes of the state.
     let drawn = build.of(&state);
     let drawn_frame = Frame::of(&drawn);
@@ -1146,8 +1154,9 @@ fn run_pass(
     // current row; else a spread wider than the view would open on its later page and the first Left would turn past
     // the earlier one unseen. The row's edge, not the content's: a cover sits left of the centre line, and a wider
     // spread after it would put the content's right edge past it. Both apply to a view with no offset placed and no
-    // go-to.
-    if mem.offset.is_none() && !state.placed && state.go_to.is_none() && state.display == PageDisplay::TwoUp && state.offset.0 == 0.0 {
+    // go-to, and again as pages arrive while the view stays where they put it.
+    let fresh = mem.offset.is_none() && !state.placed && state.offset.0 == 0.0;
+    if (fresh || regrown) && state.go_to.is_none() && state.display == PageDisplay::TwoUp {
         let (lo, hi) = offset_range(geo.doc.x0, geo.doc.x1, vw);
         let side = build.spacing.side;
         let row = row_rect(&geo, state.current, &build.layout_options(&state));
@@ -1158,9 +1167,15 @@ fn run_pass(
             Some(row) => row.x0 - side,
             None => 0.0,
         };
-        if state.rtl || x != 0.0 {
+        let before = state.offset.0;
+        if regrown || state.rtl || x != 0.0 {
             state.offset.0 = clamp_between(x, lo, hi);
         }
+        // This pass's canvas already has the view of the old place; the next one shows the new.
+        if regrown && state.offset.0 != before {
+            ui.ctx().request_repaint();
+        }
+        mem.start = Some((count, state.offset.0));
     }
     state.zoom = geo.scale / SCREEN_POINTS_PER_POINT;
 
@@ -1590,6 +1605,8 @@ impl Pending {
             state.placed = false;
         }
         state.offset = offset;
+        state.follows = false;
+        mem.start = mem.start.filter(|&(_, x)| count > 0 && x == offset.0);
         if state.continuous && count > 0 && !went && mem.offset.is_some_and(|last| last != offset) {
             state.current = shown_most(&geo.layout, state.current, offset.1, vh);
         }
@@ -1993,7 +2010,7 @@ impl LayoutKey {
         self.options.display != state.display
             || self.options.continuous != state.continuous
             || self.options.cover != state.cover
-            || self.options.rtl != state.rtl
+            || (!state.follows && self.options.rtl != state.rtl)
             || self.fit != state.fit
             || self.rotation != state.rotation
     }

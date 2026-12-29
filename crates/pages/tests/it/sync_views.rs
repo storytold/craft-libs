@@ -128,6 +128,37 @@ fn a_follower_drawn_later_keeps_the_offset_zero_of_a_right_to_left_leader() {
     assert!(follower <= leader, "the follower shows what the leader shows: {follower} and {leader}");
 }
 
+/// The reading order copied from the leader does not send the follower back to the top of its own page: it stays
+/// where the leader's go-to put the leader.
+#[trial]
+fn a_follower_keeps_the_leaders_place_when_the_reading_order_turns_with_a_go_to() {
+    let offsets: Rc<RefCell<[(f64, f64); 2]>> = Rc::default();
+    let seen = Rc::clone(&offsets);
+    let turn = Rc::new(Cell::new(false));
+    let turned = Rc::clone(&turn);
+    let pages = DemoPages::new(3);
+    let mut pair = SyncedViewsState::default();
+    let mut leader = PageViewState::default();
+    (leader.display, leader.fit, leader.zoom) = (PageDisplay::TwoUp, Fit::None, 2.0);
+    let (mut left, mut right) = (PageViewState::default(), leader);
+    let mut fixture = Fixture::new(move |ui| {
+        if turned.replace(false) {
+            right.rtl = true;
+            right.go_to_fraction(0, 0.3);
+        }
+        SyncedViews::new("Compare", &mut pair).halves(ui, (&mut left, &mut right), |ui, rect, state, half| {
+            let label = if half == Lead::Left { "Old pages" } else { "New pages" };
+            Some(PageView::new(label, &pages, state, PAPER).show_at(ui, rect, |_, _| ()))
+        });
+        *seen.borrow_mut() = [left.offset, right.offset];
+    });
+    fixture.room(vec2(900.0, 600.0)).settle();
+    turn.set(true);
+    fixture.settle();
+    let [follower, leader] = *offsets.borrow();
+    assert!((follower.1 - leader.1).abs() < 1.0, "the follower shows what the leader shows: {follower:?} and {leader:?}");
+}
+
 /// Demo pages that are not there until `0` is raised, as a document still loading.
 struct LaterPages(Rc<Cell<usize>>, DemoPages);
 

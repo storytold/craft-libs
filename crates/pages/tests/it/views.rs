@@ -2447,6 +2447,41 @@ fn right_to_left_pages_that_arrive_after_an_empty_pass_open_at_the_right_edge() 
     assert!(first.x1 > shown.offset.0 && first.x1 <= shown.offset.0 + view, "its right edge shows: {first:?} at {:?}", shown.offset);
 }
 
+#[trial]
+fn right_to_left_pages_that_join_the_first_one_open_at_the_right_edge() {
+    let count = Rc::new(Cell::new(1));
+    let start = state_with(|s| {
+        s.display = PageDisplay::TwoUp;
+        s.rtl = true;
+        s.fit = Fit::None;
+        s.zoom = 2.0;
+    });
+    let Rig { mut fixture, out, .. } = rig_over(LaterPages(Rc::clone(&count), DemoPages::new(6)), start, NavigationOptions::default(), true);
+    count.set(6);
+    fixture.settle();
+    let shown = out.borrow();
+    let (first, view) = (shown.rects[0], f64::from(shown.view.width()));
+    assert!(first.x1 > shown.offset.0 && first.x1 <= shown.offset.0 + view, "its right edge shows: {first:?} at {:?}", shown.offset);
+}
+
+#[trial]
+fn a_right_to_left_view_scrolled_before_its_pages_join_stays_put() {
+    let count = Rc::new(Cell::new(1));
+    let start = state_with(|s| {
+        s.display = PageDisplay::TwoUp;
+        s.rtl = true;
+        s.fit = Fit::None;
+        s.zoom = 2.0;
+    });
+    let Rig { mut fixture, state, .. } = rig_over(LaterPages(Rc::clone(&count), DemoPages::new(6)), start, NavigationOptions::default(), true);
+    state.borrow_mut().offset.0 -= 100.0;
+    fixture.settle();
+    let scrolled = state.borrow().offset.0;
+    count.set(6);
+    fixture.settle();
+    assert!((state.borrow().offset.0 - scrolled).abs() < 1.0, "the scrolled view stays: {scrolled} and {:?}", state.borrow().offset);
+}
+
 /// In a continuous view the current page is the one that shows the most of itself, the topmost of a tie; the page
 /// gone to stays current while it shows wholly or as much as any other, as the reader scrolls (production's rule,
 /// not the page under the view's middle).
