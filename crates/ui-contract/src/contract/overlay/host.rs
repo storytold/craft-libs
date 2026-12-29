@@ -208,6 +208,14 @@ pub(crate) fn layer_motion(ctx: &Context, overlay: &Overlay, policy: MotionPolic
 /// palette window would cover is also painted above the palettes ([`windows::lift_layer`]). So is a modal a document
 /// window would cover and, on Windows, one that a palette its window owns would cover.
 pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut Ui)) -> LayerOut {
+    // A blocking modal must keep its controls visible and let its own exit motion fade them.
+    let visible;
+    let layer = if layer.overlay.rank.is_modal() && layer.overlay.opacity <= 0.0 {
+        visible = layer.overlay.clone().opacity(1.0);
+        &Layer { overlay: &visible, ..*layer }
+    } else {
+        layer
+    };
     if !layer.overlay.is_full_window()
         && let Some(popup) = windows::popup_room(ctx)
     {
@@ -331,6 +339,10 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
         }
         let _surface_limit = crate::primitives::limit_surfaces(ctx, ui.layer_id(), limit);
         areas::fade(ui, layer.fade * overlay.opacity);
+        // Faded out, the layer is still laid out but nothing in it takes focus or a key.
+        if overlay.opacity <= 0.0 {
+            ui.disable();
+        }
         // The layer is not inside its opener's arena, roving group, scroll, row or label scope: its content starts
         // from the opener's inherited env with the layer-local fields fresh, and outside the opener's scopes.
         let installed = Env::install_for(ui, layer.env.capture().env());
@@ -341,8 +353,11 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
         // Every layer is a focus scope, one without a policy (`FocusPolicy::NONE`) included: its stops are the layer's,
         // not those of the scope it was opened in, so a trap around it leaves them out (a menu's companion bar).
         if real {
-            let entering = !std::mem::replace(&mut memory.scope_entered, true);
-            focus::push_scope_from(ctx, layer.id, scope_focus(overlay.focus, memory.pointed), None, opener, layer.exiting, Some(entering));
+            // A layer at no opacity takes no focus yet and traps no Tab: its first focus and its trap wait until it shows.
+            let shown = overlay.opacity > 0.0;
+            let entering = shown && !std::mem::replace(&mut memory.scope_entered, true);
+            let policy = FocusPolicy { trap: overlay.focus.trap && shown, ..scope_focus(overlay.focus, memory.pointed) };
+            focus::push_scope_from(ctx, layer.id, policy, None, opener, layer.exiting, Some(entering));
             if let Some(adopted) = adopted {
                 focus::nest_scope(ctx, layer.id, adopted);
             }
@@ -404,6 +419,7 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
     entry.side = placed.side;
     entry.asked = placed.asked;
     entry.exiting = layer.exiting;
+    entry.invisible = overlay.opacity <= 0.0;
     entry.cover = cover;
     entry.region = layer.region;
     entry.among_windows = overlay.among_windows;
@@ -477,7 +493,7 @@ fn host_in_popup(ctx: &Context, layer: &Layer<'_>, popup: PopupRoom, body: &mut 
     }
     // The body reports in its parent's space: the popup's points are the opener's screen less the layer's place.
     let to_parent = overlay::parent_space(ctx, layer.id);
-    let takes_pointer = overlay.takes_pointer();
+    let takes_pointer = !layer.exiting && overlay.takes_pointer();
     let spec = WindowSpec::popup()
         .takes_focus(takes_pointer && (scope.is_some() || overlay.rank.takes_keys()))
         .passes_pointer(!takes_pointer)
@@ -485,7 +501,7 @@ fn host_in_popup(ctx: &Context, layer: &Layer<'_>, popup: PopupRoom, body: &mut 
     let known = measured.map(|size| Rect::from_min_size(unplaced.at, size));
     let open = PopupOpen { id: layer.id, spec: &spec, rect: known.map(|rect| rect.translate(popup.origin.to_vec2())) };
     let mut shown = None;
-    windows::show_popup(ctx, &open, |ui| {
+    let opening = windows::show_popup(ctx, &open, |ui| {
         let at = unplaced.at.to_vec2();
         overlay::note_parent_space(ui.ctx(), layer.id, egui::emath::TSTransform::from_translation(-at) * to_parent);
         shown = Some(show_in_popup(ui, layer, &unplaced, PopupFacts { min_width, scope, adopted }, &mut memory, &mut *body));
@@ -507,6 +523,7 @@ fn host_in_popup(ctx: &Context, layer: &Layer<'_>, popup: PopupRoom, body: &mut 
     entry.side = placed.side;
     entry.asked = placed.asked;
     entry.exiting = layer.exiting;
+    entry.invisible = overlay.opacity <= 0.0;
     entry.scoped = scope.is_some();
     entry.absorbs = overlay.dismiss.outside == Outside::Absorb;
     entry.asks = overlay.dismiss.outside == Outside::Ask;
@@ -518,7 +535,9 @@ fn host_in_popup(ctx: &Context, layer: &Layer<'_>, popup: PopupRoom, body: &mut 
     overlay::record(ctx, entry);
     let viewport = crate::runtime::egui::viewports::viewport_id(layer.id);
     let dismissed = if layer.exiting { None } else { dismissed.or_else(|| popup_dismissal(ctx, layer, rect, pressable, viewport)) };
-    close_family(ctx, layer, layer.exiting || dismissed.is_some(), &mut memory);
+    let closing = layer.exiting || dismissed.is_some();
+    windows::popup_focus(ctx, viewport, opening, spec.takes_focus && dismissed.is_none(), !closing);
+    close_family(ctx, layer, closing, &mut memory);
     remember(layer, ctx, memory);
     LayerOut { dismissed }
 }
@@ -588,6 +607,10 @@ fn show_in_popup(
         }
         let _surface_limit = crate::primitives::limit_surfaces(&ctx, ui.layer_id(), limit);
         areas::fade(ui, layer.fade * overlay.opacity);
+        // Faded out, the layer is still laid out but nothing in it takes focus or a key.
+        if overlay.opacity <= 0.0 {
+            ui.disable();
+        }
         let installed = Env::install_for(ui, env.clone());
         let real = !ui.is_sizing_pass();
         if spec.root.is_some() && layer.exiting {
@@ -596,8 +619,11 @@ fn show_in_popup(
         // The focused stop the scope returns to is in the opener's window; the opener's window takes the OS focus
         // back when the popup closes (`windows::close_popup`).
         if real {
-            let entering = !std::mem::replace(&mut memory.scope_entered, true);
-            focus::push_scope_from(&ctx, layer.id, scope_focus(overlay.focus, memory.pointed), None, None, layer.exiting, Some(entering));
+            // A layer at no opacity takes no focus yet and traps no Tab: its first focus and its trap wait until it shows.
+            let shown = overlay.opacity > 0.0;
+            let entering = shown && !std::mem::replace(&mut memory.scope_entered, true);
+            let policy = FocusPolicy { trap: overlay.focus.trap && shown, ..scope_focus(overlay.focus, memory.pointed) };
+            focus::push_scope_from(&ctx, layer.id, policy, None, None, layer.exiting, Some(entering));
             if let Some(adopted) = adopted {
                 focus::nest_scope(&ctx, layer.id, adopted);
             }
@@ -628,6 +654,7 @@ fn show_in_popup(
     entry.side = placed.side;
     entry.asked = placed.asked;
     entry.exiting = layer.exiting;
+    entry.invisible = overlay.opacity <= 0.0;
     entry.cover = cover;
     entry.scoped = scope.is_some();
     // A command or a modal in the popup's own window asks this entry whether the popup closes.

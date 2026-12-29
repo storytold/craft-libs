@@ -727,6 +727,53 @@ fn outlines(shapes: &[egui::Shape], rect: Rect) -> Vec<(egui::Color32, egui::Cor
         .collect()
 }
 
+/// A bar shown at part opacity fades its surface's border with its members, not only the members.
+#[trial]
+fn a_task_bar_at_half_opacity_fades_its_surface_too() {
+    let border_alpha = |configure: fn(TaskBar<'_>) -> TaskBar<'_>| {
+        let scene = scene();
+        let mut fixture = fixture_with(&scene, configure);
+        fixture.settle();
+        let shapes = fixture.frame_shapes();
+        outlines(&shapes, seen(&scene).rect).iter().map(|(color, _)| color.a()).max()
+    };
+    let full = border_alpha(|bar| bar).expect("the bar's surface border");
+    let half = border_alpha(|bar| bar.opacity(0.5)).expect("the faded bar's surface border");
+    assert!(half < full, "the surface fades with the bar: {half} at half opacity, {full} at full");
+}
+
+/// A bar faded out to nothing takes no press: a click where its More button is leaves the menu closed.
+#[trial]
+fn a_task_bar_at_no_opacity_takes_no_press() {
+    let opens = |opacity: f32| {
+        let scene = scene();
+        let mut fixture = fixture_with(&scene, move |bar| bar.opacity(opacity));
+        fixture.settle();
+        let more = fixture.by_label("More options").expect("the bar has its More button");
+        fixture.click_at(more.rect.center()).settle();
+        fixture.by_label("Hide bar").is_some()
+    };
+    assert!(opens(1.0), "a click on the shown bar's More button opens its menu");
+    assert!(!opens(0.0), "a click where the invisible bar's More button is opens nothing");
+}
+
+/// A task bar at no opacity takes no keyboard focus either: Tab never lands on its buttons.
+#[trial]
+fn a_task_bar_at_no_opacity_takes_no_focus() {
+    let reaches_more = |opacity: f32| {
+        let scene = scene();
+        let mut fixture = fixture_with(&scene, move |bar| bar.opacity(opacity));
+        fixture.settle();
+        (0..8).any(|_| {
+            fixture.key(egui::Key::Tab, egui::Modifiers::NONE).settle();
+            let more = fixture.by_label("More options").map(|target| target.node);
+            more.is_some() && more == Some(fixture.tree().focused_key())
+        })
+    };
+    assert!(reaches_more(1.0), "Tab reaches the shown bar's More button");
+    assert!(!reaches_more(0.0), "Tab never reaches the invisible bar's More button");
+}
+
 /// A task bar with the accent edge is outlined in `accent.border` on the floating surface's rounded corners, in place of
 /// the surface's own line border; the default bar shows no accent outline.
 #[trial]

@@ -750,6 +750,66 @@ fn inspector_places_synthetic_focus_parts_after_each_owner() {
     assert_eq!(stops, [1, 2, 3, 4]);
 }
 
+#[trial]
+fn a_blocking_modal_keeps_its_cancel_button_visible_and_usable_at_zero_opacity() {
+    use craft_ui::contract::{Mount, Overlay};
+    use craft_ui::testing::pointer::click;
+
+    let mut frames = Frames::new();
+    let log = Log::default();
+    let seen = RefCell::new(Seen::default());
+    let cancel = Cell::new(egui::Pos2::ZERO);
+    let visible = Cell::new(false);
+    let clicked = Cell::new(false);
+    let behind = Cell::new(false);
+    let mut show = |ui: &mut egui::Ui| {
+        let rect = Rect::from_min_size(egui::pos2(10.0, 10.0), Vec2::new(80.0, 30.0));
+        let below = InertPointer { common: Common::new(), inert: false }.label("Behind modal").show_at(ui, rect);
+        behind.set(behind.get() || below.clicked());
+        let mut modal = Hooked::new(&log).label("Blocking modal");
+        modal.props = modal.props.mount(Mount::Layer(Overlay::modal().opacity(0.0)));
+        modal.show(ui, |ui, _| {
+            let response = Probe::new(&seen).label("Cancel").sense(Sense::FOCUS | Sense::CLICK).show(ui);
+            visible.set(ui.opacity() > 0.0 && ui.is_enabled());
+            cancel.set(response.rect.center());
+            clicked.set(clicked.get() || response.clicked());
+        });
+    };
+    frames.idle(5, &mut show);
+    click(&mut frames, egui::pos2(50.0, 25.0), &mut show);
+    assert!(!behind.get(), "the modal still blocks the underlying window");
+    assert!(visible.get(), "the modal still shows its controls");
+    click(&mut frames, cancel.get(), &mut show);
+    assert!(clicked.get(), "Cancel still works");
+}
+
+/// A menu layer at no opacity traps no Tab: with nothing focused, Tab reaches the control below it, not the empty
+/// scope of the invisible menu. Shown, the menu traps Tab as before.
+#[trial]
+fn a_menu_at_no_opacity_traps_no_tab() {
+    use craft_ui::contract::{Mount, Overlay};
+    use craft_ui::testing::focus::is_focused;
+    use craft_ui::testing::input::key_press;
+
+    let reaches_below = |opacity: f32| {
+        let mut frames = Frames::new();
+        let log = Log::default();
+        let live = egui::Id::unique("control below");
+        let seen = RefCell::new(Seen::default());
+        let mut show = |ui: &mut egui::Ui| {
+            Probe::new(&seen).id(live).sense(Sense::FOCUS | Sense::CLICK).show(ui);
+            let mut menu = Hooked::new(&log).label("Fading menu");
+            menu.props = menu.props.mount(Mount::Layer(Overlay::menu().opacity(opacity)));
+            menu.show(ui, |_, _| {});
+        };
+        frames.idle(3, &mut show);
+        frames.frame(vec![key_press(egui::Key::Tab, egui::Modifiers::NONE)], &mut show);
+        is_focused(&frames.ctx, live)
+    };
+    assert!(!reaches_below(1.0), "a shown menu traps Tab inside it");
+    assert!(reaches_below(0.0), "Tab reaches the control below an invisible menu");
+}
+
 /// The optional setter accepts both a value and its removal without wrapping either one.
 #[derive(craft_ui::contract::Props)]
 struct OptionalSetter {

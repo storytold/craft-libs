@@ -1038,8 +1038,8 @@ pub(crate) struct PopupOpen<'a> {
 /// Opens the popup window of a layer opened in the running viewport (its opener) and runs `body` in its pass. The
 /// window is a viewport mount without a container: it opens at `open.rect` and follows it, and the opener gets the OS
 /// focus back when it closes ([`close_popup`]). When a window that takes the focus opens, a frame in which no window has
-/// the focus does not make the app away for [`super::FOCUS_HANDOFF_WAIT`].
-pub(crate) fn show_popup(ctx: &Context, open: &PopupOpen<'_>, body: impl FnMut(&mut Ui)) {
+/// the focus does not make the app away for [`super::FOCUS_HANDOFF_WAIT`]. Returns whether the window just opened.
+pub(crate) fn show_popup(ctx: &Context, open: &PopupOpen<'_>, body: impl FnMut(&mut Ui)) -> bool {
     let opener = crate::runtime::egui::pass::current_viewport(ctx);
     let viewport = viewports::viewport_id(open.id);
     let under_modal = crate::runtime::overlay::popup_under_modal(ctx, open.id);
@@ -1048,11 +1048,7 @@ pub(crate) fn show_popup(ctx: &Context, open: &PopupOpen<'_>, body: impl FnMut(&
         record.opener.replace(opener).is_none()
     });
     if opening && open.spec.takes_focus {
-        let due = crate::runtime::egui::pass::now(ctx) + super::FOCUS_HANDOFF_WAIT;
-        shared(ctx, |shared| {
-            shared.focus_opening.retain(|(popup, _, _)| *popup != viewport);
-            shared.focus_opening.push((viewport, due, false));
-        });
+        popup_opening(ctx, viewport);
     }
     // Native lookup needs a unique title on macOS and for persistent X11 popups with a known owner.
     let names_x11_popup = open.spec.owned && super::native::x11_opener(ctx, opener).is_some();
@@ -1072,6 +1068,40 @@ pub(crate) fn show_popup(ctx: &Context, open: &PopupOpen<'_>, body: impl FnMut(&
         app_modal: false,
     };
     show_viewport(ctx, &mount, body);
+    opening
+}
+
+/// A popup that fades in needs an explicit focus request once its opener has checked for dismissal. A layer that is
+/// exiting or dismissed leaves the focus return to [`close_popup`], rather than giving it back before its window closes.
+pub(crate) fn popup_focus(ctx: &Context, viewport: ViewportId, opening: bool, takes_focus: bool, return_focus: bool) {
+    let took = PerViewport::<Record>::with(ctx, viewport, |record| {
+        if takes_focus || !record.facts.is_some_and(|facts| facts.focus_reported) {
+            record.popup_returned = false;
+        }
+        std::mem::replace(&mut record.popup_takes_focus, takes_focus)
+    });
+    if took == takes_focus {
+        return;
+    }
+    if !takes_focus {
+        if return_focus {
+            return_popup_focus(ctx, viewport, false);
+        }
+        return;
+    }
+    if opening || reported_inactive(ctx) || crate::runtime::frame::external_modal_open(ctx) || active_now(ctx) == Some(false) {
+        return;
+    }
+    act(ctx, viewport, WindowAction::Focus);
+    popup_opening(ctx, viewport);
+}
+
+fn popup_opening(ctx: &Context, viewport: ViewportId) {
+    let due = crate::runtime::egui::pass::now(ctx) + super::FOCUS_HANDOFF_WAIT;
+    shared(ctx, |shared| {
+        shared.focus_opening.retain(|(popup, _, _)| *popup != viewport);
+        shared.focus_opening.push((viewport, due, false));
+    });
 }
 
 /// Sends the popup window of layer `id` to `rect` (desktop points) where it is not there already: a layer whose size
@@ -1218,17 +1248,29 @@ fn raise_covered_popups(
 /// opened, is settled at the end of the frame ([`settle_owed_focus`]), and so is the focus of one that closes while the
 /// system reports the app inactive. Once per close; a layer that never showed in a popup does nothing.
 pub(crate) fn close_popup(ctx: &Context, id: Id) {
-    let viewport = viewports::viewport_id(id);
+    return_popup_focus(ctx, viewports::viewport_id(id), true);
+}
+
+/// A mounted popup can stop taking keys before it closes. Keep its opener through a later reveal.
+fn return_popup_focus(ctx: &Context, viewport: ViewportId, closing: bool) {
     let now = crate::runtime::egui::pass::now(ctx);
     let opening = shared(ctx, |shared| {
-        shared.forget_kept(viewport);
+        if closing {
+            shared.forget_kept(viewport);
+        }
         let opening = shared.focus_opening.iter().any(|(popup, due, had)| *popup == viewport && now < *due && !had);
         shared.focus_opening.retain(|(popup, _, _)| *popup != viewport);
         opening
     });
     let closed = PerViewport::<Record>::with_existing(ctx, viewport, |record| {
         let focused = record.facts.is_some_and(|facts| facts.focus_reported);
-        record.opener.take().map(|opener| (opener, focused))
+        let opener = record.opener.filter(|_| !record.popup_returned);
+        record.popup_returned = focused && !closing;
+        if closing {
+            record.popup_takes_focus = false;
+            record.opener = None;
+        }
+        opener.map(|opener| (opener, focused))
     });
     let Some((opener, focused)) = closed.flatten() else { return };
     if focused {

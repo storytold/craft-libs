@@ -2040,10 +2040,15 @@ fn a_modals_window_left_out_of_a_discarded_pass_still_takes_the_keyboard() {
 
 /// A menu's layer hung from a place near its window's corner: opened in a palette it shows in a popup window.
 fn menu_layer() -> ContainerProps {
+    menu_layer_with(|overlay| overlay)
+}
+
+/// [`menu_layer`] with its overlay changed by `change`.
+fn menu_layer_with(change: impl FnOnce(Overlay) -> Overlay) -> ContainerProps {
     use craft_behavior::overlay::{Align, Side};
     use craft_ui::contract::overlay::{Anchor, Place};
     let anchor = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::splat(10.0));
-    ContainerProps::new().mount(Mount::Layer(Overlay::menu().place(Place::anchored(Anchor::Rect(anchor), Side::Below, Align::Start))))
+    ContainerProps::new().mount(Mount::Layer(change(Overlay::menu().place(Place::anchored(Anchor::Rect(anchor), Side::Below, Align::Start)))))
 }
 
 /// The popup window `out` shows beside the main window and `palette`.
@@ -2336,6 +2341,197 @@ fn open_popup_with_no_window_focused(frames: usize) -> (bool, Vec<CloseReason>) 
     }
     let shown = popup_window(&out, palette).is_some();
     (shown, closed.take())
+}
+
+#[trial]
+fn a_transparent_menu_neither_claims_nor_absorbs_a_press() {
+    for opacity in [1.0, 0.0] {
+        for inside in [true, false] {
+            let mut frames = Frames::new();
+            let rect = Cell::new(Rect::NOTHING);
+            let held = Cell::new(false);
+            let clicked = Cell::new(false);
+            let show = |ui: &mut egui::Ui| {
+                held.set(ui.input(|i| i.pointer.primary_pressed()));
+                let under = ui.interact(ui.max_rect(), ui.scope_id().with("behind menu"), egui::Sense::click());
+                clicked.set(clicked.get() || under.clicked());
+                let props = menu_layer_with(|overlay| overlay.opacity(opacity));
+                rect.set(Modal { common: Common::new(), props }.id_salt("fading menu").show(ui, |_, _| {}).rect);
+            };
+            frames.idle(3, show);
+            let pos = if inside { rect.get().center() } else { Pos2::new(350.0, 300.0) };
+            assert_eq!(rect.get().contains(pos), inside);
+            frames.frame(vec![moved(pos)], show);
+            frames.frame(vec![press(pos)], show);
+            assert_eq!(held.get(), inside || opacity == 0.0, "inside={inside}, opacity={opacity}");
+            frames.frame(vec![release(pos)], show);
+            assert_eq!(clicked.get(), opacity == 0.0, "inside={inside}, opacity={opacity}");
+        }
+    }
+}
+
+/// A popup window that opens with its layer faded out to nothing is not activated; once the layer shows, the window
+/// asks for the OS focus, so the keys reach the layer without a click.
+#[trial]
+fn a_popup_window_that_fades_in_takes_the_focus_once_it_shows() {
+    let windows = on_x11();
+    windows.root_info(focus(false));
+    windows.child_info(focus(true));
+    let (opacity, closed) = (Cell::new(None), RefCell::new(Vec::new()));
+    let frame = || {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                if let Some(opacity) = opacity.get() {
+                    let props = menu_layer_with(|overlay| overlay.opacity(opacity));
+                    Capture { common: Common::new(), props, closed: &closed }.id_salt("popup").show(ui, |_, _| {});
+                }
+            });
+        })
+    };
+    let palette = builder_titled(&frame(), "tool").0;
+    windows.focus(palette);
+    opacity.set(Some(0.0));
+    let out = frame();
+    let popup = popup_window(&out, palette).expect("the faded layer shows in a popup window");
+    let out = frame();
+    assert_eq!(focus_requests(&out, popup), 0, "the faded-out popup window does not ask for the focus");
+    opacity.set(Some(1.0));
+    let asked = (0..3).map(|_| focus_requests(&frame(), popup)).sum::<usize>();
+    assert_eq!(asked, 1, "the popup window asks for the focus once, as its layer shows");
+
+    // No focus arrived. Fading out cancels the grace period the reveal just started.
+    opacity.set(Some(0.0));
+    windows.focus(ViewportId::from_hash_of("outside the app"));
+    for _ in 0..3 {
+        frame();
+    }
+    assert_eq!(closed.borrow().first(), Some(&CloseReason::Outside), "an invisible popup no longer waits for focus");
+}
+
+#[trial]
+fn a_zero_opacity_modal_in_a_palette_keeps_its_controls_and_exit_fade() {
+    let windows = on_x11();
+    windows.root_info(focus(true));
+    windows.child_info(focus(true));
+    let closed = RefCell::new(Vec::new());
+    let visible = Cell::new(None);
+    let frame = |open| {
+        visible.set(None);
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                let overlay = Overlay::modal().opacity(0.0).motion(craft_ui::runtime::motion::spec::OPEN_FADE);
+                let props = ContainerProps::new().mount(Mount::Layer(overlay));
+                Sheet { common: Common::new(), props, open: Some(Bind::given(open)), closed: &closed }.id_salt("modal").show(ui, |ui, _| {
+                    if !ui.is_sizing_pass() {
+                        visible.set(Some((ui.opacity(), ui.is_enabled())));
+                    }
+                    ui.label("Cancel");
+                });
+            });
+        })
+    };
+    let palette = builder_titled(&frame(false), "tool").0;
+    for _ in 0..12 {
+        frame(true);
+    }
+    let out = frame(true);
+    let popup = popup_window(&out, palette).expect("a native popup");
+    let builder = &out.builders.iter().find(|(id, _)| *id == popup).unwrap().1;
+    assert_ne!(builder.mouse_passthrough, Some(true));
+    assert!(visible.get().is_some_and(|(alpha, enabled)| alpha > 0.0 && enabled));
+    assert!((0..4).any(|_| {
+        frame(false);
+        visible.get().is_some_and(|(alpha, _)| 0.0 < alpha && alpha < 1.0)
+    }));
+}
+
+#[trial]
+fn a_focused_popup_returns_focus_once_as_it_fades_out() {
+    for (focused, active) in [(false, true), (true, true), (true, false)] {
+        let system = Arc::new(FakeSystem::new());
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().backend(Backend::X11), system.clone()));
+        windows.root_info(focus(false));
+        windows.child_info(focus(true));
+        let closed = RefCell::new(Vec::new());
+        let frame = |opacity: Option<f32>| {
+            windows.frame(vec![], vec![], |ui| {
+                Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                    if let Some(opacity) = opacity {
+                        let props = menu_layer_with(|overlay| {
+                            overlay.opacity(opacity).dismiss(Dismiss::new().outside(craft_ui::contract::overlay::Outside::Keep))
+                        });
+                        Capture { common: Common::new(), props, closed: &closed }.id_salt("popup").show(ui, |_, _| {});
+                    }
+                });
+            })
+        };
+        let palette = builder_titled(&frame(None), "tool").0;
+        windows.focus(palette);
+        let popup = popup_window(&frame(Some(1.0)), palette).unwrap();
+        windows.focus(if focused { popup } else { palette });
+        frame(Some(1.0));
+        system.set_app_active(Some(active));
+        let out = frame(Some(0.0));
+        assert_eq!(popup_window(&out, palette), Some(popup));
+        let sent = [focus_requests(&out, palette), focus_requests(&frame(Some(0.0)), palette), focus_requests(&frame(Some(1.0)), popup)];
+        assert_eq!(sent, [usize::from(focused && active), 0, usize::from(active)], "focused: {focused}, active: {active}");
+        assert!(closed.borrow().is_empty());
+    }
+}
+
+#[trial]
+fn a_fading_popup_leaves_the_other_popups_focus_request_alone() {
+    let windows = on_x11();
+    windows.root_info(focus(false));
+    windows.child_info(focus(true));
+    let closed = RefCell::new(Vec::new());
+    let frame = |opacities: &[f32]| {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                for (id, &opacity) in opacities.iter().enumerate() {
+                    let props = menu_layer_with(|overlay| overlay.opacity(opacity));
+                    Capture { common: Common::new(), props, closed: &closed }.id_salt(id).show(ui, |_, _| {});
+                }
+            });
+        })
+    };
+    let palette = builder_titled(&frame(&[]), "tool").0;
+    windows.focus(palette);
+    let first = popup_window(&frame(&[0.0]), palette).unwrap();
+    frame(&[0.0, 1.0]);
+    let out = frame(&[1.0, 0.0]);
+    assert_eq!(focus_requests(&out, first), 1);
+    windows.focus(ViewportId::from_hash_of("between windows"));
+    for _ in 0..3 {
+        frame(&[1.0, 0.0]);
+    }
+    assert!(closed.borrow().is_empty(), "the first popup is still waiting for focus");
+    windows.focus(first);
+    assert!(frame(&[1.0, 0.0]).builders.iter().any(|(id, _)| *id == first));
+}
+
+#[trial]
+fn a_popup_dismissed_as_it_fades_in_does_not_take_the_focus() {
+    let windows = on_x11();
+    windows.root_info(focus(true));
+    windows.child_info(focus(true));
+    let closed = RefCell::new(Vec::new());
+    let frame = |root, opacity| {
+        windows.frame(root, vec![], |ui| {
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                let props = menu_layer_with(|overlay| overlay.opacity(opacity));
+                Capture { common: Common::new(), props, closed: &closed }.id_salt("popup").show(ui, |_, _| {});
+            });
+        })
+    };
+    let at = Pos2::new(250.0, 250.0);
+    frame(vec![], 0.0);
+    let out = frame(vec![moved(at)], 0.0);
+    let popup = popup_window(&out, builder_titled(&out, "tool").0).expect("the hidden popup opens in its own window");
+    assert!(closed.borrow().is_empty());
+    let out = frame(vec![press(at)], 1.0);
+    assert_eq!(closed.borrow().first(), Some(&CloseReason::Outside));
+    assert_eq!(focus_requests(&out, popup), 0);
 }
 
 /// A popup window that takes the focus as it opens stays open through the frames in which neither its opener nor
