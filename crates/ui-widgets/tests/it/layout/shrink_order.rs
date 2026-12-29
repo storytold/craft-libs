@@ -10,7 +10,7 @@ use craft_ui::form::Field;
 use craft_ui::layout_components::Row;
 use craft_ui::pickers::Select;
 use craft_ui::primitives::Wrap;
-use craft_ui::testing::{Fixture, last_pass_measuring_runs, trial};
+use craft_ui::testing::{Fixture, last_pass_measuring_runs, shrink_least_runs, trial};
 use craft_ui::text::TextField;
 use egui::{Rect, Vec2};
 use std::cell::Cell;
@@ -173,6 +173,68 @@ fn a_label_that_grows_in_a_spread_row_takes_its_room_from_the_line_beside_it() {
             assert!(kept, "the label {next} is cut in a button of {sizing:?}: {:?}", fixture.texts());
         }
     }
+}
+
+/// An elided line and a row that holds a button, in a `SpaceBetween` row in a room `width` wide. A row that is not
+/// `filled` is as wide as its content.
+fn line_and_group(width: f32, filled: bool) -> Fixture {
+    let mut fixture = Fixture::new(move |ui| {
+        let row = Row::new().align(RowAlign::SpaceBetween);
+        let row = if filled { row.fill_width() } else { row };
+        row.show(ui, |ui, _| {
+            Text::new(FOLDER).elide(Elide::End).show(ui);
+            Row::new().show(ui, |ui, _| Button::new(REMOVE).show(ui));
+        });
+    });
+    fixture.room(Vec2::new(width, ROOM.y)).settle();
+    fixture
+}
+
+/// A `SpaceBetween` row exactly as wide as its children, the last one a row, does not ask for their least widths. A row
+/// that leaves the last one a sliver does, and the line gives way.
+#[trial]
+fn a_spread_row_that_fits_exactly_does_not_ask_for_leasts() {
+    let whole = |fixture: &Fixture, text: &str| fixture.texts().iter().any(|shown| shown.text == text && !shown.elided);
+    let wide = line_and_group(ROOM.x, false);
+    let line = wide.texts().iter().find(|text| text.text == FOLDER).map_or(Rect::NOTHING, |text| text.rect);
+    let button = wide.by_label(REMOVE).map_or(Rect::NOTHING, |button| button.rect);
+    assert!(line.width() > 0.0 && button.width() > 0.0 && line.right() <= button.left(), "both show in a wide row: {line:?} {button:?}");
+
+    let width = button.right() - line.left();
+    let exact = line_and_group(width, true);
+    assert!(whole(&exact, FOLDER) && whole(&exact, REMOVE), "the row {width} wide cuts a child: {:?}", exact.texts());
+    assert!(shrink_least_runs(exact.ctx()).is_empty(), "a row {width} wide that fits asks for leasts");
+    assert!(last_pass_measuring_runs(exact.ctx()).is_empty(), "a settled frame measures");
+
+    let narrow = line_and_group(line.width() + button.width() / 8.0, true);
+    assert!(!whole(&narrow, FOLDER) && whole(&narrow, REMOVE), "the line does not give way: {:?}", narrow.texts());
+    assert!(!shrink_least_runs(narrow.ctx()).is_empty(), "a short row asks for leasts");
+}
+
+/// Two groups of a word each in a `SpaceBetween` row too short for them, whose last group narrows to the rest of the
+/// row: the first group keeps its place, and its word does not run over the next one.
+#[trial]
+fn a_group_that_cannot_narrow_does_not_run_over_the_next_one_in_a_short_spread_row() {
+    const WORDS: [&str; 2] = ["Photographers", "Illustrations"];
+    let words = |width: f32, filled: bool| {
+        let mut fixture = Fixture::new(move |ui| {
+            let row = Row::new().align(RowAlign::SpaceBetween);
+            let row = if filled { row.fill_width() } else { row };
+            row.show(ui, |ui, _| {
+                for word in WORDS {
+                    Row::new().show(ui, |ui, _| Text::new(word).show(ui));
+                }
+            });
+        });
+        fixture.room(Vec2::new(width, ROOM.y)).settle();
+        WORDS.map(|word| fixture.texts().iter().find(|text| text.text == word).map_or(Rect::NOTHING, |text| text.rect))
+    };
+    let [first, last] = words(ROOM.x, false);
+    assert!(first.width() > 0.0 && last.width() > 0.0, "both words show in a wide row: {first:?} {last:?}");
+    let width = last.right() - first.left() - last.width() / 4.0;
+    let [short, next] = words(width, true);
+    assert!(short.width() > 0.0 && next.width() > 0.0, "both words show in a row {width} wide: {short:?} {next:?}");
+    assert!(short.right() <= next.left() + SLACK, "{short:?} runs over {next:?} in a row {width} wide");
 }
 
 /// A search field before an elided line in a `SpaceBetween` row gives its blank length first, so the line shows more.

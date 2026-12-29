@@ -2616,15 +2616,26 @@ fn spread_widths(asked: &[SpreadChild], leasts: Vec<f32>, gap: f32, (room, overf
     SpreadRooms::Held { widths, shared: true }
 }
 
+/// Whether the children `took` found in a `SpaceBetween` row `room` wide fit it, each at the width it `asked` for in no
+/// room.
+fn took_whole(took: &Spread, asked: &[SpreadChild], room: f32) -> bool {
+    // Only what sums round off: a text elides once it is half a pixel short, which is less than half a point at 2x.
+    const ROUNDING: f32 = 0.01;
+    let whole = took.children.iter().zip(asked).all(|(took, asked)| asked.width <= took.width + ROUNDING);
+    whole && took.children.len() == asked.len() && took.natural <= room + ROUNDING
+}
+
 /// Runs `body`, the children of the `SpaceBetween` row `id` with `gap` between them, in `ui`, the block they are
 /// placed in, under the row's env. Returns what `body` returned and the width the children take at the gap alone.
 ///
-/// A measuring run sweeps the children once. When they do not fit the row (two or more children wider than it, or one
-/// that takes less than it asks for), it sweeps them twice more in unbounded room, at their least (`Scoped::least`) and
-/// at the width they ask for, finds the widths to hold (`spread_widths`), and sweeps them once more: each child
-/// measures in the room the widths held for the children after it leave, so a text that elides or wraps leaves the
-/// others their place. It records the natural width and count, and the room it gave each child (none for a row that
-/// fits). The real run, including one a kept transcript serves, gives each child that room.
+/// A measuring run sweeps the children once. When they may not fit the row (two or more children wider than it, one that
+/// takes less than it asks for, or a body that takes the rest of the row), it sweeps them again in unbounded room at the
+/// width they ask for. A row whose children took all of that fits (`took_whole`), and its children are swept once more
+/// as in the first sweep. Any other row sweeps them in unbounded room at their least too (`Scoped::least`), finds the
+/// widths to hold (`spread_widths`), and sweeps them once more: each child measures in the room the widths held for the
+/// children after it leave, so a text that elides or wraps leaves the others their place. It records the natural width
+/// and count, and the room it gave each child (none for a row that fits). The real run, including one a kept transcript
+/// serves, gives each child that room.
 /// Every sweep runs in a child of `ui` with its layout, so the children get the same ids in each.
 /// `env` is the row's env, installed for `ui`. `fits` is the natural width and count of the children of a wrapping row
 /// that fit its first line in this pass's measuring run (`one_line_spread`): the real run spreads them from it, each
@@ -2674,9 +2685,7 @@ fn run_spread<R>(
         let short = spread.as_ref().is_some_and(|spread| spread.count >= 2 && room.x.is_finite() && (spread.cut || overflows(spread)));
         (((inner, spread), first.min_rect(), short), short)
     });
-    let (inner, spread) = if short {
-        #[cfg(feature = "testing")]
-        measure::count_least(&ctx, id);
+    let (inner, spread, short) = if short {
         let probe = |ui: &mut Ui, body: &mut dyn FnMut(&mut Ui) -> R, sweep: SpreadSweep| {
             let env = env.derive_local(|scoped| {
                 scoped.unbounded.0 = true;
@@ -2691,13 +2700,23 @@ fn run_spread<R>(
                 (children, true)
             })
         };
-        let leasts = probe(ui, body, SpreadSweep::Least).into_iter().map(|child| child.width).collect();
+        let asked = probe(ui, body, SpreadSweep::Asks);
         let overflow = spread.as_ref().is_some_and(overflows);
-        let held = spread_widths(&probe(ui, body, SpreadSweep::Asks), leasts, gap, (room.x, overflow));
-        child::block(ui, None, layout, |ui| run(ui, env, (None, held), SpreadSweep::Place, body)).0
+        // A body that takes exactly the rest of the row is noted as cut, and may still show all it asks for.
+        let whole = spread.as_ref().is_some_and(|spread| took_whole(spread, &asked, room.x));
+        let held = if whole {
+            SpreadRooms::Rest
+        } else {
+            #[cfg(feature = "testing")]
+            measure::count_least(&ctx, id);
+            let leasts = probe(ui, body, SpreadSweep::Least).into_iter().map(|child| child.width).collect();
+            spread_widths(&asked, leasts, gap, (room.x, overflow))
+        };
+        let (inner, spread) = child::block(ui, None, layout, |ui| run(ui, env, (None, held), SpreadSweep::Place, body)).0;
+        (inner, spread, !whole)
     } else {
         ui.advance_cursor_after_rect(rect);
-        (inner, spread)
+        (inner, spread, false)
     };
     if let Some(spread) = &spread {
         found(&ctx, true, id, room, spread.measured());
