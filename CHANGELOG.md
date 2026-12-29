@@ -139,7 +139,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `ArtboardOverlay` cancels a move when boards are added, removed or reordered during the drag, or a moved board is
   locked, as it does a resize. Before, the release moved whichever boards were at the old indices, or the locked one.
-  Reordered boards that share a name or a rect are not told apart.
+  Reordered boards that share a name are not told apart.
 
 ### craft-ui: `Link::spoken`
 

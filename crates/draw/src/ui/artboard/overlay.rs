@@ -141,12 +141,12 @@ enum Held {
     #[default]
     Hold,
     /// The boards `indices` move; a click that stays a click narrows a larger selection to `narrow`, and one on a
-    /// selected board's name label reports that board again. `by` is the move shown now. `boards` are the last name and
-    /// the rect at the press of each of `indices`, and `count` the number of boards then ([`Held::end_lost`]).
+    /// selected board's name label reports that board again. `by` is the move shown now. `names` are the
+    /// names of all boards as last seen, and `rects` the rect at the press of each of `indices` ([`Held::end_lost`]).
     Move {
         indices: Vec<usize>,
-        boards: Vec<(String, DocRect)>,
-        count: usize,
+        names: Vec<String>,
+        rects: Vec<DocRect>,
         copy: bool,
         narrow: Option<usize>,
         rect: DocRect,
@@ -182,22 +182,25 @@ impl Held {
             Held::Resize { index, name, count, .. } => {
                 items.len() != *count || items.get(*index).is_none_or(|item| item.locked || item.name != *name)
             }
-            // A renamed board goes on moving, and so does one the app shows where the drag has it, or both: only a board
-            // with another name that stands at neither place is another board. A new name is kept, so a board renamed
-            // once is known by it when the app shows it at an earlier step of the drag.
-            Held::Move { indices, boards, count, by, .. } => {
+            // A renamed board goes on moving, and so does one the app shows where the drag has it, or both. A board with
+            // another name is another board when it stands at neither place, or when its name was that of a board
+            // elsewhere that has lost it: the two changed places. The names seen last are kept, so a board renamed once
+            // is known by its new name afterwards.
+            Held::Move { indices, names, rects, by, .. } => {
                 let by = by.unwrap_or(DocVec::ZERO);
-                items.len() != *count
-                    || indices.iter().zip(boards).any(|(&index, (name, rect))| {
+                let came_from_elsewhere = |name: &String| names.iter().zip(items).any(|(seen, item)| seen == name && item.name != *name);
+                let lost = items.len() != names.len()
+                    || indices.iter().zip(rects.iter()).any(|(&index, rect)| {
                         let Some(item) = items.get(index).filter(|item| !item.locked) else { return true };
-                        if item.name != *name {
-                            if item.rect != *rect && item.rect != *rect + by {
-                                return true;
-                            }
-                            name.clone_from(&item.name);
-                        }
-                        false
-                    })
+                        let renamed = names.get(index) != Some(&item.name);
+                        renamed && ((item.rect != *rect && item.rect != *rect + by) || came_from_elsewhere(&item.name))
+                    });
+                if !lost {
+                    for (seen, item) in names.iter_mut().zip(items).filter(|(seen, item)| **seen != item.name) {
+                        seen.clone_from(&item.name);
+                    }
+                }
+                lost
             }
             Held::Hold | Held::New { .. } => false,
         };
@@ -387,11 +390,11 @@ impl<'a> ArtboardOverlay<'a> {
                         }
                         let rect = union(self.items, &indices);
                         let run = Run::new(mint(cx), label(&words.move_board), DocVec::ZERO);
-                        let pressed = indices.iter().filter_map(|&i| self.items.get(i)).map(|item| (item.name.clone(), item.rect)).collect();
+                        let rects = indices.iter().filter_map(|&i| self.items.get(i)).map(|item| item.rect).collect();
                         held = Held::Move {
                             indices,
-                            boards: pressed,
-                            count: self.items.len(),
+                            names: self.items.iter().map(|item| item.name.clone()).collect(),
+                            rects,
                             copy: rules.alt_copies && mods.alt,
                             narrow,
                             rect,
