@@ -931,8 +931,8 @@ impl TextRun<'_> {
     /// row fits, since that row shows only the first paragraph. These cuts also use the measuring tolerance.
     fn layout_cut(&self, ctx: &Context, env: &TextEnv<'_>, order: &ReadingOrder, full: &str, max_width: f32) -> Cut {
         let width_with_tolerance = max_width + measure_tolerance(ctx.pixels_per_point());
-        let cut_paragraphs =
-            matches!(self.wrap, Wrap::ElideStart | Wrap::ElideMiddle) && full[without_last_breaks(full, 0..full.len())].contains('\n');
+        let cut_paragraphs = matches!(self.wrap, Wrap::ElideStart | Wrap::ElideMiddle | Wrap::ElideName)
+            && full[without_last_breaks(full, 0..full.len())].contains('\n');
         if !cut_paragraphs {
             let (job, flags) = self.job(env, self.spans.iter().map(|s| (s, s.text.as_ref(), true)), f32::INFINITY);
             let whole = text_layout::layout_paragraphs(ctx, job, order);
@@ -979,16 +979,32 @@ impl TextRun<'_> {
 
     /// The cut of `kept` (bytes of `full`) at `wrap`'s place that keeps the most characters within `max_width`, found
     /// by bisection over the character count; at least the ellipsis alone. Line breaks that end `kept` are left out.
+    ///
+    /// A name cut keeps the extension whole from one count on. A narrow extension after wide letters is then narrower
+    /// than the cut one character shorter, which gives the extension up for a wider letter of the name, so the counts
+    /// that keep the extension are tried first and the shorter ones only when none of them fits.
     fn fit(layout: &dyn Fn(&[Piece]) -> Cut, full: &str, kept: Range<usize>, wrap: Wrap, max_width: f32) -> Cut {
         let kept = without_last_breaks(full, kept);
         let ends = shown_ends(full, kept.clone());
         let cut = |count: usize| cut_pieces(full, &ends, kept.clone(), wrap, count);
-        let (mut lo, mut hi) = (0, most_kept(full, &ends, &kept, wrap));
-        while lo < hi {
-            let mid = (lo + hi).div_ceil(2);
-            if layout(&cut(mid)).0.size().x <= max_width { lo = mid } else { hi = mid - 1 }
-        }
-        layout(&cut(lo))
+        let fits = |count: usize| layout(&cut(count)).0.size().x <= max_width;
+        // The most characters of `lo..=hi` that fit, where the cut of `lo` does.
+        let most = |mut lo: usize, mut hi: usize| {
+            while lo < hi {
+                let mid = (lo + hi).div_ceil(2);
+                if fits(mid) { lo = mid } else { hi = mid - 1 }
+            }
+            lo
+        };
+        let longest = most_kept(full, &ends, &kept, wrap);
+        // The least count that keeps a name's extension whole: the extension and one character before it.
+        let whole_from = if wrap == Wrap::ElideName { extension_chars(full.get(kept.clone()).unwrap_or_default()) + 1 } else { 1 };
+        let count = if (2..=longest).contains(&whole_from) {
+            if fits(whole_from) { most(whole_from, longest) } else { most(0, whole_from - 1) }
+        } else {
+            most(0, longest)
+        };
+        layout(&cut(count))
     }
 
     /// The job of `pieces` of `full`: each kept range in the style of the spans it covers, each ellipsis in the style
@@ -1184,6 +1200,11 @@ fn is_direction_mark(c: char) -> bool {
     matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 
+/// The characters of `text` that show: all but the marks that set its direction.
+fn shown_chars(text: &str) -> impl DoubleEndedIterator<Item = char> {
+    text.chars().filter(|c| !is_direction_mark(*c))
+}
+
 /// The start of each visible character in `kept`, followed by the end of `kept`.
 pub(super) fn shown_ends(full: &str, kept: Range<usize>) -> Vec<usize> {
     let text = full.get(kept.clone()).unwrap_or_default();
@@ -1210,19 +1231,49 @@ fn row_caps(full: &str, ends: &[usize], kept: &Range<usize>) -> (usize, usize) {
     (head, tail)
 }
 
+/// The characters a cut keeps before and after its ellipsis: `count` in all, `tail` of them after it, moved to the other
+/// side where the first or the last paragraph (`caps`, from [`row_caps`]) has fewer.
+fn within_rows(count: usize, tail: usize, (head_cap, tail_cap): (usize, usize)) -> (usize, usize) {
+    let tail = tail.min(tail_cap);
+    let head = (count - tail).min(head_cap);
+    (head, (count - head).min(tail_cap))
+}
+
 /// The maximum candidate character count for a cut of `kept` at `wrap`'s place. `ends` is its [`shown_ends`], and
 /// `kept` comes from [`without_last_breaks`]. A cut omits at least one character. Start cuts keep characters from the
-/// last paragraph, and middle cuts keep characters from the first and last paragraphs.
+/// last paragraph, and middle and name cuts keep characters from the first and last paragraphs.
 fn most_kept(full: &str, ends: &[usize], kept: &Range<usize>, wrap: Wrap) -> usize {
     let most = ends.len().saturating_sub(2);
     match wrap {
         Wrap::ElideStart => most.min(row_caps(full, ends, kept).1),
-        Wrap::ElideMiddle => {
+        Wrap::ElideMiddle | Wrap::ElideName => {
             let (head_cap, tail_cap) = row_caps(full, ends, kept);
             most.min(head_cap + tail_cap)
         }
         _ => most,
     }
+}
+
+/// The longest extension [`Wrap::ElideName`] keeps whole, in letters or digits after the dot.
+const EXTENSION_CHARACTERS: usize = 5;
+
+/// The characters of the extension of the file name `name`, its dot included: the last dot, when it is not the first
+/// character, and the one to [`EXTENSION_CHARACTERS`] letters or digits after it. 0 for a name without one. Marks that
+/// set the direction do not count, as in [`shown_ends`].
+fn extension_chars(name: &str) -> usize {
+    let Some((stem, extension)) = name.rsplit_once('.') else { return 0 };
+    let letters = shown_chars(extension).count();
+    let plain = shown_chars(extension).all(char::is_alphanumeric);
+    if shown_chars(stem).next().is_none() || letters == 0 || letters > EXTENSION_CHARACTERS || !plain { 0 } else { letters + 1 }
+}
+
+/// The digits that end the stem of the file name `name`, whose extension is its last `extension` characters: the
+/// frame number that tells `DSC_0123.NEF` from `DSC_0124.NEF`. 0 for a name without an extension.
+fn number_chars(name: &str, extension: usize) -> usize {
+    if extension == 0 {
+        return 0;
+    }
+    shown_chars(name).rev().skip(extension).take_while(char::is_ascii_digit).count()
 }
 
 /// The pieces of `kept` (bytes of `full`; `ends` holds where each of its characters starts, then its end) cut at
@@ -1231,12 +1282,22 @@ fn cut_pieces(full: &str, ends: &[usize], kept: Range<usize>, wrap: Wrap, count:
     let total = ends.len() - 1;
     let (head, tail) = match wrap {
         Wrap::ElideStart => (0, count.min(row_caps(full, ends, &kept).1)),
-        Wrap::ElideMiddle => {
-            let (head_cap, tail_cap) = row_caps(full, ends, &kept);
-            let tail = (count / 4).min(tail_cap);
-            let head = (count - tail).min(head_cap);
-            let tail = (count - head).min(tail_cap);
-            (head, tail)
+        Wrap::ElideMiddle => within_rows(count, count / 4, row_caps(full, ends, &kept)),
+        Wrap::ElideName => {
+            // The extension whole while a character of the name fits before it, and the number that ends the name
+            // with it: in less room the number's last digits stay before the extension and the name's start goes.
+            // Never less than the middle cut's end.
+            let name = full.get(kept.clone()).unwrap_or_default();
+            let extension = extension_chars(name);
+            let ending = extension + number_chars(name, extension);
+            let tail = if extension >= count {
+                count / 4
+            } else if count <= ending {
+                count
+            } else {
+                ending.max(count / 4)
+            };
+            within_rows(count, tail, row_caps(full, ends, &kept))
         }
         _ => (count, 0),
     };
@@ -1244,7 +1305,8 @@ fn cut_pieces(full: &str, ends: &[usize], kept: Range<usize>, wrap: Wrap, count:
         kept.start
     } else {
         let prefix = full.get(kept.start..ends[head]).unwrap_or_default();
-        let prefix = if wrap == Wrap::ElideMiddle { prefix.split_once('\n').map_or(prefix, |(first, _)| first) } else { prefix };
+        let prefix =
+            if matches!(wrap, Wrap::ElideMiddle | Wrap::ElideName) { prefix.split_once('\n').map_or(prefix, |(first, _)| first) } else { prefix };
         let before_marks = prefix.trim_end_matches(|c| is_direction_mark(c) && !matches!(c, '\u{2069}' | '\u{202C}'));
         let trimmed = before_marks.trim_end();
         kept.start + if trimmed.len() < before_marks.len() { trimmed.len() } else { prefix.len() }
@@ -1783,7 +1845,9 @@ pub(crate) mod memo_tests {
                 let room = run.least(ctx, &env).width;
                 (room, craft_i18n::strip_isolates(run.layout(ctx, &env, room).galley.text()))
             };
-            for (text, wrap) in [("@mira", Wrap::Elide), ("@mirabelle", Wrap::Elide), ("pictures/mirabelle", Wrap::ElidePath)] {
+            let names =
+                [("@mira", Wrap::Elide), ("@mirabelle", Wrap::Elide), ("pictures/mirabelle", Wrap::ElidePath), ("DSC_0123.NEF", Wrap::ElideName)];
+            for (text, wrap) in names {
                 let ((plain, shown), (marked, marked_shown)) = (least(text, wrap), least(&format!("\u{2068}{text}\u{2069}"), wrap));
                 assert_eq!(marked_shown, shown, "{text}: with marks, and without");
                 let rounding = f32::EPSILON * plain.max(marked);
@@ -1793,6 +1857,21 @@ pub(crate) mod memo_tests {
             assert!(short.width >= short.whole.size().x, "a short name is never cut");
             // The cut shown at that width counts the characters the same way: the narrow last one keeps its place.
             assert_eq!(least("\u{2068}abcWWWWWi\u{2069}", Wrap::ElideMiddle).1, "abc\u{2026}i");
+            // A name keeps its extension and number inside the marks too.
+            for count in 1..12 {
+                let cut = |name: &str| {
+                    let pieces = cut_pieces(name, &shown_ends(name, 0..name.len()), 0..name.len(), Wrap::ElideName, count);
+                    craft_i18n::strip_isolates(&shown_pieces(name, &pieces).concat())
+                };
+                assert_eq!(cut("\u{2068}DSC_0123.NEF\u{2069}"), cut("DSC_0123.NEF"), "{count} characters kept");
+            }
+            // With a line break in it, the cut keeps characters of the first and the last line only, as the middle cut does.
+            let broken = "holiday\nlong part\nDSC_0123.NEF";
+            for count in 0..broken.len() {
+                let pieces = cut_pieces(broken, &shown_ends(broken, 0..broken.len()), 0..broken.len(), Wrap::ElideName, count);
+                let shown = shown_pieces(broken, &pieces).concat();
+                assert!(!shown.contains('\n') && !shown.contains("part"), "{count} characters kept: {shown}");
+            }
         });
     }
 
