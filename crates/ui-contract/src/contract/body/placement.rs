@@ -1,6 +1,6 @@
 //! Where a container on a layer sits: its remembered placement and the overlay and opener of its mount.
 
-use crate::contract::overlay::{OverlayFit, Place};
+use crate::contract::overlay::{OverlayFit, Place, SizeLimits};
 use crate::contract::{ContainerProps, Mount};
 use crate::runtime::egui::areas;
 use crate::runtime::memory::{MemoryStage, SaveKey, sub};
@@ -15,8 +15,8 @@ use serde::{Deserialize, Serialize};
 pub(crate) struct Placement {
     pub pos: Option<[f32; 2]>,
     pub size: Option<[f32; 2]>,
-    /// The overlay's least size when the user left the layer smaller than it: a layer its content opens below that size
-    /// is resized from there. While the overlay still asks for the same least size, `size` is not raised to it.
+    /// On each axis where the user left the layer smaller than the overlay's least size, that least size, and 0 on the
+    /// other: a layer its content opens below it is resized from there. `size` is not raised to a least size up to this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub under: Option<[f32; 2]>,
 }
@@ -39,17 +39,30 @@ impl Placement {
 
     /// The placement after the user resized the layer of `overlay` from this placement to `rect`.
     pub(super) fn resized(&self, rect: Rect, overlay: &crate::contract::Overlay) -> Placement {
-        let least: [f32; 2] = overlay.size_limits.min.into();
-        let from_content = self.size.is_none() || self.under == Some(least);
-        let smaller = rect.width() < overlay.size_limits.min.x || rect.height() < overlay.size_limits.min.y;
-        Placement { under: (from_content && smaller).then_some(least), ..Placement::at(rect) }
+        let least = overlay.size_limits.min;
+        let axis =
+            |axis: usize| if rect.size()[axis] < least[axis] && (self.size.is_none() || self.under_on(axis, least)) { least[axis] } else { 0.0 };
+        let under = [axis(0), axis(1)];
+        Placement { under: (under != [0.0; 2]).then_some(under), ..Placement::at(rect) }
     }
 
-    /// `size`, this placement's own, within the size limits of `overlay`. A least size raised since the user left the
-    /// layer at it raises it too; the one it was already under does not.
+    /// Whether the user left the layer smaller than `least` on `axis` (0: width, 1: height), or than a larger one.
+    fn under_on(&self, axis: usize, least: Vec2) -> bool {
+        self.under.is_some_and(|under| under[axis] > 0.0 && least[axis] <= under[axis])
+    }
+
+    /// The least size of `overlay` this placement is held to: its own size on an axis where the user left the layer
+    /// smaller. A least size raised since then holds again.
+    pub(crate) fn least_size(&self, overlay: &crate::contract::Overlay) -> Vec2 {
+        let least = overlay.size_limits.min;
+        let Some(size) = self.size else { return least };
+        let axis = |axis: usize| if self.under_on(axis, least) { least[axis].min(size[axis]) } else { least[axis] };
+        Vec2::new(axis(0), axis(1))
+    }
+
+    /// `size`, this placement's own, within the size limits of `overlay` ([`Self::least_size`]).
     fn within_limits(&self, size: Vec2, overlay: &crate::contract::Overlay) -> Vec2 {
-        let clamped = overlay.size_limits.clamp(size);
-        if self.under == Some(overlay.size_limits.min.into()) { clamped.min(size) } else { clamped }
+        SizeLimits { min: self.least_size(overlay), ..overlay.size_limits }.clamp(size)
     }
 
     /// The rect it names, taking the position and size it lacks from `rect`.

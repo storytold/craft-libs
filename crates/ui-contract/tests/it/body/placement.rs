@@ -776,7 +776,8 @@ fn a_least_size_layer_left_near_the_edge_moves_inward_when_the_window_narrows() 
     frames.window(Vec2::new(900.0, 700.0));
     frames.idle(4, &mut show);
     let start = shown.get();
-    pointer::drag(&mut frames, start.right_center() - Vec2::new(1.0, 0.0), Vec2::new(200.0, 0.0), &mut show);
+    // Its content opens it narrower than that: the drag takes it past it.
+    pointer::drag(&mut frames, start.right_center() - Vec2::new(1.0, 0.0), Vec2::new(260.0, 0.0), &mut show);
     frames.idle(3, &mut show);
     let wider = shown.get();
     assert!(wider.width() > start.width() + 100.0, "the right edge widens it: {start:?} -> {wider:?}");
@@ -793,6 +794,35 @@ fn a_least_size_layer_left_near_the_edge_moves_inward_when_the_window_narrows() 
     frames.idle(4, &mut show);
     let capped = shown.get();
     assert!(capped.left() >= -SLACK && capped.right() <= narrower + SLACK, "it shows inside the window ({narrower}): {capped:?}");
+}
+
+/// A layer that resizes from its start edge and that its content opens below its least size does not jump to that size
+/// when a grip is dragged.
+#[trial]
+fn a_small_layer_that_resizes_from_its_start_does_not_jump_to_its_least_size() {
+    const LEAST: Vec2 = Vec2::new(360.0, 300.0);
+    let (shown, log, seen) = (Cell::new(Rect::NOTHING), RefCell::new(Vec::new()), RefCell::new(Seen::default()));
+    let mut show = |ui: &mut Ui| {
+        let overlay = Overlay::popover()
+            .place(Place::anchored(Anchor::Rect(ANCHOR), Side::Below, Align::Center))
+            .resizable(true)
+            .min_size(LEAST)
+            .resize_from_start(true);
+        let props = ContainerProps::new().mount(Mount::Layer(overlay)).sizing(Sizing::Content);
+        let out = Pane { common: Common::new(), props, log: &log }.id_salt("small").show(ui, |ui, _| {
+            Probe::new(&seen).size(BODY).show(ui);
+        });
+        shown.set(out.output.rect);
+    };
+    let mut frames = Frames::new();
+    frames.window(Vec2::new(900.0, 700.0));
+    frames.idle(4, &mut show);
+    let start = shown.get();
+    assert!(start.width() < LEAST.x - 60.0 && start.height() < LEAST.y - 60.0, "its content opens it below its least size: {start:?}");
+    pointer::drag(&mut frames, start.right_center() - Vec2::new(1.0, 0.0), Vec2::new(30.0, 0.0), &mut show);
+    frames.idle(3, &mut show);
+    let wider = shown.get();
+    assert!((wider.size() - start.size() - Vec2::new(30.0, 0.0)).abs().max_elem() < SLACK, "the edge follows the pointer: {start:?} -> {wider:?}");
 }
 
 /// Under right to left a centred layer that resizes from its start edge holds its right edge and resizes by its left

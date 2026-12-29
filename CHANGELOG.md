@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract: a layer smaller than its least size does not jump to it when resized
+
+- A dialog or another resizable layer that its content opens below its least size is resized from the size it has, by its
+  grips and by the keyboard's Size mode. Before, the first step made it as large as the least size, 240x120 for a dialog.
+- Its remembered placement can carry a new optional field, `under`. Placements saved before still load.
+
 ### craft-font-store: no font is deleted without proof after an install or a removal that was cut short
 
 - The fonts of a removal that was cut short are deleted only when the removal was saved. Before, a `manifest.json` that

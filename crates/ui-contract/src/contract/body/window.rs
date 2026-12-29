@@ -533,6 +533,11 @@ impl BodyHooks<'_> {
         }
         if let Some(kind) = mode.kind {
             let unit = self.nudge;
+            // Size takes a layer that was smaller than its least size when the mode started back to that size, as a drag does.
+            let mut limits = limits;
+            if let Some(began) = mode.began.filter(|_| kind == WindowModeKind::Size) {
+                limits.min = limits.min.min(began.size());
+            }
             // Size mode moves the edges whose grips stand at this pass's side of the anchor.
             let (size_x, size_y) = size_edges(overlay.resize.edges, Pinned::of(overlay, &ctx, id, rtl, retained));
             // A fitted saved position or size is only materialized after a keyboard step actually changes its displayed geometry.
