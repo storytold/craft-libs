@@ -1811,6 +1811,8 @@ fn a_list_in_a_settled_view_keeps_its_measured_rows_while_tabs_change() {
     AUTO_ROWS_PANEL.with(|panel| panel.set((Some(Log::new()), 0)));
     let tab = Cell::new(0_usize);
     let mut frames = Frames::new();
+    // The audit would run the panel again in place of each replay.
+    craft_ui::testing::audit_replays(&frames.ctx, false);
     let mut show = |ui: &mut Ui| {
         in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
             MemoView::new("panel", AutoRowsPanel { rows: 6 }, auto_rows_panel).show(ui);
@@ -1841,6 +1843,7 @@ fn an_empty_list_in_a_replayed_view_leaves_no_scroll_area_record() {
     use craft_ui::testing::memory::kept_by_id;
     AUTO_ROWS_PANEL.set((Some(Log::new()), 0));
     let mut frames = Frames::new();
+    craft_ui::testing::audit_replays(&frames.ctx, false);
     let mut show = |ui: &mut Ui| {
         in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
             MemoView::new("panel", AutoRowsPanel { rows: 0 }, auto_rows_panel).show(ui);
