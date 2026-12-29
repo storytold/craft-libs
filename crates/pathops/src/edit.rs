@@ -182,6 +182,9 @@ const START_TIE: f64 = 1e-6;
 /// how far off the nearest points found on a path that crosses itself there can be.
 const START_LEVEL: f64 = 1e-9;
 
+/// Parameter tolerance at the loop split, allowing for nearest-point accuracy and rounding.
+const VISIT_SPLIT_TOL: f64 = 2e-9;
+
 /// A place on a closed path: a segment index and a parameter on that segment.
 type Place = (usize, f64);
 
@@ -214,8 +217,7 @@ fn nearest_on(c: CubicBez, p: Point) -> Option<(f64, f64)> {
 fn visits(c: CubicBez, p: Point) -> impl Iterator<Item = (f64, f64)> {
     let near = nearest_on(c, p);
     let again = near.and_then(|(d, t)| {
-        // The middle of the loop is where one branch becomes the other. Where no point of the other
-        // branch is nearer than the middle, it only leads away from the visit found.
+        // The middle of the loop is where one branch becomes the other.
         let (s, u) = loop_ends(&c)?;
         let middle = f64::midpoint(s, u);
         if !(0.0 < middle && middle < 1.0) {
@@ -223,8 +225,9 @@ fn visits(c: CubicBez, p: Point) -> impl Iterator<Item = (f64, f64)> {
         }
         let (from, to) = if t < middle { (middle, 1.0) } else { (0.0, middle) };
         let (away, part) = nearest_on(c.subsegment(from..to), p)?;
-        let nearer = away + START_LEVEL < c.eval(middle).distance(p);
-        (nearer && away <= d + START_TIE).then_some((away, from + (to - from) * part))
+        let other = from + (to - from) * part;
+        // At the middle itself the other branch only leads away from the visit found.
+        ((other - middle).abs() > VISIT_SPLIT_TOL && away <= d + START_TIE).then_some((away, other))
     });
     let swapped = near.zip(again).is_some_and(|(near, again)| again.1 < near.1);
     let order = if swapped { [again, near] } else { [near, again] };
@@ -3019,6 +3022,34 @@ mod tests {
         let places = PLACES.get();
         assert_eq!(got, Some(0));
         assert_eq!(places, 1, "searches of the old path for 1000 candidates at one point");
+    }
+
+    /// A segment that loops over itself has two visits only where both branches are as near, and one
+    /// at the middle of its loop.
+    #[test]
+    fn visits_are_ordered_and_skip_the_shared_split() {
+        // With z = t - 0.5, x = z³ - z/16 and y = height * (z² - 1/16).
+        let loop_with_height = |height: f64| {
+            let (x0, x1) = (-3.0 / 32.0, 13.0 / 96.0);
+            let (y0, y1) = (height * 3.0 / 16.0, -height * 7.0 / 48.0);
+            CubicBez::new((x0, y0), (x1, y1), (-x1, y1), (-x0, y0))
+        };
+        let c = loop_with_height(1.0);
+        let shallow = loop_with_height(0.00016);
+        let cases: [(CubicBez, Point, &[f64]); 7] = [
+            (c, Point::ZERO, &[0.25, 0.75]),
+            (c, c.eval(0.5), &[0.5]),
+            (c, c.eval(0.5 - 1e-7), &[0.5 - 1e-7]),
+            (c, c.eval(0.5 + 1e-7), &[0.5 + 1e-7]),
+            (c, c.eval(0.875), &[0.875]),
+            (c.subsegment(0.0..0.375), Point::ZERO, &[2.0 / 3.0]),
+            (shallow, Point::new(-1e-8, -4.9999e-6), &[0.25, 0.75]),
+        ];
+        for (curve, point, expected) in cases {
+            let hits: Vec<_> = visits(curve, point).map(|(_, t)| t).collect();
+            assert_eq!(hits.len(), expected.len(), "{point:?}: {hits:?}");
+            assert!(hits.iter().zip(expected).all(|(t, want)| (t - want).abs() < 1e-6), "{point:?}: {hits:?}");
+        }
     }
 
     /// A segment that loops over itself passes its crossing twice: a path with that segment, whole or

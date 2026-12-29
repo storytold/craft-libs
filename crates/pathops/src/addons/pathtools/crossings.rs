@@ -171,6 +171,11 @@ fn segment_crossings(a: &CubicBez, b: &CubicBez, open_a: Open, open_b: Open, bud
 /// or not: a cubic loops over itself at most once. `None` when it has no loop. Rounding can give a
 /// curve that has none two parameters that do not meet.
 pub(crate) fn loop_ends(c: &CubicBez) -> Option<(f64, f64)> {
+    loop_ends_with_cutoff(c, 0.0)
+}
+
+/// [`loop_ends`] when the square of the distance between the two parameters is more than `min_disc`.
+fn loop_ends_with_cutoff(c: &CubicBez, min_disc: f64) -> Option<(f64, f64)> {
     // In powers of t, c(t) = a t³ + b t² + k t + p0. Two parameters s and t meet where
     // a (s² + st + t²) + b (s + t) + k = 0: with u = s + t and v = st, crossing that with `a` gives u,
     // and dotting it with `a` gives v; s and t are the roots of z² - u z + v.
@@ -187,16 +192,16 @@ pub(crate) fn loop_ends(c: &CubicBez) -> Option<(f64, f64)> {
     let u = -a.cross(k) / ab;
     let v = u * u + (b * u + k).dot(a) / aa;
     let disc = u * u - 4.0 * v;
-    if !disc.is_finite() || disc <= 1e-12 {
+    if !disc.is_finite() || disc <= min_disc {
         return None;
     }
     Some(((u - disc.sqrt()) / 2.0, (u + disc.sqrt()) / 2.0))
 }
 
 /// Where segment `c` crosses itself, as its two parameters in order. `None` when it doesn't, or only
-/// at a cusp or an end.
+/// at a cusp (two parameters at most 1e-6 apart) or an end.
 fn self_crossing(c: &CubicBez) -> Option<(f64, f64)> {
-    let (s, t) = loop_ends(c)?;
+    let (s, t) = loop_ends_with_cutoff(c, 1e-12)?;
     let inside = |x: f64| END < x && x < 1.0 - END;
     // The two places are one point, and the curve passes it in two directions (a straight curve
     // that doubles back on itself meets itself along its length, not at a crossing).
