@@ -87,7 +87,8 @@ const MAX_WORK: u64 = 64 << 20;
 /// What the [`MAX_WORK`] budget pays for, and leaves out once it is spent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Cost {
-    /// A piece's Prm grpprl: past the budget the piece keeps its CHPX formatting only.
+    /// A piece's Prm grpprl, or a run's character style: past the budget the piece keeps its CHPX
+    /// formatting only, and the run has no character style.
     Formatting,
     /// A hyperlink target copied into a run of its result: past it the text is kept, unlinked.
     LinkTarget,
@@ -165,6 +166,11 @@ impl Work {
 thread_local! {
     /// What the last document read on this thread left out for the work budget ([`Work::log`]).
     static LAST_DROPPED: std::cell::RefCell<Vec<Cost>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+#[cfg(test)]
+thread_local! {
+    /// The characters read on this thread to find paragraphs' styles ([`WalkCtx::style_ahead`]).
+    static LOOKED_AHEAD: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 /// `sprmCPicLocation`: the fc of a picture in the Data stream.
 const C_PIC_LOCATION: u16 = 0x6A03;
@@ -633,11 +639,21 @@ impl WalkCtx<'_> {
     }
 
     /// The CP after the mark of the paragraph that `cp` is in, and the paragraph's style, which
-    /// only its mark tells. A walk asks once a paragraph, so this reads no text more often than
-    /// the walk itself does.
+    /// only its mark tells. A walk asks once a paragraph and this reads no further than the
+    /// characters the document still has left, so it reads no text more often than the walk itself
+    /// does; the walk stops with the limit error where this gives up.
     fn style_ahead(&self, mut cp: u32, cp_end: u32) -> (u32, Option<String>) {
+        // The walk has spent the character at `cp` already.
+        let mut left = self.chars.left.get().saturating_add(1);
         while cp < cp_end {
-            match self.pieces.char_at(self.word, cp) {
+            let found = self.pieces.char_at(self.word, cp);
+            if found.is_ok() {
+                let Some(rest) = left.checked_sub(1) else { return (cp, None) };
+                left = rest;
+                #[cfg(test)]
+                LOOKED_AHEAD.with(|n| n.set(n.get() + 1));
+            }
+            match found {
                 Ok((c, _)) if self.ends_paragraph(c, cp) => {
                     let (istd, _) = self.papx_bins.papx(self.word, self.pieces.fc_of_cp(cp).unwrap_or(0));
                     return (cp.saturating_add(1), self.style_name(istd));
@@ -979,7 +995,7 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
                         // Every anchor of a picture gets its own copy of the alt text; the
                         // copies are charged to the work budget (#3709).
                         let alt = if ctx.work.charge(p.alt.len() as u64, Cost::AltText) { p.alt.clone() } else { String::new() };
-                        let styles = ctx.run_styles(None);
+                        let styles = ctx.run_styles(fmt.style_at(ctx, cp));
                         let props = char_props_with_revs(chpx, ctx.pieces.piece_prm(cp), ctx.fonts, &styles, ctx.work, ctx.revs);
                         pb.push('\u{FFFC}', props);
                         pb.objects.push(InlineObject::Image {
@@ -1188,9 +1204,7 @@ fn push_formatted<'a>(pb: &mut ParaBuild, cp: u32, c: char, ctx: &WalkCtx<'a>, f
     };
     let grpprl = run.grpprl;
     let prm = span.map_or(0, |s| s.prm());
-    if cp >= st.para_end {
-        (st.para_end, st.para_style) = ctx.style_ahead(cp, st.cp_end);
-    }
+    st.style_at(ctx, cp);
     let style = st.para_style.as_deref();
     let hit = st.memo.as_ref().is_some_and(|m| std::ptr::eq(m.chpx, grpprl) && m.prm == prm && m.style.as_deref() == style);
     if !hit {
@@ -1243,6 +1257,16 @@ struct FmtState<'a> {
     /// The style of the paragraph the last character was in, and the CP after its mark.
     para_style: Option<String>,
     para_end: u32,
+}
+
+impl FmtState<'_> {
+    /// The style of the paragraph that `cp` is in.
+    fn style_at(&mut self, ctx: &WalkCtx<'_>, cp: u32) -> Option<&str> {
+        if cp >= self.para_end {
+            (self.para_end, self.para_style) = ctx.style_ahead(cp, self.cp_end);
+        }
+        self.para_style.as_deref()
+    }
 }
 
 /// The styles a run's own formatting is over: what a toggle that says "the opposite of the
@@ -1373,8 +1397,13 @@ fn char_props_with_revs(grpprl: &[u8], prm: PrmRef<'_>, fonts: &[String], styles
         match prl.op {
             rmark::C_WALL => old = if rmark::wall_on(prl.operand) { Some(p.clone()) } else { None },
             rmark::C_PROP_RMARK90 | rmark::C_PROP_RMARK => prop_rmark.apply(prl.operand),
-            fmt::C_ISTD => {
-                p.style = styles.character(prl);
+            // Both put the text back to its paragraph's style, keeping its highlight (its revision
+            // marks are read below); one then applies a character style ([MS-DOC] §2.6.1).
+            fmt::C_ISTD | fmt::C_PLAIN => {
+                // The style's id is copied into each run that has it.
+                let id = if prl.op == fmt::C_ISTD { styles.character(prl) } else { None };
+                let style = id.filter(|id| work.charge(id.len() as u64, Cost::Formatting));
+                p = CharProps { style, highlight: p.highlight.take(), ..Default::default() };
                 base = styles.toggles(p.style.as_deref());
             }
             _ => fmt::apply_char(&mut p, prl, &base, fonts),

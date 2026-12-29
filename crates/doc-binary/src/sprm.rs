@@ -98,6 +98,7 @@ pub(crate) fn from_prm0(isprm: u8) -> Option<u16> {
         0x41 => 0x0800, // sprmCFRMarkDel
         0x42 => 0x0801, // sprmCFRMarkIns
         0x4D => 0x2A0C, // sprmCHighlight
+        0x53 => 0x2A33, // sprmCPlain
         0x55 => 0x0835, // sprmCFBold
         0x56 => 0x0836, // sprmCFItalic
         0x57 => 0x0837, // sprmCFStrike

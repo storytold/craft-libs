@@ -32,6 +32,7 @@ const C_FTC1: u16 = 0x4A50; // East Asian font index (sprmCRgFtc1)
 const C_FTC_BI: u16 = 0x4A5E; // complex-script font index (sprmCFtcBi)
 const C_HIGHLIGHT: u16 = 0x2A0C;
 pub(crate) const C_ISTD: u16 = 0x4A30; // character style
+pub(crate) const C_PLAIN: u16 = 0x2A33; // back to the paragraph style's character formatting
 
 // Paragraph sprms ([MS-DOC] §2.6.2).
 const P_JC: u16 = 0x2461;
