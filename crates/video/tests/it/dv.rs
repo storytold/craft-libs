@@ -206,6 +206,16 @@ fn the_interlace_and_field_flags_set_the_field_order() {
     assert_eq!(order(&[]), FieldOrder::BottomFieldFirst);
 }
 
+/// Display select mode 111 is 16:9 in a camcorder's frame (IEC 61834, APT 000), and reserved in SMPTE ST 314's
+/// (APT 001).
+#[test]
+fn a_camcorders_other_widescreen_mode_is_wide() {
+    let mut frame = frame_with_packs(&[[0x61, 0x3F, 0xCF, 0xFC, 0xFF]]);
+    assert!(!dv::header(&frame).expect("a header").wide);
+    frame[4] &= !0x07;
+    assert!(dv::header(&frame).expect("a header").wide);
+}
+
 /// The packs of a DIF sequence whose header DIF block marks its VAUX and video data invalid (TF2, BT.1618-1 §1.3.2)
 /// are not read.
 #[test]

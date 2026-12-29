@@ -20,7 +20,9 @@ Clean-room, pure-Rust (no `unsafe`) decoder of DV video pictures. Part of `craft
 - ITU-R BT.1618-1 (2011-03; withdrawn, still published by the ITU): the DIF structure (Fig. 4, Tables 1–5), the
   header DIF block's transmitting flags (§1.3.2, Table 6), the VAUX packs (Fig. 7, Tables 13 and 14, with Fig. 15 for
   the field of each line; Table 28 leaves an IEC 61834 frame's packs to IEC 61834, which is not public, so they are
-  read by Tables 13 and 14 too: only display select mode 010 is 16:9), the macro block and super block order
+  read by Tables 13 and 14 too, except that display select mode 111 is 16:9 there as well as 010: camcorder
+  recordings carry it, and running ffprobe on frames with each of the eight modes gives 16:9 for 010 and 111 when APT
+  is 000, and for 010 alone when APT is 001), the macro block and super block order
   (§1.7.2.1 and Table 19, §2.1, Figs 16, 20, 22, 24 and 26), the DCT and weighting (§2.2, Fig. 27), classes and
   quantisation (§2.3, Fig. 28, Table 23), the variable-length codes (§2.4, Tables 24 and 25), the three passes over a
   video segment (§2.6), the status of a compressed macro block (Table 26) and the error codes (§2.6, Fig. 33). The

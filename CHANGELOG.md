@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-video: widescreen camcorder DV is 16:9
+
+- `dv::header` reads display select mode 111 of a consumer DV frame as 16:9. Camcorders write it, and such recordings
+  came out as 4:3.
+
 ### craft-metafile: turned EMF+ images at a clip edge and more hatch styles are drawn
 
 - A turned or skewed EMF+ image that crosses a convex clip keeps its pixels and gets the clip as a path in `clips`.
