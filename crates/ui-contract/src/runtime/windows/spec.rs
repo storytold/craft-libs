@@ -53,6 +53,8 @@ pub(super) struct AppState {
     /// The modal cannot show above the document windows ([`super::lift::lifts_modal_of`]), so those over it make way for
     /// it ([`super::viewport::covers_modal_of`]).
     pub documents_yield: bool,
+    /// A raise deferred while a native dialog held input is still due for a mounted window.
+    pub native_raise_deferred: bool,
 }
 
 impl AppState {

@@ -113,6 +113,7 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     let os = os_of(ctx);
     let tool_window = spec.kind == WindowKind::Tool && !spec.taskbar;
     let owner = crate::runtime::egui::pass::current_viewport(ctx);
+    let raises_on_appearance = spec.kind == WindowKind::Dialog && owner != ViewportId::ROOT && super::mounted(ctx, owner);
     let opener_has_window = owner != ViewportId::ROOT || !super::windowless_root(ctx);
     // The opener has already updated its count before running the pass that shows this window.
     let owner_recreations = PerViewport::<Record>::with(ctx, owner, |record| record.recreations);
@@ -140,6 +141,7 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         }
         record.owner = Some(owner);
         record.kind = Some(spec.kind);
+        record.app_modal = open.app_modal;
         record.passes_pointer = spec.passes_pointer;
         record.chrome = Some(chrome);
         record.captions = captions.clone();
@@ -163,7 +165,17 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         // The builder names the current opener while owned. After conversion it names itself to replace the old owner.
         // Eframe opens a self-owned viewport without an owner, and resolves a windowless root to no OS owner.
         let builder_owner = record.owned.then_some(owner).or_else(|| record.builder.as_ref()?.owner.map(|_| viewport));
-        let standing = level.standing(viewport, modal_lowers, AppState { away, ..state }, os, record.stands_at_owner_level(os, away));
+        let own_modal = open.app_modal
+            && !raises_on_appearance
+            && viewport != ViewportId::ROOT
+            && (state.modal == Some(viewport) || record.stood_at == Some(egui::WindowLevel::AlwaysOnTop));
+        let standing = level.standing(
+            viewport,
+            modal_lowers,
+            AppState { away, modal: own_modal.then_some(viewport), ..state },
+            os,
+            record.stands_at_owner_level(os, away),
+        );
         // A popup that waits for its opener keeps the level it has, which a modal may have lowered.
         let behind = away != state.away && record.stood_away.is_some_and(|(stood, _)| stood == away);
         let kept = record.stood_at.filter(|_| behind);
@@ -190,7 +202,7 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         level: standing.level,
         resizable: open.resizable,
         // A dialog is closed, never minimized or zoomed: a minimized modal would come back with the window it blocks.
-        min_max_buttons: spec.kind != WindowKind::Dialog,
+        min_max_buttons: (spec.kind == WindowKind::Dialog).then_some(false),
         taskbar: spec.taskbar,
         // A tool window without a taskbar entry also stays out of Alt-Tab on Windows.
         tool_window,
@@ -390,7 +402,6 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     // A dialog opened from another window of the app comes in front of it as it appears. No window has an owner the
     // window system keeps it above, and a window that appears is not always put in front of the one it was opened
     // from: Windows left such a dialog hidden behind its opener. The end of the root pass raises it ([`raise_appeared`]).
-    let raises_on_appearance = spec.kind == WindowKind::Dialog && owner != ViewportId::ROOT && super::mounted(ctx, owner);
     let stood_at = PerViewport::<Record>::with(ctx, viewport, |record| {
         let stood_at = record.stood_at.replace(standing.level);
         let leveled = stood_at != Some(standing.level);
