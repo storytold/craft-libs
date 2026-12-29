@@ -91,6 +91,11 @@ fn every_unwrapped_row_of_radio_buttons_is_flagged() {
         format!("#[test] fn f() {{ {row} }}"),
         format!("#[cfg(test)] impl A {{ fn f(ui: &mut Ui) {{ {row} }} }}"),
         format!("impl A {{ #[cfg(test)] fn f(ui: &mut Ui) {{ {row} }} }}"),
+        format!("#![cfg(test)] fn f(ui: &mut Ui) {{ {row} }}"),
+        format!("#[cfg(test)] trait A {{ fn f(ui: &mut Ui) {{ {row} }} }}"),
+        format!("trait A {{ #[cfg(test)] fn f(ui: &mut Ui) {{ {row} }} }}"),
+        format!("#[cfg(test)] const F: fn(&mut Ui) = |ui| {{ {row} }};"),
+        format!("#[cfg(test)] static F: fn(&mut Ui) = |ui| {{ {row} }};"),
     ] {
         let hits = |include_tests| {
             let found = analyze_contract(&test, Path::new(FAMILY), &scope(), include_tests);

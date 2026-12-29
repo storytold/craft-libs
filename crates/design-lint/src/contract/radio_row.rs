@@ -15,8 +15,9 @@ use super::Cx;
 pub const ID: &str = "layout/radio-row";
 
 pub(super) fn check(cx: &Cx<'_>, out: &mut Vec<Finding>) {
-    if cx.scope.layer(cx.path).is_some() {
-        Rows { cx, out }.visit_file(cx.file);
+    let mut rows = Rows { cx, out };
+    if cx.scope.layer(cx.path).is_some() && !rows.skipped(&cx.file.attrs) {
+        rows.visit_file(cx.file);
     }
 }
 
@@ -55,6 +56,30 @@ impl<'ast> Visit<'ast> for Rows<'_, '_> {
     fn visit_impl_item_fn(&mut self, method: &'ast syn::ImplItemFn) {
         if !self.skipped(&method.attrs) {
             visit::visit_impl_item_fn(self, method);
+        }
+    }
+
+    fn visit_item_trait(&mut self, item: &'ast syn::ItemTrait) {
+        if !self.skipped(&item.attrs) {
+            visit::visit_item_trait(self, item);
+        }
+    }
+
+    fn visit_trait_item_fn(&mut self, method: &'ast syn::TraitItemFn) {
+        if !self.skipped(&method.attrs) {
+            visit::visit_trait_item_fn(self, method);
+        }
+    }
+
+    fn visit_item_const(&mut self, item: &'ast syn::ItemConst) {
+        if !self.skipped(&item.attrs) {
+            visit::visit_item_const(self, item);
+        }
+    }
+
+    fn visit_item_static(&mut self, item: &'ast syn::ItemStatic) {
+        if !self.skipped(&item.attrs) {
+            visit::visit_item_static(self, item);
         }
     }
 

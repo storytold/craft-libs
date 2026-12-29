@@ -14,12 +14,13 @@ use crate::contract::collection::{
 use crate::contract::cx::{BodyCx, CxCore, Pointer as _, THUMB_END, THUMB_START};
 use crate::contract::run::{Measuring, ShapeHooks, ShowAt};
 use crate::contract::steps::ShapeKind;
+use crate::contract::steps::scroll_owner::AskedRect;
 use crate::contract::{Bind, Collection, Cx, Internal, ItemCx, ItemOutput as _, Meta as _, PartsCx, Props, Show as _, Sizing};
 use crate::primitives::{AutoScrollMark, HiddenContent, ScrollBar, SurfaceSlot};
 use crate::runtime::access::{self, Role};
 use crate::runtime::egui::{alloc, areas, child, pass, response};
 use crate::runtime::env::WheelScope;
-use crate::runtime::env::{AppValues, ArenaId, ColumnSweep, Env, ItemFacts, ThemeScope};
+use crate::runtime::env::{AppValues, ArenaId, ColumnSweep, Env, ItemFacts, ListItemMotion, ThemeScope};
 use crate::runtime::memory::{MemoryStage, sub};
 use crate::runtime::{focus, keys, layout_memory, lazy, overlay, wheel};
 use crate::style::auto_scroll_mark_look;
@@ -123,6 +124,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
     #[inline(never)]
     fn read(&mut self, comp: &mut C, stage: &mut MemoryStage, id: Id, env: &Env) {
         let ctx = stage.ctx().clone();
+        self.input_at = crate::contract::steps::scroll_owner::input_moment(&ctx);
         let overflow = comp.items().overflow;
         self.capped = comp.items().max_rows.is_some();
         self.scrolls = scrolls_rows(comp.items(), env);
@@ -400,8 +402,8 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         // The span of the body below the rows a control in it asked to show in the last pass, taken once, in the real run.
         if self.scrolls && !self.in_view && !cx.core.memory.is_peek() && !crate::runtime::measure::active(&cx.core.ctx) {
             let asked = cx.core.memory.session::<TailReveal>(sub(cx.core.id, "tail_reveal")).0.take();
-            if let Some((top, bottom)) = asked {
-                self.revealing = Some(super::Revealing::Tail(top, bottom));
+            if let Some(span) = asked {
+                self.revealing = Some(super::Revealing::Tail(span));
             }
         }
         let header_held = self.header_step(cx);
@@ -507,8 +509,9 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 None => focus::FocusShape::Rect,
             });
         }
-        if let Some(at) = self.page_reveal.take() {
-            cx.core.reveal = self.page_reveal_rect(&layout, rect, at, rtl).or(cx.core.reveal);
+        if let Some((at, asked)) = self.page_reveal.take() {
+            let row = self.page_reveal_rect(&layout, rect, at, rtl);
+            cx.core.reveal = row.map(|rect| AskedRect { rect, asked }).or(cx.core.reveal);
         }
     }
 
@@ -567,16 +570,16 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let known_at_read = self.known(comp, true);
         let declared = self.offset;
         let tail_span = match self.revealing {
-            Some(super::Revealing::Tail(top, bottom)) => Some((top, bottom)),
+            Some(super::Revealing::Tail(span)) => Some(span),
             _ => None,
         };
         let revealed = self.place_reveal(comp, ui, (id, view, &base_env), (&mut layout, &known), rect);
         // The part of the body's span the rows' view now shows goes on to the scroll owner around the collection, as
         // a descendant's reveal does.
-        if let Some((top, bottom)) = tail_span {
+        if let Some(super::TailSpan { top, bottom, asked }) = tail_span {
             let start = rect.min.y + self.tail_top(comp, &ctx, id, &layout) - self.offset as f32;
             let span = Rect::from_x_y_ranges(rect.x_range(), (start + top)..=(start + bottom));
-            cx.core.reveal = Some(span.intersect(rect));
+            cx.core.reveal = Some(AskedRect { rect: span.intersect(rect), asked });
         }
         // The parts (the scroll bar's thumb among them) stand at the offset before the reveal moved it: the next pass
         // declares them where the rows now are, and a memoized view around the rows runs it instead of replaying this.
@@ -584,8 +587,9 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             crate::runtime::egui::repaint::request(&ctx);
         }
         let offset = ScrollPos { x: self.offset_x, y: self.offset };
-        if let Some(at) = self.reveal_around.take().filter(|&at| layout.shown(at)) {
-            cx.core.reveal = Some(self.screen(&layout, rect, at, offset, rtl).intersect(rect));
+        if let Some(at) = self.reveal_around.take() {
+            let row = self.page_reveal_rect(&layout, rect, at, rtl);
+            cx.core.reveal = row.map(|rect| AskedRect { rect, asked: self.input_at }).or(cx.core.reveal);
         }
         Arc::make_mut(&mut layout).set_view(rect.size(), offset);
         if self.scrolls {
@@ -607,7 +611,14 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let len = self.source.len();
         let tree = matches!(layout.nav(), craft_behavior::NavShape::Tree);
         focus::registration::record_tree(&ctx, id, tree);
-        let focused = focus::facts(&ctx, id).focused;
+        let focus = focus::facts(&ctx, id);
+        let focused = focus.focused;
+        // A pointer click gives the collection focus too. On animated rows the lead's
+        // fixed fill would hide the selection transition. Keep the lead for keyboard
+        // focus and leave the actual active descendant and selection unchanged.
+        let animated_items = base_env.motion.controls.is_some()
+            && base_env.motion.mode == craft_behavior::MotionMode::Full
+            && base_env.get::<ListItemMotion>() == ListItemMotion::Control;
         let lead = self.lead.key.clone();
         focus::registration::record_lead(&ctx, id, lead.as_ref().is_some_and(|key| self.index_of(key).is_some()));
         let mut lead_child = None;
@@ -675,11 +686,11 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let tail_area = self.clear_of_bar(rows_rect, bar_look(&env.tokens, env.view(), comp.items().docked_bar).thickness, rtl);
         // A sizing pass keeps nothing, so it leaves the body's reveals queued.
         let peek = cx.core.memory.is_peek();
-        let mut tail_asked: Option<(f32, f32)> = None;
+        let mut tail_asked: Option<super::TailSpan> = None;
         let place_rows = |ui: &mut Ui| {
             // The body parts and paint under the rows, in the rows' space: before the rows, so the rows stack over them.
             crate::primitives::sensing::place_body_parts(ui, id, false);
-            comp.paint_body_under(&mut crate::contract::run::paint_ui(ui, env, &*cx.core, cx.style), &*cx);
+            comp.paint_body_under(&mut crate::contract::run::paint_ui(ui, env, &*cx.core, cx.style, C::ROLE), &*cx);
             // The items of a collection whose items are members of its run share one `Ui` under the collection's env.
             let mut members_ui = members_mode.then(|| {
                 let builder = UiBuilder::new().max_rect(rows_rect).layout(child::column_layout(rtl)).scope_id(sub(id, "members"));
@@ -731,8 +742,6 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 }
                 let child = if state.lead { rows::child_focus(&ctx, row_group) } else { None };
                 lead_child = lead_child.or(child);
-                // A list that never takes key focus (a popup list: the host forwards its keys) shows its lead always.
-                flags.set(crate::style::Flags::LEAD, state.lead && (focused || child.is_some() || !comp.items().focus_on_press));
                 flags.set(crate::style::Flags::DRAGGING, state.dragging);
                 flags.set(crate::style::Flags::DROP_TARGET, state.drop_target);
                 let position = self.row_position(at, columns.len(), tree);
@@ -774,6 +783,10 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 crate::runtime::measure::count_row_build(&ctx, item_id);
                 let item = (self.item)(&key, &mut icx);
                 let mut item = comp.dress(item, &state);
+                let animated = animated_items && ListItemMotion::applies_to(crate::contract::Component::feedback_role(&item));
+                let show_lead = focused && (!animated || focus.visible);
+                // A popup list whose host forwards keys always shows its lead.
+                flags.set(crate::style::Flags::LEAD, state.lead && (show_lead || child.is_some() || !comp.items().focus_on_press));
                 let static_leaf = icx.static_leaf.take();
                 let tip = icx.tip.take();
                 let detail = icx.take_detail(layout.is_auto(at));
@@ -963,7 +976,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             let tail_top = rows_rect.min.y + (layout.content_size().y as f32).max(empty_height) - offset.y as f32;
             tail_asked = Self::place_tail_body(comp, ui, (&ctx, id, node, rtl), &base_env, (tail_area, tail_top, clip), (peek, tolerance));
             crate::primitives::sensing::place_body_parts(ui, id, true);
-            comp.paint_body_over(&mut crate::contract::run::paint_ui(ui, env, &*cx.core, cx.style), &*cx);
+            comp.paint_body_over(&mut crate::contract::run::paint_ui(ui, env, &*cx.core, cx.style, C::ROLE), &*cx);
         };
         let body_layer = transform.map(|transform| {
             let layer = areas::body_layer(parent, id);
@@ -1091,22 +1104,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
     #[inline(never)]
     fn settle(&mut self, comp: &mut C, cx: &mut Cx<'_, C>) {
         let id = cx.core.id;
-        let moves_queued = crate::contract::steps::scroll_owner::moves_queued;
-        if let Some((part, resized)) = focus::take_reveal_of(&cx.core.ctx, id, cx.core.env.scroll_owner(), moves_queued) {
-            let rtl = cx.core.flow.is_rtl();
-            if let Some(by) = part.filter(|_| self.scrolls).and_then(|part| self.header.reveal_x(part, rtl)) {
-                let max = self.max_offset_x(self.rows_rect(cx).width());
-                self.offset_x = (self.offset_x + by).clamp(0.0, max);
-                crate::runtime::egui::repaint::request(&cx.core.ctx);
-            } else if resized
-                && part.is_none()
-                && cx.core.reveal.is_none()
-                && let Some(layout) = &self.layout
-                && let Some(at) = self.lead.key.as_ref().and_then(|key| self.index_of(key))
-            {
-                cx.core.reveal = self.page_reveal_rect(layout, self.rows_rect(cx), at, rtl);
-            }
-        }
+        self.settle_reveal(cx);
         let view = self.rows_rect(cx).height();
         // The binding of rows aligned to their end takes the distance from the end; one the pass never placed stays.
         // Only a bound offset is held from the end, so the session memory keeps the offset itself.
@@ -1186,7 +1184,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         base_env: &Env,
         (area, top, clip): (Rect, f32, Rect),
         (peek, tolerance): (bool, f32),
-    ) -> Option<(f32, f32)> {
+    ) -> Option<super::TailSpan> {
         if !comp.has_tail_body() {
             return None;
         }
@@ -1204,7 +1202,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         comp.show_tail_body(&mut tail_ui);
         let asked = queued
             .and_then(|queued| crate::contract::steps::take_rect_reveals_from(ctx, id, queued).pop())
-            .map(|asked| (asked.min.y - below.min.y, asked.max.y - below.min.y));
+            .map(|AskedRect { rect, asked }| super::TailSpan { top: rect.min.y - below.min.y, bottom: rect.max.y - below.min.y, asked });
         let height = tail_ui.min_rect().height();
         Env::restore(ctx, installed);
         rows::record_measure(ctx, id, super::measure::tail_id(id), Vec2::new(below.width(), height));
@@ -1397,10 +1395,10 @@ fn middle_mark(ui: &Ui, env: &Env, scroll: &MiddleScroll, rect: Rect) {
     }
 }
 
-/// The span of the body below the rows a control in it asked the collection to show, top and bottom down from the
-/// body's top: kept from the pass that showed the body to the next one, which places it (`Revealing::Tail`).
+/// The span of the body below the rows a control in it asked the collection to show: kept from the pass that showed the
+/// body to the next one, which places it (`Revealing::Tail`).
 #[derive(Clone, Copy, Default)]
-struct TailReveal(Option<(f32, f32)>);
+struct TailReveal(Option<super::TailSpan>);
 
 /// The env an item row shows under: the rows' env `base` with the row's item, its row group `row` and its item facts.
 fn row_env(base: &Env, row: Id, facts: ItemFacts) -> Env {
@@ -1938,10 +1936,10 @@ fn scroll_rows(core: &mut CxCore<'_>, rect: Rect, scrolls: bool, mut offset: f64
         if let Some(asked) = if quiet { crate::contract::peek_reveal(&ctx, id, into) } else { crate::contract::take_reveal(&ctx, id, into) } {
             // The rows scroll along y only: the reveal moves them along it and passes the rest on.
             let along = Rect::from_min_max(Pos2::new(f32::NEG_INFINITY, rect.min.y), Pos2::new(f32::INFINITY, rect.max.y));
-            let (by, shown) = crate::contract::steps::reveal_move(asked, along);
+            let (by, shown) = crate::contract::steps::reveal_move(asked.rect, along);
             offset += f64::from(by.y);
             if !quiet {
-                crate::contract::Focus::reveal(core, shown);
+                core.reveal = Some(AskedRect { rect: shown, asked: asked.asked });
             }
         }
     }

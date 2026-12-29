@@ -1435,12 +1435,13 @@ pub(crate) fn sensing_parts(ctx: &Context, root: Id, sense: craft_behavior::Sens
     })
 }
 
-/// The last bounds and clip of a member's own shape, in its layer.
-pub(crate) fn last_member_bounds(ctx: &Context, root: Id, member: Id) -> Option<(Layer, Rect, Rect)> {
+/// The last bounds and clip of the shape of `part` of `member`, an arena root or a member of it (`None` for its own
+/// shape), in its layer.
+pub(crate) fn last_member_bounds(ctx: &Context, root: Id, member: Id, part: Option<PartRef>) -> Option<(Layer, Rect, Rect)> {
     PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |record| {
         record.last.iter().find_map(|(&layer, roots)| {
             let entry = roots.get(&root)?;
-            let (shape, placed) = entry.shapes.iter().zip(&entry.placed).find(|(shape, _)| shape.owner == member && shape.part.is_none())?;
+            let (shape, placed) = entry.shapes.iter().zip(&entry.placed).find(|(shape, _)| shape.owner == member && shape.part == part)?;
             Some((layer, shape.shape.bounds(), placed.clip))
         })
     })
