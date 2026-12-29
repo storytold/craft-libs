@@ -2462,7 +2462,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         }
         self.step_moves(cx, fine_shows);
         self.wheel_move(cx, &rule, fine_shows, refused);
-        if let Some(next) = cx.intents().take_set_value().filter(|v| !self.round_trip_f32 || (v.is_finite() && (*v as f32).is_finite())) {
+        if let Some(next) = cx.intents().take_set_value().filter(|v| v.is_finite() && (!self.round_trip_f32 || (*v as f32).is_finite())) {
             self.stepped = true;
             self.step_ran = false;
             if cx.in_wheel_run() {
