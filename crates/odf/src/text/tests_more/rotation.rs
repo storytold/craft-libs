@@ -89,6 +89,17 @@ fn a_shape_mirrored_one_way_turns_the_other_way() {
     assert_eq!(placed(&import(&bytes).unwrap()), was);
 }
 
+/// The corner a file places a turned shape by can be farther out than the shape's offset may be.
+#[test]
+fn a_turned_and_mirrored_shape_far_out_keeps_its_place() {
+    let mut d = open();
+    let craft_wordmodel::Block::Para(p) = std::sync::Arc::make_mut(&mut d.body[0]) else { panic!("a paragraph") };
+    let InlineObject::Shape { w, h, float, .. } = &mut p.objects[1] else { panic!("the arrow") };
+    (*w, *h) = (144.0, 72.0);
+    (float.x, float.y, float.rot, float.flip_h) = (1570.0, 20.0, 330.0, true);
+    assert_eq!(placed(&import(&export_model(&d).unwrap()).unwrap()), placed(&d));
+}
+
 #[test]
 fn a_turned_picture_opens_and_saves_turned() {
     let png = [b"\x89PNG\r\n\x1a\n".as_slice(), &[7u8; 64]].concat();

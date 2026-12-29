@@ -565,7 +565,8 @@ pub(super) fn transform(v: &str, w: f32, h: f32) -> Option<(f32, f32, f32)> {
         let args: Vec<&str> = args.split(|c: char| c.is_whitespace() || c == ',').filter(|s| !s.is_empty()).collect();
         rest = rest.get(close + 1..).unwrap_or("");
         let num = |i: usize| args.get(i).and_then(|a| a.parse::<f64>().ok()).filter(|v| v.is_finite());
-        let len = |i: usize| args.get(i).and_then(|a| length(a)).filter(|v| v.is_finite()).map(|v| f64::from(v.clamp(-MAX_LEN, MAX_LEN)));
+        // Not limited here: a turned box's corner may lie farther out than its offset, which is.
+        let len = |i: usize| args.get(i).and_then(|a| length(a)).filter(|v| v.is_finite()).map(f64::from);
         match name.trim() {
             "rotate" => {
                 let Some(a) = num(0) else { continue };
