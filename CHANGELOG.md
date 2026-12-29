@@ -18,9 +18,32 @@ All crates share the workspace version. See [the versioning policy](docs/version
   against a later value when the parent's value is `!important`. A rule whose selector the conversion does not read, such
   as `:last-child`, takes the place of nothing. Before, the check could follow a value that the conversion does not use.
 - A property that names an id several elements have counts with the deepest of them, because the conversion follows the
-  last one. An attribute in another namespace, such as `x:fill`, no longer hides the one that is converted.
+  last one. An attribute in another namespace, such as `x:fill`, no longer hides the one that is converted, and one in
+  the SVG namespace under a prefix, such as `s:fill`, counts as the attribute without a prefix does.
+- An id in `url()` or `href` is read as the conversion reads it, also with a space after the quote or a `)` in the quotes.
+- A rule that the check reads in another way than the conversion, for example because of a comment inside a class name,
+  no longer hides a reference. A style sheet that names elements and has such a rule is refused with `Error::Stylesheet`.
 - A drawing whose references form a long loop can now be refused with `Error::TooDeep`: its depth is an upper limit.
   In a loop, what a marker or context paint can bring back counts each time.
+
+### craft-svg: a selector with several steps finds every element it matches
+
+- In the style sheets that `paths::import` and the depth check of `tree` read, a descendant step or a `~` step tries the
+  farther elements when the nearest one does not lead to a match. Before, `.a > .b .c` missed a `.c` whose nearest `.b`
+  has another parent, so a shape could lose its style.
+- An attribute selector keeps a quote inside its value, as in `[id="a'"]`. One that asks for an empty word, as in
+  `[class~=""]`, is reported as not supported. It matches nothing.
+
+### craft-svg, `vendor/usvg`: a filter primitive in box units covers the filter region by default
+
+- In an SVG filter with `primitiveUnits="objectBoundingBox"`, a primitive without `x`, `y`, `width` and `height` covers
+  the filter region. Before, `feFlood` and `feImage` covered only the object's box, which cut a drop shadow made with
+  `feFlood` at the edges of the object.
+- An attribute that is present is a part of the object's box for every primitive, and only a missing one comes from the
+  filter region. Before, primitives other than `feFlood` and `feImage` took parts of the filter region, so a drawing
+  that sets these attributes can look different. `resvg` still draws `feOffset` without a cut at its own attributes.
+- The SVG writer of `craft-pdf` reads drawings with usvg 0.47 and does not have this change.
+- An app that takes `vendor/usvg` through its own `[patch.crates-io]` entry moves that entry to get the change.
 
 ### craft-font-catalog, craft-font-manager: hidden characters and combining marks do not decide the font
 
@@ -7198,6 +7221,15 @@ Breaking (migrate as shown):
 - `craft-design-lint`: `test-lint` has the new rule `image/copied-samples`. It reports `Image::from_u16`, `from_f16` and
   `from_f32` outside test code in `craft-image-codecs` and `craft-raster-codecs`, because they copy the samples that a
   decoder just filled. A `// image/copied-samples: allow(<reason>)` marker exempts a call.
+
+### craft-heif: an impossible clean aperture opens the whole image
+
+- `probe`, `decode`, `decode_ne_bytes` and `decode_thumbnail` skip a clean aperture (`clap`) that is smaller than one
+  pixel on a side or reaches outside the image after it is rounded to whole pixels. The image opens uncropped, and its
+  rotation and mirroring still apply. Before, `decode` returned `Error::Malformed`, and `probe` returned the size of the
+  crop for an aperture that was only shifted outside the image. `craft-image-codecs` opens such HEIF files too.
+- A photo whose `clap` has a zero denominator is still refused with `Error::Malformed`, as an AVIF file is. A thumbnail
+  with such a box is still passed over.
 
 ## v0.1.0 — 2026-10-12
 
