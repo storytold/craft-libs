@@ -1,7 +1,7 @@
 //! `Snap` (cw.C16): the canvas's one snapping, over its targets, at the tolerance of the view it shows, gated by View >
 //! Snap and the suspend key of its options (Control of the OS by default, or Alt).
 
-use craft_behavior::geometry::{SnapKind, SnapOptions, SnapSuspend, SnapTarget, SnapTargets};
+use craft_behavior::geometry::{SnapKind, SnapKinds, SnapOptions, SnapSuspend, SnapTarget, SnapTargets};
 use craft_behavior::kurbo::{Point, Rect as DocRect, Vec2};
 use craft_behavior::{Axis, CancelReason, CanvasView};
 use craft_keymap::{Mods, Platform};
@@ -69,8 +69,8 @@ fn snapped_with(fixture: &mut ToolFixture<Recorder>, mods: Modifiers) -> Point {
     *fixture.tool().snapped.last().expect("the tool ran")
 }
 
-// The body's snap and the tool's both snap within 8 screen points, 4 document units at zoom 2: a coordinate 3 units off
-// a guide moves onto it and one 5 units off stays. A point snaps on both axes and a box by its edge, each with the
+// The body's snap and the tool's both snap within 7 screen points, 3.5 document units at zoom 2: a coordinate 3 or 3.5
+// units off a guide moves onto it and one 4 units (8 screen points) or 5 units off stays. A point snaps on both axes and a box by its edge, each with the
 // lines to draw. View > Snap off returns the input. Control suspends snapping on macOS and Ctrl elsewhere, unless the
 // gesture reads that key itself. With Alt as the options' suspend key, Alt suspends instead and Control does not.
 #[trial]
@@ -82,6 +82,9 @@ fn snap_targets_snap_points_and_boxes_unless_control_suspends() {
     assert_eq!(snap.options(), options);
 
     assert_eq!(snap.apply(Axis::Y, 103.0, Mods::NONE), 100.0, "3 units off at zoom 2 snaps");
+    assert_eq!(snap.apply(Axis::Y, 96.5, Mods::NONE), 100.0, "7 screen points off snaps");
+    assert_eq!(snap.apply(Axis::Y, 104.0, Mods::NONE), 104.0, "8 screen points off does not");
+    assert_eq!(snap.apply(Axis::Y, 96.0, Mods::NONE), 96.0, "nor from the other side");
     assert_eq!(snap.apply(Axis::Y, 105.0, Mods::NONE), 105.0, "5 units off at zoom 2 does not");
     let (point, lines) = snap.point(NEAR, Mods::NONE, GestureSnap::default());
     assert_eq!(point, Point::new(100.0, 200.0));
@@ -111,6 +114,22 @@ fn snap_targets_snap_points_and_boxes_unless_control_suspends() {
 
     alt_suspends(options);
     snap_off(options);
+}
+
+// A tool's point snaps to a guide that pulls within an extent only where the point lies in it. A layer edge's span, which
+// only shapes its line, does not limit the point.
+#[trial]
+fn a_tool_point_snaps_to_a_guide_only_within_the_extent_it_pulls_in() {
+    for (extent, x) in [((150.0, 250.0), 100.0), ((0.0, 150.0), NEAR.x)] {
+        let mut targets = SnapTargets::new();
+        targets.add(SnapTarget::new(Axis::Y, 100.0, SnapKind::Guide).pulls_within(extent));
+        let (mut fixture, _) = rig(Snap::new(Arc::new(targets), SnapOptions::default()));
+        assert_eq!(snapped_with(&mut fixture, Modifiers::NONE), Point::new(x, NEAR.y), "extent {extent:?}");
+    }
+    let mut targets = SnapTargets::new();
+    targets.add_rect(DocRect::new(100.0, 0.0, 120.0, 50.0), SnapKind::LayerEdge, SnapKind::LayerCenter);
+    let (mut fixture, _) = rig(Snap::new(Arc::new(targets), SnapOptions::default()));
+    assert_eq!(snapped_with(&mut fixture, Modifiers::NONE), Point::new(100.0, NEAR.y), "a span is no limit");
 }
 
 /// With Alt as the suspend key, Alt suspends and Control no longer does, on either OS.
@@ -170,4 +189,58 @@ fn whole_pixels_round_snapped_points_but_not_box_offsets() {
     }
     let (mut fixture, _) = rig(Snap::new(targets(), SnapOptions::default()).whole_pixels(true));
     assert_eq!(snapped_with(&mut fixture, Modifiers::NONE), Point::new(100.0, 200.0), "a point on a target stays on it");
+}
+
+/// A canvas's snap over `targets`, rounding to whole pixels.
+fn pixel_snap(targets: impl IntoIterator<Item = SnapTarget>) -> Snap {
+    let mut set = SnapTargets::new();
+    for target in targets {
+        set.add(target);
+    }
+    let (mut fixture, seen) = rig(Snap::new(Arc::new(set), SnapOptions::default()).whole_pixels(true));
+    fixture.fixture().frame(Vec::new());
+    seen.borrow().clone().expect("the canvas publishes its snap to its body")
+}
+
+// At whole pixels a guide's extent is judged where the point lands, not where the pointer was before rounding, and a
+// guide that still holds the point is kept when another one comes into reach.
+#[trial]
+fn a_point_rounded_to_whole_pixels_stays_in_the_extents_of_the_guides_that_hold_it() {
+    let guide = |along: Axis, position: f64| SnapTarget::new(along, position, SnapKind::Guide);
+    let apply = |snap: &Snap, at: Point| snap.apply_point(at, Mods::NONE, SnapKinds::ALL);
+
+    // y 99.6 lands on 100, past the end of the guide at x 100.
+    let snap = pixel_snap([guide(Axis::Y, 100.0).pulls_within((0.0, 99.7)), guide(Axis::X, 103.0).pulls_within((0.0, 100.0))]);
+    assert_eq!(apply(&snap, Point::new(102.0, 99.6)), Point::new(102.0, 100.0));
+
+    // The guide at x 101 comes into reach once y snaps, and the one at x 100 still holds.
+    let snap =
+        pixel_snap([guide(Axis::Y, 100.0), guide(Axis::Y, 101.0).pulls_within((102.0, 103.0)), guide(Axis::X, 102.0).pulls_within((0.0, 100.0))]);
+    assert_eq!(apply(&snap, Point::new(102.0, 99.0)), Point::new(100.0, 102.0));
+
+    // The guide at y 8 pulls at the pointer's x, not at the pixel the point lands on.
+    let snap = pixel_snap([
+        guide(Axis::Y, 12.0).pulls_within((5.0, 6.0)),
+        guide(Axis::X, 7.0).pulls_within((11.0, 13.0)),
+        guide(Axis::X, 8.0).pulls_within((10.3, 10.5)),
+    ]);
+    let (at, lines) = snap.point(Point::new(10.4, 5.2), Mods::NONE, GestureSnap::default());
+    assert_eq!(at, Point::new(12.0, 5.0));
+    assert!(lines.iter().all(|line| line.along == Axis::Y) && !lines.is_empty(), "{lines:?}");
+
+    // The guide at x 12 starts short of the pointer's y and ends short of the pixel it rounds to, yet reaches the
+    // crossing.
+    let snap = pixel_snap([guide(Axis::Y, 12.0).pulls_within((5.15, 7.1)), guide(Axis::X, 7.0).pulls_within((11.0, 13.0))]);
+    assert_eq!(apply(&snap, Point::new(10.4, 5.2)), Point::new(12.0, 7.0));
+    assert_eq!(snap.point(Point::new(10.4, 5.2), Mods::NONE, GestureSnap::default()).0, Point::new(12.0, 7.0));
+
+    // The guide at y 100.6 rounds to a pixel past the end of the guide at x 100: y alone where it reaches the pointer's
+    // x, else x alone.
+    for (reach, landed, held) in [((0.0, 200.0), Point::new(102.0, 101.0), Axis::X), ((0.0, 100.0), Point::new(100.0, 100.0), Axis::Y)] {
+        let snap = pixel_snap([guide(Axis::Y, 100.0).pulls_within((0.0, 100.7)), guide(Axis::X, 100.6).pulls_within(reach)]);
+        let (at, lines) = snap.point(Point::new(102.0, 99.6), Mods::NONE, GestureSnap::default());
+        assert_eq!(at, landed, "the guide at y 100.6 over {reach:?}");
+        assert!(lines.iter().all(|line| line.along == held) && !lines.is_empty(), "{lines:?}");
+        assert_eq!(apply(&snap, Point::new(102.0, 99.6)), landed, "a point without lines lands the same");
+    }
 }

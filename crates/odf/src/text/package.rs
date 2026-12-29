@@ -57,6 +57,11 @@ fn kind_styles(doc: &Document, on_outline: &std::collections::BTreeSet<String>) 
             ..Default::default()
         });
         para.push_str(align_attr(pp.align));
+        if let Some(bg) = pp.shading {
+            para.push_str(&format!(" fo:background-color=\"#{}\"", bg.hex().to_ascii_lowercase()));
+        } else if pp.shading_auto {
+            para.push_str(" fo:background-color=\"transparent\"");
+        }
         if pp.keep_next == Some(true) {
             para.push_str(" fo:keep-with-next=\"always\"");
         }
@@ -165,6 +170,8 @@ fn custom_styles(doc: &Document, named: &std::collections::BTreeSet<String>, on_
         attrs.push_str(&super::writer::border_attrs(pp.borders.map(|b| b.as_drawn())));
         if let Some(bg) = pp.shading {
             attrs.push_str(&format!(" fo:background-color=\"#{}\"", bg.hex().to_ascii_lowercase()));
+        } else if pp.shading_auto {
+            attrs.push_str(" fo:background-color=\"transparent\"");
         }
         let tabs = pp
             .tabs
@@ -391,7 +398,7 @@ fn styles_xml(
     let tab = doc.settings.default_tab.clamp(1.0, 1584.0);
     let mut s = format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<office:document-styles {NS}><office:styles>");
     s.push_str(&format!(
-        "<style:default-style style:family=\"paragraph\"><style:paragraph-properties{}{widows} style:tab-stop-distance=\"{tab}\"/><style:text-properties fo:font-family=\"'{}'\" fo:font-size=\"{size}\" style:font-size-asian=\"{size}\"{size_cs} style:letter-kerning=\"{kern}\"{color}{lang}{scripts}/></style:default-style>",
+        "<style:default-style style:family=\"paragraph\"><style:paragraph-properties{}{background}{widows} style:tab-stop-distance=\"{tab}\"/><style:text-properties fo:font-family=\"'{}'\" fo:font-size=\"{size}\" style:font-size-asian=\"{size}\"{size_cs} style:letter-kerning=\"{kern}\"{color}{lang}{scripts}/></style:default-style>",
         spacing_props(defaults),
         x(&body_font),
         // Widow and orphan control as Normal has it, said either way (the standard leaves it open
@@ -399,6 +406,13 @@ fn styles_xml(
         widows = if normal.widow_control { " fo:widows=\"2\" fo:orphans=\"2\"" } else { " fo:widows=\"0\" fo:orphans=\"0\"" },
         size = pt(size),
         size_cs = if doc.styles.default_chr.size_cs.is_none() { format!(" style:font-size-complex=\"{}\"", pt(size)) } else { String::new() },
+        background = if let Some(bg) = normal.shading {
+            format!(" fo:background-color=\"#{}\"", bg.hex().to_ascii_lowercase())
+        } else if normal.shading_auto {
+            " fo:background-color=\"transparent\"".into()
+        } else {
+            String::new()
+        },
         // The document's text colour (a colour, not automatic).
         color = match doc.styles.default_chr.color {
             Some(craft_wordmodel::props::TextColor::Rgb(c)) => format!(" fo:color=\"#{}\"", c.hex().to_ascii_lowercase()),
@@ -818,17 +832,53 @@ fn conn_kinds(blocks: &[FBlock]) -> super::HashMap<u32, craft_wordmodel::para::S
     out
 }
 
-/// `styles` with the file's own style definitions while `doc`'s are as read (see
+/// What WordCraft would write for each child of `office:styles` in `doc`, as hashes by its key.
+pub(super) fn style_prints(doc: &Document) -> std::collections::BTreeMap<String, u64> {
+    super::kept::prints(&model_styles(doc))
+}
+
+/// What WordCraft would write of `doc`'s style definitions: all of them, used or not.
+fn model_styles(doc: &Document) -> String {
+    let ids = |custom: fn(&Document, &str) -> bool| doc.styles.styles.iter().filter(|s| custom(doc, &s.id)).map(|s| s.id.clone()).collect();
+    // The first section, as a save writes the document-wide line numbering from it.
+    let first = doc.sections().first().map_or_else(|| doc.last_section.clone(), |(_, s)| (*s).clone());
+    let page = [(String::new(), first)];
+    let xml = styles_xml(doc, &page, &[], "", &ids(model::is_custom_style));
+    let text = char_styles(doc, &ids(model::is_custom_char_style));
+    xml.replacen("</office:styles>", &format!("{text}</office:styles>"), 1)
+}
+
+/// `styles` with the file's own style definitions except those `doc` has since changed (see
 /// `super::kept`), and the font faces they name added to those kept paragraphs need (`used`).
+/// Changing one style or list leaves the rest of what the file defines alone: its gradients and
+/// fill pictures, the styles WordCraft doesn't model, its default style's settings.
 fn styles_as_read(doc: &Document, kept: Option<&craft_wordmodel::kept::KeptXml>, styles: String, used: &mut super::kept::Needed) -> String {
-    let Some(k) = kept.filter(|k| k.styles_as_read(doc)) else { return styles };
+    let Some(k) = kept else { return styles };
     // With the font faces they name (any of the file's, by its names).
     for (key, d) in &k.defs {
         if let Some(name) = key.strip_prefix("font:") {
             used.2.entry(name.to_string()).or_insert_with(|| d.clone());
         }
     }
-    super::kept::with_common_as_read(&styles, &k.defs, &k.order)
+    let (changed, rewritten) = common_changes(doc, k);
+    let ours = |id: &str| super::writer::odf_name(id);
+    let read = super::kept::file_names(&k.style_ids, &ours);
+    super::kept::with_common_as_read(&styles, &k.defs, &k.order, &changed, &rewritten, &read)
+}
+
+/// The keys of the file's style definitions `doc` has changed since they were read, and what
+/// becomes of those written from the model under the file's names ([`super::kept::rewritten_defs`]).
+/// The others are written as read.
+fn common_changes(
+    doc: &Document,
+    k: &craft_wordmodel::kept::KeptXml,
+) -> (std::collections::BTreeSet<String>, std::collections::BTreeMap<String, Option<String>>) {
+    let now = model_styles(doc);
+    let changed = super::kept::changed(&k.style_prints, &super::kept::prints(&now));
+    // The name WordCraft writes a style id under (`My_20_Custom` was read as `MyCustom`).
+    let ours = |id: &str| super::writer::odf_name(id);
+    let rewritten = super::kept::rewritten_defs(&now, &k.defs, &changed, &k.style_ids, &ours);
+    (changed, rewritten)
 }
 
 /// The package files the file's own definitions refer to, and those the markup written as read
@@ -846,20 +896,24 @@ fn with_kept_files(
     let Some(k) = kept else { return };
     let mut wanted = w.kept_files_used.clone();
     let pages_kept = k.pages_as_read(doc);
-    let styles_kept = k.styles_as_read(doc);
+    let (changed, rewritten) = common_changes(doc, k);
     for (key, d) in &k.defs {
         if !pages_kept && (key.starts_with("sauto:") || key.starts_with("master:")) {
             continue;
         }
         if key.starts_with("common:") {
-            // The file's definition is written back whole (`styles_as_read`, non-`draw:`
-            // definitions win), or this one is restored for markup naming it. WordCraft's own
-            // definition takes a drawing definition's place: its href is no longer used.
-            let written = if styles_kept {
-                !(super::kept::drawing_def(d) && super::kept::defined(styles, d))
-            } else {
-                key.strip_prefix("common:").is_some_and(|n| w.kept_used.1.contains_key(n)) && !super::kept::defined(styles, d)
-            };
+            // What `styles_as_read` writes in its place, when it rewrites it: what that names (an
+            // unread namesake's own definition, as read) is what is written.
+            if let Some(def) = rewritten.get(key) {
+                if let Some(def) = def {
+                    super::kept::hrefs(def, &mut wanted);
+                }
+                continue;
+            }
+            // The file's definition is written back as read unless the document changed it: then
+            // WordCraft's takes its place, or none does. WordCraft's own definition takes a
+            // drawing definition's place too. Its href is then no longer used.
+            let written = !changed.contains(key) && !(super::kept::drawing_def(d) && super::kept::defined(styles, d));
             if !written {
                 continue;
             }
@@ -1055,7 +1109,22 @@ pub fn export_template(doc: &Document) -> Result<Vec<u8>, String> {
 fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
     let flow = model::from_doc_with(
         doc,
-        model::FlowOpts { tracked: true, fields: true, notes: true, comments: true, lists: true, chars: true, paras: true, boxes: true },
+        // ODT numbers its headings through the outline levels they carry, so a heading numbered
+        // through its style stays a heading (`numbered_headings` is for formats without their own
+        // heading numbering, like HTML).
+        model::FlowOpts {
+            tracked: true,
+            fields: true,
+            notes: true,
+            comments: true,
+            lists: true,
+            chars: true,
+            paras: true,
+            boxes: true,
+            numbering: false,
+            numbered_headings: false,
+            ..Default::default()
+        },
     );
     let accents = doc.settings.theme_colors.get(4..10).map(<[_]>::to_vec).unwrap_or_default();
     // Paragraphs kept as read name their own automatic styles: WordCraft's take another prefix.
@@ -1068,6 +1137,8 @@ fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
     }));
     w.kept_defs = std::sync::Arc::new(kept.map(|k| k.defs.clone()).unwrap_or_default());
     w.reserved = std::sync::Arc::new(kept.map(|k| k.files.keys().cloned().collect()).unwrap_or_default());
+    let ours = |id: &str| super::writer::odf_name(id);
+    w.read_names = std::sync::Arc::new(kept.map(|k| super::kept::read_names(&k.defs, &k.style_ids, &ours)).unwrap_or_default());
     w.groups_whole = whole_groups(&flow.blocks);
     // The file's master pages are written as read: what was kept may start them.
     w.kept_pages = kept.is_some_and(|k| k.pages_as_read(doc));
@@ -1185,11 +1256,16 @@ fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<office:document-content {NS}>{scripts}{}<office:body><office:text{soft}>\n{}{tracked}{var_decls}{decls}{user_decls}{other_decls}{body}</office:text></office:body></office:document-content>\n",
         w.automatic_styles(),
         // The file's forms as read, with the document's controls.
-        super::kept::merge_forms(kept.and_then(|k| k.defs.get("forms")).map(|d| &**d), super::forms::forms_xml(&w.forms, &hidden_controls(doc)))
+        super::kept::merge_forms(
+            kept.and_then(|k| k.defs.get("forms")).map(|d| &**d),
+            super::forms::forms_xml(&w.forms, &hidden_controls(doc), &w.radio_forms),
+            &w.radio_forms,
+        )
     );
     let mut hw = Writer::with_prefix(if kept.is_some() { "wcM" } else { "M" });
     // Headers' and footers' new pictures and objects skip the kept files' names too.
     hw.reserved = std::sync::Arc::clone(&w.reserved);
+    hw.read_names = std::sync::Arc::clone(&w.read_names);
     hw.stacking = w.stacking;
     hw.accents = accents;
     hw.variables.clone_from(&w.variables);
@@ -1417,8 +1493,17 @@ fn variables(doc: &Document) -> std::collections::BTreeSet<String> {
     out
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times [`fill_image_of`] has read a definition on this thread (tests: naming the
+    /// page background's fill image reads each definition a bounded number of times).
+    pub(super) static FILL_IMAGES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// A `draw:fill-image` definition's name and picture path, when `xml` starts with one.
 fn fill_image_of(xml: &str) -> Option<(String, String)> {
+    #[cfg(test)]
+    FILL_IMAGES_READ.with(|n| n.set(n.get().saturating_add(1)));
     let tag = xml.split('>').next()?;
     if !tag.trim_start_matches('<').starts_with("draw:fill-image") {
         return None;

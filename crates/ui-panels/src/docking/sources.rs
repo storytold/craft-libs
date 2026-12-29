@@ -20,6 +20,18 @@ pub struct DockSource<P> {
     pub id: Id,
 }
 
+/// A replay of the view that drew a source at another place moves its rect; what it acts on, its OS window and its node
+/// stay.
+impl<P: Clone> crate::runtime::Shift for DockSource<P> {
+    fn shifted(&self, by: &egui::RecordShift) -> Self {
+        DockSource { rect: self.rect.shifted(by), ..self.clone() }
+    }
+
+    fn snapped(&self, to: &Self, within: f32) -> Self {
+        DockSource { rect: self.rect.snapped(&to.rect, within), ..self.clone() }
+    }
+}
+
 impl<P> DockSource<P> {
     /// `kind` drawn at `rect` in the app window, with the node `id`.
     pub fn new(kind: SourceKind<P>, rect: Rect, id: Id) -> Self {
@@ -34,7 +46,7 @@ pub enum SourceKind<P> {
     /// The tab of a panel: a click shows it, a drag moves it.
     Tab(P),
     /// The tab of a panel's document ([`PanelSpec::documents`](super::PanelSpec::documents)), named by the panel and
-    /// the document's id: a click shows the panel and picks the document. It is not dragged.
+    /// the document's id: a click shows the panel and picks the document. A drag moves it among its panel's documents ([`DockEvent::DocumentMoved`](super::DockEvent::DocumentMoved)).
     Document(P, u64),
     /// The bar a group is dragged by, named by the group's first panel.
     GroupBar(P),

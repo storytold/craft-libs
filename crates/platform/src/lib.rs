@@ -4,7 +4,7 @@
 #[cfg(feature = "appearance")]
 pub mod appearance;
 pub mod autosave;
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod autosave_tests;
 #[cfg(all(feature = "browser", target_arch = "wasm32"))]
 pub mod browser;
@@ -21,9 +21,22 @@ pub mod clock;
 pub mod default_app;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod default_app_tests;
+#[cfg(feature = "diagnostics")]
+pub mod diagnostics;
 pub mod dialog_outcome;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod dialogs;
+#[cfg(feature = "drag-out")]
+pub mod drag_out;
+#[cfg(all(test, feature = "drag-out"))]
+mod drag_out_tests;
+pub mod home;
+#[cfg(test)]
+mod home_tests;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod libs;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod libs_tests;
 pub mod logs;
 mod message;
 #[cfg(test)]
@@ -32,10 +45,25 @@ pub mod open;
 #[cfg(test)]
 mod open_tests;
 #[cfg(not(target_arch = "wasm32"))]
-pub mod owner_only;
+/// Files and folders for the user only on Windows and macOS, from `craft-owner-only`.
+///
+/// Windows provides `create_private_file`, `create_private_file_for_current_user`, `create_private_file_unsynced`,
+/// `open_new_private_file`, `open_new_private_file_where_kept`, `create_private_dir`, `create_private_dir_where_kept`,
+/// `create_private_dir_all_where_kept`, `restrict_to_owner`, `restrict_to_owner_where_kept`, `check_private_where_kept`,
+/// `read_with_sddl`, `sddl_of` and `sddl_of_file`.
+///
+/// macOS provides `create_private_dir_where_kept`, `create_private_dir_all_where_kept`, `has_access_list`,
+/// `remove_access_list`, `remove_access_list_if_private`, `remove_access_list_of`, `remove_access_list_opened_at`,
+/// `remove_access_list_that_allows`, `restrict_to_owner_where_kept`, `open_new_file_without_list` and `replace_if_listed`.
+pub use craft_owner_only as owner_only;
+pub mod pacer;
+#[cfg(test)]
+mod pacer_tests;
 pub mod pacing;
-#[cfg(feature = "pointer")]
-pub mod pointer;
+#[cfg(any(test, all(feature = "browser", target_arch = "wasm32")))]
+mod pick_budget;
+#[cfg(test)]
+mod pick_budget_tests;
 #[cfg(all(feature = "appearance", unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
 mod process;
 #[cfg(feature = "screen")]
@@ -47,6 +75,8 @@ mod session_tests;
 pub mod temp;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod temp_tests;
+#[cfg(feature = "trash")]
+pub mod trash;
 #[cfg(feature = "usage")]
 pub mod usage;
 pub mod watch;

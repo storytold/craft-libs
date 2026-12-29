@@ -4,7 +4,7 @@ use crate::contract::IdSource;
 use crate::runtime::egui::pass;
 use crate::runtime::frame::{PerViewport, Stamped};
 use crate::runtime::inspect;
-use egui::{Context, Id, IdMap, IdSet, Ui};
+use egui::{Context, Id, IdMap, IdSet, Ui, ViewportId};
 use std::any::TypeId;
 
 /// The `Auto` ordinals and the ids registered in one pass of one viewport.
@@ -36,27 +36,30 @@ pub(crate) fn draft<R>(ctx: &Context, run: impl FnOnce() -> R, keep: impl FnOnce
 pub(crate) fn keeping_ids<R>(ctx: &Context, f: impl FnOnce() -> (R, bool)) -> R {
     let viewport = pass::current_viewport(ctx);
     let pass_nr = pass::pass_nr(ctx, viewport);
-    let ordinals = |take: Option<IdMap<u32>>| {
-        PerViewport::<Stamped<IdPass>>::with_pass(
-            ctx,
-            viewport,
-            pass_nr,
-            |pass, _| *pass = IdPass::default(),
-            |pass| match take {
-                Some(next) => {
-                    pass.next = next;
-                    None
-                }
-                None => Some(pass.next.clone()),
-            },
-        )
-    };
-    let kept = ordinals(None);
+    let kept = ordinals(ctx, viewport, pass_nr, None);
     let (out, restore) = f();
     if restore {
-        ordinals(kept);
+        ordinals(ctx, viewport, pass_nr, kept);
     }
     out
+}
+
+/// The `Auto` ordinals of pass `pass_nr` of `viewport`: puts `take` in their place and returns `None`, or returns a
+/// copy of them when `take` is `None`. It is not generic, so `keeping_ids` instances share one copy.
+fn ordinals(ctx: &Context, viewport: ViewportId, pass_nr: u64, take: Option<IdMap<u32>>) -> Option<IdMap<u32>> {
+    PerViewport::<Stamped<IdPass>>::with_pass(
+        ctx,
+        viewport,
+        pass_nr,
+        |pass, _| *pass = IdPass::default(),
+        |pass| match take {
+            Some(next) => {
+                pass.next = next;
+                None
+            }
+            None => Some(pass.next.clone()),
+        },
+    )
 }
 
 /// Step 3, id.
@@ -70,17 +73,22 @@ pub(crate) fn id(ui: &Ui, source: &IdSource, register: bool, advance: bool, ty: 
     let viewport = pass::current_viewport(ctx);
     let pass_nr = pass::pass_nr(ctx, viewport);
     let scope = ui.scope_id();
-    let id = match source {
-        IdSource::Id(id) => *id,
-        IdSource::Salt(salt) => scope.with(*salt),
-        _ => {
+    let id = match *source {
+        IdSource::Id(id) => id,
+        IdSource::Salt(salt) => scope.with(salt),
+        IdSource::Auto | IdSource::AutoFor(_) => {
+            let pattern = match *source {
+                IdSource::AutoFor(pattern) => Some(pattern),
+                _ => None,
+            };
+            let counter = pattern.map_or_else(|| scope.with(ty), |pattern| scope.with((ty, pattern)));
             let n = PerViewport::<Stamped<IdPass>>::with_pass(
                 ctx,
                 viewport,
                 pass_nr,
                 |pass, _| *pass = IdPass::default(),
                 |pass| {
-                    let slot = pass.next.entry(scope.with(ty)).or_insert(0);
+                    let slot = pass.next.entry(counter).or_insert(0);
                     let n = *slot;
                     if advance {
                         *slot += 1;
@@ -88,7 +96,7 @@ pub(crate) fn id(ui: &Ui, source: &IdSource, register: bool, advance: bool, ty: 
                     n
                 },
             );
-            scope.with((ty, n))
+            pattern.map_or_else(|| scope.with((ty, n)), |pattern| scope.with((ty, pattern, n)))
         }
     };
     if register {

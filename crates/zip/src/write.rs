@@ -1,6 +1,6 @@
 //! A ZIP archive being written.
 
-use std::io::{Cursor, Seek, Write};
+use std::io::{self, Cursor, Seek, SeekFrom, Write};
 
 use crate::Error;
 
@@ -16,16 +16,70 @@ pub enum Compression {
     Level(u8),
 }
 
+/// The destination, which gets no more calls once one has failed: `zip::ZipWriter` finishes the archive when it is dropped,
+/// after a failed write too.
+struct Latch<W> {
+    output: W,
+    failed: bool,
+}
+
+impl<W> Latch<W> {
+    fn check(&self) -> io::Result<()> {
+        if self.failed { Err(io::Error::other("an earlier write to the destination failed")) } else { Ok(()) }
+    }
+}
+
+impl<W: Write> Write for Latch<W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.check()?;
+        // An interrupted write is made again here, as `write_all` does: the deflater's finish would report it as a failure.
+        let written = loop {
+            match self.output.write(bytes) {
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                result => break result,
+            }
+        };
+        // A destination that takes no bytes is full, which `write_all` reports as an error.
+        self.failed = !matches!(written, Ok(count) if count > 0 || bytes.is_empty());
+        written
+    }
+
+    fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.check()?;
+        self.output.write_all(bytes).inspect_err(|_| self.failed = true)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.check()?;
+        self.output.flush().inspect_err(|_| self.failed = true)
+    }
+}
+
+impl<W: Seek> Seek for Latch<W> {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        self.check()?;
+        self.output.seek(to).inspect_err(|_| self.failed = true)
+    }
+
+    fn stream_position(&mut self) -> io::Result<u64> {
+        self.check()?;
+        self.output.stream_position().inspect_err(|_| self.failed = true)
+    }
+}
+
 /// A ZIP archive being written. The output is deterministic: the same (1980)
 /// timestamp on every entry. Entries are written in the order they are added.
+///
+/// A destination that fails gets no more calls: every later entry and the finish return an error.
 pub struct Writer<W: Write + Seek = Cursor<Vec<u8>>> {
-    zip: zip::ZipWriter<W>,
+    zip: zip::ZipWriter<Latch<W>>,
     legacy_utf8: bool,
+    rollback_failed: bool,
 }
 
 impl Default for Writer<Cursor<Vec<u8>>> {
     fn default() -> Writer<Cursor<Vec<u8>>> {
-        Writer { zip: zip::ZipWriter::new(Cursor::new(Vec::new())), legacy_utf8: false }
+        Writer::to_writer(Cursor::new(Vec::new()))
     }
 }
 
@@ -44,7 +98,8 @@ impl Writer<Cursor<Vec<u8>>> {
 
     /// The finished archive.
     pub fn finish(self) -> Result<Vec<u8>, Error> {
-        let mut bytes = self.zip.finish().map(Cursor::into_inner).map_err(|e| Error::Write(e.to_string()))?;
+        self.check_rollback()?;
+        let mut bytes = self.zip.finish().map(|latch| latch.output.into_inner()).map_err(|e| Error::Write(e.to_string()))?;
         if self.legacy_utf8 {
             patch_legacy_utf8_headers(&mut bytes)?;
         }
@@ -56,11 +111,15 @@ impl<W: Write + Seek> Writer<W> {
     /// Starts writing an archive directly to a seekable destination without buffering the whole
     /// archive in memory.
     pub fn to_writer(destination: W) -> Self {
-        Self { zip: zip::ZipWriter::new(destination), legacy_utf8: false }
+        Self { zip: zip::ZipWriter::new(Latch { output: destination, failed: false }), legacy_utf8: false, rollback_failed: false }
     }
 
     /// Adds a directory entry with the deterministic 1980 timestamp.
     pub fn add_directory(&mut self, name: &str) -> Result<(), Error> {
+        self.check_rollback()?;
+        if crate::entry::has_traversal_component(name) {
+            return Err(Error::Write(format!("{name}: path traversal components are not permitted")));
+        }
         let options = zip::write::SimpleFileOptions::default().last_modified_time(zip::DateTime::default());
         self.zip.add_directory(name, options).map_err(|e| Error::Write(format!("{name}: {e}")))
     }
@@ -87,6 +146,10 @@ impl<W: Write + Seek> Writer<W> {
     }
 
     fn add_entry(&mut self, name: &str, data: &[u8], compression: Compression, alignment: u16, large_file: bool) -> Result<(), Error> {
+        self.check_rollback()?;
+        if crate::entry::has_traversal_component(name) {
+            return Err(Error::Write(format!("{name}: path traversal components are not permitted")));
+        }
         let (method, level) = match compression {
             Compression::Stored => (zip::CompressionMethod::Stored, None),
             Compression::Deflated => (zip::CompressionMethod::Deflated, Some(6)),
@@ -104,8 +167,14 @@ impl<W: Write + Seek> Writer<W> {
     }
 
     /// Adds an entry by streaming it into the compressor, so large generated entries need not
-    /// first be buffered in memory. A name the archive already has is an error.
+    /// first be buffered in memory. A name the archive already has is an error. An entry whose
+    /// `write` returns an error of its own is rolled back and can be added again; after a write
+    /// the destination refused, discard the writer.
     pub fn add_with(&mut self, name: &str, compression: Compression, write: impl FnOnce(&mut dyn Write) -> std::io::Result<()>) -> Result<(), Error> {
+        self.check_rollback()?;
+        if crate::entry::has_traversal_component(name) {
+            return Err(Error::Write(format!("{name}: path traversal components are not permitted")));
+        }
         let (method, level) = match compression {
             Compression::Stored => (zip::CompressionMethod::Stored, None),
             Compression::Deflated => (zip::CompressionMethod::Deflated, Some(6)),
@@ -118,7 +187,21 @@ impl<W: Write + Seek> Writer<W> {
             .large_file(true);
         let fail = |e: &dyn std::fmt::Display| Error::Write(format!("{name}: {e}"));
         self.zip.start_file(name, options).map_err(|e| fail(&e))?;
-        write(&mut self.zip).map_err(|e| fail(&e))
+        if let Err(error) = write(&mut self.zip) {
+            if let Err(rollback) = self.zip.abort_file() {
+                self.rollback_failed = true;
+                return Err(Error::Write(format!("{name}: {error} (rolling back the entry: {rollback})")));
+            }
+            return Err(fail(&error));
+        }
+        Ok(())
+    }
+
+    fn check_rollback(&self) -> Result<(), Error> {
+        if self.rollback_failed {
+            return Err(Error::Write("an earlier ZIP entry could not be rolled back".into()));
+        }
+        Ok(())
     }
 
     /// Finishes writing and returns the underlying destination.
@@ -127,12 +210,13 @@ impl<W: Write + Seek> Writer<W> {
     /// Calling this method in legacy mode consumes the writer and returns [`Error::Write`];
     /// use `finish` instead when constructing a writer with [`Writer::legacy_utf8`].
     pub fn finish_into(self) -> Result<W, Error> {
+        self.check_rollback()?;
         // A generic destination need not support reads or header patching. Never silently
         // return an archive that omits the byte-compatibility contract of legacy mode.
         if self.legacy_utf8 {
             return Err(Error::Write("legacy UTF-8 output requires Writer::finish".into()));
         }
-        self.zip.finish().map_err(|e| Error::Write(e.to_string()))
+        self.zip.finish().map(|latch| latch.output).map_err(|e| Error::Write(e.to_string()))
     }
 }
 
@@ -234,5 +318,133 @@ mod finish_tests {
         let bytes = ordinary.finish_into().unwrap().into_inner();
         let mut archive = crate::Archive::open(&bytes, crate::Limits { max_entries: 1, max_total_bytes: 32 }).unwrap();
         assert_eq!(archive.read("a.txt", 32).unwrap().unwrap(), b"ordinary text");
+    }
+}
+
+#[cfg(test)]
+mod failed_destination {
+    use super::*;
+
+    /// A destination whose call number `fail_at` fails, by an error or, for a write, by taking no bytes. Later calls succeed
+    /// and are counted.
+    struct FailsOnce {
+        fail_at: usize,
+        takes_no_bytes: bool,
+        calls: usize,
+        calls_after_the_failure: usize,
+        bytes: Cursor<Vec<u8>>,
+    }
+
+    impl FailsOnce {
+        fn new(fail_at: usize, takes_no_bytes: bool) -> Self {
+            Self { fail_at, takes_no_bytes, calls: 0, calls_after_the_failure: 0, bytes: Cursor::new(Vec::new()) }
+        }
+
+        /// Counts a call, and says whether it is the one that fails.
+        fn fails(&mut self) -> bool {
+            self.calls_after_the_failure += usize::from(self.calls > self.fail_at);
+            self.calls += 1;
+            self.calls - 1 == self.fail_at
+        }
+    }
+
+    impl Write for FailsOnce {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            match self.fails() {
+                true if self.takes_no_bytes => Ok(0),
+                true => Err(io::ErrorKind::StorageFull.into()),
+                false => self.bytes.write(bytes),
+            }
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            if self.fails() { Err(io::ErrorKind::StorageFull.into()) } else { Ok(()) }
+        }
+    }
+
+    impl Seek for FailsOnce {
+        fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+            if self.fails() { Err(io::ErrorKind::StorageFull.into()) } else { self.bytes.seek(to) }
+        }
+    }
+
+    /// Writes an archive to `destination`, going on after an entry that failed.
+    fn archive<W: Write + Seek>(destination: W) -> Result<W, Error> {
+        let mut writer = Writer::to_writer(destination);
+        let results = [
+            writer.add("stored", b"plain", Compression::Stored),
+            writer.add_directory("folder"),
+            writer.add("deflated", &[7; 256], Compression::Deflated),
+            writer.add_with("streamed", Compression::Deflated, |out| out.write_all(b"generated")),
+        ];
+        if let Some(first) = results.iter().position(Result::is_err) {
+            assert!(results[first..].iter().all(Result::is_err), "an entry after one that failed is refused");
+        }
+        writer.finish_into()
+    }
+
+    #[test]
+    fn a_destination_that_failed_gets_no_more_calls() {
+        let mut whole = FailsOnce::new(usize::MAX, false);
+        archive(&mut whole).unwrap();
+
+        for takes_no_bytes in [false, true] {
+            for fail_at in 0..whole.calls {
+                let mut destination = FailsOnce::new(fail_at, takes_no_bytes);
+                assert!(matches!(archive(&mut destination), Err(Error::Write(_))), "call {fail_at}");
+                assert_eq!(destination.calls_after_the_failure, 0, "call {fail_at} failed, takes no bytes: {takes_no_bytes}");
+            }
+        }
+    }
+
+    /// A destination that interrupts every write once.
+    struct Interrupts {
+        interrupted: bool,
+        bytes: Cursor<Vec<u8>>,
+    }
+
+    impl Write for Interrupts {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.interrupted = !self.interrupted;
+            if self.interrupted { Err(io::ErrorKind::Interrupted.into()) } else { self.bytes.write(bytes) }
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Seek for Interrupts {
+        fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+            self.bytes.seek(to)
+        }
+    }
+
+    #[test]
+    fn an_interrupted_write_is_made_again() {
+        let expected = archive(Cursor::new(Vec::new())).unwrap().into_inner();
+        let written = archive(Interrupts { interrupted: false, bytes: Cursor::new(Vec::new()) }).unwrap();
+        assert_eq!(written.bytes.into_inner(), expected);
+    }
+}
+
+#[cfg(test)]
+mod streaming_rollback {
+    use super::*;
+    use crate::{SeekableArchive, SeekableLimits};
+    #[test]
+    fn failed_entry_can_be_retried_and_earlier_entries_remain_readable() {
+        let mut archive = Writer::new();
+        archive.add("one", b"finished", Compression::Stored).unwrap();
+        let failure = archive.add_with("two", Compression::Deflated, |out| {
+            out.write_all(b"partial")?;
+            Err(std::io::Error::other("encoder failed"))
+        });
+        assert!(failure.is_err());
+        archive.add_with("two", Compression::Deflated, |out| out.write_all(b"retried")).unwrap();
+        let limits = SeekableLimits { max_entries: 2, max_metadata_bytes: 1 << 20, max_total_bytes: 1024 };
+        let mut read = SeekableArchive::open(Cursor::new(archive.finish().unwrap()), limits).unwrap();
+        assert_eq!(read.read("one", 128).unwrap().as_deref(), Some(b"finished".as_slice()));
+        assert_eq!(read.read("two", 128).unwrap().as_deref(), Some(b"retried".as_slice()));
     }
 }

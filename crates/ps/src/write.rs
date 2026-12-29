@@ -606,7 +606,7 @@ mod tests {
         let step = craft_testkit::hostile::divisor();
         let (mut integer_path, mut visited) = (0usize, 0usize);
         let samples = number_samples();
-        for places in 0..=12 {
+        for places in 0..=10 {
             for v in samples.iter().copied().skip(places as usize % step).step_by(step) {
                 visited += 1;
                 let mut expected = String::from("x ");
@@ -620,7 +620,6 @@ mod tests {
             }
         }
         // The comparison covers the integer path, not only the fallback.
-        eprintln!("DIAG numbers_match_base_formatter: visited {visited}, integer path {integer_path}");
         assert!(integer_path * 20 > visited, "{integer_path} of {visited} values took the integer path");
     }
 

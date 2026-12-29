@@ -1,5 +1,8 @@
 //! AVIF encoding helpers (8/16-bit SDR via `ravif` and 10-bit 4:4:4 BT.2020 HDR via `rav1e` + `avif-serialize`).
 
+#[cfg(all(feature = "avif", not(target_arch = "wasm32")))]
+use craft_color_transform::hlg::{Ootf, REFERENCE_PEAK_NITS};
+
 use crate::{CodecError, Format, Image};
 
 /// Transfer function for [`encode_avif_hdr`].
@@ -9,34 +12,24 @@ pub enum HdrTransfer {
     Hlg,
 }
 
-/// Absolute luminance of SDR white in an HDR file (ITU-R BT.2408 reference white), cd/m^2.
-pub const HDR_REFERENCE_WHITE_NITS: f32 = 203.0;
+/// Absolute luminance of SDR white in an HDR file (ITU-R BT.2408 reference white), cd/m^2: the
+/// same white the decoders map to 1.0.
+pub const HDR_REFERENCE_WHITE_NITS: f32 = crate::cicp::REFERENCE_WHITE_NITS;
 
-#[cfg(all(feature = "avif", not(target_arch = "wasm32")))]
-fn pq_encode(nits: f32) -> f32 {
-    const M1: f32 = 2610.0 / 16384.0;
-    const M2: f32 = 2523.0 / 4096.0 * 128.0;
-    const C1: f32 = 3424.0 / 4096.0;
-    const C2: f32 = 2413.0 / 4096.0 * 32.0;
-    const C3: f32 = 2392.0 / 4096.0 * 32.0;
-    let y = (nits / 10_000.0).clamp(0.0, 1.0).powf(M1);
-    ((C1 + C2 * y) / (1.0 + C3 * y)).powf(M2)
-}
-
+/// The HLG signal that shows linear BT.2020 light (1.0 = [`HDR_REFERENCE_WHITE_NITS`]) on
+/// BT.2100's reference display: that display's inverse OOTF, then the OETF.
 #[cfg(all(feature = "avif", not(target_arch = "wasm32")))]
 fn hlg_signal(rgb: [f32; 3]) -> [f32; 3] {
-    const K: [f32; 3] = [0.2627, 0.6780, 0.0593];
-    const GAMMA: f32 = 1.2;
-    const A: f32 = 0.17883277;
-    const B: f32 = 0.28466892;
-    const C: f32 = 0.559_910_7;
+    // Built once: the encoder calls this for every pixel, and building the OOTF costs about as
+    // much as the rest of the call.
+    static REFERENCE_DISPLAY: std::sync::OnceLock<Ootf> = std::sync::OnceLock::new();
+    let ootf = REFERENCE_DISPLAY.get_or_init(|| Ootf::new(REFERENCE_PEAK_NITS));
+    // Each negative or non-finite channel is black before the luminance is taken. `Ootf` would
+    // weigh a negative channel into the luminance that scales the other channels, and read ±∞ as
+    // the brightest light of its sign.
     let display = rgb.map(|v| (if v.is_finite() { v.max(0.0) } else { 0.0 }) * (HDR_REFERENCE_WHITE_NITS / crate::cicp::HLG_PEAK_NITS));
-    let y = K[0] * display[0] + K[1] * display[1] + K[2] * display[2];
-    let inverse_ootf = if y > 0.0 { y.powf((1.0 - GAMMA) / GAMMA) } else { 0.0 };
-    display.map(|v| {
-        let scene = (v * inverse_ootf).clamp(0.0, 1.0);
-        if scene <= 1.0 / 12.0 { (3.0 * scene).sqrt() } else { A * (12.0 * scene - B).ln() + C }
-    })
+    // Scene light past the display's peak is written as the peak: the OETF doesn't clamp.
+    ootf.apply_inverse(display).map(|v| craft_color::hlg_oetf(v.clamp(0.0, 1.0)))
 }
 
 /// Encode an 8-bit or 16-bit SDR `Image` as AVIF (`4:4:4`, 10-bit AV1) with `quality` (`1..=100`)
@@ -128,7 +121,7 @@ pub fn encode_avif_hdr(
                 max_nits = max_nits.max(nits[0].max(nits[1]).max(nits[2]));
                 sum_nits += f64::from(y_nits);
                 let [r, g, b] = match transfer {
-                    HdrTransfer::Pq => nits.map(pq_encode),
+                    HdrTransfer::Pq => [c[0], c[1], c[2]].map(crate::cicp::linear_to_pq),
                     HdrTransfer::Hlg => hlg_signal([c[0], c[1], c[2]]),
                 };
                 let y = K[0] * r + K[1] * g + K[2] * b;
@@ -161,7 +154,8 @@ pub fn encode_avif_hdr(
             },
             matrix_coefficients: MatrixCoefficients::BT2020NCL,
         });
-        let cll = (max_nits.ceil().clamp(1.0, 10_000.0) as u16, (sum_nits / n as f64).ceil().clamp(1.0, 10_000.0) as u16);
+        let peak = crate::cicp::PQ_PEAK_NITS;
+        let cll = (max_nits.ceil().clamp(1.0, peak) as u16, (sum_nits / n as f64).ceil().clamp(1.0, f64::from(peak)) as u16);
         ec.content_light =
             (transfer == HdrTransfer::Pq).then_some(ContentLight { max_content_light_level: cll.0, max_frame_average_light_level: cll.1 });
         ec.still_picture = true;
@@ -225,7 +219,7 @@ pub fn encode_avif_hdr(
 mod tests {
     #[cfg(all(feature = "avif", not(target_arch = "wasm32")))]
     #[test]
-    fn sdr_avif_uses_requested_alpha_quality() {
+    fn feature_config_sdr_avif_uses_requested_alpha_quality() {
         use crate::{ChannelLayout, Image};
 
         let pixels: Vec<ravif::RGBA8> = (0..1024).map(|i| ravif::RGBA8::new(100, 120, 140, ((i * 37) % 256) as u8)).collect();
@@ -246,7 +240,7 @@ mod tests {
 
     #[cfg(all(feature = "avif", not(target_arch = "wasm32")))]
     #[test]
-    fn sdr_avif_keeps_exif_metadata() {
+    fn feature_config_sdr_avif_keeps_exif_metadata() {
         use crate::{ChannelLayout, Image};
 
         let exif = b"II*\0shared-avif-exif".to_vec();
@@ -259,7 +253,7 @@ mod tests {
 
     #[cfg(all(feature = "avif", not(target_arch = "wasm32")))]
     #[test]
-    fn hlg_mapping_matches_reference_white_and_peak() {
+    fn feature_config_hlg_mapping_matches_reference_white_and_peak() {
         let white = super::hlg_signal([1.0; 3]);
         assert!(white.iter().all(|&value| (value - 0.75).abs() < 0.005), "{white:?}");
 
@@ -272,7 +266,33 @@ mod tests {
 
     #[cfg(all(feature = "avif", not(target_arch = "wasm32")))]
     #[test]
-    fn hlg_encoded_output_signals_bt2020_hlg() {
+    fn feature_config_hlg_light_past_the_display_peak_is_written_as_the_peak() {
+        let peak = crate::cicp::HLG_PEAK_NITS / super::HDR_REFERENCE_WHITE_NITS;
+        for colour in [[1.0, 1.0, 1.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]] {
+            let signal = |times_peak: f32| super::hlg_signal(colour.map(|v| v * peak * times_peak));
+            assert_eq!(signal(2.0), signal(1000.0), "{colour:?}");
+        }
+    }
+
+    #[cfg(all(feature = "avif", not(target_arch = "wasm32")))]
+    #[test]
+    fn feature_config_hlg_negative_or_non_finite_channel_is_black_and_leaves_the_others() {
+        let colour = [1.5, 0.4, 0.2];
+        for bad in [-0.5, -f32::MAX, f32::NEG_INFINITY, f32::INFINITY, f32::NAN] {
+            for channel in 0..3 {
+                let with = |v: f32| {
+                    let mut c = colour;
+                    c[channel] = v;
+                    super::hlg_signal(c)
+                };
+                assert_eq!(with(bad), with(0.0), "{bad} in channel {channel}");
+            }
+        }
+    }
+
+    #[cfg(all(feature = "avif", not(target_arch = "wasm32")))]
+    #[test]
+    fn feature_config_hlg_encoded_output_signals_bt2020_hlg() {
         let avif = super::encode_avif_hdr(1, 1, &[1.0; 3], 100, 10, None, super::HdrTransfer::Hlg).unwrap();
         let nclx = avif.windows(4).position(|window| window == b"nclx").expect("the AVIF has nclx color metadata");
         let color = avif.get(nclx + 4..nclx + 11).expect("complete nclx color metadata");
@@ -284,7 +304,7 @@ mod tests {
 
     #[cfg(all(feature = "avif", not(target_arch = "wasm32")))]
     #[test]
-    fn hlg_encoded_pixels_preserve_reference_white_and_peak() {
+    fn feature_config_hlg_encoded_pixels_preserve_reference_white_and_peak() {
         let mut rgb = Vec::new();
         for _ in 0..32 {
             for x in 0..64 {

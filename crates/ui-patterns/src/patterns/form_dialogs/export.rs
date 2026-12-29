@@ -15,6 +15,7 @@ use super::PreviewRequest;
 use crate::contract::SaveKey;
 use crate::runtime::env::Label;
 use craft_behavior::PixelSize;
+use egui::load::SizedTexture;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -25,7 +26,7 @@ pub use options::{
 };
 pub use path_row::{OutputPathOutput, OutputPathRow, OutputPathWords};
 
-use super::{MAX_DOCUMENT_SIDE, Resample, SizeError, resize_from_scale, resize_from_side};
+use super::{EXPORT_MAX_SCALE, MAX_DOCUMENT_SIDE, Resample, SizeError, resize_from_scale_up_to, resize_from_side};
 
 craft_ui::words! {
     /// The words of Export As, beside the common OK and Cancel.
@@ -35,6 +36,10 @@ craft_ui::words! {
         file_settings: "export.fileSettings" = "File Settings";
         format: "export.format" = "Format";
         quality: "export.quality" = "Quality";
+        /// The caption under the first step of a format's Quality scale.
+        quality_low: "export.qualityLow" = "Low";
+        /// The caption under the last step of a format's Quality scale.
+        quality_high: "export.qualityHigh" = "High";
         lossless: "export.lossless" = "Lossless";
         transparency: "export.transparency" = "Transparency";
         image_size: "export.imageSize" = "Image Size";
@@ -46,6 +51,7 @@ craft_ui::words! {
         metadata_none: "export.metadataNone" = "None";
         metadata_exif: "export.metadataExif" = "EXIF";
         metadata_all: "export.metadataAll" = "All";
+        metadata_copyright: "export.metadataCopyright" = "Copyright and Contact Info";
         color_space: "export.colorSpace" = "Color Space";
         document_profile: "export.documentProfile" = "Document Profile";
         convert_srgb: "export.convertSrgb" = "Convert to sRGB";
@@ -53,8 +59,16 @@ craft_ui::words! {
         bits: "export.bits" = "Bits/Pixel";
         auto: "export.auto" = "Auto";
         preview: "export.preview" = "Preview";
+        /// Shown in the preview's place for an asset that has no pixels.
+        image_empty: "export.imageEmpty" = "Image is empty.";
+        /// What a row that is not ticked says.
+        row_not_exported: "export.rowNotExported" = "Image will not be exported. Select item to get more details.";
+        fit_preview: "export.fitPreview" = "Fit";
+        actual_pixels: "export.actualPixels" = "Actual Pixels";
         ico_limit: "export.icoLimit" = "ICO is limited to 256 × 256 pixels";
-        scale_range: "export.scaleRange" = "Scale must be within 1–1000 percent";
+        scale_range: "export.scaleRange" = "Scale must be within 1–7500 percent";
+        /// Shown under the size while the size was rounded to whole pixels or held to the limits.
+        size_inexact: "export.sizeInexact" = "The size could not be met exactly as typed and was rounded or limited. For an exact size, use Canvas Size or scale the layer.";
         pixel_range: "export.pixelRange" = "Export size must be within 1–300,000 pixels";
         no_estimate: "export.noEstimate" = "—";
         estimating: "export.estimating" = "…";
@@ -77,6 +91,14 @@ craft_ui::words! {
         dimensions: template "export.dimensions" = "{width} × {height} px";
         /// `{format}`: the format's name, `{estimate}`: the size estimate or its placeholder.
         preview_line: template "export.previewLine" = "{format}  {estimate}";
+        /// The title of the list of assets (artboards) the export can write one by one.
+        assets: "export.assets" = "Assets";
+        /// The tick box over every asset of the list.
+        select_all: "export.selectAll" = "Select All";
+        /// Shown under the list while no asset is ticked; Export waits for one.
+        no_assets: "export.noAssets" = "Select at least one asset to export";
+        /// Shown while several assets are ticked and the build can't write a folder.
+        folder_needed_assets: "export.folderNeededAssets" = "Exporting several assets at once needs a folder, which this build can't write to; select one asset at a time";
     }
 }
 
@@ -93,6 +115,13 @@ pub struct ExportFormat {
     /// Shows Quality (JPG, lossy WebP).
     #[prop]
     pub quality: bool,
+    /// The Quality scale this format offers: whole steps from its first to its last value, with the
+    /// row captioning the two ends. `None`, which every format used before this row option existed,
+    /// keeps the 1 to 100 percent scale. A value outside the scale is clamped into it, by the row, by
+    /// the format switch and by [`ExportOptions::fitted`]: an app that wants an older, wider quality
+    /// to land on the nearest step of a scale it owns maps it before it hands the settings here.
+    #[prop]
+    pub quality_scale: Option<std::ops::RangeInclusive<u8>>,
     /// Shows Lossless (WebP); Quality hides while it is checked.
     #[prop]
     pub lossless: bool,
@@ -110,7 +139,17 @@ pub struct ExportFormat {
 impl ExportFormat {
     /// A format with no options: `id` is also its extension.
     pub fn new(id: &'static str, name: &'static str) -> Self {
-        ExportFormat { id, name, extension: id, quality: false, lossless: false, transparency: false, bits: &[], max_side: None }
+        ExportFormat { id, name, extension: id, quality: false, quality_scale: None, lossless: false, transparency: false, bits: &[], max_side: None }
+    }
+
+    /// The Quality scale this format's row holds: its own whole steps when it declares them, else the
+    /// 1 to 100 percent scale. A scale named back to front (`7..=1`) holds the same steps as its
+    /// ascending form, so no clamp of the row, the format switch or [`ExportOptions::fitted`] is given
+    /// a minimum above its maximum.
+    pub fn quality_steps(&self) -> std::ops::RangeInclusive<u8> {
+        let steps = self.quality_scale.clone().unwrap_or(QUALITY);
+        let (first, last) = steps.into_inner();
+        first.min(last)..=first.max(last)
     }
 
     /// PNG, JPG, WebP, TIFF, TGA and ICO.
@@ -132,7 +171,8 @@ impl ExportFormat {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum ExportSize {
-    /// Percent of the document, 1 to 1000.
+    /// Percent of the document, 1 to 7500 ([`EXPORT_MAX_SCALE`]), decimals allowed. With an asset list
+    /// ([`ExportOptions::asset_output_size`]) the same percent applies to each asset's own size.
     Scale(f64),
     /// Pixel width and height (any size the aspect lock allows).
     #[non_exhaustive]
@@ -162,6 +202,9 @@ pub enum ExportMetadata {
     Exif,
     /// Writes all metadata.
     All,
+    /// Writes only the copyright and contact fields of the XMP packet (title, author, copyright notice and URL, and
+    /// the document's ids). Export As offers this and `None`; an earlier `Exif` or `All` loads as this.
+    Copyright,
 }
 
 /// The colour profile of the file.
@@ -311,6 +354,47 @@ impl ScaleRow {
     }
 }
 
+/// One part of the document Export As can write as a file of its own (an artboard): the app's id for it, the name the
+/// list shows, its own size in pixels and whether it is ticked for export.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ExportAsset {
+    /// The app's id of the asset; the answer names each written asset by it. Ids are unique within one list.
+    pub id: String,
+    /// The name the list shows and names the asset's tick box by, as the app passes it.
+    pub name: String,
+    /// The asset's own size in pixels.
+    pub size: PixelSize,
+    /// Ticked: the export writes the asset.
+    pub export: bool,
+}
+
+impl ExportAsset {
+    /// The asset `id` named `name`, of size `size`, ticked.
+    pub fn new(id: impl Into<String>, name: impl Into<String>, size: PixelSize) -> Self {
+        ExportAsset { id: id.into(), name: name.into(), size, export: true }
+    }
+
+    /// The same asset ticked (`true`) or not.
+    #[must_use]
+    pub fn export(mut self, on: bool) -> Self {
+        self.export = on;
+        self
+    }
+}
+
+/// One asset an export writes: its id, its output size and its files.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ExportAssetOutput {
+    /// The [`ExportAsset::id`] of the asset.
+    pub id: String,
+    /// The asset's output size in pixels ([`ExportOptions::asset_output_size`]).
+    pub size: PixelSize,
+    /// The asset's files, one per Scale All row ([`ExportOptions::asset_outputs`]).
+    pub outputs: Vec<ExportOutput>,
+}
+
 /// One file an export writes: its size and the suffix its name takes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -327,7 +411,7 @@ pub struct ExportOutput {
 pub struct ExportOptions {
     /// An [`ExportFormat::id`].
     pub format: String,
-    /// 1 to 100.
+    /// On the format's [`ExportFormat::quality_steps`]: 1 to 100 unless the format names its own steps.
     pub quality: u8,
     /// Lossless encoding; applies to WebP.
     pub lossless: bool,
@@ -389,7 +473,7 @@ const MIN_SIDE: f64 = 1.0;
 impl ExportOptions {
     /// The options as the controls can hold them for a document of size `source`: a format the list has (the first
     /// when not), a resample method of `methods` (Automatic when listed, else the first; any method when `methods` is empty), a quality
-    /// of 1 to 100, and a size the document can take. A linked pixel width keeps its width and
+    /// the format's scale holds (1 to 100 unless the format declares its own steps), and a size the document can take. A linked pixel width keeps its width and
     /// takes the height from this document (the last export's proportions would stretch another shape); unlinked
     /// pixels stay as asked when in range; anything out of range becomes 100 percent.
     #[must_use]
@@ -402,15 +486,21 @@ impl ExportOptions {
         if !methods.is_empty() && !methods.contains(&self.resample) {
             self.resample = if methods.contains(&default_resample()) { default_resample() } else { methods[0] };
         }
-        self.quality = self.quality.clamp(*QUALITY.start(), *QUALITY.end());
+        let steps = formats.iter().find(|format| format.id == self.format).map_or(QUALITY, ExportFormat::quality_steps);
+        self.quality = self.quality.clamp(*steps.start(), *steps.end());
+        // Export As offers None and Copyright and Contact Info; settings saved with the earlier EXIF or All load as
+        // the second, so they never write the whole packet.
+        if matches!(self.metadata, ExportMetadata::Exif | ExportMetadata::All) {
+            self.metadata = ExportMetadata::Copyright;
+        }
         let in_range = |side: u32| (MIN_SIDE..=MAX_DOCUMENT_SIDE).contains(&f64::from(side));
         self.size = match self.size {
             ExportSize::Pixels { width, height } if !self.lock_aspect && in_range(width) && in_range(height) => self.size,
             ExportSize::Pixels { width, .. } => match resize_from_side(source, f64::from(width), 0.0, true, true) {
-                Ok((size, scale)) if (1.0..=1000.0).contains(&scale) => ExportSize::pixels(size.width, size.height),
+                Ok((size, scale)) if (1.0..=EXPORT_MAX_SCALE).contains(&scale) => ExportSize::pixels(size.width, size.height),
                 _ => ExportSize::Scale(FULL_SCALE),
             },
-            ExportSize::Scale(scale) if resize_from_scale(source, scale).is_ok() => ExportSize::Scale(scale),
+            ExportSize::Scale(scale) if resize_from_scale_up_to(source, scale, EXPORT_MAX_SCALE).is_ok() => ExportSize::Scale(scale),
             ExportSize::Scale(_) => ExportSize::Scale(FULL_SCALE),
         };
         self
@@ -419,7 +509,7 @@ impl ExportOptions {
     /// The output size in pixels for a document of size `source`.
     pub fn output_size(&self, source: PixelSize) -> PixelSize {
         match self.size {
-            ExportSize::Scale(scale) => resize_from_scale(source, scale).unwrap_or(source),
+            ExportSize::Scale(scale) => resize_from_scale_up_to(source, scale, EXPORT_MAX_SCALE).unwrap_or(source),
             ExportSize::Pixels { width, height } => PixelSize::new(width, height),
         }
     }
@@ -432,7 +522,42 @@ impl ExportOptions {
     /// The files an export of a document of size `source` writes: one per Scale All row, each side the output size's
     /// times the row's multiple, rounded, in 1 to the largest document side.
     pub fn outputs(&self, source: PixelSize) -> Vec<ExportOutput> {
-        let size = self.output_size(source);
+        self.outputs_at(self.output_size(source))
+    }
+
+    /// The output size of an asset of size `asset` exported with the settings made for a source of size `source`. Scale
+    /// applies to the asset as it does to the source; where it takes a side of the asset over the pixel limit (the
+    /// scale was held to the source's limit, not the asset's), that side is held to the limit. A size in pixels applies as the scale it is of the source, on each
+    /// side (the width's of the source width, the height's of the source height), so every asset keeps its own
+    /// proportions where the source keeps its own. Each side is rounded and held to 1 to the largest document side.
+    pub fn asset_output_size(&self, source: PixelSize, asset: PixelSize) -> PixelSize {
+        match self.size {
+            ExportSize::Scale(scale) => match resize_from_scale_up_to(asset, scale, EXPORT_MAX_SCALE) {
+                Ok(size) => size,
+                // The scale fits the source, not this asset: each side is held to the pixel limit, as a pixel size is.
+                Err(SizeError::Pixels) => {
+                    let side = |own: u32| (f64::from(own.max(1)) * scale / 100.0).round().clamp(MIN_SIDE, MAX_DOCUMENT_SIDE) as u32;
+                    PixelSize::new(side(asset.width), side(asset.height))
+                }
+                Err(_) => asset,
+            },
+            ExportSize::Pixels { width, height } => {
+                let side = |own: u32, made: u32, of: u32| {
+                    (f64::from(own) * f64::from(made) / f64::from(of.max(1))).round().clamp(MIN_SIDE, MAX_DOCUMENT_SIDE) as u32
+                };
+                PixelSize::new(side(asset.width, width, source.width), side(asset.height, height, source.height))
+            }
+        }
+    }
+
+    /// The files an export of an asset of size `asset` writes with the settings made for a source of size `source`: as
+    /// [`outputs`](Self::outputs), from the asset's [`asset_output_size`](Self::asset_output_size).
+    pub fn asset_outputs(&self, source: PixelSize, asset: PixelSize) -> Vec<ExportOutput> {
+        self.outputs_at(self.asset_output_size(source, asset))
+    }
+
+    /// One file per Scale All row of an export at `size`.
+    fn outputs_at(&self, size: PixelSize) -> Vec<ExportOutput> {
         let side = |n: u32, factor: f64| (f64::from(n) * factor).round().clamp(1.0, MAX_DOCUMENT_SIDE) as u32;
         self.scale_rows()
             .into_iter()
@@ -455,7 +580,7 @@ pub enum SizeEstimate {
 }
 
 /// The quality and WebP mode a format takes when the user switches to it, from the app's Export preferences. Qualities
-/// are 1 to 100.
+/// are on the format's [`ExportFormat::quality_steps`] (1 to 100 unless it names its own); one outside them is clamped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, crate::contract::Props)]
 #[non_exhaustive]
 pub struct ExportFormatDefaults {
@@ -489,12 +614,22 @@ pub struct ExportPreview {
     pub state: super::PreviewState,
     /// The file size estimate for these settings; `None` until the app has one.
     pub estimate: Option<SizeEstimate>,
+    /// Whether the host rendered the full output into the texture at one texel per output pixel.
+    output_pixels: bool,
 }
 
 impl ExportPreview {
     /// The answer for `revision`.
     pub fn new(revision: u64, state: super::PreviewState) -> Self {
-        ExportPreview { revision, state, estimate: None }
+        ExportPreview { revision, state, estimate: None, output_pixels: false }
+    }
+
+    /// Marks a ready texture whose texels are the full export's pixels at the output dimensions.
+    /// This enables the Actual Pixels view. An overview or a reduced proxy should use the default.
+    #[must_use]
+    pub fn output_pixels(mut self) -> Self {
+        self.output_pixels = true;
+        self
     }
 
     /// The same answer with the size estimate of the settings.
@@ -505,19 +640,137 @@ impl ExportPreview {
     }
 }
 
+/// One asset an Export As of several assets offers, as the app describes it: the dialog reads nothing of the app's
+/// document, the way it reads no pixels for the preview.
+#[derive(Clone, Debug, PartialEq, crate::contract::Props)]
+#[non_exhaustive]
+pub struct ExportAsAsset {
+    /// The app's id for the asset; the row, its estimate answers and the result carry it. Ids must be unique: a row is
+    /// selected by its id, an estimate answer reaches the row of that id, and the answer names each row by its id, so
+    /// two rows carrying one id cannot be told apart. The name an app passes may repeat — a layers panel holds layers
+    /// of the same name — so the host makes the ids differ where its names do not.
+    pub id: String,
+    /// The name as the app passes it: the row's text, and the accessible name of the row and of its tick box.
+    pub name: String,
+    /// The asset's own size in pixels: the size the row shows and the size its settings scale.
+    pub source: PixelSize,
+    /// The asset has no pixels to export. Its row has no thumbnail, format, size or estimate, and selecting it says so.
+    #[prop]
+    pub empty: bool,
+    /// The row's picture, at the size it is drawn in; `None` shows no thumbnail.
+    #[prop]
+    pub thumbnail: Option<SizedTexture>,
+    /// The settings this row opens with.
+    #[prop]
+    pub options: ExportOptions,
+}
+
+impl ExportAsAsset {
+    /// The asset with the app's `id` and `name`, of `source` pixels, opening with [`ExportOptions::default`], not
+    /// empty and without a thumbnail.
+    pub fn new(id: impl Into<String>, name: impl Into<String>, source: PixelSize) -> Self {
+        ExportAsAsset { id: id.into(), name: name.into(), source, empty: false, thumbnail: None, options: ExportOptions::default() }
+    }
+}
+
+/// One row of an asset list, as the dialog keeps it while it is open.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct ExportAsRow {
+    /// The asset the row stands for.
+    pub asset: ExportAsAsset,
+    /// The settings the row exports with: the dialog's settings edit the selected row's, and its row column shows them.
+    pub options: ExportOptions,
+    /// Whether the row takes part in the export. Space and a press on the tick box change it.
+    pub ticked: bool,
+}
+
+/// One estimate of a row: the settings the app was asked to measure, and its answer.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct ExportAsRowEstimate {
+    /// The asset's id.
+    pub id: String,
+    /// The settings the dialog asked the app to measure, as it asked for no more of them.
+    pub asked: ExportOptions,
+    /// The app's answer for `asked`; `None` while it has given none, and when it answered that it cannot measure the
+    /// row ([`answered`](Self::answered)).
+    pub estimate: Option<SizeEstimate>,
+    /// Whether the app has answered for `asked`, with an estimate or with none. A row waits ("…") only while this is
+    /// false; an answer of none shows the row's no-estimate mark.
+    pub answered: bool,
+}
+
+/// The asset list as the dialog keeps it while it is open: one row per asset, which row the settings edit, and the
+/// estimates the app has been asked for.
+#[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub struct ExportAsRows {
+    /// The rows, in the order the app gave them: the order the list draws them and the order Export answers them.
+    pub rows: Vec<ExportAsRow>,
+    /// The selected row, counted from 0; the row whose settings the dialog's right-hand rows edit.
+    pub selected: usize,
+    /// The estimates asked for, oldest first. A row shows the entry asked for the settings it holds, and waits while
+    /// that entry has no answer.
+    pub estimates: Vec<ExportAsRowEstimate>,
+}
+
+impl ExportAsRows {
+    /// One row per asset: each opens with the settings the asset carries and ticked unless the asset is empty, and the
+    /// first row is selected.
+    pub fn new(assets: impl IntoIterator<Item = ExportAsAsset>) -> Self {
+        ExportAsRows {
+            rows: assets.into_iter().map(|asset| ExportAsRow { ticked: !asset.empty, options: asset.options.clone(), asset }).collect(),
+            selected: 0,
+            estimates: Vec::new(),
+        }
+    }
+
+    /// The rows Export writes, in the list's order.
+    pub fn ticked(&self) -> impl Iterator<Item = &ExportAsRow> {
+        self.rows.iter().filter(|row| row.ticked)
+    }
+}
+
+/// One row an asset-list Export As answers with: the asset, the settings confirmed for it, and what it writes.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct ExportAsRowResult {
+    /// The asset's id, as the app gave it.
+    pub id: String,
+    /// The settings the user confirmed for this row.
+    pub options: ExportOptions,
+    /// The row's output size in pixels, from the asset's own size.
+    pub size: PixelSize,
+    /// The files this row writes ([`ExportOptions::outputs`]): one per Scale All row.
+    pub outputs: Vec<ExportOutput>,
+}
+
 /// What Export As answers with at Export: the options, the chosen path and the output size.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct ExportAsResult {
-    /// The settings the user confirmed.
+    /// The settings the user confirmed. With an asset list these are the selected row's; the rows carry each row's.
     pub options: ExportOptions,
     /// The file the user chose to write; the folder when the export writes more than one file.
     pub path: PathBuf,
-    /// The output size in pixels.
+    /// The output size in pixels. With a row list ([`ExportAsRows`]) this is the selected row's, measured from that
+    /// row's own asset. With ticked `assets` ([`ExportAsDialog::assets`]) it describes the document, not a file to
+    /// write: each asset has its own `size`. The document's size otherwise.
     pub size: PixelSize,
-    /// The files to write ([`ExportOptions::outputs`]). With more than one, `path` is the folder the user chose and
-    /// the app names each file `<name><suffix>.<extension>`.
+    /// The files to write ([`ExportOptions::outputs`]), measured the way [`size`](Self::size) is. With more than one,
+    /// `path` is the folder the user chose and the app names each file `<name><suffix>.<extension>`. With ticked
+    /// `assets` these are the document's files, not to be written: write each asset's own `outputs`.
     pub outputs: Vec<ExportOutput>,
+    /// The rows to write when the dialog was opened with a row list ([`ExportAsRows`]): the ticked rows, in the
+    /// list's order, each with its own settings. Empty when the dialog was opened over one file, as
+    /// [`files`](as_dialog::ExportAsDialog::files) counts it.
+    pub rows: Vec<ExportAsRowResult>,
+    /// The ticked assets of a dialog with an asset list ([`ExportAsDialog::assets`]), in the list's order, each with its
+    /// own output size and files; empty without a list. With more than one file in all (more than one asset, or
+    /// more than one file for an asset), `path` is the folder the user chose; the dialog asks for one only where the
+    /// app can write one (`folder_export`).
+    pub assets: Vec<ExportAssetOutput>,
     remember: Option<(SaveKey, ExportOptions)>,
 }
 
@@ -561,6 +814,12 @@ impl<T: Clone + PartialEq> Revisions<T> {
             self.taken = self.revision;
             PreviewRequest::new(self.revision, settings.clone())
         })
+    }
+
+    /// Forgets the settings the newest revision stands for, so the next [`request`](Revisions::request) numbers them
+    /// anew even when they are equal: what the settings are applied to changed, not the settings.
+    fn renew(&mut self) {
+        self.requested = None;
     }
 
     /// Whether an answer for `revision` is not older than the newest one reported.

@@ -79,7 +79,26 @@ impl AacConfig {
 
 /// Decode (audio object type, sampling frequency, channel configuration) from an AudioSpecificConfig.
 pub fn parse_asc(asc: &[u8]) -> Option<(u8, u32, u8)> {
-    let mut r = BitReader::new(asc);
+    asc_header(&mut BitReader::new(asc))
+}
+
+impl AacConfig {
+    /// AAC-LC's GASpecificConfig starts with frameLengthFlag. Other profiles
+    /// can change the output rate or frame size, so leave unknown lengths variable.
+    pub(super) fn lc_frames_per_packet(&self) -> u32 {
+        let mut r = BitReader::new(&self.asc);
+        match asc_header(&mut r) {
+            Some((2, _, _)) => match r.read_bits(1) {
+                Ok(0) => 1024,
+                Ok(_) => 960,
+                Err(_) => 0,
+            },
+            _ => 0,
+        }
+    }
+}
+
+fn asc_header(r: &mut BitReader<'_>) -> Option<(u8, u32, u8)> {
     let aot = |r: &mut BitReader| -> Option<u8> {
         let t = r.read_bits(5).ok()? as u8;
         if t == 31 { Some(32 + r.read_bits(6).ok()? as u8) } else { Some(t) }
@@ -88,8 +107,8 @@ pub fn parse_asc(asc: &[u8]) -> Option<(u8, u32, u8)> {
         let i = r.read_bits(4).ok()? as usize;
         if i == 15 { r.read_bits(24).ok() } else { AAC_RATES.get(i).copied() }
     };
-    let t = aot(&mut r)?;
-    let sr = rate(&mut r)?;
+    let t = aot(r)?;
+    let sr = rate(r)?;
     let ch = r.read_bits(4).ok()? as u8;
     Some((t, sr, ch))
 }

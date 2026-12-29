@@ -240,28 +240,50 @@ pub(crate) fn story_runs(r: &mut Reader, story: ObjId, world: Affine) -> (Vec<Te
         // Sorted by end (they are in order in every file), so both lookups below are binary
         // searches: a block can have as many paragraphs and runs as characters.
         paragraphs.sort_by_key(|(end, _)| *end);
-        let align_at = |i: usize| paragraphs.get(paragraphs.partition_point(|(end, _)| *end <= i)).map(|(_, a)| *a).or(open).unwrap_or_default();
+        let align_at = |i: usize| {
+            let at = paragraphs.partition_point(|(end, _)| {
+                count_match_read();
+                *end <= i
+            });
+            paragraphs.get(at).map(|(_, a)| *a).or(open).unwrap_or_default()
+        };
         let mut cuts: Vec<usize> = paragraphs.iter().map(|(end, _)| *end).filter(|e| *e < chars.len()).collect();
         cuts.dedup();
         let push = |r: &mut Reader, runs: &mut Vec<TextRun>, attrs: Option<ObjId>, from: usize, to: usize, budget: &mut Option<usize>| {
             // Split at paragraph ends so every run has one paragraph format.
-            let inside = cuts.get(cuts.partition_point(|c| *c <= from)..cuts.partition_point(|c| *c < to)).unwrap_or_default();
+            let first = cuts.partition_point(|c| {
+                count_match_read();
+                *c <= from
+            });
+            let past = cuts.partition_point(|c| {
+                count_match_read();
+                *c < to
+            });
+            let inside = cuts.get(first..past).unwrap_or_default();
             let mut a = from;
             for &c in inside.iter().chain(std::iter::once(&to)) {
                 push_run(r, runs, attrs, characters(&chars, a, c), world, budget, align_at(a));
                 a = c;
             }
         };
+        // The characters before a limit cut them: a run can end in those left out.
+        // Counted only for an end past those kept.
+        let mut whole = (!truncated).then_some(chars.len());
         let mut start = 0usize;
+        let mut max_index = 0usize;
         for run in attribute_runs {
             let Some(index) = s.int(run, b"Indx").and_then(|v| usize::try_from(v).ok()) else {
                 r.warn("invalid text attribute range (bounded; unassigned characters use defaults)");
                 continue;
             };
             let end = index.min(chars.len());
-            if index > chars.len() || end < start {
+            // A run can extend past a truncated block, but its stored end still has to be in order.
+            let past = index > chars.len() && index > *whole.get_or_insert_with(|| length(r, glyphs));
+            let invalid = past || if truncated { index < max_index } else { end < start };
+            if invalid {
                 r.warn("invalid text attribute range (bounded; unassigned characters use defaults)");
             }
+            max_index = max_index.max(index);
             if end <= start {
                 continue;
             }
@@ -280,6 +302,57 @@ pub(crate) fn story_runs(r: &mut Reader, story: ObjId, world: Affine) -> (Vec<Te
         r.warn("text fields such as page numbers (left out of the text)");
     }
     (runs, first_align.unwrap_or(Align::Left))
+}
+
+/// The characters of the text object `glyphs`, counted as the ends of runs count them: an inline
+/// object is one. Each object is counted once, however many blocks and segments link to it. Past the
+/// work left for the document the length is not known, and `usize::MAX`.
+fn length(r: &mut Reader, glyphs: ObjId) -> usize {
+    if let Some(&known) = r.text_lengths.get(&(glyphs, false)) {
+        return known;
+    }
+    let s = r.s;
+    let whole = match s.str(glyphs, b"Utf8") {
+        Some(text) => text.chars().count(),
+        None => segments_length(r, glyphs).unwrap_or(usize::MAX),
+    };
+    r.text_lengths.insert((glyphs, false), whole);
+    whole
+}
+
+/// The characters of the segments of `glyphs`, or `None` when its lists are beyond the work left.
+/// The scan takes none of that work, because it only serves a warning.
+fn segments_length(r: &mut Reader, glyphs: ObjId) -> Option<usize> {
+    let s = r.s;
+    let mut budget = r.budget;
+    budget.spend(s.array_len(glyphs, b"Mixd").unwrap_or(0)).ok()?;
+    let mut whole = 0usize;
+    for segment in s.objs(glyphs, b"Mixd") {
+        let length = match r.text_lengths.get(&(segment, true)) {
+            Some(&known) => known,
+            None => {
+                budget.spend(s.array_len(segment, b"Glys").unwrap_or(0)).ok()?;
+                let text = s.str(segment, b"Utf8").unwrap_or_default().chars().count();
+                let length = s.objs(segment, b"Glys").len().saturating_add(text);
+                r.text_lengths.insert((segment, true), length);
+                length
+            }
+        };
+        whole = whole.saturating_add(length);
+    }
+    Some(whole)
+}
+
+// Each paragraph end `story_runs` reads to match character runs to paragraphs, on this thread.
+#[cfg(any(test, feature = "synth"))]
+std::thread_local! {
+    pub(crate) static MATCH_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[inline]
+fn count_match_read() {
+    #[cfg(any(test, feature = "synth"))]
+    MATCH_READS.with(|reads| reads.set(reads.get().saturating_add(1)));
 }
 
 fn characters(chars: &[char], start: usize, end: usize) -> String {

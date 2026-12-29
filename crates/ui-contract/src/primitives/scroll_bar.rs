@@ -14,6 +14,9 @@ const FADE_STRENGTH: f32 = 0.5;
 /// The length of an edge fade, in points, in every density.
 const FADE_LENGTH: f32 = 20.0;
 
+/// The opacity at the view's edge, and the length in points, of the fade under a slight edge's line.
+const SLIGHT_FADE: (f32, f32) = (0.3, 6.0);
+
 /// How far a scroll view's content runs past each of its edges, in points.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[non_exhaustive]
@@ -68,10 +71,17 @@ impl ScrollBar {
     /// The fades over `view` at each edge past which content is hidden: `FADE_LENGTH` long, from `background` at the
     /// edge to clear inward, the more opaque the more is hidden, up to `FADE_STRENGTH` once a fade's length is.
     pub fn fades(view: Rect, hidden: HiddenContent, background: Color32) -> Vec<Shape> {
+        Self::fades_of(view, hidden, background, (FADE_STRENGTH, FADE_LENGTH))
+    }
+
+    /// [`fades`](Self::fades) as opaque at the edge and as long as `fade`, at its full opacity once as much is hidden
+    /// as for those: a fainter fade is fainter however little is hidden.
+    fn fades_of(view: Rect, hidden: HiddenContent, background: Color32, fade: (f32, f32)) -> Vec<Shape> {
+        let (strength, reach) = fade;
         let across = |hidden: f32, extent: f32, edge: fn(Rect, f32) -> Rect, direction: Direction| {
-            let length = FADE_LENGTH.min(extent);
+            let length = reach.min(extent);
             (hidden > 0.0 && length > 0.0).then(|| {
-                let at = background.gamma_multiply((hidden / FADE_LENGTH).clamp(0.0, 1.0) * FADE_STRENGTH);
+                let at = background.gamma_multiply((hidden / FADE_LENGTH).clamp(0.0, 1.0) * strength);
                 Shape::gradient_rect(edge(view, length), direction, [at, Color32::TRANSPARENT])
             })
         };
@@ -87,17 +97,58 @@ impl ScrollBar {
         .collect()
     }
 
+    /// The slight marks at each edge of `view` past which content is hidden ([`ScrollFades::Slight`]): a short, faint
+    /// fade from `background`, and over it at the edge a `line` of the given width and colour, inside the view.
+    ///
+    /// [`ScrollFades::Slight`]: crate::style::ScrollFades::Slight
+    pub fn slight_edges(view: Rect, hidden: HiddenContent, background: Color32, line: (f32, Color32)) -> Vec<Shape> {
+        let (width, color) = line;
+        let mut shapes = Self::fades_of(view, hidden, background, SLIGHT_FADE);
+        let width = width.min(view.width()).min(view.height());
+        if width <= 0.0 {
+            return shapes;
+        }
+        let lines = [
+            (hidden.left, Rect::from_min_max(view.min, pos2(view.min.x + width, view.max.y))),
+            (hidden.right, Rect::from_min_max(pos2(view.max.x - width, view.min.y), view.max)),
+            (hidden.top, Rect::from_min_max(view.min, pos2(view.max.x, view.min.y + width))),
+            (hidden.bottom, Rect::from_min_max(pos2(view.min.x, view.max.y - width), view.max)),
+        ];
+        shapes.extend(lines.into_iter().filter(|(hidden, _)| *hidden > 0.0).map(|(_, line)| Shape::rect_filled(line, CornerRadius::ZERO, color)));
+        shapes
+    }
+
     /// The shapes of the bar in `track` along `axis` for `span`, in `state` (the bar's: hovered while the pointer is
     /// anywhere on it): the track and the fully round thumb, `look.thumb_width` thick along the track's outer edge (its
-    /// bottom, or its end side in the reading direction).
+    /// bottom, or its end side in the reading direction). No shapes when the track has no room: a view shorter or
+    /// narrower than its padding gives its bar a track of no length, or one whose ends cross.
     pub fn shapes(look: &ScrollBarLook, track: Rect, axis: Axis, rtl: bool, span: &ScrollSpan, state: &StateSet) -> Vec<Shape> {
+        if !track.is_positive() {
+            return Vec::new();
+        }
         let full = Self::thumb(look.min_thumb, track, axis, rtl, span);
         let thumb = Self::along_edge(full, state.resolve(&look.thumb_width), axis, rtl);
         let round = |rect: Rect| CornerRadius::from(rect.width().min(rect.height()) / 2.0);
-        vec![
+        let mut shapes = vec![
             Shape::rect_filled(track, round(full), state.resolve(&look.track).egui()),
             Shape::rect_filled(thumb, round(thumb), state.resolve(&look.thumb).egui()),
-        ]
+        ];
+        // A thumb whose ends zoom shows a round grip at each end, inside the thumb and inset from its edge by the grip's
+        // ring, so the thumb's fill (lit under the pointer) shows around the grips and between them.
+        if let Some((fill, ring, width)) = look.grips.filter(|_| span.resize_ends.is_some()) {
+            let half = thumb.width().min(thumb.height()) / 2.0;
+            let ends = if axis == Axis::X {
+                [pos2(thumb.min.x + half, thumb.center().y), pos2(thumb.max.x - half, thumb.center().y)]
+            } else {
+                [pos2(thumb.center().x, thumb.min.y + half), pos2(thumb.center().x, thumb.max.y - half)]
+            };
+            let radius = (half - 1.5 * width).max(width / 2.0);
+            for centre in ends {
+                shapes.push(Shape::circle_filled(centre, radius, fill.egui()));
+                shapes.push(Shape::circle_stroke(centre, radius, egui::Stroke::new(width, ring.egui())));
+            }
+        }
+        shapes
     }
 
     /// The thumb `width` thick along the outer edge of the full thumb `full`, at most `full`.

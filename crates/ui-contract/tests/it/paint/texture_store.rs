@@ -64,6 +64,110 @@ fn over_budget_the_oldest_unseen_entry_goes_first_and_a_fresh_entry_stays() {
     assert_eq!(crowded.statistics(&ctx).entries, 4, "entries of the previous frame stay too");
 }
 
+/// A retained CPU source belongs to exactly the texture revision that produced it, including replacement by a
+/// picture with no retained source. Packed pictures must obey the same lifetime as standalone textures.
+#[trial]
+fn retained_sources_follow_the_texture_revision_and_release_on_replacement() {
+    for packed in [false, true] {
+        let frames = Frames::new();
+        let ctx = &frames.ctx;
+        let options = TextureStoreOptions::thumbnails().budget(TextureBudget::new(usize::MAX, usize::MAX));
+        let options = if packed { options.packed_small() } else { options };
+        let store = TextureStore::<u32>::in_context(ctx, "retained-revisions", options);
+        let (first_revision, next_revision) = (Revision::new(1), Revision::new(2));
+        let first = Arc::new(vec![40u8; SMALL * SMALL]);
+        let first_weak = Arc::downgrade(&first);
+        let texture = store.put_with_source(ctx, 1, first_revision, square(SMALL, shade(40)), first.clone(), first.len());
+        {
+            let held = store.source::<Vec<u8>>(ctx, &1, first_revision).expect("the matching typed source");
+            assert!(Arc::ptr_eq(&held, &first), "the store retains the render allocation");
+        }
+        drop(first);
+        assert!(store.source::<String>(ctx, &1, first_revision).is_none(), "a different source type cannot read this entry");
+        assert!(store.source::<Vec<u8>>(ctx, &1, next_revision).is_none(), "an old source cannot serve a new revision");
+        assert!(first_weak.upgrade().is_some(), "an unlanded revision leaves the stand-in's source alive");
+
+        let next = Arc::new(vec![80u8; LARGE * LARGE]);
+        let next_weak = Arc::downgrade(&next);
+        let replaced = store.put_with_source(ctx, 1, next_revision, square(LARGE, shade(80)), next.clone(), next.len());
+        assert!(first_weak.upgrade().is_none(), "revision replacement releases the previous CPU render");
+        assert!(store.source::<Vec<u8>>(ctx, &1, first_revision).is_none());
+        assert!(Arc::ptr_eq(&store.source::<Vec<u8>>(ctx, &1, next_revision).expect("the replacement's source"), &next));
+        assert!(ready(&store.state(ctx, &1, next_revision)), "the replacement also has a texture");
+        assert!(replaced.size_vec2().x > texture.size_vec2().x, "the texture and source are replaced together");
+        drop(next);
+
+        store.put(ctx, 1, next_revision, square(SMALL, shade(120)));
+        assert!(next_weak.upgrade().is_none(), "an ordinary put releases the source even at the same revision");
+        assert!(store.source::<Vec<u8>>(ctx, &1, next_revision).is_none(), "ordinary puts retain no CPU render");
+        assert!(ready(&store.state(ctx, &1, next_revision)), "dropping the source leaves the replacement picture available");
+
+        let pixels = Arc::new(vec![160u8; SMALL * SMALL]);
+        let pixels_weak = Arc::downgrade(&pixels);
+        store.put_with_source(ctx, 1, next_revision, square(SMALL, shade(160)), pixels.clone(), pixels.len());
+        drop(pixels);
+        let before_region = store.statistics(ctx).bytes;
+        let updated = store.put_region(ctx, &1, first_revision, [0, 0], square(SMALL, shade(200)));
+        if packed {
+            assert!(updated.is_none(), "a packed region cannot replace the retained picture");
+            assert!(store.source::<Vec<u8>>(ctx, &1, next_revision).is_some(), "a refused update keeps its source");
+        } else {
+            assert!(updated.is_some(), "the real region upload replaces the picture");
+            assert!(pixels_weak.upgrade().is_none(), "a region upload cannot leave a stale CPU source");
+            assert!(store.source::<Vec<u8>>(ctx, &1, first_revision).is_none());
+            assert!(store.statistics(ctx).bytes < before_region, "a region upload releases the retained source's budget");
+        }
+        store.put_empty(ctx, 1, first_revision);
+        assert!(pixels_weak.upgrade().is_none(), "an empty revision releases a packed source too");
+        assert!(store.source::<Vec<u8>>(ctx, &1, first_revision).is_none());
+    }
+}
+
+/// Source bytes can force eviction even when the textures alone fit; reading a source protects the whole entry.
+#[trial]
+fn retained_source_bytes_share_the_budget_access_tracking_and_removal() {
+    for packed in [false, true] {
+        let mut frames = Frames::new();
+        let ctx = frames.ctx.clone();
+        let make_store = |salt: &str, budget| {
+            let options = TextureStoreOptions::thumbnails().budget(budget);
+            let options = if packed { options.packed_small() } else { options };
+            TextureStore::<u32>::in_context(&ctx, salt, options)
+        };
+        let plain = make_store("retained-baseline", TextureBudget::new(usize::MAX, usize::MAX));
+        plain.put(&ctx, 0, Revision::new(1), square(SMALL, shade(40)));
+        let texture_bytes = plain.statistics(&ctx).bytes;
+        let source_bytes = if packed { SMALL * SMALL } else { texture_bytes * 4 };
+        let budget = if packed { texture_bytes + source_bytes } else { texture_bytes * 6 };
+        let store = make_store("retained-budget", TextureBudget::new(budget, usize::MAX));
+        let revision = Revision::new(1);
+        let first = Arc::new(vec![40u8; source_bytes]);
+        let first_weak = Arc::downgrade(&first);
+        store.put_with_source(&ctx, 1, revision, square(SMALL, shade(40)), first, source_bytes);
+        let second = Arc::new(vec![80u8; source_bytes]);
+        let second_weak = Arc::downgrade(&second);
+        store.put_with_source(&ctx, 2, revision, square(SMALL, shade(80)), second, source_bytes);
+        assert!(store.statistics(&ctx).bytes > budget, "fresh sources are protected while their bytes count against the budget");
+
+        frames.idle(QUIET_FRAMES, |_| {});
+        assert!(store.source::<Vec<u8>>(&ctx, &1, revision).is_some(), "reading only the source marks its entry seen");
+        store.put(&ctx, 3, revision, square(SMALL, shade(120)));
+        assert!(first_weak.upgrade().is_some(), "a source read protects its texture and CPU allocation together");
+        assert!(ready(&store.state(&ctx, &1, revision)));
+        assert!(second_weak.upgrade().is_none(), "eviction releases the unseen CPU allocation");
+        assert!(matches!(store.state(&ctx, &2, revision), TextureState::Missing), "eviction also removes its texture");
+        assert!(store.statistics(&ctx).bytes <= budget, "evicting a source accounts for its bytes");
+        assert!(store.source::<Vec<u8>>(&ctx, &3, revision).is_none(), "a default put has no retained source");
+
+        let before = store.statistics(&ctx).bytes;
+        store.forget(&ctx, &1);
+        assert!(first_weak.upgrade().is_none(), "explicit removal releases the CPU allocation");
+        assert!(matches!(store.state(&ctx, &1, revision), TextureState::Missing));
+        assert!(store.source::<Vec<u8>>(&ctx, &1, revision).is_none());
+        assert!(store.statistics(&ctx).bytes < before, "removal releases the source's budget as well as its texture");
+    }
+}
+
 /// A side four of which fill a page: two to a row, two rows.
 const TILE: usize = 1000;
 
@@ -229,4 +333,89 @@ fn a_finished_render_asks_for_a_repaint() {
     frame(&mut frames, || state.set(loader.ask(&ctx, &1, Revision::new(1), Priority::VISIBLE).expect("settled")));
     let state = state.into_inner();
     assert!(ready(&state), "the pass it asked for shows the picture: {state:?}");
+}
+
+#[trial]
+fn packed_small_and_icon_stores_use_compact_pages() {
+    let frames = Frames::new();
+    let ctx = frames.ctx.clone();
+    let small = TextureStore::<u32>::in_context(&ctx, "compact-small", TextureStoreOptions::thumbnails().packed_small());
+    let tex_small = small.put(&ctx, 1, Revision::new(1), square(64, shade(90)));
+    assert!(tex_small.page.width < 2048, "packed_small should allocate a smaller page than the full 2048px atlas: {:?}", tex_small.page);
+
+    let icons = TextureStore::<u32>::in_context(&ctx, "compact-icons", TextureStoreOptions::thumbnails().packed(256));
+    let tex_icon = icons.put(&ctx, 1, Revision::new(1), square(32, shade(120)));
+    assert!(
+        tex_icon.page.width < tex_small.page.width,
+        "small packed icon stores should allocate smaller pages than packed_small: {:?} vs {:?}",
+        tex_icon.page,
+        tex_small.page
+    );
+
+    let a = craft_ui::primitives::TextureCache::packed_if(&ctx, "icon-a", || Some(square(32, shade(50)))).unwrap();
+    let b = craft_ui::primitives::TextureCache::packed_if(&ctx, "icon-b", || Some(square(32, shade(60)))).unwrap();
+    assert_eq!(a.id, b.id, "packed_if should pack icons onto a single shared atlas texture");
+    assert_ne!(a.uv(), b.uv());
+    assert!(craft_ui::primitives::TextureCache::packed_if(&ctx, "icon-empty", || None).is_none());
+    craft_ui::primitives::TextureCache::clear(&ctx);
+    assert!(craft_ui::primitives::TextureCache::is_empty(&ctx));
+}
+
+#[trial]
+fn packed_if_evicts_unused_entries_past_capacity_and_reloads_evicted_keys() {
+    let mut frames = Frames::new();
+    let ctx = frames.ctx.clone();
+    let unit = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+
+    // Insert key 0 in frame 0, then 512 more entries (1..513) in frame 1 so the store holds 513 entries.
+    frame(&mut frames, || {
+        let tex = craft_ui::primitives::TextureCache::packed_if(&ctx, 0u32, || Some(square(16, shade(100)))).unwrap();
+        assert_eq!(tex.size, PixelSize::new(16, 16));
+    });
+    frame(&mut frames, || {
+        for key in 1u32..513 {
+            let tex = craft_ui::primitives::TextureCache::packed_if(&ctx, key, || Some(square(16, shade(100)))).unwrap();
+            assert_eq!(tex.size, PixelSize::new(16, 16));
+        }
+    });
+
+    // Advance one frame so key 0 is older than the 1-frame grace period while keys 1..513 are still protected,
+    // then perform a cache-hit-only lookup on key 1. Key 0 must be evicted.
+    next_frame(&mut frames);
+    frame(&mut frames, || {
+        let tex = craft_ui::primitives::TextureCache::packed_if(&ctx, 1u32, || panic!("expected cache hit for key 1"));
+        assert!(tex.is_some());
+    });
+
+    let mut reloaded = false;
+    let tex = craft_ui::primitives::TextureCache::packed_if(&ctx, 0u32, || {
+        reloaded = true;
+        Some(square(16, shade(200)))
+    })
+    .expect("re-requesting an evicted key should reload a valid texture");
+    assert!(reloaded, "key 0 should have been evicted on the cache-hit-only frame");
+    assert_eq!(tex.size, PixelSize::new(16, 16));
+    assert!(tex.uv().width() > 0.0 && tex.uv().height() > 0.0);
+    assert!(unit.contains_rect(tex.uv()));
+
+    // Repeated clear + repopulate cycles must keep page byte accounting bounded.
+    let mut baseline_page = None;
+    let icons_clear = TextureStore::<u32>::in_context(&ctx, "clear-bytes", TextureStoreOptions::thumbnails().packed(256));
+    let _ = icons_clear.put(&ctx, 1, Revision::new(1), square(32, shade(120)));
+    let expected_bytes = icons_clear.statistics(&ctx).bytes;
+    assert!(expected_bytes > 0);
+    for cycle in 0..10u32 {
+        icons_clear.clear(&ctx);
+        let _ = icons_clear.put(&ctx, cycle + 2, Revision::new(1), square(32, shade(120)));
+        assert_eq!(icons_clear.statistics(&ctx).bytes, expected_bytes, "reused page after clear must not accumulate bytes");
+
+        craft_ui::primitives::TextureCache::clear(&ctx);
+        assert!(craft_ui::primitives::TextureCache::is_empty(&ctx));
+        let tex = craft_ui::primitives::TextureCache::packed_if(&ctx, ("cycle", cycle), || Some(square(32, shade(120)))).unwrap();
+        assert_eq!(craft_ui::primitives::TextureCache::len(&ctx), 1);
+        match baseline_page {
+            None => baseline_page = Some(tex.page),
+            Some(page) => assert_eq!(tex.page, page, "repopulated page size must stay constant after clear"),
+        }
+    }
 }

@@ -3,13 +3,21 @@ name: Web API (page command API)
 on:
   workflow_dispatch:
   push:
-    branches: [main, next]
+    branches: [main]
     paths: ['crates/web-api/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/web-api.yml']
   pull_request:
     paths: ['crates/web-api/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/web-api.yml']
 
 permissions:
   contents: read
+
+env:
+  # A stalled git download is dropped and tried again (scripts/test-git-downloads.py).
+  CARGO_NET_GIT_FETCH_WITH_CLI: "false"
+  CARGO_NET_RETRY: "5"
+  GIT_HTTP_LOW_SPEED_LIMIT: "10000"
+  GIT_HTTP_LOW_SPEED_TIME: "60"
+  HTTP_TIMEOUT: "30"
 
 concurrency:
   # One group per pull request and per branch: a newer push cancels the run it supersedes, on main
@@ -26,7 +34,7 @@ jobs:
       CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@v2.22.4
+        uses: step-security/harden-runner@v2.24.0
         with:
           egress-policy: audit
       - uses: actions/checkout@v7.0.1
@@ -46,7 +54,7 @@ jobs:
       - name: Install the matching WASM test runner
         # A prebuilt, checksum-verified binary instead of building it from source on every run.
         # A version the pinned action does not list yet falls back to `cargo install --locked`.
-        uses: step-security/taiki-e-install-action@v2.87.32
+        uses: step-security/taiki-e-install-action@v2.90.11
         with:
           tool: wasm-bindgen@${{ steps.wasm-bindgen.outputs.version }}
           fallback: cargo-install

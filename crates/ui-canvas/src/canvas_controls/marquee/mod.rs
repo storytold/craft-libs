@@ -5,11 +5,13 @@
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
+use super::outline::line_run;
 use super::words::CanvasControlWords;
 use crate::canvas::{MARCH_SECONDS, MARCH_TICK, canvas_space, march_shift};
-use crate::contract::{Access, Animate as _, Common, Component, Cx, MeasureCx, PaintUi, Props as _, Role, WordSetCx as _};
+use crate::contract::{Access, Common, Component, Cx, MeasureCx, Meta as _, PaintUi, Props as _, Role, WordSetCx as _};
 use crate::primitives::{ContentPainterCx, Dashes, StrokeWidth, ellipse};
-use crate::runtime::env::Label;
+use crate::runtime::env::{Env, Label};
+use crate::runtime::motion::loop_phase;
 use crate::style::{ComponentStyle, DataColor, StyleColor, StyleCx};
 use craft_behavior::kurbo::{Point, Rect, Vec2};
 use craft_behavior::{CanvasView, Input, Metrics};
@@ -129,6 +131,30 @@ pub struct Marquee {
 }
 
 impl Marquee {
+    /// Paints the complete control in the supplied canvas space and scoped component style.
+    pub(crate) fn paint_in(
+        &self,
+        painter: &crate::primitives::ContentPainterCx<'_>,
+        space: &crate::canvas::CanvasSpace,
+        style: &crate::style::StyleCx<'_>,
+        env: &Env,
+    ) {
+        let style = Self::style(style, self.style_key());
+        let runs = self.shape.runs(&space.view, self.look);
+        match self.look {
+            MarqueeLook::Ants => {
+                // The pass clock and motion policy also schedule the next march repaint.
+                let phase = march_shift(loop_phase(painter.painter.ctx(), env.view().motion(), MARCH_SECONDS, Some(MARCH_TICK)), style.ants_dash);
+                for run in &runs {
+                    painter.marching_ants(&run.points, run.closed, phase);
+                }
+            }
+            MarqueeLook::Band => runs.iter().for_each(|run| paint_band(painter, run, &style)),
+            MarqueeLook::Drawing => runs.iter().for_each(|run| paint_haloed(painter, run, &style, style.light.egui(), style.dark.egui())),
+            MarqueeLook::Contrast(color) => runs.iter().for_each(|run| paint_haloed(painter, run, &style, style.dark.egui(), color.0)),
+        }
+    }
+
     /// A marquee named `label` over `shape`.
     pub fn new(label: impl Into<Label>, shape: MarqueeShape) -> Self {
         Marquee { common: Common::new(), shape, look: MarqueeLook::Ants, value: None }.label(label)
@@ -171,7 +197,8 @@ impl Marquee {
 }
 
 fn line(points: &[Pos2], closed: bool, stroke: Stroke) -> Shape {
-    if closed { Shape::closed_line(points.to_vec(), stroke) } else { Shape::line(points.to_vec(), stroke) }
+    let (points, closed) = line_run(points.to_vec(), closed);
+    if closed { Shape::closed_line(points, stroke) } else { Shape::line(points, stroke) }
 }
 
 fn paint_band(painter: &ContentPainterCx<'_>, run: &Run, style: &MarqueeStyle) {
@@ -220,20 +247,8 @@ impl Component for Marquee {
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let Some(space) = canvas_space(&cx.env) else { return };
-        let runs = self.shape.runs(&space.view, self.look);
         let painter = ui.content_painter(cx);
-        match self.look {
-            MarqueeLook::Ants => {
-                // One march covers a dash and its gap; where motion is off the ants stand still.
-                let phase = march_shift(cx.phase(MARCH_SECONDS, Some(MARCH_TICK)), cx.style.ants_dash);
-                for run in &runs {
-                    painter.marching_ants(&run.points, run.closed, phase);
-                }
-            }
-            MarqueeLook::Band => runs.iter().for_each(|run| paint_band(&painter, run, cx.style)),
-            MarqueeLook::Drawing => runs.iter().for_each(|run| paint_haloed(&painter, run, cx.style, cx.style.light.egui(), cx.style.dark.egui())),
-            MarqueeLook::Contrast(color) => runs.iter().for_each(|run| paint_haloed(&painter, run, cx.style, cx.style.dark.egui(), color.0)),
-        }
+        self.paint_in(&painter, &space, &painter.style_cx(), ui.env);
     }
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {

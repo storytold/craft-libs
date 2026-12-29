@@ -1,0 +1,15 @@
+[package]
+name = "craft-naming"
+description = "File-name templates: a name built from tokens (original name, number, sequence number, date, camera and photo metadata) and typed text, made safe for every file system."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# `TokenHelp` is serialized by the apps' automation help.
+serde = { workspace = true }

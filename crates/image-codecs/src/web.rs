@@ -314,29 +314,36 @@ pub fn encode_jpeg_rgb8(
     // Photoshop 2025's output; its Save As keeps 4:2:0 at every quality).
     let subsampled = quality <= 50;
     enc.set_progressive(progressive);
-    // jpeg-encoder 0.6 writes corrupt baseline scans when optimised Huffman tables meet 4:2:0
-    // (both zune-jpeg and image-rs decode them green); progressive output is fine.
-    enc.set_optimized_huffman_tables(progressive || (optimized && !subsampled));
+    // Let jpeg-encoder emit a single interleaved baseline scan when not progressive, then
+    // optimize the Huffman tables losslessly via `craft_jpeg::optimize_baseline_scan`.
+    enc.set_optimized_huffman_tables(progressive);
     enc.set_sampling_factor(if subsampled { jpeg_encoder::SamplingFactor::R_4_2_0 } else { jpeg_encoder::SamplingFactor::R_4_4_4 });
     if let Some(d) = dpi.filter(|d| *d >= 1.0) {
         let v = d.round().min(65535.0) as u16;
-        enc.set_density(jpeg_encoder::Density::Inch { x: v, y: v });
+        enc.set_density(jpeg_encoder::PixelDensity { density: (v, v), unit: jpeg_encoder::PixelDensityUnit::Inches });
     }
     let ppi = dpi.filter(|d| *d >= 1.0).map(|d| (d, d));
     // Upright, without the source's thumbnail, at the JFIF resolution, as Save As writes it.
     if let Some(seg) = exif.and_then(|x| crate::codecs::jpeg::exif_segment(x, ppi)) {
-        enc.add_app_segment(1, &seg).map_err(e)?;
+        // Complete APP1 payload includes Exif\0\0; add_exif_metadata would duplicate it.
+        enc.add_app_segment(1, seg).map_err(e)?;
     }
     // Its `tiff:` resolution, if any, says what the JFIF density says. A packet past one segment
     // loses its layered-document properties, else is left out, as the other JPEG paths do; see
     // [`jpeg_xmp_fits`].
     if let Some(seg) = xmp.and_then(|x| crate::codecs::jpeg::xmp_segment(x, ppi)) {
-        enc.add_app_segment(1, &seg).map_err(e)?;
+        enc.add_app_segment(1, seg).map_err(e)?;
     }
     if let Some(icc) = icc {
         enc.add_icc_profile(icc).map_err(e)?;
     }
     enc.encode(rgb, w16, h16, jpeg_encoder::ColorType::Rgb).map_err(e)?;
+    if !progressive
+        && optimized
+        && let Some(opt) = craft_jpeg::optimize_baseline_scan(&out)
+    {
+        out = opt;
+    }
     Ok(out)
 }
 
@@ -492,13 +499,16 @@ mod tests {
 mod subsampling_tests {
     use super::*;
 
-    /// jpeg-encoder 0.6 writes broken scans for baseline 4:2:0 with optimised Huffman tables;
-    /// `encode_jpeg_rgb8` must avoid that combination.
+    /// Every progressive/optimized/subsampling combination produces a single-scan or progressive
+    /// JPEG that decodes accurately, and baseline optimized shrinks output at every quality.
     #[test]
     fn every_option_combination_decodes_to_the_source() {
         let (w, h) = (64u32, 48u32);
         let rgb: Vec<u8> = (0..w * h).flat_map(|i| [((i % w) * 4) as u8, 76, ((i / w) * 5) as u8]).collect();
         for q in [30, 60, 95] {
+            let base = encode_jpeg_rgb8(w, h, &rgb, q, false, false, None, None, None, None).unwrap();
+            let opt = encode_jpeg_rgb8(w, h, &rgb, q, false, true, None, None, None, None).unwrap();
+            assert!(opt.len() < base.len(), "q{q}: optimized {} >= baseline {}", opt.len(), base.len());
             for (prog, opt) in [(false, false), (false, true), (true, false), (true, true)] {
                 let bytes = encode_jpeg_rgb8(w, h, &rgb, q, prog, opt, None, None, None, None).unwrap();
                 let ours = crate::decode(&bytes).unwrap().convert(crate::ChannelLayout::Rgb, crate::SampleType::U8);

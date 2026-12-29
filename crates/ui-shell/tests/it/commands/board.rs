@@ -2,7 +2,7 @@ use super::kit::{AppCommand, Dock, DockCommand, PaneCommand, Silent, Tap};
 use craft_ui::contract::{Props as _, Show as _, ShowContainer as _, Tracked};
 use craft_ui::runtime::commands::{
     CommandGate, CommandInput, CommandRef, CommandState, CommandStates, Commands as _, EditCommands, FirePhase, FireSource, Fired, chord_text_builds,
-    fire, resolve,
+    fire, fire_windowed, resolve, resolve_windowed,
 };
 use craft_ui::runtime::focus::{FocusTarget, request};
 use craft_ui::runtime::frame::take_output;
@@ -238,4 +238,73 @@ fn a_re_registered_instance_goes_last_in_the_pick() {
     assert!(fire(&frames.ctx, PaneCommand::ZoomIn, FireSource::Palette));
     frames.idle(2, &mut show);
     assert_eq!(taker.get(), "b", "a registered again after b and c");
+}
+
+/// 11.4: outside the modal layers, a `ModalRule::Declared` edit command goes to the innermost instance around the
+/// focus that declares it, as a slide list's pane takes Select All; with the focus outside that instance, it does not.
+#[trial]
+fn a_declared_edit_reaches_the_instance_around_the_focus() {
+    let inside = Cell::new(None);
+    let outside = Cell::new(None);
+    let taken = Cell::new(0);
+    let mut show = |ui: &mut Ui| {
+        super::kit::Pane::new().id_salt("pane").show(ui, |ui, cx| {
+            cx.publish(EditCommands::SelectAll, CommandState::new());
+            while let Some((command, fired)) = cx.take_command::<EditCommands>() {
+                if command == EditCommands::SelectAll && fired.target.is_some() {
+                    taken.set(taken.get() + 1);
+                }
+            }
+            inside.set(Some(Tap::new().id_salt("in").show(ui).id));
+        });
+        outside.set(Some(Tap::new().id_salt("out").show(ui).id));
+    };
+    let mut frames = Frames::new();
+    frames.idle(3, &mut show);
+    let select_all = || vec![key_press(Key::A, Modifiers::COMMAND), key_release(Key::A, Modifiers::COMMAND)];
+    focus_on(&mut frames, inside.get().unwrap(), &mut show);
+    frames.frame(select_all(), &mut show);
+    frames.idle(2, &mut show);
+    assert_eq!(taken.get(), 1, "with the focus in the pane, the pane takes Select All");
+    focus_on(&mut frames, outside.get().unwrap(), &mut show);
+    frames.frame(select_all(), &mut show);
+    frames.idle(2, &mut show);
+    assert_eq!(taken.get(), 1, "with the focus outside it, the pane is not its target");
+}
+
+/// A surface that gives up the key focus before its command runs (the palette's docked face) sees an edit command as the
+/// app's: with the focus in an instance that declares it, the instance's state and its target do not apply, though they
+/// do to a resolution from the key focus. Guards against the windowed reading keeping the declaring instance around the
+/// focus.
+#[trial]
+fn a_windowed_edit_is_the_apps_not_the_declaring_instance_around_the_focus() {
+    let inside = Cell::new(None);
+    let taken = Cell::new(0);
+    let mut show = |ui: &mut Ui| {
+        super::kit::Pane::new().id_salt("pane").show(ui, |ui, cx| {
+            cx.publish(EditCommands::SelectAll, CommandState::new().enabled(false));
+            while let Some((command, _)) = cx.take_command::<EditCommands>() {
+                if command == EditCommands::SelectAll {
+                    taken.set(taken.get() + 1);
+                }
+            }
+            inside.set(Some(Tap::new().id_salt("in").show(ui).id));
+        });
+    };
+    let mut frames = Frames::new();
+    frames.idle(3, &mut show);
+    focus_on(&mut frames, inside.get().unwrap(), &mut show);
+    frames.idle(2, &mut show);
+    assert!(!resolve(&frames.ctx, EditCommands::SelectAll).enabled, "the pane's own state answers for Select All with the focus in it");
+    assert!(resolve_windowed(&frames.ctx, EditCommands::SelectAll).enabled, "a windowed reading is the app's, which enables it");
+    let _ = take_output(&frames.ctx);
+    assert!(fire_windowed(&frames.ctx, EditCommands::SelectAll, FireSource::Palette), "the app's enabled command fires");
+    frames.idle(2, &mut show);
+    assert_eq!(taken.get(), 0, "the pane is not its target");
+    let fired = take_output(&frames.ctx).fired;
+    assert_eq!(
+        fired.iter().filter(|fired| fired.command == CommandRef::from(EditCommands::SelectAll)).count(),
+        1,
+        "it reaches the app once: {fired:?}"
+    );
 }

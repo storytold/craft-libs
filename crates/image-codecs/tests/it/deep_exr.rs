@@ -992,7 +992,7 @@ const REAL_FILES: &[RealFile] = &[
 
 #[cfg(feature = "corpus")]
 #[test]
-fn real_deep_files_decode() {
+fn feature_config_real_deep_files_decode() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/exr");
     let decoded: Vec<&str> = REAL_FILES.iter().map(|f| f.0).collect();
     let pinned: Vec<&str> = REAL_FILE_SHA256.iter().map(|p| p.0).collect();
@@ -1168,6 +1168,12 @@ fn gen_deep_cropped(
         out.extend_from_slice(&c);
     }
     out
+}
+
+/// One deep pixel in the corner of a `side` × `side` display window, for the memory tests.
+#[cfg(target_os = "linux")]
+pub(crate) fn one_deep_pixel_on_a_stage(side: usize) -> Vec<u8> {
+    gen_deep_cropped(1, 1, 0, 0, side, side, &RGBA_NO_Z, &[1], &|_, _| vec![1.0])
 }
 
 /// A cropped render opens on the full display-window stage: MY27-style renders carry a

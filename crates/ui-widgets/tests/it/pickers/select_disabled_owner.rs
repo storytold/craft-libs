@@ -48,7 +48,8 @@ fn held_popup_retires(disabled: &'static str) {
     fixture.room(Room::Window.size()).settle();
     let trigger = *fixture.by_role(Role::COMBO_BOX).first().expect("the Select");
     fixture.click(&trigger).settle();
-    assert_eq!(fixture.tree().with_role(Role::LIST_BOX_OPTION).len(), 12, "the twelve options are open before the owner is disabled");
+    // The list ends on its last whole row, so the window shows the options that fit and scrolls the rest.
+    assert!(!fixture.tree().with_role(Role::LIST_BOX_OPTION).is_empty(), "the options are open before the owner is disabled");
     let option = fixture.by_label("Two").expect("the real second option");
     fixture.press(&option);
     assert!(fixture.ctx().input(|input| input.pointer.primary_down()), "the real option press is still physically held");

@@ -1,15 +1,15 @@
 //! The section layout of an accordion (`Node::Stack`): every section shows its title row, and only open sections
 //! take height for their body. `StackSections` hosts the sections and the dividers between the open ones.
 
-use super::divider::{self, Divider, Drag};
+use super::divider::{self, Divider};
 use super::{DockSizes, DockWords, Splitter};
 use crate::contract::{
     Access, Common, Component, Container, ContainerProps, Cx, NoValue, Outcome, Pad, PaintUi, PartsCx, Role, Sizing, WordSetCx as _,
 };
 use crate::runtime::focus::KeyUse;
-use crate::style::{ComponentStyle, StyleCx};
+use crate::style::{ComponentStyle, FocusLook, StyleCx};
 use craft_behavior::divider::{self as push, Segment};
-use craft_behavior::{Axis, Metrics, PartKey, Sense};
+use craft_behavior::{Axis, CancelReason, Metrics, PartKey, Sense};
 use egui::{Rect, Response};
 
 const DIVIDER: PartKey = PartKey::new("divider");
@@ -99,6 +99,9 @@ pub fn section_heights(sections: &[StackSection], total: f32, header: f32) -> Ve
 pub struct StackSectionsStyle {
     #[style(metrics)]
     metrics: Metrics,
+    /// The ring around the divider that has keyboard focus.
+    #[style(focus)]
+    focus: FocusLook,
     sizes: DockSizes,
 }
 
@@ -111,6 +114,12 @@ pub struct StackSectionsOutput {
     /// The sections whose body height the user changed this pass, each as its index among the sections with the new
     /// height.
     pub resized: Vec<(usize, f32)>,
+    /// The pointer drags one of the dividers, also in a pass without a move; not set in the pass of its release or for
+    /// a key's move.
+    pub dragging: bool,
+    /// The drag of one of the dividers ended in this pass without a release, by Escape for one, and why: the host gives
+    /// the sections back the heights the drag began with. `None` when the host ended the press, which keeps the heights.
+    pub canceled: Option<CancelReason>,
 }
 
 impl Outcome for StackSectionsOutput {
@@ -134,6 +143,10 @@ pub struct StackSections {
     props: ContainerProps,
     sections: Vec<StackSection>,
     resized: Vec<(usize, f32)>,
+    /// What [`StackSectionsOutput::dragging`] reports.
+    dragging: bool,
+    /// What [`StackSectionsOutput::canceled`] reports.
+    canceled: Option<CancelReason>,
 }
 
 /// Where the dividers of a stack sit.
@@ -151,7 +164,7 @@ impl StackSections {
     /// An accordion of `sections`, in order.
     pub fn new(sections: Vec<StackSection>) -> Self {
         let props = ContainerProps::new().sizing(Sizing::Fill).pad(Pad::None);
-        StackSections { common: Common::new(), props, sections, resized: Vec::new() }
+        StackSections { common: Common::new(), props, sections, resized: Vec::new(), dragging: false, canceled: None }
     }
 
     /// The dividers of the sections laid out in `rect`.
@@ -189,7 +202,7 @@ impl Component for StackSections {
     type Output = StackSectionsOutput;
 
     fn style(cx: &StyleCx<'_>, _: StackSectionsStyleKey) -> StackSectionsStyle {
-        StackSectionsStyle { metrics: Metrics::new(), sizes: DockSizes::style(cx) }
+        StackSectionsStyle { metrics: Metrics::new(), focus: cx.focus_look(), sizes: DockSizes::style(cx) }
     }
 
     fn sense(&self) -> Sense {
@@ -206,8 +219,10 @@ impl Component for StackSections {
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let sizes = cx.style.sizes;
         let Plan { open, row, dividers } = self.plan(cx.rect, &sizes);
+        self.dragging = dividers.iter().any(|(key, ..)| divider::dragged(cx, DIVIDER, *key));
+        self.canceled = dividers.iter().find_map(|(key, ..)| divider::canceled(cx, DIVIDER, *key));
         for (key, index, divider) in &dividers {
-            if let Some(Drag::To(coord)) = divider::pointer(cx, DIVIDER, *key, divider) {
+            if let Some(coord) = divider::pointer_coord(cx, DIVIDER, *key, divider) {
                 self.move_divider(&open, &row, *index, coord - divider.at, sizes.strip);
             }
         }
@@ -234,7 +249,7 @@ impl Component for StackSections {
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> StackSectionsOutput {
-        StackSectionsOutput { response: cx.response.clone(), resized: self.resized }
+        StackSectionsOutput { response: cx.response.clone(), resized: self.resized, dragging: self.dragging, canceled: self.canceled }
     }
 }
 

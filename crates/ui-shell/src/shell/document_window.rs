@@ -49,9 +49,10 @@ pub struct DocumentWindowOutput {
     /// Whether the window took the size a zoom edit asked for in this pass (`Fits`: the host centres the document) or
     /// the work area capped it (`Capped`: the zoomed spot stays); `None` when nothing was asked or sent.
     pub wrapped: Option<Wrapped>,
-    /// Where the user's move or resize of the fallback layer took the window in this pass, in the space
-    /// [`first_placed`](DocumentWindow::first_placed) takes: on a cancel, where it was before the gesture. `None` when
-    /// nothing moved it.
+    /// Where the user's move or resize took the window in this pass, in the space
+    /// [`first_placed`](DocumentWindow::first_placed) takes: on a cancel, where it was before the gesture. Native
+    /// windows report their outer position and inner size. `None` when nothing moved it, or while the native window
+    /// is maximized, minimized or full screen, so the caller keeps its normal placement for restore.
     pub placed: Option<Rect>,
 }
 
@@ -167,24 +168,24 @@ impl<'a> DocumentWindow<'a> {
         self
     }
 
-    /// Where the window is, as its outer rect in desktop points. A saved placement comes first. The window is kept
-    /// at `rect` while the app shows it, so an app whose user moves the window keeps `rect` where the window went (its
-    /// [`WindowHost::facts`], or [`DocumentWindowOutput::placed`] on the fallback layer); else the window goes back at
-    /// the next pass.
+    /// Where the window is: its outer top-left and inner size in desktop points, or its layer rect on the fallback.
+    /// A saved placement comes first. The window is kept at `rect` while the app shows it, so an app whose user moves
+    /// the window keeps the placement [`DocumentWindowOutput::placed`] reports; else the window goes back at the next
+    /// pass. The size is the content size from the first pass, before the native window reports its frame.
     #[must_use]
     pub fn first_placed(self, rect: Rect) -> Self {
         self.overlay(|overlay| overlay.placed(rect))
     }
 
     /// Stands the window at `level` among the windows, in place of an ordinary window's. With
-    /// [`WindowLevel::Palette`] a document window stays above the app's main window while the app is active, as a
-    /// floating document does in the references, drops below a blocking dialog in another window, and hides while the
-    /// main window is minimized.
+    /// [`WindowLevel::Palette`] a document window stays above the app's main window, as a floating document does in the
+    /// references: also under a blocking dialog of the main window, which shows above both, and while another app is
+    /// active, whose windows it does not cover. It hides while the main window is minimized.
     #[must_use]
     pub fn level(mut self, level: WindowLevel) -> Self {
         self.props = match std::mem::take(&mut self.props.mount) {
             Mount::Viewport { fallback, spec } => {
-                let spec = spec.unwrap_or_else(WindowSpec::document).level(level);
+                let spec = spec.unwrap_or_else(WindowSpec::document).level(level).owned(level == WindowLevel::Palette);
                 self.props.mount(Mount::Viewport { fallback, spec: Some(spec) })
             }
             other => self.props.mount(other),
@@ -229,14 +230,26 @@ impl<'a> DocumentWindow<'a> {
     }
 
     /// [`cascade_in`](DocumentWindow::cascade_in) over the monitors the window host lists. `step` is the
-    /// [`cascade`](DocumentWindowOutput::cascade) a shown window reports.
+    /// [`cascade`](DocumentWindowOutput::cascade) a shown window reports. The scale is that of the window whose top-left
+    /// corner is `previous`'s, else of the topmost window under the middle of `previous`. Where that window's scale is
+    /// not known, the step is not bounded.
     pub fn cascaded(ui: &Ui, previous: Rect, size: Vec2, step: f32) -> Rect {
         let host = WindowHost::of(ui.ctx());
-        let scale = host.viewport_at(previous.center()).and_then(|viewport| host.facts(viewport)).and_then(|facts| facts.scale);
+        // Each window as it is, also one whose scale is not known: another window's scale is no stand-in for it.
+        let under: Vec<_> = host.viewports_at(previous.center()).into_iter().map(|viewport| host.facts(viewport)).collect();
+        // A window that stays on top can lie over the followed one and have another scale.
+        let followed = under.iter().flatten().find(|facts| {
+            let corner = facts.outer.unwrap_or(facts.inner).min;
+            (corner - previous.min).abs().max_elem() <= SAME_CORNER
+        });
+        let scale = followed.or(under.first().and_then(Option::as_ref)).and_then(|facts| facts.scale);
         let monitors = if scale.is_some() { host.monitors() } else { Vec::new() };
         Self::cascade_in(previous, size, &monitors, scale.unwrap_or(1.0), step)
     }
 }
+
+/// How far apart, in points, two corners of one window can be: the OS rounds a place to pixels.
+const SAME_CORNER: f32 = 1.0;
 
 /// Whether the window had OS focus in the pass before.
 #[derive(Clone, Copy, Default)]
@@ -273,7 +286,18 @@ impl Component for DocumentWindow<'_> {
                 None => overlay::raise(&cx.ctx, cx.id),
             }
         }
-        let focused = viewport.and_then(|viewport| host.facts(viewport)).is_some_and(|facts| facts.focused);
+        let facts = viewport.and_then(|viewport| host.facts(viewport));
+        let focused = viewport.is_some_and(|viewport| host.focused(viewport));
+        let placed = self.placed.and_then(|rect| {
+            let Some(facts) = facts else { return Some(rect) };
+            if facts.state != WindowState::Normal {
+                return None;
+            }
+            // Native gestures report outer bounds; first_placed takes an inner size. Feeding the frame back as
+            // content would add the system borders on each pass. Keep the outer position, as the placement store does.
+            let frame = facts.outer.map_or(Vec2::ZERO, |outer| (outer.size() - facts.inner.size()).max(Vec2::ZERO));
+            Some(Rect::from_min_size(rect.min, (rect.size() - frame).max(Vec2::ZERO)))
+        });
         let had_focus = std::mem::replace(&mut cx.keep::<HadFocus>().0, focused);
         let focus_gained = focused && !had_focus;
         if focus_gained && let Some(activate) = self.activate.as_mut() {
@@ -289,7 +313,7 @@ impl Component for DocumentWindow<'_> {
             cascade: cx.style.cascade,
             focus_gained,
             wrapped,
-            placed: self.placed,
+            placed,
         }
     }
 }

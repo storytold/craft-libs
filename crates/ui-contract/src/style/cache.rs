@@ -4,10 +4,10 @@ use super::cx::StyleCx;
 use super::key::{EnvKey, StyleKey};
 use super::look::ComponentStyle;
 use super::replacements::Frozen;
+use crate::runtime::egui::memory::{FastHasher, FastMap};
 use crate::runtime::pass_state;
 use craft_theme::{ControlSize, Variant};
 use std::any::{Any, TypeId};
-use std::collections::HashMap;
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -41,6 +41,7 @@ trait ErasedKey: Send + Sync {
 }
 
 impl<K: StyleKey> ErasedKey for K {
+    #[inline(never)]
     fn eq_dyn(&self, other: &dyn Any) -> bool {
         other.downcast_ref::<K>().is_some_and(|other| other == self)
     }
@@ -57,7 +58,8 @@ struct Entry {
 }
 
 fn hash_of<K: StyleKey, S: ComponentStyle>(key: &K, env: EnvKey, variant: Variant, size: ControlSize) -> u64 {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    // Style keys come from component code, not from documents, so the hash need not resist chosen collisions.
+    let mut hasher = FastHasher::default();
     TypeId::of::<K>().hash(&mut hasher);
     TypeId::of::<S>().hash(&mut hasher);
     key.hash(&mut hasher);
@@ -70,7 +72,7 @@ fn hash_of<K: StyleKey, S: ComponentStyle>(key: &K, env: EnvKey, variant: Varian
 /// The cache of one context: buckets by hash, each holding the few entries that share one.
 #[derive(Default)]
 pub(crate) struct StyleCache {
-    buckets: HashMap<u64, Vec<Entry>>,
+    buckets: FastMap<u64, Vec<Entry>>,
     fallbacks: HashSet<(TypeId, Variant)>,
 }
 
@@ -92,6 +94,7 @@ impl StyleCache {
 /// replacement or `default` run on a miss. A hit costs one lock, one hash lookup and one `Arc` clone; the style
 /// function runs outside the lock and its result is inserted after it returns.
 #[doc(hidden)]
+#[inline(never)]
 pub fn resolve_style<K: StyleKey, S: ComponentStyle>(
     cx: &StyleCx<'_>,
     key: K,

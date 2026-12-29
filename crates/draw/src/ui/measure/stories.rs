@@ -9,7 +9,7 @@ use craft_ui::bars::{Bar, BarKind};
 use craft_ui::canvas::RasterSource as _;
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::testing::canvas_story::{OUTLINE, StoryDocument, StoryPicture, StoryShape, accent, on_picture, paint_shapes};
-use craft_ui::testing::{Drive, Grip, StoryData, StoryHost, StoryOutput, ToolStory, story, tool_story};
+use craft_ui::testing::{Drive, EditKind, Grip, StoryData, StoryHost, StoryOutput, ToolStory, story, tool_story};
 use egui::{Color32, Ui};
 
 fn line() -> RulerLine {
@@ -43,10 +43,12 @@ fn ruler_tool(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         let _ = host.run(ui, &mut tool.pass(*line));
     };
     tool_story(ui, data, ToolStory::new("Document", &picture), RulerTool::new, Some(line()), body, |run| {
-        for event in run.tool.take_events() {
+        let events = run.tool.take_events();
+        let edits = events.iter().filter_map(EditKind::of).collect();
+        for event in events {
             let _ = event.apply(run.document);
         }
-        StoryOutput::default()
+        StoryOutput { edits, ..StoryOutput::default() }
     })
 }
 

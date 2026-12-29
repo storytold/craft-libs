@@ -6,6 +6,7 @@
 //! harmonies ([`harmony`]) and gradient stops ([`gradient`]).
 //! [`AreaMode`] (and `ui::RampKind`) serialize as their [`key`](AreaMode::key); the swatch and harmony settings types serialize too.
 #![warn(missing_docs)]
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable))]
 
 mod cmyk;
 pub mod display;
@@ -22,6 +23,9 @@ pub use cmyk::CmykModel;
 pub use gray::GrayModel;
 pub use mode::AreaMode;
 pub use web::{not_web_safe, web_safe};
+
+#[cfg(feature = "ui")]
+pub use ui::{PanelSession, SystemPanel};
 
 #[cfg(all(test, feature = "screen-testing"))]
 extern crate self as craft_color_ui;

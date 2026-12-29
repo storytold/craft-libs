@@ -26,6 +26,7 @@ impl MediaIndex {
         self.by_bytes.clear();
         // The first key (in key order) of equal bytes wins, as a scan would find it.
         for (k, v) in media.iter().rev() {
+            crate::work::steps(1);
             self.by_bytes.insert(v.clone(), k.clone());
         }
         self.len = media.len();
@@ -33,6 +34,7 @@ impl MediaIndex {
     }
 
     fn find(&self, media: &BTreeMap<String, Arc<Vec<u8>>>, bytes: &Vec<u8>) -> Option<String> {
+        crate::work::steps(1);
         self.by_bytes.get(bytes).filter(|k| media.get(*k).is_some_and(|v| **v == *bytes)).cloned()
     }
 }
@@ -860,6 +862,7 @@ impl Document {
         let mut i = n.max(ix.next);
         let mut key = format!("image{i}.{ext}");
         while self.media.contains_key(&key) {
+            crate::work::steps(1);
             i = i.saturating_add(1);
             key = format!("image{i}.{ext}");
         }

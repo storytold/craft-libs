@@ -27,6 +27,9 @@ const THUMB_HEIGHT_SHARE: f32 = 0.7;
 /// Thumbnails in a row of a folder.
 const COLUMNS: usize = 3;
 
+/// The lines a filter's name wraps onto under its thumbnail before it is cut short.
+const NAME_LINES: u8 = 2;
+
 /// The keys of one folder, in menu order.
 struct Folder<'a> {
     keys: &'a [String],
@@ -131,7 +134,7 @@ pub enum FilterTreeLayout {
 
 /// The folders column: one collapsible folder per category (its open state remembered; the folder of the
 /// filter the tree opens on starts open), each a `TileGrid` of the folder's filters, with the filter's name
-/// under its thumbnail. The current filter's tile is the grid's selection. Thumbnails come from a
+/// under its thumbnail on up to two lines. The current filter's tile is the grid's selection. Thumbnails come from a
 /// `Thumbnails<GalleryThumb>` cache over the app's `ThumbSource` (the placeholder while loading).
 ///
 /// Keyboard: the grid's keys; arrows move, Enter or Space picks. A click picks.
@@ -238,6 +241,7 @@ impl<'a> FilterTree<'a> {
                         .thumb_size(ThumbSize::Large)
                         .aspect(1.0 / THUMB_HEIGHT_SHARE)
                         .card_columns(COLUMNS)
+                        .name_lines(NAME_LINES)
                         .sizing(Sizing::Content)
                         .select(SelectMode::Single)
                         .activate(ActivateOn::Click)

@@ -206,8 +206,7 @@ impl FindPattern {
             return Ok(FindPattern { needle, ..empty });
         }
         let (pattern, spans) = if options.regex {
-            let spans = ["\\r", "\\s", "\\x{1D}", "\r"].iter().any(|code| query.contains(code));
-            (query.to_string(), spans)
+            (query.to_string(), can_match_mark(query))
         } else if options.literal {
             (escape(query), false)
         } else if options.wildcards {
@@ -355,6 +354,32 @@ impl FindPattern {
             }
         }
         hits
+    }
+}
+
+/// Whether the expression `query` can match a paragraph or section mark, read from its parsed form so classes such as
+/// `[^a]`, `\W` or `(?s).` count. An expression that does not parse counts, as the safe side.
+fn can_match_mark(query: &str) -> bool {
+    regex_syntax::ParserBuilder::new().build().parse(query).map_or(true, |hir| hir_matches_mark(&hir))
+}
+
+fn hir_matches_mark(hir: &regex_syntax::hir::Hir) -> bool {
+    use regex_syntax::hir::{Class, HirKind};
+    const MARKS: [char; 2] = [PARAGRAPH_MARK, SECTION_MARK];
+    match hir.kind() {
+        HirKind::Empty | HirKind::Look(_) => false,
+        // Both marks are ASCII, so their bytes never occur inside another character's UTF-8.
+        HirKind::Literal(literal) => literal.0.iter().any(|&byte| MARKS.contains(&char::from(byte))),
+        HirKind::Class(Class::Unicode(class)) => {
+            class.ranges().iter().any(|range| MARKS.iter().any(|mark| (range.start()..=range.end()).contains(mark)))
+        }
+        HirKind::Class(Class::Bytes(class)) => class
+            .ranges()
+            .iter()
+            .any(|range| MARKS.iter().any(|&mark| u8::try_from(mark).is_ok_and(|byte| (range.start()..=range.end()).contains(&byte)))),
+        HirKind::Repetition(repetition) => repetition.max != Some(0) && hir_matches_mark(&repetition.sub),
+        HirKind::Capture(capture) => hir_matches_mark(&capture.sub),
+        HirKind::Concat(parts) | HirKind::Alternation(parts) => parts.iter().any(hir_matches_mark),
     }
 }
 

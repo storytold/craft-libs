@@ -1,6 +1,6 @@
 //! Stories of `GradientEditor`.
 
-use super::{GradientEditor, GradientEditorOutput};
+use super::{GradientEditor, GradientEditorOutput, StopFields};
 use crate::gradient::stops::AltDrop;
 use crate::ui::gradient::{ColorStop, GradientStops, OpacityStop, StopRef, StopRows, StopRules};
 use craft_theme::Srgba;
@@ -65,6 +65,19 @@ fn gradient_editor(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 fn gradient_editor_combined(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let (stops, stops_at) = data.value_at("stops", combined());
     let output = GradientEditor::new("Gradient", stops_at.bind(stops)).rules(StopRules::new(StopRows::Combined)).show(ui);
+    hinted(ui, data, output)
+}
+
+/// The stop fields of a slide editor's format pane (`StopFields::Transparency`): Position, a Transparency slider and a
+/// Remove stop button.
+#[story(GradientEditor<'static, u8>, covers = [], drive = Drive::Never, title = "Transparency stop fields")]
+fn gradient_editor_transparency_fields(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let (stops, stops_at) = data.value_at("stops", combined());
+    let output = GradientEditor::new("Gradient", stops_at.bind(stops))
+        .rules(StopRules::new(StopRows::Combined))
+        .midpoints(false)
+        .stop_fields(StopFields::Transparency)
+        .show(ui);
     hinted(ui, data, output)
 }
 

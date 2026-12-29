@@ -19,5 +19,7 @@ craft_ui::words! {
         /// Between the steps of a path (a menu path, a tree picker's selection); a catalog changes it for a
         /// right-to-left script.
         path_separator: "common.pathSeparator" = " › ";
+        /// The state a control's node reports while its value is written live (`Live::Recording`).
+        recording: "common.recording" = "Recording";
     }
 }

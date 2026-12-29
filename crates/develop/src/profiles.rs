@@ -9,8 +9,8 @@
 
 use std::borrow::Cow;
 
+use craft_crop_geom::Point;
 use craft_develop_model::{DevelopSettings, Treatment, Wheel};
-use craft_geom::Point;
 
 /// Add a colour-grading wheel (`hue` °, `sat` 0..100, `lum` −100..100) scaled by `k` to `w`, as a
 /// colour vector (so a profile's tint combines with the user's instead of replacing it).

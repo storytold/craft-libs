@@ -30,6 +30,8 @@ craft_ui::words! {
         butt: "strokeEditor.butt" = "Butt / Flat";
         /// The round cap.
         round_cap: "strokeEditor.roundCap" = "Round";
+        /// The tooltip and accessible name of the round cap icon.
+        round_cap_icon: "strokeEditor.roundCapIcon" = "Round Cap";
         /// The square cap.
         square: "strokeEditor.square" = "Square";
         /// The Corners row.
@@ -38,6 +40,8 @@ craft_ui::words! {
         miter: "strokeEditor.miter" = "Miter";
         /// The round corner.
         round_join: "strokeEditor.roundJoin" = "Round";
+        /// The tooltip and accessible name of the round join icon.
+        round_join_icon: "strokeEditor.roundJoinIcon" = "Round Join";
         /// The bevelled corner.
         bevel: "strokeEditor.bevel" = "Bevel";
         /// The Miter limit row.
@@ -60,6 +64,15 @@ craft_ui::words! {
         dash_number: template "strokeEditor.dashNumber" = "Dash {n}";
         /// The accessible name of the `n`th gap field.
         gap_number: template "strokeEditor.gapNumber" = "Gap {n}";
+        /// The tooltip of the `n`th dash field.
+        dash_tip: template "strokeEditor.dashTip" = "Length of dash {n} in the pattern";
+        /// The tooltip of the `n`th gap field.
+        gap_tip: template "strokeEditor.gapTip" = "Length of the gap after dash {n}";
+        /// Under each dash and gap tooltip while the pattern is a single dash length.
+        one_length_tip: "strokeEditor.oneLengthTip" = "Gap 1 is blank, so each gap is as long as the dash.";
+        /// Under each dash and gap tooltip while the pattern has three or more lengths and an odd number of them; `n`
+        /// is the number of the blank gap.
+        odd_lengths_tip: template "strokeEditor.oddLengthsTip" = "Gap {n} is blank, so the pattern repeats with dashes and gaps swapped. Enter a length to stop the swap.";
         /// The Dash offset row.
         dash_offset: "strokeEditor.dashOffset" = "Dash offset";
         dash_align: "strokeEditor.dashAlign" = "Align dashes";

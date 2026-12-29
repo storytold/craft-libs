@@ -2,9 +2,9 @@
 
 use super::{
     Caller, Cancel, Error, FontStore, INDEX_CACHE, Index, IndexError, IndexPin, MAX_INDEX_BYTES, MAX_SETTINGS_BYTES, MAX_SOURCES_BYTES,
-    MAX_USER_SOURCES, Network, PREVIEW_SERVICE_ENV, PathBuf, PreviewServiceSource, SETTINGS, SOURCES_CACHE, Settings, SourceEntry, SourceProblem,
-    SourcesFile, SystemTime, UserSource, VerifyError, check_preview_service, io, is_source_url, read_limited, resolve_preview_source, sha256_hex,
-    slug,
+    MAX_USER_SOURCES, Network, PREVIEW_SERVICE_ENV, PathBuf, PreviewServiceSource, ProblemKind, SETTINGS, SOURCES_CACHE, Settings, SourceEntry,
+    SourceProblem, SourcesFile, SystemTime, UserSource, VerifyError, check_preview_service, io, is_source_url, read_limited, resolve_preview_source,
+    sha256_hex, slug,
 };
 
 impl FontStore {
@@ -132,10 +132,34 @@ impl FontStore {
     }
 
     fn change_settings(&self, change: impl FnOnce(&mut Settings)) -> Result<(), Error> {
+        self.try_change_settings(|settings| {
+            change(settings);
+            Ok(())
+        })
+    }
+
+    /// Saves the settings as `change` leaves them; an error it returns saves nothing.
+    fn try_change_settings(&self, change: impl FnOnce(&mut Settings) -> Result<(), Error>) -> Result<(), Error> {
         let _lock = self.lock()?;
         let mut settings = self.settings();
-        change(&mut settings);
-        let bytes = serde_json::to_vec_pretty(&settings).map_err(|e| io("saving the setting")(std::io::Error::other(e)))?;
+        change(&mut settings)?;
+        self.write_settings(&settings)
+    }
+
+    /// [`FontStore::try_change_settings`] that takes the source at `url` out of the list, with its cached index: no
+    /// download of a source added at `url` again comes between the two.
+    fn drop_source(&self, url: &str, change: impl FnOnce(&mut Settings) -> Result<(), Error>) -> Result<(), Error> {
+        let _lock = self.lock()?;
+        let mut settings = self.settings();
+        change(&mut settings)?;
+        self.write_settings(&settings)?;
+        let _ = std::fs::remove_file(self.user_cache(url));
+        Ok(())
+    }
+
+    /// Saves `settings`; the caller holds the store's lock.
+    fn write_settings(&self, settings: &Settings) -> Result<(), Error> {
+        let bytes = serde_json::to_vec_pretty(settings).map_err(|e| io("saving the setting")(std::io::Error::other(e)))?;
         self.write_file(SETTINGS, &bytes)
     }
 
@@ -148,29 +172,67 @@ impl FontStore {
 
     /// Adds an index file at `url` as a source, from the user's own action; the next
     /// [`FontStore::fetch_indexes`] downloads it. Its families are never curated.
-    /// [`Error::NotAllowed`] for an agent.
+    /// [`Error::NotAllowed`] for an agent, [`Error::BadUrl`] for an invalid HTTPS address,
+    /// [`Error::SourceListed`] for one already added and [`Error::TooManySources`] for a full list.
     pub fn add_user_source(&self, url: &str) -> Result<(), Error> {
+        let source = self.new_user_source(url)?;
+        self.try_change_settings(|s| {
+            if s.user_sources.iter().any(|u| u.url == source.url) {
+                return Err(Error::SourceListed(shown_url(&source.url)));
+            }
+            if s.user_sources.len() >= MAX_USER_SOURCES {
+                return Err(Error::TooManySources(MAX_USER_SOURCES));
+            }
+            s.user_sources.push(source);
+            Ok(())
+        })
+    }
+
+    /// Gives the source the user added at `url` the address `new_url`, from the user's own action.
+    /// It keeps its place in the list, and is otherwise a source just added: the next
+    /// [`FontStore::fetch_indexes`] downloads its index, and the cached index of the old address is
+    /// removed. The same address changes nothing. Families installed from it stay installed.
+    ///
+    /// [`Error::NotAllowed`] for an agent, [`Error::BadUrl`] for an invalid new HTTPS address,
+    /// [`Error::SourceListed`] for one that another source has, and [`Error::SourceNotListed`] when
+    /// `url` isn't in the list. The list stays as it was after each of them.
+    pub fn replace_user_source(&self, url: &str, new_url: &str) -> Result<(), Error> {
+        let source = self.new_user_source(new_url)?;
+        if source.url == url {
+            return if self.user_sources().iter().any(|u| u.url == url) { Ok(()) } else { Err(Error::SourceNotListed(shown_url(url))) };
+        }
+        self.drop_source(url, |s| {
+            if s.user_sources.iter().any(|u| u.url == source.url) {
+                return Err(Error::SourceListed(shown_url(&source.url)));
+            }
+            let Some(old) = s.user_sources.iter_mut().find(|u| u.url == url) else {
+                return Err(Error::SourceNotListed(shown_url(url)));
+            };
+            *old = source;
+            Ok(())
+        })
+    }
+
+    /// A source at `url` as added now, checked: only the user adds one, at an https address.
+    fn new_user_source(&self, url: &str) -> Result<UserSource, Error> {
         if self.caller != Caller::User {
             return Err(Error::NotAllowed);
         }
         let url = url.trim();
-        if !is_source_url(url) {
-            return Err(Error::BadUrl(url.chars().take(200).collect()));
+        if !is_source_url(url) || !has_source_authority(url) {
+            return Err(Error::BadUrl(shown_url(url)));
         }
         let added_at = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        self.change_settings(|s| {
-            if !s.user_sources.iter().any(|u| u.url == url) && s.user_sources.len() < MAX_USER_SOURCES {
-                s.user_sources.push(UserSource { url: url.to_string(), added_at, last_sha256: None });
-            }
-        })
+        Ok(UserSource { url: url.to_string(), added_at, last_sha256: None })
     }
 
     /// Removes a source the user added, and its cached index. Families installed from it stay
     /// installed.
     pub fn remove_user_source(&self, url: &str) -> Result<(), Error> {
-        self.change_settings(|s| s.user_sources.retain(|u| u.url != url))?;
-        let _ = std::fs::remove_file(self.user_cache(url));
-        Ok(())
+        self.drop_source(url, |s| {
+            s.user_sources.retain(|u| u.url != url);
+            Ok(())
+        })
     }
 
     fn user_cache(&self, url: &str) -> PathBuf {
@@ -187,9 +249,17 @@ impl FontStore {
     /// The indexes saved by the last [`FontStore::fetch_indexes`], when its `sources.json` is
     /// `pin`'s and every built-in index matches it, with the sources the user added.
     pub fn cached_indexes(&self, pin: &IndexPin) -> Option<Index> {
+        let builtin = self.cached_builtin(pin.sha256)?;
+        let (users, problems) = self.cached_user_indexes();
+        Some(Index::merge(std::iter::once(builtin).chain(users)).with_problems(problems))
+    }
+
+    /// The built-in indexes saved in the cache, when the saved `sources.json` has `sha256` and
+    /// every index matches it.
+    pub(crate) fn cached_builtin(&self, sha256: &str) -> Option<Index> {
         let cache = self.dir.join(INDEX_CACHE);
         let bytes = read_limited(&cache.join(SOURCES_CACHE), MAX_SOURCES_BYTES as u64)?;
-        if sha256_hex(&bytes) != pin.sha256 {
+        if sha256_hex(&bytes) != sha256 {
             return None;
         }
         let sources = SourcesFile::from_json(&bytes).ok()?;
@@ -198,8 +268,7 @@ impl FontStore {
             let bytes = read_limited(&cache.join(builtin_cache_name(entry)), MAX_INDEX_BYTES as u64)?;
             parts.push(entry.read(&bytes, entry.gz().is_some()).ok()?);
         }
-        let (users, problems) = self.cached_user_indexes();
-        Some(Index::merge(parts.into_iter().chain(users)).with_problems(problems))
+        Some(Index::merge(parts))
     }
 
     /// The indexes without a request: the built-in ones compiled in, with the sources the user
@@ -208,17 +277,20 @@ impl FontStore {
     pub fn offline_indexes(&self) -> Index {
         let (users, mut problems) = self.cached_user_indexes();
         let builtin = Index::bundled().unwrap_or_else(|e| {
-            problems.insert(0, SourceProblem { source: "sources.json".into(), name: "Built-in sources".into(), error: e.to_string() });
+            problems.insert(
+                0,
+                SourceProblem { source: "sources.json".into(), name: "Built-in sources".into(), error: e.to_string(), kind: ProblemKind::Source },
+            );
             Index::default()
         });
         Index::merge(std::iter::once(builtin).chain(users)).with_problems(problems)
     }
 
-    fn cached_user_indexes(&self) -> (Vec<Index>, Vec<SourceProblem>) {
+    pub(crate) fn cached_user_indexes(&self) -> (Vec<Index>, Vec<SourceProblem>) {
         let mut indexes = Vec::new();
         let mut problems = Vec::new();
         for user in self.user_sources() {
-            let problem = |error: String| SourceProblem { source: user.url.clone(), name: user.url.clone(), error };
+            let problem = |error: String| SourceProblem { source: user.url.clone(), name: user.url.clone(), error, kind: ProblemKind::Source };
             let Some(bytes) = read_limited(&self.user_cache(&user.url), MAX_INDEX_BYTES as u64) else {
                 problems.push(problem("not downloaded yet".into()));
                 continue;
@@ -233,37 +305,80 @@ impl FontStore {
 
     /// Downloads `sources.json` as `pin` names it, every index it lists and every source the user
     /// added, checks them and saves them for [`FontStore::cached_indexes`]. Needs the network on.
+    /// For the font list the signed records name, see [`FontStore::update_indexes`].
     ///
     /// An index that fails leaves the others usable: it is reported in [`Index::problems`]. Only
     /// a `sources.json` that can't be had fails the whole call.
     pub fn fetch_indexes(&self, pin: &IndexPin, cancel: &Cancel) -> Result<Index, Error> {
         self.require_network()?;
-        let check = |bytes: &[u8]| if sha256_hex(bytes) == pin.sha256 { Ok(()) } else { Err(VerifyError::Sha256) };
-        let bytes = self.fetch(&pin.urls(), 0, MAX_SOURCES_BYTES as u64, "sources.json", cancel, &mut |_| {}, &check)?;
-        let sources = SourcesFile::from_json(&bytes)?;
-        let cache = self.dir.join(INDEX_CACHE);
-        std::fs::create_dir_all(&cache).map_err(io("creating the index folder"))?;
+        let fetched = self.fetch_builtin_set(pin.repo, pin.commit, pin.sha256, cancel)?;
         let mut parts = Vec::new();
         let mut problems = Vec::new();
-        for entry in &sources.indexes {
-            match self.fetch_builtin(pin, entry, cancel) {
-                Ok(index) => parts.push(index),
-                Err(Error::Cancelled) => return Err(Error::Cancelled),
-                Err(e) => problems.push(SourceProblem { source: entry.source.clone(), name: entry.name.clone(), error: e.to_string() }),
+        std::fs::create_dir_all(self.dir.join(INDEX_CACHE)).map_err(io("creating the index folder"))?;
+        // Each index is saved on its own: one that can't be written is that index's problem.
+        let mut files = fetched.files.into_iter();
+        for (index, problem) in fetched.parts {
+            problems.extend(problem);
+            let (Some(index), Some(file)) = (index, files.next()) else { continue };
+            match self.write_file(&format!("{INDEX_CACHE}/{}", file.cache_name), &file.bytes) {
+                Ok(()) => parts.push(index),
+                Err(e) => problems.push(SourceProblem { source: file.source, name: file.name, error: e.to_string(), kind: ProblemKind::Source }),
             }
         }
-        self.write_file(&format!("{INDEX_CACHE}/{SOURCES_CACHE}"), &bytes)?;
+        self.write_file(&format!("{INDEX_CACHE}/{SOURCES_CACHE}"), &fetched.sources)?;
         for user in self.user_sources() {
             match self.fetch_user(&user, cancel) {
-                Ok(index) => parts.push(index),
+                Ok(Some(index)) => parts.push(index),
+                Ok(None) => {}
                 Err(Error::Cancelled) => return Err(Error::Cancelled),
-                Err(e) => problems.push(SourceProblem { source: user.url.clone(), name: user.url.clone(), error: e.to_string() }),
+                Err(e) => {
+                    problems.push(SourceProblem { source: user.url.clone(), name: user.url.clone(), error: e.to_string(), kind: ProblemKind::Source })
+                }
             }
         }
         Ok(Index::merge(parts).with_problems(problems))
     }
 
-    fn fetch_builtin(&self, pin: &IndexPin, entry: &SourceEntry, cancel: &Cancel) -> Result<Index, Error> {
+    /// Downloads `sources.json` of `repo` at `commit` (it must have `sha256`) and the built-in
+    /// indexes it lists, without saving anything. An index that fails is a problem; the others
+    /// are returned.
+    pub(crate) fn fetch_builtin_set(&self, repo: &str, commit: &str, sha256: &str, cancel: &Cancel) -> Result<BuiltinSet, Error> {
+        let check = |bytes: &[u8]| if sha256_hex(bytes) == sha256 { Ok(()) } else { Err(VerifyError::Sha256) };
+        let urls = crate::pin::file_urls(repo, commit, "sources.json");
+        let bytes = self.fetch(&urls, 0, MAX_SOURCES_BYTES as u64, "sources.json", cancel, &mut |_| {}, &check)?;
+        let sources = SourcesFile::from_json(&bytes)?;
+        let mut set = BuiltinSet { sources: bytes, files: Vec::new(), parts: Vec::new() };
+        for entry in &sources.indexes {
+            match self.fetch_builtin(repo, commit, entry, cancel) {
+                Ok((index, bytes)) => {
+                    set.files.push(BuiltinFile {
+                        cache_name: builtin_cache_name(entry),
+                        bytes,
+                        source: entry.source.clone(),
+                        name: entry.name.clone(),
+                    });
+                    set.parts.push((Some(index), None));
+                }
+                Err(Error::Cancelled) => return Err(Error::Cancelled),
+                Err(e) => set.parts.push((
+                    None,
+                    Some(SourceProblem { source: entry.source.clone(), name: entry.name.clone(), error: e.to_string(), kind: ProblemKind::Source }),
+                )),
+            }
+        }
+        Ok(set)
+    }
+
+    /// Saves a fetched set for [`FontStore::cached_indexes`]: the indexes, then `sources.json`.
+    pub(crate) fn write_builtin_set(&self, sources: &[u8], files: &[BuiltinFile]) -> Result<(), Error> {
+        std::fs::create_dir_all(self.dir.join(INDEX_CACHE)).map_err(io("creating the index folder"))?;
+        for file in files {
+            self.write_file(&format!("{INDEX_CACHE}/{}", file.cache_name), &file.bytes)?;
+        }
+        self.write_file(&format!("{INDEX_CACHE}/{SOURCES_CACHE}"), sources)
+    }
+
+    fn fetch_builtin(&self, repo: &str, commit: &str, entry: &SourceEntry, cancel: &Cancel) -> Result<(Index, Vec<u8>), Error> {
         let (path, size, sha256) = entry.gz().unwrap_or((&entry.path, entry.size, &entry.sha256));
         let check = |bytes: &[u8]| {
             if bytes.len() as u64 != size {
@@ -274,28 +389,86 @@ impl FontStore {
                 Ok(())
             }
         };
-        let bytes = self.fetch(&pin.file_urls(path), 0, size, &entry.name, cancel, &mut |_| {}, &check)?;
+        let bytes = self.fetch(&crate::pin::file_urls(repo, commit, path), 0, size, &entry.name, cancel, &mut |_| {}, &check)?;
         let index = entry.read(&bytes, entry.gz().is_some())?;
-        self.write_file(&format!("{INDEX_CACHE}/{}", builtin_cache_name(entry)), &bytes)?;
-        Ok(index)
+        Ok((index, bytes))
     }
 
-    fn fetch_user(&self, user: &UserSource, cancel: &Cancel) -> Result<Index, Error> {
-        let bytes = self.fetch(std::slice::from_ref(&user.url), 0, MAX_INDEX_BYTES as u64, &user.url, cancel, &mut |_| {}, &|_| Ok(()))?;
-        let index = user_index(&bytes, user)?;
+    pub(crate) fn fetch_user(&self, user: &UserSource, cancel: &Cancel) -> Result<Option<Index>, Error> {
+        let bytes = self.fetch(std::slice::from_ref(&user.url), 0, MAX_INDEX_BYTES as u64, &user.url, cancel, &mut |_| {}, &|_| Ok(()));
+        let fetched = bytes.and_then(|bytes| {
+            let index = user_index(&bytes, user)?;
+            Ok((bytes, index))
+        });
+        if matches!(fetched, Err(Error::Cancelled)) {
+            return Err(Error::Cancelled);
+        }
+        let _lock = self.lock_with_cancel(Some(cancel))?;
+        let mut settings = self.settings();
+        if settings.unreadable {
+            return Err(io("reading settings.json")(std::io::Error::new(std::io::ErrorKind::InvalidData, "the settings file is unreadable")));
+        }
+        // Skip a download whose address left the list.
+        let Some(saved) = settings.user_sources.iter_mut().find(|u| u.url == user.url) else { return Ok(None) };
+        let (bytes, index) = fetched?;
         if let Some(name) = self.user_cache(&user.url).file_name().and_then(|n| n.to_str()) {
             self.write_file(&format!("{INDEX_CACHE}/{name}"), &bytes)?;
         }
-        if user.last_sha256.is_none() {
-            let sha = sha256_hex(&bytes);
-            self.change_settings(|s| {
-                if let Some(u) = s.user_sources.iter_mut().find(|u| u.url == user.url && u.last_sha256.is_none()) {
-                    u.last_sha256 = Some(sha);
-                }
-            })?;
+        if user.last_sha256.is_none() && saved.last_sha256.is_none() {
+            saved.last_sha256 = Some(sha256_hex(&bytes));
+            self.write_settings(&settings)?;
         }
-        Ok(index)
+        Ok(Some(index))
     }
+}
+
+/// Checks the host, port and escapes in a source address.
+fn has_source_authority(url: &str) -> bool {
+    let Ok(uri) = url.parse::<ureq::http::Uri>() else { return false };
+    let Some(authority) = uri.authority() else { return false };
+    let host = authority.host();
+    if host.is_empty() {
+        return false;
+    }
+    if host.contains(['[', ']'])
+        && !host.strip_prefix('[').and_then(|host| host.strip_suffix(']')).is_some_and(|ip| ip.parse::<std::net::Ipv6Addr>().is_ok())
+    {
+        return false;
+    }
+    if url.split('%').skip(1).any(|rest| !rest.as_bytes().get(..2).is_some_and(|hex| hex.iter().all(u8::is_ascii_hexdigit))) {
+        return false;
+    }
+    match authority.as_str().strip_prefix(host) {
+        // An empty port uses the HTTPS default.
+        Some("" | ":") => true,
+        Some(port) => port.strip_prefix(':').is_some_and(|port| port.parse::<u16>().is_ok()),
+        None => false,
+    }
+}
+
+/// `url` as an error shows it: its first 200 characters.
+fn shown_url(url: &str) -> String {
+    url.chars().take(200).collect()
+}
+
+/// What [`FontStore::fetch_builtin_set`] downloaded.
+pub(crate) struct BuiltinSet {
+    /// `sources.json`.
+    pub sources: Vec<u8>,
+    /// Each downloaded index file, in the order of the `Some` entries of `parts`.
+    pub files: Vec<BuiltinFile>,
+    /// For each listed index, in order: the index, or why it couldn't be had.
+    pub parts: Vec<(Option<Index>, Option<SourceProblem>)>,
+}
+
+/// A downloaded built-in index file.
+pub(crate) struct BuiltinFile {
+    /// Its name in the cache.
+    pub cache_name: String,
+    pub bytes: Vec<u8>,
+    /// The index's source and name, for a problem.
+    pub source: String,
+    pub name: String,
 }
 
 fn builtin_cache_name(entry: &SourceEntry) -> String {

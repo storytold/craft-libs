@@ -1,6 +1,6 @@
 //! The fit rules: tab widths (`fit`) and strip items (`fit_items`).
 
-use craft_behavior::fit::{FitItem, FitKeep, TabFit, fit, fit_items};
+use craft_behavior::fit::{FitItem, FitKeep, TabFit, fit, fit_each, fit_items};
 
 fn total(fit: &TabFit) -> f32 {
     fit.shown.iter().map(|&(_, width)| width).sum::<f32>() + fit.overflow_width
@@ -64,6 +64,37 @@ fn short_items_shorten_from_the_end_before_any_item_leaves() {
     assert_eq!(squeezed.short.len(), 2, "pinned items shorten as free ones do: {squeezed:?}");
 }
 
+/// Guards the host's order of short forms: a lower `short_order` shortens first wherever its item sits, and a
+/// `short_late` item keeps its full form until every free item has gone to the menu, then shortens in rank order.
+#[test]
+fn short_forms_follow_their_rank_and_late_ones_wait_for_the_free_items() {
+    let item = |extent| FitItem::new(extent, 0, FitKeep::Free);
+    let ranked = [item(50.0).short(20.0), item(50.0), item(50.0).short(20.0).short_order(1)];
+    let fit = fit_items(&ranked, 120.0, 0.0, 0.0, 10.0);
+    assert_eq!(fit.short, [0], "the lower rank shortens before the later item: {fit:?}");
+    assert!(fit.overflow.is_empty(), "{fit:?}");
+
+    // Two free items in one section, then two pinned ones that shorten only late, the first ranked before the second.
+    let pinned = |extent| FitItem::new(extent, 1, FitKeep::Pinned).short(20.0).short_late();
+    let bar = [item(40.0), item(40.0), pinned(60.0), pinned(60.0).short_order(1)];
+    let at = |available| fit_items(&bar, available, 0.0, 0.0, 10.0);
+
+    let roomy = at(180.0);
+    assert_eq!(roomy.overflow, [1], "a free item leaves before any late item shortens: {roomy:?}");
+    assert!(roomy.short.is_empty(), "{roomy:?}");
+
+    let tight = at(130.0);
+    assert_eq!(tight.overflow, [0, 1], "every free item leaves first: {tight:?}");
+    assert!(tight.short.is_empty(), "{tight:?}");
+
+    let narrow = at(100.0);
+    assert_eq!(narrow.short, [2], "then the lower-ranked late item shortens: {narrow:?}");
+    assert_eq!(narrow.overflow, [0, 1], "items that left stay in the menu: {narrow:?}");
+
+    let narrowest = at(50.0);
+    assert_eq!(narrowest.short, [2, 3], "then the next rank: {narrowest:?}");
+}
+
 #[test]
 fn kept_selection_keeps_its_width_and_overflow_starts_at_the_end() {
     let natural = [80.0, 90.0, 85.0, 95.0, 70.0];
@@ -92,4 +123,29 @@ fn kept_selection_keeps_its_width_and_overflow_starts_at_the_end() {
             }
         }
     }
+}
+
+#[test]
+fn a_lone_kept_tab_narrower_than_its_room_reserves_no_button() {
+    // A dock group of one panel (FilmCraft's Tools) narrower than its tab: no menu has anything to hold.
+    let f = fit(&[60.0], 0, 20.0, 40.0, 18.0, true);
+    assert_eq!(f.overflow_width, 0.0, "{f:?}");
+    assert!(f.overflow.is_empty() && f.shown.iter().any(|&(i, _)| i == 0), "{f:?}");
+    assert!(total(&f) <= 20.0 + 0.001, "the tab takes no more than the room: {f:?}");
+}
+
+/// Each tab shrinks to its own least: a selected tab with a high least does not hold the others wide, so every tab stays
+/// where a floor shared by all would hide one; short of the leasts, the last tabs overflow and none is below its own.
+#[test]
+fn tabs_with_their_own_leasts_stay_until_those_do_not_fit() {
+    let (natural, minimums) = ([300.0, 250.0, 240.0], [180.0, 70.0, 90.0]);
+    let all = fit_each(&natural, &minimums, 0, 465.0, 18.0);
+    assert!(all.overflow.is_empty() && all.shown.len() == 3, "the leasts fit, so no tab is hidden: {all:?}");
+    assert!((all.shown[0].1 - 300.0).abs() < 0.001, "the selected tab keeps its width: {all:?}");
+    let short = fit_each(&natural, &minimums, 0, 455.0, 18.0);
+    assert_eq!(short.overflow, [2], "a point short of the leasts, the last tab leaves: {short:?}");
+    for fitted in [&all, &short] {
+        assert!(fitted.shown.iter().all(|&(at, width)| width >= minimums[at] - 0.001), "no tab is below its own least: {fitted:?}");
+    }
+    assert!(total(&all) <= 465.001 && total(&short) <= 455.001, "inside the room: {all:?} {short:?}");
 }

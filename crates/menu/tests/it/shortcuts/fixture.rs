@@ -150,6 +150,12 @@ impl Rig {
             .collect()
     }
 
+    /// Whether a node of `role` is named exactly `name`.
+    pub(crate) fn has_role(&self, role: Role, name: &str) -> bool {
+        let tree = self.fixture.tree();
+        self.fixture.by_role(role).into_iter().any(|node| tree.name_of(node.node) == Some(name))
+    }
+
     pub(crate) fn has(&self, label: &str) -> bool {
         self.fixture.by_label(label).is_some()
     }
@@ -256,6 +262,16 @@ impl Rig {
 
     pub(crate) fn active_set(&self) -> Option<String> {
         self.shared.borrow().sets.as_ref().map(|(p, _)| p.active().to_string())
+    }
+
+    /// Sets an automation field in the next dialog pass.
+    pub(crate) fn set_json_field(&mut self, field: &'static str, value: serde_json::Value) -> Result<(), String> {
+        let result = Rc::new(RefCell::new(None));
+        let out = result.clone();
+        let job: Job = Box::new(move |dialog, ui, state| *out.borrow_mut() = Some(dialog.set_json_field(ui, state, field, &value)));
+        self.shared.borrow_mut().jobs.push(job);
+        self.fixture.idle(2);
+        result.take().expect("the automation job ran")
     }
 
     /// Runs `job` with the dialog in the next pass and returns what it returns.

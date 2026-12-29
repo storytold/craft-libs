@@ -16,7 +16,7 @@ use super::{
     layout::Layout,
     limits::{MAX_DEPTH, MAX_NODES, MAX_PANELS, valid_height, valid_rect, valid_width},
     node::{Floating, Node, StackEntry},
-    policy::DockError,
+    policy::{DockError, Permissions},
     split::SplitSize,
 };
 
@@ -282,7 +282,11 @@ impl<P: Clone + Eq + Hash> Layout<P> {
 /// A column without its sizes: its groups and their state, and whether it is collapsed.
 fn column_shape<P: Clone>(column: &Column<P>) -> Column<P> {
     Column {
-        groups: column.groups.iter().map(|g| Group { height: None, flyout_width: None, flyout_offset: None, ..g.clone() }).collect(),
+        groups: column
+            .groups
+            .iter()
+            .map(|g| Group { height: None, flyout_height: None, flyout_width: None, flyout_offset: None, ..g.clone() })
+            .collect(),
         width: None,
         iconic: column.iconic,
         iconic_width: None,
@@ -449,8 +453,9 @@ impl<P: Clone + Eq + Hash> Layout<P> {
                 return Err(DockError::MissingPanel);
             }
             let taken = column.groups.remove(group);
+            let part = !column.groups.is_empty();
             let id = self.drop_if_empty(&place);
-            return Ok(Moving { id, ..Moving::taken(taken, source) });
+            return Ok(Moving { id, part, ..Moving::taken(taken, source) });
         };
         if let Some(Node::Stack { entries }) = self.node_of_mut(&place)
             && entries.len() > 1
@@ -478,14 +483,14 @@ impl<P: Clone + Eq + Hash> Layout<P> {
                 if columns.is_empty() {
                     self.take_node(&path);
                 }
-                Ok(Moving { column: taken, id: None })
+                Ok(Moving { column: taken, id: None, part: false })
             }
             Some(PanelPlace::Floating { window, .. }) => {
                 if window >= self.floating.len() {
                     return Err(DockError::MissingPanel);
                 }
                 let taken = self.floating.remove(window);
-                Ok(Moving { column: Column { width: Some(taken.rect.width()), ..taken.column }, id: Some(taken.id) })
+                Ok(Moving { column: Column { width: Some(taken.rect.width()), ..taken.column }, id: Some(taken.id), part: false })
             }
             Some(PanelPlace::Node(_)) | None => Err(DockError::InvalidPlacement),
         }
@@ -500,9 +505,11 @@ impl<P: Clone + Eq + Hash> Layout<P> {
     }
 
     /// Insert groups taken by [`Self::take_unit`] (or a new single-panel group). A new column, docked or floating,
-    /// keeps the moving column's state; groups that join a column take that column's.
-    /// `canvas` is the protected-panel test an outer edge drop narrows by ([`Self::edge_path`]).
-    pub(super) fn insert_moving(&mut self, moving: Moving<P>, to: Target<P>, canvas: &dyn Fn(&P) -> bool) -> Result<(), DockError> {
+    /// keeps the moving column's state, expanded when they are part of a collapsed column; groups that join a column
+    /// take that column's.
+    /// `policy` is the panels' permissions: an outer edge drop narrows by the protected ones ([`Self::edge_path`]), and
+    /// makes a dock column of panels with [`Permissions::side_edge_columns`].
+    pub(super) fn insert_moving(&mut self, moving: Moving<P>, to: Target<P>, policy: &dyn Fn(&P) -> Permissions) -> Result<(), DockError> {
         let mut moving = moving;
         if moving.column.groups.is_empty() || moving.column.groups.iter().any(|g| g.panels.is_empty()) {
             return Err(DockError::MissingPanel);
@@ -517,7 +524,7 @@ impl<P: Clone + Eq + Hash> Layout<P> {
                     Some(id) => id,
                     None => self.fresh_window_id(),
                 };
-                let window = Floating::new(id, Column { width: None, ..moving.column }, rect);
+                let window = Floating::new(id, moving.into_window_column(), rect);
                 let edge = edge.filter(|_| window.column.iconic);
                 self.floating.push(Floating { edge, ..window });
                 Ok(())
@@ -578,7 +585,17 @@ impl<P: Clone + Eq + Hash> Layout<P> {
                             moving.column.groups.iter_mut().for_each(|group| group.height = height);
                         }
                         let index = place.group_index().ok_or(DockError::InvalidPlacement)?;
-                        let groups = &mut self.column_mut(&place).ok_or(DockError::MissingTarget)?.groups;
+                        let column = self.column_mut(&place).ok_or(DockError::MissingTarget)?;
+                        // Groups shown at a width of their own, in a floating window or an expanded column, keep it
+                        // as the flyout width of the collapsed column they join.
+                        if column.iconic
+                            && !moving.column.iconic
+                            && let Some(width) = moving.column.width
+                        {
+                            let flyout = (column.width != Some(width)).then_some(width);
+                            moving.column.groups.iter_mut().for_each(|group| group.flyout_width = flyout);
+                        }
+                        let groups = &mut column.groups;
                         let index = (index + usize::from(below)).min(groups.len());
                         groups.splice(index..index, moving.column.groups);
                         Ok(())
@@ -588,7 +605,14 @@ impl<P: Clone + Eq + Hash> Layout<P> {
                             return Err(DockError::InvalidPlacement);
                         }
                         // A protected anchor narrows the edge to the canvas column.
-                        let path = if canvas(&anchor) { self.edge_path(zone, canvas) } else { self.edge_path(zone, &|_| false) };
+                        let canvas = |p: &P| policy(p).is_protected();
+                        let path = if canvas(&anchor) { self.edge_path(zone, &canvas) } else { self.edge_path(zone, &|_| false) };
+                        if moving.column.panels().all(|p| policy(p).side_edge_columns)
+                            && let Some(side) = self.edge_dock(zone, &path)
+                        {
+                            self.add_inner_column(side, moving);
+                            return Ok(());
+                        }
                         let node = self.root.as_mut().and_then(|root| node_at_mut(root, &path)).ok_or(DockError::MissingTarget)?;
                         if matches!(node, Node::Dock { .. }) {
                             return Err(DockError::InvalidPlacement);
@@ -612,6 +636,38 @@ impl<P: Clone + Eq + Hash> Layout<P> {
                 }
             }
         }
+    }
+
+    /// The dock edge that the `zone` side of the edge area at `path` ([`Self::edge_path`]) lies against: no frame stands
+    /// between them. `None` for the top and bottom.
+    fn edge_dock(&self, zone: DockSide, path: &[bool]) -> Option<DockEdge> {
+        let edge = match zone {
+            DockSide::Start => DockEdge::Start,
+            DockSide::End => DockEdge::End,
+            _ => return None,
+        };
+        let mut node = self.root.as_ref()?;
+        for &second_side in path {
+            let Node::Split { axis, first, second, .. } = node else { return None };
+            let docks = matches!(**first, Node::Dock { .. }) || matches!(**second, Node::Dock { .. });
+            if *axis == Axis::X && !docks && second_side != (edge == DockEdge::End) {
+                return None;
+            }
+            node = if second_side { second } else { first };
+        }
+        Some(edge)
+    }
+
+    /// Adds the moving groups as the innermost column of the dock on `side`, or as a new dock where there is none.
+    fn add_inner_column(&mut self, side: DockEdge, moving: Moving<P>) {
+        if let Some(path) = self.dock_path(side)
+            && let Some(columns) = self.columns_mut(&path)
+        {
+            let width = columns.last().and_then(|column| column.width);
+            columns.push(moving.into_column(width));
+            return;
+        }
+        self.add_dock(side, moving.into_column(None));
     }
 
     /// Wrap the root in a horizontal split with a new dock on `side`. A dock is laid out from its

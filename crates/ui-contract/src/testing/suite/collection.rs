@@ -16,7 +16,7 @@ use crate::runtime::egui::access::Declared;
 use crate::runtime::egui::fixture::AccessActionKind;
 use crate::runtime::focus::EndKey;
 use crate::testing::fixture::{Fixture, Target};
-use crate::testing::story::{CollectionKind, EditKind, Story};
+use crate::testing::story::{CollectionKind, EditKind, Story, StorySnapshot};
 use craft_host::target::Os;
 use egui::{Key, Modifiers};
 
@@ -35,6 +35,30 @@ fn with_rows(story: &Story, least: usize) -> Option<(Fixture, Target, Vec<Target
     (shown.len() >= least).then_some((fixture, container, shown))
 }
 
+/// What the first rows of a story allow, as a click on a row shows it: the key role the focused stop takes and whether
+/// the click selects.
+#[derive(Default)]
+pub(super) struct RowsProbe {
+    role: Option<craft_behavior::KeyRole>,
+    selects: bool,
+}
+
+/// The [`RowsProbe`] of `story`: one fixture, one click.
+pub(super) fn probe_rows(story: &Story) -> RowsProbe {
+    let Some((mut fixture, container, shown)) = with_rows(story, 1) else { return RowsProbe::default() };
+    fixture.take_outputs();
+    click_for_lead(&mut fixture, &container, &shown[shown.len().min(2) - 1]);
+    let selects = events(&mut fixture).contains(&CollectionKind::Selection);
+    RowsProbe { role: fixture.focused_role(), selects }
+}
+
+/// Whether a story can run a case that needs `wanted` of its rows. Under the sampling gate the cases that run on
+/// one story skip, from one shared probe, the stories that cannot run them; a run that does not sample runs every
+/// story and decides in the case.
+fn can_run(subject: &Subject, story: &Story, wanted: impl Fn(&RowsProbe) -> bool) -> bool {
+    !super::nodes::samples_repeats() || wanted(subject.row_probe(story))
+}
+
 /// The collection events of every pass since the last call.
 fn events(fixture: &mut Fixture) -> Vec<CollectionKind> {
     fixture.take_outputs().into_iter().flat_map(|output| output.collection).collect()
@@ -45,6 +69,26 @@ fn lead(fixture: &Fixture, container: &Target) -> Option<usize> {
     let shown = rows(fixture, container.node);
     let (_, key) = focused_row(fixture, &shown)?;
     position_in_set(fixture, key).map(|(at, _)| at)
+}
+
+/// Clicks `row` to give it the lead. A click that opens the row's menu (`menu_on_click`) hands the focus to the menu;
+/// Escape closes it and gives the focus back to the row.
+fn click_for_lead(fixture: &mut Fixture, container: &Target, row: &Target) {
+    let layers = |fixture: &Fixture| crate::runtime::overlay::open_entries(fixture.ctx()).len();
+    let before = layers(fixture);
+    row_click::click(fixture, row);
+    if lead(fixture, container).is_none() && layers(fixture) > before {
+        fixture.key(Key::Escape, Modifiers::NONE);
+        fixture.settle();
+    }
+}
+
+/// Whether the last key moved the cursor of a stop that has one (`ItemKeys::Cursor`) in place of the lead: the lead
+/// still stands at `stood`, and the story's data, which holds the cursor, changed since `before`.
+fn cursor_moved(fixture: &Fixture, container: &Target, stood: Option<usize>, before: &StorySnapshot) -> bool {
+    crate::runtime::focus::focused_rec(fixture.ctx()).is_some_and(|rec| rec.stop.role.cursor_arrows)
+        && lead(fixture, container) == stood
+        && !fixture.data().changed_since(before).is_empty()
 }
 
 /// Whether the focus is on a cell: the collection navigates a grid, where Home and End move along the row and the
@@ -59,9 +103,10 @@ fn end_meaning(fixture: &Fixture) -> EndKey {
     crate::runtime::focus::focused_rec(fixture.ctx()).map_or(EndKey::LastItem, |rec| rec.stop.keys.end)
 }
 
-/// Whether the focused stop leaves the arrows to the component around the collection (`ItemKeys::Owner`).
+/// Whether the focused stop's arrows move no lead: it leaves them to the component around the collection
+/// (`ItemKeys::Owner`) or to a cursor of its own (`ItemKeys::Cursor`).
 fn owner_arrows(fixture: &Fixture) -> bool {
-    crate::runtime::focus::focused_rec(fixture.ctx()).is_some_and(|rec| rec.stop.role.owner_arrows)
+    crate::runtime::focus::focused_rec(fixture.ctx()).is_some_and(|rec| rec.stop.role.owner_arrows || rec.stop.role.cursor_arrows)
 }
 
 /// The row Ctrl+Home goes to, as the focused stop declares it.
@@ -70,7 +115,9 @@ fn home_row(fixture: &Fixture) -> usize {
 }
 
 /// A click on the first row puts the lead there; the keys then move it: Down and Up by one row, End to the last,
-/// Home to the first, Page Down forward. A grid takes Ctrl+End and Ctrl+Home for the last and first row.
+/// Home to the first, Page Down forward. A grid takes Ctrl+End and Ctrl+Home for the last and first row. A collection
+/// with a cursor of its own may take End, Home and Page Down for the cursor, which then moves while the lead stands.
+/// Where the whole set lies in one row, Down and Page Down may leave the lead; Right and Left then move it.
 pub(super) fn keys_move_the_lead(subject: &Subject) -> Result<(), String> {
     if !is_items(subject) {
         return Ok(());
@@ -78,7 +125,7 @@ pub(super) fn keys_move_the_lead(subject: &Subject) -> Result<(), String> {
     for story in &subject.stories {
         let Some((mut fixture, container, shown)) = with_rows(story, 3) else { continue };
         let Some((_, size)) = position_in_set(&fixture, shown[0].node) else { continue };
-        row_click::click(&mut fixture, &shown[0]);
+        click_for_lead(&mut fixture, &container, &shown[0]);
         let name = story.name;
         let ends = if focus_on_cell(&fixture) { Modifiers::COMMAND } else { Modifiers::NONE };
         let expect = |fixture: &mut Fixture, key: Key, mods: Modifiers, at: usize, what: &str| -> Result<(), String> {
@@ -91,9 +138,13 @@ pub(super) fn keys_move_the_lead(subject: &Subject) -> Result<(), String> {
         };
         let first = lead(&fixture, &container).ok_or_else(|| format!("{name}: a click on the first row left no lead"))?;
         // Where the second item sits beside the first, the items wrap in rows and Down moves a whole row.
-        let wrapped = shown.iter().skip(1).any(|other| (other.rect.min.y - shown[0].rect.min.y).abs() < shown[0].rect.height() / 2.0);
+        let beside = |other: &Target| (other.rect.min.y - shown[0].rect.min.y).abs() < shown[0].rect.height() / 2.0;
+        let wrapped = shown.iter().skip(1).any(beside);
+        // The set has no row below only when every item of it shows, and beside the first.
+        let one_row = shown.len() == size && shown.iter().all(beside);
+        let mut no_row_below = false;
         if owner_arrows(&fixture) {
-            // The arrows reach the owner's commands: they are no moves of the lead.
+            // The arrows reach the owner's commands or the collection's cursor: they are no moves of the lead.
             fixture.key(Key::ArrowDown, Modifiers::NONE);
             fixture.settle();
             expect(&mut fixture, Key::ArrowUp, Modifiers::NONE, first, "Down and Up (the owner's arrows)")?;
@@ -102,14 +153,24 @@ pub(super) fn keys_move_the_lead(subject: &Subject) -> Result<(), String> {
             fixture.settle();
             match lead(&fixture, &container) {
                 Some(found) if found == first + 1 || (wrapped && found > first) => {}
+                Some(found) if one_row && found == first => no_row_below = true,
                 found => return Err(format!("{name}: after Down the lead is {found:?}, expected {}", first + 1)),
+            }
+            if no_row_below {
+                expect(&mut fixture, Key::ArrowRight, Modifiers::NONE, first + 1, "Right")?;
+                expect(&mut fixture, Key::ArrowLeft, Modifiers::NONE, first, "Left")?;
             }
             expect(&mut fixture, Key::ArrowUp, Modifiers::NONE, first, "Up")?;
         }
         match end_meaning(&fixture) {
             EndKey::LastItem => {
-                expect(&mut fixture, Key::End, ends, size - 1, "End")?;
-                expect(&mut fixture, Key::Home, ends, 0, "Home")?;
+                for (key, at, what) in [(Key::End, size - 1, "End"), (Key::Home, 0, "Home")] {
+                    let (stood, before) = (lead(&fixture, &container), fixture.data().snapshot());
+                    let moved = expect(&mut fixture, key, ends, at, what);
+                    if !cursor_moved(&fixture, &container, stood, &before) {
+                        moved?;
+                    }
+                }
             }
             EndKey::EndMode => {
                 // End alone arms the mode and leaves the lead; the next arrow jumps to the data edge, which can lie
@@ -140,10 +201,15 @@ pub(super) fn keys_move_the_lead(subject: &Subject) -> Result<(), String> {
                 expect(&mut fixture, Key::Home, Modifiers::COMMAND, home, "Ctrl+Home")?;
             }
         }
+        let (stood, before) = (lead(&fixture, &container), fixture.data().snapshot());
         fixture.key(Key::PageDown, Modifiers::NONE);
         fixture.settle();
-        if lead(&fixture, &container).is_none_or(|found| found == 0) {
+        if lead(&fixture, &container).is_none_or(|found| found == 0 && !no_row_below) && !cursor_moved(&fixture, &container, stood, &before) {
             return Err(format!("{name}: Page Down left the lead on the first row"));
+        }
+        // One story that ran the case stands for the type under the sampling gate.
+        if super::nodes::samples_repeats() {
+            break;
         }
     }
     Ok(())
@@ -155,6 +221,9 @@ pub(super) fn click_selects_one_row(subject: &Subject) -> Result<(), String> {
         return Ok(());
     }
     for story in &subject.stories {
+        if !can_run(subject, story, |probe| probe.selects) {
+            continue;
+        }
         let Some((mut fixture, container, shown)) = with_rows(story, 2) else { continue };
         fixture.take_outputs();
         row_click::click(&mut fixture, &shown[1]);
@@ -170,6 +239,10 @@ pub(super) fn click_selects_one_row(subject: &Subject) -> Result<(), String> {
         if !now.iter().any(|row| row.node == shown[1].node && super::nodes::is_selected(&fixture, row.node)) {
             return Err(format!("{}: the clicked row does not report itself selected", story.name));
         }
+        // One story that ran the case stands for the type under the sampling gate.
+        if super::nodes::samples_repeats() {
+            break;
+        }
     }
     Ok(())
 }
@@ -181,6 +254,9 @@ pub(super) fn type_ahead_moves_the_lead(subject: &Subject) -> Result<(), String>
         return Ok(());
     }
     for story in &subject.stories {
+        if !can_run(subject, story, |probe| probe.role.is_some_and(|role| role.type_ahead)) {
+            continue;
+        }
         let Some((mut fixture, container, shown)) = with_rows(story, 3) else { continue };
         let names: Vec<Option<char>> = shown.iter().map(|row| fixture.tree().name_of(row.node).and_then(|name| name.chars().next())).collect();
         let Some(first) = names[0] else { continue };
@@ -188,7 +264,7 @@ pub(super) fn type_ahead_moves_the_lead(subject: &Subject) -> Result<(), String>
             continue;
         };
         let Some(letter) = names[target] else { continue };
-        row_click::click(&mut fixture, &shown[0]);
+        click_for_lead(&mut fixture, &container, &shown[0]);
         if !fixture.focused_role().is_some_and(|role| role.type_ahead) {
             continue;
         }
@@ -198,6 +274,10 @@ pub(super) fn type_ahead_moves_the_lead(subject: &Subject) -> Result<(), String>
         let found = lead(&fixture, &container);
         if found != Some(target) {
             return Err(format!("{}: typing `{letter}` left the lead at {found:?} of {size}, expected row {target}", story.name));
+        }
+        // One story that ran the case stands for the type under the sampling gate.
+        if super::nodes::samples_repeats() {
+            break;
         }
     }
     Ok(())
@@ -211,6 +291,9 @@ pub(super) fn rename_commits_and_cancels_once(subject: &Subject) -> Result<(), S
     }
     let rename = |kinds: &[CollectionKind], edit: EditKind| kinds.iter().filter(|kind| **kind == CollectionKind::Rename(edit)).count();
     for story in &subject.stories {
+        if !can_run(subject, story, |probe| probe.role.is_some_and(|role| role.rename)) {
+            continue;
+        }
         let Some((mut fixture, container, shown)) = with_rows(story, 1) else { continue };
         row_click::click(&mut fixture, &shown[0]);
         fixture.take_outputs();
@@ -247,6 +330,10 @@ pub(super) fn rename_commits_and_cancels_once(subject: &Subject) -> Result<(), S
         if lead(&fixture, &container).is_none() {
             return Err(format!("{name}: Escape left the focus off the rows"));
         }
+        // One story that ran the case stands for the type under the sampling gate.
+        if super::nodes::samples_repeats() {
+            break;
+        }
     }
     Ok(())
 }
@@ -260,6 +347,9 @@ pub(super) fn rename_ends_when_the_editor_loses_focus(subject: &Subject) -> Resu
     }
     let rename = |kinds: &[CollectionKind], edit: EditKind| kinds.iter().filter(|kind| **kind == CollectionKind::Rename(edit)).count();
     for story in &subject.stories {
+        if !can_run(subject, story, |probe| probe.role.is_some_and(|role| role.rename)) {
+            continue;
+        }
         let Some((mut fixture, _, shown)) = with_rows(story, 2) else { continue };
         row_click::click(&mut fixture, &shown[0]);
         fixture.take_outputs();
@@ -277,6 +367,10 @@ pub(super) fn rename_ends_when_the_editor_loses_focus(subject: &Subject) -> Resu
         }
         if fixture.tree().role_of(fixture.tree().focused_key()) == Some(Role::TEXT_INPUT) {
             return Err(format!("{name}: the rename ended and the editor still holds the focus"));
+        }
+        // One story that ran the case stands for the type under the sampling gate.
+        if super::nodes::samples_repeats() {
+            break;
         }
     }
     Ok(())
@@ -298,6 +392,9 @@ pub(super) fn keyboard_reorder_ends_once(subject: &Subject) -> Result<(), String
             .collect()
     };
     for story in &subject.stories {
+        if !can_run(subject, story, |probe| probe.role.is_some_and(|role| role.reorderable.is_some())) {
+            continue;
+        }
         let Some((mut fixture, _, shown)) = with_rows(story, 2) else { continue };
         row_click::click(&mut fixture, &shown[0]);
         fixture.take_outputs();
@@ -316,6 +413,10 @@ pub(super) fn keyboard_reorder_ends_once(subject: &Subject) -> Result<(), String
         let ends = moved.iter().filter(|edit| matches!(edit, EditKind::Commit | EditKind::Set)).count();
         if ends != 1 || moved.contains(&EditKind::Cancel) {
             return Err(format!("{}: a stacking key gave the reorder events {moved:?}", story.name));
+        }
+        // One story that ran the case stands for the type under the sampling gate.
+        if super::nodes::samples_repeats() {
+            break;
         }
     }
     Ok(())
@@ -374,6 +475,10 @@ pub(super) fn long_collection_builds_rows_within_the_room_only(subject: &Subject
         if shown.len() >= size {
             return Err(format!("{}: all {size} rows are built though the room holds about {}", story.name, (room.y / row) as usize + 1));
         }
+        // One story that ran the case stands for the type under the sampling gate.
+        if super::nodes::samples_repeats() {
+            break;
+        }
     }
     Ok(())
 }
@@ -414,6 +519,10 @@ pub(super) fn scroll_shows_rows_in_the_same_frame(subject: &Subject) -> Result<(
         if now.windows(2).any(|pair| pair[1].rect.min.y - pair[0].rect.max.y > row && !filled(pair[0].rect.max.y, pair[1].rect.min.y)) {
             return Err(format!("{}: the frame of the scroll shows rows with a gap between them", story.name));
         }
+        // One story that ran the case stands for the type under the sampling gate.
+        if super::nodes::samples_repeats() {
+            break;
+        }
     }
     Ok(())
 }
@@ -428,14 +537,14 @@ fn nodes_of(fixture: &Fixture, container: &Target, role: Role) -> Vec<Target> {
 
 /// A click on a cell that changes the selection leaves that cell's sub-node reporting `SELECTED`, and a cell in
 /// another row reporting none. A collection whose click selects nothing is not read.
-fn selected_cell_reports_selected(story: &Story) -> Result<(), String> {
-    let Some((mut fixture, container, _)) = with_rows(story, 2) else { return Ok(()) };
+fn selected_cell_reports_selected(story: &Story) -> Result<bool, String> {
+    let Some((mut fixture, container, _)) = with_rows(story, 2) else { return Ok(false) };
     let cells = nodes_of(&fixture, &container, Role::CELL);
-    let Some(clicked) = cells.first().copied() else { return Ok(()) };
+    let Some(clicked) = cells.first().copied() else { return Ok(false) };
     fixture.take_outputs();
     fixture.click(&clicked);
     if !events(&mut fixture).contains(&CollectionKind::Selection) {
-        return Ok(());
+        return Ok(false);
     }
     let now = nodes_of(&fixture, &container, Role::CELL);
     if !now.iter().any(|cell| cell.node == clicked.node && super::nodes::is_selected(&fixture, cell.node)) {
@@ -447,16 +556,16 @@ fn selected_cell_reports_selected(story: &Story) -> Result<(), String> {
     {
         return Err(format!("{}: a cell outside the selection reports `SELECTED`", story.name));
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Header cells carry a name. From the keyboard, Enter on a header cell that declares `Click` and a sort direction (a sortable column) gives a column event,
 /// and the resize and move commands that are enabled for the focused column give one: a resize through the arrow
 /// keys, a move at once. A column that is not movable or resizable leaves its command disabled and is not read.
-fn header_cells_report_column_events(story: &Story) -> Result<(), String> {
-    let Some((mut fixture, container, _)) = with_rows(story, 0) else { return Ok(()) };
+fn header_cells_report_column_events(story: &Story) -> Result<bool, String> {
+    let Some((mut fixture, container, _)) = with_rows(story, 0) else { return Ok(false) };
     let headers = nodes_of(&fixture, &container, Role::COLUMN_HEADER);
-    let Some(first) = headers.first().copied() else { return Ok(()) };
+    let Some(first) = headers.first().copied() else { return Ok(false) };
     let name = story.name;
     if headers.iter().any(|header| fixture.tree().name_of(header.node).is_none_or(str::is_empty)) {
         return Err(format!("{name}: a column header has no name"));
@@ -495,7 +604,7 @@ fn header_cells_report_column_events(story: &Story) -> Result<(), String> {
             }
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 /// The sub-nodes of cells and columns: a selected cell's sub-node reports `SELECTED`, and header cells are announced
@@ -504,9 +613,20 @@ pub(super) fn cells_and_columns_are_reported(subject: &Subject) -> Result<(), St
     if !is_items(subject) {
         return Ok(());
     }
+    // Under the sampling gate each check runs on the first story that gets past its gates (cells, a selecting click,
+    // column headers) and is not repeated on the others.
+    let sampled = super::nodes::samples_repeats();
+    let (mut cells_read, mut headers_read) = (false, false);
     for story in &subject.stories {
-        selected_cell_reports_selected(story)?;
-        header_cells_report_column_events(story)?;
+        if !(sampled && cells_read) {
+            cells_read |= selected_cell_reports_selected(story)?;
+        }
+        if !(sampled && headers_read) {
+            headers_read |= header_cells_report_column_events(story)?;
+        }
+        if sampled && cells_read && headers_read {
+            break;
+        }
     }
     Ok(())
 }

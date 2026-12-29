@@ -20,8 +20,8 @@ use super::{
 };
 
 impl<P: Clone + Eq + Hash> Layout<P> {
-    /// `canvas` is the protected-panel test an outer edge drop narrows by.
-    pub(super) fn apply_inner(&mut self, action: Action<P>, canvas: &dyn Fn(&P) -> bool) -> Result<(), DockError> {
+    /// `policy` is the panels' permissions, which an outer edge drop goes by ([`Self::insert_moving`]).
+    pub(super) fn apply_inner(&mut self, action: Action<P>, policy: &dyn Fn(&P) -> Permissions) -> Result<(), DockError> {
         match action {
             Action::Move { panel, anchor, placement } => {
                 if panel == anchor {
@@ -41,7 +41,7 @@ impl<P: Clone + Eq + Hash> Layout<P> {
                 }
                 let source = self.source_of(&panel);
                 let entry = self.take(&panel).ok_or(DockError::MissingPanel)?;
-                self.insert(entry, source, &anchor, placement, canvas)
+                self.insert(entry, source, &anchor, placement, policy)
             }
             Action::Float { panel, rect } => {
                 // A window's only panel keeps the window's id.
@@ -49,8 +49,8 @@ impl<P: Clone + Eq + Hash> Layout<P> {
                 let source = self.source_of(&panel);
                 // A panel the layout does not hold opens in the new window.
                 let entry = self.take(&panel).unwrap_or(StackEntry { panel: panel.clone(), open: true, height: None });
-                let moving = Moving { id: lone, ..Moving::taken(Group::new(vec![entry.panel], 0), source) };
-                self.insert_moving(moving, Target::Float { rect, edge: None }, canvas)
+                let moving = Moving { id: lone, ..Moving::panel(entry.panel, source) };
+                self.insert_moving(moving, Target::Float { rect, edge: None }, policy)
             }
             Action::Close { panel } => self.take(&panel).map(|_| ()).ok_or(DockError::MissingPanel),
             Action::Activate { panel } => {
@@ -66,13 +66,28 @@ impl<P: Clone + Eq + Hash> Layout<P> {
                 }
                 Err(DockError::MissingPanel)
             }
+            Action::Reveal { panel } => {
+                let place = self.place(&panel).ok_or(DockError::MissingPanel)?;
+                if let Some(column) = self.column_mut(&place) {
+                    let group = column.groups.get_mut(place.group_index().ok_or(DockError::MissingPanel)?).ok_or(DockError::MissingPanel)?;
+                    group.active = group.panels.iter().position(|p| p == &panel).ok_or(DockError::MissingPanel)?;
+                    group.minimized = false;
+                    // The panel shows only once its column does: a column collapsed to icons expands.
+                    column.iconic = false;
+                    return Ok(());
+                }
+                if self.root.as_mut().is_some_and(|root| activate(root, &panel)) {
+                    return Ok(());
+                }
+                Err(DockError::MissingPanel)
+            }
             Action::Open { panel, anchor } => {
                 if self.contains(&panel) {
-                    return self.apply_inner(Action::Activate { panel }, canvas);
+                    return self.apply_inner(Action::Activate { panel }, policy);
                 }
                 let entry = StackEntry { panel, open: true, height: None };
                 if let Some(anchor) = anchor {
-                    self.insert(entry, Column::new(Vec::new()), &anchor, DockPlacement::Tab { before: None }, canvas)
+                    self.insert(entry, (Column::new(Vec::new()), false), &anchor, DockPlacement::Tab { before: None }, policy)
                 } else if self.root.is_none() {
                     self.root = Some(Node::Tabs { panels: vec![entry.panel], active: 0 });
                     Ok(())
@@ -82,14 +97,14 @@ impl<P: Clone + Eq + Hash> Layout<P> {
             }
             Action::OpenAt { panel, anchor, placement } => {
                 if self.contains(&panel) {
-                    return self.apply_inner(Action::Move { panel, anchor, placement }, canvas);
+                    return self.apply_inner(Action::Move { panel, anchor, placement }, policy);
                 }
                 if let DockPlacement::Tab { before: Some(before) } = &placement
                     && !self.same_group(before, &anchor)
                 {
                     return Err(DockError::MissingTarget);
                 }
-                self.insert(StackEntry { panel, open: true, height: None }, Column::new(Vec::new()), &anchor, placement, canvas)
+                self.insert(StackEntry { panel, open: true, height: None }, (Column::new(Vec::new()), false), &anchor, placement, policy)
             }
             Action::MoveFloating { panel, rect, edge } => {
                 if !valid_rect(rect) {
@@ -131,20 +146,24 @@ impl<P: Clone + Eq + Hash> Layout<P> {
                     return Ok(());
                 }
                 let moving = self.take_unit(panel, unit)?;
-                self.insert_moving(moving, to.clone(), canvas)
+                self.insert_moving(moving, to.clone(), policy)
             }
             Action::StepGroup { panel, up } => {
-                let (anchor, placement) = self.step_target(&panel, up, canvas)?;
-                self.apply_inner(Action::MoveGroup { panel, to: Target::At { anchor, placement } }, canvas)
+                let (anchor, placement) = self.step_target(&panel, up, &|p| policy(p).is_protected())?;
+                self.apply_inner(Action::MoveGroup { panel, to: Target::At { anchor, placement } }, policy)
             }
             Action::MovePanel { panel, to } => match to {
-                Target::At { anchor, placement } => self.apply_inner(Action::Move { panel, anchor, placement }, canvas),
+                Target::At { anchor, placement } => self.apply_inner(Action::Move { panel, anchor, placement }, policy),
                 to => {
                     let source = self.source_of(&panel);
                     let entry = self.take(&panel).ok_or(DockError::MissingPanel)?;
-                    self.insert_moving(Moving::taken(Group::new(vec![entry.panel], 0), source), to, canvas)
+                    self.insert_moving(Moving::panel(entry.panel, source), to, policy)
                 }
             },
+            Action::Restore { panel, location } => {
+                self.take(&panel).ok_or(DockError::MissingPanel)?;
+                self.restore(panel, &location)
+            }
             Action::CloseGroup { ref panel } | Action::CloseWindow { ref panel } => self.take_unit(panel, unit_of(&action)).map(|_| ()),
             Action::CloseOthers { panel } => {
                 for other in self.members(&panel, Unit::Group)? {
@@ -175,6 +194,14 @@ impl<P: Clone + Eq + Hash> Layout<P> {
                 }
                 let entry = self.stack_entry_mut(&panel).ok_or(DockError::InvalidPlacement)?;
                 entry.height = height;
+                Ok(())
+            }
+            Action::ResizeFlyoutHeight { panel, height } => {
+                if !valid_height(height) {
+                    return Err(DockError::InvalidGeometry);
+                }
+                let place = self.place(&panel).ok_or(DockError::MissingPanel)?;
+                self.group_mut(&place).ok_or(DockError::InvalidPlacement)?.flyout_height = height;
                 Ok(())
             }
             Action::ResizeFlyoutWidth { panel, width } => {
@@ -240,9 +267,56 @@ impl<P: Clone + Eq + Hash> Layout<P> {
                 };
                 let window = self.floating.iter_mut().find(|g| g.contains(&panel)).ok_or(DockError::InvalidPlacement)?;
                 window.native = placement;
+                window.native_revision = window.native_revision.wrapping_add(1);
+                window.native_source = Default::default();
                 Ok(())
             }
         }
+    }
+
+    /// Sets the size the resize `action` names to the one `from` holds for the group, column or accordion section of the
+    /// same panel. `None`, with nothing changed, for another action or a panel that either layout holds in no such place.
+    pub(super) fn restore_size(&mut self, from: &Self, action: &Action<P>) -> Option<()> {
+        // A group's resize also names an accordion's section.
+        if let Action::ResizeStack { panel, .. } | Action::ResizeGroup { panel, .. } = action
+            && let Some(Node::Stack { entries }) = from.node_of(&from.place(panel)?)
+        {
+            let height = entries.iter().find(|entry| entry.panel == *panel)?.height;
+            self.stack_entry_mut(panel)?.height = height;
+            return Some(());
+        }
+        match action {
+            Action::ResizeGroup { panel, .. }
+            | Action::ResizeFlyoutHeight { panel, .. }
+            | Action::ResizeFlyoutWidth { panel, .. }
+            | Action::MoveFlyoutTop { panel, .. } => {
+                let held = from.group(&from.place(panel)?)?;
+                let place = self.place(panel)?;
+                let group = self.group_mut(&place)?;
+                match action {
+                    Action::ResizeGroup { .. } => group.height = held.height,
+                    Action::ResizeFlyoutHeight { .. } => group.flyout_height = held.flyout_height,
+                    Action::ResizeFlyoutWidth { .. } => group.flyout_width = held.flyout_width,
+                    _ => group.flyout_offset = held.flyout_offset,
+                }
+            }
+            Action::ResizeColumn { panel, .. } | Action::SetColumnSteps { panel, .. } | Action::ResizeIconic { panel, .. } => {
+                let place = self.place(panel)?;
+                // The width of a floating column is its window's.
+                if matches!((action, &place), (Action::ResizeColumn { .. }, PanelPlace::Floating { .. })) {
+                    return None;
+                }
+                let held = from.column(&from.place(panel)?)?;
+                let column = self.column_mut(&place)?;
+                match action {
+                    Action::ResizeColumn { .. } => column.width = held.width,
+                    Action::SetColumnSteps { .. } => column.steps = held.steps,
+                    _ => column.iconic_width = held.iconic_width,
+                }
+            }
+            _ => return None,
+        }
+        Some(())
     }
 
     /// The column holding `panel`, docked or floating.
@@ -252,9 +326,11 @@ impl<P: Clone + Eq + Hash> Layout<P> {
     }
 
     /// The state a new column made of `panel` keeps: its column's ([`Self::source_column`]), or none for a panel
-    /// outside a column or absent.
-    pub(super) fn source_of(&self, panel: &P) -> Column<P> {
-        self.place(panel).map_or_else(|| Column::new(Vec::new()), |place| self.source_column(&place))
+    /// outside a column or absent; and whether other panels stay in that column ([`Moving::part`]).
+    pub(super) fn source_of(&self, panel: &P) -> (Column<P>, bool) {
+        let Some(place) = self.place(panel) else { return (Column::new(Vec::new()), false) };
+        let part = self.column(&place).is_some_and(|column| column.panels().any(|other| other != panel));
+        (self.source_column(&place), part)
     }
 
     /// The accordion entry of `panel` in the docked tree.
@@ -284,8 +360,8 @@ impl<P: Clone + Eq + Hash> Layout<P> {
 
     /// Where [`Action::Open`] without an anchor puts an absent `panel` in a layout with a root:
     /// the end of the first shown dock group that accepts tabs, in the end-side dock if one has
-    /// such a group, else a new frame at the end edge of the docked area. A panel that shares no column
-    /// ([`Permissions::shares_column`]) joins no group.
+    /// such a group, else a new frame at the end edge of the docked area, or a dock column there for a panel with
+    /// [`Permissions::side_edge_columns`]. A panel that shares no column ([`Permissions::shares_column`]) joins no group.
     pub(super) fn open_place(&self, panel: &P, permissions: impl Fn(&P) -> Permissions) -> Option<(P, DockPlacement<P>)> {
         let docked: Vec<(&P, PanelPlace)> = self
             .panels()
@@ -323,10 +399,10 @@ impl<P: Clone + Eq + Hash> Layout<P> {
     pub(super) fn insert(
         &mut self,
         entry: StackEntry<P>,
-        source: Column<P>,
+        source: (Column<P>, bool),
         anchor: &P,
         placement: DockPlacement<P>,
-        canvas: &dyn Fn(&P) -> bool,
+        policy: &dyn Fn(&P) -> Permissions,
     ) -> Result<(), DockError> {
         let place = self.place(anchor).ok_or(DockError::MissingTarget)?;
         let Some(path) = place
@@ -334,8 +410,7 @@ impl<P: Clone + Eq + Hash> Layout<P> {
             .filter(|_| !matches!(placement, DockPlacement::Group { .. } | DockPlacement::Column { .. } | DockPlacement::Edge(_)))
             .map(<[bool]>::to_vec)
         else {
-            let moving = Moving::taken(Group::new(vec![entry.panel], 0), source);
-            return self.insert_moving(moving, Target::At { anchor: anchor.clone(), placement }, canvas);
+            return self.insert_moving(Moving::panel(entry.panel, source), Target::At { anchor: anchor.clone(), placement }, policy);
         };
         let root = self.root.as_mut().ok_or(DockError::MissingTarget)?;
         if let DockPlacement::Split(zone) = placement
@@ -401,6 +476,7 @@ pub(super) fn check_leaf<'a, P: Eq + Hash>(node: &'a Node<P>, seen: &mut HashSet
 pub(super) fn check_group<'a, P: Eq + Hash>(group: &'a Group<P>, seen: &mut HashSet<&'a P>) -> Result<(), DockError> {
     if group.panels.is_empty()
         || !valid_height(group.height)
+        || !valid_height(group.flyout_height)
         || group.flyout_width.is_some_and(|w| !valid_width(w))
         || group.flyout_offset.is_some_and(|o| !valid_offset(o))
     {

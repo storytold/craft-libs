@@ -1,20 +1,319 @@
 //! How a row too short for its children shares the shortfall: blank room in fields and selects goes before any
 //! content, content made to be cut gives way before labels, and a wrapping text keeps its words whole; a row that
-//! does not scroll drops a text it cannot show at its readable least.
+//! does not scroll drops a text it cannot show at its readable least. A `SpaceBetween` row that does not wrap takes
+//! blank room first too, then narrows the texts that elide or wrap, and keeps the labels of its buttons.
 
 use craft_ui::buttons::{Button, Link};
-use craft_ui::contract::{Bind, Entry, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Entry, Props as _, RowAlign, Show as _, ShowContainer as _, Sizing};
 use craft_ui::display::{Elide, Text};
 use craft_ui::form::Field;
 use craft_ui::layout_components::Row;
 use craft_ui::pickers::Select;
 use craft_ui::primitives::Wrap;
-use craft_ui::testing::{Fixture, last_pass_measuring_runs, trial};
+use craft_ui::testing::{Fixture, last_pass_measuring_runs, shrink_least_runs, trial};
 use craft_ui::text::TextField;
 use egui::{Rect, Vec2};
+use std::cell::Cell;
+use std::rc::Rc;
 
 const ROOM: Vec2 = Vec2::new(800.0, 600.0);
 const SLACK: f32 = 0.5;
+
+#[trial]
+fn a_row_with_a_dropped_link_keeps_its_layout_between_frames() {
+    let mut fixture = Fixture::new(|ui| {
+        Row::new().show(ui, |ui, _| {
+            Button::new("Keep").show(ui);
+            Link::new("A long elidable link").wrap(Wrap::ElidePath).show(ui);
+        });
+    });
+    fixture.room(ROOM).settle();
+    let keep_width = fixture.by_label("Keep").expect("the button is shown").rect.width();
+    fixture.room(Vec2::new(keep_width + SLACK, ROOM.y)).settle();
+    assert!(fixture.by_label("A long elidable link").is_none());
+    assert!(fixture.by_label("Keep").is_some());
+    fixture.frame(Vec::new());
+    assert!(last_pass_measuring_runs(fixture.ctx()).is_empty());
+}
+
+/// The line beside the button of a `SpaceBetween` row.
+#[derive(Clone, Copy, Debug)]
+enum Beside {
+    Elided,
+    Path,
+    Wrapped,
+    /// A search field, blank for the most part.
+    Field,
+    /// A search field that fills the row.
+    FillingField,
+}
+
+const FOLDER: &str = "/Volumes/Shared Library/Typefaces/Licensed for Print/Condensed";
+const SENTENCE: &str = "The fonts in this folder leave the list, and the files stay on the disk where they are.";
+const REMOVE: &str = "Remove Folder";
+
+/// The rects of the line and the button in a `SpaceBetween` row `width` wide, whether the button's label was cut, and
+/// whether the settled frame measured.
+fn spread_line(width: f32, beside: Beside, button_first: bool, fill_row: bool) -> (Rect, Rect, bool, bool) {
+    let seen = Rc::new(Cell::new((Rect::NOTHING, Rect::NOTHING)));
+    let out = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let row = Row::new().align(RowAlign::SpaceBetween);
+        let row = if fill_row { row.fill_width() } else { row };
+        let rects = row.show(ui, |ui, _| {
+            let button = |ui: &mut egui::Ui| Button::new(REMOVE).show(ui).rect;
+            let before = button_first.then(|| button(ui));
+            let line = match beside {
+                Beside::Elided => Text::new(FOLDER).elide(Elide::End).show(ui).rect,
+                Beside::Path => Link::new(FOLDER).wrap(Wrap::ElidePath).show(ui).rect,
+                Beside::Wrapped => Text::new(SENTENCE).show(ui).rect,
+                Beside::Field => TextField::search("Find", Bind::given(String::from("a"))).show(ui).response.rect,
+                Beside::FillingField => TextField::search("Find", Bind::given(String::from("a"))).sizing(Sizing::FillWidth).show(ui).response.rect,
+            };
+            (line, before.unwrap_or_else(|| button(ui)))
+        });
+        if !ui.is_sizing_pass()
+            && let Some(rects) = rects.inner
+        {
+            out.set(rects);
+        }
+    });
+    fixture.room(Vec2::new(width, ROOM.y)).settle();
+    let cut = !fixture.texts().iter().any(|text| text.text == REMOVE && !text.elided);
+    let measured = !last_pass_measuring_runs(fixture.ctx()).is_empty();
+    let (line, button) = seen.get();
+    (line, button, cut, measured)
+}
+
+/// In a `SpaceBetween` row too short for a line and a button, the line gives way and the button keeps its label, on
+/// either side of the line, also where the line alone would leave the button a part of its width.
+#[trial]
+fn a_line_gives_way_before_the_button_it_is_spread_from() {
+    for beside in [Beside::Elided, Beside::Path, Beside::Wrapped, Beside::Field, Beside::FillingField] {
+        for button_first in [false, true] {
+            let (line, whole, cut, _) = spread_line(ROOM.x, beside, button_first, true);
+            assert!(line.width() > 0.0 && whole.width() > 0.0 && !cut, "{beside:?}: both show whole in a wide row: {line:?} {whole:?}");
+            for width in [280.0, 360.0, line.width() + whole.width() / 2.0] {
+                let (short, button, cut, measured) = spread_line(width, beside, button_first, true);
+                let dump = format!("{beside:?}, button first {button_first}, room {width}: line {short:?}, button {button:?}");
+                assert!((button.width() - whole.width()).abs() <= SLACK && !cut, "the button is cut: {dump}");
+                let (start, end) = if button_first { (button, short) } else { (short, button) };
+                assert!(short.width() > 0.0 && start.right() <= end.left() && end.right() <= width + SLACK, "the row overlaps or overflows: {dump}");
+                assert!(!measured, "a settled frame measures: {dump}");
+            }
+        }
+    }
+}
+
+/// A field that asks to fill gives way to a button in a spread row sized from its content.
+#[trial]
+fn a_filling_field_leaves_room_for_the_button_in_a_content_sized_spread_row() {
+    let (field, whole, cut, _) = spread_line(ROOM.x, Beside::FillingField, false, false);
+    assert!(field.width() > 0.0 && whole.width() > 0.0 && !cut);
+    let width = field.width() + whole.width() / 2.0;
+    let (short, button, cut, _) = spread_line(width, Beside::FillingField, false, false);
+    assert!(short.width() > 0.0 && short.width() < field.width() && short.right() <= button.left());
+    assert!((button.width() - whole.width()).abs() <= SLACK && !cut, "the button is cut beside the field: {short:?} {button:?}");
+}
+
+/// A field that fills a spread row with room for both takes all the room that the button after it leaves.
+#[trial]
+fn a_filling_field_takes_the_room_a_button_leaves_in_a_spread_row() {
+    let (narrower, ..) = spread_line(ROOM.x - 200.0, Beside::FillingField, false, true);
+    let (wide, button, cut, _) = spread_line(ROOM.x, Beside::FillingField, false, true);
+    assert!(narrower.width() > 0.0 && button.width() > 0.0 && !cut, "both show whole: {narrower:?} {button:?}");
+    assert!((wide.width() - narrower.width() - 200.0).abs() <= SLACK, "the field leaves room blank: {narrower:?} {wide:?} {button:?}");
+}
+
+/// A spread row keeps the same layout after a resize as it does at that width from the start, even below its leasts.
+#[trial]
+fn a_spread_row_that_cannot_fit_its_leasts_settles_after_a_resize() {
+    let make = || {
+        let seen = Rc::new(Cell::new([Rect::NOTHING; 3]));
+        let out = Rc::clone(&seen);
+        let fixture = Fixture::new(move |ui| {
+            let row = Row::new().fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
+                [Text::new(FOLDER).elide(Elide::End).show(ui).rect, Button::new("Add").show(ui).rect, Button::new(REMOVE).show(ui).rect]
+            });
+            if !ui.is_sizing_pass()
+                && let Some(rects) = row.inner
+            {
+                out.set(rects);
+            }
+        });
+        (fixture, seen)
+    };
+    let (mut resized, seen) = make();
+    for width in [40.0, 72.0, 120.0, 160.0, 40.0] {
+        let room = Vec2::new(width, ROOM.y);
+        resized.room(room).settle();
+        let (mut fresh, fresh_rects) = make();
+        fresh.room(room).settle();
+        let rects = seen.get();
+        assert!(
+            last_pass_measuring_runs(resized.ctx()).is_empty() && last_pass_measuring_runs(fresh.ctx()).is_empty(),
+            "room {width} still measures"
+        );
+        assert!(rects.iter().all(Rect::is_finite), "room {width} has non-finite children: {rects:?}");
+        assert!(rects.windows(2).all(|pair| pair[0].right() <= pair[1].left()), "room {width} has overlapping children: {rects:?}");
+        assert_eq!(rects, fresh_rects.get(), "room {width} depends on earlier room");
+    }
+}
+
+/// A button after an elided line in a `SpaceBetween` row, one that fills its slot too, keeps its label when the label
+/// grows: the row narrows the line again.
+#[trial]
+fn a_label_that_grows_in_a_spread_row_takes_its_room_from_the_line_beside_it() {
+    let (line, whole, ..) = spread_line(ROOM.x, Beside::Elided, false, true);
+    for sizing in [Sizing::Content, Sizing::FillWidth] {
+        let label = Rc::new(Cell::new("Cut"));
+        let shown = Rc::clone(&label);
+        let mut fixture = Fixture::new(move |ui| {
+            Row::new().fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
+                Text::new(FOLDER).elide(Elide::End).show(ui);
+                Button::new(shown.get()).id_salt("action").sizing(sizing).show(ui);
+            });
+        });
+        fixture.room(Vec2::new(line.width() + whole.width() / 2.0, ROOM.y)).settle();
+        for next in ["Cut", REMOVE] {
+            label.set(next);
+            fixture.settle();
+            let kept = fixture.texts().iter().any(|text| text.text == next && !text.elided);
+            assert!(kept, "the label {next} is cut in a button of {sizing:?}: {:?}", fixture.texts());
+        }
+    }
+}
+
+/// An elided line and a row that holds a button, in a `SpaceBetween` row in a room `width` wide. A row that is not
+/// `filled` is as wide as its content.
+fn line_and_group(width: f32, filled: bool) -> Fixture {
+    let mut fixture = Fixture::new(move |ui| {
+        let row = Row::new().align(RowAlign::SpaceBetween);
+        let row = if filled { row.fill_width() } else { row };
+        row.show(ui, |ui, _| {
+            Text::new(FOLDER).elide(Elide::End).show(ui);
+            Row::new().show(ui, |ui, _| Button::new(REMOVE).show(ui));
+        });
+    });
+    fixture.room(Vec2::new(width, ROOM.y)).settle();
+    fixture
+}
+
+/// A `SpaceBetween` row exactly as wide as its children, the last one a row, does not ask for their least widths. A row
+/// that leaves the last one a sliver does, and the line gives way.
+#[trial]
+fn a_spread_row_that_fits_exactly_does_not_ask_for_leasts() {
+    let whole = |fixture: &Fixture, text: &str| fixture.texts().iter().any(|shown| shown.text == text && !shown.elided);
+    let wide = line_and_group(ROOM.x, false);
+    let line = wide.texts().iter().find(|text| text.text == FOLDER).map_or(Rect::NOTHING, |text| text.rect);
+    let button = wide.by_label(REMOVE).map_or(Rect::NOTHING, |button| button.rect);
+    assert!(line.width() > 0.0 && button.width() > 0.0 && line.right() <= button.left(), "both show in a wide row: {line:?} {button:?}");
+
+    let width = button.right() - line.left();
+    let exact = line_and_group(width, true);
+    assert!(whole(&exact, FOLDER) && whole(&exact, REMOVE), "the row {width} wide cuts a child: {:?}", exact.texts());
+    assert!(shrink_least_runs(exact.ctx()).is_empty(), "a row {width} wide that fits asks for leasts");
+    assert!(last_pass_measuring_runs(exact.ctx()).is_empty(), "a settled frame measures");
+
+    let narrow = line_and_group(line.width() + button.width() / 8.0, true);
+    assert!(!whole(&narrow, FOLDER) && whole(&narrow, REMOVE), "the line does not give way: {:?}", narrow.texts());
+    assert!(!shrink_least_runs(narrow.ctx()).is_empty(), "a short row asks for leasts");
+}
+
+/// Two groups of a word each in a `SpaceBetween` row too short for them, whose last group narrows to the rest of the
+/// row: the first group keeps its place, and its word does not run over the next one.
+#[trial]
+fn a_group_that_cannot_narrow_does_not_run_over_the_next_one_in_a_short_spread_row() {
+    const WORDS: [&str; 2] = ["Photographers", "Illustrations"];
+    let words = |width: f32, filled: bool| {
+        let mut fixture = Fixture::new(move |ui| {
+            let row = Row::new().align(RowAlign::SpaceBetween);
+            let row = if filled { row.fill_width() } else { row };
+            row.show(ui, |ui, _| {
+                for word in WORDS {
+                    Row::new().show(ui, |ui, _| Text::new(word).show(ui));
+                }
+            });
+        });
+        fixture.room(Vec2::new(width, ROOM.y)).settle();
+        WORDS.map(|word| fixture.texts().iter().find(|text| text.text == word).map_or(Rect::NOTHING, |text| text.rect))
+    };
+    let [first, last] = words(ROOM.x, false);
+    assert!(first.width() > 0.0 && last.width() > 0.0, "both words show in a wide row: {first:?} {last:?}");
+    let width = last.right() - first.left() - last.width() / 4.0;
+    let [short, next] = words(width, true);
+    assert!(short.width() > 0.0 && next.width() > 0.0, "both words show in a row {width} wide: {short:?} {next:?}");
+    assert!(short.right() <= next.left() + SLACK, "{short:?} runs over {next:?} in a row {width} wide");
+}
+
+/// A search field before an elided line in a `SpaceBetween` row gives its blank length first, so the line shows more.
+#[trial]
+fn a_field_gives_its_blank_length_to_an_elided_line_spread_from_it() {
+    let shown = |width: f32| {
+        let mut fixture = Fixture::new(|ui| {
+            Row::new().fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
+                TextField::search("Find", Bind::given(String::from("a"))).show(ui);
+                Text::new(FOLDER).elide(Elide::End).show(ui);
+            });
+        });
+        fixture.room(Vec2::new(width, ROOM.y)).settle();
+        let field = fixture.by_label("Find").map_or(Rect::NOTHING, |target| target.rect);
+        let line = fixture.texts().iter().find(|text| text.text == FOLDER).map_or((Rect::NOTHING, true), |text| (text.rect, text.elided));
+        (field, line)
+    };
+    let (field, (line, cut)) = shown(ROOM.x);
+    assert!(field.width() > 0.0 && line.width() > 0.0 && !cut, "both show whole in a wide row: {field:?} {line:?}");
+    let width = field.width() + line.width();
+    let (short, (line, cut)) = shown(width);
+    assert!(short.width() < field.width() - SLACK && !cut, "the line {line:?} is cut beside the field {short:?} in a row {width} wide");
+}
+
+/// A sentence that wraps at the end of a `SpaceBetween` row leaves blank room, which goes between the children and not
+/// out of the slot of a button that fills it.
+#[trial]
+fn the_room_a_wrapped_text_leaves_does_not_narrow_a_button_that_fills_its_slot() {
+    let mut fixture = Fixture::new(|ui| {
+        Row::new().fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
+            Button::new("Add").show(ui);
+            Button::new(REMOVE).sizing(Sizing::FillWidth).show(ui);
+            Text::new(SENTENCE).show(ui);
+        });
+    });
+    for width in [340.0, 360.0, 380.0, 400.0] {
+        fixture.room(Vec2::new(width, ROOM.y)).settle();
+        let kept = fixture.texts().iter().any(|text| text.text == REMOVE && !text.elided);
+        assert!(kept, "the button is cut in a row {width} wide: {:?}", fixture.texts());
+    }
+}
+
+/// A sentence that wraps before a button that fills its slot leaves its blank room between the two: the button is as
+/// wide as its content, and ends where the row does.
+#[trial]
+fn the_room_a_wrapped_text_leaves_does_not_widen_a_button_that_fills_its_slot() {
+    let shown = |width: f32, sizing: Sizing| {
+        let mut fixture = Fixture::new(move |ui| {
+            Row::new().fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
+                Text::new(SENTENCE).show(ui);
+                Button::new(REMOVE).sizing(sizing).show(ui);
+            });
+        });
+        fixture.room(Vec2::new(width, ROOM.y)).settle();
+        let text = fixture.texts().iter().find(|text| text.text == SENTENCE).map_or(Rect::NOTHING, |text| text.rect);
+        (text, fixture.by_label(REMOVE).map_or(Rect::NOTHING, |button| button.rect))
+    };
+    let mut gaps = Vec::new();
+    for width in [300.0, 320.0, 340.0, 360.0, 380.0, 400.0] {
+        let (_, content) = shown(width, Sizing::Content);
+        let (text, button) = shown(width, Sizing::FillWidth);
+        assert!(text.width() > 0.0 && content.width() > 0.0, "both show in a row {width} wide: {text:?} {content:?}");
+        let dump = format!("the text is {text:?} and the button {button:?} in a row {width} wide, beside {content:?} for its content");
+        assert!((button.width() - content.width()).abs() <= SLACK && (button.right() - content.right()).abs() <= SLACK, "{dump}");
+        assert!((button.right() - width).abs() <= SLACK, "the button does not end where the row does: {dump}");
+        gaps.push(button.left() - text.right());
+    }
+    let (least, most) = gaps.iter().fold((f32::INFINITY, 0.0_f32), |(least, most), gap| (least.min(*gap), most.max(*gap)));
+    assert!(most > least + SLACK, "the text leaves no blank room at any of these widths: {gaps:?}");
+}
 
 /// The rect of the widget labelled `label` in a row of `children`, in a room `width` wide.
 fn rect_in_row(width: f32, label: &'static str, children: impl Fn(&mut egui::Ui) + 'static) -> Rect {

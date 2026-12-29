@@ -276,7 +276,7 @@ impl MarkLook {
             current: cx.color(colors.state.match_current),
             radius: cx.field().radius,
             current_grow: cx.tokens.stroke.thin,
-            column_outline: cx.color(colors.accent.solid),
+            column_outline: cx.color(colors.accent.indicator),
         }
     }
 }

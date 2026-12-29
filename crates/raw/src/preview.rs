@@ -410,9 +410,13 @@ fn preview_covering(bytes: &[u8], min_edge: Option<u32>, jpeg_only: bool) -> Opt
         .or(largest)
         .map(|s| if is_jxl(s) { s.to_vec() } else { trim_eoi(s).to_vec() });
     // a TIFF raw whose preview no tag points to: one we can't decode (Leaf MOS), or Epson ERF (in its maker note)
-    // ORF capability must not remove the scan fallback for unsupported modes and damaged preview pointers.
+    // Container capability must not remove the scan fallback for unsupported modes and damaged preview pointers.
     let best = best.or_else(|| {
-        format.filter(|f| !f.is_supported() || matches!(f, crate::RawFormat::Erf | crate::RawFormat::Orf)).and_then(|_| scan_for_jpeg(bytes))
+        format
+            .filter(|f| {
+                !f.is_supported() || matches!(f, crate::RawFormat::Erf | crate::RawFormat::Orf | crate::RawFormat::Cr2 | crate::RawFormat::Dng)
+            })
+            .and_then(|_| scan_for_jpeg(bytes))
     });
     // Hasselblad 3FR / FFF carry no JPEG, only uncompressed RGB images: one wrapped as a baseline TIFF
     #[cfg(feature = "hasselblad")]
@@ -663,6 +667,30 @@ fn cr3_full_jpeg(bytes: &[u8]) -> Option<&[u8]> {
 #[cfg(feature = "cr3")]
 const CR3_MAX_WALK: usize = 8 << 20;
 
+// The bytes of `PRVW`/`THMB` candidates [`cr3_preview_box_list`] hands to [`is_dct_jpeg`] on this thread, and the
+// most a test lets it hand over: past that the count fails the test at once rather than after the rest of the walk.
+#[cfg(all(test, feature = "cr3"))]
+std::thread_local! {
+    static CR3_WALKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static CR3_WALK_LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
+}
+
+#[cfg(feature = "cr3")]
+#[inline]
+fn count_cr3_walk(bytes: usize) {
+    #[cfg(test)]
+    {
+        let walked = CR3_WALKED.with(|walked| {
+            walked.set(walked.get().saturating_add(bytes));
+            walked.get()
+        });
+        let limit = CR3_WALK_LIMIT.with(std::cell::Cell::get);
+        assert!(walked <= limit, "{walked} candidate bytes walked, more than the {limit} allowed");
+    }
+    #[cfg(not(test))]
+    let _ = bytes;
+}
+
 /// Canon CR3 (ISO base media file): the `PRVW` box (Laurent Clévy's CR3 notes; layout confirmed on a CC0
 /// sample) is `u32 size, "PRVW", u32 0, u16 ?, u16 width, u16 height, u16 ?, u32 jpeg length, JPEG`; the smaller
 /// `THMB` box has the same shape. Returns the larger valid one.
@@ -724,6 +752,7 @@ fn cr3_preview_box_list(bytes: &[u8]) -> Vec<&[u8]> {
                     continue;
                 }
                 walked = walked.saturating_add(jpeg.len());
+                count_cr3_walk(jpeg.len());
                 if is_dct_jpeg(jpeg) {
                     out.push(jpeg);
                     taken = true;

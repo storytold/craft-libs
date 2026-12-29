@@ -6,12 +6,9 @@ use crate::canvas::CanvasSpace;
 use crate::contract::{Cx, PaintUi};
 use crate::primitives::{Draw, PaintShape, StrokeWidth};
 use crate::style::DataColor;
-use craft_behavior::geometry::{BoxPart, CropBox, turn_grid};
+use craft_behavior::geometry::{BoxPart, CropBox, CropGuide, turn_grid};
 use craft_behavior::kurbo::{Point, Rect as DocRect};
 use egui::{CornerRadius, Pos2, Rect, Vec2};
-
-/// How many Grid guide steps apart the turn grid's lines are: production's 48 points.
-const TURN_GRID_STEPS: f64 = 3.0;
 
 pub(super) struct Scene<'a, 'b> {
     pub space: &'a CanvasSpace,
@@ -19,7 +16,8 @@ pub(super) struct Scene<'a, 'b> {
     pub drag: Option<&'a Drag>,
     pub picked: Option<BoxPart>,
     pub refused: bool,
-    /// The crop has started (`CropOverlay::started`): the shield and the guide show and the outline is solid.
+    /// The crop has started (`CropOverlay::started`): the shield and the guide show and the outline is solid. Before
+    /// that a selection's frame (`CropOverlay::offers_selection`) has the solid outline and a lighter shield.
     pub started: bool,
     pub overlay: &'a CropOverlay<'b>,
 }
@@ -51,9 +49,15 @@ fn paint_frame(draw: &Draw<'_>, cx: &Cx<'_, CropOverlay<'_>>, scene: &Scene<'_, 
         return;
     }
     let editing = scene.drag.is_some();
-    if scene.started
-        && let Some(fill) = overlay.shield.fill_on(scene.space, style.canvas.egui(), editing)
-    {
+    let offered = !scene.started && overlay.offers_selection();
+    let fill = if scene.started {
+        overlay.shield.fill_on(scene.space, style.canvas.egui(), editing)
+    } else if offered {
+        overlay.shield.offered_on(scene.space, style.canvas.egui())
+    } else {
+        None
+    };
+    if let Some(fill) = fill {
         // A picture's crop dims only its own source, so the shield's outer quad is the source on screen, not the canvas.
         let corners = match overlay.scope {
             CropScope::Object { source } => {
@@ -68,7 +72,7 @@ fn paint_frame(draw: &Draw<'_>, cx: &Cx<'_, CropOverlay<'_>>, scene: &Scene<'_, 
         draw.stroke(&PaintShape::Polygon(cut.to_vec()), StrokeWidth::Thin, style.guide);
     }
     let line = if scene.refused { style.invalid } else { style.line };
-    if scene.started {
+    if scene.started || offered {
         draw.stroke(&PaintShape::Polygon(q.to_vec()), StrokeWidth::Thin, line);
     } else {
         let mut ring = q.to_vec();
@@ -77,10 +81,11 @@ fn paint_frame(draw: &Draw<'_>, cx: &Cx<'_, CropOverlay<'_>>, scene: &Scene<'_, 
     }
     if scene.started && overlay.guide_show.shows(editing) {
         let turning = overlay.image_mode && matches!(scene.drag, Some(Drag { kind: Kind::Turn { .. }, .. }));
-        let lines = if turning {
-            // An image-mode turn shows its own grid in place of the chosen guide (#10931).
+        // An image-mode turn shows the turn grid in place of the chosen guide (#10931); the Grid guide is the same
+        // centred grid (photocraft#17671). Both draw only the lines on screen, so the cells keep their size at any zoom.
+        let lines = if turning || matches!(overlay.guide, Some((CropGuide::Grid, _))) {
             match visible_frame(&q, area, lu, lv) {
-                Some(visible) => turn_grid(f64::from(lu), f64::from(lv), TURN_GRID_STEPS * f64::from(style.grid_step), visible),
+                Some(visible) => turn_grid(f64::from(lu), f64::from(lv), f64::from(style.grid_step), visible),
                 None => Vec::new(),
             }
         } else {
@@ -89,8 +94,12 @@ fn paint_frame(draw: &Draw<'_>, cx: &Cx<'_, CropOverlay<'_>>, scene: &Scene<'_, 
             })
         };
         let at = |p: Point| q[0] + u * p.x as f32 + v * p.y as f32;
+        // One physical pixel at any zoom and display scale; a level or upright line sits on a pixel's centre, so it
+        // covers that pixel in full instead of two at half strength.
+        let pixel = draw.width(StrokeWidth::Hairline);
         for polyline in lines {
-            draw.stroke(&PaintShape::Path(polyline.into_iter().map(at).collect()), StrokeWidth::Thin, style.guide);
+            let points = snap_straight(polyline.into_iter().map(at).collect(), pixel);
+            draw.stroke(&PaintShape::Path(points), StrokeWidth::Hairline, style.guide);
         }
     }
     let l = style.arm.min(lu / 3.0).min(lv / 3.0);
@@ -136,6 +145,25 @@ fn paint_frame(draw: &Draw<'_>, cx: &Cx<'_, CropOverlay<'_>>, scene: &Scene<'_, 
             draw.stroke(&PaintShape::Polygon(ring), StrokeWidth::Medium, style.focus);
         }
     }
+}
+
+/// `points` with a level or upright two-point line moved across itself onto the centre of the physical pixels `pixel`
+/// points wide; any other line unchanged.
+fn snap_straight(mut points: Vec<Pos2>, pixel: f32) -> Vec<Pos2> {
+    if !(pixel.is_finite() && pixel > 0.0) {
+        return points;
+    }
+    let centre = |v: f32| ((v / pixel).floor() + 0.5) * pixel;
+    if let [a, b] = points.as_mut_slice() {
+        if (a.y - b.y).abs() < 1e-3 {
+            let y = centre(a.y);
+            (a.y, b.y) = (y, y);
+        } else if (a.x - b.x).abs() < 1e-3 {
+            let x = centre(a.x);
+            (a.x, b.x) = (x, x);
+        }
+    }
+    points
 }
 
 /// The part of the control's rect `clip` inside the frame `q` (screen corners clockwise from the top left of the

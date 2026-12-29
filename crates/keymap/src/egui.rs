@@ -64,9 +64,26 @@ impl Mods {
             Mods { cmd: mods.ctrl || mods.command, ctrl: false, alt: mods.alt, shift: mods.shift }
         }
     }
+
+    /// The modifiers an egui key event carries for these keys on `platform`, for typing a chord
+    /// into egui in tests and remote control. On macOS cmd sets `mac_cmd` and `command`; elsewhere
+    /// cmd and ctrl both set `ctrl` and `command`, as egui-winit reports the Ctrl key.
+    /// [`Mods::from_egui`] reads the result back as these modifiers, with ctrl folded into cmd off
+    /// macOS.
+    pub const fn to_egui(self, platform: Platform) -> Modifiers {
+        let mods = self.effective(platform);
+        let mac = platform.is_mac();
+        Modifiers { alt: mods.alt, ctrl: if mac { mods.ctrl } else { mods.cmd }, shift: mods.shift, mac_cmd: mac && mods.cmd, command: mods.cmd }
+    }
 }
 
 impl Chord {
+    /// The key and modifiers a native event reports for this chord on `platform`.
+    /// Use this for synthetic input, including test fixtures and menu key equivalents.
+    pub fn to_egui_input(self, platform: Platform) -> (EguiKey, Modifiers) {
+        (self.key.to_egui(), self.mods.to_egui(platform))
+    }
+
     /// The egui shortcut for this chord, for egui's own shortcut text and `consume_shortcut`.
     /// cmd becomes egui's `command` and ctrl its `ctrl`, which egui folds the same way off
     /// macOS.

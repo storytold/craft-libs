@@ -1,10 +1,11 @@
 //! The style cache, the env key and app style replacements.
 
-use craft_theme::{Contrast, ContrastChoice, ControlSize, Mode, ModeChoice, Variant};
+use craft_theme::{Contrast, ContrastChoice, ControlSize, Mode, ModeChoice, SizeValue, Variant};
 use craft_ui::runtime::env::{Env, RootEnv, system_appearance, system_text_scale};
 use craft_ui::style::{ComponentStyle, Metrics, StyleCx, StyleKey};
 use craft_ui::testing::style::{report_os_contrast, report_os_text_scale, root_token_resolves, style_of, tokens, with_cx};
 use craft_ui::testing::{Frames, trial};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -49,6 +50,29 @@ fn two_components_sharing_a_style_type_get_their_own_style() {
         }
     });
     assert_eq!(BUILDS.load(Ordering::SeqCst), 2, "each key built once, every later read hit the cache");
+}
+
+#[trial]
+fn fresh_roots_reuse_default_tokens_and_keep_custom_sizes_independent() {
+    let mut frames = Frames::new();
+    frames.frame(vec![], |_| {});
+    let first = root_token_resolves(&frames.ctx);
+    for _ in 0..3 {
+        frames.root(RootEnv::new());
+        frames.frame(vec![], |_| {});
+    }
+    assert_eq!(root_token_resolves(&frames.ctx), first, "new roots with default sizes reuse the cached tokens");
+
+    let mut custom = RootEnv::new();
+    Arc::make_mut(&mut custom.sizes).all.insert("size.control.md".into(), SizeValue::Number(36.0));
+    assert!(RootEnv::new().sizes.is_empty(), "a custom override leaves default roots unchanged");
+    frames.root(custom);
+    frames.frame(vec![], |_| {});
+    assert_eq!(root_token_resolves(&frames.ctx), first + 1, "custom sizes resolve separately");
+
+    frames.root(RootEnv::new());
+    frames.frame(vec![], |_| {});
+    assert_eq!(root_token_resolves(&frames.ctx), first + 1, "the previous default tokens are still cached");
 }
 
 /// The OS's appearance reaches the root tokens through the system reader: the colour scheme egui's integration
@@ -140,4 +164,34 @@ fn egui_font_transfer_function_follows_the_resolved_theme_mode() {
         transfer = Some(ui.visuals().text_options.color_transfer_function);
     });
     assert_eq!(transfer, Some(FontColorTransferFunction::LIGHT_MODE_DEFAULT));
+}
+
+/// An app's own curve for a mode (#3516): the dark curve it sets on egui's dark style is the one dark passes use,
+/// while light passes still get the light curve, and the app's dark curve comes back on the next dark pass.
+#[trial]
+fn an_app_s_own_dark_text_curve_survives_the_mode_sync() {
+    use egui::epaint::FontColorTransferFunction;
+
+    let mut frames = Frames::new();
+    let own = FontColorTransferFunction::Gamma(0.8);
+    frames.ctx.style_mut_of(egui::Theme::Dark, |style| style.visuals.text_options.color_transfer_function = own);
+    let mut transfer = None;
+
+    frames.root(RootEnv::new().mode(ModeChoice::Dark));
+    frames.frame(vec![egui::Event::SystemTheme(egui::Theme::Light)], |ui| {
+        transfer = Some(ui.visuals().text_options.color_transfer_function);
+    });
+    assert_eq!(transfer, Some(own), "a dark pass keeps the app's dark curve");
+
+    frames.root(RootEnv::new().mode(ModeChoice::Light));
+    frames.frame(vec![egui::Event::SystemTheme(egui::Theme::Dark)], |ui| {
+        transfer = Some(ui.visuals().text_options.color_transfer_function);
+    });
+    assert_eq!(transfer, Some(FontColorTransferFunction::LIGHT_MODE_DEFAULT), "a light pass gets the light curve");
+
+    frames.root(RootEnv::new().mode(ModeChoice::Dark));
+    frames.frame(vec![egui::Event::SystemTheme(egui::Theme::Dark)], |ui| {
+        transfer = Some(ui.visuals().text_options.color_transfer_function);
+    });
+    assert_eq!(transfer, Some(own), "the app's dark curve comes back with dark mode");
 }
