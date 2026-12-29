@@ -2175,12 +2175,24 @@ fn page_background(doc: &Document, w: &mut Writer, mut styles: String) -> String
         let base_fill_name = fill_name.clone();
         // The definition under this name is this picture when its path is ours, or a kept file
         // with the same bytes: then the file's name is reused instead of a copy being added.
-        let same_picture =
-            |href: &str, w: &Writer| href == name || same_kept(href) || w.pictures.iter().any(|(n, d, _)| n == href && d.as_slice() == data);
+        let same_picture = |href: &str, w: &Writer, name: &str| {
+            href == name || same_kept(href) || w.pictures.iter().any(|(n, d, _)| n == href && d.as_slice() == data)
+        };
+        // A retained definition may use the picture's unsanitized title (e.g. `Bg 1`); recognize it
+        // before the generated name is sanitized.
+        if !title.is_empty()
+            && let Some(href) = fill_images.get(title)
+        {
+            let href = href.clone();
+            if same_picture(&href, w, &name) {
+                name = href;
+                fill_name = title.to_string();
+            }
+        }
         let mut n = 1;
         while let Some(href) = fill_images.get(&fill_name) {
             let href = href.clone();
-            if same_picture(&href, w) {
+            if same_picture(&href, w, &name) {
                 name = href;
                 break;
             }
@@ -2230,7 +2242,13 @@ fn page_background(doc: &Document, w: &mut Writer, mut styles: String) -> String
             out.push_str(&updated[..updated.len() - 2]);
             out.push('>');
             out.push_str(&bg_el);
-            out.push_str("</style:page-layout-properties>");
+            let qname = raw
+                .strip_prefix('<')
+                .unwrap_or(raw)
+                .split(|c: char| c.is_whitespace() || c == '/' || c == '>')
+                .next()
+                .unwrap_or("style:page-layout-properties");
+            out.push_str(&format!("</{qname}>"));
             last = open.1;
         } else {
             out.push_str(&updated);
