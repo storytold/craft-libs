@@ -69,19 +69,56 @@ fn another_person_replaces_the_one_before() {
 /// A build from before Craft ID keeps to the website's entry, and gets no tokens from this one.
 #[test]
 fn one_of_the_two_ways_to_sign_in_is_kept() {
+    // The clock can go on or be set back between the two sign-ins.
+    for later in [60, -60] {
+        let (dir, tokens) = (tempfile::tempdir().unwrap(), Memory::new());
+        let store = store(dir.path(), &tokens);
+        store.set(&saved("a", "first")).unwrap();
+        store.set(&saved("a", "craft-id:second")).unwrap();
+        assert_eq!(store.get().unwrap(), Some(saved("a", "craft-id:second")));
+        assert_eq!((tokens.count(), session_at(&store.accounts, SERVICE)), (1, None));
+
+        // The earlier build signs in, and leaves the entry it does not know.
+        let new = NewAccount { service: SERVICE.to_owned(), user: "b".to_owned(), display: "name-b".to_owned(), ..NewAccount::default() };
+        store.accounts.sign_in_for_service(&new, &Secret::new("third"), now() + later).unwrap();
+        assert_eq!(store.get().unwrap(), Some(saved("b", "third")), "{later}");
+        store.delete().unwrap();
+        assert_eq!((store.get().unwrap(), tokens.count()), (None, 0));
+    }
+}
+
+/// Removing the website's account can stop between its session and its entry on the list.
+#[test]
+fn an_entry_of_the_website_without_a_session_does_not_hide_a_craft_id_sign_in() {
+    let (dir, tokens) = (tempfile::tempdir().unwrap(), Memory::new());
+    let store = store(dir.path(), &tokens);
+    store.set(&saved("a", "craft-id:first")).unwrap();
+    let old = NewAccount { service: SERVICE.to_owned(), user: "b".to_owned(), ..NewAccount::default() };
+    store.accounts.sign_in_for_service(&old, &Secret::new("second"), now()).unwrap();
+    let handle = accounts::handle(SERVICE, "b");
+    tokens.remove(&handle).unwrap();
+    assert_eq!(store.get().unwrap(), Some(saved("a", "craft-id:first")));
+    // Nor does one whose session cannot go into a request.
+    tokens.put(&handle, &Secret::new("not a session")).unwrap();
+    assert_eq!(store.get().unwrap(), Some(saved("a", "craft-id:first")));
+    // Nor does one whose handle is not that of its account.
+    let list = dir.path().join("accounts.json");
+    let text = std::fs::read_to_string(&list).unwrap();
+    assert!(text.contains(&handle));
+    std::fs::write(&list, text.replace(&handle, "damaged")).unwrap();
+    assert_eq!(store.get().unwrap(), Some(saved("a", "craft-id:first")));
+}
+
+#[test]
+fn a_website_entry_that_holds_no_session_can_be_replaced() {
     let (dir, tokens) = (tempfile::tempdir().unwrap(), Memory::new());
     let store = store(dir.path(), &tokens);
     store.set(&saved("a", "first")).unwrap();
-    store.set(&saved("a", "craft-id:second")).unwrap();
-    assert_eq!(store.get().unwrap(), Some(saved("a", "craft-id:second")));
-    assert_eq!((tokens.count(), session_at(&store.accounts, SERVICE)), (1, None));
-
-    // The earlier build signs in a while later, and leaves the entry it does not know.
-    let new = NewAccount { service: SERVICE.to_owned(), user: "b".to_owned(), display: "name-b".to_owned(), ..NewAccount::default() };
-    store.accounts.sign_in_for_service(&new, &Secret::new("third"), now() + 60).unwrap();
-    assert_eq!(store.get().unwrap(), Some(saved("b", "third")));
-    store.delete().unwrap();
-    assert_eq!((store.get().unwrap(), tokens.count()), (None, 0));
+    tokens.put(&accounts::handle(SERVICE, "a"), &Secret::new("not a session")).unwrap();
+    assert_eq!(Session::load(&store).unwrap_err().kind, ErrorKind::Damaged);
+    let new = Session::website("second").unwrap();
+    assert!(crate::save::save(&new, &Account::new("b", "b"), &store).is_ok());
+    assert_eq!(store.get().unwrap().unwrap().session.expose(), "second");
 }
 
 #[test]

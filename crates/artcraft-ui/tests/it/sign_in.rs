@@ -7,10 +7,10 @@ use craft_artcraft_ui::{
 };
 use craft_ui::contract::Role;
 use craft_ui::dialog::DialogResult;
-use craft_ui::runtime::env::Direction;
+use craft_ui::runtime::env::{Direction, Word, WordRows};
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::trial;
-use egui::{Key, vec2};
+use egui::{Key, Shape, vec2};
 
 use crate::support::{
     APP, DialogRig, OPENER, click, find, focused, has, inject_click, key, name, names, press_by_keyboard, press_by_screen_reader,
@@ -392,6 +392,19 @@ fn is_this_you_continues_on_the_persons_press_only() {
     assert!(rig.is_open::<IdentityDialog>(), "nor does a script after the wait");
     click(&mut rig.fixture, "Continue");
     assert!(matches!(rig.answer::<IdentityDialog>(), Some(DialogResult::Ok(()))));
+}
+
+#[trial]
+fn the_line_in_place_of_a_code_is_shown_whole() {
+    let long = "Bestätigen Sie die Anmeldung in dem Browserfenster, das sich gerade geöffnet hat, und kehren Sie danach zurück.";
+    let rows = WordRows::new().row(Word::keyed("artcraft.approve", "Approve the sign-in in your browser."), long);
+    let stage = SignInStage::Waiting(Approval::without_code(Duration::from_secs(1182)));
+    let mut rig = DialogRig::open_with(SignInDialog::new(APP).stage(stage), rows);
+    rig.fixture.room(vec2(320.0, 700.0)).settle();
+    let shapes = rig.fixture.frame_shapes();
+    let mut lines = shapes.iter().filter_map(|shape| if let Shape::Text(text) = shape { Some(&text.galley) } else { None });
+    let line = lines.find(|galley| galley.job.text.starts_with("Bestätigen")).expect("the line");
+    assert!(!line.elided && line.rows.len() > 1, "{:?}", line.text());
 }
 
 /// Two long names that differ at the end must not look the same.

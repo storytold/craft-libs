@@ -466,7 +466,7 @@ impl StackDialog for SignInDialog {
                             });
                         } else {
                             // Without a code this line is what the focus lands on.
-                            show_stop(ui, DetailText::new(words.approve.clone(), words.waiting.clone()));
+                            show_stop(ui, DetailText::new(words.approve.clone(), words.waiting.clone()).wraps());
                         }
                         notes(ui, [&page_name, &replaced]);
                     });

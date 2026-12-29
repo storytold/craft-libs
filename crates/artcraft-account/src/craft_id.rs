@@ -133,6 +133,8 @@ struct Tokens {
     access: Secret,
     refresh: Secret,
     refresh_state: RefreshState,
+    /// Names the last renewal that marked the refresh token as sent. Empty when there was none.
+    mark: String,
     /// How many renewals came before.
     turn: u64,
     /// When the access token was asked for and when it ends, in Unix seconds of this computer.
@@ -156,6 +158,7 @@ impl Tokens {
             access: token("access_token")?,
             refresh: refresh?,
             refresh_state: RefreshState::Ready,
+            mark: String::new(),
             turn,
             from,
             ends: from.saturating_add(life),
@@ -171,6 +174,12 @@ impl Tokens {
     /// The access token lasts for one more request.
     fn is_fresh(&self, now: u64) -> bool {
         self.lasts(now) && self.lasts(now.saturating_add(MARGIN.as_secs()))
+    }
+
+    /// The renewal that made `mark` is the one that marked the refresh token as sent. No renewal has an
+    /// empty mark.
+    fn is_marked_by(&self, mark: &str) -> bool {
+        self.refresh_state == RefreshState::Sent && !mark.is_empty() && self.mark == mark
     }
 }
 
@@ -219,6 +228,7 @@ impl Grant {
             "access": tokens.access.expose(),
             "refresh": tokens.refresh.expose(),
             "refresh_state": tokens.refresh_state.as_str(),
+            "mark": tokens.mark,
             "turn": tokens.turn,
             "from": tokens.from,
             "ends": tokens.ends,
@@ -238,6 +248,7 @@ impl Grant {
             access: Secret::new(text("access")?),
             refresh: Secret::new(text("refresh")?),
             refresh_state: RefreshState::read(&body)?,
+            mark: text("mark").unwrap_or_default().to_owned(),
             turn: number("turn")?,
             from: number("from")?,
             ends: number("ends")?,
@@ -300,7 +311,8 @@ pub(crate) struct CraftId {
     client: CraftIdClient,
     clock: Arc<dyn Clock>,
     endpoints: Mutex<Option<Endpoints>>,
-    /// The grant ID and tokens of a renewal the store could not save.
+    /// The grant ID and tokens the store could not save: those of a renewal, or the ones from before a
+    /// renewal that gave none, while the store still says that their refresh token was sent.
     unsaved: Mutex<Option<(String, Tokens)>>,
 }
 
@@ -360,11 +372,15 @@ impl CraftId {
             *own = found;
         }
         let mut unsaved = self.unsaved.lock().unwrap_or_else(PoisonError::into_inner);
+        // A mark that this app could not take back can stay in the store when a second one is not saved.
+        let mut mark = String::new();
         if let Some((id, tokens)) = &*unsaved
             && *id == grant.id
-            && tokens.turn > own.turn
+            // The mark of another renewal stays: its app may have used the token.
+            && (tokens.turn > own.turn || (tokens.turn == own.turn && own.is_marked_by(&tokens.mark)))
         {
             *own = tokens.clone();
+            mark.clone_from(&tokens.mark);
         }
         if own.is_fresh(now) {
             return Ok(());
@@ -385,9 +401,15 @@ impl CraftId {
         };
         // Mark the token before sending it so another app cannot reuse it if the new tokens are lost.
         let before = own.refresh_state;
-        let marked = Tokens { refresh_state: RefreshState::Sent, ..own.clone() };
+        if mark.is_empty() {
+            mark = random_text().map_err(|_| Fail::refused_here(Error::new(ErrorKind::Internal, "this computer gave no random number")))?;
+        }
+        let marked = Tokens { refresh_state: RefreshState::Sent, mark, ..own.clone() };
         if let Err(error) = save(&marked) {
-            let _ = save(own);
+            // The mark may be in the store all the same. The next renewal by this app takes it back.
+            if save(own).is_err() {
+                *unsaved = Some((grant.id.clone(), Tokens { refresh_state: before, ..marked }));
+            }
             return Err(Fail::refused_here(not_saved(error.kind)));
         }
         *own = marked;
@@ -411,10 +433,11 @@ impl CraftId {
                     before
                 };
                 let restored = Tokens { refresh_state, ..own.clone() };
-                // Keep the sent mark in memory if the store could not replace it.
-                if save(&restored).is_ok() {
-                    *own = restored;
+                // The next renewal by this app goes on from here when the store keeps the mark.
+                if save(&restored).is_err() {
+                    *unsaved = Some((grant.id.clone(), restored.clone()));
                 }
+                *own = restored;
                 return Err(fail);
             }
         };
@@ -493,6 +516,18 @@ mod tests {
         assert!(tokens.is_fresh(1_000));
         assert!(!tokens.is_fresh(1_299), "it ends while the request is on its way");
         assert!(!tokens.is_fresh(900), "the clock was set back");
+    }
+
+    #[test]
+    fn only_a_named_renewal_can_have_marked_a_token() {
+        let answer = json!({"access_token": "a", "refresh_token": "r", "token_type": "Bearer"});
+        let mut tokens = Tokens::read(&answer, None, 0, 1_000).unwrap();
+        tokens.refresh_state = RefreshState::Sent;
+        assert!(!tokens.is_marked_by(""), "the saved form had no mark");
+        tokens.mark = "one".to_owned();
+        assert!(tokens.is_marked_by("one") && !tokens.is_marked_by("two"));
+        tokens.refresh_state = RefreshState::Ready;
+        assert!(!tokens.is_marked_by("one"));
     }
 
     #[test]

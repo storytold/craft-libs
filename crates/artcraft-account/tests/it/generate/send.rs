@@ -294,6 +294,29 @@ fn a_picture_uses_the_renewed_craft_id_token_or_is_not_sent() {
     }
 }
 
+/// The access token ends after the last question, and Craft ID no longer renews it.
+#[test]
+fn a_craft_id_session_that_ends_right_before_the_request_is_signed_out() {
+    let id = Id::new();
+    let (_, session) = id.signed_in();
+    let studio = Studio::with(|config| config.craft_id = Some(id.client()));
+    studio.clock.pause(Duration::from_secs(230), None);
+    let approval = studio.approval();
+    let clock = studio.clock.clone();
+    studio.answer(move |request| match request.path.as_str() {
+        CHECK => Some(signed_in("mira")),
+        CREDITS => {
+            clock.pause(Duration::from_secs(50), None);
+            None
+        }
+        _ => None,
+    });
+    id.next_answer(Reply::Json(400, r#"{"error":"invalid_grant"}"#.to_owned()));
+    let result = studio.account.generator(&session, &studio.records).submit(approval, &CancelToken::new());
+    assert_eq!(result.unwrap_err(), NotSent::SignedOut);
+    assert_eq!((id.asked(TOKEN), studio.paid()), (2, 0));
+}
+
 #[test]
 fn a_free_picture_needs_no_credits() {
     let studio = Studio::new();

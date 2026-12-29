@@ -283,7 +283,7 @@ folder and the session in the operating system's keychain. An ArtCraft sign-in o
 of every other service, such as cloud storage, as it is, and the reverse.
 
 A Craft ID sign-in has an entry of its own in that list. When an app with an earlier version of this crate signs in
-through the website over a Craft ID sign-in, both entries stay and the one with the later date counts. The next
+through the website over a Craft ID sign-in, both entries stay and the website sign-in counts. The next
 sign-out or sign-in removes the Craft ID entry, but Craft ID accepts that session until it expires.
 
 A portable folder has its own sign-in, which its apps share. Signing in or out there leaves the installed apps

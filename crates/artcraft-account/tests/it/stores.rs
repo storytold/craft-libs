@@ -54,6 +54,12 @@ impl TestStore {
         self
     }
 
+    /// Sets the answers to the calls from now on.
+    pub fn answer_next(&self, reads: &[bool], writes: &[bool]) {
+        *self.reads.lock().unwrap() = reads.iter().rev().copied().collect();
+        *self.writes.lock().unwrap() = writes.iter().rev().copied().collect();
+    }
+
     /// How many answers for writes were not used.
     pub fn writes_left(&self) -> usize {
         self.writes.lock().unwrap().len()

@@ -5,6 +5,7 @@ use crate::{
     config::SERVICE,
     craft_id::SignInWay,
     error::{Error, ErrorKind},
+    session::Session,
     store::{SavedSignIn, SignInStore},
 };
 use craft_suite_account::{Keychain, NewAccount, Shared, Store, TokenStore, accounts};
@@ -72,12 +73,43 @@ impl<S: TokenStore> SuiteStore<S> {
         Ok(here.map(|account| account.id).collect())
     }
 
-    /// The service whose account is the ArtCraft sign-in. A build from before Craft ID sees and removes
-    /// the website's account only, so it can leave one of each. The later one counts then.
-    fn service(&self) -> Result<&'static str, Error> {
-        let list = self.accounts.accounts().map_err(refused)?;
-        let ways = list.accounts.iter().filter_map(|account| Some((account.last_used, way_of(account)?)));
-        Ok(service_of(ways.max_by_key(|(used, _)| *used).map(|(_, way)| way).unwrap_or_default()))
+    /// The ArtCraft sign-in, of either way. A build from before Craft ID sees and removes the website's
+    /// account only, so it can leave one of each. The website's sign-in counts then: either such a build
+    /// added it later, or saving the Craft ID sign-in failed before it was removed. The dates on the list do
+    /// not tell, because the clock can be set back between two sign-ins.
+    ///
+    /// An entry without a session, and a damaged one, do not hide the sign-in of the other way.
+    fn offered(&self) -> Result<Offer, Error> {
+        let mut offer = Offer::None;
+        for service in [SERVICE, CRAFT_ID_SERVICE] {
+            match self.accounts.shared_for_service(service).map_err(refused)? {
+                Shared::None => {}
+                Shared::Unreadable { account, why } => {
+                    if !self.is_damaged(&account) {
+                        return Err(Error::new(ErrorKind::Storage, why));
+                    }
+                    if matches!(offer, Offer::None) {
+                        offer = Offer::Damaged(why);
+                    }
+                }
+                Shared::Session { account, token } => {
+                    let usable = service != SERVICE || Session::website(token.expose()).is_some();
+                    let found = Offer::Found(SavedSignIn::new(Account::new(account.user, account.display), token));
+                    if usable {
+                        return Ok(found);
+                    }
+                    // A new sign-in can replace what is no session of the website.
+                    offer = found;
+                }
+            }
+        }
+        Ok(offer)
+    }
+
+    /// The entry on the list is wrong for good, or what the keychain holds is not a session. Otherwise the
+    /// keychain refused for now, and it can ask the person a second time here.
+    fn is_damaged(&self, account: &accounts::Account) -> bool {
+        accounts::validate_target(account).is_err() || matches!(self.accounts.has_token(&account.id), Ok(false))
     }
 
     /// Removes the ArtCraft accounts other than `kept`. Tries each, and returns the first error.
@@ -109,36 +141,29 @@ impl<S: TokenStore> SuiteStore<S> {
     }
 }
 
+/// What one read of the shared list gives.
+enum Offer {
+    None,
+    Found(SavedSignIn),
+    /// Why the entry cannot be used.
+    Damaged(String),
+}
+
 impl<S: TokenStore> SignInStore for SuiteStore<S> {
     /// Also an error on a computer that cannot keep a sign-in: see [`SuiteStore::usable`].
     fn get(&self) -> Result<Option<SavedSignIn>, Error> {
         self.usable()?;
-        let read = || {
-            let service = self.service()?;
-            let found = self.accounts.shared_for_service(service).map_err(refused)?;
-            // Another app may have signed in the other way since the list was read, which removes this
-            // account.
-            if matches!(found, Shared::None) {
-                let now = self.service()?;
-                if now != service {
-                    return self.accounts.shared_for_service(now).map_err(refused);
-                }
-            }
-            Ok(found)
+        // Another app may have removed or replaced the session after the read was refused, or signed in
+        // the other way between the reads of the two, and that looks the same. Only damage, or no
+        // sign-in, is still there when it is read again.
+        let offer = match self.offered()? {
+            Offer::Found(found) => Offer::Found(found),
+            Offer::None | Offer::Damaged(_) => self.offered()?,
         };
-        // The entry on the list is wrong for good, or what the keychain holds is not a session.
-        // Otherwise the keychain refused for now, and it can ask the person a second time here.
-        let damaged =
-            |account: &accounts::Account| accounts::validate_target(account).is_err() || matches!(self.accounts.has_token(&account.id), Ok(false));
-        match read()? {
-            Shared::Unreadable { account, why } if !damaged(&account) => Err(Error::new(ErrorKind::Storage, why)),
-            // Another app may have removed or replaced the session after the read was refused, and
-            // that looks the same. Only damage is still there when it is read again.
-            Shared::Unreadable { .. } => match read()? {
-                Shared::Unreadable { account, why } => Err(Error::new(if damaged(&account) { ErrorKind::Damaged } else { ErrorKind::Storage }, why)),
-                now => Ok(signed_in(now)),
-            },
-            now => Ok(signed_in(now)),
+        match offer {
+            Offer::Found(found) => Ok(Some(found)),
+            Offer::None => Ok(None),
+            Offer::Damaged(why) => Err(Error::new(ErrorKind::Damaged, why)),
         }
     }
 
@@ -198,13 +223,6 @@ fn service_of(way: SignInWay) -> &'static str {
 fn way_of(account: &accounts::Account) -> Option<SignInWay> {
     let service = accounts::normalise(&account.service);
     [SignInWay::Website, SignInWay::CraftId].into_iter().find(|way| service_of(*way) == service)
-}
-
-fn signed_in(read: Shared) -> Option<SavedSignIn> {
-    match read {
-        Shared::Session { account, token } => Some(SavedSignIn::new(Account::new(account.user, account.display), token)),
-        Shared::None | Shared::Unreadable { .. } => None,
-    }
 }
 
 fn refused(error: craft_suite_account::Error) -> Error {

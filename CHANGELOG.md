@@ -187,7 +187,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   second needs the app's registration in `AccountConfig::craft_id` (`CraftIdClient`), and the crate has none built in.
   Without it, `start_sign_in` gives an error and sends nothing.
 - `Session::way`, `SavedSignIn::way`, `PendingSignIn::way` and `ArtCraftAccount::sign_in_way` say which way a sign-in
-  goes or came from. A saved sign-in goes on working after a switch.
+  goes or came from. A saved sign-in goes on working after a switch. When an earlier version leaves a website sign-in
+  beside a Craft ID one, the website sign-in counts.
 - `PendingSignIn::code` is empty for a Craft ID sign-in. The dialog takes `Approval::without_code` for it, and
   `Approval::code` is now an `Option`.
 

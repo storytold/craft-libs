@@ -23,6 +23,7 @@ const CLIENT: &str = "test-app";
 const CODE: &str = "needle-code";
 pub(super) const TOKEN: &str = "/realm/token";
 const REVOKE: &str = "/realm/revoke";
+const KEYS: &str = "/realm/certs";
 const DISCOVERY: &str = "/realm/.well-known/openid-configuration";
 /// The stand-in's own time, which is the one a [`TestClock`] starts with.
 const DATE: &str = "Wed, 23 Dec 2026 10:00:00 GMT";
@@ -52,6 +53,8 @@ struct State {
     instead: Option<Reply>,
     discovery: Option<Reply>,
     before_code: Option<Box<dyn FnOnce() + Send>>,
+    /// Runs at the next request for the keys, which fails.
+    no_keys: Option<Box<dyn FnOnce() + Send>>,
 }
 
 pub(super) struct Id {
@@ -197,7 +200,11 @@ fn answer(request: &Recorded, state: &mut State) -> Reply {
                 .to_string(),
             )
         }),
-        "/realm/certs" => {
+        KEYS => {
+            if let Some(before) = state.no_keys.take() {
+                before();
+                return status(500);
+            }
             // The DER form of a 2048-bit key: a sequence of the 256 bytes of n, and e, which is 65537.
             let key = KEY.public_key().as_ref();
             assert_eq!((key.len(), &key[key.len() - 5..]), (270, &[2, 3, 1, 0, 1][..]));
@@ -453,6 +460,66 @@ fn a_renewal_that_cannot_be_saved_does_not_spend_a_token_twice() {
         app.sign_out(&*id.store).unwrap();
         assert!(!id.is_open() && id.store.held().is_none());
     }
+}
+
+/// The store keeps the mark that the token was sent, although it can go out again.
+#[test]
+fn a_mark_the_store_could_not_take_back_does_not_end_the_renewals() {
+    // The reads and writes that fail, and how often the token was sent by then.
+    let faults: [(&[bool], &[bool], usize); 2] = [
+        // Craft ID answers that it is busy, and the store refuses the state from before.
+        (&[], &[false, true], 1),
+        // The mark cannot be read back, and the store refuses the state from before.
+        (&[false, true], &[false, true], 0),
+    ];
+    for (reads, writes, sent) in faults {
+        let id = Id::new();
+        let (app, session) = id.signed_in();
+        id.six_minutes_later();
+        id.next_answer(status(429));
+        id.store.answer_next(reads, writes);
+        app.credits(&session).unwrap_err();
+        assert_eq!((id.asked(TOKEN) - 1, id.store.writes_left()), (sent, 0));
+        assert!(id.store.held().unwrap().contains(r#""refresh_state":"sent""#));
+
+        // Another app cannot tell whether the token was used, and does not send it.
+        let loaded = Session::load(&*id.store).unwrap().unwrap();
+        assert_eq!(id.app(SignInWay::Website).credits(&loaded).unwrap_err().kind, ErrorKind::Storage);
+        assert_eq!(id.asked(TOKEN) - 1, sent);
+
+        // The store takes neither the next mark nor the state from before.
+        id.state.lock().unwrap().instead = None;
+        id.store.answer_next(&[], &[true, true]);
+        app.credits(&session).unwrap_err();
+        assert_eq!((id.asked(TOKEN) - 1, id.store.writes_left()), (sent, 0));
+
+        app.credits(&session).unwrap();
+        assert_eq!(id.asked(TOKEN) - 1, sent + 1);
+        assert!(id.is_open() && id.store.held().unwrap().contains("needle-refresh-1"));
+    }
+}
+
+/// The first app has a state from before its own mark. The mark in the store by then is of another renewal.
+#[test]
+fn a_mark_of_another_renewal_is_not_taken_back() {
+    let id = Id::new();
+    let (app, session) = id.signed_in();
+    id.six_minutes_later();
+    // The mark and the state from before are written, and neither can be read back.
+    id.store.answer_next(&[false, true, true], &[]);
+    app.credits(&session).unwrap_err();
+    assert_eq!(id.asked(TOKEN) - 1, 0);
+
+    // The second app uses the token, and the store refuses the new ones.
+    let loaded = Session::load(&*id.store).unwrap().unwrap();
+    let second_app = id.app(SignInWay::CraftId);
+    id.store.answer_next(&[], &[false, true, true]);
+    second_app.credits(&loaded).unwrap();
+    assert_eq!((id.asked(TOKEN) - 1, id.store.writes_left()), (1, 0));
+
+    assert_eq!(app.credits(&session).unwrap_err().kind, ErrorKind::Storage);
+    assert_eq!(id.asked(TOKEN) - 1, 1);
+    assert!(id.is_open());
 }
 
 #[test]
@@ -856,5 +923,19 @@ fn a_cancel_during_the_code_request_ends_the_session() {
     browser.join().unwrap();
     assert_eq!(ended.reason, EndReason::Cancelled);
     assert!(!id.is_open() && ended.still_open.is_none());
-    assert_eq!(id.asked(REVOKE), 1);
+    assert_eq!((id.asked(KEYS), id.asked(REVOKE)), (0, 1), "the session ends before its keys are asked for");
+}
+
+#[test]
+fn a_cancel_stops_the_attempts_to_read_the_keys() {
+    let id = Id::new();
+    let request = id.app(SignInWay::CraftId).start_sign_in().unwrap();
+    let cancel = CancelToken::new();
+    let stop = cancel.clone();
+    id.state.lock().unwrap().no_keys = Some(Box::new(move || stop.cancel()));
+    let browser = id.browser(&request, approve);
+    let ended = request.wait(&cancel, &mut |_| {}).unwrap_err();
+    browser.join().unwrap();
+    assert_eq!(ended.reason, EndReason::Cancelled);
+    assert_eq!((id.asked(KEYS), id.asked(REVOKE), id.is_open()), (1, 1, false));
 }

@@ -97,8 +97,11 @@ impl BrowserReturn {
         };
         let grant = Grant::new(tokens, &craft_id.client).map_err(|error| unsure(stopped(EndReason::Failed(error)), true))?;
         let unsaved = Unsaved::new(Arc::clone(core), Session::craft_id(grant));
+        if cancel.is_cancelled() {
+            return Err(end(unsaved, EndReason::Cancelled));
+        }
         let now = server_time(reply.date.as_deref()).map_or_else(|| asked.cast_signed(), |date| date.as_second());
-        match self.check(craft_id, core, &answer, now) {
+        match self.check(craft_id, core, cancel, &answer, now) {
             _ if cancel.is_cancelled() => Err(end(unsaved, EndReason::Cancelled)),
             Ok(()) => Ok(unsaved),
             Err(error) => Err(end(unsaved, EndReason::Failed(error))),
@@ -153,8 +156,9 @@ impl BrowserReturn {
         })
     }
 
-    /// Whether the answer is for this sign-in and gives what was asked for.
-    fn check(&self, craft_id: &CraftId, core: &Core, answer: &Value, now: i64) -> Result<(), Error> {
+    /// Whether the answer is for this sign-in and gives what was asked for. A cancel stops the attempts to
+    /// read the service's keys.
+    fn check(&self, craft_id: &CraftId, core: &Core, cancel: &CancelToken, answer: &Value, now: i64) -> Result<(), Error> {
         let client = &craft_id.client;
         let text = |field: &str| answer.get(field).and_then(Value::as_str);
         // An answer without scopes means that all were given.
@@ -164,6 +168,9 @@ impl BrowserReturn {
             return Err(Error::new(ErrorKind::Provider, "Craft ID did not give this app access to ArtCraft"));
         }
         let keys = core.retry(|| {
+            if cancel.is_cancelled() {
+                return Err(Error::new(ErrorKind::Cancelled, "the sign-in was stopped"));
+            }
             let reply = core.http.craft_id_request(&self.endpoints.keys, None).map_err(|fail| fail.error)?;
             if reply.status == 200 { reply.body.map_err(|fail| fail.error) } else { Err(Fail::unexpected().error) }
         })?;
