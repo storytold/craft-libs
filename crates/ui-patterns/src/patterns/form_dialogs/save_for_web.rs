@@ -430,6 +430,13 @@ impl Default for Live {
 }
 
 impl Live {
+    /// Records the settings as they are now for a colour request that is out; see [`Editing::sees`].
+    fn editing_sees(&mut self, options: &SaveForWebOptions) {
+        if let Some(editing) = self.editing.as_mut() {
+            editing.sees(options);
+        }
+    }
+
     /// The state of a dialog that opens now: the document `size` and, when saved, the last view.
     fn open(size: PixelSize, saved: Option<&Last>) -> Self {
         Live { started: true, link: LinkedSize::new(size), view: saved.map_or_else(WebView::default, |last| last.view), ..Live::default() }
@@ -856,9 +863,7 @@ impl<'a> SaveForWebDialog<'a> {
             if let Some(answer) = &optimize_answer {
                 live.optimize.answered(answer, options);
                 // The settings the answer brings count for a colour request that is out, whatever the rows pick after.
-                if let Some(editing) = live.editing.as_mut() {
-                    editing.sees(options);
-                }
+                live.editing_sees(options);
             }
             if let Some(bytes) = optimize_start {
                 live.optimize.started(bytes);
@@ -935,9 +940,7 @@ impl<'a> SaveForWebDialog<'a> {
                     if selected != *options {
                         *options = selected;
                         adopted_variant = true;
-                        if let Some(editing) = live.editing.as_mut() {
-                            editing.sees(options);
-                        }
+                        live.editing_sees(options);
                     }
                 }
                 Stack::new().sizing(Sizing::FillHeight).scroll(Scroll::vertical()).id_salt("settings").show(ui, |ui, _| {
@@ -969,9 +972,7 @@ impl<'a> SaveForWebDialog<'a> {
             // edits of this pass and after the answers'.
             let picked = options.reduction();
             // A table picked in this pass supersedes a colour request that is out, as one picked between passes does.
-            if let Some(editing) = live.editing.as_mut() {
-                editing.sees(options);
-            }
+            live.editing_sees(options);
             let picked_in_pass = reduction_drops_edits(before.0.reduction(), picked);
             // Choosing another encode or changing the reduction drops the host's edits of the generated table; a switch
             // to the Custom table, which is those edits, keeps them.
