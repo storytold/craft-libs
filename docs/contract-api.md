@@ -2203,7 +2203,7 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `fn fill_most(&self, _style: &Self::Style) -> Option<f32>`. The most height a leaf that fills its body's height takes, in points: the room over it stays empty after the leaf's last sibling (a color ramp that grows with its panel up to a band's height).
   - `fn height_follows_width(&self) -> bool`. Whether the component's height follows the width it is given (a well held at an aspect): one that fills the width is measured again at the width its body gave it, so its height is its content's at that width.
   - `fn cut_first(&self) -> bool`. Whether the content is made to be cut where it does not fit: an elided line or a path.
-  - `fn wraps_whole(&self) -> bool`. Whether a component that takes clicks or the focus breaks its content onto more lines where it does not fit, so it shows whole at its least (a link that wraps).
+  - `fn wraps_whole(&self) -> bool`. Whether the component breaks its content onto more lines where it does not fit, so it shows whole at its least (a text or a link that wraps).
   - `fn sense(&self) -> Sense`. The root's sense; the shape's default unless a canvas control.
   - `fn wheel_notch(&self) -> craft_behavior::WheelNotch`. The distance one wheel line scrolls the component when it senses the wheel itself: the service converts the device's lines to points with it.
   - `fn parts(&mut self, _rect: Rect, _cx: &mut PartsCx<'_, Self>)`. Named sub-rects: thumbs, chevrons, handles, segments and the roving groups over them.

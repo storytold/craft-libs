@@ -271,6 +271,27 @@ impl<'a> DocText<'a> {
     }
 }
 
+#[cfg(all(feature = "testing", any(test, feature = "suite")))]
+pub(crate) mod least_trials {
+    use super::{DocRun, DocText};
+    use crate::fonts::FontRef;
+    use crate::style::DataColor;
+    use crate::testing::trial;
+    use egui::Color32;
+
+    #[trial]
+    fn a_text_of_several_runs_keeps_its_first_characters_and_the_style_of_the_last_one() {
+        let run = |text: &'static str, size: f32| DocRun::new(text, FontRef::proportional(), size, DataColor::new(Color32::GRAY));
+        let least = |runs: &[DocRun<'_>]| -> Option<Vec<(String, f32)>> {
+            let text = DocText::new(runs).elide();
+            Some(text.readable_least()?.iter().map(|run| (run.text.to_string(), run.size)).collect())
+        };
+        let kept = least(&[run("Éé", 11.0), run("ña más", 20.0), run("later", 30.0)]);
+        assert_eq!(kept, Some(vec![("Éé".to_owned(), 11.0), ("ña…".to_owned(), 20.0)]));
+        assert_eq!(least(&[run("Éé", 11.0), run("ña", 20.0)]), None, "a short text stays whole");
+    }
+}
+
 /// One run of document text.
 #[derive(Clone, Debug)]
 #[non_exhaustive]

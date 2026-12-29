@@ -188,14 +188,15 @@ impl<C: Component> MeasureCx<'_, C> {
     }
 
     /// The size of `run`, a run that wraps, at the width of its widest word: what a wrapping text reports at
-    /// `Proposal::Min`.
+    /// `Proposal::Min`. The reading-width cap limits it as in [`widest_word`](Self::widest_word).
     pub fn least_wrapped(&self, run: &TextRun<'_>) -> Vec2 {
         let width = self.widest_word(run);
         Vec2::new(width, self.layout_at(run, width).size().y)
     }
 
     /// The size document `text` takes at its least: a text that wraps is as wide as its widest word, and one that elides
-    /// is at its readable least.
+    /// is at its readable least. Neither reads the text's own `wrap`. The reading-width cap limits the first as in
+    /// [`widest_word`](Self::widest_word).
     pub fn least_doc(&self, text: &crate::primitives::DocText<'_>) -> Vec2 {
         text.least(self.ui.ctx(), self.tokens, self.env.text_direction(), self.wrap_limit())
     }

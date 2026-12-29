@@ -2880,11 +2880,12 @@ fn run_spread<R>(
         };
         let (inner, spread) = child::block(ui, None, layout, |ui| run(ui, env, (None, held), SpreadSweep::Place, body)).0;
         // A row inside another one tells it of the labels it could not keep whole; a body in it told them itself.
-        if let Some(spread) = &spread
-            && spread.children.len() == asked.len()
-        {
-            let cut = |(took, asked): &(&SpreadChild, &SpreadChild)| asked.leaf && asked.note.whole - took.width >= 0.5;
-            report_cuts(&ctx, spread.children.iter().zip(&asked).filter(cut).map(|(_, asked)| !asked.note.first));
+        // Where this sweep placed other children than the one that asked, the row knows only of the last leaf cut.
+        if let Some(spread) = &spread {
+            let paired = spread.children.len() == asked.len();
+            let cut = |(took, asked): &(&SpreadChild, &SpreadChild)| paired && asked.leaf && asked.note.whole - took.width >= 0.5;
+            let cuts = spread.children.iter().zip(&asked).filter(cut).map(|(_, asked)| !asked.note.first);
+            report_cuts(&ctx, cuts.chain(spread.cut_leaf.filter(|_| !paired)));
         }
         (inner, spread, !whole)
     } else {
