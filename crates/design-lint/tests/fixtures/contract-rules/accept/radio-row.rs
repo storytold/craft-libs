@@ -35,6 +35,13 @@ fn branched(ui: &mut Ui) {
             None => Radio::new(2u8).show(ui),
         };
     });
+    Row::new().show(ui, |ui, _| {
+        match unit {
+            Some(_) if picked(Radio::new(1u8).show(ui)) => other.show(ui),
+            None => Radio::new(2u8).show(ui),
+            _ => other.show(ui),
+        };
+    });
 }
 
 /// The stack inside lays the radio buttons out.
@@ -48,6 +55,17 @@ fn nested(ui: &mut Ui) {
     Stack::new().show(ui, |ui, _| {
         Radio::new(1u8).label("Relative").show(ui);
         Radio::new(2u8).label("Absolute").show(ui);
+    });
+}
+
+/// The function declared in the row shows its radio button in the stack.
+fn declared_inside(ui: &mut Ui) {
+    Row::new().show(ui, |ui, _| {
+        fn stacked(ui: &mut Ui) {
+            Radio::new(2u8).show(ui);
+        }
+        Radio::new(1u8).show(ui);
+        Stack::new().show(ui, |ui, _| stacked(ui));
     });
 }
 

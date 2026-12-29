@@ -694,6 +694,44 @@ fn the_window_canvas_leaves_an_alt_press_to_the_variant_of_a_bound_command() {
     }
 }
 
+/// An Alt chord bound in another panel goes before the Alt variant of the application's command, so with nothing
+/// focused the window's document canvas nudges on it, as on any chord of another panel. Without that panel the variant
+/// runs.
+#[trial]
+fn the_window_canvas_nudges_on_an_alt_chord_another_panel_binds() {
+    use crate::runtime::commands::{Binding, CommandDef, Scope, WindowCommand, register_instance};
+    use crate::runtime::focus::NudgeMods;
+    let catalog = Binding::parse("Cmd+Up").ok().zip(Binding::parse("Cmd+Alt+Up").ok()).and_then(|(plain, alt)| {
+        let step = CommandDef::new("trialExact.step", "Step", Scope::app()).with_default(plain).with_alt_variant();
+        AppCatalog::new(vec![step], 1).ok().map(|catalog| catalog.replace_defaults(WindowCommand::Move.id(), vec![alt]))
+    });
+    assert!(catalog.is_some(), "the trial's catalog is valid");
+    for panel in [true, false] {
+        let nudged = Rc::new(Cell::new(0));
+        let sink = Rc::clone(&nudged);
+        let mut show = move |ui: &mut Ui| {
+            if panel {
+                register_instance(ui.ctx(), WindowCommand::SCOPE, id("panel"));
+            }
+            stop(ui, "canvas", KeyUse::CANVAS.with_nudge_mods(NudgeMods::ALL));
+            if intents_of(ui.ctx(), None, false).take_nudge().is_some() {
+                sink.set(sink.get() + 1);
+            }
+        };
+        let mut frames = Frames::new();
+        if let Some(catalog) = &catalog {
+            frames.commands(CommandInput::new().catalog(catalog.clone()));
+        }
+        frames.idle(2, &mut show);
+        take_output(&frames.ctx);
+        let mods = Modifiers::COMMAND | Modifiers::ALT;
+        frames.frame(vec![key_press(Key::ArrowUp, mods), key_release(Key::ArrowUp, mods)], &mut show);
+        frames.frame(Vec::new(), &mut show);
+        let variants: Vec<bool> = take_output(&frames.ctx).fired.into_iter().map(|fired| fired.alt_variant).collect();
+        assert_eq!((nudged.get(), variants), if panel { (1, Vec::new()) } else { (0, vec![true]) }, "the other panel is shown: {panel}");
+    }
+}
+
 /// A recorder holds every press: the app reads none from egui's input, and `focus_holds` answers so before the press.
 #[trial]
 fn a_recorder_holds_its_presses_from_the_app() {

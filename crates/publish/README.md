@@ -92,6 +92,9 @@ fn publish(client_json: &[u8], path: &str, meta: &VideoMetadata, control: &mut d
     came from the request. Up to 16 connections stay open while their request heads are read side
     by side. If more than 16 are still unfinished, the oldest is answered with what it has sent,
     or closed if its request line hasn't arrived in full.
+  - `Loopback::bind_at` listens for a redirect address with a path, and `Loopback::receive` hands
+    each request there to the caller, for a sign-in with a service other than Google. `Pkce`,
+    `random_text`, `form` and `parse_query` name no service either.
   - `SignIn::exchange` trades the code for tokens, and `refresh` gets a new access token.
     - A revoked or expired refresh token (`invalid_grant`) is `Unauthorized`: the user signs in
       again.

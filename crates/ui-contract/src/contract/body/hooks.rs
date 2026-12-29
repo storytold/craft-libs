@@ -2187,7 +2187,7 @@ impl BodyHooks<'_> {
         if footer_in_end(props) || footer_in_body(props) || !self.wide() {
             // A footer the body places scrolls with the body, so a control of it that takes the focus out of view is
             // brought into view by the container, as one of the body is.
-            let owner = (footer_in_body(props) && plan.scroll.is_some()).then_some(ScrollOwner { id: plan.id, view: false });
+            let owner = (footer_in_body(props) && plan.scroll.is_some()).then_some(ScrollOwner { id: plan.id, view: false, covered: 0.0 });
             plan.footer_env = plan.region_env.derive_local(|scoped| {
                 scoped.content_column = true;
                 scoped.scroll_owner = owner.or(scoped.scroll_owner);
