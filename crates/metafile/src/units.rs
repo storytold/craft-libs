@@ -1,6 +1,7 @@
 //! Frame and unit facts for consumers that apply their own fallback scale.
 //! The WMF map-mode scan is adapted from VectorCraft’s metafile importer.
 
+use crate::parts::{Body, Input};
 use crate::{Kind, MAX_STACK, bytes::Bytes, sniff, wmf::PLACEABLE_KEY};
 
 /// File-declared frame and source-unit information; does not assign a default physical scale.
@@ -47,8 +48,13 @@ pub enum EmfPhysicalSize {
 /// a physical size to a file that supplies none. A matching header is not proof that its records
 /// parse successfully: use [`crate::parse`] for the actual picture.
 pub fn unit_facts(bytes: &[u8]) -> Option<UnitFacts> {
-    let b = Bytes(bytes);
-    Some(match sniff(bytes)? {
+    facts(Input::memory(bytes))
+}
+
+/// [`unit_facts`] for a file in memory or read in parts.
+pub(crate) fn facts(mut input: Input<'_>) -> Option<UnitFacts> {
+    let b = Bytes(input.head);
+    Some(match sniff(input.head)? {
         Kind::Emf => UnitFacts::Emf {
             has_frame: matches!((b.i32(24), b.i32(28), b.i32(32), b.i32(36)), (Some(l), Some(t), Some(r), Some(bt)) if r > l && bt > t),
             device: emf_device(b),
@@ -57,7 +63,7 @@ pub fn unit_facts(bytes: &[u8]) -> Option<UnitFacts> {
             let placeable = b.u32(0) == Some(PLACEABLE_KEY);
             if placeable && matches!((b.i16(6), b.i16(8), b.i16(10), b.i16(12)), (Some(l), Some(t), Some(r), Some(bt)) if r > l && bt > t) {
                 UnitFacts::WmfPlaceableFrame
-            } else if wmf_metric(b, if placeable { 22 } else { 0 }) {
+            } else if wmf_metric(&mut input.body, if placeable { 22 } else { 0 }) {
                 UnitFacts::WmfMetricMap
             } else {
                 let units_per_inch = if placeable { b.u16(14).filter(|&inch| inch > 0) } else { None };
@@ -96,7 +102,7 @@ pub(crate) fn emf_device(b: Bytes<'_>) -> Option<EmfDevice> {
 
 // Preserve the VectorCraft compatibility scan: count recognized drawing records under the map
 // mode in which they appear, skipping suppressed shape and PATBLT classes. This is not replay.
-fn wmf_metric(b: Bytes<'_>, start: usize) -> bool {
+fn wmf_metric(b: &mut Body<'_>, start: usize) -> bool {
     const SHAPES: [u16; 10] = [0x0213, 0x0324, 0x0325, 0x0418, 0x041B, 0x0538, 0x061C, 0x0817, 0x081A, 0x0830];
     const DRAW: [u16; 5] = [0x0521, 0x0940, 0x0A32, 0x0B41, 0x0F43];
     const MIX_SKIPS: [u16; 2] = [7, 11]; // R2_XORPEN and R2_NOP
@@ -112,7 +118,7 @@ fn wmf_metric(b: Bytes<'_>, start: usize) -> bool {
     while let (Some(words), Some(function)) = (b.u32(at), b.u16(at.saturating_add(4))) {
         let size = (words as usize).saturating_mul(2);
         let Some(next) = at.checked_add(size) else { break };
-        if function == 0 || size < 6 || next > b.0.len() {
+        if function == 0 || size < 6 || next > b.len() {
             break;
         }
         match function {

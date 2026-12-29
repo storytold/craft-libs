@@ -10,6 +10,7 @@
 //! - two vowels side by side may be divided (`по-эт`, `ма-як`).
 
 use super::is_cyrillic;
+use crate::work::Counted;
 
 /// Russian vowels.
 fn is_vowel(c: char) -> bool {
@@ -24,14 +25,14 @@ fn sticks_left(c: char) -> bool {
 /// Break points of a lowercase Russian word (letters only): each is the index of the letter that
 /// starts a new line. Empty for words with letters outside the Russian alphabet.
 pub fn points(c: &[char]) -> Vec<usize> {
+    let c = Counted::new(c);
     let n = c.len();
     if n < 4 || !c.iter().all(|&x| is_cyrillic(x) && x.is_alphabetic()) {
         return vec![];
     }
-    let vowels: Vec<usize> = (0..n).filter(|&i| c.get(i).is_some_and(|&x| is_vowel(x))).collect();
-    let mut out = vec![];
-    for pair in vowels.windows(2) {
-        let [a, b] = pair else { continue };
+    let vowels = Counted::new((0..n).filter(|&i| c.get(i).is_some_and(|&x| is_vowel(x))).collect::<Vec<usize>>());
+    let mut out = Counted::new(vec![]);
+    for (a, b) in vowels.iter().zip(vowels.iter().skip(1)) {
         let (start, end) = (a + 1, *b);
         // The letters that must stay on the left: signs and `й` right after the vowel or after a
         // consonant of the cluster.
@@ -63,7 +64,7 @@ pub fn points(c: &[char]) -> Vec<usize> {
             out.push(cut);
         }
     }
-    out
+    out.into_inner()
 }
 
 #[cfg(test)]

@@ -4,7 +4,7 @@
 use crate::runtime::egui::areas::Layer;
 use crate::runtime::egui::sizing::{self, Rerun};
 use crate::runtime::egui::{access, memory};
-use crate::runtime::env::{Env, Scoped};
+use crate::runtime::env::{AppValues, Env, Scoped};
 use crate::runtime::reads::BindKey;
 use crate::runtime::shift::{Clip, Shift};
 use egui::{Align, Context, Direction, Id, Layout, RecordShift, Rect, Ui, UiBuilder, Vec2};
@@ -110,7 +110,8 @@ impl LiveRoom {
         if memory::peek_copy::<Vec2>(&ctx, key.with("size")).is_none() {
             let bound = |reach: f32, window: f32| if reach.is_finite() { reach.max(0.0) } else { window };
             let window = ctx.content_rect().size();
-            let room = Rect::from_min_size(ui.available_rect_before_wrap().min, Vec2::new(bound(reach.x, window.x), bound(reach.y, window.y)));
+            let size = Vec2::new(bound(reach.x, window.x), bound(reach.y, window.y));
+            let room = crate::layout::corner_of(ui.available_rect_before_wrap(), size);
             let env = Env::of(ui).derive_local(start_content);
             let style = Arc::clone(ui.style());
             let layout = content_layout(*ui.layout());
@@ -143,7 +144,7 @@ impl LiveRoom {
             return rect;
         }
         // The content shows in the env captured here: the view keys on the geometry it hands down, as if it read it.
-        crate::runtime::replay::note_app_values(&ctx, &[crate::runtime::env::AppValues::whole_scope()]);
+        crate::runtime::replay::note_app_values(&ctx, &[AppValues::whole_scope(), AppValues::enclosing_panel()]);
         let env = Env::of(ui);
         let style = Arc::clone(ui.style());
         memory::put(&ctx, key.with("env"), RoomEnv(env, style));

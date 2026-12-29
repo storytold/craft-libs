@@ -12,6 +12,7 @@
 //! without decoding pixels; `tiff.rs` decodes the pixels of one directory.
 
 use std::collections::HashSet;
+use std::ops::ControlFlow;
 
 use crate::error::CodecError;
 use crate::format::Format;
@@ -24,6 +25,9 @@ const MAX_ENTRIES: u64 = u16::MAX as u64;
 const MAX_SUB_DEPTH: usize = 4;
 /// SubIFD offsets followed per directory.
 const MAX_SUBIFDS: u64 = 256;
+/// ExtraSamples values listed for one file beyond its length in bytes (16 MiB of them), for pages
+/// that share one array: 10,000 pages may list about 400 each.
+const SHARED_EXTRA_SAMPLES: u64 = 1 << 22;
 
 pub(crate) const TAG_NEW_SUBFILE_TYPE: u16 = 254;
 pub(crate) const TAG_SUBFILE_TYPE: u16 = 255;
@@ -35,7 +39,10 @@ pub(crate) const TAG_PHOTOMETRIC: u16 = 262;
 pub(crate) const TAG_ORIENTATION: u16 = 274;
 pub(crate) const TAG_SAMPLES: u16 = 277;
 pub(crate) const TAG_ROWS_PER_STRIP: u16 = 278;
+const TAG_X_RESOLUTION: u16 = 282;
+const TAG_Y_RESOLUTION: u16 = 283;
 pub(crate) const TAG_PLANAR: u16 = 284;
+const TAG_RESOLUTION_UNIT: u16 = 296;
 pub(crate) const TAG_COLOR_MAP: u16 = 320;
 pub(crate) const TAG_TILE_WIDTH: u16 = 322;
 pub(crate) const TAG_TILE_LENGTH: u16 = 323;
@@ -353,8 +360,16 @@ pub struct TiffPage {
     /// TIFF `InkSet` (tag 332), when present. Only meaningful for photometric 5 (Separated).
     pub ink_set: Option<InkSet>,
     /// TIFF `ExtraSamples` (tag 338), one per extra sample. Empty when the tag is absent or
-    /// unreadable.
+    /// unreadable, or past the limit [`TiffInfo::complete`] describes.
     pub extra_samples: Vec<ExtraSampleKind>,
+}
+
+impl TiffPage {
+    /// Whether this is a full-resolution page of the main chain with a size, the first of which
+    /// is the default page.
+    fn opens_first(&self) -> bool {
+        self.parent.is_none() && self.kind == TiffPageKind::Page && self.width > 0 && self.height > 0
+    }
 }
 
 /// The TIFF `InkSet` tag (332) of a separated image.
@@ -411,18 +426,27 @@ pub struct TiffInfo {
     /// Main-chain directories in file order, each followed by its SubIFDs (depth first).
     pub pages: Vec<TiffPage>,
     /// `false` for unreadable directories or child lists, cycles, or directory/depth/count limits.
-    /// The pages listed up to that point are still valid.
+    /// The pages listed up to that point are still valid. Also `false` when the pages declare more
+    /// extra samples together than are listed for one file (its length in bytes plus 4,194,304):
+    /// a page whose extra samples do not fit in what the pages before it left of that limit is
+    /// listed with an empty [`TiffPage::extra_samples`].
     pub complete: bool,
+}
+
+/// The page of a TIFF file that is opened by default ([`TiffInfo::default_page`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TiffDefaultPage {
+    /// Its index in [`TiffInfo::pages`].
+    pub index: usize,
+    /// Byte offset of its directory in the file ([`TiffPage::ifd_offset`]).
+    pub ifd_offset: u64,
 }
 
 impl TiffInfo {
     /// The page opened by default, like Photoshop: the first full-resolution directory of the
     /// main chain (reduced-resolution copies and masks are skipped), else the first directory.
     pub fn default_page(&self) -> Option<usize> {
-        self.pages
-            .iter()
-            .position(|p| p.parent.is_none() && p.kind == TiffPageKind::Page && p.width > 0 && p.height > 0)
-            .or_else(|| (!self.pages.is_empty()).then_some(0))
+        self.pages.iter().position(TiffPage::opens_first).or_else(|| (!self.pages.is_empty()).then_some(0))
     }
 
     /// Full-resolution pages in the main chain (what Photoshop calls the pages of the file).
@@ -431,6 +455,7 @@ impl TiffInfo {
     }
 }
 
+/// The directory as a page, without its `extra_samples`.
 fn describe(f: &File<'_>, ifd: &Ifd, parent: Option<usize>) -> TiffPage {
     let new_kind = f.tag_uint(ifd, TAG_NEW_SUBFILE_TYPE).unwrap_or(0);
     let old_kind = f.tag_uint(ifd, TAG_SUBFILE_TYPE).unwrap_or(1);
@@ -457,18 +482,24 @@ fn describe(f: &File<'_>, ifd: &Ifd, parent: Option<usize>) -> TiffPage {
         tiled: ifd.get(TAG_TILE_OFFSETS).is_some(),
         planar: f.tag_uint(ifd, TAG_PLANAR) == Some(2),
         ink_set: f.tag_uint(ifd, TAG_INK_SET).map(|v| InkSet::from_tag(u16::try_from(v).unwrap_or(u16::MAX))),
-        // Capped at the sample count: a file cannot have more extra samples than samples.
-        extra_samples: f
-            .tag_uints(ifd, TAG_EXTRA_SAMPLES, u64::from(u16_of(TAG_SAMPLES, 1)))
-            .unwrap_or_default()
-            .into_iter()
-            .map(|v| ExtraSampleKind::from_tag(u16::try_from(v).unwrap_or(u16::MAX)))
-            .collect(),
+        extra_samples: Vec::new(),
     }
+}
+
+/// Where a [`Walk`] ends.
+#[derive(Clone, Copy)]
+enum Until {
+    /// At the end of the file's directories.
+    End,
+    /// At the first page that [`TiffPage::opens_first`].
+    DefaultPage,
+    /// At the page with this index.
+    Page(usize),
 }
 
 struct Walk<'a, 'f> {
     f: &'f File<'a>,
+    until: Until,
     seen: HashSet<u64>,
     pages: Vec<TiffPage>,
     complete: bool,
@@ -476,43 +507,94 @@ struct Walk<'a, 'f> {
     /// total size is bounded by the file; overlapping tables (a hostile file) would otherwise
     /// make every one of thousands of directories cost a full 65,535-entry parse.
     entry_budget: u64,
+    /// ExtraSamples values that may still be copied; `None` leaves every page's list empty.
+    extra_budget: Option<u64>,
 }
 
-impl Walk<'_, '_> {
+impl<'a, 'f> Walk<'a, 'f> {
+    /// Walks the directories of `f` up to `until`. An error when the first one cannot be read.
+    fn run(f: &'f File<'a>, until: Until, extra_budget: Option<u64>) -> Result<Self, CodecError> {
+        let entry_budget = (f.b.len() as u64) / 12 + 64;
+        let mut w = Walk { f, until, seen: HashSet::new(), pages: Vec::new(), complete: true, entry_budget, extra_budget };
+        // Whether the walk ended at `until` or ran out of directories, `pages` tells.
+        let _ = w.chain(f.first_ifd, None, 0);
+        if w.pages.is_empty() {
+            return Err(CodecError::malformed(Format::Tiff, "the first image directory is missing or cut off"));
+        }
+        Ok(w)
+    }
+
+    fn info(self) -> TiffInfo {
+        TiffInfo { big_tiff: self.f.big, little_endian: self.f.le, pages: self.pages, complete: self.complete }
+    }
+
     /// Follows a chain of directories starting at `at`, listing each with `parent` and then
-    /// its SubIFDs.
-    fn chain(&mut self, mut at: u64, parent: Option<usize>, depth: usize) {
+    /// its SubIFDs. Breaks once the page `until` names is listed.
+    fn chain(&mut self, mut at: u64, parent: Option<usize>, depth: usize) -> ControlFlow<()> {
         while at != 0 {
             if self.pages.len() >= MAX_IFDS || !self.seen.insert(at) {
                 self.complete = false;
-                return;
+                return ControlFlow::Continue(());
             }
             let Some(n) = self.f.entry_count(at) else {
                 self.complete = false;
-                return;
+                return ControlFlow::Continue(());
             };
             if n > self.entry_budget {
                 self.complete = false;
-                return;
+                return ControlFlow::Continue(());
             }
             self.entry_budget -= n;
             let Some(ifd) = self.f.ifd(at) else {
                 self.complete = false;
-                return;
+                return ControlFlow::Continue(());
             };
             let index = self.pages.len();
-            self.pages.push(describe(self.f, &ifd, parent));
+            let mut page = describe(self.f, &ifd, parent);
+            page.extra_samples = self.extra_samples(&ifd, page.samples_per_pixel);
+            let last = match self.until {
+                Until::End => false,
+                Until::DefaultPage => page.opens_first(),
+                Until::Page(wanted) => index == wanted,
+            };
+            self.pages.push(page);
+            if last {
+                return ControlFlow::Break(());
+            }
             let (children, complete) = self.f.sub_ifds(&ifd);
             self.complete &= complete;
             if depth < MAX_SUB_DEPTH {
                 for sub in children {
-                    self.chain(sub, Some(index), depth + 1);
+                    self.chain(sub, Some(index), depth + 1)?;
                 }
             } else if !children.is_empty() {
                 self.complete = false;
             }
             at = ifd.next;
         }
+        ControlFlow::Continue(())
+    }
+
+    /// The directory's ExtraSamples, at most `samples` of them: a file cannot have more extra
+    /// samples than samples. Empty, with the walk marked incomplete, when they pass the budget.
+    fn extra_samples(&mut self, ifd: &Ifd, samples: u16) -> Vec<ExtraSampleKind> {
+        let Some(budget) = self.extra_budget else { return Vec::new() };
+        let Some(e) = ifd.get(TAG_EXTRA_SAMPLES) else { return Vec::new() };
+        let e = Entry { count: e.count.min(u64::from(samples)), ..*e };
+        // Neither read nor counted: values that run past the end of the file, or are not unsigned
+        // integers.
+        if self.f.data(&e).is_none() || self.f.uint(&e, 0).is_none() {
+            return Vec::new();
+        }
+        let Some(left) = budget.checked_sub(e.count) else {
+            self.complete = false;
+            return Vec::new();
+        };
+        self.extra_budget = Some(left);
+        (0..e.count)
+            .map(|i| self.f.uint(&e, i).map(|v| ExtraSampleKind::from_tag(u16::try_from(v).unwrap_or(u16::MAX))))
+            .collect::<Option<_>>()
+            .unwrap_or_default()
     }
 }
 
@@ -520,17 +602,52 @@ impl Walk<'_, '_> {
 /// the first directory cannot be read; a damaged chain after it ends the list early
 /// (`complete == false`).
 pub fn tiff_info(bytes: &[u8]) -> Result<TiffInfo, CodecError> {
-    let f = File::parse(bytes).ok_or_else(|| CodecError::malformed(Format::Tiff, "not a TIFF or BigTIFF header"))?;
-    info_of(&f)
+    let f = parse(bytes)?;
+    // Arrays that do not overlap hold no more values than the file has bytes.
+    let extra_budget = (f.b.len() as u64).saturating_add(SHARED_EXTRA_SAMPLES);
+    Ok(Walk::run(&f, Until::End, Some(extra_budget))?.info())
 }
 
-pub(crate) fn info_of(f: &File<'_>) -> Result<TiffInfo, CodecError> {
-    let mut w = Walk { f, seen: HashSet::new(), pages: Vec::new(), complete: true, entry_budget: (f.b.len() as u64) / 12 + 64 };
-    w.chain(f.first_ifd, None, 0);
-    if w.pages.is_empty() {
-        return Err(CodecError::malformed(Format::Tiff, "the first image directory is missing or cut off"));
-    }
-    Ok(TiffInfo { big_tiff: f.big, little_endian: f.le, pages: w.pages, complete: w.complete })
+/// The directories [`tiff_info`] lists, with every `extra_samples` left empty and not counted in
+/// `complete`.
+pub(crate) fn directories(f: &File<'_>) -> Result<TiffInfo, CodecError> {
+    Ok(Walk::run(f, Until::End, None)?.info())
+}
+
+/// Page `page` of [`tiff_info`]'s list (`None`: [`TiffInfo::default_page`]) with its index, its
+/// `extra_samples` left empty. Reads no directory after that page. An error when the page does not
+/// exist or the first directory cannot be read.
+pub(crate) fn find_page(f: &File<'_>, page: Option<usize>) -> Result<(usize, TiffPage), CodecError> {
+    let info = Walk::run(f, page.map_or(Until::DefaultPage, Until::Page), None)?.info();
+    let index = page.or_else(|| info.default_page()).unwrap_or(0);
+    let page = info.pages.into_iter().nth(index).ok_or_else(|| CodecError::InvalidImage(format!("TIFF page {index} does not exist")))?;
+    Ok((index, page))
+}
+
+/// Finds the page a decoder opens by default; see [`crate::tiff_default_page`].
+pub(crate) fn default_page(bytes: &[u8]) -> Result<TiffDefaultPage, CodecError> {
+    let (index, page) = find_page(&parse(bytes)?, None)?;
+    Ok(TiffDefaultPage { index, ifd_offset: page.ifd_offset })
+}
+
+/// [`File::parse`] with an error for bytes that are not a (Big)TIFF.
+pub(crate) fn parse(bytes: &[u8]) -> Result<File<'_>, CodecError> {
+    File::parse(bytes).ok_or_else(|| CodecError::malformed(Format::Tiff, "not a TIFF or BigTIFF header"))
+}
+
+/// A directory's XResolution and YResolution in pixels per inch, in the stored pixels' axes.
+/// `None` unless both are positive and ResolutionUnit is inches (also when it is absent or
+/// unreadable) or centimeters.
+pub(crate) fn resolution_of(f: &File<'_>, ifd: &Ifd) -> Option<(f64, f64)> {
+    let per_inch = match f.tag_uint(ifd, TAG_RESOLUTION_UNIT).unwrap_or(2) {
+        2 => 1.0,
+        3 => 2.54,
+        _ => return None,
+    };
+    // `Metadata::dpi` holds them as `f32`, which has a smaller range.
+    let usable = |v: &f64| *v as f32 > 0.0 && (*v as f32).is_finite();
+    let axis = |tag| f.tag_f64(ifd, tag).map(|v| v * per_inch).filter(usable);
+    Some((axis(TAG_X_RESOLUTION)?, axis(TAG_Y_RESOLUTION)?))
 }
 
 #[cfg(test)]
@@ -557,5 +674,96 @@ mod tests {
         let info = tiff_info(&b).expect("the first directory is readable");
         assert!(!info.complete);
         assert!(info.pages.len() < 200, "{} directories parsed", info.pages.len());
+    }
+
+    /// Offset of directory `k` in a [`file`] with `data` bytes before the directories.
+    fn directory_at(data: usize, k: usize) -> u32 {
+        (8 + data + k * (2 + 4 * 12 + 4)) as u32
+    }
+
+    /// A classic little-endian TIFF of `data` followed by directories of four entries, each a tag,
+    /// a count and a value or offset. The first `chained` form the main chain.
+    fn file(data: &[u8], directories: &[[(u16, u32, u32); 4]], chained: usize) -> Vec<u8> {
+        let mut b = [b"II\x2a\0".as_slice(), &directory_at(data.len(), 0).to_le_bytes(), data].concat();
+        for (k, entries) in directories.iter().enumerate() {
+            b.extend(4u16.to_le_bytes());
+            for &(tag, count, value) in entries {
+                let ty: u16 = if tag == TAG_EXTRA_SAMPLES { 3 } else { 4 };
+                b.extend([tag, ty].iter().flat_map(|v| v.to_le_bytes()));
+                b.extend([count, value].iter().flat_map(|v| v.to_le_bytes()));
+            }
+            let next = if k + 1 < chained { directory_at(data.len(), k + 1) } else { 0 };
+            b.extend(next.to_le_bytes());
+        }
+        b
+    }
+
+    /// `pages` pages of `samples` samples whose ExtraSamples values are at `at`, then one page of
+    /// eight. An array of `samples` values at offset 8 comes before them.
+    fn sharing_extra_samples(pages: usize, samples: u16, at: u32) -> Vec<u8> {
+        let page = |n, at| [(TAG_WIDTH, 1, 1), (TAG_HEIGHT, 1, 1), (TAG_SAMPLES, 1, n), (TAG_EXTRA_SAMPLES, n, at)];
+        let mut directories = vec![page(u32::from(samples), at); pages];
+        directories.push(page(8, 8));
+        file(&vec![0; 2 * usize::from(samples)], &directories, pages + 1)
+    }
+
+    #[test]
+    fn pages_sharing_an_extra_samples_array_copy_a_bounded_number_of_values() {
+        let copied = |info: &TiffInfo| info.pages.iter().map(|p| p.extra_samples.len()).sum::<usize>();
+        let b = sharing_extra_samples(200, u16::MAX, 8);
+        let info = tiff_info(&b).unwrap();
+        assert_eq!((info.pages.len(), info.page_count(), info.complete), (201, 201, false));
+        assert_eq!(info.pages[0].extra_samples.len(), usize::from(u16::MAX));
+        assert!(copied(&info) as u64 <= b.len() as u64 + SHARED_EXTRA_SAMPLES, "{} values from {} bytes", copied(&info), b.len());
+        assert_eq!((info.pages[199].extra_samples.len(), info.pages[200].extra_samples.len()), (0, 8), "a page that still fits is listed whole");
+        // Decoding copies none of them, so the list of directories stays complete.
+        let info = directories(&parse(&b).unwrap()).unwrap();
+        assert_eq!((info.pages.len(), copied(&info), info.complete), (201, 0, true));
+        if cfg!(feature = "tiff") {
+            assert!(crate::has_unretained_source_data(&b).unwrap(), "every page is inspected");
+        }
+        // A writer may store one array for all its pages.
+        let info = tiff_info(&sharing_extra_samples(50, 2000, 8)).unwrap();
+        assert_eq!((copied(&info), info.complete), (50 * 2000 + 8, true));
+    }
+
+    /// ExtraSamples that cannot be read leave the limit to the pages that have some.
+    #[test]
+    fn unreadable_extra_samples_do_not_count_toward_the_limit() {
+        let data = 2 * usize::from(u16::MAX);
+        let mut signed = sharing_extra_samples(200, u16::MAX, 8);
+        for k in 0..200 {
+            // The type of the fourth entry: SSHORT.
+            signed[directory_at(data, k) as usize + 2 + 3 * 12 + 2] = 8;
+        }
+        // The first values are inside the file and the last ones past its end.
+        let cut_off = sharing_extra_samples(200, u16::MAX, directory_at(data, 0));
+        for b in [signed, cut_off] {
+            let info = tiff_info(&b).unwrap();
+            assert_eq!((info.pages.len(), info.complete), (201, true));
+            assert!(info.pages[..200].iter().all(|p| p.extra_samples.is_empty()));
+            assert_eq!(info.pages[200].extra_samples.len(), 8);
+        }
+    }
+
+    #[test]
+    fn a_page_is_found_without_reading_the_directories_after_it() {
+        let page = |kind, sub| [(TAG_NEW_SUBFILE_TYPE, 1, kind), (TAG_WIDTH, 1, 9), (TAG_HEIGHT, 1, 7), (TAG_SUB_IFDS, 1, sub)];
+        // A reduced copy with a full-size SubIFD, which is not the default page, and three pages.
+        let b = file(&[], &[page(1, directory_at(0, 4)), page(0, 0), page(0, 0), page(0, 0), page(0, 0)], 4);
+        let f = parse(&b).unwrap();
+        let info = tiff_info(&b).unwrap();
+        assert_eq!((info.pages.len(), info.default_page()), (5, Some(2)));
+        assert_eq!(default_page(&b).unwrap(), TiffDefaultPage { index: 2, ifd_offset: info.pages[2].ifd_offset });
+        assert_eq!(Walk::run(&f, Until::DefaultPage, None).unwrap().pages.len(), 3);
+        for (i, listed) in info.pages.iter().enumerate() {
+            assert_eq!(find_page(&f, Some(i)).unwrap(), (i, listed.clone()));
+            assert_eq!(Walk::run(&f, Until::Page(i), None).unwrap().pages.len(), i + 1);
+        }
+        assert!(find_page(&f, Some(5)).is_err());
+        // Without a full-resolution page the first directory is the default.
+        let b = file(&[], &[page(1, 0), page(4, 0)], 2);
+        assert_eq!(default_page(&b).unwrap(), TiffDefaultPage { index: 0, ifd_offset: 8 });
+        assert!(default_page(&b[..12]).is_err());
     }
 }
