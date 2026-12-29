@@ -932,15 +932,38 @@ fn with_kept_files(
         terminal: bool,
         kids: std::collections::HashMap<String, DirNode>,
     }
-    fn insert_dir(root: &mut DirNode, path: &str) {
+    impl Drop for DirNode {
+        fn drop(&mut self) {
+            // Unwind deep tries iteratively so an adversarial deep path cannot overflow the stack.
+            let mut stack = Vec::new();
+            if !self.kids.is_empty() {
+                stack.push(std::mem::take(&mut self.kids));
+            }
+            while let Some(mut kids) = stack.pop() {
+                for (_, mut child) in kids.drain() {
+                    if !child.kids.is_empty() {
+                        stack.push(std::mem::take(&mut child.kids));
+                    }
+                }
+            }
+        }
+    }
+    fn insert_dir(root: &mut DirNode, path: &str, budget: &mut usize) -> Result<(), String> {
         let mut node = root;
         for seg in path.trim_end_matches('/').split('/') {
             if seg.is_empty() {
                 continue;
             }
+            if !node.kids.contains_key(seg) {
+                if *budget == 0 {
+                    return Err("ODT: too many retained path references to package".to_string());
+                }
+                *budget -= 1;
+            }
             node = node.kids.entry(seg.to_string()).or_default();
         }
         node.terminal = true;
+        Ok(())
     }
     fn under_dir(root: &DirNode, path: &str) -> bool {
         let mut node = root;
@@ -954,17 +977,12 @@ fn with_kept_files(
         false
     }
     let mut dirs = DirNode::default();
-    // Retained references go into the trie, with a bounded total node count. No path is
-    // silently dropped: an index that does not fit is an explicit export error.
+    // Retained references go into the trie, with a bounded count of newly created nodes. Shared
+    // prefixes and duplicate references cost nothing; exhausting the budget is an explicit error.
     const MAX_DIR_NODES: usize = 100_000;
-    let mut nodes = 0usize;
+    let mut budget = MAX_DIR_NODES;
     for w in wanted.iter().chain(&styles_wanted) {
-        let segments = w.trim_end_matches('/').split('/').filter(|s| !s.is_empty()).count();
-        if nodes.saturating_add(segments) > MAX_DIR_NODES {
-            return Err("ODT: too many retained path references to package".to_string());
-        }
-        nodes += segments;
-        insert_dir(&mut dirs, w);
+        insert_dir(&mut dirs, w, &mut budget)?;
     }
     let linked = |p: &str| wanted.contains(p) || styles_wanted.contains(p) || under_dir(&dirs, p);
     let entry = |manifest: &mut String, path: &str, mime: &str| {
@@ -1471,7 +1489,7 @@ fn ns_prefix_for(uri: &str, canonical: &str, scope: &NsScope, decls: &mut Vec<(S
     if scope.get(canonical).is_some_and(|u| u.as_ref() == uri) {
         return canonical.to_string();
     }
-    if let Some((prefix, _)) = scope.visible().into_iter().find(|(_, u)| u.as_ref() == uri) {
+    if let Some((prefix, _)) = scope.visible().into_iter().find(|(p, u)| !p.is_empty() && u.as_ref() == uri) {
         return prefix.to_string();
     }
     let mut prefix = canonical.to_string();
@@ -1486,16 +1504,23 @@ fn ns_prefix_for(uri: &str, canonical: &str, scope: &NsScope, decls: &mut Vec<(S
 
 /// The `style:background-image` child for a layout whose scope is `scope`, using prefixes bound
 /// to the ODF style and XLink namespaces there (declaring temporary prefixes when rebound).
-fn background_element(scope: &NsScope, href: &str, repeat: &str, opacity: &str) -> String {
+fn background_element(scope: &NsScope, href: &str, repeat: &str, opacity: Option<&str>) -> String {
     let mut decls = Vec::new();
     let s = ns_prefix_for(STYLE_NS, "style", scope, &mut decls);
     let x = ns_prefix_for(XLINK_NS, "xlink", scope, &mut decls);
+    let draw_opacity = match opacity {
+        Some(value) => {
+            let d = ns_prefix_for(DRAW_NS, "draw", scope, &mut decls);
+            format!(" {d}:opacity=\"{value}%\"")
+        }
+        None => String::new(),
+    };
     let mut decl_attrs = String::new();
     for (prefix, uri) in &decls {
         decl_attrs.push_str(&format!(" xmlns:{prefix}=\"{}\"", craft_xml::esc_attr(uri)));
     }
     format!(
-        "<{s}:background-image{decl_attrs} {x}:href=\"{}\" {x}:type=\"simple\" {x}:actuate=\"onLoad\" {s}:position=\"center center\" {s}:repeat=\"{repeat}\"{opacity}/>",
+        "<{s}:background-image{decl_attrs} {x}:href=\"{}\" {x}:type=\"simple\" {x}:actuate=\"onLoad\" {s}:position=\"center center\" {s}:repeat=\"{repeat}\"{draw_opacity}/>",
         craft_xml::esc_attr(href)
     )
 }
@@ -1578,6 +1603,10 @@ struct NsScope {
     /// Compacted prefix → URI bindings, shared (cheap to clone) between scope snapshots.
     base: Option<std::sync::Arc<std::collections::HashMap<std::sync::Arc<str>, std::sync::Arc<str>>>>,
     depth: usize,
+    /// Declarations added along the current scope path; bounded to prevent map-copy amplification.
+    count: usize,
+    /// Set once `count` exceeds [`NsScope::MAX_DECLS`]; the scan reports an export error.
+    overflow: bool,
 }
 
 #[derive(Debug)]
@@ -1589,6 +1618,7 @@ struct NsBinding {
 
 impl NsScope {
     const MAX_CHAIN: usize = 32;
+    const MAX_DECLS: usize = 2048;
 
     fn get(&self, prefix: &str) -> Option<std::sync::Arc<str>> {
         let mut cur = self.top.as_ref();
@@ -1604,6 +1634,14 @@ impl NsScope {
         self.get(prefix).is_some()
     }
     fn insert(&mut self, prefix: String, uri: Option<std::sync::Arc<str>>) {
+        if self.overflow {
+            return;
+        }
+        self.count += 1;
+        if self.count > Self::MAX_DECLS {
+            self.overflow = true;
+            return;
+        }
         self.top = Some(std::sync::Arc::new(NsBinding { prefix: std::sync::Arc::from(prefix), uri, parent: self.top.clone() }));
         self.depth += 1;
         if self.depth >= Self::MAX_CHAIN {
@@ -1812,11 +1850,13 @@ fn layout_spans(styles: &str) -> Result<Vec<LayoutSpan>, String> {
     let mut depth = 0usize;
     let mut open: Option<((usize, usize), NsScope)> = None;
     let mut last_end = 0usize;
+    let mut overflow = false;
     super::xml::events_at(styles.as_bytes(), |ev, (start, end)| match ev {
         super::xml::Ev::Start(name, attrs) => {
             last_end = last_end.max(end);
             let saved = scope.clone();
             apply_decls(&mut scope, &attrs);
+            overflow |= scope.overflow;
             let self_closing = styles.get(start..end).is_some_and(|raw| raw.trim_end().ends_with("/>"));
             if style_name(&name, "page-layout-properties", &scope) {
                 if self_closing {
@@ -1859,7 +1899,7 @@ fn layout_spans(styles: &str) -> Result<Vec<LayoutSpan>, String> {
     // A scan that stopped before the end of the document (a tag with too many namespace
     // declarations) cannot see every retained layout: report it instead of leaving them with
     // stale fills.
-    if last_end < styles.trim_end().len() {
+    if overflow || last_end < styles.trim_end().len() {
         return Err("ODT: retained styles declare too many namespaces to rewrite their page fills".to_string());
     }
     Ok(out)
@@ -2314,8 +2354,8 @@ fn page_background(doc: &Document, w: &mut Writer, mut styles: String) -> Result
     // fractional transparency (99.75% is 0.25% opaque, not 0%), with trailing zeros dropped so
     // whole percents stay integers.
     let opacity_value = format!("{:.2}", (100.0 - transparency).clamp(0.0, 100.0));
-    let opacity_value = opacity_value.trim_end_matches('0').trim_end_matches('.');
-    let opacity = if transparency > 0.0 { format!(" draw:opacity=\"{opacity_value}%\"") } else { String::new() };
+    let opacity_value = opacity_value.trim_end_matches('0').trim_end_matches('.').to_string();
+    let opacity = (transparency > 0.0).then_some(opacity_value.as_str());
     // Replace or add the bitmap attributes and background child on every layout, preserving
     // unrelated properties and keeping only one background declaration.
     let layouts = layout_spans(&styles)?;
@@ -2323,7 +2363,7 @@ fn page_background(doc: &Document, w: &mut Writer, mut styles: String) -> Result
     let mut last = 0usize;
     for LayoutSpan { open, close, scope } in layouts {
         out.push_str(&styles[last..open.0]);
-        let bg_el = background_element(&scope, &name, repeat, &opacity);
+        let bg_el = background_element(&scope, &name, repeat, opacity);
         let raw = &styles[open.0..open.1];
         let self_closing = raw[..raw.len() - 1].trim_end().ends_with('/');
         let attrs = [
@@ -2449,7 +2489,7 @@ mod setting_tests {
         scope.insert("style".into(), Some(std::sync::Arc::from("urn:foreign")));
         scope.insert("s".into(), Some(std::sync::Arc::from(super::STYLE_NS)));
         scope.insert("xl".into(), Some(std::sync::Arc::from(super::XLINK_NS)));
-        let el = super::background_element(&scope, "Pictures/x.png", "stretch", "");
+        let el = super::background_element(&scope, "Pictures/x.png", "stretch", None);
         assert!(el.starts_with("<s:background-image "), "style prefix resolved in scope: {el}");
         assert!(el.contains("xl:href=\"Pictures/x.png\""), "xlink prefix resolved in scope: {el}");
         assert!(el.contains("s:repeat=\"stretch\""), "style attributes use the ODF prefix: {el}");
