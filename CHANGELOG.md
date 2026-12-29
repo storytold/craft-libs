@@ -13,7 +13,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
   reported their whole line, so a short row cut the button beside them.
 - An elided text in a `RowAlign::SpaceBetween` row narrows before a button inside a `Row` or a `Stack` in that row. Before,
   the button could be cut in a row a few points too narrow.
-- A component that takes clicks and wraps its content tells the row so with `Component::wraps_whole`.
+- A container inside a short row is measured again when the row gives it more room and a text or a label in it was cut.
+- The least width of Chinese and Japanese text that wraps is that of about four characters. Before, a sentence without a
+  space counted as one word.
+- A component that takes clicks or the focus and wraps its content tells the row so with `Component::wraps_whole`.
   `MeasureCx::widest_word`, `least_wrapped` and `least_doc` give the least of a text that wraps.
 
 ### craft-ui-contract: a button keeps its label in a short `SpaceBetween` row
@@ -21,6 +24,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - In a `RowAlign::SpaceBetween` row that does not wrap and is too short for its children, a text that elides or wraps,
   or a link that elides, narrows before a button beside it, and a field gives its blank length first. Before, the first
   child kept its width and the button after it showed a cut label while the text still had room.
+
+### Image readers: DDS, DPX, Cineon, FITS and SGI decode without a second full-size buffer
+
+- `craft-image-codecs`: the decoders of DDS with more than 8 bits a channel, DPX, Cineon, 16-bit and float FITS, and SGI
+  write the image's bytes directly. Before, they filled a full-size buffer of samples and copied it, which
+  `Limits::max_alloc` did not count. `craft-raster-codecs` gets the same change for the formats it shares, and for each
+  level in `dds::decode_levels`. DPX, Cineon and SGI still use a one-row buffer, and an image still needs a second
+  buffer while it is turned upright according to its orientation.
+- `craft-dds`: `Texture::decode16_ne_bytes_with_limit` returns 16-bit samples as bytes in native order. A 16-bit decode
+  of BC1 to BC3 no longer holds an 8-bit decode beside its result.
+- A FITS image of 8- or 16-bit integers opens as F32 when a value other than a blank pixel is negative or above 65535
+  after `BZERO` is added. When the F32 samples exceed `Limits::max_alloc`, the image is now refused before they are
+  allocated. Before, it was refused afterward.
 
 ### craft-font-store: no font is deleted without proof after an install or a removal that was cut short
 
@@ -85,6 +101,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A document canvas leaves Alt with Home, End, Page Up, Page Down, a Ctrl or Cmd arrow or a Ctrl or Cmd Enter to the
   command bound to the key without Alt when that command has an Alt variant (`CommandDef::has_alt_variant`). Before, the
   canvas could take the press, and the variant did not run.
+- An enabled command of another panel that is bound to the Alt chord itself goes before the variant, so with nothing
+  focused a canvas that nudges on that chord keeps it, as it keeps any other arrow chord of another panel.
 - The other checks for a bound Alt chord count the variant too: its press types no text, and it comes before a menu
   title's access key. In a text field, Alt chords that the typing rule leaves to the text still type.
 
@@ -100,6 +118,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `PreferencesState::focus_result` reveals and highlights a setting, as `pick_result` does, and gives the keyboard focus
   to the first control of its row that Tab reaches. `pick_result` still leaves the focus where it is.
+- `PreferencesLayout::Cards` and `PreferencesLayout::Tabs` only show the setting's page: they highlight no row and move
+  no focus.
 
 ### craft-ui-patterns: whole-number fields take `4.0`, and a refusal names the range
 
@@ -177,6 +197,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The radio buttons of New Guide, Color Range, Selective Color, Color Balance, the layer styles and Page Setup wrap
   instead of squeezing the last label.
 
+### craft-design-lint: the contract rules leave a test file out, and `layout/radio-row` counts match guards
+
+- A file with `#![cfg(test)]` is test code to the contract rules (`behavior/*`, `props/*`, `style/*`, `contract/*`,
+  `api/non-exhaustive`), as a `#[cfg(test)]` module is. `contract/unsafe-allow` still reads both. Calls in a
+  test-only trait, trait function, constant or static count as test code too.
+- `layout/radio-row` counts the radio buttons that the guard of a `match` arm shows. It no longer counts those of a
+  function declared in the row's body, which shows them where it is called.
+
 ### craft-design-lint: `layout/radio-row` finds a row of radio buttons that does not wrap
 
 - A `Row` shown where it is built, with two or more `Radio::new` in its body, needs `.wrap(..)`. The last call decides.
@@ -195,6 +223,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   gave (the point on macOS) when the window comes back on a display of another scale.
 - The strip of a collapsed native dock window that keeps to the end edge no longer moves sideways for a pass when the OS
   resizes it as the app edits its place.
+- A press in a window that a modal in another window blocks closes the menu or drop-down that is open inside the modal,
+  as a press beside it in the modal's own window does. A popup that stays open under a modal (`Dismiss::modal` off) now
+  also stays open when the modal shows in another window and the user presses there.
+- A window that only a discarded pass leaves out keeps its focus, its raise and its place among the windows also when an
+  egui plugin registered after the runtime asks for the discard.
+- When a deferred window takes the focus back from another one before the main window's input lists the change, the other
+  one's next focus counts as a new one, so it ends an earlier raise.
 
 ### craft-ui-patterns: a floating window's keys add up when the binding takes only commits
 
@@ -209,6 +244,22 @@ All crates share the workspace version. See [the versioning policy](docs/version
   key.
 - A tab or a group dropped on the dock while a floating window is resized by keys follows the commit of that resize, as
   every other dock action does. Before, the drop's `Set` came first.
+- A host that renames the only panel of a floating window during its move or resize keeps the place and the size that the
+  keys or the pointer reached. The commit's `before` and Escape go back to the column's size at the start, too.
+
+### craft-agent: a chat that can't be saved is named when the document changes
+
+- `AgentPanelState::set_folder` shows and announces a line under the next chat when the one left behind could not be
+  saved. Before, only the log said so. An empty chat, and one that its file already holds, count as saved.
+- When the program's conversation can't be saved after a turn or when the document changes, the panel says that the agent
+  may not remember all of that chat when it is opened again. `Worker` reports it with the new `ChatEvent::Unsaved`.
+- A saved conversation that has not changed is no longer deleted when writing it again fails.
+- A New chat that can't clear the saved chat keeps the program's conversation and the token counts too, and a
+  running turn goes on. Before, only the transcript stayed.
+- What the agent had already reported when the person leaves the chat or closes the window is saved with it.
+- A tool that runs when the person leaves the chat or closes the window is saved as failed. Before, it was still shown as
+  running when the chat was opened again. One that an earlier version saved as running is shown as failed too.
+- New words: `agent.lastSaveFailed`, `agent.memorySaveFailed` and `agent.earlierMemorySaveFailed`.
 
 ### craft-aaf: OMF files are written in the layout of the Bento specification, and clips in nested scopes are read
 
@@ -370,7 +421,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### Image readers: decode memory, damaged XMP, lone real masks and unsupported depths
 
 - `craft-raster-codecs`: the format modules' `decode` functions no longer copy the decoded samples, so one copy is held, as
-  `Limits::max_alloc` counts. A DDS image with more than 8 bits a channel is still copied once while it is decoded.
+  `Limits::max_alloc` counts.
 - `craft-metadata`, `craft-jxl` and `craft-heif` prefer valid UTF-8 XMP. When no valid block fits, `craft-metadata` and
   `craft-heif::items::read` use replacement characters, `craft-jxl` returns the first damaged box's bytes, and the HEIF
   decoder leaves XMP absent. Before, the first block was taken even when a later one was valid.
@@ -414,6 +465,23 @@ All crates share the workspace version. See [the versioning policy](docs/version
   answer in time, further ones fail at once until it ends, so repeated pastes add no threads or connections. A read of
   text, HTML, a bitmap or copied files then gives `ClipboardError::Unavailable`, and `ClipboardProbe` waits before it
   asks again, as after a failed connection.
+
+### craft-artcraft-account, craft-artcraft-ui: a sign-in through the website or with Craft ID
+
+- `AccountConfig::sign_in` chooses between `SignInWay::Website`, which stays the default, and `SignInWay::CraftId`. The
+  second needs the app's registration in `AccountConfig::craft_id` (`CraftIdClient`), and the crate has none built in.
+  Without it, `start_sign_in` gives an error and sends nothing.
+- `Session::way`, `SavedSignIn::way`, `PendingSignIn::way` and `ArtCraftAccount::sign_in_way` say which way a sign-in
+  goes or came from. A saved sign-in goes on working after a switch. When an earlier version leaves a website sign-in
+  beside a Craft ID one, the website sign-in counts.
+- `PendingSignIn::code` is empty for a Craft ID sign-in. The dialog takes `Approval::without_code` for it, and
+  `Approval::code` is now an `Option`.
+
+### craft-publish: the loopback listener works for other sign-ins
+
+- `Loopback::bind_at` listens for a redirect address with a path, and `Loopback::receive` hands each request there to
+  the caller. `Pkce::verifier`, `random_text`, `form` and `parse_query` are public.
+- After receiving a code, `Loopback::wait` tells the person to return to the app to finish signing in.
 
 ### craft-gpu-wgpu: one rule for pending reads on a lost device
 

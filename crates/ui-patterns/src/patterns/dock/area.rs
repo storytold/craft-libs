@@ -428,6 +428,20 @@ fn size_named<P>(size: Action<P>, panel: P) -> Option<Action<P>> {
     }
 }
 
+/// The first panel of the floating window `window` in `workspace`.
+fn first_panel<P: Clone + Eq + Hash>(workspace: &Workspace<P>, window: u64) -> Option<P> {
+    workspace.layout().floating.iter().find(|held| held.id == window)?.panels().next().cloned()
+}
+
+/// A workspace that holds only the floating window `window` of `workspace`, at its place and with its column's sizes, and
+/// `panel` as its only panel. An action that names `panel` reads that window's sizes in it, though `workspace` holds the
+/// window under other panels: the host can have renamed or replaced them since.
+fn window_named<P: Clone + Eq + Hash>(workspace: &Workspace<P>, window: u64, panel: &P) -> Option<Workspace<P>> {
+    let mut held = workspace.layout().floating.iter().find(|held| held.id == window)?.clone();
+    held.column.groups = vec![Group::new(vec![panel.clone()], 0)];
+    Some(Workspace::new(Layout::new(None, vec![held])))
+}
+
 impl<P: Clone + Eq + Hash> Moving<P> {
     /// The gesture's [`Moving::last`] change at the place and the size its window has in `current`, which the area shows:
     /// an edit of the host can have given it others since. The window's first panel names it. `None` when nothing changed
@@ -453,13 +467,15 @@ impl<P: Clone + Eq + Hash> Moving<P> {
         }
     }
 
-    /// The gesture's [`Moving::sized`], named by a panel that its window held at the start and still holds in `current`:
-    /// the panel that named it can have left the window since. `None` when the window holds no such panel.
+    /// The gesture's [`Moving::sized`], named by the first panel that its window holds in `current`: the panel that named
+    /// it can have left the window since. Another workspace of the gesture tells that size by [`window_named`].
     fn sized_in(&self, current: &Workspace<P>) -> Option<Action<P>> {
-        let window_of = |workspace: &Workspace<P>| workspace.layout().floating.iter().find(|window| window.id == self.window).cloned();
-        let (before, now) = (window_of(&self.start)?, window_of(current)?);
-        let panel = now.panels().find(|panel| before.contains(panel))?.clone();
-        size_named(self.sized.clone()?, panel)
+        size_named(self.sized.clone()?, first_panel(current, self.window)?)
+    }
+
+    /// [`Moving::told`] with its window under the name `panel` ([`window_named`]).
+    fn told_of(&self, panel: &P) -> Option<Workspace<P>> {
+        window_named(self.told.as_deref()?, self.window, panel)
     }
 }
 
@@ -565,17 +581,17 @@ impl<P: Clone + Eq + Hash> Pending<P> {
             return Some(Arc::clone(&self.reached));
         }
         let (id, size) = self.window.as_ref()?;
-        let window_in = |workspace: &Workspace<P>| workspace.layout().floating.iter().find(|window| window.id == *id).cloned();
-        let (now, before, reached) = (window_in(host)?, window_in(&self.host)?, window_in(&self.reached)?);
-        let panel = now.panels().find(|panel| before.contains(panel) && reached.contains(panel))?;
-        let place = Action::move_floating_with_edge(panel.clone(), reached.rect, reached.edge);
-        let size = size.clone().and_then(|size| size_named(size, panel.clone()));
+        let panel = first_panel(host, *id)?;
+        let (before, reached) = (window_named(&self.host, *id, &panel)?, window_named(&self.reached, *id, &panel)?);
+        let window = reached.layout().floating.first()?;
+        let place = Action::move_floating_with_edge(panel.clone(), window.rect, window.edge);
+        let size = size.clone().and_then(|size| size_named(size, panel));
         let resized: Vec<Action<P>> = std::iter::once(place).chain(size).collect();
-        if !holds_sizes(host, &self.host, &resized) {
+        if !holds_sizes(host, &before, &resized) {
             return None;
         }
         let mut next = Workspace::clone(host);
-        take_sizes(&mut next, &self.reached, &resized);
+        take_sizes(&mut next, &reached, &resized);
         Some(Arc::new(next))
     }
 }
@@ -2339,13 +2355,13 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         let base = Arc::clone(edit.landed().unwrap_or(current));
         // A cancel takes back the size an earlier pass of the gesture set.
         let sized = moved.size.clone().or_else(|| memory.moving.as_ref().and_then(|held| held.sized_in(&base)));
-        let told = memory.moving.as_ref().and_then(|held| held.told.clone());
+        let told = memory.moving.as_ref().and_then(|held| held.told_of(&moved.panel));
         let events = window_edit(ctx, &base, (rights, model.locked), &mut memory.moving, &moved, Arc::clone(&label));
         let events: EditEvents<Arc<Workspace<P>>> = events.into_iter().filter_map(judge).collect();
         if let Some(landed) = events.landed() {
             let place = Action::move_floating_with_edge(moved.panel.clone(), moved.change.rect, moved.edge);
             let resized: Vec<Action<P>> = std::iter::once(place).chain(sized).collect();
-            geometry.extend(size_changes((&base, told.as_deref()), landed, &resized, &shown_width));
+            geometry.extend(size_changes((&base, told.as_ref()), landed, &resized, &shown_width));
         }
         if let Some(held) = &mut memory.moving {
             held.tell(&events);
@@ -5428,10 +5444,11 @@ fn shown_size_edit<P: Clone>(window: &Floating<P>, panel: &P, opening: &native::
 /// The workspace `current` with the window of the gesture `held` back at the rect, the edge and the column's size the
 /// gesture began with, keeping the workspace's other edits. `None` once the workspace no longer holds the window.
 fn restored_window<P: Clone + Eq + Hash>(current: &Arc<Workspace<P>>, held: &Moving<P>) -> Option<Mixed<Arc<Workspace<P>>>> {
-    let panel = current.layout().floating.iter().find(|window| window.id == held.window)?.panels().next()?.clone();
+    let panel = first_panel(current, held.window)?;
+    let start = window_named(&held.start, held.window, &panel)?;
     let mut next = Workspace::clone(current);
     next.apply(Action::move_floating_with_edge(panel, held.rect, held.edge), false, |_| Permissions::ALL).ok()?;
-    next.restore_sizes(&held.start, held.sized_in(current).as_slice());
+    next.restore_sizes(&start, held.sized_in(current).as_slice());
     Some(Mixed::Same(Arc::new(next)))
 }
 
@@ -5445,11 +5462,12 @@ fn removed_window<P: Clone + Eq + Hash>(
     let restored = restored_window(current, held);
     let mut restores = Vec::new();
     if let Some(Mixed::Same(restored)) = &restored
-        && let Some(panel) = current.layout().floating.iter().find(|window| window.id == held.window).and_then(|window| window.panels().next())
+        && let Some(panel) = first_panel(current, held.window)
     {
-        let place = Action::move_floating_with_edge(panel.clone(), held.rect, held.edge);
+        let told = held.told_of(&panel);
+        let place = Action::move_floating_with_edge(panel, held.rect, held.edge);
         let resized: Vec<Action<P>> = std::iter::once(place).chain(held.sized_in(current)).collect();
-        restores = size_changes((current, held.told.as_deref()), restored, &resized, shown_width);
+        restores = size_changes((current, told.as_ref()), restored, &resized, shown_width);
     }
     (EditEvent::cancel(held.id, CancelReason::Removed, restored), restores)
 }
