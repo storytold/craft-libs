@@ -367,7 +367,7 @@ fn pic(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El) -> Shape {
     let pf = e.child(Local("blipFill")).and_then(|b| dml::blip_fill(&mut Src(imp, part), b));
     let nvpr = e.path(&[Local("nvPicPr"), Local("nvPr")]);
     let vf = nvpr.and_then(|n| n.child(Local("videoFile")));
-    let af = nvpr.and_then(|n| n.child(Local("audioFile")));
+    let af = nvpr.and_then(|n| n.child(Local("audioFile")).or_else(|| n.child(Local("wavAudioFile"))));
     let p14 = nvpr.and_then(|n| n.child(Local("extLst"))).and_then(|x| x.find(Local("media")));
     if vf.is_some() || af.is_some() || p14.is_some() {
         let media =
