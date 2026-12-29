@@ -19,6 +19,37 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - An app that takes `vendor/krilla` or `vendor/vello_common` through its own `[patch.crates-io]` entry moves that entry
   to get the change.
 
+### craft-keymap, craft-menu: an open Keyboard Shortcuts dialog follows a replaced keymap
+
+- When an app replaces the keymap while the dialog is open, the table shows the new names, menu paths and icons of
+  commands that keep their ids and places, and the keyboard pane shows new default shortcuts. Before, both kept the old
+  content until the view or the user's shortcuts changed.
+- New `Keymap::basis` and `Keymap::has_basis` tell a cache built from a keymap whether the catalog, the scopes, the
+  platform, the reserved chords or the shared tool keys are still the same.
+- A second `Keymap::with_reserved` brings back the default shortcuts that only the first call's chords dropped. Before,
+  they stayed dropped.
+
+### craft-pathops: Pathfinder operations can report shapes they cannot combine
+
+- New `try_pathfinder_woven` and `try_regions_woven` return a `PathOpsError` when the edges of the shapes cross too often
+  or the shapes are not valid. `pathfinder_woven` and `regions_woven` still give no shapes then, which looks the same as
+  an operation that leaves nothing. For Unite, `try_pathfinder_woven` also fails when only one of the shapes is refused,
+  which `pathfinder_woven` leaves out of the union.
+
+### craft-ui-widgets, craft-ui-contract, craft-behavior: a slider bound to NaN or infinity has no value
+
+- `Slider`, `SliderField`'s slider, `RangeSlider`, `AngleDial` and `PointPicker` treat a bound NaN or infinity as a mixed
+  value: they show no thumb, fill or needle where a mixed value shows none, and the first step counts from the same place.
+  Before, an arrow key on a slider bound to NaN went to the start of its range. `ThumbRow` already did this.
+- A `Fader` bound to infinity shows no cap, and its value does not read `floor_text`; the marks on its scale stay. Bind a
+  silent fader to the start of its range.
+- Assistive technology gets no number for a `Numeric` whose value is NaN or infinite. `Slider`, `RangeSlider`,
+  `ThumbRow` and `NumberField` ignore NaN or infinity in a `SetValue` request.
+- A drag that starts at NaN can commit even when the app keeps NaN until release.
+- A drag of one end of a `RangeSlider` goes on when the other end is NaN, and when the app stores the ends in `f32`.
+  Dragging the body requires two finite ends.
+- `same_in_f32` and `same_in_f32_at` treat two NaNs as the same value and match infinity only to itself.
+
 ### craft-dwg: the unpacked size of a DWG section follows the DWG limit
 
 - With `StreamLimits::max_dwg_bytes` or `Limits::max_dwg_bytes` over 512 MiB, one section of the drawing may unpack to

@@ -369,6 +369,7 @@ impl Outcome for SliderFieldOutput {
 
 impl<'a> SliderField<'a> {
     /// A slider and number field named `label` over `value` in `range`.
+    /// For NaN or infinity, the slider shows no thumb and the number field still receives the bound value.
     pub fn new(label: impl Into<Label>, value: Bind<'a, f64>, range: RangeInclusive<f64>) -> Self {
         SliderField {
             common: Common::new(),
@@ -615,12 +616,13 @@ impl Look {
     }
 
     /// `shown` held to the track's range, in either order of its ends: a value typed past the track (inside
-    /// `typed_range`) puts the thumb at the nearer end, and the slider never holds a value it cannot show.
+    /// `typed_range`) puts the thumb at the nearer end, and the slider never holds a value it cannot show. NaN and
+    /// infinity are no value on the track, so they give it no thumb.
     fn on_track(&self, shown: Mixed<f64>) -> Mixed<f64> {
         let (start, end) = (*self.range.start(), *self.range.end());
         match shown {
-            Mixed::Same(value) => Mixed::Same(value.max(start.min(end)).min(start.max(end))),
-            Mixed::Mixed => Mixed::Mixed,
+            Mixed::Same(value) if value.is_finite() => Mixed::Same(value.max(start.min(end)).min(start.max(end))),
+            _ => Mixed::Mixed,
         }
     }
 
@@ -922,7 +924,9 @@ impl Component for SliderField<'_> {
 
     /// A host that keeps the value in `f32` writes the proposal back rounded to it: that is the gesture's own value.
     fn same_value(&self, proposed: &f64, host: &f64) -> bool {
-        let same = |a: f64, b: f64| if self.round_trip_f32 { (a as f32) == (b as f32) } else { craft_behavior::same_in_f32(a, b) };
+        let same = |a: f64, b: f64| {
+            if self.round_trip_f32 { (a as f32) == (b as f32) || (a.is_nan() && b.is_nan()) } else { craft_behavior::same_in_f32(a, b) }
+        };
         same(*proposed, *host) || (self.wraps && same(*proposed, *self.range.end()) && same(*host, *self.range.start()))
     }
 
