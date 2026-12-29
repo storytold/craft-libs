@@ -1,21 +1,26 @@
-//! Unhinted glyph outlines and metrics for catalog faces.
+//! Glyph outlines in design units and metrics for catalog faces.
 
 use craft_font_cmap::CharacterMap;
+use craft_font_instructions::{FaceOutlines, FontPrograms};
 use kurbo::BezPath;
-use skrifa::instance::{Location, Size};
-use skrifa::outline::{DrawSettings, OutlinePen};
+use skrifa::instance::Size;
+use skrifa::outline::OutlinePen;
 use skrifa::{FontRef, GlyphId, MetadataProvider, Tag};
 
 use crate::{FontData, LoadedFace};
 
 /// A parsed face and its variation location. Coordinates use font design units, with y up.
 /// The bytes can come from a catalog or any other source, including a collection face.
+///
+/// Glyphs are drawn from the font's stored points. The exceptions are the older TrueType fonts whose instructions
+/// move a character's strokes into place, which [`craft_font_instructions`] draws with those instructions. A hostile font
+/// can make that take a few seconds for one glyph; [`FontOutline::program_points`] tells how long a glyph may take, and
+/// [`FontOutline::without_instructions`] draws the stored points.
 pub struct FontOutline<'a> {
-    font: FontRef<'a>,
-    location: Location,
+    face: FaceOutlines<'a>,
 }
 
-/// Receives unhinted glyph commands in design units (y up). Implementations own their
+/// Receives glyph commands in design units (y up). Implementations own their
 /// storage and resource policy; drawing writes directly to the sink without an intermediate path.
 pub trait GlyphPen {
     /// Start a contour.
@@ -80,7 +85,7 @@ impl<'a> FontOutline<'a> {
     pub fn from_bytes(bytes: &'a [u8], index: u32, variations: &[([u8; 4], f32)]) -> Result<Self, OutlineError> {
         let font = FontRef::from_index(bytes, index).map_err(|_| OutlineError::InvalidFace)?;
         let location = font.axes().location(variations.iter().map(|(tag, value)| (Tag::new(tag), *value)));
-        Ok(Self { font, location })
+        Ok(Self { face: FaceOutlines::new(font, location) })
     }
 
     /// Parse a catalog face, retaining the axis settings of a named instance.
@@ -90,20 +95,29 @@ impl<'a> FontOutline<'a> {
 
     /// Font-wide metrics in unscaled design units at this variation location.
     pub fn metrics(&self) -> skrifa::metrics::Metrics {
-        self.font.metrics(Size::unscaled(), &self.location)
+        self.face.font().metrics(Size::unscaled(), self.face.location())
     }
 
     /// Resolve a Unicode scalar to a glyph identifier.
     pub fn glyph_for(&self, character: char) -> Option<u32> {
-        CharacterMap::new(&self.font).map(character).map(|id| id.to_u32())
+        CharacterMap::new(self.face.font()).map(character).map(|id| id.to_u32())
     }
 
-    /// Stream an unhinted glyph into the caller's sink. On an error, commands already sent
+    /// The same face with every glyph drawn from its stored points.
+    pub fn without_instructions(&self) -> Self {
+        Self { face: FaceOutlines::with_programs(self.face.font().clone(), self.face.location().clone(), FontPrograms::default()) }
+    }
+
+    /// How long the instructions of a glyph may run, as in [`FaceOutlines::program_points`]: about a millisecond for each
+    /// point at worst. `None` when the glyph is drawn from its stored points.
+    pub fn program_points(&self, glyph: u32) -> Option<usize> {
+        self.face.program_points(GlyphId::new(glyph))
+    }
+
+    /// Stream a glyph into the caller's sink. On an error, commands already sent
     /// remain in the sink. The sink owns any allocation and enforces its own resource limit.
     pub fn draw_to(&self, glyph: u32, pen: &mut dyn GlyphPen) -> Result<(), OutlineError> {
-        let outline = self.font.outline_glyphs().get(GlyphId::new(glyph)).ok_or(OutlineError::MissingGlyph)?;
-        outline.draw(DrawSettings::unhinted(Size::unscaled(), &self.location), &mut Sink(pen))?;
-        Ok(())
+        Ok(self.face.draw(GlyphId::new(glyph), &mut Sink(pen)).ok_or(OutlineError::MissingGlyph)??)
     }
 
     /// Draw a glyph in design units. Empty glyphs such as spaces can produce an empty path.
@@ -118,15 +132,14 @@ impl<'a> FontOutline<'a> {
     /// reports whether the returned path is complete; the outer error means no glyph was found.
     /// Paths stop growing at 100,000 elements, even when the font is untrusted.
     pub fn outline_recovering(&self, glyph: u32) -> Result<(BezPath, Result<(), OutlineError>), OutlineError> {
-        let outline = self.font.outline_glyphs().get(GlyphId::new(glyph)).ok_or(OutlineError::MissingGlyph)?;
         let mut pen = PathPen::new();
-        let result = outline.draw(DrawSettings::unhinted(Size::unscaled(), &self.location), &mut pen);
+        let result = self.face.draw(GlyphId::new(glyph), &mut pen).ok_or(OutlineError::MissingGlyph)?;
         let status = if pen.invalid {
             Err(OutlineError::InvalidPath)
         } else if pen.truncated {
             Err(OutlineError::TooComplex)
         } else {
-            result.map(|_| ()).map_err(OutlineError::Draw)
+            result.map_err(OutlineError::Draw)
         };
         Ok((pen.path, status))
     }
@@ -190,7 +203,10 @@ impl OutlinePen for PathPen {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kurbo::PathEl;
+    use craft_font_instructions::test_support::{INSTRUCTED_FAMILY, MOVED_BY, MOVED_GLYPH, stroke_font};
+    use kurbo::{PathEl, Shape};
+    use skrifa::instance::Location;
+    use skrifa::outline::DrawSettings;
     use std::sync::Arc;
 
     impl GlyphPen for PathPen {
@@ -227,6 +243,29 @@ mod tests {
         let outline = FontOutline::from_bytes(&bytes, 0, &[])?;
         assert_eq!(outline.glyph_for('é'), Some(7));
         assert_eq!(outline.glyph_for('\u{8E}'), None, "the Mac code itself is not a character of the font");
+        Ok(())
+    }
+
+    /// The glyph is two equal squares in one place; the font's instructions move the second to the right.
+    #[test]
+    fn strokes_that_instructions_place_are_drawn_in_place() -> Result<(), OutlineError> {
+        let (bytes, ordinary) = (stroke_font(INSTRUCTED_FAMILY), stroke_font("Ordinary"));
+        let face = FontOutline::from_bytes(&bytes, 0, &[])?;
+        let placed = face.outline(MOVED_GLYPH)?;
+        let mut streamed = PathPen::new();
+        face.draw_to(MOVED_GLYPH, &mut streamed)?;
+        assert_eq!(streamed.path, placed);
+
+        let ordinary = FontOutline::from_bytes(&ordinary, 0, &[])?;
+        let stored = ordinary.outline(MOVED_GLYPH)?;
+        assert_eq!(face.without_instructions().outline(MOVED_GLYPH)?, stored);
+        assert!(face.program_points(MOVED_GLYPH).is_some_and(|points| points > 0));
+        assert_eq!(ordinary.program_points(MOVED_GLYPH), None);
+
+        let stored = stored.bounding_box();
+        let placed = placed.bounding_box();
+        assert_eq!(placed.width(), stored.width() + f64::from(MOVED_BY));
+        assert_eq!(placed.height(), stored.height());
         Ok(())
     }
 

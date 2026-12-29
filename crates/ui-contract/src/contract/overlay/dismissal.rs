@@ -3,10 +3,10 @@
 use super::host::{Layer, LayerMemory};
 use super::opener::{Opener, Opening, opener_anchor};
 use super::place::{Anchor, Place};
-use super::props::{OpenerEscape, Outside, UnfocusedEscape};
+use super::props::{OpenerEscape, Outside, Overlay, UnfocusedEscape};
 use crate::contract::{Component, Cx};
 use crate::runtime::commands::FireSource;
-use crate::runtime::egui::{pass, viewports};
+use crate::runtime::egui::{areas, pass, viewports};
 use crate::runtime::focus::{self, FocusPolicy, Initial};
 use crate::runtime::overlay::{self, CloseReason, Rank};
 use crate::runtime::{frame, keys, pointer, sampler};
@@ -125,28 +125,43 @@ pub(super) fn dismissal(
 
 /// Whether a layer `opener` opened hangs from the opener: from its own rect, or from a rect that overlaps it (a submenu
 /// from its row's frame). A layer hung from a rect apart from the opener, a point, the pointer, a corner or its parent
-/// does not.
+/// does not. One beside the opener's panel does only once the panel is out of its view too. A `Panel` still here had no
+/// panel to hang from, so the layer is at the opener.
 fn hangs_from_opener(opener: &Opener, opening: Opening, place: &Place) -> bool {
+    if opener.on_panel {
+        return !opener.panel_shown;
+    }
     match opener_anchor(opener, opening, place) {
-        Anchor::Response => true,
+        Anchor::Response | Anchor::Panel => true,
         Anchor::Rect(rect) => rect.intersect(opener.rect).is_positive(),
         _ => false,
     }
 }
 
+/// The rect in screen space a press on which is not outside a layer of `overlay` placed from `anchor`: the opener's for
+/// a layer beside the opener's panel, whose other controls are outside the layer, else `anchor`. Only the part of the
+/// opener its view shows counts, and none of one a scroll moved out of it: another control may show where the rest of
+/// its rect is. `stored` is the opening the layer decided.
+pub(super) fn press_anchor(ctx: &Context, overlay: &Overlay, stored: Option<Opening>, anchor: Rect) -> Rect {
+    let Some(opener) = overlay.opener.as_ref().map(|first| first.active(ctx, stored).0).filter(|opener| opener.on_panel) else {
+        return anchor;
+    };
+    if opener.visible.is_positive() { areas::layer_to_screen(ctx, opener.layer) * opener.visible } else { Rect::NOTHING }
+}
+
 /// The dismissal of a layer shown in the popup window `popup`, decided in its opener's pass, beside what the popup's
 /// own pass decides: a layer that closes on outside presses closes on one in the opener outside it and its anchor
-/// (absorbed or not, as its rule says), and on one in any other window of the app; a popup also closes once the app
-/// has no focus. An absorbing layer can't keep a press in another OS window from reaching that window. A press in the
-/// window of a layer in its family (a popup a host's dialog showed from it, which the opener's window opened) is
-/// inside it.
+/// (absorbed or not, as its rule says), and on one in any other window of the app; a menu or a list of choices also
+/// closes once the app has no focus ([`Overlay::closes_when_app_away`](super::props::Overlay::closes_when_app_away)).
+/// An absorbing layer can't keep a press in another OS window from reaching that window. A press in the window of a
+/// layer in its family (a popup a host's dialog showed from it, which the opener's window opened) is inside it.
 pub(super) fn popup_dismissal(ctx: &Context, layer: &Layer<'_>, rect: Rect, anchor: Rect, popup: egui::ViewportId) -> Option<CloseReason> {
     let here = match layer.overlay.dismiss.outside {
         Outside::Keep | Outside::Ask => return None,
         Outside::Absorb => overlay::absorbed_press_outside(ctx, layer.id),
         Outside::Close => press_outside(ctx, layer, rect, anchor) && !overlay::press_navigates(ctx),
     };
-    let away = layer.overlay.rank == Rank::Popup && crate::runtime::windows::app_away(ctx);
+    let away = layer.overlay.closes_when_app_away() && crate::runtime::windows::app_away(ctx);
     let appeared = overlay::appeared_this_frame(ctx, layer.id);
     let members =
         overlay::family(ctx, layer.id).into_iter().filter(|id| *id != layer.id && overlay::entry(ctx, *id).is_some_and(|entry| entry.window));
