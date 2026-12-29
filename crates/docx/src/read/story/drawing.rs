@@ -690,9 +690,9 @@ impl Reader<'_> {
     }
 
     pub(super) fn read_textbox(&mut self, sc: &StoryCtx, content: &El, rels: &Rels) -> Option<u32> {
-        if self.doc.parts.len() >= MAX_PARTS {
-            return None;
-        }
+        // Its part comes before those of boxes in its text, which could otherwise take the last one and leave this box
+        // without the text that shows them.
+        let id = self.add_textbox(Blocks::new())?;
         let mut inner = StoryCtx { story_depth: sc.story_depth + 1, ..Default::default() };
         let mut blocks = Blocks::new();
         // Shapes in the text aren't members of a group the box may be in.
@@ -700,7 +700,12 @@ impl Reader<'_> {
         self.read_blocks(&mut inner, content, rels, &mut blocks, self.chunks.depth);
         self.group_fill = group;
         self.flush_pending(&mut inner, &mut blocks);
-        self.add_textbox(blocks)
+        if let Some(part) = self.doc.parts.get_mut(&id)
+            && !blocks.is_empty()
+        {
+            part.blocks = blocks;
+        }
+        Some(id)
     }
 }
 
