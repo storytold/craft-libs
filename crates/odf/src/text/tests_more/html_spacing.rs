@@ -88,6 +88,62 @@ fn automatic_spacing_ends_at_a_cells_edges() {
     assert!(three.0 > 0.0 && three.1 == 0.0, "{got:?}");
 }
 
+/// A table style's automatic spacing, and its plain spacing where a paragraph or a style based on
+/// it turns the automatic one off, are what the paragraphs in the table have.
+#[test]
+fn automatic_spacing_of_a_table_style_is_kept() {
+    let web = ParaProps { space_before: Some(6.0), space_before_auto: Some(true), space_after_auto: Some(true), ..Default::default() };
+    let off = ParaProps { space_before_auto: Some(false), ..Default::default() };
+    let mut d = Document::from_text("Before");
+    let sheet = Arc::make_mut(&mut d.styles);
+    for (id, based_on, para) in [("Auto", None, web), ("Plain", Some("Auto".to_string()), off.clone())] {
+        sheet.styles.push(Style { id: id.into(), name: id.into(), kind: StyleKind::Table, based_on, para, ..Default::default() });
+    }
+    // Normal's own length is under automatic spacing, but over a table style's length.
+    sheet.get_mut("Normal").unwrap().para.space_after = Some(3.0);
+    for style in ["Auto", "Plain"] {
+        let mut t = craft_wordmodel::Table::new(1, 1, 200.0);
+        t.props.style = Some(style.into());
+        t.rows[0].cells[0].blocks = [ParaProps::default(), ParaProps::default(), off.clone()]
+            .map(|props| {
+                let mut p = Paragraph::with_text("Text", Default::default());
+                p.props = props;
+                Arc::new(Block::Para(p))
+            })
+            .into_iter()
+            .collect();
+        d.body.push(Arc::new(Block::Table(t)));
+    }
+    let back = import(&export_model(&d).unwrap()).unwrap();
+    let got: Vec<_> =
+        back.body.iter().filter_map(|b| b.as_table()).map(|t| spaces(&back, t.rows[0].cells[0].blocks.iter().filter_map(|b| b.as_para()))).collect();
+    let [auto, plain] = &got[..] else { panic!("{got:?}") };
+    assert!(auto[0].0 == 0.0 && auto[0].1 > 6.0 && auto[1].0 > 6.0 && auto[1].1 > 6.0, "{got:?}");
+    assert!([auto[2].0, plain[0].0, plain[1].0, plain[2].0].iter().all(|v| (v - 6.0).abs() < 0.1), "{got:?}");
+}
+
+/// A list goes on in a numbering that continues it and in an item's further paragraphs.
+#[test]
+fn automatic_spacing_is_not_in_a_list_that_goes_on() {
+    let mut d = Document::from_text("Text\nOne\nMore\nMore\nTwo\nText");
+    let auto = ParaProps { space_before_auto: Some(true), space_after_auto: Some(true), ..Default::default() };
+    let numbering = Arc::make_mut(&mut d.numbering);
+    let list = numbering.add_list(craft_wordmodel::numbering::ListKind::Numbered);
+    let mut same = numbering.nums.iter().find(|n| n.id == list).unwrap().clone();
+    same.id = list + 100;
+    numbering.nums.push(same);
+    let kinds = [(None, None), (Some(list), None), (None, Some(0)), (None, Some(0)), (Some(list + 100), None), (None, None)];
+    for (b, (num, list_item)) in d.body.iter_mut().zip(kinds) {
+        let Block::Para(p) = Arc::make_mut(b) else { panic!("a paragraph") };
+        let indent_left = list_item.map(|_| 36.0);
+        p.props = ParaProps { numbering: num.map(|num| NumRef { num, level: 0 }), list_item, indent_left, ..auto.clone() };
+    }
+    let back = import(&export_model(&d).unwrap()).unwrap();
+    let got = spaces(&back, back.body.iter().filter_map(|b| b.as_para()));
+    let has: Vec<(bool, bool)> = got.iter().map(|(before, after)| (*before > 0.0, *after > 0.0)).collect();
+    assert_eq!(has, [(false, true), (true, false), (false, false), (false, false), (false, true), (true, true)], "{got:?}");
+}
+
 /// Between the items of one list, whatever their levels, there is no automatic space: only above
 /// the first and below the last.
 #[test]
