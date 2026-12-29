@@ -56,6 +56,9 @@ pub(super) struct Reader {
     pub(super) info_text: String,
     /// The `{\*\pn …}` group being read.
     pub(super) old_list: super::pn_list::OldList,
+    pub(super) old_top: Option<craft_flow::ListInfo>,
+    /// How many of those lists started right after another one.
+    pub(super) old_lists: u32,
     // Lists: list id → its levels; override ls → list id.
     pub(super) lists: HashMap<i32, Vec<ListLevel>>,
     pub(super) list_cur: Vec<ListLevel>,
@@ -161,6 +164,7 @@ impl Reader {
         std::mem::swap(&mut o.table_rtl, &mut self.table_rtl);
         std::mem::swap(&mut o.rule_pending, &mut self.rule_pending);
         std::mem::swap(&mut o.table_rights, &mut self.table_rights);
+        std::mem::swap(&mut o.old_top, &mut self.old_top);
         o
     }
 
@@ -564,6 +568,9 @@ impl Reader {
             }
         }
         self.para_has = false;
+        if p.list.is_none() || p.list != self.st.old_list {
+            self.old_top = None;
+        }
         if self.st.intbl || in_cell {
             self.cell.push(FBlock::Para(p));
         } else {
@@ -574,6 +581,7 @@ impl Reader {
 
     pub(super) fn end_cell(&mut self) {
         self.end_para(true);
+        self.old_top = None;
         let blocks = std::mem::take(&mut self.cell);
         if self.row.len() < 63 {
             self.row.push(Cell { blocks, ..Default::default() });

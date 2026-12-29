@@ -11,6 +11,9 @@ use craft_wordmodel::section::NumFormat;
 /// Most characters kept of the text before or after a number.
 const MAX_TEXT: usize = 32;
 
+/// Above the numbers ([`ListInfo::list`]) other lists of the file may have.
+const FIRST_LIST: u32 = 1 << 31;
+
 /// The `{\*\pn …}` group being read.
 #[derive(Debug, Default)]
 pub(super) struct OldList {
@@ -29,6 +32,10 @@ pub(super) struct OldList {
 impl Reader {
     /// A word of the `{\*\pn …}` group.
     pub(super) fn old_list_word(&mut self, word: &str, value: i32) {
+        if word == "pnf" {
+            // The text before and after the number is in its font.
+            self.st.cp = self.font_cps.get(&value).copied();
+        }
         let list = &mut self.old_list;
         match word {
             "pnlvlblt" => list.format = Some(NumFormat::Bullet),
@@ -70,7 +77,18 @@ impl Reader {
             let font = self.fonts.get(&list.font).map_or("", |f| &**f);
             Label::of_level(format, &craft_wordmodel::symbol_fonts::map_text(font, &list.before))
         };
-        Some(ListInfo { ordered, level: list.level, start: list.start.unwrap_or(1), label: Some(label), ..Default::default() })
+        let mut info = ListInfo { ordered, level: list.level, start: list.start.unwrap_or(1), label: Some(label), ..Default::default() };
+        info.list = self.old_top.map_or(0, |top| top.list);
+        if info.level == 0 {
+            // Every paragraph may have the group, so one like the last goes on with its list. Another
+            // number or bullet starts a list of its own.
+            if self.old_top.is_some_and(|top| top != info) {
+                self.old_lists = self.old_lists.saturating_add(1);
+                info.list = FIRST_LIST.saturating_add(self.old_lists);
+            }
+            self.old_top = Some(info);
+        }
+        Some(info)
     }
 }
 
@@ -94,7 +112,7 @@ mod tests {
 
     /// Each paragraph of `body` after the label it shows.
     fn shown(body: &str) -> Vec<String> {
-        let rtf = format!(r"{{\rtf1\ansi{{\fonttbl{{\f0 Arial;}}{{\f3\fcharset2 Symbol;}}}}{body}}}");
+        let rtf = format!(r"{{\rtf1\ansi{{\fonttbl{{\f0 Arial;}}{{\f3\fcharset2 Symbol;}}{{\f4\fcharset204 Arial Cyr;}}}}{body}}}");
         let d = crate::doc::import(rtf.as_bytes()).unwrap();
         let mut counters = Counters::default();
         let paras = d.body.iter().filter_map(|b| b.as_para());
@@ -118,6 +136,37 @@ mod tests {
 \pard After\par",
         );
         assert_eq!(got, ["Before", "• one", "• two", "(c) three", "(d) four", "After"]);
+    }
+
+    /// Lists one right after the other don't run on, whatever makes them differ.
+    #[test]
+    fn adjacent_lists_are_numbered_apart() {
+        let list = |words: &str| format!(r"\pard{{\*\pn\pnlvlbody{words}}}");
+        let (dot, paren, letter, from) =
+            (list(r"\pndec{\pntxta.}"), list(r"\pndec{\pntxta)}"), list(r"\pnlcltr{\pntxta)}"), list(r"\pndec\pnstart7{\pntxta.}"));
+        let got = shown(&format!(r"{dot}a\par {dot}b\par {paren}c\par d\par {letter}e\par {dot}f\par {from}g\par h\par \pard i\par {dot}j\par"));
+        assert_eq!(got, ["1. a", "2. b", "1) c", "2) d", "a) e", "1. f", "7. g", "8. h", "i", "1. j"]);
+        // A cell's list is its own, too.
+        let rtf = format!(r"{{\rtf1\trowd\cellx2000\cellx4000 {dot}\intbl a\par {paren}\intbl b\cell {paren}\intbl c\cell\row}}");
+        let d = crate::doc::import(rtf.as_bytes()).unwrap();
+        let mut counters = Counters::default();
+        let cells = d.body.iter().filter_map(|b| b.as_table()).flat_map(|t| &t.rows).flat_map(|r| &r.cells);
+        let paras = cells.flat_map(|c| c.blocks.iter()).filter_map(|b| b.as_para());
+        let labels: Vec<String> = paras
+            .filter_map(|p| p.props.numbering)
+            .filter_map(|n| counters.next_label(&d.numbering, n.num, n.level))
+            .map(|(label, _)| label)
+            .collect();
+        assert_eq!(labels, ["1.", "1)", "1)"]);
+    }
+
+    #[test]
+    fn the_text_of_a_number_is_read_in_its_font_and_with_its_symbol_words() {
+        let got = shown(
+            r"\pard\f0{\*\pn\pnlvlbody\pndec{\pntxtb\emdash}{\pntxta\u8226\bullet\rquote}}a\par
+\pard\f0{\*\pn\pnlvlbody\pnf4\pndec{\pntxta\'e6}}b\par",
+        );
+        assert_eq!(got, ["\u{2014}1\u{2022}\u{2019} a", "1\u{436} b"]);
     }
 
     #[test]

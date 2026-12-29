@@ -212,6 +212,8 @@ pub(super) struct Output {
     pub(super) table_rtl: bool,
     pub(super) rule_pending: bool,
     pub(super) table_rights: Vec<Vec<i32>>,
+    /// The top level of the list the last `{\*\pn …}` groups state (`pn_list`).
+    pub(super) old_top: Option<craft_flow::ListInfo>,
 }
 
 #[derive(Clone, Debug)]

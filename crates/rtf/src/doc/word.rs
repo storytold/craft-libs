@@ -546,7 +546,8 @@ impl Reader {
                 self.old_list_word(word, value);
                 true
             }
-            Dest::PnText { .. } => !matches!(word, "u" | "uc"),
+            // Its characters may be words, such as `\emdash`.
+            Dest::PnText { .. } => matches!(word, "f" | "tab" | "line" | "softline") || !metadata_text_word(word),
             Dest::RevTbl if !matches!(word, "u" | "uc") => true,
             // A level text's characters: `\u` goes on to be read as one, other words are ignored.
             Dest::LevelText if !matches!(word, "u" | "uc") => true,
