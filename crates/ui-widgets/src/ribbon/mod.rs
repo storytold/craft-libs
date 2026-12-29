@@ -229,14 +229,20 @@ impl<'a> Ribbon<'a> {
                     add(ui)
                 };
                 if overflow {
-                    egui::ScrollArea::horizontal()
+                    // Floating bars overlay the row instead of consuming its height, so a solid
+                    // scroll style cannot clip the caption band under the commands.
+                    let scroll = ui.spacing().scroll;
+                    ui.spacing_mut().scroll.floating = true;
+                    let shown = egui::ScrollArea::horizontal()
                         .id_salt("craft_ribbon_row")
                         // Narrower than egui's 64-point floor, so a narrow body can scroll to the
                         // row's trailing edge instead of stopping short of it.
                         .min_scrolled_width(0.0)
                         .max_height(inner_rect.height())
                         .show(ui, row)
-                        .inner
+                        .inner;
+                    ui.spacing_mut().scroll = scroll;
+                    shown
                 } else {
                     row(ui)
                 }

@@ -1669,3 +1669,95 @@ fn the_plus_button_ignores_a_stale_click_when_disabled_or_clipped() {
     let (_, p_enabled) = frame(vec![click], true, screen);
     assert_ne!(p_enabled, 100.0, "a visible enabled Zoom In still steps the percentage");
 }
+
+/// A SetValue accessibility action publishes the accepted snapped value on the SpinButton in
+/// the same frame.
+#[test]
+fn a_set_value_action_publishes_the_accepted_snapped_value() {
+    let ctx = Context::default();
+    ctx.enable_accesskit();
+    let style = SliderStyle::from_visuals(&egui::Visuals::light());
+    let mut value = 100.0;
+    let mut response = None;
+    let mut frame = |events: Vec<Event>| {
+        let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 100.0))), events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| {
+            response = Some(Slider::new(&mut value, 0.0..=400.0, "Zoom", &style).width(200.0).step(10.0).editable(0, "").show(ui));
+        });
+        out.textures_delta.clear();
+        (response.take().expect("the slider was shown"), out)
+    };
+    let (_, full) = frame(vec![]);
+    let update = full.platform_output.accesskit_update.as_ref().expect("accesskit is on");
+    let spin = update.nodes.iter().find(|(_, n)| n.role() == egui::accesskit::Role::SpinButton).map(|(id, _)| *id).expect("the field");
+    let (r, full) = frame(vec![Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+        action: egui::accesskit::Action::SetValue,
+        target_node: spin,
+        target_tree: egui::accesskit::TreeId::ROOT,
+        data: Some(egui::accesskit::ActionData::NumericValue(123.0)),
+    })]);
+    assert!(r.changed(), "the SetValue action changes the slider");
+    assert_eq!(value, 120.0, "123 snaps to the step grid");
+    let update = full.platform_output.accesskit_update.as_ref().expect("accesskit is on");
+    let node = update.nodes.iter().map(|(_, n)| n).find(|n| n.role() == egui::accesskit::Role::SpinButton).expect("the field node");
+    assert_eq!(node.numeric_value(), Some(120.0), "the SpinButton publishes the accepted value");
+    assert_eq!(node.value(), Some("120"), "the SpinButton text shows the accepted value");
+}
+
+/// A track drag stays open across another button's release, keeps updating while the
+/// initiating button is held, and completes once that button is released.
+#[test]
+fn another_buttons_release_does_not_complete_the_track_drag() {
+    let ctx = Context::default();
+    ctx.enable_accesskit();
+    let style = SliderStyle::from_visuals(&egui::Visuals::light());
+    let mut model = 100.0;
+    let mut commits = 0;
+    let mut committed = 100.0;
+    let mut frame = |events: Vec<Event>| -> (FullOutput, usize, f64, Rect) {
+        let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 100.0))), events, ..Default::default() };
+        let mut rect = Rect::NOTHING;
+        let mut out = ctx.run_ui(input, |ui| {
+            let mut local = model;
+            let resp = Slider::new(&mut local, 10.0..=400.0, "Zoom", &style).width(200.0).mark(100.0).show(ui);
+            rect = resp.rect;
+            if resp.drag_stopped() {
+                model = local;
+                committed = local;
+                commits += 1;
+            }
+        });
+        out.textures_delta.clear();
+        (out, commits, committed, rect)
+    };
+    let track_value = |out: &FullOutput| -> f64 {
+        let update = out.platform_output.accesskit_update.as_ref().expect("accesskit is on");
+        let node = update.nodes.iter().map(|(_, n)| n).find(|n| n.role() == egui::accesskit::Role::Slider).expect("the slider node");
+        node.numeric_value().expect("the slider value")
+    };
+    let (_, _, _, rect) = frame(vec![]);
+    let y = rect.center().y;
+    let p = pos2(rect.left() + THUMB_RADIUS + 60.0, y);
+    frame(vec![Event::PointerMoved(p), pointer(p, true)]);
+    for dx in [10.0, 20.0, 30.0] {
+        frame(vec![Event::PointerMoved(pos2(p.x + dx, y))]);
+    }
+    let (full, _, _, _) = frame(vec![]);
+    let before_other = track_value(&full);
+    let away = pos2(20.0, 90.0);
+    let secondary = |pos: Pos2, pressed: bool| Event::PointerButton { pos, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+    frame(vec![Event::PointerMoved(away), secondary(away, true)]);
+    let (_, commits_after_other, committed_after_other, _) = frame(vec![secondary(away, false)]);
+    assert_eq!(commits_after_other, 0, "another button's release must not complete the track drag");
+    assert_eq!(committed_after_other, 100.0, "the model stays at its own value: {committed_after_other}");
+    for dx in [50.0, 70.0] {
+        let (_, commits_moving, _, _) = frame(vec![Event::PointerMoved(pos2(p.x + dx, y))]);
+        assert_eq!(commits_moving, 0, "movement after another button's release keeps the track gesture open");
+    }
+    let (full, _, _, _) = frame(vec![]);
+    let after_move = track_value(&full);
+    assert!(after_move > before_other, "movement after the other release keeps updating the track: {before_other} -> {after_move}");
+    let (_, commits_after_drag, committed_after_drag, _) = frame(vec![pointer(pos2(p.x + 70.0, y), false)]);
+    assert_eq!(commits_after_drag, 1, "releasing the initiating button completes the track drag once");
+    assert_eq!(committed_after_drag, after_move, "the release applies the value shown before release");
+}

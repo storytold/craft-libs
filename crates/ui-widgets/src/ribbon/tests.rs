@@ -736,6 +736,28 @@ fn a_full_height_vertical_scroll_area_keeps_scrolled_out_controls_reachable() {
     assert!(!node.is_disabled(), "a full-height vertical scroll area keeps its scrolled-out control reachable");
 }
 
+/// A solid scrollbar in an overflowing ribbon row does not consume the caption band's height.
+#[test]
+fn an_overflowing_row_keeps_the_caption_band_with_solid_scroll_bars() {
+    let ctx = egui::Context::default();
+    ctx.all_styles_mut(|style| style.spacing.scroll = egui::style::ScrollStyle::solid());
+    let style = RibbonStyle::from_visuals(&egui::Visuals::light());
+    let groups = [g(300.0, 300.0)];
+    let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(100.0, 200.0))), ..Default::default() };
+    let mut clip = Rect::NOTHING;
+    let mut full = ctx.run_ui(input, |ui| {
+        Ribbon::new(&style).frame(RibbonFrame::Flush).captions(true).groups(&groups).show(ui, |ui| {
+            RibbonGroup::new("Font", &style).show(ui, |ui| {
+                clip = ui.clip_rect();
+                ui.allocate_exact_size(vec2(40.0, 20.0), Sense::hover());
+            });
+        });
+    });
+    full.textures_delta.clear();
+    let needed = style.content_height + style.label_band;
+    assert!(clip.height() + 0.5 >= needed, "a solid scroll bar must not clip the caption band: {} < {needed}", clip.height());
+}
+
 /// Disabling the ribbon disables the contents of an already-open folded popup.
 #[test]
 fn disabling_the_ribbon_disables_an_open_folded_popup() {

@@ -265,7 +265,8 @@ impl<'a> FontBox<'a> {
 
 /// `11`, `10.5`; never `11.0`.
 pub fn format_size(size: f32) -> String {
-    if (size - size.round()).abs() < 0.01 { format!("{}", size.round() as i32) } else { format!("{:.1}", size) }
+    let formatted = format!("{size:.1}");
+    if formatted.ends_with(".0") { formatted[..formatted.len() - 2].to_string() } else { formatted }
 }
 
 /// A typed size: a number (comma or dot), rounded to the nearest half point and clamped to Word's
@@ -470,6 +471,9 @@ fn field(
                         let font = preview.and_then(|p| p(value)).unwrap_or(FontId::proportional(style.font));
                         let rt = egui::RichText::new(value).font(font);
                         let row = ui.add(egui::Button::selectable(selected(index, value), rt).min_size(vec2(ui.available_width(), 0.0)));
+                        if row.gained_focus() {
+                            row.scroll_to_me(None);
+                        }
                         row_focused_now |= row.has_focus();
                         if row.clicked() {
                             committed = Some((value.clone(), Some(index)));

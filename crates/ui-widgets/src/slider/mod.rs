@@ -136,6 +136,17 @@ struct FieldEdit {
     field_drag_id: Id,
 }
 
+/// The state the track drag handler needs for this pass.
+struct TrackDrag {
+    id: Id,
+    drag_id: Id,
+    pass: u64,
+    saved: Option<(PointerButton, u64, f64)>,
+    enabled: bool,
+    x0: f32,
+    x1: f32,
+}
+
 /// The pointer button holding a drag: primary when it is down, otherwise whichever button is.
 fn drag_button(pointer: &egui::PointerState) -> Option<PointerButton> {
     [PointerButton::Primary, PointerButton::Secondary, PointerButton::Middle, PointerButton::Extra1, PointerButton::Extra2]
@@ -409,7 +420,65 @@ impl<'a> Slider<'a> {
         (widest + 2.0 * ui.spacing().button_padding.x + 4.0).max(ui.spacing().interact_size.x)
     }
 
-    fn show_row(self, ui: &mut Ui) -> Response {
+    fn track_drag(&mut self, ui: &mut Ui, response: &mut Response, drag: TrackDrag, thumb_fraction: &mut f64) {
+        let TrackDrag { id, drag_id, pass, saved, enabled, x0, x1 } = drag;
+        let initiating = saved.map(|(button, _, _)| button);
+        let released = initiating.is_some_and(|button| ui.input(|i| i.pointer.button_released(button)));
+        let other_release = initiating
+            .is_some_and(|button| ui.input(|i| !i.pointer.button_released(button) && i.pointer.any_released() && i.pointer.button_down(button)));
+        if enabled
+            && response.double_clicked()
+            && let Some(mark) = self.mark
+        {
+            let v = self.snap(mark);
+            if v != *self.value {
+                *self.value = v;
+                response.mark_changed();
+            }
+            *thumb_fraction = self.fraction(v);
+        } else if let Some(p) = response.interact_pointer_pos()
+            && (response.dragged() || response.clicked() || response.drag_started() || (response.drag_stopped() && !other_release))
+        {
+            let f = f64::from(((p.x - x0) / (x1 - x0).max(1.0)).clamp(0.0, 1.0));
+            if let Some(button) = initiating.or_else(|| ui.input(|i| drag_button(&i.pointer))) {
+                ui.data_mut(|d| d.insert_temp(drag_id, (button, pass, f)));
+            }
+            *thumb_fraction = f;
+            let v = self.value_at(f);
+            if v != *self.value {
+                *self.value = v;
+                response.mark_changed();
+            }
+        }
+        if other_release {
+            // Another button's release ended egui's drag bookkeeping while the drag's own button
+            // is still held: hide completion and restore the drag so movement keeps updating it.
+            response.flags.remove(egui::response::Flags::DRAG_STOPPED);
+            ui.ctx().set_dragged_id(id);
+        }
+        let fraction = ui.data(|d| d.get_temp::<(PointerButton, u64, f64)>(drag_id)).map(|(_, _, f)| f);
+        // The release frame may report no pointer position of its own: report where the drag ended,
+        // so a caller that applies on release (and re-seeds `value` from its model every frame)
+        // gets the dragged-to value, not the one it started from. This settles a drag that began
+        // while visible even if the track is clipped on its release frame.
+        if released && let Some(f) = fraction {
+            let v = self.value_at(f);
+            if v != *self.value {
+                *self.value = v;
+                response.mark_changed();
+            }
+            // The thumb shows the released value this frame too, not the re-seeded one.
+            *thumb_fraction = self.fraction(v);
+            ui.data_mut(|d| d.remove::<(PointerButton, u64, f64)>(drag_id));
+        } else if !other_release && fraction.is_some() && !response.dragged() && !ui.input(|i| i.pointer.any_down()) {
+            ui.data_mut(|d| d.remove::<(PointerButton, u64, f64)>(drag_id));
+        }
+        if let Some((button, _, f)) = ui.data(|d| d.get_temp::<(PointerButton, u64, f64)>(drag_id)) {
+            ui.data_mut(|d| d.insert_temp(drag_id, (button, pass, f)));
+        }
+    }
+
+    fn show_row(mut self, ui: &mut Ui) -> Response {
         if !self.value.is_finite() {
             *self.value = *self.range.start();
         }
@@ -417,9 +486,15 @@ impl<'a> Slider<'a> {
         let (id, rect) = ui.allocate_space(size);
         let visible = ui.clip_rect().intersect(rect).is_positive();
         let drag_id = id.with("drag-fraction");
+        let pass = ui.ctx().cumulative_pass_nr();
+        let mut saved = ui.data(|d| d.get_temp::<(PointerButton, u64, f64)>(drag_id));
+        if saved.is_some_and(|(_, last, _)| last.saturating_add(1) < pass) {
+            ui.data_mut(|d| d.remove::<(PointerButton, u64, f64)>(drag_id));
+            saved = None;
+        }
         // A drag in progress (even if egui stops reporting it as dragged on its release frame)
         // still needs this frame to deliver the release, so the gesture can settle.
-        let dragging = ui.ctx().is_being_dragged(id) || ui.data(|d| d.get_temp::<f64>(drag_id).is_some());
+        let dragging = ui.ctx().is_being_dragged(id) || saved.is_some();
         let mut response = ui.interact(rect, id, if visible || dragging { Sense::click_and_drag() } else { Sense::hover() });
         if !visible {
             ui.memory_mut(|m| m.ignore_focus(id));
@@ -430,46 +505,8 @@ impl<'a> Slider<'a> {
         let mut thumb_fraction = self.fraction(*self.value);
 
         if drag_active {
-            if enabled
-                && response.double_clicked()
-                && let Some(mark) = self.mark
-            {
-                let v = self.snap(mark);
-                if v != *self.value {
-                    *self.value = v;
-                    response.mark_changed();
-                }
-                thumb_fraction = self.fraction(v);
-            } else if let Some(p) = response.interact_pointer_pos()
-                && (response.dragged() || response.clicked() || response.drag_started() || response.drag_stopped())
-            {
-                let f = f64::from(((p.x - x0) / (x1 - x0).max(1.0)).clamp(0.0, 1.0));
-                ui.data_mut(|d| d.insert_temp(drag_id, f));
-                thumb_fraction = f;
-                let v = self.value_at(f);
-                if v != *self.value {
-                    *self.value = v;
-                    response.mark_changed();
-                }
-            }
-            // The release frame may report no pointer position of its own: report where the drag
-            // ended, so a caller that applies on release (and re-seeds `value` from its model every
-            // frame) gets the dragged-to value, not the one it started from. This settles a drag
-            // that began while visible even if the track is clipped on its release frame.
-            if response.drag_stopped()
-                && let Some(f) = ui.data(|d| d.get_temp::<f64>(drag_id))
-            {
-                let v = self.value_at(f);
-                if v != *self.value {
-                    *self.value = v;
-                    response.mark_changed();
-                }
-                // The thumb shows the released value this frame too, not the re-seeded one.
-                thumb_fraction = self.fraction(v);
-            }
-            if response.drag_stopped() || !response.dragged() {
-                ui.data_mut(|d| d.remove::<f64>(drag_id));
-            }
+            let drag = TrackDrag { id, drag_id, pass, saved, enabled, x0, x1 };
+            self.track_drag(ui, &mut response, drag, &mut thumb_fraction);
         }
         if enabled {
             let (mut down, mut up) = (0i32, 0i32);
@@ -611,8 +648,12 @@ impl<'a> Slider<'a> {
             let edit = FieldEdit { v, snapped, settings_id, draft_id, draft, field_enabled, increment, field_drag_id };
             field_applied = apply_field_value(ui, &mut field, &mut response, self.value, edit);
             ui.data_mut(|d| d.insert_temp(field_id_key, field.id));
-            if field_applied && increment {
-                ui.ctx().accesskit_node_builder(field.id, |builder| builder.set_numeric_value(*self.value));
+            if field_applied {
+                let accepted = format!("{:.decimals$}{suffix}", *self.value);
+                ui.ctx().accesskit_node_builder(field.id, |builder| {
+                    builder.set_numeric_value(*self.value);
+                    builder.set_value(accepted);
+                });
             }
             if field.changed() && !field_applied {
                 field.flags.remove(egui::response::Flags::CHANGED);

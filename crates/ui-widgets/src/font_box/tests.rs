@@ -4,6 +4,8 @@ use super::*;
 fn sizes_format_without_a_trailing_zero() {
     assert_eq!(format_size(11.0), "11");
     assert_eq!(format_size(10.5), "10.5");
+    assert_eq!(format_size(11.04), "11", "one-decimal formatting that rounds to an integer drops the trailing .0");
+    assert_eq!(format_size(11.34), "11.3");
 }
 
 #[test]
@@ -925,4 +927,70 @@ fn escape_from_a_focused_list_row_returns_focus_to_the_opener() {
     let (_, full) = frame(vec![]);
     assert_eq!(ctx.memory(|m| m.focused()), Some(opener), "focus returns to the chevron that opened the list");
     assert!(!listed(&full, "10.5"), "the size list is closed");
+}
+
+/// A row focused outside the popup viewport scrolls into view.
+#[test]
+fn a_focused_family_row_scrolls_into_view() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let style = FontBoxStyle::from_visuals(&egui::Visuals::light());
+    let families: Vec<String> = (0..30).map(|i| format!("Family {i:02}")).collect();
+    let labels =
+        FontBoxLabels { font: "Font", size: "Font Size", grow: "Increase Font Size", shrink: "Decrease Font Size", clear: "Clear Formatting" };
+    let (mut family, mut size) = ("Family 00".to_string(), Some(11.0));
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 160.0));
+    let mut frame = |events: Vec<egui::Event>| {
+        let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+        let mut out = FontBoxResponse::default();
+        let mut full = ctx.run_ui(input, |ui| out = FontBox::new(&mut family, &mut size, &families, &style, labels).show(ui));
+        full.textures_delta.clear();
+        (out, full)
+    };
+    let (_, full) = frame(vec![]);
+    let chevron_node = full
+        .platform_output
+        .accesskit_update
+        .as_ref()
+        .and_then(|u| u.nodes.iter().find(|(_, n)| n.label() == Some("Font") && n.role() == egui::accesskit::Role::ComboBox).map(|(id, _)| *id))
+        .expect("the family chevron is a node");
+    let tab = egui::Event::Key { key: Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+    let mut opener = None;
+    for _ in 0..6 {
+        frame(vec![tab.clone()]);
+        frame(vec![]);
+        if let Some(id) = ctx.memory(|m| m.focused())
+            && id.accesskit_id() == chevron_node
+        {
+            opener = Some(id);
+            break;
+        }
+    }
+    opener.expect("Tab reaches the family chevron");
+    let enter = egui::Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+    frame(vec![enter]);
+    let mut reached = false;
+    for _ in 0..14 {
+        frame(vec![tab.clone()]);
+        let (_, full) = frame(vec![]);
+        if let Some(focused) = ctx.memory(|m| m.focused())
+            && let Some(update) = full.platform_output.accesskit_update.as_ref()
+            && let Some(label) = update.nodes.iter().find(|(id, _)| *id == focused.accesskit_id()).and_then(|(_, n)| n.label())
+            && label == "Family 12"
+        {
+            reached = true;
+            break;
+        }
+    }
+    assert!(reached, "Tab reaches a row far down the family list");
+    for _ in 0..6 {
+        frame(vec![]);
+    }
+    let (_, full) = frame(vec![]);
+    let focused = ctx.memory(|m| m.focused()).expect("a row holds focus");
+    let update = full.platform_output.accesskit_update.as_ref().expect("accesskit is on");
+    let bounds = update.nodes.iter().find(|(id, _)| *id == focused.accesskit_id()).and_then(|(_, n)| n.bounds()).expect("the focused row has bounds");
+    let row_top = bounds.y0 as f32;
+    let row_bottom = bounds.y1 as f32;
+    assert!(row_top >= 0.0 && row_bottom <= screen.height(), "the focused row scrolls into the viewport: {bounds:?}");
 }
