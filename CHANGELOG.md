@@ -6279,6 +6279,15 @@ Breaking (migrate as shown):
 - `probe_stored_size` refuses a JPEG with Extended XMP when two copies of its headers are over `max_alloc`, because it
   now holds two.
 
+### craft-heif, craft-image-codecs: overlays keep to a limit in bytes
+
+- `craft_heif::Options` has a new field `max_alloc`: an image that needs a larger buffer of decoded samples is refused
+  before the buffer is allocated. For an overlay (`iovl`) that holds for the canvas and for each of its images, which
+  can be larger than the canvas. The default is no limit, as before. Breaking for code that builds an `Options` with a
+  struct literal that names every field, which adds `max_alloc: u64::MAX`.
+- craft-image-codecs passes `Limits::max_alloc` on. A HEIF picture whose coded padding takes it over the limit is now
+  refused too.
+
 ### craft-image-codecs, craft-heif: grid tiles are decoded once
 
 - A picture that several cells of an AVIF or HEIF grid show is decoded once, so a small file that lists one tile
