@@ -89,6 +89,11 @@ pub struct CommandDef {
     /// Menu paths, the main one first; used by search and import.
     #[serde(default)]
     pub paths: Vec<Vec<String>>,
+    /// The parts of [`paths`](CommandDef::paths) that are names of the user's own, such as a folder of scripts, each as
+    /// the path's index and the part's index in it. The Keyboard Shortcuts dialog shows and searches them as written,
+    /// and translates the other parts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub own_names: Vec<(usize, usize)>,
     /// Paths only import matching reads: where foreign sets file the command and the app's menus
     /// do not, such as `["Tools", label]` for a tool. They make no areas or groups in the dialog.
     #[serde(default)]
@@ -127,6 +132,7 @@ impl CommandDef {
             command: command.into(),
             label: label.into(),
             paths: Vec::new(),
+            own_names: Vec::new(),
             import_paths: Vec::new(),
             aliases: Vec::new(),
             scope,
@@ -190,6 +196,19 @@ impl CommandDef {
     pub fn with_path(mut self, path: Vec<String>) -> CommandDef {
         self.paths.push(path);
         self
+    }
+
+    /// Adds a menu path, as [`with_path`](CommandDef::with_path) does, whose parts at the indices `own` are names of the
+    /// user's own ([`CommandDef::own_names`]).
+    pub fn with_named_path(mut self, path: Vec<String>, own: impl IntoIterator<Item = usize>) -> CommandDef {
+        let index = self.paths.len();
+        self.own_names.extend(own.into_iter().map(|part| (index, part)));
+        self.with_path(path)
+    }
+
+    /// Whether part `part` of the menu path `path` is a name of the user's own ([`CommandDef::own_names`]).
+    pub fn is_own_name(&self, path: usize, part: usize) -> bool {
+        self.own_names.contains(&(path, part))
     }
 
     /// Adds a path only import matching reads ([`CommandDef::import_paths`]).

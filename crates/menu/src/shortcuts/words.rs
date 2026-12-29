@@ -270,6 +270,8 @@ use craft_keymap::{CommandDef, Key, Platform, Trigger};
 use craft_ui::display::{ChordWrite, DisplayWords, Kbd};
 use craft_ui::runtime::env::Env;
 
+use crate::shortcuts::rows::PathPart;
+
 /// What the dialog says in one pass: its words, the Host's command labels and the interface direction.
 pub(crate) struct Say {
     words: Arc<ShortcutWords>,
@@ -331,12 +333,18 @@ impl Say {
         }
     }
 
-    /// A menu path part or a scope name: the Host's catalog row for it, if any.
+    /// The app's own name for a menu, a group or a scope: the Host's catalog row for it, if any. A menu path part goes
+    /// through [`Say::part`].
     pub(crate) fn segment<'a>(&'a self, s: &'a str) -> Cow<'a, str> {
         match self.host.as_deref().and_then(|host| Some(host.i18n()?.t(host.lang(), s))) {
             Some(text) => text.into(),
             None => s.into(),
         }
+    }
+
+    /// A menu path part: a name of the user's own as written, the app's as [`Say::segment`] gives it.
+    pub(crate) fn part<'a>(&'a self, part: PathPart<'a>) -> Cow<'a, str> {
+        if part.own { part.text.into() } else { self.segment(part.text) }
     }
 
     /// Extra lines for a command's tooltip.

@@ -302,6 +302,89 @@ fn the_summary_without_a_ui_is_the_one_summarize_writes() {
     assert_eq!(craft_menu::shortcuts::summary::text_for(&km, &host, title), text);
 }
 
+/// Commands under menus the user named like the app's own: a folder "File" in File › Scripts beside an app submenu
+/// with that name, and a top menu "Object".
+fn keymap_with_own_names() -> Keymap {
+    let path = |parts: &[&str]| parts.iter().map(|part| (*part).to_owned()).collect::<Vec<_>>();
+    let command = |id: &str, label: &str| CommandDef::new(id, label, Scope::app());
+    let key = |text: &str| Binding::parse(text).expect("a chord");
+    let catalog = vec![
+        command("script.run", "Run").with_named_path(path(&["File", "Scripts", "File", "Run"]), [2]).with_default(key("Cmd+R")),
+        command("script.manage", "Manage").with_path(path(&["File", "Scripts", "File", "Manage"])).with_default(key("Cmd+M")),
+        command("plugin.blur", "Blur").with_named_path(path(&["Object", "Blur"]), [0]).with_default(key("Cmd+B")),
+    ];
+    Keymap::new(catalog, Scopes::new(), Platform::Mac)
+}
+
+/// A French host with rows for File and Object.
+fn french() -> Arc<Host> {
+    let rows = "\tFile\tFichier\n\tObject\tObjet\n".to_owned();
+    let (i18n, problems) = craft_i18n::I18n::from_owned([("fr".to_owned(), String::new(), rows)], &["fr"]);
+    assert!(problems.is_empty(), "{problems:?}");
+    let lang = i18n.from_code("fr").expect("fr is offered");
+    Arc::new(Host::builder(AppInfo { id: "trial", name: "Trial", version: "0" }).i18n(Arc::new(i18n)).lang(lang).build())
+}
+
+/// A menu name of the user's own shows as written in the table, the Show entries, the detail pane and the summary,
+/// where the app's menu of the same name is translated; a search for the translation does not find it.
+#[trial]
+fn a_menu_name_of_the_users_own_is_not_translated() {
+    let mut options = fixture::options();
+    options.area_tabs = true;
+    let mut rig = Rig::new(keymap_with_own_names(), options, None);
+    rig.fixture.host(french());
+    rig.pass();
+    let painted = |rig: &Rig, part: &str| rig.fixture.texts().iter().any(|run| run.text.contains(part));
+    assert!(painted(&rig, "Scripts › File › Run"), "the folder's name: {:?}", rig.names_with(Role::ROW, ""));
+    assert!(painted(&rig, "Scripts › Fichier › Manage"), "the app's submenu follows the language");
+    let headings = rig.names_with(Role::HEADING, "");
+    assert!(headings.iter().any(|name| name == "Object") && headings.iter().any(|name| name == "Fichier"), "{headings:?}");
+    let tabs = rig.names_with(Role::TAB, "Menu");
+    assert_eq!(tabs, ["Fichier Menu", "Object Menu"]);
+
+    rig.shared.borrow_mut().state.select(&CommandRef::from("script.run"));
+    rig.pass();
+    assert!(painted(&rig, "Fichier › Scripts › File › Run"), "the detail pane");
+
+    assert!(rows_for(&mut rig, "objet", "Blur").is_empty(), "no menu shows that name");
+    assert!(!rows_for(&mut rig, "object", "Blur").is_empty(), "the name as written finds the command");
+
+    let summary = craft_menu::shortcuts::summary::text_for(&keymap_with_own_names(), &french(), "Shortcuts");
+    assert!(summary.lines().any(|line| line == "Object") && summary.lines().any(|line| line == "Fichier"), "{summary}");
+}
+
+/// In a tree, a folder the user named like the app's submenu beside it is a menu of its own: revealing a command
+/// opens the folder and leaves the submenu closed.
+#[trial]
+fn a_folder_named_like_the_apps_submenu_opens_by_itself() {
+    let mut options = fixture::options();
+    options.own_areas = true;
+    options.areas = vec![Area::new("menus", "Menus", |_| true).tree()];
+    let mut rig = Rig::new(keymap_with_own_names(), options, None);
+    rig.fixture.host(french());
+    rig.shared.borrow_mut().state.select(&CommandRef::from("script.run"));
+    rig.pass();
+    let headings = rig.names_with(Role::HEADING, ">");
+    assert_eq!(headings, ["Scripts>", "File>", "Fichier>"]);
+    assert!(!rig.names_with(Role::ROW, "Run").is_empty(), "the folder is open");
+    assert!(rig.names_with(Role::ROW, "Manage").is_empty(), "the app's submenu is closed");
+}
+
+/// An area for a top menu that both the app and the user named takes the app's name in the interface language,
+/// whichever command comes first.
+#[trial]
+fn an_area_shared_with_the_apps_menu_is_translated() {
+    let object = |id: &str| CommandDef::new(id, id, Scope::app());
+    let path = |last: &str| vec!["Object".to_owned(), last.to_owned()];
+    let catalog = vec![object("plugin.blur").with_named_path(path("Blur"), [0]), object("object.front").with_path(path("Front"))];
+    let mut options = fixture::options();
+    options.area_tabs = true;
+    let mut rig = Rig::new(Keymap::new(catalog, Scopes::new(), Platform::Mac), options, None);
+    rig.fixture.host(french());
+    rig.pass();
+    assert_eq!(rig.names_with(Role::TAB, "Menu"), ["Objet Menu"]);
+}
+
 fn is_tool(def: &CommandDef) -> bool {
     matches!(def.kind, craft_keymap::CommandKind::Tool { .. })
 }
