@@ -373,12 +373,12 @@ impl Say {
 
     /// A trigger as the platform shows it, with this language's key names on the user's keyboard layout.
     pub(crate) fn trigger(&self, trigger: &Trigger, platform: Platform) -> String {
-        trigger_text_for(&self.keys, trigger, platform, &self.layout)
+        Kbd::text_for(trigger, platform, &self.layout, &self.keys, ChordWrite::default())
     }
 
     /// A trigger in the on-screen keyboard's pane, which draws a US keyboard: its keys named as that one's.
     pub(crate) fn drawn_trigger(&self, trigger: &Trigger, platform: Platform) -> String {
-        trigger_text_for(&self.keys, trigger, platform, &Layout::new())
+        Kbd::text_for(trigger, platform, &Layout::new(), &self.keys, ChordWrite::default())
     }
 
     /// A key's name for `platform`, in this language.
@@ -392,16 +392,10 @@ impl Say {
     }
 }
 
-/// [`trigger_text_for`] with the keys named as on a US keyboard.
-#[deprecated(note = "use `trigger_text_for`, which names the key as the user's keyboard layout does")]
+/// [`Kbd::text_for`] with the keys named as on a US keyboard.
+#[deprecated(note = "use `craft_ui::display::Kbd::text_for`, which names the key as the user's keyboard layout does")]
 pub fn trigger_text(words: &DisplayWords, trigger: &Trigger, platform: Platform) -> String {
-    trigger_text_for(words, trigger, platform, &Layout::new())
-}
-
-/// A trigger as `platform` shows it, with key names from `words`, else as `layout` labels the key. Modifiers come in
-/// the order of `Chord::display`; a double press is written twice.
-pub fn trigger_text_for(words: &DisplayWords, trigger: &Trigger, platform: Platform, layout: &Layout) -> String {
-    Kbd::text_for(trigger, platform, layout, words, ChordWrite::default())
+    Kbd::text_for(trigger, platform, &Layout::new(), words, ChordWrite::default())
 }
 
 /// `s` with `chord`, text inside it, left as it is. Right to left, the parts before and after the chord

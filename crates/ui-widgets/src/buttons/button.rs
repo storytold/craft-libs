@@ -3,16 +3,15 @@
 use super::face::{self, Arrangement, FaceLook, FaceSpec};
 use crate::contract::{
     Access, Common, Component, Cx, Hover, LeastWidth, MeasureCx, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, PopupKind, Props, Role,
-    Styled as _, WordSetCx as _,
+    Styled as _,
 };
 use crate::display::{ChordWrite, DisplayWords, Kbd, Picture, Spinner, spinner};
 use crate::list::ThumbAspect;
 use crate::primitives::{HAlign, IconSpec, PaintShape, StrokeWidth, Wrap};
 use crate::runtime::commands::{CommandRef, ResolvedCommand};
-use crate::runtime::env::{InDialogButtonRow, Label};
+use crate::runtime::env::{EnvView, InDialogButtonRow, Label};
 use crate::style::{ComponentStyle, DataColor, FocusLook, IconLook, Ink, StyleColor, StyleCx, SurfaceLook, TextInk, TextLook, TypeRole};
 use craft_behavior::{Flow, GesturePhase, Insets, Metrics, PartKey, PointerButton, PressPhase, Proposal, Sense};
-use craft_host::target::Os;
 use craft_keymap::{Mods, Trigger};
 use craft_theme::{
     Contrast, Rgba, Stateful, States, Variant,
@@ -20,7 +19,6 @@ use craft_theme::{
 };
 use egui::{Color32, Rect, Response, Vec2};
 use std::ops::Deref;
-use std::sync::Arc;
 
 /// The part a loading button shows its spinner in.
 const SPINNER: PartKey = PartKey::new("spinner");
@@ -429,16 +427,11 @@ impl<'a> Button<'a> {
     }
 
     /// The chord a `Trailing` button shows: the bound `command`'s, written as `Kbd` writes it for the scope's OS and
-    /// with its key names (`keys`, asked only then, so a button with no chord reads neither). `None` for a hidden chord
+    /// with its key names (read only then, so a button with no chord reads neither). `None` for a hidden chord
     /// and for a command with none.
-    fn chord_text<'e>(
-        &self,
-        command: Option<&ResolvedCommand>,
-        keys: impl FnOnce() -> (Os, &'e craft_keymap::Layout, Arc<DisplayWords>),
-    ) -> Option<String> {
+    fn chord_text(&self, command: Option<&ResolvedCommand>, env: EnvView<'_>) -> Option<String> {
         let chord = command.filter(|_| self.chord == ButtonChord::Trailing)?.chord?;
-        let (os, layout, words) = keys();
-        Some(Kbd::text_for(&Trigger::from(chord), os, layout, &words, ChordWrite::default()))
+        Some(Kbd::text_for(&Trigger::from(chord), env.os(), env.keyboard_layout(), &env.words::<DisplayWords>(), ChordWrite::default()))
     }
 }
 
@@ -614,7 +607,7 @@ impl Component for Button<'_> {
         if let Some(picture) = self.face_picture.as_mut() {
             return cx.child("picture", picture, cx.proposal);
         }
-        let chord = self.chord_text(cx.command(), || (cx.env.os(), cx.env.keyboard_layout(), cx.words::<DisplayWords>()));
+        let chord = self.chord_text(cx.command(), cx.env);
         let spec = self.spec(cx.resolved.label, cx.style, chord.as_deref());
         let icon_side = cx.style.icon.side;
         let shown = face::measure(cx, &spec, icon_side);
@@ -662,7 +655,7 @@ impl Component for Button<'_> {
         } else if self.face_picture.is_some() {
             cx.part(PICTURE, area);
         } else if self.picture.is_some() {
-            let chord = self.chord_text(cx.command(), || (cx.env.os(), cx.env.keyboard_layout(), cx.words::<DisplayWords>()));
+            let chord = self.chord_text(cx.command(), cx.env);
             let lead = face::lead_rect(cx, &self.spec(cx.resolved.label, cx.style, chord.as_deref()), &cx.style.face, cx.style.icon.side, area, rtl);
             if let Some(rect) = lead {
                 cx.part(PICTURE, rect);
@@ -742,7 +735,7 @@ impl Component for Button<'_> {
             }
             return;
         }
-        let chord = self.chord_text(cx.command.as_deref(), || (cx.env.os(), cx.env.keyboard_layout(), cx.words::<DisplayWords>()));
+        let chord = self.chord_text(cx.command.as_deref(), cx.env);
         let mut spec = self.spec(cx.resolved.label, cx.style, chord.as_deref());
         spec.mnemonic = self.shown_access_key(cx);
         let busy = face::paint(ui, cx, (&cx.style.text, &cx.style.icon), &cx.style.face, &spec, cx.content_rect);

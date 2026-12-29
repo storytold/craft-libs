@@ -630,7 +630,8 @@ impl Chord {
         Chord { mods: self.mods.effective(platform), key: self.key }
     }
 
-    /// Text for menus and settings: `⌃⌥⇧⌘K` on macOS, `Ctrl+Alt+Shift+K` elsewhere.
+    /// Text for menus and settings: `⌃⌥⇧⌘K` on macOS, `Ctrl+Alt+Shift+K` elsewhere. Keys have their US names;
+    /// [`display_for`](Self::display_for) has the user's.
     pub fn display(&self, platform: Platform) -> String {
         self.display_key(platform, None)
     }
@@ -669,7 +670,8 @@ impl Chord {
     }
 
     /// The chord as names for a screen reader and AccessKit's `keyboard_shortcut`, in the platform's order
-    /// whatever its symbols: `Ctrl+Option+Shift+Cmd+K` on macOS, `Ctrl+Alt+Shift+K` elsewhere.
+    /// whatever its symbols: `Ctrl+Option+Shift+Cmd+K` on macOS, `Ctrl+Alt+Shift+K` elsewhere. Keys have their US
+    /// names; [`spoken_for`](Self::spoken_for) has the user's.
     pub fn spoken(&self, platform: Platform) -> String {
         self.spoken_for(platform, &Layout::new())
     }

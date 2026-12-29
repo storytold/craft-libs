@@ -133,7 +133,7 @@ pub use recorder::{ChordRecorder, RecorderOutput};
 pub use state::DialogState;
 #[expect(deprecated, reason = "kept for the apps that call it")]
 pub use words::trigger_text;
-pub use words::{ShortcutWords, kys_error_text, trigger_text_for};
+pub use words::{ShortcutWords, kys_error_text};
 
 use state::Env;
 use words::Say;

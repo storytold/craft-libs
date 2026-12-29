@@ -273,6 +273,7 @@ impl Layout {
     /// Whether labels are the same as with `other` ([`Chord::display_for`]).
     pub fn labels_like(&self, other: &Layout) -> bool {
         self.label_chars() == other.label_chars()
+            || Key::ALL.iter().filter(|key| key.is_symbol()).all(|&key| self.key_label(key) == other.key_label(key))
     }
 
     /// The character the layout types without modifiers at the punctuation position `physical`.

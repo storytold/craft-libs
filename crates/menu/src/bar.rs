@@ -376,7 +376,8 @@ fn show_bar(props: &mut BarProps<'_>, ui: &mut Ui) -> MenuBarOutput {
 }
 
 /// What the kept text of a bar is made of: the model, the platform that names its shortcuts, the preferred mnemonics,
-/// the language (its words, and whether it is CJK), the keyboard layout that names the keys and the keymap. The English names are part of the model.
+/// the language (its words, and whether it is CJK), the keyboard layout that names the keys, and the keymap. The English
+/// names are part of the model.
 #[derive(MemoProps)]
 struct LabelKey<'a> {
     bar: &'a Tracked<MenuBar>,

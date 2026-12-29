@@ -1212,8 +1212,6 @@ pub(crate) struct BuiltKeymap {
     keymap: Arc<Keymap>,
     edit_chords: Arc<[(EditCommand, Chord)]>,
     window_shortcuts: Arc<[(WindowShortcut, Chord)]>,
-    /// The text of every chord the keymap shows, on a US keyboard, written once when the keymap is built.
-    shown_text: Arc<HashMap<Chord, Arc<str>>>,
 }
 
 /// The keymap of `defs` on `platform` under `overrides`, with the system chords reserved, the app's typing rule when it
@@ -1242,8 +1240,8 @@ thread_local! {
     static CHORD_TEXT_BUILDS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-/// How many chord texts this thread's keymap builds have written: one per distinct shown chord per build, never one
-/// per report.
+/// How many chord texts this thread has written: one per distinct shown chord for each keymap built and each change of
+/// the keys' names, never one per report.
 #[cfg(feature = "testing")]
 #[doc(hidden)]
 pub fn chord_text_builds() -> u64 {
@@ -1381,8 +1379,7 @@ fn build_keymap(
                 .map(move |chord| (edit, chord))
         })
         .collect();
-    let shown_text = shown_texts(&keymap, &craft_keymap::Layout::new());
-    BuiltKeymap { keymap: Arc::new(keymap), edit_chords, window_shortcuts, shown_text }
+    BuiltKeymap { keymap: Arc::new(keymap), edit_chords, window_shortcuts }
 }
 
 /// The text of every chord `keymap` shows, its keys named as `layout` labels them.
@@ -1404,11 +1401,12 @@ fn shown_texts(keymap: &Keymap, layout: &craft_keymap::Layout) -> Arc<HashMap<Ch
 /// layout they were written for. The views that show a chord run, as they do for a new keymap.
 pub(crate) fn name_keys(ctx: &Context, layout: &craft_keymap::Layout) {
     with(ctx, |board| {
-        if board.names.labels_like(layout) {
+        if board.names == *layout {
             return;
         }
+        let same = board.names.labels_like(layout);
         board.names = layout.clone();
-        if let Some(cache) = &mut board.keymap {
+        if let Some(cache) = board.keymap.as_mut().filter(|_| !same) {
             cache.shown_text = shown_texts(&cache.keymap, layout);
             board.gens.shared += 1;
             board.keymaps += 1;
@@ -1514,11 +1512,9 @@ pub(crate) fn set_input(ctx: &Context, input: &CommandInput) {
         });
         let mut shadowed = Vec::new();
         if stale {
-            let BuiltKeymap { keymap, edit_chords, window_shortcuts, mut shown_text } =
+            let BuiltKeymap { keymap, edit_chords, window_shortcuts } =
                 keymap_for(&board.registry, input.catalog.as_ref(), platform, input.overrides.as_ref(), holds);
-            if !board.names.labels_like(&craft_keymap::Layout::new()) {
-                shown_text = shown_texts(&keymap, &board.names);
-            }
+            let shown_text = shown_texts(&keymap, &board.names);
             board.keymap = Some(KeymapCache {
                 keymap,
                 platform,
@@ -1577,13 +1573,14 @@ pub(crate) fn edit_chords(ctx: &Context) -> Arc<[(EditCommand, Chord)]> {
     with(ctx, |board| board.keymap.as_ref().map(|cache| Arc::clone(&cache.edit_chords)).unwrap_or_default())
 }
 
-/// The generation of the window's keymap without noting a read: it moves each time a new keymap is built.
+/// The generation of the window's keymap without noting a read: it moves each time a new keymap is built or its keys
+/// get other names.
 pub(crate) fn keymap_built(ctx: &Context) -> u64 {
     with(ctx, |board| board.keymaps)
 }
 
 /// The generation of the window's keymap, for a key that holds what is derived from its chords: it moves each time a
-/// new keymap is built. The caller's view reads the keymap, so a change of it runs the view.
+/// new keymap is built or its keys get other names. The caller's view reads the keymap, so a change of it runs the view.
 pub fn keymap_generation(ctx: &Context) -> u64 {
     crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Keymap);
     keymap_built(ctx)

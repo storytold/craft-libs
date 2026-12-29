@@ -278,8 +278,8 @@ impl<'a> LevelsPanel<'a> {
             footer_auto,
             framed,
         } = self;
-        let words = Env::of(ui).words::<AdjustWords>();
         let env = Env::of(ui);
+        let words = env.words::<AdjustWords>();
         let (os, layout, key_words) = (env.view().os(), env.view().keyboard_layout(), env.words::<DisplayWords>());
         let (mut edit, mut picker, mut clipping, mut options) = (EditEvents::new(), None, None, false);
         let mut shown = 0;

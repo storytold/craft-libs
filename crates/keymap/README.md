@@ -128,8 +128,7 @@ physical key, and, when the platform reports them, the layout's Latin letter (Wi
 virtual-key code, macOS ⌘ table, Linux Latin layout group) and whether Shift was needed. A
 `Layout` holds whether the layout is Latin, as the platform reports it or as plain typing shows
 it (`Layout::observe`), and the characters it types at punctuation positions. `Layout::set_table`
-gives it the platform's table, which labels read in place of the characters typing has shown; with
-the `egui` feature, `KeyTable::from_egui` makes one from `egui::Context::keyboard_layout`.
+gives it the platform's table, which `KeyTable::from_egui` makes (feature `egui`).
 
 ## Storing overrides
 

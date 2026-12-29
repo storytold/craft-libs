@@ -17,8 +17,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `Layout::labels_like`, `Chord::spoken_for` and `Chord::display_with_return_for`. `Layout::char_at` gives the
   reported character when there is a table.
 - `craft_ui::contract::tooltip::with_chord`, `Kbd::text` and `craft_menu::shortcuts::trigger_text` are deprecated: they
-  know no layout and show the US character. Use `with_chord_for`, `Kbd::text_for` and `trigger_text_for` with the
-  layout from `EnvView::keyboard_layout`.
+  know no layout and show the US character. Use `with_chord_for` and `Kbd::text_for` with the layout from
+  `EnvView::keyboard_layout`.
 
 ### craft-metafile: turned EMF+ images at a clip edge and more hatch styles are drawn
 
