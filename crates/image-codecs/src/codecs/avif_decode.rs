@@ -187,8 +187,8 @@ struct Stored {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Transform {
-    /// Clean aperture: width, height, horizontal and vertical offset of the centre, each as the
-    /// numerator and the nonzero denominator of the file.
+    /// Clean aperture: width, height, horizontal and vertical offset of the centre, each as a
+    /// numerator and a nonzero denominator in lowest terms, so that equal fractions compare equal.
     Clap { w: (u32, u32), h: (u32, u32), dx: (i32, u32), dy: (i32, u32) },
     /// Anticlockwise rotation by `n` × 90°.
     Rot(u8),
@@ -426,7 +426,17 @@ fn parse_prop(t: &[u8; 4], b: &[u8]) -> Result<Prop> {
                 Ok((n, d))
             };
             let (w, h, dx, dy) = (fraction()?, fraction()?, fraction()?, fraction()?);
-            Prop::T(Transform::Clap { w, h, dx: (dx.0 as i32, dx.1), dy: (dy.0 as i32, dy.1) })
+            let size = |(n, d): (u32, u32)| {
+                let common = common_divisor(n, d);
+                (n / common, d / common)
+            };
+            let offset = |(n, d): (u32, u32)| {
+                let n = n as i32;
+                let common = common_divisor(n.unsigned_abs(), d);
+                // In 64 bits: the divisor can be 2^31, which is not an `i32`.
+                ((i64::from(n) / i64::from(common)) as i32, d / common)
+            };
+            Prop::T(Transform::Clap { w: size(w), h: size(h), dx: offset(dx), dy: offset(dy) })
         }
         _ => Prop::Other,
     })
@@ -547,6 +557,14 @@ fn item_size(c: &Container, id: u32) -> Result<(u32, u32)> {
         return Err(bad("zero dimension"));
     }
     Ok((w, h))
+}
+
+/// The greatest common divisor of `a` and `b`, which is above zero when `b` is.
+fn common_divisor(mut a: u32, mut b: u32) -> u32 {
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a
 }
 
 /// The first pixel and the length that a `clap` box keeps of one side of an image, `full` pixels
@@ -1683,6 +1701,40 @@ mod tests {
         assert_eq!(both.to_rgba8(), alpha_free.to_rgba8());
         // an alpha-only mirror would put transparency on the wrong side
         assert!(matches!(crate::decode(&with(&[1, 2], &[1, 2, 3, 4])), Err(CodecError::Unsupported { .. })));
+    }
+
+    /// An alpha plane whose `clap` writes the image's fractions with other numbers has the image's
+    /// aperture. One with other values is refused.
+    #[test]
+    fn feature_config_alpha_with_equal_aperture_fractions_opens() {
+        let (av1, cfg) = av1_of(QUAD_GBR_LOSSLESS);
+        let av1c = bx(b"av1C", &[&[0x81, 0, 0, 0][..], &cfg].concat());
+        let auxc = fbx(b"auxC", b"urn:mpeg:mpegB:cicp:systems:auxiliary:alpha\0");
+        let with = |colour: [u32; 8], alpha: [u32; 8]| {
+            let props = [ispe(33, 17), av1c.clone(), auxc.clone(), clap_box(colour), clap_box(alpha)];
+            build(&[(1, b"av01", &av1, &[1, 2, 4]), (2, b"av01", &av1, &[1, 2, 3, 5])], &props, &[(b"auxl", 2, &[1])])
+        };
+        let minus = |n: i32| (-n) as u32;
+        let clap = [31, 1, 15, 1, minus(1), 2, 0, 1];
+        for (lowest, other) in [
+            (clap, [62, 2, 15, 1, minus(1), 2, 0, 1]),
+            (clap, [31, 1, 45, 3, minus(1), 2, 0, 1]),
+            (clap, [31, 1, 15, 1, minus(3), 6, 0, 1]),
+            (clap, [31, 1, 15, 1, minus(1), 2, 0, 7]),
+            // the lowest numerator there is
+            ([31, 1, 15, 1, minus(1), 1, 0, 1], [31, 1, 15, 1, i32::MIN as u32, 1 << 31, 0, 1]),
+        ] {
+            let expected = crate::decode(&with(lowest, lowest)).unwrap();
+            assert_eq!((expected.dimensions(), expected.layout()), ((31, 15), ChannelLayout::Rgba));
+            for file in [with(lowest, other), with(other, lowest)] {
+                let image = crate::decode(&file).unwrap();
+                assert_eq!(image.dimensions(), (31, 15), "{other:?}");
+                assert_eq!(image.to_rgba8(), expected.to_rgba8(), "{other:?}");
+            }
+        }
+        for alpha in [[61, 2, 15, 1, minus(1), 2, 0, 1], [31, 1, 15, 1, 1, 2, 0, 1]] {
+            assert!(matches!(crate::decode(&with(clap, alpha)), Err(CodecError::Unsupported { .. })), "{alpha:?}");
+        }
     }
 
     #[test]
