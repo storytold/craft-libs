@@ -173,7 +173,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A matte of a `CompressedQuickTime` or `UncompressedQuickTime` image becomes the alpha of its pixels. Before, the image
   was drawn without it and `ignored_clips` counted it. That count now holds only the mattes that cannot be read or do
   not fit their image.
-- Images in the Cinepak (`cvid`) and Planar RGB (`8BPS`) formats are drawn. Before, `dropped_images` counted them.
+- Images in the Cinepak (`cvid`) and Planar RGB (`8BPS`) formats are drawn. Before, `dropped_images` counted them. It
+  still counts a Cinepak image whose strips do not code every block of 4 by 4 pixels once.
 - `craft-metafile` depends on `craft-video` with its `cinepak-decode` feature.
 
 ### craft-pathops: small shapes far from the origin are kept

@@ -762,23 +762,30 @@ fn cinepak_strips_have_to_follow_each_other_down_the_image() {
     let one = cinepak(4, 0x22, &[100, 50, 0, 0, 10, 20]);
     let block = decoded(image(b"cvid", 24, 3, 4, &one)).unwrap();
     let strip = &one[10..];
-    // A frame of 4 × 12 pixels with three strips, each from `left` between its top and its bottom.
-    let frame = |left: u8, spans: [[u8; 2]; 3]| {
+    // An image of 3 × `rows` pixels in a frame of 4 × 12, with strips from `left`, each between its top and its bottom.
+    let frame = |rows: i16, left: u8, spans: &[[u8; 2]]| {
         let mut frame = one[..10].to_vec();
-        (frame[3], frame[7], frame[9]) = (10 + 3 * strip.len() as u8, 12, 3);
-        for [top, bottom] in spans {
+        (frame[3], frame[7], frame[9]) = ((10 + spans.len() * strip.len()) as u8, 12, spans.len() as u8);
+        for &[top, bottom] in spans {
             let at = frame.len();
             frame.extend_from_slice(strip);
             (frame[at + 5], frame[at + 7], frame[at + 9]) = (top, left, bottom);
         }
-        decoded(image(b"cvid", 24, 3, 12, &frame))
+        decoded(image(b"cvid", 24, 3, rows, &frame))
     };
-    assert_eq!(frame(0, [[0, 4], [4, 8], [8, 12]]).unwrap(), block.repeat(3));
+    assert_eq!(frame(12, 0, &[[0, 4], [4, 8], [8, 12]]).unwrap(), block.repeat(3));
     // A strip after the first whose top is 0 starts below the one before it.
-    assert_eq!(frame(0, [[0, 4], [0, 4], [0, 4]]).unwrap(), block.repeat(3));
-    assert_eq!(frame(0, [[0, 4], [4, 8], [4, 8]]), None, "the last four rows are not coded");
-    assert_eq!(frame(0, [[0, 4], [8, 12], [8, 12]]), None, "the middle four rows are not coded");
-    assert_eq!(frame(1, [[0, 4], [4, 8], [8, 12]]), None, "the first column is not coded");
+    assert_eq!(frame(12, 0, &[[0, 4], [0, 4], [0, 4]]).unwrap(), block.repeat(3));
+    assert_eq!(frame(12, 0, &[[0, 4], [4, 8], [4, 8]]), None, "the last four rows are not coded");
+    assert_eq!(frame(12, 0, &[[0, 4], [8, 12], [8, 12]]), None, "the middle four rows are not coded");
+    assert_eq!(frame(12, 1, &[[0, 4], [4, 8], [8, 12]]), None, "the first column is not coded");
+    // The last strip can end with the image, inside a block, and a strip without rows can follow it.
+    let short = &block.repeat(3)[..33];
+    assert_eq!(frame(11, 0, &[[0, 4], [4, 8], [8, 11]]).unwrap(), short);
+    assert_eq!(frame(11, 0, &[[0, 4], [0, 4], [0, 3]]).unwrap(), short);
+    assert_eq!(frame(11, 0, &[[0, 4], [4, 8], [8, 11], [11, 11]]).unwrap(), short);
+    assert_eq!(frame(11, 0, &[[0, 4], [4, 7], [7, 11]]), None, "the last strip starts inside the blocks of the one before it");
+    assert_eq!(frame(11, 0, &[[0, 4], [0, 3], [0, 4]]), None, "the same with a top of 0");
 }
 
 /// The opcode `q` with a matte: the image of the opcode `matte`, and the part of it to use.

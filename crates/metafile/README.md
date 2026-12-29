@@ -218,8 +218,9 @@ or `8BPS` image of 32 bits a pixel is not used: QuickTime's
 [alpha modes](https://developer.apple.com/documentation/quicktime-file-format/graphics_modes) are
 drawn as a copy and counted in `unplayed_raster_ops`. A `cvid` image without color parts holds
 palette indexes at 8 bits a pixel and gray levels at other depths, and one whose vectors do not code
-every block once is not read. `UncompressedQuickTime` draws the pixel map inside it, placed by its
-matrix.
+every block once is not read. So each of its strips ends on a whole block of four rows, except the
+last, which can end with the image. `UncompressedQuickTime` draws the pixel map inside it, placed by
+its matrix.
 
 A matte weighs the image against what is below it: black shows the image, white hides it, and the
 levels between are the item's alpha

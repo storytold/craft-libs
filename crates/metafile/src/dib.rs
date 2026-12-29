@@ -184,7 +184,8 @@ pub(crate) fn decode_beside(bytes: &[u8], beside: usize) -> Option<Rgba> {
         let (cost, memory) = packed.work()?;
         charge_decode(cost)?;
         let (w, h) = packed.size();
-        return if limits::may_add((w * h * 4).saturating_add(memory)) { packed.decode() } else { None };
+        let bytes = (w * h * 4).saturating_add(memory).saturating_add(beside);
+        return if limits::may_add(bytes) { packed.decode() } else { None };
     }
     craft_png::check_palette(bytes).ok()?;
     let reader = |left| {

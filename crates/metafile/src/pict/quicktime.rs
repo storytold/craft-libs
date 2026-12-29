@@ -646,7 +646,9 @@ fn unpack_line(line: &[u8], row: &mut [u8]) -> Option<usize> {
 
 /// The pixels the vectors of a Cinepak frame paint, if its strips cover the image of `w` × `h`: each
 /// is as wide as the image and starts where the one before it ends. A frame is coded in blocks of
-/// 4 × 4, so its size can be the image's rounded up to whole blocks.
+/// 4 × 4, so its size can be the image's rounded up to whole blocks. The decoder paints each block
+/// whole, up to the edges of the frame, so a strip that starts inside the last blocks of the one
+/// before it would paint over them, and the pixels of a short last strip count with its whole blocks.
 fn cinepak_cost(d: &[u8], w: usize, h: usize) -> Option<u64> {
     let mut r = Be::new(d, 4);
     let (width, height) = (u32::from(r.u16()?), u32::from(r.u16()?));
@@ -665,8 +667,15 @@ fn cinepak_cost(d: &[u8], w: usize, h: usize) -> Option<u64> {
         if left != 0 || (right as usize) < w || top != previous_bottom {
             return None;
         }
-        let down = bottom.min(height).saturating_sub(top.min(height));
-        cost = cost.saturating_add(u64::from(right.min(width)).saturating_mul(down.into()));
+        // A strip without rows inside the frame paints nothing.
+        if top < bottom.min(height) {
+            if !top.is_multiple_of(4) {
+                return None;
+            }
+            let painted = |end: u32, side: u32| end.min(side).next_multiple_of(4).min(side);
+            let down = painted(bottom, height) - top;
+            cost = cost.saturating_add(u64::from(painted(right, width)) * u64::from(down));
+        }
         previous_bottom = bottom;
         offset = end;
     }
@@ -743,6 +752,26 @@ fn indexed(colors: [[u8; 3]; 4], rows: [u8; 4]) -> [[u8; 3]; 16] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cinepak_frame_costs_the_whole_blocks_that_its_strips_paint() {
+        // A frame of `size` with a strip as wide as `right` between each top and bottom.
+        let frame = |size: [u8; 2], right: u8, spans: &[[u8; 2]]| {
+            let strips = spans.len() as u8;
+            let mut frame = vec![0, 0, 0, 10 + 17 * strips, 0, size[0], 0, size[1], 0, strips];
+            for &[top, bottom] in spans {
+                frame.extend([0x10, 0, 0, 17, 0, top, 0, 0, 0, bottom, 0, right, 0x32, 0, 0, 5, 0]);
+            }
+            frame
+        };
+        assert_eq!(cinepak_cost(&frame([4, 4], 4, &[[0, 4]]), 3, 2), Some(16));
+        assert_eq!(cinepak_cost(&frame([4, 4], 3, &[[0, 2]]), 3, 2), Some(16), "a strip as large as the image in a padded frame");
+        assert_eq!(cinepak_cost(&frame([3, 2], 3, &[[0, 2]]), 3, 2), Some(6), "the frame cuts the block off");
+        assert_eq!(cinepak_cost(&frame([3, 2], 4, &[[0, 4]]), 3, 2), Some(6), "a strip past the frame");
+        assert_eq!(cinepak_cost(&frame([4, 8], 3, &[[0, 4], [4, 5]]), 3, 5), Some(32), "a short last strip");
+        assert_eq!(cinepak_cost(&frame([4, 8], 4, &[[0, 5], [5, 5]]), 3, 5), Some(32), "a strip without rows");
+        assert_eq!(cinepak_cost(&frame([4, 8], 4, &[[0, 1], [1, 8]]), 4, 8), None, "two strips in one block");
+    }
 
     #[test]
     fn indexed_quicktime_rows_display_the_default_colors() {

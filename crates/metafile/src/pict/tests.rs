@@ -121,7 +121,20 @@ fn a_matte_asks_for_room_beside_its_image() {
     // pixels are cut short.
     let gif = [&b"GIF89a\x04\0\x04\0\x80\0\0"[..], &[0; 6], b"\x2C\0\0\0\0\x08\0\x08\0\0\x02\0\x3B"].concat();
     let frames = 2 * craft_video::cinepak::picture_bytes(4, 4).unwrap() as usize;
-    let mattes = [(matted(b"rpza", &red_blocks()[158..]), 64), (matted(b"cvid", &cinepak), frames), (matted(b"gif ", &gif), (16 + 64) * 4)];
+    // A fax image. Its decoder holds two copies of the rows, each up to twice their 4 bytes, and 64 bytes a column.
+    let mut fax = craft_tiff::IfdBuilder::new();
+    for (tag, value) in [(256, 4), (257, 4), (258, 1), (259, 4), (262, 0), (277, 1)] {
+        fax.set(tag, craft_tiff::Value::Short(vec![value]));
+    }
+    let strip = craft_stream_codecs::encode_g4(&[0xF0; 4], 4, 4).unwrap();
+    fax.image = Some(craft_tiff::ImageData::Strips { rows_per_strip: 4, strips: vec![strip] });
+    let fax = craft_tiff::TiffWriter::new(craft_tiff::ByteOrder::Little, false).write(&[fax]).unwrap();
+    let mattes = [
+        (matted(b"rpza", &red_blocks()[158..]), 64),
+        (matted(b"cvid", &cinepak), frames),
+        (matted(b"gif ", &gif), (16 + 64) * 4),
+        (matted(b"tiff", &fax), 64 + 4 * 4 + 64 * 4),
+    ];
     for (data, bytes) in mattes {
         let read = |q: &mut Pict| {
             dib::set_decode_budget(dib::MAX_DECODE_PIXELS);
