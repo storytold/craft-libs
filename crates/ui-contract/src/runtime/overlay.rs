@@ -1832,6 +1832,12 @@ pub(crate) fn popup_under_modal(ctx: &Context, layer: Id) -> bool {
         })
 }
 
+/// Whether a popup layer in the running viewport is below a modal of any window: one above it in that viewport
+/// ([`popup_under_modal`]), or one in another window that blocks the viewport.
+pub(crate) fn popup_under_any_modal(ctx: &Context, layer: Id) -> bool {
+    popup_under_modal(ctx, layer) || modal_viewport(ctx, pass::current_viewport(ctx)).is_some()
+}
+
 /// The viewports among `open` with a modal open, each with its place in the modal stack: a modal layer as of their last
 /// finished pass (`Persist::modal`), or the app's own egui modal (`FrameInput::app_modal`), which blocks the app's other
 /// windows as a modal layer does. With both, the one that opened later is the window's top modal.

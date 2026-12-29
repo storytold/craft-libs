@@ -17,6 +17,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   gave (the point on macOS) when the window comes back on a display of another scale.
 - The strip of a collapsed native dock window that keeps to the end edge no longer moves sideways for a pass when the OS
   resizes it as the app edits its place.
+- A press in a window that a modal in another window blocks closes the menu or drop-down that is open inside the modal,
+  as a press beside it in the modal's own window does. A popup that stays open under a modal (`Dismiss::modal` off) now
+  also stays open when the modal shows in another window and the user presses there.
+- A window that only a discarded pass leaves out keeps its focus, its raise and its place among the windows also when an
+  egui plugin registered after the runtime asks for the discard.
+- When a deferred window takes the focus back from another one before the main window's input lists the change, the other
+  one's next focus counts as a new one, so it ends an earlier raise.
 
 ### craft-ui-patterns: a floating window's keys add up when the binding takes only commits
 
@@ -31,6 +38,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   key.
 - A tab or a group dropped on the dock while a floating window is resized by keys follows the commit of that resize, as
   every other dock action does. Before, the drop's `Set` came first.
+- A host that renames the only panel of a floating window during its move or resize keeps the place and the size that the
+  keys or the pointer reached. The commit's `before` and Escape go back to the column's size at the start, too.
 
 ### craft-aaf: OMF files are written in the layout of the Bento specification, and clips in nested scopes are read
 
