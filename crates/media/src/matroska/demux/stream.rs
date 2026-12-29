@@ -2,7 +2,7 @@
 
 use super::block::{FrameRef, TrackIndex, cluster_timestamp, expand, parse_block_elem, scan_cluster, track_index};
 use super::io::{Cache, Io};
-use super::open::open_impl;
+use super::open::open_stored;
 use super::{FrameBudget, Keyframe, MkvFile, OpenOptions, Packet, RECOVERY_BUDGET, SeekPoint, WIN, warn};
 use crate::matroska::ebml;
 use crate::matroska::ebml::Size;
@@ -56,7 +56,7 @@ impl<S: ByteSource> Demuxer<S> {
     /// Open with explicit [`OpenOptions`].
     pub fn with_options(src: S, opts: OpenOptions) -> Result<Self> {
         let mut cache = Cache::default();
-        let file = open_impl(&src, &opts, &mut cache)?;
+        let file = open_stored(&src, &opts, &mut cache)?;
         // reading packets recovers from damage on its own budget, not what the open left
         cache.recovery_left = RECOVERY_BUDGET;
         let pos = file.first_cluster.unwrap_or(file.segment_end);
@@ -95,7 +95,7 @@ impl<S: ByteSource> Demuxer<S> {
         if self.file.index_end.is_some() {
             return self.file.extend_index(&self.src, &opts);
         }
-        self.file = open_impl(&self.src, &opts, &mut self.cache)?;
+        self.file = open_stored(&self.src, &opts, &mut self.cache)?;
         // the index pass spent its own budget; packet reading keeps a whole one
         self.cache.recovery_left = RECOVERY_BUDGET;
         self.lookup = track_index(&self.file.tracks);
