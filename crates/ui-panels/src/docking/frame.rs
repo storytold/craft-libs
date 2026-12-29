@@ -208,7 +208,7 @@ pub struct EdgeBand {
     pub narrowed: bool,
 }
 
-/// The bands of the outer edges `config.drop_edges` allows, for the leaves of a layout as drawn, each as its tree path
+/// The bands of the outer edges that take a frame (`DockConfig::takes_frame_at`), for the leaves of a layout as drawn, each as its tree path
 /// and rect. An edge area is the node `Layout::edge_path` names, with `canvas` marking the panels it narrows to. Without side zones the band is the
 /// edge band, with them the side edge band; either is at most a quarter of the area.
 pub fn edge_bands<P: Clone + Eq + Hash>(
@@ -222,7 +222,7 @@ pub fn edge_bands<P: Clone + Eq + Hash>(
     let Some(root) = layout.root.as_ref() else { return Vec::new() };
     [DockSide::Top, DockSide::Bottom, DockSide::Start, DockSide::End]
         .into_iter()
-        .filter(|side| config.drop_edges.contains(*side))
+        .filter(|side| config.takes_frame_at(*side))
         .filter_map(|side| {
             let path = layout.edge_path(side, canvas);
             node_at(root, &path)?;

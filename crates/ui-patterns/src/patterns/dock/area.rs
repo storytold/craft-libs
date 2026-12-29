@@ -17,11 +17,11 @@ use crate::docking::{
     place_flyouts, released_in_place,
 };
 use crate::docking::{
-    ColumnArrow, ColumnBar, DividerKind, DockColumn, DockCommandNames, DockCommandWords, DockCommands, DockConfig, DockDropTarget, DockDropped,
-    DockEvent, DockGroup, DockGroupOutput, DockPanels, DockRoot, DockScene, DockSizes, DockSource, DockSpot, DockTargets, DockTo, DockWords,
-    DragUnit, FloatSpace, FloatingGroup, FlyoutResize, GroupAt, GroupDrag, GroupGrip, HeaderPlace, HidePanels, IconicColumn, IconicMode, IconicSizes,
-    PanelDrag, PanelKey, PanelSpec, PanelSpecs, PanelTitle, Placing, SourceKind, SpecSource, SplitArea, SplitAreaOutput, Titles, WindowColumn,
-    actions, column_scrolls, dock_states, fit_widths, frame, group_rects, move_actions, stacked_height, stacked_saved_height,
+    ColumnArrow, ColumnBar, ColumnsBeside, DividerKind, DockColumn, DockCommandNames, DockCommandWords, DockCommands, DockConfig, DockDropTarget,
+    DockDropped, DockEvent, DockGroup, DockGroupOutput, DockPanels, DockRoot, DockScene, DockSizes, DockSource, DockSpot, DockTargets, DockTo,
+    DockWords, DragUnit, FloatSpace, FloatingGroup, FlyoutResize, GroupAt, GroupDrag, GroupGrip, HeaderPlace, HidePanels, IconicColumn, IconicMode,
+    IconicSizes, PanelDrag, PanelKey, PanelSpec, PanelSpecs, PanelTitle, Placing, SourceKind, SpecSource, SplitArea, SplitAreaOutput, Titles,
+    WindowColumn, ZoneRule, actions, column_scrolls, dock_states, fit_widths, frame, group_rects, move_actions, stacked_height, stacked_saved_height,
 };
 use crate::layout_components::{Row, Stack};
 use crate::menu::{GroupItem, MenuWords, PanelMenu, PanelRow};
@@ -1563,6 +1563,8 @@ struct ColumnAt<P> {
     card: Option<CardInset>,
     /// The column is a tool rail alone in a compact floating window whose band holds the grip mark ([`Pass::bare_rail`]).
     bare: bool,
+    /// The dock's columns beside this one.
+    beside: ColumnsBeside,
 }
 
 /// A column while the pointer drags the divider between two of its groups, where it scrolls, its saved heights are taller
@@ -3160,6 +3162,15 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let at = at.into();
         let scene = self.scene;
         let anchor = members.first()?;
+        let zones = if look.in_window {
+            ZoneRule::Window
+        } else if matches!(scene.layout.place(anchor), Some(PanelPlace::Dock { .. })) {
+            ZoneRule::Column
+        } else if scene.config.side_edge_zones {
+            ZoneRule::Frame
+        } else {
+            ZoneRule::Row
+        };
         // The layout's front tab, which the host's pick and the user's click are changes of.
         let front = active.min(members.len() - 1);
         // The host's focus request, when it names a panel of this group. The group shows that panel in the request's
@@ -3287,7 +3298,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 .members(members)
                 .source_key(&source_key)
                 .dock(dock)
-                .zones(scene.config.zone_rule())
+                .zones(zones)
                 .movable(scene.permissions(shown).movable)
                 .tab_menu(tab.clone())
                 .panel_menu_shown(*hosted || scene.config.panel_menu_always || panels.borrow().panel_menu_button(&members[at]))
@@ -3311,9 +3322,6 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             }
             if let Some(id) = look.id {
                 group = group.id(id);
-            }
-            if look.in_window {
-                group = group.in_window();
             }
             if look.flyout.is_some() && floats_out {
                 group = group.float_button();
@@ -3677,6 +3685,22 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let reading = plan.flow.to_physical(plan.rect);
         let start = plan.edge == DockEdge::Start;
         let mut cursor = if start { reading.left() } else { reading.right() };
+        // How far the edge bands reach into each column, from its outer and from its inner edge: a rail beside an expanded
+        // column is its outer part.
+        let spec = |panel: &P| self.scene.spec(panel).clone();
+        let reaches: Vec<[f32; 2]> = plan
+            .columns
+            .iter()
+            .zip(&widths)
+            .map(|(column, width)| {
+                let sizes = &self.scene.sizes;
+                if !self.scene.rail_beside(column) {
+                    return [sizes.edge_reach(column.iconic, *width); 2];
+                }
+                let rail = sizes.iconic_width(column, &spec).min(*width);
+                [sizes.edge_reach(true, rail), sizes.edge_reach(false, *width - rail)]
+            })
+            .collect();
         for (at, (column, width)) in plan.columns.iter().zip(widths).enumerate() {
             let span = if start { (cursor, cursor + width) } else { (cursor - width, cursor) };
             cursor = if start { span.1 } else { span.0 };
@@ -3692,7 +3716,10 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             }
             let card = plan.cards.get(at).copied().flatten();
             let place = docked_place(plan.edge, at);
-            let at = ColumnAt { cell, edge: plan.edge, bar: ColumnBar::Own, within: plan.within, open: plan.open.clone(), card, bare: false };
+            let outer = at.checked_sub(1).and_then(|outer| reaches.get(outer)).map(|[_, inner]| *inner);
+            let inner = reaches.get(at + 1).map(|[outer, _]| *outer);
+            let beside = if start { ColumnsBeside { start: outer, end: inner } } else { ColumnsBeside { start: inner, end: outer } };
+            let at = ColumnAt { cell, edge: plan.edge, bar: ColumnBar::Own, within: plan.within, open: plan.open.clone(), card, bare: false, beside };
             self.shown_column(ui, &name, column, at, place);
         }
     }
@@ -4005,6 +4032,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             }
         }
         key.feed_hash(&(at.edge, at.bar, at.card, at.bare));
+        at.beside.key(&mut key);
         // A window's column shows every group in its window, and an iconic column in its flyout; an expanded docked
         // column leaves a group shown apart to the area.
         let inline = self.revealing_dock || in_window || column.iconic;
@@ -4486,10 +4514,16 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let scene = self.scene;
         let spec = |panel: &P| scene.spec(panel).clone();
         let dock = self.dock;
-        let ColumnAt { mut cell, edge, bar, within, open, card, bare } = at;
+        let ColumnAt { mut cell, edge, bar, within, open, card, bare, mut beside } = at;
         let in_window = bar == ColumnBar::Window;
         if in_window {
             DockTargets::<P>::register_room(ui.ctx(), dock, cell);
+            // The window's title row is the column's bar. It is registered here, not by the column, whose view cuts it off
+            // while the groups scroll.
+            if let Some(first) = column.panels().next() {
+                let title = Rect::from_x_y_ranges(cell.x_range(), (cell.top() - scene.sizes.window_chrome(true))..=cell.top());
+                DockTargets::<P>::register_in(ui.ctx(), dock, DockSpot::group(first.clone(), DockSide::Top), title, cell);
+            }
         }
         let opens = if edge == DockEdge::Start { Side::End } else { Side::Start };
         // Only a docked column's icons are a rail; a floating window's open flyouts, which stand in the windows' order.
@@ -4513,7 +4547,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             names.retitle(&mut states, &command_words);
             states
         };
-        let mut icons = |cell: Rect, open: Option<P>, card: Option<CardInset>| {
+        let mut icons = |cell: Rect, open: Option<P>, card: Option<CardInset>, beside: ColumnsBeside| {
             let footer = scene.rail_footer.filter(|panel| mode == IconicMode::Rail && column.panels().any(|item| item == *panel));
             let pass = RefCell::new(&mut *self);
             let draw = |ui: &mut Ui, rect: Rect, open: Option<P>| {
@@ -4526,6 +4560,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     None => open,
                 };
                 let shown = IconicColumn::new(name.clone(), dock, column, open, &spec)
+                    .beside(beside)
                     .id(iconic_id(placement_id))
                     .edge(edge)
                     .opens(opens)
@@ -4595,7 +4630,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 .inner
         };
         let work = if column.iconic {
-            let Some(output) = icons(cell, open, card) else { return };
+            let Some(output) = icons(cell, open, card, beside) else { return };
             self.report.drags += usize::from(output.dragging);
             self.report.canceled = self.report.canceled.or(output.canceled);
             self.report.flyout.extend(output.edit.events);
@@ -4623,7 +4658,15 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 };
                 cell = rest;
                 // The rail stands square at the window edge; the expanded column's card is inward of it.
-                let Some(output) = icons(rail_cell, None, None) else { return };
+                let sizes = &scene.sizes;
+                let (rail_reach, reach) = (Some(sizes.edge_reach(true, rail_cell.width())), Some(sizes.edge_reach(false, cell.width())));
+                let mut beside_rail = beside;
+                if edge == DockEdge::Start {
+                    (beside_rail.end, beside.start) = (reach, rail_reach);
+                } else {
+                    (beside_rail.start, beside.end) = (reach, rail_reach);
+                }
+                let Some(output) = icons(rail_cell, None, None, beside_rail) else { return };
                 self.report.drags += usize::from(output.dragging);
                 self.report.canceled = self.report.canceled.or(output.canceled);
                 self.rail_work(output.front);
@@ -4663,6 +4706,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     .bar(bar)
                     .arrow(arrow)
                     .within(within)
+                    .beside(beside)
                     .auto_collapse(scene.auto_collapse)
                     .tab_look(scene.config.tab_look);
                 let shown = if scene.config.tab_context_menu && !in_window {
@@ -5121,7 +5165,16 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 // An OS window's flyouts and other layers take the room around the window (`overlay::layer_room`); an
                 // in-app window's stay in the float area.
                 let within = if opening.spec.is_some() { Rect::NOTHING } else { scene.bounds };
-                let at = ColumnAt { cell: body.rect, edge, bar: ColumnBar::Window, within, open: open.clone(), card: None, bare };
+                let at = ColumnAt {
+                    cell: body.rect,
+                    edge,
+                    bar: ColumnBar::Window,
+                    within,
+                    open: open.clone(),
+                    card: None,
+                    bare,
+                    beside: ColumnsBeside::default(),
+                };
                 let name = Label::from(body.words::<DockWords>().panels.as_str().to_owned());
                 self.shown_column(ui, &name, &window.column, at, window.id);
             });
