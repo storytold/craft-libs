@@ -23,8 +23,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - The text of an equation read from a presentation (`RunKind::Math`) is craft-math's linear format: one half g t squared
   is `h=1/2gt^2`. Before, it was the texts of its parts joined together, `h=12gt2`, so fractions, roots, scripts and the
-  signs of sums and integrals were lost. Markup that does not read as OMML keeps the joined text. The kept OMML is
-  unchanged.
+  signs of sums and integrals were lost. An equation that does not read completely as OMML keeps the joined text. The
+  kept OMML is unchanged.
+- The text is for display: the `▒` that ends the limits of a sum or integral is a space in it, so it may not read back
+  as the same equation.
 
 ### craft-font-store: a removed or replaced font stays away when its old file can't be deleted
 
