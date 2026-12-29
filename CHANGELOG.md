@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-dwg: the unpacked size of a DWG section follows the DWG limit
+
+- With `StreamLimits::max_dwg_bytes` or `Limits::max_dwg_bytes` over 512 MiB, one section of the drawing may unpack to
+  twice that limit. Before, a drawing whose objects unpack to more than 1 GiB was refused whatever limits the caller
+  set. With the default limits a section still unpacks to at most 1 GiB.
+
 ### craft-ui-contract: a button keeps its label in a short `SpaceBetween` row
 
 - In a `RowAlign::SpaceBetween` row that does not wrap and is too short for its children, a text that elides or wraps,
