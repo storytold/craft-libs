@@ -42,6 +42,44 @@ fn a_marquee_selects_the_tiles_it_sweeps() {
     assert!(!selected.items.contains(&2));
 }
 
+/// With the selection a pick kept beside the current tile, a picked tile is ringed apart from the current one: thinner
+/// and in another ink. A grid without that rule rings its selected tiles as it rings the current one.
+#[craft_ui::testing::trial]
+fn a_grid_rings_a_pick_beside_the_current_tile_apart_from_it() {
+    let rings = |beside: bool| {
+        let mut fixture = Fixture::new(move |ui| {
+            let keys = [0_usize, 1, 2];
+            let source = keyed(&keys, |key: &usize| *key);
+            let mut selected = Selection::single(0_usize);
+            selected.items.push(1);
+            let _ = TileGrid::new("Library").picks_beside_current(beside).current(Some(0_usize)).selection(Bind::bound(&mut selected)).show_items(
+                ui,
+                &source,
+                &mut |key, _| Tile::new(format!("Tile {key}")),
+            );
+        });
+        fixture.room(Vec2::new(600.0, 400.0)).settle();
+        let shapes = fixture.frame_shapes();
+        let ring = |name: &str| {
+            let tile = fixture.by_label(name).expect("a tile").rect;
+            shapes
+                .iter()
+                .filter_map(|shape| if let egui::Shape::Rect(rect) = shape { Some(rect) } else { None })
+                .filter(|rect| rect.stroke.width > 0.0 && rect.stroke.color.a() > 0 && tile.expand(1.0).contains_rect(rect.rect))
+                .min_by(|a, b| a.rect.area().total_cmp(&b.rect.area()))
+                .map(|rect| (rect.stroke.width, rect.stroke.color))
+        };
+        (ring("Tile 0"), ring("Tile 1"), ring("Tile 2"))
+    };
+    let (current, pick, rest) = rings(true);
+    let ((current_width, current_ink), (pick_width, pick_ink)) = (current.expect("the current tile's ring"), pick.expect("the pick's ring"));
+    assert!(pick_width < current_width && pick_ink != current_ink, "{pick_width} {pick_ink:?} against {current_width} {current_ink:?}");
+    assert_eq!(rest, None, "a tile neither current nor picked has no ring");
+    let (current, selected, _) = rings(false);
+    assert_eq!(current, selected, "without the rule a selected tile is ringed as the current one is");
+    assert_eq!(current, Some((current_width, current_ink)), "and the current tile's ring is the same under both");
+}
+
 /// A marquee held over the tiles shows its rectangle: a shape spans the swept rectangle, which no tile does.
 #[craft_ui::testing::trial]
 fn a_held_marquee_draws_its_rectangle_over_the_tiles() {

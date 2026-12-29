@@ -88,6 +88,33 @@ fn g_turns_the_grid_view_on_in_place_of_the_preview_and_it_stays_on_for_the_next
 }
 
 #[trial]
+fn the_shown_photo_is_ringed_apart_from_the_other_selected_photos() {
+    let (host, mut fixture) = opened();
+    set(&host, &mut fixture, "select", json!([1]));
+    // The innermost stroked frame inside the tile whose name starts with `name`: its selection ring.
+    let ring = |fixture: &mut Fixture, name: &str| {
+        let tiles = fixture.by_role(Role::LIST_ITEM);
+        let tile = tiles.iter().find(|target| fixture.tree().name_of(target.node).is_some_and(|text| text.starts_with(name))).expect("a tile").rect;
+        fixture
+            .frame_shapes()
+            .iter()
+            .filter_map(|shape| if let egui::Shape::Rect(rect) = shape { Some(rect) } else { None })
+            .filter(|rect| rect.stroke.width > 0.0 && rect.stroke.color.a() > 0 && tile.expand(1.0).contains_rect(rect.rect))
+            .min_by(|a, b| a.rect.area().total_cmp(&b.rect.area()))
+            .map(|rect| (rect.stroke.width, rect.stroke.color))
+    };
+    let (shown_width, shown_ink) = ring(&mut fixture, "b.CR3").expect("the shown photo's ring");
+    let (picked_width, picked_ink) = ring(&mut fixture, "a.NEF").expect("the other selected photo's ring");
+    assert!(picked_width < shown_width && picked_ink != shown_ink, "{picked_width} {picked_ink:?} against {shown_width} {shown_ink:?}");
+    assert_eq!(ring(&mut fixture, "c.CR3"), None, "a photo not selected has no ring");
+
+    // The shown photo's ring is the same with nothing selected beside it.
+    set(&host, &mut fixture, "select", json!([]));
+    assert_eq!(ring(&mut fixture, "b.CR3"), Some((shown_width, shown_ink)));
+    assert_eq!(ring(&mut fixture, "a.NEF"), None);
+}
+
+#[trial]
 fn sort_by_offers_only_what_there_is_data_for_and_orders_the_strip() {
     let (host, mut fixture) = opened();
     let sorts = fields(&host)["browse"]["sorts"].clone();
