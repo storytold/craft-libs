@@ -2916,6 +2916,58 @@ fn a_cropped_picture_keeps_its_size_and_crop_through_html() {
     }
 }
 
+/// A box that shows something beside its picture is not that picture's crop, however little:
+/// a box a pixel wider than the picture, and shorter, left the picture stretched to the box.
+#[test]
+fn a_box_wider_than_its_picture_is_no_crop() {
+    let src = format!("data:image/png;base64,{}", base64_encode(&png_header(200, 200)));
+    let img = format!("<img src=\"{src}\" style=\"width:200px;height:200px\">");
+    let whole = pictures(&format!("<p>{img}</p>"));
+    let boxed =
+        |w: u32, h: u32| pictures(&format!("<p><span style=\"display:inline-block;overflow:hidden;width:{w}px;height:{h}px\">{img}</span></p>"));
+    let wider = boxed(201, 180);
+    assert_eq!((wider[0].w, wider[0].h, wider[0].crop), (whole[0].w, whole[0].h, [0.0; 4]));
+    // A box no wider than the picture still crops it.
+    let cut = boxed(200, 180);
+    assert!(cut[0].crop[3] > 0.0 && cut[0].h < whole[0].h && cut[0].w == whole[0].w, "{:?}", (cut[0].w, cut[0].h, cut[0].crop));
+}
+
+/// The crop of a 200 by 100 pixel picture whose `img` has `margin` in its style, in a clipping
+/// box of `w` by `h` pixels.
+fn clipped_crop(w: u32, h: u32, margin: &str) -> [f32; 4] {
+    let src = format!("data:image/png;base64,{}", base64_encode(&png_header(200, 100)));
+    let html = format!(
+        "<p><span style=\"display:inline-block;overflow:hidden;width:{w}px;height:{h}px\"><img src=\"{src}\" \
+         style=\"width:200px;height:100px;{margin}\"></span></p>"
+    );
+    pictures(&html)[0].crop
+}
+
+/// A clipped picture's percentage margin is of the width of the box it is in, the top margin's
+/// too: it was read as a percentage of the font size, which cut the picture somewhere else.
+#[test]
+fn a_clipped_pictures_percentage_margin_is_of_its_box() {
+    let px = clipped_crop(100, 100, "margin-left:-50px");
+    assert!(px[0] > 0.0 && px[2] > 0.0 && (px[0] - px[2]).abs() < 0.01, "{px:?}");
+    assert_ne!(clipped_crop(100, 100, "margin-left:-25px"), px);
+    for margin in ["margin-left:-50%", "margin:0 0 0 -50%"] {
+        assert_eq!(clipped_crop(100, 100, margin), px, "{margin}");
+    }
+    assert!(clipped_crop(200, 50, "margin-top:-20px")[1] > 0.0);
+    assert_eq!(clipped_crop(200, 50, "margin-top:-10%"), clipped_crop(200, 50, "margin-top:-20px"));
+}
+
+/// `!important` changes nothing of a clipped picture's margin: it made the margin none, or
+/// another side's in `margin`.
+#[test]
+fn an_important_margin_still_moves_a_clipped_picture() {
+    let px = clipped_crop(100, 100, "margin-left:-50px");
+    assert!(px[0] > 0.0, "{px:?}");
+    for margin in ["margin-left:-50px !important", "margin:0 0 0 -50px !important", "margin-left:-50px!IMPORTANT"] {
+        assert_eq!(clipped_crop(100, 100, margin), px, "{margin}");
+    }
+}
+
 /// A cropped picture's left edge is cut where the crop says whichever way the text around it
 /// reads: the box that clips it reads left to right itself, so a right-to-left page does not
 /// place the wider picture from the box's right edge and show other columns of it.

@@ -76,8 +76,8 @@ fn clip_box(css: &str, kind: ElKind) -> Option<(f32, f32)> {
 /// [`super::export`] writes for a cropped picture. `None` when the box shows all of the picture
 /// or none of it, or shows something beside it.
 fn clip_crop(clip: (f32, f32), size: (f32, f32), margin: (f32, f32)) -> Option<[f32; 4]> {
-    // A hundredth of a pixel is how finely the writer states sizes.
-    let side = |cut: f32, whole: f32| (cut / whole >= -0.01).then(|| (cut / whole).max(0.0));
+    // A hundredth of a pixel is how finely the writer states sizes: two of them, in points.
+    let side = |cut: f32, whole: f32| (cut >= -0.015).then(|| (cut / whole).max(0.0));
     let (l, t) = (side(-margin.0, size.0)?, side(-margin.1, size.1)?);
     let (r, b) = (side(size.0 + margin.0 - clip.0, size.0)?, side(size.1 + margin.1 - clip.1, size.1)?);
     let crop = [l, t, r, b];
@@ -1191,31 +1191,34 @@ impl<'r> Builder<'r> {
                 let mut height = dim("height");
                 // The picture's left and top margins: a clipping box shows the picture from there.
                 let (mut left, mut top) = (0.0, 0.0);
+                let clip = self.stack.last().and_then(|e| e.clip);
+                // A percentage margin, the top one too, is of the width of the box the picture is in.
+                let margin = |v: &str| match v.trim().strip_suffix('%') {
+                    Some(pct) => pct.trim().parse::<f32>().ok().zip(clip).map_or(0.0, |(pct, clip)| pct / 100.0 * clip.0),
+                    None => css_len_pt(v).unwrap_or(0.0),
+                };
                 if let Some(style) = attr(attrs, "style") {
-                    for decl in style.split(';') {
-                        if let Some((key, value)) = decl.split_once(':') {
-                            match key.trim().to_ascii_lowercase().as_str() {
-                                "width" => width = css_len_pt(value).or(width),
-                                "height" => height = css_len_pt(value).or(height),
-                                "margin" => {
-                                    let sides: Vec<f32> = value.split_whitespace().map(|v| css_len_pt(v).unwrap_or(0.0)).collect();
-                                    (left, top) = match sides.as_slice() {
-                                        [all] => (*all, *all),
-                                        [top, left] | [top, left, _] | [top, _, _, left] => (*left, *top),
-                                        _ => (0.0, 0.0),
-                                    };
-                                }
-                                "margin-left" => left = css_len_pt(value).unwrap_or(0.0),
-                                "margin-top" => top = css_len_pt(value).unwrap_or(0.0),
-                                _ => {}
+                    for (key, value) in decls(style) {
+                        match key.as_str() {
+                            "width" => width = css_len_pt(value).or(width),
+                            "height" => height = css_len_pt(value).or(height),
+                            "margin" => {
+                                let sides: Vec<f32> = value.split_whitespace().map(margin).collect();
+                                (left, top) = match sides.as_slice() {
+                                    [all] => (*all, *all),
+                                    [top, left] | [top, left, _] | [top, _, _, left] => (*left, *top),
+                                    _ => (0.0, 0.0),
+                                };
                             }
+                            "margin-left" => left = margin(value),
+                            "margin-top" => top = margin(value),
+                            _ => {}
                         }
                     }
                 }
                 // A picture clipped by the box it is in is that box's size and cropped to it, so a
                 // cropped picture this crate wrote comes back the size it was, not the whole
                 // picture's size.
-                let clip = self.stack.last().and_then(|e| e.clip);
                 let size = width.zip(height).filter(|(w, h)| w.is_finite() && h.is_finite() && *w > 0.0 && *h > 0.0);
                 let clipped = clip.zip(size).and_then(|(clip, size)| clip_crop(clip, size, (left, top)).map(|crop| (clip, crop)));
                 if let Some((clip, _)) = clipped {
