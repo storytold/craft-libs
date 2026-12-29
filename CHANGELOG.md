@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-nest: pack several sheets without making the masks again
+
+- `voxel::PreparedParts` makes the masks of a set of parts once. Its `pack(order, area)` fills one area, and the parts
+  it leaves over are the `order` for the next. `voxel::pack` is unchanged.
+
 ### craft-ui-contract, craft-ui-canvas, craft-timeline, craft-draw, craft-pages, craft-imaging, craft-audio: `SetValue` reaches every control that offers it
 
 - An AccessKit `SetValue` request now edits these controls, which offered it and ignored it. The value is kept inside

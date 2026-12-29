@@ -62,7 +62,7 @@ impl Options {
 /// Where one part went.
 #[non_exhaustive]
 pub struct Packed {
-    /// The part's index in the `parts` passed to [`pack`].
+    /// The part's index in the `parts` passed to [`pack`] or [`PreparedParts::new`].
     pub index: usize,
     /// The angle it was turned by, in degrees, about its bounds' centre: clockwise in y-down
     /// coordinates (kurbo's `Affine::rotate`).
@@ -78,6 +78,8 @@ pub struct Packed {
 #[non_exhaustive]
 pub struct Outcome {
     pub placed: Vec<Packed>,
+    /// The parts that did not fit, by the same index as [`Packed::index`], in the order they were
+    /// tried.
     pub unplaced: Vec<usize>,
 }
 
@@ -127,8 +129,18 @@ struct Prepared {
 /// is not a finite size of at least one cell each way, when the grid is too large, when preparing
 /// the parts' masks would exceed the preparation budget, or when the placement search would exceed
 /// its step limit.
+///
+/// To fill several areas from one set of parts, use [`PreparedParts`], which makes the masks once.
 pub fn pack(parts: &[Part<'_>], area: Rect, options: &Options) -> Option<Outcome> {
-    let (cell, spacing, angles) = (options.cell, options.spacing, options.angles.as_slice());
+    // Decline an unusable grid before the masks are made.
+    grid(area, options.cell)?;
+    let order: Vec<usize> = (0..parts.len()).collect();
+    PreparedParts::new(parts, options)?.pack(&order, area)
+}
+
+/// The whole columns and rows of `cell`-sized cells in `area`, or `None` when that is no usable
+/// grid.
+fn grid(area: Rect, cell: f64) -> Option<(usize, usize)> {
     if cell <= 0.0 || !cell.is_finite() {
         return None;
     }
@@ -140,25 +152,81 @@ pub fn pack(parts: &[Part<'_>], area: Rect, options: &Options) -> Option<Outcome
     if cols_f * rows_f > MAX_CELLS as f64 {
         return None;
     }
-    let cols = cols_f as usize;
-    let rows = rows_f as usize;
-    let radius = if spacing > 0.0 { (spacing / (2.0 * cell)).ceil() as usize } else { 0 };
-    let part_budget = MAX_PREP_CELLS / parts.len().max(1);
-    let prepared: Vec<Option<Prepared>> = parts
-        .iter()
-        .map(|part| {
-            let mut budget = part_budget;
-            prepare(part, angles, cell, radius, &mut budget)
-        })
-        .collect::<Result<_, OverBudget>>()
-        .ok()?;
+    Some((cols_f as usize, rows_f as usize))
+}
 
+/// Parts whose masks are made, ready to pack onto any number of areas.
+///
+/// Making the masks is most of the work of [`pack`]. A caller that fills sheet after sheet makes
+/// them once here, then packs what the sheets before left over:
+///
+/// ```
+/// use craft_nest::voxel::{Options, Part, PreparedParts};
+/// use kurbo::{Rect, Shape};
+///
+/// let square = Rect::new(0.0, 0.0, 10.0, 10.0);
+/// let paths = [square.to_path(0.1)];
+/// let parts = [Part::new(&paths, square), Part::new(&paths, square), Part::new(&paths, square)];
+/// let sheet = Rect::new(0.0, 0.0, 20.0, 10.0);
+///
+/// let prepared = PreparedParts::new(&parts, &Options::new(1.0)).unwrap();
+/// let first = prepared.pack(&[0, 1, 2], sheet).unwrap();
+/// assert_eq!(first.unplaced, [2]);
+/// let second = prepared.pack(&first.unplaced, sheet).unwrap();
+/// assert_eq!(second.placed[0].index, 2);
+/// ```
+pub struct PreparedParts {
+    parts: Vec<Option<Prepared>>,
+    cell: f64,
+    radius: usize,
+}
+
+impl PreparedParts {
+    /// Makes the masks of `parts` with the `cell`, `angles` and `spacing` of `options`.
+    ///
+    /// Returns `None` when `cell` is not a positive finite size, or when the masks would exceed the
+    /// preparation budget, which is split evenly between `parts`.
+    pub fn new(parts: &[Part<'_>], options: &Options) -> Option<Self> {
+        let (cell, spacing) = (options.cell, options.spacing);
+        if cell <= 0.0 || !cell.is_finite() {
+            return None;
+        }
+        let radius = if spacing > 0.0 { (spacing / (2.0 * cell)).ceil() as usize } else { 0 };
+        let part_budget = MAX_PREP_CELLS / parts.len().max(1);
+        let parts = parts
+            .iter()
+            .map(|part| {
+                let mut budget = part_budget;
+                prepare(part, &options.angles, cell, radius, &mut budget)
+            })
+            .collect::<Result<_, OverBudget>>()
+            .ok()?;
+        Some(Self { parts, cell, radius })
+    }
+
+    /// Packs the parts named by `order` into an empty `area`, in that order, as [`pack`] does.
+    ///
+    /// `order` holds indices into the parts passed to [`PreparedParts::new`], and the outcome names
+    /// parts by the same indices, so [`Outcome::unplaced`] is the `order` for the next area. A part
+    /// named twice is placed twice; an index with no part is left unplaced.
+    ///
+    /// Returns `None` when `area` gives no usable grid or the placement search would exceed its
+    /// step limit, which applies to each call.
+    pub fn pack(&self, order: &[usize], area: Rect) -> Option<Outcome> {
+        let (cols, rows) = grid(area, self.cell)?;
+        place(self, order, area, cols, rows)
+    }
+}
+
+/// The placement search of [`PreparedParts::pack`] on a grid of `cols` by `rows` cells.
+fn place(prepared: &PreparedParts, order: &[usize], area: Rect, cols: usize, rows: usize) -> Option<Outcome> {
+    let (cell, radius) = (prepared.cell, prepared.radius);
     let mut heights = vec![0_i32; cols];
     let mut placed = Vec::new();
     let mut unplaced = Vec::new();
     let mut steps = 0_usize;
-    for index in 0..parts.len() {
-        let Some(part) = prepared.get(index).and_then(Option::as_ref) else {
+    for &index in order {
+        let Some(part) = prepared.parts.get(index).and_then(Option::as_ref) else {
             unplaced.push(index);
             continue;
         };
@@ -223,8 +291,8 @@ pub fn pack(parts: &[Part<'_>], area: Rect, options: &Options) -> Option<Outcome
 
 const MAX_CELLS: usize = 8_000_000;
 /// Total mask cells, inflated cells, dilation writes and outline-marking steps (the columns and
-/// rows each flattened outline segment walks) allowed across one pack attempt, split evenly
-/// between parts so preparation does not depend on input order.
+/// rows each flattened outline segment walks) allowed to prepare one set of parts, split evenly
+/// between them so preparation does not depend on input order.
 const MAX_PREP_CELLS: usize = 64_000_000;
 /// Column checks allowed in the placement search of one pack attempt.
 const MAX_SEARCH_STEPS: usize = 500_000_000;
