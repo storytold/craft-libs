@@ -58,6 +58,17 @@
 //! is best effort; `temp::TempDir::close` returns the error. The Unix privacy check reads the mode
 //! bits only; it does not read POSIX or NFSv4 access control lists.
 //!
+//! On targets other than `wasm32`, `port::ReservedPort` holds a loopback TCP port number for one
+//! test, which can listen on it, stop and listen again without another test or program getting the
+//! number in between.
+//!
+//! On Linux, `peak_memory::isolated` runs a test again in a process of its own, and
+//! `peak_memory::growth` returns how far a call raises the peak of the memory that process has
+//! allocated. The test binary installs `peak_memory::PeakAlloc`, which counts it.
+//!
+//! On targets other than `wasm32`, `waiting::fill_waiting_places` fills the places a local server has
+//! for connections that have not signed in and checks that a client with the token is served.
+//!
 //! `skip` decides what a test does when something it needs is missing (a program, a corpus,
 //! the craft-fonts faces): it prints one `SKIPPED:` line and returns, or fails the test when the
 //! variable the caller names is `1`. A value other than unset, empty or `1` fails the test as a
@@ -126,6 +137,10 @@ pub mod log;
 pub mod mcp;
 #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
 pub mod oracle;
+#[cfg(target_os = "linux")]
+pub mod peak_memory;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod port;
 #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
 mod process;
 #[cfg(all(feature = "prop", not(target_arch = "wasm32")))]
@@ -140,6 +155,8 @@ pub mod skip;
 pub mod strategies;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod temp;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod waiting;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use deadline::{DeadlineLimit, Signal, wait_until, with_deadline};

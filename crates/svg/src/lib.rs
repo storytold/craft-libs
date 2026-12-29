@@ -25,6 +25,8 @@ pub mod path_data;
 #[cfg(feature = "paths")]
 pub mod paths;
 pub mod preflight;
+#[cfg(feature = "paths")]
+mod selector_index;
 pub mod sniff;
 pub mod svgz;
 #[cfg(feature = "tree-core")]
@@ -39,5 +41,4 @@ pub mod simple_css;
 /// Prefix-preserving SVG transform-list compatibility.
 pub mod transform_compat;
 
-/// Compatibility SVG document/CSS interpretation helpers (style cascade, lengths, paints, viewBox).
 pub mod doc_style;
