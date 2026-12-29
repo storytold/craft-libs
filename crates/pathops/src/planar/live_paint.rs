@@ -979,16 +979,18 @@ fn a_far_away_start_does_not_hide_a_contact_of_curves() {
     assert!(!apart_across(short, long, 1.4e-5));
 }
 
-/// A curve on a longer line, at coordinates whose products overflow or whose differences from the
-/// start of the curve do.
+/// A curve on a longer line, at coordinates whose products overflow, and a line that crosses a curve
+/// from a point beside it to one whose difference from the start of the curve overflows.
 #[test]
-fn coordinates_that_overflow_do_not_part_a_curve_from_the_line_it_lies_on() {
-    for (start, end, far) in [(0.0, 1e153, 1e156), (-1e308, -9e307, 1.7e308)] {
-        let on = |v: f64| Point::new(v, v);
-        let curve = PathSeg::Cubic(kurbo::CubicBez::new(on(start), on(start), on(end), on(end)));
-        let line = PathSeg::Line(kurbo::Line::new(on(-far), on(far)));
-        assert!(!apart_across(curve, line, 1.0), "{far}");
-        assert!(!apart_across(line, curve, 1.0), "{far}");
+fn coordinates_that_overflow_do_not_part_a_curve_from_a_line_that_meets_it() {
+    let on = |v: f64| Point::new(v, v);
+    let curve = |start: f64, end: f64| PathSeg::Cubic(kurbo::CubicBez::new(on(start), on(start), on(end), on(end)));
+    let along = kurbo::Line::new(on(-1e156), on(1e156));
+    let through = kurbo::Line::new((-9.765e307, -9.76e307), (1.7e308, 1.65e308));
+    for (curve, line) in [(curve(0.0, 1e153), along), (curve(-1e308, -9e307), through)] {
+        let line = PathSeg::Line(line);
+        assert!(!apart_across(curve, line, 1.0), "{line:?}");
+        assert!(!apart_across(line, curve, 1.0), "{line:?}");
     }
 }
 
@@ -1042,7 +1044,29 @@ fn a_curve_beside_a_bank_costs_the_contact_search_little() {
         assert_eq!(bank_contacts(bank, open, 0.001, &mut 511), Err(TooManyPieces));
         let contacts = bank_contacts(bank, open, 0.001, &mut 513).unwrap();
         assert_eq!(contacts.len(), 1);
+        let [on_bank, on_open] = contacts[0];
+        assert!(point_distance(bank, on_bank) < 1e-6 && point_distance(open, on_open) < 1e-6);
     }
+}
+
+/// Curves that bend side by side take more pairs to tell apart the nearer they are, up to the limit.
+#[test]
+fn telling_curves_apart_stops_at_its_limit() {
+    let bent = |d: f64| PathSeg::Cubic(kurbo::CubicBez::new((d, -d), (d + 30.0, 40.0 - d), (d + 60.0, 50.0 - d), (d + 100.0, 100.0 - d)));
+    let looked: Vec<_> = (1..=400).map(|i| stay_apart(bent(0.0), bent(f64::from(i) * 0.01), 0.001)).collect();
+    assert_eq!(looked[0], None);
+    assert!(looked.iter().flatten().all(|&n| n <= 32), "{looked:?}");
+    assert!(looked.iter().flatten().any(|&n| n > 16), "{looked:?}");
+}
+
+/// Far from the origin, the box round a curve can lie farther from a line than the curve does.
+#[test]
+fn boxes_that_round_do_not_part_a_curve_from_a_line() {
+    let (far, ulp) = (2.0_f64.powi(43), 2.0_f64.powi(-9));
+    let up = |n: f64| far + n * ulp;
+    let curve = PathSeg::Cubic(kurbo::CubicBez::new((0.0, up(1.0)), (30.0, up(-2.0)), (70.0, up(3.0)), (100.0, up(5.0))));
+    let line = PathSeg::Line(kurbo::Line::new((-10.0, far), (110.0, far)));
+    assert_eq!(stay_apart(curve, line, 0.0012), None);
 }
 
 /// Refine a nearby stationary distance. Alternating projections converge very
@@ -1160,17 +1184,20 @@ fn near_approach(s: PathSeg, t: PathSeg, (max_gap, eps): (f64, f64), exact_lines
     })
 }
 
-/// How many pairs of halves of `s` and `t` it takes to show them to be farther apart than
-/// `max_gap`, by the boxes round each pair or by strips along it ([`apart_across`]). `None` when 32
-/// don't show it.
+/// How many pairs of pieces it takes to show `s` and `t` to be farther apart than `max_gap`, by the
+/// boxes round each pair or by strips along it ([`apart_across`]). The first pair is `s` and `t`
+/// whole, and the others are halves. `None` when it would take more than 32.
 fn stay_apart(s: PathSeg, t: PathSeg, max_gap: f64) -> Option<usize> {
+    let [a, b] = [s, t].map(|s| s.bounding_box());
+    // The boxes are rounded in proportion to the largest coordinate.
+    let rounding = 16.0 * f64::EPSILON * [a.x0, a.y0, a.x1, a.y1, b.x0, b.y0, b.x1, b.y1].into_iter().map(f64::abs).fold(0.0, f64::max);
     let mut pending = vec![(s, t)];
     let mut looked = 0;
     while let Some((s, t)) = pending.pop() {
         looked += 1;
         let (a, b) = (s.bounding_box(), t.bounding_box());
         let across = kurbo::Vec2::new((a.x0 - b.x1).max(b.x0 - a.x1).max(0.0), (a.y0 - b.y1).max(b.y0 - a.y1).max(0.0));
-        if across.hypot() > max_gap || apart_across(s, t, max_gap) {
+        if across.hypot() > max_gap + rounding || apart_across(s, t, max_gap) {
             continue;
         }
         if looked + pending.len() + 2 > 32 {
