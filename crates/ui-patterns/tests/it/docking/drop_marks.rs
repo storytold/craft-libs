@@ -1,5 +1,5 @@
 //! How a dock marks a drop: a line for one between two things, the area it takes for any other, and in a frame window the
-//! area with the zones of the group under the pointer.
+//! zones of the group under the pointer.
 
 use super::drop_areas::{DRAGGED, PAGE, REST, ROOM, column, docked, icon, shown, sizes};
 use super::drop_preview::{Bed, Canvas, bed_in, bed_maximizing, hold_at, tab};
@@ -284,7 +284,7 @@ fn frames(unit: Unit, others: Vec<Floating<usize>>, config: DockConfig) -> Bed {
     bed_for(unit, tree, others, config.side_edge_zones(true))
 }
 
-/// The zones of a mark in a frame window, with whether it outlines the area the drop takes and shows a tab line.
+/// The zones of a mark in a frame window, with whether it has the area the drop takes, for the name, and shows a tab line.
 fn zones_of(mark: Option<DropMark>) -> (DropZones, bool, bool) {
     match mark {
         Some(DropMark::Zones { zones, area, line, .. }) => (zones, area.is_some(), line.is_some()),
@@ -303,8 +303,7 @@ fn off(corners: [Pos2; 4], at: Pos2) -> f32 {
     (0..4).map(|corner| out((corners[corner], corners[(corner + 1) % 4]))).fold(f32::MIN, f32::max)
 }
 
-/// In a frame window the zone that is filled is the one under the pointer, in the corners too, with every zone of the group
-/// and the outline of the area the drop takes.
+/// In a frame window the zone that is filled is the one under the pointer, in the corners too, with every zone of the group.
 #[trial]
 fn a_frame_window_shows_the_zones_of_the_group_with_the_one_under_the_pointer_filled() {
     for (unit, direction) in [(Unit::Tab, Direction::Ltr), (Unit::Stack, Direction::Ltr), (Unit::Icon, Direction::Rtl)] {
@@ -319,10 +318,10 @@ fn a_frame_window_shows_the_zones_of_the_group_with_the_one_under_the_pointer_fi
         let points: Vec<Pos2> = grid.filter(|at| !covered(*at)).collect();
         let mut hits = Vec::new();
         for (at, mark) in points.iter().zip(marks_at(&mut bed, from, points.iter().copied())) {
-            let (zones, outlined, _) = zones_of(mark);
+            let (zones, named, _) = zones_of(mark);
             let shapes: Vec<_> = zones.shapes().collect();
             // The middle with the tab row, and the four sides.
-            assert!(outlined && shapes.len() == 6, "{unit:?} at {at:?}: every zone and the area: {shapes:?}");
+            assert!(named && shapes.len() == 6, "{unit:?} at {at:?}: every zone, and room for the name: {shapes:?}");
             let filled: Vec<_> = shapes.iter().filter(|shape| shape.hit).collect();
             assert!(filled.iter().any(|shape| off(shape.corners, *at) <= HOLD), "{unit:?}: {at:?} lies in what is filled: {filled:?}");
             if !hits.contains(&filled[0].side) {
@@ -334,22 +333,39 @@ fn a_frame_window_shows_the_zones_of_the_group_with_the_one_under_the_pointer_fi
 }
 
 /// The zones are painted: the one that takes the drop filled, so what lies under it still shows, and the slanted edges as
-/// lines.
+/// lines. The area the drop takes has no outline: every line in the mark's colour is a thin one of the zones.
 #[trial]
 fn a_frame_window_paints_the_zones_it_marks() {
     let mut bed = frames(Unit::Tab, Vec::new(), DockConfig::default());
     let group = *bed.shown.borrow().get(&vec![30, 31]).expect("the group shows");
     let from = handle(&bed, Unit::Tab);
-    hold_at(&mut bed, from, Pos2::new(group.left() + 10.0, group.center().y));
-    bed.fixture.idle(1);
-    let (zones, ..) = zones_of(drag::mark(bed.fixture.ctx()));
-    let hit = zones.shapes().find(|shape| shape.hit).expect("a zone takes the drop");
-    assert_eq!(hit.side, DockSide::Start);
-    let painted = bed.fixture.frame_shapes();
-    let fill = |shape: &Shape| matches!(shape, Shape::Path(path) if path.points == hit.corners && (1..u8::MAX).contains(&path.fill.a()));
-    assert!(painted.iter().any(fill), "the zone at the start is filled");
-    let slants = painted.iter().filter(|shape| matches!(shape, Shape::LineSegment { points: [a, b], .. } if a.x != b.x && a.y != b.y)).count();
-    assert!(slants >= 4, "an edge slants in every corner: {slants}");
+    let places = [
+        (DockSide::Start, Pos2::new(group.left() + 10.0, group.center().y)),
+        (DockSide::End, Pos2::new(group.right() - 10.0, group.center().y)),
+        (DockSide::Bottom, Pos2::new(group.center().x, group.bottom() - 10.0)),
+        (DockSide::Center, group.center()),
+    ];
+    hold_at(&mut bed, from, places[0].1);
+    for (side, at) in places {
+        bed.fixture.frame(vec![moved(at)]).idle(1);
+        let (zones, _, tab_line) = zones_of(drag::mark(bed.fixture.ctx()));
+        let hit = zones.shapes().find(|shape| shape.hit).expect("a zone takes the drop");
+        assert!(hit.side == side && !tab_line, "{side:?}: {zones:?}");
+        let painted = bed.fixture.frame_shapes();
+        let fill = |shape: &Shape| matches!(shape, Shape::Path(path) if path.points == hit.corners && (1..u8::MAX).contains(&path.fill.a()));
+        assert!(painted.iter().any(fill), "{side:?}: the zone is filled");
+        let slants: Vec<_> = painted
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::LineSegment { points: [a, b], stroke } if a.x != b.x && a.y != b.y => Some(*stroke),
+                _ => None,
+            })
+            .collect();
+        assert!(slants.len() >= 4, "{side:?}: an edge slants in every corner: {slants:?}");
+        let thick = |shape: &&Shape| matches!(shape, Shape::Rect(line) if line.fill == slants[0].color && line.rect.size().min_elem() > slants[0].width + 0.5);
+        let thick: Vec<_> = painted.iter().filter(thick).collect();
+        assert!(thick.is_empty(), "{side:?}: the area has no outline: {thick:?}");
+    }
 }
 
 /// What a frame window marks besides a zone of a docked group: a floating window has two zones, a tab that moves in its own
@@ -361,14 +377,14 @@ fn a_frame_window_marks_only_the_zones_that_take_the_drop() {
     let from = handle(&bed, Unit::Tab);
     let over = shown(&bed, 50);
     let sides = |zones: DropZones| zones.shapes().map(|shape| (shape.side, shape.hit)).collect::<Vec<_>>();
-    let (zones, outlined, _) = zones_of(mark_at(&mut bed, from, over.center()));
+    let (zones, named, _) = zones_of(mark_at(&mut bed, from, over.center()));
     assert_eq!(sides(zones), [(DockSide::Bottom, false), (DockSide::Center, true), (DockSide::Center, true)]);
-    assert!(outlined);
+    assert!(named);
 
     let (own, next) = (tab(&bed, 30), tab(&bed, 31));
-    let (zones, outlined, line) = zones_of(mark_at(&mut bed, own.center(), Pos2::new(next.right() - 3.0, next.center().y)));
+    let (zones, named, line) = zones_of(mark_at(&mut bed, own.center(), Pos2::new(next.right() - 3.0, next.center().y)));
     assert!(sides(zones).iter().all(|(side, hit)| *side != DockSide::Center && !hit), "a tab moves in its row: {:?}", sides(zones));
-    assert!(line && !outlined, "and shows only the place it goes to");
+    assert!(line && !named, "and shows only the place it goes to");
 
     let mark = mark_at(&mut bed, from, Pos2::new(ROOM.x - 1.0, ROOM.y * 0.5));
     assert!(matches!(mark, Some(DropMark::Region { .. })), "the window's edge has no zones: {mark:?}");

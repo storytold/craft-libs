@@ -706,8 +706,8 @@ fn shifted_into(window: Rect, inner: Rect, from: Pos2, to: Pos2) -> (Pos2, Pos2)
 /// colour, so the area the payload takes reads as one piece, and carries its line band. A slot has its line alone,
 /// moved in from the edge of `window`, the content of the window the mark lies in, so the whole band shows (a line
 /// outside the window stays where it is and is clipped); a tab join has the group's outline, its tab strip tinted
-/// with the rule's colour, and its line. Zones ([`ZonePaint`]) lie under the outline of the area the payload takes, which has
-/// no wash: the fill says which zone takes the drop.
+/// with the rule's colour, and its line. Zones ([`ZonePaint`]) show with the line alone: the fill says which zone takes the
+/// drop, and the area the payload takes has no outline and no wash.
 fn mark_rects(tokens: &UiTokens, mark: DropMark, ppp: f32, window: Rect) -> MarkRects {
     let look = rule_look(tokens, RuleKind::DropMark);
     let (width, half) = (mark_reach(tokens, ppp).0, mark_half(tokens, ppp));
@@ -731,7 +731,7 @@ fn mark_rects(tokens: &UiTokens, mark: DropMark, ppp: f32, window: Rect) -> Mark
             (line(at).map(|(from, to)| shifted_into(window, inner, from, to)).into_iter().collect(), None)
         }
         DropMark::Tabs { area, strip, line: at } => (outline(area).chain(line(at)).collect(), washed(strip, craft_theme::Opacity::TINT)),
-        DropMark::Zones { area, line: at, .. } => (area.into_iter().flat_map(outline).chain(line(at)).collect(), None),
+        DropMark::Zones { line: at, .. } => (line(at).into_iter().collect(), None),
         DropMark::None => return MarkRects::default(),
     };
     let bands = |half: f32, color: Color32| -> Vec<_> {

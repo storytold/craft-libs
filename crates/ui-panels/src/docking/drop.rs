@@ -415,7 +415,7 @@ where
 /// two things, such as two groups of a column, the line it goes in at; a tab insertion marks the group it joins as shown
 /// now, with its tab line; a reorder inside the unit's own group, and a drop whose panels get no rect of their own, mark
 /// the spot ([`DockSpot::mark`]). [`marks`](Self::marks) picks lines for every drop. Where every panel is a frame
-/// ([`frames`](Self::frames)) the mark is always the region, and over a group it shows the group's zones too.
+/// ([`frames`](Self::frames)) the mark is the group's zones over a group, and the region elsewhere.
 ///
 /// Ctrl or Cmd held at the release floats it instead (Photoshop: the key prevents docking), and with `float_on_empty` a
 /// release that no spot takes floats it over open ground and outside the dock's room; both float it into `space` under

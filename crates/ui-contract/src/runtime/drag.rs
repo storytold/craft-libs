@@ -140,13 +140,14 @@ pub enum DropMark {
         line: Option<[Pos2; 2]>,
     },
     /// The payload goes into one of the zones a target divides into, such as the side of a frame a panel splits. The zones
-    /// show, each outlined and the one that takes the drop filled, and the area the payload takes is outlined over them.
+    /// show, each outlined and the one that takes the drop filled.
     #[non_exhaustive]
     Zones {
         /// The zones of the target under the pointer.
         zones: DropZones,
-        /// The rect the payload takes; `None` for one that stays in its place in the target, such as a tab that moves
-        /// among the tabs of its own group.
+        /// The rect the payload takes, which is not painted: the payload's name shows in it, and the mark's node has its
+        /// bounds. `None` for a payload that stays in its place in the target, such as a tab that moves among the tabs of
+        /// its own group.
         area: Option<Rect>,
         /// Where in the area the payload goes in, such as the tab position of a panel joining a group.
         line: Option<[Pos2; 2]>,
@@ -296,7 +297,7 @@ impl DropMark {
         DropMark::Tabs { area, strip, line }
     }
 
-    /// The payload goes into one of `zones` and takes `area`, at `line`.
+    /// The payload goes into one of `zones`, at `line`; its name shows in `area`, the rect it takes.
     pub const fn zones(zones: DropZones, area: Option<Rect>, line: Option<[Pos2; 2]>) -> Self {
         DropMark::Zones { zones, area, line }
     }

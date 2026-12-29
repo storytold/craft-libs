@@ -45,8 +45,8 @@ impl DockSides {
 pub enum DropMarks {
     /// The area the panel takes, washed and outlined. A drop between two things (two groups of a column, two columns, a dock
     /// and the canvas, the canvas and the row under it) marks the line it goes in at instead, with the panel's name at the
-    /// line. With [`DockConfig::side_edge_zones`] the mark is always the area, and over a group it shows the group's drop
-    /// zones, the one that takes the drop filled.
+    /// line. With [`DockConfig::side_edge_zones`] no drop marks a line in place of the area: over a group the group's drop
+    /// zones show, the one that takes the drop filled, and elsewhere the area.
     #[default]
     Regions,
     /// A line along the edge the panel docks at, as long as the column or row it makes. A tab join marks a frame around
