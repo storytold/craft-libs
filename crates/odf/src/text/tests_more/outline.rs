@@ -485,9 +485,13 @@ fn a_leveled_list_item_names_its_list_in_its_style() {
     // LibreOffice numbers a heading that isn't in a heading style by its style's list only.
     let list = xml.split("<text:list ").nth(1).and_then(|l| l.split("text:style-name=\"").nth(1)).and_then(|l| l.split('"').next()).unwrap();
     for text in ["Scope", "Term"] {
-        let h = xml.split("<text:h ").find(|h| h.contains(text)).unwrap_or_else(|| panic!("{text} is no heading: {xml}"));
+        let h = xml
+            .split("<text:h ")
+            .filter_map(|h| h.split("</text:h>").next())
+            .find(|h| h.contains(text))
+            .unwrap_or_else(|| panic!("{text} is no heading: {xml}"));
         let style = h.split("text:style-name=\"").nth(1).and_then(|s| s.split('"').next()).unwrap();
-        let def = xml.split("<style:style ").find(|s| s.contains(&format!("style:name=\"{style}\""))).unwrap_or_else(|| panic!("{style}: {xml}"));
+        let def = xml.split("<style:style ").find(|s| s.starts_with(&format!("style:name=\"{style}\""))).unwrap_or_else(|| panic!("{style}: {xml}"));
         assert!(def.contains(&format!("style:list-style-name=\"{list}\"")), "{def}");
     }
 }
