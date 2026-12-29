@@ -671,7 +671,11 @@ pub(super) struct Prepared {
 impl Prepared {
     /// A decoder over `b` (the file the directory was read from) that opens the directory.
     pub(super) fn open<'a>(&'a self, b: &'a [u8]) -> Result<Decoder<Patched<'a>>, CodecError> {
-        Decoder::new(Patched { b, patches: &self.patches, mirrored: &self.mirrored, pos: 0 }).map(|d| d.with_limits(self.tl.clone())).map_err(map_err)
+        let mut dec =
+            Decoder::new(Patched { b, patches: &self.patches, mirrored: &[], pos: 0 }).map(|d| d.with_limits(self.tl.clone())).map_err(map_err)?;
+        // Only now that the directory is read: a byte count too large can reach into it.
+        dec.inner().mirrored = &self.mirrored;
+        Ok(dec)
     }
 
     /// Output bytes of one full band.

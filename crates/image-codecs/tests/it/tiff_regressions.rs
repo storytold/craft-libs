@@ -182,6 +182,17 @@ fn bits_stored_lowest_first_read_as_the_same_picture() {
     }
 }
 
+/// The directory stays readable when the byte count of a strip with FillOrder 2 is too large and takes it in.
+#[test]
+fn a_byte_count_that_reaches_the_directory_leaves_its_bits_alone() {
+    let data: Vec<u8> = (0..64).collect();
+    let turned: Vec<u8> = data.iter().map(|byte| byte.reverse_bits()).collect();
+    let mut file = build(true, false, &[strips(8, 8, 8, 1, 1, 8, &turned).tag(266, SHORT, &[2])], &[0]);
+    let to_the_end = file.bytes.len() as u64 - file.chunk_at[0][0];
+    patch_value(&mut file, true, false, 0, 279, 0, to_the_end);
+    assert_eq!(decode(&file.bytes).unwrap().data(), data);
+}
+
 /// #4484: a TIFF saved with the default options must open in software that only reads
 /// baseline TIFF (embroidery and plotter tools, older readers). Like Photoshop's default, that
 /// means uncompressed strips with no predictor, classic offsets and unassociated alpha.
