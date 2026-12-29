@@ -112,6 +112,12 @@ pub trait DisplayOrder<K> {
 
 /// A display order that also says how tall its entries want to be.
 pub trait ItemSource<K>: DisplayOrder<K> {
+    /// The position of view entry `at` in the source the caller gave. Returns `None` by default, when the view
+    /// does not supply the position or added the entry.
+    fn given_at(&self, _at: usize) -> Option<usize> {
+        None
+    }
+
     /// The size entry `at` wants.
     fn size_hint(&self, _at: usize) -> SizeHint {
         SizeHint::Auto

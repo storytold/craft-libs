@@ -8,16 +8,19 @@ use craft_behavior::{MotionMode, Sense};
 use craft_ui::buttons::Button;
 use craft_ui::contract::tooltip::{DELAY, GRACE};
 use craft_ui::contract::{
-    CommandSet, Common, Component, Cx, GlyphLabel, LabelKind, LabelScheme, MeasureCx, Props as _, Role, Show as _, ShowContainer as _, SideLabel,
+    Bind, CommandSet, Common, Component, Cx, GlyphLabel, LabelKind, LabelScheme, MeasureCx, Props as _, Role, Show as _, ShowContainer as _,
+    SideLabel, Validity,
 };
 use craft_ui::form::{Field, FieldGroup};
 use craft_ui::runtime::commands::CommandState;
+use craft_ui::runtime::env::Message;
 use craft_ui::style::StyleCx;
 use craft_ui::testing::pointer::moved;
 use craft_ui::testing::{Fixture, trial};
+use craft_ui::text::{NumberField, TextField};
 use craft_ui::tile_grid::{CaptionPlace, Tile};
 use egui::{Id, Key, Modifiers, Pos2, Rect, Response, Ui, Vec2};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// A mark that paints no text.
@@ -899,6 +902,75 @@ fn a_press_on_a_control_hides_its_tooltip_until_the_pointer_leaves() {
     fixture.advance(DELAY);
     fixture.settle();
     assert!(shows(&fixture), "once the pointer left and came back, a rest shows the tooltip again");
+}
+
+/// Typing hides the tooltip a field lends its control, also when Tab brought the keyboard there or the pointer went away
+/// after the click, and leaves it hidden once Enter ended the typing. A rest of the pointer that comes back shows it.
+#[trial]
+fn typing_into_a_control_hides_its_tooltip() {
+    const TIP: &str = "Space before the paragraph";
+    let build = || {
+        let at = Rc::new(Cell::new(Rect::NOTHING));
+        let seen = Rc::clone(&at);
+        let value = Cell::new(Some(1.0));
+        let mut fixture = Fixture::new(move |ui| {
+            let mut held = value.get();
+            let shown = Field::new("Before")
+                .tooltip(TIP.to_owned())
+                .show(ui, |ui, _| NumberField::new("Before", Bind::bound(&mut held)).show(ui).edit.response.rect);
+            seen.set(shown.inner.unwrap_or(Rect::NOTHING));
+            value.set(held);
+        });
+        fixture.settle();
+        (fixture, at.get().center())
+    };
+    let rest = |fixture: &mut Fixture| {
+        fixture.advance(DELAY);
+        fixture.settle();
+        fixture.texts().iter().any(|run| run.text == TIP)
+    };
+
+    let (mut tabbed, center) = build();
+    tabbed.key(Key::Tab, Modifiers::NONE);
+    assert!(rest(&mut tabbed), "the keyboard on the control shows the tooltip");
+    tabbed.type_text("5");
+    assert!(!rest(&mut tabbed), "typing hides it");
+    tabbed.key(Key::Enter, Modifiers::NONE);
+    assert!(!rest(&mut tabbed), "it does not come up over the finished edit");
+    tabbed.frame(vec![moved(center)]);
+    assert!(rest(&mut tabbed), "the pointer that comes to the control shows it again");
+
+    let (mut left, center) = build();
+    left.click_at(center);
+    left.frame(vec![moved(center + Vec2::splat(300.0))]);
+    left.type_text("5");
+    assert!(!rest(&mut left), "typing with the pointer elsewhere shows no tooltip");
+}
+
+/// The reason typed text is refused shows while it is typed, though typing hid the control's tooltip before.
+#[trial]
+fn typing_leaves_the_validity_message_shown() {
+    const WRONG: &str = "Digits only";
+    const CONTROL_TIP: &str = "The code of the page";
+    let text = RefCell::new(String::new());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut text = text.borrow_mut();
+        let check = |text: &String| if text.contains('x') { Validity::Error(Message::new(WRONG)) } else { Validity::Ok };
+        TextField::new("Code", Bind::bound(&mut *text).check(check)).tooltip(CONTROL_TIP).show(ui);
+    });
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    let shows = |fixture: &mut Fixture, text: &str| {
+        fixture.advance(DELAY);
+        fixture.settle();
+        fixture.texts().iter().any(|run| run.text == text)
+    };
+    assert!(shows(&mut fixture, CONTROL_TIP), "the keyboard on the control shows its tooltip");
+    fixture.type_text("5");
+    assert!(!shows(&mut fixture, CONTROL_TIP), "typing hides the control's tooltip");
+    assert!(!shows(&mut fixture, WRONG), "nothing is wrong yet");
+    fixture.type_text("x");
+    assert!(shows(&mut fixture, WRONG), "the message shows while the text is typed");
 }
 
 /// A select's own tooltip, shown under the face part its list opens from.

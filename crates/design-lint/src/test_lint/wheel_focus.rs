@@ -37,6 +37,8 @@ struct Turn {
     /// The local or field that holds the fixture, and whether the function built that fixture itself.
     host: Option<String>,
     built: bool,
+    /// In a [`Helper`], the parameter that holds the fixture.
+    from: Option<usize>,
     /// Whether the focus moved to another control since, after which only a checked [`Read`] counts.
     moved: bool,
 }
@@ -68,11 +70,48 @@ struct Read {
     control: Control,
     /// Whether it is in `number(..)` or an assertion.
     checked: bool,
+    /// The parameter that holds the fixture of the control, when the function read it through one.
+    from: Option<usize>,
+}
+
+/// A parameter that is a reference, such as a fixture.
+#[derive(Clone, PartialEq)]
+struct Taken {
+    index: usize,
+    mutable: bool,
+    /// The type behind the reference.
+    ty: String,
+}
+
+impl Taken {
+    /// Whether the two hold different fixtures: they have the same type, and nothing else borrows what a `&mut` borrows.
+    fn excludes(&self, other: &Self) -> bool {
+        self.index != other.index && (self.mutable || other.mutable) && self.ty == other.ty
+    }
+}
+
+/// The fixture that a read is about, as the code knew it then. The name can mean another one later.
+#[derive(Clone, PartialEq)]
+struct Source {
+    host: String,
+    /// Whether the code built it, and whether it did so apart from every other fixture; see [`Bound::Built`].
+    built: bool,
+    apart: bool,
+    /// The parameter that holds it.
+    param: Option<Taken>,
+}
+
+impl Source {
+    fn index(&self) -> Option<usize> {
+        self.param.as_ref().map(|param| param.index)
+    }
 }
 
 /// A wheel that a function turns before it moves the focus.
 #[derive(Clone, PartialEq)]
 struct Wheel {
+    /// The parameter that holds the fixture it goes to.
+    from: Option<usize>,
     /// The control under the pointer, or `None` for where the pointer was.
     over: Option<Control>,
     /// Whether the function lets go of the held modifiers before it.
@@ -84,8 +123,9 @@ struct Wheel {
 /// What a call of a function or closure leaves behind.
 #[derive(Default, PartialEq)]
 struct Helper {
-    /// The fixture it leaves so, by the name it has in the body.
+    /// The fixture it leaves so, by the name it has in the body, and the parameter that holds it.
     host: Option<String>,
+    from: Option<usize>,
     /// Whether it can move the focus.
     moves_focus: bool,
     /// What it leaves focused, and whether it typed there.
@@ -103,6 +143,8 @@ struct Helper {
     typed: HashSet<Control>,
     /// The arguments that it takes only to click or point there, or to type.
     aimed: HashSet<usize>,
+    /// The arguments that it only looks up in the fixture of one parameter, with that parameter.
+    looked_up: HashMap<usize, usize>,
     /// Whether it leaves Alt, Control or Command held, when it changes the held modifiers.
     held: Option<bool>,
     /// The turns whose focused field it does not read, without their fixture. Its caller can still read the field.
@@ -145,9 +187,8 @@ struct Saved {
 #[derive(Clone, PartialEq)]
 struct SavedRead {
     control: Control,
-    /// The fixture that it is in, and whether the body had built that one. The name can mean another one later.
-    source: Option<String>,
-    built: bool,
+    /// The fixture that it is in.
+    source: Option<Source>,
     /// How many wheels the body had turned, and whether they went to a fixture.
     wheels: usize,
     hosted: bool,
@@ -156,14 +197,20 @@ struct SavedRead {
 /// A name in scope.
 #[derive(Clone)]
 enum Bound {
-    Control(Control),
+    /// A control, with the fixture that the code found it in.
+    Control(Control, Option<Source>),
     Saved(Saved),
     /// A closure, with the saved values that it checks as the code that names it knows them.
     Closure(Rc<Helper>, Vec<Saved>),
-    /// A `&mut` reference, such as the fixture that a helper takes.
+    /// A reference that the function takes.
+    Taken(Taken),
+    /// Another `&mut` reference.
     Mutable,
     /// A value made without a fixture that the code drove before, such as a new fixture.
-    Built,
+    Built {
+        /// Whether its value names no local that can hold a fixture or a part of one, so it shows nothing of another one.
+        apart: bool,
+    },
     Other,
 }
 
@@ -260,14 +307,16 @@ fn params(sig: &Signature) -> Vec<(String, Bound)> {
 }
 
 fn param(i: usize, pat: &Pat, ty: Option<&Type>) -> (String, Bound) {
+    let is_control = |ty: &Type| {
+        let words = Words::of(ty.to_token_stream());
+        ["str", "String", "Target", "Pos2", "Rect"].iter().any(|name| words.has(name))
+    };
     let bound = match ty {
-        Some(Type::Reference(r)) if r.mutability.is_some() => Bound::Mutable,
-        Some(ty) => {
-            let words = Words::of(ty.to_token_stream());
-            let control = ["str", "String", "Target", "Pos2", "Rect"].iter().any(|name| words.has(name));
-            if control { Bound::Control(Control::Param(i)) } else { Bound::Other }
+        Some(Type::Reference(r)) if r.mutability.is_some() || !is_control(&r.elem) => {
+            Bound::Taken(Taken { index: i, mutable: r.mutability.is_some(), ty: r.elem.to_token_stream().to_string() })
         }
-        None => Bound::Control(Control::Param(i)),
+        Some(ty) if !is_control(ty) => Bound::Other,
+        _ => Bound::Control(Control::Param(i), None),
     };
     (bound_name(pat).unwrap_or_default(), bound)
 }
@@ -277,6 +326,8 @@ fn param(i: usize, pat: &Pat, ty: Option<&Type>) -> (String, Bound) {
 struct State {
     /// The local or field that holds the fixture: `h` in `h.fixture.click(..)`.
     host: Option<String>,
+    /// The parameter that holds it.
+    from: Option<usize>,
     focus: Option<Control>,
     /// Whether the test typed into the focused control, which makes it a field, and whether that was a number.
     typed: bool,
@@ -296,7 +347,7 @@ impl State {
         let focus = self.focus.filter(|focus| other.focus.as_ref() == Some(focus));
         let pointer = self.pointer.filter(|at| other.pointer.as_ref() == Some(at));
         let typed = focus.is_some() && self.typed && other.typed;
-        Self { host: self.host, focus, typed, number: typed && self.number && other.number, pointer, held }
+        Self { host: self.host, from: self.from, focus, typed, number: typed && self.number && other.number, pointer, held }
     }
 }
 
@@ -319,9 +370,11 @@ struct Body<'h> {
     /// The fixture that the call around the current node drives.
     host: Option<String>,
     /// The fixture that the call around the current node takes or is a method of, when it is only one.
-    reader: Option<String>,
+    reader: Option<Source>,
     /// The locals whose fixtures the code drove so far.
     driven: HashSet<String>,
+    /// The locals that can hold a part of another fixture, or that can have given it one of theirs.
+    mixed: HashSet<String>,
     /// The locals that the code gave another value so far.
     assigned: Vec<String>,
     moves_focus: bool,
@@ -342,9 +395,10 @@ struct Body<'h> {
     aims: bool,
     /// Whether the current node only finds the control that a local names: `let field = h.target(label);`.
     finds: bool,
-    /// The parameters that the body names to click or point there or to type, and those that it uses in another way.
+    /// The parameters that the body names to click or point there or to type, and those that it uses in another way, with
+    /// the parameter that holds the fixture it looks them up in.
     aimed: HashSet<usize>,
-    used: HashSet<usize>,
+    used: HashSet<(usize, Option<usize>)>,
     /// Whether the body changed the held modifiers.
     holds: bool,
     /// The closures in locals, and those that ran.
@@ -369,6 +423,7 @@ impl<'h> Body<'h> {
             host: None,
             reader: None,
             driven: HashSet::new(),
+            mixed: HashSet::new(),
             assigned: Vec::new(),
             moves_focus: false,
             moves_pointer: false,
@@ -396,12 +451,23 @@ impl<'h> Body<'h> {
     }
 
     fn helper(self) -> Helper {
-        let State { host, focus, typed, number, pointer, held } = self.state;
+        let param = |turn: &Turn| self.source(turn.host.as_deref()?)?.index();
+        let pending = self.pending.iter().map(|turn| Turn { host: None, from: param(turn), ..turn.clone() }).collect();
+        let mut looked_up = HashMap::new();
+        for (i, from) in &self.used {
+            if let Some(from) = from
+                && self.used.iter().all(|(used, other)| used != i || *other == Some(*from))
+            {
+                looked_up.insert(*i, *from);
+            }
+        }
+        let State { host, from, focus, typed, number, pointer, held } = self.state;
         // `fn notch() -> Event` only builds a wheel, for the fixture of its caller. A body with a fixture keeps such an event
         // in a local, and when it sends that is not known.
         let wheels = if self.wheel_host.is_some() || host.is_none() { self.wheels } else { Vec::new() };
         Helper {
             host,
+            from,
             moves_focus: self.moves_focus,
             focus: focus.map(|focus| (focus, typed)),
             number,
@@ -410,9 +476,10 @@ impl<'h> Body<'h> {
             wheels,
             reads: self.reads,
             typed: self.typed,
-            aimed: self.aimed.difference(&self.used).copied().collect(),
+            aimed: self.aimed.into_iter().filter(|i| !self.used.iter().any(|(used, _)| used == i)).collect(),
+            looked_up,
             held: self.holds.then_some(held),
-            pending: self.pending.into_iter().map(|turn| Turn { host: None, ..turn }).collect(),
+            pending,
             by_pointer: self.by_pointer,
             checks: self.checks,
         }
@@ -420,20 +487,71 @@ impl<'h> Body<'h> {
 
     /// Whether the code built the fixture `host` itself.
     fn built(&self, host: &str) -> bool {
-        matches!(self.names.get(local_of(host)), Some(Bound::Built))
+        matches!(self.names.get(local_of(host)), Some(Bound::Built { .. }))
     }
 
-    /// Whether the current call is about another fixture than the one of `turn`. The code built both and drove both, so
-    /// neither can be another name of the other one, or a copy of its fields.
+    /// The fixture `host` as the code knows it now, or the one in which it found the control that `host` names: `right`
+    /// for `field` after `let field = right.target("Width");`.
+    fn source(&self, host: &str) -> Option<Source> {
+        let local = local_of(host);
+        let (built, apart, param) = match self.names.get(local) {
+            Some(Bound::Control(_, source)) => return source.clone(),
+            Some(Bound::Built { apart }) => (true, *apart && !self.mixed.contains(local), None),
+            Some(Bound::Taken(taken)) => (false, false, Some(taken.clone())),
+            _ => (false, false, None),
+        };
+        Some(Source { host: host.to_owned(), built, apart, param })
+    }
+
+    /// The fixture that the caller of a helper gives it as the parameter `from`.
+    fn given(&self, from: Option<usize>, args: &Punctuated<Expr, Token![,]>) -> Option<Source> {
+        args.get(from?).and_then(host_of).and_then(|host| self.source(&host))
+    }
+
+    /// Whether the current call is about another fixture than the one of `turn`.
     fn is_elsewhere(&self, turn: &Turn) -> bool {
         self.reads_elsewhere(turn, self.reader.as_ref())
     }
 
-    /// The same for a read of the fixture `reader`.
-    fn reads_elsewhere(&self, turn: &Turn, reader: Option<&String>) -> bool {
+    /// Whether a read of the fixture `reader` is one of another fixture than the one of `turn`. Neither may be another name
+    /// of the other one, or a copy of its fields. That holds when the code built both and drove both, when it built the one
+    /// that it reads apart from every other fixture, and for two parameters that cannot borrow the same fixture.
+    fn reads_elsewhere(&self, turn: &Turn, reader: Option<&Source>) -> bool {
         let (Some(turned), Some(reader)) = (&turn.host, reader) else { return false };
-        let known = |host: &str| self.built(host) && self.driven.contains(local_of(host));
-        local_of(turned) != local_of(reader) && known(turned) && known(reader)
+        if local_of(turned) == local_of(&reader.host) {
+            return false;
+        }
+        let driven = |host: &str| self.driven.contains(local_of(host));
+        let param = self.source(turned).and_then(|source| source.param);
+        let own = self.built(turned) && driven(turned);
+        (own && reader.built && driven(&reader.host))
+            || ((own || param.is_some()) && reader.apart)
+            || param.zip(reader.param.as_ref()).is_some_and(|(turned, reader)| turned.excludes(reader))
+    }
+
+    /// The locals other than `except` that code names and that can hold a fixture or a part of one.
+    fn holders(&self, code: impl quote::ToTokens, except: &str) -> Vec<String> {
+        let words = Words::of(code.to_token_stream());
+        let holds = |bound: &Bound| !matches!(bound, Bound::Control(Control::Label(_), None));
+        let locals = self.names.iter().filter(|(name, bound)| *name != except && words.has(name) && holds(bound));
+        locals.map(|(name, _)| name.clone()).chain(words.has("self").then(|| "self".to_owned())).collect()
+    }
+
+    /// Notes that code can put a part of a fixture that it names into the local `into`, or one of `into` into that fixture.
+    fn mix(&mut self, into: &str, code: impl quote::ToTokens) {
+        let holders = self.holders(code, into);
+        if !holders.is_empty() {
+            self.mixed.insert(into.to_owned());
+            self.mixed.extend(holders);
+        }
+    }
+
+    /// The same for the arguments of a call of a function: `attach(&mut left, &app)` can keep a handle of `app` in `left`.
+    fn mix_arguments(&mut self, args: &Punctuated<Expr, Token![,]>) {
+        let lent: Vec<String> = args.iter().filter(|arg| self.lends(arg)).filter_map(host_of).collect();
+        for host in lent {
+            self.mix(local_of(&host), args);
+        }
     }
 
     /// Whether the event at the current node is only built, after the test drove a fixture: `let notch = wheel_lines(1.0);`.
@@ -465,29 +583,32 @@ impl<'h> Body<'h> {
         self.turns.extend(unrun.flat_map(|closure| closure.pending.iter().cloned()));
     }
 
-    /// Follows a read of a control, which tells the test which one of two fields stepped.
-    fn read(&mut self, read: Read) {
+    /// Follows a read of a control of the fixture `source`, which tells the test which one of two fields stepped.
+    fn read(&mut self, control: &Control, checked: bool, source: Option<&Source>) {
         if self.explains {
             return;
         }
-        if let Control::Label(label) = &read.control {
+        if let Control::Label(label) = control {
             let pending = std::mem::take(&mut self.pending);
-            let unread = |turn: &Turn| turn.focused != *label || (turn.moved && !read.checked) || self.is_elsewhere(turn);
+            let unread = |turn: &Turn| turn.focused != *label || (turn.moved && !checked) || self.reads_elsewhere(turn, source);
             self.pending = pending.into_iter().filter(unread).collect();
         }
-        if !self.refocused || (read.checked && !self.typed.contains(&read.control)) {
-            let source = self.reader.clone();
-            let built = source.as_deref().is_some_and(|host| self.built(host));
-            self.tell(read, source.as_deref(), built, self.wheels.len());
+        if !self.refocused || (checked && !self.typed.contains(control)) {
+            self.tell(control, checked, source, self.wheels.len());
         }
     }
 
     /// Tells the caller of the body about a read of the fixture `source`, which came after the first `wheels` wheels. A
-    /// fixture that the body built, as `built` tells, and drove itself is not the one of the caller.
-    fn tell(&mut self, read: Read, source: Option<&str>, built: bool, wheels: usize) {
-        let known = |local: &str| self.driven.contains(local) && !self.outer.contains(local);
-        let own = source.filter(|host| built && known(local_of(host)));
-        if own.is_none() || own.map(local_of) == self.wheel_host.as_deref().map(local_of) {
+    /// fixture that the body built, and that it drove itself or built apart from every other one, is not the one of the
+    /// caller.
+    fn tell(&mut self, control: &Control, checked: bool, source: Option<&Source>, wheels: usize) {
+        let read = Read { control: control.clone(), checked, from: source.and_then(Source::index) };
+        let known = |source: &Source| {
+            let local = local_of(&source.host);
+            source.built && (source.apart || self.driven.contains(local)) && !self.outer.contains(local)
+        };
+        let own = source.filter(|source| known(source)).map(|source| local_of(&source.host));
+        if own.is_none() || own == self.wheel_host.as_deref().map(local_of) {
             self.wheels.iter_mut().take(wheels).for_each(|wheel| {
                 wheel.reads.insert(read.clone());
             });
@@ -497,22 +618,26 @@ impl<'h> Body<'h> {
         }
     }
 
-    /// Follows a mention of a control outside `number(..)`.
-    fn mention(&mut self, control: Control) {
+    /// Follows a mention of a control outside `number(..)`. `source` is the fixture that the code found it in, when no call
+    /// around it is about one.
+    fn mention(&mut self, control: &Control, source: Option<Source>) {
         if !self.aims {
-            self.read(Read { control, checked: self.asserts });
+            let source = self.reader.clone().or(source);
+            self.read(control, self.asserts, source.as_ref());
         }
     }
 
-    /// Takes over the turns that a function or closure leaves pending on the fixture `host`; `held` tells whether the
-    /// fixture held one of [`VIEW_KEYS`] before the call.
-    fn take_pending(&mut self, helper: &Helper, held: bool, host: Option<&String>) {
+    /// Takes over the turns that a function or closure called with `args` leaves pending, on the fixture `host` when it does
+    /// not tell which one of its arguments has them; `held` tells whether the fixture held one of [`VIEW_KEYS`] before the
+    /// call.
+    fn take_pending(&mut self, helper: &Helper, args: &Punctuated<Expr, Token![,]>, held: bool, host: Option<&String>) {
         if held && helper.held.is_none() {
             return;
         }
         for turn in &helper.pending {
-            let built = turn.built || host.is_some_and(|host| self.built(host));
-            let turn = Turn { host: host.cloned(), built, ..turn.clone() };
+            let host = self.given(turn.from, args).map(|source| source.host).or_else(|| host.cloned());
+            let built = turn.built || host.as_deref().is_some_and(|host| self.built(host));
+            let turn = Turn { host, built, from: None, ..turn.clone() };
             if !self.pending.iter().any(|known| known.same(&turn)) {
                 self.pending.push(turn);
             }
@@ -530,7 +655,8 @@ impl<'h> Body<'h> {
     fn turn_to_host(&mut self) {
         self.driven.extend(self.host.as_deref().map(|host| local_of(host).to_owned()));
         if self.state.host != self.host {
-            self.state = State { host: self.host.clone(), ..State::default() };
+            let from = self.host.as_deref().and_then(|host| self.source(host)?.index());
+            self.state = State { host: self.host.clone(), from, ..State::default() };
         }
     }
 
@@ -589,7 +715,7 @@ impl<'h> Body<'h> {
                 self.wheel_host.clone_from(&self.host);
             }
             // The state here holds none of the modifiers.
-            let wheel = Wheel { over: self.state.pointer.clone(), lets_go: self.holds, reads: HashSet::new() };
+            let wheel = Wheel { from: self.state.from, over: self.state.pointer.clone(), lets_go: self.holds, reads: HashSet::new() };
             // One more like the last is told by the same reads.
             if self.wheels.last() != Some(&wheel) {
                 self.wheels.push(wheel);
@@ -600,7 +726,7 @@ impl<'h> Body<'h> {
             && self.pending.iter().all(|turn| turn.focused != *focused || turn.over != *over || turn.host != self.host)
         {
             let built = self.host.as_deref().is_some_and(|host| self.built(host));
-            let turn = Turn { focused: focused.clone(), over: over.clone(), span, host: self.host.clone(), built, moved: false };
+            let turn = Turn { focused: focused.clone(), over: over.clone(), span, host: self.host.clone(), built, from: None, moved: false };
             self.pending.push(turn);
         }
     }
@@ -619,7 +745,7 @@ impl<'h> Body<'h> {
         match peel(expr) {
             Expr::Lit(syn::ExprLit { lit: Lit::Str(label), .. }) => Some(Control::Label(label.value())),
             Expr::Path(p) => match self.names.get(&p.path.get_ident()?.to_string())? {
-                Bound::Control(control) => Some(control.clone()),
+                Bound::Control(control, _) => Some(control.clone()),
                 _ => None,
             },
             Expr::Field(f) => self.control(&f.base),
@@ -659,7 +785,7 @@ impl<'h> Body<'h> {
             // An offset can hold the value of a control: `field.center() + vec2(field.value.len() as f32, 0.0)`.
             Expr::Binary(b) if matches!(b.op, BinOp::Add(_) | BinOp::Sub(_)) => {
                 let offset = Words::of(b.right.to_token_stream());
-                let named = |(name, bound): (&String, &Bound)| matches!(bound, Bound::Control(_) | Bound::Saved(_)) && offset.has(name);
+                let named = |(name, bound): (&String, &Bound)| matches!(bound, Bound::Control(..) | Bound::Saved(_)) && offset.has(name);
                 self.locates(&b.left) && offset.strings.is_empty() && !self.names.iter().any(named)
             }
             Expr::MethodCall(m) => {
@@ -694,9 +820,10 @@ impl<'h> Body<'h> {
     }
 
     fn read_all(&mut self, reads: &HashSet<Read>, args: &Punctuated<Expr, Token![,]>) {
-        for Read { control, checked } in reads {
+        for Read { control, checked, from } in reads {
             if let Some(control) = self.resolve(control, args) {
-                self.read(Read { control, checked: *checked });
+                let source = if from.is_some() { self.given(*from, args) } else { self.reader.clone() };
+                self.read(&control, *checked, source.as_ref());
             }
         }
     }
@@ -731,20 +858,27 @@ impl<'h> Body<'h> {
             if helper.aimed.contains(&i) {
                 self.visit_aimed(arg);
             } else {
+                // The name of a control goes to the fixture that the function looks it up in.
+                let reader = self.given(helper.looked_up.get(&i).copied(), args).or_else(|| self.reader.clone());
+                let outer = std::mem::replace(&mut self.reader, reader);
                 self.visit_expr(arg);
+                self.reader = outer;
             }
         }
         for wheel in &helper.wheels {
-            if let Some(over) = &wheel.over {
-                self.point(self.resolve(over, args));
-            }
-            if wheel.lets_go {
-                self.hold(false);
-            }
-            if !holds_view_key(args) {
-                self.turn_wheel(span);
-                self.read_all(&wheel.reads, args);
-            }
+            let host = self.given(wheel.from, args).map(|source| source.host);
+            self.driving(host, self.reader.clone(), |body| {
+                if let Some(over) = &wheel.over {
+                    body.point(body.resolve(over, args));
+                }
+                if wheel.lets_go {
+                    body.hold(false);
+                }
+                if !holds_view_key(args) {
+                    body.turn_wheel(span);
+                    body.read_all(&wheel.reads, args);
+                }
+            });
         }
         if helper.moves_focus && !helper.typed.is_empty() {
             self.move_on();
@@ -754,6 +888,16 @@ impl<'h> Body<'h> {
                 self.type_over(&control);
             }
         }
+        let host = self.given(helper.from, args).map(|source| source.host);
+        self.driving(host, self.reader.clone(), |body| body.leave(helper, args, number));
+        // A call that takes two fixtures can turn the wheel on either one, unless the function tells which.
+        let only = |host: &String| self.host.as_ref() == Some(host) && args.iter().all(|arg| !self.lends(arg) || host_of(arg).as_ref() == Some(host));
+        let host = self.reader.as_ref().map(|reader| reader.host.clone()).filter(only);
+        self.take_pending(helper, args, held, host.as_ref());
+    }
+
+    /// Follows what a call of `helper` leaves focused, pointed at and held.
+    fn leave(&mut self, helper: &Helper, args: &Punctuated<Expr, Token![,]>, number: bool) {
         if helper.moves_focus {
             let (focus, typed) = helper.focus.as_ref().and_then(|(focus, typed)| Some((self.resolve(focus, args)?, *typed))).unzip();
             self.focus(focus);
@@ -767,10 +911,6 @@ impl<'h> Body<'h> {
         if let Some(held) = helper.held {
             self.hold(held);
         }
-        // A call that takes two fixtures can turn the wheel on either one.
-        let only = |host: &String| self.host.as_ref() == Some(host) && args.iter().all(|arg| !self.lends(arg) || host_of(arg).as_ref() == Some(host));
-        let host = self.reader.clone().filter(only);
-        self.take_pending(helper, held, host.as_ref());
     }
 
     /// Follows a closure that a call takes. It runs in the call, or not at all.
@@ -783,18 +923,19 @@ impl<'h> Body<'h> {
         if let Some(held) = helper.held {
             self.hold(held);
         }
-        self.take_pending(helper, held, None);
+        self.take_pending(helper, &Punctuated::new(), held, None);
     }
 
     /// Follows the call of a function (`method` false) or a method.
     fn call(&mut self, name: &str, args: &Punctuated<Expr, Token![,]>, method: bool, span: Span) {
         if name == "number"
-            && let Some(control) = args.iter().find_map(|arg| self.control(arg))
+            && let Some((control, arg)) = args.iter().find_map(|arg| Some((self.control(arg)?, arg)))
         {
             if let Control::Label(label) = &control {
                 self.fields.insert(label.clone());
             }
-            self.read(Read { control, checked: true });
+            let source = self.reader.clone().or_else(|| self.source_of(arg));
+            self.read(&control, true, source.as_ref());
         }
         if let Some(helper) = self.known(name, method) {
             self.run(&helper, args, span);
@@ -876,8 +1017,39 @@ impl<'h> Body<'h> {
     fn lends(&self, arg: &Expr) -> bool {
         match arg {
             Expr::Reference(r) => r.mutability.is_some(),
-            Expr::Path(p) => p.path.get_ident().is_some_and(|name| matches!(self.names.get(&name.to_string()), Some(Bound::Mutable))),
+            Expr::Path(p) => p.path.get_ident().is_some_and(|name| match self.names.get(&name.to_string()) {
+                Some(Bound::Taken(taken)) => taken.mutable,
+                Some(Bound::Mutable) => true,
+                _ => false,
+            }),
             _ => false,
+        }
+    }
+
+    /// The fixture that the arguments of a call borrow, when it is only one: `left` in `check(&left, "Width")`, and in
+    /// `check(left, "Width")` when `left` is a reference that the function takes.
+    fn borrowed(&self, args: &Punctuated<Expr, Token![,]>) -> Option<Source> {
+        let taken = |name: &syn::Ident| matches!(self.names.get(&name.to_string()), Some(Bound::Taken(_)));
+        let mut borrowed = args.iter().filter(|arg| match arg {
+            Expr::Reference(_) => true,
+            Expr::Path(p) => p.path.get_ident().is_some_and(taken),
+            _ => false,
+        });
+        let only = borrowed.next().filter(|_| borrowed.next().is_none())?;
+        self.source(&host_of(only)?)
+    }
+
+    /// The fixture that a value or a control comes from: `h` in `h.target("Width").value` and in `number(&h, "Width").abs()`.
+    fn source_of(&self, expr: &Expr) -> Option<Source> {
+        if let Some(host) = host_of(expr) {
+            return self.source(&host);
+        }
+        match peel(expr) {
+            Expr::Call(c) => self.borrowed(&c.args),
+            Expr::MethodCall(m) => self.source_of(&m.receiver),
+            Expr::Field(f) => self.source_of(&f.base),
+            Expr::Try(t) => self.source_of(&t.expr),
+            _ => None,
         }
     }
 
@@ -907,14 +1079,17 @@ impl<'h> Body<'h> {
         body.outer.extend(self.names.keys().cloned());
         body.names.clone_from(&self.names);
         body.driven.clone_from(&self.driven);
+        body.mixed.clone_from(&self.mixed);
         let words = Words::of(e.body.to_token_stream());
         self.used.extend(self.names.iter().filter_map(|(name, bound)| match bound {
-            Bound::Control(Control::Param(i)) if words.has(name) => Some(*i),
+            Bound::Control(Control::Param(i), _) if words.has(name) => Some((*i, None)),
             _ => None,
         }));
         body.names.values_mut().for_each(|bound| match bound {
             // An outer parameter has no place in the closure's arguments.
-            Bound::Control(Control::Param(_)) => *bound = Bound::Other,
+            Bound::Control(Control::Param(_), _) => *bound = Bound::Other,
+            Bound::Control(_, Some(source)) => source.param = None,
+            Bound::Taken(taken) => *bound = if taken.mutable { Bound::Mutable } else { Bound::Other },
             // A value saved before the closure tells nothing of a wheel in the closure or between the two.
             Bound::Saved(saved) => *saved = Saved { around: vec![std::mem::take(saved)], ..Saved::default() },
             Bound::Closure(_, checks) if !checks.is_empty() => {
@@ -937,6 +1112,7 @@ impl<'h> Body<'h> {
         self.fields.extend(std::mem::take(&mut body.fields));
         self.taken.append(&mut body.taken);
         self.by_pointer |= body.by_pointer;
+        self.mixed.extend(std::mem::take(&mut body.mixed));
         let from = self.assigned.len();
         self.assigned.append(&mut body.assigned);
         self.forget_assigned(from);
@@ -993,15 +1169,14 @@ impl<'h> Body<'h> {
             },
             expr if saves_value(expr) => {
                 let control = self.control(expr)?;
-                let source = source_of(expr);
-                let built = source.as_deref().is_some_and(|host| self.built(host));
+                let source = self.source_of(expr);
                 let shown = |turn: &&Turn| {
                     matches!(&control, Control::Label(label) if turn.focused == *label) && !self.reads_elsewhere(turn, source.as_ref())
                 };
                 let turns = self.pending.iter().filter(shown).cloned().collect();
                 // Text typed into the control after a move of the focus took the place of its value.
                 let typed_over = self.refocused && self.typed.contains(&control);
-                let read = SavedRead { control, source, built, wheels: self.wheels.len(), hosted: self.wheel_host.is_some() };
+                let read = SavedRead { control, source, wheels: self.wheels.len(), hosted: self.wheel_host.is_some() };
                 Some(Saved { turns, reads: if typed_over { Vec::new() } else { vec![read] }, around: Vec::new() })
             }
             Expr::Field(f) => self.saved(&f.base),
@@ -1017,10 +1192,10 @@ impl<'h> Body<'h> {
     /// Follows an assertion on a saved value, which checks the turns before the value was saved.
     fn check_saved(&mut self, saved: &Saved) {
         self.pending.retain(|turn| !saved.turns.iter().any(|shown| shown.same(turn)));
-        for SavedRead { control, source, built, wheels, hosted } in &saved.reads {
+        for SavedRead { control, source, wheels, hosted } in &saved.reads {
             // The wheels that were only built are gone once the body turns one on a fixture.
             let before = if *hosted == self.wheel_host.is_some() { *wheels } else { 0 };
-            self.tell(Read { control: control.clone(), checked: true }, source.as_deref(), *built, before);
+            self.tell(control, true, source.as_ref(), before);
         }
         for around in &saved.around {
             if !self.checks.contains(around) {
@@ -1043,7 +1218,7 @@ impl<'h> Body<'h> {
         }
         let value = saves_value(init);
         if !value && let Some(control) = self.control(init) {
-            return Bound::Control(control);
+            return Bound::Control(control, self.source_of(init));
         }
         if let Some(saved) = self.saved(init) {
             return Bound::Saved(saved);
@@ -1054,12 +1229,20 @@ impl<'h> Body<'h> {
         // `h.left()` and `(&mut left, &mut right)` hold a fixture that has a name already.
         let words = Words::of(init.to_token_stream());
         let borrows = host_of(init).is_some() || words.has("mut") || self.driven.iter().any(|local| words.has(local));
-        if borrows { Bound::Other } else { Bound::Built }
+        if borrows { Bound::Other } else { Bound::Built { apart: self.holders(init, "").is_empty() } }
+    }
+
+    /// Notes the locals whose fixtures can have a part in the value `init` of another local, such as `app` in
+    /// `let handle = app.clone();`. A control and a saved value only show what the fixture held.
+    fn mix_value(&mut self, init: &Expr, bound: &Bound) {
+        if !matches!(bound, Bound::Control(..) | Bound::Saved(_) | Bound::Built { apart: true }) {
+            self.mixed.extend(self.holders(init, ""));
+        }
     }
 
     /// Runs `read` on a call that drives the fixture `host`, or on one inside the call around it, and that is about the
     /// fixture `reader`.
-    fn driving(&mut self, host: Option<String>, reader: Option<String>, read: impl FnOnce(&mut Self)) {
+    fn driving(&mut self, host: Option<String>, reader: Option<Source>, read: impl FnOnce(&mut Self)) {
         let outer = (self.host.clone(), std::mem::replace(&mut self.reader, reader));
         if host.is_some() {
             self.host = host;
@@ -1122,23 +1305,6 @@ fn host_of(expr: &Expr) -> Option<String> {
         Expr::Path(p) => Some(p.path.get_ident()?.to_string()),
         _ => None,
     }
-}
-
-/// The fixture that the arguments of a call borrow, when it is only one.
-fn borrowed_host(args: &Punctuated<Expr, Token![,]>) -> Option<String> {
-    let mut taken = args.iter().filter(|arg| matches!(arg, Expr::Reference(_)));
-    taken.next().filter(|_| taken.next().is_none()).and_then(host_of)
-}
-
-/// The fixture that a value comes from: `h` in `h.target("Width").value` and in `number(&h, "Width").abs()`.
-fn source_of(expr: &Expr) -> Option<String> {
-    host_of(expr).or_else(|| match peel(expr) {
-        Expr::Call(c) => borrowed_host(&c.args),
-        Expr::MethodCall(m) => source_of(&m.receiver),
-        Expr::Field(f) => source_of(&f.base),
-        Expr::Try(t) => source_of(&t.expr),
-        _ => None,
-    })
 }
 
 /// Whether a field or a method tells what a control shows. In a click argument it is a read, and not a place.
@@ -1244,6 +1410,7 @@ impl<'ast> Visit<'ast> for Body<'_> {
                     self.finds = outer;
                     self.bound(&init.expr)
                 };
+                self.mix_value(&init.expr, &bound);
                 if let Some((_, diverges)) = &init.diverge {
                     let state = self.state.clone();
                     let other = self.branch(|body| body.visit_expr(diverges));
@@ -1324,7 +1491,8 @@ impl<'ast> Visit<'ast> for Body<'_> {
                         Some(Bound::Closure(helper, _)) => helper.host.clone(),
                         _ => None,
                     });
-                    self.driving(host, borrowed_host(&e.args), |body| body.call(&name, &e.args, false, e.span()));
+                    self.mix_arguments(&e.args);
+                    self.driving(host, self.borrowed(&e.args), |body| body.call(&name, &e.args, false, e.span()));
                 }
             }
             _ => visit::visit_expr_call(self, e),
@@ -1332,9 +1500,16 @@ impl<'ast> Visit<'ast> for Body<'_> {
     }
 
     fn visit_expr_field(&mut self, e: &'ast syn::ExprField) {
-        let outer = self.aims;
-        self.aims &= !matches!(&e.member, Member::Named(name) if tells_value(name));
+        if !matches!(&e.member, Member::Named(name) if tells_value(name)) {
+            visit::visit_expr_field(self, e);
+            return;
+        }
+        let outer = std::mem::replace(&mut self.aims, false);
+        // `left.check(field.value)` reads the fixture that `field` is in, and not `left`.
+        let source = self.source_of(&e.base).or_else(|| self.reader.clone());
+        let reader = std::mem::replace(&mut self.reader, source);
         visit::visit_expr_field(self, e);
+        self.reader = reader;
         self.aims = outer;
     }
 
@@ -1349,18 +1524,29 @@ impl<'ast> Visit<'ast> for Body<'_> {
         let off = matches!(e.args.first(), Some(Expr::Lit(syn::ExprLit { lit: Lit::Bool(on), .. })) if !on.value);
         self.by_pointer |= e.method == "pointer_scoped_field_wheel" && !off;
         let host = host_of(&e.receiver);
-        self.driving(host.clone(), host, |body| body.call(&e.method.to_string(), &e.args, true, e.method.span()));
+        if let Some(host) = &host {
+            self.mix(local_of(host), &e.args);
+        }
+        let reader = host.as_deref().and_then(|host| self.source(host));
+        self.driving(host, reader, |body| body.call(&e.method.to_string(), &e.args, true, e.method.span()));
     }
 
     fn visit_expr_assign(&mut self, e: &'ast syn::ExprAssign) {
         visit::visit_expr_assign(self, e);
-        let Expr::Path(p) = &*e.left else { return };
+        let Expr::Path(p) = &*e.left else {
+            // `log.last = left.fixture.tree();`
+            if let Some(host) = host_of(&e.left) {
+                self.mix(local_of(&host), &e.right);
+            }
+            return;
+        };
         let Some(name) = p.path.get_ident().map(ToString::to_string) else { return };
         // `h = harness();` is another fixture.
         if self.state.host.as_deref().map(local_of) == Some(name.as_str()) {
             self.state = State::default();
         }
         let bound = self.bound(&e.right);
+        self.mix_value(&e.right, &bound);
         self.names.insert(name.clone(), bound);
         self.assigned.push(name);
     }
@@ -1385,15 +1571,15 @@ impl<'ast> Visit<'ast> for Body<'_> {
             return;
         };
         match self.names.get(&name.to_string()) {
-            Some(Bound::Control(control @ Control::Label(_))) => {
-                let control = control.clone();
-                self.mention(control);
+            Some(Bound::Control(control @ Control::Label(_), source)) => {
+                let (control, source) = (control.clone(), source.clone());
+                self.mention(&control, source);
             }
-            Some(Bound::Control(Control::Param(i))) => {
+            Some(Bound::Control(Control::Param(i), source)) => {
                 if self.aims {
                     self.aimed.insert(*i);
                 } else if !self.finds && !self.explains {
-                    self.used.insert(*i);
+                    self.used.insert((*i, self.reader.as_ref().or(source.as_ref()).and_then(Source::index)));
                 }
             }
             Some(Bound::Saved(saved)) if self.asserts && !self.explains && !self.aims => {
@@ -1417,12 +1603,13 @@ impl<'ast> Visit<'ast> for Body<'_> {
         let holds = |name: &str| text.contains(&format!("{{{name}}}")) || text.contains(&format!("{{{name}:"));
         // The message of an assertion uses nothing.
         if !self.explains {
+            let from = self.reader.as_ref().and_then(Source::index);
             self.used.extend(self.names.iter().filter_map(|(name, bound)| match bound {
-                Bound::Control(Control::Param(i)) if holds(name) => Some(*i),
+                Bound::Control(Control::Param(i), _) if holds(name) => Some((*i, from)),
                 _ => None,
             }));
         }
-        self.mention(Control::Label(text));
+        self.mention(&Control::Label(text), None);
     }
 
     fn visit_macro(&mut self, mac: &'ast Macro) {

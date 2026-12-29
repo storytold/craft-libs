@@ -46,6 +46,13 @@ pub(crate) fn id(b: &[u8]) -> Option<u32> {
     Rd::new(b).u32()
 }
 
+/// Whether the pixels of `bmp ` chunk `b`, laid out as for [`read`], are 8-bit grays.
+pub(crate) fn is_gray(b: &[u8], head: usize) -> bool {
+    let at = head.saturating_add(4);
+    let color_at = Rd::at(b, at.saturating_add(12)).u32().map(|color| at.saturating_add(color as usize));
+    color_at.and_then(|at| record(b, at).ok()).is_some_and(|color| Kind::of(color.model, color.bpp) == Some(Kind::Gray))
+}
+
 /// The bitmap of `bmp ` chunk `b`, whose header lies `head` bytes after the image id (R78).
 /// `take` is asked for the bytes its pixels and mask decode to before any pixel is decoded, and
 /// refuses them past the read's limits. A 1-bit bitmap decodes to one bit a pixel, as it is
@@ -222,7 +229,8 @@ impl Kind {
         Some(match (model, bpp) {
             (RGB, 24) => Kind::Bgr,
             (CMYK, 32) => Kind::Cmyk,
-            (GRAY, 8) => Kind::Gray,
+            // A picture that grades a transparency is stored as an alpha record is (R117).
+            (GRAY | ALPHA, 8) => Kind::Gray,
             (MONO, 1) => Kind::Mono,
             (INDEXED, 8) => Kind::Indexed,
             (LAB, 24) => Kind::Lab,

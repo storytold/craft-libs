@@ -71,10 +71,12 @@ trait ValueSource<V: Value> {
 }
 
 impl<C: Component> ValueSource<ValueOf<C>> for C {
+    #[inline(never)]
     fn binding(&mut self) -> Option<BindMut<'_, ValueOf<C>>> {
         self.bind()
     }
 
+    #[inline(never)]
     fn matches_host(&self, proposed: &ValueOf<C>, host: &ValueOf<C>) -> bool {
         self.same_value(proposed, host)
     }
@@ -87,6 +89,7 @@ pub(crate) fn value<C: Component>(comp: &mut C, stage: &mut MemoryStage, id: Id,
     resolve_value(comp, stage, id, command)
 }
 
+#[inline(never)]
 fn resolve_value<V: Value>(comp: &mut dyn ValueSource<V>, stage: &mut MemoryStage, id: Id, command: Option<&ResolvedCommand>) -> ValueStep<V> {
     let held = stage.shown::<Shown<V>>(id).copy.clone();
     let slot = gesture_key(id);
