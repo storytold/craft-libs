@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-widgets, craft-behavior: a `SwatchTable` with a row cap counts only the cells it shows
+
+- Each cell of a `SwatchTable` with `max_rows` tells assistive technology its place among the cells the table shows.
+  Before, the size of the set was the number of all entries, also of those that the row cap cuts off.
+- Page Down in such a table goes to the last shown row. Before, it could stay where it was.
+- `ItemLayout::item_count` is how many of the source's entries a layout keeps as items. By default it is all of them.
+
 ### craft-pathops: a Shape Builder map of many areas that share edges takes less time
 
 - A Shape Builder map of 510 strips in two crossing stacks, 20,325 areas in all, takes about 8 s instead of about 18 s.

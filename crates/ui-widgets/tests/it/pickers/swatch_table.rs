@@ -150,6 +150,39 @@ fn the_keys_reach_only_the_cells_under_a_row_cap() {
         assert_eq!(after(&mut fixture, &picked, Key::ArrowDown), Some(columns), "Down stays on the last shown row");
         assert_eq!(after(&mut fixture, &picked, Key::End), Some(columns * 2 - 1), "End goes to the last shown cell");
         assert_eq!(after(&mut fixture, &picked, Key::ArrowRight), Some(columns * 2 - 1), "Right stays on the last shown cell");
+        assert_eq!(after(&mut fixture, &picked, Key::Home), Some(0), "Home goes to the first cell");
+        assert_eq!(after(&mut fixture, &picked, Key::PageDown), Some(columns), "Page Down goes to the last shown row");
+    }
+}
+
+/// In a table capped at one row Left and Right move, Up, Down and Page Down have no row to go to, and each cell reports
+/// the number of shown cells as the size of the set.
+/// Regression: the cells reported the number of all entries, and `suite::…::SwatchTable::containers`, which runs every
+/// story only at full count, expected Down to move.
+#[trial]
+fn a_table_of_one_row_moves_sideways_and_counts_the_cells_it_shows() {
+    let entries: Vec<(Label, Srgba)> = (0_u8..64).map(|i| (Label::from(format!("Cell {i}")), Srgba::rgb(f32::from(i) / 64.0, 0.4, 0.6))).collect();
+    let picked = Rc::new(Cell::new(None));
+    let out = Rc::clone(&picked);
+    let mut fixture = Fixture::new(move |ui| {
+        if let Some(at) = SwatchTable::new("Colors", &entries).max_rows(1).show_all(ui).selected {
+            out.set(Some(at));
+        }
+    });
+    fixture.room(vec2(120.0, 600.0)).settle();
+    let places: Vec<Option<(usize, usize)>> =
+        (0..64).map_while(|i| fixture.by_label(&format!("Cell {i}"))).map(|cell| fixture.tree().position_of(cell.node)).collect();
+    let count = places.len();
+    assert!((3..64).contains(&count), "the cap cuts entries off: {count} cells show");
+    assert_eq!(places, (0..count).map(|at| Some((at, count))).collect::<Vec<_>>(), "each cell's place among the shown ones");
+
+    let first = fixture.by_label("Cell 0").expect("the first cell");
+    fixture.click(&first);
+    assert_eq!(picked.get(), Some(0));
+    for (key, at) in
+        [(Key::ArrowDown, 0), (Key::PageDown, 0), (Key::ArrowRight, 1), (Key::ArrowUp, 1), (Key::ArrowLeft, 0), (Key::End, count - 1), (Key::Home, 0)]
+    {
+        assert_eq!(after(&mut fixture, &picked, key), Some(at), "after {key:?}");
     }
 }
 
