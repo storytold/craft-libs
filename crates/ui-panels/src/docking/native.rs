@@ -82,14 +82,15 @@ pub fn in_app(ctx: &Context, desktop: Rect) -> Option<Rect> {
 /// main window's corner. For a new window that is in the main window's points; the rect of an open native window is
 /// kept in the points of its own scale ([`in_app`]), so a point to move it to is given with that scale, `placed`. A
 /// window that shows in the app window ([`allowed`]) is in the main window's points, also while it has a placement.
-/// The point a drop is delivered at is taken where the window lay at the release. `None` while one of the two windows has
-/// not reported its place.
+/// The point a drop is delivered at is taken where the window lay at the release. With the point, how many points there one
+/// of the running window's is. `None` while one of the two windows has not reported its place.
 #[doc(hidden)]
-pub fn to_main(ctx: &Context, at: Pos2, placed: Option<f32>) -> Option<Pos2> {
+pub fn to_main(ctx: &Context, at: Pos2, placed: Option<f32>) -> Option<(Pos2, f32)> {
     let host = WindowHost::of(ctx);
     let (own, main) = (host.facts(ctx.viewport_id())?, host.facts(ViewportId::ROOT)?);
     let at = drag::since_release(ctx, at);
-    Some((own.inner.min + at.to_vec2()) * points_in(&host, own.scale, placed.or(main.scale)) - main.inner.min.to_vec2())
+    let ratio = points_in(&host, own.scale, placed.or(main.scale));
+    Some(((own.inner.min + at.to_vec2()) * ratio - main.inner.min.to_vec2(), ratio))
 }
 
 /// `bounds`, in the main window's points, for a rect the floating layout keeps in points of the scale `scale` ([`in_app`]),

@@ -4967,11 +4967,12 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             // An OS window's points are its own, while the floating layout is in the main window's, but for the windows that
             // show in an OS window. One kept in the app window can have a placement from before.
             let in_main = |at: Pos2, moved: Option<&Floating<P>>| {
-                let shows_natively = |window: &&Floating<P>| native::allowed(&ctx, scene.config, window.panels().map(|panel| scene.spec(panel)));
-                let placed = moved.filter(shows_natively).and_then(|window| window.native.as_ref()).map(|native| native.scale);
-                native::to_main(&ctx, at, placed).unwrap_or(at)
+                let placed = moved.and_then(|window| window.native.as_ref()).map(|native| native.scale);
+                native::to_main(&ctx, at, placed).unwrap_or((at, 1.0))
             };
+            let shows_natively = |panels: &[P]| native::allowed(&ctx, scene.config, panels.iter().map(|panel| scene.spec(panel)));
             target.in_space = opening.spec.is_some().then_some(&in_main);
+            target.shows_natively = Some(&shows_natively);
             target.float_on_empty = scene.config.float_on_empty_drop;
             target.title_bar_docks = scene.config.title_bar_docks;
             target.marks = scene.config.drop_marks;

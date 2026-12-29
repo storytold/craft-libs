@@ -420,8 +420,12 @@ pub struct DockDropTarget<'a, P> {
     pub space: Option<&'a FloatSpace<P>>,
     /// Maps a point of the target's own window into `space`, for a target in a floating panel's OS window
     /// (`native::to_main`), given the window the drop moves, if it moves a whole one: a floating drop lands at the place
-    /// the pointer has there. Without it the points are the same.
+    /// the pointer has there. With the point, how many points there one of the window's own is. Without it the points are
+    /// the same.
     pub in_space: Option<InSpace<'a, P>>,
+    /// Whether a floating window of these panels shows in an OS window of its own (`native::allowed`). Without it a float
+    /// stays in the app window.
+    pub shows_natively: Option<&'a dyn Fn(&[P]) -> bool>,
     /// A release that no spot takes floats the unit, except over the unit's own group (`DockConfig::float_on_empty_drop`).
     pub float_on_empty: bool,
     /// A floating window dragged by its title bar docks on a spot (`DockConfig::title_bar_docks`). Off: it only moves.
@@ -433,7 +437,7 @@ pub struct DockDropTarget<'a, P> {
 }
 
 /// See [`DockDropTarget::in_space`].
-type InSpace<'a, P> = &'a dyn Fn(Pos2, Option<&Floating<P>>) -> Pos2;
+type InSpace<'a, P> = &'a dyn Fn(Pos2, Option<&Floating<P>>) -> (Pos2, f32);
 
 impl<'a, P> DockDropTarget<'a, P> {
     /// The target of `dock` over `layout`: it docks on spots and floats nothing until `space` is set.
@@ -446,6 +450,7 @@ impl<'a, P> DockDropTarget<'a, P> {
             rtl: false,
             space: None,
             in_space: None,
+            shows_natively: None,
             float_on_empty: false,
             title_bar_docks: true,
             placing: None,
@@ -524,24 +529,32 @@ impl<P: Clone + Eq + Hash + Send + 'static> DockDropTarget<'_, P> {
     }
 
     /// [`Self::float`] for the pointer at `at` in the target's own window: the action's rect is in `space`, and the marks
-    /// are where the target's window shows that place. From an OS window the float lands on the desktop, so it is under
-    /// the pointer also where it reaches out of the float area; the area still tells which edge a strip keeps to.
+    /// are where the target's window shows that place. A float that shows in an OS window lands on the desktop, so it is
+    /// under the pointer also where it reaches out of the float area; the area still tells which edge a strip keeps to.
+    /// Such a window keeps its size in points on a monitor of another scale, so its mark has that size in the target's
+    /// points. One in the app window stays inside the area, and its mark covers the pixels it takes there.
     fn float_under(&self, unit: &DragUnit<P>, at: Pos2, drag: &impl DockDrag<P>) -> Option<DockDropped<P>> {
         let space = self.space?;
         let Some(in_space) = self.in_space else { return self.float(space, unit, at, drag) };
-        let (in_main, to) = (in_space(at, None), in_space(at, self.whole_window(unit)));
-        let mut desktop = space.clone();
-        // Around the point that lies from `to` as the area's own centre, which splits the two edges, lies from the pointer
-        // in the main window: a moved window keeps its rect in points of its own scale.
-        let centre = to + (space.area.center() - in_main);
-        desktop.area = Rect::from_center_size(centre, ((to - centre).abs() + space.area.size() * 2.0) * 2.0);
-        let mut dropped = self.float(&desktop, unit, to, drag)?;
-        let back = at - to;
+        let native = self.shows_natively.is_some_and(|shows| shows(&moving_panels(self.layout, unit)));
+        let (to, ratio) = in_space(at, self.whole_window(unit).filter(|_| native));
+        let mut space = space.clone();
+        if native {
+            // Around the point that lies from `to` as the area's own centre, which splits the two edges, lies from the
+            // pointer in the main window: a moved window keeps its rect in points of its own scale.
+            let centre = to + (space.area.center() - in_space(at, None).0);
+            space.area = Rect::from_center_size(centre, ((to - centre).abs() + space.area.size() * 2.0) * 2.0);
+        }
+        let mut dropped = self.float(&space, unit, to, drag)?;
+        let back = |rect: Rect| {
+            let shift = |corner: Pos2| (at - to) + (corner - to) * (1.0 / ratio - 1.0);
+            Rect::from_min_max(rect.min + shift(rect.min), rect.max + shift(if native { rect.min } else { rect.max }))
+        };
         if let DropMark::Region { area, .. } = dropped.mark {
-            dropped.mark = DropMark::region(area.translate(back));
+            dropped.mark = DropMark::region(back(area));
         }
         if let Some(beside) = dropped.beside.as_mut() {
-            beside.clear = beside.clear.translate(back);
+            beside.clear = back(beside.clear);
         }
         Some(dropped)
     }

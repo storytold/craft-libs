@@ -4,7 +4,7 @@
 use craft_behavior::dock::{Action, DockEdge, Floating, Layout, Node, Permissions, Workspace};
 use craft_behavior::placement::Placement;
 use craft_host::target::{Caps, Os, ShellInfo};
-use craft_ui::contract::{Bind, BodyCx, PlainData, Role, Tracked};
+use craft_ui::contract::{Bind, BodyCx, DropMark, PlainData, Role, Tracked};
 use craft_ui::docking::{DockConfig, DockPanels, PanelSpec, PanelSpecs};
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::runtime::InstallSpec;
@@ -179,14 +179,25 @@ impl Desk {
 
     /// Drags from `from` to `to`, both in the points of the left palette's window, and lets go there.
     fn drag(&mut self, from: Pos2, to: Pos2) {
+        self.hover(from, to);
+        for events in [vec![release(to)], vec![], vec![], vec![]] {
+            self.frame(events);
+        }
+    }
+
+    /// The first part of [`Self::drag`], up to the release: the area marked then, in the points of the window that marks it.
+    fn hover(&mut self, from: Pos2, to: Pos2) -> Option<Rect> {
         self.frame(vec![moved(from)]);
         self.frame(vec![press(from)]);
         for step in 1..=4 {
             self.frame(vec![moved(from + (to - from) * (step as f32 / 4.0))]);
         }
-        self.frame(vec![]);
-        for events in [vec![release(to)], vec![], vec![], vec![]] {
-            self.frame(events);
+        for _ in 0..3 {
+            self.frame(vec![]);
+        }
+        match craft_ui::runtime::drag::mark(&self.windows.ctx) {
+            Some(DropMark::Region { area, .. }) => Some(area),
+            _ => None,
         }
     }
 
@@ -339,6 +350,84 @@ fn a_lone_tab_kept_in_the_app_window_lands_under_the_pointer_whatever_its_saved_
         }
     }
     assert!(wrong.is_empty(), "the title row is under the pointer:\n{}", wrong.join("\n"));
+}
+
+/// A lone panel kept in the app window, let go over a palette beside the main window's content, goes to the place the mark in
+/// that palette covers on the screen, inside the main window. A placement of an OS window from before then has that place,
+/// whatever scale it was saved at.
+#[trial]
+fn a_lone_tab_kept_in_the_app_window_goes_inside_it_where_the_mark_showed() {
+    let mut wrong = Vec::new();
+    for os in SYSTEMS {
+        for (main, saved, right) in [(1.0, 1.0, 1.0), (1.0, 2.0, 1.0), (2.0, 1.0, 1.0), (1.0, 1.5, 2.0)] {
+            // The main window's content is 800 points wide.
+            let to = Pos2::new(900.0, 100.0);
+            let at = MAIN_AT.min + to.to_vec2() * points(os, main);
+            let right_at = Rect::from_min_size(at - Vec2::new(125.0, 6.0), RIGHT_AT.size());
+            let mut desk = Desk::open(os, info(right_at), Scales { main, right, ..Scales::ONE }, |palette| {
+                palette.native = Some(Placement::new(palette.rect.size().into(), saved));
+                true
+            });
+            let from = desk.left_handle(Role::TAB).center();
+            let mark = desk.hover(from, to).expect("the other palette marks the place");
+            for events in [vec![release(to)], vec![], vec![]] {
+                desk.frame(events);
+            }
+            let window = desk.left_floating().clone();
+            let on_screen = |corner: Pos2, from: Rect, scale: f32| from.min + corner.to_vec2() * points(os, scale);
+            let marked = [mark.min, mark.max].map(|corner| on_screen(corner, right_at, right));
+            let lies = [window.rect.min, window.rect.max].map(|corner| on_screen(corner, MAIN_AT, main));
+            let native = window.native.as_ref().expect("the placement stays");
+            let recorded = Pos2::from(native.position().expect("it has a place")) * points(os, native.scale);
+            let near = |a: Pos2, b: Pos2| (a - b).length() < 2.0;
+            let inside = window.rect.min.x >= 0.0 && window.rect.max.x <= 800.0;
+            if !(inside && near(marked[0], lies[0]) && near(marked[1], lies[1]) && near(recorded, lies[0])) {
+                wrong.push(format!(
+                    "{os:?}, main window at {main}, saved at {saved}, right palette at {right}: marked {marked:?}, lies at {lies:?}, recorded at {recorded:?}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The mark in another palette of a palette in an OS window starts where that window goes, and is as wide in the other
+/// palette's points as the window in its own, expanded or collapsed: a window keeps its size in points on a monitor of
+/// another scale.
+#[trial]
+fn the_mark_of_a_palette_over_another_starts_where_its_window_goes_and_is_as_wide_at_every_scale() {
+    let at = Pos2::new(RIGHT_AT.center().x, RIGHT_AT.min.y + 6.0);
+    let mut wrong = Vec::new();
+    for os in SYSTEMS {
+        for ((left, right), collapsed) in
+            [(1.0, 1.0), (1.0, 2.0), (2.0, 1.0), (1.5, 2.0)].into_iter().flat_map(|scales| [(scales, false), (scales, true)])
+        {
+            let mut desk = Desk::open(os, info(RIGHT_AT), Scales { left, right, ..Scales::ONE }, |palette| {
+                palette.column.iconic = collapsed;
+                false
+            });
+            let own = points(os, left);
+            let from = desk.left_handle(if collapsed { Role::BUTTON } else { Role::TAB }).center();
+            let window = |desk: &Desk| desk.windows.facts(desk.left).inner_rect.expect("the palette's window reports its place");
+            let to = at / own - window(&desk).min.to_vec2();
+            let mark = desk.hover(from, to).expect("the other palette marks the place");
+            for events in [vec![release(to)], vec![], vec![], vec![]] {
+                desk.frame(events);
+            }
+            let marked = RIGHT_AT.min + mark.min.to_vec2() * points(os, right);
+            let goes = window(&desk);
+            if (marked - goes.min * own).length() > 2.0 || (mark.width() - goes.width()).abs() > 1.0 {
+                let state = if collapsed { "collapsed" } else { "expanded" };
+                wrong.push(format!(
+                    "{os:?}, {state} palette at {left}, over one at {right}: marked at {marked:?}, {} wide, goes to {:?}, {} wide",
+                    mark.width(),
+                    goes.min * own,
+                    goes.width()
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// A palette let go over another palette's title row keeps to the edge of the main window nearer the pointer when it is
