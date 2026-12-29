@@ -5399,6 +5399,7 @@ dependencies = [
  "craft-theme",
  "craft-time",
  "craft-ui",
+ "craft-ui-test-kit",
  "craft-xml",
  "egui",
  "proptest",
@@ -15036,6 +15037,7 @@ dependencies = [
  "wayland-client",
  "wayland-protocols",
  "wayland-scanner",
+ "wayland-server",
 ]
 
 [[package]]
