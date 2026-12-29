@@ -1017,6 +1017,12 @@ fn a_damaged_part_is_not_saved_back_damaged() {
         ("a missing end tag", format!("<text:p>a <text:span>b</text:p><text:p>next</text:p>{end}"), ["a b", "next"]),
         ("an end tag of nothing open", format!("<text:p>a</text:span> b</text:p><text:p>next</text:p>{end}"), ["a b", "next"]),
         ("a control character", format!("<text:p>a \u{1}b</text:p><text:p>next</text:p>{end}"), ["a b", "next"]),
+        ("the root's end tag too soon", format!("<text:p>a b</office:document-content><text:p>next</text:p>{end}"), ["a b", "next"]),
+        (
+            "one attribute by two prefixes",
+            format!(r#"<text:p xmlns:a="urn:x" xmlns:b="urn:x" a:k="1" b:k="2">a b</text:p><text:p>next</text:p>{end}"#),
+            ["a b", "next"],
+        ),
         ("a part cut short", "<text:p>a b</text:p><text:p>next<text:sp".to_string(), ["a b", "next"]),
     ] {
         let content = format!(r#"<office:document-content {NS_T} xmlns:xlink="http://www.w3.org/1999/xlink"><office:body><office:text>{xml}"#);
@@ -1048,5 +1054,38 @@ fn a_part_with_a_byte_order_mark_is_read_whole() {
         let saved = content_of(&export(&d).unwrap());
         assert!(saved.contains(para), "{damage}: {saved}");
         craft_xml::Options::default().strict().parse(saved.as_bytes()).unwrap_or_else(|e| panic!("{damage}: {e}: {saved}"));
+    }
+}
+
+/// The `settings.xml` of a document with `settings` for it, opened and saved.
+fn saved_settings(settings: &[u8]) -> String {
+    let content =
+        format!("<office:document-content {NS_T}><office:body><office:text><text:p>a</text:p></office:text></office:body></office:document-content>");
+    let mut z = zip::ZipWriter::new_append(std::io::Cursor::new(package(&content, None))).unwrap();
+    z.start_file("settings.xml", zip::write::SimpleFileOptions::default()).unwrap();
+    std::io::Write::write_all(&mut z, settings).unwrap();
+    let saved = export(&import(&z.finish().unwrap().into_inner()).unwrap()).unwrap();
+    crate::text::tests::entry(&saved, "settings.xml")
+}
+
+const SETTINGS: &str = r#"<office:document-settings xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:config="urn:oasis:names:tc:opendocument:xmlns:config:1.0" xmlns:ooo="http://openoffice.org/2004/office"><office:settings><config:config-item-set config:name="ooo:configuration-settings"><config:config-item config:name="Kept" config:type="string">é</config:config-item></config:config-item-set></office:settings></office:document-settings>"#;
+
+/// Settings in UTF-16 are saved back in UTF-8, and say so.
+#[test]
+fn settings_in_utf_16_are_saved_with_their_new_encoding() {
+    let settings = format!(r#"<?xml version="1.0" encoding="UTF-16"?>{SETTINGS}"#);
+    let utf_16: Vec<u8> = std::iter::once(0xFEFF).chain(settings.encode_utf16()).flat_map(u16::to_le_bytes).collect();
+    let saved = saved_settings(&utf_16);
+    assert!(saved.contains(">é</config:config-item>"), "{saved}");
+    assert!(!saved.to_ascii_uppercase().contains("UTF-16"), "{saved}");
+}
+
+/// A comment and a declaration that are no XML, which a strict read lets through.
+#[test]
+fn settings_with_a_bad_comment_or_declaration_are_saved_sound() {
+    for damage in ["<!-- a -- b -->", "<!-- a --->", r#"<?xml version="1.0"?>"#] {
+        let saved = saved_settings(format!("{SETTINGS}{damage}").as_bytes());
+        assert!(saved.contains(">é</config:config-item>"), "{saved}");
+        assert!(!saved.contains(damage), "{saved}");
     }
 }

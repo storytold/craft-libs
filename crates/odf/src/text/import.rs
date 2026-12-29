@@ -13,7 +13,15 @@ pub(super) fn read_entry(z: &mut crate::Package<'_>, name: &str) -> Option<Vec<u
 /// without a byte-order mark, in which the reader counts its places, and damage in it mended
 /// ([`super::xml::mended`]).
 fn read_part(z: &mut crate::Package<'_>, name: &str) -> Option<Vec<u8>> {
-    let part = craft_xml::to_utf8(&read_entry(z, name)?).into_owned();
+    let entry = read_entry(z, name)?;
+    let part = match craft_xml::to_utf8(&entry) {
+        std::borrow::Cow::Borrowed(part) => part.to_vec(),
+        // The declaration names the encoding the part was in.
+        std::borrow::Cow::Owned(part) => match part.starts_with(b"<?xml").then(|| part.windows(2).position(|w| w == b"?>")).flatten() {
+            Some(end) => [craft_xml::DECL.trim_end().as_bytes(), part.get(end + 2..).unwrap_or_default()].concat(),
+            None => part,
+        },
+    };
     let mended = match super::xml::mended(&part) {
         std::borrow::Cow::Borrowed(_) => None,
         std::borrow::Cow::Owned(mended) => Some(mended),
