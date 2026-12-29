@@ -109,7 +109,8 @@ impl Frames {
     }
 
     /// What the frames painted since the last call, as a renderer takes it: the last frame's shapes and every
-    /// texture change since. `None` unless [`Frames::record_paint`] was called.
+    /// texture change since, without the images of textures freed before the last frame. `None` unless
+    /// [`Frames::record_paint`] was called.
     pub fn take_paint(&mut self) -> Option<fixture::FullOutput> {
         self.paint.as_mut().map(|paint| std::mem::take(&mut paint.0))
     }
@@ -370,6 +371,8 @@ impl Frames {
         let mut result = fixture::run_frame(&self.ctx, self.time, self.screen, self.pixels_per_point, viewport, events, files, ui);
         match &mut self.paint {
             Some(Recorded(paint)) => {
+                // Only the shapes replaced below drew the textures that are freed already.
+                paint.textures_delta.discard_freed();
                 paint.textures_delta.append(std::mem::take(&mut result.textures));
                 paint.shapes = std::mem::take(&mut result.shapes);
                 paint.pixels_per_point = result.pixels_per_point;

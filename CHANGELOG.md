@@ -4,6 +4,26 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### Memory no longer grows while a window is covered
+
+- Repinned egui at `45d00d3c4099ede1ba4ea4c9e4f97f3106422df7`, matching `craft::egui_fork::REV`. The winit pin does not
+  change. The new pin brings these changes:
+  - storytold/egui#153: freed textures leave GPU memory also while a window is covered, hidden or minimized. A texture
+    that is freed while an immediate viewport is shown stays until the outermost pass is painted, so its parent can
+    still draw it. `TexturesDelta::append` keeps the images of freed textures. Code that appends changes and replaces
+    the older shapes calls the new `TexturesDelta::discard_freed` first.
+  - storytold/egui#156: a cached image or value is kept while any open window uses it. Two windows that show one SVG at
+    two sizes no longer make it again on every pass. `BytesLoader`, `ImageLoader`, `TextureLoader` and `CacheTrait`
+    have a new method `end_viewport_pass`, whose default calls the old method. `Loaders::end_pass` is deprecated.
+  - storytold/egui#154: on X11, a paste from a program that answers a text request with a picture is logged at debug
+    level and not as an error.
+  - storytold/egui#143: a text run ends where the Unicode script changes, so an Indic label that begins with Latin
+    letters gets its conjuncts and vowel signs. There is no kerning between letters of two scripts.
+- `testing::Frames::record_paint` and `testing::Fixture::record_paint` no longer keep the images of textures that were
+  freed before the last frame. A test that records many frames without `take_paint` kept every image.
+- `testing::snapshot::Renderer::finish` frees the textures of the finished context before it returns. With the new pin,
+  egui's test renderer keeps a freed texture until its next step.
+
 ### craft-image-codecs: the rows of a PNG can be read from a saved place
 
 - New: `PngDecodeRows::seek_rows` gives a `PngSeekRows`, which reads rows one at a time from the last saved place at or
