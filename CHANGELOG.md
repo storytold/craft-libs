@@ -12,7 +12,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - When a process ended after a removal was saved and before the family's copies left the OS user font folder, the copies
   stayed there. The user's next call that locks the store withdraws them. Copies of a font that is installed again stay.
 - When a process ended while an install replaced a font, the family could miss that font, and the old file was deleted
-  after an hour. The next call that locks the store puts it back when the new file is not in its place.
+  after an hour. The next call that locks the store puts it back when the new file is not in its place. A file that
+  can't go back yet waits, and goes when the font is removed or installed again.
+- When the user withdraws copies and one can't be deleted, the font catalog is scanned again if another one is gone.
 - The font catalog is no longer scanned while the store is locked after a removal was undone, and the first scan comes
   before the lock when copies are made for other programs. Before, a `Catalog::notify_when_ready` callback that used the
   store could wait forever.

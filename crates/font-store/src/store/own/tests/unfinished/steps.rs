@@ -246,6 +246,304 @@ fn a_callback_of_the_first_scan_can_lock_the_store() {
     assert!(catalog.by_postscript_name("MySans-Regular").is_some());
 }
 
+/// The app's copies are asked for and canceled at once, before the catalog has scanned.
+#[test]
+fn a_canceled_call_starts_no_first_scan() {
+    let f = Fixture::new();
+    f.install(&[&font("My Sans", "Regular", 600)]);
+    assert_eq!(f.store.make_available(SOURCE, "My Sans").unwrap().len(), 1);
+    let (catalog, could_lock) = unscanned_catalog(&f.root, &f.store.dir);
+    let store = FontStore::new(f.store.dir.clone(), Caller::User).with_catalog(catalog.clone()).with_os_fonts(Fixture::os_fonts(&f.root));
+    let cancel = Cancel::new();
+    cancel.cancel();
+    assert!(matches!(store.reshare(SOURCE, "My Sans", Some(&cancel)), Err(Error::Cancelled)));
+    assert!(!catalog.is_ready());
+    assert_eq!(could_lock.try_iter().collect::<Vec<_>>(), [false; 0]);
+}
+
+/// Where a withdrawal moves `copy` before it deletes it.
+fn aside_of(copy: &Path) -> PathBuf {
+    copy.with_file_name(format!(".craft-{}.removing", copy.file_name().unwrap().to_string_lossy()))
+}
+
+/// A withdrawal fails once a copy is gone, or with every copy in its place: only the first one changes what the
+/// catalog lists. It is the user's own, or that of a removal which had stopped.
+#[test]
+fn the_fonts_are_scanned_again_when_a_failed_withdrawal_deleted_a_copy() {
+    let ledger_name = super::super::super::super::os_fonts::LEDGER;
+    for is_partial in [false, true] {
+        for is_recovery in [false, true] {
+            let case = format!("is_partial: {is_partial}, is_recovery: {is_recovery}");
+            let mut f = Fixture::new();
+            f.install(&[&font("My Sans", "Regular", 600), &font("My Sans", "Bold", 500)]);
+            let copies = f.store.make_available(SOURCE, "My Sans").unwrap();
+            assert_eq!(copies.len(), 2);
+            let dir = if is_recovery { interrupted_with_copies(&mut f, None)[1].dir.clone() } else { f.store.dir.clone() };
+            let mut store = FontStore::new(dir, Caller::User).with_catalog(f.catalog.clone()).with_os_fonts(Fixture::os_fonts(&f.root));
+            let first = aside_of(&copies[0]);
+            store.before_write = Some(Box::new(move |path| {
+                if path.ends_with(ledger_name) {
+                    if is_partial {
+                        std::fs::remove_file(&first).unwrap();
+                    }
+                    // A folder in its place, so that the ledger can't be saved.
+                    std::fs::rename(path, path.with_extension("saved")).unwrap();
+                    std::fs::create_dir(path).unwrap();
+                }
+            }));
+            // Only a scan after this lists it.
+            let fonts = f.root.join("system/usr/share/fonts");
+            std::fs::create_dir_all(&fonts).unwrap();
+            std::fs::write(fonts.join("Late.ttf"), font("Late", "Regular", 500)).unwrap();
+            if is_recovery {
+                drop(store.lock().unwrap());
+                assert_eq!(entries(&store.dir.join(REMOVING)).len(), 1, "{case}");
+            } else {
+                assert!(matches!(store.withdraw(SOURCE, "My Sans"), Err(Error::Io { .. })), "{case}");
+            }
+            assert!(store.dir.join(ledger_name).is_dir(), "{case}");
+            assert_eq!(copies.iter().map(|copy| copy.is_file()).collect::<Vec<_>>(), [!is_partial, true], "{case}");
+            assert_eq!(f.listed("Late-Regular").is_some(), is_partial, "{case}");
+        }
+    }
+}
+
+/// Taking the lock withdraws the copies, but the ledger can't be saved without them, or after that.
+#[cfg(unix)]
+#[test]
+fn a_removal_that_is_tried_again_needs_no_ledger_for_copies_that_are_gone() {
+    use std::os::unix::fs::PermissionsExt;
+    let ledger_name = super::super::super::super::os_fonts::LEDGER;
+    for whole_family in [true, false] {
+        let mut f = Fixture::new();
+        let family = f.install(&[&font("My Sans", "Regular", 600), &font("My Sans", "Bold", 500)]);
+        let copies = f.store.make_available(SOURCE, "My Sans").unwrap();
+        assert_eq!(copies.len(), 2);
+        let first = std::slice::from_ref(&family.files[0].name);
+        let [_, saved] = interrupted_with_copies(&mut f, (!whole_family).then_some(first));
+        let mut saved = saved.with_os_fonts(Fixture::os_fonts(&f.root));
+        // The ledger is a link into a folder that can be made read-only: it reads, but a write fails.
+        let (ledger, elsewhere) = (saved.dir.join(ledger_name), f.root.join("elsewhere"));
+        std::fs::create_dir(&elsewhere).unwrap();
+        std::fs::rename(&ledger, elsewhere.join(ledger_name)).unwrap();
+        std::os::unix::fs::symlink(elsewhere.join(ledger_name), &ledger).unwrap();
+        let set_mode = |dir: &Path, mode| std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
+        set_mode(&elsewhere, 0o555);
+        let is_root = std::fs::write(elsewhere.join("probe"), b"").is_ok();
+        set_mode(&elsewhere, 0o755);
+        if is_root {
+            return; // Modes don't hold root back.
+        }
+        let (saves, held) = (AtomicUsize::new(0), elsewhere.clone());
+        saved.before_write = Some(Box::new(move |path| {
+            if path.ends_with(ledger_name) && saves.fetch_add(1, Ordering::Relaxed) == 1 {
+                set_mode(&held, 0o555);
+            }
+        }));
+        let removed = if whole_family { saved.remove_family(SOURCE, "My Sans") } else { saved.remove_files(SOURCE, "My Sans", first) };
+        let is_read_only = std::fs::metadata(&elsewhere).unwrap().permissions().mode() & 0o777 == 0o555;
+        set_mode(&elsewhere, 0o755);
+        removed.unwrap();
+        assert!(is_read_only, "the second save failed");
+        assert_eq!(copies.iter().map(|copy| copy.is_file()).collect::<Vec<_>>(), [false, !whole_family]);
+        assert_no_stages(&saved);
+    }
+}
+
+/// Leaves the store as an install does that replaces the first file of `family` and stops before the new one
+/// is in.
+fn stop_install(store: &FontStore, family: &InstalledFamily) {
+    let (folder, name) = (store.dir.join(&family.dir), &family.files[0].name);
+    let (staging, aside) = (store.dir.join(STAGING), store.dir.with_extension("aside"));
+    let stage = Stage::new(&store.dir).unwrap();
+    let staged = [stage.write(name, b"new").unwrap()];
+    let held = if family.source == SOURCE { Folder::hold(&folder).unwrap() } else { Folder::ByPath(folder.clone()) };
+    let commit = Commit::apply(held, &stage, &staged, &go_on).unwrap();
+    copy_store(&staging, &aside);
+    drop(commit.keep());
+    drop(stage);
+    std::fs::remove_file(folder.join(name)).unwrap();
+    copy_store(&aside, &staging);
+    std::fs::remove_dir_all(aside).unwrap();
+}
+
+/// The names of the replaced files in the temporary folders of the store's installs.
+fn replaced(store: &FontStore) -> Vec<String> {
+    let staging = store.dir.join(STAGING);
+    entries(&staging).iter().flat_map(|stage| entries(&staging.join(stage))).filter(|name| name.ends_with(".old")).collect()
+}
+
+/// A store with a family of an app and one of an index, and the one of `source`, whose first file an install
+/// that stopped had moved out and can't put back: another program's file is in its place.
+fn blocked_install(source: &str) -> (Fixture, InstalledFamily) {
+    let f = Fixture::new();
+    f.install(&[&font("My Sans", "Regular", 600)]);
+    f.add_indexed("an-index", "Indexed");
+    let family = f.store.installed().into_iter().find(|family| family.source == source).unwrap();
+    stop_install(&f.store, &family);
+    std::fs::write(f.folder(&family).join(&family.files[0].name), b"mine").unwrap();
+    drop(f.store.lock().unwrap());
+    assert_eq!(replaced(&f.store), [format!("{}.old", family.files[0].name)]);
+    (f, family)
+}
+
+/// The user removes the family then: the replaced file goes with it, and only once the removal is saved.
+#[test]
+fn a_replaced_font_does_not_go_back_after_its_family_was_removed() {
+    for (source, by_name) in [(SOURCE, false), (SOURCE, true), ("an-index", false), ("an-index", true)] {
+        let case = format!("{source}, by_name: {by_name}");
+        let (mut f, family) = blocked_install(source);
+        let old = [format!("{}.old", family.files[0].name)];
+        let [unsaved, saved] = interrupted(&f.root, &mut f.store, |store| {
+            if by_name { store.remove_files(source, &family.family, &names(&family)) } else { store.remove_family(source, &family.family) }
+        });
+        assert_eq!(replaced(&f.store), [""; 0], "{case}");
+        drop(f.store.lock().unwrap());
+        assert!(!f.folder(&family).exists(), "{case}");
+
+        // Without the manifest nothing tells whether the removal was saved, so the file waits too.
+        let (manifest, away) = (saved.dir.join(MANIFEST), f.root.join("manifest-away"));
+        std::fs::rename(&manifest, &away).unwrap();
+        drop(saved.lock().unwrap());
+        assert_eq!(replaced(&saved), old, "{case}");
+        std::fs::rename(&away, &manifest).unwrap();
+        for _ in 0..2 {
+            drop(saved.lock().unwrap());
+            assert_eq!(replaced(&saved), [""; 0], "{case}");
+            assert_eq!(entries(&saved.dir.join(&family.dir)), [""; 0], "{case}");
+        }
+
+        let first = unsaved.dir.join(&family.dir).join(&family.files[0].name);
+        drop(unsaved.lock().unwrap());
+        assert_eq!(std::fs::read(&first).unwrap(), b"mine", "{case}");
+        assert_eq!(replaced(&unsaved), old, "{case}");
+        std::fs::remove_file(&first).unwrap();
+        drop(unsaved.lock().unwrap());
+        assert_eq!(unsaved.verify(), [], "{case}");
+        assert_eq!(replaced(&unsaved), [""; 0], "{case}");
+    }
+}
+
+/// The removal is saved, but its record can't be read for a while: only a font that the manifest lists goes back
+/// then.
+#[cfg(unix)]
+#[test]
+fn a_replaced_font_waits_while_the_removal_that_took_it_cannot_be_read() {
+    let (mut f, family) = blocked_install(SOURCE);
+    if is_superuser(&f) {
+        return; // Modes don't hold root back.
+    }
+    let [_, saved] = interrupted(&f.root, &mut f.store, |store| store.remove_family(SOURCE, "My Sans"));
+    let indexed = saved.installed_family("an-index", "Indexed").unwrap();
+    stop_install(&saved, &indexed);
+    let old = format!("{}.old", family.files[0].name);
+    let record = stage_of(&saved).join(".removal.json");
+    set_mode(&record, 0o000);
+    drop(saved.lock().unwrap());
+    set_mode(&record, 0o600);
+    assert_eq!(replaced(&saved), [old]);
+    assert_eq!(entries(&saved.dir.join(&family.dir)), [""; 0]);
+    assert_eq!(saved.verify(), [], "the other family's font is back");
+
+    drop(saved.lock().unwrap());
+    assert_eq!(replaced(&saved), [""; 0]);
+    assert_eq!(entries(&saved.dir.join(&family.dir)), [""; 0]);
+}
+
+/// The copy in the OS user font folder can't go, and then the manifest can't be saved as it was: the replaced
+/// font is kept with the removed ones.
+#[test]
+fn a_replaced_font_is_kept_with_a_removal_that_cannot_go_back() {
+    let mut f = Fixture::new();
+    let family = f.install(&[&font("My Sans", "Regular", 600)]);
+    let copy = f.store.make_available(SOURCE, "My Sans").unwrap().remove(0);
+    stop_install(&f.store, &family);
+    let first = f.folder(&family).join(&family.files[0].name);
+    std::fs::write(&first, b"mine").unwrap();
+    std::fs::create_dir_all(aside_of(&copy).join("in the way")).unwrap();
+    let (manifest, saves) = (f.store.dir.join(MANIFEST), AtomicUsize::new(0));
+    f.store.before_write = Some(Box::new({
+        let manifest = manifest.clone();
+        move |path| {
+            if path == manifest && saves.fetch_add(1, Ordering::Relaxed) == 1 {
+                std::fs::rename(path, path.with_extension("saved")).unwrap();
+                std::fs::create_dir(path).unwrap();
+            }
+        }
+    }));
+    assert!(matches!(f.store.remove_family(SOURCE, "My Sans"), Err(Error::Io { .. })));
+    f.store.before_write = None;
+    std::fs::remove_dir(&manifest).unwrap();
+    std::fs::rename(manifest.with_extension("saved"), &manifest).unwrap();
+    let old = stage_of(&f.store).join(format!("{}.old", family.files[0].name));
+    for _ in 0..2 {
+        assert_eq!(sha256_hex(&std::fs::read(&old).unwrap()), family.files[0].sha256);
+        assert_eq!(replaced(&f.store), [""; 0]);
+        assert!(!first.exists());
+        drop(f.store.lock().unwrap());
+    }
+}
+
+/// The install had moved out a folder with the font's name, which isn't the store's: the removal of the font
+/// leaves it.
+#[test]
+fn a_replaced_folder_goes_back_after_the_font_was_removed() {
+    let f = Fixture::new();
+    let (first, _) = f.add_indexed("an-index", "Indexed");
+    let family = f.store.installed_family("an-index", "Indexed").unwrap();
+    std::fs::remove_file(&first).unwrap();
+    std::fs::create_dir(&first).unwrap();
+    std::fs::write(first.join("Mine.ttf"), b"mine").unwrap();
+    stop_install(&f.store, &family);
+    std::fs::write(&first, b"taken").unwrap();
+    f.store.remove_files("an-index", "Indexed", &names(&family)).unwrap();
+    assert!(!first.exists());
+    assert_eq!(replaced(&f.store), ["Indexed.ttf.old"]);
+    drop(f.store.lock().unwrap());
+    assert_eq!(std::fs::read(first.join("Mine.ttf")).unwrap(), b"mine");
+    assert_eq!(f.store.installed_family("an-index", "Indexed"), None);
+}
+
+/// Another program's file keeps a removal waiting, and an install that stops moves that file out: it goes back
+/// before the removal is looked at again.
+#[test]
+fn a_file_that_an_install_moved_out_goes_back_before_a_removal_is_undone() {
+    let mut f = Fixture::new();
+    let family = f.install(&[&font("My Sans", "Regular", 600)]);
+    let [store, _] = interrupted(&f.root, &mut f.store, |store| store.remove_family(SOURCE, "My Sans"));
+    let first = store.dir.join(&family.dir).join(&family.files[0].name);
+    std::fs::write(&first, b"mine").unwrap();
+    stop_install(&store, &family);
+    assert!(!first.exists());
+    drop(store.lock().unwrap());
+    assert_eq!(std::fs::read(&first).unwrap(), b"mine");
+    assert_eq!(entries(&store.dir.join(REMOVING)).len(), 1, "the removal still waits");
+    std::fs::remove_file(&first).unwrap();
+    drop(store.lock().unwrap());
+    assert_eq!(store.verify(), []);
+}
+
+/// The next install of the font is through: the file that the earlier one had moved out is no font of the
+/// family any more, also when the app's new build has another name.
+#[test]
+fn a_replaced_font_does_not_go_back_after_a_later_install() {
+    for source in [SOURCE, "an-index"] {
+        let (f, family) = blocked_install(source);
+        let first = f.folder(&family).join(&family.files[0].name);
+        if source == SOURCE {
+            f.install(&[&font("My Sans", "Regular", 700)]);
+        } else {
+            let stage = Stage::new(&f.store.dir).unwrap();
+            let staged = [stage.write(&family.files[0].name, b"newer").unwrap()];
+            drop(Commit::apply(Folder::ByPath(f.folder(&family)), &stage, &staged, &go_on).unwrap().keep());
+        }
+        assert_eq!(replaced(&f.store), [""; 0], "{source}");
+        let _ = std::fs::remove_file(&first);
+        drop(f.store.lock().unwrap());
+        assert!(!first.exists(), "{source}");
+    }
+}
+
 /// Makes the only temporary folder of an install in the store old enough for a sweep, and sweeps. Windows
 /// opens no folder to set its time.
 #[cfg(unix)]

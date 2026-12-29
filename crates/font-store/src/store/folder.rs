@@ -321,6 +321,13 @@ pub(super) fn move_between(stage: &Dir, path: &Path, to: &Dir) -> io::Result<()>
     stage.rename(name, to, name)
 }
 
+/// [`move_between`], but an error when something has the name in `to`. A file can have both names afterwards
+/// ([`Dir::rename_new`]).
+pub(super) fn move_new_between(stage: &Dir, path: &Path, to: &Dir) -> io::Result<()> {
+    let name = split(path)?.1;
+    stage.rename_new(name, to, name)
+}
+
 /// Makes the file at `path` in the temporary folder open as `stage`, for writing. An error when
 /// something is there.
 pub(super) fn create_staged(stage: &Dir, path: &Path) -> io::Result<File> {

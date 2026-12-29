@@ -751,10 +751,22 @@ impl FontStore {
     /// `lock` did that.
     fn finish_removal(&self, lock: &StoreLock<'_>, source: &str, name: &str, files: Option<&[String]>) -> Result<(), Error> {
         let copies = files.map(|f| self.copies_to_withdraw(source, name, f, &[])).transpose()?;
-        if self.available_to_all_supported() && self.check_withdrawal(source, name, copies.as_deref())? {
-            return self.withdraw_for_removal(source, name, copies.as_deref());
+        if self.available_to_all_supported() && self.withdraw_left(lock, source, name, copies.as_deref())? {
+            return Ok(());
         }
         if lock.has_withdrawn(source, name, files) { Ok(()) } else { Err(Error::NotInstalled(name.to_string())) }
+    }
+
+    /// Withdraws the copies of the store files `copies` of the family, or of all without them, but none that
+    /// taking `lock` withdrew, which the ledger can still list. Tells whether there were any.
+    fn withdraw_left(&self, lock: &StoreLock<'_>, source: &str, name: &str, copies: Option<&[String]>) -> Result<bool, Error> {
+        let is_left = |file: &String| copies.is_none_or(|copies| copies.contains(file)) && !lock.has_withdrawn_copy(source, name, file);
+        let left: Vec<String> = self.shared_store_files(source, name)?.into_iter().filter(is_left).collect();
+        let is_any_left = self.check_withdrawal(source, name, Some(&left))?;
+        if is_any_left {
+            self.withdraw_for_removal(source, name, Some(&left))?;
+        }
+        Ok(is_any_left)
     }
 
     /// `files` and, for a family an app made, the files of earlier builds of the same faces whose
@@ -807,7 +819,7 @@ impl FontStore {
                 Err(e) => e.kind() == std::io::ErrorKind::NotFound,
             };
             if gone_or_link {
-                return self.record_removal(&stage, &mut taken, removal);
+                return self.record_removal(&stage, &mut taken, removal, &record);
             }
             taken.kept = true;
             Err(match before(&moved, &link).and_then(|()| put_back(&taken.stage, &moved, &link)) {
@@ -821,7 +833,7 @@ impl FontStore {
         let result = if taken.kept {
             if result.is_ok() {
                 // A link that can't be deleted now stays with the record, and the next call tries again.
-                record.finish(&taken.stage, &dir);
+                record.finish(&self.dir, &taken.stage, &dir);
             } else {
                 let _ = remove_staged(&taken.stage, &dir.join(LEDGER_BACKUP));
                 forget(&taken.stage, &dir);
@@ -853,7 +865,7 @@ impl FontStore {
         // Names the manifest no longer lists can still have copies.
         let copies = files.map(|f| self.copies_to_withdraw(source, name, f, &entry.files)).transpose()?;
         if removing.is_empty() && files.is_some() {
-            return self.withdraw_for_removal(source, name, copies.as_deref());
+            return self.withdraw_left(&lock, source, name, copies.as_deref()).map(drop);
         }
         let last = entry.files.is_empty();
         let copies = copies.as_deref().filter(|_| !last);

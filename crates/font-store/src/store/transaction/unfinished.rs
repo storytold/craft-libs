@@ -29,6 +29,8 @@
 //! - Any of these, and the manifest was lost and started again since: unless the record is marked, the files
 //!   go back, and the family is as every other one that the new manifest doesn't list. A file that was
 //!   installed again meanwhile stays, and the same one in the temporary folder goes.
+//! - Any of these, and an install that had stopped before it still has an earlier file of the same font: that
+//!   file goes when this removal was saved, and waits until then (`unfinished_installs`).
 //!
 //! Each step of that can fail. What it leaves, and what the next call does:
 //!
@@ -38,7 +40,8 @@
 //!   for a record that is marked. Nothing here writes the manifest. Its next write leaves out the folders
 //!   that are gone.
 //! - The copies in the OS user font folder can't be withdrawn, as by an agent, or by an app that can't change
-//!   that folder: everything stays, and a later call tries again.
+//!   that folder: everything stays, and a later call tries again. Copies that went before one that can't are
+//!   gone, and the catalog is scanned again.
 //! - The record can't be marked: the manifest still names the folder. The mark counts where the manifest
 //!   lost the name, as when an app with an earlier version of this crate wrote it.
 //! - A record can't be read as another call removes the same files: nothing says later that they were removed,
@@ -67,6 +70,7 @@ use serde::{Deserialize, Serialize};
 
 use super::super::folder::{append_staged, empty_staged, make_again, open_folder, put_back};
 use super::super::own::{is_own_source, same_face};
+use super::unfinished_installs::{WaitingFile, delete_waiting, keep_waiting, waiting_files};
 use super::{
     Dir, Error, Folder, FontStore, InstalledFamily, LEDGER_BACKUP, MANIFEST, MAX_MANIFEST_BYTES, Manifest, Path, PathBuf, REMOVING, Removal,
     STAGE_NAMES, Settled, Stage, Withdrawn, Write, create_staged, find_staged, io, open_stage, read_limited, read_staged, remove_staged, safe_dir,
@@ -98,6 +102,9 @@ pub(in crate::store) struct Record {
     files: Option<Vec<String>>,
     /// The store files whose entries in the ledger go too; `None` for all of the family.
     copies: Option<Vec<String>>,
+    /// The earlier files of the same fonts that installs which had stopped still had, and that go too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    waiting: Vec<WaitingFile>,
     /// The removal was saved, and its copies withdrawn ([`SAVED`]).
     #[serde(skip)]
     is_saved: bool,
@@ -114,15 +121,34 @@ impl Record {
             }
             from.file_name().map(|name| name.to_string_lossy().into_owned())
         };
-        Self {
+        let mut record = Self {
             source: removal.source.to_owned(),
             family: removal.name.to_owned(),
             dir: removal.dir.to_owned(),
             unlisted: removal.unlisted.to_vec(),
             files: moving.iter().map(name).collect(),
             copies: removal.copies.map(|copies| in_ledger.into_iter().filter(|name| copies.contains(name)).collect()),
+            waiting: Vec::new(),
             is_saved: false,
-        }
+        };
+        record.waiting = waiting_files(store, removal.dir, &|name, is_folder| record.takes_out(name, is_folder));
+        record
+    }
+
+    /// Moves the earlier files that waited to go back to the temporary folder open as `stage`, which is kept for
+    /// the user.
+    pub(super) fn keep_waiting(&self, store: &Path, stage: &Dir) {
+        keep_waiting(store, &self.waiting, stage);
+    }
+
+    /// Whether what was at `name` in the family's folder goes with the removal: anything in a folder or a link
+    /// that goes whole. Else no folder with a file's name, any file of an app's family that goes, and the files
+    /// that go, with other builds of the styles of an app's.
+    fn takes_out(&self, name: &str, is_folder: bool) -> bool {
+        let Some(files) = &self.files else { return true };
+        let is_own = is_own_source(&self.source);
+        let goes = |file: &String| file == name || (is_own && same_face(file, name));
+        !is_folder && ((is_own && self.copies.is_none()) || files.iter().chain(&self.unlisted).any(goes))
     }
 
     /// Writes the record in the temporary folder at `dir`, open as `stage`.
@@ -147,7 +173,7 @@ impl Record {
         let mut record: Self = serde_json::from_slice(bytes).ok()?;
         record.is_saved = bytes.ends_with(&[SAVED]);
         let mut names = record.files.iter().flatten().chain(&record.unlisted);
-        let safe = safe_dir(&record.dir) && names.all(|name| safe_file_name(name));
+        let safe = safe_dir(&record.dir) && names.all(|name| safe_file_name(name)) && record.waiting.iter().all(WaitingFile::is_safe);
         safe.then_some(record)
     }
 
@@ -188,9 +214,10 @@ impl Record {
     }
 
     /// Deletes what the removal, which was saved and whose copies were withdrawn, took out of the store, in its
-    /// stage at `dir`, open as `stage`, and tells whether nothing of it is left there. The record says so from the start, and goes
-    /// last: the next call that locks the store tries again what can't be deleted now.
-    pub(in crate::store) fn finish(&self, stage: &Dir, dir: &Path) -> bool {
+    /// stage at `dir`, open as `stage`, and the earlier files that waited to go back. Tells whether nothing of
+    /// it is left. The record says so from the start, and goes last: the next call that locks the store tries
+    /// again what can't be deleted now.
+    pub(in crate::store) fn finish(&self, store: &Path, stage: &Dir, dir: &Path) -> bool {
         if !self.is_saved
             && let Err(error) = append_staged(stage, &dir.join(RECORD), &[SAVED])
         {
@@ -198,6 +225,10 @@ impl Record {
         }
         let whole = [WHOLE.to_owned()];
         let mut is_gone = true;
+        if let Err(error) = delete_waiting(store, &self.waiting) {
+            log::warn!("cannot delete the earlier files of the fonts removed in {}: {error}", dir.display());
+            is_gone = false;
+        }
         for name in self.files.as_deref().unwrap_or(&whole) {
             let staged = dir.join(name);
             let removed = match find_staged(stage, &staged) {
@@ -399,15 +430,36 @@ impl FontStore {
     /// The removals that stopped and aren't known to be saved, each with its temporary folder's name, except
     /// `saving`. One whose record can't be read is left out.
     fn waiting_removals(&self, saving: Option<&str>) -> Vec<(String, Record)> {
+        let (mut waiting, _) = self.stopped_removals();
+        waiting.retain(|(id, record)| !record.is_saved && Some(id.as_str()) != saving);
+        waiting
+    }
+
+    /// The removals that have a record, each with its temporary folder's name, and whether each folder and
+    /// record there could be read. One that couldn't is left out.
+    fn stopped_removals(&self) -> (Vec<(String, Record)>, bool) {
         let removing = self.dir.join(REMOVING);
-        let Ok(stages) = open_folder(&removing, STAGE_NAMES - 1) else { return Vec::new() };
-        let read = |id: std::ffi::OsString| {
-            let id = id.into_string().ok().filter(|id| Stage::valid_name(id) && Some(id.as_str()) != saving)?;
-            let dir = removing.join(&id);
-            let record = Record::read(&open_stage(&dir).ok()?, &dir).ok()??;
-            (!record.is_saved).then_some((id, record))
+        let names = match open_folder(&removing, STAGE_NAMES - 1).and_then(|stages| stages.names()) {
+            Ok(names) => names,
+            Err(e) => return (Vec::new(), e.kind() == std::io::ErrorKind::NotFound),
         };
-        stages.names().unwrap_or_default().into_iter().filter_map(read).collect()
+        let (mut stopped, mut are_all_read) = (Vec::new(), true);
+        for id in names {
+            let Some(id) = id.into_string().ok().filter(|id| Stage::valid_name(id)) else { continue };
+            let dir = removing.join(&id);
+            match open_stage(&dir).and_then(|stage| Record::read(&stage, &dir)) {
+                Ok(record) => stopped.extend(record.map(|record| (id, record))),
+                Err(_) => are_all_read = false,
+            }
+        }
+        (stopped, are_all_read)
+    }
+
+    /// The files of unfinished installs that wait for a removal which isn't settled, and whether the record of
+    /// each removal could be read.
+    pub(super) fn named_by_removals(&self) -> (Vec<WaitingFile>, bool) {
+        let (stopped, are_all_read) = self.stopped_removals();
+        (stopped.into_iter().flat_map(|(_, record)| record.waiting).collect(), are_all_read)
     }
 
     /// Finishes or undoes each removal whose process ended before it was through, and adds what that did to
@@ -460,6 +512,7 @@ impl FontStore {
     fn finish_saved_removal(&self, record: &Record, manifest: &Manifest, stage: &Dir, dir: &Path, settled: &mut Settled) -> bool {
         // The mark says that the copies are withdrawn already.
         if !record.is_saved {
+            let before = self.copies_there();
             match self.withdraw_unfinished(record, manifest) {
                 Ok(files) if files.is_empty() => {}
                 Ok(files) => {
@@ -467,12 +520,13 @@ impl FontStore {
                     settled.withdrawn.push(Withdrawn { source: record.source.clone(), family: record.family.clone(), files });
                 }
                 Err(error) => {
+                    settled.changed |= before.is_ok_and(|before| before.changed());
                     log::warn!("cannot withdraw the copies of the removed fonts in {}: {error}", dir.display());
                     return false;
                 }
             }
         }
-        record.finish(stage, dir)
+        record.finish(&self.dir, stage, dir)
     }
 
     /// Withdraws the copies in the OS user font folder that the removal of `record`, which was saved, can
@@ -496,7 +550,7 @@ impl FontStore {
     }
 
     /// The manifest; `None` when there is none or it can't be read.
-    fn manifest_on_disk(&self) -> Option<Manifest> {
+    pub(super) fn manifest_on_disk(&self) -> Option<Manifest> {
         let bytes = read_limited(&self.dir.join(MANIFEST), MAX_MANIFEST_BYTES)?;
         Some(serde_json::from_slice::<Manifest>(&bytes).ok()?.safe())
     }
