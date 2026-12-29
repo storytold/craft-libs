@@ -210,6 +210,49 @@ fn gradients_of_many_colours_keep_them() {
 }
 
 #[test]
+fn a_colour_that_stays_plain_does_so_when_written() {
+    let definition = |name: &str, look: &str, stops: &[(&str, &str)]| {
+        let stops: String = stops.iter().map(|(o, c)| format!(r#"<loext:gradient-stop svg:offset="{o}" loext:color-value="{c}"/>"#)).collect();
+        format!(r##"<draw:gradient draw:name="{name}" {look} draw:start-color="#ff0000" draw:end-color="#0000ff">{stops}</draw:gradient>"##)
+    };
+    let start = [("0", "#ff0000"), ("0.5", "#ff0000"), ("1", "#0000ff")];
+    let end = [("0", "#ff0000"), ("0.5", "#0000ff"), ("1", "#0000ff")];
+    for stops in [start, end] {
+        let d = filled(
+            &[
+                definition("A", r#"draw:style="linear" draw:border="50%""#, &stops),
+                definition("B", r#"draw:style="axial""#, &stops),
+                definition("C", r#"draw:style="radial""#, &stops),
+            ]
+            .concat(),
+        );
+        let fills = |d: &Document| looks(d).into_iter().map(|l| l.2).collect::<Vec<_>>();
+        let back = import(&crate::text::tests::export_model(&d).unwrap()).unwrap();
+        assert_eq!(fills(&back), fills(&d));
+    }
+}
+
+#[test]
+fn stops_count_for_the_gradient_they_are_in() {
+    let six: String = ["#000001", "#000002", "#000003", "#000004", "#000005", "#000006"]
+        .iter()
+        .enumerate()
+        .map(|(i, c)| format!(r#"<loext:gradient-stop svg:offset="{}" loext:color-value="{c}"/>"#, i as f32 / 5.0))
+        .collect();
+    let d = filled(&format!(
+        r##"<draw:gradient draw:name="A" draw:style="linear" draw:start-color="#ff0000" draw:end-color="#0000ff"/>{six}
+<draw:gradient draw:name="B" draw:style="axial" draw:start-color="#000001" draw:end-color="#000006">{six}</draw:gradient>"##
+    ));
+    let stops = |f: &Option<Fill>| if let Some(Fill::Gradient(g)) = f { g.stops.clone() } else { panic!("{f:?}") };
+    let l = looks(&d);
+    // Those after a gradient's end are none of its.
+    assert_eq!(stops(&l[0].2).len(), 2);
+    // An axial one with more than there is room for still ends in its last colour, on both sides.
+    let axial = stops(&l[1].2);
+    assert_eq!([axial.first(), axial.last()].map(|s| s.unwrap().color), [Rgb(0, 0, 6); 2]);
+}
+
+#[test]
 fn two_colours_are_written_without_stops_and_odd_stops_are_bounded() {
     let many: String =
         (0..50).map(|i| format!(r##"<loext:gradient-stop svg:offset="{}" loext:color-value="#0000{:02x}"/>"##, i as f32 / 49.0, i + 1)).collect();

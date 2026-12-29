@@ -1309,6 +1309,7 @@ impl Styles {
                 }
                 "list-level-style-number" | "list-level-style-bullet" | "list-level-style-image" => level_at = None,
                 "outline-level-style" => outline_at = None,
+                "gradient" => self.defs.end_gradient(),
                 _ => {}
             },
             Ev::Text(_) => {}

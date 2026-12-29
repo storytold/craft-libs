@@ -48,11 +48,13 @@ impl Reading {
     pub(super) fn stop(&mut self, a: &Attrs, fill: &mut Fill) {
         let offset = get(a, "svg:offset").and_then(|o| o.trim().parse::<f32>().ok()).filter(|o| o.is_finite());
         let Some((offset, color)) = offset.zip(get(a, "loext:color-value").and_then(parse_color)) else { return };
-        // More than WordCraft keeps: the last one stays the end colour.
-        self.stops.truncate(MAX_STOPS - 1);
+        // More than WordCraft keeps (an axial one has each on both sides): the last one stays the
+        // end colour.
+        let most = if self.axial { MAX_STOPS / 2 } else { MAX_STOPS };
+        self.stops.truncate(most - 1);
         self.stops.push((offset.clamp(0.0, 1.0), color));
         let plain = self.stops.len() < 2 || (self.stops.len() == 2 && self.stops.iter().map(|s| s.0).eq([0.0, 1.0]));
-        if plain || (self.axial && self.stops.len() * 2 > MAX_STOPS) {
+        if plain {
             return;
         }
         if let Fill::Gradient(g) = fill {
@@ -92,10 +94,10 @@ pub(super) fn many_colors_def(name: &str, g: &Gradient) -> Option<String> {
     let near = |a: f32, b: f32| (a - b).abs() < 0.5;
     let two_will_do = match runs[..] {
         [] | [_] => true,
-        // The start colour may stay plain (`draw:border`), the end colour not.
-        [a, b] => near(if linear { b.1 } else { 100.0 - a.2 }, 100.0),
+        // From one end to the other: neither colour stays plain.
+        [a, b] => near(a.2, 0.0) && near(b.1, 100.0),
         // Out from the middle and back: an axial one.
-        [a, mid, b] => linear && a.0 == b.0 && near(mid.1, 50.0) && near(mid.2, 50.0) && near(a.2 + b.1, 100.0),
+        [a, mid, b] => linear && a.0 == b.0 && g.stops.len() == 3 && near(a.2, 0.0) && near(mid.1, 50.0) && near(b.1, 100.0),
         _ => false,
     };
     if two_will_do {
