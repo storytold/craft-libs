@@ -926,16 +926,21 @@ impl TextRun<'_> {
         (job, flags)
     }
 
-    /// The run on one row, cut where its wrap says (the end for `Elide`) with one ellipsis, keeping the most characters
-    /// that fit `max_width`; whole when it fits. A run wider than `max_width` by no more than the measuring tolerance
-    /// fits: the layout counts such widths as equal, so a room handed on from a kept measure of a text a hair narrower
-    /// (a status message whose count changed from 3 to 8) does not cut it.
+    /// The run on one row, cut where its wrap says with one ellipsis. A whole run fits within `max_width` plus the
+    /// measuring tolerance. Start and middle cuts with a line break before trailing breaks cut even when the first
+    /// row fits, since that row shows only the first paragraph. These cuts also use the measuring tolerance.
     fn layout_cut(&self, ctx: &Context, env: &TextEnv<'_>, order: &ReadingOrder, full: &str, max_width: f32) -> Cut {
-        let (job, flags) = self.job(env, self.spans.iter().map(|s| (s, s.text.as_ref(), true)), f32::INFINITY);
-        let whole = text_layout::layout_paragraphs(ctx, job, order);
-        if whole.size().x <= max_width + measure_tolerance(ctx.pixels_per_point()) {
-            return (whole, flags);
+        let width_with_tolerance = max_width + measure_tolerance(ctx.pixels_per_point());
+        let cut_paragraphs =
+            matches!(self.wrap, Wrap::ElideStart | Wrap::ElideMiddle) && full[without_last_breaks(full, 0..full.len())].contains('\n');
+        if !cut_paragraphs {
+            let (job, flags) = self.job(env, self.spans.iter().map(|s| (s, s.text.as_ref(), true)), f32::INFINITY);
+            let whole = text_layout::layout_paragraphs(ctx, job, order);
+            if whole.size().x <= width_with_tolerance {
+                return (whole, flags);
+            }
         }
+        let max_width = if cut_paragraphs { width_with_tolerance } else { max_width };
         Self::cut_to(&|pieces: &[Piece]| self.layout_pieces(ctx, env, order, full, pieces), full, self.wrap, max_width)
     }
 
@@ -956,7 +961,7 @@ impl TextRun<'_> {
         (text_layout::layout_paragraphs(ctx, job, &ReadingOrder::One(direction)), flags)
     }
 
-    /// The cut of `full`, too wide for `max_width`, at `wrap`'s place, laid out by `layout` from its pieces.
+    /// The cut of `full` to fit one row within `max_width`, at `wrap`'s place, laid out by `layout` from its pieces.
     fn cut_to(layout: &dyn Fn(&[Piece]) -> Cut, full: &str, wrap: Wrap, max_width: f32) -> Cut {
         if wrap == Wrap::ElidePath {
             // Leading folders go first, up to the separator before the last name, then the name itself is cut.
@@ -1148,20 +1153,27 @@ fn without_last_breaks(full: &str, kept: Range<usize>) -> Range<usize> {
     if text.get(shown..).is_some_and(|blank| blank.contains('\n')) { kept.start..kept.start + shown } else { kept }
 }
 
-/// The most characters a cut of `kept` at `wrap`'s place keeps; `ends` is its [`shown_ends`]. A cut shows one row, so
-/// one at the start keeps characters of the last paragraph only, and one in the middle those of the first and the last.
-/// `kept` comes from [`without_last_breaks`].
-fn most_kept(full: &str, ends: &[usize], kept: &Range<usize>, wrap: Wrap) -> usize {
+/// The counts of shown characters before the first line break and after the last. With no break, both are the total.
+fn row_caps(full: &str, ends: &[usize], kept: &Range<usize>) -> (usize, usize) {
     let total = ends.len().saturating_sub(1);
-    let most = total.saturating_sub(1);
     let text = full.get(kept.clone()).unwrap_or_default();
-    let (Some(first), Some(last)) = (text.find('\n'), text.rfind('\n')) else { return most };
+    let (Some(first), Some(last)) = (text.find('\n'), text.rfind('\n')) else { return (total, total) };
     let head = ends.partition_point(|&at| at < kept.start + first);
     let tail = total.saturating_sub(ends.partition_point(|&at| at <= kept.start + last));
+    (head, tail)
+}
+
+/// The maximum candidate character count for a cut of `kept` at `wrap`'s place. `ends` is its [`shown_ends`], and
+/// `kept` comes from [`without_last_breaks`]. A cut omits at least one character. Start cuts keep characters from the
+/// last paragraph, and middle cuts keep characters from the first and last paragraphs.
+fn most_kept(full: &str, ends: &[usize], kept: &Range<usize>, wrap: Wrap) -> usize {
+    let most = ends.len().saturating_sub(2);
     match wrap {
-        Wrap::ElideStart => most.min(tail),
-        // `cut_pieces` takes a quarter of the characters, rounded down, from the end.
-        Wrap::ElideMiddle => most.min(head * 4 / 3).min(tail * 4 + 3),
+        Wrap::ElideStart => most.min(row_caps(full, ends, kept).1),
+        Wrap::ElideMiddle => {
+            let (head_cap, tail_cap) = row_caps(full, ends, kept);
+            most.min(head_cap + tail_cap)
+        }
         _ => most,
     }
 }
@@ -1171,14 +1183,21 @@ fn most_kept(full: &str, ends: &[usize], kept: &Range<usize>, wrap: Wrap) -> usi
 fn cut_pieces(full: &str, ends: &[usize], kept: Range<usize>, wrap: Wrap, count: usize) -> Vec<Piece> {
     let total = ends.len() - 1;
     let (head, tail) = match wrap {
-        Wrap::ElideStart => (0, count),
-        Wrap::ElideMiddle => (count - count / 4, count / 4),
+        Wrap::ElideStart => (0, count.min(row_caps(full, ends, &kept).1)),
+        Wrap::ElideMiddle => {
+            let (head_cap, tail_cap) = row_caps(full, ends, &kept);
+            let tail = (count / 4).min(tail_cap);
+            let head = (count - tail).min(head_cap);
+            let tail = (count - head).min(tail_cap);
+            (head, tail)
+        }
         _ => (count, 0),
     };
     let head_end = if head == 0 {
         kept.start
     } else {
         let prefix = full.get(kept.start..ends[head]).unwrap_or_default();
+        let prefix = if wrap == Wrap::ElideMiddle { prefix.split_once('\n').map_or(prefix, |(first, _)| first) } else { prefix };
         let before_marks = prefix.trim_end_matches(|c| is_direction_mark(c) && !matches!(c, '\u{2069}' | '\u{202C}'));
         let trimmed = before_marks.trim_end();
         kept.start + if trimmed.len() < before_marks.len() { trimmed.len() } else { prefix.len() }
@@ -1186,7 +1205,9 @@ fn cut_pieces(full: &str, ends: &[usize], kept: Range<usize>, wrap: Wrap, count:
     let tail_start = if tail == 0 {
         kept.end
     } else {
-        kept.start + full.get(kept.start..ends[total - tail]).unwrap_or_default().trim_end_matches(is_direction_mark).len()
+        let before_tail = full.get(kept.start..ends[total - tail]).unwrap_or_default();
+        let last_row = before_tail.rsplit_once('\n').map_or(before_tail, |(_, last)| last);
+        ends[total - tail] - (last_row.len() - last_row.trim_end_matches(is_direction_mark).len())
     };
     let mut pieces = vec![Piece::Keep(kept.start..head_end), Piece::Ellipsis, Piece::Keep(tail_start..kept.end)];
     pieces.retain(|piece| !matches!(piece, Piece::Keep(range) if range.is_empty()));
@@ -1598,7 +1619,29 @@ pub(crate) mod memo_tests {
                 assert!(start.elided && shown.starts_with('\u{2026}') && shown.ends_with("name"), "{shown:?}");
             }
             let middle = layout("A long English name\n7", Wrap::ElideMiddle, 80.0);
-            assert_eq!(on_screen(&middle.galley.rows[0]), "A long\u{2026}7");
+            let shown = on_screen(&middle.galley.rows[0]);
+            assert!(shown.starts_with('A') && shown.ends_with("\u{2026}7"), "{shown:?}");
+
+            let start = layout("Hi\nA long English name", Wrap::ElideStart, f32::INFINITY);
+            assert!(start.elided);
+            assert_eq!(on_screen(&start.galley.rows[0]), "\u{2026}A long English name");
+
+            let middle = layout("Hi\nname", Wrap::ElideMiddle, f32::INFINITY);
+            assert!(middle.elided);
+            assert_eq!(on_screen(&middle.galley.rows[0]), "Hi\u{2026}name");
+
+            let isolated = layout("Hi\n\u{2068}name\u{2069}", Wrap::ElideMiddle, f32::INFINITY);
+            assert!(isolated.elided);
+            let shown: String = on_screen(&isolated.galley.rows[0]).chars().filter(|&c| !super::is_direction_mark(c)).collect();
+            assert_eq!(shown, "Hi\u{2026}name");
+
+            let room = layout("W\u{2026}i", Wrap::Line, f32::INFINITY).size().x + 0.5;
+            let tabbed = TextRun::spans(vec![Span::new("W"), Span::new("\t").mono(), Span::new("\nabcdi")]);
+            let whole = tabbed.clone().wrap(Wrap::Line).layout(ctx, &env, f32::INFINITY);
+            assert!(whole.galley.rows[0].size.x > room);
+            let middle = tabbed.wrap(Wrap::ElideMiddle).layout(ctx, &env, room);
+            assert_eq!(on_screen(&middle.galley.rows[0]), "W\u{2026}i");
+
             // The least keeps characters of the last paragraph only.
             let least = TextRun::new("A long English name\n7").wrap(Wrap::ElideStart).least(ctx, &env).width;
             let digit = layout("\u{2026}7", Wrap::Line, f32::INFINITY).size().x;
