@@ -7,7 +7,7 @@
 use craft_behavior::Proposal;
 use craft_ui::bars::{Bar, BarKind};
 use craft_ui::buttons::{Button, Link};
-use craft_ui::contract::{Bind, Entry, Gap, Props as _, RowAlign, Show as _, ShowContainer as _, Sizing};
+use craft_ui::contract::{Bind, Entry, Gap, Props as _, RowAlign, Show as _, ShowContainer as _, Sizing, WrapWidth};
 use craft_ui::display::{Elide, StatusCard, Text};
 use craft_ui::fonts::FontRef;
 use craft_ui::form::Field;
@@ -278,6 +278,66 @@ fn a_wrapping_text_that_fills_a_column_leaves_room_for_the_button_under_it() {
         assert!(member.is_positive() && button.is_positive(), "{name}: both show: {member:?} {button:?}");
         assert!(member.bottom() <= button.top() + SLACK && button.bottom() <= room.bottom() + SLACK, "{name}: {member:?} {button:?} in {room:?}");
     }
+}
+
+/// A wrapping text with a sample fills a column at the height of its lines without overlapping the button below it.
+#[trial]
+fn a_wrapping_text_with_a_sample_keeps_its_lines_in_a_column() {
+    let seen = Rc::new(Cell::new((Rect::NOTHING, Rect::NOTHING)));
+    let out = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let room = Rect::from_min_size(ui.cursor().min, Vec2::new(120.0, 58.0));
+        let shown = Stack::new().sizing(Sizing::Fill).gap(Gap::None).show_at(ui, room, |ui, _| {
+            let text = Text::new(SENTENCE).sample("Folder").sizing(Sizing::Fill).show(ui).rect;
+            (text, Button::new("OK").show(ui).rect)
+        });
+        out.set(shown.inner);
+    });
+    fixture.room(ROOM).settle();
+    let (text, button) = seen.get();
+    let painted = fixture.texts().iter().find(|text| text.text == SENTENCE).expect("the wrapping text is painted").rect;
+    assert!(text.is_positive() && button.is_positive(), "both show: {text:?} {button:?}");
+    assert!((text.height() - painted.height()).abs() <= SLACK, "the text needs its wrapped height: {text:?} {painted:?}");
+    assert!(painted.bottom() <= button.top() + SLACK, "the text overlaps the button: {painted:?} {button:?}");
+}
+
+/// A text that fills a column wider than the reading-width cap around it takes only the lines it paints, so the button
+/// under it stays inside the column.
+#[trial]
+fn a_text_that_fills_a_wide_column_leaves_room_for_the_button_under_it() {
+    let seen = Rc::new(Cell::new([Rect::NOTHING; 3]));
+    let out = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let height = Text::new(SENTENCE).measure_in(ui, Proposal::Ideal).y + Button::new("OK").measure_in(ui, Proposal::Ideal).y;
+        Stack::new().wrap_width(WrapWidth::Column).show(ui, |ui, _| {
+            let room = Rect::from_min_size(ui.cursor().min, Vec2::new(700.0, height));
+            Stack::new().sizing(Sizing::Fill).gap(Gap::None).show_at_taking_room(ui, room, |ui, _| {
+                out.set([room, Text::new(SENTENCE).sizing(Sizing::Fill).show(ui).rect, Button::new("OK").show(ui).rect]);
+            });
+        });
+    });
+    fixture.room(ROOM).settle();
+    let [room, text, button] = seen.get();
+    let painted = fixture.texts().iter().find(|text| text.text == SENTENCE).expect("the filling text is painted").rect;
+    assert!(text.is_positive() && button.is_positive(), "both show: {text:?} {button:?}");
+    assert!((text.height() - painted.height()).abs() <= SLACK, "the text takes its painted height: {text:?} {painted:?}");
+    assert!(text.bottom() <= button.top() + SLACK && button.bottom() <= room.bottom() + SLACK, "{text:?} {button:?} in {room:?}");
+}
+
+/// A filling status card has a finite rect in a column narrower than its horizontal padding.
+#[trial]
+fn a_card_that_fills_a_column_narrower_than_its_padding_has_a_finite_rect() {
+    let seen = Rc::new(Cell::new(Rect::NOTHING));
+    let out = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let room = Rect::from_min_size(ui.cursor().min, Vec2::new(12.0, 100.0));
+        Stack::new().sizing(Sizing::Fill).show_at(ui, room, |ui, _| {
+            out.set(StatusCard::new("OK").role(TypeRole::Body).sizing(Sizing::Fill).show(ui).rect);
+        });
+    });
+    fixture.room(ROOM).settle();
+    let card = seen.get();
+    assert!(card.is_finite() && card.is_positive(), "the card has a finite rect: {card:?}");
 }
 
 /// A card that fills the height of a column narrower than its word is as tall as the lines the word is split into.

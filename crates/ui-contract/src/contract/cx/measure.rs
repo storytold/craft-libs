@@ -192,16 +192,15 @@ impl<C: Component> MeasureCx<'_, C> {
 
     /// The width at which a text that wraps breaks its lines at `Proposal::Min`, where `widest` is its least width.
     /// A component that fills the height of a column (`Sizing::Fill`) breaks them at the column's width, less its
-    /// padding and up to [`wrap_limit`](Self::wrap_limit): the column gives it no less height than it reports. Any
-    /// other, and one in a column of unbounded width, breaks them at `widest`.
+    /// padding: the column gives it no less height than it reports. Any other, and one in a column of unbounded
+    /// width, breaks them at `widest`.
     pub fn least_band(&self, widest: f32) -> f32 {
         let along_y = self.scope.fill_body.is_some_and(|(_, along)| along == craft_behavior::Axis::Y);
         if !along_y || self.resolved.sizing() != Some(crate::contract::Sizing::Fill) {
             return widest;
         }
         let padding = crate::contract::steps::padding(self.style.metrics().padding, self.resolved.pad);
-        let room = self.room.or_else(|| self.column_width().map(|width| width - padding.start - padding.end));
-        room.map_or(widest, |room| room.min(self.wrap_limit().unwrap_or(f32::INFINITY)).max(0.0))
+        self.column_width().map_or(widest, |width| (width - padding.start - padding.end).max(0.0))
     }
 
     /// The least size of `run`, a run that wraps: what a wrapping text reports at `Proposal::Min`. It is as wide as its
