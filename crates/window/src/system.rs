@@ -79,10 +79,10 @@ pub struct FilledRect {
 /// A window of the window system that shows filled rects above the other windows and nothing else: it is see-through
 /// elsewhere, lets the pointer through and never takes the focus. It closes when dropped.
 pub trait RectsWindow: Send {
-    /// Shows `rects`, each over the ones before it, in place of what the window showed, and puts the window above every
-    /// other. The window's top left corner is at `origin` on the desktop and it is `size` large, in physical pixels; the
-    /// rects show only inside it. Returns false when the window system failed the window, which then shows nothing it can
-    /// be relied on for: drop it.
+    /// Shows `rects` in place of what the window showed, and puts the window above every other. Where rects overlap the
+    /// last one alone shows: its colour, alpha included, replaces theirs and is not blended with them. The window's top left
+    /// corner is at `origin` on the desktop and it is `size` large, in physical pixels; the rects show only inside it.
+    /// Returns false when the window system failed the window, which then shows nothing it can be relied on for: drop it.
     fn show(&mut self, origin: [i32; 2], size: [u32; 2], rects: &[FilledRect]) -> bool;
 
     /// Shows nothing until the next [`show`](Self::show). Returns as that does.
@@ -892,7 +892,7 @@ pub struct ShownRects {
     pub origin: [i32; 2],
     /// Its size in physical pixels.
     pub size: [u32; 2],
-    /// The rects, each over the ones before it.
+    /// The rects, in the order [`RectsWindow::show`] got them.
     pub rects: Vec<FilledRect>,
 }
 
