@@ -4,6 +4,178 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-font-store: no font is deleted without proof after an install or a removal that was cut short
+
+- The fonts of a removal that was cut short are deleted only when the removal was saved. Before, a `manifest.json` that
+  was lost and started again counted as proof, because it did not list the family, and the fonts were deleted. They go
+  back now. A new list in `manifest.json`, `dropped`, says which of them another call removed since, and those still go.
+- When a process ended after a removal was saved and before the family's copies left the OS user font folder, the copies
+  stayed there. The user's next call that locks the store withdraws them. Copies of a font that is installed again stay.
+- When a process ended while an install replaced a font, the family could miss that font, and the old file was deleted
+  after an hour. The next call that locks the store puts it back when the new file is not in its place. A file that
+  can't go back yet waits, and goes when the font is removed or installed again.
+- When the user withdraws copies and one can't be deleted, the font catalog is scanned again if another one is gone.
+- The font catalog is no longer scanned while the store is locked after a removal was undone, and the first scan comes
+  before the lock when copies are made for other programs. Before, a `Catalog::notify_when_ready` callback that used the
+  store could wait forever.
+
+### craft-font-manager: the address of a font source is edited in place
+
+- In `FontSources`, a click on the address of a source the user added, or Enter or Space on it, opens the address in a
+  field. Enter or leaving the field saves it, and Escape puts the old address back. An address the store refuses stays
+  in the field with the reason under it. Injected input can't change an address.
+- The Remove buttons keep their whole label at every width and end at one edge. A long name or address is shortened
+  beside them, and the address's tooltip has all of it. A source without a name shows its address once.
+- `FontsPanel::poll_sources` is public: a host that shows neither the panel nor the sources calls it while `is_busy` is
+  true, so the font list follows an update that ends after both were closed.
+- Adding, changing or removing a source and Try Again read the indexes in a job of the host. Some hosts run the job at
+  once on the calling thread. `is_busy` counts that job. A new address is downloaded at once when downloads are allowed.
+- A source removed or changed during an update no longer comes back with the update's result. `reload_index` and
+  `set_index` drop the result of a running read or update and start a running update again.
+- `FontSources` says when the built-in list could not be updated or read, with Try Again for a list that can't be read.
+- New `Installer::replace_user_source`, with a default that refuses.
+
+### craft-font-store: a refused source address is an error, `replace_user_source`
+
+- `FontStore::add_user_source` returns the new `Error::SourceListed` for an address that is already in the list, and
+  the new `Error::TooManySources` when the list is full (64 sources). It used to return `Ok` and add nothing.
+- New `FontStore::replace_user_source`, which gives a source another address in its place in the list. It returns the
+  new `Error::SourceNotListed` when the old address is not in the list.
+- A `match` that lists every variant of `Error` needs arms for the three new ones.
+- An invalid HTTPS address is refused before it can replace a source or clear its cached index.
+- A download that ends after its address left the list is left out of the result and the cache.
+
+### craft-ui: `Link::spoken`
+
+- `Link::spoken` gives a link an accessible name other than its text, for a link whose text is the value it edits.
+  A link inside a sentence keeps its text as its name.
+
+### craft-ui-panels: every hosted dialog takes a whole number written `4.0`
+
+- `set_serde_field` takes a whole number with a zero fraction for an integer, also inside a nested value. So do the
+  counts and indices of the print, adjustment, RAW Develop, Wide Angle, Vanishing Point, Filter Gallery and color picker
+  dialogs. Before, they refused `4.0`.
+- `craft_ui::dialog::whole_number` reads such a number, and `read_json` reads a whole value whose integers can be
+  written that way. An app's own `set_json_field` can use both.
+- A Vanishing Point `select` that names no plane is refused. Before, it cleared the selection and reported success.
+- A Filter Gallery `effects` value with a grid cell that is not a whole number is refused.
+- craft-design-lint has the new rule `contract/json-integers`. It reports `as_u64` and `as_i64` in a file that names
+  `FieldRefusal`.
+
+### craft-ui-contract: a document canvas leaves Alt presses to the Alt variant of a command
+
+- A document canvas leaves Alt with Home, End, Page Up, Page Down, a Ctrl or Cmd arrow or a Ctrl or Cmd Enter to the
+  command bound to the key without Alt when that command has an Alt variant (`CommandDef::has_alt_variant`). Before, the
+  canvas could take the press, and the variant did not run.
+- An enabled command of another panel that is bound to the Alt chord itself goes before the variant, so with nothing
+  focused a canvas that nudges on that chord keeps it, as it keeps any other arrow chord of another panel.
+- The other checks for a bound Alt chord count the variant too: its press types no text, and it comes before a menu
+  title's access key. In a text field, Alt chords that the typing rule leaves to the text still type.
+
+### craft-ui-panels: dialog buttons stay whole beside footer controls that wrap
+
+- In a dialog too narrow for its footer's leading controls and buttons beside each other, the buttons move below
+  controls that wrap by themselves, such as a check box and a link in a wrapping `Row`. Before, the last button was cut
+  off at the dialog's edge. The What's New dialog cut off its Close button this way in a window about 420 points wide.
+- Dialog buttons that go below the leading controls and fit one line stand at the footer's end edge. Before, in a dialog
+  sized from its content they stood at the start edge.
+
+### craft-ui-patterns: a preferences window can open with the focus on a setting
+
+- `PreferencesState::focus_result` reveals and highlights a setting, as `pick_result` does, and gives the keyboard focus
+  to the first control of its row that Tab reaches. `pick_result` still leaves the focus where it is.
+- `PreferencesLayout::Cards` and `PreferencesLayout::Tabs` only show the setting's page: they highlight no row and move
+  no focus.
+
+### craft-ui-patterns: whole-number fields take `4.0`, and a refusal names the range
+
+- `set_param_field` and the hosted dialogs take a whole number written with a zero fraction for `Int`, `Channel` and
+  `Grid` rows, and so do the `number` of a Guide Layout group, `noise` of Image Size, `frame` of Save for Web and the tab
+  index of a properties dialog. Before, they refused `4.0`.
+- When `set_param_field` refuses a value for a row that holds one number, the message ends with the numbers the row
+  takes, such as `it takes a whole number from 0 to 50`.
+
+### craft-metafile: bitmaps and lines on a very long diagonal clip edge are kept
+
+- A turned or skewed bitmap with a corner on a very long diagonal edge of the clip is kept, and one with a corner just
+  past the edge is dropped. Before, rounding could decide either way.
+- A line along such an edge is kept too.
+- The side of a clip edge is exact for every finite coordinate. Before, a skewed bitmap with a corner past the edge was
+  kept when the clip had an ordinary width and almost no height.
+
+### craft-proof: capitals with a special lowercase letter find their hyphenation exceptions
+
+- A Language pack's exception word applies to a word that begins with `İ` or `I`, or is written in capitals, when the
+  pack lists it with the Turkish `i` or `ı`: `İstanbul` finds `istanbul`, and `Irmak` finds `ırmak`. A Greek word in
+  capitals finds an entry that ends in `ς`. An entry written with the capital still comes first.
+- A capital I that forms one letter with a mark, such as `Ị` or `Į`, finds the same entry as the I and the mark written
+  apart, with or without a dot above.
+
+### craft-platform, craft-wayland: every clipboard transfer on Wayland and the BSDs ends in time
+
+- On the BSDs a read of the data-control clipboard ends at the read's deadline, or once the owner has sent nothing for
+  2 s, and counts as nothing on offer, as on Linux. Before, an owner that never closed its pipe blocked a Paste for good.
+- On Linux and the BSDs, once the display server is asked to take a Copy or a clear, it has 2 s, and after that the
+  write fails with `ClipboardError::Other`. Before, a compositor that stopped after it had answered the question about
+  data control blocked the calling thread. That question, and the opening of the clipboard for a clear, come first and
+  wait up to 2 s each. A clear whose clipboard does not open fails with `ClipboardError::Unavailable`, as before. The
+  copy can still reach the clipboard later, so further writes fail at once until it has ended, on X11 too, and
+  `holds_write` no longer answers for the copy before it.
+- A deferred bitmap read of a data-control owner ends after 30 s, the limit of the other deferred reads, with
+  `ClipboardError::TimedOut`, and closes the owner's pipe. It had no time limit. It takes at most 128 MiB of PNG, as a read
+  through an attached Wayland display does. When the compositor has no seat, the bitmap still comes from X11.
+- The questions to the compositor in a read of a type's data from the data-control clipboard count toward the read's
+  deadline. Each one could add up to 2 s before. Text, HTML and bitmaps outside a deferred read keep their own limits.
+  The question to an attached display for its formats, which could add 3 s, counts too. A deferred bitmap read that is
+  over then gives `ClipboardError::TimedOut`. `craft_wayland::clipboard::WaylandClipboard::formats_until` is new.
+- `craft_wayland::pipe` holds `read_pipe`, `ReadError` and `READ_STALL_TIMEOUT`, and builds on the BSDs too.
+  `craft_wayland::clipboard` still exports them.
+- A read through an attached Wayland display whose owner does not send everything in time fails with
+  `ClipboardError::TimedOut` instead of `ClipboardError::Other`, for a bitmap, text, HTML and every other type. So does
+  a deferred read that is over before the display lists its formats, which counted as nothing on offer.
+  `craft_wayland::pipe::ReadError` has a new variant for it, `TimedOut`, so a `match` on it needs one more arm.
+
+### craft-ui-contract, craft-ui-widgets, craft-ui-patterns: content stays whole and in reach in a narrow window
+
+- A `Stack` or `Row` that fills its width passes on what the containers in it ask for past their room, so a `Grid`
+  around it stacks its cells for a container nested at any depth. Before, only the container directly in the cell
+  counted. A horizontally scrolling body still asks for no more than its view.
+- A `Content` column of a `Grid` whose cells all fill it is as wide as the widest content of theirs. Before, it had no
+  width and the next column covered it. A column with another cell keeps that cell's width.
+  `craft_behavior::grid::GridCursor::fills_next` reports the content width of such a cell.
+- A control that fills its width, such as a `Select` with `Sizing::FillWidth`, counts at its least width when a `Grid`
+  asks what its cells need. Before, a select with a long text stacked the grid where the select could narrow.
+- When a scroll body changes its size, it scrolls the control with the keyboard focus back into view if the control was
+  in view before. A control the user scrolled away from stays where it is. In a list this follows the lead row, and in a
+  table's header the focused cell, also when only a part of the list or table was in view.
+- `Field::trailing` under a label above the control is centered on the control. Before, it was centered on the label and
+  the control together.
+- `SwatchTable::per_row` wraps the cells in a room too narrow for that many, unless they `span` it. In Save for Web the
+  last colors of the Color Table were cut off in a narrow window. The keys reach only the cells that
+  `SwatchTable::max_rows` shows.
+- `List::lead_to` moves the keyboard lead to a row without scrolling. A `SectionList` in a scrolling body uses it, so the
+  arrow keys start from the section the app shows.
+- The print dialog with sections and the preferences window show their list as a select above the page where the list
+  would leave the page less than a dock column. A dialog as wide as its content is at least as wide as the list and a dock
+  column beside each other, where the window has that room.
+- The `Content`, `Even` and `Fill` columns of a table count at the width of their cells when a grid or a row asks what
+  the table needs.
+- The radio buttons of New Guide, Color Range, Selective Color, Color Balance, the layer styles and Page Setup wrap
+  instead of squeezing the last label.
+
+### craft-design-lint: the contract rules leave a test file out, and `layout/radio-row` counts match guards
+
+- A file with `#![cfg(test)]` is test code to the contract rules (`behavior/*`, `props/*`, `style/*`, `contract/*`,
+  `api/non-exhaustive`), as a `#[cfg(test)]` module is. `contract/unsafe-allow` still reads both. Calls in a
+  test-only trait, trait function, constant or static count as test code too.
+- `layout/radio-row` counts the radio buttons that the guard of a `match` arm shows. It no longer counts those of a
+  function declared in the row's body, which shows them where it is called.
+
+### craft-design-lint: `layout/radio-row` finds a row of radio buttons that does not wrap
+
+- A `Row` shown where it is built, with two or more `Radio::new` in its body, needs `.wrap(..)`. The last call decides.
+  The lint reports `.wrap(false)` and accepts `.wrap(true)` or an argument such as `.wrap(narrow)`.
+
 ### Windows: closes, presses, raises and places follow what the windows did last
 
 - A windowless root is no longer asked to close when an egui plugin registered after the runtime discards the pass that
@@ -39,8 +211,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - When the program's conversation can't be saved after a turn or when the document changes, the panel says that the agent
   may not remember all of that chat when it is opened again. `Worker` reports it with the new `ChatEvent::Unsaved`.
 - A saved conversation that has not changed is no longer deleted when writing it again fails.
-- A New chat that can't clear the saved chat keeps the program's conversation and the token counts too. Before, only the
-  transcript stayed.
+- A New chat that can't clear the saved chat keeps the program's conversation and the token counts too, and a
+  running turn goes on. Before, only the transcript stayed.
+- What the agent had already reported when the person leaves the chat or closes the window is saved with it.
 - A tool that runs when the person leaves the chat or closes the window is saved as failed. Before, it was still shown as
   running when the chat was opened again. One that an earlier version saved as running is shown as failed too.
 - New words: `agent.lastSaveFailed`, `agent.memorySaveFailed` and `agent.earlierMemorySaveFailed`.
@@ -51,6 +224,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
   conversation. Before, the chat was shown as empty and the empty chat was saved over the file.
 - The file stays as it is until a new request is saved or New chat is pressed. It is then renamed to a free name
   beside it, such as `transcript.unread-1.json`, together with the program's conversation (`session.unread-1.json`).
+  When New chat can't rename one of the two, both stay and the panel says so.
 - `Agent::save_history` keeps a file that `Agent::load_history` could not read in the same way. `Worker` reports such a
   conversation with the new `ChatEvent::Unread`, and the panel says that the agent does not remember the chat.
 - A saved chat over 64 MiB is not read, and a chat that would be larger is not saved; the panel says so.
@@ -142,6 +316,22 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `end_nested_content`. `knockout_erase_wanted` is still asked before each transparency group, and `true` now only gives
   the group a layer of its own.
 
+### craft-pdf: images and Type 3 glyphs keep the soft mask that applies to them
+
+- An image with JPEG 2000 data and `/SMaskInData` 1 or 2 is drawn through the soft mask of the graphics state when its
+  data has no opacity, unless it has an `/SMask` or a stencil `/Mask`. Before, it was drawn without that soft mask.
+- The soft mask of text in a Type 3 font applies to the stencils and transparency groups in an uncolored glyph (`d1`).
+  Before, they were drawn without it. The same holds for a path that the glyph fills and strokes at once with `AIS` true
+  or in a knockout group.
+- In a knockout group, a stencil in an uncolored glyph replaces what is under it also when the text is faded, unless
+  `AIS` is true. Debug builds no longer panic there.
+- The opacity of the text applies once to a transparency group in an uncolored glyph, also where its parts overlap.
+- For an app with its own `hayro_interpret::Device`: a stencil or a transparency group in an uncolored glyph comes in a
+  transparency group with the opacity, soft mask and blend mode of the text when one of them has an effect or the device
+  is in a knockout group. A device whose `collects_type3_glyph_shapes` is `true` gets it as before.
+- `hayro_syntax::object::Stream::image_has_opacity` is new. It tells from the headers of JPEG 2000 data whether the
+  decoded image has an opacity.
+
 ### craft-owner-only, craft-win32, craft-ipc: private files on Windows are handled through the handle that is held
 
 - `create_private_file`, `create_private_file_unsynced` and `create_private_file_for_current_user` name, check and, after
@@ -194,6 +384,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The entry names the signal or exception and the thread. It gives the address and the program or library the crashed
   code is in when the system provides them. The crash then goes to the earlier handler or to the system and its crash report.
 - An abort that a panic causes adds no entry. On Windows, `abort` and a corrupted heap leave none.
+- On Windows, a library that the entry names stays loaded when no thread can start to let go of it. Before, its unload
+  code ran on the thread that writes the entries and could keep it from the next crash.
 
 ### Image readers: decode memory, damaged XMP, lone real masks and unsupported depths
 
@@ -242,6 +434,23 @@ All crates share the workspace version. See [the versioning policy](docs/version
   answer in time, further ones fail at once until it ends, so repeated pastes add no threads or connections. A read of
   text, HTML, a bitmap or copied files then gives `ClipboardError::Unavailable`, and `ClipboardProbe` waits before it
   asks again, as after a failed connection.
+
+### craft-artcraft-account, craft-artcraft-ui: a sign-in through the website or with Craft ID
+
+- `AccountConfig::sign_in` chooses between `SignInWay::Website`, which stays the default, and `SignInWay::CraftId`. The
+  second needs the app's registration in `AccountConfig::craft_id` (`CraftIdClient`), and the crate has none built in.
+  Without it, `start_sign_in` gives an error and sends nothing.
+- `Session::way`, `SavedSignIn::way`, `PendingSignIn::way` and `ArtCraftAccount::sign_in_way` say which way a sign-in
+  goes or came from. A saved sign-in goes on working after a switch. When an earlier version leaves a website sign-in
+  beside a Craft ID one, the website sign-in counts.
+- `PendingSignIn::code` is empty for a Craft ID sign-in. The dialog takes `Approval::without_code` for it, and
+  `Approval::code` is now an `Option`.
+
+### craft-publish: the loopback listener works for other sign-ins
+
+- `Loopback::bind_at` listens for a redirect address with a path, and `Loopback::receive` hands each request there to
+  the caller. `Pkce::verifier`, `random_text`, `form` and `parse_query` are public.
+- After receiving a code, `Loopback::wait` tells the person to return to the app to finish signing in.
 
 ### craft-gpu-wgpu: one rule for pending reads on a lost device
 
@@ -445,8 +654,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A container asking for more than its column's room now makes the `Grid` measure the least width of each column. By
   default, the cells stack when those widths do not fit. Before, the grid counted the width the container was cut to, so
   two fill columns stayed beside each other and squeezed their containers. What a container scrolls horizontally does
-  not count, nor does a container in a fixed column, one that fills both axes of a grid given its height, or one that
-  fills its width inside another container that fills its width.
+  not count, nor does a container in a fixed column or one that fills both axes of a grid given its height.
 - `craft_behavior::grid::GridCursor::asks` reports the full width a cell's content asked for. A memoized view keeps
   that request with its measured extent and reports it when it takes the cell.
 - A container with a band behind its header (`Panel::band`) no longer adds its side padding to the width of the band,
@@ -581,6 +789,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A recovery copy that has moved, but whose name in the move could not be removed, is not offered a second time. Neither
   is one that was copied to another volume by a move that was cut short, and its sidecar follows it. The name stays when
   the store would not offer the copy under its new one.
+- When such a copy is in the new folder beside one with another extension, its sidecar moves there before the name goes.
+  When the new folder has another sidecar of that key, the copy and its sidecar stay in the earlier folder. Before, the
+  copy there was removed, and discarding the other one in the new folder deleted the last one. A copy set aside in the
+  new folder stays when only the earlier folder has the same contents, and a sidecar set aside stays when only another
+  key has the same one.
+- The next launch after a cut-short move no longer reads the new folder again for each copy in it that has another key.
 - The sidecar of a copy that was set aside gets its name back before the copy does, so the copy keeps its key beside one
   with another extension. A sidecar without its copy waits in the earlier folder while the new one has only another copy
   or an empty file of the same key.
@@ -639,8 +853,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `create_private_dir*_where_kept` covers new folders. `remove_access_list*` and
   `restrict_to_owner_where_kept` cover new folders and existing files or folders.
 - A comparison such as `meta.mode() & 0o077 == 0` also needs an existing-file helper on macOS. `has_access_list`
-  counts too. All callers in the file can supply the check for a function with no `pub`, other than a method or one
-  that an import gives another name.
+  counts too. All callers in the file can supply the check for a function with no `pub`, other than a method, one
+  that an import gives another name, or one that the code keeps, returns or passes on. So does a comparison with more
+  bits and an owner-only mode, such as `meta.mode() & 0o777 == 0o600`.
   The marker `// file/private-mode: allow(<reason>)` covers these findings.
 
 ### craft-design-lint: `file/private-mode` reports files that are private on Unix only
@@ -5240,6 +5455,9 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 
 ### craft-text
 
+- `TextStylesPanel::one_highlight` drops the hover look of the style in use while a row is selected, so the list never
+  marks two styles. The "+" of an overridden style stays. The app moves the selection as the type target changes, and
+  the row the keys start from follows; while no row is selected, the keys start from the style in use. Off by default.
 - `CharacterControls::language_mixed_label` sets the word the Language select shows, and reads as its value, while
   the selected text mixes languages; the other selects keep theirs.
 - `TextStylesPanel::renamable` lets the user rename the selected style in its row. `TextStyleCommand::Rename` opens the

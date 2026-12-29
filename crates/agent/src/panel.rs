@@ -190,6 +190,9 @@ pub struct AgentPanelState {
     /// The file in `folder` could not be read and is still there: an empty chat is not saved over it, and
     /// any other chat sets it aside first.
     unread: std::cell::Cell<bool>,
+    /// The program's conversation in `folder` was not read back and no turn has ended since: New chat
+    /// renames its file before it clears the transcript.
+    session_unread: bool,
     /// The agent thread was told to go on with this chat's program conversation, so it may still say that
     /// it could not read it.
     resuming: bool,
@@ -226,6 +229,7 @@ impl AgentPanelState {
             read_failed: None,
             say_read_failed: false,
             unread: std::cell::Cell::new(false),
+            session_unread: false,
             resuming: false,
         }
     }
@@ -295,11 +299,15 @@ impl AgentPanelState {
     /// On macOS a transcript whose mode lets only its owner use it loses its access control list.
     /// The transcript is still restored if the list can't be removed.
     pub fn set_folder(&mut self, folder: Option<PathBuf>) {
+        let earlier = self.take_queued();
         self.leave_turn();
         // An empty chat in memory is only passed through when one document closes and the next one
         // opens: what is said there of the chat before it still counts.
         if self.folder.is_some() || !self.entries.is_empty() {
             self.chat_file_failed.clear();
+        }
+        for event in earlier {
+            self.take(event);
         }
         if let Err(e) = self.write_transcript() {
             log::warn!("{e}");
@@ -313,19 +321,23 @@ impl AgentPanelState {
         self.usage = Usage::default();
         self.clear_read_failed();
         self.unread.set(false);
+        self.session_unread = false;
         let mut connection = None;
-        match self.transcript_path().map(|path| read_transcript(&path)) {
-            None | Some(Ok(None)) => {}
-            Some(Ok(Some(file))) => {
-                self.entries = file.entries;
-                unfinished_tools_failed(&mut self.entries);
-                connection = Some(file.connection);
-            }
-            Some(Err(e)) => {
-                log::warn!("can't open the saved chat: {e}");
-                self.unread.set(true);
-                self.read_failed = Some(e);
-                self.say_read_failed = true;
+        if let Some(path) = self.transcript_path() {
+            match read_transcript(&path) {
+                Ok(None) => {}
+                Ok(Some((saved, file))) => {
+                    crate::drop_access_list(&path, &saved);
+                    self.entries = file.entries;
+                    connection = Some(file.connection);
+                }
+                Err(e) => {
+                    log::warn!("can't open the saved chat: {e}");
+                    self.unread.set(true);
+                    self.session_unread = true;
+                    self.read_failed = Some(e);
+                    self.say_read_failed = true;
+                }
             }
         }
         self.open_session();
@@ -395,12 +407,8 @@ impl AgentPanelState {
     /// Whether the saved transcript already holds the conversation as it is now.
     fn transcript_is_saved(&self) -> bool {
         self.transcript_path()
-            .and_then(|path| crate::read_file(&path))
-            .and_then(|bytes| serde_json::from_slice::<TranscriptFile>(&bytes).ok())
-            .is_some_and(|mut file| {
-                unfinished_tools_failed(&mut file.entries);
-                file.version == 1 && file.entries == self.entries && file.connection == self.connection
-            })
+            .and_then(|path| read_transcript(&path).ok().flatten())
+            .is_some_and(|(_, file)| file.entries == self.entries && file.connection == self.connection)
     }
 
     /// Show `line` under the conversation and announce it.
@@ -576,12 +584,15 @@ impl AgentPanelState {
             // Only for the chat that is still shown: the person may have left it or started a new one.
             ChatEvent::Unread { path, error } => {
                 if self.resuming && self.session_path().as_deref() == Some(path.as_path()) {
+                    self.session_unread = true;
                     self.show_file_error(words.memory_read_failed.fill(&[("error", &error)]));
                 }
             }
             ChatEvent::Done { stopped } => {
                 let failed = matches!(self.entries.last(), Some(Entry::Error(_)));
                 self.running = false;
+                // The agent thread saved this turn's conversation, and set the unread one aside for it.
+                self.session_unread = false;
                 self.drop_empty_answer();
                 // A tool still running when the turn ended did not finish.
                 unfinished_tools_failed(&mut self.entries);
@@ -665,44 +676,67 @@ impl AgentPanelState {
         }
     }
 
-    /// Start a new conversation. If the transcript can't be cleared, it stays on screen with the
-    /// error, and the program's conversation and token counts are kept. A saved chat that could not be
-    /// read is renamed, not cleared.
+    /// Take in what the agent thread has already reported of the chat the person leaves, so that chat
+    /// is saved with it. It is not announced, and its cards are not shown: another chat comes on screen.
+    /// Returned are the events about chats left before this one.
+    fn take_queued(&mut self) -> Vec<ChatEvent> {
+        let queued: Vec<ChatEvent> = self.worker.iter().flat_map(|w| w.events.try_iter()).collect();
+        let (said, cards) = (self.say.len(), self.cards.len());
+        let mut earlier = Vec::new();
+        for event in queued {
+            if matches!(event, ChatEvent::Unsaved { left: true, .. }) {
+                earlier.push(event);
+            } else {
+                self.take(event);
+            }
+        }
+        self.say.truncate(said);
+        self.cards.truncate(cards);
+        earlier
+    }
+
+    /// Start a new conversation; a running turn is stopped. A saved chat that could not be read is
+    /// renamed, not cleared. If it can't be renamed or the transcript can't be cleared, the chat stays on
+    /// screen with the error, a running turn goes on, and the program's conversation and token counts are
+    /// kept.
     pub fn new_chat(&mut self) {
-        self.leave_turn();
         let old = std::mem::take(&mut self.entries);
-        self.chat_file_failed.clear();
-        self.clear_read_failed();
         if let Err(e) = self.set_unread_chat_aside().and_then(|()| self.write_transcript()) {
             self.entries = old;
             let line = self.words.clear_failed.fill(&[("error", &e)]);
             self.show_file_error(line);
             return;
         }
+        self.chat_file_failed.clear();
+        self.clear_read_failed();
         self.resuming = false;
+        self.leave_turn();
         self.usage = Usage::default();
         if let Some(w) = &self.worker {
             let _ = w.clear();
         }
     }
 
-    /// Give both files of a chat that could not be read other names. A running agent thread renames the
-    /// program's conversation itself, when it is told of the new chat.
-    fn set_unread_chat_aside(&self) -> Result<(), String> {
+    /// Give the files of this chat that could not be read other names. An error leaves both in place, so
+    /// a new transcript is never saved beside the conversation of an older chat.
+    fn set_unread_chat_aside(&mut self) -> Result<(), String> {
         let (Some(transcript), Some(session)) = (self.transcript_path(), self.session_path()) else { return Ok(()) };
-        let mut moved = None;
-        if self.unread.get() && self.worker.as_ref().is_none_or(|w| !w.alive()) {
-            moved = crate::set_aside(&session)?;
-        }
-        let aside = self.set_unread_aside(&transcript);
-        // The two belong together: when the transcript stays, so does the conversation.
-        if aside.is_err()
-            && let Some(moved) = moved
-            && let Err(e) = std::fs::rename(&moved, &session)
+        // The transcript first: only the panel writes it, so it can be put back. The agent thread may
+        // save a turn's conversation at any time.
+        let moved = if self.unread.get() { crate::set_aside(&transcript)? } else { None };
+        if self.session_unread
+            && let Err(error) = crate::set_aside(&session)
         {
-            log::warn!("can't put the program's conversation back: {}", e.kind());
+            if let Some(moved) = moved
+                && let Err(e) = std::fs::rename(&moved, &transcript)
+            {
+                log::warn!("can't put the saved chat back: {}", e.kind());
+            }
+            return Err(error);
         }
-        aside
+        self.unread.set(false);
+        self.session_unread = false;
+        Ok(())
     }
 
     /// Answer the call waiting at `index`: run it (`allow`) or refuse it.
@@ -739,6 +773,7 @@ impl AgentPanelState {
 
 impl Drop for AgentPanelState {
     fn drop(&mut self) {
+        self.take_queued();
         self.leave_turn();
         self.save();
     }
@@ -946,17 +981,18 @@ fn conversation(ui: &mut Ui, state: &mut AgentPanelState, words: &AgentWords) {
     }
 }
 
-/// The transcript saved at `path`, or none when there is no file. The error is for a file that is there
-/// and can't be read back.
-fn read_transcript(path: &Path) -> Result<Option<TranscriptFile>, String> {
+/// The transcript saved at `path` with the open file it came from, or none when there is no file. The
+/// error is for a file that is there and can't be read back. A card that was saved as running is read
+/// back as failed.
+fn read_transcript(path: &Path) -> Result<Option<(std::fs::File, TranscriptFile)>, String> {
     let (saved, bytes) = match crate::open_and_read(path) {
         Ok(read) => read,
         Err(_) if !crate::present(path) => return Ok(None),
         Err(e) => return Err(crate::private_error(&e)),
     };
-    let file: TranscriptFile = crate::parse_saved(&bytes)?;
-    crate::drop_access_list(path, &saved);
-    Ok(Some(file))
+    let mut file: TranscriptFile = crate::parse_saved(&bytes)?;
+    unfinished_tools_failed(&mut file.entries);
+    Ok(Some((saved, file)))
 }
 
 /// Mark the tool cards still running as failed: their turn ended without finishing them.
@@ -1199,12 +1235,16 @@ mod tests {
         s.entries.push(Entry::User("old request".into()));
         s.entries.push(Entry::Tool { title: "Run fill".into(), summary: String::new(), state: ToolState::Running });
         s.running = true;
+        s.take(ChatEvent::Unsaved { error: "no room".into(), left: false });
         s.new_chat();
         assert_eq!(s.entries().first(), Some(&Entry::User("old request".into())), "{:?}", s.entries());
         assert!(shows(&s, "The chat could not be cleared: "), "the failure is shown");
+        assert!(shows(&s, "The agent may not remember all of this chat"), "the earlier warning still applies: {:?}", s.chat_file_failed);
         // Not as a failed request: its Try again would offer the old request again.
         assert!(!s.entries().iter().any(|e| matches!(e, Entry::Error(_))), "{:?}", s.entries());
-        assert!(matches!(s.entries().last(), Some(Entry::Tool { state: ToolState::Failed, .. })), "the left turn's card still runs");
+        assert!(s.running(), "the turn of the chat that stays was left");
+        s.take(ChatEvent::ToolEnd { id: "1".into(), name: "fill".into(), ok: true, title: String::new(), text: "Filled".into() });
+        assert!(matches!(s.entries().last(), Some(Entry::Tool { state: ToolState::Ok, .. })), "the turn's events are dropped");
         s.set_folder(None);
         assert!(shows(&s, "The last chat could not be saved: "), "{:?}", s.chat_file_failed);
         assert_eq!(s.chat_file_failed.len(), 1, "the failed New chat shows under another chat");
@@ -1366,6 +1406,149 @@ mod tests {
         assert!(shows(&s, "The chat could not be cleared: "), "{:?}", s.chat_file_failed);
         assert_eq!(std::fs::read(dir.path().join("session.json")).expect("kept"), UNREAD_SESSION);
         assert!(!dir.path().join("session.unread-1.json").exists());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_new_chat_that_cant_rename_the_conversation_leaves_the_transcript_too() {
+        let file = TranscriptFile { version: 1, entries: vec![Entry::User("old request".into())], connection: Connection::default() };
+        let readable = serde_json::to_vec(&file).expect("encode transcript");
+        // Without a worker only a chat that could not be read has an unread conversation.
+        for (text, worker) in [(&b"{"[..], false), (&b"{"[..], true), (&readable[..], true)] {
+            let dir = folder_with(text);
+            let read = |name: &str| std::fs::read(dir.path().join(name)).ok();
+            let session = dir.path().join("session.json");
+            // A folder in the conversation's place can't be read or renamed.
+            std::fs::remove_file(&session).expect("remove");
+            std::fs::create_dir(&session).expect("dir");
+            let mut s = state();
+            s.set_folder(Some(dir.path().to_path_buf()));
+            let (entries, read_failed) = (s.entries().to_vec(), s.read_failed.clone());
+            if worker {
+                s.start(&egui::Context::default());
+                finish_worker(&mut s);
+                // The thread has ended, but the panel still counts it as running.
+                let w = s.worker.as_ref().expect("worker");
+                w.alive.store(true, std::sync::atomic::Ordering::Relaxed);
+                let reported: Vec<ChatEvent> = w.events.try_iter().collect();
+                assert_eq!(reported.len(), usize::from(read_failed.is_none()), "only a conversation to resume is reported");
+                for event in reported {
+                    s.take(event);
+                }
+            }
+            s.new_chat();
+            assert!(shows(&s, "The chat could not be cleared: "), "worker: {worker}: {:?}", s.chat_file_failed);
+            assert_eq!((s.entries(), &s.read_failed), (&entries[..], &read_failed), "worker: {worker}");
+            assert_eq!(read("transcript.json").as_deref(), Some(text), "worker: {worker}: the chat was replaced");
+            assert!(!dir.path().join("transcript.unread-1.json").exists(), "worker: {worker}");
+
+            // Once it can be renamed, New chat goes on.
+            std::fs::remove_dir(&session).expect("remove");
+            std::fs::write(&session, UNREAD_SESSION).expect("session");
+            s.new_chat();
+            assert!(s.entries().is_empty() && s.read_failed.is_none() && s.chat_file_failed.is_empty(), "worker: {worker}");
+            assert_eq!(read("session.unread-1.json").as_deref(), Some(UNREAD_SESSION), "worker: {worker}");
+            let aside = read_failed.is_some().then_some(text);
+            assert_eq!(read("transcript.unread-1.json").as_deref(), aside, "worker: {worker}");
+        }
+    }
+
+    /// The panel on a saved chat that can't be read, while a turn of a new request in it runs. What the
+    /// agent thread reports is sent through the channel.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn turn_over_an_unread_chat(dir: &Path) -> (AgentPanelState, Sender<ChatEvent>) {
+        let mut s = state();
+        s.set_folder(Some(dir.to_path_buf()));
+        assert!(s.read_failed.is_some());
+        s.start(&egui::Context::default());
+        let (tx, rx) = std::sync::mpsc::channel();
+        s.worker.as_mut().expect("worker").events = rx;
+        s.entries.push(Entry::User("request".into()));
+        s.running = true;
+        (s, tx)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_unread_chat_left_during_a_turn_is_kept_beside_the_new_one() {
+        for ended in [false, true] {
+            for closed in [false, true] {
+                let case = format!("ended: {ended}, closed: {closed}");
+                let dir = folder_with(b"{");
+                let (mut s, tx) = turn_over_an_unread_chat(dir.path());
+                tx.send(ChatEvent::Text("answer".into())).expect("queue");
+                if ended {
+                    tx.send(ChatEvent::Done { stopped: false }).expect("queue");
+                }
+                if closed {
+                    drop(s);
+                } else {
+                    s.set_folder(None);
+                    assert_eq!((s.discarding, s.running()), (usize::from(!ended), false), "{case}");
+                    assert!(s.entries().is_empty() && s.chat_file_failed.is_empty(), "{case}: {:?}", s.chat_file_failed);
+                }
+                let read = |name: &str| std::fs::read(dir.path().join(name)).ok();
+                assert_eq!(read("transcript.unread-1.json").as_deref(), Some(&b"{"[..]), "{case}: the unread chat is lost");
+                assert!(!dir.path().join("transcript.unread-2.json").exists(), "{case}: the new chat was set aside too");
+                let (_, file) = read_transcript(&dir.path().join("transcript.json")).expect("read").expect("transcript");
+                assert_eq!(file.entries, [Entry::User("request".into()), Entry::Assistant("answer".into())], "{case}");
+            }
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_new_chat_during_a_turn_over_an_unread_chat_keeps_its_files_and_drops_the_turn() {
+        let dir = folder_with(b"{");
+        let read = |name: &str| std::fs::read(dir.path().join(name)).ok();
+        let (mut s, _events) = turn_over_an_unread_chat(dir.path());
+        s.new_chat();
+        assert_eq!((s.discarding, s.running(), &s.read_failed), (1, false, &None));
+        assert_eq!(read("transcript.unread-1.json").as_deref(), Some(&b"{"[..]));
+        assert_eq!(read("session.unread-1.json").as_deref(), Some(UNREAD_SESSION));
+        s.take(ChatEvent::Text("late answer".into()));
+        s.take(ChatEvent::Done { stopped: true });
+        finish_worker(&mut s);
+        drop(s);
+        let (_, file) = read_transcript(&dir.path().join("transcript.json")).expect("read").expect("transcript");
+        assert!(file.entries.is_empty(), "{:?}", file.entries);
+        assert!(!crate::session::resumes(&dir.path().join("session.json")), "the new chat resumes the old conversation");
+        assert!(!dir.path().join("session.unread-2.json").exists());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_new_chat_after_a_turn_over_an_unread_chat_renames_nothing_more() {
+        let dir = folder_with(b"{");
+        let (mut s, _events) = turn_over_an_unread_chat(dir.path());
+        finish_worker(&mut s);
+        // The agent thread sets the unread conversation aside before it reports the turn's end.
+        let session = dir.path().join("session.json");
+        std::fs::rename(&session, dir.path().join("session.unread-1.json")).expect("rename");
+        std::fs::write(&session, UNREAD_SESSION).expect("the turn's conversation");
+        s.take(ChatEvent::Done { stopped: false });
+        s.new_chat();
+        assert!(s.entries().is_empty());
+        assert!(dir.path().join("transcript.unread-1.json").exists());
+        for name in ["transcript.unread-2.json", "session.unread-2.json"] {
+            assert!(!dir.path().join(name).exists(), "{name}: a file of the chat that was read was set aside");
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_unread_conversation_reported_as_its_chat_is_left_is_not_named_under_the_next() {
+        let dir = craft_testkit::temp::TempDir::new("agent-unread-queued").expect("dir");
+        let mut s = state();
+        s.set_folder(Some(dir.path().to_path_buf()));
+        s.entries.push(Entry::User("request".into()));
+        s.start(&egui::Context::default());
+        let (tx, rx) = std::sync::mpsc::channel();
+        s.worker.as_mut().expect("worker").events = rx;
+        tx.send(ChatEvent::Unread { path: dir.path().join("session.json"), error: "damaged".into() }).expect("queue");
+        s.set_folder(Some(dir.path().join("next")));
+        assert!(s.chat_file_failed.is_empty() && s.say.is_empty(), "{:?}", s.chat_file_failed);
+        assert!(!s.session_unread, "the next chat's conversation would be renamed");
     }
 
     #[test]
@@ -1563,6 +1746,69 @@ mod tests {
         drop(s);
         assert!(read_back(), "the window closed");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_chat_is_left_with_what_its_turn_had_already_reported() {
+        let dir = craft_testkit::temp::TempDir::new("agent-left-queued").expect("dir");
+        let ctx = egui::Context::default();
+        let left = || {
+            let mut s = state();
+            s.set_folder(Some(dir.path().to_path_buf()));
+            s.entries = vec![Entry::Tool { title: "Run fill".into(), summary: String::new(), state: ToolState::Running }];
+            s.running = true;
+            s.start(&ctx);
+            let (tx, rx) = std::sync::mpsc::channel();
+            s.worker.as_mut().expect("worker").events = rx;
+            for e in [
+                ChatEvent::Unsaved { error: "no room".into(), left: true },
+                ChatEvent::ToolEnd { id: "1".into(), name: "fill".into(), ok: true, title: String::new(), text: "Filled".into() },
+                ChatEvent::Shown(Shown::App(json!({}))),
+                ChatEvent::Error("offline".into()),
+                ChatEvent::Unsaved { error: "no room".into(), left: false },
+                ChatEvent::Done { stopped: false },
+            ] {
+                tx.send(e).expect("queue");
+            }
+            s
+        };
+        let saved = || {
+            let (_, file) = read_transcript(&dir.path().join("transcript.json")).expect("read").expect("transcript");
+            file.entries
+        };
+        let whole = [Entry::Tool { title: "Run fill".into(), summary: "Filled".into(), state: ToolState::Ok }, Entry::Error("offline".into())];
+
+        let mut s = left();
+        s.set_folder(None);
+        assert_eq!(saved(), whole, "another document");
+        let earlier = "The agent may not remember all of an earlier chat when it is opened again: no room";
+        assert_eq!(s.chat_file_failed, [earlier], "only the line about an earlier chat stays");
+        assert_eq!(s.say.len(), 1, "the chat left is announced: {:?}", s.say.iter().map(|(t, _)| t).collect::<Vec<_>>());
+        assert!(s.take_cards().is_empty(), "a card of the chat left is shown");
+        assert_eq!(s.discarding, 0, "the end of the turn was already taken in");
+
+        std::fs::remove_file(dir.path().join("transcript.json")).expect("remove the first transcript");
+        drop(left());
+        assert_eq!(saved(), whole, "the window closed");
+    }
+
+    #[test]
+    fn a_saved_chat_of_the_greatest_size_counts_as_saved() {
+        let dir = craft_testkit::temp::TempDir::new("agent-large-chat").expect("dir");
+        let path = dir.path().join("transcript.json");
+        let length = || std::fs::metadata(&path).expect("saved").len();
+        let mut s = state();
+        s.folder = Some(dir.path().to_path_buf());
+        s.entries.push(Entry::User(String::new()));
+        s.save();
+        let text = "a".repeat((crate::MAX_READ_FILE_BYTES - length()) as usize);
+        s.entries = vec![Entry::User(text)];
+        s.save();
+        assert_eq!(length(), crate::MAX_READ_FILE_BYTES);
+        assert!(s.transcript_is_saved());
+        // The panel saves as it is dropped: without the large entry that is quick.
+        s.entries.clear();
     }
 
     #[test]

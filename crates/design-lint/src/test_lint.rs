@@ -115,9 +115,11 @@
 //!   `create_private_dir*_where_kept` covers new folders. `remove_access_list*` and
 //!   `restrict_to_owner_where_kept` cover new folders and existing files or folders. `has_access_list` also covers
 //!   existing files and folders. Helpers count in the function or a function it calls in the same file.
-//!   A comparison such as `meta.mode() & 0o077 == 0` also needs an existing-file helper on macOS. All callers in the
-//!   file can supply it for a function with no `pub`, other than a method or one that an import gives another name. The
-//!   rule does not read a module in another file as a caller, even when it can call the function, nor a call through
+//!   A comparison such as `meta.mode() & 0o077 == 0` or `meta.mode() & 0o777 == 0o600` also needs an existing-file
+//!   helper on macOS. With a mask of more bits than `0o077`, only one with a mode that gives the group and others nothing
+//!   counts. All callers in the file can supply the helper for a function with no `pub`, other than a method, one that an
+//!   import gives another name, or one that the code keeps, returns or passes on. One that it passes to `all`, `any`,
+//!   `is_none_or`, `is_ok_and`, `is_some_and`, `map_or` or `map_or_else` counts as called there. The rule does not read a module in another file as a caller, even when it can call the function, nor a call through
 //!   another name of its module. It compares the arguments of types as text and infers none, so it doesn't always find the
 //!   method that Rust calls. A place flagged on both systems gets one finding;
 //! - `root/unchecked`: each place outside test code and test support that runs a command as root. A marker there says
