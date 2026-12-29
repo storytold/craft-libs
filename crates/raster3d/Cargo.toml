@@ -16,11 +16,14 @@ reads = [
 [features]
 default = []
 parallel = ["dep:rayon"]
+# `try_ray_trace`, which finds what its rays hit with craft-mesh-ops' triangle tree.
+ray-trace = ["dep:craft-mesh-ops"]
 
 [lints]
 workspace = true
 
 [dependencies]
+craft-mesh-ops = { workspace = true, optional = true }
 rayon = { workspace = true, optional = true }
 thiserror = { workspace = true }
 

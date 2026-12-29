@@ -11,7 +11,7 @@ use egui::{Context, Id};
 use std::sync::Arc;
 
 /// What a component showed last pass, in one shown slot under its id: the shown copy of its value, the
-/// `(hovered, focus_visible)` that `PartsCx::hovered` and `focus_visible` read, and its eased
+/// `(hovered, focus_visible)` that `PartsCx::hovered` and `focus_visible` read, whether it was enabled, and its eased
 /// hover, press and on.
 pub(crate) struct Shown<V> {
     pub copy: Option<Arc<V>>,
@@ -24,6 +24,8 @@ pub(crate) struct ShownState {
     pub last_state: (bool, bool),
     /// A pointer click on the control, while the pointer has stayed over it since.
     pub clicked_over: bool,
+    /// Whether the component was enabled; `None` before its first pass.
+    pub enabled: Option<bool>,
     pub tweens: Option<StateTweens>,
 }
 
@@ -69,10 +71,12 @@ trait ValueSource<V: Value> {
 }
 
 impl<C: Component> ValueSource<ValueOf<C>> for C {
+    #[inline(never)]
     fn binding(&mut self) -> Option<BindMut<'_, ValueOf<C>>> {
         self.bind()
     }
 
+    #[inline(never)]
     fn matches_host(&self, proposed: &ValueOf<C>, host: &ValueOf<C>) -> bool {
         self.same_value(proposed, host)
     }
@@ -85,6 +89,7 @@ pub(crate) fn value<C: Component>(comp: &mut C, stage: &mut MemoryStage, id: Id,
     resolve_value(comp, stage, id, command)
 }
 
+#[inline(never)]
 fn resolve_value<V: Value>(comp: &mut dyn ValueSource<V>, stage: &mut MemoryStage, id: Id, command: Option<&ResolvedCommand>) -> ValueStep<V> {
     let held = stage.shown::<Shown<V>>(id).copy.clone();
     let slot = gesture_key(id);

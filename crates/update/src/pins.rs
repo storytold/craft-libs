@@ -66,6 +66,9 @@ pub enum Choice {
     Unknown,
 }
 
+/// The largest file of version choices that is read: it has one short entry for each app.
+const LIMIT: u64 = 1 << 20;
+
 impl Pins {
     /// The shared file (see the module notes), or the one [`PATH_ENV`] names.
     pub fn default_path() -> Option<PathBuf> {
@@ -75,9 +78,10 @@ impl Pins {
         crate::folders::host_data_local_dir().map(|d| d.join("ArtCraft").join("versions").join("versions.json"))
     }
 
-    /// Reads `path`. A missing or damaged file reads as empty: every app follows stable releases.
+    /// Reads `path`. A missing or damaged file, anything but a regular file and a file of more than
+    /// 1 MiB read as empty: every app follows stable releases.
     pub fn load(path: &Path) -> Self {
-        let text = match std::fs::read_to_string(path) {
+        let text = match crate::paths::read_regular_text(path, LIMIT) {
             Ok(text) => text,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Self::default(),
             Err(e) => {
@@ -99,11 +103,12 @@ impl Pins {
         Self::default_path().map(|p| Self::load(&p)).unwrap_or_default()
     }
 
-    /// Writes `path` in one step, so a reader never sees half a file.
+    /// Writes `path` in one step, so a reader never sees half a file. More than [`Self::load`]
+    /// reads is an error, and the file stays as it is.
     pub fn save(&self, path: &Path) -> Result<(), String> {
         let file = File { apps: self.apps.clone() };
         let text = serde_json::to_string_pretty(&file).map_err(|e| format!("couldn't encode the version choices ({e})"))?;
-        crate::paths::write_atomic(path, text.as_bytes())
+        crate::paths::write_limited(path, text.as_bytes(), LIMIT)
     }
 
     /// What `app`'s own update check should do.
@@ -172,5 +177,17 @@ pub(crate) mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("Beta") && text.contains("v0.20.0"), "kept: {text}");
         assert_eq!(Pins::load(&path).choice("pdfcraft"), Choice::Unknown);
+    }
+
+    #[cfg(unix)]
+    #[trial]
+    fn a_named_pipe_in_place_of_the_version_choices_reads_as_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("versions.json");
+        let text = r#"{"apps":{"pdfcraft":"Nightly"}}"#;
+        std::fs::write(&path, text).unwrap();
+        assert_eq!(Pins::load(&path).choice("pdfcraft"), Choice::Managed(VersionTrack::Nightly));
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(crate::paths::tests::with_pipe(&path, text, || Pins::load(&path)), Pins::default());
     }
 }

@@ -2,12 +2,15 @@
 
 use crate::contract::Pointer as _;
 use crate::contract::cx::CxCore;
-use crate::primitives::{FocusKind, FocusRing, PaintShape, StateLayer, StateLayerKind, surface_look_shapes};
+use crate::primitives::sensing::PartDecl;
+use crate::primitives::{DisabledOutline, FocusKind, FocusRing, PaintShape, StateLayer, StateLayerKind, surface_look_shapes};
 use crate::runtime::egui::areas::Layer;
 use crate::runtime::env::{Env, EnvValue};
-use crate::style::{Ink, StateSet, StyleView, surface_style};
-use craft_theme::Opacity;
-use egui::{Color32, Shape, Ui};
+use crate::runtime::focus::FocusShape;
+use crate::style::{Ink, StateSet, StyleColor, StyleView, surface_style};
+use craft_behavior::HitShape;
+use craft_theme::{Contrast, Opacity};
+use egui::{Color32, CornerRadius, Shape, Ui};
 
 /// The ink the surface reads in: the surface kind of the state, else `inherited`.
 pub(crate) fn surface_ink(look: Option<&crate::style::SurfaceLook>, state: &StateSet, inherited: Ink) -> Ink {
@@ -84,7 +87,8 @@ pub(crate) fn paint_surface(ui: &Ui, env: &Env, core: &CxCore<'_>, style: &dyn S
     if core.faded {
         core.paint.borrow_mut().surface_radius = look.radius;
     }
-    let mut shapes = surface_look_shapes(&env.tokens, look, &core.state, core.rect, env.direction, ui.ctx().pixels_per_point());
+    let ppp = ui.ctx().pixels_per_point();
+    let mut shapes = surface_look_shapes(&env.tokens, look, &core.state, core.rect, env.direction, env.ink, ppp);
     crate::primitives::fit_to_frame(ui.ctx(), ui.layer_id(), &mut shapes);
     match core.surface_slot {
         Some(slot) => ui.painter().set(slot, egui::Shape::Vec(shapes)),
@@ -92,6 +96,59 @@ pub(crate) fn paint_surface(ui: &Ui, env: &Env, core: &CxCore<'_>, style: &dyn S
             ui.painter().extend(shapes);
         }
     }
+}
+
+/// Step 13, paint, after `C::paint_over`: the broken outline of a disabled control the pointer presses (a ghost or
+/// solid button, a row, a tab, a tile), at high contrast. Its look has no edge to break ([`surface_look_shapes`]), or it
+/// is faded and painted its enabled one. The outline follows `shape` ([`own_shape`]), else the control's rect with the
+/// corners of its surface, square without one (a color, a plot). It is in `ink` on a fill of its host, else in the ink
+/// of the accent fill or picture that shows through the control, else in the disabled ink of the control's own label, or
+/// without one in `text.disabled` as it reads on the control's fill. A component under a faded owner's veil lies inside
+/// that owner's outline, and a row that hosts a field leaves the outline to the field.
+pub(crate) fn paint_disabled_outline(
+    ui: &Ui,
+    env: &Env,
+    core: &CxCore<'_>,
+    style: &dyn StyleView,
+    shape: Option<PaintShape>,
+    ink: Option<StyleColor>,
+) {
+    let tokens = &env.tokens;
+    // A member of a collection's run is disabled by its source too, which its state knows and its props do not.
+    let disabled = core.faded || core.state.is_disabled();
+    if !disabled || tokens.contrast() != Contrast::High || env.values.get::<UnderVeil>().0 == Some(ui.layer_id()) {
+        return;
+    }
+    if core.paint.borrow().row_group.is_some() {
+        return;
+    }
+    let ppp = ui.ctx().pixels_per_point();
+    let radius = match style.surface() {
+        Some(look) if !core.faded && look.shows_edge(tokens, &core.state, ppp) => return,
+        Some(look) => look.corners.apply(look.radius, env.direction),
+        None if core.faded => CornerRadius::ZERO,
+        None => return,
+    };
+    let fill = style.surface().map_or(StyleColor(Color32::TRANSPARENT), |look| core.state.resolve(&look.fill));
+    let host = DisabledOutline::shows_host(fill, env.ink);
+    let label = || style.texts().first().filter(|_| !core.faded && !host).map(|text| core.state.resolve(&text.color));
+    let ink = ink.or_else(label).unwrap_or_else(|| DisabledOutline::ink_on(tokens, fill, env.ink));
+    let shape = shape.unwrap_or(PaintShape::Rect(core.rect, radius));
+    ui.painter().extend(DisabledOutline::shapes(tokens, ink, &shape, ppp));
+}
+
+/// The shape of a control that is not a rect: the one it gave its focus ring (`Cx::focus_shape`), else the circle of a
+/// data control that takes its presses in one (a color wheel), as far as it lies in the control. A circle less than half
+/// the control's shorter side across is a marker on it, not its shape. `None` for a rect.
+pub(crate) fn own_shape(core: &CxCore<'_>, parts: &[PartDecl]) -> Option<PaintShape> {
+    if let Some(shape) = &core.focus_shape {
+        return (*shape != FocusShape::Rect).then(|| FocusRing::outline(shape, core.rect));
+    }
+    let pressed = parts.iter().filter(|part| core.faded && part.sense.takes_press());
+    let largest = pressed.max_by(|a, b| a.shape.bounds().area().total_cmp(&b.shape.bounds().area()))?;
+    let HitShape::Circle { center, radius, .. } = largest.shape else { return None };
+    let radius = radius.min(core.rect.signed_distance_to_pos(center).abs());
+    (core.rect.contains(center) && 4.0 * radius >= core.rect.size().min_elem()).then_some(PaintShape::Circle(center, radius))
 }
 
 /// Step 13, paint, after the root surface: the state layer of every part declared `state_layer`, with control

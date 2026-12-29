@@ -11,11 +11,14 @@ repository.workspace = true
 default = ["system"]
 # The platform's font service through fontique: CoreText on macOS, DirectWrite on Windows,
 # fontconfig on Linux and FreeBSD. The same version and features craft-ui's system fonts use, so
-# the apps build fontique once.
-system = ["dep:fontique", "dep:craft-font-os-windows", "dep:craft-font-os-fontconfig"]
+# the apps build fontique once. `Catalog::watch` then hears of changes from the system (watch.rs).
+system = ["dep:fontique", "dep:notify", "dep:craft-appkit", "dep:craft-font-os-windows", "dep:craft-font-os-fontconfig"]
 
 [dependencies]
+# Replaces the saved font list in one step (saved.rs).
+craft-atomic = { workspace = true }
 craft-font-cmap = { workspace = true }
+craft-font-instructions = { workspace = true }
 # Name records in the legacy Chinese, Japanese and Korean encodings (scan.rs).
 encoding_rs = { workspace = true }
 harfrust = "0.13"
@@ -29,6 +32,12 @@ unicode-segmentation = "1.13"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 fontique = { version = "0.11.1", default-features = false, features = ["system", "fontconfig-dlopen"], optional = true }
+# The system's notices of changes in the font folders (watch.rs), the version craft-platform uses.
+notify = { version = "9", optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# CoreText's list of available fonts and its notice that the registered fonts changed (system.rs, watch.rs).
+craft-appkit = { workspace = true, optional = true }
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
 # The files of all installed fonts in one pass, which fontique gives one family at a time (system.rs).
@@ -40,13 +49,17 @@ craft-font-os-fontconfig = { workspace = true, optional = true }
 rustix = { version = "1.1.6", default-features = false, features = ["std", "fs"] }
 
 [target.'cfg(windows)'.dependencies]
-# The files of the fonts GDI has loaded, which DirectWrite's collection doesn't always hold (system.rs).
+# The files of the fonts GDI has loaded, which DirectWrite's collection doesn't always hold (system.rs), and the notices
+# that the session's fonts changed (watch.rs).
 craft-font-os-windows = { workspace = true, optional = true }
 windows-registry = "0.6"
 # The real path of an open font file (`GetFinalPathNameByHandleW`, confined.rs).
 winx = "0.36.4"
 
 [dev-dependencies]
+craft-font-instructions = { workspace = true, features = ["test-support"] }
+# The scripts of a language's regions, which the catalog's own list has to match (scan.rs).
+craft-i18n = { workspace = true }
 write-fonts = "0.54"
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dev-dependencies]

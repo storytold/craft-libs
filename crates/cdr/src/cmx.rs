@@ -1,16 +1,20 @@
 //! Reader for `.cmx` exchange files with 32-bit coordinates: the RIFF form `CMX1` (R53), its
-//! header (R54), the color, pen, line type, dash, outline and arrowhead tables (R55 to R59) and the
-//! instructions of each page (R60): pages, layers, groups and curves (R61, R62) with uniform fills
-//! and outlines (R63). Text, images, rectangles, ellipses, clipping paths, other fills and lenses
-//! are left out with a warning.
+//! header (R54), the color, pen, line type, dash, outline and arrowhead tables (R55 to R59, R106)
+//! and the instructions of each page (R60): pages, layers, groups and curves (R61, R62) with uniform
+//! fills and outlines (R63) and their arrowheads. Text, images, rectangles, ellipses, clipping
+//! paths, other fills and lenses are left out with a warning.
 
-use std::collections::BTreeSet;
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
 
+use crate::arrows::{cmx_head, has_ends};
+use crate::bitmap::Fault;
 use crate::bytes::{Rd, u32_at};
 use crate::geometry::path_of;
 use crate::layout::{self, Profile};
 use crate::limits::Budget;
-use crate::model::{Cap, Color, Drawing, Geometry, Join, Layer, LayerKind, LeftOut, Matrix, Object, Outline, Page, Pt, Shape};
+use crate::model::{Arrowhead, Arrowheads, Cap, Color, Drawing, Geometry, Join, Layer, LayerKind, LeftOut, Matrix, Object, Outline, Page, Pt, Shape};
 use crate::records::{name, property_color};
 use crate::riff::{LIST, push};
 use crate::{Error, Warning};
@@ -31,7 +35,9 @@ const STEP_COST: usize = 64;
 /// spend four times the length of the RIFF form, cut at the file's length, when that is more. Past it, the reader resumes at the
 /// first chunk id found.
 const PROBE_FLOOR: usize = 1 << 20;
-/// The chunks the reader uses (R53 to R60).
+/// The chunks the reader uses (R53 to R60). The arrowheads, `rarw` (R106), are not among them: when
+/// their length runs past the list, the tables and pages after them are worth more, so the reader
+/// looks for the next chunk as it does after a chunk it passes over.
 const READ_IDS: [[u8; 4]; 9] = [*b"LIST", *b"cont", *b"page", *b"rclr", *b"rpen", *b"rott", *b"rdot", *b"rotl", *b"rota"];
 /// The most UTF-16 units read of a layer's name; [`name`] keeps 256 of them.
 const MAX_NAME_UNITS: usize = 4096;
@@ -75,9 +81,9 @@ fn first_of<'c, 'a>(chunks: &'c [Chunk<'a>], id: &[u8; 4]) -> Option<&'c Chunk<'
     chunks.iter().find(|c| c.id == *id && !c.recovered).or_else(|| chunks.iter().find(|c| c.id == *id))
 }
 
-/// The tables that page instructions refer to by 1-based index (R55 to R59).
+/// The tables that page instructions refer to by 1-based index (R55 to R59, R106).
 #[derive(Default)]
-struct Tables {
+struct Tables<'a> {
     colors: Vec<Option<Color>>,
     /// Outline widths in points.
     pens: Vec<Option<f64>>,
@@ -86,10 +92,19 @@ struct Tables {
     dashes: Vec<Vec<u16>>,
     /// Line type, screen, color, arrowheads, pen and dashes.
     outlines: Vec<Option<[u16; 6]>>,
+    /// The start and end arrowheads of each pair, 1-based in `heads`, 0 for none.
     arrowheads: Vec<(u16, u16)>,
+    /// The field lists of the arrowheads, up to the last one that a pair names.
+    heads: Vec<&'a [u8]>,
+    /// The arrowheads decoded on first use, by their number; `None` for one that draws nothing,
+    /// that can't be read or that the file does not hold.
+    heads_read: RefCell<HashMap<u16, Option<Arc<Arrowhead>>>>,
     /// Missing entries are not reported as damage: a page is read only to judge its instructions
     /// ([`page_reads`]).
     quiet: bool,
+    /// Points stay where the file's coordinates put them, also on a page centered on the
+    /// drawing's bounds.
+    uncentered: bool,
 }
 
 /// The drawing in `bytes` (R53 to R63). When the chunks that only a recovery after stray bytes
@@ -97,10 +112,10 @@ struct Tables {
 /// warning for limits.
 pub(crate) fn drawing(bytes: &[u8], budget: &mut Budget) -> Result<Drawing, Error> {
     let fresh = budget.clone();
-    match read_drawing(bytes, budget, true) {
+    match read_drawing(bytes, budget, true, false) {
         Err(Error::Limit(_)) => {
             *budget = fresh;
-            let mut d = read_drawing(bytes, budget, false)?;
+            let mut d = read_drawing(bytes, budget, false, false)?;
             push(&mut d.warnings, Warning::TooDeep);
             Ok(d)
         }
@@ -108,14 +123,22 @@ pub(crate) fn drawing(bytes: &[u8], budget: &mut Budget) -> Result<Drawing, Erro
     }
 }
 
+/// The drawing of a vector pattern (R107), as [`drawing`] reads it but with one page, the first,
+/// with its points where the file's own coordinates put them, from which the fill's record measures,
+/// and without the second read: a `.cdr` file may hold many patterns, and what each takes of
+/// `budget` stays taken.
+pub(crate) fn pattern(bytes: &[u8], budget: &mut Budget) -> Result<Drawing, Error> {
+    read_drawing(bytes, budget, true, true)
+}
+
 /// The drawing as the reader reads it when it resumes after stray bytes only at the first chunk
 /// id found, never at a page inside that chunk (R53).
 #[cfg(any(test, feature = "synth"))]
 pub(crate) fn drawing_without_recovery(bytes: &[u8], budget: &mut Budget) -> Result<Drawing, Error> {
-    read_drawing(bytes, budget, false)
+    read_drawing(bytes, budget, false, false)
 }
 
-fn read_drawing(bytes: &[u8], budget: &mut Budget, recover: bool) -> Result<Drawing, Error> {
+fn read_drawing(bytes: &[u8], budget: &mut Budget, recover: bool, pattern: bool) -> Result<Drawing, Error> {
     if !is_cmx(bytes) {
         return Err(Error::NotCmx);
     }
@@ -123,8 +146,12 @@ fn read_drawing(bytes: &[u8], budget: &mut Budget, recover: bool) -> Result<Draw
         return Err(Error::Unsupported("big-endian CMX files"));
     }
     let mut warn = Vec::new();
-    let chunks = chunks(bytes, budget, &mut warn, recover)?;
-    let cont = first_of(&chunks, b"cont").map(|c| c.body).ok_or(Error::Damaged("CMX header"))?;
+    let (chunks, too_deep) = chunks(bytes, budget, &mut warn, recover, pattern)?;
+    let cont = match first_of(&chunks, b"cont") {
+        Some(c) => c.body,
+        None if too_deep.header => return Err(Error::Limit("header of a pattern")),
+        None => return Err(Error::Damaged("CMX header")),
+    };
     match cont.get(52) {
         Some(b'4') => {}
         Some(b'2') => return Err(Error::Unsupported("CMX files with 16-bit coordinates")),
@@ -132,19 +159,38 @@ fn read_drawing(bytes: &[u8], budget: &mut Budget, recover: bool) -> Result<Draw
     }
     let meters = Rd::at(cont, 64).f64().filter(|m| *m > 0.0 && *m <= 1.0).unwrap_or(DEFAULT_UNIT);
     let unit = meters / 0.0254 * 72.0;
-    let tables = Tables::read(&chunks, unit, budget, &mut warn)?;
+    let tables = Tables { uncentered: pattern, ..Tables::read(&chunks, unit, budget, &mut warn)? };
     // The pages read without the recovery go first, so that recovered pages spend only what the
-    // limits leave after them; the pages keep the order of the file.
-    let mut pages = Vec::new();
-    for c in chunks.iter().filter(|c| c.id == *b"page" && !c.recovered) {
-        pages.push((c.start, PageRead::new(&tables, unit, budget, &mut warn).read(c)?));
+    // limits leave after them; the pages keep the order of the file. A pattern shows its first page
+    // alone, and of the ones after it only the chunks count toward the limits, not what they hold.
+    let mut order: Vec<&Chunk> = chunks.iter().filter(|c| c.id == *b"page").collect();
+    if !pattern {
+        order.sort_by_key(|c| c.recovered);
     }
-    for c in chunks.iter().filter(|c| c.id == *b"page" && c.recovered) {
+    let mut pages = Vec::new();
+    for c in order {
+        if pattern && !pages.is_empty() {
+            break;
+        }
+        if pattern && too_deep.page.is_some_and(|at| at < c.start) {
+            // The first page lies in a list past the depth limit, so this one is not the first.
+            return Err(Error::Limit("first page of a pattern"));
+        }
+        if !c.recovered {
+            pages.push((c.start, PageRead::new(&tables, unit, budget, &mut warn).read(c)?));
+            continue;
+        }
         // A recovered page is judged however much the recoveries spent. One that a limit stops,
         // or leaves without objects, is left out with the warning that says so; one the limits
-        // cut short is read as far as they allow, as the other pages are.
+        // cut short is read as far as they allow, as the other pages are. A pattern whose first page
+        // is left out at a limit is not read: a later page is not the one its tiles show. That page
+        // takes from the limits what it would take without the recovery.
         let read = match judgement(c, budget) {
             Ok((true, false, _)) => PageRead::new(&tables, unit, budget, &mut warn).read(c),
+            Ok((_, false, true)) | Err(Error::Limit(_)) if pattern => {
+                PageRead::new(&tables, unit, budget, &mut warn).read(c)?;
+                return Err(Error::Limit("first page of a pattern"));
+            }
             Ok((_, _, true)) | Err(Error::Limit(_)) => {
                 push(&mut warn, Warning::TooDeep);
                 continue;
@@ -153,24 +199,37 @@ fn read_drawing(bytes: &[u8], budget: &mut Budget, recover: bool) -> Result<Draw
         };
         match read {
             Ok(page) => pages.push((c.start, page)),
-            Err(Error::Limit(_)) => push(&mut warn, Warning::TooDeep),
+            Err(Error::Limit(_)) if !pattern => push(&mut warn, Warning::TooDeep),
             Err(e) => return Err(e),
         }
+    }
+    if pattern && pages.is_empty() && too_deep.page.is_some() {
+        return Err(Error::Limit("first page of a pattern"));
     }
     pages.sort_by_key(|(start, _)| *start);
     let mut left_out = LeftOut::default();
     for (_, (_, on_page)) in &pages {
-        left_out.text += on_page.text;
-        left_out.bitmaps += on_page.bitmaps;
-        left_out.other += on_page.other;
+        left_out.add(on_page);
     }
     let pages = pages.into_iter().map(|(_, (page, _))| page).collect();
     Ok(Drawing { version: 0, page_size: None, pages, master: Vec::new(), guides: Vec::new(), warnings: warn, left_out })
 }
 
+/// What the lists past the depth limit hold of a pattern's drawing.
+#[derive(Default)]
+struct TooDeep {
+    /// Where the first page starts, when no page that [`read_drawing`] takes comes before it: a
+    /// page after it is not the first of the file.
+    page: Option<usize>,
+    /// A header (R54), when none comes before it.
+    header: bool,
+}
+
 /// The chunks of the file in order, those inside `LIST` chunks in place (R53). With `recover`, the
 /// reader may resume after stray bytes at a page inside the first chunk id found ([`inner_page`]).
-fn chunks<'a>(b: &'a [u8], budget: &mut Budget, warn: &mut Vec<Warning>, recover: bool) -> Result<Vec<Chunk<'a>>, Error> {
+/// For a `pattern`, also what lies past the depth limit: until the first page and a header are
+/// found, the lists there are walked by the same rules, and their chunks count toward the limits.
+fn chunks<'a>(b: &'a [u8], budget: &mut Budget, warn: &mut Vec<Warning>, recover: bool, pattern: bool) -> Result<(Vec<Chunk<'a>>, TooDeep), Error> {
     let declared = u32_at(b, 4).and_then(|n| (n as usize).checked_add(8)).unwrap_or(b.len());
     if declared > b.len() {
         // The file was cut short of the size its header gives.
@@ -178,6 +237,10 @@ fn chunks<'a>(b: &'a [u8], budget: &mut Budget, warn: &mut Vec<Warning>, recover
     }
     let end = declared.min(b.len());
     let mut out = Vec::new();
+    let mut too_deep = TooDeep::default();
+    // Whether lists past the depth limit are walked for the first page, and for a header.
+    let mut seeking = pattern;
+    let mut seeking_header = pattern;
     // Where the chunks start that only a recovery reads ([`rejoins`]).
     let mut extra = BTreeSet::new();
     // The work the recoveries may still spend ([`PROBE_FLOOR`]).
@@ -233,20 +296,46 @@ fn chunks<'a>(b: &'a [u8], budget: &mut Budget, warn: &mut Vec<Warning>, recover
             if id == LIST {
                 if depth >= budget.limits.depth {
                     push(warn, Warning::TooDeep);
-                    pos = next;
-                    continue;
+                    if !seeking && !seeking_header {
+                        pos = next;
+                        continue;
+                    }
                 }
                 stack.push((next, end, depth, in_recovered));
                 stack.push((start + 4, stop, depth + 1, recovered));
                 break;
             }
+            let page = id == *b"page";
+            let header = id == *b"cont";
+            if depth > budget.limits.depth {
+                // Nothing here is read; only whether a page or a header lies here matters.
+                if page && seeking {
+                    seeking = false;
+                    too_deep.page = Some(start);
+                }
+                if header && seeking_header {
+                    seeking_header = false;
+                    too_deep.header = true;
+                }
+                if !seeking && !seeking_header {
+                    break;
+                }
+                pos = next;
+                continue;
+            }
             if let Some(body) = b.get(start..stop) {
-                out.push(Chunk { id, body, start, recovered });
+                let chunk = Chunk { id, body, start, recovered };
+                // A recovered page that would be passed over is not the first one ([`read_drawing`]).
+                if page && seeking {
+                    seeking = recovered && !matches!(judgement(&chunk, budget), Ok((true, false, _) | (_, false, true)) | Err(Error::Limit(_)));
+                }
+                seeking_header &= !header;
+                out.push(chunk);
             }
             pos = next;
         }
     }
-    Ok(out)
+    Ok((out, too_deep))
 }
 
 /// Is `t` a chunk id: an ASCII letter, then three ASCII letters, digits or spaces (R53)?
@@ -497,9 +586,22 @@ fn entries<'a>(d: &'a [u8], budget: &mut Budget) -> Result<Vec<&'a [u8]>, Error>
     Ok(out)
 }
 
-impl Tables {
+/// The first `most` arrowheads of the `rarw` chunk `d`, which are field lists one after the other
+/// without a count (R106). Each counts toward the chunk limit.
+fn head_entries<'a>(mut d: &'a [u8], most: usize, budget: &mut Budget) -> Result<Vec<&'a [u8]>, Error> {
+    let mut out = Vec::new();
+    while out.len() < most && !d.is_empty() {
+        budget.take_chunk()?;
+        let (entry, rest) = d.split_at(list_end(d, 0));
+        out.push(entry);
+        d = rest;
+    }
+    Ok(out)
+}
+
+impl<'a> Tables<'a> {
     /// The first chunk of each table; a table that is missing is empty.
-    fn read(chunks: &[Chunk], unit: f64, budget: &mut Budget, warn: &mut Vec<Warning>) -> Result<Tables, Error> {
+    fn read(chunks: &[Chunk<'a>], unit: f64, budget: &mut Budget, warn: &mut Vec<Warning>) -> Result<Tables<'a>, Error> {
         let first = |id: &[u8; 4]| first_of(chunks, id).map_or(&[][..], |c| c.body);
         // A color record of field 10 holds a property list as a `.cdr` fill does (R56).
         let record = layout::for_version(1300);
@@ -537,7 +639,47 @@ impl Tables {
             budget.take_chunk()?;
             t.arrowheads.push(pair);
         }
+        let named = t.arrowheads.iter().map(|(start, end)| usize::from(*start.max(end))).max().unwrap_or(0);
+        t.heads = head_entries(first(b"rarw"), named, budget)?;
         Ok(t)
+    }
+
+    /// The arrowheads of `rota` entry `index`; 0 is none (R59).
+    fn pair(&self, index: u16, budget: &mut Budget, warn: &mut Vec<Warning>) -> Arrowheads {
+        let Some(at) = usize::from(index).checked_sub(1) else { return Arrowheads::default() };
+        let Some(&(start, end)) = self.arrowheads.get(at) else {
+            push(warn, Warning::Damaged);
+            return Arrowheads::default();
+        };
+        Arrowheads { start: self.head(start, budget, warn), end: self.head(end, budget, warn) }
+    }
+
+    /// Arrowhead `number` (1-based; 0 is none), decoded once however many shapes show it. One that
+    /// the file does not hold or that can't be read is left out, with a warning.
+    fn head(&self, number: u16, budget: &mut Budget, warn: &mut Vec<Warning>) -> Option<Arc<Arrowhead>> {
+        let at = usize::from(number).checked_sub(1)?;
+        let known = self.heads_read.borrow().get(&number).cloned();
+        if let Some(read) = known {
+            return read;
+        }
+        let entry = self.heads.get(at).map(|e| field(e, 1).ok_or(Fault::Damaged).and_then(|f| cmx_head(f, budget)));
+        let read = match entry {
+            Some(Ok(head)) => head.map(Arc::new),
+            Some(Err(Fault::Limit)) => {
+                push(warn, Warning::TooDeep);
+                None
+            }
+            Some(Err(_)) => {
+                push(warn, Warning::Damaged);
+                None
+            }
+            None => {
+                push(warn, Warning::Arrowheads);
+                None
+            }
+        };
+        self.heads_read.borrow_mut().insert(number, read.clone());
+        read
     }
 
     /// Entry `index` (1-based) of `list`, or `None` with a warning when there is none.
@@ -553,8 +695,9 @@ impl Tables {
         self.get(&self.colors, index, warn).unwrap_or(Color::Rgb([0.0; 3]))
     }
 
-    /// The outline of `rotl` entry `index`, or `None` when its line type draws none (R57, R58).
-    fn outline(&self, index: u16, budget: &mut Budget, warn: &mut Vec<Warning>) -> Option<Outline> {
+    /// The outline of `rotl` entry `index` and the arrowhead pair it names, or `None` when its line
+    /// type draws none (R57, R58).
+    fn outline(&self, index: u16, budget: &mut Budget, warn: &mut Vec<Warning>) -> Option<(Outline, u16)> {
         let [line, _screen, color, arrows, pen, dash] = self.get(&self.outlines, index, warn)?;
         let (flags, caps_join) = self.get(&self.line_types, line, warn).unwrap_or((2, 0));
         if flags & 1 != 0 {
@@ -571,10 +714,7 @@ impl Tables {
                 None => push(warn, Warning::Damaged),
             }
         }
-        if usize::from(arrows).checked_sub(1).and_then(|i| self.arrowheads.get(i)).is_some_and(|(s, e)| *s != 0 || *e != 0) {
-            push(warn, Warning::Arrowheads);
-        }
-        Some(Outline {
+        let outline = Outline {
             width,
             color: self.color(color, warn),
             cap: match caps_join & 0x0f {
@@ -590,7 +730,8 @@ impl Tables {
             dashes,
             behind_fill: flags & 8 != 0,
             scale_with: flags & 16 != 0,
-        })
+        };
+        Some((outline, arrows))
     }
 }
 
@@ -655,7 +796,7 @@ fn close_group(lists: &mut Vec<Vec<Object>>) {
 
 /// The reading of one page chunk.
 struct PageRead<'t, 'b> {
-    tables: &'t Tables,
+    tables: &'t Tables<'t>,
     unit: f64,
     budget: &'b mut Budget,
     warn: &'b mut Vec<Warning>,
@@ -672,7 +813,7 @@ struct PageRead<'t, 'b> {
 }
 
 impl<'t, 'b> PageRead<'t, 'b> {
-    fn new(tables: &'t Tables, unit: f64, budget: &'b mut Budget, warn: &'b mut Vec<Warning>) -> Self {
+    fn new(tables: &'t Tables<'t>, unit: f64, budget: &'b mut Budget, warn: &'b mut Vec<Warning>) -> Self {
         PageRead {
             tables,
             unit,
@@ -828,7 +969,9 @@ impl<'t, 'b> PageRead<'t, 'b> {
         let (w, h) = ((rt - l).abs(), (t - b).abs());
         if w > 0.0 && h > 0.0 {
             self.size = Some((w, h));
-            self.center = ((l + rt) / 2.0, (t + b) / 2.0);
+            if !self.tables.uncentered {
+                self.center = ((l + rt) / 2.0, (t + b) / 2.0);
+            }
         }
     }
 
@@ -906,12 +1049,18 @@ impl<'t, 'b> PageRead<'t, 'b> {
             return None;
         }
         let (fill, outline) = self.attributes(field(body, 1).unwrap_or_default());
-        Some(Shape::new(Geometry::Path(path), Matrix::IDENTITY, fill, outline))
+        let geometry = Geometry::Path(path);
+        let arrowheads = match &outline {
+            Some((_, pair)) if has_ends(&geometry) => self.tables.pair(*pair, self.budget, self.warn),
+            _ => Arrowheads::default(),
+        };
+        Some(Shape { arrowheads, ..Shape::new(geometry, Matrix::IDENTITY, fill, outline.map(|(o, _)| o)) })
     }
 
     /// Rendering attributes (R63): a mask (1 fill, 2 outline, 4 lens), then a field list for the
-    /// fill and one for the outline when the mask names them.
-    fn attributes(&mut self, a: &[u8]) -> (Option<Color>, Option<Outline>) {
+    /// fill and one for the outline when the mask names them. The outline comes with the arrowhead
+    /// pair it names.
+    fn attributes(&mut self, a: &[u8]) -> (Option<Color>, Option<(Outline, u16)>) {
         let Some(&mask) = a.first() else { return (None, None) };
         let mut pos = 1;
         let mut fill = None;

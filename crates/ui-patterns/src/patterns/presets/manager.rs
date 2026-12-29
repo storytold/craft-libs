@@ -219,6 +219,8 @@ pub struct HostedPresetManager<G> {
     kinds: Vec<Entry<G>>,
     kind: G,
     names: Vec<String>,
+    /// The host's rows of the picked kind, with their pictures; `None` lists `names` alone.
+    rows: Option<Vec<PresetRow<usize>>>,
     actions: Vec<(Label, Option<Label>)>,
     /// The rows of every preset's row menu; empty keeps the standard menu.
     row_items: Vec<Entry<String>>,
@@ -244,6 +246,7 @@ impl<G: Value> HostedPresetManager<G> {
             kinds,
             kind,
             names: Vec::new(),
+            rows: None,
             actions: Vec::new(),
             row_items: Vec::new(),
             rows_version: 0,
@@ -259,6 +262,16 @@ impl<G: Value> HostedPresetManager<G> {
             self.selection = Selection::default();
         }
         self.names = names;
+        self.rows = None;
+    }
+
+    /// Sets the picked kind's presets as rows keyed by their index, for presets the list shows with a picture (a row's
+    /// `preview_face`: the icon of a tool preset's tool). Their labels are the names, and they replace what
+    /// [`names`](Self::names) set, as `names` replaces them.
+    pub fn rows(&mut self, rows: Vec<PresetRow<usize>>) {
+        // Through `names`, so the selection follows the rows as it follows names.
+        self.names(rows.iter().map(|row| row.label.clone()).collect());
+        self.rows = Some(rows);
     }
 
     /// Sets the rows of every preset's row menu, in place of the standard Rename…, Move to and Delete
@@ -300,8 +313,11 @@ impl<G: Value + Send + Serialize + DeserializeOwned + 'static> StackDialog for H
     }
 
     fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<()>> {
-        let HostedPresetManager { title, kinds, kind, names, actions, row_items, rows_version, selection, queued, .. } = self;
-        let source = PresetSource::new(&*names, PresetFns::new(name_rows));
+        let HostedPresetManager { title, kinds, kind, names, rows, actions, row_items, rows_version, selection, queued, .. } = self;
+        let source = match rows {
+            Some(rows) => PresetSource::listed(rows.as_slice()),
+            None => PresetSource::new(&*names, PresetFns::new(name_rows)),
+        };
         let mut manager = PresetManager::new(title.clone(), kinds, Bind::bound(kind), &source).actions(actions.clone());
         let items: &Vec<Entry<String>> = row_items;
         if !items.is_empty() {
