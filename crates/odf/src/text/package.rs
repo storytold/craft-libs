@@ -1463,6 +1463,42 @@ fn page_fallback_color(doc: &Document) -> Option<craft_wordmodel::props::Rgb> {
 const STYLE_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:style:1.0";
 const FO_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0";
 const DRAW_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0";
+const XLINK_NS: &str = "http://www.w3.org/1999/xlink";
+
+/// A prefix bound to `uri` in `scope` (preferring `canonical`), declaring a fresh prefix in
+/// `decls` when the scope has none.
+fn ns_prefix_for(uri: &str, canonical: &str, scope: &NsScope, decls: &mut Vec<(String, String)>) -> String {
+    if scope.get(canonical).is_some_and(|u| u.as_ref() == uri) {
+        return canonical.to_string();
+    }
+    if let Some((prefix, _)) = scope.visible().into_iter().find(|(_, u)| u.as_ref() == uri) {
+        return prefix.to_string();
+    }
+    let mut prefix = canonical.to_string();
+    let mut n = 1usize;
+    while scope.has(&prefix) || decls.iter().any(|(p, _)| p == &prefix) {
+        prefix = format!("{canonical}{n}");
+        n += 1;
+    }
+    decls.push((prefix.clone(), uri.to_string()));
+    prefix
+}
+
+/// The `style:background-image` child for a layout whose scope is `scope`, using prefixes bound
+/// to the ODF style and XLink namespaces there (declaring temporary prefixes when rebound).
+fn background_element(scope: &NsScope, href: &str, repeat: &str, opacity: &str) -> String {
+    let mut decls = Vec::new();
+    let s = ns_prefix_for(STYLE_NS, "style", scope, &mut decls);
+    let x = ns_prefix_for(XLINK_NS, "xlink", scope, &mut decls);
+    let mut decl_attrs = String::new();
+    for (prefix, uri) in &decls {
+        decl_attrs.push_str(&format!(" xmlns:{prefix}=\"{}\"", craft_xml::esc_attr(uri)));
+    }
+    format!(
+        "<{s}:background-image{decl_attrs} {x}:href=\"{}\" {x}:type=\"simple\" {x}:actuate=\"onLoad\" {s}:position=\"center center\" {s}:repeat=\"{repeat}\"{opacity}/>",
+        craft_xml::esc_attr(href)
+    )
+}
 
 fn known_ns(prefix: &str) -> Option<&'static str> {
     match prefix {
@@ -1537,7 +1573,11 @@ fn scan_open_attrs(open: &str) -> (usize, Vec<(usize, usize, String)>) {
 
 #[derive(Clone, Debug, Default)]
 struct NsScope {
+    /// Recent declaration nodes (at most [`NsScope::MAX_CHAIN`]); rest shadowed by `base`.
     top: Option<std::sync::Arc<NsBinding>>,
+    /// Compacted prefix → URI bindings, shared (cheap to clone) between scope snapshots.
+    base: Option<std::sync::Arc<std::collections::HashMap<std::sync::Arc<str>, std::sync::Arc<str>>>>,
+    depth: usize,
 }
 
 #[derive(Debug)]
@@ -1548,6 +1588,8 @@ struct NsBinding {
 }
 
 impl NsScope {
+    const MAX_CHAIN: usize = 32;
+
     fn get(&self, prefix: &str) -> Option<std::sync::Arc<str>> {
         let mut cur = self.top.as_ref();
         while let Some(b) = cur {
@@ -1556,20 +1598,29 @@ impl NsScope {
             }
             cur = b.parent.as_ref();
         }
-        None
+        self.base.as_ref().and_then(|m| m.get(prefix).cloned())
     }
     fn has(&self, prefix: &str) -> bool {
-        let mut cur = self.top.as_ref();
-        while let Some(b) = cur {
-            if b.prefix.as_ref() == prefix {
-                return true;
-            }
-            cur = b.parent.as_ref();
-        }
-        false
+        self.get(prefix).is_some()
     }
     fn insert(&mut self, prefix: String, uri: Option<std::sync::Arc<str>>) {
         self.top = Some(std::sync::Arc::new(NsBinding { prefix: std::sync::Arc::from(prefix), uri, parent: self.top.clone() }));
+        self.depth += 1;
+        if self.depth >= Self::MAX_CHAIN {
+            self.compact();
+        }
+    }
+    /// Fold the short declaration chain into a shared base map, keeping lookups O(1) and the
+    /// destruction chain bounded (no deep recursive `Arc` drop).
+    fn compact(&mut self) {
+        let visible = self.visible();
+        let mut map = std::collections::HashMap::with_capacity(visible.len());
+        for (prefix, uri) in visible {
+            map.insert(prefix, uri);
+        }
+        self.base = Some(std::sync::Arc::new(map));
+        self.top = None;
+        self.depth = 0;
     }
     /// Visible prefix → URI bindings, newest wins.
     fn visible(&self) -> Vec<(std::sync::Arc<str>, std::sync::Arc<str>)> {
@@ -1583,6 +1634,13 @@ impl NsScope {
                 out.push((b.prefix.clone(), uri.clone()));
             }
             cur = b.parent.as_ref();
+        }
+        if let Some(base) = &self.base {
+            for (prefix, uri) in base.iter() {
+                if seen.insert(prefix.clone()) {
+                    out.push((prefix.clone(), uri.clone()));
+                }
+            }
         }
         out
     }
@@ -2258,17 +2316,14 @@ fn page_background(doc: &Document, w: &mut Writer, mut styles: String) -> Result
     let opacity_value = format!("{:.2}", (100.0 - transparency).clamp(0.0, 100.0));
     let opacity_value = opacity_value.trim_end_matches('0').trim_end_matches('.');
     let opacity = if transparency > 0.0 { format!(" draw:opacity=\"{opacity_value}%\"") } else { String::new() };
-    let bg_el = format!(
-        "<style:background-image xlink:href=\"{}\" xlink:type=\"simple\" xlink:actuate=\"onLoad\" style:position=\"center center\" style:repeat=\"{repeat}\"{opacity}/>",
-        x(&name)
-    );
     // Replace or add the bitmap attributes and background child on every layout, preserving
     // unrelated properties and keeping only one background declaration.
     let layouts = layout_spans(&styles)?;
-    let mut out = String::with_capacity(styles.len() + bg_el.len() * 4);
+    let mut out = String::with_capacity(styles.len() + 256);
     let mut last = 0usize;
     for LayoutSpan { open, close, scope } in layouts {
         out.push_str(&styles[last..open.0]);
+        let bg_el = background_element(&scope, &name, repeat, &opacity);
         let raw = &styles[open.0..open.1];
         let self_closing = raw[..raw.len() - 1].trim_end().ends_with('/');
         let attrs = [
@@ -2388,6 +2443,35 @@ mod setting_tests {
 
     /// Only a 40-byte-or-larger uncompressed 1-bit BMP is recoloured: a core header or compressed
     /// DIB has no fields there and is written as it is.
+    #[test]
+    fn background_element_uses_scope_bound_prefixes() {
+        let mut scope = super::NsScope::default();
+        scope.insert("style".into(), Some(std::sync::Arc::from("urn:foreign")));
+        scope.insert("s".into(), Some(std::sync::Arc::from(super::STYLE_NS)));
+        scope.insert("xl".into(), Some(std::sync::Arc::from(super::XLINK_NS)));
+        let el = super::background_element(&scope, "Pictures/x.png", "stretch", "");
+        assert!(el.starts_with("<s:background-image "), "style prefix resolved in scope: {el}");
+        assert!(el.contains("xl:href=\"Pictures/x.png\""), "xlink prefix resolved in scope: {el}");
+        assert!(el.contains("s:repeat=\"stretch\""), "style attributes use the ODF prefix: {el}");
+    }
+
+    #[test]
+    fn deep_namespace_nesting_compacts_scope_and_is_safe_to_drop() {
+        let mut styles = String::from(
+            r#"<office:document-styles xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:s="urn:oasis:names:tc:opendocument:xmlns:style:1.0"><office:automatic-styles>"#,
+        );
+        for i in 0..2000 {
+            styles.push_str(&format!("<x xmlns:p{i}=\"urn:{i}\">"));
+        }
+        styles.push_str("<s:page-layout-properties/>");
+        for _ in 0..2000 {
+            styles.push_str("</x>");
+        }
+        styles.push_str("</office:automatic-styles></office:document-styles>");
+        let spans = super::layout_spans(&styles).unwrap();
+        assert_eq!(spans.len(), 1);
+    }
+
     #[test]
     fn namespace_equivalent_attributes_are_replaced_and_foreign_ones_kept() {
         let styles = r##"<office:document-styles xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:s="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:ext="urn:ext"><office:automatic-styles><s:page-layout-properties xmlns:f="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible&#58;1.0" f:background-color="#111111" ext:background-color="#222222"/></office:automatic-styles></office:document-styles>"##;
