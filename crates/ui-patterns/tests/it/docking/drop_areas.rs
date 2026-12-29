@@ -99,12 +99,8 @@ fn landed(before: &Layout<usize>, after: &Layout<usize>, target: usize) -> Lande
     }
     let (Some(at), Some(of)) = (after.place(&DRAGGED), after.place(&target)) else { return Landed::Elsewhere };
     let beside = |axis: Axis, first: bool| {
-        Beside(match (axis, first) {
-            (Axis::X, true) => DockSide::Start,
-            (Axis::X, false) => DockSide::End,
-            (Axis::Y, true) => DockSide::Top,
-            (Axis::Y, false) => DockSide::Bottom,
-        })
+        let (before, after) = if axis == Axis::X { (DockSide::Start, DockSide::End) } else { (DockSide::Top, DockSide::Bottom) };
+        Beside(if first { before } else { after })
     };
     match (&at, &of) {
         _ if at == of => Joins,
