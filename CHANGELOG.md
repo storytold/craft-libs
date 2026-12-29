@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-pathops: merges of a drawing with many areas take less time
+
+- `FaceMerger` finds the faces of its shapes, the size of each region and the edges that faces share once for all of its
+  merges. What is left of one of 510 crossing strips takes about 0.06 s to find instead of about 1 s. The outlines are
+  the same.
+- A region whose source index is past the shapes no longer matches a face by its position. It is united as it is given.
+
 ### craft-ui-contract: a document canvas leaves Alt presses to the Alt variant of a command
 
 - A document canvas leaves Alt with Home, End, Page Up, Page Down, a Ctrl or Cmd arrow or a Ctrl or Cmd Enter to the
