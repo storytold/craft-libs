@@ -141,9 +141,12 @@ enum Held {
     #[default]
     Hold,
     /// The boards `indices` move; a click that stays a click narrows a larger selection to `narrow`, and one on a
-    /// selected board's name label reports that board again. `by` is the move shown now.
+    /// selected board's name label reports that board again. `by` is the move shown now. `boards` are the name and the rect
+    /// of each of `indices` at the press, and `count` the number of boards then ([`Held::end_lost`]).
     Move {
         indices: Vec<usize>,
+        boards: Vec<(String, DocRect)>,
+        count: usize,
         copy: bool,
         narrow: Option<usize>,
         rect: DocRect,
@@ -153,7 +156,7 @@ enum Held {
         lock: ShiftLock,
     },
     /// Board `index`, whose rect was `rect` at the press, resized by `handle`; `name` and `count` are its name and the
-    /// number of boards then ([`Held::end_lost_resize`]).
+    /// number of boards then ([`Held::end_lost`]).
     Resize { index: usize, name: String, count: usize, rect: DocRect, handle: [i8; 2], run: Run<DocRect> },
     /// Shift-press inside board `toggle`: a new board when it drags, else the board toggles in the selection.
     New { toggle: usize, run: Run<DocRect>, start: Point },
@@ -172,16 +175,31 @@ impl Held {
         matches!(self, Held::Resize { .. })
     }
 
-    /// Ends a resize whose board can take it no longer: locked since the press, or `index` may name another board or
-    /// none (the number of boards changed, or the name there did). Returns its `Cancel` when the resize had begun; the
-    /// rest of the press does nothing.
-    fn end_lost_resize(&mut self, items: &[ArtboardItem]) -> Option<ArtboardEvent> {
-        let Held::Resize { index, name, count, .. } = self else { return None };
-        if items.len() == *count && items.get(*index).is_some_and(|item| !item.locked && item.name == *name) {
+    /// Ends a resize or a move whose boards can take it no longer: one is locked since the press, or its index may name
+    /// another board or none. Returns its `Cancel` when it had begun; the rest of the press does nothing.
+    fn end_lost(&mut self, items: &[ArtboardItem]) -> Option<ArtboardEvent> {
+        let lost = match self {
+            Held::Resize { index, name, count, .. } => {
+                items.len() != *count || items.get(*index).is_none_or(|item| item.locked || item.name != *name)
+            }
+            // A renamed board goes on moving, and so does one the app shows where the drag has it: only a board with
+            // another name and another rect is another board.
+            Held::Move { indices, boards, count, .. } => {
+                let other = |item: &ArtboardItem, (name, rect): &(String, DocRect)| item.locked || (item.name != *name && item.rect != *rect);
+                items.len() != *count
+                    || indices.iter().zip(boards.iter()).any(|(&index, board)| items.get(index).is_none_or(|item| other(item, board)))
+            }
+            Held::Hold | Held::New { .. } => false,
+        };
+        if !lost {
             return None;
         }
-        let Held::Resize { index, run, .. } = std::mem::take(self) else { return None };
-        run.cancel(CancelReason::HostChanged).map(|event| ArtboardEvent::Resize { index, event })
+        let reason = CancelReason::HostChanged;
+        match std::mem::take(self) {
+            Held::Resize { index, run, .. } => run.cancel(reason).map(|event| ArtboardEvent::Resize { index, event }),
+            Held::Move { indices, copy, run, .. } => run.cancel(reason).map(|event| ArtboardEvent::Move { indices, event, copy }),
+            Held::Hold | Held::New { .. } => None,
+        }
     }
 
     fn began(&self) -> bool {
@@ -299,7 +317,7 @@ impl<'a> ArtboardOverlay<'a> {
         let rules = self.press_rules();
         let mut held: Held = cx.press_slot::<Held>().clone().unwrap_or_default();
         let mut live = cx.press_slot::<Held>().is_some();
-        self.events.extend(held.end_lost_resize(self.items));
+        self.events.extend(held.end_lost(self.items));
         let snapping = |mods: Mods| {
             EdgeSnap::new(
                 move |along: Axis, position: f64, across: (f64, f64)| {
@@ -359,8 +377,11 @@ impl<'a> ArtboardOverlay<'a> {
                         }
                         let rect = union(self.items, &indices);
                         let run = Run::new(mint(cx), label(&words.move_board), DocVec::ZERO);
+                        let pressed = indices.iter().filter_map(|&i| self.items.get(i)).map(|item| (item.name.clone(), item.rect)).collect();
                         held = Held::Move {
                             indices,
+                            boards: pressed,
+                            count: self.items.len(),
                             copy: rules.alt_copies && mods.alt,
                             narrow,
                             rect,

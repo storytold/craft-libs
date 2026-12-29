@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-draw: an artboard drag ends when its boards change under it
+
+- `ArtboardOverlay` cancels a move when boards are added, removed or reordered during the drag, or a moved board is
+  locked, as it does a resize. Before, the release moved whichever boards were at the old indices, or the locked one.
+
 ### craft-font-store: no font is deleted without proof after an install or a removal that was cut short
 
 - The fonts of a removal that was cut short are deleted only when the removal was saved. Before, a `manifest.json` that

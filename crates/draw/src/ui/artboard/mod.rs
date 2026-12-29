@@ -176,7 +176,8 @@ pub enum ArtboardEvent {
         /// The board's pixel rect.
         rect: Rect,
     },
-    /// The selected boards moving by an offset in whole pixels (with their contents); `copy` for an Alt-drag.
+    /// The selected boards moving by an offset in whole pixels (with their contents); `copy` for an Alt-drag. A drag ends
+    /// in a `Cancel` when the app adds, removes, reorders or locks boards under it, so add a copy on the `Commit`.
     #[non_exhaustive]
     Move {
         /// Indices of the moved boards.
