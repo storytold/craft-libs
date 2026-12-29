@@ -190,7 +190,8 @@ impl<'a, K> Outline<'a, K> {
 
 impl<K> NavOutline for Outline<'_, K> {
     fn len(&self) -> usize {
-        self.order.len()
+        let len = self.order.len();
+        self.layout.map_or(len, |layout| layout.item_count(len).min(len))
     }
 
     fn depth(&self, at: usize) -> usize {

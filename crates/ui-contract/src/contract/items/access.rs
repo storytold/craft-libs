@@ -174,13 +174,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                     }
                 }
                 AccessAction::ShowContextMenu => self.row_menu(cx, layout, place, at, None, None),
-                AccessAction::ScrollIntoView => {
-                    self.reveal_with(layout, at);
-                    // In a view's body the view pans to the row (`reveal_with`); the rows' clipped rect would undo it.
-                    if self.scrolls && !self.in_view {
-                        self.reveal_around = Some(at);
-                    }
-                }
+                AccessAction::ScrollIntoView => self.reveal_with(layout, at),
                 AccessAction::Expand | AccessAction::Collapse => {
                     let open = request.action == AccessAction::Expand;
                     if self.source.has_children(at) && self.source.open(at) != open {

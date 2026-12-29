@@ -251,7 +251,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         let len = self.source.len();
         let key = self.source.key(at);
         let item_id = super::members::item_id(&ctx, id, &key);
-        let position = self.row_position(at, cells.len(), tree);
+        let position = self.row_position(self.layout.as_deref(), at, cells.len(), tree);
         let columns: Vec<craft_behavior::ColumnKey> = cells.iter().map(|(key, _)| key.clone()).collect();
         let column_count = cells.len();
         let mut icx = ItemCx {
@@ -442,9 +442,11 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         Vec2::new(size.x as f32, size.y as f32 + Self::tail_height(comp, ctx, id))
     }
 
-    /// The place of the row `at` in the collection's set, among `columns` columns, with its level in a tree.
-    pub(super) fn row_position(&self, at: usize, columns: usize, tree: bool) -> SetPosition {
-        let len = self.source.len();
+    /// The place of the row `at` in the collection's set, among `columns` columns, with its level in a tree. The set is
+    /// what `layout` keeps of the source, all of it before there is a layout.
+    pub(super) fn row_position(&self, layout: Option<&C::ItemLayout>, at: usize, columns: usize, tree: bool) -> SetPosition {
+        let entries = self.source.len();
+        let len = layout.map_or(entries, |layout| layout.item_count(entries).min(entries));
         let position = SetPosition::new(at - self.source.section_stops_before(at)).of(len - self.source.section_stops_before(len)).columns(columns);
         if tree { position.level(OutlineLevel::from_zero(self.source.depth(at))) } else { position }
     }
@@ -611,7 +613,7 @@ struct ItemsInputs {
 /// scrolling collection becomes the new owner for its descendants.
 fn row_scroll_owner(props: &CollectionProps, env: &Env, id: Id) -> Option<ScrollOwner> {
     if super::hooks::scrolls_rows(props, env) && !super::hooks::shares_view(props, env) {
-        Some(ScrollOwner { id, view: false })
+        Some(ScrollOwner { id, view: false, covered: 0.0 })
     } else {
         env.scroll_owner
     }

@@ -267,7 +267,11 @@ fn is_sidecar_aside(original: &Path) -> bool {
 /// only there. The contents of a file are read when the iterator comes to it. `None` when `kept` is empty or can't be read.
 fn other_names(kept: &Path, original: &Path, folders: [&Path; 2]) -> Option<impl Iterator<Item = PathBuf>> {
     let (stem, kind) = original.file_name()?.to_str()?.split_once('.')?;
-    let file = std::fs::File::open(kept).ok().filter(|_| has_contents(kept))?;
+    // Before the open: that of a FIFO waits until something writes to it.
+    if !has_contents(kept) {
+        return None;
+    }
+    let file = std::fs::File::open(kept).ok()?;
     // A sidecar gets no free key. The store lists no key with other characters.
     let is_from_move = move |name: &str| {
         name.split_once('.').is_some_and(|(key, extension)| {
@@ -1940,6 +1944,42 @@ mod tests {
         assert_eq!(std::fs::read(&new).unwrap(), b"work");
         assert_eq!(std::fs::metadata(&new).unwrap().permissions().mode() & 0o777, 0o600);
         assert_eq!(std::fs::read(&old).unwrap(), b"more");
+    }
+
+    /// To open a FIFO for reading waits until something writes to it. The copies move, also the one at its own name.
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_that_is_set_aside_is_not_opened() {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        for (suffix, copy, left, moved) in [
+            (".held", "a.pcraft", vec![".a.pcraft.1-0.held"], vec!["a.pcraft"]),
+            (".checked", "a.pcraft", vec![".a.pcraft.1-0.checked"], vec!["a.pcraft"]),
+            (".held", "b.pcraft", vec![], vec!["a.pcraft", "b.pcraft"]),
+            (".checked", "b.pcraft", vec![], vec!["a.pcraft", "b.pcraft"]),
+        ] {
+            let scratch = craft_testkit::temp::TempDir::new("recovery-fifo").unwrap();
+            let (from, to, pipe) = (scratch.path().join("from"), scratch.path().join("to"), scratch.path().join("pipe"));
+            std::fs::create_dir(&from).unwrap();
+            std::fs::write(from.join(copy), b"work").unwrap();
+            assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+            std::fs::hard_link(&pipe, from.join(format!(".a.pcraft.1-0{suffix}"))).unwrap();
+            let mut was_opened = false;
+            std::thread::scope(|threads| {
+                let adopting = threads.spawn(|| adopt_locked(&from, &to));
+                // This open succeeds only while the FIFO is open for reading, and it ends the wait there.
+                let mut writer = std::fs::OpenOptions::new();
+                writer.write(true).custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed());
+                while !adopting.is_finished() {
+                    was_opened |= writer.open(&pipe).is_ok();
+                    std::thread::yield_now();
+                }
+                assert_eq!(adopting.join().unwrap(), to);
+            });
+            assert!(!was_opened, "{suffix}, {copy}");
+            assert_eq!(if from.exists() { names(&from) } else { Vec::new() }, left, "{suffix}, {copy}");
+            assert_eq!(names(&to), moved, "{suffix}, {copy}");
+            assert_eq!(std::fs::read(to.join(copy)).unwrap(), b"work", "{suffix}, {copy}");
+        }
     }
 
     #[cfg(unix)]
