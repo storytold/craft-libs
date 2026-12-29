@@ -172,6 +172,21 @@ pub(crate) fn begin_owner(ctx: &Context, owner: Id) {
     });
 }
 
+/// Drops the records of `owners`, whose shown life ended (`memory::evict`, `memory::end_shown`).
+pub(crate) fn forget_owners(ctx: &Context, owners: &IdSet) {
+    with_popups(ctx, |popups| {
+        for owner in owners {
+            popups.owners.remove(owner);
+        }
+    });
+}
+
+/// How many components the popup bookkeeping of `ctx` holds a record of.
+#[cfg(feature = "testing")]
+pub(crate) fn owner_records(ctx: &Context) -> usize {
+    with_popups(ctx, |popups| popups.owners.len())
+}
+
 fn register(ctx: &Context, owner: Id, popup: Id) {
     with_popups(ctx, |popups| {
         let owned = popups.owners.entry(owner).or_default();

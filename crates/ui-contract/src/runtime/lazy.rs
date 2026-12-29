@@ -3,7 +3,8 @@
 //! stops it registered there, in their place in Tab order. A child no pass showed yet takes the estimate its user
 //! gives (a `Lazy`'s argument, a collection's item layout). The kept extents are the one previous-pass state of the
 //! run model, kept for every user in one store: `contract::Lazy` children and the rows of a collection. A scroll area
-//! that does not run keeps its children's entries; one that runs drops the entries it did not reach.
+//! that does not run keeps its children's entries while it is among the last `PARKED` to leave the screen; one that runs
+//! drops the entries it did not reach.
 //!
 //! The store also hands a scroll area, for the run that lays its content out, where its children start: the child
 //! its scroll position names (`Anchor`) and the first child at or after the view's start, so the area keeps the
@@ -716,6 +717,9 @@ pub(crate) struct Store {
     changes: Changes,
     /// The last frame each scroll area reached one of its children in.
     reached: IdMap<u64>,
+    /// The last frame a replay showed each collection in (`keep_area`): the collection did not run in it, so its rows
+    /// are kept as they are.
+    replayed: IdMap<u64>,
     /// What the real run that lays a scroll area's content out found, by area, from `begin` to `placed`.
     placed: IdMap<Placed>,
     /// The children each area's last real run placed, by area, from `placed` to the area's next.
@@ -725,10 +729,15 @@ pub(crate) struct Store {
 }
 
 impl Entry {
-    /// Whether the entry is shown: touched in this frame or the one before, or kept by a scroll area that did not run
-    /// (a tab switched away), whose kept offset its extent places.
-    fn live(&self, frame: u64, reached: &IdMap<u64>) -> bool {
-        self.touched + 1 >= frame || self.owner.is_some_and(|owner| reached.get(&owner).is_none_or(|ran| ran + 1 < frame))
+    /// Whether the entry is shown: touched in this frame or the one before.
+    fn shown(&self, frame: u64) -> bool {
+        self.touched + 1 >= frame
+    }
+
+    /// Whether a scroll area that did not run (a tab switched away) keeps the entry: its extent places the content the
+    /// area's kept offset shows. `reached` holds only the areas `drop_parked` left.
+    fn parked(&self, frame: u64, reached: &IdMap<u64>) -> bool {
+        self.owner.and_then(|owner| reached.get(&owner)).is_some_and(|ran| ran + 1 < frame)
     }
 
     /// Whether the entry keeps a memoized view's run.
@@ -770,6 +779,60 @@ impl Store {
         entry.touched = frame;
         entry
     }
+
+    /// Takes out the entries nothing keeps, once per frame; the caller drops them outside the store.
+    fn prune(&mut self, frame: u64) -> Vec<Entry> {
+        if self.pruned == frame {
+            return Vec::new();
+        }
+        self.pruned = frame;
+        // A child its scroll area did not reach in a frame the area ran is gone from it. An area that did not run (a tab
+        // switched away) keeps its children while it is among the last areas that left the screen.
+        self.drop_parked(frame);
+        let reached = &self.reached;
+        let dropped = |entry: &Entry| entry.owner.is_some_and(|owner| !reached.contains_key(&owner));
+        let kept = |entry: &Entry| entry.shown(frame) || entry.parked(frame, reached) || entry.memo() && !dropped(entry);
+        let mut gone: Vec<Entry> = self.entries.extract_if(|_, entry| !kept(entry)).map(|(_, entry)| entry).collect();
+        // A memoized view's entry outlives its absence by the memo rule: a view shown again with the same props replays.
+        let shown = self.entries.values().filter(|entry| entry.memo() && entry.shown(frame)).count();
+        let absent =
+            self.entries.iter().filter(|(_, entry)| !entry.shown(frame) && !entry.parked(frame, reached)).map(|(id, entry)| (entry.touched, *id));
+        for id in absent_past_room(shown, absent) {
+            gone.extend(self.entries.remove(&id));
+        }
+        let owners: IdSet = self.entries.values().filter_map(|entry| entry.owner).collect();
+        self.reached.retain(|owner, _| owners.contains(owner));
+        let reached = &self.reached;
+        self.siblings.retain(|owner, _| reached.contains_key(owner));
+        self.replayed.retain(|owner, _| reached.contains_key(owner));
+        gone
+    }
+
+    /// Drops the scroll areas that do not show, except the last `PARKED` to leave the screen: an area under an id that
+    /// never shows again (a closed document's panel) does not keep its children for good.
+    fn drop_parked(&mut self, frame: u64) {
+        if self.reached.len() <= PARKED {
+            return;
+        }
+        let replayed = &self.replayed;
+        let shown_in = |owner: &Id, ran: u64| replayed.get(owner).map_or(ran, |replayed| ran.max(*replayed));
+        let mut left: Vec<u64> = self.reached.iter().map(|(owner, ran)| shown_in(owner, *ran)).filter(|shown| shown + 1 < frame).collect();
+        left.sort_unstable_by(|a, b| b.cmp(a));
+        left.dedup();
+        if let Some(&oldest) = left.get(PARKED - 1) {
+            self.reached.retain(|owner, ran| shown_in(owner, *ran) >= oldest);
+        }
+    }
+}
+
+/// How many scroll areas that do not show keep their children. The areas that showed last in the same frame left the
+/// screen together (the nested areas of one tab) and count as one.
+const PARKED: usize = 32;
+
+/// How many children the running viewport's store keeps, and for how many scroll areas.
+#[cfg(feature = "testing")]
+pub(crate) fn kept_counts(ctx: &Context) -> (usize, usize) {
+    PerViewport::<Store>::with(ctx, pass::current_viewport(ctx), |store| (store.entries.len(), store.reached.len()))
 }
 
 /// The memo rule for absent entries, shared by every memo store (memoized views, `runtime::derived`): an entry
@@ -789,27 +852,10 @@ pub(crate) fn absent_past_room(shown: usize, absent: impl IntoIterator<Item = (u
 fn with<R>(ctx: &Context, f: impl FnOnce(&mut Store, u64, u64) -> R) -> R {
     let viewport = pass::current_viewport(ctx);
     let (pass_nr, frame) = (pass::pass_nr(ctx, viewport), pass::frame_nr(ctx, viewport));
-    PerViewport::<Store>::with(ctx, viewport, |store| {
-        // A child its scroll area did not reach in a frame the area ran is gone from it. An area that did not run
-        // (a tab switched away) keeps its children: their extents place the content its kept offset shows.
-        if store.pruned != frame {
-            store.pruned = frame;
-            let reached = &store.reached;
-            store.entries.retain(|_, entry| entry.memo() || entry.live(frame, reached));
-            // A memoized view's entry outlives its absence by the memo rule: a view shown again with the same props
-            // replays.
-            let shown = store.entries.values().filter(|entry| entry.memo() && entry.live(frame, reached)).count();
-            let absent = store.entries.iter().filter(|(_, entry)| !entry.live(frame, reached)).map(|(id, entry)| (entry.touched, *id));
-            for id in absent_past_room(shown, absent) {
-                store.entries.remove(&id);
-            }
-            let owners: IdSet = store.entries.values().filter_map(|entry| entry.owner).collect();
-            store.reached.retain(|owner, _| owners.contains(owner));
-            let reached = &store.reached;
-            store.siblings.retain(|owner, _| reached.contains_key(owner));
-        }
-        f(store, pass_nr, frame)
-    })
+    let (gone, out) = PerViewport::<Store>::with(ctx, viewport, |store| (store.prune(frame), f(store, pass_nr, frame)));
+    // A kept output can own values whose destruction reaches the runtime again.
+    drop(gone);
+    out
 }
 
 /// Runs `f` on the store as `with` does, for a write to the entry of the child `id`: inside a draft
@@ -1403,6 +1449,22 @@ pub(crate) fn keep(ctx: &Context, owner: Option<Id>, id: Id) {
     });
 }
 
+/// Notes that the collection `owner` shows, for the replays of the runs around it: a replay reaches neither the
+/// collection nor its rows, whose extents it keeps while the replays show it (`Store::drop_parked`).
+pub(crate) fn keep_area(ctx: &Context, owner: Id) {
+    replay::journal(
+        ctx,
+        || owner,
+        |ctx, &owner| {
+            with(ctx, |store, _, frame| {
+                if store.reached.contains_key(&owner) {
+                    store.replayed.insert(owner, frame);
+                }
+            });
+        },
+    );
+}
+
 /// Forgets runs containing an owner whose retained state changed outside their inputs. Nested records include the
 /// inner owners too, so every containing view runs again; unrelated views keep their records and measures.
 pub(crate) fn invalidate_owner(ctx: &Context, owner: Id) {
@@ -1474,14 +1536,16 @@ pub(crate) fn ran(ctx: &Context, id: Id, record: Record, place: Place, rect: Rec
     };
     let holes: Vec<Rect> = settled.record.facts.holes.iter().map(|hole| hole.rect).collect();
     settled.engaged |= pressed(ctx, place.layer, place.interactive_rect(rect).intersect(place.clip), &settled.record.facts.overlays, &holes);
-    with(ctx, |store, pass_nr, frame| {
+    let replaced = with(ctx, |store, pass_nr, frame| {
         settled.frame = frame;
         settled.pass = pass_nr;
-        if let Some(entry) = store.entries.get_mut(&id) {
-            entry.settled = Some(Arc::new(settled));
-            entry.measures.retain(|(_, seen, _)| *seen == pass_nr);
-        }
+        let settled = Arc::new(settled);
+        let Some(entry) = store.entries.get_mut(&id) else { return Some(settled) };
+        entry.measures.retain(|(_, seen, _)| *seen == pass_nr);
+        entry.settled.replace(settled)
     });
+    // As in `with`: the output of the run before can reach the runtime when it is dropped.
+    drop(replaced);
 }
 
 /// The size this pass's measuring run of the measure-only child `id` found, and the values it read: a later run in the

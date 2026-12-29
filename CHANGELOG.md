@@ -4,6 +4,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract: closed documents leave less in the interface's memory
+
+- An app that shows a panel under a new id for each document kept the panel's memoized views, `Lazy` children and
+  collection rows after the document had closed, for as long as it ran. Now the 32 scroll areas that left the
+  screen last keep them. The areas that leave in one frame count as one. A tab that is shown again after that runs its
+  views again and takes the extents of its rows from their estimates until they show.
+- A container that never changed its window mode, and one that does not collapse and was never closed, no longer leaves a
+  memory slot when it goes. When such a container was hidden for a while and shows again with
+  `Collapse::initially_open(false)`, it starts closed.
+- The records of components that have gone and of their popups are dropped.
+- The value a memoized view returned can use the interface's memory (`reset_scroll`) when it is dropped. Before, the
+  drop panicked.
+
 ### craft-image-codecs: the rows of a PNG can be read from a saved place
 
 - New: `PngDecodeRows::seek_rows` gives a `PngSeekRows`, which reads rows one at a time from the last saved place at or
