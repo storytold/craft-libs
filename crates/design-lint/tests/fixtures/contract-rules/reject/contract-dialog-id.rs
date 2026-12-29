@@ -61,6 +61,92 @@ fn salt_taken_back(ui: &mut Ui, first: bool) {
     Dialog::new("Two").show(ui, body); // reported
 }
 
+fn salt_taken_back_from_a_local(ui: &mut Ui, first: bool) {
+    let dialog = Dialog::new("One").id_salt("one");
+    if first {
+        dialog.id_source(IdSource::Auto).show(ui, body);
+    }
+    Dialog::new("Two").show(ui, body); // reported
+}
+
+fn after_a_skipped_round(ui: &mut Ui, state: &State) {
+    for name in ["One", "Two"] {
+        if state.skips(name) {
+            continue;
+        }
+        Dialog::new(name).show(ui, body);
+    }
+    Dialog::new("Three").show(ui, body); // reported
+}
+
+fn after_an_open_loop(ui: &mut Ui, state: &mut State) {
+    loop {
+        Dialog::prompt("Again?").show(ui, body);
+        if state.done() {
+            break;
+        }
+    }
+    Dialog::new("Help").show(ui, body); // reported
+}
+
+/// The name in the loop is not the one after it.
+fn after_a_loop_with_the_same_name(ui: &mut Ui, picked: bool, choices: &[bool]) {
+    for &picked in choices {
+        if picked {
+            Dialog::new("Choice").show(ui, body);
+        }
+    }
+    if !picked {
+        Dialog::new("Help").show(ui, body); // reported
+    }
+}
+
+fn after_a_loop_that_never_runs(ui: &mut Ui, first: bool) {
+    if first {
+        Dialog::new("One").show(ui, body);
+    }
+    for () in [] {
+        return;
+    }
+    Dialog::new("Two").show(ui, body); // reported
+}
+
+fn after_a_labeled_block(ui: &mut Ui, state: &State) {
+    'ask: {
+        for note in &state.notes {
+            if note.quiet {
+                break 'ask;
+            }
+        }
+        Dialog::prompt("Close?").show(ui, body);
+    }
+    Dialog::new("Help").show(ui, body); // reported
+}
+
+/// In a release build the first one is not always shown.
+fn in_some_builds(ui: &mut Ui, first: bool) {
+    if !cfg!(debug_assertions) && first {
+        Dialog::new("One").show(ui, body);
+    }
+    Dialog::new("Two").show(ui, body); // reported
+}
+
+/// The first condition is a part of the second one.
+fn under_wider_conditions(ui: &mut Ui, other: &mut Ui, state: &State) {
+    if let Some(Modal::Export) = state.modal {
+        Dialog::new("Export").show(ui, body);
+    }
+    if state.modal.is_some() {
+        Dialog::new("Any").show(ui, body); // reported
+    }
+    if state.page == Page::One {
+        Dialog::new("One").show(other, body);
+    }
+    if matches!(state.page, Page::One | Page::Two) {
+        Dialog::new("One or two").show(other, body); // reported
+    }
+}
+
 const SHOW: fn(&mut Ui, bool) = |ui, first| {
     if first {
         Dialog::new("One").show(ui, body);

@@ -106,7 +106,7 @@ fn a_dialog_whose_place_depends_on_another_is_flagged() {
     let src = fixture("reject", "contract-dialog-id.rs");
     let marked: Vec<_> = (1_usize..).zip(src.lines()).filter(|(_, line)| line.ends_with("// reported")).map(|(at, _)| at).collect();
     let found = analyze_contract(&src, Path::new(FAMILY), &scope(), false);
-    assert_eq!(marked.len(), 9);
+    assert_eq!(marked.len(), 18);
     assert_eq!(found.iter().map(|f| f.line).collect::<Vec<_>>(), marked, "{found:?}");
     assert!(rules_at(&src, "crates/unmapped/src/lib.rs", &scope()).is_empty(), "a module without a layer is not checked");
 
@@ -116,6 +116,8 @@ fn a_dialog_whose_place_depends_on_another_is_flagged() {
         format!("#![cfg(test)] {shown}"),
         format!("impl A {{ #[test] {shown} }}"),
         format!("trait A {{ #[cfg(test)] {shown} }}"),
+        format!("impl A {{ #[cfg(test)] const F: fn(&mut Ui, bool) = {{ {shown} f }}; }}"),
+        format!("trait A {{ #[cfg(test)] const F: fn(&mut Ui, bool) = {{ {shown} f }}; }}"),
     ] {
         let hits = |include_tests| {
             let found = analyze_contract(&test, Path::new(FAMILY), &scope(), include_tests);
@@ -123,6 +125,25 @@ fn a_dialog_whose_place_depends_on_another_is_flagged() {
         };
         assert_eq!((hits(false), hits(true)), (0, 1), "test code is checked where the config includes it: {test}");
     }
+}
+
+/// The dialog on the last line is reported behind a few conditions, and not where there are too many ways or too long
+/// ones to follow.
+#[test]
+fn the_ways_to_a_dialog_are_followed_up_to_a_limit() {
+    let reported = |between: &str| {
+        let src =
+            format!("fn f(ui: &mut Ui, first: bool) {{ if first {{ Dialog::new(1).show(ui, body); }}\n{between}\nDialog::new(2).show(ui, body); }}");
+        let found = analyze_contract(&src, Path::new(FAMILY), &scope(), false);
+        found.iter().any(|f| f.rule == "contract/dialog-id" && f.line == 3)
+    };
+    let returns = |count: usize| (0..count).map(|at| format!("if gone({at}) {{ return; }} ")).collect::<String>();
+    let either = |count: usize| {
+        let one = |at| format!("if picks({at}) {{ Dialog::new(3).show(ui, body); }} else {{ Dialog::new(4).show(ui, body); }} ");
+        (0..count).map(one).collect::<String>()
+    };
+    assert_eq!([returns(100), returns(5_000)].map(|between| reported(&between)), [true, false]);
+    assert_eq!([either(3), either(14)].map(|between| reported(&between)), [true, false]);
 }
 
 #[test]

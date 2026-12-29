@@ -117,12 +117,138 @@ fn written_rounds(ui: &mut Ui) {
     Dialog::new("Three").show(ui, body);
 }
 
+/// One dialog is shown on each way through the first two conditions.
+fn told_by_an_option(first: &mut Ui, second: &mut Ui, state: &State) {
+    if let Some(job) = &state.job {
+        Dialog::new(job.name()).show(first, body);
+    }
+    if state.job.is_none() {
+        Dialog::new("No job").show(first, body);
+    }
+    Dialog::new("Help").show(first, body);
+
+    if state.job.is_none() {
+        Dialog::new("No job").show(second, body);
+    }
+    if let Some(job) = &state.job {
+        Dialog::new(job.name()).show(second, body);
+    }
+    Dialog::new("Help").show(second, body);
+}
+
+fn told_by_a_result(first: &mut Ui, second: &mut Ui, state: &State) {
+    match &state.saved {
+        Ok(path) => drop(Dialog::new(path).show(first, body)),
+        _ => {}
+    }
+    if state.saved.is_err() {
+        Dialog::new("Not saved").show(first, body);
+    }
+    Dialog::new("Help").show(first, body);
+
+    if state.saved.as_ref().is_ok_and(Path::is_new) {
+        Dialog::new("New").show(second, body);
+    }
+    if let Err(error) = &state.saved {
+        Dialog::new(error).show(second, body);
+    }
+}
+
+fn after_a_let_else(ui: &mut Ui, state: &State) {
+    let Some(job) = &state.job else { return };
+    if state.job.is_none() {
+        Dialog::new("No job").show(ui, body);
+    }
+    Dialog::new(job.name()).show(ui, body);
+}
+
+/// The first pattern has a guard, and the last condition is the opposite of the one before it.
+fn told_by_two_conditions(first: &mut Ui, second: &mut Ui, state: &State) {
+    if matches!(state.page, Page::One | Page::Two if state.open) {
+        Dialog::new("One or two").show(first, body);
+    }
+    if state.page == Page::Three {
+        Dialog::new("Three").show(first, body);
+    }
+
+    if state.open && state.asks {
+        Dialog::new("Asks").show(second, body);
+    }
+    if !(state.open && state.asks) {
+        Dialog::new("Does not ask").show(second, body);
+    }
+    Dialog::new("Help").show(second, body);
+}
+
+/// A way that shows a dialog in a loop shows one, or does not come to the next dialog.
+fn loops_that_are_left(first: &mut Ui, second: &mut Ui, state: &State) {
+    loop {
+        if state.answered() {
+            Dialog::new("Answer").show(first, body);
+            break;
+        }
+    }
+    Dialog::new("Help").show(first, body);
+
+    for note in &state.notes {
+        if note.asks {
+            Dialog::new(note.name()).show(second, body);
+            return;
+        }
+    }
+    Dialog::new("Help").show(second, body);
+}
+
 /// The build decides which of these there are.
-fn by_build(ui: &mut Ui) {
+fn by_build(first: &mut Ui, second: &mut Ui) {
     if cfg!(debug_assertions) {
-        Dialog::new("One").show(ui, body);
+        Dialog::new("One").show(first, body);
+    }
+    Dialog::new("Two").show(first, body);
+
+    if cfg!(windows) && !cfg!(debug_assertions) {
+        Dialog::new("One").show(second, body);
+    }
+    Dialog::new("Two").show(second, body);
+
+    match cfg!(windows) {
+        true => drop(Dialog::new("One").show(third, body)),
+        false => {}
+    }
+    Dialog::new("Two").show(third, body);
+}
+
+/// The build decides whether the first dialog is shown.
+fn guarded_by_build(ui: &mut Ui) {
+    match () {
+        _ if cfg!(windows) => drop(Dialog::new("One").show(ui, body)),
+        _ => {}
     }
     Dialog::new("Two").show(ui, body);
+}
+
+/// One dialog is shown before Help whether or not the state is open.
+fn told_by_a_guard(second: &mut Ui, state: &State) {
+    match &state.modal {
+        _ if state.open => drop(Dialog::new("Open").show(second, body)),
+        _ => {}
+    }
+    if !state.open {
+        Dialog::new("Closed").show(second, body);
+    }
+    Dialog::new("Help").show(second, body);
+}
+
+/// The second arm runs where the first pattern does not match.
+fn told_by_the_arms_before(ui: &mut Ui, state: &State) {
+    if let Some(Modal::Export) = &state.modal {
+        Dialog::new("Export").show(ui, body);
+    }
+    match &state.modal {
+        Some(Modal::Export) => {}
+        Some(_) => drop(Dialog::new("Another").show(ui, body)),
+        None => {}
+    }
 }
 
 fn other_components(ui: &mut Ui, first: bool) {
