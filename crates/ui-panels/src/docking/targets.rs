@@ -567,6 +567,8 @@ struct Target<P> {
     /// The zones of the group's body, for a side of a group that takes drops in its zone of them
     /// ([`DockTargets::register_zones`]).
     zones: Option<Zones>,
+    /// The view the spot registered in ([`DockTargets::register_clip`]).
+    view: Option<Rect>,
 }
 
 impl<P> Target<P> {
@@ -584,13 +586,16 @@ pub(crate) struct Landing<P> {
     pub(crate) applies: Rect,
     /// The drop line of a band ([`DockTargets::register_band`]).
     pub(crate) line: Option<Rect>,
+    /// The spot is a zone of a group's body ([`DockTargets::register_zones`]).
+    pub(crate) in_zones: bool,
     /// The place the drag session keeps while the dock would take the drop (`DropTarget::place`).
     pub(crate) place: Id,
 }
 
 impl<P: Clone + Hash> Landing<P> {
     fn of(dock: Id, target: &Target<P>) -> Self {
-        Landing { spot: target.spot.clone(), applies: target.applies, line: target.line, place: dock.with(egui::util::hash(&target.spot)) }
+        let place = dock.with(egui::util::hash(&target.spot));
+        Landing { spot: target.spot.clone(), applies: target.applies, line: target.line, in_zones: target.zones.is_some(), place }
     }
 }
 
@@ -691,7 +696,7 @@ impl<P: Clone> DockTargets<P> {
             None => (rect, over_strip, line),
         };
         if rect.is_finite() && rect.is_positive() {
-            self.targets.push(Target { rect, over_strip, line, ..target });
+            self.targets.push(Target { rect, over_strip, line, view: self.clip, ..target });
         }
     }
 
@@ -902,6 +907,18 @@ impl<P: Clone + Send + 'static> DockTargets<P> {
         .flatten()
     }
 
+    /// The zones of the body of a group in the dock `dock` as the previous pass showed it, with the view they show in when
+    /// the group is in one ([`Self::register_clip`]). `None` outside a pass and for a group without zones, such as a
+    /// minimized one.
+    pub(crate) fn zones_of(ctx: &Context, dock: Id, in_group: impl Fn(&P) -> bool) -> Option<(Zones, Option<Rect>)> {
+        Self::before(ctx, dock, |targets| {
+            targets.targets.iter().find_map(|target| match &target.spot {
+                DockSpot::Group { anchor, .. } if in_group(anchor) => target.zones.map(|zones| (zones, target.view)),
+                _ => None,
+            })
+        })
+    }
+
     /// Where the tabs shown in `strip` end in reading direction, by the insertion spots the group's tabs registered in the
     /// previous pass. `None` for a `strip` that is the boundary beside one tab, and where no tab shows.
     pub(crate) fn tabs_end(ctx: &Context, dock: Id, strip: Rect, rtl: bool, in_group: impl Fn(&P) -> bool) -> Option<f32> {
@@ -958,7 +975,7 @@ impl<P: Clone + PartialEq + Debug + Send + Sync + 'static> DockTargets<P> {
                 Self::register_in(ctx, *dock, spot.clone(), *hit, *applies);
             },
         );
-        Self::with_dock(ctx, dock, |targets| targets.add(Target { spot, rect: hit, applies, over_strip: hit, line: None, zones: None }));
+        Self::with_dock(ctx, dock, |targets| targets.add(Target { spot, rect: hit, applies, over_strip: hit, line: None, zones: None, view: None }));
     }
 
     /// Registers the sides and the middle of the group of `anchor` in the zones `zones` of its body, each with its mark
@@ -981,7 +998,8 @@ impl<P: Clone + PartialEq + Debug + Send + Sync + 'static> DockTargets<P> {
         Self::with_dock(ctx, dock, |targets| {
             for side in [DockSide::Start, DockSide::End, DockSide::Top, DockSide::Bottom, DockSide::Center] {
                 let rect = zones.rect(side);
-                targets.add(Target { spot: DockSpot::group(anchor.clone(), side), rect, applies, over_strip: rect, line: None, zones: Some(zones) });
+                let spot = DockSpot::group(anchor.clone(), side);
+                targets.add(Target { spot, rect, applies, over_strip: rect, line: None, zones: Some(zones), view: None });
             }
         });
     }
@@ -1002,7 +1020,7 @@ impl<P: Clone + PartialEq + Debug + Send + Sync + 'static> DockTargets<P> {
         );
         let near = line.expand(reach).intersect(band);
         Self::with_dock(ctx, dock, |targets| {
-            targets.add(Target { spot, rect: band, applies: band, over_strip: near, line: Some(line), zones: None });
+            targets.add(Target { spot, rect: band, applies: band, over_strip: near, line: Some(line), zones: None, view: None });
         });
     }
 

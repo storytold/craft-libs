@@ -11,8 +11,9 @@ use crate::runtime::pass_state;
 use crate::runtime::windows::{self, DesktopPoint, WindowHost, WindowPlace};
 use crate::runtime::{cursor, frame, pointer};
 use crate::style::UiTokens;
+use craft_behavior::dock::Zones;
 use craft_behavior::keys::drop_operation;
-use craft_behavior::{Buttons, CancelReason, CopyKeys, Cursor, CursorIcon, CursorPriority, DropOperation, PointerButton, PressCancel};
+use craft_behavior::{Buttons, CancelReason, CopyKeys, Cursor, CursorIcon, CursorPriority, DockSide, DropOperation, PointerButton, PressCancel};
 use craft_keymap::Mods;
 use egui::{Context, Id, Pos2, Rect, Vec2, ViewportId};
 use std::any::{Any, TypeId};
@@ -122,7 +123,8 @@ pub enum DropMark {
     /// still shows in the area.
     #[non_exhaustive]
     Slot {
-        /// The rect the payload takes, or the room of the target where the payload's own rect is not known before the drop.
+        /// Where the payload's name shows: the rect the payload takes, the same size at the line for a payload that goes in
+        /// between two things, or the room of the target where the payload's own rect is not known before the drop.
         area: Rect,
         /// The edge the payload goes in at, such as the side of the window a panel docks to.
         line: Option<[Pos2; 2]>,
@@ -137,9 +139,97 @@ pub enum DropMark {
         /// Where in the strip the payload's tab goes in.
         line: Option<[Pos2; 2]>,
     },
+    /// The payload goes into one of the zones a target divides into, such as the side of a frame a panel splits. The zones
+    /// show, each outlined and the one that takes the drop filled, and the area the payload takes is outlined over them.
+    #[non_exhaustive]
+    Zones {
+        /// The zones of the target under the pointer.
+        zones: DropZones,
+        /// The rect the payload takes; `None` for one that stays in its place in the target, such as a tab that moves
+        /// among the tabs of its own group.
+        area: Option<Rect>,
+        /// Where in the area the payload goes in, such as the tab position of a panel joining a group.
+        line: Option<[Pos2; 2]>,
+    },
     /// No mark: the target takes the drop but the ghost layer draws nothing and reports no mark node, as a window
     /// that takes OS files where the app shows no veil (L-92).
     None,
+}
+
+/// The zones of a drop target as its mark shows them ([`DropMark::Zones`]), from the value the target tests a drop with.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DropZones {
+    zones: Zones,
+    /// The zones that take the payload, by the order of [`ZONES`].
+    takes: [bool; ZONES.len()],
+    hit: DockSide,
+    strip: Option<Rect>,
+    view: Option<Rect>,
+}
+
+/// Every zone a target can have, the middle last.
+const ZONES: [DockSide; 5] = [DockSide::Start, DockSide::End, DockSide::Top, DockSide::Bottom, DockSide::Center];
+
+/// One shape of a [`DropZones`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct ZoneShape {
+    /// The zone it belongs to.
+    pub side: DockSide,
+    /// Its corners, going around it.
+    pub corners: [Pos2; 4],
+    /// The drop goes into its zone.
+    pub hit: bool,
+}
+
+impl DropZones {
+    /// The zones of `zones` that `takes` says take the payload; the drop goes into the one at `hit`.
+    pub fn new(zones: Zones, hit: DockSide, takes: impl Fn(DockSide) -> bool) -> Self {
+        DropZones { zones, takes: ZONES.map(takes), hit, strip: None, view: None }
+    }
+
+    /// `strip`, the target's tab strip, takes what the middle does and shows as a part of it.
+    #[must_use]
+    pub fn strip(mut self, strip: Option<Rect>) -> Self {
+        self.strip = strip;
+        self
+    }
+
+    /// The zones show only inside `view`, such as the view of the column the target scrolls in.
+    #[must_use]
+    pub fn view(mut self, view: Option<Rect>) -> Self {
+        self.view = view;
+        self
+    }
+
+    /// The shapes of the zones that take the payload, which [`shown_in`](Self::shown_in) cuts.
+    pub fn shapes(&self) -> impl Iterator<Item = ZoneShape> + '_ {
+        let strip = self
+            .strip
+            .filter(|strip| strip.is_positive())
+            .map(|strip| [strip.left_top(), strip.right_top(), strip.right_bottom(), strip.left_bottom()]);
+        ZONES.into_iter().zip(self.takes).filter(|(_, takes)| *takes).flat_map(move |(side, _)| {
+            let strip = strip.filter(|_| side == DockSide::Center);
+            self.zones.shape(side).into_iter().chain(strip).map(move |corners| ZoneShape { side, corners, hit: side == self.hit })
+        })
+    }
+
+    /// The view the shapes show in; `None` where all of each shows.
+    pub fn shown_in(&self) -> Option<Rect> {
+        self.view
+    }
+
+    /// The zones with each of their rects passed through `map`, with the same rect of `to`.
+    fn moved(self, to: &Self, map: impl Fn(Rect, Rect) -> Rect) -> Self {
+        let ([body, inner], [to_body, to_inner]) = (self.zones.rects(), to.zones.rects());
+        let some = |rect: Option<Rect>, to: Option<Rect>| rect.map(|rect| to.map_or(rect, |to| map(rect, to)));
+        DropZones {
+            zones: self.zones.with_rects([map(body, to_body), map(inner, to_inner)]),
+            strip: some(self.strip, to.strip),
+            view: some(self.view, to.view),
+            ..self
+        }
+    }
 }
 
 crate::stays!(Arc<crate::style::UiTokens>, DropOperation, TargetReach);
@@ -170,6 +260,11 @@ impl crate::runtime::Shift for DropMark {
             (DropMark::Tabs { area, strip, line: at }, DropMark::Tabs { area: to_area, strip: to_strip, line: to_at }) => {
                 DropMark::Tabs { area: rect(*area, *to_area), strip: rect(*strip, *to_strip), line: line(*at, *to_at) }
             }
+            (DropMark::Zones { zones, area, line: at }, DropMark::Zones { zones: to_zones, area: to_area, line: to_at }) => DropMark::Zones {
+                zones: zones.moved(to_zones, rect),
+                area: area.map(|area| to_area.map_or(area, |to| rect(area, to))),
+                line: line(*at, *to_at),
+            },
             _ => *self,
         }
     }
@@ -201,6 +296,11 @@ impl DropMark {
         DropMark::Tabs { area, strip, line }
     }
 
+    /// The payload goes into one of `zones` and takes `area`, at `line`.
+    pub const fn zones(zones: DropZones, area: Option<Rect>, line: Option<[Pos2; 2]>) -> Self {
+        DropMark::Zones { zones, area, line }
+    }
+
     /// The mark with every point passed through `map`.
     pub(crate) fn mapped(self, map: impl Fn(Pos2) -> Pos2) -> Self {
         let rect = |rect: Rect| Rect::from_two_pos(map(rect.min), map(rect.max));
@@ -210,6 +310,9 @@ impl DropMark {
             DropMark::Region { area, line } => DropMark::Region { area: rect(area), line: line.map(|line| line.map(&map)) },
             DropMark::Slot { area, line } => DropMark::Slot { area: rect(area), line: line.map(|line| line.map(&map)) },
             DropMark::Tabs { area, strip, line } => DropMark::Tabs { area: rect(area), strip: rect(strip), line: line.map(|line| line.map(&map)) },
+            DropMark::Zones { zones, area, line } => {
+                DropMark::Zones { zones: zones.moved(&zones, |of, _| rect(of)), area: area.map(rect), line: line.map(|line| line.map(&map)) }
+            }
             DropMark::None => DropMark::None,
         }
     }
@@ -1950,6 +2053,10 @@ fn report_mark_node(ui: &egui::Ui, owner: Id, layer: Layer, mark: DropMark, key:
     let rect = match mark {
         DropMark::Line { from, to } => Rect::from_two_pos(from, to),
         DropMark::Into(rect) | DropMark::Region { area: rect, .. } | DropMark::Slot { area: rect, .. } | DropMark::Tabs { area: rect, .. } => rect,
+        DropMark::Zones { area, line, .. } => match area.or(line.map(|[from, to]| Rect::from_two_pos(from, to))) {
+            Some(rect) => rect,
+            None => return,
+        },
         DropMark::None => return,
     };
     let mut node = SubNode::new(MARK_NODE.at(crate::runtime::memory::key_salt(&key)), Role::GRAPHICS_OBJECT);

@@ -100,6 +100,30 @@ impl Zones {
         }
     }
 
+    /// The outline of the zone at `side`, the points [`side_at`](Self::side_at) gives it: a trapezoid between the edges of
+    /// the body and of the middle where the zones meet diagonally, else a rect. Its corners go around it. `None` for a side
+    /// without a zone.
+    pub fn shape(&self, side: DockSide) -> Option<[Pos2; 4]> {
+        let corners = |rect: Rect| [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom()];
+        let rect = self.rect(side);
+        if !rect.is_positive() {
+            return None;
+        }
+        // The edge of a rect that starts at this corner of `corners`.
+        let edge = match side {
+            DockSide::Top => 0,
+            DockSide::Bottom => 2,
+            DockSide::Start | DockSide::End if (side == DockSide::Start) == self.rtl => 1,
+            DockSide::Start | DockSide::End => 3,
+            DockSide::Center => return Some(corners(rect)),
+        };
+        if !self.diagonal {
+            return Some(corners(rect));
+        }
+        let (body, inner, next) = (corners(self.body), corners(self.inner), (edge + 1) % 4);
+        Some([body[edge], body[next], inner[next], inner[edge]])
+    }
+
     /// The body and the middle, the two rects the zones are made of.
     pub fn rects(&self) -> [Rect; 2] {
         [self.body, self.inner]
@@ -132,6 +156,34 @@ mod tests {
                         assert!(zones.rect(side).expand(0.001).contains(at), "{size:?} {width}x{height} rtl {rtl}: {side:?} at {at:?}");
                     }
                     assert!(SIDES.iter().all(|side| body.expand(0.001).contains_rect(zones.rect(*side))), "{size:?} {width}x{height}");
+                }
+            }
+        }
+    }
+
+    /// A zone's outline holds the points the zone takes and no others: what a mark shows is what a drop hits.
+    #[test]
+    fn the_outline_of_a_zone_is_where_it_takes_a_drop() {
+        // The side of the edge from `a` to `b` that `at` lies on; above 0 inside a shape whose corners go around clockwise.
+        let inside = |[a, b]: [Pos2; 2], at: Pos2| (b.x - a.x) * (at.y - a.y) - (b.y - a.y) * (at.x - a.x);
+        for size in [ZoneSize::Depth(24.0), ZoneSize::Frame(40.0), ZoneSize::Column(24.0), ZoneSize::Foot(24.0)] {
+            for (width, height) in [(300.0, 200.0), (30.0, 400.0), (400.0, 90.0)] {
+                for rtl in [false, true] {
+                    let body = Rect::from_min_size(Pos2::new(10.0, 20.0), emath::vec2(width, height));
+                    let zones = zones(body, size, rtl);
+                    for step in 0..1600 {
+                        // Off the borders, which belong to one of two zones.
+                        let at = body.min + emath::vec2(width * ((step % 40) as f32 + 0.37) / 40.0, height * ((step / 40) as f32 + 0.71) / 40.0);
+                        for side in SIDES {
+                            let shape = zones.shape(side);
+                            let depth = shape.map(|shape| (0..4).map(|n| inside([shape[n], shape[(n + 1) % 4]], at)).fold(f32::INFINITY, f32::min));
+                            if depth.is_some_and(|depth| depth.abs() < 0.01) {
+                                continue;
+                            }
+                            let shown = depth.is_some_and(|depth| depth > 0.0);
+                            assert_eq!(shown, zones.side_at(at) == Some(side), "{size:?} {width}x{height} rtl {rtl}: {side:?} at {at:?}");
+                        }
+                    }
                 }
             }
         }

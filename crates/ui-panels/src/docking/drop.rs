@@ -9,11 +9,11 @@
 use super::placed::{Laid, split_keeping_row_below};
 use super::targets::Landing;
 use super::{DockSpot, DockTargets, FloatSpace, GroupDrag, PanelDrag, PanelKey, Placing, WindowColumn, placed_rect};
-use crate::contract::{Component, Cx, DropMark, DropOperation, DropTarget, NameBeside, Pointer as _};
+use crate::contract::{Component, Cx, DropMark, DropOperation, DropTarget, DropZones, NameBeside, Pointer as _};
 use crate::primitives::IconSpec;
 use crate::runtime::drag::{self, DragPreview};
 use crate::runtime::env::{AppValues, EnvValue, EnvView, Label};
-use craft_behavior::dock::{Action, DockEdge, DockPlacement, Floating, Layout, Node, PanelPlace, Permissions, Target};
+use craft_behavior::dock::{Action, Column, DockEdge, DockPlacement, Floating, Group, Layout, Node, PanelPlace, Permissions, Target, node_at};
 use craft_behavior::{CancelReason, DockSide};
 use egui::{Context, Id, Pos2, Rect, Vec2};
 use std::any::Any;
@@ -410,10 +410,11 @@ where
 /// The drop target of one dock over one layout, for a tab drag ([`PanelDrag`]) and a group drag ([`GroupDrag`]).
 ///
 /// It accepts a move only. A release over a spot docks the unit there. With `placing`, the mark over a spot is the
-/// region the unit takes once dropped, laid out in the room the dock registered ([`placed_rect`]); a tab insertion
-/// marks the group it joins as shown now, with its tab line; a reorder inside the unit's own group, and a drop whose
-/// panels get no rect of their own, mark the spot ([`DockSpot::mark`]). [`marks`](Self::marks) picks lines along the
-/// edges instead of regions. Ctrl or Cmd held at the release floats it instead (Photoshop: the key prevents docking),
+/// region the unit takes once dropped, laid out in the room the dock registered ([`placed_rect`]), or for a drop between
+/// two things, such as two groups of a column, the line it goes in at; a tab insertion marks the group it joins as shown
+/// now, with its tab line; a reorder inside the unit's own group, and a drop whose panels get no rect of their own, mark
+/// the spot ([`DockSpot::mark`]). [`marks`](Self::marks) picks lines for every drop. Where every panel is a frame
+/// ([`frames`](Self::frames)) the mark is always the region, and over a group it shows the group's zones too. Ctrl or Cmd held at the release floats it instead (Photoshop: the key prevents docking),
 /// and with `float_on_empty` a release that no spot takes floats it over open ground and outside the dock's room; both
 /// float it into `space` under the pointer. Over panels and the boundaries between them
 /// ([`DockTargets::register_ground`]) a release that no spot takes leaves the unit where it is: the target refuses it
@@ -449,6 +450,9 @@ pub struct DockDropTarget<'a, P> {
     pub placing: Option<Placing<'a, P>>,
     /// How the target marks where the unit lands (`DockConfig::drop_marks`).
     pub marks: super::DropMarks,
+    /// Every panel is a frame (`DockConfig::side_edge_zones`), so a drop beside one splits it: with
+    /// [`DropMarks::Regions`](super::DropMarks::Regions) the mark shows the zones of the group under the pointer.
+    pub frames: bool,
 }
 
 /// See [`DockDropTarget::in_space`].
@@ -473,6 +477,7 @@ impl<'a, P> DockDropTarget<'a, P> {
             title_bar_docks: true,
             placing: None,
             marks: super::DropMarks::Regions,
+            frames: false,
         }
     }
 }
@@ -513,19 +518,7 @@ impl<P: Clone + Eq + Hash + Send + 'static> DockDropTarget<'_, P> {
             let room = DockTargets::<P>::room(self.ctx, self.dock);
             let laid = room.zip(self.placing.as_ref()).map(|(room, placing)| Laid { room, placing, rtl: self.rtl });
             if let Some((action, after)) = action_for(self.layout, spot, &unit, self.permissions, laid) {
-                let region = self.region(spot, &unit, &after);
-                let lines = (self.marks == super::DropMarks::Lines).then(|| self.line_mark(&landing, &unit, region)).flatten();
-                let mark = match (lines, region) {
-                    (Some(mark), _) => mark,
-                    (None, Some(area)) => match self.tab_line(spot, applies) {
-                        Some([from, to]) => DropMark::region_at(area, from, to),
-                        None => DropMark::region(area),
-                    },
-                    (None, None) => match self.tab_line(spot, applies) {
-                        Some([from, to]) => DropMark::line(from, to),
-                        None => spot.mark(applies, self.rtl)?,
-                    },
-                };
+                let mark = self.mark_of(&landing, &unit, &after, laid)?;
                 // The column's edge band reaches past its icons, so keep the name off them and the pointer there too.
                 let beside = if matches!(spot, DockSpot::Column { .. }) && DockTargets::<P>::icons_at(self.ctx, self.dock, at).is_none() {
                     [applies.left(), applies.right()]
@@ -542,6 +535,86 @@ impl<P: Clone + Eq + Hash + Send + 'static> DockDropTarget<'_, P> {
             return None;
         }
         self.float_marked(&unit, at, drag)
+    }
+
+    /// The mark of a drop of `unit` on `landing`, which leaves the layout `after` ([`DockDropTarget`] tells which it is);
+    /// `None` for a spot that takes no drop.
+    fn mark_of(&self, landing: &Landing<P>, unit: &DragUnit<P>, after: &Layout<P>, laid: Option<Laid<'_, P>>) -> Option<DropMark> {
+        let (spot, region) = (&landing.spot, self.region(&landing.spot, unit, after));
+        let lines = self.marks == super::DropMarks::Lines;
+        let between = !self.frames && self.between(spot, unit, after);
+        if (lines || between)
+            && let Some(mark) = self.line_mark(landing, unit, region, between)
+        {
+            return Some(mark);
+        }
+        let line = self.tab_line(spot, landing.applies);
+        if self.frames
+            && !lines
+            && let Some(zones) = self.zones(landing, unit, laid)
+        {
+            return Some(DropMark::zones(zones, region, line));
+        }
+        match (region, line) {
+            (Some(area), Some([from, to])) => Some(DropMark::region_at(area, from, to)),
+            (Some(area), None) => Some(DropMark::region(area)),
+            (None, Some([from, to])) => Some(DropMark::line(from, to)),
+            (None, None) => spot.mark(landing.applies, self.rtl),
+        }
+    }
+
+    /// The zones of the group under the pointer that take `unit`, for a drop on one of them or on the group's tabs, which
+    /// take what the middle does. `None` for another drop and for a group without zones.
+    fn zones(&self, landing: &Landing<P>, unit: &DragUnit<P>, laid: Option<Laid<'_, P>>) -> Option<DropZones> {
+        let (anchor, hit) = match &landing.spot {
+            DockSpot::Group { anchor, side } if landing.in_zones => (anchor, *side),
+            DockSpot::Tab { anchor, .. } => (anchor, DockSide::Center),
+            _ => return None,
+        };
+        let group = members(self.layout, anchor);
+        let in_group = |panel: &P| group.contains(panel);
+        let (zones, view) = DockTargets::<P>::zones_of(self.ctx, self.dock, in_group)?;
+        let takes = |side| action_for(self.layout, &DockSpot::group(anchor.clone(), side), unit, self.permissions, laid).is_some();
+        let strip = DockTargets::<P>::strip_rect(self.ctx, self.dock, in_group);
+        Some(DropZones::new(zones, hit, takes).strip(strip).view(view))
+    }
+
+    /// Whether a drop on `spot`, which leaves the layout `after`, puts `unit` between two things the dock shows: groups of a
+    /// column, columns, a dock and the canvas, or the canvas and the row under it. First or last in a column and at the edge
+    /// of the window there is one thing beside it. A tab join is no such drop, and neither is one beside a frame, which
+    /// takes a part of that frame.
+    fn between(&self, spot: &DockSpot<P>, unit: &DragUnit<P>, after: &Layout<P>) -> bool {
+        match spot {
+            DockSpot::Tab { .. } | DockSpot::Group { side: DockSide::Center, .. } | DockSpot::Blocked => return false,
+            DockSpot::Row { .. } => return true,
+            _ => {}
+        }
+        let moved = moving_panels(self.layout, unit);
+        let hidden = |panel: &P| self.placing.as_ref().is_some_and(|placing| placing.hide.hides(panel, placing.protected));
+        let shows = |group: &&Group<P>| group.panels.iter().any(|panel| !hidden(panel));
+        let column_shows = |column: &Column<P>| column.groups.iter().any(|group| shows(&group));
+        let moves = |group: &Group<P>| group.panels.iter().any(|panel| moved.contains(panel));
+        // A unit of several groups keeps them together, so the first and the last group tell what lies around it.
+        let inside = |column: &Column<P>| {
+            let mut groups = column.groups.iter().filter(shows);
+            let first = groups.next();
+            let last = groups.next_back().or(first);
+            [first, last].into_iter().all(|group| group.is_some_and(|group| !moves(group)))
+        };
+        match after.place(unit.lead()) {
+            Some(PanelPlace::Dock { path, column, .. }) => {
+                let Some(Node::Dock { columns, .. }) = after.root.as_ref().and_then(|root| node_at(root, &path)) else { return false };
+                let Some(own) = columns.get(column) else { return false };
+                if !own.groups.iter().all(moves) {
+                    return inside(own);
+                }
+                // A new column. The columns are listed from the window edge inwards, and past the last one lies what the dock
+                // stands beside.
+                columns[..column].iter().any(column_shows) && (columns[column + 1..].iter().any(column_shows) || !path.is_empty())
+            }
+            Some(PanelPlace::Floating { window, .. }) => after.floating.get(window).is_some_and(|window| inside(&window.column)),
+            _ => false,
+        }
     }
 
     /// What a drop at `at` lands on, the place the drag keeps first.
@@ -624,12 +697,12 @@ impl<P: Clone + Eq + Hash + Send + 'static> DockDropTarget<'_, P> {
         Some(end.map_or(line, |x| line.map(|at| Pos2::new(x, at.y))))
     }
 
-    /// The mark of a drop of `unit` on a spot with [`super::DropMarks::Lines`], where the unit takes `area`: the line of
-    /// the spot, as long as `area` along it, or for a tab join the group's frame and tab strip. A unit without an `area`
-    /// of its own, such as a tool rail, has the whole line of the band it lands on. `None` where the mark is the one of
-    /// [`super::DropMarks::Regions`]: a reorder inside the unit's own group, a join of a group without a tab strip, and
-    /// a unit without an `area` beside a group.
-    fn line_mark(&self, landing: &Landing<P>, unit: &DragUnit<P>, area: Option<Rect>) -> Option<DropMark> {
+    /// The mark of a drop of `unit` on a spot as a line, where the unit takes `area`: the line of the spot, as long as `area`
+    /// along it, or for a tab join the group's frame and tab strip. A unit without an `area` of its own, such as a tool
+    /// rail, has the whole line of the band it lands on. The unit's name shows in `area`, and at the line for a drop
+    /// `between` two things, which make room for it on both sides of the line. `None` where the mark is no line: a reorder
+    /// inside the unit's own group, a join of a group without a tab strip, and a unit without an `area` beside a group.
+    fn line_mark(&self, landing: &Landing<P>, unit: &DragUnit<P>, area: Option<Rect>, between: bool) -> Option<DropMark> {
         let Landing { spot, applies, line: band, .. } = landing;
         let (applies, band) = (*applies, *band);
         if let DockSpot::Tab { anchor, .. } | DockSpot::Group { anchor, side: DockSide::Center } = spot {
@@ -651,12 +724,14 @@ impl<P: Clone + Eq + Hash + Send + 'static> DockDropTarget<'_, P> {
                 _ => return None,
             },
         };
-        let line = if (to.x - from.x).abs() >= (to.y - from.y).abs() {
-            [Pos2::new(area.left(), from.y), Pos2::new(area.right(), from.y)]
+        // The line, and how far the area lies from starting at it.
+        let (line, off) = if (to.x - from.x).abs() >= (to.y - from.y).abs() {
+            ([Pos2::new(area.left(), from.y), Pos2::new(area.right(), from.y)], Vec2::new(0.0, from.y - area.top()))
         } else {
-            [Pos2::new(from.x, area.top()), Pos2::new(from.x, area.bottom())]
+            let start = if self.rtl { area.right() } else { area.left() };
+            ([Pos2::new(from.x, area.top()), Pos2::new(from.x, area.bottom())], Vec2::new(from.x - start, 0.0))
         };
-        Some(DropMark::slot(area, Some(line)))
+        Some(DropMark::slot(if between { area.translate(off) } else { area }, Some(line)))
     }
 
     /// The region a drop of `unit` on `spot` marks: for a tab join, the group it joins as shown now (production's
