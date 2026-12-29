@@ -16,7 +16,7 @@ use crate::runtime::memory::sub;
 use crate::runtime::windows::{self, ResizeEdge, WindowAction, WindowHit};
 use crate::runtime::{keys, pointer};
 use crate::style::UiTokens;
-use craft_behavior::{CursorIcon, GesturePhase, HitLevel, HitPriority, PartKey, PointerEvent, PointerKind, PressPhase};
+use craft_behavior::{CursorIcon, GesturePhase, HitLevel, HitPriority, PartKey, PointerButton, PointerEvent, PointerKind, PressPhase};
 use craft_host::target::{Caps, Os, WindowChrome, WindowState};
 use craft_keymap::{Chord, Key, Mods};
 use egui::{Context, Id, Pos2, Rect, Vec2, ViewportId};
@@ -1164,7 +1164,9 @@ fn move_band(props: &ContainerProps, regions: &Regions, rect: Rect, to_edges: bo
     line.intersect(rect)
 }
 
-/// The pass's last pointer move, in the window's coordinates.
+/// The pass's last pointer move, in the window's coordinates, before the button that drags the window went up.
 fn last_move(ctx: &Context) -> Option<Pos2> {
-    pointer::pass_pointer(ctx).events.iter().rev().find_map(|event| if let PointerEvent::Moved { at, .. } = event { Some(*at) } else { None })
+    let pass = pointer::pass_pointer(ctx);
+    let held = pass.events.iter().take_while(|event| !matches!(event, PointerEvent::Released { button: PointerButton::Primary, .. }));
+    held.filter_map(|event| if let PointerEvent::Moved { at, .. } = event { Some(*at) } else { None }).last()
 }

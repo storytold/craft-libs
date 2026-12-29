@@ -1027,9 +1027,10 @@ pub(crate) fn note_moved_pointer(ctx: &Context, viewport: ViewportId, desktop: O
 }
 
 /// Records where the pointer let go of the move the app ran of `viewport`'s window, before the move's own pointer is
-/// forgotten: the system's pointer, else `moved`, the pass's last pointer move in the window's coordinates, else the
-/// move's last step. A release event repeats the place of the last pointer move in the window, and the window moved by a
-/// step since, so mapped by where the window lies it is off by that step, however long the pointer rested.
+/// forgotten: the system's pointer, else `moved`, the pass's last pointer move before the release in the window's
+/// coordinates, else the move's last step. A release event repeats the place of the last pointer move in the window, and
+/// the window moved by a step since, so mapped by where the window lies it is off by that step, however long the pointer
+/// rested.
 pub(crate) fn note_let_go(ctx: &Context, viewport: ViewportId, moved: Option<Pos2>) {
     let point = system_point(ctx).or_else(|| Some(WindowHost::of(ctx).place(viewport)?.to_desktop(moved?)));
     PerViewport::<Record>::with(ctx, viewport, |record| record.let_go = point.or(record.moved_pointer));
