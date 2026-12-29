@@ -2578,6 +2578,7 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
 - `craft_ui::contract::DropPlace`: `pub enum DropPlace { Between, Onto, Spot }`. Where a drop kind takes its drops.
 - `craft_ui::contract::DropTarget`: re-export of `craft_ui::runtime::drag::DropTarget`.
 - `craft_ui::contract::DropZone`: re-export of `craft_ui::runtime::drag::DropZone`.
+- `craft_ui::contract::DropZones`: re-export of `craft_ui::runtime::drag::DropZones`.
 - `craft_ui::contract::EDIT_MENU`: `pub const EDIT_MENU: &str`. The popup name of a text part's edit menu: step 8b registers it for every text part, and the text control opens and shows it from its `overlay` hook.
 - `craft_ui::contract::EdgePress`: `pub struct EdgePress<'a, K>`. The line between two adjacent rows as a target of its own while `mods` are held (Photoshop's Alt-click between two layers clips the upper one).
   - `pub fn new(mods: Mods, test: impl Fn(&K, &K) -> Option<Cursor> + 'a) -> Self`. The edge press while exactly `mods` are held, on the lines `test` takes.
@@ -3238,6 +3239,7 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `fn format(&self) -> &Format`. How the scope writes numbers: locale digits, separators and grouping.
 - `craft_ui::contract::WrapWidth`: `pub enum WrapWidth { Dialog, Message, Column, Room }`. A size role that sets the line length of the paragraphs in a container whose width comes from its content: a wrapping text breaks its lines there when its room is wider, and content wider than it still widens the container.
   - `pub fn points(self, tokens: &craft_theme::Tokens) -> f32`. The width the role names in `tokens`; unbounded for [`WrapWidth::Room`].
+- `craft_ui::contract::ZoneShape`: re-export of `craft_ui::runtime::drag::ZoneShape`.
 - `craft_ui::contract::announce`: `pub fn announce(ctx: &Context, text: impl Into<String>, politeness: Politeness)`. Announces `text`; for code without a context.
 - `craft_ui::contract::bind_tracked`: re-export of `craft_ui::bind_tracked` (defined outside these crates).
 - `craft_ui::contract::cancel_rename`: `pub fn cancel_rename<K: Clone + Send + Sync + 'static>(ctx: &Context, collection: Id)`. Cancels the collection's rename and withdraws any start it has not taken yet.
@@ -4451,10 +4453,13 @@ The drag session (8.4): one per context.
 - `craft_ui::runtime::drag::DragPreview`: `pub enum DragPreview { None, Badge(Label), Named(Label), Frame { size: Vec2, label: Option<Label> }, Item { picture: Option<egui::TextureId>, label: Label } }`. What the ghost layer paints beside the pointer during a drag.
   - `pub fn item(picture: Option<egui::TextureId>, label: Label) -> Self`. The item ghost for `picture` and `label`.
   - `pub fn frame(size: Vec2, label: Option<Label>) -> Self`. A frame of `size` with an optional `label`.
-- `craft_ui::runtime::drag::DropMark`: `pub enum DropMark { Line { from: Pos2, to: Pos2 }, Into(Rect), Region { area: Rect, line: Option<[Pos2; 2]> } }`. Where a drop would land, as geometry in the target's egui layer space.
+- `craft_ui::runtime::drag::DropMark`: `pub enum DropMark { Line { from: Pos2, to: Pos2 }, Into(Rect), Region { area: Rect, line: Option<[Pos2; 2]> }, Slot { area: Rect, line: Option<[Pos2; 2]> }, Tabs { area: Rect, strip: Rect, line: Option<[Pos2; 2]> }, Zones { zones: DropZones, area: Option<Rect>, line: Option<[Pos2; 2]> }, None }`. Where a drop would land, as geometry in the target's egui layer space.
   - `pub const fn line(from: Pos2, to: Pos2) -> Self`. An insertion line from `from` to `to`.
   - `pub const fn region(area: Rect) -> Self`. The payload will occupy `area`.
   - `pub const fn region_at(area: Rect, from: Pos2, to: Pos2) -> Self`. The payload will occupy `area` and goes in at the line from `from` to `to`.
+  - `pub const fn slot(area: Rect, line: Option<[Pos2; 2]>) -> Self`. The payload will occupy `area`, of which only `line` is painted.
+  - `pub const fn tabs(area: Rect, strip: Rect, line: Option<[Pos2; 2]>) -> Self`. The payload joins the tabs of the group at `area`, whose tab strip is `strip`, at `line`.
+  - `pub const fn zones(zones: DropZones, area: Option<Rect>, line: Option<[Pos2; 2]>) -> Self`. The payload goes into one of `zones` and takes `area`, at `line`.
 - `craft_ui::runtime::drag::DropTarget`: `pub trait DropTarget<P: ?Sized>`. What a component registers with `Pointer::drop_target`.
   - `type Drop`. What a drop on this target carries to the component's caller.
   - `fn accept(&self, payload: &P, at: Pos2, op: DropOperation) -> Option<Self::Drop>`. `None` rejects. `at` is the pointer in the component's egui layer space, so a target picks its sub-area (a port, a split side) from it; `op` is the operation the held modifiers pick, which a target may refuse. It is also asked while another window of the app covers the target, so it only answers: what it would show goes in [`mark`](Self::mark), or shows only while `Pointer::dragging` gives the payload.
@@ -4468,6 +4473,12 @@ The drag session (8.4): one per context.
 - `craft_ui::runtime::drag::DropZone`: `pub struct DropZone`. Where a drop target lies: a rect on an egui layer, in that layer's space.
   - `pub const fn new(layer: crate::runtime::egui::areas::Layer, rect: Rect) -> Self`. The zone `rect` on `layer` (the `layer_id` of the `Ui` that draws the area), in that layer's space.
   - `pub const fn rect(&self) -> Rect`. The zone's rect, in its layer's space.
+- `craft_ui::runtime::drag::DropZones`: `pub struct DropZones`. The zones of a drop target as its mark shows them ([`DropMark::Zones`]), from the value the target tests a drop with.
+  - `pub fn new(zones: Zones, hit: DockSide, takes: impl Fn(DockSide) -> bool) -> Self`. The zones of `zones` that `takes` says take the payload; the drop goes into the one at `hit`.
+  - `pub fn strip(mut self, strip: Option<Rect>) -> Self`. `strip`, the target's tab strip, takes what the middle does and shows as a part of it.
+  - `pub fn view(mut self, view: Option<Rect>) -> Self`. The zones show only inside `view`, such as the view of the column the target scrolls in.
+  - `pub fn shapes(&self) -> impl Iterator<Item = ZoneShape> + '_`. The shapes of the zones that take the payload, which [`shown_in`] cuts.
+  - `pub fn shown_in(&self) -> Option<Rect>`. The view the shapes show in; `None` where all of each shows.
 - `craft_ui::runtime::drag::NameBeside`: `pub struct NameBeside { pub clear: Rect }`. Where a target shows the name of a [`DragPreview::Named`] payload instead of inside its mark: on a chip beside an area that shows something of its own, such as a strip of icons.
   - `pub const fn new(clear: Rect) -> Self`. The name beside `clear`, without an icon.
 - `craft_ui::runtime::drag::OsFile`: `pub struct OsFile { pub name: String, pub path: Option<PathBuf>, pub mime: String, pub bytes: Option<Arc<[u8]>>, pub handle: Option<craft_host::FileHandle> }`. A file the OS drags over the window or drops on it.
@@ -4478,6 +4489,7 @@ The drag session (8.4): one per context.
   - `fn accept(&self, payload: &P, op: DropOperation) -> Option<Self::Drop>`. `None` rejects. `op` is the operation the held modifiers pick, which a target may refuse. As with [`DropTarget::accept`], it is also asked while another window covers the target, and only answers.
   - `fn mark(&self, drop: &Self::Drop) -> DropMark`. Where `drop` would land, a value the ghost layer paints.
   - `fn under_modal(&self) -> bool`. Whether the target takes OS file drops (`OsFiles`) while a modal layer holds input, as [`DropTarget::under_modal`] says.
+- `craft_ui::runtime::drag::ZoneShape`: `pub struct ZoneShape { pub side: DockSide, pub corners: [Pos2; 4], pub hit: bool }`. One shape of a [`DropZones`].
 - `craft_ui::runtime::drag::active`: `pub fn active<P: Send + Sync + 'static>(ctx: &Context) -> Option<Arc<P>>`. The active drag payload of type `P`, from any viewport.
 - `craft_ui::runtime::drag::amend`: `pub fn amend<P: Clone + Send + Sync + 'static>(ctx: &Context, change: impl FnOnce(&mut P)) -> bool`. Changes the running session's payload of type `P` (or its further payload of that type) with `change`, in the frame the session started only: a host completes what a drag its component started carries with what only the host knows (a dock measures the panel a tab drag floats).
 - `craft_ui::runtime::drag::cancel`: `pub fn cancel(ctx: &Context, reason: CancelReason)`. Ends the session without a drop; the source's press ends with it, in the window the session started in, so nobody gets a drop.
