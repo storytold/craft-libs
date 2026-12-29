@@ -5,7 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
@@ -267,17 +267,30 @@ fn fake_sources_trim_addresses_and_keep_an_unchanged_download() {
     store.allow_downloads(true).unwrap();
     store.fetch_indexes().unwrap();
     assert!(store.add_user_source("https:///index.json").is_err());
-    assert!(store.replace_user_source(FIRST, "https://:443/index.json").is_err());
+    for bad in ["https://:443/index.json", "https://example.com:99999/x.json", "https://example.com/%zz"] {
+        assert!(store.add_user_source(bad).is_err() && store.replace_user_source(FIRST, bad).is_err(), "{bad}");
+    }
+    assert!(store.add_user_source(&format!("{FIRST}#top")).is_err(), "the request is the same");
     store.replace_user_source(FIRST, &format!(" {FIRST} ")).unwrap();
     assert!(store.indexes().unwrap().sources().iter().any(|source| source.user_url.as_deref() == Some(FIRST)));
+
+    let own_variant = format!("{FIRST}#top");
+    store.replace_user_source(FIRST, &own_variant).unwrap();
+    assert!(!store.indexes().unwrap().sources().iter().any(|source| source.user_url.as_deref() == Some(own_variant.as_str())));
+    assert!(store.fetch_indexes().unwrap().sources().iter().any(|source| source.user_url.as_deref() == Some(own_variant.as_str())));
+
     for n in 1..64 {
         store.add_user_source(&format!("https://example.com/{n}.json")).unwrap();
     }
     assert!(store.add_user_source(SECOND).is_err());
-    store.replace_user_source(FIRST, &format!(" {SECOND} ")).unwrap();
+    store.replace_user_source(&own_variant, &format!(" {SECOND} ")).unwrap();
     let sources = store.user_sources();
     assert_eq!(sources.len(), 64);
     assert_eq!(sources[0].url, SECOND);
+
+    let listed_variant = format!("{}#top", sources[1].url);
+    assert!(store.replace_user_source(SECOND, &listed_variant).is_err());
+    assert_eq!(store.user_sources(), sources);
 }
 
 #[trial]
@@ -539,11 +552,14 @@ fn an_index_from_the_host_drops_a_waiting_read() {
 #[derive(Default)]
 struct Unreliable {
     off: AtomicBool,
+    dropped: AtomicUsize,
 }
 
 impl Jobs for Unreliable {
     fn spawn(&self, name: &str, job: Box<dyn FnOnce() + Send>) {
-        if !self.off.load(Ordering::SeqCst) {
+        if self.off.load(Ordering::SeqCst) {
+            self.dropped.fetch_add(1, Ordering::SeqCst);
+        } else {
             InlineJobs.spawn(name, job);
         }
     }
@@ -579,6 +595,31 @@ fn a_failed_read_after_a_removal_can_be_repeated() {
         assert_eq!(users(&rig), 0);
         assert!(!rig.says("the background job couldn't start") && !rig.shows("Try Again"), "{:?}", rig.texts());
     }
+}
+
+/// A changed address whose download fails is followed by a read; when that fails too, Try Again reads the list.
+#[trial]
+fn a_failed_download_and_read_after_a_change_can_be_repeated() {
+    let store = store(&[FIRST]);
+    store.allow_downloads(true).unwrap();
+    store.fetch_indexes().unwrap();
+    let jobs = Arc::new(Unreliable::default());
+    let mut rig = setup(store, jobs.clone());
+    let users = |rig: &Rig| rig.panel.borrow().source_counts().iter().filter(|source| source.id.starts_with("user:")).count();
+    rig.click(&link_name_of(FIRST, "Studio Fonts"));
+    rig.retype(NEW);
+    jobs.off.store(true, Ordering::SeqCst);
+    rig.key(Key::Enter);
+    assert_eq!(rig.urls(), [NEW]);
+    assert_eq!(jobs.dropped.load(Ordering::SeqCst), 2, "the download, then the read");
+    assert_eq!(users(&rig), 1, "the list from before the change stays");
+    assert!(rig.says("the background job couldn't start") && rig.shows("Try Again"), "{:?}", rig.texts());
+    assert!(!rig.panel.borrow().is_busy());
+
+    jobs.off.store(false, Ordering::SeqCst);
+    rig.click("Try Again");
+    assert_eq!(users(&rig), 0);
+    assert!(rig.says("not downloaded yet") && !rig.shows("Try Again"), "{:?}", rig.texts());
 }
 
 /// A view can consume a reread before another host poll sees it.
