@@ -366,10 +366,15 @@ impl<'a> Device<'a> for BoundsRecorder {
 
 /// The vertical bounds of the glyph `a` of a font with `/FontBBox` `bbox` and glyph procedure `proc`.
 fn type3_bounds(bbox: &str, proc: &str) -> Vec<Option<(f64, f64)>> {
+    bounds_in_font(bounded_font(bbox), proc)
+}
+
+/// The vertical bounds of the glyph `a` of `font`, whose glyph procedure is `proc`.
+fn bounds_in_font(font: String, proc: &str) -> Vec<Option<(f64, f64)>> {
     let pdf = pdf(
         "<< /Font << /T 5 0 R >> >>",
         "BT /T 58 Tf (a) Tj ET",
-        &[bounded_font(bbox), stream("", ""), stream("", proc)],
+        &[font, stream("", ""), stream("", proc)],
     );
     let cache = InterpreterCache::new();
     let mut ctx = Context::new(
@@ -410,4 +415,10 @@ fn a_font_bbox_without_width_still_gives_the_height() {
 #[test]
 fn a_font_bbox_without_height_gives_no_bounds() {
     assert_eq!(type3_bounds("[0 0 0 0]", "120 0 d0 0 0 100 100 re f"), vec![None]);
+}
+
+#[test]
+fn a_rotated_font_bbox_without_height_gives_no_bounds() {
+    let font = bounded_font("[0 0 100 0]").replace("[0.001 0 0 0.001 0 0]", "[0 0.001 -0.001 0 0 0]");
+    assert_eq!(bounds_in_font(font, "120 0 d0 0 0 100 100 re f"), vec![None]);
 }

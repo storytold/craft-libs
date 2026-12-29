@@ -224,9 +224,10 @@ impl<'a> Type3<'a> {
                 _ => {}
             }
         }
-        let bounds = from_glyph.unwrap_or(self.font_bbox);
-        let r = (self.matrix * Affine::scale(UNITS_PER_EM as f64)).transform_rect_bbox(bounds.abs());
-        (r.y0.is_finite() && r.y1.is_finite() && r.height() > 0.0).then_some(r)
+        let bounds = from_glyph.unwrap_or(self.font_bbox).abs();
+        let r = (self.matrix * Affine::scale(UNITS_PER_EM as f64)).transform_rect_bbox(bounds);
+        // A rotating /FontMatrix turns a box without height into one as tall as it was wide.
+        (bounds.height() > 0.0 && r.y0.is_finite() && r.y1.is_finite() && r.height() > 0.0).then_some(r)
     }
 
     pub(crate) fn char_code_to_unicode(&self, char_code: u32) -> Option<BfString> {
