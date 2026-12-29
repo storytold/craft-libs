@@ -450,7 +450,7 @@ fn equivalent_windows_defaults_name_the_holder_once_by_its_label() {
     rig.click("Save: Ctrl+S");
     rig.press(Modifiers::COMMAND, Key::J);
     let said = in_use(&rig);
-    assert!(said.iter().any(|text| text.contains(" is used by Run. ")), "{said:?}");
+    assert!(said.iter().any(|text| text.ends_with(" is used by Run")), "{said:?}");
 }
 
 /// What the dialog says about a shortcut in use.
