@@ -963,6 +963,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   FLAGS, a bundle index or a bundle's representation. WebCGM prohibits them and `parse_cgm` does not apply them. The
   picture is drawn in the individual attributes, as before.
 
+### craft-imaging, craft-ui-canvas: RAW Develop's arrow keys show the next and previous photo
+
+- Right and Left show the next and previous photo of those the filter shows, also from the preview; a slider or field
+  with the focus keeps them. In the filmstrip and the grid view an arrow, Home or End shows the photo it moves to without
+  Enter. With several photos selected the keys go through those and keep them selected.
+- `RawDevelopCommands` has `NextPhoto` and `PreviousPhoto`; the automation fields `showNext` and `showPrevious` do the same.
+- `FullWindowCanvas::takes_arrows` reports the arrow keys the tool leaves in `FullWindowCanvasOutput::nudge`.
+
 ### craft-native-crash: new crate that writes crashes without a panic to the crash log
 
 - `craft_native_crash::install(app, version, dir)` (in the facade, `craft::native_crash` with the feature

@@ -7,7 +7,7 @@ use craft_behavior::{DisplayOrder, EditEvent, IconId, ItemSource, Mixed, Selecti
 use craft_theme::variant::Tone;
 use craft_ui::contract::Pattern;
 use craft_ui::contract::{
-    ActivateOn, Bind, CollectionEvent, Props as _, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
+    ActivateOn, Bind, CollectionEvent, LeadSource, Props as _, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
 };
 use craft_ui::display::Divider;
 use craft_ui::layout_components::Stack;
@@ -196,6 +196,8 @@ pub struct RawFilmstripOutput {
 /// With [`selected`](Self::selected) the tiles select several raws beside the current one: a click shows the raw and
 /// selects it alone, Shift-click selects the range from the current raw, Cmd/Ctrl-click adds a raw or takes it out.
 /// The current raw keeps the keyboard focus and always stays selected; every selected tile reports itself selected.
+/// The arrow keys, Home and End show the raw they move to; with several selected they go through those and keep them
+/// selected.
 #[must_use = "show the filmstrip with `show`"]
 #[derive(Pattern)]
 pub struct RawFilmstrip<'a> {
@@ -212,6 +214,31 @@ pub struct RawFilmstrip<'a> {
 /// The filmstrip's memory: whether the right-click menu is open.
 #[derive(Clone, Copy, Default)]
 struct MenuOpen(bool);
+
+/// The raw whose tile the grid's lead was last put on, and the stamp that starts the lead over there: it follows the
+/// raw shown, whatever showed it.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct LeadPlace {
+    at: Option<usize>,
+    stamp: u64,
+}
+
+impl LeadPlace {
+    /// The `rows_stamp` that puts the lead on the raw shown, `at`, when that changed; `selection` leads there then.
+    pub(crate) fn follow(&mut self, at: usize, selection: &mut Selection<usize>) -> u64 {
+        if self.at != Some(at) {
+            self.at = Some(at);
+            self.stamp = self.stamp.wrapping_add(1);
+            selection.lead = Some(at);
+        }
+        self.stamp
+    }
+
+    /// A key moved the lead to a tile that may not be the one shown next: the lead goes to that one.
+    pub(crate) fn moved(&mut self) {
+        self.at = None;
+    }
+}
 
 impl<'a> RawFilmstrip<'a> {
     /// The filmstrip over `items` with `current` picked.
@@ -311,6 +338,10 @@ impl<'a> RawFilmstrip<'a> {
                 set_run_value::<Option<Selection<usize>>>(&ctx, &RIGHT_KEY, None);
             }
             let kept = run_value::<Option<Selection<usize>>>(&ctx, &RIGHT_KEY);
+            // An unmodified key shows the raw it moves to and leaves the selection as it was.
+            let before = selection.clone();
+            let mut stepped = false;
+            let stamp = cx.memory::<LeadPlace>().follow(at, selection);
             let grid = TileGrid::<usize>::new(words.filmstrip.clone())
                 .thumb_size(ThumbSize::Large)
                 .card_columns(columns)
@@ -321,11 +352,17 @@ impl<'a> RawFilmstrip<'a> {
                 .select(if multi { SelectMode::Multi } else { SelectMode::Single })
                 .picks_beside_current(multi)
                 .current(Some(at))
+                .rows_stamp(stamp)
                 .activate(ActivateOn::Click)
                 .natural_height(true)
                 .selection(Bind::bound(&mut *selection))
                 .show_items(ui, &Order::new(items, order), &mut |key, _| tile_of(&items[*key], &words, show_marks));
             let modified = multi && (held.shift || held.cmd || pressed_modified);
+            if let Some(key) = key_moved(&grid.response.events).filter(|_| !modified) {
+                picked = moved_target(order, &before, at, key);
+                stepped = before.items.len() > 1;
+                cx.memory::<LeadPlace>().moved();
+            }
             for event in grid.response.events {
                 match event {
                     CollectionEvent::Activate(key) if !modified => picked = Some(key),
@@ -352,7 +389,8 @@ impl<'a> RawFilmstrip<'a> {
             if multi {
                 selection.items.retain(|index| *index < items.len());
                 match picked {
-                    // A plain click on another raw selects it alone.
+                    _ if stepped => *selection = before,
+                    // A plain click on another raw, or a key without several selected, selects it alone.
                     Some(index) => *selection = Selection::single(index),
                     None => keep_current(selection, at),
                 }
@@ -400,6 +438,37 @@ fn strip_menu(ui: &mut Ui, words: &RawDevelopWords, save_rows: bool) {
     });
     MenuItem::command(RawDevelopCommands::ShowFilenames).show(ui);
     MenuItem::command(RawDevelopCommands::ShowRatings).show(ui);
+}
+
+/// The raw a key shows when it moves to place `to` of `order`, `forward` or back. With several of `order` in `selected`
+/// it is the nearest selected one from there on, the last one that way when none follows.
+pub(crate) fn key_target(order: &[usize], selected: &Selection<usize>, to: usize, forward: bool) -> Option<usize> {
+    let mut picks = (0..order.len()).filter(|place| order.get(*place).is_some_and(|index| selected.contains(index))).collect::<Vec<_>>();
+    if picks.len() < 2 {
+        return order.get(to).copied();
+    }
+    if !forward {
+        picks.reverse();
+    }
+    let reached = picks.iter().find(|place| if forward { **place >= to } else { **place <= to }).or(picks.last())?;
+    order.get(*reached).copied()
+}
+
+/// The tile a key moved the lead to in this pass. A lead whose tile left the grid (the filter hides it) moves on its own
+/// and reports that as a key's move too, without the rest that follows a key.
+pub(crate) fn key_moved<E>(events: &[CollectionEvent<usize, E>]) -> Option<usize> {
+    let moved = |to: usize| events.iter().any(|event| matches!(event, CollectionEvent::LeadMoved { key, by: LeadSource::Keys } if *key == to));
+    events.iter().find_map(|event| match event {
+        CollectionEvent::Rested(key) if moved(*key) => Some(*key),
+        _ => None,
+    })
+}
+
+/// [`key_target`] for a key that moved the focus from raw `at` to raw `key`.
+pub(crate) fn moved_target(order: &[usize], selected: &Selection<usize>, at: usize, key: usize) -> Option<usize> {
+    let place = |raw: usize| order.iter().position(|index| *index == raw);
+    let to = place(key)?;
+    key_target(order, selected, to, place(at).is_none_or(|from| to > from))
 }
 
 /// Keeps the current raw `at` in `selected`, as its anchor: Shift-click ranges from it.
