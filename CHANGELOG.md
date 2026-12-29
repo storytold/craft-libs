@@ -11,6 +11,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   was. Without a change nothing is asked. It is off by default, and the filter never asks.
 - The question has a "Don't show again" box. The app remembers it when the new
   `RawDevelopEvent::StopAskingBeforeCancel` comes, and passes `false` the next time.
+- New `WorkspacePass::withdraw_ok`: a workspace the user cancelled that closes only in a later pass takes back the OK its
+  app still holds, so a late answer does not turn the Cancel into an OK.
+
 ### craft-font-store: no font is deleted without proof after an install or a removal that was cut short
 
 - The fonts of a removal that was cut short are deleted only when the removal was saved. Before, a `manifest.json` that

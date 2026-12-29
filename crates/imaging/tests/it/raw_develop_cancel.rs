@@ -3,8 +3,10 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use craft_imaging::raw::{Demosaic, RawDevelopSettings};
 use craft_imaging::ui::raw_develop::{RawDevelopEvent, RawDevelopWorkspace, RawTarget};
-use craft_ui::dialog::{DialogHost, DialogResult, FullWindowWorkspace as _, HostedWorkspace};
+use craft_ui::contract::Bind;
+use craft_ui::dialog::{DialogHost, DialogResult, FullWindowWorkspace as _, HostedWorkspace, WorkspaceCx};
 use craft_ui::runtime::access::Role;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers, Vec2};
@@ -23,14 +25,24 @@ struct Window {
 
 impl Window {
     fn new(target: RawTarget, ask: bool) -> Self {
+        Self::over(HostedWorkspace::new(RawDevelopWorkspace::new(open(target).ask_before_cancel(ask)), Source::new()))
+    }
+
+    fn over(hosted: Hosted) -> Self {
         let host = Rc::new(RefCell::new(DialogHost::new()));
         let events = Rc::new(RefCell::new(Vec::new()));
-        host.borrow_mut().open(HostedWorkspace::new(RawDevelopWorkspace::new(open(target).ask_before_cancel(ask)), Source::new()));
+        host.borrow_mut().open(hosted);
         let (shown, taken) = (Rc::clone(&host), Rc::clone(&events));
         let mut fixture = Fixture::new(move |ui| {
             let mut host = shown.borrow_mut();
             host.run(ui);
-            taken.borrow_mut().extend(host.get_mut::<Hosted>().map(Hosted::take_events).unwrap_or_default());
+            let Some(hosted) = host.get_mut::<Hosted>() else { return };
+            let events = hosted.take_events();
+            // The app accepts an OK it still holds just as it hears that the changes are cancelled.
+            if events.contains(&RawDevelopEvent::StopAskingBeforeCancel) {
+                hosted.answer_ok(Ok(()));
+            }
+            taken.borrow_mut().extend(events);
         });
         fixture.room(Vec2::new(1400.0, 1000.0));
         fixture.idle(6);
@@ -43,6 +55,15 @@ impl Window {
         let hosted = host.get_mut::<Hosted>().expect("the workspace is open");
         let source = hosted.source().clone();
         hosted.workspace_mut().set_json_field(&ctx, &*source, field, value).expect("the field is set");
+        drop(host);
+        self.fixture.idle(2);
+    }
+
+    /// The app shows photo `index`, developed with `settings`.
+    fn show_photo(&mut self, index: usize, settings: &RawDevelopSettings) {
+        let mut host = self.host.borrow_mut();
+        let workspace = host.get_mut::<Hosted>().expect("the workspace is open").workspace_mut();
+        workspace.show_item(index, settings.clone(), RawDevelopSettings::default(), Some(Demosaic::Ahd));
         drop(host);
         self.fixture.idle(2);
     }
@@ -112,6 +133,77 @@ fn a_change_of_another_photo_or_of_the_stars_asks_and_an_undone_edit_does_not() 
     undone.set("undo", json!(true));
     undone.click(Role::BUTTON, "Cancel");
     assert!(undone.cancelled(), "nothing is changed any more, so nothing is asked");
+
+    let mut other = Window::new(RawTarget::OpenRaw, true);
+    other.show_photo(1, &RawDevelopSettings::default());
+    other.set("exposure", json!(1.0));
+    other.show_photo(0, &RawDevelopSettings::default());
+    other.click(Role::BUTTON, "Cancel");
+    assert!(other.asks(), "the photo shown before was edited");
+}
+
+#[trial]
+fn looking_at_another_photo_is_no_change_and_an_edit_of_it_is() {
+    // The app knows a photo's settings and demosaic only once it shows it.
+    let saved = RawDevelopSettings { contrast: 20.0, ..Default::default() };
+    let mut looked = Window::new(RawTarget::OpenRaw, true);
+    looked.show_photo(1, &saved);
+    looked.show_photo(0, &RawDevelopSettings::default());
+    looked.click(Role::BUTTON, "Cancel");
+    assert!(looked.cancelled(), "nothing was edited");
+
+    // Edited before it was ever shown; the shown photo goes back to what it was.
+    let mut edited = Window::new(RawTarget::OpenRaw, true);
+    edited.set("selectAll", json!(true));
+    edited.set("exposure", json!(1.0));
+    edited.show_photo(1, &RawDevelopSettings { exposure: 1.0, ..Default::default() });
+    edited.show_photo(0, &RawDevelopSettings::default());
+    edited.click(Role::BUTTON, "Cancel");
+    assert!(edited.asks(), "an edit made before the photo was shown stays a change");
+}
+
+#[trial]
+fn yes_cancels_whatever_the_app_answers_to_a_done_it_still_holds() {
+    let workspace = RawDevelopWorkspace::new(open(RawTarget::OpenRaw).ask_before_cancel(true));
+    let mut window = Window::over(HostedWorkspace::new(workspace, Source::new()).held_ok());
+    window.set("exposure", json!(1.0));
+    window.click(Role::BUTTON, "Done");
+    assert!(window.is_open(), "Done waits for the app");
+    window.click(Role::BUTTON, "Cancel");
+    window.click(Role::CHECK_BOX, "Don't show again");
+    window.click(Role::BUTTON, "Yes");
+    assert!(window.cancelled(), "the user cancelled before the app's answer came");
+}
+
+#[trial]
+fn a_window_that_keeps_its_own_open_state_asks_too() {
+    let workspace = RefCell::new(RawDevelopWorkspace::new(open(RawTarget::OpenRaw).ask_before_cancel(true)));
+    let workspace = Rc::new(workspace);
+    let answer = Rc::new(RefCell::new(None));
+    let (shown, given, source) = (Rc::clone(&workspace), Rc::clone(&answer), Source::new());
+    let mut fixture = Fixture::new(move |ui| {
+        let pass = shown.borrow_mut().show(ui, WorkspaceCx::new(&*source, Bind::kept()));
+        if let Some(result) = pass.result {
+            *given.borrow_mut() = Some(result);
+        }
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0));
+    fixture.idle(6);
+    let source = Source::new();
+    workspace.borrow_mut().set_json_field(fixture.ctx(), &*source, "exposure", json!(1.0)).expect("the field is set");
+    fixture.idle(2);
+    focus_canvas(&mut fixture);
+    let button = |fixture: &Fixture, name: &str| {
+        let tree = fixture.tree();
+        fixture.by_role(Role::BUTTON).into_iter().find(|target| tree.name_of(target.node) == Some(name))
+    };
+    // Long enough for the fade of a window that closes.
+    fixture.key(Key::Escape, Modifiers::NONE).idle(40);
+    let yes = button(&fixture, "Yes").expect("Escape asks");
+    assert!(answer.borrow().is_none());
+    fixture.click(&yes).idle(40);
+    assert!(matches!(*answer.borrow(), Some(DialogResult::Cancel)), "Yes cancels");
+    assert!(button(&fixture, "Cancel").is_none(), "and the window is closed");
 }
 
 #[trial]

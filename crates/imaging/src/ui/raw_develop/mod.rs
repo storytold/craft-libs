@@ -716,13 +716,15 @@ impl RawDevelopWorkspace {
         if let Some(slot) = items.get_mut(left) {
             *slot = Some(self.settings.clone());
         }
-        if let Some(slot) = items.get_mut(current) {
-            *slot = Some(settings.clone());
-        }
         if let Some(item) = self.filmstrip.get_mut(left) {
             item.demosaic = self.demosaic;
         }
+        let now = items.get(current).cloned().flatten().unwrap_or_default();
+        if let Some(slot) = items.get_mut(current) {
+            *slot = Some(settings.clone());
+        }
         if let Some(item) = self.filmstrip.get_mut(current) {
+            self.cancel.loads(current, (&now, item.demosaic), (&settings, demosaic));
             item.demosaic = demosaic;
         }
         self.history = EditHistory::new(&Develop { settings: settings.clone(), items: self.items.clone() });
@@ -1231,6 +1233,9 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
         let settings_hash_key = settings_hash(&[format!("{:?}", (&self.settings, self.demosaic)).as_bytes()]);
         let can_step = (self.history.can_undo(), self.history.can_redo());
         let actions = RefCell::new(Vec::<Action>::new());
+        // The workspace's own for the pass: a Cancel that asks first leaves the window open.
+        let mut is_open = self.cancel.is_open(&open);
+        let was_open = is_open;
         let ws = RefCell::new(&mut *self);
 
         let shown = FullWindowDialog::new(title)
@@ -1238,7 +1243,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
             // inherited integrated frame (Windows) leaves a window that opens as large as the screen no way to shrink it.
             .own_window(WindowSpec::dialog().chrome(WindowChrome::Native))
             .remember(SaveKey::new("craft_imaging.raw_develop.window"))
-            .opened(open.reborrowed())
+            .opened(Bind::bound(&mut is_open))
             .command_scope(RawDevelopCommands::SCOPE)
             .buttons(buttons)
             .sides(|ui, _| {
@@ -1680,8 +1685,11 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
             (None, true) => (output.closed.map(|_| DialogResult::Cancel), matches!(footer, Some(Footer::Finish(_))).then(|| self.result(finish))),
             (None, false) => (output.result(|| self.result(finish)), None),
         };
-        let result = self.settle_cancel(&ctx, &mut open, result, &mut events);
-        WorkspacePass::new(output.response, events).held(held).result(result).canvas(self.canvas)
+        let result = self.settle_cancel(&ctx, &mut is_open, result, &mut events);
+        if was_open && !is_open {
+            self.cancel.shut(&mut open);
+        }
+        WorkspacePass::new(output.response, events).held(held).result(result).canvas(self.canvas).withdraw_ok(self.cancel.closing())
     }
 
     fn json_fields(&self, source: &Self::Source) -> Option<serde_json::Value> {

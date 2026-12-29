@@ -12,12 +12,20 @@ use egui::{Context, Ui};
 
 use super::words::RawDevelopWords;
 use super::{Demosaic, RawDevelopEvent, RawDevelopResult, RawDevelopWorkspace, RawFilmItem, RawLabel};
+use crate::raw::RawDevelopSettings;
 
-/// What of a photo beside its settings Cancel drops: its stars, label, reject and delete marks, and its demosaic.
-type Kept = (u8, Option<RawLabel>, bool, bool, Option<Demosaic>);
+/// What a photo opened with: what Cancel goes back to.
+struct Opened {
+    settings: RawDevelopSettings,
+    demosaic: Option<Demosaic>,
+    marks: Marks,
+}
 
-fn kept(item: &RawFilmItem) -> Kept {
-    (item.rating, item.label, item.rejected, item.delete, item.demosaic)
+/// A photo's stars, label, reject and delete marks.
+type Marks = (u8, Option<RawLabel>, bool, bool);
+
+fn marks(item: &RawFilmItem) -> Marks {
+    (item.rating, item.label, item.rejected, item.delete)
 }
 
 /// The answer given to the question.
@@ -30,8 +38,7 @@ enum Answer {
 /// Whether Cancel asks, and the open question.
 pub(super) struct CancelGuard {
     asks: bool,
-    /// What each photo opened with.
-    opened: Vec<Kept>,
+    opened: Vec<Opened>,
     demosaic: Option<Demosaic>,
     /// The question shows.
     asking: bool,
@@ -41,12 +48,46 @@ pub(super) struct CancelGuard {
     /// The next pass closes the window: this one reports that the app is to stop asking, and the events of the pass that
     /// closes a workspace are dropped with it.
     closing: bool,
+    /// The window closed, for a caller whose open binding keeps no value.
+    shut: bool,
 }
 
 impl CancelGuard {
     /// A guard that asks when `asks`, over the photos as they open.
     pub(super) fn new(asks: bool, photos: &[RawFilmItem], demosaic: Option<Demosaic>) -> Self {
-        CancelGuard { asks, opened: photos.iter().map(kept).collect(), demosaic, asking: false, skip: false, answer: None, closing: false }
+        let opened = photos
+            .iter()
+            .map(|item| Opened { settings: item.settings.clone().unwrap_or_default(), demosaic: item.demosaic, marks: marks(item) })
+            .collect();
+        CancelGuard { asks, opened, demosaic, asking: false, skip: false, answer: None, closing: false, shut: false }
+    }
+
+    /// The app loads photo `index`, which is at `now`, with `loaded`. What nobody changed since the window opened is only
+    /// known now, so it is what the photo opened with; a change made before stays one.
+    pub(super) fn loads(&mut self, index: usize, now: (&RawDevelopSettings, Option<Demosaic>), loaded: (&RawDevelopSettings, Option<Demosaic>)) {
+        let Some(opened) = self.opened.get_mut(index) else { return };
+        if opened.settings == *now.0 {
+            opened.settings = loaded.0.clone();
+        }
+        if opened.demosaic == now.1 {
+            opened.demosaic = loaded.1;
+        }
+    }
+
+    /// Whether the window closes in this pass or the next one, whatever the app answers to an OK it still holds.
+    pub(super) fn closing(&self) -> bool {
+        self.closing
+    }
+
+    /// Whether the window shows, for the caller's binding `open`.
+    pub(super) fn is_open(&self, open: &Bind<'_, bool>) -> bool {
+        open.value().copied().unwrap_or(!self.shut)
+    }
+
+    /// The window closed: tells the caller's binding `open`.
+    pub(super) fn shut(&mut self, open: &mut Bind<'_, bool>) {
+        self.shut = true;
+        let _ = open.reborrow().apply(&EditEvent::set(Mixed::Same(true), false, Arc::from(""), None));
     }
 
     /// Shows the question while it is open and keeps its answer for `settle_cancel`.
@@ -82,16 +123,18 @@ impl RawDevelopWorkspace {
         if self.filmstrip.is_empty() {
             return self.settings != self.opened || self.demosaic != self.cancel.demosaic;
         }
-        (0..self.filmstrip.len()).any(|index| self.settings_of(index) != self.opened_of(index))
-            || self.filmstrip.iter().zip(&self.cancel.opened).any(|(item, opened)| kept(item) != *opened)
+        self.filmstrip.iter().zip(&self.cancel.opened).enumerate().any(|(index, (item, opened))| {
+            self.settings_of(index) != opened.settings || item.demosaic != opened.demosaic || marks(item) != opened.marks
+        })
     }
 
     /// `result` of a pass, unless it is a Cancel that would drop changes: then the window stays open and asks. Yes gives
-    /// the Cancel; No, Escape and the question's close action return to the window as it was.
+    /// the Cancel; No, Escape and the question's close action return to the window as it was. `open` is the window's open
+    /// state as its dialog left it.
     pub(super) fn settle_cancel(
         &mut self,
         ctx: &Context,
-        open: &mut Bind<'_, bool>,
+        open: &mut bool,
         result: Option<DialogResult<RawDevelopResult>>,
         events: &mut Vec<RawDevelopEvent>,
     ) -> Option<DialogResult<RawDevelopResult>> {
@@ -99,7 +142,7 @@ impl RawDevelopWorkspace {
             self.cancel.asking = false;
             if answer == Answer::Yes {
                 if !self.cancel.skip {
-                    set_open(open, false);
+                    *open = false;
                     return Some(DialogResult::Cancel);
                 }
                 events.push(RawDevelopEvent::StopAskingBeforeCancel);
@@ -109,19 +152,14 @@ impl RawDevelopWorkspace {
             }
             self.cancel.skip = false;
         } else if self.cancel.closing {
-            set_open(open, false);
+            *open = false;
             return Some(DialogResult::Cancel);
         }
         if matches!(result, Some(DialogResult::Cancel)) && self.cancel.asks && self.changed() {
             self.cancel.asking = true;
-            set_open(open, true);
+            *open = true;
             return None;
         }
         result
     }
-}
-
-/// Writes the window's open state after its dialog has run.
-fn set_open(open: &mut Bind<'_, bool>, to: bool) {
-    let _ = open.reborrow().apply(&EditEvent::set(Mixed::Same(!to), to, Arc::from(""), None));
 }
