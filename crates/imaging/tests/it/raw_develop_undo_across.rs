@@ -4,19 +4,23 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use craft_behavior::PixelSize;
+use craft_behavior::{EditEvent, PixelSize};
 use craft_imaging::raw::{Demosaic, RawDevelopSettings};
 use craft_imaging::ui::raw_develop::{RawDevelopEvent, RawDevelopOpen, RawDevelopWorkspace, RawFilmItem, RawTarget};
 use craft_ui::dialog::{DialogHost, FullWindowWorkspace as _, HostedWorkspace, StackDialog as _, dialog_id};
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::{Fixture, pointer, trial};
+use egui::{Vec2, pos2};
 use serde_json::{Value, json};
 
-use super::raw_develop::{Hosted, Source, fixture};
+use super::raw_develop::{Hosted, Source, fixture, slider};
 
-/// Three raws being opened, the first shown, and the app's side: each raw asked for is shown.
+/// Three raws being opened, the first shown, and the app's side: it keeps each raw's settings as the events report them,
+/// in order, and shows each raw asked for with those.
 struct App {
     host: Rc<RefCell<DialogHost>>,
     fixture: Fixture,
+    current: usize,
+    kept: [RawDevelopSettings; 3],
 }
 
 impl App {
@@ -29,26 +33,49 @@ impl App {
             .filmstrip(items, 0);
         host.borrow_mut().open(HostedWorkspace::new(RawDevelopWorkspace::new(open), Source::new()));
         fixture.idle(5);
-        App { host, fixture }
+        App { host, fixture, current: 0, kept: Default::default() }
     }
 
     fn set(&mut self, field: &str, value: Value) -> &mut Self {
+        self.set_all(&[(field, value)])
+    }
+
+    /// Sets `fields` in one request.
+    fn set_all(&mut self, fields: &[(&str, Value)]) -> &mut Self {
         let ctx = self.fixture.ctx().clone();
-        assert_eq!(self.host.borrow_mut().set_json_field(&ctx, dialog_id(RawDevelopWorkspace::KEY), field, value), Ok(()), "{field}");
+        let fields: Vec<(String, Value)> = fields.iter().map(|(field, value)| ((*field).to_owned(), value.clone())).collect();
+        assert_eq!(self.host.borrow_mut().set_json_fields(&ctx, dialog_id(RawDevelopWorkspace::KEY), &fields), Ok(()), "{fields:?}");
         self.fixture.idle(2);
-        let events = self.host.borrow_mut().get_mut::<Hosted>().map(Hosted::take_events).unwrap_or_default();
-        for event in events {
-            if let RawDevelopEvent::Show(index) = event {
-                self.show(index, None);
-            }
-        }
+        self.take();
         self
     }
 
-    /// Shows raw `index` with `settings`, else with the ones the workspace holds for it.
+    /// Does what the workspace reported.
+    fn take(&mut self) {
+        let events = self.host.borrow_mut().get_mut::<Hosted>().map(Hosted::take_events).unwrap_or_default();
+        for event in events {
+            match event {
+                RawDevelopEvent::Show(index) => self.show(index, None),
+                RawDevelopEvent::Item { index, settings, .. } => self.kept[index] = *settings,
+                RawDevelopEvent::Settings(edit) => match *edit {
+                    EditEvent::Update { value: now, .. } | EditEvent::Set { after: now, .. } | EditEvent::Commit { after: now, .. } => {
+                        self.kept[self.current] = now
+                    }
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+    }
+
+    /// Shows raw `index` with `settings`, else with the ones it has.
     fn show(&mut self, index: usize, settings: Option<RawDevelopSettings>) {
+        if let Some(settings) = settings {
+            self.kept[index] = settings;
+        }
+        self.current = index;
         if let Some(hosted) = self.host.borrow_mut().get_mut::<Hosted>() {
-            let settings = settings.or_else(|| hosted.workspace().item_settings(index).cloned()).unwrap_or_default();
+            let settings = self.kept[index].clone();
             hosted.workspace_mut().show_item(index, settings.clone(), settings, Some(Demosaic::Ahd));
         }
     }
@@ -58,7 +85,9 @@ impl App {
         let host = self.host.borrow();
         let hosted = host.get::<Hosted>().expect("the workspace is open");
         let shown = hosted.json_fields().map_or(Value::Null, |fields| fields["filmstrip"]["current"].clone());
-        (shown, [0, 1, 2].map(|index| hosted.workspace().item_settings(index).map_or(0.0, |settings| settings.contrast)))
+        let contrasts = [0, 1, 2].map(|index| hosted.workspace().item_settings(index).map_or(0.0, |settings| settings.contrast));
+        assert_eq!(contrasts, [0, 1, 2].map(|index| self.kept[index].contrast), "the app heard of every change");
+        (shown, contrasts)
     }
 }
 
@@ -110,4 +139,49 @@ fn settings_the_app_replaced_start_the_history_over() {
     app.set("select", json!([1])).set("contrast", json!(20));
     app.show(1, Some(RawDevelopSettings { contrast: 7.0, ..RawDevelopSettings::default() }));
     assert_eq!(app.set("undo", json!(true)).now().1, [20.0, 7.0, 0.0], "undo brings back nothing the app has replaced");
+}
+
+#[trial]
+fn undos_in_one_request_restore_every_photo_and_end_on_the_last_ones() {
+    let mut app = App::new();
+    app.set("contrast", json!(10)).set("show", json!(1)).set("contrast", json!(5));
+    app.set("show", json!(0)).set("select", json!([1])).set("contrast", json!(20)).set("show", json!(1));
+    assert_eq!(app.now(), (json!(1), [20.0, 20.0, 0.0]));
+    assert_eq!(app.set_all(&[("undo", json!(true)), ("undo", json!(true))]).now().1, [10.0, 0.0, 0.0]);
+    assert_eq!(app.now().0, json!(1), "the photo of the second step");
+    app.set("show", json!(0));
+    assert_eq!(app.set_all(&[("redo", json!(true)), ("redo", json!(true))]).now(), (json!(0), [20.0, 20.0, 0.0]));
+}
+
+#[trial]
+fn a_refused_request_leaves_the_photo_asked_for_before_it() {
+    let mut app = App::new();
+    app.set("contrast", json!(10));
+    let ctx = app.fixture.ctx().clone();
+    let id = dialog_id(RawDevelopWorkspace::KEY);
+    assert_eq!(app.host.borrow_mut().set_json_field(&ctx, id, "show", json!(2)), Ok(()));
+    let refused = [("undo".to_owned(), json!(true)), ("contrast".to_owned(), json!("no number"))];
+    assert!(app.host.borrow_mut().set_json_fields(&ctx, id, &refused).is_err());
+    app.fixture.idle(2);
+    app.take();
+    assert_eq!(app.now(), (json!(2), [10.0, 0.0, 0.0]));
+}
+
+#[trial]
+fn a_drag_cut_short_by_another_photo_is_a_step_of_the_photo_it_began_on() {
+    let mut app = App::new();
+    app.set("show", json!(1)).set("contrast", json!(-100)).set("show", json!(0)).set("contrast", json!(20));
+    let contrast = slider(&app.fixture, "Contrast").rect;
+    let (from, left) = (contrast.center() + Vec2::new(20.0, 0.0), pos2(contrast.left() - 50.0, contrast.center().y));
+    app.fixture.frame(vec![pointer::moved(from)]).frame(vec![pointer::press(from)]);
+    app.fixture.frame(vec![pointer::moved(from + Vec2::new(-20.0, 0.0))]).frame(vec![pointer::moved(left)]).idle(2);
+    app.take();
+    assert_eq!(app.now(), (json!(0), [-100.0, -100.0, 0.0]), "the drag is at the slider's end");
+    app.set("show", json!(1));
+    app.fixture.frame(vec![pointer::release(left)]).idle(4);
+    app.take();
+    assert_eq!(app.now(), (json!(1), [-100.0, -100.0, 0.0]));
+    assert_eq!(app.set("undo", json!(true)).now(), (json!(0), [20.0, -100.0, 0.0]), "the drag is undone on its own photo");
+    assert_eq!(app.set("undo", json!(true)).now(), (json!(0), [0.0, -100.0, 0.0]));
+    assert_eq!(app.set("undo", json!(true)).now(), (json!(1), [0.0; 3]));
 }

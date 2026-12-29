@@ -482,6 +482,10 @@ pub struct RawDevelopWorkspace {
     sampler_cache: SamplerCache,
     /// The Alt-drag of Exposure, Whites or Blacks that shows the clipping overlay while it lasts.
     diagnostic: Option<ClippingDiagnostic>,
+    /// The drag under way on a control: the history's value before it, and its step's name.
+    gesture: Option<(Develop, Arc<str>)>,
+    /// Another raw showed during a drag: the next pass ends it, as it would go on with this raw's settings.
+    gesture_moved: bool,
     status: Option<Label>,
     last_done: Option<(Duration, Option<Label>)>,
     /// The develop a slider drag's newer settings wait behind.
@@ -549,6 +553,8 @@ impl RawDevelopWorkspace {
             sampler_tool: ColorSamplerTool::new(),
             sampler_cache: SamplerCache::default(),
             diagnostic: None,
+            gesture: None,
+            gesture_moved: false,
             status: None,
             last_done: None,
             coalesce: preview::Coalesce::default(),
@@ -699,6 +705,9 @@ impl RawDevelopWorkspace {
     /// The raw shown before keeps its settings and demosaic in the filmstrip, and `current` is selected alone.
     pub fn show_item(&mut self, current: usize, settings: RawDevelopSettings, original: RawDevelopSettings, demosaic: Option<Demosaic>) {
         let left = self.current;
+        if current != left {
+            self.settle_gesture();
+        }
         let items = Arc::make_mut(&mut self.items);
         if let Some(slot) = items.get_mut(left) {
             *slot = Some(Arc::new(self.settings.clone()));
@@ -761,6 +770,16 @@ impl RawDevelopWorkspace {
         items.extend(indices.iter().copied().filter(|index| *index != self.current));
         self.selected = Selection::new(items, Some(self.current), Some(self.current));
         Ok(())
+    }
+
+    /// Another raw is about to show: a drag still under way ends here, as a step of the raw it changed.
+    fn settle_gesture(&mut self) {
+        let Some((was, name)) = self.gesture.take() else { return };
+        self.gesture_moved = true;
+        // A command or a step that ran during the drag closed it and kept what it had changed.
+        if self.history.is_open() {
+            self.history.record(&EditEvent::set(Mixed::Same(was), self.develop(), name, None));
+        }
     }
 
     /// The history's value now.
@@ -907,7 +926,9 @@ impl RawDevelopWorkspace {
         let mut items = Vec::new();
         match &event {
             EditEvent::Begin { id, label, doc_key, .. } => {
-                self.history.record(&EditEvent::begin(*id, Mixed::Same(self.develop()), label.clone(), *doc_key));
+                let now = self.develop();
+                self.gesture = Some((now.clone(), label.clone()));
+                self.history.record(&EditEvent::begin(*id, Mixed::Same(now), label.clone(), *doc_key));
             }
             EditEvent::Update { value, .. } => {
                 self.diagnostic = alt.then(|| diagnostic_of(&self.settings, value)).flatten().or(self.diagnostic);
@@ -921,6 +942,7 @@ impl RawDevelopWorkspace {
                 self.diagnostic = None;
             }
             EditEvent::Commit { id, before, after, .. } => {
+                self.gesture = None;
                 let before_release = self.develop();
                 let was = self.develop_with(before.same().cloned().unwrap_or_else(|| self.settings.clone()));
                 items = self.sync(&was.settings, after);
@@ -935,6 +957,7 @@ impl RawDevelopWorkspace {
                 self.diagnostic = None;
             }
             EditEvent::Cancel { id, reason, before, .. } => {
+                self.gesture = None;
                 if let Some(Mixed::Same(before)) = before {
                     self.settings = before.clone();
                 }
@@ -950,21 +973,23 @@ impl RawDevelopWorkspace {
 
     /// Steps the history and reports the step as a change of the settings named `name`.
     /// The other raws a step's edit changed step with it. A step made while another raw showed asks for that
-    /// one, so the user sees what the step did.
-    fn step(&mut self, step: Step, name: Arc<str>) -> Vec<RawDevelopEvent> {
+    /// one, so the user sees what the step did. The report joins `events`, those the app has not handled yet: an earlier
+    /// one of them that asks for a raw goes, as this step's settings are the ones of the raw shown now and the latest step says
+    /// which raw to show.
+    fn step(&mut self, step: Step, name: Arc<str>, events: &mut Vec<RawDevelopEvent>) {
         let before = self.settings.clone();
         let mut now = self.develop();
         // The value left behind stands for the same step the other way: it keeps the step's raw, not the one shown now.
         let entry = if step == Step::Undo { self.history.undo_value() } else { self.history.redo_value() };
         now.shown = entry.map_or(self.current, |entry| entry.shown);
         if !self.history.step(&mut now, step) {
-            return Vec::new();
+            return;
         }
+        events.retain(|event| !matches!(event, RawDevelopEvent::Show(_)));
         self.diagnostic = None;
         let current = now.items.get(self.current).map(|held| held.as_deref().cloned().unwrap_or_default());
         self.settings = current.unwrap_or(now.settings);
         let changed = self.restore_items(now.items);
-        let mut events = Vec::new();
         if changed.is_empty() || self.settings != before {
             events.push(RawDevelopEvent::Settings(Box::new(EditEvent::set(Mixed::Same(before), self.settings.clone(), name, None))));
         }
@@ -972,7 +997,6 @@ impl RawDevelopWorkspace {
         if now.shown != self.current && now.shown < self.filmstrip.len() {
             events.push(RawDevelopEvent::Show(now.shown));
         }
-        events
     }
 
     /// The result the button `finish` answers.
@@ -1138,7 +1162,8 @@ struct Checkpoint {
     picking: Option<sync::Picking>,
     saving: Option<save_images::SaveWindow>,
     save_progress: Option<SaveProgress>,
-    queued: usize,
+    /// Whole, as a step takes back an earlier request to show a raw.
+    queued: Vec<RawDevelopEvent>,
     requested: Option<RawFinish>,
     diagnostic: Option<ClippingDiagnostic>,
 }
@@ -1161,7 +1186,7 @@ impl Checkpoint {
             picking: w.picking.clone(),
             saving: w.saving.clone(),
             save_progress: w.save_progress,
-            queued: w.queued.len(),
+            queued: w.queued.clone(),
             requested: w.requested,
             diagnostic: w.diagnostic,
         }
@@ -1193,7 +1218,7 @@ impl Checkpoint {
         w.picking = self.picking;
         w.saving = self.saving;
         w.save_progress = self.save_progress;
-        w.queued.truncate(self.queued);
+        w.queued = self.queued;
         w.requested = self.requested;
         w.diagnostic = self.diagnostic;
     }
@@ -1219,6 +1244,9 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
         let save_words = env.words::<SaveImagesWords>();
         let ctx = ui.ctx().clone();
         let alt = craft_ui::runtime::pointer::mods(&ctx).alt;
+        if std::mem::take(&mut self.gesture_moved) {
+            craft_ui::runtime::edit::cancel_all(&ctx, CancelReason::HostChanged);
+        }
         self.open_scope(&ctx, source);
         self.read_slots(&ctx);
         let settings_states: Vec<(RawDevelopCommands, bool)> = SETTINGS_FIELDS
@@ -1648,7 +1676,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
         let output = shown.output;
         let mut events = std::mem::take(&mut self.queued);
         for step in actions.borrow().iter().filter_map(|action| if let Action::Step(step) = action { Some(*step) } else { None }) {
-            events.extend(self.step(step, Arc::from(words.name.as_str())));
+            self.step(step, Arc::from(words.name.as_str()), &mut events);
         }
         for action in actions.into_inner() {
             match action {
@@ -1773,8 +1801,9 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 if flag(field, &value)? {
                     let step = if field == "undo" { Step::Undo } else { Step::Redo };
                     self.end_gesture(ctx, CancelReason::UndoDuringGesture);
-                    let events = self.step(step, Arc::from(words.name.as_str()));
-                    self.queued.extend(events);
+                    let mut queued = std::mem::take(&mut self.queued);
+                    self.step(step, Arc::from(words.name.as_str()), &mut queued);
+                    self.queued = queued;
                 }
                 Ok(())
             }
