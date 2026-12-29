@@ -66,7 +66,10 @@ impl CacheKey for StencilImage<'_, '_> {
 }
 
 /// A raster image.
-pub struct RasterImage<'a>(pub(crate) ImageXObject<'a>);
+///
+/// Craft patch (alpha is shape): the second field is the `AIS` of this draw (see
+/// [`RasterImage::alpha_is_shape`]).
+pub struct RasterImage<'a>(pub(crate) ImageXObject<'a>, pub(crate) bool);
 
 impl RasterImage<'_> {
     /// Perform some operation with the RGB and alpha channel of the image.
@@ -81,8 +84,21 @@ impl RasterImage<'_> {
         func: impl FnOnce(ImageData, Option<LumaData>),
         target_dimension: Option<(u32, u32)>,
     ) {
+        self.with_rgba_and_shape(|image, alpha, _| func(image, alpha), target_dimension);
+    }
+
+    /// Craft patch (knockout groups): [`with_rgba`](Self::with_rgba), and whether the alpha channel is
+    /// part of the shape of the image: that of an explicit mask or a color key always is, and that of a
+    /// soft mask only with [`alpha_is_shape`](Self::alpha_is_shape) (ISO 32000-2 §11.6.5.3). `true` for
+    /// an image without a mask, whose alpha is 1. Only the decode tells: `/SMaskInData` can select an
+    /// opacity that the data doesn't have, and then the image's other masks apply.
+    pub fn with_rgba_and_shape(
+        &self,
+        func: impl FnOnce(ImageData, Option<LumaData>, bool),
+        target_dimension: Option<(u32, u32)>,
+    ) {
         if let Some(decoded) = self.0.decoded_raster(target_dimension) {
-            func(decoded.image, decoded.alpha);
+            func(decoded.image, decoded.alpha, self.1 || !decoded.soft_mask);
         }
     }
 
@@ -126,6 +142,21 @@ impl RasterImage<'_> {
     /// default is in scope and where none is answers each draw by its own scope.
     pub fn default_color_space(&self) -> Option<(&crate::color::ColorSpace, u128)> {
         self.0.default_color_space()
+    }
+
+    /// Craft patch (alpha is shape): the alpha source parameter (`AIS`, ISO 32000-2 §11.6.4.3) of
+    /// the graphics state that this draw of the image has. When it is `true`, the image's soft
+    /// mask (`/SMask`, or the alpha that `/SMaskInData` selects) is a shape, and an opacity
+    /// otherwise. The parameter does not change what an explicit mask or a color key means, which
+    /// always bound the shape.
+    pub fn alpha_is_shape(&self) -> bool {
+        self.1
+    }
+
+    /// Craft patch (image masks and the soft mask): whether the alpha of the image comes from a
+    /// color key `/Mask`, which bounds the shape of the image.
+    pub fn is_color_keyed(&self) -> bool {
+        self.0.has_colour_key_mask()
     }
 }
 

@@ -60,6 +60,28 @@ fn filter_directives_follow_env_logger_and_hostile_specs_never_panic() {
     assert_eq!(Filter::parse("🦀=info").level_for("🦀::claw"), LevelFilter::Info);
 }
 
+// At trace the HTTP client writes whole requests under these targets, so no filter lets them past
+// debug, one that names them included.
+#[test]
+fn no_filter_records_the_http_clients_requests() {
+    let specs = [
+        ("trace", LevelFilter::Trace),
+        ("ureq_proto", LevelFilter::Trace),
+        ("ureq=trace", LevelFilter::Trace),
+        ("warn,ureq*=trace", LevelFilter::Trace),
+        ("ureq_proto::util=trace,ureq::util=trace", LevelFilter::Debug),
+    ];
+    for (spec, max) in specs {
+        let filter = Filter::parse(spec);
+        for target in ["ureq_proto::util", "ureq::util"] {
+            assert!(filter.level_for(target) <= LevelFilter::Debug, "{spec}: {target}");
+        }
+        assert_eq!(filter.max(), max, "{spec}: the most any target can log");
+    }
+    assert_eq!(Filter::parse("ureq=trace").level_for("ureq::run"), LevelFilter::Trace);
+    assert_eq!(Filter::parse("ureq=info").level_for("ureq::util"), LevelFilter::Info);
+}
+
 // Timestamps are UTC dates with milliseconds at the epoch, leap days (2000 is a leap year, 2100
 // is not), year ends, years past 9999 and the turn of a 400-year cycle; a clock before 1970 reads
 // as the epoch.
@@ -397,6 +419,31 @@ fn the_logger_filters_records_and_writes_them_to_the_attached_file() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// The HTTP client writes whole requests, tokens among them, at trace level. The logger keeps them out
+// of the file under the widest filters, also when it is handed the record without being asked first.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_logger_writes_no_request_of_the_http_client() {
+    use log::Log;
+    for spec in ["trace", "ureq_proto::util=trace,ureq::util=trace"] {
+        let dir = temp_dir("http");
+        let logger = AppLogger::new(NAMES, Filter::parse(spec), false);
+        let path = logger.attach_dir(&dir).expect("attach");
+        for target in ["ureq_proto::util", "ureq::util"] {
+            for (level, message) in [(log::Level::Trace, "Authorization: Bearer needle"), (log::Level::Debug, "a line without a request")] {
+                let metadata = log::Metadata::builder().level(level).target(target).build();
+                assert_eq!(logger.enabled(&metadata), level == log::Level::Debug, "{spec}: {target} at {level}");
+                logger.log(&log::Record::builder().metadata(metadata).args(format_args!("{message}")).build());
+            }
+        }
+        let text = read(&path);
+        assert!(!text.contains("needle"), "{spec}: {text}");
+        assert_eq!(text.matches("a line without a request").count(), 2, "{spec}: {text}");
+        drop(logger);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 // A run that hands its log over to the instance it starts in its place (a restart) keeps running,
 // yet the new instance rotates that run's log to app.1.log instead of writing app-<pid>.log.
 #[cfg(not(target_arch = "wasm32"))]
@@ -501,6 +548,71 @@ fn pruning_keeps_another_instance_log_that_is_restarting() {
     File::options().write(true).open(dir.join(format!("photocraft-{pid}.restart"))).expect("open").set_modified(old).expect("age");
     prune_instance_logs(&dir, NAMES, None);
     assert!(!restarting.exists(), "a log with a stale restart marker is pruned");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// An instance can hold a lock file that can be written but not read, and its log stays.
+#[cfg(unix)]
+#[test]
+fn pruning_keeps_the_log_of_an_instance_whose_lock_cannot_be_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_dir("prune-write-only-lock");
+    std::fs::create_dir_all(&dir).expect("dir");
+    let pid = u32::MAX - 100;
+    let (running, lock_path) = (dir.join(format!("photocraft-{pid}.log")), dir.join(format!("photocraft-{pid}.lock")));
+    std::fs::write(&running, "running").expect("write");
+    let old = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1);
+    File::options().write(true).open(&running).expect("open").set_modified(old).expect("age");
+    std::fs::write(&lock_path, "").expect("lock file");
+    std::fs::set_permissions(&lock_path, std::fs::Permissions::from_mode(0o222)).expect("mode");
+    if File::open(&lock_path).is_ok() {
+        // This process bypasses file modes (root), so the unreadable lock cannot be made here.
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    }
+    let lock = craft_atomic::open_lock_file(&lock_path).expect("open lock");
+    assert!(try_hold(&lock).expect("lock"));
+    for n in 1..=KEEP + 1 {
+        std::fs::write(dir.join(format!("photocraft-{}.log", u32::MAX - u32::try_from(n).expect("n"))), "done").expect("write");
+    }
+    prune_instance_logs(&dir, NAMES, None);
+    assert!(running.exists(), "the log of a running instance is not pruned");
+    drop(lock);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// A lock file that this process may not open can be held, so its log stays. Something that is no file
+// has the name of the other lock: nobody holds it, and its log goes.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn pruning_keeps_the_log_of_an_instance_whose_lock_cannot_be_opened() {
+    let dir = temp_dir("prune-refused-lock");
+    std::fs::create_dir_all(&dir).expect("dir");
+    let (denied, no_file) = (u32::MAX - 100, u32::MAX - 101);
+    let log = |pid: u32| dir.join(format!("photocraft-{pid}.log"));
+    let lock = |pid: u32| dir.join(format!("photocraft-{pid}.lock"));
+    let old = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1);
+    for pid in [denied, no_file] {
+        std::fs::write(log(pid), "old").expect("write");
+        File::options().write(true).open(log(pid)).expect("open").set_modified(old).expect("age");
+    }
+    std::fs::create_dir(lock(no_file)).expect("folder");
+    std::fs::write(lock(denied), "").expect("lock file");
+    let writable = std::fs::metadata(lock(denied)).expect("lock file").permissions();
+    let mut read_only = writable.clone();
+    read_only.set_readonly(true);
+    std::fs::set_permissions(lock(denied), read_only).expect("mode");
+    // A process that bypasses file modes (root) can open the file, so the refusal cannot be made here.
+    let refused = File::options().write(true).open(lock(denied)).is_err();
+    for n in 1..=KEEP + 1 {
+        std::fs::write(log(u32::MAX - u32::try_from(n).expect("n")), "done").expect("write");
+    }
+    prune_instance_logs(&dir, NAMES, None);
+    assert!(!refused || log(denied).exists(), "the log of an instance that may be running is not pruned");
+    assert!(!log(no_file).exists(), "the log of a finished instance is pruned");
+    if lock(denied).exists() {
+        std::fs::set_permissions(lock(denied), writable).expect("mode");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

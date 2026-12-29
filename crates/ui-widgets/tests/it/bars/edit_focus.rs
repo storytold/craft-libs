@@ -245,6 +245,39 @@ fn undo_takes_back_a_paste_in_the_pass_after_enter() {
     assert!(rig.focus_in_the_field(), "Cmd+Z keeps the focus in the field");
 }
 
+/// Typing, a paste or a composition and the Undo after it arrive in one frame, with a Redo or more typing after them in
+/// some. The field takes its own edit back and puts it again, the typing after the Undo stays, and the app's enabled
+/// Undo and Redo do not run.
+#[trial]
+fn undo_in_the_frame_of_the_edit_takes_it_back_in_the_field() {
+    let history = [EditCommands::Undo, EditCommands::Redo].map(|command| CommandRef::from(command).id);
+    let chord = |modifiers| Event::Key { key: Key::Z, physical_key: None, pressed: true, repeat: false, modifiers };
+    let (undo, redo) = (chord(Modifiers::COMMAND), chord(Modifiers::COMMAND | Modifiers::SHIFT));
+    let preedit = Event::Ime(ImeEvent::Preedit { text: "k".to_owned(), active_range_chars: None });
+    let edits = [
+        ("typing", vec![Event::Text("abc".to_owned())], "helloabc"),
+        ("a paste", vec![Event::Paste("xyz".to_owned())], "helloxyz"),
+        ("a composition", vec![preedit, Event::Ime(ImeEvent::Commit("k".to_owned()))], "hellok"),
+    ];
+    for (how, edit, edited) in edits {
+        let after = [
+            ("Undo", vec![undo.clone()], "hello"),
+            ("Undo and Redo", vec![undo.clone(), redo.clone()], edited),
+            ("Undo and typing", vec![undo.clone(), Event::Text("s".to_owned())], "hellos"),
+        ];
+        for (keys, after, text) in after {
+            let mut rig = rig(true);
+            frame::take_output(rig.fixture.ctx());
+            rig.fixture.frame(edit.iter().cloned().chain(after).collect()).settle();
+            let fired: Vec<String> =
+                frame::take_output(rig.fixture.ctx()).fired.into_iter().map(|f| f.command.id).filter(|id| history.contains(id)).collect();
+            assert_eq!(fired, Vec::<String>::new(), "{how}, then {keys} in one frame runs nothing of the app's");
+            assert_eq!(*rig.text.borrow(), text, "the field after {how}, then {keys} in one frame");
+            assert!(rig.focus_in_the_field(), "{how}, then {keys} keeps the focus in the field");
+        }
+    }
+}
+
 /// Enter commits the typing, and Select All or a caret move follows with the focus still in the field. The field's text
 /// has not changed since Enter, so Cmd+Z and Cmd+Shift+Z run the app's Undo and Redo instead of only putting the caret
 /// back, and the field's text stays as committed.

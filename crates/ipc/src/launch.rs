@@ -1,9 +1,10 @@
 //! Find and start a Craft app.
 //!
 //! `resolve` reads the process environment. The decision itself is
-//! `resolve_with`, which takes an owned env map, a home directory, and the
-//! candidate directories. Tests call that function and do not change the
-//! process environment.
+//! `resolve_with`, which takes an env map, a home directory, the directory of
+//! the running program, the candidate directories, and the folders that hold
+//! macOS bundles. Tests call that function, so they do not change the process
+//! environment and do not find the apps installed on the computer.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -20,6 +21,8 @@ use crate::{Discovery, InstanceRecord, RuntimeDir};
 
 const RECORD_WAIT: Duration = Duration::from_secs(15);
 const RECORD_POLL: Duration = Duration::from_millis(50);
+/// Largest `installed.json` that is read.
+const MAX_MANIFEST_BYTES: u64 = 4 * 1024 * 1024;
 
 /// Progress reported by [`launch_at`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,7 +38,8 @@ pub fn resolve(app: &str) -> Result<PathBuf, LinkError> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let exe_dir = std::env::current_exe().ok().and_then(|path| path.parent().map(Path::to_path_buf));
     let search = default_search_dirs(home.as_deref());
-    resolve_with(app, &env, home.as_deref(), exe_dir.as_deref(), &search)
+    let bundles = default_bundle_dirs(home.as_deref());
+    resolve_with(app, &env, home.as_deref(), exe_dir.as_deref(), &search, &bundles)
 }
 
 /// [`resolve`] then [`launch_at`] with no args and the real runtime directory.
@@ -142,6 +146,7 @@ fn resolve_with(
     home: Option<&Path>,
     exe_dir: Option<&Path>,
     search_dirs: &[PathBuf],
+    bundle_dirs: &[PathBuf],
 ) -> Result<PathBuf, LinkError> {
     if let Some(found) = env_override(app, env) {
         return found;
@@ -159,8 +164,10 @@ fn resolve_with(
             return Ok(bin);
         }
     }
-    if let Some(bin) = platform_bundle(app, home) {
-        return Ok(bin);
+    for dir in bundle_dirs {
+        if let Some(bin) = bundle_program(app, dir) {
+            return Ok(bin);
+        }
     }
     Err(LinkError::NotInstalled { app: app.to_string() })
 }
@@ -235,8 +242,9 @@ fn linux_data_dir(env: &BTreeMap<String, String>, home: Option<&Path>) -> Option
 }
 
 /// Only `path` is required. An unknown `kind` is ignored. A path that is not a file is skipped.
+/// So is a manifest that is not a file or is larger than [`MAX_MANIFEST_BYTES`].
 fn from_manifest(app: &str, path: &Path) -> Option<PathBuf> {
-    let bytes = std::fs::read(path).ok()?;
+    let bytes = crate::fsopen::read_regular(path, MAX_MANIFEST_BYTES).ok()?;
     let value: Value = serde_json::from_slice(&bytes).ok()?;
     let text = value.get("apps")?.get(app)?.get("path")?.as_str()?;
     let bin = PathBuf::from(text);
@@ -328,7 +336,6 @@ fn is_appimage(app: &str, name: &str) -> bool {
 
 /// An id that ends with `craft` becomes `PrefixCraft` (`filmcraft` to `FilmCraft`).
 /// Used by the macOS bundle search. Linux resolves AppImages without this name.
-#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
 fn display_name(app: &str) -> String {
     if let Some(prefix) = app.strip_suffix("craft") {
         let mut name = String::new();
@@ -350,30 +357,26 @@ fn display_name(app: &str) -> String {
     name
 }
 
-/// macOS bundles. Windows uninstall-registry lookup is not implemented (no winreg).
+/// The folders that hold macOS bundles, and none on other platforms.
+/// Windows uninstall-registry lookup is not implemented (no winreg).
 /// PATH, `CRAFT_<APP>_BIN`, and `installed.json` still apply on Windows.
-#[cfg(target_os = "macos")]
-fn platform_bundle(app: &str, home: Option<&Path>) -> Option<PathBuf> {
-    let bundle = format!("{}.app", display_name(app));
-    let mut candidates = vec![PathBuf::from("/Applications").join(&bundle)];
-    if let Some(home) = home {
-        candidates.push(home.join("Applications").join(&bundle));
+fn default_bundle_dirs(home: Option<&Path>) -> Vec<PathBuf> {
+    if !cfg!(target_os = "macos") {
+        return Vec::new();
     }
-    for bundle_path in candidates {
-        if !bundle_path.is_dir() {
-            continue;
-        }
-        let exe = bundle_path.join("Contents").join("MacOS").join(app);
-        if trust::check_executable(&exe).is_ok() {
-            return Some(exe);
-        }
-    }
-    None
+    let mut dirs = vec![PathBuf::from("/Applications")];
+    dirs.extend(home.map(|home| home.join("Applications")));
+    dirs
 }
 
-#[cfg(not(target_os = "macos"))]
-fn platform_bundle(_app: &str, _home: Option<&Path>) -> Option<PathBuf> {
-    None
+/// The program inside `app`'s macOS bundle in `dir`.
+fn bundle_program(app: &str, dir: &Path) -> Option<PathBuf> {
+    let bundle = dir.join(format!("{}.app", display_name(app)));
+    if !bundle.is_dir() {
+        return None;
+    }
+    let exe = bundle.join("Contents").join("MacOS").join(app);
+    trust::check_executable(&exe).is_ok().then_some(exe)
 }
 
 #[cfg(test)]
@@ -440,14 +443,14 @@ mod tests {
         let good_dir = root.path().join("bin");
         for path in ["", ".", "./", "bin:", ":bin"] {
             let env = env_map(&[("PATH", path)]);
-            let err = super::resolve_with(&name, &env, None, None, &[]);
+            let err = super::resolve_with(&name, &env, None, None, &[], &[]);
             assert!(err.is_err(), "PATH={path:?} found {err:?}");
         }
         // An absolute entry later in the list still works.
         touch(&good_dir.join(&name));
         let path = format!(":.:{}", good_dir.display());
         let env = env_map(&[("PATH", path.as_str())]);
-        assert_eq!(super::resolve_with(&name, &env, None, None, &[]).unwrap(), good_dir.join(&name));
+        assert_eq!(super::resolve_with(&name, &env, None, None, &[], &[]).unwrap(), good_dir.join(&name));
         std::fs::remove_file(&here).unwrap();
     }
 
@@ -459,29 +462,29 @@ mod tests {
         let bin = bin_dir.join("effectcraft");
         touch(&bin);
         let env = env_map(&[("PATH", bin_dir.to_str().unwrap())]);
-        assert!(super::resolve_with("effectcraft", &env, None, None, &[]).is_ok());
+        assert!(super::resolve_with("effectcraft", &env, None, None, &[], &[]).is_ok());
         chmod(&bin_dir, 0o777);
-        assert!(super::resolve_with("effectcraft", &env, None, None, &[]).is_err(), "world-writable directory");
+        assert!(super::resolve_with("effectcraft", &env, None, None, &[], &[]).is_err(), "world-writable directory");
         // The same holds for the override, the manifest and the fixed search directories.
         let by_env = env_map(&[("CRAFT_EFFECTCRAFT_BIN", bin.to_str().unwrap())]);
-        assert!(matches!(super::resolve_with("effectcraft", &by_env, None, None, &[]), Err(LinkError::Refused { .. })));
-        assert!(super::resolve_with("effectcraft", &env_map(&[]), None, None, std::slice::from_ref(&bin_dir)).is_err());
+        assert!(matches!(super::resolve_with("effectcraft", &by_env, None, None, &[], &[]), Err(LinkError::Refused { .. })));
+        assert!(super::resolve_with("effectcraft", &env_map(&[]), None, None, std::slice::from_ref(&bin_dir), &[]).is_err());
         let data = root.path().join("xdg");
         let home = root.path().join("home");
         write_manifest(&installed_manifest(&home, Some(&data)), "effectcraft", &bin);
         let by_manifest = data_env(&data);
         chmod(&bin_dir, 0o755);
-        assert_eq!(super::resolve_with("effectcraft", &by_manifest, Some(&home), None, &[]).unwrap(), bin);
+        assert_eq!(super::resolve_with("effectcraft", &by_manifest, Some(&home), None, &[], &[]).unwrap(), bin);
         chmod(&bin_dir, 0o777);
-        assert!(super::resolve_with("effectcraft", &by_manifest, Some(&home), None, &[]).is_err());
+        assert!(super::resolve_with("effectcraft", &by_manifest, Some(&home), None, &[], &[]).is_err());
         chmod(&bin_dir, 0o755);
         chmod(&bin, 0o666);
-        assert!(super::resolve_with("effectcraft", &env, None, None, &[]).is_err(), "not executable and world-writable");
+        assert!(super::resolve_with("effectcraft", &env, None, None, &[], &[]).is_err(), "not executable and world-writable");
         chmod(&bin, 0o644);
-        assert!(super::resolve_with("effectcraft", &env, None, None, &[]).is_err(), "not executable");
+        assert!(super::resolve_with("effectcraft", &env, None, None, &[], &[]).is_err(), "not executable");
         // A relative override is refused, not run from the current directory.
         let relative = env_map(&[("CRAFT_EFFECTCRAFT_BIN", "Cargo.toml")]);
-        assert!(super::resolve_with("effectcraft", &relative, None, None, &[]).is_err());
+        assert!(super::resolve_with("effectcraft", &relative, None, None, &[], &[]).is_err());
         // launch_at checks the path too.
         let err = launch_at("effectcraft", &bin, &[], &[], None, &mut |_| {}).unwrap_err();
         assert!(matches!(err, LinkError::Refused { .. }), "{err:?}");
@@ -550,7 +553,7 @@ mod tests {
         let real = real_dir.join("effectcraft");
         touch(&real);
         let env = env_map(&[("CRAFT_EFFECTCRAFT_BIN", missing.to_str().unwrap()), ("PATH", real_dir.to_str().unwrap())]);
-        let err = super::resolve_with("effectcraft", &env, None, None, &[real_dir]).unwrap_err();
+        let err = super::resolve_with("effectcraft", &env, None, None, &[real_dir], &[]).unwrap_err();
         match err {
             LinkError::NotInstalled { app } => assert_eq!(app, "effectcraft"),
             other => panic!("expected NotInstalled, got {other}"),
@@ -563,7 +566,7 @@ mod tests {
         let bin = root.path().join("custom");
         touch(&bin);
         let env = env_map(&[("CRAFT_EFFECTCRAFT_BIN", bin.to_str().unwrap())]);
-        let got = super::resolve_with("effectcraft", &env, None, None, &[]).unwrap();
+        let got = super::resolve_with("effectcraft", &env, None, None, &[], &[]).unwrap();
         assert_eq!(got, bin);
     }
 
@@ -577,8 +580,41 @@ mod tests {
         let manifest = installed_manifest(&home, Some(&data));
         write_manifest(&manifest, "effectcraft", &bin);
         let env = data_env(&data);
-        let got = super::resolve_with("effectcraft", &env, Some(&home), None, &[]).unwrap();
+        let got = super::resolve_with("effectcraft", &env, Some(&home), None, &[], &[]).unwrap();
         assert_eq!(got, bin);
+    }
+
+    #[test]
+    fn installed_json_is_read_up_to_the_size_limit() {
+        let root = Tmp::new("man-size");
+        let bin = root.path().join("from-manifest");
+        touch(&bin);
+        let manifest = root.path().join("installed.json");
+        write_manifest(&manifest, "effectcraft", &bin);
+        // Spaces after the JSON value leave the manifest valid.
+        let mut bytes = std::fs::read(&manifest).unwrap();
+        bytes.resize(usize::try_from(super::MAX_MANIFEST_BYTES).unwrap(), b' ');
+        std::fs::write(&manifest, &bytes).unwrap();
+        assert_eq!(super::from_manifest("effectcraft", &manifest), Some(bin));
+        bytes.push(b' ');
+        std::fs::write(&manifest, &bytes).unwrap();
+        assert_eq!(super::from_manifest("effectcraft", &manifest), None);
+    }
+
+    // The pipe offers a manifest that names a program. A search that read it would return that program.
+    #[cfg(unix)]
+    #[test]
+    fn a_named_pipe_in_place_of_installed_json_is_skipped() {
+        let root = Tmp::new("man-pipe");
+        let bin = root.path().join("from-manifest");
+        touch(&bin);
+        let manifest = root.path().join("installed.json");
+        write_manifest(&manifest, "effectcraft", &bin);
+        assert_eq!(super::from_manifest("effectcraft", &manifest), Some(bin));
+        let offered = std::fs::read(&manifest).unwrap();
+        std::fs::remove_file(&manifest).unwrap();
+        let found = crate::fsopen::with_offered_pipe(&manifest, &offered, || super::from_manifest("effectcraft", &manifest));
+        assert_eq!(found, None);
     }
 
     #[cfg(target_os = "linux")]
@@ -591,7 +627,7 @@ mod tests {
         let manifest = installed_manifest(&home, None);
         write_manifest(&manifest, "effectcraft", &bin);
         let env = env_map(&[("XDG_DATA_HOME", "relative/data")]);
-        let got = super::resolve_with("effectcraft", &env, Some(&home), None, &[]).unwrap();
+        let got = super::resolve_with("effectcraft", &env, Some(&home), None, &[], &[]).unwrap();
         assert_eq!(got, bin);
     }
 
@@ -599,7 +635,7 @@ mod tests {
     #[test]
     fn relative_localappdata_is_not_used() {
         let env = env_map(&[("LOCALAPPDATA", "relative/data")]);
-        assert!(matches!(super::resolve_with("effectcraft", &env, None, None, &[]), Err(LinkError::NotInstalled { .. })));
+        assert!(matches!(super::resolve_with("effectcraft", &env, None, None, &[], &[]), Err(LinkError::NotInstalled { .. })));
     }
 
     #[test]
@@ -617,7 +653,7 @@ mod tests {
         let home = root.path().join("home");
         write_manifest(&installed_manifest(&home, Some(&xdg)), "effectcraft", &decoy);
         let env = data_env(&xdg);
-        let got = super::resolve_with("effectcraft", &env, Some(&home), Some(&exe), &[]).unwrap();
+        let got = super::resolve_with("effectcraft", &env, Some(&home), Some(&exe), &[], &[]).unwrap();
         assert_eq!(got, bin);
     }
 
@@ -634,7 +670,7 @@ mod tests {
         touch(&bin);
         let mut env = data_env(&data);
         env.insert("PATH".into(), bin_dir.to_str().unwrap().into());
-        let got = super::resolve_with("effectcraft", &env, Some(&home), None, &[]).unwrap();
+        let got = super::resolve_with("effectcraft", &env, Some(&home), None, &[], &[]).unwrap();
         assert_eq!(got, bin);
     }
 
@@ -645,7 +681,7 @@ mod tests {
         let bin = bin_dir.join("effectcraft");
         touch(&bin);
         let env = env_map(&[("PATH", bin_dir.to_str().unwrap())]);
-        let got = super::resolve_with("effectcraft", &env, None, None, &[]).unwrap();
+        let got = super::resolve_with("effectcraft", &env, None, None, &[], &[]).unwrap();
         assert_eq!(got, bin);
     }
 
@@ -660,8 +696,50 @@ mod tests {
         let exact = later.join("effectcraft");
         touch(&exact);
         let env = env_map(&[("PATH", root.path().join("empty").to_str().unwrap())]);
-        let got = super::resolve_with("effectcraft", &env, None, None, &[apps.clone(), later]).unwrap();
+        let got = super::resolve_with("effectcraft", &env, None, None, &[apps.clone(), later], &[]).unwrap();
         assert_eq!(got, image);
+    }
+
+    #[test]
+    fn bundle_in_an_application_folder_supplies_the_path() {
+        let root = Tmp::new("bundle");
+        let shared = root.path().join("Applications");
+        let own = root.path().join("home").join("Applications");
+        let in_bundle = |dir: &Path| dir.join("EffectCraft.app").join("Contents").join("MacOS").join("effectcraft");
+        let env = env_map(&[]);
+        let dirs = [shared.clone(), own.clone()];
+        let find = || super::resolve_with("effectcraft", &env, None, None, &[], &dirs);
+        assert!(matches!(find(), Err(LinkError::NotInstalled { .. })));
+        touch(&in_bundle(&own));
+        assert_eq!(find().unwrap(), in_bundle(&own));
+        // The first folder wins, unless its bundle has no program to run.
+        std::fs::create_dir_all(shared.join("EffectCraft.app")).unwrap();
+        assert_eq!(find().unwrap(), in_bundle(&own));
+        touch(&in_bundle(&shared));
+        assert_eq!(find().unwrap(), in_bundle(&shared));
+        #[cfg(unix)]
+        {
+            chmod(&in_bundle(&shared), 0o644);
+            assert_eq!(find().unwrap(), in_bundle(&own), "not executable");
+        }
+        // A program on PATH is used before any bundle.
+        let bin_dir = root.path().join("bin");
+        let bin = bin_dir.join("effectcraft");
+        touch(&bin);
+        let env = env_map(&[("PATH", bin_dir.to_str().unwrap())]);
+        assert_eq!(super::resolve_with("effectcraft", &env, None, None, &[], &dirs).unwrap(), bin);
+    }
+
+    #[test]
+    fn application_folders_are_searched_on_macos_only() {
+        let home = Path::new("/home-of-the-test");
+        let dirs = default_bundle_dirs(Some(home));
+        if cfg!(target_os = "macos") {
+            assert_eq!(dirs, [PathBuf::from("/Applications"), home.join("Applications")]);
+            assert_eq!(default_bundle_dirs(None), [PathBuf::from("/Applications")]);
+        } else {
+            assert!(dirs.is_empty(), "{dirs:?}");
+        }
     }
 
     #[cfg(unix)]
@@ -684,13 +762,15 @@ mod tests {
         let app = "effectcraft";
         let pid = std::process::id();
         std::fs::write(runtime.path().join("child.pid"), pid.to_string()).unwrap();
+        // The parent scans meanwhile, and deletes a socket whose lock nobody holds.
+        let claim = Discovery::claim(&runtime, app, pid).unwrap();
         let sock = runtime.socket_file(app, pid);
         let _ = std::fs::remove_file(&sock);
         let listener = UnixListener::bind(&sock).unwrap();
         crate::discovery::enforce_mode(&sock, 0o600).unwrap();
         let endpoint = runtime.unix_endpoint(app, pid).unwrap();
         let record = InstanceRecord::new(app, "0.8.3", pid, endpoint).unwrap();
-        let published = Discovery::publish(&runtime, record.clone()).unwrap();
+        let published = claim.publish(record.clone()).unwrap();
         std::fs::write(runtime.path().join("ready"), pid.to_string()).unwrap();
         let (stream, _) = listener.accept().unwrap();
         stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
