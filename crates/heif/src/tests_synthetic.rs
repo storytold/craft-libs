@@ -145,10 +145,12 @@ fn alpha_comes_from_its_auxiliary_image() {
 #[test]
 fn native_order_bytes_are_the_same_samples() {
     let alpha = |x: u32, _: u32| (x * 4) as u16;
-    // The transforms, the crop and the alpha each write or move samples.
+    // The transforms, the crop and the alpha each write or move samples. The two bytes of a sample
+    // widened from 8 bits are equal, so 10 bits are needed to see their order.
     let props = vec![FULL_601, Prop::Clap(40, 20, 0, 0), Prop::Irot(1), Prop::Imir(0)];
-    let bytes = build(&Spec { props, alpha: Some(&alpha), ..Spec::new(64, 32, &grey) });
+    let bytes = build(&Spec { bit_depth: 10, props, alpha: Some(&alpha), ..Spec::new(64, 32, &grey) });
     let samples = decode(&bytes, &Options::default()).unwrap();
+    assert!(samples.data.iter().any(|v| *v != v.swap_bytes()));
     let raw = crate::decode_ne_bytes(&bytes, &Options::default()).unwrap();
     assert_eq!((raw.width, raw.height, raw.has_alpha), (20, 40, true));
     assert_eq!(raw.data, samples.data.iter().flat_map(|v| v.to_ne_bytes()).collect::<Vec<_>>());
