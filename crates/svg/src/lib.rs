@@ -22,6 +22,8 @@ mod cascade;
 pub mod color;
 pub mod drawing_write;
 pub mod guard;
+#[cfg(feature = "paths")]
+mod href;
 pub mod neutral_document;
 pub mod path_data;
 #[cfg(feature = "paths")]

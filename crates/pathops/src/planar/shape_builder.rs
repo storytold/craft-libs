@@ -1,7 +1,8 @@
 use super::index::{RectIndex, segment_footprint};
 use super::map::{build, filled_faces};
 use super::*;
-use crate::FilledSweep;
+use crate::boolean::fill_bezpath;
+use crate::{FilledSweep, PathOpsError};
 
 /// Most segments the Shape Builder sweeps into its planar map (open paths as edges, the gaps closed
 /// paths enclose, outline edges); past this only the filled areas count. The map costs about what
@@ -221,18 +222,27 @@ pub(crate) fn builder(shapes: &[Shape], edges: bool, gap: f64, precision: f64) -
     builder_capped(shapes, edges, gap, precision, true).0
 }
 
-/// [`builder`], and whether its full map was skipped because the paths have more than
-/// [`SHAPE_BUILDER_MAX_SEGMENTS`] segments or the sweep cut them into more than
-/// [`SHAPE_BUILDER_MAX_MAP_EDGES`] pieces, or the inputs exceed the sweep's work budget.
-/// The regions are then the filled areas', or, without `fallback`, there are none and the filled
-/// areas are not swept.
-pub(crate) fn builder_capped(shapes: &[Shape], edges: bool, gap: f64, precision: f64, fallback: bool) -> (BuilderArrangement, bool) {
+/// [`builder`] and the outcome of its full map. `fallback` allows a filled-area sweep when
+/// the inputs exceed the map's size or work limits.
+pub(crate) fn builder_capped(
+    shapes: &[Shape],
+    edges: bool,
+    gap: f64,
+    precision: f64,
+    fallback: bool,
+) -> (BuilderArrangement, Result<(), PathOpsError>) {
     builder_from_gaps(shapes, edges, &gap_report(shapes, gap).gaps, precision, fallback)
 }
 
-fn builder_from_gaps(shapes: &[Shape], edges: bool, gaps: &[[Point; 2]], precision: f64, fallback: bool) -> (BuilderArrangement, bool) {
-    let (arrangement, capped, _) = builder_from_gaps_impl(shapes, edges, gaps, precision, fallback.then_some(shapes), None);
-    (arrangement, capped)
+fn builder_from_gaps(
+    shapes: &[Shape],
+    edges: bool,
+    gaps: &[[Point; 2]],
+    precision: f64,
+    fallback: bool,
+) -> (BuilderArrangement, Result<(), PathOpsError>) {
+    let (arrangement, outcome, _) = builder_from_gaps_impl(shapes, edges, gaps, precision, fallback.then_some(shapes), None);
+    (arrangement, outcome)
 }
 
 fn builder_from_gaps_impl(
@@ -242,10 +252,10 @@ fn builder_from_gaps_impl(
     precision: f64,
     fallback: Option<&[Shape]>,
     sweep: Option<&mut FilledSweep>,
-) -> (BuilderArrangement, bool, bool) {
+) -> (BuilderArrangement, Result<(), PathOpsError>, bool) {
     let has_open = has_open_path(shapes);
     let segments: usize = shapes.iter().flat_map(|s| &s.path.subpaths).map(|sp| sp.segment_count()).sum();
-    let mut capped = segments > SHAPE_BUILDER_MAX_SEGMENTS;
+    let capped = segments > SHAPE_BUILDER_MAX_SEGMENTS;
     let inputs = if capped {
         vec![]
     } else {
@@ -256,21 +266,24 @@ fn builder_from_gaps_impl(
         inputs
     };
     let bridged = inputs.len() > shapes.len();
-    let planar = (!capped)
-        .then(|| match build(&inputs, precision, shapes.len()) {
-            Ok(b) => b.unwrap_or_default(),
-            Err(TooManyPieces) => {
-                capped = true;
-                Default::default()
-            }
-        })
-        .filter(|(faces, pieces, _)| !faces.is_empty() || !pieces.is_empty());
+    let built = if capped { Err(TooManyPieces) } else { build(&inputs, precision, shapes.len()) };
+    let (planar, outcome) = match built {
+        Ok(Some(built)) => (Some(built), Ok(())),
+        Ok(None) if segments == 0 && !bridged => (None, Ok(())),
+        Ok(None) => {
+            // Classify the refusal in the original coordinates.
+            let paths: Vec<_> = inputs.iter().map(|s| fill_bezpath(&s.path)).collect();
+            (None, Err(eps_for(&paths).err().unwrap_or(PathOpsError::Degenerate)))
+        }
+        Err(TooManyPieces) => (None, Err(PathOpsError::TooComplex)),
+    };
+    let planar = planar.filter(|(faces, pieces, _)| !faces.is_empty() || !pieces.is_empty());
     let Some((faces, pieces, under)) = planar else {
-        if capped && fallback.is_none() {
-            return (BuilderArrangement::default(), true, true);
+        if outcome == Err(PathOpsError::TooComplex) && fallback.is_none() {
+            return (BuilderArrangement::default(), outcome, true);
         }
         let regions = filled_regions(fallback.unwrap_or(shapes), precision, sweep);
-        return (BuilderArrangement { regions, ..Default::default() }, capped, true);
+        return (BuilderArrangement { regions, ..Default::default() }, outcome, true);
     };
     let is_line = |i: u64| shapes.get(i as usize).is_some_and(|s| !s.path.subpaths.iter().any(|sp| sp.closed));
     let (lines, outline): (Vec<Shape>, Vec<Shape>) = pieces.into_iter().partition(|e| is_line(e.key));
@@ -311,7 +324,7 @@ fn builder_from_gaps_impl(
         edges: if edges { outline } else { Vec::new() },
         lines_under: if has_open { under } else { Vec::new() },
     };
-    (arrangement, false, false)
+    (arrangement, outcome, false)
 }
 
 /// The regions of the shapes' filled areas. Open cutting edges are left out, including those

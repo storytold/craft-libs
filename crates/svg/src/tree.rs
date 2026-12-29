@@ -34,6 +34,7 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 pub use usvg;
 
 use crate::cascade::{Cascade, Slots};
+use crate::href::href;
 use crate::paths::{MAX_CSS_SELECTOR_CHECKS, is_for_screen, parse_stylesheets};
 use crate::preflight::{Allowance, Refusal};
 use crate::selector_index::{Key, SelectorIndex};
@@ -155,7 +156,8 @@ pub fn text<'a>(bytes: &'a [u8], limits: &Limits) -> Result<Cow<'a, str>, Error>
     Ok(text)
 }
 
-/// The checks of [`text`] for SVG text the caller already holds and gives to usvg itself.
+/// The checks of [`text`] for SVG text the caller already holds and gives to [`usvg`] itself. They hold for this usvg:
+/// one older than 0.48 takes `xlink:href` before a plain `href`, so it can nest deeper than `limits` say.
 /// The rules of `style_sheet`, the caller's own (`usvg::Options::style_sheet`), count with the drawing's.
 /// All of them may have 4,000,000 rules and declarations, also when the options of the caller's usvg set another limit.
 pub fn check_text(svg: &str, limits: &Limits, style_sheet: Option<&str>) -> Result<(), Error> {
@@ -864,7 +866,7 @@ impl From<Error> for Refusal<Error> {
 }
 
 /// What the SVG documents embedded in one drawing may still cost, all of them together, for a
-/// caller that resolves `<image>` data URLs itself, such as one with a usvg of another version. The
+/// caller that resolves `<image>` data URLs itself, such as one with limits of its own. The
 /// resolvers of this module keep one of their own.
 #[derive(Debug)]
 pub struct EmbeddedAllowance {
@@ -876,8 +878,7 @@ impl EmbeddedAllowance {
     /// The allowance for the documents in one drawing: together they may come to
     /// [`Limits::entity_bytes`], [`Limits::attribute_work`] and [`Limits::xml_nodes`], and their
     /// style sheets to the rules and declarations, the sorting and the selector tests of one
-    /// document: as much as the drawing itself. The rules and declarations are 4,000,000, also when
-    /// the options of the caller's usvg set another limit.
+    /// document: as much as the drawing itself.
     pub fn new(limits: Limits) -> Self {
         EmbeddedAllowance { limits, left: Allowance::new(&text_limits(&limits)) }
     }
@@ -885,7 +886,21 @@ impl EmbeddedAllowance {
     /// [`check_text`] for the next embedded document, `svg`. It is also refused when it needs more
     /// than the ones before it left. The rules and the selector tests of `style_sheet` count for each document.
     /// [`Limits::embedded_bytes`] and [`Limits::embedded_depth`] are left to the caller.
+    /// The documents may have 4,000,000 rules and declarations together, also when the options of the
+    /// caller's usvg set another limit.
     pub fn check_text(&mut self, svg: &str, style_sheet: Option<&str>) -> Result<(), Error> {
+        self.check_within(svg, style_sheet, MAX_STYLES)
+    }
+
+    /// [`Self::check_text`] for a caller that converts `svg` with the usvg of this crate and `options`: their
+    /// style sheet counts, and the documents may have as many rules and declarations together as one drawing
+    /// converted with `options`.
+    pub fn check_text_for(&mut self, svg: &str, options: &usvg::Options<'_>) -> Result<(), Error> {
+        self.check_within(svg, options.style_sheet.as_deref(), options.style_parts_limit())
+    }
+
+    fn check_within(&mut self, svg: &str, style_sheet: Option<&str>, style_parts: usize) -> Result<(), Error> {
+        self.left.styles.limit = style_parts;
         let checked = preflight_within(svg, &self.limits, &mut self.left)?;
         check_styles(&checked.xml, style_sheet, Styles::Shared(&mut self.left.styles))
     }
@@ -1042,7 +1057,8 @@ type XNode<'a, 'i> = roxmltree::Node<'a, 'i>;
 /// refers to, and a clip path, mask, pattern, marker or filter is converted where it is used
 /// (`clip-path: url(#a)` on an element of a clip path makes a chain as deep as there are clip
 /// paths). So each element's depth is the deepest of what it holds and what it refers to, by
-/// attribute, `style` and style sheet. The paint and the markers that a shape, a text or a `<use>`
+/// attribute, `style` and style sheet. An `xlink:href` beside a plain `href` refers to nothing, as in
+/// usvg. The paint and the markers that a shape, a text or a `<use>`
 /// inherits count at that element, even when the element that names them is outside the pattern,
 /// marker or mask being converted. Inherited paint and markers also count inside a clip path.
 /// This can make the measured depth larger than what usvg converts, since it paints clip path
@@ -1122,10 +1138,8 @@ fn measure_height(xml: &roxmltree::Document<'_>, sheets: &Sheets<'_>, walk: Opti
     for n in elements() {
         references.clear();
         let targets = if n.tag_name().name() == "use" { &first } else { &ids };
-        for a in n.attributes().filter(|a| a.name() == "href") {
-            if let Some(target) = linked_id(a.value()).and_then(|id| targets.get(id)) {
-                references.link(*target);
-            }
+        if let Some(target) = href(n).and_then(linked_id).and_then(|id| targets.get(id)) {
+            references.link(*target);
         }
         let mut style = Cascade::default();
         for a in n.attributes().filter(is_read) {
@@ -1293,8 +1307,7 @@ impl ImageResolver {
 // these omissions separately, including feImage, without reading linked resources.
 fn account_invalid_data_urls(xml: &roxmltree::Document<'_>, used: &Used) {
     for node in xml.descendants().filter(|n| n.is_element() && matches!(n.tag_name().name(), "image" | "feImage")) {
-        let href = node.attribute(("http://www.w3.org/1999/xlink", "href")).or_else(|| node.attribute("href"));
-        let Some(href) = href else { continue };
+        let Some(href) = href(node) else { continue };
         let url = match data_url::DataUrl::process(href) {
             Ok(url) => url,
             // Use the parser's normalized scheme recognition, including whitespace.

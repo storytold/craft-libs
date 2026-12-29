@@ -23,8 +23,6 @@ use crate::shortcuts::state::{DialogState, Env, Target};
 use crate::shortcuts::view::recording_text;
 use crate::shortcuts::words::around_chord;
 
-const PATH_SEPARATOR: &str = " \u{203a} ";
-
 /// The detail pane for one pass.
 pub(super) fn show(ui: &mut Ui, _cx: &mut BodyCx<'_>, now: f64, env: &mut Env<'_>, state: &mut DialogState) {
     Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
@@ -56,10 +54,6 @@ pub(super) fn binding_text(env: &Env<'_>, binding: &Binding, home: &Scope) -> St
     }
 }
 
-pub(super) fn label_of(env: &Env<'_>, command: &CommandRef) -> String {
-    env.keymap.bindable(command).map_or_else(|| command.id.clone(), |b| env.text.command(b))
-}
-
 fn of_command(ui: &mut Ui, now: f64, env: &mut Env<'_>, state: &mut DialogState, command: &CommandRef) {
     let Some(b) = env.keymap.bindable(command).cloned() else { return };
     let words = env.text.words();
@@ -69,7 +63,7 @@ fn of_command(ui: &mut Ui, now: f64, env: &mut Env<'_>, state: &mut DialogState,
 
     Text::new(label.clone()).role(TypeRole::BodyStrong).show(ui);
     let names: Vec<_> = rows::main_path(&b).into_iter().filter(|part| !part.text.is_empty()).map(|part| env.text.part(part)).collect();
-    let place = if names.is_empty() { b.command.id.clone() } else { format!("{} \u{b7} {}", names.join(PATH_SEPARATOR), b.command.id) };
+    let place = if names.is_empty() { b.command.id.clone() } else { format!("{} \u{b7} {}", names.join(rows::PATH_SEPARATOR), b.command.id) };
     Text::new(place).shade(Shade::Muted).show(ui);
     if let Some(hint) = env.text.hint(&b) {
         Text::new(hint).shade(Shade::Muted).show(ui);
@@ -289,8 +283,7 @@ fn holders(ui: &mut Ui, env: &Env<'_>, state: &mut DialogState) {
     }
     Text::new(words.currently_assigned_to.clone()).show(ui);
     let mut go = None;
-    for (n, holder) in field.holders.iter().enumerate() {
-        let label = label_of(env, &holder.command);
+    for (n, (holder, label)) in field.holders.iter().zip(env.holder_names(&field.holders)).enumerate() {
         let home = env.keymap.bindable(&holder.command).map(|b| b.scope.clone());
         let text = match &holder.binding.scope {
             Some(scope) if Some(scope) != home.as_ref() => words.label_scope.fill(&[("label", &label), ("scope", &scope_name(env, scope))]),
@@ -300,8 +293,7 @@ fn holders(ui: &mut Ui, env: &Env<'_>, state: &mut DialogState) {
             go = Some(holder.command.clone());
         }
     }
-    for (n, holder) in field.shadows.iter().enumerate() {
-        let label = label_of(env, &holder.command);
+    for (n, (holder, label)) in field.shadows.iter().zip(env.holder_names(&field.shadows)).enumerate() {
         let home = env.keymap.bindable(&holder.command).map(|b| b.scope.clone()).unwrap_or_else(Scope::app);
         let scope = scope_name(env, holder.binding.scope_or(&home));
         let text = words.label_scope_both_work.fill(&[("label", &label), ("scope", &scope)]);
