@@ -1218,9 +1218,13 @@ impl Body<'_> {
             let start = self.item_start.take().unwrap_or(level.start);
             p.list = Some(ListInfo { ordered: level.ordered, level: lv.min(8) as u8, start, list: self.list_id, num: 0, label: level.label });
             // An item in no style of its own has the space every paragraph of the document has,
-            // which the List Paragraph style it gets leaves out between items.
+            // which the List Paragraph style it gets leaves out between items. (A heading, title,
+            // quote or code paragraph keeps its own style, which says so itself.)
             let all = self.styles.doc_spacing();
-            if p.extra.as_ref().is_none_or(|x| x.style.is_none()) && [all.before, all.after].iter().any(|v| v.is_some_and(|v| v > 0.0)) {
+            if matches!(p.kind, Kind::Normal | Kind::Rule)
+                && p.extra.as_ref().is_none_or(|x| x.style.is_none())
+                && [all.before, all.after].iter().any(|v| v.is_some_and(|v| v > 0.0))
+            {
                 p.extra.get_or_insert_with(Default::default).contextual_spacing.get_or_insert(false);
             }
             self.para_cont = self.item_used.last().copied().unwrap_or(false);

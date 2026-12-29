@@ -79,7 +79,7 @@ fn list_items_keep_the_space_between_them() {
     let item = |style: &str| format!(r#"<text:list-item><text:p text:style-name="{style}">x</text:p></text:list-item>"#);
     let open = |defaults: &str, style: &str| {
         let styles = format!(
-            r#"<office:document-styles {NS_T}><office:styles><style:default-style style:family="paragraph"><style:paragraph-properties {defaults}/></style:default-style><style:style style:name="Standard" style:family="paragraph"/></office:styles></office:document-styles>"#
+            r#"<office:document-styles {NS_T}><office:styles><style:default-style style:family="paragraph"><style:paragraph-properties {defaults}/></style:default-style><style:style style:name="Standard" style:family="paragraph"/><style:style style:name="Heading_20_1" style:display-name="Heading 1" style:family="paragraph" style:parent-style-name="Standard" style:default-outline-level="1"><style:paragraph-properties style:contextual-spacing="true"/></style:style></office:styles></office:document-styles>"#
         );
         let content = format!(
             r#"<office:document-content {NS_T}><office:automatic-styles><style:style style:name="Own" style:family="paragraph" style:parent-style-name="Standard"><style:paragraph-properties fo:margin-bottom="12pt"/></style:style><style:style style:name="Told" style:family="paragraph" style:parent-style-name="Standard"><style:paragraph-properties fo:margin-bottom="12pt" style:contextual-spacing="true"/></style:style></office:automatic-styles><office:body><office:text><text:list>{0}{0}</text:list></office:text></office:body></office:document-content>"#,
@@ -93,6 +93,8 @@ fn list_items_keep_the_space_between_them() {
     assert_eq!(open(r#"fo:margin-bottom="8pt""#, "Standard"), (8.0, false));
     // Without it where the file says so.
     assert_eq!(open("", "Told"), (12.0, true));
+    // A heading has no List Paragraph style: its own says it.
+    assert!(open(r#"fo:margin-bottom="8pt""#, "Heading_20_1").1);
 }
 
 #[test]
