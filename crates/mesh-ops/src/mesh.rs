@@ -352,16 +352,28 @@ fn oom(what: &'static str) -> GeomError {
 }
 
 /// An empty array with room for `capacity` items, or an error naming `what`.
-fn try_with_capacity<T>(capacity: usize, what: &'static str) -> Result<Vec<T>> {
+pub(crate) fn try_with_capacity<T>(capacity: usize, what: &'static str) -> Result<Vec<T>> {
     #[cfg(test)]
-    tests::note_reservation(what, capacity);
+    {
+        tests::reservation(what)?;
+        tests::note_reservation(what, capacity);
+    }
     let mut v = Vec::new();
     v.try_reserve_exact(capacity).map_err(|_| oom(what))?;
     Ok(v)
 }
 
+/// Appends `value` to `v`, or returns an error naming `what` when `v` cannot grow.
+pub(crate) fn try_push<T>(v: &mut Vec<T>, value: T, what: &'static str) -> Result<()> {
+    #[cfg(test)]
+    tests::reservation(what)?;
+    v.try_reserve(1).map_err(|_| oom(what))?;
+    v.push(value);
+    Ok(())
+}
+
 /// A copy of `from` in a reserved array, or an error naming `what`.
-fn try_copy<T: Clone>(from: &[T], what: &'static str) -> Result<Vec<T>> {
+pub(crate) fn try_copy<T: Clone>(from: &[T], what: &'static str) -> Result<Vec<T>> {
     let mut v = try_with_capacity(from.len(), what)?;
     v.extend_from_slice(from);
     Ok(v)
@@ -393,7 +405,7 @@ struct Staged {
 }
 
 /// `len` copies of `value` in a reserved array, or an error naming `what`.
-fn try_filled<T: Clone>(len: usize, value: T, what: &'static str) -> Result<Vec<T>> {
+pub(crate) fn try_filled<T: Clone>(len: usize, value: T, what: &'static str) -> Result<Vec<T>> {
     let mut v = try_with_capacity(len, what)?;
     v.resize(len, value);
     Ok(v)
@@ -882,7 +894,8 @@ impl Mesh {
 
     /// Check that attribute arrays agree, every value is finite, no UV coordinate is beyond
     /// [`MAX_UV`], every index is in range and the mesh has at most [`MAX_TRIANGLES`] triangles.
-    /// The additional UV layouts are checked like `uvs`.
+    /// The additional UV layouts are checked like `uvs`. The check that no two materials share a
+    /// triangle reserves memory for the submeshes, and a reservation that fails is `OutOfMemory`.
     pub fn validate(&self) -> Result<()> {
         self.validate_with_limit(MAX_TRIANGLES)
     }
@@ -938,12 +951,10 @@ impl Mesh {
     /// Fails when two submeshes of different materials list the same triangle: a UV edit of one
     /// material would also change the other's triangle. Submeshes of one material may overlap.
     fn check_material_overlaps(&self) -> Result<()> {
-        let mut ranges: Vec<(u64, u64, &SubMesh)> = self
-            .submeshes
-            .iter()
-            .map(|s| (u64::from(s.start), u64::from(s.start) + u64::from(s.count), s))
-            .filter(|(start, end, _)| start < end)
-            .collect();
+        let mut ranges: Vec<(u64, u64, &SubMesh)> = Vec::new();
+        for s in self.submeshes.iter().filter(|s| s.count > 0) {
+            try_push(&mut ranges, (u64::from(s.start), u64::from(s.start) + u64::from(s.count), s), "submesh ranges")?;
+        }
         ranges.sort_unstable_by_key(|(start, _, _)| *start);
         // The furthest end seen so far and its material. While no two materials overlap, the
         // submesh reaching furthest is the only earlier one that can contain `start`.
@@ -3058,7 +3069,7 @@ mod smooth_normal_tests;
 mod uv_set_tests;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #[test]
     fn removing_unsafe_uv_faces_rechecks_weld_work() {
         let next = f32::from_bits(1.0f32.to_bits() + 1);
@@ -3829,6 +3840,8 @@ mod tests {
         /// Name copies that succeed before the next one fails as out of memory; `None` lets every
         /// copy succeed.
         static NAME_COPIES_LEFT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+        /// Reservations that succeed before the next one fails; `None` lets every one succeed.
+        static RESERVATIONS_LEFT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
         /// The arrays [`try_with_capacity`] gave room for on this thread, while a test notes them.
         static RESERVATIONS: std::cell::RefCell<Option<Vec<(&'static str, usize)>>> = const { std::cell::RefCell::new(None) };
         pub(super) static APPEND_INDICES_SCANNED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -3989,6 +4002,19 @@ mod tests {
                 noted.push((what, capacity));
             }
         });
+    }
+
+    /// Let `reservations` calls of [`try_with_capacity`] and [`try_push`] on this thread succeed and
+    /// fail the next one, or none with `None`.
+    pub(crate) fn fail_reservation_after(reservations: Option<usize>) {
+        RESERVATIONS_LEFT.set(reservations);
+    }
+
+    /// The out-of-memory error of a reservation that [`fail_reservation_after`] says fails.
+    pub(super) fn reservation(what: &'static str) -> Result<()> {
+        let left = RESERVATIONS_LEFT.get();
+        RESERVATIONS_LEFT.set(left.and_then(|left| left.checked_sub(1)));
+        if left == Some(0) { Err(oom(what)) } else { Ok(()) }
     }
 
     /// The names and sizes of the arrays that `f` reserves with [`try_with_capacity`], in order.

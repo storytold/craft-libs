@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-mesh-ops: apps can set the size limits of an unwrap
+
+- New `unwrap::auto_unwrap_with_limits` takes `unwrap::UnwrapLimits`: the most vertices, before and after the unwrap, and
+  the most triangles. `UnwrapLimits::UNLIMITED` accepts every mesh that `u32` numbers can address. `auto_unwrap` keeps its
+  limits of 20 million vertices and 4 million triangles.
+- `unwrap::auto_unwrap` returns `GeomError::OutOfMemory` and leaves the mesh unchanged when the memory for the layout
+  cannot be reserved. Before, the process ended. Allocating the new tangents still ends it.
+
 ### craft-ui: value controls end steps, drags and wheel gestures where they should
 
 - A wheel gesture that begins in the frame in which another one ends is an edit of its own, also when it begins with
