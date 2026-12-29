@@ -882,7 +882,7 @@ fn apply(input: &mut AdapterIn<'_>, state: &mut TextState, text: &mut String, wi
         // of its text.
         changed |= settle_composition(input, state, text, widget);
     }
-    while let Some((command, from_hold)) = input.intents.take_edit_from() {
+    while let Some((command, origin)) = input.intents.take_edit_from() {
         if input.read_only && !EditorInput::Edit(command).is_read_only_safe() {
             continue;
         }
@@ -947,7 +947,7 @@ fn apply(input: &mut AdapterIn<'_>, state: &mut TextState, text: &mut String, wi
                         *text = previous;
                         changed = true;
                     }
-                    None => commands::fall_through(ctx, command, None, from_hold),
+                    None => commands::fall_through(ctx, command, None, origin),
                 }
             }
             _ => {}

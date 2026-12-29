@@ -2,6 +2,7 @@
 
 use super::route::push;
 use super::{Nudge, Source, Stage, current, with};
+use crate::runtime::commands::EditOrigin;
 use crate::runtime::focus::{self};
 use crate::runtime::frame::PerViewport;
 use craft_behavior::focus::{EscapeFacts, EscapeStep, escape_step};
@@ -48,8 +49,8 @@ pub struct Intents {
     /// Whether each of `items` is the move of a Left or Right press, read by index; an AccessKit Increment or
     /// Decrement gives a Forward or Back of no key.
     horizontal_keys: Vec<bool>,
-    /// Whether each of `items` is an edit command a hold binding fired (`keys::Item::from_hold`), read by index.
-    held_edits: Vec<bool>,
+    /// The shortcut origin of each edit in `items`, read by index.
+    edit_origins: Vec<EditOrigin>,
     /// The one of `items` the pipeline took as the component's activation.
     activation: Option<usize>,
     /// Only focusable numeric parts opt into the default move fallback; other parts have their own access actions.
@@ -344,12 +345,12 @@ impl Intents {
         self.take_edit_from().map(|(command, _)| command)
     }
 
-    /// Takes the next edit command, as [`take_edit`](Self::take_edit) does, with whether a hold binding fired it.
-    pub(crate) fn take_edit_from(&mut self) -> Option<(EditCommand, bool)> {
+    /// Takes the next edit command, as [`take_edit`](Self::take_edit) does, with its shortcut origin.
+    pub(crate) fn take_edit_from(&mut self) -> Option<(EditCommand, EditOrigin)> {
         let at = self.items.iter().position(|(item, taken)| !taken && matches!(item, Intent::Edit(_)))?;
         self.items[at].1 = true;
         match self.items[at].0 {
-            Intent::Edit(command) => Some((command, self.held_edits.get(at).copied().unwrap_or(false))),
+            Intent::Edit(command) => Some((command, self.edit_origins.get(at).copied().unwrap_or_default())),
             _ => None,
         }
     }
@@ -414,7 +415,7 @@ impl Intents {
     /// keep stays for the component's navigation (18.4), and with `KeepKeys::None` so do Home, End and the page keys:
     /// the editor is a part of a grid that navigates until a cell opens. With it, the place among the frame's events of
     /// the press or text it came from, `None` for an intent of no one event, and whether a hold binding fired it.
-    pub(crate) fn take_editor_input(&mut self, keep: focus::KeepKeys) -> Option<(EditorInput, Option<usize>, bool)> {
+    pub(crate) fn take_editor_input(&mut self, keep: focus::KeepKeys) -> Option<(EditorInput, Option<usize>, EditOrigin)> {
         let kept = |item: &Intent| match item {
             Intent::Move(NavMove::Up | NavMove::Down, _) => keep.keeps_vertical_arrows() || keep == focus::KeepKeys::Tab,
             Intent::Move(NavMove::Back | NavMove::Forward, _) => keep != focus::KeepKeys::None,
@@ -424,8 +425,8 @@ impl Intents {
         let at = self.items.iter().position(|(item, taken)| !taken && kept(item) && editor_input_of(item, None).is_some())?;
         self.items[at].1 = true;
         let source = self.sources.get(at).copied().flatten();
-        let from_hold = self.held_edits.get(at).copied().unwrap_or(false);
-        editor_input_of(&self.items[at].0, source).map(|input| (input, source.map(|source| source.place), from_hold))
+        let origin = self.edit_origins.get(at).copied().unwrap_or_default();
+        editor_input_of(&self.items[at].0, source).map(|input| (input, source.map(|source| source.place), origin))
     }
 
     /// Whether an `Intent::Access` request with a target part is waiting to be taken.
@@ -504,7 +505,7 @@ pub fn intents_of(ctx: &Context, id: Option<Id>, rtl: bool) -> Intents {
     let sources = routed.items.iter().map(|item| item.source).collect();
     let reported = routed.items.iter().map(|item| item.reported.clone()).collect();
     let horizontal_keys = routed.items.iter().map(|item| item.horizontal && matches!(item.intent, Intent::Move(..))).collect();
-    let held_edits = routed.items.iter().map(|item| item.from_hold).collect();
+    let edit_origins = routed.items.iter().map(|item| item.edit_origin).collect();
     let items = routed
         .items
         .into_iter()
@@ -518,7 +519,7 @@ pub fn intents_of(ctx: &Context, id: Option<Id>, rtl: bool) -> Intents {
         sources,
         reported,
         horizontal_keys,
-        held_edits,
+        edit_origins,
         activation: None,
         numeric_parts: routed.numeric_parts,
         took_arrows: Vec::new(),
