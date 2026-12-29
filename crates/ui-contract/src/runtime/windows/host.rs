@@ -1035,7 +1035,7 @@ pub(crate) fn note_moved_pointer(ctx: &Context, viewport: ViewportId, desktop: O
 /// pointer is forgotten: `moved`, the pass's last pointer move before the release in the window's coordinates, else the
 /// move's last step. A release event repeats the place of the last pointer move in the window, and the window moved by a
 /// step since, so mapped by where the window lies it is off by that step, however long the pointer rested. A window that
-/// the OS moves lies where it was let go as the release arrives, so the release event tells the place.
+/// the OS moves lies where it was let go as a native release arrives, so that event tells the place.
 pub(crate) fn note_let_go(ctx: &Context, viewport: ViewportId, moved: Option<Pos2>) {
     let point = moved.and_then(|moved| Some(WindowHost::of(ctx).place(viewport)?.to_desktop(moved)));
     PerViewport::<Record>::with(ctx, viewport, |record| record.let_go = point.or(record.moved_pointer));

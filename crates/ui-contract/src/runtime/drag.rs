@@ -348,7 +348,9 @@ pub trait DropTarget<P: ?Sized> {
     type Drop;
 
     /// `None` rejects. `at` is the pointer in the component's egui layer space, so a target picks its sub-area (a port,
-    /// a split side) from it; `op` is the operation the held modifiers pick, which a target may refuse.
+    /// a split side) from it; `op` is the operation the held modifiers pick, which a target may refuse. It is also asked
+    /// while another window of the app covers the target, so it only answers: what it would show goes in
+    /// [`mark`](Self::mark), or shows only while `Pointer::dragging` gives the payload.
     fn accept(&self, payload: &P, at: Pos2, op: DropOperation) -> Option<Self::Drop>;
 
     /// Where `drop` would land, a value the ghost layer paints.
@@ -398,7 +400,8 @@ pub trait WindowDropTarget<P> {
         false
     }
 
-    /// `None` rejects. `op` is the operation the held modifiers pick, which a target may refuse.
+    /// `None` rejects. `op` is the operation the held modifiers pick, which a target may refuse. As with
+    /// [`DropTarget::accept`], it is also asked while another window covers the target, and only answers.
     fn accept(&self, payload: &P, op: DropOperation) -> Option<Self::Drop>;
 
     /// Where `drop` would land, a value the ghost layer paints.
