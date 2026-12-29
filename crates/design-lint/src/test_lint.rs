@@ -169,7 +169,20 @@
 //!   In those files, a loop over another type's `incoming()` is also reported and takes a
 //!   `// server/waiting-places: allow(<reason>)` marker.
 //!   A loop around `listener.accept()`, an iterator kept in a local and a call of `admit` in another function are not followed.
-//!   `self.incoming()` passes, and so does the code that `thread/spawn` leaves out for tests, build scripts and examples.
+//!   `self.incoming()` passes, and so does the code that `thread/spawn` leaves out for tests, build scripts and examples;
+//! - `ci/freebsd-lint`: a crate with a `cfg`, `cfg!` or `cfg_attr` outside test code whose condition can hold on one of
+//!   Linux and FreeBSD alone, such as `target_os = "linux"` or `not(any(windows, target_os = "macos", target_os = "linux"))`,
+//!   when `.github/workflows/freebsd.yml` does not lint the crate. The rule tries every value of the condition's features
+//!   and other settings, with `test` off, so `any(target_os = "linux", target_os = "freebsd")` passes. A condition with
+//!   more than 12 settings counts as differing if it includes a predicate specific to Linux or FreeBSD.
+//!   The workflow names a crate twice, as `'crates/<name>/**'` under `paths` and as `-p <package>` in the clippy
+//!   command for all targets and features. A crate that only one list has is a finding too, and so are an entry
+//!   for a crate that does not exist and a workflow without that command.
+//!   The packages `craft` and `craft-pkcs7` need no workflow entry because they compile C code that needs FreeBSD's
+//!   headers. The rule skips code under a `cfg` that holds on neither system, such as `#[cfg(windows)]`.
+//!   It checks files declared by such items separately. The rule reads only the first argument of a `cfg_attr`.
+//!   Conditions in a `Cargo.toml` are not read, and neither is the code that `thread/spawn` leaves out for tests, build scripts
+//!   and examples. A root without the workflow has no finding. No marker covers this rule.
 //!
 //! The five rules from `test/save-key` to `test/wheel-focus` go by names, so a helper, a closure or a rect can hide a
 //! finding on another one of the same name.
@@ -183,6 +196,7 @@
 //! function in test code, or above one with an `atomic/unflushed` finding, cover the whole function. `test/marker`
 //! reports a marker that has no reason or covers nothing.
 
+mod freebsd_lint;
 mod held_folder;
 mod logged_credential;
 mod private_mode;
@@ -213,6 +227,7 @@ use syn::spanned::Spanned as _;
 use syn::visit::{self, Visit};
 use syn::{Attribute, BinOp, Block, Expr, ExprCall, ExprMethodCall, Item, Lit, Macro, Member, Pat, Signature, Token, Type, UseTree, Visibility};
 
+use self::freebsd_lint::Difference;
 use self::unflushed::AtomicWrites;
 use self::wheel_focus::WheelFocus;
 use crate::report::{Finding, Report};
@@ -266,6 +281,9 @@ pub const LOGGED_CREDENTIAL: &str = "http/logged-credential";
 pub const RANDOM_SOURCE: &str = "random/source";
 /// Rule id of a server that does not count the connections that have not signed in apart.
 pub const WAITING_PLACES: &str = "server/waiting-places";
+/// Rule id of a crate whose FreeBSD code the workflow `freebsd.yml` does not lint, and of a crate that only one of the
+/// workflow's two lists has.
+pub const FREEBSD_LINT: &str = "ci/freebsd-lint";
 /// Rule id of a `// <rule>: allow(<reason>)` marker that has no reason, is malformed, or covers nothing.
 pub const TEST_MARKER: &str = "test/marker";
 
@@ -327,7 +345,8 @@ const USAGE: &str = "usage:
       for their user alone by mode but exposed on Windows or macOS, checks of existing files that go by mode alone
       on macOS, credentials sent without asking whether the log records them, random values made from the time or
       the process id, servers that do not count connections that have not signed in apart, font store files used by
-      path in a folder that is held open, and commands that run as root and do not say in a marker why they are safe.
+      path in a folder that is held open, commands that run as root and do not say in a marker why they are safe, and
+      crates whose FreeBSD code <root>/.github/workflows/freebsd.yml does not lint.
       Fails when a file has more findings of a rule than its entry in the baseline (default
       <root>/design/test-lint.toml; none when that file is missing). --write-baseline records the current counts;
       --all lists every site and does not fail.";
@@ -394,13 +413,25 @@ fn usage() -> ExitCode {
 }
 
 /// Checks every `.rs` file under `<root>/crates`, except those in `fixtures` folders, and returns the findings with
-/// paths relative to `root`. A file that does not parse is a `parse` finding.
+/// paths relative to `root`. It also reads the Cargo manifests and `.github/workflows/freebsd.yml`.
+/// A Rust file that does not parse is a `parse` finding.
 pub fn check_tests(root: &Path) -> Result<Report, Error> {
     let Sources { texts, targets, mut report } = Sources::read(root)?;
     report.files = texts.len();
     let mut scans =
         scan_files(&texts, &targets, &|path| may_convert(root, path), &mut report).map_err(|source| Error::Io { path: root.to_owned(), source })?;
     let asserting = Asserting::of(scans.iter_mut().map(|scan| (scan.path.as_path(), std::mem::take(&mut scan.bodies))));
+    let mut differences = BTreeMap::new();
+    // The threads take the files in any order, and the finding of a crate goes to its first file.
+    scans.sort_by(|a, b| a.path.cmp(&b.path));
+    for scan in &mut scans {
+        if let Some(difference) = scan.freebsd.take() {
+            differences.entry(crate_of(&scan.path)).or_insert_with(|| (scan.path.clone(), difference));
+        }
+    }
+    let mut packages = targets.packages;
+    packages.retain(|folder, _| folder.parent() == Some(Path::new("crates")));
+    report.findings.extend(freebsd_lint::check(root, &packages, &differences)?);
     for scan in scans {
         report.markers += scan.markers.iter().map(Vec::len).sum::<usize>();
         let path = scan.path.clone();
@@ -488,6 +519,7 @@ fn scan_files(
 /// The findings of one file's source at `path` (from the workspace root), with no path set. `test_file` makes the
 /// whole file test code. `converts` tells whether a checkout may change the line endings of the committed file at a
 /// path from the workspace root. Helpers of other files are unknown, so `test/no-assertion` counts only this file's.
+/// This function does not check `ci/freebsd-lint`.
 pub fn analyze_tests(src: &str, path: &Path, test_file: bool, converts: &dyn Fn(&Path) -> bool) -> Vec<Finding> {
     match syn::parse_file(src) {
         Ok(tree) => {
@@ -519,6 +551,8 @@ struct FileScan {
     shipped: [ShippedFunctions; SHIPPED.len()],
     /// The functions and macros of test code, by name.
     bodies: Vec<(String, Body)>,
+    /// The first condition outside test code that holds on one of Linux and FreeBSD alone.
+    freebsd: Option<Difference>,
 }
 
 /// The rules for code that ships whose marker above a function covers the function's findings of that rule.
@@ -569,6 +603,8 @@ impl FileScan {
         if file.ships && !is_kit(path) && src.contains("incoming") && src.contains("Listener") {
             outside_tests.extend(waiting_places::check(tree));
         }
+        let names_a_target = src.contains("target_os") || src.contains("target_env");
+        let freebsd = (file.ships && !is_kit(path) && names_a_target).then(|| freebsd_lint::difference(tree)).flatten();
         let cx = Cx { path, converts };
         let mut walk = Walk {
             cx: &cx,
@@ -596,7 +632,7 @@ impl FileScan {
         findings.extend(random);
         functions.extend(properties);
         let markers = FORMS.each_ref().map(|form| markers(form, src, &lines));
-        Self { path: path.to_owned(), findings, silent, markers, functions, shipped, bodies }
+        Self { path: path.to_owned(), findings, silent, markers, functions, shipped, bodies, freebsd }
     }
 
     /// The findings after the markers, when `asserting` names the helpers that assert.
