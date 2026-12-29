@@ -481,7 +481,9 @@ fn frame(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El, depth: usize) -> S
         let pics = e.find_all(Local("blip"));
         pics.into_iter().find_map(|b| dml::media_ref(&mut Src(imp, part), b))
     }
-    .or_else(|| gd.and_then(|g| g.find(Local("oleObj"))).and_then(|o| vml_preview(imp, part, o.attr_local("spid")?)));
+    .or_else(|| gd.and_then(|g| g.find(Local("oleObj"))).and_then(|o| vml_preview(imp, part, o.attr_local("spid")?)))
+    // The stand-in a save writes for an object without a picture is not a picture of it.
+    .filter(|id| imp.media.iter().find(|m| m.id == *id).is_none_or(|m| *m.data != crate::write::TRANSPARENT_PNG));
     // An embedded object's fallback picture (`p:oleObj/p:pic`) can carry a fill and an outline,
     // which PowerPoint draws behind and around the preview (old equation objects on coloured
     // boxes). The frame's own position stays.
