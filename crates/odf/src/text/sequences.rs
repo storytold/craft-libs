@@ -3,14 +3,18 @@
 
 use craft_wordmodel::section::NumFormat as F;
 
-/// Where several formats share a name, the first is the one read.
+/// Where several formats share a name, the first is the one read. ODF has no name for the others,
+/// which number alike to 10 at least and part later: `ChineseCounting` at 100 (一〇〇, not 一百),
+/// `JapaneseDigitalTenThousand` at 10,000, `DecimalEnclosedCircleChinese` at 11.
 const SEQUENCES: &[(&str, &[F])] = &[
     ("01, 02, 03, ...", &[F::DecimalZero]),
     ("1st", &[F::Ordinal]),
     ("One", &[F::CardinalText]),
     ("First", &[F::OrdinalText]),
     ("*, †, ‡, §, **, ††, ...", &[F::Chicago]),
-    ("①, ②, ③, ...", &[F::DecimalEnclosedCircle, F::DecimalEnclosedCircleChinese, F::IdeographEnclosedCircle]),
+    ("①, ②, ③, ...", &[F::DecimalEnclosedCircle, F::DecimalEnclosedCircleChinese]),
+    // Named as the others are; a reader that doesn't know it shows 1, 2, 3.
+    ("㊀, ㊁, ㊂, ...", &[F::IdeographEnclosedCircle]),
     ("一, 二, 三, ...", &[F::ChineseCountingThousand, F::ChineseCounting, F::TaiwaneseCountingThousand, F::TaiwaneseCounting, F::JapaneseCounting]),
     // Digit by digit: 11 is 一一, not 十一.
     ("一, 二, 三, ... (ko)", &[F::KoreanDigital2, F::IdeographDigital, F::TaiwaneseDigital, F::JapaneseDigitalTenThousand]),

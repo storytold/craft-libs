@@ -160,6 +160,7 @@ fn numbers_in_other_scripts_are_saved() {
         NumFormat::ChineseLegalSimplified,
         NumFormat::JapaneseLegal,
         NumFormat::DecimalEnclosedCircle,
+        NumFormat::IdeographEnclosedCircle,
         NumFormat::Ganada,
         NumFormat::RussianUpper,
         NumFormat::ArabicAbjad,
