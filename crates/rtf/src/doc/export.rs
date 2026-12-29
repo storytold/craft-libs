@@ -690,6 +690,14 @@ impl Writer {
     pub(super) fn para(&mut self, p: &Para, intbl: bool, ls: Option<(usize, String)>, end: &str, out: &mut String) {
         let ctl = self.para_ctl(p, intbl);
         out.push_str(&ctl);
+        // A list places its items itself.
+        if p.list.is_none() {
+            for (word, value) in [("li", p.spacing.left), ("fi", p.spacing.first)] {
+                if let Some(value) = value {
+                    out.push_str(&format!("\\{word}{}", (f64::from(value) * 20.0).round() as i32));
+                }
+            }
+        }
         if let Some(c) = &p.fmt_change {
             // RTF 1.9.1: the paragraph formatting before the change, then who changed it and when.
             let old = self.old_para_ctl(&c.old, intbl);

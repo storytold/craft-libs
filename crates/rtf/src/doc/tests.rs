@@ -2607,6 +2607,13 @@ fn a_list_level_without_a_number_gets_no_bullet() {
     let paras = d.body.iter().filter_map(|b| b.as_para()?.props.numbering);
     let labels: Vec<_> = paras.filter_map(|n| d.numbering.level(n.num, n.level)).map(|l| (l.format, l.text.as_str())).collect();
     assert_eq!(labels, [(NumFormat::None, ""), (NumFormat::None, "Note:")]);
+    // Written, the first is in no list, but as far in as its level puts it.
+    let first = d.body[0].as_para().unwrap().props.numbering.unwrap();
+    let level = (d.numbering.level(first.num, first.level).unwrap().indent * 20.0) as i32;
+    assert!(level > 0);
+    let out = export(&d);
+    let line = out.lines().find(|l| l.ends_with(r"nothing\par")).unwrap();
+    assert!(!line.contains(r"\ls") && line.contains(&format!(r"\li{level}")), "{line}");
 }
 
 /// A list table without level text or start numbers reads as it always did: numbered or not,

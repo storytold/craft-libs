@@ -552,7 +552,8 @@ fn blocks_html(blocks: &[FBlock], out: &mut String, depth: usize, spaced: bool) 
                         if let Some(top) = stack.last_mut()
                             && !top.2
                         {
-                            out.push_str("<li>");
+                            // It only holds the deeper list: a marker would number nothing.
+                            out.push_str("<li style=\"list-style:none\">");
                             top.2 = true;
                         }
                         out.push_str(&match li.ordered {

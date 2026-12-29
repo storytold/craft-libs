@@ -1084,6 +1084,16 @@ fn empty_ruby_is_not_visible() {
     assert_eq!(inlines_html(&[inline_text("x "), filled]), "x <ruby><rt>kan</rt></ruby>");
 }
 
+/// A list that starts at a deeper level needs an outer item to hold it, which shows no number:
+/// no paragraph has it.
+#[test]
+fn an_item_that_only_holds_a_deeper_list_shows_no_marker() {
+    let mut deep = Para { list: Some(model::ListInfo { ordered: true, level: 1, ..Default::default() }), ..Default::default() };
+    deep.push_text("Deep", &Fmt::default());
+    let html = export_flow(&Flow { blocks: vec![FBlock::Para(deep)], meta: Meta::default() }, "");
+    assert!(html.contains("<li style=\"list-style:none\"><ol><li>Deep"), "{html}");
+}
+
 /// A list item's further paragraph keeps its alignment (and page break) in its item.
 #[test]
 fn an_items_further_paragraph_keeps_its_alignment() {

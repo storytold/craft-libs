@@ -823,7 +823,7 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, links: &mut Draw
                         page_break: true,
                         keep_next: p.props.keep_next.unwrap_or(false),
                         inlines: Vec::new(),
-                        spacing: direct_spacing(&p.props),
+                        spacing,
                         borders,
                         section: None,
                         mark_ins: None,

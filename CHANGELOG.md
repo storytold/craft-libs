@@ -8,6 +8,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - A paragraph whose list level shows nothing (`w:numFmt w:val="none"` and no text, as LibreOffice has on every heading of a DOCX it writes) is no list item in HTML, Markdown, LaTeX and RTF. It got a bullet, and headings were no headings any more in HTML and Markdown.
 - ODT and RTF files with such a level are read with it, and an ODT is written with it. It came out as a bullet, also when the level has a text such as "Note:", which was lost.
+- RTF: a paragraph's own left and first-line indents are written outside lists too.
+- HTML: an item that only holds a deeper list shows no marker.
 
 ### craft-pathops: a point inside a thin curved wall
 

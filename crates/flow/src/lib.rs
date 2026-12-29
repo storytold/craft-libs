@@ -424,6 +424,10 @@ mod tests {
         let expected = [(false, Some(level)), (false, Some(level)), (false, Some(7.0)), (true, None), (true, None)];
         assert_eq!(paras(FlowOpts::default()), expected);
         assert_eq!(paras(FlowOpts { lists: true, numbered_headings: true, ..Default::default() }), expected, "HTML");
+        // After a page break too.
+        let broken = format!("{}Text", craft_wordmodel::para::PAGE_BREAK);
+        let p = doc_of(&[(&broken, &none)]).body.remove(0);
+        assert_eq!(flow_paras(&doc, p.as_para().unwrap())[0].spacing.left, Some(level));
         // ODT has such levels.
         assert!(paras(FlowOpts { lists: true, ..Default::default() }).iter().all(|p| p.0));
     }
