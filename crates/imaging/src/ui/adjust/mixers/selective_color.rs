@@ -142,7 +142,7 @@ impl<'a> SelectiveColorEditor<'a> {
             let mut method = None;
             Field::new(words.relative_absolute.clone()).id_salt("method").show(ui, |ui, _| {
                 let group = RadioGroup::new(words.relative_absolute.clone(), Bind::given(now.method)).show(ui, |ui, _| {
-                    Row::new().show(ui, |ui, _| {
+                    Row::new().wrap(true).show(ui, |ui, _| {
                         Radio::new(SelectiveMethod::Relative).label(words.relative.clone()).show(ui);
                         Radio::new(SelectiveMethod::Absolute).label(words.absolute.clone()).show(ui);
                     });

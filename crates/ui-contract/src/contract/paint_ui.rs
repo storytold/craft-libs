@@ -34,6 +34,8 @@ pub struct PaintUi<'a> {
     pub(crate) id: Id,
     pub(crate) rect: Rect,
     pub(crate) record: &'a RefCell<PaintRecord>,
+    /// Button faces share their group's motion and lifetime without opening a stage of their own.
+    pub(crate) button_stage: Option<&'a crate::runtime::memory::MemoryStage>,
     /// The part results of this pass; faces read their part's state from here.
     pub(crate) results: &'a PartResults,
     pub(crate) response: &'a Response,
@@ -90,7 +92,7 @@ impl PaintUi<'_> {
             self.draw().text(rect, run);
             return;
         }
-        let (layout, at) = self.draw().place_text(rect, run);
+        let (mut layout, at, _) = self.draw().place_text(rect, run, false);
         {
             let mut record = self.record.borrow_mut();
             record.baseline.get_or_insert(at.y + layout.first_baseline);
@@ -98,7 +100,7 @@ impl PaintUi<'_> {
                 record.elided = Some(layout.full().to_owned());
             }
         }
-        crate::primitives::text::note_painted(self.ui.ctx(), self.ui.layer_id(), &layout);
+        layout.galley = crate::primitives::text::note_painted(self.ui.ctx(), std::sync::Arc::clone(&layout.galley), &layout);
         let widget = super::text::selection_id(self.id, part);
         let ink = crate::style::ink_color(&self.env.tokens, self.ink);
         let can_activate = self.enabled && !self.read_only;
@@ -264,7 +266,7 @@ impl PaintUi<'_> {
                 // After a lead, a caption takes the column only where the column holds the lead and the caption: a column
                 // the group caps narrower would put the caption over the lead.
                 let holds = !matches!(column, Column::After(_)) || side.kind == label::LabelKind::Hidden || width + 0.5 >= lead + own;
-                let fits = holds && width + gap + least <= rect.width();
+                let fits = holds && width + gap + least <= label::with_tolerance(self.ui.ctx(), rect.width());
                 match column {
                     Column::After(_) => {
                         // The label at its natural width against the child, past the lead and the column's free room.
@@ -280,6 +282,14 @@ impl PaintUi<'_> {
                             row.max.x -= skip;
                         } else {
                             row.min.x += skip;
+                        }
+                        // A child under a hidden label keeps its least width in a rect a rounding narrower.
+                        if fits && side.kind == label::LabelKind::Hidden {
+                            if env.direction.is_rtl() {
+                                row.min.x = row.min.x.min(row.max.x - least);
+                            } else {
+                                row.max.x = row.max.x.max(row.min.x + least);
+                            }
                         }
                         (false, row)
                     }
@@ -456,6 +466,7 @@ impl PaintUi<'_> {
         let focus = self.active.filter(|(active, _)| *active == part).map(|(_, visible)| visible);
         let source = FaceSource {
             id: self.id,
+            button_stage: self.button_stage,
             result,
             focus,
             response: self.response,

@@ -1,6 +1,6 @@
 //! [`ColorArea`]: two components of a colour across and down a field, the others fixed.
 
-use super::channels::{QUANTIZE_CELLS, channel_range, channel_step, quantized, settled, snapped, spoken};
+use super::channels::{QUANTIZE_CELLS, channel_range, channel_step, quantized, settled, snapped, spoken, unset_values};
 use super::ramp::Gamut;
 use crate::AreaMode;
 use craft_behavior::{EditEvent, Metrics, Mixed, Proposal, Sense};
@@ -116,7 +116,8 @@ pub enum AreaShape {
 pub(crate) mod area_escape_drag_tests;
 
 impl<'a> ColorArea<'a> {
-    /// An area named `label` ("Saturation and brightness") showing `values`, values of `mode`'s model.
+    /// An area named `label` ("Saturation and brightness") showing `values`, values of `mode`'s model. While they are
+    /// mixed, the field shows and sets the colours around pure red (black in the RGB modes).
     pub fn new(label: impl Into<Label>, mode: AreaMode, values: Bind<'a, ModelValues>) -> Self {
         ColorArea {
             common: Common::new(),
@@ -175,9 +176,9 @@ impl<'a> ColorArea<'a> {
         }
     }
 
-    /// The values the field is painted around: `shown`, or the model's defaults.
+    /// The values the field is painted around and edited from: `shown`, or the ones it starts from without any.
     fn base(&self, shown: Option<&ModelValues>) -> ModelValues {
-        shown.copied().unwrap_or_else(|| ModelValues::new(self.mode.model().id(), &[]))
+        shown.copied().unwrap_or_else(|| unset_values(self.mode.model()))
     }
 
     /// The shading of the cells the gamut moves, `None` without a gamut. The flags are computed here, in the pass, so the
@@ -306,7 +307,7 @@ impl Component for ColorArea<'_> {
         let picker = self.picker(cx.value(), true, shading).label(cx.label()).hide_marker_while_pressed(self.hide_marker_while_pressed);
         let edit = ui.inner("picker", cx.rect, picker);
         let model = self.mode.model();
-        let start = ModelValues::new(model.id(), &[]);
+        let start = self.base(None);
         let held = self.pending_snap.filter(|held| held.mode == self.mode && Some(held.levels) == self.levels());
         cx.adopt(&edit, &start, |point, mine| {
             let point = point.each_ref().map(|axis| axis.same().copied());

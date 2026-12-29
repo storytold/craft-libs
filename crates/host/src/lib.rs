@@ -339,6 +339,29 @@ mod tests {
         assert_eq!(files.file(std::path::Path::new("/docs/b.pdf")).as_deref(), Some(&b"new"[..]));
     }
 
+    /// A picker save to a path set with `failing_writes` answers the refused-write message and leaves the path as it was;
+    /// a save elsewhere, and a pick that carries no bytes, still answer the chosen path.
+    #[test]
+    fn failing_writes_refuse_a_picker_save() {
+        let refused = std::path::PathBuf::from("/docs/a.pdf");
+        let saved = |path: &str| Picked::Saved { path: path.into(), file_type: None };
+        let files = ScriptedFiles::answering([saved("/docs/a.pdf"), saved("/docs/b.pdf"), saved("/docs/a.pdf")])
+            .with_file(&refused, b"old".to_vec())
+            .failing_writes(&refused);
+
+        let id = files.save(PickRequest::save("export"), b"new".to_vec());
+        assert_eq!(files.take_answer(id), Some(Picked::Failed(FileError::PermissionDenied(refused.clone()).to_string())));
+        assert_eq!(files.file(&refused).as_deref(), Some(&b"old"[..]), "the refused save kept the old bytes");
+        assert!(files.written().is_empty(), "a refused save is not listed as a write");
+
+        let id = files.save(PickRequest::save("export"), b"new".to_vec());
+        assert_eq!(files.take_answer(id), Some(saved("/docs/b.pdf")));
+        assert_eq!(files.file(std::path::Path::new("/docs/b.pdf")).as_deref(), Some(&b"new"[..]));
+
+        let id = files.pick(PickRequest::save("export"));
+        assert_eq!(files.take_answer(id), Some(saved("/docs/a.pdf")), "choosing a path writes nothing");
+    }
+
     /// The written paths list each write that took, in order, and nothing else: a list that took in a refused write or a
     /// file the test put there would let "nothing was written outside the folder" fail, or pass, on the wrong paths.
     #[test]
@@ -381,6 +404,31 @@ mod tests {
         }
     }
 
+    /// Uses at least `frames` times 64 KiB of stack and returns how many frames it went down.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn use_stack(frames: usize) -> usize {
+        let frame = std::hint::black_box([0u8; 64 << 10]);
+        let below = if frames <= 1 { 0 } else { use_stack(frames - 1) };
+        // Read after the call, so the frame stays on the stack while the ones below it run.
+        std::hint::black_box(&frame);
+        below + 1
+    }
+
+    /// A job of the default service finishes with twice the stack std gives a thread. Without room for it the process
+    /// ends here, as an app would.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_default_job_has_room_for_a_deep_call_chain() {
+        const FRAMES: usize = 64;
+        let (done, result) = std::sync::mpsc::channel();
+        let job = Box::new(move || {
+            let _ = done.send((std::thread::current().name().map(str::to_owned), use_stack(FRAMES)));
+        });
+        Host::builder(APP).build().jobs().spawn("deep-job", job);
+        // A job that was dropped or panicked closes the channel, so this does not wait for ever.
+        assert_eq!(result.recv(), Ok((Some("deep-job".to_owned()), FRAMES)));
+    }
+
     #[cfg(feature = "ui")]
     #[test]
     fn installed_host_survives_a_memory_reset() {
@@ -416,5 +464,21 @@ mod tests {
         let id = files.pick(PickRequest::open("import").by_reference());
         assert_eq!(files.take_handles(id), None);
         assert_eq!(files.take_answer(id), Some(Picked::Cancelled));
+    }
+
+    /// A Save answer counts as one nobody was asked about when the test says so; a canceled one never does.
+    #[test]
+    fn a_scripted_save_can_be_one_nobody_was_asked_about() {
+        let saved = Picked::Saved { path: "out.png".into(), file_type: None };
+        for unasked in [false, true] {
+            let files = ScriptedFiles::answering([saved.clone(), Picked::Cancelled, saved.clone()]);
+            let files = if unasked { files.saving_unasked() } else { files };
+            let (first, second) = (files.pick(PickRequest::save("export")), files.pick(PickRequest::save("export")));
+            let written = files.save(PickRequest::save("export"), b"ours".to_vec());
+            assert_eq!(files.take_answer_unasked(first), Some((saved.clone(), unasked)));
+            assert_eq!(files.take_answer_unasked(second), Some((Picked::Cancelled, false)));
+            assert_eq!(files.take_answer(first), None, "the answer was taken");
+            assert_eq!(files.take_answer_unasked(written), Some((saved.clone(), false)), "the service wrote the file");
+        }
     }
 }

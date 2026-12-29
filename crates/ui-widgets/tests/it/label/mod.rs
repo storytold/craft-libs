@@ -18,11 +18,13 @@ pub(crate) mod line;
 pub(crate) mod link;
 pub(crate) mod reach;
 pub(crate) mod reset;
+pub(crate) mod rounding;
 pub(crate) mod row_least;
 pub(crate) mod scheme;
 pub(crate) mod scrub_drags;
 pub(crate) mod short;
 pub(crate) mod stacked;
+pub(crate) mod tip_pointer;
 pub(crate) mod tooltip;
 pub(crate) mod wrap;
 

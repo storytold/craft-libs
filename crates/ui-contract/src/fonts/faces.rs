@@ -236,19 +236,31 @@ impl FontProvider for FaceList {
 /// providers added before it keep their place, and the provider asked when the list misses too
 /// (on the web, the one that fetches served faces).
 #[derive(Default)]
-pub(crate) struct Installed(RwLock<(FaceList, Option<Arc<dyn FontProvider>>)>);
+pub(crate) struct Installed(RwLock<InstalledFaces>);
+
+/// What [`Installed`] asks, in the order of the fields.
+#[derive(Default)]
+pub(crate) struct InstalledFaces {
+    /// The stack's packed faces.
+    pub(crate) packed: Option<Arc<dyn FontProvider>>,
+    /// The stack's faces asked after the system fonts.
+    pub(crate) faces: FaceList,
+    /// The provider asked when the others miss.
+    pub(crate) miss: Option<Arc<dyn FontProvider>>,
+}
 
 impl Installed {
-    /// Replaces the list and the provider asked when it misses.
-    pub(crate) fn set(&self, faces: FaceList, miss: Option<Arc<dyn FontProvider>>) {
-        *self.0.write().unwrap_or_else(PoisonError::into_inner) = (faces, miss);
+    /// Replaces what is asked.
+    pub(crate) fn set(&self, faces: InstalledFaces) {
+        *self.0.write().unwrap_or_else(PoisonError::into_inner) = faces;
     }
 }
 
 impl FontProvider for Installed {
     fn font_for(&self, request: &FallbackRequest<'_>) -> Option<FontInsert> {
-        let (faces, miss) = &*self.0.read().unwrap_or_else(PoisonError::into_inner);
-        faces.font_for(request).or_else(|| miss.as_ref()?.font_for(request))
+        let InstalledFaces { packed, faces, miss } = &*self.0.read().unwrap_or_else(PoisonError::into_inner);
+        let ask = |provider: &Option<Arc<dyn FontProvider>>| provider.as_ref()?.font_for(request);
+        ask(packed).or_else(|| faces.font_for(request)).or_else(|| ask(miss))
     }
 }
 

@@ -9,19 +9,20 @@ use craft_host::target::Os;
 use craft_keymap::{Chord, Key as ChordKey, Mods};
 use craft_theme::{ColorToken, ColorTokens, Contrast, Mode, Rgba, contrast_ratio, non_text_contrast_min, text_contrast_min};
 use craft_ui::contract::tooltip::DELAY;
-use craft_ui::contract::{Bind, CollectionEvent, PaintUi, Props as _, ShowCollection as _, SpaceAction, TooltipSpec, lead_position};
+use craft_ui::contract::{Bind, CollectionEvent, PaintUi, Props as _, Show as _, ShowCollection as _, SpaceAction, TooltipSpec, lead_position};
 use craft_ui::controls::disclosure::Disclosure;
+use craft_ui::display::Text;
 use craft_ui::graph::{
     Node, NodeEvent, NodeFooter, NodeGraph, NodeHeader, NodeId, NodeKind, NodeShape, NodeTextBounds, PortDirection, PortLabels, PortRef, PortSide,
     Wire, WireEvent, WireLook, WireRoute,
 };
-use craft_ui::primitives::IconSpec;
+use craft_ui::primitives::{Draw, IconSpec};
 use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, CommandScope};
 use craft_ui::runtime::env::Env;
 use craft_ui::runtime::frame::take_output;
 use craft_ui::style::{DataColor, StyleCx};
-use craft_ui::testing::focus::AccessActionKind;
-use craft_ui::testing::{Fixture, pointer, trial};
+use craft_ui::testing::focus::{AccessActionKind, key_release};
+use craft_ui::testing::{Fixture, input, pointer, trial};
 use egui::{Key, Modifiers, Pos2, Rect, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -57,6 +58,7 @@ struct Kind {
     detaches: bool,
     shape: NodeShape,
     tooltip: Option<&'static str>,
+    rich_tip: Option<&'static str>,
     footer: Option<&'static str>,
     /// Whether its left port pairs with either direction (`PortDirection::Any`) instead of being an input.
     any: bool,
@@ -73,6 +75,8 @@ struct Kind {
     column: bool,
     /// It shows a disclosure control with no fill of its own, named "Details" (`NodeKind::controls`).
     folds: bool,
+    /// Lets a test tell a live paint of this card from playback of its recorded shapes.
+    painted: Option<Rc<Cell<bool>>>,
 }
 
 impl Kind {
@@ -84,6 +88,7 @@ impl Kind {
             detaches: true,
             shape: NodeShape::Card,
             tooltip: None,
+            rich_tip: None,
             footer: None,
             any: false,
             overlay: false,
@@ -92,6 +97,7 @@ impl Kind {
             icon: false,
             column: false,
             folds: false,
+            painted: None,
         }
     }
 }
@@ -141,6 +147,12 @@ impl NodeKind for Kind {
 
     fn shape(&self) -> NodeShape {
         self.shape
+    }
+
+    fn paint_body(&self, _: &Draw<'_>, _: Rect, _: &StyleCx<'_>) {
+        if let Some(painted) = &self.painted {
+            painted.set(true);
+        }
     }
 
     fn controls(&self, ui: &mut PaintUi<'_>, rect: Rect) -> Option<()> {
@@ -201,6 +213,8 @@ struct Setup {
     route: Option<WireRoute>,
     /// The nodes shown dimmed (`Node::dimmed`).
     dimmed: Vec<u32>,
+    /// The one node eligible for idle replay.
+    retain: Option<NodeId>,
     deletable: bool,
 }
 
@@ -220,12 +234,17 @@ impl Setup {
             kept_wires: false,
             route: None,
             dimmed: Vec::new(),
+            retain: None,
             deletable: false,
         }
     }
 }
 
 fn rig(setup: Setup) -> Rig {
+    graph_rig(setup, false)
+}
+
+fn graph_rig(setup: Setup, batch: bool) -> Rig {
     let events: Events = Rc::default();
     let wire_events = Rc::new(RefCell::new(Vec::new()));
     let nodes = Rc::new(RefCell::new(Selection::default()));
@@ -236,7 +255,8 @@ fn rig(setup: Setup) -> Rig {
     let read_only_in = read_only.clone();
     let colors = Rc::new(RefCell::new(None));
     let (events_in, wires_in, nodes_in, wired_in, colors_in) = (events.clone(), wire_events.clone(), nodes.clone(), wired.clone(), colors.clone());
-    let Setup { mut kinds, places, sizes, wires, zoom, pan, labels, bounds, on_pull, kept_wires, route, dimmed, deletable } = setup;
+    let Setup { mut kinds, places, sizes, wires, zoom, pan, labels, bounds, on_pull, kept_wires, route, dimmed, retain, deletable } = setup;
+    let retained = retain.map(|id| (id, std::sync::Arc::new(())));
     let mut rects: Vec<Rect> = places.iter().zip(&sizes).map(|(place, size)| Rect::from_min_size(*place, *size)).collect();
     let mut fixture = Fixture::new(move |ui| {
         *colors_in.borrow_mut() = Some(Env::of(ui).tokens.tokens().color);
@@ -246,6 +266,7 @@ fn rig(setup: Setup) -> Rig {
             let source = keyed(&ids, |id: &NodeId| *id);
             let (mut nodes, mut wired) = (nodes_in.borrow_mut(), wired_in.borrow_mut());
             let graph = NodeGraph::new(&rects, &shown, &wires)
+                .batch_nodes(batch)
                 .label("Graph")
                 .enabled(enabled_in.get())
                 .read_only(read_only_in.get())
@@ -260,7 +281,21 @@ fn rig(setup: Setup) -> Rig {
                 Some(route) => graph.wire_route(route),
                 None => graph,
             };
-            let out = graph.show_items(ui, &source, &mut |id, _| Node::new(*id, shown[id.0 as usize]).dimmed(dimmed.contains(&id.0)));
+            let out = graph.show_items(ui, &source, &mut |id, cx| {
+                let index = id.0 as usize;
+                if let Some((owner, token)) = &retained
+                    && owner == id
+                    && !cx.row.pointer_over
+                {
+                    cx.retain_idle_leaf(token);
+                }
+                if let Some(tip) = kinds[index].rich_tip {
+                    cx.tip(move |ui| {
+                        Text::new(tip).show(ui);
+                    });
+                }
+                Node::new(*id, shown[index]).dimmed(dimmed.contains(&id.0))
+            });
             events_in.borrow_mut().extend(out.collection.events);
             let pulled = out.wires.iter().find_map(|event| match event {
                 WireEvent::Pulled { at, .. } => Some(*at),
@@ -837,6 +872,39 @@ fn wire_selection_stays_available_in_read_only_graphs() {
     }
 }
 
+/// The chords that toggle the focused wire toggle it once however long they are held, so the wire is not left picked or
+/// not by chance.
+#[trial]
+fn a_held_toggle_chord_toggles_the_focused_wire_once() {
+    let kinds = vec![Kind::new("A", ["A in", "A out"]), Kind::new("B", ["B in", "B out"])];
+    let places = vec![Pos2::new(40.0, 40.0), Pos2::new(240.0, 40.0)];
+    let wires = vec![Wire::new(11, port(0, 1), port(1, 0))];
+    let part = craft_behavior::PartKey::new("wire").at(11);
+    for chord in [COLLECTION_TOGGLE_CHORD, Chord::new(Mods::CMD, ChordKey::Enter)] {
+        for marked in [true, false] {
+            let mut rig = rig(Setup { wires: wires.clone(), ..Setup::cards(kinds.clone(), places.clone()) });
+            rig.fixture.os(Os::Windows).settle();
+            for _ in 0..8 {
+                if rig.fixture.focused_stop().is_some_and(|(_, focused)| focused == Some(part)) {
+                    break;
+                }
+                rig.fixture.key(Key::Tab, Modifiers::NONE).settle();
+            }
+            assert_eq!(rig.fixture.focused_stop().and_then(|(_, focused)| focused), Some(part), "Tab reaches the wire");
+            let (key, mods) = chord.to_egui_input(craft_keymap::egui::platform(rig.fixture.ctx()));
+            let repeat = if marked { input::key_repeat(key, mods) } else { input::key_press(key, mods) };
+            rig.fixture.hold(mods).frame(vec![input::key_press(key, mods)]);
+            assert_eq!(rig.wires_selected(), [11], "{chord:?} picks the wire at its press");
+            rig.fixture.frame(vec![repeat.clone()]).settle();
+            assert_eq!(rig.wires_selected(), [11], "{chord:?} leaves a repeat out, marked: {marked}");
+            rig.fixture.frame(vec![repeat.clone(), repeat.clone()]).frame(vec![repeat]).settle();
+            assert_eq!(rig.wires_selected(), [11], "{chord:?} leaves the later repeats out, marked: {marked}");
+            rig.fixture.frame(vec![key_release(key, mods)]).hold(Modifiers::NONE).chord(chord).settle();
+            assert!(rig.wires_selected().is_empty(), "the next press of {chord:?} toggles the wire again");
+        }
+    }
+}
+
 /// A press on a wire that moves past the slop reports `Pulled` once; a node the app inserts and selects in that pass
 /// follows the pointer, as the graph's one free move, which commits once.
 #[trial]
@@ -970,6 +1038,28 @@ fn a_drag_from_empty_space_selects_the_nodes_and_wires_its_marquee_touches() {
         let [_, _, commits, _] = rig.moves();
         assert_eq!(commits, 1, "zoom {zoom}: the node drag is a move");
     }
+}
+
+/// Shift keeps the original picks first, even when the box crosses them again. New wires follow drawing order.
+#[trial]
+fn a_large_marquee_adds_each_wire_once_in_order() {
+    let count = 160_u32;
+    let kinds = vec![Kind::new("Card", ["In", "Out"]); count as usize + 1];
+    let places: Vec<_> = (0..=count).map(|i| Pos2::new(40.0 + i as f32 * 200.0, 40.0)).collect();
+    let end = places[count as usize] + CARD;
+    let wires: Vec<_> = (0..count).map(|i| Wire::new(u64::from(count - i), port(i, 1), port(i + 1, 0))).collect();
+    let mut expected: Vec<_> = wires.iter().map(|wire| wire.id).collect();
+    let mut rig = rig(Setup { wires, ..Setup::cards(kinds, places) });
+
+    // Pick the last two wires before dragging across the chain, well beyond the viewport.
+    expected.rotate_right(2);
+    let (anchor, lead) = (Some(expected[0]), Some(expected[1]));
+    *rig.wired.borrow_mut() = Selection::new(expected[..2].to_vec(), lead, anchor);
+    let origin = rig.fixture.by_label("Graph").expect("the graph shows").rect.min;
+    rig.fixture.hold(Modifiers::SHIFT);
+    rig.drag(origin + Vec2::splat(5.0), origin + end.to_vec2());
+
+    assert_eq!(*rig.wired.borrow(), Selection::new(expected, lead, anchor));
 }
 
 /// The text `text` painted last frame, whole and not clipped away.
@@ -1459,6 +1549,27 @@ fn outline_in(shapes: &[egui::Shape], around: Rect) -> Option<(usize, egui::Colo
     })
 }
 
+/// The selected node of a disabled graph keeps the edge that tells it from the others.
+#[trial]
+fn a_disabled_graph_shows_which_node_is_selected() {
+    let kinds = vec![Kind::new("A", ["A in", "A out"]), Kind::new("B", ["B in", "B out"])];
+    let mut rig = rig(Setup::cards(kinds, vec![Pos2::new(20.0, 20.0), Pos2::new(220.0, 20.0)]));
+    *rig.nodes.borrow_mut() = Selection::single(NodeId::new(0));
+    let mut edges = |enabled: bool| {
+        rig.enabled.set(enabled);
+        rig.fixture.settle();
+        let shapes = rig.fixture.frame_shapes();
+        ["A", "B"].map(|name| {
+            let card = rig.fixture.by_label(name).unwrap_or_else(|| panic!("{name} shows")).rect;
+            outline_in(&shapes, card).map(|(_, ink)| ink)
+        })
+    };
+    let ([selected, plain], [off_selected, off_plain]) = (edges(true), edges(false));
+    assert_ne!(selected, plain, "premise: the selected node's edge stands out");
+    assert_eq!(off_selected, selected, "the selected node of the disabled graph");
+    assert_ne!(off_selected, off_plain, "the other node of the disabled graph");
+}
+
 /// In every built-in theme's high contrast, a dimmed node's card shows darker than a plain node's, while its title,
 /// footer, port names and selected edge, and its inline control with the control's focus ring, keep the theme's contrast
 /// minimums against what is painted behind and over them. The control still takes a click.
@@ -1517,4 +1628,148 @@ fn a_dimmed_node_stays_readable_in_high_contrast() {
         let ratio = shown_contrast(&shapes, canvas, details.center(), index, ink);
         assert!(ratio >= mark_least, "{case}: the control's glyph shows at {ratio:.2}:1");
     }
+}
+
+/// Accessible bounds on a clipped, zoomed card still point to the parts a user can drag from and onto.
+#[trial]
+fn batched_ports_at_the_clip_edge_keep_their_screen_position_and_actions() {
+    let kinds = vec![Kind::new("First", ["A in", "A out"]), Kind::new("Second", ["B in", "B out"])];
+    let places = vec![Pos2::new(40., 40.), Pos2::new(280., 40.)];
+    let setup = Setup { zoom: 0.5, pan: Vec2::new(-21., 65.), ..Setup::cards(kinds, places) };
+    let mut graph = graph_rig(setup, true);
+    let card = graph.fixture.by_label("First").unwrap().rect;
+    let input = graph.fixture.by_label("A in").unwrap().rect;
+    assert!(input.is_positive() && input.min.x >= card.min.x && input.intersects(card));
+    graph.drag(graph.at("A out"), graph.at("B in"));
+    assert_eq!(graph.wired(), [(port(0, 1), port(1, 0), None)]);
+
+    let target = graph.fixture.by_label("Second").unwrap();
+    graph.fixture.access(AccessActionKind::Click, &target).settle();
+    assert_eq!(graph.nodes.borrow().items, [NodeId::new(1)]);
+}
+
+/// A card between two batched neighbours can show rich content and still route clicks to its own controls.
+#[trial]
+fn a_batched_graph_keeps_a_cards_rich_tip_and_inline_control() {
+    const TIP: &str = "Preview settings";
+    let middle = Kind { rich_tip: Some(TIP), folds: true, ..Kind::new("Middle", ["B in", "B out"]) };
+    let kinds = vec![Kind::new("First", ["A in", "A out"]), middle, Kind::new("Last", ["C in", "C out"])];
+    let places = vec![Pos2::new(20., 40.), Pos2::new(180., 40.), Pos2::new(340., 40.)];
+    let setup = Setup { sizes: vec![Vec2::new(140., 100.); 3], zoom: 0.75, pan: Vec2::new(10., 20.), ..Setup::cards(kinds, places) };
+    let mut graph = graph_rig(setup, true);
+    let titles = ["First", "Middle", "Last"];
+    let runs = graph.fixture.texts();
+    let painted = runs.iter().map(|run| run.text.as_str()).filter(|text| titles.contains(text)).collect::<Vec<_>>();
+    assert_eq!(painted, titles, "the independent card paints between its neighbours");
+    let card = graph.fixture.by_label("Middle").unwrap();
+    graph.fixture.frame(vec![pointer::moved(card.center())]).advance(DELAY).settle();
+    assert!(graph.fixture.texts().iter().any(|run| run.text == TIP), "the rich tooltip paints over the zoomed graph");
+
+    let details = graph.fixture.by_label("Details").unwrap();
+    assert!(card.rect.contains(details.center()));
+    graph.click(details.center(), Modifiers::NONE);
+    let edits = graph
+        .events
+        .borrow()
+        .iter()
+        .filter_map(|event| match event {
+            CollectionEvent::Item(id, NodeEvent::Edit(())) => Some(*id),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(edits, [NodeId::new(1)]);
+    graph.fixture.key(Key::Tab, Modifiers::NONE).access(AccessActionKind::Focus, &details).settle();
+    assert_eq!(graph.fixture.tree().focused_key(), details.node, "focus reaches the inline control");
+
+    for (id, name) in titles.into_iter().enumerate() {
+        let target = graph.fixture.by_label(name).unwrap();
+        graph.fixture.access(AccessActionKind::Click, &target).settle();
+        assert_eq!(graph.nodes.borrow().items, [NodeId::new(id as u32)], "accessibility click on {name}");
+    }
+}
+
+/// A port extends past the row. Entering it must reveal the label, and leaving it must not replay a hovered card.
+#[trial]
+fn a_retained_card_tracks_hover_on_the_overhanging_part_of_a_port() {
+    for zoom in [1.0, 0.75] {
+        let check = |batch: bool, retain: Option<NodeId>| {
+            let kinds = vec![Kind::new("First", ["A in", "A out"]), Kind::new("Middle", ["B in", "B out"]), Kind::new("Last", ["C in", "C out"])];
+            let places = vec![Pos2::new(20., 40.), Pos2::new(140., 40.), Pos2::new(260., 40.)];
+            let setup = Setup { zoom, labels: PortLabels::OnHover, retain, ..Setup::cards(kinds, places) };
+            let mut graph = graph_rig(setup, batch);
+            let card = graph.fixture.by_label("Middle").unwrap().rect;
+            let port = graph.at("B out") + Vec2::new(2., 0.);
+            assert!(!card.contains(port));
+            let away = graph.fixture.by_label("Graph").unwrap().rect.left_bottom() + Vec2::new(20., -20.);
+            graph.fixture.frame(vec![pointer::moved(away)]).settle().idle(4);
+            let idle = craft_ui::testing::last_pass_access_builds(graph.fixture.ctx());
+            for (point, visible) in [(port, true), (card.center(), true), (port, true), (away, false)] {
+                graph.fixture.frame(vec![pointer::moved(point)]).settle();
+                let shown = graph.fixture.texts().iter().any(|run| run.text == "B out");
+                assert_eq!(shown, visible, "{zoom}× at {point:?}, batch {batch}, retain {retain:?}");
+            }
+            graph.fixture.idle(4);
+            assert_eq!(craft_ui::testing::last_pass_access_builds(graph.fixture.ctx()), idle);
+            idle
+        };
+        let live = check(false, None);
+        check(true, None);
+        assert!(check(false, Some(NodeId::new(1))) < live, "the middle card replays while idle at {zoom}×");
+    }
+}
+
+/// A cached node still offers its port to assistive technology, and a generation change replaces the
+/// accessible name even when the new card has exactly the old geometry.
+#[trial]
+fn a_retained_port_tracks_the_card_generation_and_accepts_an_access_action() {
+    check_retained_port(None);
+    check_retained_port(Some(CanvasTransform::new(0.75, Vec2::new(10., 20.))));
+}
+
+fn check_retained_port(transform: Option<CanvasTransform>) {
+    use std::sync::Arc;
+    let changed = Rc::new(Cell::new(false));
+    let clicked = Rc::new(Cell::new(false));
+    let painted = Rc::new(Cell::new(false));
+    let (edit, activation, middle) = (changed.clone(), clicked.clone(), painted.clone());
+    let generation = [Arc::new(()), Arc::new(())];
+    let mut fixture = Fixture::new(move |ui| {
+        let revision = usize::from(edit.get());
+        let kinds = [
+            Kind::new("First", ["A in", "A out"]),
+            Kind { painted: Some(middle.clone()), ..Kind::new("Middle", ["B in", ["Original", "Replaced"][revision]]) },
+            Kind::new("Last", ["C in", "C out"]),
+        ];
+        let shown = kinds.each_ref().map(|kind| kind as &dyn NodeKind);
+        let ids = [NodeId::new(0), NodeId::new(1), NodeId::new(2)];
+        let rects = ids.map(|id| Rect::from_min_size(Pos2::new(20. + 120. * id.0 as f32, 40.), CARD));
+        let source = keyed(&ids, |id: &NodeId| *id);
+        let graph = NodeGraph::new(&rects, &shown, &[]).label("Graph");
+        let graph = if let Some(transform) = transform { graph.zoom(transform) } else { graph };
+        let out = graph.show_items(ui, &source, &mut |id, cx| {
+            // Only the middle card changes generation, so the extra accessibility build must be its own.
+            cx.retain_idle_leaf(&generation[if id.0 == 1 { revision } else { 0 }]);
+            Node::new(*id, shown[id.0 as usize])
+        });
+        if out.collection.events.iter().any(|event| matches!(event, CollectionEvent::Item(id, NodeEvent::Clicked { port: Some(1), .. }) if id.0 == 1))
+        {
+            activation.set(true);
+        }
+    });
+    fixture.room(Vec2::new(420., 260.)).settle().idle(3);
+    assert!(painted.take(), "the middle card was painted live");
+    fixture.idle(1);
+    assert!(!painted.take(), "the unchanged middle card replays");
+    assert!(fixture.texts().iter().any(|run| run.text == "Middle"), "the visible pass retains the painted card");
+    assert!(fixture.by_label("Original").is_some());
+    let idle = craft_ui::testing::last_pass_access_builds(fixture.ctx());
+    changed.set(true);
+    fixture.idle(1);
+    assert!(painted.take(), "the new generation repaints the middle card");
+    assert!(craft_ui::testing::last_pass_access_builds(fixture.ctx()) > idle);
+    assert!(fixture.by_label("Original").is_none());
+    fixture.idle(2);
+    let target = fixture.by_label("Replaced").unwrap();
+    fixture.access(AccessActionKind::Click, &target).settle();
+    assert!(clicked.get());
 }

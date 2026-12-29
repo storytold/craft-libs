@@ -19,6 +19,7 @@ candle = ["dep:candle-core", "dep:candle-nn"]
 download = ["dep:ureq"]
 
 [dependencies]
+craft-atomic.workspace = true
 craft-time.workspace = true
 rayon.workspace = true
 serde.workspace = true

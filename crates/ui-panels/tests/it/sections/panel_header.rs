@@ -5,6 +5,29 @@ use craft_ui::contract::{Role, ShowContainer as _};
 use craft_ui::sections::Panel;
 use craft_ui::testing::{Fixture, trial};
 
+/// A screen reader says a dialog's title as level 1, a title row of its own as 2 and the header of a section or a group
+/// box as 3. AccessKit counts them from zero.
+#[trial]
+fn titles_state_the_level_of_what_they_head() {
+    use craft_ui::contract::{Bind, Show as _};
+    use craft_ui::dialog::Dialog;
+    use craft_ui::sections::{GroupBox, Section, TitleRow};
+    let mut fixture = Fixture::new(|ui| {
+        let mut open = true;
+        Dialog::new("Grid").opened(Bind::bound(&mut open)).show(ui, |ui, _| {
+            TitleRow::new("Lines").show(ui);
+            Section::new("Spacing").show(ui, |_, _| {});
+            GroupBox::new("Color", None).show(ui, |_, _| {});
+        });
+    });
+    fixture.settle();
+    let tree = fixture.tree();
+    let mut titles: Vec<_> = fixture.by_role(Role::HEADING).iter().map(|title| (tree.name_of(title.node), tree.level_of(title.node))).collect();
+    titles.sort_unstable();
+    let title = |name: &'static str, level: usize| (Some(name), Some(level));
+    assert_eq!(titles, [title("Color", 2), title("Grid", 0), title("Lines", 1), title("Spacing", 2)]);
+}
+
 #[trial]
 fn title_note_remains_accessible_when_the_row_is_narrow() {
     use craft_ui::contract::Show as _;
@@ -124,6 +147,58 @@ fn a_panel_paints_its_title_only_when_titled_and_is_named_by_it_either_way() {
     assert!(plain.by_role(Role::HEADING).is_empty(), "an untitled panel has no title row");
     let titled = panel(true);
     assert!(titled.texts().iter().any(|run| run.text == "Brush settings"), "a titled panel paints its title in a header");
+}
+
+/// Regression: a band's width, which already spans the padding, had the padding added to it once more.
+#[trial]
+fn a_header_band_does_not_count_the_padding_it_spans() {
+    use craft_ui::contract::{Pad, Props as _, Sizing};
+    use craft_ui::style::SurfaceKind;
+    use craft_ui::testing::Frames;
+    use std::cell::Cell;
+    let width = |pad: Pad| {
+        let seen = Cell::new(0.0);
+        let mut frames = Frames::new();
+        frames.idle(4, |ui| {
+            let panel = Panel::new("A title wider than the body").band(SurfaceKind::Background).pad(pad).sizing(Sizing::Content);
+            seen.set(
+                panel
+                    .show(ui, |ui, _| {
+                        ui.label("body");
+                    })
+                    .response
+                    .rect
+                    .width(),
+            );
+        });
+        seen.get()
+    };
+    let (flush, padded) = (width(Pad::None), width(Pad::Regular));
+    assert!(flush > 0.0 && (flush - padded).abs() <= 0.5, "the band alone sets the panel's width: {flush} without padding, {padded} with it");
+}
+
+/// Two padded panels with header bands fit the fill columns they fill, so the grid measures its columns once.
+/// Regression: each panel asked its column for its width and its padding, so the grid asked for the leasts at any width.
+#[trial]
+fn padded_panels_with_header_bands_fit_their_fill_columns() {
+    use craft_behavior::ColumnWidth;
+    use craft_ui::contract::{Pad, Props as _, Sizing};
+    use craft_ui::layout_components::Grid;
+    use craft_ui::style::SurfaceKind;
+    use craft_ui::testing::{Frames, shrink_least_runs};
+    const HALVES: &[ColumnWidth] = &[ColumnWidth::fill(1.0); 2];
+    let mut frames = Frames::new();
+    frames.idle(4, |ui| {
+        ui.set_max_width(800.0);
+        Grid::new(HALVES).fill_width().show(ui, |ui, _| {
+            for title in ["Brush", "Eraser"] {
+                Panel::new(title).band(SurfaceKind::Background).pad(Pad::Regular).sizing(Sizing::FillWidth).show(ui, |ui, _| {
+                    ui.label("body");
+                });
+            }
+        });
+    });
+    assert!(shrink_least_runs(&frames.ctx).is_empty(), "the panels fit their columns");
 }
 
 #[trial]
