@@ -562,7 +562,8 @@ impl WebPictures {
 /// - Color Table: an indexed format whose shown pane carries a palette lists it in a multi-select table with the
 ///   host's [`TableMarks`]; the icon buttons, the table menu and the Delete key file [`ColorTableEvent`]s on the
 ///   selected colours, and opening an entry files a colour request keyed [`PALETTE_COLOR_KEY`], whose answer becomes a
-///   `Shift` event. A change of format, colour count, palette method or preset, or adoption of a variant, files a `Restore` event. A host answer
+///   `Shift` event. A change of format, colour count, palette method or preset, or adoption of a variant, files a `Restore` event. A
+///   preset pick then files a `Preset` event, for the table that the host keeps with the preset. A host answer
 ///   applies in the pass that takes it; a second pass of the same frame sees none.
 /// - Encoding is the app's: [`SaveForWebOutput::wanted_variants`] lists the panes to encode; the app answers with
 ///   [`WebVariant`]s in `pictures`, and the dialog drops none: the owner of the pictures drops stale ones
@@ -933,6 +934,9 @@ impl<'a> SaveForWebDialog<'a> {
             if adopted_variant || reduction != before.0.reduction() || bound_reduction_changed {
                 asked.table.push(ColorTableEvent { edit: ColorTableEdit::Restore, colors: Vec::new() });
             }
+            if let Some(name) = asked.picked_preset.take() {
+                asked.table.push(ColorTableEvent { edit: ColorTableEdit::Preset(name), colors: Vec::new() });
+            }
             if bound_changed || (options.clone(), live.link.pixels(), live.view, live.frame) != before {
                 live.revision += 1;
             }
@@ -1045,6 +1049,7 @@ fn result_of(options: SaveForWebOptions, path: Option<PathBuf>, size: PixelSize,
         path,
         width: size.width,
         height: size.height,
+        table_events: Vec::new(),
         remember: remember.map(|key| (key, Last { view, options: options.without_document_fields() })),
     }
 }

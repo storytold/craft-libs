@@ -132,6 +132,8 @@ pub(super) struct Asked {
     /// The matte or palette colour request.
     pub(super) color: Option<ColorRequest>,
     pub(super) presets: Vec<WebPresetEvent>,
+    /// The preset that was picked: its table event follows those the pick's new settings file.
+    pub(super) picked_preset: Option<String>,
     pub(super) table: Vec<ColorTableEvent>,
     /// The Optimize rows opened: the host answers the opening size.
     pub(super) optimize_open: bool,
@@ -223,6 +225,7 @@ fn preset_row(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, live:
             NamedPresetEvent::Apply(key) => {
                 if let Some(preset) = presets.iter().find(|preset| preset.name == key) {
                     apply_preset(options, preset);
+                    asked.picked_preset = Some(key);
                 }
             }
             NamedPresetEvent::Create { name, .. } => {

@@ -527,6 +527,8 @@ fn slices_and_palette_edits_follow_the_settings() {
     let after = current(&host);
     assert_eq!(after.colors, 16, "the preset applied");
     assert_eq!(after.slices, WebSlices::Selected(vec![1, 2]), "a preset keeps the slices");
+    let picked = [(ColorTableEdit::Restore, Vec::new()), (ColorTableEdit::Preset("GIF 16".into()), Vec::new())];
+    assert_eq!(table_events(&host), picked, "the pick names its preset after the generated table is restored");
 
     // Save answers the selection in the order it was made.
     let save = fixture.by_label("Save…").expect("the Save button");
@@ -536,6 +538,33 @@ fn slices_and_palette_edits_follow_the_settings() {
     fixture.settle();
     let result = host.borrow_mut().take::<HostedSaveForWeb>().and_then(DialogResult::ok).expect("the path finishes the dialog");
     assert_eq!(result.options.slices, WebSlices::Selected(vec![1, 2]), "Save answers the selected slices");
+}
+
+/// A preset set by automation files its event in the order of the fields, with the same palette settings too, and a refused
+/// batch files none. The events that the host has not taken come with the result.
+#[trial]
+fn a_preset_set_by_automation_is_named_in_the_table_events() {
+    let presets = vec![WebPreset::new("GIF 8", gif(8)), WebPreset::new("GIF 16", gif(16))];
+    let (host, fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8)).presets(presets));
+    let set = |fields: &[(&str, serde_json::Value)]| {
+        let fields: Vec<(String, serde_json::Value)> = fields.iter().map(|(field, value)| ((*field).to_owned(), value.clone())).collect();
+        host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_fields(fixture.ctx(), &fields)
+    };
+    let preset = |name: &str| (ColorTableEdit::Preset(name.to_owned()), Vec::new());
+    let restore = || (ColorTableEdit::Restore, Vec::new());
+
+    set(&[("preset", "GIF 8".into())]).expect("the preset is listed");
+    assert_eq!(table_events(&host), [preset("GIF 8")], "the palette settings stay, so nothing is restored first");
+    set(&[("preset", "GIF 16".into()), ("quality", "bad".into())]).expect_err("a bad quality");
+    assert_eq!(table_events(&host), [], "a refused batch names no preset");
+    set(&[("preset", "GIF 16".into()), ("colors", 4.into())]).expect("both fields are valid");
+    assert_eq!(table_events(&host), [restore(), preset("GIF 16"), restore()], "the later color count restores the table again");
+
+    set(&[("preset", "GIF 16".into()), ("choice", "done".into())]).expect("both fields are valid");
+    let result = host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").confirm(fixture.ctx()).expect("Done answers at once");
+    let left: Vec<_> = result.table_events.into_iter().map(|event| (event.edit, event.colors)).collect();
+    assert_eq!(left, [restore(), preset("GIF 16")], "the result has the events the host did not take");
+    assert_eq!(table_events(&host), [], "each event is given once");
 }
 
 /// GIF and PNG-8 with Transparency show the Transparency Dither list, and its amount only for Diffusion; settings saved
@@ -1006,6 +1035,7 @@ fn automation_waits_through_a_deferred_done_and_sees_acceptance_before_close() {
         fixture.advance(1.0).frame(Vec::new());
         assert_eq!(host.borrow().held_state(id), Some(craft_ui::dialog::HeldOk::Accepted));
         assert!(host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").pick_path().is_none(), "held Done cannot open a Save picker");
+        host.borrow_mut().set_json_field(fixture.ctx(), id, "colors", 4.into()).expect("a color count is valid");
         if confirm_again {
             assert!(host.borrow_mut().confirm_by_id(fixture.ctx(), id), "a second confirmation returns the accepted Done result");
         } else {
@@ -1014,6 +1044,8 @@ fn automation_waits_through_a_deferred_done_and_sees_acceptance_before_close() {
         let result = host.borrow_mut().take::<HostedSaveForWeb>().and_then(DialogResult::ok).expect("Done returns the settings");
         assert_eq!(result.options.format, WebFormat::Gif);
         assert!(result.path.is_none());
+        let edits: Vec<_> = result.table_events.into_iter().map(|event| event.edit).collect();
+        assert_eq!(edits, [ColorTableEdit::Restore], "the result has the event of the adopted variant and not the later one");
     }
 }
 
