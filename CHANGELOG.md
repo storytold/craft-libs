@@ -4,6 +4,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-pdf: an image past the pixel limit is refused before its data is read
+
+- An image with JPEG 2000 data and `/SMaskInData` 1 or 2 whose dictionary gives more pixels than the limit is refused
+  before its data is read. Before, under a soft mask or in a knockout group, the filters ahead of the JPEG 2000 data ran
+  first, and a device could be told that the image replaces what is under it, though it is not drawn.
+
+### craft-proof: a capital I with a combining dot above finds its breaks
+
+- `hyphen::installed_run_breaks` reads `I` with a combining dot above as it reads `İ`, in a word that ends in a capital
+  sigma and in the patterns of a Language pack that do not know the dot. Before, it missed the exception word `iος` and
+  the Turkish patterns.
+- In a word that ends in a capital sigma, an I with a mark below finds the same exception word with and without a dot
+  above. An exception word that keeps the dot comes first, for `İ` too.
+
 ### craft-ui-panels: every hosted dialog takes a whole number written `4.0`
 
 - `set_serde_field` takes a whole number with a zero fraction for an integer, also inside a nested value. So do the
