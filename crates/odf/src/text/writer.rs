@@ -240,7 +240,7 @@ pub(super) struct Writer {
     pub(super) prefix: &'static str,
     /// Automatic text styles: properties XML → name.
     text_styles: Vec<(String, String)>,
-    /// Automatic paragraph styles: (parent, properties XML, master page) → name.
+    /// Automatic paragraph styles: (parent, properties XML, the other attributes) → name.
     para_styles: Vec<((String, String, String), String)>,
     /// List styles: each level's kind, label and start.
     list_styles: Vec<[ListOut; 9]>,
@@ -462,11 +462,15 @@ impl Writer {
         if hyphenate {
             props.push_str(" fo:hyphenate=\"true\"");
         }
-        let master = start.map(|(m, _)| m.clone()).unwrap_or_default();
-        if props.is_empty() && master.is_empty() {
+        let mut attrs = start.filter(|(m, _)| !m.is_empty()).map(|(m, _)| format!(" style:master-page-name=\"{}\"", x(m))).unwrap_or_default();
+        // The number its style has (the outline's, see `custom_styles`) taken off it (§19.501).
+        if p.extra.as_ref().and_then(|x| x.numbering).is_some_and(|n| n.num == 0) {
+            attrs.push_str(" style:list-style-name=\"\"");
+        }
+        if props.is_empty() && attrs.is_empty() {
             return parent;
         }
-        let key = (parent, props, master);
+        let key = (parent, props, attrs);
         if let Some((_, n)) = self.para_styles.iter().find(|(k, _)| *k == key) {
             return n.clone();
         }
@@ -1137,13 +1141,12 @@ impl Writer {
             };
             s.push_str(&format!("<style:style style:name=\"{n}\" style:family=\"text\"{parent}><style:text-properties{props}/></style:style>"));
         }
-        for ((parent, props, master), n) in &self.para_styles {
-            let master = if master.is_empty() { String::new() } else { format!(" style:master-page-name=\"{}\"", x(master)) };
+        for ((parent, props, style_attrs), n) in &self.para_styles {
             let (props, text) =
                 props.split_once('\u{2}').map_or((props.as_str(), String::new()), |(p, t)| (p, format!("<style:text-properties{t}/>")));
             let (attrs, children) = props.split_once('\u{1}').unwrap_or((props, ""));
             s.push_str(&format!(
-                "<style:style style:name=\"{n}\" style:family=\"paragraph\" style:parent-style-name=\"{parent}\"{master}><style:paragraph-properties{attrs}>{children}</style:paragraph-properties>{text}</style:style>"
+                "<style:style style:name=\"{n}\" style:family=\"paragraph\" style:parent-style-name=\"{parent}\"{style_attrs}><style:paragraph-properties{attrs}>{children}</style:paragraph-properties>{text}</style:style>"
             ));
         }
         for (i, kinds) in self.list_styles.iter().enumerate() {

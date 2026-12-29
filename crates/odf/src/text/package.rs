@@ -205,6 +205,9 @@ fn custom_styles(doc: &Document, named: &std::collections::BTreeSet<String>, on_
         let outline = if numbered_as_heading(doc, &id) {
             let level = level.map(|l| format!(" style:default-outline-level=\"{l}\"")).unwrap_or_default();
             format!("{level} style:list-style-name=\"Outline\"")
+        } else if level.is_none() && pp.numbering.is_some_and(|n| n.num == 0) && !on_outline.contains(&id) {
+            // `num: 0`: not the outline's number its parent may name.
+            " style:list-style-name=\"\"".to_string()
         } else {
             level.map(|l| outline_attrs(doc, l, pp, on_outline.contains(&id))).unwrap_or_default()
         };

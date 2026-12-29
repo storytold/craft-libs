@@ -445,6 +445,37 @@ fn a_style_based_on_a_numbered_heading_names_the_outline() {
     assert!(!names_the_outline("Bare") && !names_the_outline("Heading_20_2"), "{xml}");
 }
 
+/// A style and a paragraph that take off the number of a style that names the outline name no
+/// list, or LibreOffice numbers them too.
+#[test]
+fn a_number_taken_off_a_style_that_names_the_outline_stays_off() {
+    use craft_wordmodel::props::{NumRef, ParaProps};
+    use craft_wordmodel::styles::{Style, StyleKind};
+    use std::sync::Arc;
+    let mut d = Document::from_text("Numbered\nTaken off\nA style without\nNumbered again");
+    let num = Arc::make_mut(&mut d.numbering).add_list(craft_wordmodel::numbering::ListKind::Numbered);
+    let off = Some(NumRef { num: 0, level: 0 });
+    let sheet = Arc::make_mut(&mut d.styles);
+    sheet.get_mut("Heading2").unwrap().para.numbering = Some(NumRef { num, level: 1 });
+    for (id, based_on, numbering) in [("Same", "Heading2", None), ("Bare", "Same", off)] {
+        let para = ParaProps { numbering, ..Default::default() };
+        let style = Style { id: id.into(), name: id.into(), kind: StyleKind::Paragraph, based_on: Some(based_on.into()), para, ..Default::default() };
+        sheet.styles.push(style);
+    }
+    for (b, (style, numbering)) in d.body.iter_mut().zip([("Same", None), ("Same", off), ("Bare", None), ("Same", None)]) {
+        let craft_wordmodel::Block::Para(p) = Arc::make_mut(b) else { panic!("a paragraph") };
+        (p.props.style, p.props.numbering) = (Some(style.into()), numbering);
+    }
+    let bytes = crate::text::tests::export_model(&d).unwrap();
+    let (content, styles) = (crate::text::tests::content_of(&bytes), crate::text::tests::styles_of(&bytes));
+    let definition =
+        |xml: &str, name: &str| xml.split(&format!("<style:style style:name=\"{name}\"")).nth(1).and_then(|s| s.split('>').next()).map(String::from);
+    assert!(definition(&styles, "Bare").unwrap().contains("style:list-style-name=\"\""), "{styles}");
+    let used: Vec<&str> = content.split("<text:h text:style-name=\"").skip(1).filter_map(|s| s.split('"').next()).collect();
+    assert_eq!((used[0], used[3]), ("Same", "Same"), "{content}");
+    assert!(definition(&content, used[1]).unwrap().contains("style:list-style-name=\"\""), "{content}");
+}
+
 /// A style at an unnumbered level with a heading numbered by its own level stays on the outline,
 /// or LibreOffice shows that heading no number; with none, it comes off, for the level's indent.
 #[test]

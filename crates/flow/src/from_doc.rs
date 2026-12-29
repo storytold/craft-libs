@@ -322,6 +322,10 @@ fn para_extra(doc: &Document, p: &craft_wordmodel::props::ParaProps) -> Option<B
     // Its own, else its custom style's: the kind doesn't say (it stops at Heading 6, and is the
     // heading style's where the style is based on one).
     let outline_level = p.outline_level.or_else(|| style.as_ref().and_then(|_| doc.styles.resolve_para(p).outline_level));
+    // `num: 0`, which takes its custom style's number off it.
+    let numbering = p
+        .numbering
+        .filter(|n| n.num == 0 && style.as_ref().is_some_and(|id| doc.styles.para_style_props(id).0.numbering.is_some_and(|s| s.num != 0)));
     let shading = doc.styles.resolve_para(p);
     let x = craft_wordmodel::props::ParaProps {
         tabs,
@@ -334,6 +338,7 @@ fn para_extra(doc: &Document, p: &craft_wordmodel::props::ParaProps) -> Option<B
         drop_cap_distance: p.drop_cap_distance.filter(|_| p.drop_cap.is_some_and(|l| l > 1)),
         keep_lines: p.keep_lines.filter(|k| *k),
         outline_level,
+        numbering,
         widow_control: p.widow_control.filter(|w| !*w),
         // Hyphenated (the document hyphenates and the paragraph doesn't opt out): `Some(false)`.
         suppress_hyphens: (doc.settings.auto_hyphenation && p.suppress_hyphens != Some(true)).then_some(false),
