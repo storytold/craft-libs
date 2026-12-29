@@ -62,14 +62,17 @@ impl JobWake {
     /// otherwise. Call it before taking the queue's results: a job that ends after the call wakes the context, and one
     /// that ended before it has its result taken in this pass. When every job the queue still holds has already ended
     /// but has not left the queue yet, no later call is sure to come, so the wake is disarmed and this pass asks for
-    /// the next one, which looks again.
+    /// the next one, which looks again. It does the same when another thread has made the handle of a job
+    /// ([`Self::job`]) that is not in the queue yet: the disarming can have taken the wake which that thread armed.
     pub(crate) fn arm_while(&self, ctx: &Context, in_queue: impl FnOnce() -> usize) {
         self.arm(ctx);
         let live = self.0.live.load(Ordering::SeqCst);
-        if in_queue() == 0 {
-            self.disarm();
-        } else if live == 0 {
-            self.disarm();
+        let in_queue = in_queue();
+        if in_queue > 0 && live > 0 {
+            return;
+        }
+        self.disarm();
+        if in_queue > 0 || self.0.live.load(Ordering::SeqCst) > 0 {
             request(ctx);
         }
     }

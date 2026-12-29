@@ -335,8 +335,9 @@ impl<K: TextureKey> TextureLoader<K> {
             pool.asked.insert(key.clone(), Asked { revision, priority, frame, queued });
             pool.work.clone()
         });
-        work.wake.arm(ctx);
+        // Counted before the wake is armed, so a `retain` on another thread sees the job that is about to be queued.
         let mut live = work.wake.job();
+        work.wake.arm(ctx);
         // A panicking job is a failure, not a key that stays Loading for good.
         work.queue.submit(key, priority, move |cancel| {
             live.started();
