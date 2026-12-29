@@ -81,14 +81,21 @@ pub fn visible_part(content: Rect, monitor: Option<Vec2>, inner: Option<Rect>, s
     let c = inner.center();
     let origin = pos2((c.x / m.x).floor() * m.x, (c.y / m.y).floor() * m.y);
     let screen = Rect::from_min_size(origin, m);
-    // A maximized window lies on its monitor, so one that leaves the guessed screen shows the guess is wrong.
-    if state == WindowState::Maximized && !screen.expand(MAXIMIZED_OVERHANG).contains_rect(inner) {
+    if state == WindowState::Maximized && lies_elsewhere(inner, screen) {
         return content;
     }
     let usable = Rect::from_min_max(screen.min, pos2(screen.max.x, screen.max.y - TASKBAR));
     // Desktop → window coordinates.
     let shift = content.min - inner.min;
     trusted(content, usable.translate(shift))
+}
+
+/// Whether a maximized window at `inner` shows that its monitor is not at `screen`: it fits a monitor of that size, but
+/// not there.
+fn lies_elsewhere(inner: Rect, screen: Rect) -> bool {
+    let reach = screen.expand(MAXIMIZED_OVERHANG);
+    let fits = inner.width() <= reach.width() && inner.height() <= reach.height();
+    fits && !reach.contains_rect(inner)
 }
 
 /// The visible part when the host knows the actual desktop layout. Monitor positions
@@ -208,6 +215,10 @@ mod tests {
         let (content, inner) = window(1920.0 - 8.0, -8.0, 1936.0, 1096.0);
         let visible = visible_part(content, Some(vec2(1920.0, 1080.0)), Some(inner), Maximized);
         assert_eq!(visible, Rect::from_min_max(pos2(8.0, 8.0), pos2(1928.0, 1080.0 - TASKBAR + 8.0)));
+        // A window kept larger than its monitor by its smallest size is cut at the screen's edges.
+        let (content, inner) = window(-8.0, -8.0, 1024.0, 640.0);
+        let visible = visible_part(content, Some(vec2(911.0, 512.0)), Some(inner), Maximized);
+        assert_eq!(visible, Rect::from_min_max(pos2(8.0, 8.0), pos2(919.0, 512.0 - TASKBAR + 8.0)));
     }
 
     #[test]
