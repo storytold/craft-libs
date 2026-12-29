@@ -719,5 +719,17 @@ fn a_percent_sign_in_an_address_starts_no_comment() {
     let escaped = address.replace('%', "\\%").replace('$', "\\$");
     assert_eq!(runs(&format!("\\url{{{escaped}}}")), [[link(address)]]);
     // Past the paragraph of an address that nothing closes, a `%` is a comment again.
-    assert!(!texts("\\url{https://e.com/\n\nthree % note\n").concat().contains("note"));
+    for end in ["\n\n", "\\relax\n\n", "\\\n\n", "\\ \n\n"] {
+        let shown = texts(&format!("\\url{{https://e.com/{end}three % note\n")).concat();
+        assert!(shown.contains("three") && !shown.contains("note"), "{end:?}: {shown}");
+    }
+    // The argument may be on the next line, after a comment too, but not in the next paragraph.
+    for gap in ["\n", "% note\n", " % one\n  % two\n"] {
+        assert_eq!(runs(&format!("\\url{gap}{{{address}}} after")), [[link(address), plain(" after")]], "{gap:?}");
+    }
+    for gap in ["\n\n", "% one\n\n"] {
+        assert!(!texts(&format!("\\url{gap}{{three % note\n}}")).concat().contains("note"), "{gap:?}");
+    }
+    // A command inside an address does not end it early.
+    assert!(texts("\\url{https://e.com/\\url{b}x%y} after").concat().ends_with("x%y after"));
 }

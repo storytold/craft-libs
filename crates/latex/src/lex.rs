@@ -124,6 +124,11 @@ impl Lexer<'_> {
             }
         }
     }
+    /// End the paragraph, and with it an address left open.
+    fn end_paragraph(&mut self) {
+        self.address = None;
+        self.out.push(Tok::Par);
+    }
     /// After a comment or a control word has taken its line end: when the next line is blank,
     /// skip the blank lines and end the paragraph, as TeX does.
     fn blank_line_after_line_end(&mut self) {
@@ -131,7 +136,7 @@ impl Lexer<'_> {
             while matches!(self.peek(), Some(' ' | '\t' | '\n')) {
                 self.bump();
             }
-            self.out.push(Tok::Par);
+            self.end_paragraph();
         }
     }
     /// After `\begin` / `\end`: the `{name}`, if well formed.
@@ -172,7 +177,7 @@ impl Lexer<'_> {
                         if matches!(self.peek(), Some('\n' | '\r')) {
                             self.out.push(Tok::Cmd(" ".to_string()));
                             if self.blanks() >= 2 {
-                                self.out.push(Tok::Par);
+                                self.end_paragraph();
                             }
                             continue;
                         }
@@ -183,7 +188,7 @@ impl Lexer<'_> {
                             ' ' | '\t' => {
                                 self.out.push(Tok::Cmd(" ".to_string()));
                                 if self.blanks() >= 2 {
-                                    self.out.push(Tok::Par);
+                                    self.end_paragraph();
                                 }
                             }
                             '(' => {
@@ -256,8 +261,15 @@ impl Lexer<'_> {
                             if newline {
                                 self.blank_line_after_line_end();
                             }
-                            if takes_address && self.peek() == Some('{') {
-                                self.address = Some(0);
+                            if takes_address && self.address.is_none() {
+                                // Comments may come before the argument, the end of a paragraph not.
+                                while self.peek() == Some('%') && self.out.last() != Some(&Tok::Par) {
+                                    self.comment();
+                                    self.blank_line_after_line_end();
+                                }
+                                if self.peek() == Some('{') && self.out.last() != Some(&Tok::Par) {
+                                    self.address = Some(0);
+                                }
                             }
                         }
                     }
@@ -302,9 +314,7 @@ impl Lexer<'_> {
                 '\n' | '\r' | ' ' | '\t' => {
                     // Whitespace: a blank line ends the paragraph, anything else is one space.
                     if self.blanks() >= 2 {
-                        // An address left open ends with its paragraph.
-                        self.address = None;
-                        self.out.push(Tok::Par);
+                        self.end_paragraph();
                     } else {
                         self.text(" ");
                     }
