@@ -510,7 +510,8 @@ pub fn has_unretained_source_data(bytes: &[u8]) -> Result<bool, CodecError> {
         Some(Format::Png) => png::has_additional_images(bytes),
         Some(Format::WebP) => gated!("webp", Format::WebP, Ok(webp_is_animated(bytes))),
         Some(Format::Tiff) => {
-            let info = tiff_info(bytes)?;
+            let file = codecs::tiff_ifd::File::parse(bytes).ok_or_else(|| CodecError::malformed(Format::Tiff, "not a TIFF or BigTIFF header"))?;
+            let info = codecs::tiff_ifd::info_of(&file)?;
             if !info.complete {
                 return Err(CodecError::malformed(Format::Tiff, "cannot inspect every source image directory"));
             }
