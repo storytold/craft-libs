@@ -11,6 +11,8 @@ on:
   schedule:
     - cron: "17 0 * * *"
     - cron: "17 6,12,18 * * *"
+  # Called by run-ci.yml.
+  workflow_call:
 
 permissions:
   contents: read
@@ -34,8 +36,12 @@ jobs:
   # than documentation runs every test; documentation alone runs none. The full-ci label runs
   # everything from the next push or manual run; every other event runs everything. If this job
   # fails (an undeclared read, or the action itself), it stays red and every leg runs every test.
+  #
+  # On a pull request from the maintainers' fork a push runs `push-lint` alone, and run-ci.yml starts
+  # the other jobs.
   platforms:
     name: select platforms
+    if: github.workflow == 'Run CI' || github.event.pull_request.head.repo.owner.login != 'dotCooCoo'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -119,7 +125,7 @@ jobs:
   native:
     name: Workspace
     needs: platforms
-    if: ${{ !cancelled() }}
+    if: ${{ (github.workflow == 'Run CI' || github.event.pull_request.head.repo.owner.login != 'dotCooCoo') && !cancelled() }}
     uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
     with:
       os: '["ubuntu-latest"]'
@@ -131,7 +137,7 @@ jobs:
       # The vendored crates are on the workspace `exclude` list and craft-pdf's read-only contract is a
       # workspace of its own (pdf.yml tests it), as is each crate's fuzz directory, whose Cargo.toml lists its
       # targets. unreached-rs has no module tree for them.
-      unreached-rs-allow: |
+      unreached-rs-allow: &unreached |
         **/fixtures/**
         **/fuzz/fuzz_targets/**
         vendor/**
@@ -190,6 +196,7 @@ jobs:
           python3 scripts/test-property-seeds.py
           python3 scripts/test-git-downloads.py
           python3 scripts/test-fetch-test-data.py
+          python3 scripts/test-run-ci.py
           cargo run --locked -q -p craft-design-lint -- time-bounds
         fi
         # One rustfmt call gets every source root of the workspace, which is longer than
@@ -218,6 +225,28 @@ jobs:
       shard-command: bash scripts/ci-workspace-tests.sh shard
       command: bash scripts/ci-workspace-tests.sh run
 
+  # The Linux leg's lint alone, on a push to a pull request from the maintainers' fork. A run that
+  # run-ci.yml starts cancels it and has the same lint in `native`. The gate always has a leg for its
+  # `command`, which has nothing to test here.
+  push-lint:
+    name: Push lint
+    if: github.workflow != 'Run CI' && github.event.pull_request.head.repo.owner.login == 'dotCooCoo'
+    uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
+    with:
+      cache-name: push-lint
+      os: '["ubuntu-latest"]'
+      lint-cache: false
+      unreached-rs-allow: *unreached
+      timeout-minutes: 60
+      tools: ""
+      packages: mesa-vulkan-drivers libvulkan1 libdbus-1-dev
+      craft-fonts-ref: *craft-fonts
+      env: |
+        GIT_HTTP_LOW_SPEED_LIMIT=10000
+        GIT_HTTP_LOW_SPEED_TIME=60
+      lint-command: *lint
+      command: echo "This run has no tests. A label starts them (docs/development.md, When CI runs)."
+
   # The macOS and Windows legs, with the Linux leg's inputs. They take 1.5-2 hours against the Linux
   # leg's 15-40 minutes, so a pull request does not wait for them: they run after the merge, on
   # every push to main and on main's scheduled runs.
@@ -231,7 +260,7 @@ jobs:
   native-windows:
     name: Workspace
     needs: platforms
-    if: &platforms-if ${{ !cancelled() && (needs.platforms.result != 'success' || (needs.platforms.outputs.platform == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')))) }}
+    if: &platforms-if ${{ (github.workflow == 'Run CI' || github.event.pull_request.head.repo.owner.login != 'dotCooCoo') && !cancelled() && (needs.platforms.result != 'success' || (needs.platforms.outputs.platform == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')))) }}
     uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
     with:
       os: '["windows-latest"]'
@@ -290,7 +319,7 @@ jobs:
   font-install:
     name: Windows font install
     needs: platforms
-    if: ${{ !cancelled() && (needs.platforms.result != 'success' || needs.platforms.outputs.tests == 'all' || contains(needs.platforms.outputs.filter, 'package(=craft-font-store)')) }}
+    if: ${{ (github.workflow == 'Run CI' || github.event.pull_request.head.repo.owner.login != 'dotCooCoo') && !cancelled() && (needs.platforms.result != 'success' || needs.platforms.outputs.tests == 'all' || contains(needs.platforms.outputs.filter, 'package(=craft-font-store)')) }}
     uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
     with:
       cache-name: font-install
@@ -346,6 +375,7 @@ jobs:
 
   msrv:
     name: Rust 1.95
+    if: github.workflow == 'Run CI' || github.event.pull_request.head.repo.owner.login != 'dotCooCoo'
     uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
     with:
       # Its own dependency-cache entry: the calls in this file share one job id, so without a name
@@ -364,6 +394,7 @@ jobs:
 
   wasm:
     name: UI and settings WASM
+    if: github.workflow == 'Run CI' || github.event.pull_request.head.repo.owner.login != 'dotCooCoo'
     uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
     with:
       cache-name: wasm

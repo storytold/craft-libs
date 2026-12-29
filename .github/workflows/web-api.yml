@@ -7,6 +7,8 @@ on:
     paths: ['crates/web-api/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/web-api.yml']
   pull_request:
     paths: ['crates/web-api/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/web-api.yml']
+  # Called by run-ci.yml.
+  workflow_call:
 
 permissions:
   contents: read
@@ -27,6 +29,7 @@ concurrency:
 
 jobs:
   web-api:
+    if: github.workflow == 'Run CI' || github.event.pull_request.head.repo.owner.login != 'dotCooCoo'
     # One OS: the crate is platform-independent JSON handling plus wasm32; no platform code.
     timeout-minutes: 30
     runs-on: ubuntu-latest

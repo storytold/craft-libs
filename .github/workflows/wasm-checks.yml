@@ -48,6 +48,8 @@ on:
       - '.config/nextest.toml'
       - 'scripts/ci-deny-warnings.py'
       - '.github/workflows/wasm-checks.yml'
+  # Called by run-ci.yml.
+  workflow_call:
 
 permissions:
   contents: read
@@ -66,6 +68,7 @@ concurrency:
 
 jobs:
   wasm-stable:
+    if: github.workflow == 'Run CI' || github.event.pull_request.head.repo.owner.login != 'dotCooCoo'
     name: Crates WASM (stable)
     timeout-minutes: 25
     runs-on: ubuntu-latest
@@ -97,6 +100,7 @@ jobs:
         run: python scripts/ci-deny-warnings.py cargo check --target wasm32-unknown-unknown --locked -p craft-font-manager --features ui
 
   wasm-msrv:
+    if: github.workflow == 'Run CI' || github.event.pull_request.head.repo.owner.login != 'dotCooCoo'
     name: Format crates WASM (1.95)
     timeout-minutes: 20
     runs-on: ubuntu-latest
@@ -122,6 +126,7 @@ jobs:
           python scripts/ci-deny-warnings.py --allow lints-cargo cargo check --target wasm32-unknown-unknown --locked -p craft-vectorcraft-format
 
   raster3d:
+    if: github.workflow == 'Run CI' || github.event.pull_request.head.repo.owner.login != 'dotCooCoo'
     # fmt, native clippy and the native tests run in the Workspace gate; this runs craft-raster3d's
     # wasm32 tests and the ignored test that runs the headless_scene example built as a wasm32 module.
     name: Raster3D wasm32 tests

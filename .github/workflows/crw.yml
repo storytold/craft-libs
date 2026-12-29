@@ -7,6 +7,8 @@ on:
   pull_request:
     paths: ["crates/crw/**", "scripts/fetch-crw-samples.py", "Cargo.toml", "Cargo.lock", ".github/workflows/crw.yml"]
   workflow_dispatch:
+  # Called by run-ci.yml.
+  workflow_call:
 
 permissions:
   contents: read
@@ -30,6 +32,7 @@ concurrency:
 # fmt, clippy and the tests run in the Workspace gate on every OS; this checks what it does not.
 jobs:
   wasm:
+    if: github.workflow == 'Run CI' || github.event.pull_request.head.repo.owner.login != 'dotCooCoo'
     timeout-minutes: 10
     name: CRW WASM
     runs-on: ubuntu-latest
@@ -48,6 +51,7 @@ jobs:
       - run: cargo check -p craft-crw --locked --target wasm32-unknown-unknown
 
   samples:
+    if: github.workflow == 'Run CI' || github.event.pull_request.head.repo.owner.login != 'dotCooCoo'
     timeout-minutes: 20
     name: CRW sample files decode exactly
     runs-on: ubuntu-latest

@@ -7,6 +7,8 @@ on:
     paths: ['crates/window/**', 'vendor/kurbo/**', 'vendor/skrifa/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/window.yml']
   pull_request:
     paths: ['crates/window/**', 'vendor/kurbo/**', 'vendor/skrifa/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/window.yml']
+  # Called by run-ci.yml.
+  workflow_call:
 
 permissions:
   contents: read
@@ -31,6 +33,7 @@ concurrency:
 # OS; this runs the ui feature alone.
 jobs:
   window:
+    if: github.workflow == 'Run CI' || github.event.pull_request.head.repo.owner.login != 'dotCooCoo'
     name: Window with ui alone
     timeout-minutes: 15
     runs-on: ubuntu-latest

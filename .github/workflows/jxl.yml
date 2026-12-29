@@ -7,6 +7,8 @@ on:
   pull_request:
     paths: ["vendor/jxl-*/**", "scripts/test-jxl-decoder.sh", ".github/workflows/jxl.yml"]
   workflow_dispatch:
+  # Called by run-ci.yml.
+  workflow_call:
 
 concurrency:
   # A pull request and main each have one group, so a newer push cancels the queued or running run
@@ -21,6 +23,7 @@ permissions:
 # unit tests.
 jobs:
   unit-tests:
+    if: github.workflow == 'Run CI' || github.event.pull_request.head.repo.owner.login != 'dotCooCoo'
     name: JPEG XL decoder unit tests
     uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
     with:

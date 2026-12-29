@@ -4,8 +4,10 @@ The fast Workspace workflow intentionally samples hostile-input/proptest cases a
 runs all features. It is not evidence of full default-feature runtime or doctest coverage.
 
 Add the `full-validation` label to a pull request to start the separate Full validation workflow.
-Keep it on the pull request so each new push receives full checks. The workflow checks the PR
-merge ref using `pull_request`, never `pull_request_target`, and does not inherit secrets.
+Keep it on the pull request so each new push receives full checks. On a pull request from the
+maintainers' fork, a push does not start it: resolve every review thread, then remove the label and
+add it again ([When CI runs](development.md#when-ci-runs)). There the check names start with
+`full-validation / `. The workflow checks the PR merge ref using `pull_request`, never `pull_request_target`, and does not inherit secrets.
 A workflow dispatch validates the selected repository ref; it is not evidence for another PR SHA.
 
 Before treating a candidate as fully validated, verify on its current head/merge ref:

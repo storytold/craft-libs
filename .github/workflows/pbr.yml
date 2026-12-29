@@ -7,6 +7,8 @@ on:
     paths: ['crates/pbr/**', 'crates/texture/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/pbr.yml']
   pull_request:
     paths: ['crates/pbr/**', 'crates/texture/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/pbr.yml']
+  # Called by run-ci.yml.
+  workflow_call:
 
 concurrency:
   # A pull request and main each have one group, so a newer push cancels the queued or running run
@@ -19,6 +21,7 @@ permissions:
 
 jobs:
   features:
+    if: github.workflow == 'Run CI' || github.event.pull_request.head.repo.owner.login != 'dotCooCoo'
     name: PBR ${{ matrix.mode }} tests
     strategy:
       fail-fast: false

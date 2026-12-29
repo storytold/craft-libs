@@ -30,7 +30,8 @@ ALLOW = re.compile(r"allow\(.*\S.*\)")
 JOBS = re.compile(r"jobs:\s*(#.*)?$")
 JOB = re.compile(r"  [\w-]+:\s*(#.*)?$")
 JOB_KEY = re.compile(r"    (?:[\w-]+:(?:\s|$)|- )")
-SHARED = re.compile(r"^    uses:\s*[\"']?\S*/\.github/workflows/([\w-]+)\.ya?ml", re.M)
+# A workflow of another repository. The jobs of one of this repository, `./.github/workflows/..`, are read in its own file.
+SHARED = re.compile(r"^    uses:\s*(?![\"']?\./)[\"']?\S*/\.github/workflows/([\w-]+)\.ya?ml", re.M)
 # The shared workflows that take the variables of their job from `env`, that run tests without it, and that run none.
 GATE, RUNS_TESTS, RUNS_NONE = "gate", {"sonarcloud"}, {"house-rules"}
 # `key: &name value` or `- &name`, and the alias `key: *name` or `- *name`.
@@ -437,6 +438,8 @@ class PropertySeeds(unittest.TestCase):
     def test_a_shared_workflow_is_listed(self):
         uses = "    uses: storytold/craft-common-actions/.github/workflows/{}.yml@main\n"
         self.assertEqual(self.lines(self.workflow(uses.format("house-rules"))), [])
+        for quote in ("", "'", '"'):
+            self.assertEqual(self.lines(self.workflow(f"    uses: {quote}./.github/workflows/audio.yml{quote}\n")), [])
         self.assertEqual(self.lines(self.workflow(uses.format("sonarcloud"))), [4])
         self.assertEqual(self.lines(self.workflow(uses.format("another"))), [4])
 

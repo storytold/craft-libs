@@ -1,11 +1,14 @@
 name: Full validation
 
 # Add full-validation to a PR for uncapped validation of its merge ref. Keep the label across pushes.
+# On a PR from the maintainers' fork, run-ci.yml starts it, and only when the label is added.
 # Fast Workspace checks are not substitutes for these nine completed native/PDF gate checks.
 on:
   pull_request:
     types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
+  # Called by run-ci.yml.
+  workflow_call:
 
 permissions:
   contents: read
@@ -18,9 +21,10 @@ concurrency:
 jobs:
   native:
     if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (contains(github.event.pull_request.labels.*.name, 'full-validation') &&
-       (github.event.action != 'labeled' || github.event.label.name == 'full-validation'))
+      (github.workflow == 'Run CI' || github.event.pull_request.head.repo.owner.login != 'dotCooCoo') &&
+      (github.event_name == 'workflow_dispatch' ||
+       (contains(github.event.pull_request.labels.*.name, 'full-validation') &&
+        (github.event.action != 'labeled' || github.event.label.name == 'full-validation')))
     name: Full native ${{ matrix.configuration }}
     strategy:
       fail-fast: false
@@ -52,9 +56,10 @@ jobs:
 
   pdf-contracts:
     if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (contains(github.event.pull_request.labels.*.name, 'full-validation') &&
-       (github.event.action != 'labeled' || github.event.label.name == 'full-validation'))
+      (github.workflow == 'Run CI' || github.event.pull_request.head.repo.owner.login != 'dotCooCoo') &&
+      (github.event_name == 'workflow_dispatch' ||
+       (contains(github.event.pull_request.labels.*.name, 'full-validation') &&
+        (github.event.action != 'labeled' || github.event.label.name == 'full-validation')))
     name: Full PDF contracts
     uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
     with:

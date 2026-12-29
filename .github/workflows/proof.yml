@@ -7,6 +7,8 @@ on:
   pull_request:
     paths: ["crates/proof/**", "Cargo.toml", "Cargo.lock", "craft-i18n.rev", ".github/workflows/proof.yml"]
   workflow_dispatch:
+  # Called by run-ci.yml.
+  workflow_call:
 
 permissions:
   contents: read
@@ -29,6 +31,7 @@ concurrency:
 
 jobs:
   check:
+    if: github.workflow == 'Run CI' || github.event.pull_request.head.repo.owner.login != 'dotCooCoo'
     timeout-minutes: 20
     # fmt, and clippy and the tests without Language data, run in the Workspace gate on every OS.
     name: Proofing with Language data, WASM

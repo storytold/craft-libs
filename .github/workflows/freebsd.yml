@@ -31,6 +31,8 @@ on:
       - '.github/workflows/freebsd.yml'
   pull_request:
     paths: *paths
+  # Called by run-ci.yml.
+  workflow_call:
 
 permissions:
   contents: read
@@ -47,6 +49,7 @@ jobs:
   # lints; a crate that gains such code is added here and to `paths`. craft-pkcs7 and the craft
   # facade can't be linted this way: aws-lc-sys compiles C that needs FreeBSD's headers.
   lint:
+    if: github.workflow == 'Run CI' || github.event.pull_request.head.repo.owner.login != 'dotCooCoo'
     name: FreeBSD lint
     uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
     with:

@@ -47,6 +47,8 @@ on:
       - "Cargo.lock"
       - ".github/workflows/formats.yml"
   workflow_dispatch:
+  # Called by run-ci.yml.
+  workflow_call:
 
 permissions:
   contents: read
@@ -67,6 +69,7 @@ concurrency:
 
 jobs:
   check:
+    if: github.workflow == 'Run CI' || github.event.pull_request.head.repo.owner.login != 'dotCooCoo'
     timeout-minutes: 20
     strategy:
       fail-fast: false

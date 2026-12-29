@@ -7,6 +7,8 @@ on:
     paths: ['crates/atomic/**', 'crates/settings/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/atomic.yml']
   pull_request:
     paths: ['crates/atomic/**', 'crates/settings/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/atomic.yml']
+  # Called by run-ci.yml.
+  workflow_call:
 
 permissions:
   contents: read
@@ -30,6 +32,7 @@ concurrency:
 # fmt, clippy and the tests run in the Workspace gate on every OS; this runs what it does not.
 jobs:
   atomic:
+    if: github.workflow == 'Run CI' || github.event.pull_request.head.repo.owner.login != 'dotCooCoo'
     name: Atomic inherited Linux ACLs
     # Up to 32 minutes for the package on slow mirrors (docs/development.md, "Ubuntu packages in CI").
     timeout-minutes: 40
@@ -51,6 +54,7 @@ jobs:
         run: cargo test -p craft-atomic --locked -- --ignored --nocapture
 
   wasm:
+    if: github.workflow == 'Run CI' || github.event.pull_request.head.repo.owner.login != 'dotCooCoo'
     name: Atomic WASM
     runs-on: ubuntu-latest
     steps:

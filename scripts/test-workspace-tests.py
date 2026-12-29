@@ -33,6 +33,7 @@ if [ "$RUNNER_OS" = Linux ]; then
   python3 scripts/test-property-seeds.py
   python3 scripts/test-git-downloads.py
   python3 scripts/test-fetch-test-data.py
+  python3 scripts/test-run-ci.py
   cargo run --locked -q -p craft-design-lint -- time-bounds
 fi
 if [ "$RUNNER_OS" != Windows ]; then
@@ -467,7 +468,9 @@ class WorkspaceTests(unittest.TestCase):
         self.assertIn("    if: *platforms-if\n", source)
         # The macOS and Windows legs run when the platforms job asks for them (and, on a pull
         # request, when it has the full-ci label) or when that job did not succeed.
-        self.assertIn("    if: &platforms-if ${{ !cancelled() && (needs.platforms.result != 'success' "
+        # scripts/test-run-ci.py checks the condition that every job starts with.
+        started = "(github.workflow == 'Run CI' || github.event.pull_request.head.repo.owner.login != 'dotCooCoo') && "
+        self.assertIn("    if: &platforms-if ${{ " + started + "!cancelled() && (needs.platforms.result != 'success' "
                       "|| (needs.platforms.outputs.platform == 'true' && (github.event_name != 'pull_request' "
                       "|| contains(github.event.pull_request.labels.*.name, 'full-ci')))) }}\n", source)
         # Pull requests run Linux only, unless labelled full-ci or the selection job failed.
@@ -475,7 +478,7 @@ class WorkspaceTests(unittest.TestCase):
                       " || contains(github.event.pull_request.labels.*.name, 'full-ci')", source)
         # Every leg reads the test selection of the platforms job, and runs every test when that
         # job did not succeed: a failed selection never skips the gate.
-        self.assertIn("  native:\n    name: Workspace\n    needs: platforms\n    if: ${{ !cancelled() }}\n", source)
+        self.assertIn("  native:\n    name: Workspace\n    needs: platforms\n    if: ${{ " + started + "!cancelled() }}\n", source)
         self.assertIn("          select-tests: true\n", source)
         self.assertIn("        CRAFT_TESTS=${{ needs.platforms.result == 'success' && needs.platforms.outputs.tests || 'all' }}\n"
                       "        CRAFT_TEST_FILTER=${{ needs.platforms.result == 'success' && needs.platforms.outputs.filter || 'all()' }}\n"
@@ -487,7 +490,8 @@ class WorkspaceTests(unittest.TestCase):
         # The macOS and Windows legs run the Linux leg's lint block, not a copy of it.
         self.assertIn("      lint-command: &lint |\n", source)
         self.assertIn("      command: bash scripts/ci-workspace-tests.sh run\n", source)
-        self.assertIn("      lint-command: *lint\n", source)
+        # So does the lint of a push that starts no tests.
+        self.assertEqual(source.count("      lint-command: *lint\n"), 3)
         self.assertNotIn("windows-command", source)
         # The macOS and Windows legs always split into a build job and two shards; the Linux leg
         # only for the audit.

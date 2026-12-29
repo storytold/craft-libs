@@ -1,0 +1,198 @@
+# Starts the builds and tests of a pull request from the maintainers' fork (docs/development.md, "When
+# CI runs"). A push to such a pull request runs the lint and the short checks only. A person with triage
+# access adds one of these labels when the review is done:
+#
+# - `run-ci`: the workflows whose `paths` the pull request touches.
+# - `full-ci`: the same workflows, with every test and the macOS and Windows legs.
+# - `full-validation`: full-validation.yml.
+#
+# The `start` job fails while a review thread is unresolved, and then nothing else runs. After a new
+# push, remove the label and add it again. For every other pull request a push starts the workflows
+# themselves, and the jobs here are skipped.
+#
+# Every job of the called workflows has a condition that reads this workflow's name.
+# scripts/test-run-ci.py fails when a workflow with a `pull_request` trigger is not called here.
+name: Run CI
+
+on:
+  pull_request:
+    types: [synchronize, labeled]
+
+permissions:
+  contents: read
+
+# A push, or adding a label again, cancels the older run. Full validation has a group of its own, so
+# that `run-ci` does not cancel it; a push cancels it through the group in full-validation.yml. A label
+# that starts nothing gets a group of its own too.
+concurrency:
+  group: run-ci-${{ github.event.label.name == 'full-validation' && 'full-validation' || (github.event.action == 'synchronize' || contains(fromJSON('["run-ci","full-ci"]'), github.event.label.name)) && 'tests' || github.run_id }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  start:
+    name: review threads
+    if: >-
+      github.event.pull_request.head.repo.owner.login == 'dotCooCoo' && github.event.action == 'labeled' &&
+      contains(fromJSON('["run-ci","full-ci","full-validation"]'), github.event.label.name)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      workflows: ${{ steps.choose.outputs.workflows }}
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@v2.24.0
+        with:
+          egress-policy: audit
+      # The merge commit and its first parent.
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Every review thread is resolved
+        id: choose
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          PULL_REQUEST: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          LABEL: ${{ github.event.label.name }}
+        run: python3 scripts/run-ci.py
+
+  atomic:
+    needs: start
+    if: contains(fromJSON(needs.start.outputs.workflows || '[]'), 'atomic.yml')
+    uses: ./.github/workflows/atomic.yml
+
+  audio:
+    needs: start
+    if: contains(fromJSON(needs.start.outputs.workflows || '[]'), 'audio.yml')
+    uses: ./.github/workflows/audio.yml
+
+  cms:
+    needs: start
+    if: contains(fromJSON(needs.start.outputs.workflows || '[]'), 'cms.yml')
+    uses: ./.github/workflows/cms.yml
+
+  crw:
+    needs: start
+    if: contains(fromJSON(needs.start.outputs.workflows || '[]'), 'crw.yml')
+    uses: ./.github/workflows/crw.yml
+
+  dialogs:
+    needs: start
+    if: contains(fromJSON(needs.start.outputs.workflows || '[]'), 'dialogs.yml')
+    uses: ./.github/workflows/dialogs.yml
+
+  docs:
+    needs: start
+    if: contains(fromJSON(needs.start.outputs.workflows || '[]'), 'docs.yml')
+    uses: ./.github/workflows/docs.yml
+
+  formats:
+    needs: start
+    if: contains(fromJSON(needs.start.outputs.workflows || '[]'), 'formats.yml')
+    uses: ./.github/workflows/formats.yml
+
+  freebsd:
+    needs: start
+    if: contains(fromJSON(needs.start.outputs.workflows || '[]'), 'freebsd.yml')
+    uses: ./.github/workflows/freebsd.yml
+
+  full-validation:
+    needs: start
+    if: contains(fromJSON(needs.start.outputs.workflows || '[]'), 'full-validation.yml')
+    uses: ./.github/workflows/full-validation.yml
+
+  jxl:
+    needs: start
+    if: contains(fromJSON(needs.start.outputs.workflows || '[]'), 'jxl.yml')
+    uses: ./.github/workflows/jxl.yml
+
+  keymap:
+    needs: start
+    if: contains(fromJSON(needs.start.outputs.workflows || '[]'), 'keymap.yml')
+    uses: ./.github/workflows/keymap.yml
+
+  media:
+    needs: start
+    if: contains(fromJSON(needs.start.outputs.workflows || '[]'), 'media.yml')
+    uses: ./.github/workflows/media.yml
+
+  menu:
+    needs: start
+    if: contains(fromJSON(needs.start.outputs.workflows || '[]'), 'menu.yml')
+    uses: ./.github/workflows/menu.yml
+
+  pbr:
+    needs: start
+    if: contains(fromJSON(needs.start.outputs.workflows || '[]'), 'pbr.yml')
+    uses: ./.github/workflows/pbr.yml
+
+  pdf:
+    needs: start
+    if: contains(fromJSON(needs.start.outputs.workflows || '[]'), 'pdf.yml')
+    uses: ./.github/workflows/pdf.yml
+
+  proof:
+    needs: start
+    if: contains(fromJSON(needs.start.outputs.workflows || '[]'), 'proof.yml')
+    uses: ./.github/workflows/proof.yml
+
+  sonarcloud:
+    needs: start
+    if: contains(fromJSON(needs.start.outputs.workflows || '[]'), 'sonarcloud.yml')
+    uses: ./.github/workflows/sonarcloud.yml
+    secrets: inherit
+
+  theme:
+    needs: start
+    if: contains(fromJSON(needs.start.outputs.workflows || '[]'), 'theme.yml')
+    uses: ./.github/workflows/theme.yml
+
+  update:
+    needs: start
+    if: contains(fromJSON(needs.start.outputs.workflows || '[]'), 'update.yml')
+    uses: ./.github/workflows/update.yml
+
+  vector-kernel:
+    needs: start
+    if: contains(fromJSON(needs.start.outputs.workflows || '[]'), 'vector-kernel.yml')
+    uses: ./.github/workflows/vector-kernel.yml
+
+  video:
+    needs: start
+    if: contains(fromJSON(needs.start.outputs.workflows || '[]'), 'video.yml')
+    uses: ./.github/workflows/video.yml
+
+  wasm-checks:
+    needs: start
+    if: contains(fromJSON(needs.start.outputs.workflows || '[]'), 'wasm-checks.yml')
+    uses: ./.github/workflows/wasm-checks.yml
+
+  web-api:
+    needs: start
+    if: contains(fromJSON(needs.start.outputs.workflows || '[]'), 'web-api.yml')
+    uses: ./.github/workflows/web-api.yml
+
+  web-host:
+    needs: start
+    if: contains(fromJSON(needs.start.outputs.workflows || '[]'), 'web-host.yml')
+    uses: ./.github/workflows/web-host.yml
+
+  window:
+    needs: start
+    if: contains(fromJSON(needs.start.outputs.workflows || '[]'), 'window.yml')
+    uses: ./.github/workflows/window.yml
+
+  workspace:
+    needs: start
+    if: contains(fromJSON(needs.start.outputs.workflows || '[]'), 'workspace.yml')
+    # A called workflow must not ask for more than its caller allows. The one job of workspace.yml that
+    # writes does not run for a pull request.
+    permissions:
+      contents: read
+      actions: write
+    uses: ./.github/workflows/workspace.yml

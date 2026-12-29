@@ -10,6 +10,8 @@ on:
     paths: ['crates/**', 'vendor/**', 'Cargo.toml', 'Cargo.lock', 'craft-i18n.rev', '.github/workflows/docs.yml']
   pull_request:
     paths: ['crates/**', 'vendor/**', 'Cargo.toml', 'Cargo.lock', 'craft-i18n.rev', '.github/workflows/docs.yml']
+  # Called by run-ci.yml.
+  workflow_call:
 
 concurrency:
   # A pull request and main each have one group, so a newer push cancels the queued or running run
@@ -30,6 +32,7 @@ env:
 
 jobs:
   docs:
+    if: github.workflow == 'Run CI' || github.event.pull_request.head.repo.owner.login != 'dotCooCoo'
     timeout-minutes: 45
     name: Workspace docs
     runs-on: ubuntu-latest

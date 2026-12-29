@@ -7,6 +7,8 @@ on:
   pull_request:
     paths: ["crates/pdf/**", "crates/plate-test/**", "crates/prepress/**", "crates/cms/**", "vendor/hayro*/**", "vendor/krilla/**", "vendor/kurbo/**", "vendor/linesweeper/**", "vendor/vello_common/**", "vendor/vello_cpu/**", "scripts/test-pdf-backends.sh", "scripts/*fetch-pdf-test-fonts.py", ".config/cargo-dev.toml", ".config/cargo-ci.toml", "Cargo.toml", "Cargo.lock", ".github/workflows/pdf.yml"]
   workflow_dispatch:
+  # Called by run-ci.yml.
+  workflow_call:
 
 permissions:
   contents: read
@@ -31,6 +33,7 @@ concurrency:
 
 jobs:
   native:
+    if: github.workflow == 'Run CI' || github.event.pull_request.head.repo.owner.login != 'dotCooCoo'
     # fmt, clippy and the tests run in the Workspace gate on every OS, with the licensed fonts and
     # the plate tests; this runs the tests behind craft_pdf_unicode_fixtures and the read-only
     # contract, which is its own workspace.
@@ -59,6 +62,7 @@ jobs:
       - run: cargo test -p craft-pdf --all-features --locked --config .config/cargo-dev.toml --config .config/cargo-ci.toml --lib -- integration::unicode_writing integration::upstream_compatibility
       - run: cargo test --manifest-path crates/pdf/read-only-contract/Cargo.toml --locked
   backends:
+    if: github.workflow == 'Run CI' || github.event.pull_request.head.repo.owner.login != 'dotCooCoo'
     name: PDF vendored contracts
     runs-on: ubuntu-latest
     steps:
@@ -72,6 +76,7 @@ jobs:
           toolchain: stable
       - run: bash scripts/test-pdf-backends.sh
   wasm:
+    if: github.workflow == 'Run CI' || github.event.pull_request.head.repo.owner.login != 'dotCooCoo'
     name: PDF WASM runtime
     runs-on: ubuntu-latest
     env:

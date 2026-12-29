@@ -35,6 +35,8 @@ MODULE = re.compile(r"^([ \t]*)((?:(?://[^\n]*\n|#\[(?:[^\[\]]|\[[^\[\]]*\])*\])
 TOKEN = re.compile(r'''//[^\n]*|/\*|r(#*)".*?"\1|"(?:\\.|[^"\\])*"|'(?:\\.[^'\n]*|[^\\'\n])\'''', re.S)
 COMMENT_EDGE = re.compile(r"/\*|\*/")
 MODULE_PATH = re.compile(r'#\[path\s*=\s*"([^"]+)"\]')
+# Holds on every pull request, on a push or once a label starts the tests (scripts/test-run-ci.py).
+STARTED = "github.workflow == 'Run CI' || github.event.pull_request.head.repo.owner.login != 'dotCooCoo'"
 MARKER = re.compile(r"^\s*//\s*wasm-tests:\s*(.*?)\s*$", re.M)
 ALLOW = re.compile(r"allow\(.*\S.*\)")
 # The options of `cargo test` and `cargo nextest run` that leave every test of a target running, first those whose
@@ -320,7 +322,8 @@ def on_pull_requests(lines):
     """A workflow's lines with those of each step and job that does not run on a pull request blank.
 
     That is one under an `if` that holds `false` or names the event or the ref, other than the plain
-    `github.event_name == 'pull_request'` and `github.event_name != 'push'`, and a job that needs such a job."""
+    `github.event_name == 'pull_request'` and `github.event_name != 'push'` and the condition STARTED, and a job that
+    needs such a job."""
     kept, script_end = list(lines), 0
     for index, line in enumerate(lines):
         key = re.match(r"\s*(?:- +)*(if|run):(\s|$)", line)
@@ -337,7 +340,8 @@ def on_pull_requests(lines):
         elif value[:1] not in ("|", ">"):
             value = joined(first, [re.sub(r"\s#.*", "", text) for text in rest])
         condition = re.match(r"""\s*(?:[>|][-+\d]*\s)?\s*["']?(?:\$\{\{)?\s*(.*?)\s*(?:\}\})?["']?\s*$""", value)
-        if not re.search(r"(?<!!)\bfalse\b|\bgithub\s*(\.\s*|\[\s*['\"]+)(event|event_name|(base_|head_)?ref)\b", condition[1]) or re.fullmatch(
+        # The match above leaves out a quote at the end.
+        if condition[1] == STARTED.rstrip("'") or not re.search(r"(?<!!)\bfalse\b|\bgithub\s*(\.\s*|\[\s*['\"]+)(event|event_name|(base_|head_)?ref)\b", condition[1]) or re.fullmatch(
                 r"github\.event_name *(== *'pull_request|!= *'(push|schedule|workflow_dispatch))'?", condition[1]):
             continue
         indent, first, last = indent_of(line), index, index + 1
@@ -609,6 +613,7 @@ class WasmTestTargets(unittest.TestCase):
             f">\n          {self.RUN}\n          --test page",
             f"{self.RUN}\n        if: ${{{{ !cancelled() }}}}\n      - run: true\n        if: false",
             f"{self.RUN}\n        if: github.event_name == 'pull_request'",
+            f"{self.RUN}\n        if: {STARTED}",
             f"{self.RUN}\n        if: ${{{{ !false }}}}",
             f"{self.RUN}\n        if: ${{{{ github.event_name != 'push' }}}}",
             f"{self.RUN}\n        if: >-  # Not on main.\n          github.event_name\n          != 'push'",
@@ -641,6 +646,7 @@ class WasmTestTargets(unittest.TestCase):
             f"{self.RUN}\n        if: github.event_name == 'push'",
             f"{self.RUN}\n        if: github.event_name != 'pull_request'",
             f"{self.RUN}\n        if: github.base_ref == 'release'",
+            f"{self.RUN}\n        if: ({STARTED}) && github.event_name == 'push'",
             f"{self.RUN}\n        if: github.event_name == 'pull_request' && github.ref == 'refs/heads/main'",
             f"{self.RUN}\n        if: >-\n          github.event_name == 'push'",
             f"{self.RUN}\n        if: |  # Only on main.\n          ${{{{ github.event_name == 'push' }}}}",

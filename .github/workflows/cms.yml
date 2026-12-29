@@ -7,6 +7,8 @@ on:
     paths: ['crates/cms/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/cms.yml']
   pull_request:
     paths: ['crates/cms/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/cms.yml']
+  # Called by run-ci.yml.
+  workflow_call:
 
 permissions:
   contents: read
@@ -30,6 +32,7 @@ concurrency:
 # clippy and the debug tests run in the Workspace gate; this runs the release build of the tests.
 jobs:
   cms:
+    if: github.workflow == 'Run CI' || github.event.pull_request.head.repo.owner.login != 'dotCooCoo'
     timeout-minutes: 20
     runs-on: ubuntu-latest
     steps:

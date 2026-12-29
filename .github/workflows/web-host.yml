@@ -7,6 +7,8 @@ on:
   pull_request:
     paths: ["crates/web-host/**", "crates/host/**", "crates/platform/**", "crates/settings/**", "crates/ui-contract/**", ".config/cargo-dev.toml", ".config/cargo-ci.toml","Cargo.toml", "Cargo.lock", ".github/workflows/web-host.yml"]
   workflow_dispatch:
+  # Called by run-ci.yml.
+  workflow_call:
 
 permissions:
   contents: read
@@ -27,6 +29,7 @@ concurrency:
 
 jobs:
   check:
+    if: github.workflow == 'Run CI' || github.event.pull_request.head.repo.owner.login != 'dotCooCoo'
     timeout-minutes: 30
     # fmt, native clippy and the native tests run in the Workspace gate.
     name: Web host WASM lint and tests

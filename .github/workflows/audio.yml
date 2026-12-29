@@ -7,6 +7,8 @@ on:
   pull_request:
     paths: ["crates/audio/**", "crates/media/**", "crates/media-testkit/**", "crates/testkit/**", "vendor/kurbo/**", "vendor/linesweeper/**", "vendor/skrifa/**", "scripts/fetch-opus-vectors.sh", ".config/cargo-dev.toml", ".config/cargo-ci.toml", "Cargo.toml", "Cargo.lock", ".github/workflows/audio.yml"]
   workflow_dispatch:
+  # Called by run-ci.yml.
+  workflow_call:
 
 permissions:
   contents: read
@@ -32,6 +34,7 @@ concurrency:
 
 jobs:
   lint:
+    if: github.workflow == 'Run CI' || github.event.pull_request.head.repo.owner.login != 'dotCooCoo'
     timeout-minutes: 15
     # fmt, clippy with all features and the minimum Rust version run in the Workspace gate.
     name: Audio feature sets, docs, WASM
@@ -71,6 +74,7 @@ jobs:
       - run: cargo check -p craft-audio --all-features --locked --target wasm32-unknown-unknown
       - run: cargo check -p craft-audio --no-default-features --features lossless-encode --locked --target wasm32-unknown-unknown
   features:
+    if: github.workflow == 'Run CI' || github.event.pull_request.head.repo.owner.login != 'dotCooCoo'
     timeout-minutes: 20
     name: Audio tests with ${{ matrix.full }} or ${{ matrix.lib }} only
     runs-on: ubuntu-latest
@@ -108,6 +112,7 @@ jobs:
       - run: cargo test -p craft-audio --no-default-features --features "$FULL" --locked --config .config/cargo-dev.toml --config .config/cargo-ci.toml
       - run: cargo test -p craft-audio --no-default-features --features "$LIB" --locked --lib --config .config/cargo-dev.toml --config .config/cargo-ci.toml
   test:
+    if: github.workflow == 'Run CI' || github.event.pull_request.head.repo.owner.login != 'dotCooCoo'
     # About 13 minutes, and up to 32 more for the packages on slow mirrors (docs/development.md,
     # "Ubuntu packages in CI").
     timeout-minutes: 50

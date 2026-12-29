@@ -7,6 +7,8 @@ on:
     paths: ['crates/geom/**', 'crates/pathops/**', 'crates/trace/**', 'crates/testkit/**', 'vendor/kurbo/**', 'vendor/linesweeper/**', '.config/cargo-dev.toml', '.config/cargo-ci.toml', 'Cargo.toml', 'Cargo.lock', '.github/workflows/vector-kernel.yml']
   pull_request:
     paths: ['crates/geom/**', 'crates/pathops/**', 'crates/trace/**', 'crates/testkit/**', 'vendor/kurbo/**', 'vendor/linesweeper/**', '.config/cargo-dev.toml', '.config/cargo-ci.toml', 'Cargo.toml', 'Cargo.lock', '.github/workflows/vector-kernel.yml']
+  # Called by run-ci.yml.
+  workflow_call:
 
 permissions:
   contents: read
@@ -29,6 +31,7 @@ concurrency:
 # that read PROPTEST_CASES get a deeper run, and the kernel is built for wasm32.
 jobs:
   proptests:
+    if: github.workflow == 'Run CI' || github.event.pull_request.head.repo.owner.login != 'dotCooCoo'
     # property-seed: allow(starts only when the kernel, its test kit or its build changes, and searches deeper there)
     name: Kernel proptests at depth
     timeout-minutes: 30
@@ -54,6 +57,7 @@ jobs:
           PROPTEST_CASES: "1024"
 
   wasm:
+    if: github.workflow == 'Run CI' || github.event.pull_request.head.repo.owner.login != 'dotCooCoo'
     name: Kernel WASM
     timeout-minutes: 20
     runs-on: ubuntu-latest
