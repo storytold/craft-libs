@@ -118,6 +118,60 @@ pub struct Decoded {
     pub xmp: Option<String>,
 }
 
+/// What [`decode_ne_bytes`] returns: a [`Decoded`] whose samples are bytes.
+#[cfg(feature = "decode")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct DecodedNeBytes {
+    /// Pixels in a row of `data`, after any transform.
+    pub width: u32,
+    /// Rows in `data`, after any transform.
+    pub height: u32,
+    /// Four channels (RGBA) instead of three (RGB).
+    pub has_alpha: bool,
+    /// Bits per sample as coded.
+    pub bit_depth: u8,
+    /// The samples of [`Decoded::data`], each as two bytes in native order.
+    pub data: Vec<u8>,
+    /// As [`Decoded::colour`].
+    pub colour: Colour,
+    /// As [`Decoded::icc`].
+    pub icc: Option<Vec<u8>>,
+    /// As [`Decoded::exif`].
+    pub exif: Option<Vec<u8>>,
+    /// As [`Decoded::xmp`].
+    pub xmp: Option<String>,
+}
+
+/// How the pixel code stores a 16-bit sample.
+#[cfg(feature = "decode")]
+pub(crate) trait Sample: Copy + Default + Send {
+    fn from_u16(v: u16) -> Self;
+}
+
+#[cfg(feature = "decode")]
+impl Sample for u16 {
+    fn from_u16(v: u16) -> Self {
+        v
+    }
+}
+
+#[cfg(feature = "decode")]
+impl Sample for [u8; 2] {
+    fn from_u16(v: u16) -> Self {
+        v.to_ne_bytes()
+    }
+}
+
+/// `len` zero samples, or an error when there is no memory for them.
+#[cfg(feature = "decode")]
+pub(crate) fn zeroed<T: Sample>(len: usize) -> Result<Vec<T>, Error> {
+    let mut out = Vec::new();
+    out.try_reserve_exact(len).map_err(|_| Error::Limit(format!("no memory for {len} samples")))?;
+    out.resize(len, T::default());
+    Ok(out)
+}
+
 /// Why a file could not be decoded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
@@ -312,7 +366,16 @@ pub fn read_metadata(bytes: &[u8]) -> Result<(Option<Vec<u8>>, Option<String>), 
 #[cfg(feature = "decode")]
 /// Decodes the primary image, with its metadata.
 pub fn decode(bytes: &[u8], options: &Options) -> Result<Decoded, Error> {
-    guarded(|| decode_unguarded(bytes, options))
+    guarded(|| decode_unguarded(bytes, options).map(|(picture, data)| Decoded { data, ..picture }))
+}
+
+#[cfg(feature = "decode")]
+/// [`decode`] for a caller that keeps pictures as bytes: the samples are written as bytes, so no
+/// second buffer of the picture's size is needed to convert them.
+pub fn decode_ne_bytes(bytes: &[u8], options: &Options) -> Result<DecodedNeBytes, Error> {
+    let (picture, data) = guarded(|| decode_unguarded::<[u8; 2]>(bytes, options))?;
+    let Decoded { width, height, has_alpha, bit_depth, data: _, colour, icc, exif, xmp } = picture;
+    Ok(DecodedNeBytes { width, height, has_alpha, bit_depth, data: data.into_flattened(), colour, icc, exif, xmp })
 }
 
 #[cfg(feature = "decode")]
@@ -392,7 +455,8 @@ pub fn decode_thumbnail(bytes: &[u8], min_edge: u32, options: &Options) -> Resul
                 item_visits(&ctx, tile, 0, &mut visits)?;
             }
         }
-        let mut decoded = decode_item(&ctx, id, options, false)?;
+        let (mut decoded, data) = decode_item(&ctx, id, options, false)?;
+        decoded.data = data;
         // `item_icc` rebuilds the primary grid's descriptor and reads properties: only when those are
         // within budgets of their own (the thumbnail path never counted them).
         if decoded.icc.is_none() && item_visits(&ctx, primary, 0, &mut 0).is_ok() {
@@ -436,21 +500,23 @@ fn item_icc(reads: &mut PropertyReads<'_, '_>, id: u32) -> Option<Vec<u8>> {
 }
 
 #[cfg(feature = "decode")]
-fn decode_unguarded(bytes: &[u8], options: &Options) -> Result<Decoded, Error> {
+/// The primary image as [`decode_item`] returns it, with its metadata.
+fn decode_unguarded<T: Sample>(bytes: &[u8], options: &Options) -> Result<(Decoded, Vec<T>), Error> {
     // Refuses sequences with a clear message before anything else is read.
     probe_unguarded(bytes)?;
     let ctx = Context::open(bytes).map_err(err)?;
-    let mut decoded = decode_item(&ctx, ctx.meta.primary, options, true)?;
+    let (mut decoded, data) = decode_item(&ctx, ctx.meta.primary, options, true)?;
     let (exif, xmp) = metadata(&ctx);
     decoded.exif = exif;
     decoded.xmp = xmp;
-    Ok(decoded)
+    Ok((decoded, data))
 }
 
 #[cfg(feature = "decode")]
 /// Decodes one image item (a coded picture or a grid of them) to RGB(A), alpha included when
-/// `with_alpha` and the item has an alpha auxiliary image.
-fn decode_item(ctx: &Context<'_>, id: u32, options: &Options, with_alpha: bool) -> Result<Decoded, Error> {
+/// `with_alpha` and the item has an alpha auxiliary image. The samples are returned apart, and
+/// [`Decoded::data`] is empty.
+fn decode_item<T: Sample>(ctx: &Context<'_>, id: u32, options: &Options, with_alpha: bool) -> Result<(Decoded, Vec<T>), Error> {
     let p = ctx.props(id).map_err(err)?;
     // heic-rs 0.1.4 keeps every associated transform and its [`orient::apply`] allocates the
     // full picture again for each: a file could chain the repetition and multiply decode CPU
@@ -490,8 +556,7 @@ fn decode_item(ctx: &Context<'_>, id: u32, options: &Options, with_alpha: bool) 
         Chroma::Libheif if options.apply_transforms && orient::odd_crop(dw, dh, &p.transforms)? => ycc::Upsampling::Bilinear,
         Chroma::Libheif => ycc::Upsampling::Nearest,
     };
-    let data = ycc::to_rgb16(&planes, signal, alpha_id.is_some(), mode)
-        .ok_or_else(|| Error::Malformed("the decoded pictures don't cover the image".into()))?;
+    let data = ycc::to_rgb16(&planes, signal, alpha_id.is_some(), mode)?;
     let bit_depth = planes.bit_depth();
     let has_alpha = alpha_id.is_some();
     let mut img = orient::Pixels { width: w, height: h, ch: if has_alpha { 4 } else { 3 }, data };
@@ -520,18 +585,19 @@ fn decode_item(ctx: &Context<'_>, id: u32, options: &Options, with_alpha: bool) 
     if options.apply_transforms {
         img = orient::apply(img, &p.transforms)?;
     }
-    Ok(Decoded {
+    let decoded = Decoded {
         width: u32::try_from(img.width).map_err(|_| Error::Limit("image too wide".into()))?,
         height: u32::try_from(img.height).map_err(|_| Error::Limit("image too tall".into()))?,
         has_alpha,
         bit_depth,
-        data: img.data,
+        data: Vec::new(),
         colour,
         // A grid whose own properties carry no profile takes its tiles' (as on some iPhones).
         icc: p.icc.or(coded.first_props.icc).map(<[u8]>::to_vec),
         exif: None,
         xmp: None,
-    })
+    };
+    Ok((decoded, img.data))
 }
 
 #[cfg(feature = "decode")]

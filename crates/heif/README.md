@@ -23,6 +23,7 @@ with `Error::Unsupported`: heic-rs 0.1.1 loses sync on them. Read-only.
 let info = craft_heif::probe(&bytes)?;           // size, depth, alpha: check limits first
 let img = craft_heif::decode(&bytes, &craft_heif::Options::default())?;
 // img.width, img.height, img.has_alpha, img.bit_depth, img.data (RGB/RGBA u16), img.colour, img.icc, img.exif, img.xmp
+let raw = craft_heif::decode_ne_bytes(&bytes, &Default::default())?; // raw.data: two bytes a sample, native order
 let thumb = craft_heif::decode_thumbnail(&bytes, 256, &Default::default())?; // Option<Decoded>
 let (exif, xmp) = craft_heif::read_metadata(&bytes)?;  // no picture decoded: for cataloguing
 ```
