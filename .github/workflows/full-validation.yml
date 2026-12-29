@@ -14,8 +14,9 @@ permissions:
   contents: read
 
 concurrency:
-  # An unrelated label event must not cancel an active full run.
-  group: full-validation-${{ github.event.action == 'labeled' && github.event.label.name != 'full-validation' && github.run_id || github.event.pull_request.number || github.run_id }}
+  # An unrelated label event must not cancel an active full run. Neither must the run whose jobs are
+  # skipped because run-ci.yml starts them for the same label.
+  group: full-validation-${{ github.event.action == 'labeled' && (github.event.label.name != 'full-validation' || github.workflow != 'Run CI' && github.event.pull_request.head.repo.owner.login == 'dotCooCoo') && github.run_id || github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

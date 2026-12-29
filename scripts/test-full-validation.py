@@ -142,7 +142,13 @@ class FullValidation(unittest.TestCase):
         self.assertNotIn("pull_request_target", text)
         self.assertNotIn("secrets:", text)
         self.assertIn("bash scripts/ci-full-validation.sh", text)
-        self.assertIn("github.event.label.name != 'full-validation' && github.run_id", text)
+        self.assertIn(
+            "group: full-validation-${{ github.event.action == 'labeled' && "
+            "(github.event.label.name != 'full-validation' || github.workflow != 'Run CI' && "
+            "github.event.pull_request.head.repo.owner.login == 'dotCooCoo') && "
+            "github.run_id || github.event.pull_request.number || github.run_id }}",
+            text,
+        )
         self.assertIn("github.event.action != 'labeled' || github.event.label.name == 'full-validation'", text)
         self.assertNotIn("CRAFT_HOSTILE_DIVISOR=8", text)
         self.assertNotIn("PROPTEST_CASES=", text)

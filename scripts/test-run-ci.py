@@ -10,6 +10,7 @@ import copy
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -27,7 +28,9 @@ OWNER = "github.event.pull_request.head.repo.owner.login"
 # A called workflow has its caller's name in `github.workflow`.
 STARTED = f"github.workflow == 'Run CI' || {OWNER} != 'dotCooCoo'"
 PUSH_LINT = f"github.workflow != 'Run CI' && {OWNER} == 'dotCooCoo'"
-# The checks of a minute or two that every push to every pull request runs.
+# When the `start` job of run-ci.yml runs.
+START = f"""{OWNER} == 'dotCooCoo' && github.event.action == 'labeled' && contains(fromJSON('["run-ci","full-ci","full-validation"]'), github.event.label.name)"""
+# The checks of a minute or two, which a push to any pull request starts under their own `paths`.
 SHORT = {"advisories.yml", "house-rules.yml", "lockfile.yml"}
 # Jobs that have another condition: the lint of a push, and a job that no pull request runs.
 OTHER_JOBS = {
@@ -63,8 +66,8 @@ def problems(workflows):
             if not waits:
                 found.append(f"{name}: the job `{job}` does not wait for {CALLER}")
     jobs = dict(workflows[CALLER]["jobs"])
-    if jobs.pop("start", {}).get("if", "").count(f"{OWNER} == 'dotCooCoo' && ") != 1:
-        found.append(f"{CALLER}: `start` runs for other pull requests")
+    if condition(jobs.pop("start", {})) != START:
+        found.append(f"{CALLER}: `start` has another condition")
     calls = {}
     for job, body in jobs.items():
         name = body.get("uses", "").removeprefix("./.github/workflows/")
@@ -89,6 +92,8 @@ def has_top_level_or(text):
 try:
     WORKFLOWS = run_ci.read_workflows()
 except ImportError:
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        raise
     WORKFLOWS = None
 
 
@@ -119,10 +124,13 @@ class WorkflowTests(unittest.TestCase):
         def every_owner(workflows):
             workflows[CALLER]["jobs"]["start"]["if"] = "github.event.label.name == 'run-ci'"
 
+        def every_event(workflows):
+            workflows[CALLER]["jobs"]["start"]["if"] = START.replace("github.event.action == 'labeled' && ", "")
+
         def write_token(workflows):
             run_ci.triggers(workflows["nightly.yml"])["pull_request_target"] = None
 
-        for change in (without_condition, alternative, without_call, new_workflow, not_called, wrong_choice, every_owner, write_token):
+        for change in (without_condition, alternative, without_call, new_workflow, not_called, wrong_choice, every_owner, every_event, write_token):
             with self.subTest(change.__name__):
                 workflows = copy.deepcopy(WORKFLOWS)
                 change(workflows)
@@ -134,18 +142,23 @@ class WorkflowTests(unittest.TestCase):
 
     def test_every_path_filter_is_supported(self):
         # `selected` reads every filter, also when no file changed. The two without one always run.
-        self.assertEqual(run_ci.selected(WORKFLOWS, "run-ci", []), ["sonarcloud.yml", "workspace.yml"])
+        self.assertEqual(run_ci.selected(WORKFLOWS, []), ["sonarcloud.yml", "workspace.yml"])
 
     def test_the_changed_files_choose_the_workflows(self):
-        def names(*files, label="run-ci"):
-            return run_ci.selected(WORKFLOWS, label, files)
-
-        self.assertEqual(names("crates/cms/src/lib.rs"), names("crates/cms/src/lib.rs", label="full-ci"))
-        chosen = names("crates/cms/src/lib.rs")
+        chosen = run_ci.selected(WORKFLOWS, ["crates/cms/src/lib.rs"])
         self.assertLessEqual({"cms.yml", "sonarcloud.yml", "workspace.yml"}, set(chosen))
         self.assertTrue({"audio.yml", "full-validation.yml", "nightly.yml", CALLER, *SHORT}.isdisjoint(chosen))
-        self.assertEqual(names("README.md"), ["sonarcloud.yml", "workspace.yml"])
-        self.assertEqual(names("README.md", label="full-validation"), ["full-validation.yml"])
+        self.assertEqual(run_ci.selected(WORKFLOWS, ["README.md"]), ["sonarcloud.yml", "workspace.yml"])
+
+    def test_the_skipped_run_of_a_label_does_not_cancel_the_called_one(self):
+        # The label starts full-validation.yml itself, with its jobs skipped, beside the call from run-ci.yml.
+        group = WORKFLOWS["full-validation.yml"]["concurrency"]["group"]
+        self.assertEqual(
+            group,
+            "full-validation-${{ github.event.action == 'labeled' && "
+            f"(github.event.label.name != 'full-validation' || {PUSH_LINT}) && "
+            "github.run_id || github.event.pull_request.number || github.run_id }}",
+        )
 
 
 class PathTests(unittest.TestCase):
@@ -168,8 +181,31 @@ class PathTests(unittest.TestCase):
         for pattern in ("!crates/a/**", "crates/[ab]/**", "a?", "a+", 1):
             with self.subTest(pattern), self.assertRaises(run_ci.ReadError):
                 run_ci.path_pattern(pattern)
+        for event in ({"paths-ignore": ["a"]}, {"paths": "crates/a/**"}, {"paths": None}, False, []):
+            with self.subTest(event), self.assertRaises(run_ci.ReadError):
+                run_ci.selected({"a.yml": {True: {"pull_request": event, "workflow_call": None}}}, ["b"])
+
+    def test_the_triggers_can_have_a_quoted_key(self):
+        events = {"pull_request": None, "workflow_call": None}
+        for key in (True, "on"):
+            self.assertEqual(run_ci.selected({"a.yml": {key: events}}, []), ["a.yml"])
+            self.assertEqual(run_ci.triggers({key: "push"}), {"push": None})
+            self.assertEqual(run_ci.triggers({key: ["push", "pull_request"]}), {"push": None, "pull_request": None})
+        for workflow in ({}, {True: ["push", 1]}, {True: False}, None):
+            with self.subTest(workflow), self.assertRaises(run_ci.ReadError):
+                run_ci.triggers(workflow)
+
+    def test_the_label_chooses_what_starts(self):
+        def unread():
+            raise AssertionError("full validation needs neither the files nor the workflows")
+
+        workflows = {"a.yml": {True: {"pull_request": None, "workflow_call": None}}}
+        for label in ("run-ci", "full-ci", "Run-CI"):
+            self.assertEqual(run_ci.started(label, list, lambda: workflows), ["a.yml"])
+        for label in ("full-validation", "Full-Validation"):
+            self.assertEqual(run_ci.started(label, unread, unread), ["full-validation.yml"])
         with self.assertRaises(run_ci.ReadError):
-            run_ci.selected({"a.yml": {True: {"pull_request": {"paths-ignore": ["a"]}, "workflow_call": None}}}, "run-ci", ["b"])
+            run_ci.started("dependencies", list, lambda: workflows)
 
     def test_a_file_name_that_is_not_utf_8_still_matches(self):
         files = run_ci.output_of([sys.executable, "-c", r"import sys; sys.stdout.buffer.write(b'crates/a/\xff.txt')"])
@@ -197,11 +233,13 @@ class PathTests(unittest.TestCase):
 
 
 def thread(link, resolved=False, outdated=False):
+    """A review thread as GitHub's API gives it. Without a `link` it has no comment."""
     comments = [{"url": link}] if link else []
     return {"isResolved": resolved, "isOutdated": outdated, "comments": {"nodes": comments}}
 
 
 def page(*threads, after=None, head="abc"):
+    """GitHub's answer with one page of threads. `after` is the cursor of the next page, if there is one."""
     info = {"hasNextPage": after is not None, "endCursor": after}
     return {"data": {"repository": {"pullRequest": {"headRefOid": head, "reviewThreads": {"pageInfo": info, "nodes": list(threads)}}}}}
 
@@ -254,6 +292,7 @@ class ReviewThreadTests(unittest.TestCase):
             "no cursor for the next page": {None: page(after="")},
             "the same page again": {None: page(after="1"), "1": page(after="1")},
             "a thread with no state": {None: page({"isResolved": None, "comments": {"nodes": []}})},
+            "comments that are no list": {None: page({"isResolved": False, "comments": {"nodes": None}})},
             "threads that are no list": {None: no_list},
             "a cursor that is no text": {None: page(after=1)},
         }.items():
@@ -268,13 +307,18 @@ class ReviewThreadTests(unittest.TestCase):
         code, lines, output = self.check({None: page()}, no_files)
         self.assertEqual((code, output, len(lines)), (1, "", 1))
 
-    def test_a_workflow_file_that_is_not_yaml_is_an_error(self):
+    def test_a_workflow_file_that_cannot_be_read_is_an_error(self):
         if WORKFLOWS is None:
             self.skipTest("PyYAML is not installed")
-        with tempfile.TemporaryDirectory() as folder:
-            (Path(folder) / "a.yml").write_text("on: [\n")
-            with self.assertRaises(run_ci.ReadError):
-                run_ci.read_workflows(Path(folder))
+        for content in (b"on: [\n", b"name: \xff\n", None):
+            with self.subTest(content), tempfile.TemporaryDirectory() as folder:
+                file = Path(folder) / "a.yml"
+                if content is None:
+                    file.mkdir()
+                else:
+                    file.write_bytes(content)
+                with self.assertRaises(run_ci.ReadError):
+                    run_ci.read_workflows(Path(folder))
 
     def test_the_cli_answer_is_read_and_its_failures_are_errors(self):
         def run(**result):

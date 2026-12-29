@@ -3,7 +3,7 @@
 # access adds one of these labels when the review is done:
 #
 # - `run-ci`: the workflows whose `paths` the pull request touches.
-# - `full-ci`: the same workflows, with every test and the macOS and Windows legs.
+# - `full-ci`: the same workflows, with the tests of every crate and the macOS and Windows legs.
 # - `full-validation`: full-validation.yml.
 #
 # The `start` job fails while a review thread is unresolved, and then nothing else runs. After a new

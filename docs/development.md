@@ -113,19 +113,19 @@ A crate without its own workflow (craft-behavior, craft-host, the domain crates 
 
 Pushes to `main`, the scheduled runs, the runs started by hand on the Actions page and every push to a contributor's pull request start the workflows whose paths changed.
 
-On a pull request from the maintainers' fork, a push starts only the job `Push lint` of `workspace.yml` (`cargo fmt --check`, clippy with and without `--all-features`, and the scripts that check the workflows) and the short checks `advisories.yml`, `house-rules.yml` and `lockfile.yml`. The jobs of the other workflows are skipped. They start when a person with triage access to the repository adds a label:
+On a pull request from the maintainers' fork, a push starts only the job `Push lint` of `workspace.yml` (`cargo fmt --check`, clippy with and without `--all-features`, and the scripts that check the workflows) and the short checks: `lockfile.yml`, and `advisories.yml` and `house-rules.yml` when their paths changed. The jobs of the other workflows are skipped. They start when a person with triage access to the repository adds a label:
 
 | Label | What it starts |
 |---|---|
 | `run-ci` | The workflows whose paths the pull request changes, with the tests of the crates that the changes reach |
-| `full-ci` | The same workflows, with every test and the macOS and Windows legs |
-| `full-validation` | [Full validation](full-validation.md) |
+| `full-ci` | The same workflows, with the tests of every crate and the macOS and Windows legs |
+| `full-validation` | [Full validation](full-validation.md), which also runs the hostile-input and property tests with all their cases |
 
 1. The author answers the review, and every review thread is resolved. An outdated thread also has to be resolved.
 2. The person adds the label. The check `review threads` of `run-ci.yml` fails when a thread is unresolved or the threads cannot be read, and then no test starts. Its log has the number of unresolved threads and a link to each one, or the reason why they could not be read.
-3. To start the tests again, for example after a new push or after resolving the last thread, remove the label and add it again. While `full-ci` is on the pull request, `run-ci` also runs every test and the macOS and Windows legs.
+3. To start the tests again, for example after a new push or after resolving the last thread, remove the label and add it again. While `full-ci` is on the pull request, `run-ci` also runs the tests of every crate and the macOS and Windows legs.
 
-A push cancels the tests of the older commit, and does not start them for the new commit. The checks of the started workflows have the workflow's name in front, such as `audio / Audio feature sets, docs, WASM`; the skipped checks of the push do not. GitHub starts nothing for a label while the message of the pull request's last commit has `[skip ci]` or while the pull request has a merge conflict.
+A push cancels the tests of the older commit, and does not start them for the new commit. The checks of the started workflows have the name of the job in `run-ci.yml` in front, such as `audio / Audio feature sets, docs, WASM`; the skipped checks of the push do not. GitHub starts nothing for a label while the message of the pull request's last commit has `[skip ci]` or while the pull request has a merge conflict.
 
 A new workflow with a `pull_request` trigger also gets a `workflow_call` trigger, the condition that the other workflows have on each of its jobs, and a job in `run-ci.yml` that calls it. `scripts/test-run-ci.py` fails when one of these is missing. `scripts/run-ci.py` reads the review threads and compares the changed files with each workflow's `paths`.
 

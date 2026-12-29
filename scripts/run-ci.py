@@ -16,8 +16,9 @@ import sys
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS = ROOT / ".github" / "workflows"
-# This label starts one workflow, whatever files the pull request changes. The other labels start
-# every workflow whose `paths` the pull request touches, except this one.
+# These labels start every workflow whose `paths` the pull request touches, except FULL_VALIDATION.
+TESTS = {"run-ci", "full-ci"}
+# This label starts one workflow, whatever files the pull request changes.
 FULL_VALIDATION = ("full-validation", "full-validation.yml")
 
 # The head commit and one page of review threads, with the link of each thread's first comment.
@@ -84,6 +85,8 @@ def unresolved_threads(read_page, head):
                     raise ReadError(f"a thread is neither resolved nor unresolved: {resolved!r}")
                 if not resolved:
                     comments = thread["comments"]["nodes"]
+                    if not isinstance(comments, list):
+                        raise ReadError(f"the comments of a thread are not a list: {comments!r}")
                     links.append(comments[0]["url"] if comments else "")
             more, cursor = threads["pageInfo"]["hasNextPage"], threads["pageInfo"]["endCursor"]
         except (KeyError, TypeError) as error:
@@ -120,41 +123,58 @@ def read_workflows(folder=WORKFLOWS):
     for path in sorted(folder.glob("*.y*ml")):
         try:
             workflows[path.name] = yaml.safe_load(path.read_text(encoding="utf-8"))
-        except yaml.YAMLError as error:
-            raise ReadError(f"{path.name} is not valid YAML: {error}") from error
+        except (OSError, UnicodeDecodeError, yaml.YAMLError) as error:
+            raise ReadError(f"{path.name} cannot be read: {error}") from error
     return workflows
 
 
 def triggers(workflow):
-    """The `on` mapping of a workflow. YAML 1.1 reads that key as true."""
-    return workflow[True]
+    """Return the `on` triggers as a mapping, with None for shorthand events.
+
+    YAML 1.1 reads an unquoted `on` key as true.
+    """
+    events = workflow.get(True, workflow.get("on")) if isinstance(workflow, dict) else None
+    if isinstance(events, str):
+        return {events: None}
+    if isinstance(events, list) and all(isinstance(event, str) for event in events):
+        return dict.fromkeys(events)
+    if not isinstance(events, dict):
+        raise ReadError(f"invalid workflow triggers under `on`: {events!r}")
+    return events
 
 
-def selected(workflows, label, files):
-    """The names of the workflows that `label` starts for a pull request that changes `files`."""
-    if label == FULL_VALIDATION[0]:
-        return [FULL_VALIDATION[1]]
+def selected(workflows, files):
+    """The names of the workflows that a label of TESTS starts for a pull request that changes `files`."""
     names = []
     for name, workflow in workflows.items():
         events = triggers(workflow)
         if name == FULL_VALIDATION[1] or "pull_request" not in events or "workflow_call" not in events:
             continue
-        event = events["pull_request"] or {}
-        if "paths-ignore" in event:
-            raise ReadError(f"{name} has `paths-ignore`, which is not supported here")
+        event = {} if events["pull_request"] is None else events["pull_request"]
+        if not isinstance(event, dict) or not isinstance(event.get("paths", []), list) or "paths-ignore" in event:
+            raise ReadError(f"the `pull_request` filter of {name} is not supported here: {event!r}")
         patterns = [path_pattern(pattern) for pattern in event.get("paths", [])]
         if "paths" not in event or any(pattern.fullmatch(file) for pattern in patterns for file in files):
             names.append(name)
     return names
 
 
-def main(environment, read_page=github_page, read_files=changed_files, read_all=read_workflows):
+def started(label, read_files, read_all):
+    """The names of the workflows that `label` starts. GitHub compares labels without regard to case."""
+    if label.lower() == FULL_VALIDATION[0]:
+        return [FULL_VALIDATION[1]]
+    if label.lower() not in TESTS:
+        raise ReadError(f"the label {label} starts no tests")
+    return selected(read_all(), read_files())
+
+
+def main(environment,read_page=github_page, read_files=changed_files, read_all=read_workflows):
     """Runs the check and returns the exit code."""
     repository, number, head, label = (environment[key] for key in ("REPOSITORY", "PULL_REQUEST", "HEAD_SHA", "LABEL"))
     again = f"remove the label {label} and add it again"
     try:
         links = unresolved_threads(lambda cursor: read_page(repository, number, cursor), head)
-        names = [] if links else selected(read_all(), label, read_files())
+        names = [] if links else started(label, read_files, read_all)
     except ReadError as error:
         # A workflow command ends at the line end.
         reason = " ".join(str(error).split())
