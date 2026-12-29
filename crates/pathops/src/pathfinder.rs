@@ -910,7 +910,7 @@ impl FaceMerger {
             // Even a gap needs an inside point for the separate merge to take slivers.
             let has_inside = places.iter().all(|&at| regions.point(at).is_some());
             let (merged, known): (Vec<_>, Vec<_>) = merged.iter().copied().zip(places).filter(|(r, _)| !r.sources.is_empty()).unzip();
-            let picked = if has_inside { all.pick(&merged, &known, self.shapes, &mut regions).filter(|p| p.all_placed) } else { None };
+            let picked = if has_inside { all.pick(&merged, &known, self.shapes, &mut regions) } else { None };
             Rest { shape, merged, picked }
         });
         let (slivers, area) = all.slivers(arr, &picked, rest.as_ref());
@@ -1919,6 +1919,18 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_merge_of_crossing_shapes_keeps_an_unplaced_region() {
+        let shapes = [rect(0.0, 10.0, 30.0, 20.0), rect(10.0, 0.0, 20.0, 30.0)].map(|p| Shape::new(p, FillRule::NonZero, 1));
+        let faces = regions(&shapes);
+        let overlap = faces.iter().find(|r| r.sources == [0, 1]).expect("the overlap");
+        let distant = Region { path: rect(50.0, 0.0, 60.0, 10.0), sources: vec![0] };
+        let picked = [overlap, &distant];
+        let merger = FaceMerger::new(&shapes);
+        assert!(!merger.divided && !merger.touching());
+        assert_eq!(merger.merge(&picked), merge_regions(&picked));
+    }
+
     /// A straight line, on its own or there and back.
     fn line(x: f64, closed: bool) -> PathData {
         PathData::single(SubPath::polyline(&[Point::new(x, 0.0), Point::new(x + 10.0, 0.0)], closed))
@@ -1994,7 +2006,9 @@ mod tests {
     /// outlines, which leaves the sliver out, so the rest of the upper block takes it.
     #[test]
     fn the_rest_takes_the_sliver_that_a_union_of_outlines_leaves_out() {
-        for shapes in blocks_over_a_sliver() {
+        for mut shapes in blocks_over_a_sliver() {
+            let distant_source = shapes.len();
+            shapes.push(Shape::new(rect(600.0, 0.0, 610.0, 10.0), FillRule::NonZero, 1));
             let faces = crate::shape_builder(&shapes, true).regions;
             let at = |x: f64, y: f64| faces.iter().find(|r| r.contains(Point::new(x, y))).expect("a face");
             let kept = [at(50.0, 5.0), at(207.0, 5.0)];
@@ -2011,6 +2025,7 @@ mod tests {
                 (merged[0].path.clone(), vec![1, 7]),
                 (line(500.0, true), vec![0]),
                 (rect(500.0, 0.0, 510.0, 10.0), vec![1]),
+                (rect(500.0, 0.0, 510.0, 10.0), vec![1, distant_source]),
                 (line(500.0, true), vec![]),
             ] {
                 let odd = Region { path, sources };
@@ -2068,8 +2083,7 @@ mod tests {
         let other = Region { path: face.path.clone(), sources: overlap.sources.clone() };
         let same = known.find_all(&[&other]);
         assert_eq!(same, places);
-        let second = all.pick(&[&other], &same, shapes.len(), &mut known).unwrap();
-        assert!(second.faces.is_empty());
+        assert!(all.pick(&[&other], &same, shapes.len(), &mut known).is_none());
     }
 
     /// Two blocks overlap by a sliver that a post cuts in three. The faces left of the post merge on

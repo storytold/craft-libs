@@ -54,10 +54,6 @@ pub(super) struct Picked {
     covers: Vec<bool>,
     /// The faces, in the order the regions' coverages first come in.
     pub(super) faces: Vec<usize>,
-    /// The inputs over the regions whose coverage no face of the arrangement has.
-    apart: HashSet<usize>,
-    /// Whether every region matched at least one face.
-    pub(super) all_placed: bool,
 }
 
 /// The faces merged on their own while the rest of input `shape` merges ([`FaceMerger::merge_rest`]).
@@ -66,9 +62,8 @@ pub(super) struct Rest<'a> {
     pub(super) shape: usize,
     /// The faces that merge on their own, which are not in the remainder.
     pub(super) merged: Vec<&'a Region>,
-    /// The faces matched by coverage and inside point. Gaps with an inside point are skipped.
-    /// `None` if any region has a source past the shapes, no inside point or, unless it is a gap, no
-    /// match.
+    /// The matched faces, skipping gaps. `None` if any region has no inside point or any non-gap
+    /// region fails [`Faces::pick`].
     pub(super) picked: Option<Picked>,
 }
 
@@ -175,16 +170,14 @@ impl Faces {
         rims
     }
 
-    /// The faces `regions` are, each found by its coverage and a point inside it. `places` are their
-    /// places in `known` ([`Known::find_all`]). `None` when a region has a source past `inputs` or no
-    /// point inside it.
+    /// Finds each region's faces by coverage and an inside point. `places` are their indices in
+    /// `known` ([`Known::find_all`]). Returns `None` if any region has an out-of-range source, no
+    /// inside point, or no matching face.
     pub(super) fn pick(&self, regions: &[&Region], places: &[usize], inputs: usize, known: &mut Known) -> Option<Picked> {
         let mut covers = vec![false; self.of_cover.len()];
         // The coverages in the order they first come in, and the faces found with their place in it.
         let mut order = vec![usize::MAX; self.of_cover.len()];
         let mut met = 0;
-        let mut apart = HashSet::new();
-        let mut all_placed = true;
         let mut found: Vec<(usize, usize)> = Vec::with_capacity(regions.len());
         for (r, &at) in regions.iter().zip(places) {
             if r.sources.iter().any(|&s| s >= inputs) {
@@ -195,12 +188,10 @@ impl Faces {
             if place.faces.as_ref().is_none_or(|(cover, _)| self.covers.lists.get(*cover) != Some(&r.sources)) {
                 place.faces = self.at(&r.sources, point);
             }
-            let Some((cover, faces)) = &place.faces else {
-                all_placed = false;
-                apart.extend(&r.sources);
-                continue;
-            };
-            all_placed &= !faces.is_empty();
+            let (cover, faces) = place.faces.as_ref()?;
+            if faces.is_empty() {
+                return None;
+            }
             if let (Some(c), Some(o)) = (covers.get_mut(*cover), order.get_mut(*cover)) {
                 *c = true;
                 if *o == usize::MAX {
@@ -212,7 +203,7 @@ impl Faces {
         }
         found.sort_unstable();
         found.dedup();
-        Some(Picked { covers, faces: found.into_iter().map(|(_, f)| f).collect(), apart, all_placed })
+        Some(Picked { covers, faces: found.into_iter().map(|(_, f)| f).collect() })
     }
 
     /// The coverage by exactly `sources`, and its faces around `point`.
@@ -262,7 +253,6 @@ impl Faces {
         let mut missing: Vec<usize> = next_to.iter().flat_map(|&(_, c)| list(c)).copied().collect();
         missing.sort_unstable();
         missing.dedup();
-        missing.retain(|i| !picked.apart.contains(i));
         let mut lists: Vec<&[usize]> = picked.covers.iter().enumerate().filter(|(_, p)| **p).map(|(c, _)| list(c)).collect();
         lists.sort_unstable_by_key(|l| std::cmp::Reverse(l.len()));
         for l in lists {
