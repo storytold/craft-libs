@@ -915,6 +915,7 @@ fn opaque(
         {
             let mut root = doc.root;
             set_rel_ids(&mut root, &ids, 0);
+            place(&mut root, s);
             ole_fallback(&mut root, x, o, preview);
             let id = cx.id_for(s);
             set_cnvpr_id(&mut root, id);
@@ -969,6 +970,63 @@ fn shape_with_id(w: &mut Writer, x: &mut Exp, o: &mut Out, cx: &mut Ctx, s: &Sha
         w.close();
     } else {
         shape(w, x, o, cx, s, 0);
+    }
+}
+
+/// Kept XML has the place, name and alternative text the object had when it was read: give it the
+/// ones it has now.
+fn place(root: &mut craft_xml::El, s: &Shape) {
+    fn find<'a>(e: &'a mut craft_xml::El, names: &[&str]) -> Option<&'a mut craft_xml::El> {
+        match names {
+            [] => Some(e),
+            [first, rest @ ..] => find(e.elements_mut().find(|c| c.is(Local(first)))?, rest),
+        }
+    }
+    let nv = match root.local() {
+        "graphicFrame" => "nvGraphicFramePr",
+        "grpSp" => "nvGrpSpPr",
+        "cxnSp" => "nvCxnSpPr",
+        _ => "nvSpPr",
+    };
+    if let Some(p) = find(root, &[nv, "cNvPr"]) {
+        for (k, now) in [("name", &s.name), ("descr", &s.descr), ("title", &s.title)] {
+            if p.attr_local(k).unwrap_or("") != now {
+                p.set_attr(k, now);
+            }
+        }
+        if p.attr_local("hidden").and_then(craft_xml::value::to_bool).unwrap_or(false) != s.hidden {
+            p.set_attr("hidden", u8::from(s.hidden));
+        }
+    }
+    let at: &[&str] = match root.local() {
+        "graphicFrame" => &["xfrm"],
+        "grpSp" => &["grpSpPr", "xfrm"],
+        _ => &["spPr", "xfrm"],
+    };
+    let Some(now) = s.xfrm.filter(|x| x.is_finite()) else { return };
+    let Some(frame) = find(root, at) else { return };
+    if craft_drawingml::read::xfrm(frame).0 == now {
+        return;
+    }
+    let mut w = Writer::new();
+    w.open("x", &[("xmlns:a", super::NS_A)]);
+    dml::xfrm(&mut w, "a:xfrm", &now, None);
+    w.close();
+    let Ok(new) = crate::package::parse(w.as_str().as_bytes()) else { return };
+    let Some(new) = new.root.child(Local("xfrm")) else { return };
+    let set = |e: &mut craft_xml::El| {
+        e.attrs.retain(|(k, _)| !matches!(k.as_str(), "rot" | "flipH" | "flipV"));
+        e.attrs.extend(new.attrs.iter().cloned());
+        for part in ["off", "ext"] {
+            if let (Some(to), Some(from)) = (find(e, &[part]), new.child(Local(part))) {
+                to.attrs.clone_from(&from.attrs);
+            }
+        }
+    };
+    set(frame);
+    // An embedded object's picture has the place of its frame.
+    if let Some(pic) = find(root, &["graphic", "graphicData", "oleObj", "pic", "spPr", "xfrm"]) {
+        set(pic);
     }
 }
 

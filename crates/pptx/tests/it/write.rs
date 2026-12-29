@@ -515,3 +515,46 @@ fn a_link_to_a_bare_fragment_stays_an_internal_fragment_and_a_web_link_stays_ext
     assert!(links.contains(&("#_ftn1", false)), "{links:?}");
     assert!(links.contains(&("https://example.com/", true)), "{links:?}");
 }
+
+/// An object kept as the file has it still goes where it is moved to, with its picture.
+#[test]
+fn a_kept_object_is_saved_where_it_was_moved() {
+    let place = r#"<a:off x="0" y="0"/><a:ext cx="1270000" cy="1270000"/>"#;
+    let ole = format!(
+        r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="9" name="Object"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm>{place}</p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/presentationml/2006/ole"><p:oleObj name="Sheet" r:id="rId90" imgW="1" imgH="1" progId="Excel.Sheet.12"><p:embed/><p:pic><p:nvPicPr><p:cNvPr id="0" name=""/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rId91"/></p:blipFill><p:spPr><a:xfrm>{place}</a:xfrm></p:spPr></p:pic></p:oleObj></a:graphicData></a:graphic></p:graphicFrame>"#
+    );
+    const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let rels = format!(
+        r#"<Relationship Id="rId90" Type="{REL}/package" Target="../embeddings/book.xlsx"/><Relationship Id="rId91" Type="{REL}/image" Target="../media/pic.png"/></Relationships>"#
+    );
+    let types = r#"<Default Extension="png" ContentType="image/png"/><Default Extension="xlsx" ContentType="application/x-xlsx"/><Override"#;
+    let src = common::rewrite(
+        &common::export(&deck()),
+        |name, data| {
+            let s = String::from_utf8_lossy(data);
+            Some(match name {
+                "ppt/slides/slide1.xml" => s.replace("</p:spTree>", &format!("{ole}</p:spTree>")).into_bytes(),
+                "ppt/slides/_rels/slide1.xml.rels" => s.replace("</Relationships>", &rels).into_bytes(),
+                "[Content_Types].xml" => s.replacen("<Override", types, 1).into_bytes(),
+                _ => data.to_vec(),
+            })
+        },
+        &[("ppt/embeddings/book.xlsx", "the workbook"), ("ppt/media/pic.png", "the picture")],
+    );
+    let mut p = common::import(&src);
+    let xml = part(&common::export(&p), "ppt/slides/slide1.xml");
+    assert_eq!(xml.matches(place).count(), 2, "unmoved, untouched: {xml}");
+
+    let s = &mut Arc::make_mut(&mut p.slides[0]).shapes[0];
+    s.xfrm = Some(Xfrm { rot: 90.0, ..Xfrm::new(10.0, 20.0, 200.0, 50.0) });
+    s.name = "Sales".into();
+    s.descr = "The \"figures\"".into();
+    let moved = s.clone();
+    let out = common::export(&p);
+    let xml = part(&out, "ppt/slides/slide1.xml");
+    let place = r#"<a:off x="127000" y="254000"/><a:ext cx="2540000" cy="635000"/>"#;
+    assert_eq!(xml.matches(place).count(), 2, "the frame and its picture: {xml}");
+    let back = &common::import(&out).slides[0].shapes[0];
+    assert!(matches!(back.kind, ShapeKind::Opaque { .. }));
+    assert_eq!((&back.name, &back.descr, back.xfrm), (&moved.name, &moved.descr, moved.xfrm));
+}
