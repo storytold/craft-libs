@@ -4,6 +4,22 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-menu: the rows and the keyboard of the Keyboard Shortcuts dialog tell commands of the same name apart
+
+- The accessible description of a table row has the submenus that the row shows before its label. The row's name
+  still leaves the menus out. A row with a description now also keeps the hint about recording a shortcut.
+  Previously, a row that shares a shortcut lost the hint.
+- With `Options::keyboard`, the accessible name of a key and the links beside the keys name commands of the same label
+  with their menus. Before, a key named two commands of one label as one.
+- In `Layout::CommandLists`, rows of the Commands list that have the same label show their menus under it.
+- The line under the New Shortcut field in `Layout::CommandLists` also names the commands that keep the shortcut after
+  Assign, such as one that has it in another scope. Before, it said "Not used by any command" when there were only such
+  commands. The line also names the selected command when it alone holds the recorded shortcut.
+- The detail pane names the selected command under "Currently assigned to" when it alone has the recorded shortcut.
+  Before, it said "Not assigned".
+- In both places, "both work" stands only after a command that has the shortcut in another scope. Before,
+  the detail pane also wrote it after a command that has the shortcut in the same scope.
+
 ### craft-metafile: turned EMF+ images at a clip edge and more hatch styles are drawn
 
 - A turned or skewed EMF+ image that crosses a convex clip keeps its pixels and gets the clip as a path in `clips`.
