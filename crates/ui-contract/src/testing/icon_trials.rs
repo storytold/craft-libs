@@ -3,6 +3,7 @@
 //! in every set, library packs drawn first with their gaps and refused drawings falling back, a theme scope's pack
 //! beside the root's, app icons' ordered colour runs and disabled silhouettes, and an app icon's layers by class.
 
+use crate::primitives::pointer_art::pointer_art;
 use crate::primitives::svg_set::{drawings_checked, icons_split, with_name_cache_borrowed_for_test};
 use crate::primitives::{
     AppIcons, Class, DataMode, Draw, DrawEnv, FlagMark, Glyph, IconSet, IconSpec, Layer, LayerInks, Mirror, PaintRecord, SvgIcon, TextRun, has_icon,
@@ -12,7 +13,7 @@ use crate::runtime::env::{Env, RootEnv, ThemeScope};
 use crate::style::{IconPacks, Ink, StyleColor, TypeRole, UiTokens, ink_color, rgba_color};
 use crate::testing::style::root_token_resolves;
 use crate::testing::{Frames, style, trial};
-use craft_behavior::IconId;
+use craft_behavior::{IconId, PaintedCursor};
 use craft_i18n::Direction;
 use craft_theme::icon_pack::IconPackDef;
 use craft_theme::{AppSizes, Appearance, Contrast, IconPackId, Mode, Size, TextSize, ThemeDef, builtins};
@@ -304,6 +305,164 @@ const LAYERED_SET: AppIcons = AppIcons { name: "t19-layers", stroke_width: None,
 /// A plain icon with no classed part.
 const PLAIN_NAME: &str = concat!("zz_t19_", "plain");
 const PLAIN_SET: AppIcons = AppIcons { name: "t19-plain", stroke_width: None, icons: &[(PLAIN_NAME, DISC)], fills: &[] };
+
+/// A white page behind a black bar that reaches past it.
+const PAGE_NAME: &str = concat!("zz_i24963_", "page");
+const PAGE: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\">\
+<rect x=\"4\" y=\"4\" width=\"12\" height=\"16\" fill=\"#fff\"/><rect x=\"8\" y=\"10\" width=\"12\" height=\"4\" fill=\"#000\"/></svg>";
+/// The same two parts, the page kept white in every look.
+const FIXED_PAGE_NAME: &str = concat!("zz_i24963_", "fixed_page");
+const FIXED_PAGE: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\">\
+<rect class=\"fixed\" x=\"4\" y=\"4\" width=\"12\" height=\"16\" fill=\"#fff\"/><rect x=\"8\" y=\"10\" width=\"12\" height=\"4\" fill=\"#000\"/></svg>";
+/// A white drawing with a black part under it and a faint shadow.
+const WHITE_NAME: &str = concat!("zz_i24963_", "white");
+const WHITE: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\">\
+<rect x=\"6\" y=\"6\" width=\"12\" height=\"16\" fill=\"#000\" fill-opacity=\"0.2\"/><path d=\"M8 12 H12\" stroke=\"#000\"/>\
+<rect x=\"4\" y=\"4\" width=\"12\" height=\"16\" fill=\"white\"/></svg>";
+/// White ink for a dark ground beside a part in a fixed red.
+const LIGHT_INK_NAME: &str = concat!("zz_i24963_", "light_ink");
+const LIGHT_INK: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\">\
+<rect x=\"4\" y=\"4\" width=\"12\" height=\"16\" fill=\"#fff\"/><rect class=\"fixed\" x=\"8\" y=\"10\" width=\"12\" height=\"4\" fill=\"#d02020\"/></svg>";
+/// A page drawn only in the enabled look, which a pointer does not show, and an orange bar.
+const ENABLED_PAGE_NAME: &str = concat!("zz_i24963_", "enabled_page");
+const ENABLED_PAGE: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\">\
+<rect class=\"on\" x=\"4\" y=\"4\" width=\"12\" height=\"16\" fill=\"#fff\"/><rect x=\"8\" y=\"10\" width=\"12\" height=\"4\" fill=\"#ff7a00\"/></svg>";
+/// White ink with a black slash drawn only in the disabled look, which a pointer shows.
+const DISABLED_SLASH_NAME: &str = concat!("zz_i24963_", "disabled_slash");
+const DISABLED_SLASH: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\">\
+<rect x=\"4\" y=\"4\" width=\"12\" height=\"16\" fill=\"#fff\"/><rect class=\"off\" x=\"8\" y=\"10\" width=\"12\" height=\"4\" fill=\"#000\"/></svg>";
+/// The page and its black bar beside a part in the accent ink, written in a pale blue.
+const PALE_ACCENT_NAME: &str = concat!("zz_i24963_", "pale_accent");
+const PALE_ACCENT: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\">\
+<rect x=\"4\" y=\"4\" width=\"12\" height=\"16\" fill=\"#fff\"/><rect x=\"8\" y=\"10\" width=\"12\" height=\"4\" fill=\"#000\"/>\
+<rect class=\"accent\" x=\"4\" y=\"20\" width=\"12\" height=\"2\" fill=\"#dbeafe\"/></svg>";
+/// The same with the accent part in translucent white.
+const FAINT_ACCENT_NAME: &str = concat!("zz_i24963_", "faint_accent");
+const FAINT_ACCENT: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\">\
+<rect x=\"4\" y=\"4\" width=\"12\" height=\"16\" fill=\"#fff\"/><rect x=\"8\" y=\"10\" width=\"12\" height=\"4\" fill=\"#000\"/>\
+<rect class=\"accent\" x=\"4\" y=\"20\" width=\"12\" height=\"2\" fill=\"#fff\" fill-opacity=\"0.4\"/></svg>";
+/// The same with the pale accent part only in the enabled look: a pointer shows it in a pack's icon, not in an app's.
+const ENABLED_ACCENT_NAME: &str = concat!("zz_i24963_", "enabled_accent");
+const ENABLED_ACCENT: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\">\
+<rect x=\"4\" y=\"4\" width=\"12\" height=\"16\" fill=\"#fff\"/><rect x=\"8\" y=\"10\" width=\"12\" height=\"4\" fill=\"#000\"/>\
+<rect class=\"accent on\" x=\"4\" y=\"20\" width=\"12\" height=\"2\" fill=\"#dbeafe\"/></svg>";
+/// The same with a round accent part in a gray a little nearer black than white, whose edge pixels are faint.
+const ROUND_ACCENT_NAME: &str = concat!("zz_i24963_", "round_accent");
+const ROUND_ACCENT: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\">\
+<rect x=\"4\" y=\"4\" width=\"12\" height=\"16\" fill=\"#fff\"/><rect x=\"8\" y=\"10\" width=\"12\" height=\"4\" fill=\"#000\"/>\
+<circle class=\"accent\" cx=\"19\" cy=\"19\" r=\"3.3\" fill=\"#737373\"/></svg>";
+/// A black bar wholly under a page fixed in white.
+const COVERED_NAME: &str = concat!("zz_i24963_", "covered");
+const COVERED: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\">\
+<rect x=\"8\" y=\"10\" width=\"4\" height=\"4\" fill=\"#000\"/><rect class=\"fixed\" x=\"4\" y=\"4\" width=\"12\" height=\"16\" fill=\"#fff\"/></svg>";
+/// The page behind a gray bar.
+const GRAY_NAME: &str = concat!("zz_i24963_", "gray");
+const GRAY: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\">\
+<rect x=\"4\" y=\"4\" width=\"12\" height=\"16\" fill=\"#fff\"/><rect x=\"8\" y=\"10\" width=\"12\" height=\"4\" fill=\"#6b6b6b\"/></svg>";
+const WHITE_PARTS_SET: AppIcons = AppIcons::new(
+    "i24963-white-parts",
+    None,
+    &[
+        (PAGE_NAME, PAGE.as_bytes()),
+        (FIXED_PAGE_NAME, FIXED_PAGE.as_bytes()),
+        (WHITE_NAME, WHITE.as_bytes()),
+        (LIGHT_INK_NAME, LIGHT_INK.as_bytes()),
+        (ENABLED_PAGE_NAME, ENABLED_PAGE.as_bytes()),
+        (DISABLED_SLASH_NAME, DISABLED_SLASH.as_bytes()),
+        (PALE_ACCENT_NAME, PALE_ACCENT.as_bytes()),
+        (FAINT_ACCENT_NAME, FAINT_ACCENT.as_bytes()),
+        (ENABLED_ACCENT_NAME, ENABLED_ACCENT.as_bytes()),
+        (ROUND_ACCENT_NAME, ROUND_ACCENT.as_bytes()),
+        (COVERED_NAME, COVERED.as_bytes()),
+        (GRAY_NAME, GRAY.as_bytes()),
+    ],
+)
+.with_fills(&[(PAGE_NAME, SQUARE, FILL_COLOR)]);
+
+/// An icon in white and another color gives a pointer its marks without the white, painted from a texture of their own
+/// and with no second fill under them. An icon whose ink is white, or that shows no white, is drawn whole.
+#[trial]
+fn the_marks_of_an_icon_leave_out_its_white_parts() {
+    register_app_icons(&WHITE_PARTS_SET);
+    let whole = icon(PAGE_NAME);
+    let marks = whole.as_ref().and_then(SvgIcon::marks);
+    assert!(marks.is_some(), "the page has white parts");
+    let (Some(whole), Some(marks)) = (whole, marks) else { return };
+    let (page, on_page, past_page) = ((6, 6), (10, 12), (18, 12));
+    let (silhouette, drawn) = (whole.mask(24.0, 1.0), marks.mask(24.0, 1.0));
+    for (x, y) in [page, on_page, past_page] {
+        assert!(texel(&silhouette, x, y).a() > 0, "the silhouette holds every part");
+    }
+    assert_eq!(texel(&drawn, page.0, page.1).a(), 0, "the white page is not a mark");
+    assert!(texel(&drawn, on_page.0, on_page.1).a() > 0 && texel(&drawn, past_page.0, past_page.1).a() > 0, "the bar is, on the page and past it");
+
+    let rect = Rect::from_min_max(pos2(10.0, 10.0), pos2(34.0, 34.0));
+    let color = Color32::from_rgb(10, 200, 30);
+    let painted = textured(&Frames::new().frame_shapes(|ui| {
+        whole.paint(ui.painter(), rect, color);
+        marks.paint(ui.painter(), rect, color);
+    }));
+    let [_, (whole_tex, whole_uv, _), (marks_tex, marks_uv, _)] = painted[..] else {
+        assert_eq!(painted.len(), 3, "the whole icon paints its fill and its silhouette, the marks only themselves");
+        return;
+    };
+    assert_ne!((whole_tex, whole_uv), (marks_tex, marks_uv), "the two do not share a texture");
+
+    let marks_mask = |name| icon(name).and_then(|icon| icon.marks()).map(|marks| marks.mask(24.0, 1.0));
+    assert_eq!(marks_mask(GRAY_NAME).as_ref(), Some(&drawn), "a gray bar is as strong a mark as a black one");
+    assert_eq!(marks_mask(FIXED_PAGE_NAME), Some(drawn), "a page fixed in white is left out as well");
+
+    assert!(marks_mask(ENABLED_ACCENT_NAME).is_some(), "an accent part a pointer does not show changes nothing");
+    assert!(marks_mask(ROUND_ACCENT_NAME).is_some(), "the faint edge of a dark accent part is not pale");
+
+    for name in [WHITE_NAME, LIGHT_INK_NAME, ENABLED_PAGE_NAME, DISABLED_SLASH_NAME, PALE_ACCENT_NAME, FAINT_ACCENT_NAME, COVERED_NAME, CATALOG_NAME]
+    {
+        let icon = icon(name);
+        assert!(icon.is_some(), "{name} resolves");
+        assert_eq!(icon.and_then(|icon| icon.marks()), None, "{name} is drawn whole");
+    }
+}
+
+/// A library pack's drawing keeps its white parts as an app's icon does, and is drawn whole when its ink is white.
+#[trial]
+fn the_marks_of_a_packs_icon_leave_out_its_white_parts() {
+    let marks_of = |svg: &str| {
+        let packs = packs_of(&Arc::default(), &[(CATALOG_NAME, svg)]);
+        let appearance =
+            Appearance { mode: Mode::Dark, contrast: Contrast::Standard, size: Size::Compact, text_size: TextSize::Small, reduced_motion: false };
+        let tokens = UiTokens::of_theme(&theme_naming(Some(LIBRARY_PACK)), appearance, None, &AppSizes::default(), &packs, &Default::default());
+        let icon = SvgIcon::of(&tokens, Direction::Ltr, 24.0, &IconId::from(std::borrow::Cow::Borrowed(CATALOG_NAME)), Mirror::Auto);
+        assert!(icon.is_some(), "the pack's icon resolves");
+        icon.and_then(|icon| icon.marks()).map(|marks| marks.mask(24.0, 1.0))
+    };
+    assert_eq!(marks_of(LIGHT_INK), None, "a pack's white ink beside a fixed part is drawn whole");
+    assert_eq!(marks_of(ENABLED_ACCENT), None, "a pack's icon shows its enabled parts, so its pale accent keeps it whole");
+    let marks = marks_of(PAGE);
+    assert!(marks.is_some(), "the pack's page has white parts");
+    let Some(marks) = marks else { return };
+    assert!(texel(&marks, 6, 6).a() == 0 && texel(&marks, 10, 12).a() > 0, "the bar is a mark and the page is not");
+}
+
+/// A painted pointer draws an icon with white parts in the halo and the mark color alone: the icon's fill would show
+/// through a translucent halo. Its marks go over a halo copy in place.
+#[trial]
+fn a_painted_tool_pointer_with_white_parts_draws_no_fill() {
+    register_app_icons(&WHITE_PARTS_SET);
+    let cursor = PaintedCursor::tool(IconId::from(std::borrow::Cow::Borrowed(PAGE_NAME)), vec2(12.0, 12.0), None);
+    let shapes = Frames::new().frame_shapes(|ui| pointer_art(&Env::of(ui), &cursor, false, false).paint(ui.painter(), pos2(100.0, 100.0)));
+    let quads: Vec<(Rect, Color32)> = shapes
+        .iter()
+        .flat_map(|shape| textured(std::slice::from_ref(shape)).into_iter().map(|(_, _, tint)| (shape.visual_bounding_rect(), tint)))
+        .collect();
+    let [halo @ .., (place, mark)] = &quads[..] else {
+        assert!(!quads.is_empty(), "the pointer paints its icon");
+        return;
+    };
+    let halo_color = halo.first().map(|(_, tint)| *tint);
+    assert!(halo_color.is_some() && halo_color != Some(*mark), "the copies are in the halo color, the marks in another");
+    assert!(halo.iter().all(|(_, tint)| Some(*tint) == halo_color), "nothing but the halo color is under the marks: {halo:?}");
+    assert!(halo.iter().any(|(rect, _)| rect == place), "a halo copy lies in place under the marks");
+}
 
 /// The texture, UV sub-rectangle, and tint of every textured shape `shapes` holds, in paint order.
 fn textured(shapes: &[Shape]) -> Vec<(TextureId, Rect, Color32)> {

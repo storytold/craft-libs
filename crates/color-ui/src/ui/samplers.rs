@@ -85,7 +85,8 @@ pub enum ColorSamplerCommand {
     Clear,
 }
 
-/// The sample points of a document, in document pixels, at most [`MAX_SAMPLERS`], numbered by their order.
+/// The sample points of a document, in document pixels, at most [`MAX_SAMPLERS`], numbered by their order. Each point is
+/// the centre of the pixel it samples: the marks are drawn there and a press is measured from there, at every zoom.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ColorSamplers {
     points: Vec<[f64; 2]>,
@@ -167,10 +168,10 @@ impl ColorSamplers {
     }
 }
 
-/// The pixel under `pos`, if it is on a document of `size` pixels.
+/// The centre of the pixel under `pos`, if it is on a document of `size` pixels.
 fn pixel(pos: [f64; 2], size: [u32; 2]) -> Option<[f64; 2]> {
     let [x, y] = pos.map(f64::floor);
-    (x >= 0.0 && y >= 0.0 && x < f64::from(size[0]) && y < f64::from(size[1])).then_some([x, y])
+    (x >= 0.0 && y >= 0.0 && x < f64::from(size[0]) && y < f64::from(size[1])).then_some([x + 0.5, y + 0.5])
 }
 
 /// The style of the sampler marks.
@@ -378,7 +379,7 @@ pub enum SamplerEvent {
     /// A point was placed at `at`.
     #[non_exhaustive]
     Add {
-        /// Where, in document pixels.
+        /// Where, in document pixels: the centre of a pixel.
         at: [f64; 2],
     },
     /// Point `index` was moved to `to`.
@@ -386,7 +387,7 @@ pub enum SamplerEvent {
     Move {
         /// The point's index.
         index: usize,
-        /// Where it went, in document pixels.
+        /// Where it went, in document pixels: the centre of a pixel.
         to: [f64; 2],
     },
     /// Point `index` was removed.

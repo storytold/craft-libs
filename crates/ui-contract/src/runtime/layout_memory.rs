@@ -70,11 +70,14 @@ pub(crate) struct Measured {
     /// container measures content-sized in its column's first sweep and across the column in the second, in rooms that
     /// can differ by less than the tolerance: the two are different measures.
     pub wide: bool,
+    /// Whether a leaf in the container showed less than its whole content in this room. A cut line ends where its last
+    /// whole character does, so the container can take less than a room that bounded it.
+    pub cut: bool,
 }
 
 impl Measured {
     pub(crate) fn new(room: Vec2, took: Vec2) -> Measured {
-        Measured { room, took, inputs: 0, wide: false }
+        Measured { room, took, inputs: 0, wide: false, cut: false }
     }
 
     /// Whether this record serves a run offered `now` along one axis, where it was offered `was` and what it measures
@@ -976,15 +979,16 @@ impl PartialEq for Handing {
 
 pub(crate) type AppValueReads = SmallVec<[TypeId; 2]>;
 
-/// Adds the types of the values keyed when read that a run read. A read of the whole scope stands for each of them.
+/// Adds the types of the values keyed when read that a run read. A read of the whole scope stands for each of them, but
+/// not for a read of the panel around it.
 pub(crate) fn extend_app_value_reads(reads: &mut AppValueReads, extra: &[TypeId]) {
-    let whole = crate::runtime::env::AppValues::whole_scope();
+    let (whole, panel) = (crate::runtime::env::AppValues::whole_scope(), crate::runtime::env::AppValues::enclosing_panel());
     for &ty in extra {
-        if reads.contains(&ty) || reads.contains(&whole) {
+        if reads.contains(&ty) || (ty != panel && reads.contains(&whole)) {
             continue;
         }
         if ty == whole {
-            reads.clear();
+            reads.retain(|read| *read == panel);
         }
         reads.push(ty);
     }
@@ -2589,6 +2593,10 @@ pub(crate) mod guard {
         ),
         ("layout::body::CountedRows", "columns in no room: frames the row's counting sweep opens and closes; reports go through contribute"),
         (
+            "layout::body::CutLabels",
+            "cut labels: frames a measuring run and a spread row's placing sweep open and close; reports go through contribute",
+        ),
+        (
             "layout::body::RowsExtents",
             "the rows' label extent: opened by the column's own first sweep, reported by its own body's label group, closed before its second",
         ),
@@ -2600,6 +2608,10 @@ pub(crate) mod guard {
             "flow starts: opened by each sweep of the body and closed by its first child in flow; a child reads its body's at its own start, and its measure key holds what it read",
         ),
         ("layout::body::Brackets", "bracket reports: opened by each sweep of the bracketed row and taken after its body"),
+        (
+            "layout::body::AskedWidths",
+            "asked widths: emptied by each sweep of the body and taken after it; what the container asks for goes through emit_record",
+        ),
         ("layout::body::Cursors", "grid and spread cursors: opened and closed by the body's own run"),
         ("layout::body::ShrinkReports", "shrink reports: opened and closed by the row's own first sweep; the widths go through emit_record"),
         ("layout::body::LeastReports", "least reports: opened and closed by the row's own least sweep; the widths go through emit_record"),

@@ -48,10 +48,12 @@ fn float_bits(v: f64) -> u64 {
     let (sign, a) = if v < 0.0 { (1u64 << 31, -v) } else { (0, v) };
     let mut exp = 0i32;
     let mut m = a;
+    #[expect(clippy::while_float, reason = "the tests pack small numbers, a few halvings away")]
     while m >= (1 << 21) as f64 {
         m /= 2.0;
         exp += 1;
     }
+    #[expect(clippy::while_float, reason = "the tests pack small numbers above 0, a few doublings away")]
     while m < (1 << 20) as f64 {
         m *= 2.0;
         exp -= 1;

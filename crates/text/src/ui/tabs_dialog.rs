@@ -359,6 +359,41 @@ impl TabStopsDialog {
     fn fields(&self) -> JsonFields {
         JsonFields { stops: self.stops.clone(), default_interval: self.default_interval, selected: self.selected }
     }
+
+    /// Writes one field of [`StackDialog::set_json_fields`], which puts everything back when this refuses.
+    fn write_field(&mut self, field: &str, value: &serde_json::Value) -> Result<(), String> {
+        let mut fields = self.fields();
+        set_serde_field(&mut fields, field, value.clone())?;
+        match field {
+            "stops" => {
+                let range = self.position_range();
+                if fields.stops.len() > MAX_STOPS || fields.stops.iter().any(|stop| !range.contains(&stop.position)) {
+                    return Err(FieldRefusal::Rejects(value).message(field));
+                }
+                self.selected = fields.selected.filter(|at| *at < fields.stops.len());
+                self.edited = fields.stops.len().checked_sub(1);
+                self.stops = fields.stops;
+                self.draft = None;
+                self.to_edit = false;
+                self.normalize();
+                self.cleared.retain(|gone| !self.stops.iter().any(|stop| (stop.position - gone).abs() < SAME_POSITION));
+            }
+            "default_interval" => {
+                if !Self::interval_range().contains(&fields.default_interval) {
+                    return Err(FieldRefusal::Rejects(value).message(field));
+                }
+                self.default_interval = fields.default_interval;
+            }
+            "selected" => {
+                if fields.selected.is_some_and(|at| at >= self.stops.len()) {
+                    return Err(FieldRefusal::Rejects(value).message(field));
+                }
+                self.selected = fields.selected;
+            }
+            _ => return Err(FieldRefusal::Unknown.message(field)),
+        }
+        Ok(())
+    }
 }
 
 impl StackDialog for TabStopsDialog {
@@ -374,38 +409,24 @@ impl StackDialog for TabStopsDialog {
     }
 
     /// Sets a field; setting stops normalizes them, marks them edited and clears a refusal.
-    fn set_json_field(&mut self, _: &egui::Context, field: &str, value: serde_json::Value) -> Result<(), String> {
-        let mut fields = self.fields();
-        set_serde_field(&mut fields, field, value.clone())?;
-        match field {
-            "stops" => {
-                let range = self.position_range();
-                if fields.stops.len() > MAX_STOPS || fields.stops.iter().any(|stop| !range.contains(&stop.position)) {
-                    return Err(FieldRefusal::Rejects(&value).message(field));
-                }
-                self.selected = fields.selected.filter(|at| *at < fields.stops.len());
-                self.edited = fields.stops.len().checked_sub(1);
-                self.stops = fields.stops;
-                self.draft = None;
-                self.to_edit = false;
-                self.normalize();
-                self.cleared.retain(|gone| !self.stops.iter().any(|stop| (stop.position - gone).abs() < SAME_POSITION));
+    fn set_json_field(&mut self, ctx: &egui::Context, field: &str, value: serde_json::Value) -> Result<(), String> {
+        self.set_json_fields(ctx, &[(field.to_owned(), value)])
+    }
+
+    /// Sets the fields in turn, each over the values the ones before it left, and clears a refusal once every one is
+    /// taken. A refused field puts back the stops, their selection, the cleared positions, the interval and a running
+    /// position edit as they were before the first, and a refusal of OK stays shown.
+    fn set_json_fields(&mut self, _: &egui::Context, fields: &[(String, serde_json::Value)]) -> Result<(), String> {
+        let before = (self.stops.clone(), self.cleared.clone(), self.default_interval, self.selected, self.edited, self.draft, self.to_edit);
+        for (field, value) in fields {
+            if let Err(refusal) = self.write_field(field, value) {
+                (self.stops, self.cleared, self.default_interval, self.selected, self.edited, self.draft, self.to_edit) = before;
+                return Err(refusal);
             }
-            "default_interval" => {
-                if !Self::interval_range().contains(&fields.default_interval) {
-                    return Err(FieldRefusal::Rejects(&value).message(field));
-                }
-                self.default_interval = fields.default_interval;
-            }
-            "selected" => {
-                if fields.selected.is_some_and(|at| at >= self.stops.len()) {
-                    return Err(FieldRefusal::Rejects(&value).message(field));
-                }
-                self.selected = fields.selected;
-            }
-            _ => return Err(FieldRefusal::Unknown.message(field)),
         }
-        self.held.clear_refusal();
+        if !fields.is_empty() {
+            self.held.clear_refusal();
+        }
         Ok(())
     }
 

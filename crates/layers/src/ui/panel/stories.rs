@@ -86,6 +86,18 @@ fn layers_panel_color_bar(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     with_readout(data, shown)
 }
 
+/// The looks of the lock column: a filled lock for Lock All, an outlined one for a partial lock and a dimmed one for an
+/// inherited lock, with no second lock at the row's end, so the host's cells line up. A hidden layer's eye cell is blank.
+#[story(LayersPanel<'static, FakeLayers>, covers = [], drive = Drive::Never)]
+fn layers_panel_lock_column(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let tree = FakeLayers::locks();
+    let target = |row: &LayerRowKey<u32>, _: &LayerInfo| row.is_layer().then(|| Icon::new(IconSpec::svg(IconId::new("target"))));
+    let panel = Tracked::new(tree);
+    let shown =
+        LayersPanel::new(&panel).row_look(LayerRowLook::ColorBar).lock_column(true).hidden_eye_box(false).trailing(target, |_, _| {}).show(ui);
+    with_readout(data, shown)
+}
+
 /// The host's own footer in the panel's footer slot, in place of the panel's buttons.
 #[story(LayersPanel<'static, FakeLayers>, covers = [], drive = Drive::Never)]
 fn layers_panel_host_footer(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {

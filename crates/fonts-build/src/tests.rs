@@ -225,6 +225,88 @@ fn checkout(scratch: &Scratch, faces: &[(&str, &str, &str, Vec<u8>)]) -> PathBuf
     dir
 }
 
+/// A rebuild leaves the packed files as they are, so the crate that includes them is not compiled again; a damaged
+/// one is written again.
+#[cfg(feature = "packed")]
+#[test]
+fn packed_files_are_written_only_when_they_are_wrong() {
+    let scratch = Scratch::new("packed-files");
+    let font = tiny_font(&[(0x41, 0x5A, None)], &[]);
+    let (file, out) = (scratch.0.join("font.ttf"), scratch.0.join("packed"));
+    std::fs::write(&file, &font).unwrap();
+    let source = crate::pack_file(&file, &out).unwrap();
+    let packed = |extension: &str| {
+        let mut files = std::fs::read_dir(&out).unwrap().map(|entry| entry.unwrap().path());
+        files.find(|path| path.extension().is_some_and(|e| e == extension)).unwrap()
+    };
+    let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    let set_old = |path: &Path| std::fs::File::options().write(true).open(path).unwrap().set_modified(old).unwrap();
+    let modified = |path: &Path| std::fs::metadata(path).unwrap().modified().unwrap();
+    let (metadata, deflated) = (packed("metadata"), packed("deflate"));
+    let whole = std::fs::read(&metadata).unwrap();
+    set_old(&metadata);
+    set_old(&deflated);
+    assert_eq!(crate::pack_file(&file, &out).unwrap(), source);
+    assert_eq!((modified(&metadata), modified(&deflated)), (old, old));
+    std::fs::write(&metadata, b"damaged").unwrap();
+    crate::pack_file(&file, &out).unwrap();
+    assert_eq!(std::fs::read(&metadata).unwrap(), whole);
+
+    // The source names the files by absolute paths, whatever the path given.
+    #[cfg(unix)]
+    {
+        let up: PathBuf = std::env::current_dir().unwrap().ancestors().skip(1).map(|_| "..").collect();
+        let relative = up.join(out.strip_prefix("/").unwrap());
+        let source = crate::pack_file(&file, relative).unwrap();
+        let included: Vec<&str> = source.split('"').skip(1).step_by(2).collect();
+        assert_eq!(included.len(), 2, "{source}");
+        assert!(included.iter().all(|path| Path::new(path).is_absolute()), "{source}");
+    }
+
+    let missing = crate::pack_file(scratch.0.join("missing.ttf"), &out);
+    assert!(matches!(missing, Err(Error::Read { .. })), "{missing:?}");
+    let blocked = crate::pack_file(&file, &file);
+    assert!(matches!(blocked, Err(Error::Write { .. })), "{blocked:?}");
+    // Cargo reads the path to watch as text.
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt as _;
+        let unnamed = crate::pack_file(scratch.0.join(std::ffi::OsStr::from_bytes(b"font-\xff.ttf")), &out);
+        assert!(matches!(unnamed, Err(Error::NonUtf8Path { .. })), "{unnamed:?}");
+    }
+}
+
+/// An optional build goes on without a checkout, and stops when the packed files can't be written.
+#[cfg(feature = "packed")]
+#[test]
+fn packed_files_that_cannot_be_written_are_an_error() {
+    let scratch = Scratch::new("packed-blocked");
+    let checkout = checkout(&scratch, &[("Tiny", "Latn", "", tiny_font(&[(0x41, 0x5A, None)], &[]))]);
+    let out = scratch.0.join("fonts.rs");
+    std::fs::write(scratch.0.join("fonts.rs.packed"), b"a file where the directory goes").unwrap();
+    let blocked = Embed::new().dir(checkout).required(false).pack().write_collecting(&out, &mut Vec::new());
+    assert!(matches!(blocked, Err(Error::Write { .. })), "{blocked:?}");
+    let table = std::fs::read_to_string(&out).unwrap();
+    assert!(table.contains("&[]") && !table.contains("PackedFace"), "{table}");
+}
+
+/// The faces of one collection share a packed file, and `serve` writes a served table even with `pack`.
+#[cfg(feature = "packed")]
+#[test]
+fn a_packed_table_lists_the_selected_faces() {
+    let packed = run(Embed::new().dir(fixture()).scripts(&["Hant"]).pack(), None, Some("1"));
+    let names = packed.result.unwrap();
+    assert_eq!(packed.table.matches("PackedFace::new(").count(), names.len(), "{}", packed.table);
+    let files: std::collections::BTreeSet<&str> = packed.table.split('"').filter(|text| text.ends_with(".metadata")).collect();
+    assert!(names.len() > 1 && files.len() == 1, "{files:?}");
+    assert!(packed.table.contains(".with_index(2).with_role(None)"), "{}", packed.table);
+
+    let scratch = Scratch::new("packed-served");
+    let served = checkout(&scratch, &[("Tiny", "Latn", "", tiny_font(&[(0x41, 0x5A, None)], &[]))]);
+    let served = run(Embed::new().pack().serve(scratch.0.join("served"), "fonts/"), Some(&served), None);
+    assert!(served.table.contains("ServedFace {") && !served.table.contains("Packed"), "{}", served.table);
+}
+
 #[cfg(feature = "subset")]
 #[test]
 fn a_verified_cut_skips_the_subsetter_and_rebuilds_stale_output() {
