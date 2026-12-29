@@ -594,7 +594,6 @@ fn every_highlight_colour_round_trips() {
     }
 }
 
-/// A section's column count survives a save.
 #[test]
 fn a_sections_vertical_alignment_round_trips() {
     use craft_wordmodel::section::PageVAlign;
@@ -605,6 +604,7 @@ fn a_sections_vertical_alignment_round_trips() {
     }
 }
 
+/// A section's column count survives a save.
 #[test]
 fn section_columns_round_trip() {
     let mut d = Document::new();

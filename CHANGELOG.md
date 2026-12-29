@@ -6,7 +6,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### craft-doc-binary: a page's vertical alignment is read
 
-- A section whose text is centred between the top and bottom margins, stands at the bottom or is spread over the page keeps that when a .doc file is opened. The text always started at the top.
+- A section whose text is centred between the top and bottom margins, stands at the bottom or is spread over the page keeps that when a Word 97-2003 .doc file is opened. The text always started at the top, as it still does in Word 6.0 and 95 files.
 
 ### craft-pathops: a point inside a thin curved wall
 
