@@ -73,6 +73,9 @@ bitflags! {
         /// With DRAG, keep the desktop click radius (at least six points) on a fine adjustment
         /// control. A drag that crosses it still measures its full travel from the press.
         const DESKTOP_DRAG = 4194304;
+        /// A middle press on this shape is not the shape's: it goes to the next shape under it without this bit. For a
+        /// control that covers a canvas and drags with the primary button only, so a middle drag still pans the view.
+        const PASSES_MIDDLE = 8388608;
     }
 }
 

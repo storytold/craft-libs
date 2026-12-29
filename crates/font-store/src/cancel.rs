@@ -34,8 +34,8 @@ impl Cancel {
 
     /// A flag for one operation. Starting its commit disables cancellation and calls `on_commit` once.
     ///
-    /// `FontStore::install_family`, `FontStore::install_face` and `FontStore::install_language_pack`
-    /// report when they begin committing.
+    /// `FontStore::install_family`, `FontStore::install_face`, `FontStore::install_own_family_with_cancel`,
+    /// `FontStore::replace_own_family` and `FontStore::install_language_pack` report when they begin committing.
     /// The callback runs on the installing thread, with the store lock held when writing is about to begin.
     /// The callback must only signal the owner, such as by waking the UI or sending on a channel.
     /// It must never call the store or block.

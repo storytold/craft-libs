@@ -41,6 +41,8 @@ craft_ui::words! {
         left: "artboardStory.left" = "Left the Artboard tool";
         /// A press inside a board off its content went to the app's move tool.
         handed: "artboardStory.handed" = "The move tool takes this drag";
+        /// A click outside the boards went to the app's move tool.
+        handed_click: "artboardStory.handedClick" = "The move tool takes this click";
         /// The bar story's board size.
         size: template "artboardStory.size" = "Size {width} × {height}";
     }
@@ -230,6 +232,7 @@ impl Boards {
                 return Some(craft_i18n::fmt(words.fit.as_str(), &[("x", x.as_str()), ("y", y.as_str())]));
             }
             ArtboardEvent::HandOff { .. } => return Some(words.handed.as_str().to_owned()),
+            ArtboardEvent::HandOffClick { .. } => return Some(words.handed_click.as_str().to_owned()),
             ArtboardEvent::Leave => {
                 self.selected.clear();
                 return Some(words.left.as_str().to_owned());

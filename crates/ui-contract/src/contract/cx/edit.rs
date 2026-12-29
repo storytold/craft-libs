@@ -158,6 +158,7 @@ impl<'a, C: Component> Cx<'a, C> {
 }
 
 /// Where this pass's gesture stands, from the pass's events and the gesture slot ([`Edit::gesture`]).
+#[inline(never)]
 fn gesture_phase<V: Value>(core: &CxCore<'_>, events: &[EditEvent<V>]) -> Option<GesturePhase> {
     if let Some(phase @ (GesturePhase::Commit | GesturePhase::Cancel)) = events.last().and_then(EditEvent::phase) {
         return Some(phase);
@@ -209,6 +210,7 @@ impl<V: Value> ValueCx<'_, '_, V> {
 
     /// [`propose`](Edit::propose), saying whether the component took the proposal: `false` when it refuses edits or
     /// the gesture was cancelled under its press.
+    #[inline(never)]
     pub(crate) fn take_proposal(&mut self, v: V) -> bool {
         if self.refuses_edits() {
             return false;
@@ -257,6 +259,7 @@ impl<V: Value> ValueCx<'_, '_, V> {
     /// and `cancel` do for the component's own. The composite's gesture takes a fresh id; its `Commit` and `Cancel`
     /// carry the value the gesture began with, not the latest proposal. An event with no gesture of the composite's
     /// to end is dropped.
+    #[inline(never)]
     pub(crate) fn absorb(&mut self, event: EditEvent<V>) -> Option<EditEvent<V>> {
         let dead = self.core.press_held();
         let fresh = crate::runtime::edit::next_gesture_id(&self.core.ctx);
@@ -305,6 +308,7 @@ impl<V: Value> ValueCx<'_, '_, V> {
     }
 
     /// [`Edit::set`].
+    #[inline(never)]
     pub(crate) fn set(&mut self, v: V) {
         if self.refuses_edits() {
             return;
@@ -317,6 +321,7 @@ impl<V: Value> ValueCx<'_, '_, V> {
     }
 
     /// [`Edit::begin`].
+    #[inline(never)]
     pub(crate) fn begin(&mut self) {
         if self.refuses_edits() {
             return;
@@ -334,6 +339,7 @@ impl<V: Value> ValueCx<'_, '_, V> {
     }
 
     /// [`Edit::commit`].
+    #[inline(never)]
     pub(crate) fn commit(&mut self) {
         let slot = self.gesture_slot();
         if !slot.is_running() {
@@ -351,6 +357,7 @@ impl<V: Value> ValueCx<'_, '_, V> {
     }
 
     /// [`Edit::cancel`].
+    #[inline(never)]
     pub(crate) fn cancel(&mut self, reason: CancelReason) {
         let dead = self.core.press_held();
         let slot = self.gesture_slot();
@@ -509,9 +516,10 @@ impl<C: Component> Cx<'_, C> {
     /// control when the wheel gesture ends, commits a running run. A `WheelPhase::Start` share, which the runtime
     /// hands when a new gesture begins in the pass the last one ended, commits the running run first, so its notch
     /// begins the next run. A notch inside a gesture a press carries joins that gesture; inside one no press carries
-    /// (an open list's key preview) it makes the gesture a wheel run, which the wheel's end commits. A run a host change
-    /// or a removal cancelled stays cancelled; the end then changes nothing. After Escape cancels a run, the notches
-    /// left in its wheel gesture change nothing either; the next gesture begins a run.
+    /// (an open list's key preview) it makes the gesture a wheel run, which the wheel's end commits. A scrub's drag that
+    /// starts while a run is running commits it first, so the drag is an edit of its own. A run a host change or a
+    /// removal cancelled stays cancelled; the end then changes nothing. After Escape cancels a run, the notches left in
+    /// its wheel gesture change nothing either; the next gesture begins a run.
     pub fn wheel_run(&mut self, phase: WheelPhase, next: Option<ValueOf<C>>) {
         if self.core.wheel_blocked() {
             return;
@@ -520,7 +528,7 @@ impl<C: Component> Cx<'_, C> {
             self.commit();
         }
         if let Some(next) = next {
-            let pressed = self.core.press_held();
+            let pressed = self.core.press_held() || self.label_scrub_held();
             self.propose(next);
             let slot = self.gesture_slot();
             if slot.is_running() && !pressed {

@@ -276,6 +276,7 @@ pub(crate) struct Say {
     keys: Arc<DisplayWords>,
     host: Option<Arc<Host>>,
     rtl: bool,
+    language: String,
     folder: Folder,
 }
 
@@ -293,7 +294,9 @@ impl Say {
 
     fn of_env(env: &Env) -> Say {
         let view = env.view();
-        Say { words: view.words(), keys: view.words(), host: view.host().cloned(), rtl: view.direction().is_rtl(), folder: env.folder() }
+        let host = view.host().cloned();
+        let language = host.as_deref().map_or("en", Host::language_code).to_owned();
+        Say { words: view.words(), keys: view.words(), host, rtl: view.direction().is_rtl(), language, folder: env.folder() }
     }
 
     /// The words of `host`'s interface language, for code without a `Ui`: what [`Say::of`] reads in a scope under
@@ -301,7 +304,13 @@ impl Say {
     pub(crate) fn of_host(host: &Arc<Host>) -> Say {
         let words = host.words();
         let rtl = host.i18n().is_some_and(|i18n| i18n.rtl(host.lang()));
-        Say { words: words.set(), keys: words.set(), host: Some(Arc::clone(host)), rtl, folder: Folder::new(host.language_code()) }
+        let language = host.language_code().to_owned();
+        Say { words: words.set(), keys: words.set(), host: Some(Arc::clone(host)), rtl, folder: Folder::new(&language), language }
+    }
+
+    /// The code of the interface language the words and labels are in.
+    pub(crate) fn language(&self) -> &str {
+        &self.language
     }
 
     /// The folder that folds search text in the dialog's language.

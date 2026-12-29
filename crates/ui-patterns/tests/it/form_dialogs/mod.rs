@@ -15,6 +15,7 @@ pub(crate) mod export_assets;
 pub(crate) mod export_rows;
 pub(crate) mod files;
 pub(crate) mod hosted;
+pub(crate) mod image_noise;
 pub(crate) mod image_size_letters;
 pub(crate) mod image_unit_order;
 pub(crate) mod list_manager;
