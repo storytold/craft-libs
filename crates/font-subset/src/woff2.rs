@@ -221,6 +221,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "the font it decodes is a fixture it encoded")]
     fn round_trips_every_table_and_header_matches_spec() {
         // The gate runs a TrueType and a CFF font (the first and the last); nightly runs all of them.
         let all = craft_testkit::hostile::divisor() == 1;

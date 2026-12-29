@@ -12,8 +12,9 @@
 //! it. `<br>` starts a new line; `<i>`, `<b>`, `<u>` and `<font color>` are kept, other tags
 //! dropped; `&amp;`, `&lt;`, `&gt;`, `&nbsp;` and numeric references are read. A file can hold
 //! several language classes (`<P Class=ENCC>`, `<P Class=KRCC>`): the first one named is read and
-//! the others skipped with a warning. Writing makes one `ENCC` class, an `&nbsp;` block where a
-//! caption ends before the next starts, and rounds to milliseconds.
+//! the others skipped with a warning, and a block holding only the others neither ends nor clears
+//! a caption of the class read. Writing makes one `ENCC` class, an `&nbsp;` block where a caption
+//! ends before the next starts, and rounds to milliseconds.
 
 use crate::text::{escape_markup, last_cue_end, ms_to_tick, number, sequential, tick_to_ms};
 use crate::time::Tick;
@@ -182,17 +183,26 @@ pub fn parse(text: &str) -> Result<Document> {
             continue;
         };
         let mut shown = String::new();
-        for (cls, seg) in segments(body) {
+        let segs = segments(body);
+        // A block without a `<P>` is every class's: an empty one clears the screen.
+        let mut selected = segs.len() == 1;
+        for (k, (cls, seg)) in segs.into_iter().enumerate() {
             if class.is_none() && !cls.is_empty() {
                 class = Some(cls.to_ascii_lowercase());
             }
             if class.as_deref().is_none_or(|c| c == cls.to_ascii_lowercase() || cls.is_empty()) {
+                // The first segment is what stands before the first `<P>`: often only a line end or a
+                // tag, which say nothing, unlike an `&nbsp;`.
+                selected |= k > 0 || crate::plain_text(&seg).contains(|c: char| c == '\u{a0}' || !c.is_whitespace());
                 shown.push_str(&seg);
             } else {
                 skipped_class = true;
             }
         }
-        syncs.push((ms_to_tick(start), tidy(&shown)));
+        // A block with only other classes' text leaves the caption that is showing alone.
+        if selected {
+            syncs.push((ms_to_tick(start), tidy(&shown)));
+        }
     }
     if skipped_class {
         doc.warnings.push("the file has other language classes; only the first was read".to_string());
@@ -272,6 +282,35 @@ mod tests {
         assert_eq!(d.cues.len(), 1);
         assert_eq!(d.cues[0].text, "en");
         assert_eq!(d.warnings.len(), 1);
+    }
+
+    /// The text, start and end (milliseconds) of each caption of `body`.
+    fn cues_of(body: &str) -> Vec<(String, i64, i64)> {
+        let doc = parse(&format!("<SAMI><BODY>\n{body}\n</BODY></SAMI>")).unwrap();
+        doc.cues.into_iter().map(|c| (c.text, tick_to_ms(c.start), tick_to_ms(c.end))).collect()
+    }
+
+    #[test]
+    fn another_classes_block_does_not_end_a_caption() {
+        let en = |end| vec![("en".to_string(), 1000, end)];
+        let clear = "<SYNC Start=3000><P Class=ENCC>&nbsp;";
+        // Another class's text or clearing, between the caption and its own clearing block.
+        for other in ["kr", "&nbsp;", ""] {
+            for gap in ["", "\n", "\n<i>"] {
+                let body = format!("<SYNC Start=1000><P Class=ENCC>en\n<SYNC Start=2000>{gap}<P Class=KRCC>{other}\n{clear}");
+                assert_eq!(cues_of(&body), en(3000), "{body}");
+            }
+        }
+        // Another class's block at the caption's own time.
+        assert_eq!(cues_of(&format!("<SYNC Start=1000><P Class=ENCC>en\n<SYNC Start=1000><P Class=KRCC>kr\n{clear}")), en(3000));
+        // An empty paragraph of the class, one without a class and a block without one still clear.
+        for empty in ["<P Class=encc>", "<P Class=KRCC>kr<P Class=ENCC>", "<P>&nbsp;", "&nbsp;<P Class=KRCC>kr", ""] {
+            let body = format!("<SYNC Start=1000><P Class=ENCC>en\n<SYNC Start=2000>{empty}\n{clear}");
+            assert_eq!(cues_of(&body), en(2000), "{body}");
+        }
+        // Text before another class's paragraph is every class's.
+        let body = format!("<SYNC Start=1000><P Class=ENCC>en\n<SYNC Start=2000>all<P Class=KRCC>kr\n{clear}");
+        assert_eq!(cues_of(&body), [("en".to_string(), 1000, 2000), ("all".to_string(), 2000, 3000)]);
     }
 
     #[test]

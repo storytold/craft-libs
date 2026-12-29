@@ -229,6 +229,17 @@ pub fn scroll_position(ctx: &Context, owner: Id) -> ScrollPos {
     })
 }
 
+/// How far down the innermost scrolling body around `ui` is scrolled in this pass, in points; `None` outside every
+/// scrolling body. A collection that scrolls its own rows, such as a list, is not one. The value includes the wheel,
+/// scroll bar and glide moves the pass applied before it laid the content out, so a child that compares it with an
+/// earlier pass's sees every scroll. A pure read.
+pub fn scrolled_down_around(ui: &Ui) -> Option<f32> {
+    let view = Env::of(ui).view().lazy_view()?;
+    // A cached view around the caller runs again when the area scrolls.
+    crate::runtime::replay::note_scroll_offset(ui.ctx());
+    Some(view.down)
+}
+
 /// Whether the scrolling body `owner` is still bringing a `Lazy` child into view (`Lazy::reveal`): the request waits
 /// for the body's next pass, or the glide has not reached the child yet. Once it reads false after a reveal, the pass
 /// that ended the glide ran the child where it shows: a host that holds an automation request on a control inside the
@@ -242,6 +253,14 @@ pub fn scroll_revealing(ctx: &Context, owner: Id) -> bool {
 /// End-anchored bodies stop following the end. Resets made inside the body apply when its current layout finishes.
 /// Cached views containing the body run again to show the reset position.
 /// A container with a bound scroll position must reset its binding instead.
+///
+/// The newest request decides where the body rests. The reset drops every request to move the body made before it: the
+/// wheel, keys and accessibility actions the pass brought, a reveal still on its way through a scroll region inside,
+/// and the reveal of a focus change, which keeps its focus. A reveal or a focus change asked for after the reset moves
+/// the body.
+///
+/// The scroll bar stays with the pointer that presses or drags it: a press on its track in the pass of the reset, and
+/// the next move of a thumb the user holds, still set the position.
 pub fn reset_scroll(ctx: &Context, owner: Id) {
     if !crate::runtime::measure::effect(ctx, "reset_scroll") {
         return;
@@ -422,7 +441,8 @@ pub(super) struct Bar {
 }
 
 impl BodyHooks<'_> {
-    /// The edge fades and the scroll bars over the body. The fades blend the content into the surface it sits on.
+    /// The edge fades and the scroll bars over the body. The fades blend the content into the surface it sits on; an
+    /// unfaded scroll has none.
     pub(super) fn paint_scroll_bars(&self, ui: &mut Ui, pass: &dyn ContainerPass<'_>, props: &ContainerProps, rtl: bool, env: &Env) {
         let tokens = &*env.tokens;
         let look = scroll_bar_look(tokens, env.get::<ScrollBarRest>());
@@ -437,6 +457,7 @@ impl BodyHooks<'_> {
             }
         } else if let Some(at) = self.view
             && let Some(scroll) = scroll_of(props)
+            && scroll.fades
         {
             // The content shades off where it is cut, which is at the bars' lanes, not under them.
             let view = self.seen_view(scroll, at);
