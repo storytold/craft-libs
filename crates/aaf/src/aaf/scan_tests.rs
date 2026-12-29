@@ -1,6 +1,7 @@
-//! The reader looks up what clips and sources ask of a mob once for each mob, and the writer goes through a
-//! shared marker list once. The tests count the properties that lookups compare and the bytes of markers
-//! gone through; they never measure time.
+//! The reader looks up what clips and sources ask of a mob once for each mob. The writer goes through a
+//! shared marker list once, and finds the media item, file and slot of a source without a search. The tests
+//! count the properties and keys that lookups compare and the bytes of markers gone through; they never
+//! measure time.
 
 use std::sync::Arc;
 
@@ -10,9 +11,9 @@ use super::ids::{cls, pid};
 use super::store::{self, Obj, Value};
 use super::tests::{objs_mut, read_with_report, strong_mut, written};
 use super::{read, turnover};
-use crate::growth_tests::{assert_linear, clips, counted, passed};
+use crate::growth_tests::{assert_linear, clips, counted, keys_compared, passed};
 use crate::model::{CKind, CMarker, Document};
-use crate::testdoc::{clip, composition, source, track};
+use crate::testdoc::{channels_of_files, clip, composition, source, track};
 use crate::{Error, Report};
 
 const RATE: FrameRate = FrameRate::FPS_25;
@@ -120,17 +121,70 @@ fn a_turnover_clip_costs_the_same_however_many_slots_its_mobs_have() {
     assert_eq!(cost_of_clips(false, 200, 0, read), cost_of_clips(false, 0, 0, read));
 }
 
+/// One file with `n` channels, each of them a source with a clip on a track of its own.
+fn channels_of_one_file(n: usize) -> Document {
+    let mut channel = source("item:1", "/m/a.wav", CKind::Sound, RATE, 16, Some(50));
+    (channel.channels, channel.file_channels) = (1, n as u32);
+    let sources = (0..n as u32).map(|i| crate::model::Source { channel: Some(i), ..channel.clone() }).collect();
+    let tracks = (0..n).map(|i| track(CKind::Sound, "A", i as u32 + 1, vec![clip(RATE, i, 0, 2, "c")])).collect();
+    Document { compositions: vec![composition("S", RATE, tracks)], sources, nested: Vec::new() }
+}
+
+fn write_it(doc: &Document) {
+    assert!(!written(doc, false).is_empty());
+}
+
+/// Each media item has eight sources. The media item is known for seven of them, and the file for four.
+#[test]
+fn the_writer_does_not_search_all_media_items_for_each_source() {
+    assert_linear(|n| {
+        let doc = channels_of_files(n, 4);
+        keys_compared((7 + 4) * n, || write_it(&doc))
+    });
+}
+
+/// The media item is known for all sources but the first, and the file for every second channel.
+#[test]
+fn the_writer_does_not_search_all_files_of_a_media_item_for_each_source() {
+    assert_linear(|n| {
+        let doc = channels_of_files(1, n);
+        keys_compared((2 * n - 1) + n, || write_it(&doc))
+    });
+}
+
+#[test]
+fn the_writer_does_not_search_all_slots_of_a_file_for_each_channel() {
+    assert_linear(|n| {
+        let doc = channels_of_one_file(n);
+        passed(|| write_it(&doc))
+    });
+}
+
+/// Each source comes from another file or media item than the one before it.
+#[test]
+fn media_items_and_files_are_written_in_the_order_of_their_first_sources() {
+    let mut root = store::read(&written(&channels_of_files(4, 3), false)).unwrap();
+    let found: Vec<_> = mobs(&mut root)
+        .iter()
+        .filter(|m| m.class != cls::COMPOSITION_MOB)
+        .map(|m| (m.string(pid::MOB_NAME).unwrap(), m.objs(pid::SLOTS).iter().map(|s| s.u32(pid::SLOT_ID).unwrap()).collect::<Vec<_>>()))
+        .collect();
+    let expected: Vec<_> = (0..4)
+        .flat_map(|m| {
+            let file = |f| (format!("{m}-{f}.wav"), vec![1, 2]);
+            // the master mob, the files and the tape with its timecode
+            [(format!("{m}-0.wav"), (1..=6).collect()), file(0), file(1), file(2), (format!("{m}-0"), (1..=7).collect())]
+        })
+        .collect();
+    assert_eq!(found, expected);
+}
+
 /// Each of `n` sources is one channel of a file with `n` channels, which has a slot for each in its master
 /// mob, its file mob and its tape. The tape's timecode comes last.
 #[test]
 fn sources_of_one_file_do_not_go_through_all_its_slots_each() {
     assert_linear(|n| {
-        let mut channel = source("item:1", "/m/a.wav", CKind::Sound, RATE, 16, Some(50));
-        (channel.channels, channel.file_channels) = (1, n as u32);
-        let sources = (0..n as u32).map(|i| crate::model::Source { channel: Some(i), ..channel.clone() }).collect();
-        let tracks = (0..n).map(|i| track(CKind::Sound, "A", i as u32 + 1, vec![clip(RATE, i, 0, 2, "c")])).collect();
-        let doc = Document { compositions: vec![composition("S", RATE, tracks)], sources, nested: Vec::new() };
-        let mut root = store::read(&written(&doc, false)).unwrap();
+        let mut root = store::read(&written(&channels_of_one_file(n), false)).unwrap();
         for mob in mobs(&mut root).iter_mut().filter(|m| m.class == cls::SOURCE_MOB) {
             pad(strong_mut(mob, pid::ESSENCE_DESCRIPTION), n as u16);
             let slots = objs_mut(mob, pid::SLOTS);

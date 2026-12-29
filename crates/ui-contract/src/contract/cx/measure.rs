@@ -82,7 +82,9 @@ impl<C: Component> MeasureCx<'_, C> {
             // The column is an input of this measure call besides its room (step 5 opens the call), and of the calls
             // around it that measure it.
             let ctx = self.ui.ctx();
-            let width = crate::layout::row_alone_room(self.scope).unwrap_or_else(|| crate::layout::flow_room(self.ui, self.scope).x);
+            let width = crate::layout::row_alone_room(self.scope)
+                .or_else(|| crate::layout::spread_alone_room(ctx, self.scope))
+                .unwrap_or_else(|| crate::layout::flow_room(self.ui, self.scope).x);
             let width = layout_memory::read_input(ctx, layout_memory::calls_from(ctx), self.id.with("column_room"), width);
             Some(width).filter(|width| width.is_finite())
         });

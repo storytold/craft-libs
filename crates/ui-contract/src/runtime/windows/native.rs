@@ -9,18 +9,12 @@ use super::spec::{Standing, WindowLevel};
 use super::viewport::{applied_level, owners_below};
 use super::{HandOff, Record, SEARCH_EVERY, shared};
 use crate::runtime::egui::{pass, repaint, viewports};
-use crate::runtime::frame::{PerViewport, Stored};
+use crate::runtime::frame::PerViewport;
 use craft_host::target::{Caps, DoubleClick, Os, WindowState};
 use craft_window::native::{NativeWindow, X11Search, X11Window};
 use craft_window::policy::Frame;
 use egui::{Context, Pos2, Rect, Vec2, ViewportId};
 use std::sync::Arc;
-
-/// The last title the host set for a viewport.
-#[derive(Default)]
-struct SentTitle(Option<String>);
-
-impl Stored for SentTitle {}
 
 fn set_fullscreen(ctx: &Context, viewport: ViewportId, on: bool) {
     if viewport == ViewportId::ROOT && !crate::runtime::egui::root::windowless(ctx) && !crate::runtime::measure::active(ctx) {
@@ -49,7 +43,8 @@ pub enum WindowAction {
     /// Raises the window and gives it OS focus.
     Focus,
     /// Brings the window in front of the app's other windows without giving it focus, as the window holding an
-    /// app-modal layer comes in front of the palettes the modal lowered.
+    /// app-modal layer comes in front of the palettes the modal lowered. A window that stands above every window stays
+    /// where it is among the others that do.
     Raise,
     /// The OS starts moving the window with the pointer.
     StartMove,
@@ -234,15 +229,8 @@ pub fn act(ctx: &Context, viewport: ViewportId, action: WindowAction) -> bool {
             // X11 rejects a title holding a NUL, so the host drops it before the compare: a title that differs only by
             // NULs is the one already sent.
             let title: String = title.chars().filter(|c| *c != '\0').collect();
-            // `ViewportInfo::title` is empty on X11 and Wayland, so the host remembers what it set itself.
-            let fresh = PerViewport::<SentTitle>::with(ctx, viewport, |sent| {
-                let fresh = sent.0.as_deref() != Some(title.as_str());
-                if fresh {
-                    sent.0 = Some(title.clone());
-                }
-                fresh
-            });
-            if fresh {
+            let before = PerViewport::<Record>::with(ctx, viewport, |record| record.told_title.replace(title.clone()));
+            if before.as_ref() != Some(&title) {
                 viewports::command(ctx, viewport, egui::ViewportCommand::Title(title));
             }
         }
@@ -264,9 +252,29 @@ pub(super) fn stands_on_top(ctx: &Context, viewport: ViewportId) -> bool {
 /// How `viewport`'s window at `level` stands given its OS ownership and the app's current state.
 fn standing(ctx: &Context, viewport: ViewportId, level: WindowLevel) -> Standing {
     let os = os_of(ctx);
-    let kept_above_owner = PerViewport::<Record>::with(ctx, viewport, |record| record.kept_above_owner(os));
     let app = shared(ctx, |shared| shared.app);
-    level.standing(app.modal_lowers(ctx, viewport), app, os, kept_above_owner)
+    let at_owner_level = PerViewport::<Record>::with(ctx, viewport, |record| record.stands_at_owner_level(os, app.away));
+    level.standing(app.modal_lowers(ctx, viewport), app, os, at_owner_level)
+}
+
+/// Puts the window of the lifted or popup layer `viewport` in front of the others at `level`, its own level, without giving
+/// it the focus. On macOS, where a window that leaves a level and comes back to it keeps its place, AppKit does it: at
+/// once, before the commands of this frame, so a window that one of them gives the focus comes in front of it. AppKit finds
+/// the window by its title, which is the layer's own and never changes.
+pub(super) fn restack(ctx: &Context, viewport: ViewportId, level: egui::WindowLevel) {
+    if os_of(ctx) != Os::Mac {
+        viewports::restack(ctx, viewport, level);
+        return;
+    }
+    if !crate::runtime::measure::effect(ctx, "windows::restack") {
+        return;
+    }
+    #[cfg(feature = "testing")]
+    shared(ctx, |shared| shared.fronted.push(viewport));
+    let title = PerViewport::<Record>::with(ctx, viewport, |record| record.title.clone());
+    if let Some(window) = title.and_then(|title| NativeWindow::titled(&title, None)) {
+        window.order_front();
+    }
 }
 
 /// Applies `opacity` to the OS window. A faded window is told again in every pass, because the window system's own
@@ -315,6 +323,26 @@ pub(super) fn native_of(ctx: &Context, viewport: ViewportId) -> Option<NativeWin
         record.native = found.clone();
     });
     found
+}
+
+/// The OS window of `viewport` that the system finds in its window order
+/// ([`WindowSystem::window_order`](craft_window::system::WindowSystem::window_order)). On X11 the
+/// root is found by its id ([`note_x11_root`]). The others there, and every window on macOS, are found by the title they
+/// have now, which an app may change after the window opened. AppKit reports it; on X11 it is the one last given to the
+/// window. Call it on Linux only where the app's windows are X11 windows.
+pub(super) fn native_in_order(ctx: &Context, viewport: ViewportId) -> Option<NativeWindow> {
+    #[cfg(feature = "testing")]
+    if let Some(given) = PerViewport::<Record>::with(ctx, viewport, |record| record.in_order.clone()) {
+        return Some(given);
+    }
+    match os_of(ctx) {
+        Os::Mac => NativeWindow::titled(&viewports::title_of(ctx, viewport)?, None),
+        Os::Linux if viewport == ViewportId::ROOT && shared(ctx, |shared| shared.x11_root.is_some()) => {
+            shared(ctx, |shared| shared.x11_root)?.in_order()
+        }
+        Os::Linux => NativeWindow::on_x11(&PerViewport::<Record>::with(ctx, viewport, |record| record.told_title.clone())?),
+        _ => native_of(ctx, viewport),
+    }
 }
 
 /// Routes the Windows hit test of `viewport`'s window to its hit sink, once, when the OS window exists and the app
@@ -380,6 +408,15 @@ impl OnX11 {
         }
     }
 
+    /// The window as the system finds it in its window order.
+    fn in_order(self) -> Option<NativeWindow> {
+        match self {
+            OnX11::Server(window) => window.in_order(),
+            #[cfg(feature = "testing")]
+            OnX11::Scripted => None,
+        }
+    }
+
     /// Takes back the mark of [`Self::own_titled`].
     pub(super) fn disown(self) {
         match self {
@@ -390,7 +427,8 @@ impl OnX11 {
     }
 }
 
-/// Keeps the X11 window that owns the app's floating windows, the root window `window` names.
+/// Keeps the root's X11 window, which `window` names: it owns the app's floating windows, and the window order finds the
+/// root by its id. `window` runs until it is known.
 #[doc(hidden)]
 pub fn note_x11_root(ctx: &Context, window: impl FnOnce() -> Option<X11Window>) {
     if shared(ctx, |shared| shared.x11_root.is_none()) {
@@ -405,15 +443,18 @@ pub(crate) fn script_x11_root(ctx: &Context) {
     shared(ctx, |shared| shared.x11_root = Some(OnX11::Scripted));
 }
 
-/// Marks the owned document window or lifted modal `viewport` as belonging to the root window on X11, where egui's owner
-/// does nothing, so the window manager keeps it above the root. Runs after the window's pass until it succeeds: the
+/// Marks the owned document, tool window or lifted modal `viewport` as belonging to the root window on X11, where
+/// egui's owner does nothing, so the window manager keeps it above the root. Runs after the window's pass until it succeeds: the
 /// window is found by its title and place, which may just have changed ([`X11Search`]). The window manager does not list
 /// a hidden window, so the search waits until it shows.
 pub(super) fn own_on_x11(ctx: &Context, viewport: ViewportId) {
+    use craft_host::target::WindowKind;
+
     let Some(root) = shared(ctx, |shared| shared.x11_root) else { return };
     let now = pass::now(ctx);
     let target = PerViewport::<Record>::with(ctx, viewport, |record| {
-        let floats = record.kind == Some(craft_host::target::WindowKind::Document) || record.lifted;
+        let tool = record.kind == Some(WindowKind::Tool) && record.opener.is_none();
+        let floats = record.kind == Some(WindowKind::Document) || tool || record.lifted;
         let wanted = floats && record.has_os_owner && record.owner == Some(ViewportId::ROOT) && record.x11_owned.is_none();
         record.title.clone().zip(record.facts).filter(|_| wanted && !record.hidden)
     });
