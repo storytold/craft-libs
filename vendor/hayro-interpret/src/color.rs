@@ -2001,6 +2001,11 @@ impl Color {
         self
     }
 
+    /// The same color with `opacity`.
+    pub(crate) fn with_opacity(self, opacity: f32) -> Self {
+        Self { opacity, ..self }
+    }
+
     pub(crate) fn new(color_space: ColorSpace, components: ColorComponents, opacity: f32) -> Self {
         Self {
             color_space,

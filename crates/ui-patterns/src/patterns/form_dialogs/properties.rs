@@ -10,7 +10,9 @@ use super::{
 };
 use crate::buttons::Button;
 use crate::contract::{Bind, CollectionEvent, NoValue, Outcome, Props as _, Remember as _, Sampler as _, Show as _, ShowCollection as _, clicked};
-use crate::dialog::{DialogId, DialogResult, DialogStack, DrawnColors, FieldRefusal, HeldAnswer, HeldOk, HoldsOk, StackDialog, dialog_id};
+use crate::dialog::{
+    DialogId, DialogResult, DialogStack, DrawnColors, FieldRefusal, HeldAnswer, HeldOk, HoldsOk, StackDialog, dialog_id, whole_number,
+};
 use crate::display::Text;
 use crate::form::AfterSlider;
 use crate::list::ListRow;
@@ -47,7 +49,8 @@ pub enum TabLayout {
     /// A tab strip above the rows.
     #[default]
     Strip,
-    /// The tabs as a list of sections at the start edge.
+    /// The tabs as a list of sections at the start edge; in a window too narrow for the list and the rows, as a select
+    /// above the rows.
     List,
 }
 
@@ -195,16 +198,19 @@ impl Outcome for PropertiesOutput {
 }
 
 /// A properties dialog: a builder over a tabbed [`ParamDialog`] ([`into_param_dialog`](PropertiesDialog::into_param_dialog)),
-/// a `TabStrip` over the tabs (none with one tab) and the rows of the shown tab over the values of all of them.
+/// with a tab strip above the rows by default. With [`TabLayout::List`], a list of sections stands beside the rows when
+/// there is room, and a select stands above the rows in a narrow window. A single tab needs no navigation control.
 ///
-/// - Keys: Tab walks the rows of the shown tab, arrows on the strip switch tabs, Enter is OK, Escape cancels.
+/// - Keys: Tab walks the controls of the shown tab. Arrows on the strip switch tabs. In the sections list, Up and Down
+///   pick the section above or below. In the select, Space opens the options, arrows move through them, and Enter
+///   picks one.
+///   Enter accepts the dialog and Escape cancels when the focused control leaves the key to the dialog.
 /// - Read-only: the dialog has one button, and every row shows its value without a control; whichever way it closes
 ///   it answers with empty values. A [`PropertiesTab::read_only`] tab shows its values only, under its note.
 /// - Values: the `values` binding holds them; the first pass fills the rows' defaults for keys it lacks. Alt turns
 ///   Cancel into Reset, which restores the values from when the dialog opened.
 /// - Shared rows: the [`shared`](PropertiesDialog::shared) rows show with every tab, where `shared_rows` puts them.
-/// - Tab: the `tab` binding says which tab shows; without it the shown tab is kept while the dialog is open; with
-///   [`TabLayout::List`] the tabs stand as a list of sections at the start edge instead of a strip.
+/// - Tab: the `tab` binding says which tab shows. Without it, the shown tab is kept while the dialog is open.
 /// - Reset Panel: a footer button, enabled while the shown tab is [`resettable`](PropertiesTab::resettable); it puts
 ///   that tab's keys back to their rows' defaults, and Alt on Cancel still restores the values from when the dialog
 ///   opened.
@@ -511,8 +517,11 @@ impl<'a> PropertiesDialog<'a> {
             let title_of = |key: &usize| tabs.get(*key).map_or(Label::Empty, |tab| tab.title.clone());
             match (tabs.len() > 1, tab_layout) {
                 (true, TabLayout::List) => {
-                    let picked =
-                        SectionList::new(title.clone(), &titles, current).show(ui, |key| ListRow::new(title_of(key)), |ui| show_rows(ui, current));
+                    let picked = SectionList::new(title.clone(), &titles, current).select_when_narrow(title_of).show(
+                        ui,
+                        |key| ListRow::new(title_of(key)),
+                        |ui| show_rows(ui, current),
+                    );
                     current = picked.map_or(current, |key| key.min(last));
                 }
                 (true, TabLayout::Strip) => {
@@ -744,6 +753,34 @@ impl HostedPropertiesDialog {
             None => Value::from(at),
         }
     }
+
+    /// Writes one field of [`StackDialog::set_json_fields`], which puts everything back when this refuses.
+    fn write_field(&mut self, field: &str, value: &Value) -> Result<(), String> {
+        let rejects = || FieldRefusal::Rejects(value).message(field);
+        match field {
+            "tab" => {
+                let tabs = self.tabs();
+                let at = match value {
+                    Value::String(key) => tabs.iter().position(|tab| tab.key.as_deref() == Some(key.as_str())),
+                    Value::Number(_) => whole_number::<usize>(value).filter(|at| *at < tabs.len()),
+                    _ => None,
+                };
+                self.tab = at.ok_or_else(rejects)?;
+                Ok(())
+            }
+            "preview" if self.previews => {
+                self.preview_on = value.as_bool().ok_or_else(rejects)?;
+                Ok(())
+            }
+            _ => {
+                let (read_only, params) = self.params();
+                if read_only {
+                    return Err(FieldRefusal::ReadOnly.message(field));
+                }
+                set_param_field(&params, &mut self.fields, field, value.clone())
+            }
+        }
+    }
 }
 
 impl StackDialog for HostedPropertiesDialog {
@@ -845,31 +882,23 @@ impl StackDialog for HostedPropertiesDialog {
     }
 
     /// Takes `tab` (a key, or a position), `preview` (a bool), else a param field over every tab's params; inactive and
-    /// unknown fields are refused.
-    fn set_json_field(&mut self, _: &Context, field: &str, value: Value) -> Result<(), String> {
-        match field {
-            "tab" => {
-                let tabs = self.tabs();
-                let at = match &value {
-                    Value::String(key) => tabs.iter().position(|tab| tab.key.as_deref() == Some(key.as_str())),
-                    Value::Number(at) => at.as_u64().and_then(|at| usize::try_from(at).ok()).filter(|at| *at < tabs.len()),
-                    _ => None,
-                };
-                self.tab = at.ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
-                Ok(())
-            }
-            "preview" if self.previews => {
-                self.preview_on = value.as_bool().ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
-                Ok(())
-            }
-            _ => {
-                let (read_only, params) = self.params();
-                if read_only {
-                    return Err(FieldRefusal::ReadOnly.message(field));
-                }
-                set_param_field(&params, &mut self.fields, field, value)
+    /// unknown fields are refused, and a refused field changes nothing.
+    fn set_json_field(&mut self, ctx: &Context, field: &str, value: Value) -> Result<(), String> {
+        self.set_json_fields(ctx, &[(field.to_owned(), value)])
+    }
+
+    /// Sets the fields in turn, each over the values the ones before it left. A refusal puts back the values, the shown
+    /// tab and the Preview check box as they were before the first: a key that had no value, a mixed mark and the value
+    /// of a disabled row too, which `json_fields` does not list or `set_json_field` does not take.
+    fn set_json_fields(&mut self, _: &Context, fields: &[(String, Value)]) -> Result<(), String> {
+        let before = (self.fields.clone(), self.tab, self.preview_on);
+        for (field, value) in fields {
+            if let Err(refusal) = self.write_field(field, value) {
+                (self.fields, self.tab, self.preview_on) = before;
+                return Err(refusal);
             }
         }
+        Ok(())
     }
 
     /// The values, as OK answers them (empty values when read-only); none while OK is disabled. A held dialog files the
