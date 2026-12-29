@@ -131,6 +131,10 @@ fn flat_lzw_tiles_cut_by_the_image_edge_are_complete() {
                 for e in d.entries.iter_mut().filter(|e| e.0 == 259) {
                     e.2 = vec![V::N(5)];
                 }
+                // A BigTIFF may store the width in eight bytes.
+                for e in d.entries.iter_mut().filter(|e| big && e.0 == 256) {
+                    e.1 = LONG8;
+                }
                 let img = decode_ok(&build(little, big, &[d], &[0]).bytes);
                 assert_eq!(img.data(), &want[..], "{w}x{h}, {spp} samples, planar {planar}, little {little}, big {big}");
                 assert_eq!(img.warnings, []);

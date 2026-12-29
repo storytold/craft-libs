@@ -570,6 +570,8 @@ fn width_patch(f: &File<'_>, dir: &Ifd, width: u64) -> Option<(u64, Vec<u8>)> {
     let len = match e.ty {
         3 if width <= u64::from(u16::MAX) => 2,
         4 if width <= u64::from(u32::MAX) => 4,
+        // The `tiff` crate takes no wider image, however the width is stored.
+        16 if width <= u64::from(u32::MAX) => 8,
         _ => return None,
     };
     Some((e.value_at, encode_uint(f, width, len)))
