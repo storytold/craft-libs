@@ -60,16 +60,21 @@ fn bed_on(root: Node<usize>) -> Bed {
 }
 
 fn bed_with(root: Node<usize>, specs: impl PanelSpecs<usize> + 'static) -> Bed {
-    let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))));
+    bed_in(ROOM, Layout::new(Some(root), Vec::new()), specs, DockConfig::default())
+}
+
+/// `layout` with the panels of `specs` in a dock of `config` that fills `room`.
+pub(super) fn bed_in(room: Vec2, layout: Layout<usize>, specs: impl PanelSpecs<usize> + 'static, config: DockConfig) -> Bed {
+    let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(layout))));
     let shown: Shown = Rc::default();
     let (held, seen, specs) = (Rc::clone(&workspace), Rc::clone(&shown), Tracked::new(specs));
     let mut fixture = Fixture::new(move |ui| {
         let mut workspace = held.borrow().clone();
         let mut panels = Panels { shown: Rc::clone(&seen) };
-        DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut panels, DockConfig::default()).show(ui);
+        DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut panels, config.clone()).show(ui);
         *held.borrow_mut() = workspace;
     });
-    fixture.room(ROOM).settle();
+    fixture.room(room).settle();
     Bed { fixture, workspace, shown }
 }
 
@@ -113,7 +118,7 @@ fn hold_group_at(bed: &mut Bed, panel: usize, to: Pos2) {
 }
 
 /// Presses `from` and drags to `to`, holding the button there.
-fn hold_at(bed: &mut Bed, from: Pos2, to: Pos2) {
+pub(super) fn hold_at(bed: &mut Bed, from: Pos2, to: Pos2) {
     bed.fixture.frame(vec![moved(from)]);
     bed.fixture.frame(vec![press(from)]);
     for step in 1..=4 {
@@ -228,9 +233,9 @@ fn a_tab_dropped_on_a_strip_at_the_layouts_top_edge_joins_its_group_and_the_edge
 
 /// The panels of `canvases` are canvases, which take frames beside them when `splits`.
 #[derive(PlainData)]
-struct Canvas {
-    canvases: &'static [usize],
-    splits: bool,
+pub(super) struct Canvas {
+    pub(super) canvases: &'static [usize],
+    pub(super) splits: bool,
 }
 
 impl PanelSpecs<usize> for Canvas {

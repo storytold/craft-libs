@@ -2,20 +2,16 @@
 //! a float.
 
 use super::Numbered;
-use super::drop_preview::{Bed, Panels, ROOM, SLACK, Shown, drop_tab, foot, group_rect, hold_tab_at, row, same, tab};
+use super::drop_preview::{Bed, ROOM, SLACK, bed_in, drop_tab, foot, group_rect, hold_tab_at, row, same, tab};
 use craft_behavior::Axis;
-use craft_behavior::dock::{Column, DockEdge, Group, Layout, Node, SplitSize, Workspace};
-use craft_ui::contract::{Bind, PlainData, Tracked};
+use craft_behavior::dock::{Column, DockEdge, Group, Layout, Node, SplitSize};
+use craft_ui::contract::PlainData;
 use craft_ui::docking::{DockConfig, DockGrid, DropMarks, PanelSpec, PanelSpecs};
-use craft_ui::patterns::dock::DockArea;
 use craft_ui::runtime::drag::{self, DropMark};
 use craft_ui::style::StyleCx;
 use craft_ui::testing::pointer::{moved, press, release};
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::trial;
 use egui::{Modifiers, Pos2, Rect, Shape};
-use std::cell::RefCell;
-use std::rc::Rc;
-use std::sync::Arc;
 
 /// `[1, 2]` beside `[3]`, under `[4]`, in a dock that marks drops with `marks`.
 fn bed_marking(marks: DropMarks) -> Bed {
@@ -24,17 +20,7 @@ fn bed_marking(marks: DropMarks) -> Bed {
 
 /// `root` with the panels of `specs`, in a dock that marks drops with `marks`.
 fn bed_of(marks: DropMarks, root: Node<usize>, specs: impl PanelSpecs<usize> + 'static) -> Bed {
-    let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))));
-    let shown: Shown = Rc::default();
-    let (held, seen, specs) = (Rc::clone(&workspace), Rc::clone(&shown), Tracked::new(specs));
-    let mut fixture = Fixture::new(move |ui| {
-        let mut workspace = held.borrow().clone();
-        let mut panels = Panels { shown: Rc::clone(&seen) };
-        DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut panels, DockConfig::default().drop_marks(marks)).show(ui);
-        *held.borrow_mut() = workspace;
-    });
-    fixture.room(ROOM).settle();
-    Bed { fixture, workspace, shown }
+    bed_in(ROOM, Layout::new(Some(root), Vec::new()), specs, DockConfig::default().drop_marks(marks))
 }
 
 /// The filled rects the frame painted, without the panels' own: those inside `area` and at least half as large.

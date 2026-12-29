@@ -411,14 +411,16 @@ where
 ///
 /// It accepts a move only. A release over a spot docks the unit there. With `placing`, the mark over a spot is the
 /// region the unit takes once dropped, laid out in the room the dock registered ([`placed_rect`]); a tab insertion
-/// marks the group it joins as shown now, with its tab line; a reorder inside the unit's own group, and a drop whose panels get no rect of their own, mark
-/// the spot ([`DockSpot::mark`]). [`marks`](Self::marks) picks lines along the edges instead of regions. Ctrl or Cmd held at the release floats it
-/// instead (Photoshop: the key prevents docking), and with `float_on_empty` a release that no spot takes floats it over a
-/// canvas and outside the dock's room; both float it into `space` under the pointer. Over panels and the boundaries
-/// between them ([`DockTargets::register_ground`]) a release that no spot takes leaves the unit where it is: the target
-/// refuses it and keeps it from the window-wide targets (`DropTarget::refusal`), such as the tab strip that would tear the
-/// tab off. The spot under the pointer stays the target until the pointer is clear of its border. A floating window dragged by its title bar moves itself and never
-/// floats into another window. Fields are assigned by the dock after [`Self::new`].
+/// marks the group it joins as shown now, with its tab line; a reorder inside the unit's own group, and a drop whose
+/// panels get no rect of their own, mark the spot ([`DockSpot::mark`]). [`marks`](Self::marks) picks lines along the
+/// edges instead of regions. Ctrl or Cmd held at the release floats it instead (Photoshop: the key prevents docking),
+/// and with `float_on_empty` a release that no spot takes floats it over a canvas and outside the dock's room; both
+/// float it into `space` under the pointer. Over panels and the boundaries between them
+/// ([`DockTargets::register_ground`]) a release that no spot takes leaves the unit where it is: the target refuses it
+/// and keeps it from the window-wide targets (`DropTarget::refusal`), such as the tab strip that would tear the tab
+/// off. The spot under the pointer stays the target until the pointer is clear of its border. A floating window
+/// dragged by its title bar moves itself and never floats into another window. Fields are assigned by the dock after
+/// [`Self::new`].
 #[non_exhaustive]
 pub struct DockDropTarget<'a, P> {
     ctx: &'a Context,

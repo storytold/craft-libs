@@ -1684,8 +1684,9 @@ pub(crate) fn show_mark(ctx: &Context, mark: Option<DropMark>) {
 }
 
 /// Records that `owner`'s `ordinal`th target on `layer` accepts at the pointer a drop doing `op`, or keeps it
-/// ([`TargetReach::refuses`]), with its mark and the place of the payload's name in layer space, the tokens of the target's region and its `reach`. A replay registers
-/// under the ordinal its target's replayed [`take_ordinal`] just gave it in this pass.
+/// ([`TargetReach::refuses`]), with its mark and the place of the payload's name in layer space, the tokens of the
+/// target's region and its `reach`. A replay registers under the ordinal its target's replayed [`take_ordinal`] just gave
+/// it in this pass.
 pub(crate) fn register(ctx: &Context, key: (Id, u32), layer: Layer, shown: Marked, op: DropOperation, tokens: Arc<UiTokens>, reach: TargetReach) {
     crate::runtime::replay::journal(
         ctx,
@@ -2357,8 +2358,8 @@ fn note_queued_release(ctx: &Context, viewport: ViewportId, raw: &pointer::Point
 }
 
 /// What a component's target in another viewport than the running one, under the pointer, does with the drop: one that had
-/// it in that viewport's last pass, or one its running pass registered. The main window's pass runs around the passes of its OS
-/// windows, so what it registered in this frame, at the pointer the source window saw last, comes before their end
+/// it in that viewport's last pass, or one its running pass registered. The main window's pass runs around the passes of
+/// its OS windows, so what it registered in this frame, at the pointer the source window saw last, comes before their end
 /// hooks: a release in an OS window right as the pointer reaches the main window's target still drops there.
 pub(crate) fn held_elsewhere(ctx: &Context) -> Option<Holds> {
     let viewport = pass::current_viewport(ctx);

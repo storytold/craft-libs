@@ -479,8 +479,7 @@ struct Reported {
 /// body. Show it with `show_at(group_rect)` in the body of a `SplitArea`, with an `IdSource::Id` made from the
 /// group's anchor so its state survives a re-dock. Under a `dock` id it registers the spots a drop lands on: the
 /// strip, and (while expanded) the middle of the body and the sides its [`zones`](DockGroup::zones) rule gives it. The
-/// group is an instance of the
-/// `dockGroup` command scope: it publishes the panel command states it is given and reports the commands that reach it.
+/// group is an instance of the `dockGroup` command scope: it publishes the panel command states it is given and reports the commands that reach it.
 /// It is a pane of the app: F6 visits each group and lands on its shown tab, never in a hidden one.
 #[derive(crate::contract::Component, crate::contract::Props)]
 #[component(container, overlay, probe(DockGroup<'static, usize>))]

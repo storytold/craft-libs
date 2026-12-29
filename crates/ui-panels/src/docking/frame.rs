@@ -208,9 +208,10 @@ pub struct EdgeBand {
     pub narrowed: bool,
 }
 
-/// The bands of the outer edges that take a frame (`DockConfig::takes_frame_at`), for the leaves of a layout as drawn, each as its tree path
-/// and rect. An edge area is the node `Layout::edge_path` names, with `canvas` marking the panels it narrows to. Without side zones the band is the
-/// edge band, with them the side edge band; either is at most a quarter of the area.
+/// The bands of the outer edges that take a frame (`DockConfig::takes_frame_at`), for the leaves of a layout as drawn, each
+/// as its tree path and rect. An edge area is the node `Layout::edge_path` names, with `canvas` marking the panels it
+/// narrows to. Without side zones the band is the edge band, with them the side edge band; either is at most a quarter of
+/// the area.
 pub fn edge_bands<P: Clone + Eq + Hash>(
     layout: &Layout<P>,
     leaves: &[(Vec<bool>, Rect)],
