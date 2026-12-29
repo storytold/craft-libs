@@ -92,6 +92,33 @@ fn a_freeform_that_does_not_fill_its_box_is_placed_by_the_box() {
     }
 }
 
+/// What a `draw:path` keeps, a custom shape's path keeps: a line of one point, and as many points.
+#[test]
+fn a_freeform_written_as_a_custom_shape_keeps_its_points() {
+    let many: Vec<String> = (0..craft_wordmodel::freeform::MAX_POINTS).map(|i| format!("{},{}", 10_000 + i % 4000, 10_000 + 3 * i % 4000)).collect();
+    let many = format!(
+        r#"<draw:polygon text:anchor-type="paragraph" svg:width="2in" svg:height="2in" svg:viewBox="0 0 14400 14400" draw:points="{}"/>"#,
+        many.join(" ")
+    );
+    let paths: Vec<String> = (0..20).map(|p| format!("M {p} 0{} Z", " L 500 600 L 700 600".repeat(200))).collect();
+    let paths = format!(
+        r#"<draw:path text:anchor-type="paragraph" svg:width="1in" svg:height="1in" svg:viewBox="0 0 1000 1000" svg:d="{}"/>"#,
+        paths.join(" ")
+    );
+    let point = r#"<draw:polyline text:anchor-type="paragraph" svg:width="1in" svg:height="1in" svg:viewBox="0 0 100 100" draw:points="50,50"/>"#;
+    for shape in [many.as_str(), &paths, point] {
+        let d = open(shape);
+        let bytes = crate::text::tests::export_model(&d).unwrap();
+        assert!(content_of(&bytes).contains("<draw:custom-shape "));
+        let shape = |d: &Document| {
+            let points = |d: &Document| drawn(d).into_iter().flat_map(|s| s.2).map(|(p, closed)| (p.len(), closed)).collect::<Vec<_>>();
+            (points(d), drawn(d).first().map(|s| s.0))
+        };
+        assert!(shape(&d).0.iter().any(|(n, _)| *n > 0));
+        assert_eq!(shape(&import(&bytes).unwrap()), shape(&d));
+    }
+}
+
 #[test]
 fn arcs_and_quadratic_curves_reach_their_ends() {
     let d =

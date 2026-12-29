@@ -13,18 +13,23 @@ use super::xml::{Attrs, get};
 use craft_wordmodel::freeform::Freeform;
 use craft_wordmodel::para::ShapeKind;
 
-/// Most equations read, most levels one may refer down through, most path tokens and points.
+/// Most equations read, and most levels one may refer down through.
 const MAX_EQUATIONS: usize = 512;
 const MAX_DEPTH: usize = 64;
-const MAX_TOKENS: usize = 20_000;
-const MAX_POINTS: usize = 20_000;
+/// Most path tokens (as many as a `draw:path`'s: freeforms are written as either) and points.
+const MAX_TOKENS: usize = 200_000;
+const MAX_POINTS: usize = 100_000;
+/// Most points a path has when an arc is still followed: a few numbers make many points.
+const MAX_ARC_POINTS: usize = 20_000;
 /// Farthest a point goes from the view box's origin, either way.
 const MAX_COORD: f64 = 1e7;
 /// Straight steps an arc of a full turn is followed in.
 const ARC_STEPS: f64 = 64.0;
 
-/// Longest path or formula kept, in bytes.
+/// Longest formula kept, in bytes.
 const MAX_TEXT: usize = 64 * 1024;
+/// Longest path kept, in bytes.
+const MAX_PATH_TEXT: usize = 2 * 1024 * 1024;
 
 /// A custom shape's geometry being read: its path, view box and adjustment values, then its
 /// equations, from the `draw:equation` children.
@@ -35,9 +40,9 @@ pub(super) struct Pending {
     equations: Vec<(String, String)>,
 }
 
-/// `s` cut to at most `MAX_TEXT` bytes, at a character boundary.
-fn capped(s: &str) -> String {
-    let mut end = s.len().min(MAX_TEXT);
+/// `s` cut to at most `max` bytes, at a character boundary.
+fn capped(s: &str, max: usize) -> String {
+    let mut end = s.len().min(max);
     while !s.is_char_boundary(end) {
         end -= 1;
     }
@@ -55,9 +60,9 @@ impl Pending {
         }
         let path = get(a, "draw:enhanced-path")?;
         Some(Box::new(Pending {
-            path: capped(path),
+            path: capped(path, MAX_PATH_TEXT),
             vb: super::path::view_box(get(a, "svg:viewBox")),
-            modifiers: capped(get(a, "draw:modifiers").unwrap_or_default()),
+            modifiers: capped(get(a, "draw:modifiers").unwrap_or_default(), MAX_TEXT),
             equations: Vec::new(),
         }))
     }
@@ -68,7 +73,7 @@ impl Pending {
             return;
         }
         if let (Some(n), Some(f)) = (get(a, "draw:name"), get(a, "draw:formula")) {
-            self.equations.push((capped(n.trim()), capped(f)));
+            self.equations.push((capped(n.trim(), MAX_TEXT), capped(f, MAX_TEXT)));
         }
     }
 
@@ -303,6 +308,9 @@ impl Pen {
     /// An arc of the ellipse centred at `c` with radii `r`, from angle `a0` to `a1` (radians,
     /// the y axis down): a line (or a move, `jump`) to its start, then steps along it.
     fn arc(&mut self, c: (f64, f64), r: (f64, f64), a0: f64, a1: f64, jump: bool) {
+        if self.points >= MAX_ARC_POINTS {
+            return;
+        }
         let point = |a: f64| (c.0 + r.0 * a.cos(), c.1 + r.1 * a.sin());
         let start = point(a0);
         // A line to the start, unless the pen is there already.
@@ -430,7 +438,7 @@ pub(super) fn freeform(path: &str, vb: Option<[f32; 4]>, modifiers: &str, equati
             _ => {}
         }
     }
-    if pen.points < 2 {
+    if pen.points == 0 {
         return None;
     }
     super::path::path(&pen.d, Some(vb.map(|v| v as f32)))
