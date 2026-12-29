@@ -267,6 +267,36 @@ fn a_cell_merged_across_rows_has_its_last_rows_bottom_line() {
     assert_eq!(side(cells(&back)[0].borders, |b| b.bottom), Some((BorderStyle::Single, 2.0)));
 }
 
+/// However many rows it is merged across: the last one's line, not one's before it.
+#[test]
+fn a_cell_merged_across_many_rows_has_its_last_rows_bottom_line() {
+    use craft_wordmodel::props::VMerge;
+    let line = |width| Some(Border { style: BorderStyle::Single, width, color: Some(Rgb(255, 0, 0)), space: 0.0 });
+    let rows = 1001;
+    let mut d = Document::new();
+    let mut t = craft_wordmodel::Table::new(rows, 1, 288.0);
+    for (r, row) in t.rows.iter_mut().enumerate() {
+        row.cells[0].props.vmerge = if r == 0 { VMerge::Restart } else { VMerge::Continue };
+        let bottom = if r + 1 == rows { line(2.0) } else { line(1.0) };
+        row.cells[0].props.borders = Some(Borders { bottom, ..Borders::default() });
+    }
+    d.body = vec![std::sync::Arc::new(Block::Table(t)), craft_wordmodel::para_block(craft_wordmodel::Paragraph::default())];
+    let back = import(&export(&d).unwrap()).unwrap();
+    assert_eq!(side(cells(&back)[0].borders, |b| b.bottom), Some((BorderStyle::Single, 2.0)));
+}
+
+/// An ODT file states the line in the merged cell's first row: it stays when the table is written
+/// anew.
+#[test]
+fn a_merged_cell_read_from_odt_keeps_its_bottom_line() {
+    let content = format!(
+        r#"<office:document-content {NS_T}><office:automatic-styles><style:style style:name="M" style:family="table-cell"><style:table-cell-properties fo:border="none" fo:border-bottom="2pt solid #ff0000"/></style:style><style:style style:name="N" style:family="table-cell"><style:table-cell-properties fo:border="none"/></style:style></office:automatic-styles><office:body><office:text><table:table table:name="T"><table:table-column table:number-columns-repeated="2"/><table:table-row><table:table-cell table:style-name="M" table:number-rows-spanned="2"><text:p>a</text:p></table:table-cell><table:table-cell table:style-name="N"><text:p>b</text:p></table:table-cell></table:table-row><table:table-row><table:covered-table-cell/><table:table-cell table:style-name="N"><text:p>c</text:p></table:table-cell></table:table-row></table:table><text:p>End</text:p></office:text></office:body></office:document-content>"#
+    );
+    let d = import(&package(&content, None)).unwrap();
+    let back = import(&crate::text::tests::export_model(&d).unwrap()).unwrap();
+    assert_eq!(side(cells(&back)[0].borders, |b| b.bottom), Some((BorderStyle::Single, 2.0)));
+}
+
 /// A one-cell table with style `T` (and `auto` automatic styles), its cell `C`.
 fn one_cell_table(auto: &str, styles: Option<&str>) -> Document {
     let content = format!(

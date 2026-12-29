@@ -13,6 +13,33 @@ pub(in crate::text) fn mirror_sides(c: &mut Cell) {
     }
 }
 
+/// Gives the bottom line of each cell merged across rows, which ODF states in its first row, to the
+/// cells it covers in its last one too, where the document model (as Word) has it.
+fn merged_bottoms(rows: &mut [Vec<Cell>]) {
+    for r in 0..rows.len() {
+        let mut at = 0u32;
+        let mut merged = Vec::new();
+        for c in rows.get(r).into_iter().flatten() {
+            let start = at;
+            at = at.saturating_add(c.colspan.max(1));
+            if c.rowspan > 1
+                && let Some(line) = c.borders.and_then(|b| b.bottom).filter(|b| b.is_visible())
+            {
+                merged.push(((r + c.rowspan as usize - 1).min(rows.len() - 1), start..at, line));
+            }
+        }
+        for (last, columns, line) in merged {
+            let mut at = 0u32;
+            for c in rows.get_mut(last).into_iter().flatten() {
+                if c.covered && columns.contains(&at) {
+                    c.borders.get_or_insert_with(Default::default).bottom = Some(line);
+                }
+                at = at.saturating_add(c.colspan.max(1));
+            }
+        }
+    }
+}
+
 /// Give each edge two cells share the line either cell draws: LibreOffice gives a shared edge to
 /// one of them only (the left cell's right side is `none`, the right cell's left side draws it),
 /// while WordCraft's cells each draw their own four sides. The cell below is the one in the next
@@ -156,6 +183,7 @@ impl TableB {
         if self.extra.rtl {
             rows.iter_mut().flatten().for_each(mirror_sides);
         }
+        merged_bottoms(&mut rows);
         share_edges(&mut rows);
         // A table whose cells all say "no line" draws none.
         let stated = rows.iter().flatten().filter(|c| !c.covered).all(|c| c.borders.is_some());

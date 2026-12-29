@@ -57,7 +57,7 @@ pub(in crate::text) fn cell_props(t: &FTable, ri: usize, g0: usize, c: &model::C
         })
     });
     // A cell merged across rows ends in the last of them, where Word's files give its bottom line.
-    let end = ri + c.rowspan.clamp(1, 1000) as usize - 1;
+    let end = (ri + c.rowspan.max(1) as usize - 1).min(t.rows.len().saturating_sub(1));
     let last = t.rows.get(end).filter(|_| end > ri).and_then(|r| cell_starting_at(r, g0)).filter(|l| l.covered && l.borders.is_some()).unwrap_or(c);
     let below = t.rows.get(end + 1).and_then(|r| cell_starting_at(r, g0));
     let left = shared(line(c, |b| b.left), left_cell.and_then(|l| line(l, |b| b.right)));
