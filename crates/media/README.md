@@ -1266,6 +1266,10 @@ always built, so a crate that uses only `bitstream` can name it too. `isobmff::B
 `Read + Seek`; it is `Send + Sync` when the reader is `Send`. Implement the trait once for a
 custom source (a web `Blob`, a network range reader) to use every container with it.
 
+`ByteSource::check_memory(bytes)` is asked before a reader allocates, and an error from it ends the
+read. By default every allocation may go ahead. `craft-affinity` asks it; the containers of this crate
+do not. A source that wraps another one passes the call on, as `&T`, `Arc<T>` and `Box<T>` do.
+
 ## Interleaving live streams
 
 `craft_media::interleave::Interleaver` (always built) merges the packets of several live streams,

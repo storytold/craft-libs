@@ -19,9 +19,11 @@ use crate::weld::Welds;
 thread_local! {
     /// The contour passes made over an arrangement on this thread, each of which walks all of it.
     pub(crate) static CONTOUR_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    /// How many of the next passes of [`Arrangement::contours_by_side`] on this thread give no
-    /// contours, as a pass that fails does.
+    /// How many of the next passes of [`Arrangement::contours_by_side`] and [`contours_of`] on this
+    /// thread fail: the first gives no contours then, and the second an error.
     pub(crate) static FAILING_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many passes on this thread still run before [`FAILING_PASSES`] counts.
+    static SPARED_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The times [`Arrangement::covered`] listed the inputs over a face on this thread.
     pub(crate) static COVERS_LISTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The paths [`normalize_bez`] was given on this thread.
@@ -480,10 +482,10 @@ impl Arrangement {
     }
 
     /// [`Arrangement::contours_covering`] with the test on the windings themselves (see [`Self::covered`]).
-    pub(crate) fn contours_where(&self, pred: impl Fn(&Multi) -> bool) -> Contours {
+    pub(crate) fn contours_where(&self, pred: impl Fn(&Multi) -> bool) -> Result<Contours, PathOpsError> {
         #[cfg(test)]
         CONTOUR_PASSES.with(|n| n.set(n.get() + 1));
-        self.top.contours(pred)
+        contours_of(&self.top, pred)
     }
 
     /// The contours of the faces where `pred` holds for the half-edges with the face on their
@@ -492,8 +494,7 @@ impl Arrangement {
         #[cfg(test)]
         {
             CONTOUR_PASSES.with(|n| n.set(n.get() + 1));
-            if let Some(left) = FAILING_PASSES.with(std::cell::Cell::get).checked_sub(1) {
-                FAILING_PASSES.with(|n| n.set(left));
+            if pass_fails() {
                 return Contours::default();
             }
         }
@@ -503,14 +504,14 @@ impl Arrangement {
     /// The contours of the faces where `pred` holds for the flags of [`Self::mask`]: the form the
     /// tests compare [`Self::contours_covering`] with.
     #[cfg(test)]
-    pub(crate) fn contours(&self, pred: impl Fn(&[bool]) -> bool) -> Contours {
+    pub(crate) fn contours(&self, pred: impl Fn(&[bool]) -> bool) -> Result<Contours, PathOpsError> {
         self.contours_where(|w| pred(&self.mask(w)))
     }
 
     /// The contours of the faces where `pred` holds for the inputs that cover them
     /// ([`Self::covered`], ascending). One list is refilled for each winding the pass tests, so a
     /// test costs the size of the face's cover, not the number of inputs.
-    pub(crate) fn contours_covering(&self, pred: impl Fn(&[usize]) -> bool) -> Contours {
+    pub(crate) fn contours_covering(&self, pred: impl Fn(&[usize]) -> bool) -> Result<Contours, PathOpsError> {
         let cover = RefCell::new(Vec::new());
         self.contours_where(|w| {
             let mut c = cover.borrow_mut();
@@ -524,7 +525,7 @@ impl Arrangement {
     /// sweep itself (native builds only: on the web a panic aborts, whatever is caught here). Used by the calls that can return an error; the rest have none to return and let the engine's
     /// guard report it.
     pub(crate) fn try_contours(&self, pred: impl Fn(&[usize]) -> bool) -> Result<Contours, PathOpsError> {
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.contours_covering(pred))).map_err(|_| PathOpsError::Degenerate)
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.contours_covering(pred))).map_err(|_| PathOpsError::Degenerate)?
     }
 
     /// Vertices where three or more edges meet (true intersections / touch points).
@@ -1008,7 +1009,41 @@ pub(crate) fn normalize_bez_budgeted(bp: &BezPath, rule: FillRule, cap: usize) -
     {
         return Ok(united);
     }
-    sweep_path(&bp, eps, |top| top.contours(|w| inside(rule, *w)))
+    sweep_path(&bp, eps, |top| contours_of(top, |w| inside(rule, *w)))?
+}
+
+/// The contours of the faces of `top` whose winding `pred` accepts, or [`PathOpsError::Degenerate`]
+/// when the sweep gave the faces around a point windings that contradict each other.
+/// [`Topology::contours`] gives no contours then, which looks the same as an empty result.
+fn contours_of<W: WindingNumber>(top: &Topology<W>, pred: impl Fn(&W) -> bool) -> Result<Contours, PathOpsError> {
+    #[cfg(test)]
+    if pass_fails() {
+        return Err(PathOpsError::Degenerate);
+    }
+    top.try_contours(pred).map_err(|_| PathOpsError::Degenerate)
+}
+
+/// Whether [`FAILING_PASSES`] makes this contour pass fail.
+#[cfg(test)]
+fn pass_fails() -> bool {
+    let count_down = |n: &std::cell::Cell<usize>| {
+        let left = n.get().checked_sub(1);
+        n.set(left.unwrap_or(0));
+        left.is_some()
+    };
+    !SPARED_PASSES.with(count_down) && FAILING_PASSES.with(count_down)
+}
+
+/// What `call` gives when the contour passes in it numbered `passes`, from 0, fail, as one does
+/// when the windings around a point contradict each other.
+#[cfg(test)]
+pub(crate) fn with_failing_passes<T>(passes: std::ops::Range<usize>, call: impl FnOnce() -> T) -> T {
+    SPARED_PASSES.with(|n| n.set(passes.start));
+    FAILING_PASSES.with(|n| n.set(passes.len()));
+    let result = call();
+    SPARED_PASSES.with(|n| n.set(0));
+    FAILING_PASSES.with(|n| n.set(0));
+    result
 }
 
 /// What `read` takes from the sweep of `bp`, which [`snap_horizontals`] has snapped, with tolerance
@@ -1032,7 +1067,9 @@ pub fn boolean(a: &PathData, a_rule: FillRule, b: &PathData, b_rule: FillRule, o
 /// region (#5478). So the windings are checked against each operand's own area
 /// (`windings_add_up`); when they don't add up, each operand is first resolved on its own into
 /// simple contours (`resolved`) and the operation runs again on those. When that doesn't add up
-/// either, the first result is kept (as before the check).
+/// either, the first result is kept (as before the check). Windings that contradict each other
+/// around a point can leave no first result to keep; the call then returns
+/// [`PathOpsError::Degenerate`].
 pub fn try_boolean(a: &PathData, a_rule: FillRule, b: &PathData, b_rule: FillRule, op: BoolOp, precision: f64) -> Result<PathData, PathOpsError> {
     try_boolean_with_check(a, a_rule, b, b_rule, op, precision, false)
 }
@@ -1061,8 +1098,8 @@ fn try_boolean_with_check(
 ) -> Result<PathData, PathOpsError> {
     let (pa, pb) = (fill_bezpath(a), fill_bezpath(b));
     let mut arr = Arrangement::new(vec![(pa.clone(), a_rule), (pb.clone(), b_rule)])?;
-    let c = arr.try_contours(|c| op.apply(c.contains(&0), c.contains(&1)))?;
-    if !arrangement_adds_up(&arr, [&pa, &pb], strict) {
+    let c = arr.try_contours(|c| op.apply(c.contains(&0), c.contains(&1)));
+    if c.is_err() || !arrangement_adds_up(&arr, [&pa, &pb], strict) {
         if let Some(r) = resolved_boolean([(&pa, a_rule), (&pb, b_rule)], op, precision, strict) {
             return Ok(r);
         }
@@ -1070,6 +1107,7 @@ fn try_boolean_with_check(
             return Err(PathOpsError::Degenerate);
         }
     }
+    let c = c?;
     arr.refit_to(precision);
     boolean_contours(&c, &arr.tidy, strict)
 }
@@ -1109,23 +1147,25 @@ pub(crate) fn winding_range<W: WindingNumber>(top: &Topology<W>, winding: impl F
 /// path `input` it was made from? By Green's theorem the integral of a path's winding number over
 /// the plane is the path's signed area, and that integral is Σₖ |{w ≥ k}| − Σₖ |{w ≤ −k}| (k ≥ 1),
 /// each area read from the contours of that region. A face given a wrong winding (#5478) puts it
-/// off by the face's area. None when it can't tell: windings past [`MAX_CHECKED_WINDING`], or a
-/// contour pass that fails.
+/// off by the face's area, and windings that contradict each other around a point never add up. None
+/// when it can't tell: windings past [`MAX_CHECKED_WINDING`], or a contour pass that panics.
 fn windings_add_up<W: WindingNumber>(top: &Topology<W>, winding: impl Fn(&W) -> i32, input: &BezPath) -> Option<bool> {
     let (lo, hi) = winding_range(top, &winding);
     if hi > MAX_CHECKED_WINDING || lo < -MAX_CHECKED_WINDING {
         return None;
     }
-    let region = |pred: &dyn Fn(i32) -> bool| -> Option<f64> {
-        let c = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| top.contours(|w| pred(winding(w))))).ok()?;
-        Some(c.contours().map(|ct| ct.path.area()).sum::<f64>().abs())
+    let region = |pred: &dyn Fn(i32) -> bool| -> Option<Result<f64, PathOpsError>> {
+        let c = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| contours_of(top, |w| pred(winding(w))))).ok()?;
+        Some(c.map(|c| c.contours().map(|ct| ct.path.area()).sum::<f64>().abs()))
     };
     let mut integral = 0.0;
     for k in 1..=hi {
-        integral += region(&|w| w >= k)?;
+        let Ok(area) = region(&|w| w >= k)? else { return Some(false) };
+        integral += area;
     }
     for k in 1..=-lo {
-        integral -= region(&|w| w <= -k)?;
+        let Ok(area) = region(&|w| w <= -k)? else { return Some(false) };
+        integral -= area;
     }
     let want = input.area();
     // The sweep moves points by up to its tolerance, which moves an area by about that much along
@@ -1149,7 +1189,7 @@ fn resolved(input: &BezPath, rule: FillRule) -> Option<BezPath> {
     if !windings_add_up(&top, |w| *w, &bp)? {
         return None;
     }
-    let c = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| top.contours(|w| inside(rule, *w)))).ok()?;
+    let c = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| contours_of(&top, |w| inside(rule, *w)))).ok()?.ok()?;
     let mut out = BezPath::new();
     for ct in c.contours() {
         out.extend(ct.path.iter());
@@ -1175,7 +1215,8 @@ fn resolved_boolean(inputs: [(&BezPath, FillRule); 2], op: BoolOp, precision: f6
 }
 
 /// [`boolean_n`] that reports a refused input ([`PathOpsError::TooComplex`], non-finite
-/// coordinates) instead of returning an empty path.
+/// coordinates) or a sweep that fails ([`PathOpsError::Degenerate`]) instead of returning an empty
+/// path.
 pub fn try_boolean_n(paths: &[(&PathData, FillRule)], pred: impl Fn(&[usize]) -> bool) -> Result<PathData, PathOpsError> {
     let bps: Vec<(BezPath, FillRule)> = paths.iter().map(|(p, r)| (fill_bezpath(p), *r)).collect();
     let arr = Arrangement::new(bps)?;
@@ -1187,10 +1228,7 @@ pub fn try_boolean_n(paths: &[(&PathData, FillRule)], pred: impl Fn(&[usize]) ->
 /// callers that can report an error use [`try_boolean_n`].
 pub fn boolean_n(paths: &[(&PathData, FillRule)], pred: impl Fn(&[usize]) -> bool) -> PathData {
     let bps: Vec<(BezPath, FillRule)> = paths.iter().map(|(p, r)| (fill_bezpath(p), *r)).collect();
-    match Arrangement::new(bps) {
-        Ok(arr) => all_contours_to_path(&arr.contours_covering(pred), &arr.tidy),
-        Err(_) => PathData::default(),
-    }
+    Arrangement::new(bps).and_then(|arr| arr.contours_covering(pred).map(|c| all_contours_to_path(&c, &arr.tidy))).unwrap_or_default()
 }
 
 /// [`unite_all`] that reports a refused input instead of leaving it out of the union or returning
@@ -1453,7 +1491,8 @@ fn rectangle_area(path: &BezPath) -> Option<f64> {
     (width > 16.0 * eps && height > 16.0 * eps).then_some(width * height)
 }
 
-/// [`area`] that reports a refused input instead of an area of zero.
+/// [`area`] that reports a refused input or a sweep that fails ([`PathOpsError::Degenerate`])
+/// instead of an area of zero.
 pub fn try_area(path: &PathData, rule: FillRule) -> Result<f64, PathOpsError> {
     let bp = fill_bezpath(path);
     if let Some(area) = rectangle_area(&bp) {
@@ -2137,6 +2176,73 @@ mod tests {
         assert_eq!(arr.try_contours(|_| panic!("simulated panic in the sweep")).err(), Some(PathOpsError::Degenerate));
     }
 
+    /// A test of the windings that starts to accept all of them in the middle of the contour walk
+    /// contradicts itself around a point, as the windings of a failed sweep do.
+    #[test]
+    fn a_contour_walk_that_fails_gives_an_error() {
+        let top = Topology::<i32>::from_path(&fill_bezpath(&square(0.0, 0.0, 10.0)), 1e-6).unwrap();
+        let after = |asked: usize| {
+            let calls = std::cell::Cell::new(0);
+            contours_of(&top, |w| {
+                calls.set(calls.get() + 1);
+                calls.get() > asked || *w != 0
+            })
+        };
+        assert_eq!(after(usize::MAX).unwrap().contours().count(), 1);
+        assert!((0..200).any(|asked| after(asked).err() == Some(PathOpsError::Degenerate)));
+    }
+
+    #[test]
+    fn contradicting_windings_are_an_error_and_not_an_empty_result() {
+        let triangle = PathData::single(SubPath::polyline(&[Point::new(0.0, 0.0), Point::new(8.0, 0.0), Point::new(0.0, 8.0)], true));
+        let other = square(2.0, 2.0, 10.0);
+        let both = [(&triangle, FillRule::NonZero), (&other, FillRule::NonZero)];
+        for rule in [FillRule::NonZero, FillRule::EvenOdd] {
+            assert_eq!(with_failing_passes(0..1, || try_area(&triangle, rule)), Err(PathOpsError::Degenerate), "{rule:?}");
+            assert_eq!(with_failing_passes(0..1, || try_normalize(&triangle, rule)), Err(PathOpsError::Degenerate), "{rule:?}");
+            assert_eq!(with_failing_passes(0..1, || try_normalize_in_parts(&triangle, rule)), Err(PathOpsError::Degenerate), "{rule:?}");
+        }
+        assert_eq!(with_failing_passes(0..1, || try_boolean_n(&both, |c| !c.is_empty())), Err(PathOpsError::Degenerate));
+        // The pass of each shape on its own, and then the one of both together.
+        for pass in 0..3 {
+            assert_eq!(with_failing_passes(pass..pass + 1, || try_unite_all(&both)), Err(PathOpsError::Degenerate), "{pass}");
+        }
+        // The calls without an error to return still give nothing.
+        assert_eq!(with_failing_passes(0..1, || area(&triangle, FillRule::NonZero)), 0.0);
+        assert_eq!(with_failing_passes(0..1, || boolean_n(&both, |c| !c.is_empty())), PathData::default());
+    }
+
+    #[test]
+    fn a_boolean_with_contradicting_windings_resolves_its_operands_before_it_fails() {
+        let (a, b) = (square(0.0, 0.0, 10.0), square(5.0, 5.0, 10.0));
+        for op in [BoolOp::Union, BoolOp::Intersect, BoolOp::Difference, BoolOp::Xor] {
+            let run = |check: bool| {
+                let call = if check { try_boolean_checked } else { try_boolean };
+                call(&a, FillRule::NonZero, &b, FillRule::NonZero, op, DEFAULT_PRECISION)
+            };
+            for check in [false, true] {
+                let want = area(&run(check).unwrap(), FillRule::NonZero);
+                // Only the pass for the first result fails.
+                let got = area(&with_failing_passes(0..1, || run(check)).unwrap(), FillRule::NonZero);
+                assert!((got - want).abs() < 1e-3, "{op:?}: {got} for {want}");
+                assert_eq!(with_failing_passes(0..usize::MAX, || run(check)), Err(PathOpsError::Degenerate), "{op:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_failed_check_of_the_windings_does_not_count_as_adding_up() {
+        let bp = fill_bezpath(&square(0.0, 0.0, 10.0));
+        let top = Topology::<i32>::from_path(&bp, 1e-6).unwrap();
+        assert_eq!(windings_add_up(&top, |w| *w, &bp), Some(true));
+        assert_eq!(with_failing_passes(0..1, || windings_add_up(&top, |w| *w, &bp)), Some(false));
+        assert!(resolved(&bp, FillRule::NonZero).is_some_and(|r| (r.area().abs() - 100.0).abs() < 1e-6));
+        // The pass that checks the windings, and then the one for the contours.
+        for pass in 0..2 {
+            assert_eq!(with_failing_passes(pass..pass + 1, || resolved(&bp, FillRule::NonZero)), None, "{pass}");
+        }
+    }
+
     /// Squares that overlap, nest, touch or lie apart, and 72 that overlap in rows, stacked in an
     /// order other than across the page.
     fn square_sets() -> Vec<(&'static str, Vec<PathData>)> {
@@ -2218,8 +2324,8 @@ mod tests {
                 Box::new(move |c: &[usize]| compound(&|s| c.get(c.partition_point(|&i| i < s)).is_some_and(|&i| i < s + 2))),
             ));
             for (op, flags, cover) in &tests {
-                let old = contour_list(&arr.contours(flags));
-                assert_eq!(contour_list(&arr.contours_covering(cover)), old, "{what}: {op}");
+                let old = contour_list(&arr.contours(flags).unwrap());
+                assert_eq!(contour_list(&arr.contours_covering(cover).unwrap()), old, "{what}: {op}");
                 assert_eq!(contour_list(&arr.try_contours(cover).unwrap()), old, "{what}: {op}");
             }
         }
@@ -2232,10 +2338,12 @@ mod tests {
         let set: Vec<(BezPath, FillRule)> = (0..100).map(|i| (fill_bezpath(&square(20.0 * f64::from(i), 0.0, 10.0)), FillRule::NonZero)).collect();
         let arr = Arrangement::new(set).unwrap();
         let widest = std::cell::Cell::new(0);
-        let c = arr.contours_covering(|c| {
-            widest.set(widest.get().max(c.len()));
-            !c.is_empty()
-        });
+        let c = arr
+            .contours_covering(|c| {
+                widest.set(widest.get().max(c.len()));
+                !c.is_empty()
+            })
+            .unwrap();
         assert_eq!(widest.get(), 1);
         assert_eq!(c.contours().count(), 100);
     }

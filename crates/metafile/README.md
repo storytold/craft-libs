@@ -133,7 +133,8 @@ not read (the table's last row) is therefore lost in a dual file even where its 
 | Images | `DrawImage`, `DrawImagePoints`: raw pixel formats, PNG, JPEG, GIF, TIFF and BMP payloads, and nested metafiles (three levels). |
 | Text | `DrawString` (alignment, wrapping to the layout width), `DrawDriverString` with character codes, and with glyph indices in the Windows core fonts. |
 | State | World and page transforms, `Save`, `Restore`, containers. |
-| Clipping | `SetClipRect`, `SetClipPath`, `SetClipRegion`, `ResetClip`, `OffsetClip`, in all six combine modes, as are region nodes: rectangles and convex shapes cut the drawing itself; other shapes are clip paths. |
+| Clipping | `SetClipRect`, `SetClipPath`, `SetClipRegion`, `ResetClip`, `OffsetClip`, in all six combine modes, as are region nodes: rectangles and convex shapes cut the drawing itself, except a turned or skewed image that crosses one, which gets it as a clip path; other shapes are clip paths. |
+| Hatch styles | The six basic and twelve percentage styles, and those that [the documentation](https://learn.microsoft.com/en-us/windows/win32/api/gdiplusenums/ne-gdiplusenums-hatchstyle) gives by spacing, width or square size: light, dark, wide and narrow lines, the small grid, both checkerboards and the outlined diamond. The others fill with the blend of their two colors. |
 | Not read | Pen caps, joins and dashes (EMF+ strokes have the default line style), image attributes and effects, glyph indices of other fonts, rendering hints, `SetRenderingOrigin`, the terminal-server records. |
 
 ### Bitmaps (DIB)
@@ -293,7 +294,7 @@ it never panics and never allocates from an unchecked count. Each limit has a te
 | Operations in one path bracket | 2,000,000 | The bracket stops growing and sets `truncated` when an operation is discarded. |
 | Points in one record | 2,000,000 | An oversized record is left out. |
 | Object table slots | 4,096 | The object is not stored. |
-| `SAVEDC` depth | 1,024 | The parse stops. |
+| `SAVEDC` depth, and EMF+ `Save` and container depth | 1,024 each | The parse stops. |
 | Clip paths nested in one clip (the device context's clip, its metaregion and the EMF+ clip each have their own) | 32 | They are merged into one. When they cannot be, the clip stays as it was and the change is counted in `ignored_clips`. |
 | Rectangles in one region record | 4,096 | The region is not read. It is counted in `ignored_clips` when a clip uses it and in `skipped_records` when a record paints it. |
 | Strokes of one region frame, in each direction | 32,768 | The frame is counted in `skipped_records`. |
@@ -315,13 +316,13 @@ it never panics and never allocates from an unchecked count. Each limit has a te
 | Pattern tile side | 256 | The brush is not made. |
 | Cells of a `GRADIENTFILL` shape, across and down | 128 | The colors between cells come from smoothing the tile. A diagonal triangle thinner than a cell does not keep the colors across it apart. |
 | Characters in one string | 16,384 (EMF+: 32,768) | The string is cut. |
-| EMF+ objects, save stack | 64, 64 | Ignored. |
+| EMF+ objects | 64 | Ignored. |
 | EMF+ points in one record; region nodes | 100,000 | The list is cut; the region is not made. |
 | EMF+ region depth | 32 | The region is not made. |
 | EMF+ gradient stops | 256 | The count is cut. |
 | EMF+ continued object | 64 MiB | The size is cut; nothing is reserved ahead. |
 | Nested metafiles | 3 levels | The inner picture is not read. |
-| Clipping work per item, and per clip area | 1,000,000 and 4,000,000 steps | The item is left out; the clip takes the second area as a clip path. |
+| Clipping work per item, and per clip area | 1,000,000 and 4,000,000 steps | The item is left out, except a turned image that has its clip path by then: its bounds are the overlap of its box and the clip's. The clip takes the second area as a clip path. |
 | Masking a bitmap to a clip that is not a rectangle | 5,000,000 point tests | The bitmap is left out. |
 | Placed path elements, clip regions included (`Picture::place`) | 500,000 | Placing stops. |
 | Placed coordinates (`Picture::place`) | ±1,000,000 | The item is left out. |

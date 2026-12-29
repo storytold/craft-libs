@@ -225,8 +225,15 @@ impl<'a> DocText<'a> {
     }
 
     /// The size of the text at its least: one that wraps is as wide as its widest word, up to `limit`, and as tall as its
-    /// lines are there. One that elides keeps [`TextRun::READABLE_CHARACTERS`] and its ellipsis on its one line.
-    pub(crate) fn least(&self, ctx: &Context, tokens: &UiTokens, direction: Direction, limit: Option<f32>) -> egui::Vec2 {
+    /// lines are at the width `band` gives for that one. One that elides keeps [`TextRun::READABLE_CHARACTERS`] and its
+    /// ellipsis on its one line.
+    pub(crate) fn least(
+        &self,
+        ctx: &Context,
+        tokens: &UiTokens,
+        direction: Direction,
+        (limit, band): (Option<f32>, &dyn Fn(f32) -> f32),
+    ) -> egui::Vec2 {
         let size = |runs: &[DocRun<'_>], wrap: Option<f32>| DocText { runs, wrap, ..*self }.layout(ctx, tokens, direction).size();
         if self.elide {
             let whole = size(self.runs, None);
@@ -244,7 +251,7 @@ impl<'a> DocText<'a> {
         };
         let words = words_of(self.runs.iter().map(|run| run.text.as_ref()));
         let widest = words.into_iter().map(|parts| size(&word(parts), None).x).fold(0.0, f32::max).min(limit.unwrap_or(f32::INFINITY));
-        egui::Vec2::new(widest, size(self.runs, Some(widest)).y)
+        egui::Vec2::new(widest, size(self.runs, Some(band(widest))).y)
     }
 
     /// The runs cut to the characters a text that elides keeps at its least, with the ellipsis in the style of the last
