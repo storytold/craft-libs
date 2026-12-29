@@ -220,6 +220,55 @@ fn an_inline_control_with_other_content_is_its_content() {
     assert_eq!(control(r#"</loext:content-control><loext:list-item loext:value="v"/><loext:content-control>"#).0, 1);
 }
 
+/// Text of a tracked change in a content control keeps its mark, and a control in deleted text itself
+/// is only its content there.
+#[test]
+fn tracked_changes_in_inline_controls_are_kept() {
+    let region = |id: &str, kind: &str, inner: &str| {
+        format!(
+            r#"<text:changed-region text:id="{id}"><text:{kind}><office:change-info><dc:creator>Ann</dc:creator><dc:date>2024-03-01T10:00:00</dc:date></office:change-info>{inner}</text:{kind}></text:changed-region>"#
+        )
+    };
+    let control = |inner: &str| format!(r#"<loext:content-control loext:plain-text="true">{inner}</loext:content-control>"#);
+    let regions = region("i", "insertion", "") + &region("d", "deletion", &format!("<text:p>{}</text:p>", control("removed")));
+    let changed = control(r#"<text:change-start text:change-id="i"/>added<text:change-end text:change-id="i"/>"#);
+    let content = format!(
+        r#"<office:document-content {NS_T} xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:loext="urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0"><office:body><office:text><text:tracked-changes>{regions}</text:tracked-changes><text:p>a {changed} b<text:change text:change-id="d"/></text:p></office:text></office:body></office:document-content>"#
+    );
+    let d = import(&package(&content, None)).unwrap();
+    let p = d.body[0].as_para().unwrap();
+    let mut at = 0;
+    let mut runs = Vec::new();
+    for r in &p.runs {
+        runs.push((&p.text[at..at + r.len], r.props.ins.is_some(), r.props.del.is_some()));
+        at += r.len;
+    }
+    assert_eq!(runs, [("a ", false, false), ("added", true, false), (" b", false, false), ("removed", false, true)]);
+}
+
+/// White space collapses across a content control's ends as if they weren't there, and a space the
+/// document has there is saved so that it stays.
+#[test]
+fn spaces_collapse_across_an_inline_controls_ends() {
+    let shown = |inner: &str| {
+        let content = format!(
+            r#"<office:document-content {NS_T} xmlns:loext="urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0"><office:body><office:text><text:p>{inner}</text:p></office:text></office:body></office:document-content>"#
+        );
+        let mut d = import(&package(&content, None)).unwrap();
+        let text = |d: &Document| d.body[0].as_para().unwrap().shown_text();
+        let first = text(&d);
+        d.insert_text(&craft_wordmodel::Pos::body(0, 0), "x", &Default::default()).unwrap();
+        assert_eq!(text(&import(&export(&d).unwrap()).unwrap()), format!("x{first}"));
+        first
+    };
+    let control = |inner: &str| format!(r#"<loext:content-control loext:plain-text="true">{inner}</loext:content-control>"#);
+    assert_eq!(shown(&format!("a {} c", control(" b "))), "a b c");
+    assert_eq!(shown(&format!(" {}", control(" b "))), "b");
+    assert_eq!(shown(&format!("a {} c", control(""))), "a c");
+    assert_eq!(shown(&format!("a {}<text:s/>c", control(""))), "a  c");
+    assert_eq!(shown(&format!("a {}<text:s/>c", control("<text:s/>b<text:s/>"))), "a  b  c");
+}
+
 #[test]
 fn hostile_forms_are_bounded() {
     let many: String = (0..20_000).map(|i| format!(r#"<form:text xml:id="c{i}" form:id="c{i}" form:current-value="v"/>"#)).collect();

@@ -1285,15 +1285,18 @@ impl Body<'_> {
         // Leading XML whitespace is never read (see `text`); a trailing one is trimmed here.
         // Explicit `text:s` spaces and tabs stay.
         let xml_space_end = std::mem::take(&mut self.xml_space_end);
-        if p.kind != Kind::Code
-            && !tracked
-            && xml_space_end
-            && let Some(Inline::Text(t, _)) = p.inlines.last_mut()
-            && t.ends_with(' ')
-        {
-            t.pop();
-            if t.is_empty() {
-                p.inlines.pop();
+        if p.kind != Kind::Code && !tracked && xml_space_end {
+            match p.inlines.last_mut() {
+                Some(Inline::Text(t, _)) if t.ends_with(' ') => {
+                    t.pop();
+                    if t.is_empty() {
+                        p.inlines.pop();
+                    }
+                }
+                Some(Inline::Control { control, text, .. }) if super::content_controls::is_inline(control) && text.ends_with(' ') => {
+                    text.pop();
+                }
+                _ => {}
             }
         }
         if p.kind == Kind::Rule && !p.is_empty() {
@@ -1400,11 +1403,16 @@ impl Body<'_> {
             return;
         };
         // Collapse XML whitespace.
-        let mut prev_space = match p.inlines.last() {
-            Some(Inline::Text(x, _)) => x.ends_with([' ', '\n', '\t']),
-            Some(_) => false,
-            None => true,
-        };
+        let mut prev_space = true;
+        for i in p.inlines.iter().rev() {
+            match super::content_controls::plain_text(i) {
+                // An empty content control stands between two pieces of text.
+                Some("") => continue,
+                Some(x) => prev_space = x.ends_with([' ', '\n', '\t']),
+                None => prev_space = false,
+            }
+            break;
+        }
         let mut s = String::with_capacity(t.len());
         for c in t.chars() {
             if matches!(c, ' ' | '\t' | '\n' | '\r') {
@@ -1758,7 +1766,8 @@ impl Body<'_> {
     }
 
     /// Whether `ev` is a content control's start or end or an entry of its list, which is read
-    /// here. Inside a field it is the field's text.
+    /// here. Inside a field it is the field's text, and in deleted text it is only its content: a
+    /// deletion keeps no controls.
     fn content_control_part(&mut self, ev: &Ev) -> bool {
         use super::content_controls::{ELEMENT, ENTRY};
         let (Ev::Start(q, _) | Ev::End(q)) = ev else { return false };
@@ -1766,7 +1775,9 @@ impl Body<'_> {
             return false;
         }
         let fmt = self.cur_fmt();
-        let Some(p) = self.para.as_mut().filter(|_| self.field.is_none() && self.in_text && self.skip == 0) else { return true };
+        let Some(p) = self.para.as_mut().filter(|_| self.field.is_none() && self.del.is_none() && self.in_text && self.skip == 0) else {
+            return true;
+        };
         match ev {
             Ev::Start(_, a) if q == ENTRY => self.content_control.entry(a, p),
             Ev::Start(_, a) => self.content_control.start(a, p, fmt),

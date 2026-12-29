@@ -643,7 +643,8 @@ impl Writer {
                     out.push_str(&super::content_controls::start_xml(control).unwrap_or_default());
                     self.plain_inlines(&[Inline::Text(text.clone(), fmt.clone())], out);
                     out.push_str(&format!("</{}>", super::content_controls::ELEMENT));
-                    prev_space = text.ends_with(' ');
+                    // As the reader collapses the space after it: an empty one is passed over.
+                    prev_space = text.ends_with([' ', '\n', '\t']) || (text.is_empty() && prev_space);
                 }
                 Inline::Control { control, text, fmt } => {
                     let id = format!("control{}", self.forms.len() + 1);

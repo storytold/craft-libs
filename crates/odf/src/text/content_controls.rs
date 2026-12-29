@@ -18,10 +18,24 @@ pub(in crate::text) const ENTRY: &str = "loext:list-item";
 /// Most characters of a title, tag or entry.
 const MAX_VALUE: usize = 10_000;
 
+/// Whether control `c` is text in its paragraph, not a form control or placeholder.
+pub(in crate::text) fn is_inline(c: &ContentControl) -> bool {
+    c.form_size.is_none() && c.form_raise.is_none() && c.form_xml.is_empty()
+}
+
+/// The text of a run or of a content control in the text; `None` for any other inline.
+pub(in crate::text) fn plain_text(i: &Inline) -> Option<&str> {
+    match i {
+        Inline::Text(t, _) => Some(t),
+        Inline::Control { control, text, .. } if is_inline(control) => Some(text),
+        _ => None,
+    }
+}
+
 /// The start of control `c` (its entries included), or `None` for one written otherwise: a form
 /// control or placeholder it was read from, an option button, a kind that isn't plain text.
 pub(in crate::text) fn start_xml(c: &ContentControl) -> Option<String> {
-    if c.form_size.is_some() || c.form_raise.is_some() || !c.form_xml.is_empty() || c.radio_state().is_some() {
+    if !is_inline(c) || c.radio_state().is_some() {
         return None;
     }
     let mut attrs = String::new();
@@ -159,7 +173,7 @@ impl Reader {
     }
 
     /// The control being read ends: the text since its start is its text. One that holds anything
-    /// else, or text in more than one formatting, is only its content.
+    /// else, text in more than one formatting or a tracked change is only its content.
     pub(in crate::text) fn close(&mut self, p: &mut Para) {
         if let Some(at) = self.take(p)
             && !take_text(at, p)
@@ -185,7 +199,8 @@ impl Reader {
     }
 }
 
-/// The text after the control at `at` becomes its text; false when that isn't plain text.
+/// The text after the control at `at` becomes its text; false when that isn't plain text. Text of a
+/// tracked change isn't, as a control holds no revisions.
 fn take_text(at: usize, p: &mut Para) -> bool {
     let Some((Inline::Control { control, text, fmt }, content)) = p.inlines.get_mut(at..).and_then(<[Inline]>::split_first_mut) else {
         return false;
@@ -194,6 +209,7 @@ fn take_text(at: usize, p: &mut Para) -> bool {
     let first = runs.next();
     let plain = match first {
         None => true,
+        Some(Some((_, f))) if f.ins.is_some() || f.del.is_some() || f.fmt_change.is_some() => false,
         Some(Some((t, f))) => {
             text.push_str(t);
             *fmt = f.clone();
