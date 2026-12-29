@@ -571,7 +571,11 @@ fn decimal_ticks(int: &str, frac: &str, unit_ticks: i128) -> Option<i128> {
 fn smil_clock(s: &str) -> Option<i128> {
     let (minutes, seconds) = s.split_once(':').map_or((None, s), |(m, s)| (Some(m), s));
     let digits = |s: &str, most: usize| (1..=most).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit());
-    let (whole, fraction) = seconds.split_once('.').unwrap_or((seconds, ""));
+    let (whole, fraction) = match seconds.split_once('.') {
+        Some((_, "")) => return None,
+        Some(parts) => parts,
+        None => (seconds, ""),
+    };
     let minutes: i128 = match minutes {
         Some(m) if digits(m, 6) && digits(whole, 2) && whole.len() == 2 && whole < "60" => m.parse().ok()?,
         None if digits(whole, 15) => 0,
@@ -1155,7 +1159,7 @@ mod tests {
         };
         assert_eq!(lyrics(r#" xmlns:i="http://music.apple.com/lyric-ttml-internal" i:timing="Word""#), want(0));
         assert_eq!(lyrics(""), want(19_764));
-        for bad in ["1:60", "1:5", ":05", "1:", ".5", "1:05.x", "-3", "1:05:"] {
+        for bad in ["1:60", "1:5", ":05", "1:", ".5", "1:05.x", "-3", "1:05:", "19.", "1:05."] {
             assert_eq!(parse_time(bad, tm(FrameRate::FPS_25)), None, "{bad}");
         }
     }

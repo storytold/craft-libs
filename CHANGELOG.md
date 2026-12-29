@@ -6,8 +6,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### craft-captions: read Apple's TTML lyrics files
 
-- Times without hours (`3:58.640`) and without a unit (`19.764`, seconds) are read. Cues that had them were left out.
-- In a file whose root element has `itunes:timing`, nested times count from the start of the song, as Apple writes them. Elsewhere they stay offsets from the element around them.
+- Times without hours (`3:58.640`) and without a unit (`19.764`, seconds) are read. Cues that had them were left out, and on a `div` or `body` such a time was ignored.
+- In a file whose root element has `itunes:timing`, nested `begin` and `end` times count from the start of the song, as Apple writes them. Elsewhere they stay offsets from the element around them.
 
 ### craft-pathops: a point inside a thin curved wall
 
