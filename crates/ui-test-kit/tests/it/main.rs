@@ -260,3 +260,22 @@ fn one_of_three_children_gets_the_close_and_the_focus() {
     assert_ne!(kit.facts(a).native_pixels_per_point, scale, "the shared facts still reach a child after a focus");
     assert_eq!(kit.facts(c).focused, Some(true), "and the focus outlasts them");
 }
+
+/// Facts given to a nested child before it opens are the ones it reports from then on, not those of its builder.
+#[test]
+fn facts_given_before_a_nested_child_opens_stay_its_own() {
+    let kit = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Linux).caps(Caps::native(Os::Linux)), Arc::new(FakeSystem::new())));
+    let (parent, nested) = (ViewportId::from_hash_of("parent"), ViewportId::from_hash_of("nested"));
+    let given = Rect::from_min_size(Pos2::new(30.0, 40.0), Vec2::new(200.0, 100.0));
+    kit.own_info(nested, ViewportInfo { inner_rect: Some(given), outer_rect: Some(given), ..ViewportInfo::default() });
+    for frame in 0..3 {
+        kit.frame(Vec::new(), Vec::new(), |ui| {
+            ui.ctx().show_viewport_immediate(parent, ViewportBuilder::default(), |ui, _| {
+                let builder = ViewportBuilder::default().with_position(Pos2::new(5.0, 6.0)).with_inner_size(Vec2::new(70.0, 80.0));
+                ui.ctx().show_viewport_immediate(nested, builder, |_, _| {});
+            });
+        });
+        let read = [(); 2].map(|()| kit.facts(nested).inner_rect);
+        assert_eq!(read, [Some(given); 2], "frame {frame}");
+    }
+}
