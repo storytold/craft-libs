@@ -145,7 +145,7 @@ impl Name {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct Numeric {
-    /// The value, `None` while it has none (a mixed selection).
+    /// The value, `None` while it has none (a mixed selection). NaN and infinity reach assistive technology as no value.
     pub value: Option<f64>,
     /// The range; a slider needs a finite one.
     pub range: RangeInclusive<f64>,
@@ -167,6 +167,11 @@ impl Numeric {
     /// A range with no value.
     pub fn empty(range: RangeInclusive<f64>) -> Self {
         Numeric { value: None, range, step: None, wraps: false, text: None }
+    }
+
+    /// The value assistive technology gets: `None` also for NaN and infinity.
+    pub(crate) fn reported_value(&self) -> Option<f64> {
+        self.value.filter(|value| value.is_finite())
     }
 
     /// The step of an increment or decrement.
