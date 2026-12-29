@@ -269,6 +269,17 @@ pub struct SliderField<'a> {
     /// rounds to zero unsigned: the slider and its field show that value the same way.
     #[prop(flag)]
     explicit_plus: bool,
+    /// The number field takes whole numbers only ([`NumberField::whole_only`]): a typed number with a fraction commits
+    /// rounded to the nearest whole number, then held to the whole numbers in the range, and is reported like one past
+    /// the range, in [`SliderFieldOutput::out_of_range`]. A drag on the number field's body scrubs by whole numbers
+    /// too, but one with `stored_offsets` that reaches a fractional range end holds that end. A drag on the slider or a
+    /// step is unchanged: a fractional [`step`](Self::step) still moves them, while a typed value does not snap to it.
+    #[prop(flag)]
+    whole_only: bool,
+    /// A typed decimal separator never reaches the number field's text ([`NumberField::refuse_typed_decimal`]): typing
+    /// 1.5 leaves 15. Pasted text keeps its separator.
+    #[prop(flag)]
+    refuse_typed_decimal: bool,
     /// A typed value is cut toward zero to the typed decimals instead of rounded ([`NumberField::truncate_typed`]): 2.5
     /// in a whole-number field is 2. A slider drag or a step is unchanged.
     #[prop(flag)]
@@ -308,8 +319,8 @@ pub struct SliderFieldOutput {
     /// when a press on the slider commits a typed number in the same pass, or from a key that a
     /// [`ScalarKeyPolicy`] handles.
     pub slid_events: usize,
-    /// A value typed into the field outside the range and clamped, in the pass it committed; never for a slider drag
-    /// or a step.
+    /// A value typed into the field outside the range and clamped, or with `whole_only` a typed fraction rounded, in the
+    /// pass it committed; never for a slider drag or a step.
     pub out_of_range: Option<RangeAlert>,
     /// Enter committed text in the field that is not a number, in that pass; the value stays.
     pub rejected: bool,
@@ -394,6 +405,8 @@ impl<'a> SliderField<'a> {
             select_on_focus: false,
             after_slider: AfterSlider::Stay,
             explicit_plus: false,
+            whole_only: false,
+            refuse_typed_decimal: false,
             truncate_typed: false,
             invalid_entries: false,
             edit_target: None,
@@ -511,6 +524,8 @@ impl<'a> SliderField<'a> {
             short: self.short,
             select_on_focus: self.select_on_focus,
             explicit_plus: self.explicit_plus,
+            whole_only: self.whole_only,
+            refuse_typed_decimal: self.refuse_typed_decimal,
             truncate_typed: self.truncate_typed,
             invalid_entries: self.invalid_entries,
             edit_target: self.edit_target,
@@ -567,6 +582,8 @@ struct Look {
     short: bool,
     select_on_focus: bool,
     explicit_plus: bool,
+    whole_only: bool,
+    refuse_typed_decimal: bool,
     truncate_typed: bool,
     invalid_entries: bool,
     edit_target: Option<egui::IdSalt>,
@@ -772,6 +789,8 @@ impl Look {
         let field = if self.whole_steps { field.whole_steps() } else { field };
         let field = if self.select_on_focus { field.select_on_focus() } else { field };
         let field = if self.explicit_plus { field.explicit_plus() } else { field };
+        let field = if self.whole_only { field.whole_only(true) } else { field };
+        let field = if self.refuse_typed_decimal { field.refuse_typed_decimal(true) } else { field };
         let field = if self.truncate_typed { field.truncate_typed() } else { field };
         let field = if self.invalid_entries { field.invalid_entries() } else { field };
         let field = field.look(self.field_look);

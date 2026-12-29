@@ -1287,6 +1287,59 @@ impl SearchLead {
     }
 }
 
+/// The first row that can be picked of the results `searched` stands for, once for each search: it is highlighted, so
+/// it shows wherever the list was scrolled to, and after that the results stay where the user scrolls them. `shown`
+/// keeps the results this was done for, also while a typo lists no rows: the list then keeps its highlight. A reveal also
+/// moves the highlight, and the list applies it after the pass's keys, so when `moved_off` says those keys take the
+/// highlight off the first row, the results count as shown and nothing is revealed: the list has scrolled to the row
+/// the keys reached.
+fn new_results_top(slots: &[Slot], searched: Option<u64>, shown: &mut Option<u64>, moved_off: impl FnOnce() -> bool) -> Option<SlotKey> {
+    if searched.is_none() || searched == *shown {
+        *shown = searched;
+        return None;
+    }
+    // A notice is text the list's highlight never takes, and a reveal would put the highlight on it.
+    let first = slots.iter().find(|slot| {
+        !matches!(slot, Slot::Gap(_) | Slot::Heading(_) | Slot::HostHeading { .. })
+            && !matches!(slot, Slot::Host { row, .. } if matches!(row.kind, HostFontKind::Notice))
+    })?;
+    *shown = searched;
+    if moved_off() { None } else { Some(first.key()) }
+}
+
+/// The moves the list `id` finds waiting in this pass, in order. They are a copy: the list still gets them.
+fn waiting_moves(ctx: &egui::Context, id: egui::Id) -> Vec<NavMove> {
+    let mut intents = intents_of(ctx, Some(id), false);
+    std::iter::from_fn(|| intents.take_move().map(|(step, _)| step)).collect()
+}
+
+/// Whether the list, with its highlight on the first row that can be picked, ends a pass that holds `moves` on another
+/// row. `entering`: the first Down enters the results, so it leaves the highlight on the first row. A move that has
+/// nowhere to go (Up on the first row, Down on the only row) leaves it where it is. A page key moves `page` rows.
+fn leaves_first_row(source: &Slots<'_>, moves: &[NavMove], entering: bool, page: usize) -> bool {
+    let rows: Vec<usize> = (0..source.len()).filter(|&at| source.enabled(at) && !source.is_section(at)).collect();
+    let last = rows.len().saturating_sub(1);
+    let (mut at, mut entering) = (0, entering);
+    for step in moves {
+        match step {
+            NavMove::Down if entering => entering = false,
+            NavMove::Down => at = (at + 1).min(last),
+            NavMove::PageDown => at = (at + page).min(last),
+            NavMove::Up => at = at.saturating_sub(1),
+            NavMove::PageUp => at = at.saturating_sub(page),
+            NavMove::Start => at = 0,
+            NavMove::End => at = last,
+            // An open family in the tree takes Forward to its first style; a style takes Back to its family.
+            NavMove::Forward if rows.get(at).is_some_and(|&row| source.has_children(row) && source.open(row)) => at = (at + 1).min(last),
+            NavMove::Back if rows.get(at).is_some_and(|&row| source.depth(row) > 0) => {
+                at = rows[..at].iter().rposition(|&row| source.depth(row) == 0).unwrap_or(0);
+            }
+            _ => {}
+        }
+    }
+    at != 0
+}
+
 /// The family list. When Down `enters_results` it starts from no lead, so it goes to the first row that can be picked.
 fn family_list<'a>(name: impl Into<Label>, enters_results: bool, no_lead: &'a mut Option<SlotKey>) -> List<'a, SlotKey> {
     let list = List::options(name);
@@ -1410,6 +1463,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     let mut properties_open = cx.memory::<Typing>().properties_open;
     let mut current_shown = cx.memory::<Typing>().current_shown;
     let mut list_height = cx.memory::<Typing>().list_height;
+    let mut search_shown = cx.memory::<Typing>().search_shown;
     let mut unavailable = cx.memory::<Typing>().unavailable.clone();
     let family = cx.value().cloned().unwrap_or_default();
     let settings = picker.read_settings(cx);
@@ -1447,7 +1501,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
         // Another picker can resize the same SaveKey while this one is closed.
         typing.popup_floor = None;
         popup_floor = None;
-        (current_shown, list_height) = (false, 0.0);
+        (current_shown, list_height, search_shown) = (false, 0.0, None);
     }
     // A closed popup lists with the reads already held, so a bound property filter starts no reads for a list nobody
     // sees, and a fading popup keeps its rows.
@@ -1473,6 +1527,9 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     };
     let preview = settings.as_ref().map_or(FontPreviewSize::None, |s| s.preview);
     let (size, sample_size) = (preview.thumb(), cx.style.sample(preview));
+    // Samples turned off in the settings take the format badges with them. A host that binds no settings keeps the badges,
+    // and so does a list too narrow for its samples.
+    let badges = !plain && settings.as_ref().is_none_or(|s| s.preview != FontPreviewSize::None);
     let list_size =
         ListSize::new(cx.style, plain, sample_size, unfiltered_rows(picker, &infos, settings.as_ref(), &language_code, expanded.as_slice()));
     let kept_line = cx.style.kept_line;
@@ -1495,8 +1552,8 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     let host_text = chosen.map(|text| text.text).or(picker.preview_text);
     // The library picker always shows the banner, with the sample word when the host gives no text.
     let banner_text = host_text.or((!plain).then_some(words.sample.as_str()));
-    // Every row's sample is the banner's text: the host's text, else the sample word.
-    let sample_text = host_text.unwrap_or(words.sample.as_str());
+    // The rows show the sample word: the preview text shows in the banner only. A chosen sample text shows in both.
+    let sample_text = chosen.map_or(words.sample.as_str(), |text| text.text);
     let name = words.list.clone();
     let mut stars: Vec<(String, bool)> = Vec::new();
     let mut over_rows = false;
@@ -1547,7 +1604,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                     face: &info.regular,
                 });
                 let label = words.preview_of.fill(&[("family", shown_name.as_str())]);
-                // What the family's row shows: the text, or its name or first glyphs when the face can't draw it.
+                // As in a row: the text, or the family's name or first glyphs when the face can't draw it.
                 let shown_text = row_text(faces_at, catalog, &infos, &banner_family, text, &shown_name);
                 FontPreviewBanner::new(label, &shown_name, &shown_text, face, &mut unavailable).on_white(on_white).open(open).show(ui);
             }
@@ -1615,6 +1672,15 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                         craft_ui::runtime::frame::request_repaint(ui.ctx());
                     }
                 }
+                let searched = (open && !query.trim().is_empty()).then_some(stamp);
+                let moved_off = || {
+                    let source = Slots { slots: &slots, style_search, row: sample_size.row, opens: !similar_view };
+                    // The page the list's navigation takes: the whole rows that fit its height, less one.
+                    let page = if sample_size.row > 0.0 { ((height / sample_size.row) as usize).saturating_sub(1).max(1) } else { 1 };
+                    leaves_first_row(&source, &waiting_moves(ui.ctx(), families), enters_results, page)
+                };
+                let first_result = if sizing { None } else { new_results_top(&slots, searched, &mut search_shown, moved_off) };
+                let revealed = current.filter(|_| brings_current).map(|at| slots[at].key()).or(first_result);
                 let mut list = |ui: &mut egui::Ui| {
                     if information_loading {
                         Text::new(words.information_loading.clone()).show(ui);
@@ -1639,8 +1705,8 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                         current.filter(|_| query.trim().is_empty()).map_or_else(Selection::default, |at| Selection::single(slots[at].key()));
                     let mut no_lead: Option<SlotKey> = None;
                     let mut family_rows = family_list(name.clone(), enters_results, &mut no_lead);
-                    if let Some(at) = current.filter(|_| brings_current) {
-                        family_rows = family_rows.reveal(slots[at].key());
+                    if let Some(key) = revealed.clone() {
+                        family_rows = family_rows.reveal(key);
                     }
                     // Rows past the list's height fill it to its foot, where a list as high as its rows ends on a whole one.
                     if slots.len() as f32 * sample_size.row > height.min(ui.available_height()) {
@@ -1699,7 +1765,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                                     line = line.group(*open);
                                 }
                                 line = match row.format {
-                                    Some(format) if !plain => {
+                                    Some(format) if badges => {
                                         line.trailing_named(Label::from(format.badge().to_owned()), format_label(format, &words))
                                     }
                                     Some(_) => line,
@@ -1795,6 +1861,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     typing.rows_width = rows_width;
     typing.popup_floor = popup_floor;
     (typing.current_shown, typing.list_height) = (current_shown, list_height);
+    typing.search_shown = search_shown;
     typing.over_rows = over_rows;
     search_lead.keep(typing, stamp, open, !slots.is_empty());
     typing.unavailable = unavailable;

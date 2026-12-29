@@ -39,7 +39,7 @@ pub(super) const JUST_UPDATED_FOR: i64 = 24 * 3600;
 /// loop: update, restart, "update available", … That happens if a release's binary reports a
 /// different version from its tag, or while a pretend version is set.
 pub fn just_updated_to(paths: &Paths, release: &Release) -> bool {
-    let Ok(text) = std::fs::read_to_string(marker(paths)) else { return false };
+    let Ok(text) = crate::paths::read_regular_text(&marker(paths), super::helper::RECORD_LIMIT as u64) else { return false };
     let mut lines = text.lines();
     let (Some(tag), Some(at)) = (lines.next(), lines.next().and_then(|a| a.parse::<i64>().ok())) else { return false };
     tag == release.tag && crate::now().checked_sub(at).is_some_and(|age| (0..JUST_UPDATED_FOR).contains(&age))
@@ -115,18 +115,12 @@ pub(super) fn is_cargo_build_dir(dir: &Path) -> bool {
 // An archive inventory identifies only its listed binaries, not every installation below
 // its extraction directory. Bound the metadata read and refuse symlink markers.
 fn is_nextest_binary(root: &Path, exe: &Path) -> bool {
-    use std::io::Read;
     const LIMIT: u64 = 1024 * 1024;
     let marker = root.join("nextest/binaries-metadata.json");
-    let Ok(metadata) = std::fs::symlink_metadata(&marker) else { return false };
-    if !metadata.file_type().is_file() || metadata.len() > LIMIT {
+    if !super::replace::is_plain_file(&marker) {
         return false;
     }
-    let Ok(file) = std::fs::File::open(&marker) else { return false };
-    let mut bytes = Vec::new();
-    if file.take(LIMIT + 1).read_to_end(&mut bytes).is_err() || bytes.len() as u64 > LIMIT {
-        return false;
-    }
+    let Ok(bytes) = crate::paths::read_regular(&marker, LIMIT) else { return false };
     let Ok(inventory) = serde_json::from_slice::<serde_json::Value>(&bytes) else { return false };
     let Some(build) = inventory.get("rust-build-meta") else { return false };
     let Some(target) = build.get("target-directory").and_then(|v| v.as_str()) else { return false };

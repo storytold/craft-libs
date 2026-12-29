@@ -306,7 +306,7 @@ impl<'a, W: TransformWarp> TransformBar<'a, W> {
         unit_picked: &mut Option<UnitKind>,
     ) {
         let shown = fields.show(ui);
-        edits.extend(shown.events.into_iter().map(TransformEdit::Fields));
+        edits.extend(shown.events.into_iter().map(|event| TransformEdit::Fields(Box::new(event))));
         if let Some(on) = shown.reference_shown {
             edits.push(TransformEdit::ReferencePoint(on));
             settings.show_reference_point = on;

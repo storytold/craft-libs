@@ -637,30 +637,48 @@ impl Component for Menu<'_> {
         // The letters the rows' mnemonics name are the level's claims while focus is in it; any other key reaches the
         // app. A greyed row's letter is claimed too and does nothing: the menu stays open and no shortcut runs behind
         // it.
+        // A letter several enabled rows share runs none of them: it moves to the next one, which Enter runs. Every press
+        // of the frame counts, in the order they were typed: each press of a shared letter moves on by one row, and an Enter
+        // typed after it runs that row.
         self.lettered = level.lettered_rows();
-        let mut typed = Vec::new();
-        for &(letter, row, enabled) in &self.lettered {
+        let mut claimed: Vec<(Chord, char)> = Vec::new();
+        for &(letter, ..) in &self.lettered {
+            if claimed.iter().any(|(_, earlier)| *earlier == letter) {
+                continue;
+            }
             let Some(key) = Key::from_char(letter) else { continue };
             let chord = Chord::plain(key);
             cx.claim(chord);
-            if let Some(repeat) = crate::runtime::keys::take_claimed_repeat(&cx.core.ctx, cx.core.id, chord)
-                && enabled
-            {
-                typed.push((row, repeat));
+            claimed.push((chord, letter));
+        }
+        let chords: Vec<Chord> = claimed.iter().map(|(chord, _)| *chord).collect();
+        let mut typed: Vec<(char, Option<usize>, bool)> = Vec::new();
+        while let Some((chord, place)) = crate::runtime::keys::take_first_claimed_placed(&cx.core.ctx, cx.core.id, &chords) {
+            let Some(&(_, letter)) = claimed.iter().find(|(claimed, _)| *claimed == chord) else { continue };
+            if level.row_of_letter(letter).is_some() {
+                typed.push((letter, place, crate::runtime::keys::is_repeat(&cx.core.ctx, place)));
             }
         }
-        // A press goes ahead of a held letter's auto-repeat, whichever row comes first.
-        let pressed = typed.iter().any(|(_, repeat)| !repeat);
-        for (row, repeat) in typed.into_iter().filter(|(_, repeat)| !(*repeat && pressed)) {
-            if self.focus_mnemonics {
+        // A press goes ahead of a held letter's auto-repeat, whichever came first.
+        let pressed = typed.iter().any(|(.., repeat)| !repeat);
+        for (letter, place, repeat) in typed.into_iter().filter(|(.., repeat)| !(*repeat && pressed)) {
+            let Some((row, shared)) = level.row_of_letter(letter) else { continue };
+            frame::request_repaint(&cx.core.ctx);
+            // Enter or Space typed after the letter in the same frame was routed to the row that held the focus when
+            // the frame began: it goes to the row the letter chose.
+            if let Some(place) = place {
+                crate::runtime::keys::hand_over_activation(&cx.core.ctx, &level.row_ids(), row, place);
+            }
+            if self.focus_mnemonics || shared {
                 level.activate_row(row);
                 cx.roving_lead(row);
                 crate::runtime::focus::request(&cx.core.ctx, crate::runtime::focus::FocusTarget::Id(row));
             } else {
-                // The row leaves out a held letter's auto-repeats when each run flips it.
+                // A later press of the frame names the row to run in place of an earlier one: the earlier row may be
+                // greyed by now and leave its request unread. The row leaves out a held letter's auto-repeats when each
+                // run flips it.
                 level.run(cx.core.ctx.cumulative_pass_nr(), row, repeat);
             }
-            frame::request_repaint(&cx.core.ctx);
         }
     }
 

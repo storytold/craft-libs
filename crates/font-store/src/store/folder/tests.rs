@@ -51,6 +51,61 @@ fn a_folder_goes_back_only_where_nothing_is() {
     assert!(!aside.exists());
 }
 
+#[test]
+fn a_file_goes_back_only_where_nothing_is() {
+    let root = Root::new();
+    let (aside, place) = (root.folder(".removing/1-1", "A.ttf.old", "first").join("A.ttf.old"), root.0.join("A.ttf"));
+    let stage = open_stage(aside.parent().unwrap()).unwrap();
+
+    assert!(put_back_with(&stage, &aside, &place, &|| std::fs::write(&place, "second").unwrap()).is_err());
+    assert_eq!((read(&place), read(&aside)), ("second".into(), "first".into()));
+
+    std::fs::remove_file(&place).unwrap();
+    put_back(&stage, &aside, &place).unwrap();
+    assert_eq!(read(&place), "first");
+    assert!(!aside.exists());
+}
+
+#[cfg(unix)]
+thread_local! {
+    /// Hard links fail in this thread, as on a volume that has none.
+    pub(super) static NO_HARD_LINKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(any(target_os = "linux", target_vendor = "apple"))]
+#[test]
+fn a_file_goes_back_without_a_hard_link() {
+    let root = Root::new();
+    let aside = root.folder(".removing/1-1", "A.ttf.old", "first").join("A.ttf.old");
+    let place = root.folder("family", "A.ttf", "second").join("A.ttf");
+    let stage = open_stage(aside.parent().unwrap()).unwrap();
+    NO_HARD_LINKS.set(true);
+
+    assert_eq!(put_back(&stage, &aside, &place).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!((read(&place), read(&aside)), ("second".into(), "first".into()));
+
+    std::fs::remove_file(&place).unwrap();
+    put_back(&stage, &aside, &place).unwrap();
+    NO_HARD_LINKS.set(false);
+    assert_eq!(read(&place), "first");
+    assert!(!aside.exists());
+}
+
+/// Another program's copy of a font has the same bytes and is another file.
+#[test]
+fn a_copy_with_the_same_bytes_is_another_file() {
+    let root = Root::new();
+    let folder = root.folder("family", "A.ttf", "font");
+    let (font, copy) = (folder.join("A.ttf"), folder.join("copy"));
+    std::fs::write(&copy, "font").unwrap();
+    for held in [Folder::ByPath(folder.clone()), Folder::hold(&folder).unwrap()] {
+        let id = held.file_stamp(&font);
+        assert!(id.is_some());
+        assert_eq!(held.file_stamp(&font), id);
+        assert_ne!(held.file_stamp(&copy), id);
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn a_link_goes_back_only_where_nothing_is() {

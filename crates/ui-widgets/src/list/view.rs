@@ -642,6 +642,10 @@ impl<K> DisplayOrder<K> for Filtered<'_, K> {
 }
 
 impl<K> ItemSource<K> for Filtered<'_, K> {
+    fn given_at(&self, at: usize) -> Option<usize> {
+        Some(self.at[at])
+    }
+
     fn size_hint(&self, at: usize) -> SizeHint {
         self.source.size_hint(self.at[at])
     }
