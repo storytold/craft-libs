@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-pathops: a trap that cannot be made can be told from a trap that is not needed
+
+- New `try_trap_band` returns a `PathOpsError` when the shapes cross too often to combine, or when a coordinate or the
+  width is not finite. `trap_band` still gives an empty path then, which looks the same as two shapes that need no trap.
+
 ### craft-svg, `vendor/usvg`: a filter primitive covers its inputs by default, and one without an area stays alone
 
 - In an SVG filter, a primitive that reads only the results of other primitives takes the `x`, `y`, `width` and `height`

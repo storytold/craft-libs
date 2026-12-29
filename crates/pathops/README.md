@@ -169,4 +169,4 @@ The public `addons` module exposes geometry used by VectorCraft's built-in add-o
 - `fit_cubics` and `fit_cubics_through` fit Bézier curves to polyline and smooth-curve samples respectively.
 - `stroke_region` combines filled stroke outlines into one path, removing overlaps and refitting the curves.
 - `thinner_than` and `thinner_than_within` test whether the filled outline is everywhere thinner than the specified circle diameter. They support identifying hairline slivers.
-- `trap_band` constructs the strip by which one filled area spreads into an adjoining one for print trapping.
+- `trap_band` constructs the strip by which one filled area spreads into an adjoining one for print trapping. `try_trap_band` returns a `PathOpsError` when the shapes cannot be combined, where `trap_band` returns an empty path.
