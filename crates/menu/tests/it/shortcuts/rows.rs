@@ -508,6 +508,21 @@ fn a_shortcut_in_use_names_the_holders_panel_by_its_label() {
     assert!(said.iter().any(|text| text.contains("Add Line (Lined Script)")), "{said:?}");
 }
 
+/// A folder that stops being a name of the user's own, in a keymap the app replaces while the dialog is open, is
+/// translated from then on.
+#[trial]
+fn a_menu_name_that_becomes_the_apps_is_translated_at_once() {
+    let mut rig = Rig::new(keymap_with_own_names(), fixture::options(), None);
+    rig.fixture.host(french());
+    rig.pass();
+    let painted = |rig: &Rig, part: &str| rig.fixture.texts().iter().any(|run| run.text.contains(part));
+    assert!(painted(&rig, "Scripts › File › Run"), "as the user wrote it: {:?}", rig.names_with(Role::ROW, ""));
+    rig.replace_commands(|catalog| {
+        catalog.iter_mut().find(|def| def.command.id == "script.run").expect("Run").own_names.clear();
+    });
+    assert!(painted(&rig, "Scripts › Fichier › Run") && !painted(&rig, "Scripts › File › Run"), "{:?}", rig.names_with(Role::ROW, ""));
+}
+
 /// In a tree, a folder the user named like the app's submenu beside it is a menu of its own: revealing a command
 /// opens the folder and leaves the submenu closed.
 #[trial]
