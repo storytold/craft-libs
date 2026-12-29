@@ -208,9 +208,9 @@ impl Component for LevelMeter<'_> {
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         let range = f64::from(*self.range.start())..=f64::from(*self.range.end());
         if self.level.is_finite() {
-            access.numeric(Numeric::new(f64::from(self.level), range));
+            access.numeric(Numeric::new(f64::from(self.level), range).settable(false));
         } else {
-            access.numeric(Numeric::empty(range));
+            access.numeric(Numeric::empty(range).settable(false));
         }
         if self.clip_latch.is_some() {
             let node = access.node(CLIP, Role::BUTTON);

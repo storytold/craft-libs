@@ -8,16 +8,20 @@ use craft_behavior::{MotionMode, Sense};
 use craft_ui::buttons::Button;
 use craft_ui::contract::tooltip::{DELAY, GRACE};
 use craft_ui::contract::{
-    CommandSet, Common, Component, Cx, GlyphLabel, LabelKind, LabelScheme, MeasureCx, Props as _, Role, Show as _, ShowContainer as _, SideLabel,
+    Bind, CommandSet, Common, Component, Cx, GlyphLabel, LabelKind, LabelScheme, MeasureCx, Props as _, Role, Show as _, ShowContainer as _,
+    SideLabel, TooltipSpec, Validity,
 };
 use craft_ui::form::{Field, FieldGroup};
+use craft_ui::pickers::ComboBox;
 use craft_ui::runtime::commands::CommandState;
+use craft_ui::runtime::env::Message;
 use craft_ui::style::StyleCx;
 use craft_ui::testing::pointer::moved;
 use craft_ui::testing::{Fixture, trial};
+use craft_ui::text::{NumberField, TextField};
 use craft_ui::tile_grid::{CaptionPlace, Tile};
 use egui::{Id, Key, Modifiers, Pos2, Rect, Response, Ui, Vec2};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// A mark that paints no text.
@@ -899,6 +903,177 @@ fn a_press_on_a_control_hides_its_tooltip_until_the_pointer_leaves() {
     fixture.advance(DELAY);
     fixture.settle();
     assert!(shows(&fixture), "once the pointer left and came back, a rest shows the tooltip again");
+}
+
+/// Typing hides the tooltip a field lends its control, also when Tab brought the keyboard there or the pointer went away
+/// after the click, and leaves it hidden once Enter ended the typing. A rest of the pointer that comes back shows it.
+#[trial]
+fn typing_into_a_control_hides_its_tooltip() {
+    const TIP: &str = "Space before the paragraph";
+    let build = || {
+        let at = Rc::new(Cell::new(Rect::NOTHING));
+        let seen = Rc::clone(&at);
+        let value = Cell::new(Some(1.0));
+        let mut fixture = Fixture::new(move |ui| {
+            let mut held = value.get();
+            let shown = Field::new("Before")
+                .tooltip(TIP.to_owned())
+                .show(ui, |ui, _| NumberField::new("Before", Bind::bound(&mut held)).show(ui).edit.response.rect);
+            seen.set(shown.inner.unwrap_or(Rect::NOTHING));
+            value.set(held);
+        });
+        fixture.settle();
+        (fixture, at.get().center())
+    };
+    let rest = |fixture: &mut Fixture| {
+        fixture.advance(DELAY);
+        fixture.settle();
+        fixture.texts().iter().any(|run| run.text == TIP)
+    };
+
+    let (mut tabbed, center) = build();
+    tabbed.key(Key::Tab, Modifiers::NONE);
+    assert!(rest(&mut tabbed), "the keyboard on the control shows the tooltip");
+    tabbed.type_text("5");
+    assert!(!rest(&mut tabbed), "typing hides it");
+    tabbed.key(Key::Enter, Modifiers::NONE);
+    assert!(!rest(&mut tabbed), "it does not come up over the finished edit");
+    tabbed.frame(vec![moved(center)]);
+    assert!(rest(&mut tabbed), "the pointer that comes to the control shows it again");
+
+    let (mut left, center) = build();
+    left.click_at(center);
+    left.frame(vec![moved(center + Vec2::splat(300.0))]);
+    left.type_text("5");
+    assert!(!rest(&mut left), "typing with the pointer elsewhere shows no tooltip");
+}
+
+/// The fields that take typed text.
+#[derive(Clone, Copy, Debug)]
+enum Typed {
+    Number,
+    Text,
+    Search,
+    Combo,
+}
+
+/// Keys sent to a focused field that takes no text open no typing, so its tooltip stays under the resting pointer: the
+/// one that says why a dimmed field is dimmed, and the one of a read-only field. The same keys hide the tooltip of a
+/// field that takes them.
+#[trial]
+fn keys_hide_the_tooltip_only_of_a_field_that_takes_text() {
+    const TIP: &str = "The angle of each copy";
+    const REASON: &str = "Turn on Rotate to use this option";
+    for kind in [Typed::Number, Typed::Text, Typed::Search, Typed::Combo] {
+        for (enabled, read_only, shown) in [(false, false, REASON), (true, true, TIP), (true, false, TIP)] {
+            let at = Rc::new(Cell::new(Rect::NOTHING));
+            let seen = Rc::clone(&at);
+            let (number, text) = (Cell::new(Some(1.0)), RefCell::new(String::from("1")));
+            let mut fixture = Fixture::new(move |ui| {
+                let tip = TooltipSpec::new(TIP).disabled_text(REASON);
+                let (mut held, mut text) = (number.get(), text.borrow_mut());
+                let bind = Bind::bound(&mut *text);
+                let rect = match kind {
+                    Typed::Number => {
+                        let field = NumberField::new("Angle", Bind::bound(&mut held)).tooltip(tip);
+                        field.enabled(enabled).read_only(read_only).show(ui).edit.response.rect
+                    }
+                    Typed::Text => TextField::new("Angle", bind).tooltip(tip).enabled(enabled).read_only(read_only).show(ui).response.rect,
+                    Typed::Search => TextField::search("Angle", bind).tooltip(tip).enabled(enabled).read_only(read_only).show(ui).response.rect,
+                    Typed::Combo => {
+                        let field = ComboBox::new("Angle", bind, &[]).tooltip(tip);
+                        field.enabled(enabled).read_only(read_only).show(ui).edit.response.rect
+                    }
+                };
+                seen.set(rect);
+                number.set(held);
+            });
+            let rest = |fixture: &mut Fixture| {
+                fixture.advance(DELAY);
+                fixture.settle();
+                fixture.texts().iter().any(|run| run.text == shown)
+            };
+            let case = format!("{kind:?}, enabled {enabled}, read-only {read_only}");
+            fixture.settle();
+            // Tab passes over a read-only field, so a click brings the keyboard. The pointer then leaves and comes back,
+            // because the press hides the tooltip.
+            let center = at.get().center();
+            fixture.click_at(center);
+            fixture.frame(vec![moved(center + Vec2::splat(300.0))]);
+            fixture.settle();
+            assert!(fixture.focused_stop().is_some(), "{case}: the field has the keyboard");
+            fixture.frame(vec![moved(center)]);
+            assert!(rest(&mut fixture), "{case}: the resting pointer shows the tooltip");
+            fixture.type_text("5");
+            let takes_text = enabled && !read_only;
+            assert_eq!(rest(&mut fixture), !takes_text, "{case}: while typing");
+            fixture.key(Key::Enter, Modifiers::NONE);
+            assert_eq!(rest(&mut fixture), !takes_text, "{case}: after Enter");
+        }
+    }
+}
+
+/// The reason typed text is refused shows while it is typed, though typing hid the control's tooltip before.
+#[trial]
+fn typing_leaves_the_validity_message_shown() {
+    const WRONG: &str = "Digits only";
+    const CONTROL_TIP: &str = "The code of the page";
+    let text = RefCell::new(String::new());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut text = text.borrow_mut();
+        let check = |text: &String| if text.contains('x') { Validity::Error(Message::new(WRONG)) } else { Validity::Ok };
+        TextField::new("Code", Bind::bound(&mut *text).check(check)).tooltip(CONTROL_TIP).show(ui);
+    });
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    let shows = |fixture: &mut Fixture, text: &str| {
+        fixture.advance(DELAY);
+        fixture.settle();
+        fixture.texts().iter().any(|run| run.text == text)
+    };
+    assert!(shows(&mut fixture, CONTROL_TIP), "the keyboard on the control shows its tooltip");
+    fixture.type_text("5");
+    assert!(!shows(&mut fixture, CONTROL_TIP), "typing hides the control's tooltip");
+    assert!(!shows(&mut fixture, WRONG), "nothing is wrong yet");
+    fixture.type_text("x");
+    assert!(shows(&mut fixture, WRONG), "the message shows while the text is typed");
+}
+
+/// The tooltip that typing hid stays hidden once the reason the typed text was refused goes, while the keyboard is still
+/// on the field: after Escape puts the text back, and after a key takes the wrong letter away.
+#[trial]
+fn a_validity_message_that_goes_does_not_bring_the_controls_tooltip_back() {
+    const WRONG: &str = "Digits only";
+    const CONTROL_TIP: &str = "The code of the page";
+    for undo in [Key::Escape, Key::Backspace] {
+        let (text, at) = (RefCell::new(String::from("1")), Rc::new(Cell::new(Rect::NOTHING)));
+        let seen = Rc::clone(&at);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut text = text.borrow_mut();
+            let check = |text: &String| if text.contains('x') { Validity::Error(Message::new(WRONG)) } else { Validity::Ok };
+            seen.set(TextField::new("Code", Bind::bound(&mut *text).check(check)).tooltip(CONTROL_TIP).show(ui).response.rect);
+        });
+        fixture.settle();
+        fixture.key(Key::Tab, Modifiers::NONE);
+        let shows = |fixture: &mut Fixture, text: &str| {
+            fixture.advance(DELAY);
+            fixture.settle();
+            fixture.texts().iter().any(|run| run.text == text)
+        };
+        fixture.type_text("5");
+        assert!(!shows(&mut fixture, CONTROL_TIP), "{undo:?}: typing hides the control's tooltip");
+        fixture.type_text("x");
+        assert!(shows(&mut fixture, WRONG), "{undo:?}: the message shows");
+        fixture.key(undo, Modifiers::NONE);
+        assert!(!fixture.texts().iter().any(|run| run.text == CONTROL_TIP), "{undo:?}: the message does not fade out as the tooltip");
+        assert!(!shows(&mut fixture, WRONG), "{undo:?}: the message goes with the wrong text");
+        assert!(fixture.focused_stop().is_some(), "{undo:?}: the field keeps the keyboard");
+        assert!(!shows(&mut fixture, CONTROL_TIP), "{undo:?}: the control's tooltip stays hidden");
+        // The typing has ended, so a rest of the pointer that comes to the field shows the tooltip again.
+        fixture.key(Key::Enter, Modifiers::NONE);
+        fixture.frame(vec![moved(at.get().center())]);
+        assert!(shows(&mut fixture, CONTROL_TIP), "{undo:?}: the pointer that comes to the field shows the tooltip");
+    }
 }
 
 /// A select's own tooltip, shown under the face part its list opens from.

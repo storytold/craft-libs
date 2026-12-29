@@ -93,10 +93,11 @@ impl Component for LoadHistory<'_> {
         match self.readings.last() {
             Some(&newest) => {
                 let share = Self::share(newest);
-                access.numeric(Numeric::new(f64::from(share), 0.0..=1.0).text(cx.env.units().percent(f64::from(share) * 100.0)));
+                let text = cx.env.units().percent(f64::from(share) * 100.0);
+                access.numeric(Numeric::new(f64::from(share), 0.0..=1.0).settable(false).text(text));
             }
             None => {
-                access.numeric(Numeric::empty(0.0..=1.0));
+                access.numeric(Numeric::empty(0.0..=1.0).settable(false));
             }
         }
     }

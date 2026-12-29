@@ -6,7 +6,7 @@ use super::popups::with_popups;
 use super::props::Overlay;
 use crate::runtime::egui::areas::{self};
 use crate::runtime::egui::response;
-use crate::runtime::{keys, pointer};
+use crate::runtime::{keys, overlay, pointer};
 use craft_behavior::PointerButton;
 use egui::{Context, Id, Pos2, Rect, Response};
 
@@ -84,6 +84,8 @@ pub struct Opener {
     /// A `Trigger::Click` opener's primary click completed in this pass: the release of the press that opened the
     /// layer, whose activation is that opening and no pick.
     pub(crate) clicked: bool,
+    /// An auto-repeat of a key held on the opener activated it in this pass, which toggles nothing and is no pick.
+    pub(crate) repeated: bool,
 }
 
 impl Opener {
@@ -145,9 +147,12 @@ impl Opener {
             let clicked = trigger == Trigger::Click && frame.release == Some(PointerButton::Primary) && response::pointer_clicked(anchor);
             (fired, opening, pressed_on && pass.primary_down, clicked)
         });
-        // Keyboard and accessibility clicks have no pointer press; their activation must still open the layer.
-        let activated = anchor.enabled() && response::clicked(anchor) && !response::pointer_clicked(anchor);
-        let fired = fired || (activated && matches!(trigger, Trigger::Click | Trigger::Press));
+        // Keyboard and accessibility clicks have no pointer press; their activation must still open the layer. The
+        // auto-repeats of a held key toggle nothing.
+        let activated =
+            matches!(trigger, Trigger::Click | Trigger::Press) && anchor.enabled() && response::clicked(anchor) && !response::pointer_clicked(anchor);
+        let repeated = activated && overlay::activated_by_repeat(&anchor.ctx, anchor.id);
+        let fired = fired || (activated && !repeated);
         Opener {
             id: anchor.id,
             rect: anchor.rect,
@@ -164,6 +169,7 @@ impl Opener {
             opening,
             pressed,
             clicked,
+            repeated,
         }
     }
 
