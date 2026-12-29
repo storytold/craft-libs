@@ -3640,6 +3640,46 @@ fn open_flyout(dock: &mut NativeDock, panels: &mut dyn DockPanels<u32>, at: &mut
     opened[0]
 }
 
+/// With Ctrl held, the tab let go over its own flyout moves the palette to the pointer: the flyout's window is not the
+/// palette's, and the layout keeps the place in the main window's points.
+#[trial]
+fn a_tab_let_go_over_its_palettes_flyout_moves_the_palette_under_the_pointer() {
+    let system = Arc::new(FakeSystem::new());
+    let (mut dock, mut at) = collapsed_palette_on(Arc::clone(&system));
+    let mut probe = BodyProbe::default();
+    let popup = open_flyout(&mut dock, &mut probe, &mut at);
+    let out = collapsed_frame(&mut dock, &mut probe, &mut at, vec![], vec![]);
+    let tab = node_rect(tree_of_viewport(&out, popup), PALETTE_TITLE, Role::TAB).expect("the flyout shows the tab").center();
+    let flyout = window_rect(&dock, popup);
+    let to = flyout.size().to_pos2() * 0.5;
+    let main = flyout.min + to.to_vec2() - MAIN_AT.min.to_vec2();
+    let stood = dock.workspace.layout().floating[0].rect;
+    assert!(!stood.contains(main), "the palette is not there yet: {stood:?}, {main:?}");
+
+    let mut let_go = release(to);
+    if let Event::PointerButton { modifiers, .. } = &mut let_go {
+        *modifiers = Modifiers::CTRL | Modifiers::COMMAND;
+    }
+    system.set_command_held(Some(true));
+    for (point, event) in [(tab, moved(tab)), (tab, press(tab)), (tab.lerp(to, 0.5), moved(tab.lerp(to, 0.5))), (to, moved(to)), (to, let_go)] {
+        let desktop = flyout.min + point.to_vec2();
+        system.set_pointer(Some([desktop.x, desktop.y]));
+        system.set_buttons_held(Some(if matches!(event, Event::PointerButton { pressed: true, .. }) || point != tab {
+            HeldButtons::PRIMARY
+        } else {
+            HeldButtons::NONE
+        }));
+        dock.windows.send(popup, vec![event]);
+        collapsed_frame(&mut dock, &mut probe, &mut at, vec![], vec![]);
+    }
+    system.set_buttons_held(Some(HeldButtons::NONE));
+    for _ in 0..3 {
+        collapsed_frame(&mut dock, &mut probe, &mut at, vec![], vec![]);
+    }
+    let windows = &dock.workspace.layout().floating;
+    assert!(matches!(&windows[..], [window] if window.rect.contains(main)), "{main:?} lies in the palette: {windows:?}");
+}
+
 /// A click on the icon of a native palette collapsed to icons opens the panel's flyout in a popup OS window of its
 /// own, beside the strip against its side away from the edge it keeps to, in desktop points: a window the palette owns,
 /// with no taskbar entry, that takes the focus. The flyout's body runs in the popup's pass only, as often in each

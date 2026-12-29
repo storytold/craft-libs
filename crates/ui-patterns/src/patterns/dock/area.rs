@@ -1056,6 +1056,8 @@ fn at_least_wide(mut spec: PanelSpec, width: f32) -> PanelSpec {
 /// What every part of one pass reads.
 struct Scene<'s, P> {
     dock: Id,
+    /// The window the area shows in. A floating window's parts may run in an OS window of their own.
+    viewport: ViewportId,
     /// The key the pruned layout was derived under: what every group's derived values follow.
     view: u128,
     /// [`Workspace::generation`] of the workspace the area shows.
@@ -2193,6 +2195,7 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
     let flyout_bind = flyout.as_mut().map(|bind| bind.reborrow());
     let scene = Scene {
         dock: id,
+        viewport: ctx.viewport_id(),
         view: MemoKey::of(&prune),
         generation: current.generation(),
         sizes,
@@ -4039,23 +4042,30 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let scene = self.scene;
         let registry = scene.dock.with(("flyout drop", PanelKey::of(first)));
         DockTargets::<P>::register_room(ctx, registry, rect);
-        let policy = |panel: &P| scene.permissions(panel);
-        let protected = |panel: &P| scene.permissions(panel).is_protected();
-        let spec_of = |panel: &P| scene.spec(panel).clone();
-        let shows_natively = |panels: &[P]| native::allowed(ctx, scene.config, panels.iter().map(|panel| scene.spec(panel)));
-        let in_main = |at: Pos2, moved: Option<&Floating<P>>| in_main_window(ctx, at, moved);
-        let mut target = DockDropTarget::new(ctx, registry, scene.layout, &policy);
-        scene.set_up(&mut target);
-        target.in_space = (ctx.viewport_id() != ViewportId::ROOT).then_some(&in_main);
-        target.shows_natively = Some(&shows_natively);
-        let placing = Placing::new(scene.sizes, &spec_of, &protected);
-        target.placing = Some(match scene.layout.floating.iter().find(|window| window.contains(first)) {
-            Some(window) => placing.window(window.id),
-            None => placing,
-        });
         let zone = drag::DropZone::new(ui.layer_id(), rect);
-        let dropped = drag::zone_target::<GroupDrag<P>, _>(ui, registry, zone, &target)
-            .or_else(|| drag::zone_target::<PanelDrag, _>(ui, registry, zone, &target));
+        let take = |target: &DockDropTarget<'_, P>| {
+            drag::zone_target::<GroupDrag<P>, _>(ui, registry, zone, target).or_else(|| drag::zone_target::<PanelDrag, _>(ui, registry, zone, target))
+        };
+        let dropped = match scene.layout.floating.iter().find(|window| window.contains(first)) {
+            Some(window) => {
+                let policy = |panel: &P| scene.permissions(panel);
+                let protected = |panel: &P| scene.permissions(panel).is_protected();
+                let spec_of = |panel: &P| scene.spec(panel).clone();
+                let shows_natively = |panels: &[P]| native::allowed(ctx, scene.config, panels.iter().map(|panel| scene.spec(panel)));
+                let in_main = |at: Pos2, moved: Option<&Floating<P>>| in_main_window(ctx, at, moved);
+                let mut target = DockDropTarget::new(ctx, registry, scene.layout, &policy);
+                scene.set_up(&mut target);
+                target.in_space = (ctx.viewport_id() != scene.viewport).then_some(&in_main);
+                target.shows_natively = Some(&shows_natively);
+                target.placing = Some(Placing::new(scene.sizes, &spec_of, &protected).window(window.id));
+                take(&target)
+            }
+            // A docked flyout's drops follow the docked tree's target, which knows the panels the host hides.
+            None => {
+                let shell = Env::of(ui).get::<ShellEntry>().0;
+                self.drops.with_target(ctx, registry, scene.sizes, shell.as_ref(), (scene.space, scene.origin), take)
+            }
+        };
         if let Some(dropped) = dropped {
             self.report.actions.push(dropped.into());
             cross_window::accept_cross_window(ctx);
@@ -4064,7 +4074,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
 
     /// A key fed with what every column and the docked tree read of the area: the pruned layout, the dock their spots
     /// register in, the direction, the look and the host's requests.
-    fn area_key(&self, ctx: &Context, open: Option<&P>) -> MemoKey {
+    fn area_key(&self, open: Option<&P>) -> MemoKey {
         let scene = self.scene;
         let mut key = MemoKey::new();
         scene.view.key(&mut key);
@@ -4076,10 +4086,6 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         scene.current_panel.filter(|_| scene.config.current_outline).map(PanelKey::of).key(&mut key);
         scene.rail_footer.map(PanelKey::of).key(&mut key);
         open.map(PanelKey::of).key(&mut key);
-        // An open flyout takes drops in every pass of a drag ([`Pass::take_flyout_drop`]), and lies outside its column's cell.
-        if open.is_some() && dock_drag::<P>(ctx) {
-            ctx.cumulative_pass_nr().key(&mut key);
-        }
         key
     }
 
@@ -4090,7 +4096,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     fn column_key(&self, ctx: &Context, column: &Column<P>, at: &ColumnAt<P>) -> Option<u128> {
         let scene = self.scene;
         let open = at.open.as_ref().filter(|panel| column.iconic && column.panels().any(|held| held == *panel));
-        let mut key = self.area_key(ctx, open);
+        let mut key = self.area_key(open);
         if column.iconic {
             // The column's record of an ended flyout goes once the value names another panel, also while the ended panel
             // is in another column.
@@ -4156,7 +4162,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     /// its frames' revision and the versions of every panel it shows), or `None` where one of those panels has no
     /// version.
     fn tree_key(&self, ctx: &Context, at: &TreeAt<P>) -> Option<u128> {
-        let mut key = self.area_key(ctx, at.open.as_ref());
+        let mut key = self.area_key(at.open.as_ref());
         let body_only = at.shell.as_ref().is_some_and(|shell| shell.body_mode() == BodyMode::Only);
         at.room.key(&mut key);
         at.label.key(&mut key);
@@ -4230,7 +4236,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     /// from the tree (never in a column that shows every group `inline`: a window's, or an iconic one's flyout), then
     /// unless it does its shown panel's version and that of a tab behind with its menu open
     /// ([`Pass::feed_menu_behind`]), and the version of each of `extra` (the open flyout's, the rail footer's) that the
-    /// column holds. `None` where one of those panels has no version.
+    /// column holds. During a dock drag it feeds the pass too for a column with an open flyout. `None` where one of those
+    /// panels has no version.
     fn feed_column(&self, ctx: &Context, key: &mut MemoKey, dock: Id, column: &Column<P>, extra: [Option<&P>; 2], inline: bool) -> Option<()> {
         for group in &column.groups {
             let apart = !inline && self.apart(group);
@@ -4240,7 +4247,12 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 self.feed_menu_behind(ctx, key, dock, &group.panels)?;
             }
         }
-        self.feed_versions(key, extra.into_iter().flatten().filter(|panel| column.panels().any(|held| held == *panel)))
+        let held = |panel: &P| column.panels().any(|held| held == panel);
+        // The flyout takes drops in every pass of a drag ([`Pass::take_flyout_drop`]), and lies outside its column's cell.
+        if column.iconic && extra[0].is_some_and(held) && dock_drag::<P>(ctx) {
+            ctx.cumulative_pass_nr().key(key);
+        }
+        self.feed_versions(key, extra.into_iter().flatten().filter(|panel| held(panel)))
     }
 
     /// Feeds the version of the first panel of the docked `column`, whose rows and holds its bar's menu reads
@@ -4551,7 +4563,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         if column.groups.iter().filter_map(Group::active_panel).any(|panel| scene.host_body(panel)) {
             return None;
         }
-        let mut key = self.area_key(ui.ctx(), None);
+        let mut key = self.area_key(None);
         scene.sizes.key(&mut key);
         key.feed_hash(&(width.to_bits(), in_window, ui.ctx().pixels_per_point().to_bits(), scene.column_runs));
         key.feed_hash(&Env::of(ui).inherited_key(ui.ctx())?);

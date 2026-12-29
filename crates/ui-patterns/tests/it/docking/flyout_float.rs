@@ -12,7 +12,7 @@ use craft_ui::patterns::dock::DockArea;
 use craft_ui::runtime::env::Message;
 use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::{Fixture, trial};
-use egui::{Modifiers, Pos2, Rect, Ui, Vec2};
+use egui::{Modifiers, Pos2, Rect, Ui, UiBuilder, Vec2};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::rc::Rc;
@@ -22,6 +22,8 @@ const PANEL: usize = 21;
 const OTHER: usize = 22;
 /// A panel the host hides.
 const HIDDEN: usize = 23;
+/// A panel that stays docked.
+const DOCKED: usize = 24;
 
 #[derive(PlainData)]
 struct Named;
@@ -67,24 +69,30 @@ fn collapsed(panels: &[usize]) -> Column<usize> {
     Column::new(panels.iter().map(|panel| Group::new(vec![*panel], 0)).collect()).with_width(240.0).with_iconic(true)
 }
 
-/// [`open_flyout_with`] with [`PANEL`] in a collapsed column of `layout`.
+/// [`open_flyout_with`] with [`PANEL`] in a collapsed column of `layout`, whose [`HIDDEN`] panel the host hides.
 fn open_flyout_in(layout: Layout<usize>, config: DockConfig, check: Check) -> (Fixture, Held, Events) {
     let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(layout))));
     let events: Events = Rc::default();
     let (held, heard, specs) = (Rc::clone(&workspace), Rc::clone(&events), Tracked::new(Named));
+    let keep = Tracked::new([PANEL, OTHER, DOCKED].iter().map(PanelKey::of).collect::<BTreeSet<_>>());
     let mut fixture = Fixture::new(move |ui| {
         let mut workspace = held.borrow().clone();
         let bound = Bind::bound(&mut workspace).check(check);
         let config = config.clone().panel_menu_always(true);
-        let out = DockArea::new("Dock", bound, &specs, &mut Body, config).show(ui);
+        let out = DockArea::new("Dock", bound, &specs, &mut Body, config).hide(HidePanels::Except(&keep)).show(ui);
         heard.borrow_mut().extend(out.events);
         *held.borrow_mut() = workspace;
     });
+    open_in(&mut fixture);
+    events.borrow_mut().clear();
+    (fixture, workspace, events)
+}
+
+/// Shows `fixture` and opens the flyout of [`PANEL`]'s icon.
+fn open_in(fixture: &mut Fixture) {
     fixture.room(Vec2::new(1200.0, 600.0)).settle();
     let icon = fixture.by_label(&format!("Panel {PANEL}")).expect("the iconic column's icon").rect.center();
     fixture.click_at(icon).settle();
-    events.borrow_mut().clear();
-    (fixture, workspace, events)
 }
 
 /// The rect of the node of `role` named `name`.
@@ -148,6 +156,90 @@ fn a_tab_alone_in_its_window_moves_it_from_over_its_flyout() {
     let after = window(&workspace);
     assert_eq!(after.id, before.id, "the window is the same one");
     assert_ne!(after.rect.min, before.rect.min, "the window moved");
+}
+
+/// With Ctrl or Cmd a tab leaves the panel the host hides behind in its window, over a flyout as over empty room.
+#[trial]
+fn a_tab_floated_over_a_flyout_leaves_the_hidden_panel_of_its_window() {
+    for over_flyout in [false, true] {
+        let column = Column::new(vec![Group::new(vec![OTHER, HIDDEN], 0)]);
+        let at = Rect::from_min_size(Pos2::new(60.0, 60.0), Vec2::new(260.0, 200.0));
+        let docked = Node::dock(DockEdge::End, vec![collapsed(&[PANEL])]);
+        let layout = Layout::new(Some(docked), vec![Floating::new(1, column, at)]);
+        let (mut fixture, workspace, _) = open_flyout_in(layout, DockConfig::default(), |_| Validity::Ok);
+        let from = rect_of(&fixture, Role::TAB, &format!("Panel {OTHER}")).center();
+        let flyout = fixture.by_label("Inside").map(|_| rect_of(&fixture, Role::TAB, &format!("Panel {PANEL}"))).expect("the flyout shows");
+        let to = if over_flyout { flyout.center() + Vec2::new(0.0, 60.0) } else { Pos2::new(500.0, 500.0) };
+        fixture.hold(Modifiers::COMMAND);
+        drag(&mut fixture, from, to);
+        let held = workspace.borrow();
+        let windows: Vec<Vec<usize>> = held.layout().floating.iter().map(|window| window.panels().copied().collect()).collect();
+        assert_eq!(windows, [vec![HIDDEN], vec![OTHER]], "over the flyout: {over_flyout}");
+    }
+}
+
+/// A tab of another dock area let go over an open flyout changes neither area, with and without Ctrl or Cmd.
+#[trial]
+fn a_tab_of_another_area_over_a_flyout_changes_neither() {
+    for modifiers in [Modifiers::NONE, Modifiers::COMMAND] {
+        let held = |root| Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))));
+        let areas = [held(Node::dock(DockEdge::End, vec![collapsed(&[PANEL])])), held(Node::tabs(vec![OTHER, DOCKED], 0))];
+        let (shown, specs) = (areas.clone(), Tracked::new(Named));
+        let mut fixture = Fixture::new(move |ui| {
+            for (index, workspace) in shown.iter().enumerate() {
+                let half = Rect::from_min_size(Pos2::new(600.0 * index as f32, 0.0), Vec2::new(600.0, 600.0));
+                ui.scope_builder(UiBuilder::new().max_rect(half), |ui| {
+                    let mut held = workspace.borrow().clone();
+                    DockArea::new(format!("Dock {index}"), Bind::bound(&mut held), &specs, &mut Body, DockConfig::default()).show(ui);
+                    *workspace.borrow_mut() = held;
+                });
+            }
+        });
+        open_in(&mut fixture);
+        let before = areas.each_ref().map(|area| area.borrow().layout().clone());
+        let from = rect_of(&fixture, Role::TAB, &format!("Panel {OTHER}")).center();
+        let to = rect_of(&fixture, Role::TAB, &format!("Panel {PANEL}")).center() + Vec2::new(0.0, 60.0);
+        fixture.hold(modifiers);
+        drag(&mut fixture, from, to);
+        assert_eq!(areas.each_ref().map(|area| area.borrow().layout().clone()), before, "{modifiers:?}");
+    }
+}
+
+/// While a drag goes on over the open flyout of a floating window, the docked panels do not run again.
+#[trial]
+fn a_drag_over_a_windows_flyout_leaves_the_docked_tree_at_rest() {
+    struct Counted(Rc<Cell<usize>>);
+    impl DockPanels<usize> for Counted {
+        fn body(&mut self, panel: &usize, ui: &mut Ui, cx: &mut BodyCx<'_>) {
+            if *panel == DOCKED {
+                self.0.set(self.0.get() + 1);
+            }
+            Body.body(panel, ui, cx);
+        }
+
+        fn content(&self, _: &usize) -> Option<u64> {
+            Some(0)
+        }
+    }
+    let at = Rect::from_min_size(Pos2::new(300.0, 100.0), Vec2::new(40.0, 120.0));
+    let layout = Layout::new(Some(Node::tabs(vec![DOCKED], 0)), vec![Floating::new(1, collapsed(&[PANEL]), at)]);
+    let (mut workspace, specs, runs) = (Arc::new(Workspace::new(layout)), Tracked::new(Named), Rc::new(Cell::new(0)));
+    let mut panels = Counted(Rc::clone(&runs));
+    let mut fixture = Fixture::new(move |ui| {
+        DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut panels, DockConfig::default()).show(ui);
+    });
+    open_in(&mut fixture);
+    let from = rect_of(&fixture, Role::TAB, &format!("Panel {PANEL}")).center();
+    let over = from + Vec2::new(0.0, 60.0);
+    fixture.frame(vec![moved(from)]).frame(vec![press(from)]);
+    for step in 1..=4 {
+        fixture.frame(vec![moved(from.lerp(over, step as f32 / 4.0))]);
+    }
+    assert!(runs.replace(0) > 0, "the docked panel showed");
+    for step in 1..=4 {
+        fixture.frame(vec![moved(over + Vec2::new(step as f32, 0.0))]);
+    }
+    assert_eq!(runs.get(), 0, "the docked panel's runs while the pointer moves over the flyout");
 }
 
 /// The window [`PANEL`] floats in.
