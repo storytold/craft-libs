@@ -328,13 +328,11 @@ pub fn parse(bytes: &[u8]) -> Result<Document> {
     } else {
         0
     };
-    // A file whose cues all come before the programme starts counts them from that start already.
-    let shown = |blk: &&[u8; TTI]| blk[3] != 0xfe && blk[15] == 0;
-    let absolute = bytes[GSI..].as_chunks::<TTI>().0.iter().filter(shown).any(|blk| tc_frames(&blk[5..9], rate).is_some_and(|t| t >= start));
-    let start = if absolute { start } else { 0 };
     let mut doc = Document::default();
+    // First and last frame and text of each cue.
+    let mut cues: Vec<(i64, i64, String)> = Vec::new();
     let mut cur: Option<Pending> = None;
-    let finish = |c: Option<Pending>, doc: &mut Document| {
+    let mut finish = |c: Option<Pending>, doc: &mut Document| {
         if let Some((_, times, mut text, italic, underline)) = c {
             if italic {
                 text.push_str("</i>");
@@ -345,12 +343,7 @@ pub fn parse(bytes: &[u8]) -> Result<Document> {
             let text = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n");
             if let Some((tin, tout)) = times {
                 if tout > tin && !text.is_empty() {
-                    doc.cues.push(Cue {
-                        start: rate.tick_of((tin - start).max(0)),
-                        end: rate.tick_of((tout - start).max(0)),
-                        text,
-                        ..Default::default()
-                    });
+                    cues.push((tin, tout, text));
                 }
             } else {
                 doc.warnings.push("skipped EBU STL cue with invalid timecode".into());
@@ -381,6 +374,10 @@ pub fn parse(bytes: &[u8]) -> Result<Document> {
         }
     }
     finish(cur.take(), &mut doc);
+    // A file whose cues all come before the programme starts counts them from that start already.
+    let start = if cues.iter().any(|c| c.0 >= start) { start } else { 0 };
+    let tick = |frame: i64| rate.tick_of((frame - start).max(0));
+    doc.cues = cues.into_iter().map(|(tin, tout, text)| Cue { start: tick(tin), end: tick(tout), text, ..Default::default() }).collect();
     if bytes.len() > GSI && !(bytes.len() - GSI).is_multiple_of(TTI) {
         doc.warnings.push("trailing bytes after the last TTI block".into());
     }
@@ -652,5 +649,11 @@ mod tests {
         b[GSI + TTI + 9] = 10;
         let starts: Vec<Tick> = parse(&b).unwrap().cues.iter().map(|c| c.start).collect();
         assert_eq!(starts, [Tick::default(), doc.cues[1].start]);
+        // The time code of a cue's second block is not read, so it doesn't make the file absolute.
+        let doc = Document { cues: vec![cue(250, &"long ".repeat(40))], ..Default::default() };
+        let mut b = write(&doc, None, "test");
+        b[256..264].copy_from_slice(b"10000000");
+        b[GSI + TTI + 5] = 10;
+        assert_eq!(parse(&b).unwrap().cues[0].start, doc.cues[0].start);
     }
 }
