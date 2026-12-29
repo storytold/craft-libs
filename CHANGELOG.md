@@ -12,6 +12,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `Wrap::ElideStart` shows the last paragraph of a text with several paragraphs, and `Wrap::ElideMiddle` the first and
   the last, with the ellipsis between them. Before, they showed one earlier paragraph with an ellipsis at its end.
 
+### craft-dwg: the unpacked size of a DWG section follows the DWG limit
+
+- With `StreamLimits::max_dwg_bytes` or `Limits::max_dwg_bytes` over 512 MiB, one section of the drawing may unpack to
+  twice that limit. Before, a drawing whose objects unpack to more than 1 GiB was refused whatever limits the caller
+  set. With the default limits a section still unpacks to at most 1 GiB.
+
 ### craft-svg, `vendor/usvg`: a filter primitive in box units covers the filter region by default
 
 - In an SVG filter with `primitiveUnits="objectBoundingBox"`, a primitive without `x`, `y`, `width` and `height` covers
