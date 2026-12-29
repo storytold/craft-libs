@@ -19,7 +19,7 @@ use serde::{Serialize, Serializer};
 use super::AgentSettings;
 use crate::control::ControlRequest;
 use crate::security;
-use crate::server::Listening;
+use crate::server::{Listening, ServerLimits};
 use work::{Job, Outcome, Report, Work};
 
 pub(crate) mod work;
@@ -161,6 +161,8 @@ pub struct AgentLink {
     noted: Option<LinkProblem>,
     /// Where the file work runs.
     jobs: Arc<dyn Jobs>,
+    /// The limits of the servers it starts.
+    limits: ServerLimits,
     work: Arc<Work>,
     /// Runs [`Work::run`] on one lane of `jobs`; made with the first job. Every submission has the
     /// same key, so runs never overlap and one waiting run covers every job pushed before it.
@@ -192,6 +194,7 @@ impl AgentLink {
             checking: false,
             noted: None,
             jobs: Arc::new(ThreadJobs),
+            limits: ServerLimits::default(),
             work: Arc::default(),
             queue: None,
             status: AgentLinkStatus::default(),
@@ -205,6 +208,13 @@ impl AgentLink {
     #[must_use]
     pub fn jobs(mut self, jobs: Arc<dyn Jobs>) -> Self {
         self.jobs = jobs;
+        self
+    }
+
+    /// Serves agents under `limits` in place of the default ones. Call it before the first sync.
+    #[must_use]
+    pub fn limits(mut self, limits: ServerLimits) -> Self {
+        self.limits = limits;
         self
     }
 
@@ -352,6 +362,7 @@ impl AgentLink {
             fresh: !retrying || changed_meanwhile,
             retry: self.retry,
             shown: if retrying { self.status.problem.clone() } else { None },
+            limits: self.limits,
             host: host.clone(),
         };
         self.submit(Job::Start(start), host);
