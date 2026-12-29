@@ -1039,6 +1039,43 @@ fn typing_leaves_the_validity_message_shown() {
     assert!(shows(&mut fixture, WRONG), "the message shows while the text is typed");
 }
 
+/// The tooltip that typing hid stays hidden once the reason the typed text was refused goes, while the keyboard is still
+/// on the field: after Escape puts the text back, and after a key takes the wrong letter away.
+#[trial]
+fn a_validity_message_that_goes_does_not_bring_the_controls_tooltip_back() {
+    const WRONG: &str = "Digits only";
+    const CONTROL_TIP: &str = "The code of the page";
+    for undo in [Key::Escape, Key::Backspace] {
+        let (text, at) = (RefCell::new(String::from("1")), Rc::new(Cell::new(Rect::NOTHING)));
+        let seen = Rc::clone(&at);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut text = text.borrow_mut();
+            let check = |text: &String| if text.contains('x') { Validity::Error(Message::new(WRONG)) } else { Validity::Ok };
+            seen.set(TextField::new("Code", Bind::bound(&mut *text).check(check)).tooltip(CONTROL_TIP).show(ui).response.rect);
+        });
+        fixture.settle();
+        fixture.key(Key::Tab, Modifiers::NONE);
+        let shows = |fixture: &mut Fixture, text: &str| {
+            fixture.advance(DELAY);
+            fixture.settle();
+            fixture.texts().iter().any(|run| run.text == text)
+        };
+        fixture.type_text("5");
+        assert!(!shows(&mut fixture, CONTROL_TIP), "{undo:?}: typing hides the control's tooltip");
+        fixture.type_text("x");
+        assert!(shows(&mut fixture, WRONG), "{undo:?}: the message shows");
+        fixture.key(undo, Modifiers::NONE);
+        assert!(!fixture.texts().iter().any(|run| run.text == CONTROL_TIP), "{undo:?}: the message does not fade out as the tooltip");
+        assert!(!shows(&mut fixture, WRONG), "{undo:?}: the message goes with the wrong text");
+        assert!(fixture.focused_stop().is_some(), "{undo:?}: the field keeps the keyboard");
+        assert!(!shows(&mut fixture, CONTROL_TIP), "{undo:?}: the control's tooltip stays hidden");
+        // The typing has ended, so a rest of the pointer that comes to the field shows the tooltip again.
+        fixture.key(Key::Enter, Modifiers::NONE);
+        fixture.frame(vec![moved(at.get().center())]);
+        assert!(shows(&mut fixture, CONTROL_TIP), "{undo:?}: the pointer that comes to the field shows the tooltip");
+    }
+}
+
 /// A select's own tooltip, shown under the face part its list opens from.
 const PROFILE_TIP: &str = "Variable width profile";
 

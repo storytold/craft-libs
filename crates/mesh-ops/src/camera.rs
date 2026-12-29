@@ -828,7 +828,7 @@ mod tests {
     fn orthographic_rays_of_a_large_scene_are_finite() {
         // The view-projection of this scene has a determinant that underflows f32.
         let mut c = OrbitCamera { ortho: true, ..OrbitCamera::default() };
-        c.frame(Vec3::splat(-1e15), Vec3::splat(1e15));
+        c.frame_with_aspect(Vec3::splat(-1e15), Vec3::splat(1e15), 1.0).unwrap();
         let r = c.ray(Vec2::ZERO, 1.0);
         assert!(r.origin.is_finite() && r.dir.is_finite(), "{r:?}");
         assert!((r.dir - c.forward()).length() < 1e-4, "{r:?}");
@@ -844,7 +844,7 @@ mod tests {
     fn off_center_rays_of_a_large_scene_leave_the_center() {
         // The near and far points are finite, while the square of their distance overflows f32.
         let mut c = OrbitCamera { pitch: 0.0, ..OrbitCamera::default() };
-        c.frame(Vec3::splat(-1e18), Vec3::splat(1e18));
+        c.frame_with_aspect(Vec3::splat(-1e18), Vec3::splat(1e18), 1.0).unwrap();
         let r = c.ray(Vec2::new(0.5, 0.0), 1.0);
         assert!(r.origin.is_finite() && r.dir.is_finite(), "{r:?}");
         assert!((r.dir.length() - 1.0).abs() < 1e-5, "{r:?}");

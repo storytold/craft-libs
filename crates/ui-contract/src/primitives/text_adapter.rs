@@ -1530,7 +1530,8 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     let full = display;
     // A cut line keeps the whole text as the layout's full text, which the field's access value reads.
     let layout = TextLayout::new(shown.galley, shown.elided, full);
-    super::text::note_painted(ctx, input.ui.layer_id(), &layout);
+    // The widget painted the line already, a cut one with a galley of its own (`text_edit::show`).
+    super::text::note_full_text(ctx, &layout.galley, &layout);
     let baseline = (!layout.full().is_empty()).then_some(shown.galley_pos.y + layout.first_baseline);
     AdapterOut { layout, selection, focused: shown.focused, tab, up_down, clicked: shown.clicked, baseline, line_break, origin: shown.galley_pos }
 }

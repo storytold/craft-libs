@@ -1147,7 +1147,7 @@ impl Painter {
                         if !cv.work(c.segs.len().saturating_mul(STEPS_PER_POINT)) {
                             break;
                         }
-                        let shape = RawClipPath { ops: ops(&c.segs), even_odd: c.even_odd, inverse: false };
+                        let shape = RawClipPath::new(ops(&c.segs), c.even_odd);
                         let Some(p) = cv.keep_clip(Arc::new(shape)) else { break };
                         held.insert(Arc::as_ptr(c), p.clone());
                         p
@@ -1194,18 +1194,22 @@ impl Painter {
                     };
                     Raw::Pattern { ops: ops(segs), even_odd: *even_odd, tile, region }
                 }
-                Item::Bitmap { rect, transform, width, height, rgba, .. } => {
-                    let (a, b) = (pt(rect[0], rect[1]), pt(rect[0] + rect[2], rect[1] + rect[3]));
+                Item::Bitmap { transform, width, height, rgba, .. } => {
+                    // Composing first can round away a small outer shift at the child's origin
+                    // and move a corner across the clip edge.
+                    let corners = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)].map(|p| apply(m, apply(*transform, p)));
+                    let [first, _, _, last] = corners;
+                    let Some(bounds @ [left, top, right, bottom]) = pts_bbox(&corners) else { continue };
+                    let rect = [left, top, right - left, bottom - top];
                     let mut img = Rgba { w: *width as usize, h: *height as usize, px: rgba.clone() };
-                    let rect = [a.0.min(b.0), a.1.min(b.1), (b.0 - a.0).abs(), (b.1 - a.1).abs()];
                     let turned = mul(*transform, m);
                     let xf = if turned[1] == 0.0 && turned[2] == 0.0 {
-                        crate::dib::flip(&mut img, a.0 > b.0, a.1 > b.1);
+                        crate::dib::flip(&mut img, first.0 > last.0, first.1 > last.1);
                         [rect[2], 0.0, 0.0, rect[3], rect[0], rect[1]]
                     } else {
                         turned
                     };
-                    Raw::Bitmap { rect, xf, img, region }
+                    Raw::Bitmap { rect, xf, mapped_bounds: Some(bounds), img, region }
                 }
                 Item::Text(t) => {
                     let mut t = t.clone();
@@ -1914,6 +1918,25 @@ fn wrap_line(line: &[u16], width: f64, em: f64) -> Vec<Vec<u16>> {
 mod cost_tests {
     use super::*;
     use crate::{ClipPath, Tile};
+
+    #[test]
+    fn a_nested_skewed_bitmap_touching_the_clip_keeps_its_rounded_edge() {
+        let edge = -f64::EPSILON / 4.0;
+        let bitmap = Item::Bitmap {
+            rect: [-2.0, 0.0, 2.0, 1.125],
+            transform: [2.0, 0.125, 0.0, 1.0, -2.0, 0.0],
+            width: 1,
+            height: 1,
+            rgba: vec![0, 0, 0, 255],
+            region: None,
+            clips: Vec::new(),
+        };
+        let pic = Picture { width: 2.0, height: 2.0, items: vec![bitmap], ..Default::default() };
+        let painter = Painter { xf: [1.0, 0.0, 0.0, 1.0, edge, 0.0], clip: Area::polygon(rect_poly([-2.0, -1.0, edge, 2.0])) };
+        let mut cv = Canvas::new();
+        painter.picture(&mut cv, [0.0, 0.0, 2.0, 2.0], &pic);
+        assert!(matches!(cv.items.as_slice(), [Raw::Bitmap { .. }]));
+    }
 
     #[test]
     fn only_a_readable_raw_bitmap_asks_for_room() {

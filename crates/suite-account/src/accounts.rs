@@ -524,8 +524,11 @@ fn named(path: &Path) -> &str {
 /// happens to parse into this permissive shape (every other field here defaults) could be read
 /// as an empty account list and then overwritten outright by the next sign-in, a format this
 /// reader never actually established.
+///
+/// On macOS an account list loses its access control list, unless the file's mode lets other
+/// accounts use it or the list can't be removed.
 pub fn read(path: &Path) -> Result<Accounts, Error> {
-    let Some(bytes) = read_capped(path, "an account list")? else { return Ok(Accounts::default()) };
+    let Some((file, bytes)) = open_capped(path, "an account list")? else { return Ok(Accounts::default()) };
     let parsed: Accounts = serde_json::from_slice(&bytes).map_err(|e| Error::Malformed(format!("{} didn't parse ({e})", named(path))))?;
     if parsed.format != FORMAT {
         return Err(Error::Malformed(format!(
@@ -534,6 +537,7 @@ pub fn read(path: &Path) -> Result<Accounts, Error> {
             parsed.format
         )));
     }
+    let _ = drop_access_list(path, &file);
     Ok(parsed)
 }
 
@@ -541,6 +545,11 @@ pub fn read(path: &Path) -> Result<Accounts, Error> {
 /// is refused unread, and the error says it is too large to be `what`. A file that grows past it
 /// while it is read is refused too.
 pub(crate) fn read_capped(path: &Path, what: &str) -> Result<Option<Vec<u8>>, Error> {
+    Ok(open_capped(path, what)?.map(|(_, bytes)| bytes))
+}
+
+/// [`read_capped`], with the open file that the bytes came from.
+pub(crate) fn open_capped(path: &Path, what: &str) -> Result<Option<(std::fs::File, Vec<u8>)>, Error> {
     match std::fs::metadata(path) {
         Ok(meta) if meta.len() > MAX_BYTES => {
             return Err(Error::Malformed(format!("{} is {} bytes, too large to be {what}", named(path), meta.len())));
@@ -550,11 +559,21 @@ pub(crate) fn read_capped(path: &Path, what: &str) -> Result<Option<Vec<u8>>, Er
         Err(e) => return Err(Error::Io(format!("couldn't read {} ({e})", named(path)))),
     }
     let mut bytes = Vec::new();
-    match std::fs::File::open(path).and_then(|file| read_up_to(file, MAX_BYTES, &mut bytes)) {
-        Ok(true) => Ok(Some(bytes)),
-        Ok(false) => Err(Error::Malformed(format!("{} is more than {MAX_BYTES} bytes, too large to be {what}", named(path)))),
+    match std::fs::File::open(path).and_then(|file| Ok((read_up_to(&file, MAX_BYTES, &mut bytes)?, file))) {
+        Ok((true, file)) => Ok(Some((file, bytes))),
+        Ok((false, _)) => Err(Error::Malformed(format!("{} is more than {MAX_BYTES} bytes, too large to be {what}", named(path)))),
         Err(e) => Err(Error::Io(format!("couldn't read {} ({e})", named(path)))),
     }
+}
+
+/// Removes the access control list that an earlier version could leave on the open `file` at `path` on macOS. A file
+/// whose mode lets others use it keeps its list.
+pub(crate) fn drop_access_list(path: &Path, file: &std::fs::File) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    craft_owner_only::remove_access_list_if_private(path, file)?;
+    #[cfg(not(target_os = "macos"))]
+    let _ = (path, file);
+    Ok(())
 }
 
 /// Reads `source` to its end into `bytes`, and answers `false` when it has more than `max` bytes. It
@@ -670,15 +689,16 @@ pub(crate) fn write_encoded(path: &Path, json: &[u8]) -> Result<(), Error> {
     let tmp = dir.join(&tmp_name);
     #[cfg(unix)]
     {
-        use std::fs::OpenOptions;
         use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp)
-            .map_err(|e| Error::Io(format!("couldn't create {} ({e})", tmp.display())))?;
+        // On macOS a folder can give new files an access control list, which counts besides the mode.
+        #[cfg(target_os = "macos")]
+        let created = craft_owner_only::open_new_file_without_list(&tmp);
+        #[cfg(not(target_os = "macos"))]
+        let created = {
+            use std::os::unix::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)
+        };
+        let mut file = created.map_err(|e| Error::Io(format!("couldn't create {} ({e})", tmp.display())))?;
         file.write_all(json).map_err(|e| Error::Io(format!("couldn't write {} ({e})", tmp.display())))?;
         file.sync_all().map_err(|e| Error::Io(format!("couldn't flush {} ({e})", tmp.display())))?;
     }

@@ -36,3 +36,5 @@ jobs:
       env: PROPTEST_RNG_SEED=1592629887
       # gate-profiles: allow(matrix.arguments only turns on a feature of craft-pbr)
       command: cargo test -p craft-pbr --locked ${{ matrix.arguments }}
+      # Block Harden-Runner egress to the shared list (craft-common-actions#611)
+      egress-policy: block
