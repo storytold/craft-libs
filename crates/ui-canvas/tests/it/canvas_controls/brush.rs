@@ -203,11 +203,13 @@ fn a_small_tips_image_leaves_a_clear_gap_between_the_tip_and_its_arms() {
             assert!(at(extent) > 0, "scale {scale} ({dx}, {dy}): the ring is drawn");
             // Clear of the ring's and the arm's halo by two points on each side.
             let mut p = extent + 2.0;
+            #[expect(clippy::while_float, reason = "the gap is a few points wide")]
             while p <= extent + gap - 2.0 {
                 assert_eq!(at(p), 0, "scale {scale} ({dx}, {dy}): the gap is clear at {p} points");
                 p += 0.25;
             }
             let mut p = extent + gap + 1.0;
+            #[expect(clippy::while_float, reason = "the arm is a few points long")]
             while p <= extent + gap + arm - 1.0 {
                 assert_eq!(at(p), 255, "scale {scale} ({dx}, {dy}): the arm is opaque at {p} points");
                 p += 0.25;
@@ -335,6 +337,34 @@ pub(crate) mod small_tip_rules {
             let cursor = paint(BrushCursor::new(&hard), &options, &view(1.0), false, None);
             assert!(matches!(cursor, PaintedCursor::Circle { .. }), "{:?}, hard: {cursor:?}", options.painting);
         }
+    }
+
+    /// photocraft#28576: under Normal Brush Tip a plain round brush shows inside the arms while its diameter is under 5
+    /// points on screen, hard or soft, at any zoom. Full Size Brush Tip and shaped tips keep their limit.
+    #[trial]
+    fn a_round_brush_shows_inside_the_arms_under_five_points_with_normal_brush_tip_only() {
+        let hard = |diameter: f64| BrushTip::new(diameter, BrushTipOutline::round(diameter * 0.49, diameter / 2.0));
+        let soft = |diameter: f64| BrushTip::new(diameter, BrushTipOutline::round(diameter * 0.34, diameter * 0.75));
+        let is_small = |tip: &BrushTip, options: &BrushCursorOptions, zoom: f64| {
+            matches!(paint(BrushCursor::new(tip).round_brush(true), options, &view(zoom), false, None), PaintedCursor::SmallTip { .. })
+        };
+        for (diameter, zoom, small) in [
+            (3.0, 1.0, true),
+            (4.0, 1.0, true),
+            (5.0, 1.0, false),
+            (8.0, 0.5, true),
+            (10.0, 0.5, false),
+            (15.0, 1.0 / 3.0, false),
+            (1.0, 3.0, true),
+            (2.0, 3.0, false),
+        ] {
+            assert_eq!(is_small(&hard(diameter), &normal(), zoom), small, "hard, {diameter} at {zoom}");
+            assert_eq!(is_small(&soft(diameter), &normal(), zoom), small, "soft, {diameter} at {zoom}");
+        }
+        let full_size = BrushCursorOptions::new(PaintingCursor::FullSizeBrushTip);
+        assert!(!is_small(&hard(3.0), &full_size, 1.0) && !is_small(&soft(3.0), &full_size, 1.0), "Full Size keeps its ring at 3 points");
+        let square = TipRings::new(vec![vec![[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]]]);
+        assert!(!is_small(&BrushTip::new(4.0, BrushTipOutline::traced(square.clone(), square)), &normal(), 1.0), "a shaped tip keeps its outline");
     }
 
     #[trial]

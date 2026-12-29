@@ -85,7 +85,8 @@ pub(crate) fn write_merge_patch(ctx: &Context, patch: &MergePatch) {
     });
 }
 
-/// Writes the place in its set of the node `id`, which the node's own report left to its roving group.
+/// Writes the place in its set of the node `id`, which the node's own report left to its roving group. The pass's
+/// output step moves the size to the node that holds the group (`sets::size_holders`).
 pub(crate) fn write_set_position(ctx: &Context, id: Id, index: usize, size: Option<usize>) {
     ctx.accesskit_node_builder(id, |node| {
         node.set_position_in_set(index);

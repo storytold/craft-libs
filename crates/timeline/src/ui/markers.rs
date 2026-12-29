@@ -21,7 +21,7 @@ use craft_ui::primitives::{IconSpec, PaintShape, StrokeWidth, TextRun};
 use craft_ui::runtime::edit::next_gesture_id;
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::KeyUse;
-use craft_ui::style::{ComponentStyle, DataColor, StyleColor, StyleCx, TypeRole};
+use craft_ui::style::{ComponentStyle, DataColor, Flags, StyleColor, StyleCx, TypeRole};
 use egui::{Color32, CornerRadius, Pos2, Rect, Response, Vec2, pos2};
 
 use super::clips::context_menu;
@@ -373,6 +373,27 @@ impl<'a> MarkerStrip<'a> {
         }
     }
 
+    /// An assistive technology `SetValue` request on a marker's end sets the marker's length. One during a drag, and one on
+    /// a fixed marker or a strip that is read-only or disabled, is dropped.
+    fn run_set_value(&self, cx: &mut Cx<'_, Self>, axis: &TimeAxis, report: &mut Report) {
+        let asked = self.markers.iter().filter(|marker| marker.duration > Tick::ZERO).find_map(|marker| {
+            let part = MARKER_END.at(marker.id.0);
+            cx.part_if_declared(part)?;
+            Some((marker, cx.intents().take_set_value_at(part)?))
+        });
+        let Some((marker, value)) = asked else { return };
+        let live = cx.resolved.enabled && !cx.resolved.read_only && !self.fixed.contains(&marker.id);
+        if !live || report.span.is_some() || cx.press_slot::<Grab>().is_some() {
+            return;
+        }
+        let end = marker.start + marker.duration;
+        let to = Tick::from_seconds_f64(value).clamp(marker.start, axis.end.max(end));
+        if value != end.seconds() && to != end {
+            let span = |end: Tick| MarkerSpan::new(marker.id, marker.start, end - marker.start);
+            report.span = Some(EditEvent::set(Mixed::Same(span(end)), span(to), Arc::from(cx.resolved.label.to_owned()), None));
+        }
+    }
+
     /// A secondary press on `part`, the flag or the end of marker `id`: the marker holds the context press, and a
     /// context click opens its menu.
     fn menu_press(cx: &mut Cx<'_, Self>, id: MarkerId, part: PartRef, press: PressState, report: &mut Report) {
@@ -657,6 +678,7 @@ impl Component for MarkerStrip<'_> {
                 }
             }
         }
+        self.run_set_value(cx, &axis, &mut report);
         // Delete and Backspace delete the focused marker.
         if let Some(index) = cx.active_part().filter(|part| part.key == MARKER).and_then(|part| part.index) {
             let forward = cx.intents().take_exact(&Intent::delete(true, Granularity::Unit));
@@ -806,6 +828,9 @@ impl Component for MarkerStrip<'_> {
                 // The end slides from the marker's start to the sequence's end, or to its own end where that is later.
                 let end = marker.start + marker.duration;
                 let range = marker.start.seconds()..=axis.end.max(end).seconds();
+                if cx.resolved.read_only || self.fixed.contains(&marker.id) {
+                    node.flags |= Flags::READ_ONLY;
+                }
                 node.numeric = Some(Numeric::new(end.seconds(), range).text(format_time(end, &axis.format)));
             }
             if cx.part_if_declared(MARKER_RANGE.at(marker.id.0)).is_some() {

@@ -121,6 +121,11 @@ impl PerspectiveCropTool {
         self.quad.is_some() || !self.clicks.is_empty() || self.press.is_some()
     }
 
+    /// A box drag is drawing the quad.
+    pub fn drawing(&self) -> bool {
+        self.press.is_some_and(|press| press.began)
+    }
+
     /// The corners clicked so far, before the fourth makes the quad.
     pub fn placing(&self) -> usize {
         self.clicks.len()

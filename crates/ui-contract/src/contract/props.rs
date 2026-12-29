@@ -236,9 +236,10 @@ pub trait Props: Meta + Sized {
 
     /// The component's horizontal axis keeps its left-to-right order under a right-to-left interface: a time axis, a
     /// ruler, a document view. The component sits where its parent's flow puts it (mirrored); its own content flow,
-    /// keys and roving order, the components inside it, and its access node do not mirror. A container that scrolls
-    /// shows the left of its content at offset zero, and its header, end region and scroll bars keep that order too. A
-    /// labeled one lines up with the rows around it: its label, the places of its header and end region and the side of
+    /// keys and roving order, its scrub drags and directional icons, the components and faces inside it, and its access
+    /// node do not mirror. A face or a collection's member that declares it keeps that order too. A container that
+    /// scrolls shows the left of its content at offset zero, and its header, end region and scroll bars keep that order
+    /// too. A labeled one lines up with the rows around it: its label, the places of its header and end region and the side of
     /// its vertical bar mirror, and the order inside each region does not. When only part of a larger component is such
     /// an axis, the nested component that is the axis declares it, and the rest of the larger component mirrors. A layer
     /// opened from inside it (a popover, a bar, a menu) follows the interface unless the layer declares its own.

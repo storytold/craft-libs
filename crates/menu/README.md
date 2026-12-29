@@ -52,6 +52,11 @@ list them in the Window menu. The items the
 layout adds itself run a `Builtin` command (Hide, Hide Others, Minimize, Quit), which the crate
 handles.
 
+## What's New
+
+`HelpMenu::whats_new(!whats_new.is_empty())` adds **What's New…**, which runs `help.whatsNew`. The app
+opens `craft_ui::patterns::whats_new::WhatsNewDialog` for it. An app without entries has no row.
+
 ## Bug reporting
 
 Set `HelpMenu::report_issue_repo("owner/repo")` to use the app's GitHub Issues page, or
@@ -226,7 +231,9 @@ egui::Panel::top("menu-bar").show(ui, |ui| {
   keyboard on the bar, a letter on the focused bar still opens its menu, and the titles underline
   their mnemonics only while the bar has focus. A CJK title still shows its letter after the
   label, as described below. `.mnemonics(&[("View", 'W'), ("file.open", 'P')])` names preferred
-  letters by title as shown or by command id. A label without an ASCII letter or digit takes its
+  letters by title as shown or by command id. `.fixed_mnemonics(&[("file.open", Some('O')), ("file.close", None)])`
+  names exact letters for rows: rows of one menu may hold the same letter, which then moves between
+  them for Enter to run, and `None` is a row with no letter. A label without an ASCII letter or digit takes its
   English label's letter when the item, submenu or menu carries that English label
   (`Item::english`, `Node::english`, `Menu::english`). In a CJK interface language the letter
   shows after the label, "文件(F)", before a trailing ellipsis ("開く(O)…"); in any other script
@@ -302,7 +309,7 @@ The native menu does not show them: muda 0.21 gives no access to the `NSMenuItem
 objc2 builds only through `unsafe` calls, and the workspace forbids unsafe code. The egui bar
 shows them in its shortcut column.
 
-Check and radio items are AppKit check items. AppKit flips one when it is chosen; the next sync
+Check and radio items are AppKit check items; a mixed item shows AppKit's dash. AppKit flips one when it is chosen; the next sync
 sets it back to the app's state, so the app's state always wins.
 
 While a menu is open, a click or Escape in the window closes it and does not reach egui (no
