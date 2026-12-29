@@ -4088,7 +4088,10 @@ name = "craft-metafile"
 version = "0.1.0"
 dependencies = [
  "craft-geom",
+ "craft-jpeg",
  "craft-pathops",
+ "craft-stream-codecs",
+ "craft-tiff",
  "encoding_rs",
  "image",
  "kurbo",
