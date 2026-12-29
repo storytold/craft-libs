@@ -191,6 +191,12 @@
 //!   decoder that fills a buffer of samples for them holds the picture twice, and `Limits::max_alloc` counts it once.
 //!   The rule goes by these names, so it does not follow a renamed import of `Image` or `Self::from_u16`.
 //!   It skips macros whose arguments it cannot read as expressions.
+//! - `test/harness`: a `#[test]`, `#[tokio::test]`, `#[rstest]` or `#[test_case(..)]` that never runs, because a target
+//!   with `harness = false` compiles its file and no target that the standard harness runs does. The targets come from
+//!   the manifests, and their module declarations tell which files they compile, `#[path]` included. A test inside a
+//!   macro's tokens counts too. The `cfg` of a module declaration is not read. A file that only targets with the
+//!   standard harness compile is not reported, also when `cargo test` skips them: a library with `test = false`, an
+//!   example or a benchmark.
 //!
 //! The five rules from `test/save-key` to `test/wheel-focus` go by names, so a helper, a closure or a rect can hide a
 //! finding on another one of the same name.
@@ -239,6 +245,7 @@ use syn::{Attribute, BinOp, Block, Expr, ExprCall, ExprMethodCall, Item, Lit, Ma
 use self::freebsd_lint::Difference;
 use self::unflushed::AtomicWrites;
 use self::wheel_focus::WheelFocus;
+use crate::harness::{self, HARNESS};
 use crate::report::{Finding, Report};
 use crate::rules::{PARSE, is_test_attr, is_test_support_attr};
 use crate::systems::Systems;
@@ -302,7 +309,7 @@ pub const TEST_MARKER: &str = "test/marker";
 /// The baseline `craft-design-lint test-lint` reads by default, relative to the root.
 pub const TEST_LINT_BASELINE: &str = "design/test-lint.toml";
 
-const FORMS: [MarkerForm; 22] = [
+const FORMS: [MarkerForm; 23] = [
     MarkerForm { prefix: "test/temp-path-text: allow", rule: TEST_MARKER, covers: "test/temp-path-text finding" },
     MarkerForm { prefix: "test/committed-text: allow", rule: TEST_MARKER, covers: "test/committed-text finding" },
     MarkerForm { prefix: "test/thread-jobs: allow", rule: TEST_MARKER, covers: "test/thread-jobs finding" },
@@ -325,9 +332,10 @@ const FORMS: [MarkerForm; 22] = [
     MarkerForm { prefix: "random/source: allow", rule: TEST_MARKER, covers: "random/source finding" },
     MarkerForm { prefix: "server/waiting-places: allow", rule: TEST_MARKER, covers: "server/waiting-places finding" },
     MarkerForm { prefix: "image/copied-samples: allow", rule: TEST_MARKER, covers: "image/copied-samples finding" },
+    MarkerForm { prefix: "test/harness: allow", rule: TEST_MARKER, covers: "test/harness finding" },
 ];
 /// The rule that each entry of [`FORMS`] exempts.
-const RULES: [&str; 22] = [
+const RULES: [&str; 23] = [
     TEMP_PATH_TEXT,
     COMMITTED_TEXT,
     THREAD_JOBS,
@@ -350,6 +358,7 @@ const RULES: [&str; 22] = [
     RANDOM_SOURCE,
     WAITING_PLACES,
     COPIED_SAMPLES,
+    HARNESS,
 ];
 
 const USAGE: &str = "usage:
@@ -360,8 +369,8 @@ const USAGE: &str = "usage:
       on macOS, credentials sent without asking whether the log records them, random values made from the time or
       the process id, servers that do not count connections that have not signed in apart, font store files used by
       path in a folder that is held open, images made with a copy of the decoded samples, commands that run as
-      root and do not say in a marker why they are safe, and crates whose FreeBSD code
-      <root>/.github/workflows/freebsd.yml does not lint.
+      root and do not say in a marker why they are safe, tests that never run because their target has no test
+      harness, and crates whose FreeBSD code <root>/.github/workflows/freebsd.yml does not lint.
       Fails when a file has more findings of a rule than its entry in the baseline (default
       <root>/design/test-lint.toml; none when that file is missing). --write-baseline records the current counts;
       --all lists every site and does not fail.";
@@ -534,12 +543,13 @@ fn scan_files(
 /// The findings of one file's source at `path` (from the workspace root), with no path set. `test_file` makes the
 /// whole file test code. `converts` tells whether a checkout may change the line endings of the committed file at a
 /// path from the workspace root. Helpers of other files are unknown, so `test/no-assertion` counts only this file's.
-/// This function does not check `ci/freebsd-lint`.
+/// This function does not check `ci/freebsd-lint` or `test/harness`, which need the manifests.
 pub fn analyze_tests(src: &str, path: &Path, test_file: bool, converts: &dyn Fn(&Path) -> bool) -> Vec<Finding> {
     match syn::parse_file(src) {
         Ok(tree) => {
             let crate_root = is_crate_root(path, &Targets::default());
-            let file = FileUse { test: test_file, ships: !test_file && !is_developer_source(path), crate_root, systems: Systems::ALL };
+            let ships = !test_file && !is_developer_source(path);
+            let file = FileUse { test: test_file, ships, crate_root, systems: Systems::ALL, unharnessed: false };
             let mut scan = FileScan::of(src, &tree, file, path, converts);
             let asserting = Asserting::of(std::iter::once((path, std::mem::take(&mut scan.bodies))));
             scan.finish(&asserting)
@@ -591,6 +601,9 @@ impl FileScan {
         let own = crate_of(path) == Path::new("crates/atomic");
         facts.atomic_writes = (!own && src.contains("craft_atomic")).then(|| AtomicWrites::of(src, tree));
         let mut outside_tests = if src.contains("SaveKey") { ui_rules::save_keys(tree) } else { Vec::new() };
+        if file.unharnessed {
+            outside_tests.extend(harness::check(tree));
+        }
         if test == 0 && held_folder::applies(path) {
             outside_tests.extend(held_folder::check(tree));
         }

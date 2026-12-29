@@ -9,9 +9,9 @@
 use std::path::{Path, PathBuf};
 
 use craft_design_lint::{
-    COMMITTED_TEXT, CONTROL_CLICK, COPIED_SAMPLES, Error, FREEBSD_LINT, HELD_FOLDER, LOGGED_CREDENTIAL, NAME_COUNT, NO_ASSERTION, PRIVATE_MODE,
-    RANDOM_SEED, RANDOM_SOURCE, ROOT_UNCHECKED, SAVE_KEY, SLEEP, SYSTEM_UNWRAP, TEMP_PATH_TEXT, TEST_LINT_BASELINE, TEST_MARKER, THREAD_JOBS,
-    THREAD_SPAWN, UNFLUSHED, VISIBLE_CENTER, WAITING_PLACES, WHEEL_FOCUS, WINDOW_OS, analyze_tests, check_tests,
+    COMMITTED_TEXT, CONTROL_CLICK, COPIED_SAMPLES, Error, FREEBSD_LINT, HARNESS, HELD_FOLDER, LOGGED_CREDENTIAL, NAME_COUNT, NO_ASSERTION,
+    PRIVATE_MODE, RANDOM_SEED, RANDOM_SOURCE, ROOT_UNCHECKED, SAVE_KEY, SLEEP, SYSTEM_UNWRAP, TEMP_PATH_TEXT, TEST_LINT_BASELINE, TEST_MARKER,
+    THREAD_JOBS, THREAD_SPAWN, UNFLUSHED, VISIBLE_CENTER, WAITING_PLACES, WHEEL_FOCUS, WINDOW_OS, analyze_tests, check_tests,
 };
 
 /// Each rule, its fixture's name, and the lines it reports in the reject fixture.
@@ -857,14 +857,151 @@ fn a_file_of_test_support_may_drop_a_random_error() {
     assert_eq!(found, [("crates/a/src/worker.rs".to_owned(), RANDOM_SOURCE, 2)]);
 }
 
-/// The paths and lines of the `thread/spawn` findings in a tree. Each file holds nothing else to find.
-fn thread_spawns(tree: &Tree) -> Vec<(String, usize)> {
+/// The paths and lines of the findings of `rule` in a tree. Each file holds nothing else to find.
+fn findings_of(rule: &str, tree: &Tree) -> Vec<(String, usize)> {
     let report = check_tests(&tree.0).unwrap();
     let found = report.findings.iter().map(|f| {
-        assert_eq!(f.rule, THREAD_SPAWN, "{f}");
+        assert_eq!(f.rule, rule, "{f}");
         (f.path.to_string_lossy().replace('\\', "/"), f.line)
     });
     found.collect()
+}
+
+/// The paths and lines of the `thread/spawn` findings in a tree. Each file holds nothing else to find.
+fn thread_spawns(tree: &Tree) -> Vec<(String, usize)> {
+    findings_of(THREAD_SPAWN, tree)
+}
+
+/// One test, whose name is on line 2.
+const ONE_TEST: &str = "#[test]\nfn t() {\n    assert_eq!(read(), 1);\n}\n";
+
+#[test]
+fn a_test_of_a_library_without_a_harness_never_runs() {
+    let trial = ONE_TEST.replace("#[test]", "#[trial]");
+    let tree = Tree::new(
+        "harness-lib",
+        &[
+            // The library's test target pulls in `tests/it`, and Cargo runs one test file as a target of its own.
+            (
+                "crates/a/Cargo.toml",
+                "[package]\nname = 'a'\nautotests = false\n[lib]\nharness = false\n[[test]]\nname = 'release'\npath = 'tests/release.rs'\n",
+            ),
+            ("crates/a/src/lib.rs", "mod inner;\nmod both;\n#[cfg(test)]\n#[path = \"../tests/it/main.rs\"]\nmod integration;\n"),
+            ("crates/a/src/inner.rs", &format!("#[cfg(test)]\nmod tests {{\n{ONE_TEST}}}\n")),
+            ("crates/a/src/both.rs", ONE_TEST),
+            ("crates/a/tests/it/main.rs", "mod area;\nmod trials;\n#[path = \"support/src/lib.rs\"]\nmod support;\n"),
+            // The folder of this file is no package.
+            ("crates/a/tests/it/support/src/lib.rs", ONE_TEST),
+            ("crates/a/tests/it/area/mod.rs", "mod deep;\n"),
+            ("crates/a/tests/it/area/deep.rs", ONE_TEST),
+            ("crates/a/tests/it/trials.rs", &trial),
+            ("crates/a/tests/release.rs", &format!("#[path = \"../src/both.rs\"]\nmod both;\n{ONE_TEST}")),
+            // The library's file has a name of its own.
+            ("crates/b/Cargo.toml", "[package]\nname = 'b'\n[lib]\npath = 'code/b.rs'\nharness = false\n"),
+            ("crates/b/code/b.rs", ONE_TEST),
+            ("crates/c/Cargo.toml", "[package]\nname = 'c'\n[lib]\nharness = false\n"),
+            ("crates/c/src/lib.rs", ONE_TEST),
+            // The manifest gives the name of `tests/it` to another file, so Cargo finds no target there.
+            ("crates/d/Cargo.toml", "[package]\nname = 'd'\n[lib]\nharness = false\n[[test]]\nname = 'it'\npath = 'checks/it.rs'\n"),
+            ("crates/d/src/lib.rs", "#[path = \"../tests/it/main.rs\"]\nmod integration;\n"),
+            ("crates/d/checks/it.rs", ONE_TEST),
+            ("crates/d/tests/it/main.rs", ONE_TEST),
+        ],
+    );
+    let found = [
+        ("crates/a/src/inner.rs", 4),
+        ("crates/a/tests/it/area/deep.rs", 2),
+        ("crates/a/tests/it/support/src/lib.rs", 2),
+        ("crates/b/code/b.rs", 2),
+        ("crates/c/src/lib.rs", 2),
+        ("crates/d/tests/it/main.rs", 2),
+    ];
+    assert_eq!(findings_of(HARNESS, &tree), found.map(|(path, line)| (path.to_owned(), line)));
+    let message = check_tests(&tree.0).unwrap().findings.remove(0).message;
+    assert!(message.contains("mark it `#[trial]` (`craft_ui::testing::trial`)"), "{message}");
+}
+
+#[test]
+fn a_test_of_a_test_target_without_a_harness_never_runs() {
+    let tree = Tree::new(
+        "harness-test-target",
+        &[
+            // The library has the standard harness, and shares one of its files with the target that has none.
+            ("crates/a/Cargo.toml", "[package]\nname = 'a'\n[[test]]\nname = 'it'\nharness = false\n[[test]]\nname = 'flat'\nharness = false\n"),
+            ("crates/a/src/lib.rs", &format!("mod shared;\n{ONE_TEST}")),
+            ("crates/a/src/shared.rs", ONE_TEST),
+            ("crates/a/src/main.rs", ONE_TEST),
+            ("crates/a/tests/it/main.rs", "mod only;\n#[path = \"../../src/shared.rs\"]\nmod shared;\n"),
+            ("crates/a/tests/it/only.rs", ONE_TEST),
+            ("crates/a/tests/flat.rs", ONE_TEST),
+            ("crates/a/tests/other.rs", ONE_TEST),
+            ("crates/a/tests/more/main.rs", ONE_TEST),
+            // `cargo test` does not build this library for tests, so its file runs in no target.
+            (
+                "crates/b/Cargo.toml",
+                "[package]\nname = 'b'\n[lib]\ntest = false\n[[test]]\nname = 'it'\npath = 'tests/it/main.rs'\nharness = false\n",
+            ),
+            ("crates/b/src/lib.rs", "mod shared;\n"),
+            ("crates/b/src/shared.rs", ONE_TEST),
+            ("crates/b/tests/it/main.rs", "#[path = \"../../src/shared.rs\"]\nmod shared;\n"),
+        ],
+    );
+    let found = ["crates/a/tests/flat.rs", "crates/a/tests/it/only.rs", "crates/b/src/shared.rs"];
+    assert_eq!(findings_of(HARNESS, &tree), found.map(|path| (path.to_owned(), 2)));
+}
+
+#[test]
+fn the_tests_of_targets_with_the_standard_harness_pass() {
+    let tree = Tree::new(
+        "harness-standard",
+        &[
+            ("crates/a/Cargo.toml", "[package]\nname = 'a'\n[lib]\ndoctest = false\n[[test]]\nname = 'it'\npath = 'tests/it/main.rs'\n"),
+            ("crates/a/src/lib.rs", "mod inner;\n#[cfg(test)]\n#[path = \"../tests/kit/checks.rs\"]\nmod checks;\n"),
+            ("crates/a/src/inner.rs", ONE_TEST),
+            ("crates/a/tests/kit/checks.rs", ONE_TEST),
+            ("crates/a/tests/it/main.rs", "mod area;\n"),
+            ("crates/a/tests/it/area.rs", ONE_TEST),
+            // Cargo still finds the library and its harness when a test without one names the same file.
+            ("crates/b/Cargo.toml", "[package]\nname = 'b'\n[[test]]\nname = 'own'\npath = 'src/lib.rs'\nharness = false\n"),
+            ("crates/b/src/lib.rs", ONE_TEST),
+        ],
+    );
+    assert_eq!(findings_of(HARNESS, &tree), []);
+}
+
+#[test]
+fn every_form_of_a_test_needs_the_harness() {
+    let body = "() {\n    assert_eq!(read(), 1);\n}\n";
+    let forms = [
+        ("#[tokio::test(flavor = \"current_thread\")]\nasync fn t", true),
+        ("#[rstest]\nfn t", true),
+        ("#[test_case(1)]\nfn t", true),
+        ("#[cfg_attr(not(target_arch = \"wasm32\"), test)]\nfn t", true),
+        ("#[cfg_attr(test, inline)]\nfn t", false),
+        ("#[wasm_bindgen_test]\nfn t", false),
+        ("#[craft_ui::testing::trial]\nfn t", false),
+        ("fn t", false),
+    ];
+    let checked = |name: &str, src: &str| {
+        let manifest = "[package]\nname = 'a'\n[lib]\nharness = false\n";
+        findings_of(HARNESS, &Tree::new(name, &[("crates/a/Cargo.toml", manifest), ("crates/a/src/lib.rs", src)]))
+    };
+    let at = |line: usize| vec![("crates/a/src/lib.rs".to_owned(), line)];
+    for (form, found) in forms {
+        let expected = if found { at(2) } else { Vec::new() };
+        assert_eq!(checked("harness-forms", &format!("{form}{body}")), expected, "{form}");
+        // The same function in the tokens of a macro.
+        let expected = if found { at(3) } else { Vec::new() };
+        assert_eq!(checked("harness-forms", &format!("cases! {{\n{form}{body}}}\n")), expected, "{form} in a macro");
+    }
+    let defined = "macro_rules! case {\n    ($name:ident) => {\n        #[test]\n        fn $name() {\n            assert_eq!(read(), 1);\n        }\n    };\n}\n";
+    assert_eq!(checked("harness-forms", defined), at(4));
+    let taken = "macro_rules! case {\n    (#[test] fn $name:ident() $body:block) => {\n        #[trial]\n        fn $name() $body\n    };\n}\n";
+    assert_eq!(checked("harness-forms", taken), []);
+    let quoted = "const SRC: &str = stringify!(#[test] fn t() {});\nfn made() -> TokenStream {\n    quote::quote! { #[test] fn t() {} }\n}\n";
+    assert_eq!(checked("harness-forms", quoted), []);
+    let marked = format!("// test/harness: allow(the target's `main` calls it)\n{ONE_TEST}");
+    assert_eq!(checked("harness-forms", &marked), []);
 }
 
 #[test]

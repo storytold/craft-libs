@@ -79,6 +79,7 @@ use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{Attribute, BinOp, Expr, Item, Member, Meta, Pat, ReturnType, Token, Type, UnOp, UseTree, Visibility, parse_quote};
 
+use crate::harness::{TestTargets, unharnessed};
 use crate::markers::MIN_REASON;
 use crate::report::{Finding, Report};
 use crate::rules::{PARSE, is_test_attr, is_test_support_attr};
@@ -392,6 +393,8 @@ pub(crate) struct Targets {
     no_library: HashSet<PathBuf>,
     /// The folders of the packages whose `src/main.rs` and `src/bin` are no programs unless named: `autobins` is off.
     no_programs: HashSet<PathBuf>,
+    /// Which targets the standard test harness runs.
+    pub tests: TestTargets,
 }
 
 /// What a `Cargo.toml` names a file as.
@@ -499,7 +502,7 @@ pub(crate) struct FileModules {
     /// The systems that compile the file, by its inner attributes.
     systems: Systems,
     /// The modules it declares in other files, when a plain declaration loads the file and when `#[path]` does.
-    declared: [Vec<ModDecl>; 2],
+    pub declared: [Vec<ModDecl>; 2],
 }
 
 impl FileModules {
@@ -603,6 +606,7 @@ fn explicit_targets(root: &Path, manifests: &[PathBuf], report: &mut Report) -> 
             Err(source) => return Err(Error::Io { path: path.clone(), source }),
         };
         let Ok(manifest) = source.parse::<toml::Table>() else { continue };
+        targets.tests.read(directory, &manifest);
         let package = manifest.get("package");
         let package_name = package.and_then(|package| package.get("name")).and_then(toml::Value::as_str);
         if let Some(name) = package_name {
@@ -662,7 +666,7 @@ pub(crate) fn is_developer_source(path: &Path) -> bool {
 }
 
 /// Whether Cargo takes the file at `path` as a library or a program without an entry in the manifest.
-fn is_default_target(path: &Path, targets: &Targets) -> bool {
+pub(crate) fn is_default_target(path: &Path, targets: &Targets) -> bool {
     let parent = path.parent().unwrap_or(Path::new(""));
     let programs =
         [Some(parent), parent.parent().filter(|_| path.ends_with("main.rs"))].into_iter().flatten().find(|folder| folder.ends_with("src/bin"));
@@ -696,6 +700,8 @@ pub(crate) struct FileUse {
     /// The systems that compile the file where it ships, by the `cfg` attributes of the declarations that lead to it.
     /// Those of the file itself do not count here.
     pub systems: Systems,
+    /// Compiled into a target with `harness = false` and into none that the standard test harness runs.
+    pub unharnessed: bool,
 }
 
 /// How a walk along the module declarations comes to a file.
@@ -758,7 +764,7 @@ pub(crate) fn file_uses(files: &[&FileModules], targets: &Targets, least: Purpos
             }
         }
     }
-    let uses = files.iter().zip(visited).map(|(file, layouts)| {
+    let uses = files.iter().zip(visited).zip(unharnessed(files, targets)).map(|((file, layouts), unharnessed)| {
         let reached = |reach: Reach| layouts.iter().filter_map(|visited| visited[reach as usize]).reduce(Systems::or);
         let ships = reached(Reach::Shipped);
         FileUse {
@@ -766,6 +772,7 @@ pub(crate) fn file_uses(files: &[&FileModules], targets: &Targets, least: Purpos
             ships: ships.is_some(),
             crate_root: is_crate_root(&file.relative, targets),
             systems: ships.unwrap_or_default(),
+            unharnessed,
         }
     });
     uses.collect()
@@ -773,9 +780,9 @@ pub(crate) fn file_uses(files: &[&FileModules], targets: &Targets, least: Purpos
 
 /// A `mod name;` declaration: the files it may load, and what it is for and which systems compile it, by its attributes
 /// and those of the modules around it.
-struct ModDecl {
-    candidates: Vec<PathBuf>,
-    path_override: bool,
+pub(crate) struct ModDecl {
+    pub candidates: Vec<PathBuf>,
+    pub path_override: bool,
     purpose: Purpose,
     systems: Systems,
 }
