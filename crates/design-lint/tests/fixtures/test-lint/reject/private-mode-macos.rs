@@ -190,3 +190,58 @@ fn checks_by_another_name(path: &Path) -> io::Result<bool> {
     use self::has_a_caller_by_another_name as is_private;
     Ok(is_private(&fs::metadata(path)?))
 }
+
+#[cfg(unix)]
+fn compares_all_permissions(meta: &Metadata) -> bool {
+    meta.mode() & 0o777 == 0o600
+}
+
+#[cfg(unix)]
+fn compares_the_special_bits_too(meta: &Metadata) -> bool {
+    0o700 != 0o7777 & meta.mode()
+}
+
+#[cfg(target_os = "macos")]
+fn is_given_out(meta: &Metadata) -> bool {
+    meta.mode() & 0o077 == 0
+}
+
+#[cfg(target_os = "macos")]
+pub fn removes_the_list_and_gives_out_the_check(path: &Path) -> io::Result<fn(&Metadata) -> bool> {
+    owner_only::remove_access_list(path)?;
+    Ok(is_given_out)
+}
+
+#[cfg(target_os = "macos")]
+fn is_stored(meta: &Metadata) -> bool {
+    meta.mode() & 0o077 == 0
+}
+
+#[cfg(target_os = "macos")]
+fn removes_the_list_and_stores_the_check(path: &Path, checks: &mut Vec<Check>) -> io::Result<()> {
+    owner_only::remove_access_list(path)?;
+    let check = is_stored;
+    checks.push(check);
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn is_kept_by_an_iterator(meta: &Metadata) -> bool {
+    meta.mode() & 0o077 == 0
+}
+
+#[cfg(target_os = "macos")]
+fn removes_the_list_and_gives_out_the_iterator(path: &Path, found: Found) -> io::Result<impl Iterator<Item = Metadata>> {
+    owner_only::remove_access_list(path)?;
+    Ok(found.filter(is_kept_by_an_iterator))
+}
+
+#[cfg(unix)]
+fn reads_the_mode_by_a_function_in_parentheses(meta: &Metadata) -> bool {
+    (MetadataExt::mode)(meta) & 0o077 == 0
+}
+
+#[cfg(unix)]
+fn compares_all_permissions_with_zero_by_order(meta: &Metadata) -> bool {
+    meta.mode() & 0o777 <= 0
+}

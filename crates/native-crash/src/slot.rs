@@ -1,5 +1,6 @@
 //! What the Windows exception filter and its writing thread share, without system calls, so that every system tests it.
 
+use std::mem::ManuallyDrop;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -43,12 +44,30 @@ pub(crate) fn value_or_wait<T: Copy>(cell: &OnceLock<T>, wait: impl FnOnce()) ->
     cell.get().copied()
 }
 
+/// Code for another thread that drops `held`. When that thread does not start, the code is dropped on the thread that
+/// asked for it, and `held` is then kept for good: its drop can take long there.
+pub(crate) fn drop_when_run<T: Send>(held: T) -> impl FnOnce() + Send {
+    let held = ManuallyDrop::new(held);
+    move || drop(ManuallyDrop::into_inner(held))
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
-    use std::sync::OnceLock;
+    use std::sync::{Arc, OnceLock};
 
-    use super::{Slot, value_or_wait};
+    use super::{Slot, drop_when_run, value_or_wait};
+
+    #[test]
+    fn a_value_is_dropped_by_the_code_that_runs_and_kept_by_the_code_that_does_not() {
+        let held = Arc::new(());
+        let run = drop_when_run(Arc::clone(&held));
+        assert_eq!(Arc::strong_count(&held), 2, "not dropped yet");
+        run();
+        assert_eq!(Arc::strong_count(&held), 1, "dropped by the code");
+        drop(drop_when_run(Arc::clone(&held)));
+        assert_eq!(Arc::strong_count(&held), 2, "kept when no thread runs the code");
+    }
 
     #[test]
     fn a_slot_is_free_again_after_both_that_use_it_are_done() {

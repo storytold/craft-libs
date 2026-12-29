@@ -49,6 +49,17 @@ const MACOS_GUARDS: [(&str, Guards); 11] = [
     ("has_access_list", Guards::EXISTING),
 ];
 
+/// The methods that call their last argument before they return, whatever type of the standard library they are of;
+/// `map_or_else` calls one of its two.
+const CALLS_AT_ONCE: [&str; 7] = ["all", "any", "is_none_or", "is_ok_and", "is_some_and", "map_or", "map_or_else"];
+
+/// The types and the trait of the standard library that have [`CALLS_AT_ONCE`]. A call by path, such as
+/// `Result::is_ok_and(found, check)`, has to name one of them.
+const STANDARD_TYPES: [&str; 3] = ["Iterator", "Option", "Result"];
+
+/// The module of the standard library whose `Result` is often named by its path.
+const IO: &str = "io";
+
 /// The bits of a mode for the group and others.
 const OTHERS: u32 = 0o077;
 
@@ -540,7 +551,9 @@ struct Function {
     guards: Guards,
     /// The calls in its code for that system.
     calls: HashSet<Call>,
-    /// The functions its code names as values.
+    /// The functions its code gives to one of [`CALLS_AT_ONCE`].
+    passed: HashSet<Call>,
+    /// The functions its code names as other values, which any code can call later.
     references: HashSet<Call>,
     /// The locals and parameters in scope at the current node.
     locals: HashMap<String, Local>,
@@ -695,19 +708,25 @@ fn follow_calls(functions: &mut [Function]) {
 }
 
 /// Whether each function checks an existing access list. For a free function with no `pub`, all callers in this file
-/// can supply the check, unless an import gives the function another name.
+/// can supply the check, unless an import gives the function another name or the code keeps it as a value, which other code
+/// can call.
 fn checked_with_callers(functions: &[Function]) -> Vec<bool> {
     let mut callers: Vec<Vec<usize>> = vec![Vec::new(); functions.len()];
+    let mut escapes = vec![false; functions.len()];
     for (at, function) in functions.iter().enumerate() {
-        for called in function.calls.union(&function.references).flat_map(|call| function.called(call, functions)) {
+        for called in function.calls.union(&function.passed).flat_map(|call| function.called(call, functions)) {
             if called.file_only {
                 callers[called.at].push(at);
             }
         }
+        for named in function.references.iter().flat_map(|call| function.called(call, functions)) {
+            escapes[named.at] = true;
+        }
     }
     let mut checked: Vec<bool> = functions.iter().map(|function| function.guards.existing).collect();
     loop {
-        let found = (0..functions.len()).find(|&at| !checked[at] && !callers[at].is_empty() && callers[at].iter().all(|&caller| checked[caller]));
+        let is_checked_by_all = |at: usize| !escapes[at] && !callers[at].is_empty() && callers[at].iter().all(|&caller| checked[caller]);
+        let found = (0..functions.len()).find(|&at| !checked[at] && is_checked_by_all(at));
         let Some(at) = found else { return checked };
         checked[at] = true;
     }
@@ -729,6 +748,8 @@ struct Names {
     /// What imports give another name, by its own name without its path. The calls of a function by the other name are not
     /// followed.
     renamed: HashSet<String>,
+    /// The names of [`STANDARD_TYPES`] and [`IO`] that the file gives other types and modules, by a declaration or an import.
+    not_standard: HashSet<String>,
     /// The values of the constants that can be a mode.
     modes: HashMap<String, BTreeSet<u32>>,
     /// The constants with their values as written.
@@ -760,6 +781,14 @@ impl Names {
         let imports = std::mem::take(&mut self.imports);
         self.renamed = imports.iter().filter_map(|(path, local)| path.last().filter(|name| *name != local)).cloned().collect();
         self.platforms.extend(imports.iter().filter(|(path, _)| *path == ["craft_platform"]).map(|(_, local)| local.clone()));
+        // Whether `io` is another module comes first, since a type can be imported from it.
+        for of_io in [true, false] {
+            for (path, local) in imports.iter().filter(|(_, local)| (local == IO) == of_io) {
+                if !path.split_last().is_some_and(|(_, module)| self.is_standard(module)) {
+                    self.declares(local);
+                }
+            }
+        }
         for (path, local) in imports {
             let Some((name, module)) = path.split_last() else { continue };
             if MODULES.contains(&name.as_str()) && self.is_of_platform(module) {
@@ -773,6 +802,28 @@ impl Names {
                 self.others.insert(local);
             }
         }
+    }
+
+    /// Keeps `name`, which stands for a type or module of another crate or of the file, when it is one of
+    /// [`STANDARD_TYPES`] or [`IO`].
+    fn declares(&mut self, name: &str) {
+        if name == IO || STANDARD_TYPES.contains(&name) {
+            self.not_standard.insert(name.to_owned());
+        }
+    }
+
+    /// Whether the path of a module is one of the standard library.
+    fn is_standard(&self, module: &[String]) -> bool {
+        module.first().is_some_and(|name| name == "std" || name == "core") || module == [IO] && !self.not_standard.contains(IO)
+    }
+
+    /// The name of the function that `path` leads to, when it is one of [`CALLS_AT_ONCE`] of [`STANDARD_TYPES`].
+    fn calls_at_once<'p>(&self, path: &'p syn::Path) -> Option<&'p syn::Ident> {
+        let name = &path.segments.last()?.ident;
+        let segments: Vec<String> = path.segments.iter().map(|segment| segment.ident.to_string()).collect();
+        let [module @ .., of, function] = segments.as_slice() else { return None };
+        let is_standard = if module.is_empty() { !self.not_standard.contains(of) } else { self.is_standard(module) };
+        (is_standard && STANDARD_TYPES.contains(&of.as_str()) && CALLS_AT_ONCE.contains(&function.as_str())).then_some(name)
     }
 
     /// What a path keeps from other users on `system`, when it names one of its functions.
@@ -840,19 +891,43 @@ impl Names {
         self.values(mode).into_iter().find(|bits| bits & 0o600 != 0 && bits & OTHERS == 0)
     }
 
-    /// Whether an expression takes the bits for the group and others out of the mode of a file, as in
-    /// `meta.mode() & 0o077`.
-    fn is_access_of_others(&self, e: &Expr) -> bool {
-        let Expr::Binary(syn::ExprBinary { left, op: BinOp::BitAnd(_), right, .. }) = peel(e) else { return false };
-        [(left, right), (right, left)].into_iter().any(|(mode, mask)| reads_mode(mode) && self.values(mask).contains(&OTHERS))
+    /// Whether a comparison of `masked` with `expected` asks for the access of the group and others to a file: with their
+    /// bits of its mode alone, as in `meta.mode() & 0o077 == 0`, or whether more bits are those of a mode that gives them
+    /// none, as in `meta.mode() & 0o777 == 0o600`. The order of such modes, as in `meta.mode() & 0o7777 >= 0o4000`, goes by
+    /// the higher bits, except that `meta.mode() & 0o777 <= 0` is `meta.mode() & 0o777 == 0`.
+    fn asks_for_access_of_others(&self, masked: &Expr, op: &BinOp, expected: &Expr) -> bool {
+        let Expr::Binary(syn::ExprBinary { left, op: BinOp::BitAnd(_), right, .. }) = peel(masked) else { return false };
+        let is_zero =
+            matches!(peel(expected), Expr::Lit(syn::ExprLit { lit: Lit::Int(lit), .. }) if lit.base10_parse::<u32>().is_ok_and(|bits| bits == 0));
+        let is_exact = is_zero || matches!(op, BinOp::Eq(_) | BinOp::Ne(_));
+        let gives_none = || is_exact && self.values(expected).iter().any(|bits| bits & OTHERS == 0);
+        let has_their_bits = |mask: &Expr| self.values(mask).iter().any(|bits| *bits == OTHERS || bits & OTHERS == OTHERS && gives_none());
+        [(left, right), (right, left)].into_iter().any(|(mode, mask)| reads_mode(mode) && has_their_bits(mask))
     }
 }
 
 impl<'ast> Visit<'ast> for Names {
     fn visit_item(&mut self, item: &'ast Item) {
-        if !for_tests(item_attrs(item)) {
-            visit::visit_item(self, item);
+        if for_tests(item_attrs(item)) {
+            return;
         }
+        let declared = match item {
+            Item::Enum(item) => Some(&item.ident),
+            Item::Mod(item) => Some(&item.ident),
+            Item::Struct(item) => Some(&item.ident),
+            Item::Trait(item) => Some(&item.ident),
+            Item::Union(item) => Some(&item.ident),
+            // `type Result<T> = std::result::Result<T, Error>` is the same type with fewer arguments.
+            Item::Type(item) => {
+                let of_same_name = matches!(&*item.ty, syn::Type::Path(of) if of.path.segments.last().is_some_and(|of| of.ident == item.ident));
+                (!of_same_name).then_some(&item.ident)
+            }
+            _ => None,
+        };
+        if let Some(name) = declared {
+            self.declares(&name.to_string());
+        }
+        visit::visit_item(self, item);
     }
 
     fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
@@ -930,7 +1005,7 @@ fn reads_mode(e: &Expr) -> bool {
     match peel(e) {
         Expr::MethodCall(call) => call.method == "mode" && call.args.is_empty(),
         Expr::Call(call) if call.args.len() == 1 => {
-            let Expr::Path(path) = &*call.func else { return false };
+            let Expr::Path(path) = peel(&call.func) else { return false };
             let mut segments = path.path.segments.iter().rev();
             segments.next().is_some_and(|name| name.ident == "mode")
                 && segments.next().is_some_and(|owner| owner.ident == "PermissionsExt" || owner.ident == "MetadataExt")
@@ -1028,6 +1103,7 @@ impl Walk<'_> {
                 places: Vec::new(),
                 guards: Guards::default(),
                 calls: HashSet::new(),
+                passed: HashSet::new(),
                 references: HashSet::new(),
                 locals: HashMap::new(),
             });
@@ -1130,7 +1206,8 @@ impl Walk<'_> {
         }
     }
 
-    fn uses_path(&mut self, path: &syn::Path, as_value: bool) {
+    /// Reads a path. `used` gives the set of the function that the path goes to, `None` for one that is called there.
+    fn uses_path(&mut self, path: &syn::Path, used: Option<fn(&mut Function) -> &mut HashSet<Call>>) {
         if !self.on_system || self.is_local(path) {
             return;
         }
@@ -1139,8 +1216,20 @@ impl Walk<'_> {
             if let Some(guards) = guards {
                 function.guards = function.guards.or(guards);
             }
-            if as_value {
-                function.references.insert(Call::of(path));
+            if let Some(used) = used {
+                used(function).insert(Call::of(path));
+            }
+        }
+    }
+
+    /// Reads the arguments of `name`, one of [`CALLS_AT_ONCE`], without the value that it is called on.
+    fn passes_to(&mut self, name: &syn::Ident, args: &[&Expr]) {
+        for (at, arg) in args.iter().enumerate() {
+            match peel(arg) {
+                Expr::Path(function) if at + 1 == args.len() || name == "map_or_else" => {
+                    self.under(&function.attrs, |walk| walk.uses_path(&function.path, Some(|function| &mut function.passed)));
+                }
+                _ => self.visit_expr(arg),
             }
         }
     }
@@ -1288,11 +1377,17 @@ impl<'ast> Visit<'ast> for Walk<'_> {
         if matches!(&*e.receiver, Expr::Path(p) if p.path.is_ident("self")) {
             self.calls(Call::Own(e.method.to_string()));
         }
-        visit::visit_expr_method_call(self, e);
+        if CALLS_AT_ONCE.iter().any(|name| e.method == name) {
+            self.visit_expr(&e.receiver);
+            self.passes_to(&e.method, &e.args.iter().collect::<Vec<_>>());
+        } else {
+            visit::visit_expr_method_call(self, e);
+        }
     }
 
     fn visit_expr_call(&mut self, e: &'ast ExprCall) {
-        if let Expr::Path(function) = &*e.func {
+        // `(open)(path)` and `(&open)(path)` call `open` too.
+        if let Expr::Path(function) = peel(&e.func) {
             let names: Vec<String> = function.path.segments.iter().map(|segment| segment.ident.to_string()).collect();
             match names.as_slice() {
                 // `OpenOptionsExt::mode(&mut options, 0o600)`.
@@ -1304,9 +1399,15 @@ impl<'ast> Visit<'ast> for Walk<'_> {
                 _ if self.is_local(&function.path) => {}
                 _ => self.calls(Call::of(&function.path)),
             }
-            self.under(&function.attrs, |walk| walk.uses_path(&function.path, false));
-            for arg in &e.args {
-                self.visit_expr(arg);
+            self.under(&function.attrs, |walk| walk.uses_path(&function.path, None));
+            let args: Vec<&Expr> = e.args.iter().collect();
+            if let (Some(name), [on, args @ ..]) = (self.names.calls_at_once(&function.path), args.as_slice()) {
+                self.visit_expr(on);
+                self.passes_to(name, args);
+            } else {
+                for arg in args {
+                    self.visit_expr(arg);
+                }
             }
         } else {
             visit::visit_expr_call(self, e);
@@ -1317,7 +1418,7 @@ impl<'ast> Visit<'ast> for Walk<'_> {
         if self.system == System::MacOs
             && self.has_modes()
             && matches!(e.op, BinOp::Eq(_) | BinOp::Ne(_) | BinOp::Gt(_) | BinOp::Ge(_) | BinOp::Lt(_) | BinOp::Le(_))
-            && [&e.left, &e.right].into_iter().any(|side| self.names.is_access_of_others(side))
+            && [(&e.left, &e.right), (&e.right, &e.left)].into_iter().any(|(one, other)| self.names.asks_for_access_of_others(one, &e.op, other))
             && let Some(function) = self.current()
         {
             function.places.push(Place { what: What::Existing, span: e.span() });
@@ -1326,7 +1427,7 @@ impl<'ast> Visit<'ast> for Walk<'_> {
     }
 
     fn visit_expr_path(&mut self, e: &'ast syn::ExprPath) {
-        self.uses_path(&e.path, true);
+        self.uses_path(&e.path, Some(|function| &mut function.references));
     }
 
     fn visit_macro(&mut self, mac: &'ast Macro) {
