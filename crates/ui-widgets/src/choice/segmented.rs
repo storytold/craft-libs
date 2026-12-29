@@ -14,7 +14,7 @@ use crate::buttons::toggle_button::ToggleButtonStyleKey;
 use crate::buttons::{ActiveLook, Arrangement, ToggleButton};
 use crate::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Entry, MeasureCx, Name, OverlayUi, Overlays as _, PaintUi, PartsCx,
-    Props as _, Role, SetPosition, Sizing, Styled as _, TooltipSpec, WordSetCx as _,
+    Pointer as _, Props as _, Role, SetPosition, Sizing, Styled as _, TooltipSpec, WordSetCx as _,
 };
 use crate::menu::Menu;
 use crate::primitives::{IconSpec, PaintShape};
@@ -22,7 +22,7 @@ use crate::runtime::env::Label;
 use crate::style::{ComponentStyle, Flags, FocusLook, Hue, IconLook, StyleCx, SurfaceKind, SurfaceLook, TextLook, TypeRole, UiTokens};
 use craft_behavior::{Flow, IconId, Metrics, NavShape, PartKey, PartRef, Proposal, Roving, Sense, Value};
 use craft_theme::{Contrast, Rgba, Stateful, States, Variant};
-use egui::{Rect, Vec2, pos2, vec2};
+use egui::{CornerRadius, Rect, Vec2, pos2, vec2};
 
 const SEGMENT: PartKey = PartKey::new("segment");
 /// The one button a folded strip shows.
@@ -41,6 +41,8 @@ pub struct SegmentedStyle {
     /// Between neighbouring segments of a strip whose segments are all icon-only, as between the icon buttons of a row.
     icon_gap: f32,
     height: f32,
+    /// The corners of a segment.
+    radius: CornerRadius,
     /// The side of the folded strip's icon, as a segment's icon is.
     glyph: f32,
     /// The dot on the folded strip's icon button while a value is picked.
@@ -300,6 +302,7 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
             gap: cx.tokens.space.gap.item,
             icon_gap: cx.tokens.space.gap.tight,
             height: control.height,
+            radius: UiTokens::corner(cx.tokens.shape.radius.control),
             glyph: cx.segment_control().icon,
             marker: MarkerStyle::of(cx),
         }
@@ -447,10 +450,24 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
                 let glyph = Rect::from_center_size(cell.center(), Vec2::splat(cx.style.glyph));
                 paint_marker_on(&ui.draw(), glyph, cx.flow.is_rtl(), &cx.style.marker);
             }
+            if self.look == SegmentedLook::Plain {
+                ui.draw().disabled_outline(cell, cx.style.radius, cx.state());
+            }
             return;
         }
         for (at, entry) in self.segments() {
             ui.face(Self::part(at), self.face(entry, cx.resolved.sizing()));
+        }
+        // The faces of a disabled row leave the outline to the row. A plain segment has an edge to break only while it is
+        // picked, so the row outlines the others.
+        if self.look == SegmentedLook::Plain {
+            let picked = self.position_of(cx.value());
+            let draw = ui.draw();
+            for (at, _) in self.segments().filter(|(at, _)| Some(*at) != picked) {
+                if let Some(part) = cx.part_if_declared(Self::part(at)) {
+                    draw.disabled_outline(part.rect, cx.style.radius, cx.state());
+                }
+            }
         }
     }
 
@@ -601,6 +618,10 @@ impl Component for Segment {
             mark: cx.tokens.size.handle.sm,
             mark_gap: cx.tokens.space.gap.tight,
         };
+        if cx.contrast() == Contrast::High {
+            // While the row is disabled every segment has the broken outline, so the picked one has a whole line inside it.
+            style.surface.inner = Some(Stateful::new(clear).on(States::new(clear, clear, clear, off)));
+        }
         if key.look == SegmentedLook::Buttons {
             // A labelled toggle button's surface and ink: the button face at rest, the toggle's on look while picked.
             // The segment keeps its own metrics, so the row lays out as the plain one does.
