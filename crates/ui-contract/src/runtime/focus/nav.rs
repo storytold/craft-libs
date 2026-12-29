@@ -752,12 +752,17 @@ impl State {
             return (Vec::new(), Vec::new());
         }
         let held = |id: &Id| self.last_scopes.get(id).and_then(|scope| scope.windows.clone()).filter(|_| windows);
-        let panes: Vec<Id> = self
+        let mut panes: Vec<Id> = self
             .last_scope_order
             .iter()
             .copied()
             .filter(|id| self.last_scopes.get(id).is_some_and(|scope| scope.policy.kind == ScopeKind::Pane))
             .collect();
+        let rank = |id: &Id| self.last_scopes.get(id).and_then(|scope| scope.pane_order);
+        let ordered = !windows && panes.iter().any(|id| rank(id).is_some());
+        if ordered {
+            panes.sort_by_key(|id| (rank(id).is_none(), rank(id)));
+        }
         // A pane around panes that hold windows (a floating window around its groups) is no place of the cycle: their
         // windows are its places.
         let holders: Vec<Id> = panes.iter().copied().filter(|id| held(id).is_some()).collect();
@@ -770,7 +775,7 @@ impl State {
                 None => vec![(id, None)],
             })
             .collect();
-        let here = current.as_ref().and_then(|rec| self.pane_of(rec));
+        let here = current.as_ref().and_then(|rec| ordered.then(|| self.ordered_pane_of(rec)).flatten().or_else(|| self.pane_of(rec)));
         let at = here.and_then(|pane| {
             let shown = held(&pane).map(|held| held.shown);
             places
@@ -804,11 +809,16 @@ impl State {
                 self.press.by_keys = true;
                 return (Vec::new(), label.into_iter().collect());
             }
-            let Some(entry) = self.entries(Some(pane), all_controls).into_iter().next() else { continue };
+            let target = if ordered {
+                self.ordered_pane_entry(pane, all_controls)
+            } else {
+                self.entries(Some(pane), all_controls).into_iter().next().map(|entry| entry.arrival().clone())
+            };
+            let Some(target) = target else { continue };
             if let (Some(held), Some(key)) = (held.as_ref(), key) {
                 self.brought = Some((held.owner, key));
             }
-            return (self.focus_stop(entry.arrival().clone()), label.into_iter().collect());
+            return (self.focus_stop(target), label.into_iter().collect());
         }
         (Vec::new(), Vec::new())
     }
@@ -820,6 +830,38 @@ impl State {
         }
         let entries = self.this().entries(|rec| self.within(rec.scope, pane), all_controls);
         entries.first().map(|entry| entry.arrival().clone())
+    }
+
+    /// The closest explicitly ranked pane or dock group owns this stop for ordered F6 traversal.
+    fn ordered_pane_of(&self, rec: &StopRec) -> Option<Id> {
+        let mut at = rec.scope;
+        while let Some(id) = at {
+            let scope = self.last_scopes.get(&id)?;
+            if scope.policy.kind == ScopeKind::Pane && (scope.pane_order.is_some() || scope.pane_boundary || scope.windows.is_some()) {
+                return self.reaches(rec.scope, Some(id)).then_some(id);
+            }
+            at = scope.parent;
+        }
+        None
+    }
+
+    fn ordered_pane_entry(&self, pane: Id, all_controls: bool) -> Option<StopRec> {
+        let lists = self.last();
+        let keep = |rec: &StopRec| self.reaches(rec.scope, Some(pane)) && self.ordered_pane_of(rec).is_none_or(|owner| owner == pane);
+        lists.entries(keep, all_controls).into_iter().find_map(|entry| {
+            if keep(entry.arrival()) {
+                return Some(entry.arrival().clone());
+            }
+            // A roving group's preferred arrival may be in a different pane.
+            lists
+                .stops
+                .iter()
+                .find(|rec| {
+                    let group = rec.stop.group.map(|group| lists.outermost(group));
+                    keep(rec) && entry.holds(rec, group)
+                })
+                .cloned()
+        })
     }
 
     pub(super) fn pane_of(&self, rec: &StopRec) -> Option<Id> {
