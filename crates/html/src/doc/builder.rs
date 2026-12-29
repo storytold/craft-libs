@@ -1,4 +1,4 @@
-use super::css::{OwnBackground, ParentStyle, apply_style, css_len_pt, css_len_pt_with_base, strip_important};
+use super::css::{OwnBackground, ParentStyle, apply_style, css_len_pt, css_len_pt_with_base, is_zero_alpha_color, strip_important};
 use super::import::{PAGE_FONT, PAGE_HEADING_SIZES, collapse_ws};
 use super::{
     Align, Arc, Cell, FBlock, FTable, Flow, Fmt, Inline, Kind, LineSpacing, ListInfo, Meta, Para, Rgb, Spacing, VAlign, data_uri, make_img, model,
@@ -189,6 +189,8 @@ pub(super) struct Builder<'r> {
     /// The paragraph being closed is its block's only content: kept even when empty, if its
     /// border shows (see `pop_to`).
     keep_empty: bool,
+    /// Paragraphs joined so far to the one before them, as a list item's further paragraphs.
+    joined: usize,
     /// Pending page break from preceding elements with page-break-after or unconsumed break.
     pending_page_break: bool,
     /// Whether the current paragraph's first / last text was read with preserved white space
@@ -581,7 +583,7 @@ fn cell_borders(css: &str, fmt: &Fmt) -> Option<Borders> {
             _ => continue,
         };
         // CSS's default width is `medium`.
-        let (mut style, mut width, mut color) = (None, 2.25_f32, fmt.color);
+        let (mut style, mut width, mut color, mut clear) = (None, 2.25_f32, fmt.color, false);
         for tok in border_components(v) {
             let lt = tok.to_ascii_lowercase();
             match lt.as_str() {
@@ -593,18 +595,23 @@ fn cell_borders(css: &str, fmt: &Fmt) -> Option<Borders> {
                 "thin" => width = 0.75,
                 "medium" => width = 2.25,
                 "thick" => width = 3.75,
-                "windowtext" => color = None,
-                "currentcolor" => color = fmt.color,
+                "windowtext" => (color, clear) = (None, false),
+                "currentcolor" => (color, clear) = (fmt.color, false),
                 _ => {
                     match css_len_pt_with_base(tok, fmt.size.unwrap_or(12.0)).filter(|_| tok.starts_with(|c: char| c.is_ascii_digit() || c == '.')) {
                         Some(w) => width = w.clamp(0.0, 12.0),
-                        None => color = parse_color(tok).or(color),
+                        None if is_zero_alpha_color(tok) => clear = true,
+                        None => {
+                            if let Some(c) = parse_color(tok) {
+                                (color, clear) = (Some(c), false);
+                            }
+                        }
                     }
                 }
             }
         }
         // CSS draws no border without a style, or at no width.
-        let style = if width > 0.0 { style.unwrap_or(BorderStyle::None) } else { BorderStyle::None };
+        let style = if width > 0.0 && !clear { style.unwrap_or(BorderStyle::None) } else { BorderStyle::None };
         let border = Border { style, width, color, space: 0.0 };
         for side in sides {
             let slot = match side {
@@ -652,6 +659,7 @@ impl<'r> Builder<'r> {
             para: None,
             para_cont: false,
             keep_empty: false,
+            joined: 0,
             pending_page_break: false,
             pre_lead: None,
             pre_tail: false,
@@ -860,6 +868,7 @@ impl<'r> Builder<'r> {
             }
             prev.push_text("\n", &Fmt::default());
             prev.inlines.extend(p.inlines);
+            self.joined += 1;
             return;
         }
         c.push(FBlock::Para(p));
@@ -973,9 +982,12 @@ impl<'r> Builder<'r> {
         while self.stack.len() > k {
             // A block that ends without text or blocks, with a border that shows, is still a
             // paragraph: its line is what the reader sees (`<p style="border-bottom: …"></p>`).
-            let blocks = self.container().len();
+            let blocks = self.container().len() + self.joined;
             if self.stack.last().is_some_and(|e| {
-                e.borders.is_some() && !matches!(e.kind, ElKind::Inline | ElKind::Table | ElKind::Tr | ElKind::Cell) && e.blocks_before == blocks
+                e.borders.is_some()
+                    && !matches!(e.kind, ElKind::Inline | ElKind::Table | ElKind::Tr | ElKind::Cell | ElKind::Head)
+                    && !is_row_group(&e.name)
+                    && e.blocks_before == blocks
             }) {
                 self.start_para();
                 self.keep_empty = true;
@@ -1510,7 +1522,7 @@ impl<'r> Builder<'r> {
             // The page's own border (`body`, `html`) isn't its paragraphs'.
             if matches!(name, "body" | "html") { None } else { block_borders(&css, &fmt) }
         };
-        let blocks_before = self.container().len();
+        let blocks_before = self.container().len() + self.joined;
         // The page's own margins (`body`, `html`) aren't its paragraphs'.
         let spacing =
             if (kind != ElKind::Inline || self.page) && !matches!(name, "body" | "html") { block_spacing(&css) } else { Spacing::default() };

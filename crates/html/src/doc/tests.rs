@@ -1139,6 +1139,55 @@ fn an_empty_paragraph_keeps_its_border() {
     assert!(t.rows[0][0].blocks.is_empty());
 }
 
+/// A border in a colour that doesn't show (`transparent`, an alpha of zero) draws no line, where
+/// the colour stands before the style or after it; a colour after it shows again.
+#[test]
+fn a_transparent_border_draws_no_line() {
+    for color in ["transparent", "rgba(0, 0, 0, 0)", "#ff000000"] {
+        for border in [format!("1pt solid {color}"), format!("1pt {color} solid"), format!("{color} 1pt solid")] {
+            assert_eq!(para_borders(&format!("<p style='border: {border}'>a</p>")), [None], "{border}");
+            assert_eq!(char_border(&format!("<p><span style='border: {border}'>a</span></p>")), None, "{border}");
+            let FBlock::Table(t) = &parse(&format!("<table><tr><td style='border: {border}'>a</td></tr></table>")).blocks[0] else { panic!() };
+            assert!(!t.rows[0][0].borders.is_some_and(|b| b.any_visible()), "{border}");
+        }
+    }
+    let red = para_borders("<p style='border: 1pt solid red'>a</p>");
+    assert!(red[0].is_some());
+    assert_eq!(para_borders("<p style='border: 1pt solid transparent red'>a</p>"), red);
+    // One side that doesn't show leaves the others.
+    let sides = para_borders("<p style='border: 1pt solid red; border-top: 1pt solid transparent'>a</p>")[0].expect("borders");
+    assert!(sides.top.is_none() && sides.bottom.is_some(), "{sides:?}");
+}
+
+/// A bordered element that holds no paragraphs of its own (a table's row group, the page's head)
+/// makes no empty paragraph for its border.
+#[test]
+fn a_bordered_row_group_or_head_makes_no_paragraph() {
+    for group in ["thead", "tbody", "tfoot"] {
+        let f = parse(&format!("<table><{group} style='border: 1pt solid red'><tr><td>a</td></tr></{group}></table>"));
+        assert!(matches!(f.blocks.as_slice(), [FBlock::Table(_)]), "{group}: {} blocks", f.blocks.len());
+    }
+    let f = parse("<html><head style='border: 1pt solid red'><title>t</title></head><body><p>x</p></body></html>");
+    assert_eq!(paras(&f).iter().map(|p| p.text()).collect::<Vec<_>>(), ["x"]);
+}
+
+/// A bordered block in a list item whose paragraph joined the item's paragraph has its content:
+/// it adds no empty line after it, as the same block without a border adds none.
+#[test]
+fn a_bordered_block_in_a_list_item_adds_no_empty_line() {
+    let item = |css: &str| {
+        let f = parse(&format!("<ul><li><p>first</p><div{css}><p>second</p></div><p>third</p></li></ul>"));
+        paras(&f).iter().map(|p| p.text()).collect::<Vec<_>>()
+    };
+    let plain = item("");
+    assert_eq!(plain.len(), 1, "{plain:?}");
+    assert_eq!(item(" style='border: 1pt solid red'"), plain);
+    // One that is empty still keeps its line.
+    let f = parse("<ul><li><p>first</p></li></ul><div style='border-bottom: 1pt solid red'></div>");
+    assert_eq!(paras(&f).len(), 2);
+    assert!(paras(&f)[1].borders.is_some());
+}
+
 #[test]
 fn style_sheet_edge_cases() {
     let f = parse_in(

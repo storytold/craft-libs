@@ -316,7 +316,7 @@ fn is_valid_zero_alpha(a: &str) -> bool {
 }
 
 /// Returns true if a CSS color expression specifies a fully transparent color (alpha = 0).
-fn is_zero_alpha_color(s: &str) -> bool {
+pub(super) fn is_zero_alpha_color(s: &str) -> bool {
     let s = trim_css_whitespace(s).to_ascii_lowercase();
     if s == "transparent" {
         return true;
