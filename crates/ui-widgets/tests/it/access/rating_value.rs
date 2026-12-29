@@ -1,0 +1,31 @@
+//! Assistive technology sets a rating to a number.
+
+use craft_ui::choice::Rating;
+use craft_ui::contract::{Bind, Props as _, Role, Show as _};
+use craft_ui::testing::focus::AccessActionKind;
+use craft_ui::testing::{Fixture, trial};
+use std::cell::Cell;
+use std::rc::Rc;
+
+/// The number is rounded to a whole star and kept within the stars there are, and the rating shown now is no edit.
+#[trial]
+fn a_set_value_request_sets_the_rating() {
+    let rating = Rc::new(Cell::new(2_u8));
+    let edits = Rc::new(Cell::new(0));
+    let (bound, counted) = (Rc::clone(&rating), Rc::clone(&edits));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut value = bound.get();
+        let out = Rating::new(Bind::bound(&mut value), 5).label("Rating").show(ui);
+        counted.set(counted.get() + out.events.len());
+        bound.set(value);
+    });
+    fixture.settle();
+    let row = *fixture.by_role(Role::RADIO_GROUP).first().expect("the rating's node");
+    for (sent, expected) in [(3.6, 4), (9.0, 5), (-1.0, 0)] {
+        fixture.access(AccessActionKind::SetValue(sent), &row).settle();
+        assert_eq!(rating.get(), expected, "{sent}");
+    }
+    let before = edits.get();
+    fixture.access(AccessActionKind::SetValue(0.0), &row).settle();
+    assert_eq!(edits.get(), before, "the rating it has is no edit");
+}

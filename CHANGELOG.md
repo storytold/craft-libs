@@ -4,13 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-ui-contract, craft-ui-widgets: a `SetValue` request with NaN or infinity is dropped for every component
+### craft-ui-contract, craft-ui-widgets: components get no `SetValue` request with NaN or infinity
 
 - An AccessKit `SetValue` request with NaN or infinity does not reach a component and does not move the focus, so
   `Intents::take_set_value` and `take_set_value_at` return only finite numbers. A component of your own needs no check
   for them. Before, NaN picked the first entry of a `Select` and infinity its last, and a panel divider took NaN as its
-  position.
-- `TileGrid`: assistive technology can set a tile's star rating to a number. Before, only Increment and Decrement worked.
+  position. A plain egui widget, such as `egui::DragValue`, still gets the request.
+- `Rating`, and the stars of a tile in a `TileGrid`: an AccessKit `SetValue` request sets the rating. Before, only
+  Increment and Decrement worked. The browser's accessibility mirror offers no field that sends this request for them.
 
 ### craft-ui-widgets, craft-ui-contract, craft-behavior: a slider bound to NaN or infinity has no value
 

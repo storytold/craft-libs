@@ -422,7 +422,7 @@ fn assistive_technology_rates_a_tile() {
     for (request, expected) in [
         (AccessActionKind::Increment, Some(3)),
         (AccessActionKind::Decrement, Some(1)),
-        (AccessActionKind::SetValue(4.0), Some(4)),
+        (AccessActionKind::SetValue(3.6), Some(4)),
         (AccessActionKind::SetValue(-1.0), Some(0)),
         (AccessActionKind::SetValue(9.0), Some(5)),
         (AccessActionKind::SetValue(f64::NAN), None),
