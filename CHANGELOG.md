@@ -56,6 +56,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
   or a link that elides, narrows before a button beside it, and a field gives its blank length first. Before, the first
   child kept its width and the button after it showed a cut label while the text still had room.
 
+### craft-behavior, craft-ui-contract: a tool's pointer can have the outline of its brush round it
+
+- `PaintedCursor::ringed(rings)` puts rings round a tool's own pointer, such as an icon beside a crosshair. A
+  window that takes cursor images gets both as one, so the brush does not trail the pointer as an outline drawn on the
+  canvas does. Where it takes none, as in the browser, both are painted in the same frame. Each `CursorRing` is a closed
+  ring in screen points, solid or dashed, for example the brush size and its strength inside it.
+- The rings keep their size and the pointer takes the tool cursor size. `PaintedCursor::toned` sets the colors of the
+  rings. Rings too large for a cursor image, or cut off by the canvas's edge, are painted as those of a brush tip are.
+
 ### craft-mesh-ops: normals and tangents can return an out-of-memory error
 
 - New `Mesh::try_compute_normals`, `Mesh::try_compute_tangents` and `Mesh::try_compute_tangents_split` return

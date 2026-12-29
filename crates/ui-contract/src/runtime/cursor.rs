@@ -44,11 +44,12 @@ pub enum ToolCursorSize {
     /// points). The size steps by whole pixels and rounds down, so no
     /// scale draws a cursor larger than `Standard` with [`WindowsToolCursorScale::Continuous`] does at that scale;
     /// [`WindowsToolCursorScale`] does not apply. The crosshair keeps its size and takes the whole pixels only. Brush tips,
-    /// the badge beside the system's arrow, the precise painting pointers and strokes the app draws do not change.
+    /// the rings round a tool's pointer, the badge beside the system's arrow, the precise painting pointers and strokes the app draws do not change.
     Compact,
 }
 
-/// Where the marks of a brush tip go (its centre cross and badge, a small tip's arms) when the window cannot take the
+/// Where the marks of a brush tip go (its centre cross and badge, a small tip's arms, a tool's own pointer inside
+/// [`PaintedCursor::Ringed`]'s rings) when the window cannot take the
 /// whole tip as its cursor image: the tip is too large for one, leaves its canvas, or lies under a panel. Set this in
 /// `RootEnv::values`. A tip the window takes whole is one image either way.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
