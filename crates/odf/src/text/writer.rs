@@ -1001,7 +1001,11 @@ impl Writer {
                     };
                     let (opens, closes) = (wrap_of(start).map(|w| (w.0.clone(), 0)), wrap_of(end.saturating_sub(1)).map(|w| (Vec::new(), w.1)));
                     let _ = self.open_wrap(opens.as_ref(), out);
-                    self.list_styles.push(self.all_levels(id, kinds));
+                    let num = blocks.get(start..end).unwrap_or(&[]).iter().find_map(|b| match b {
+                        FBlock::Para(q) => q.list.map(|l| l.num),
+                        FBlock::Table(_) => None,
+                    });
+                    self.list_styles.push(self.all_levels(num.unwrap_or(0), kinds));
                     let lname = format!("{}L{}", self.prefix, self.list_styles.len());
                     let id_of_list = id;
                     // Open lists: per level, what is open in it.

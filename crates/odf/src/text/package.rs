@@ -1121,7 +1121,8 @@ fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
             chars: true,
             paras: true,
             boxes: true,
-            numbering: false,
+            // Each item's own instance, whose levels can differ from its list's first.
+            numbering: true,
             numbered_headings: false,
             ..Default::default()
         },
