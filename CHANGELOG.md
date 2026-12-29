@@ -32,6 +32,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
   quarter, as `decode` and `probe_size` do. It gave them as stored.
 - `probe_size` turns a PNG whose orientation is in an `eXIf` chunk after the image data, as `decode` does. It gave the
   stored size.
+### craft-design-lint: `contract/dialog-id` finds a dialog whose automatic id depends on another dialog
+
+- The lint reports a `Dialog` with an automatic id that is shown after another one in the same scope, when the first one
+  is not shown in every pass, such as behind an `if`. The second dialog's id changes when the first one opens or closes,
+  and it loses its place, size and kept state.
+- It reads the parts of `a || b` and `a && b` one by one and follows each round of a `for` over an array written in the
+  loop. A dialog behind `a || b` and one behind `!a && !b` count as one on every way, and so do the rounds of
+  `for n in [1, 2] { if n == 2 { .. } }`.
+- To fix a finding, give the reported dialog an `.id_salt(..)` or an `.id(..)`, or show the first one in every pass with
+  `.opened(..)`.
 
 ### craft-metafile: turned EMF+ images at a clip edge and more hatch styles are drawn
 
