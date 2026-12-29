@@ -265,6 +265,19 @@ impl<'a> RangeSlider<'a> {
         }
     }
 
+    /// Applies the `SetValue` requests on both ends. One with NaN or infinity, or during a drag, is dropped.
+    fn take_set_values(&self, cx: &mut Cx<'_, Self>, scale: &Scale, running: bool) {
+        for upper in [false, true] {
+            let key = if self.form == RangeSliderForm::Span && !upper { TRACK } else { key_of(upper) };
+            if let Some(next) = cx.intents().take_set_value_at(key).filter(|next| next.is_finite() && !running) {
+                let pair = Self::current(cx);
+                if let Some((low, high)) = self.bounds(scale, &pair, upper) {
+                    cx.set(with(pair, upper, scale.snap(next).clamp(low, high)));
+                }
+            }
+        }
+    }
+
     /// Whether a body may translate two finite ends without repairing the span. End edits can still repair a short span.
     fn movable_span(&self, scale: &Scale, pair: &Pair) -> bool {
         let (Some(lower), Some(upper)) = (number(&pair.0), number(&pair.1)) else { return false };
@@ -519,15 +532,7 @@ impl Component for RangeSlider<'_> {
                 cx.set(with(pair, upper, next));
             }
         }
-        for upper in [false, true] {
-            let key = if self.form == RangeSliderForm::Span && !upper { TRACK } else { key_of(upper) };
-            if let Some(next) = cx.intents().take_set_value_at(key).filter(|next| next.is_finite() && !running) {
-                let pair = Self::current(cx);
-                if let Some((low, high)) = self.bounds(&scale, &pair, upper) {
-                    cx.set(with(pair, upper, scale.snap(next).clamp(low, high)));
-                }
-            }
-        }
+        self.take_set_values(cx, &scale, running);
     }
 
     fn value_text(&self, cx: &Cx<'_, Self>) -> Option<String> {

@@ -105,12 +105,13 @@ fn slid(start: Mixed<f64>, with: fn(Slider<'_>) -> Slider<'_>, act: fn(&mut Fixt
 #[trial]
 fn a_slider_bound_to_no_finite_number_steps_as_a_mixed_one() {
     type With = fn(Slider<'_>) -> Slider<'_>;
+    type Act = fn(&mut Fixture);
     let looks: [(&str, With); 3] = [
         ("plain", |slider| slider.step(1.0)),
         ("stepper", |slider| slider.stepper(|from: f64, direction: i32, steps: f64| from + f64::from(direction) * steps * 5.0)),
         ("key policy", |slider| slider.key_policy(ScalarKeyPolicy::new(4.0))),
     ];
-    let edits: [(&str, fn(&mut Fixture)); 3] = [
+    let edits: [(&str, Act); 3] = [
         ("Right", |fixture| {
             fixture.key(Key::ArrowRight, Modifiers::NONE);
         }),
@@ -172,14 +173,16 @@ fn a_slider_field_bound_to_no_finite_number_steps_its_slider_as_a_mixed_one() {
 }
 
 type Ends = (Mixed<f64>, Mixed<f64>);
+type EndEvents = Shared<Vec<EditEvent<Ends>>>;
 
 /// A range slider from 0 to 100 over `ends` with the least span `least`, and the events it reports.
-fn range(ends: &Shared<Ends>, least: Option<f64>) -> (Fixture, Shared<Vec<EditEvent<Ends>>>) {
+fn range(ends: &Shared<Ends>, least: Option<f64>) -> (Fixture, EndEvents) {
     let (fixture, events, _) = range_with_form(ends, least, RangeSliderForm::default());
     (fixture, events)
 }
 
-fn range_with_form(ends: &Shared<Ends>, least: Option<f64>, form: RangeSliderForm) -> (Fixture, Shared<Vec<EditEvent<Ends>>>, Rc<Cell<bool>>) {
+/// [`range`] in `form`, and whether a response was ever marked changed.
+fn range_with_form(ends: &Shared<Ends>, least: Option<f64>, form: RangeSliderForm) -> (Fixture, EndEvents, Rc<Cell<bool>>) {
     let events = shared(Vec::new());
     let changed = Rc::new(Cell::new(false));
     let (bound, reported) = (Rc::clone(ends), Rc::clone(&events));
@@ -419,8 +422,7 @@ fn commit_nan_drag<T: Value + std::fmt::Debug>(
     let events = events.borrow();
     assert!(!events.iter().any(|event| matches!(event, EditEvent::Cancel { .. })), "{events:?}");
     assert_eq!(events.iter().filter(|event| matches!(event, EditEvent::Commit { .. })).count(), 1, "{events:?}");
-    let landed = value.borrow().clone();
-    landed
+    value.borrow().clone()
 }
 
 #[trial]
