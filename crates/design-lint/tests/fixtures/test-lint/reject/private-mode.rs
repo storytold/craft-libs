@@ -618,3 +618,66 @@ impl<T> Couple<First, T> {
         File::create_new(path)
     }
 }
+
+/// The method of the type can be there for the arguments of the call, and it goes before the one of the trait.
+mod for_some_arguments {
+    impl Shelf<u8> {
+        fn create(path: &Path) -> io::Result<File> {
+            File::create_new(path)
+        }
+    }
+
+    impl<T> Create for Shelf<T> {
+        fn create(path: &Path) -> io::Result<File> {
+            crate::owner_only::open_new_private_file(path)
+        }
+    }
+
+    fn by_no_argument(path: &Path) -> io::Result<File> {
+        #[cfg(windows)]
+        return Shelf::create(path);
+        #[cfg(unix)]
+        OpenOptions::new().mode(0o600).open(path)
+    }
+
+    fn by_an_inferred_argument(path: &Path) -> io::Result<File> {
+        #[cfg(windows)]
+        return Shelf::<_>::create(path);
+        #[cfg(unix)]
+        OpenOptions::new().mode(0o600).open(path)
+    }
+
+    impl<T> Rack<Vec<T>> {
+        fn create(path: &Path) -> io::Result<File> {
+            File::create_new(path)
+        }
+    }
+
+    impl Create for Rack<Vec<u8>> {
+        fn create(path: &Path) -> io::Result<File> {
+            crate::owner_only::open_new_private_file(path)
+        }
+    }
+
+    fn by_a_nested_argument(path: &Path) -> io::Result<File> {
+        #[cfg(windows)]
+        return Rack::<Vec<u8>>::create(path);
+        #[cfg(unix)]
+        OpenOptions::new().mode(0o600).open(path)
+    }
+}
+
+/// Both are there for `Nested<Vec<First>>`.
+#[cfg(unix)]
+impl<T> Nested<Vec<T>> {
+    fn create(path: &Path) -> io::Result<File> {
+        OpenOptions::new().mode(0o600).open(path)
+    }
+}
+
+#[cfg(windows)]
+impl Nested<Vec<First>> {
+    fn create(path: &Path) -> io::Result<File> {
+        File::create_new(path)
+    }
+}
