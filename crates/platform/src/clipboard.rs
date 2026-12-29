@@ -13,8 +13,8 @@
 //! - [`ClipboardBackend`]: where the bytes go. `SystemClipboard` is the OS clipboard on the
 //!   desktop (feature `clipboard-system`, opened on first use); [`EventClipboard`] is the
 //!   browser's, fed from paste events, with a queue for pastes that arrive between passes
-//!   ([`LateOffers`]); [`MemoryClipboard`] holds flavours in memory for tests and hosts without
-//!   a clipboard.
+//!   ([`LateOffers`]), and `BrowserWriter` (feature `browser`, in a page) writes its copies;
+//!   [`MemoryClipboard`] holds flavours in memory for tests and hosts without a clipboard.
 //! - [`ClipboardProbe`]: asks a second clipboard handle on a worker thread whether Paste has
 //!   something to take, so a slow clipboard owner never stalls a frame.
 #![cfg_attr(
@@ -29,6 +29,10 @@
 mod backend;
 #[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32"), any(test, feature = "clipboard-system")))]
 mod bounded;
+#[cfg(any(test, all(feature = "browser", target_arch = "wasm32")))]
+mod browser_copy;
+#[cfg(all(feature = "browser", target_arch = "wasm32"))]
+mod browser_writer;
 mod convert;
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32"), any(windows, test)))]
 mod dib;
@@ -52,6 +56,8 @@ mod reopen;
 mod types;
 
 pub use backend::*;
+#[cfg(all(feature = "browser", target_arch = "wasm32"))]
+pub use browser_writer::BrowserWriter;
 #[cfg(feature = "drag-out")]
 pub(crate) use convert::rgba8_is_whole;
 pub use event::*;
