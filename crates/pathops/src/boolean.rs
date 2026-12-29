@@ -7,8 +7,8 @@
 
 use std::cell::RefCell;
 
-use craft_geom::{Anchor, FillRule, PathData, SubPath};
-use kurbo::{Affine, BezPath, CubicBez, ParamCurveArea as _, PathSeg, Point, Shape as _};
+use craft_geom::{Anchor, FillRule, PathData, SubPath, signed_area};
+use kurbo::{BezPath, CubicBez, PathSeg, Point, Shape as _};
 use linesweeper::topology::{ContourIdx, Contours, HalfOutputSegIdx, Topology, WindingNumber};
 
 use crate::PathOpsError;
@@ -573,20 +573,6 @@ fn welded_contours_to_path(c: &Contours, idx: impl IntoIterator<Item = ContourId
 
 pub(crate) fn all_contours_to_path(c: &Contours, tidy: &Tidy) -> PathData {
     contours_to_path(c, (0..c.contours().count()).map(ContourIdx), tidy)
-}
-
-/// The signed area of `path`, positive clockwise with y down, each subpath closed with a line to its
-/// start. Each subpath is measured from its own start: [`kurbo::Shape::area`] measures from the
-/// origin, and the rounding of coordinates of 1e9 multiplied together is larger than an area of 100.
-pub(crate) fn signed_area(path: &BezPath) -> f64 {
-    let mut start = kurbo::Vec2::ZERO;
-    let near = path.iter().map(|el| {
-        if let kurbo::PathEl::MoveTo(p) = el {
-            start = p.to_vec2();
-        }
-        Affine::translate(-start) * el
-    });
-    kurbo::segments(near).map(|s| s.signed_area()).sum()
 }
 
 /// The area `c` fills: outer contours and holes turn opposite ways.
@@ -1499,7 +1485,7 @@ mod tests {
 
     fn swept_area(path: &PathData, rule: FillRule) -> Result<f64, PathOpsError> {
         let contours = normalize_bez(&fill_bezpath(path), rule)?;
-        Ok(contours.contours().map(|ct| ct.path.area()).sum::<f64>().abs())
+        Ok(filled_area(&contours))
     }
 
     #[test]
@@ -1672,7 +1658,7 @@ mod tests {
         let c = CubicBez::new((0.0, 0.0), (100.0, 0.0), (0.0, 100.0), (0.0, f64::EPSILON));
         let outline = BezPath::from_vec(vec![kurbo::PathEl::MoveTo(c.p0), kurbo::PathEl::CurveTo(c.p1, c.p2, c.p3), kurbo::PathEl::ClosePath]);
         let sp = segs_to_subpath(&[Seg { c, line: false }], true).expect("a loop");
-        assert!((PathData::single(sp).to_bezpath().area() - outline.area()).abs() < 1e-9);
+        assert!((sp.signed_area() - signed_area(&outline)).abs() < 1e-9);
     }
 
     #[test]
@@ -1924,30 +1910,6 @@ mod tests {
             assert_eq!(kept.subpaths.len(), 1, "at {x}, {y}");
             assert_eq!(try_area(&small, FillRule::NonZero).map(f64::round), Ok(25.0), "at {x}, {y}");
         }
-    }
-
-    #[test]
-    fn the_signed_area_of_each_subpath_is_measured_from_its_start() {
-        let paths = |at: f64| {
-            let mut bp = BezPath::new();
-            bp.move_to((at, at));
-            bp.curve_to((at + 2.0, at), (at + 6.0, at + 4.0), (at + 6.0, at + 6.0));
-            bp.quad_to((at + 3.0, at + 6.0), (at, at + 2.0));
-            bp.close_path();
-            // Open, and turning the other way: the line back to its start closes it.
-            bp.move_to((20.0 - at, at));
-            bp.line_to((20.0 - at, at + 2.0));
-            bp.line_to((22.0 - at, at));
-            bp
-        };
-        let mut closed = paths(0.0);
-        closed.close_path();
-        let want = signed_area(&paths(0.0));
-        assert!((want - closed.area()).abs() < 1e-12, "{want}");
-        for at in [4e6, 1e9] {
-            assert!((signed_area(&paths(at)) - want).abs() < 1e-9, "at {at}: {}", signed_area(&paths(at)));
-        }
-        assert_eq!(signed_area(&BezPath::new()), 0.0);
     }
 
     #[test]

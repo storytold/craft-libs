@@ -630,7 +630,7 @@ mod tests {
         for left in [x, x + side] {
             assert_ne!(outline.winding(Point::new(left + side / 2.0, side / 2.0)), 0);
         }
-        assert!((outline.area().abs() - 2.0 * side * side).abs() < 1.0);
+        assert!((signed_area(&outline).abs() - 2.0 * side * side).abs() < 1.0);
     }
 
     /// A point is crowded when any point lies within the tolerance, also one that shares its cell of

@@ -5,10 +5,11 @@
 //! first and then the unions with each other, so the crossings inside one part are gone before the
 //! next sweep.
 
+use craft_geom::signed_area;
 use kurbo::{BezPath, PathEl, Rect, Shape as _};
 use linesweeper::topology::Contours;
 
-use crate::boolean::{signed_area, snap_horizontals, sweep_path, winding_range};
+use crate::boolean::{snap_horizontals, sweep_path, winding_range};
 use crate::budget::pairs_within;
 
 /// The overlapping pairs of segments, past four for each segment, that are always swept at once.
@@ -217,7 +218,7 @@ mod tests {
     }
 
     fn area(c: &Contours) -> f64 {
-        c.contours().map(|c| c.path.area()).sum::<f64>().abs()
+        c.contours().map(|c| signed_area(&c.path)).sum::<f64>().abs()
     }
 
     /// `bp` swept at once.

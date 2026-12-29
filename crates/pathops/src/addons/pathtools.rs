@@ -27,7 +27,7 @@ mod trim;
 
 use std::collections::BTreeSet;
 
-use craft_geom::{Anchor, AnchorKind, PathData, SubPath};
+use craft_geom::{Anchor, AnchorKind, PathData, SubPath, signed_area};
 use kurbo::{CubicBez, ParamCurve, ParamCurveArclen, ParamCurveNearest, Point, Vec2};
 
 pub use bridge::{
@@ -54,7 +54,6 @@ pub use trim::{Span, slice, span_at, spans, without_spans};
 
 pub use tangent_circle::{SegmentCircle, circles_of_radius, circles_through};
 
-use crate::boolean::signed_area;
 use crate::fit::{end_tangent, start_tangent};
 
 /// The auto-smooth rule's handle length as a share of the nearer neighbour's distance: the share

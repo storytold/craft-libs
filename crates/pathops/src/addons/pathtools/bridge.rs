@@ -5,10 +5,10 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::f64::consts::{FRAC_PI_2, PI, SQRT_2, TAU};
 
-use craft_geom::{Anchor, AnchorKind, FillRule, PathData, SubPath, shapes};
+use craft_geom::{Anchor, AnchorKind, FillRule, PathData, SubPath, shapes, signed_area};
 use kurbo::{BezPath, CubicBez, ParamCurve, Point, Vec2};
 
-use crate::boolean::{DEFAULT_PRECISION, signed_area, try_unite_all_with};
+use crate::boolean::{DEFAULT_PRECISION, try_unite_all_with};
 
 use super::Circle;
 
@@ -584,7 +584,7 @@ mod tests {
             let crossings = (0..pts.len()).filter(|&i| (pts[i].y > 0.0) != (pts[(i + 1) % pts.len()].y > 0.0)).count();
             assert_eq!(crossings, 2, "{a:?} {b:?} {r}");
             // It encloses more than the larger circle.
-            let area = PathData::single(sp).to_bezpath().area().abs();
+            let area = sp.signed_area().abs();
             assert!(area > PI * a.radius.max(b.radius).powi(2), "{area}");
         }
     }
@@ -691,7 +691,7 @@ mod tests {
         // The hole's edge is 14 from the origin all the way round: a circle of radius 10 there
         // would be 4 from the shape everywhere, the same as from each of the six.
         let hole = one.outline.subpaths.iter().min_by(|p, q| {
-            let size = |sp: &SubPath| PathData::single(sp.clone()).to_bezpath().area().abs();
+            let size = |sp: &SubPath| sp.signed_area().abs();
             size(p).total_cmp(&size(q))
         });
         let edge = outline(hole.unwrap());

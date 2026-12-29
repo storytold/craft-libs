@@ -6,14 +6,14 @@ use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 use std::sync::Arc;
 
-use craft_geom::{FillRule, PathData};
+use craft_geom::{FillRule, PathData, signed_area};
 use kurbo::{BezPath, CubicBez, Line, ParamCurve, ParamCurveNearest, PathSeg, Point, Shape as _};
 use linesweeper::topology::{ContourIdx, Contours, HalfOutputSegVec};
 
 use crate::PathOpsError;
 use crate::boolean::{
     Arrangement, DEFAULT_PRECISION, Multi, Seg, Tidy, all_contours_to_path, contours_to_path, eps_for, fill_bezpath, normalize_bez, segs_to_subpath,
-    signed_area, swept_again_to_path, to_seg, try_unite_all_with, unite_all, unite_all_with,
+    swept_again_to_path, to_seg, try_unite_all_with, unite_all, unite_all_with,
 };
 
 mod faces;
@@ -1823,7 +1823,7 @@ mod tests {
         let left = without_shared_edges(&raw, 16e-6).expect("a shared edge");
         assert_eq!(left.elements().iter().filter(|el| matches!(el, kurbo::PathEl::MoveTo(_))).count(), 1, "{left:?}");
         assert!((left.perimeter(1e-9) - 600.0).abs() < 1e-9, "{left:?}");
-        assert!((left.area() - raw.area()).abs() < 1e-3, "{left:?}");
+        assert!((signed_area(&left) - signed_area(&raw)).abs() < 1e-3, "{left:?}");
         assert!(left.segments().all(|s| s.eval(0.5).distance(edge.eval(0.5)) > 1.0), "{left:?}");
         let apart = faces_apart(0.0, 0.0, 32e-6);
         assert_eq!(without_shared_edges(&apart, 16e-6), None);
@@ -2384,7 +2384,7 @@ mod tests {
     fn the_loops_of_curves_that_cross_themselves_are_faces() {
         for turn in [0.0, 7.0, 15.0, 30.0, 45.0] {
             let path = petals(turn);
-            let signed = path.to_bezpath().area().abs();
+            let signed = signed_area(&path.to_bezpath()).abs();
             let shapes = [Shape::new(path.clone(), FillRule::NonZero, 0)];
             for faces in [regions(&shapes), crate::shape_builder(&shapes, false).regions] {
                 let mut areas: Vec<f64> = faces.iter().map(|f| crate::area(&f.path, FillRule::NonZero)).collect();
@@ -2715,7 +2715,7 @@ mod tests {
         let merged = FaceMerger::new(&shapes).merge(&picked);
         let alone = crate::shape_builder(&shapes[..1], false).regions;
         let want = alone.iter().find(|r| r.path.to_bezpath().winding(Point::ORIGIN) != 0).expect("the middle of the ring");
-        let [got, want] = [&merged, &want.path].map(|p| p.to_bezpath().area().abs());
+        let [got, want] = [&merged, &want.path].map(|p| signed_area(&p.to_bezpath()).abs());
         assert!((got - want).abs() < 10.0, "{got}, not {want}, as near as refitting lets it be");
     }
 

@@ -189,6 +189,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `area`, `adjacency`, `encloses_area`, `circle_of`, `bridge_many`, `interior_point` and `inspect` measure such shapes to
   their own scale as well, and so does `stencil_bridges` within its coordinate limit of 1e7.
 
+### craft-geom, craft-prepress, craft-stencilcraft-document: small shapes far from the origin keep their area
+
+- New `craft_geom::signed_area` gives the signed area of a `BezPath` and measures each subpath from its own start.
+  `kurbo::Shape::area` measures from the origin, so a 5 by 5 square at (1e9, 1e9) has an area of 0.
+- `SubPath::signed_area` and `SubPath::area` measure from the first anchor. `SubPath::area` now closes an open subpath with
+  a line to its start, as `signed_area` does; before, its value depended on where the subpath was.
+- The transparency flattener of craft-prepress keeps small regions far from the origin and gives them their area, and
+  all faces of one look turn the same way there.
+- `signed_area` of craft-stencilcraft-document measures from the first point.
+- craft-libs' own `clippy.toml` disallows `kurbo::Shape::area`. An app can add the same entry.
+
 ### craft-pathops: Pathfinder operations can report shapes they cannot combine
 
 - New `try_pathfinder_woven` and `try_regions_woven` return a `PathOpsError` when the edges of the shapes cross too often

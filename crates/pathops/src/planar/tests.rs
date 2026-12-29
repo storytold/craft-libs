@@ -53,7 +53,7 @@ fn overlapping_thin_trapezoids_stay_within_the_closed_gap_work_limit() {
 }
 
 fn area(r: &Region) -> f64 {
-    r.path.to_bezpath().area()
+    signed_area(&r.path.to_bezpath())
 }
 
 fn at(faces: &[Region], x: f64, y: f64) -> Vec<&Region> {
@@ -2429,7 +2429,8 @@ fn circles_touching_inside_a_shape_part_the_area_between_them() {
     // It merges as itself, without the rest of the rectangle.
     let merged = crate::FaceMerger::new(&s).merge(&[pocket[0], circle[0]]);
     let want = area(pocket[0]).abs() + area(circle[0]).abs();
-    assert!((merged.to_bezpath().area().abs() - want).abs() < 0.1, "{} vs {want}", merged.to_bezpath().area());
+    let got = signed_area(&merged.to_bezpath()).abs();
+    assert!((got - want).abs() < 0.1, "{got} vs {want}");
 }
 
 #[test]
@@ -2594,7 +2595,7 @@ fn merging_round_a_small_pocket_leaves_it_out() {
     assert_eq!((regions.len(), rest.len()), (5, 1));
     // The pocket is 16 square points in 2,588 points of outline.
     let merged = crate::FaceMerger::new(&s).merge(&rest);
-    let left = merged.to_bezpath().area().abs() - area(rest[0]).abs();
+    let left = signed_area(&merged.to_bezpath()).abs() - area(rest[0]).abs();
     assert!(left.abs() < 0.1, "{left}");
 }
 
@@ -2610,7 +2611,7 @@ fn a_corner_on_an_edge_inside_a_shape_parts_the_area_there() {
     // The area between the tips and the rest of the rectangle merge each as itself.
     let merger = crate::FaceMerger::new(&s);
     for face in [inside, rest] {
-        let merged = merger.merge(&face).to_bezpath().area().abs();
+        let merged = signed_area(&merger.merge(&face).to_bezpath()).abs();
         assert!((merged - area(face[0]).abs()).abs() < 0.1, "{merged} vs {}", area(face[0]));
     }
 }
@@ -2745,7 +2746,7 @@ fn outlines_touch_where_leveled_heights_bring_them_together() {
     let regions = shape_builder(&s, false).regions;
     let pocket = at(&regions, 50.0, 5.0);
     assert_eq!(pocket.len(), 1);
-    let merged = crate::FaceMerger::new(&s).merge(&pocket).to_bezpath().area().abs();
+    let merged = signed_area(&crate::FaceMerger::new(&s).merge(&pocket).to_bezpath()).abs();
     let want = area(pocket[0]).abs();
     assert!(want < 1000.0 && (merged - want).abs() < 0.1, "{merged} vs {want}");
 }
@@ -2947,8 +2948,8 @@ fn a_ring_of_overlapping_circles_merges_at_every_gap() {
         let inner: Vec<&Region> = built.regions.iter().filter(|r| r.sources.contains(&13)).collect();
         assert!(inner.len() > 12, "{}", inner.len());
         let merged = crate::FaceMerger::with_gap_report(&s, &report).merge(&inner);
-        let want = s[13].path.to_bezpath().area().abs();
-        assert!((merged.to_bezpath().area().abs() - want).abs() < 1.0, "gap {gap}: {} vs {want}", merged.to_bezpath().area());
+        let [got, want] = [&merged, &s[13].path].map(|p| signed_area(&p.to_bezpath()).abs());
+        assert!((got - want).abs() < 1.0, "gap {gap}: {got} vs {want}");
     }
 }
 
@@ -2980,7 +2981,7 @@ fn cut_areas(cutters: &[Shape], turn: Affine) -> [Vec<f64>; 3] {
     s.extend(cutters.iter().map(turned));
     let divided = crate::pathfinder(crate::PathfinderOp::Divide, &s);
     let sizes: [Vec<f64>; 3] = [
-        divided.iter().map(|p| p.path.to_bezpath().area()).collect(),
+        divided.iter().map(|p| signed_area(&p.path.to_bezpath())).collect(),
         shape_builder(&s, false).regions.iter().map(area).collect(),
         live_paint(&s).0.iter().map(area).collect(),
     ];
@@ -3101,7 +3102,7 @@ fn an_open_curve_that_turns_around_inside_a_shape_cuts_it() {
     let inputs = [rect(40.0, 10.0, 60.0, 90.0, 0), curve(curves[0], 1)];
     let divided = crate::pathfinder_with(crate::PathfinderOp::Divide, &inputs, 1e-5);
     assert_eq!(divided.len(), 2);
-    let total_area: f64 = divided.iter().map(|p| p.path.to_bezpath().area().abs()).sum();
+    let total_area: f64 = divided.iter().map(|p| signed_area(&p.path.to_bezpath()).abs()).sum();
     assert!((total_area - 1600.0).abs() < 0.1, "{total_area}");
 
     let turns = [
