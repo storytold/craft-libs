@@ -220,6 +220,22 @@ mod tests {
         assert!(crop_rect(longest, longest, clap(side, side - 1, 0, 2)).is_err());
     }
 
+    /// The numbers a fraction is written with do not change the rectangle.
+    #[test]
+    fn claps_with_equal_fractions_select_one_rectangle() {
+        let lowest = Clap { width: (603, 2), height: (201, 1), horiz_off: (-1, 2), vert_off: (5, 1) };
+        let rect = crop_rect(512, 512, lowest).unwrap();
+        assert_eq!(rect, (105, 161, 301, 201));
+        for c in [
+            Clap { width: (1206, 4), ..lowest },
+            Clap { height: (603, 3), ..lowest },
+            Clap { horiz_off: (-3, 6), ..lowest },
+            Clap { vert_off: (10, 2), ..lowest },
+        ] {
+            assert_eq!(crop_rect(512, 512, c).unwrap(), rect, "{c:?}");
+        }
+    }
+
     #[test]
     fn an_impossible_clap_keeps_the_image_for_the_transforms_after_it() {
         let whole = apply(img(), &[Transform::Crop(clap(9, 9, 0, 0))]).unwrap();
