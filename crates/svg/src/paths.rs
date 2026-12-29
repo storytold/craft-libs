@@ -1865,8 +1865,8 @@ fn viewport_transform(root: roxmltree::Node<'_, '_>, path_name: &str) -> Result<
     let height = height_attr.map(svg_length_mm).transpose().map_err(|e| svg_error(path_name, &format!("root height: {e}")))?;
     let (width, height) = match (width, height, view_box) {
         // One side given: the other follows the viewBox's proportions, as in a viewer.
-        (Some(width), None, Some((_, _, vb_w, vb_h))) => (width, width * (vb_h / vb_w)),
-        (None, Some(height), Some((_, _, vb_w, vb_h))) => (height * (vb_w / vb_h), height),
+        (Some(width), None, Some((_, _, vb_w, vb_h))) => (width, in_proportion(width, vb_w, vb_h)),
+        (None, Some(height), Some((_, _, vb_w, vb_h))) => (in_proportion(height, vb_h, vb_w), height),
         _ => {
             let fallback = view_box.map_or((100.0, 150.0), |(_, _, w, h)| (w, h));
             (width.unwrap_or(fallback.0), height.unwrap_or(fallback.1))
@@ -1889,6 +1889,13 @@ fn viewport_transform(root: roxmltree::Node<'_, '_>, path_name: &str) -> Result<
         return Err(svg_error(path_name, "viewBox transform is not finite"));
     }
     Ok((width, height, transform))
+}
+
+/// The length that is to `side` as `to` is to `from`. A ratio too large or too small for a float
+/// does not decide the result, which may still be an ordinary length.
+fn in_proportion(side: f64, from: f64, to: f64) -> f64 {
+    let ratio = to / from;
+    if ratio.is_normal() { side * ratio } else { side / from * to }
 }
 
 fn preserve_viewbox_transform(
@@ -2483,6 +2490,11 @@ mod tests {
             assert!(near(got.width_mm, both.width_mm) && near(got.height_mm, both.height_mm), "{one}: {} x {}", got.width_mm, got.height_mm);
             let (b, expected) = (bounds(&got, 0), bounds(&both, 0));
             assert!(near(b.x0, expected.x0) && near(b.y0, expected.y0) && near(b.width(), expected.width()), "{one}: {b:?}");
+        }
+        // The sides' ratio is past what a float holds, the missing side is not.
+        for thin in [r#"width="1e-310mm" viewBox="0 0 1e-310 1""#, r#"height="1e-310mm" viewBox="0 0 1 1e-310""#] {
+            let got = read(&format!("<svg {thin}/>"));
+            assert!(near(got.width_mm.max(got.height_mm), 1.0), "{thin}: {} x {}", got.width_mm, got.height_mm);
         }
     }
 
