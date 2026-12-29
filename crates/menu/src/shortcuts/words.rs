@@ -270,7 +270,7 @@ use craft_keymap::{CommandDef, Key, Platform, Trigger};
 use craft_ui::display::{ChordWrite, DisplayWords, Kbd};
 use craft_ui::runtime::env::Env;
 
-use crate::shortcuts::rows::PathPart;
+use crate::shortcuts::rows::{PathPart, path_parts};
 
 /// What the dialog says in one pass: its words, the Host's command labels and the interface direction.
 pub(crate) struct Say {
@@ -325,11 +325,13 @@ impl Say {
         &self.words
     }
 
-    /// A command's label.
+    /// A command's label: the Host's, or as written when the main menu path ends in it and marks it as a name of the
+    /// user's own ([`CommandDef::own_names`]).
     pub(crate) fn command(&self, b: &CommandDef) -> String {
+        let own = path_parts(b, 0).last().is_some_and(|part| part.own && part.text == b.label);
         match &self.host {
-            Some(host) => host.commands().label(&b.command.id, &b.label),
-            None => b.label.clone(),
+            Some(host) if !own => host.commands().label(&b.command.id, &b.label),
+            _ => b.label.clone(),
         }
     }
 

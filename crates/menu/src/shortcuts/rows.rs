@@ -352,13 +352,14 @@ impl RowCache {
 /// names are the same.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PathPart<'a> {
+    /// The part as the catalog has it, not translated.
     pub(crate) text: &'a str,
     /// Whether the text is a name of the user's own, shown as written ([`CommandDef::own_names`]).
     pub(crate) own: bool,
 }
 
 /// The parts of `b`'s menu path number `index`.
-fn path_parts(b: &CommandDef, index: usize) -> impl Iterator<Item = PathPart<'_>> {
+pub(crate) fn path_parts(b: &CommandDef, index: usize) -> impl Iterator<Item = PathPart<'_>> {
     let parts = b.paths.get(index).map(Vec::as_slice).unwrap_or_default();
     parts.iter().enumerate().map(move |(part, text)| PathPart { text, own: b.is_own_name(index, part) })
 }
@@ -807,14 +808,14 @@ impl<'a> Tree<'a> {
         }
     }
 
-    /// Puts the top-level menus in `menus`' order, a menu it leaves out after them and a command outside every menu
-    /// last, each kind keeping catalog order.
+    /// Puts the app's top-level menus in `menus`' order, a menu it leaves out or the user named after them and a command
+    /// outside every menu last, each kind keeping catalog order.
     fn order(&mut self, menus: &[&str]) {
         if menus.is_empty() {
             return;
         }
         self.entries.sort_by_key(|entry| match entry {
-            TreeEntry::Menu(name, _) => menus.iter().position(|menu| *menu == name.text).unwrap_or(menus.len()),
+            TreeEntry::Menu(name, _) => menus.iter().position(|menu| !name.own && *menu == name.text).unwrap_or(menus.len()),
             TreeEntry::Row(_) => menus.len() + 1,
         });
     }

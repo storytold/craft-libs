@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use craft_host::{AppInfo, Host};
-use craft_keymap::{Binding, CommandDef, CommandRef, Keymap, Platform, Policy, Profiles, Scope, Scopes};
+use craft_keymap::{Binding, CommandDef, CommandRef, Keymap, KeymapCommands, Platform, Policy, Profiles, Scope, Scopes};
 use craft_menu::shortcuts::{Area, HoldSetting, Outcome};
 use craft_ui::contract::Role;
 use craft_ui::testing::trial;
@@ -303,7 +303,8 @@ fn the_summary_without_a_ui_is_the_one_summarize_writes() {
 }
 
 /// Commands under menus the user named like the app's own: a folder "File" in File › Scripts beside an app submenu
-/// with that name, and a top menu "Object".
+/// with that name, a script "Object" beside an app command with that name, and a top menu "Object" with a submenu
+/// "File". Blur is also under an "Object" in Window.
 fn keymap_with_own_names() -> Keymap {
     let path = |parts: &[&str]| parts.iter().map(|part| (*part).to_owned()).collect::<Vec<_>>();
     let command = |id: &str, label: &str| CommandDef::new(id, label, Scope::app());
@@ -311,7 +312,13 @@ fn keymap_with_own_names() -> Keymap {
     let catalog = vec![
         command("script.run", "Run").with_named_path(path(&["File", "Scripts", "File", "Run"]), [2]).with_default(key("Cmd+R")),
         command("script.manage", "Manage").with_path(path(&["File", "Scripts", "File", "Manage"])).with_default(key("Cmd+M")),
-        command("plugin.blur", "Blur").with_named_path(path(&["Object", "Blur"]), [0]).with_default(key("Cmd+B")),
+        command("script.object", "Object").with_named_path(path(&["File", "Scripts", "Object"]), [2]),
+        command("file.object", "Object").with_path(path(&["File", "Place", "Object"])),
+        command("plugin.blur", "Blur")
+            .with_named_path(path(&["Object", "Blur"]), [0])
+            .with_named_path(path(&["Window", "Object"]), [1])
+            .with_default(key("Cmd+B")),
+        command("plugin.play", "Play").with_named_path(path(&["Object", "File", "Play"]), [0, 1]),
     ];
     Keymap::new(catalog, Scopes::new(), Platform::Mac)
 }
@@ -322,7 +329,9 @@ fn french() -> Arc<Host> {
     let (i18n, problems) = craft_i18n::I18n::from_owned([("fr".to_owned(), String::new(), rows)], &["fr"]);
     assert!(problems.is_empty(), "{problems:?}");
     let lang = i18n.from_code("fr").expect("fr is offered");
-    Arc::new(Host::builder(AppInfo { id: "trial", name: "Trial", version: "0" }).i18n(Arc::new(i18n)).lang(lang).build())
+    let i18n = Arc::new(i18n);
+    let commands = Arc::new(KeymapCommands::new(i18n.clone(), lang));
+    Arc::new(Host::builder(AppInfo { id: "trial", name: "Trial", version: "0" }).i18n(i18n).lang(lang).commands(commands).build())
 }
 
 /// A menu name of the user's own shows as written in the table, the Show entries, the detail pane and the summary,
@@ -337,6 +346,7 @@ fn a_menu_name_of_the_users_own_is_not_translated() {
     let painted = |rig: &Rig, part: &str| rig.fixture.texts().iter().any(|run| run.text.contains(part));
     assert!(painted(&rig, "Scripts › File › Run"), "the folder's name: {:?}", rig.names_with(Role::ROW, ""));
     assert!(painted(&rig, "Scripts › Fichier › Manage"), "the app's submenu follows the language");
+    assert!(painted(&rig, "Scripts › Object") && painted(&rig, "Place › Objet"), "a script's name and the app command's label");
     let headings = rig.names_with(Role::HEADING, "");
     assert!(headings.iter().any(|name| name == "Object") && headings.iter().any(|name| name == "Fichier"), "{headings:?}");
     let tabs = rig.names_with(Role::TAB, "Menu");
@@ -348,6 +358,9 @@ fn a_menu_name_of_the_users_own_is_not_translated() {
 
     assert!(rows_for(&mut rig, "objet", "Blur").is_empty(), "no menu shows that name");
     assert!(!rows_for(&mut rig, "object", "Blur").is_empty(), "the name as written finds the command");
+
+    rig.click("Object Menu");
+    assert!(rig.has_role(Role::HEADING, "File"), "a submenu's heading in the menu's own entry: {:?}", rig.names_with(Role::HEADING, ""));
 
     let summary = craft_menu::shortcuts::summary::text_for(&keymap_with_own_names(), &french(), "Shortcuts");
     assert!(summary.lines().any(|line| line == "Object") && summary.lines().any(|line| line == "Fichier"), "{summary}");
@@ -365,24 +378,35 @@ fn a_folder_named_like_the_apps_submenu_opens_by_itself() {
     rig.shared.borrow_mut().state.select(&CommandRef::from("script.run"));
     rig.pass();
     let headings = rig.names_with(Role::HEADING, ">");
-    assert_eq!(headings, ["Scripts>", "File>", "Fichier>"]);
+    assert_eq!(headings, ["Scripts>", "File>", "Fichier>", "Place>"]);
     assert!(!rig.names_with(Role::ROW, "Run").is_empty(), "the folder is open");
     assert!(rig.names_with(Role::ROW, "Manage").is_empty(), "the app's submenu is closed");
 }
 
-/// An area for a top menu that both the app and the user named takes the app's name in the interface language,
-/// whichever command comes first.
+/// A top menu that both the app and the user named has one Show entry, in the interface language, whichever command
+/// comes first. In a tree the two are apart, and the app's order places its own menu only.
 #[trial]
-fn an_area_shared_with_the_apps_menu_is_translated() {
+fn a_top_menu_the_app_and_the_user_both_named() {
     let object = |id: &str| CommandDef::new(id, id, Scope::app());
     let path = |last: &str| vec!["Object".to_owned(), last.to_owned()];
-    let catalog = vec![object("plugin.blur").with_named_path(path("Blur"), [0]), object("object.front").with_path(path("Front"))];
-    let mut options = fixture::options();
-    options.area_tabs = true;
-    let mut rig = Rig::new(Keymap::new(catalog, Scopes::new(), Platform::Mac), options, None);
-    rig.fixture.host(french());
-    rig.pass();
-    assert_eq!(rig.names_with(Role::TAB, "Menu"), ["Objet Menu"]);
+    let users = object("plugin.blur").with_named_path(path("Blur"), [0]);
+    let apps = object("object.front").with_path(path("Front"));
+    for catalog in [vec![users.clone(), apps.clone()], vec![apps, users]] {
+        let shown = |options| {
+            let mut rig = Rig::new(Keymap::new(catalog.clone(), Scopes::new(), Platform::Mac), options, None);
+            rig.fixture.host(french());
+            rig.pass();
+            rig
+        };
+        let mut options = fixture::options();
+        options.area_tabs = true;
+        assert_eq!(shown(options).names_with(Role::TAB, "Menu"), ["Objet Menu"]);
+
+        let mut options = fixture::options();
+        options.own_areas = true;
+        options.areas = vec![Area::new("menus", "Menus", |_| true).tree_order(&["Object"])];
+        assert_eq!(shown(options).names_with(Role::HEADING, "Ob"), ["Objet", "Object"]);
+    }
 }
 
 fn is_tool(def: &CommandDef) -> bool {
