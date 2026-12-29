@@ -462,8 +462,9 @@ pub fn tiff_default_page(bytes: &[u8]) -> Result<TiffDefaultPage, CodecError> {
 /// [`TiffDefaultPage::ifd_offset`]) in pixels per inch, horizontal then vertical, along the stored
 /// pixels' axes: what [`Metadata::dpi`] holds for that page when it is decoded with
 /// [`DecodeOptions::keep_orientation`], before it is rounded to `f32`. An absent or unreadable
-/// ResolutionUnit means inches. `None` when the directory cannot be read, lacks an XResolution or
-/// YResolution that is positive and finite as an `f32`, or gives them without an absolute unit.
+/// ResolutionUnit means inches, and an absent or unreadable YResolution takes the value of
+/// XResolution. `None` when the directory or its XResolution cannot be read, when either value is not
+/// positive and finite as an `f32`, or when the unit is not an absolute one.
 pub fn tiff_directory_resolution(bytes: &[u8], ifd_offset: u64) -> Option<(f64, f64)> {
     let file = tiff_ifd::File::parse(bytes)?;
     tiff_ifd::resolution_of(&file, &file.ifd(ifd_offset)?)

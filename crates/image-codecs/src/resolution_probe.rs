@@ -1,4 +1,4 @@
-//! The resolution a raster file records, read from its headers without decoding any pixels.
+//! The resolution a raster file records, read from metadata without decoding pixels.
 //!
 //! A layout app placing a picture wants its physical size before (or without) decoding it: a
 //! 600-pixel photo saved at 600 ppi places one inch wide. [`file_resolution`] answers from the
@@ -6,55 +6,62 @@
 //!
 //! - JPEG: the resolution [`crate::decode`] reports, from the same marker scan (stopping at the
 //!   start of scan): Photoshop ResolutionInfo, then XMP, then EXIF, then the JFIF density.
-//! - PNG: the `pHYs` chunk when its unit is the metre (read as the decoder reads it, so a stored
-//!   11811 is 300 ppi), else the `eXIf` resolution; the chunk scan stops at `IDAT` or `IEND`.
-//! - WebP: the IFD0 resolution of the `EXIF` chunk.
-//! - BMP: the pixels-per-metre fields of a `BITMAPINFOHEADER` or later header.
-//! - Classic TIFF: the IFD0 resolution tags.
+//! - PNG: pixels per meter from `pHYs` before `IDAT`, or resolution from the first `eXIf` with a valid CRC.
+//! - WebP: the first usable IFD0 resolution across `EXIF` chunks, with orientation from the first chunk.
+//! - BMP: pixels per meter from a `BITMAPINFOHEADER` or later header.
+//! - TIFF and BigTIFF: the resolution tags of the page [`crate::decode`] opens
+//!   ([`crate::tiff_default_page`]), read as [`crate::tiff_directory_resolution`] reads them.
+//!   An absent or unreadable `ResolutionUnit` means inches.
 //!
-//! EXIF and TIFF resolution tags are read by [`crate::resolution::exif_resolution`]. Every scan
-//! is bounded by the input length and a chunk count, and anything malformed, absent,
-//! non-positive or past [`MAX_PPI`] gives `None`, so the caller keeps its own default.
+//! EXIF resolution tags are read by [`crate::resolution::exif_resolution`]. Scans are bounded by
+//! the input length. Resolutions outside 1 to [`MAX_PPI`] pixels per inch give `None`.
 
-use crate::Limits;
-use crate::codecs::{jpeg, png};
+use ::png::chunk::{ChunkType, is_critical};
+
+use crate::codecs::{jpeg, png, tiff_ifd};
+use crate::orientation::exif_orientation;
 use crate::resolution::exif_resolution;
 
 /// Resolutions above this many pixels per inch are treated as corrupt.
 pub const MAX_PPI: f32 = 100_000.0;
 
-/// PNG chunks looked at before giving up.
+/// Chunk limit for the PNG `pHYs` and WebP `EXIF` scans.
 const MAX_CHUNKS: usize = 4096;
 
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 
-/// Pixels per inch (horizontal, vertical) that `bytes` records in its headers, or `None` when
-/// the format is not one listed in the [module documentation](self) or carries no usable value.
+/// Pixels per inch in the upright image's horizontal and vertical axes.
+/// Returns `None` when the format is unsupported or the resolution is unusable.
 pub fn file_resolution(bytes: &[u8]) -> Option<(f32, f32)> {
-    let ppi = if bytes.starts_with(b"\xFF\xD8\xFF") {
-        jpeg::scan_metadata(bytes).dpi
+    let (ppi, orientation) = if bytes.starts_with(b"\xFF\xD8\xFF") {
+        let meta = jpeg::scan_metadata(bytes);
+        (meta.dpi?, meta.exif.as_deref().map_or(1, exif_orientation))
     } else if bytes.starts_with(PNG_SIGNATURE) {
-        png_phys(bytes).or_else(|| png_exif(bytes))
+        match png_phys(bytes) {
+            // Equal values read the same either way up, so `pHYs` alone answers.
+            Some((x, y)) if x == y => ((x, y), 1),
+            phys => {
+                let exif = png_exif(bytes);
+                (phys.or_else(|| exif_resolution(exif?))?, exif.map_or(1, exif_orientation))
+            }
+        }
     } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP".as_slice()) {
-        webp_exif(bytes)
+        webp_exif(bytes)?
     } else if bytes.starts_with(b"BM") {
-        bmp(bytes)
-    } else if is_classic_tiff(bytes) {
-        exif_resolution(bytes)
+        (bmp(bytes)?, 1)
     } else {
-        None
+        // `None` for bytes that are not a TIFF or BigTIFF.
+        let ((x, y), orientation) = tiff_ifd::default_page_resolution(bytes)?;
+        ((x as f32, y as f32), orientation)
     };
-    ppi.filter(|&p| usable(p))
+    let (x, y) = Some(ppi).filter(|&p| usable(p))?;
+    Some(if (5..=8).contains(&orientation) { (y, x) } else { (x, y) })
 }
 
 /// Whether both axes are finite and between 1 and [`MAX_PPI`].
 pub fn usable((x, y): (f32, f32)) -> bool {
     let ok = |v: f32| v.is_finite() && (1.0..=MAX_PPI).contains(&v);
     ok(x) && ok(y)
-}
-
-fn is_classic_tiff(bytes: &[u8]) -> bool {
-    bytes.starts_with(b"II*\0") || bytes.starts_with(b"MM\0*")
 }
 
 fn be_u32(b: &[u8], at: usize) -> Option<u32> {
@@ -106,17 +113,39 @@ fn phys_ppm(data: &[u8]) -> Option<(u32, u32)> {
     Some((x, y))
 }
 
-/// The resolution of a PNG's `eXIf` chunk, read by the decoder's own header probe.
-fn png_exif(bytes: &[u8]) -> Option<(f32, f32)> {
-    let (_, _, exif) = png::probe(bytes, &Limits::default()).ok()?;
-    exif_resolution(&exif?)
+/// Finds the first `eXIf` with a valid CRC before `IEND`, skipping image data.
+fn png_exif(bytes: &[u8]) -> Option<&[u8]> {
+    let mut rest = bytes.get(PNG_SIGNATURE.len()..)?;
+    if !rest.starts_with(b"\0\0\0\x0dIHDR") {
+        return None;
+    }
+    loop {
+        let (length, tail) = rest.split_first_chunk::<4>()?;
+        let (kind, tail) = tail.split_first_chunk::<4>()?;
+        let length = usize::try_from(i32::from_be_bytes(*length)).ok()?;
+        if kind == b"IEND" || (is_critical(ChunkType(*kind)) && !matches!(kind, b"IHDR" | b"PLTE" | b"IDAT")) {
+            return None;
+        }
+        let (data, tail) = tail.split_at_checked(length)?;
+        let (checksum, next) = tail.split_first_chunk::<4>()?;
+        rest = next;
+        if kind == b"eXIf" {
+            let mut crc = crc32fast::Hasher::new();
+            crc.update(kind);
+            crc.update(data);
+            if crc.finalize() == u32::from_be_bytes(*checksum) {
+                return Some(data);
+            }
+        }
+    }
 }
 
-/// The resolution of a WebP's `EXIF` chunk, read from the RIFF container within its declared size.
-fn webp_exif(bytes: &[u8]) -> Option<(f32, f32)> {
+/// Finds WebP resolution and orientation within the declared RIFF size.
+fn webp_exif(bytes: &[u8]) -> Option<((f32, f32), u16)> {
     let riff = usize::try_from(le_u32(bytes, 4)?).ok()?;
     let end = 8usize.checked_add(riff)?.min(bytes.len());
     let mut pos = 12usize;
+    let mut orientation = None;
     for _ in 0..MAX_CHUNKS {
         let kind = bytes.get(pos..pos.checked_add(4)?)?;
         let size = usize::try_from(le_u32(bytes, pos.checked_add(4)?)?).ok()?;
@@ -127,8 +156,9 @@ fn webp_exif(bytes: &[u8]) -> Option<(f32, f32)> {
         if kind == b"EXIF" {
             let exif = bytes.get(data..data + size)?;
             let tiff = exif.strip_prefix(b"Exif\0\0").unwrap_or(exif);
+            let orientation = *orientation.get_or_insert_with(|| exif_orientation(tiff));
             if let Some(dpi) = exif_resolution(tiff).filter(|&d| usable(d)) {
-                return Some(dpi);
+                return Some((dpi, orientation));
             }
         }
         pos = data.checked_add(size.checked_add(size & 1)?)?;
