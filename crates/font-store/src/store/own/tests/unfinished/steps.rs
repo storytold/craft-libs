@@ -491,13 +491,38 @@ fn a_replaced_font_goes_back_past_a_removal_that_took_nothing_out() {
 
 /// Adds the first part of a line to the record of the only install in the store, as a call that stopped does.
 fn cut_line_short(store: &FontStore) -> PathBuf {
+    add_to_record(store, b"\n")
+}
+
+/// Adds `bytes` at the end of the record of the only install in the store, and gives its temporary folder.
+fn add_to_record(store: &FontStore, bytes: &[u8]) -> PathBuf {
     let staging = store.dir.join(STAGING);
     let stages = entries(&staging);
     assert_eq!(stages.len(), 1);
     let stage = staging.join(&stages[0]);
     let mut record = std::fs::OpenOptions::new().append(true).open(stage.join(INSTALL_RECORD)).unwrap();
-    std::io::Write::write_all(&mut record, b"\n").unwrap();
+    std::io::Write::write_all(&mut record, bytes).unwrap();
     stage
+}
+
+/// Only spaces can be left of a line that was cut short. Anything else after the record means that it is damaged, so
+/// the replaced font neither goes back nor goes, whatever the lines before say.
+#[test]
+fn a_replaced_font_stays_when_the_end_of_its_record_is_damaged() {
+    let tails: [&[u8]; 7] = [b"\nX", b"\nX\r", b"\n\r\nX", b"\n\r\r", b"\n\t ", b"\n \r", b"\n\0"];
+    for tail in tails {
+        let f = Fixture::new();
+        let family = f.install(&[&font("My Sans", "Regular", 600)]);
+        stop_install(&f.store, &family);
+        let old = add_to_record(&f.store, tail).join(format!("{}.old", family.files[0].name));
+        for start in 1..=2 {
+            drop(f.store.lock().unwrap());
+            #[cfg(unix)]
+            sweep_as_old(&f.store);
+            assert_eq!(std::fs::read(&old).ok().map(|there| sha256_hex(&there)).as_ref(), Some(&family.files[0].sha256), "{tail:?}, start {start}");
+            assert!(!f.folder(&family).join(&family.files[0].name).exists(), "{tail:?}, start {start}");
+        }
+    }
 }
 
 /// A part of a line in an install's record says nothing, and the rest of the record still counts.
@@ -795,30 +820,35 @@ fn a_replaced_font_with_a_first_name_that_cannot_go_yet_does_not_go_back() {
 }
 
 /// A file that isn't the replaced font has the name that would keep it: neither is deleted or put back, also once the
-/// user took one of them.
+/// user took one of them, and also when the record says that the replaced font is to be deleted.
 #[test]
 fn a_replaced_font_stays_beside_another_file_with_the_name_that_keeps_it() {
-    let f = Fixture::new();
-    let family = f.install(&[&font("My Sans", "Regular", 600)]);
-    stop_install(&f.store, &family);
-    let [old, kept] = kept_names(&f.store, &family);
-    std::fs::write(&kept, b"other").unwrap();
-    let assert_kept = || {
-        for start in 1..=3 {
-            drop(f.store.lock().unwrap());
-            #[cfg(unix)]
-            sweep_as_old(&f.store);
-            assert_eq!(sha256_hex(&std::fs::read(&old).unwrap()), family.files[0].sha256, "start {start}");
-            assert!(!f.folder(&family).join(&family.files[0].name).exists(), "start {start}");
-        }
-    };
-    assert_kept();
-    assert_eq!(std::fs::read(&kept).unwrap(), b"other");
-    std::fs::remove_file(&kept).unwrap();
-    assert_kept();
+    for line in [b"".as_slice(), b"\n\r"] {
+        let f = Fixture::new();
+        let family = f.install(&[&font("My Sans", "Regular", 600)]);
+        stop_install(&f.store, &family);
+        add_to_record(&f.store, line);
+        let [old, kept] = kept_names(&f.store, &family);
+        std::fs::write(&kept, b"other").unwrap();
+        let assert_kept = || {
+            for start in 1..=3 {
+                drop(f.store.lock().unwrap());
+                #[cfg(unix)]
+                sweep_as_old(&f.store);
+                let there = std::fs::read(&old).ok().map(|there| sha256_hex(&there));
+                assert_eq!(there.as_ref(), Some(&family.files[0].sha256), "{line:?}, start {start}");
+                assert!(!f.folder(&family).join(&family.files[0].name).exists(), "{line:?}, start {start}");
+            }
+        };
+        assert_kept();
+        assert_eq!(std::fs::read(&kept).unwrap(), b"other", "{line:?}");
+        std::fs::remove_file(&kept).unwrap();
+        assert_kept();
+    }
 }
 
-/// The record can't say that the font beside such a file stays: the removal of its family deletes neither of them.
+/// The record can't say that the font beside such a file stays: the removal of its family deletes neither of them. Once
+/// the user took the other file, the font goes as the removal asked, and not back.
 #[cfg(unix)]
 #[test]
 fn a_removal_deletes_no_replaced_font_beside_another_file_with_the_name_that_keeps_it() {
@@ -837,6 +867,39 @@ fn a_removal_deletes_no_replaced_font_beside_another_file_with_the_name_that_kee
         assert_eq!(sha256_hex(&std::fs::read(&old).unwrap()), family.files[0].sha256, "start {start}");
         assert_eq!(std::fs::read(&kept).unwrap(), b"other", "start {start}");
         assert!(!f.folder(&family).join(&family.files[0].name).exists(), "start {start}");
+    }
+    std::fs::remove_file(&kept).unwrap();
+    drop(f.store.lock().unwrap());
+    assert!(!f.folder(&family).join(&family.files[0].name).exists());
+    assert_eq!(replaced(&f.store), [""; 0]);
+    assert_eq!(entries(&f.store.dir.join(REMOVING)), [""; 0]);
+}
+
+/// The font has both names as a removal fails, its first one can't be deleted, and the record can't say that the font
+/// is kept: it doesn't go back from the first name once the user took the other one.
+#[cfg(unix)]
+#[test]
+fn a_replaced_font_does_not_go_back_after_the_user_took_the_name_that_kept_it() {
+    let mut f = Fixture::new();
+    if is_superuser(&f) {
+        return; // Modes don't hold root back.
+    }
+    let (family, _) = removal_that_cannot_go_back(&mut f, |dir| {
+        let [install, removal] = only_stages(dir);
+        let old = entries(&install).into_iter().find(|name| name.ends_with(".old")).unwrap();
+        std::fs::hard_link(install.join(&old), install.join(format!("{old}.kept"))).unwrap();
+        set_mode(&install.join(INSTALL_RECORD), 0o400);
+        set_mode(&install, 0o500);
+        std::fs::write(removal.join(old), b"taken").unwrap();
+    });
+    let [old, kept] = kept_names(&f.store, &family);
+    assert!(old.exists());
+    set_mode(kept.parent().unwrap(), 0o700);
+    std::fs::remove_file(&kept).unwrap();
+    for start in 1..=2 {
+        drop(f.store.lock().unwrap());
+        assert!(!f.folder(&family).join(&family.files[0].name).exists(), "start {start}");
+        assert_eq!(sha256_hex(&std::fs::read(&kept).unwrap()), family.files[0].sha256, "start {start}");
     }
 }
 
@@ -1036,6 +1099,36 @@ fn a_replaced_font_with_a_second_name_is_kept_with_the_removed_ones() {
     assert_kept(std::slice::from_ref(&name));
     set_mode(&install, 0o700);
     assert_kept(&[]);
+}
+
+/// The same when the record can't say either that this name goes: the font doesn't go back, and the removal's record
+/// stays until the install's record can say it.
+#[cfg(unix)]
+#[test]
+fn a_replaced_font_with_a_second_name_that_nothing_can_note_does_not_go_back() {
+    let mut f = Fixture::new();
+    if is_superuser(&f) {
+        return; // Modes don't hold root back.
+    }
+    let (family, _) = removal_that_cannot_go_back(&mut f, |dir| {
+        let [install, _] = only_stages(dir);
+        set_mode(&install.join(INSTALL_RECORD), 0o400);
+        set_mode(&install, 0o500);
+    });
+    let [install, removal] = only_stages(&f.store.dir);
+    let (first, old) = (family.files[0].name.as_str(), format!("{}.old", family.files[0].name));
+    let assert_kept = |in_removal: &[&str]| {
+        for start in 1..=2 {
+            drop(f.store.lock().unwrap());
+            assert!(!f.folder(&family).join(first).exists(), "start {start}");
+            assert_eq!(entries(&removal), in_removal, "start {start}");
+            assert_eq!(sha256_hex(&std::fs::read(removal.join(&old)).unwrap()), family.files[0].sha256, "start {start}");
+        }
+    };
+    assert_kept(&[".removal.json", first, old.as_str()]);
+    set_mode(&install, 0o700);
+    set_mode(&install.join(INSTALL_RECORD), 0o600);
+    assert_kept(&[first, old.as_str()]);
 }
 
 /// The copy in the OS user font folder can't go, and then the manifest can't be saved as it was: the replaced

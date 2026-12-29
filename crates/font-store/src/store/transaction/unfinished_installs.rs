@@ -31,8 +31,12 @@
 //!   tries again. Until then the old file doesn't move or go. When nothing can be noted for the removal either, the
 //!   later call finds a saved removal whose copies are still listed, and keeps the old file before it finishes that
 //!   removal. One that only stopped there looks the same, so its old file is kept too.
+//!   The removal's record stays in the same way while the old file is with the removed ones, but its name in the
+//!   install's folder can neither be deleted nor noted as one that goes.
 //! - The file has that other name and its old one, as when the move between them was cut short: it doesn't go back,
-//!   and the old name is deleted. When another file has the old name, both stay for the user.
+//!   and the old name is deleted. When another file has the old name, both stay for the user, also one that was to be
+//!   deleted. The record says so. While it can't, a removal that names the old file waits, and deletes that file once
+//!   the other one is gone.
 //! - The install's record is damaged and an old file is still beside it: nothing tells whether that file is kept for
 //!   the user, so it stays, and so does its temporary folder.
 //! - The removal was saved, but its temporary folder was renamed: the old file is deleted, and the record goes.
@@ -114,11 +118,9 @@ impl Out {
         }
     }
 
-    /// The index of the file that `line` is for, and what becomes of it. `None` for a line that was cut short.
-    fn parse(line: &[u8]) -> Option<(usize, Self)> {
-        let (end, spaces) = line.split_last()?;
-        let out = [Self::Goes, Self::Kept].into_iter().find(|out| out.end() == *end)?;
-        Some((spaces.len(), out))
+    /// What the last byte `end` of a line says.
+    fn of(end: u8) -> Option<Self> {
+        [Self::Goes, Self::Kept].into_iter().find(|out| out.end() == end)
     }
 }
 
@@ -133,12 +135,17 @@ impl Record {
         Ok(record.filter(|record| safe_dir(&record.dir) && record.files.iter().all(|file| safe_file_name(&file.name))))
     }
 
+    /// A line that was cut short, and has only spaces, says nothing. Any other one that isn't as [`Out`] says makes the
+    /// record a damaged one.
     fn parse(bytes: &[u8]) -> Option<Self> {
         let mut lines = bytes.split(|byte| *byte == b'\n');
         let mut record: Self = serde_json::from_slice(lines.next()?).ok()?;
-        for (index, out) in lines.filter_map(Out::parse) {
-            if let Some(file) = record.files.get_mut(index) {
-                file.out = Some(out);
+        for line in lines {
+            let index = line.iter().take_while(|byte| **byte == b' ').count();
+            match line[index..] {
+                [] => {}
+                [end] => record.files.get_mut(index)?.out = Some(Out::of(end)?),
+                _ => return None,
             }
         }
         Some(record)
@@ -162,7 +169,7 @@ impl Record {
         let (mut count, mut result) = (0, Ok(()));
         // These don't need the family's folder, which can be gone or something else by now.
         for file in self.files.iter().filter(|file| file.out == Some(Out::Goes) && !is_held(&file.name)) {
-            result = result.and(drop_for_good(stage, &file.name));
+            result = result.and(drop_unless_kept(stage, dir, &file.name));
         }
         let mut stays = HashSet::new();
         for NewFile { name, .. } in self.files.iter().filter(|file| file.out.is_none()) {
@@ -210,7 +217,8 @@ impl WaitingFile {
     }
 
     /// Moves the file, if it is still there, to the temporary folder open as `to`, under the name it has. One that
-    /// can't move, or has nowhere to, is kept where it is ([`keep_for_user`]).
+    /// can't move, or has nowhere to, is kept where it is ([`keep_for_user`]). An error when it could still go back
+    /// from there, or be deleted without another name.
     fn keep(&self, store: &Path, to: Option<&Dir>) -> std::io::Result<()> {
         let dir = store.join(STAGING).join(&self.stage);
         let stage = match open_stage(&dir) {
@@ -226,11 +234,11 @@ impl WaitingFile {
             log::warn!("cannot move the earlier file of {} from {} to the removed fonts: {error}", self.name, self.stage);
             return keep_for_user(&stage, &old);
         }
-        // It can have both names now.
-        if let Err(error) = drop_for_good(&stage, &self.name) {
+        // It can have both names now, and the one here must not go back.
+        drop_old(&stage, &old).or_else(|error| {
             log::warn!("cannot delete the earlier file of {} in {}, which is with the removed fonts too: {error}", self.name, self.stage);
-        }
-        Ok(())
+            note_goes(&stage, &self.name)
+        })
     }
 }
 
@@ -249,13 +257,17 @@ pub(super) fn keep_waiting(store: &Path, waiting: &[WaitingFile], to: Option<&Di
 
 /// Makes sure that no later call puts back or deletes the file at `path`, in the temporary folder open as `stage`: the
 /// record says so for a replaced file ([`Out::Kept`]). Where it can't, the file gets another name ([`KEPT`]), which
-/// needs no room on the disk and no record. It can have both names afterwards ([`settle_kept_name`]).
+/// needs no room on the disk and no record. An error when its first name is still there then: the file would go back
+/// from it once the user took the other one.
 pub(super) fn keep_for_user(stage: &Dir, path: &Path) -> std::io::Result<()> {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    if name.strip_suffix(OLD).is_some_and(|name| add_line(stage, name, Out::Kept).is_ok()) || has_kept_name(stage, path) {
+    if name.strip_suffix(OLD).is_some_and(|name| add_line(stage, name, Out::Kept).is_ok()) {
         return Ok(());
     }
-    rename_staged(stage, &name, &format!("{name}{KEPT}"))
+    if !has_kept_name(stage, path) {
+        rename_staged(stage, &name, &format!("{name}{KEPT}"))?;
+    }
+    drop_old(stage, path)
 }
 
 /// The path that the file at `path` in an install's stage gets when it is kept without a record ([`KEPT`]).
@@ -286,6 +298,12 @@ fn settle_kept_name(stage: &Dir, dir: &Path, name: &str) -> std::io::Result<bool
     Ok(true)
 }
 
+/// Deletes the old file of `name` ([`drop_for_good`]), in the temporary folder at `dir`, open as `stage`. One beside
+/// another file with the name that would keep it stays ([`settle_kept_name`]).
+fn drop_unless_kept(stage: &Dir, dir: &Path, name: &str) -> std::io::Result<()> {
+    if settle_kept_name(stage, dir, name)? { Ok(()) } else { drop_for_good(stage, name) }
+}
+
 /// The files that wait to go back into the family folder `dir` of the store, and that `is_asked` is true
 /// for: it gets the name there, and whether it is a folder with a file's name. Those of an install whose
 /// record can't be read are left out, and so are those that stay for the user, or can by what a removal's record
@@ -311,10 +329,9 @@ pub(super) fn delete_waiting(store: &Path, waiting: &[WaitingFile]) -> std::io::
     of_one_install.map(|files| delete_from_install(store, files)).fold(Ok(()), std::io::Result::and)
 }
 
-/// Deletes the files `waiting`, all of one install, that are still there ([`drop_for_good`]), unless the install's
-/// record says by now that they stay for the user: a removal's record can name one from before that. One beside another
-/// file with the name that would keep it ([`KEPT`]) stays as well. Without a record that says something they stay too,
-/// and one that can't be read is an error, so that a later call tries again.
+/// Deletes the files `waiting`, all of one install, that are still there ([`drop_unless_kept`]), unless the install's
+/// record says by now that they stay for the user: a removal's record can name one from before that. Without a record
+/// that says something they stay too, and one that can't be read is an error, so that a later call tries again.
 fn delete_from_install(store: &Path, waiting: &[WaitingFile]) -> std::io::Result<()> {
     let Some(first) = waiting.first() else { return Ok(()) };
     let dir = store.join(STAGING).join(&first.stage);
@@ -329,14 +346,7 @@ fn delete_from_install(store: &Path, waiting: &[WaitingFile]) -> std::io::Result
     let Some(record) = Record::read(&stage)? else { return Ok(()) };
     let kept: HashSet<&str> = record.kept().collect();
     let goes = left.into_iter().filter(|name| !kept.contains(name));
-    let delete = |name: &str| {
-        let old = dir.join(old_name(name));
-        if is_staged(&stage, &kept_path(&old))? && !has_kept_name(&stage, &old) {
-            return Ok(());
-        }
-        drop_for_good(&stage, name)
-    };
-    goes.map(delete).fold(Ok(()), std::io::Result::and)
+    goes.map(|name| drop_unless_kept(&stage, &dir, name)).fold(Ok(()), std::io::Result::and)
 }
 
 /// Whether the temporary folder open as `stage` has the old file of `name`, or can't tell.
@@ -398,17 +408,19 @@ fn drop_old(stage: &Dir, old: &Path) -> std::io::Result<()> {
 /// Deletes the old file of `name` from the temporary folder open as `stage`, if it is there. One that can't be
 /// deleted now doesn't go back either, and the next call that locks the store tries again.
 fn drop_for_good(stage: &Dir, name: &str) -> std::io::Result<()> {
-    drop_old(stage, Path::new(&old_name(name))).inspect_err(|_| note_goes(stage, name))
+    drop_old(stage, Path::new(&old_name(name))).inspect_err(|_| {
+        if let Err(error) = note_goes(stage, name) {
+            log::warn!("cannot record that the replaced file of {name} does not go back: {error}");
+        }
+    })
 }
 
 /// Notes in the record in the temporary folder open as `stage` that the old file of `name` is to be deleted. Without
 /// a record nothing goes back.
-fn note_goes(stage: &Dir, name: &str) {
+fn note_goes(stage: &Dir, name: &str) -> std::io::Result<()> {
     match add_line(stage, name, Out::Goes) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-            log::warn!("cannot record that the replaced file of {name} does not go back: {error}");
-        }
-        _ => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        noted => noted,
     }
 }
 
