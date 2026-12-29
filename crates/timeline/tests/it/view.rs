@@ -115,6 +115,26 @@ fn a_set_value_request_on_the_time_scroll_bar_scrolls_the_view() {
     assert_eq!(*rig.view.borrow(), before);
 }
 
+#[trial]
+fn a_request_on_a_scroll_bar_that_leaves_the_view_is_dropped() {
+    let view = Rc::new(RefCell::new(TimeView::new(Tick::ZERO, 40.0)));
+    let bar = Rc::new(Cell::new(true));
+    let (shown, show_bar) = (view.clone(), bar.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut view = shown.borrow_mut();
+        let timeline = TimelineView::new(AREA, Bind::bound(&mut *view), TimeFormat::timecode(FrameRate::FPS_30), Tick::from_seconds_f64(60.0));
+        let timeline = if show_bar.get() { timeline } else { timeline.strip() };
+        timeline.show(ui, |_, _| {});
+    });
+    fixture.room(vec2(600.0, 200.0)).settle();
+    let target = fixture.by_label(BAR).expect("the bar is shown");
+    let before = *view.borrow();
+    bar.set(false);
+    fixture.access(AccessActionKind::SetValue(12.0), &target).settle();
+    assert!(fixture.by_label(BAR).is_none());
+    assert_eq!(*view.borrow(), before);
+}
+
 /// With bar keys the bar's track takes the host's whole key in place of its part key, and its thumb is its own node
 /// inside the track, narrower than it while only part of the sequence shows.
 #[trial]

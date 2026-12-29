@@ -770,7 +770,7 @@ impl Component for CanvasScrollbars<'_> {
         let rtl = cx.flow.is_rtl();
         let min_thumb = cx.style.look.min_thumb;
         for (key, axis, bar) in bars.each() {
-            if let Some(range) = cx.take_scroll_value(key, &bar.span).filter(|_| held.is_none()) {
+            if let Some(range) = cx.take_scroll_value(key, &bar.span) {
                 cx.set(self.moved(&view, axis, &range));
             }
             for (part, rect, after) in bar.arrows(key, axis) {

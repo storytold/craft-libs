@@ -259,7 +259,9 @@ impl Component for OffsetHandles<'_> {
         *cx.press_slot::<Grip>() = held;
         // An assistive technology `SetValue` request sets its handle's value. One during a drag is dropped.
         let asked = shown.iter().enumerate().find_map(|(at, handle)| Some((at, cx.intents().take_set_value_at(HANDLE.at(handle.key))?)));
-        if let Some((at, value)) = asked.filter(|(at, value)| *value != shown[*at].value && cx.gesture().is_none()) {
+        if let Some((at, value)) =
+            asked.filter(|(at, value)| cx.resolved.enabled && !cx.resolved.read_only && *value != shown[*at].value && cx.gesture().is_none())
+        {
             let mut next = shown.clone();
             next[at].value = next[at].min.map_or(value, |min| value.max(min));
             if next[at].value != shown[at].value {

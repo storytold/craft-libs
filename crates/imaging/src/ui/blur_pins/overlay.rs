@@ -298,8 +298,12 @@ impl<'a> BlurPinsOverlay<'a> {
     /// An assistive technology `SetValue` request on a pin sets its amount and selects it. One during a drag is dropped.
     /// Returns whether a request was taken.
     fn run_set_value(cx: &mut Cx<'_, Self>, pins: &BlurPins) -> bool {
-        let asked = (0..pins.pins.len()).find_map(|index| Some((index, cx.intents().take_set_value_at(PIN.at(index as u64))?)));
-        let Some((index, amount)) = asked else { return false };
+        let asked = (0..pins.pins.len()).find_map(|index| {
+            let part = PIN.at(index as u64);
+            cx.part_if_declared(part)?;
+            Some((index, cx.intents().take_set_value_at(part)?))
+        });
+        let Some((index, amount)) = asked.filter(|_| cx.resolved.enabled && !cx.resolved.read_only) else { return false };
         let frame = cx.ctx.cumulative_frame_nr();
         cx.memory::<SetValueFrame>().0 = Some(frame);
         let current = pins.pins[index].amount;

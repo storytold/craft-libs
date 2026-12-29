@@ -10,7 +10,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the control's range, and a request during a drag of the control does nothing.
   - `CanvasScrollbars`, the bar of a `TimelineView`, the take bar of a `LinedScript`, and `TimelineOverview` scroll.
   - `Guides` moves a guide.
-  - `TimelineRuler` moves the playhead, the work area, the In/Out range and their ends, each to a frame.
+  - `TimelineRuler` moves the playhead, the work area, the In/Out range and their ends, each to a frame or to
+    a limit of its range, which can be off the frame grid.
   - `MarkerStrip` sets where a marker ends, and `WaveformStrip` sets a grip.
   - A clip's gain and fade handles, the level of a flat value line and the bends of a value line report one `Set`.
   - `SymmetryHandles` turns the axes, `OffsetHandles` sets a handle's value, `VerticalRuler` moves a row border, and
@@ -20,15 +21,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `StepLane` bars without `bar_controls` use it. Those step lane bars and the hue ring of `ColorHud` also offer no
   Increment or Decrement. A read-only control's numeric parts offer none of `SetValue`, Increment or Decrement.
   Code that builds a `Numeric` with a struct literal has to give the new field `settable`.
-- In a browser, the accessibility mirror shows a slider that offers no `SetValue` as an element with the role `slider`
-  in place of a range input, which the browser moved without the app.
+- In a browser, the accessibility mirror shows an enabled slider that offers no `SetValue` as an element with the
+  role `slider` in place of a range input, which the browser moved without the app. A disabled slider stays a disabled
+  range input.
+- `VerticalRuler`: the lowest value of a row border's node is the border before it.
 - `TimelineRuler`: a drag of one end of a work area or an In/Out range that is off the frame grid leaves a frame at
   least. Before, the end could snap closer to the other end.
 - `Guides`: a guide outside its movement range stays where it is when it takes the keyboard focus. Before, the focus
   moved it to the nearest end of the range.
 - `Cx::take_scroll_value` reads the request on a scroll bar that a component declares with `PartsCx::scroll` and
   publishes as a numeric accessibility node offering `SetValue` for the same part.
-- `ValueLine::read_only` leaves `SetValue` off the nodes of a line whose host takes no edits.
+- `ValueLine::read_only` marks a line whose host takes no edits: its nodes offer no numeric action.
 
 ### craft-ui-contract, craft-ui-widgets, craft-ui-panels, craft-ui-canvas: `SetValue` for ratings and dividers
 

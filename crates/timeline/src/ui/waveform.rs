@@ -708,6 +708,7 @@ impl<'a> WaveformStrip<'a> {
             let Some(mut value) = values.get(n).copied() else { continue };
             let label: Arc<str> = Arc::from(cx.env.resolve(&grip.label).as_str());
             let part = GRIP.at(n as u64);
+            let Some(press) = cx.part_if_declared(part).map(|result| result.press) else { continue };
             // An assistive technology `SetValue` request sets its grip's value. One during a drag is dropped.
             if let Some(asked) =
                 cx.intents().take_set_value_at(part).map(|asked| asked.clamp(0.0, 1.0)).filter(|asked| *asked != value.clamp(0.0, 1.0))
@@ -717,7 +718,6 @@ impl<'a> WaveformStrip<'a> {
                 events.push((n, EditEvent::set(Mixed::Same(value), asked, label.clone(), None)));
                 value = asked;
             }
-            let Some(press) = cx.part_if_declared(part).map(|result| result.press) else { continue };
             let held = GripPress { n, value, reset: grip.reset, label, drag: &drag };
             if cx.active_part() == Some(part) {
                 self.events.grip_focused = true;

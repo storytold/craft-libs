@@ -422,10 +422,14 @@ impl<C: Component> Pointer for Cx<'_, C> {
 impl<C: Component> Cx<'_, C> {
     /// Takes the AccessKit `SetValue` request on the node of the scroll bar `key`, whose value is where the visible range
     /// of `span` starts past the start of its content, and gives the range it asks for, kept inside the content. `None`
-    /// without a request, for the place the bar already shows, and while a press holds the bar, which drops the request.
+    /// without a request or for the place the bar already shows. It also takes the request and returns `None` if this
+    /// pass does not declare the bar, the component is read-only or disabled, or a press holds the bar.
     /// The component must publish a numeric accessibility node that offers `SetValue` for the same part.
     pub fn take_scroll_value(&mut self, key: PartKey, span: &ScrollSpan) -> Option<Range<f64>> {
         let value = self.core.intents.take_set_value_at(key)?;
+        if self.core.refuses_edits() || self.core.part_if_declared(key).is_none() {
+            return None;
+        }
         let parts = [PartRef::from(key), key.at(THUMB), key.at(THUMB_START), key.at(THUMB_END)];
         if parts.into_iter().any(|part| self.core.part_if_declared(part).is_some_and(|result| result.press.phase.is_press())) {
             return None;

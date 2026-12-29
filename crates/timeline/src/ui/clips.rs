@@ -1862,14 +1862,15 @@ impl<'a> ClipLane<'a> {
         let held = cx.press_slot::<HandleDrag>().is_some();
         for clip in self.clips.iter().filter(|clip| clip.handles.is_some()) {
             for handle in Handle::ALL {
-                if let Some(value) = cx.intents().take_set_value_at(handle.key().at(clip.id.0))
+                let part = handle.key().at(clip.id.0);
+                let Some(press) = cx.part_if_declared(part).map(|result| result.press) else { continue };
+                if let Some(value) = cx.intents().take_set_value_at(part)
                     && !held
                     && events.handle.is_none()
                     && let Some(edit) = geometry.handle_set(clip, handle, value)
                 {
                     events.handle = Some((clip.id, edit));
                 }
-                let Some(press) = cx.part_if_declared(handle.key().at(clip.id.0)).map(|result| result.press) else { continue };
                 let Some(start) = press.phase.start().filter(|start| start.button == PointerButton::Primary) else { continue };
                 if self.sweep_handles {
                     events.handle_press = Some(start.origin);

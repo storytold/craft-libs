@@ -122,6 +122,14 @@ fn a_set_value_request_moves_a_guide_that_can_move() {
     let [target] = sliders[..] else { panic!("the unlocked guide alone has a node: {}", sliders.len()) };
     let shown = fixture.tree().numeric_of(target.node).and_then(|number| number.value).expect("the guide has a position");
     assert!(shown < BOUNDS.x0);
+    for _ in 0..4 {
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        if fixture.tree().focused_key() == target.node {
+            break;
+        }
+    }
+    assert_eq!(fixture.tree().focused_key(), target.node);
+    assert_eq!(positions(), [shown, 400.0], "keyboard focus leaves the guide outside the movement bounds");
     fixture.access(AccessActionKind::SetValue(shown), &target).settle();
     assert_eq!(positions(), [shown, 400.0]);
 

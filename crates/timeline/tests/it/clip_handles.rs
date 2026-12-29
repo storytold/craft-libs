@@ -37,6 +37,7 @@ struct Seen {
     menus: Vec<(ContextTarget, Rect, Option<Pos2>)>,
     /// Every frame runs two passes: the second gets none of the frame's input.
     twice: bool,
+    start: Tick,
 }
 
 /// `clips` on a lane keyed under `timeline` that works with `tool`, with a snap target at `snap`, and the name band's
@@ -61,7 +62,7 @@ fn reaching_lane(
         }
         let mut targets = SnapTargets::new();
         targets.extend(snap);
-        let view = Bind::given(TimeView::new(Tick::ZERO, POINTS_PER_SECOND));
+        let view = Bind::given(TimeView::new(captured.borrow().start, POINTS_PER_SECOND));
         let timeline = TimelineView::new("Timeline", view, TimeFormat::timecode(FrameRate::FPS_24), seconds(10.0));
         // The menu arrow lives in a name band, which a lane that fills the plain view, the room's whole height, has.
         let timeline = if menu { timeline.plain() } else { timeline.strip() };
@@ -150,8 +151,13 @@ fn a_set_value_request_sets_the_gain_and_the_fades() {
     let fade_in = keyed(&fixture, "timeline.clip.1.fadeIn").expect("the fade-in handle is shown");
     let release = pointer::release(gain.center() + vec2(0.0, 12.0));
     fixture.frame(vec![release, access_request_on(AccessActionKind::SetValue(2.0), &fade_in)]).settle();
-    let handles = &seen.borrow().handles;
-    assert!(handles.iter().any(|(_, event)| matches!(event, EditEvent::Commit { after: ClipHandleEdit::Gain(_), .. })), "{handles:?}");
+    let events = std::mem::take(&mut seen.borrow_mut().handles);
+    assert!(events.iter().any(|(_, event)| matches!(event, EditEvent::Commit { after: ClipHandleEdit::Gain(_), .. })), "{events:?}");
+
+    seen.borrow_mut().start = seconds(6.0);
+    fixture.access(AccessActionKind::SetValue(0.0), &gain).settle();
+    assert!(keyed(&fixture, "timeline.clip.1.gain").is_none());
+    assert!(seen.borrow().handles.is_empty(), "a clip outside the view takes no handle edits");
 
     let mut handles = ClipHandles::new(0.5, seconds(1.0), seconds(1.0));
     handles.gain_origin = Some(0.0);

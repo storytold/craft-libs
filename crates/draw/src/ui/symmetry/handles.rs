@@ -159,7 +159,12 @@ impl<'a> SymmetryHandles<'a> {
             }
         }
         // An assistive technology `SetValue` request on the rotation handle turns the axes. One during a drag is dropped.
-        let asked = cx.intents().take_set_value_at(SYMMETRY.at(HANDLE)).filter(|value| *value != shown.rotation && cx.gesture().is_none());
+        let part = SYMMETRY.at(HANDLE);
+        let offered = cx.part_if_declared(part).is_some();
+        let asked = cx
+            .intents()
+            .take_set_value_at(part)
+            .filter(|value| offered && cx.resolved.enabled && !cx.resolved.read_only && *value != shown.rotation && cx.gesture().is_none());
         if let Some(next) = asked.map(|rotation| Self::with(shown, shown.center, rotation.clamp(0.0, 360.0))).filter(|next| next != shown) {
             cx.set(next);
             return;

@@ -201,6 +201,8 @@ fn a_row_grip_drag_reports_one_gesture_with_alt_free_and_the_arrow_nudges() {
     let borders: Vec<_> = fixture.by_role(Role::SPLITTER).into_iter().filter(|target| fixture.tree().numeric_of(target.node).is_some()).collect();
     let shown = |place: f64| borders.iter().find(|border| fixture.tree().numeric_of(border.node).is_some_and(|number| number.value == Some(place)));
     let (first, second) = (*shown(100.0).expect("the first border"), *shown(150.0).expect("the second border"));
+    let number = fixture.tree().numeric_of(second.node).expect("the second border has a range");
+    assert_eq!(number.range.start(), &100.0, "the second border starts at the first");
     for (border, asked, expected) in [(first, 130.0, Some((0, 130.0))), (second, 20.0, Some((1, 100.0))), (second, 150.0, None)] {
         seen.borrow_mut().clear();
         fixture.access(AccessActionKind::SetValue(asked), &border).settle();
@@ -217,7 +219,9 @@ fn a_row_grip_drag_reports_one_gesture_with_alt_free_and_the_arrow_nudges() {
     rows.set([100.0, 80.0]);
     fixture.settle();
     seen.borrow_mut().clear();
-    let shown = fixture.tree().numeric_of(second.node).and_then(|number| number.value).expect("the border has a position");
+    let number = fixture.tree().numeric_of(second.node).expect("the border has a range");
+    let shown = number.value.expect("the border has a position");
+    assert_eq!(shown, *number.range.start(), "a border above the previous one shows the lower limit");
     fixture.access(AccessActionKind::SetValue(shown), &second).settle();
     assert!(seen.borrow().is_empty());
 }

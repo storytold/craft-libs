@@ -624,6 +624,16 @@ impl<'a> TimelineRuler<'a> {
         marked_range(self.in_out, axis.format.rate, axis.end)
     }
 
+    fn offers_in_out(&self, part: PartKey) -> bool {
+        let (mark_in, mark_out) = self.in_out;
+        match part {
+            IN_OUT_BAND => self.in_out_body_movable && mark_in.is_some() && mark_out.is_some(),
+            IN_END => mark_in.is_some(),
+            OUT_END => mark_out.is_some(),
+            _ => false,
+        }
+    }
+
     /// The times a drag of `moving` on `axis` snaps to: the app's targets (the playhead's own, when it has them), else
     /// with Shift what the ruler itself shows (the marked span's edges, the work area's ends and the playhead), less the
     /// dragged range's own times.
@@ -834,21 +844,25 @@ impl<'a> TimelineRuler<'a> {
     }
 
     /// The assistive technology `SetValue` requests: the playhead, or the range part a node stands for, goes to the frame
-    /// nearest the time asked for, inside the range its node declares. A request during a drag is dropped.
+    /// nearest the time asked for, or to a limit of its node's range or of a range's shortest length, on a frame or not.
+    /// A request during a drag is dropped.
     fn run_set_value(&mut self, cx: &mut Cx<'_, Self>, axis: &TimeAxis, live: bool, in_out_live: bool) {
         let rate = axis.format.rate;
         let end = axis.end.max(Tick::ZERO);
         let own = cx.intents().take_set_value();
-        let asked = cx.intents().take_set_value_at(HEAD).or(own);
+        let head = self.playhead_key.is_some() && cx.part_if_declared(HEAD).is_some();
+        let asked = cx.intents().take_set_value_at(HEAD).filter(|_| head).or(own);
+        let work = self.work_area.filter(|area| live && self.look == RulerLook::Timeline && !area.is_empty());
+        let in_out = self.marked(axis).filter(|_| in_out_live && !self.in_out_fixed);
         let ranges = [
-            (Moving::WorkArea, RangeGrab::Move, WORK_BAR),
-            (Moving::WorkArea, RangeGrab::Start, WORK_START),
-            (Moving::WorkArea, RangeGrab::End, WORK_END),
-            (Moving::InOut, RangeGrab::Move, IN_OUT_BAND),
-            (Moving::InOut, RangeGrab::Start, IN_END),
-            (Moving::InOut, RangeGrab::End, OUT_END),
+            (Moving::WorkArea, RangeGrab::Move, WORK_BAR, work),
+            (Moving::WorkArea, RangeGrab::Start, WORK_START, work),
+            (Moving::WorkArea, RangeGrab::End, WORK_END, work),
+            (Moving::InOut, RangeGrab::Move, IN_OUT_BAND, in_out.filter(|_| self.offers_in_out(IN_OUT_BAND))),
+            (Moving::InOut, RangeGrab::Start, IN_END, in_out.filter(|_| self.offers_in_out(IN_END))),
+            (Moving::InOut, RangeGrab::End, OUT_END, in_out.filter(|_| self.offers_in_out(OUT_END))),
         ];
-        let asked_range = ranges.into_iter().find_map(|(of, grab, key)| Some((of, grab, cx.intents().take_set_value_at(key)?)));
+        let asked_range = ranges.into_iter().find_map(|(of, grab, key, range)| Some((of, grab, range?, cx.intents().take_set_value_at(key)?)));
         let held = cx.press_slot::<RangeHold>().is_some() || cx.press_slot::<SweepHold>().is_some();
         // A drag that ended in this pass has its own event to report.
         if held || cx.gesture().is_some() || self.work.is_some() || self.in_out_drag.is_some() {
@@ -862,13 +876,7 @@ impl<'a> TimelineRuler<'a> {
                 cx.set(snapped);
             }
         }
-        let Some((of, grab, value)) = asked_range else { return };
-        let range = match of {
-            Moving::WorkArea => self.work_area.filter(|area| live && !area.is_empty()),
-            Moving::InOut => self.marked(axis).filter(|_| in_out_live && !self.in_out_fixed),
-            Moving::Playhead => None,
-        };
-        let Some(range) = range else { return };
+        let Some((of, grab, range, value)) = asked_range else { return };
         let (from, highest) = match grab {
             RangeGrab::Move => (range.start, (end - range.duration).max(range.start)),
             RangeGrab::End => (range.end(), end.max(range.end())),
@@ -1584,22 +1592,14 @@ impl Component for TimelineRuler<'_> {
             let end = axis.end.max(Tick::ZERO).seconds();
             let (start, stop) = (range.start.seconds(), range.end().seconds());
             let latest = (axis.end.max(Tick::ZERO) - range.duration).max(range.start).seconds();
-            let (mark_in, mark_out) = self.in_out;
             // The Out mark names its own frame; the range ends after it.
-            let out_text = at(mark_out.unwrap_or(range.end()));
+            let out_text = at(self.in_out.1.unwrap_or(range.end()));
             let parts = [
-                (
-                    IN_OUT_BAND,
-                    self.in_out_body_movable && mark_in.is_some() && mark_out.is_some(),
-                    &words.in_out_range,
-                    start,
-                    latest,
-                    format!("{} \u{2013} {out_text}", at(range.start)),
-                ),
-                (IN_END, mark_in.is_some(), &words.in_point, start, end.max(start), at(range.start)),
-                (OUT_END, mark_out.is_some(), &words.out_point, stop, end.max(stop), out_text.clone()),
+                (IN_OUT_BAND, &words.in_out_range, start, latest, format!("{} \u{2013} {out_text}", at(range.start))),
+                (IN_END, &words.in_point, start, end.max(start), at(range.start)),
+                (OUT_END, &words.out_point, stop, end.max(stop), out_text.clone()),
             ];
-            for (part, _, name, value, highest, text) in parts.into_iter().filter(|part| part.1) {
+            for (part, name, value, highest, text) in parts.into_iter().filter(|part| self.offers_in_out(part.0)) {
                 let node = access.node(part, Role::SLIDER);
                 let suffix = if part == IN_OUT_BAND {
                     "inOutBand"

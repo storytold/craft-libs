@@ -421,6 +421,13 @@ fn a_set_value_request_moves_the_marked_range_and_its_ends() {
         let (from, to) = (drag.range.start.seconds(), drag.range.end().seconds());
         assert!((from - expected.0).abs() < 1e-3 && (to - expected.1).abs() < 1e-3, "{key}: {from} to {to}, expected {expected:?}");
     }
+
+    let band = rig.fixture.target(rig.fixture.tree().find_key("source.range.body")[0]).expect("the band is shown");
+    rig.seen.borrow_mut().in_out.clear();
+    rig.in_out_body_movable.set(Some(false));
+    rig.fixture.access(AccessActionKind::SetValue(start + 3.0), &band).settle();
+    assert!(rig.fixture.tree().find_key("source.range.body").is_empty());
+    assert!(rig.seen.borrow().in_out.is_empty(), "the band no longer takes edits");
 }
 
 #[trial]
@@ -1002,8 +1009,13 @@ fn dragging_a_marker_end_sets_its_length_and_keeps_its_start() {
     fixture.room(vec2(600.0, 120.0)).settle();
     let end = fixture.tree().find_key("markers.markerEnd.2");
     assert_eq!(end.len(), 1, "the end is keyed under the strip");
-    let at = fixture.tree().bounds_of(end[0]).expect("the end's bounds").center();
-    fixture.drag_at(at, vec2(2.0 * POINTS_PER_SECOND as f32, 0.0));
+    let end = fixture.target(end[0]).expect("the end is shown");
+    let delta = vec2(2.0 * POINTS_PER_SECOND as f32, 0.0);
+    fixture.drag_hold_at(end.center(), delta);
+    assert!(spans.borrow().iter().any(|event| matches!(event, craft_behavior::EditEvent::Begin { .. })));
+    fixture.access(AccessActionKind::SetValue(9.5), &end).settle();
+    fixture.release_at(end.center() + delta).settle();
+    assert!(spans.borrow().iter().all(|event| !matches!(event, craft_behavior::EditEvent::Set { .. })));
     let committed = spans.borrow().iter().rev().find_map(|event| match event {
         craft_behavior::EditEvent::Commit { after, .. } => Some(*after),
         _ => None,

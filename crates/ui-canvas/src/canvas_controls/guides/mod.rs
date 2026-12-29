@@ -491,7 +491,7 @@ impl<'a> Guides<'a> {
         let unlocked = guides.iter().filter(|guide| !guide.locked);
         let asked =
             unlocked.map(|guide| (guide, guide.key.part(GUIDE))).find_map(|(guide, part)| Some((guide, cx.intents().take_set_value_at(part)?)));
-        let Some((guide, value)) = asked else { return false };
+        let Some((guide, value)) = asked.filter(|_| cx.resolved.enabled && !cx.resolved.read_only) else { return false };
         let frame = cx.ctx.cumulative_frame_nr();
         cx.memory::<SetValueFrame>().0 = Some(frame);
         if value != guide.position && cx.gesture().is_none() && cx.press_slot::<HeldGuide>().is_none() {

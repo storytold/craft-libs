@@ -170,7 +170,12 @@ impl<'a> VerticalRuler<'a> {
         self.page.rect.height() / self.scale()
     }
 
-    /// The grip of the border at `d`: the strip's width and one grip tall, centred on the border.
+    /// The preceding border's position within the page, or the top of the page.
+    fn row_min(&self, index: usize) -> f32 {
+        index.checked_sub(1).map_or(0.0, |before| self.rows[before]).min(self.page_height()).max(0.0)
+    }
+
+    /// The grip of the border at `d`: the strip's width and one grip tall, centered on the border.
     fn grip_rect(&self, rect: Rect, style: &VerticalRulerStyle, d: f32) -> Rect {
         Rect::from_center_size(pos2(rect.center().x, self.y(d)), vec2(rect.width(), style.grip))
     }
@@ -300,11 +305,16 @@ impl Component for VerticalRuler<'_> {
             }
         }
         // An assistive technology `SetValue` request moves its border at once. One during a drag is dropped.
-        let asked = (0..self.rows.len()).find_map(|index| Some((index, cx.intents().take_set_value_at(GRIP.at(index as u64))?)));
-        if let Some((index, value)) = asked.filter(|(index, value)| *value != f64::from(self.rows[*index]) && idle && !cx.resolved.read_only) {
-            let above = index.checked_sub(1).map_or(0.0, |before| self.rows[before]);
-            let position = (value as f32).min(height).max(above.min(height)).max(0.0);
-            if position != self.rows[index] {
+        let asked = (0..self.rows.len()).find_map(|index| {
+            let part = GRIP.at(index as u64);
+            cx.part_if_declared(part)?;
+            Some((index, cx.intents().take_set_value_at(part)?))
+        });
+        if let Some((index, value)) = asked.filter(|_| idle && cx.resolved.enabled && !cx.resolved.read_only) {
+            let lo = self.row_min(index);
+            let shown = self.rows[index].min(height).max(lo);
+            let position = (value as f32).min(height).max(lo);
+            if position != shown {
                 self.report = Some(RowDrag { phase: GesturePhase::Commit, index, position, mods: Mods::NONE });
             }
         }
@@ -316,12 +326,14 @@ impl Component for VerticalRuler<'_> {
         let numbers = cx.env.units();
         let text = ruler_text(self.unit, &numbers);
         let step = f64::from(snap_step(&text, self.unit));
-        let range = 0.0..=f64::from(self.page_height());
+        let height = self.page_height();
         for (index, row) in self.rows.iter().enumerate() {
-            let at = f64::from(*row);
+            let lo = self.row_min(index);
+            let range = f64::from(lo)..=f64::from(height);
+            let at = f64::from(row.min(height).max(lo));
             let node = access.node(GRIP.at(index as u64), Role::SPLITTER);
             node.name = Name::Text(words.row_border.as_str().to_owned());
-            let numeric = Numeric::new(at, range.clone()).step(step).text(text.format_value(&numbers, at, 0.0));
+            let numeric = Numeric::new(at, range).step(step).text(text.format_value(&numbers, at, 0.0));
             if cx.resolved.read_only {
                 node.flags |= Flags::READ_ONLY;
             }
