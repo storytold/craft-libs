@@ -111,7 +111,9 @@ fn usda_prim(s: &mut String, p: &UsdPrim, depth: usize) {
             usda_value(s, v);
         }
         if let Some(i) = &a.interpolation {
-            let _ = write!(s, " (\n{pad}        interpolation = \"{i}\"\n{pad}    )");
+            let _ = write!(s, " (\n{pad}        interpolation = ");
+            quote(s, i);
+            let _ = write!(s, "\n{pad}    )");
         }
         s.push('\n');
     }
@@ -129,7 +131,9 @@ pub fn usda(layer: &UsdLayer) -> String {
         quote(&mut s, doc);
         s.push('\n');
     }
-    let _ = writeln!(s, "    metersPerUnit = {}\n    upAxis = \"{}\"\n)", layer.meters_per_unit, layer.up_axis);
+    let _ = write!(s, "    metersPerUnit = {}\n    upAxis = ", layer.meters_per_unit);
+    quote(&mut s, &layer.up_axis);
+    s.push_str("\n)\n");
     usda_prim(&mut s, &layer.root, 0);
     s
 }
@@ -682,15 +686,18 @@ mod tests {
     fn strings_with_quotes_backslashes_and_line_breaks() {
         for text in ["say \"hi\"", "C:\\new\\table", "two\nlines\tand a tab", "ends in a backslash\\", "\"\"\"", "naïve 日本"] {
             let mut root = UsdPrim::new("A", "Xform");
-            root.attrs.push(UsdAttr::new("note", "string", Some(UsdValue::Str(text.into()))));
+            root.attrs.push(UsdAttr::new("note", "string", Some(UsdValue::Str(text.into()))).with_interpolation(text));
             root.attrs.push(UsdAttr::new("kind", "token", Some(UsdValue::Token(text.into()))));
             root.attrs.push(UsdAttr::new("after", "int", Some(UsdValue::Int(1))));
             let mut layer = UsdLayer::new(root);
             layer.doc = Some(text.into());
+            layer.up_axis = text.into();
             for bytes in [usda(&layer).into_bytes(), usdc(&layer).unwrap()] {
                 let read = read_layer(&bytes).unwrap_or_else(|e| panic!("{text:?}: {e}"));
                 let value = |name: &str| read.prims[1].props[name].value.clone();
                 assert_eq!(value("note"), Some(Val::Tok(vec![text.into()])));
+                assert_eq!(read.prims[1].props["note"].interpolation.as_deref(), Some(text));
+                assert_eq!(read.up_axis.as_deref(), Some(text));
                 assert_eq!(value("kind"), Some(Val::Tok(vec![text.into()])));
                 assert_eq!(value("after"), Some(Val::Num(vec![1.0])), "{text:?}");
             }
