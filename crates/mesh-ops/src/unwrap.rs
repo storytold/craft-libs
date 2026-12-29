@@ -31,7 +31,8 @@ pub struct UnwrapLimits {
 }
 
 impl UnwrapLimits {
-    /// Allows at most `u32::MAX` vertices and [`MAX_NUMBERED_TRIANGLES`] triangles.
+    /// Allows at most `u32::MAX` vertices and [`MAX_NUMBERED_TRIANGLES`] triangles in the mesh.
+    /// Submesh triangle listings are uncapped.
     pub const UNLIMITED: UnwrapLimits = UnwrapLimits { max_vertices: usize::MAX, max_triangles: usize::MAX };
 
     /// The most vertices these limits allow. Welded ids and new indices are `u32`.
@@ -498,7 +499,7 @@ pub fn auto_unwrap_with_limits(mesh: &mut Mesh, padding_texels: f32, resolution:
         reservation(what)?;
         remap.try_reserve(count).map_err(|_| GeomError::OutOfMemory(what))
     };
-    reserve_remap(&mut remap, mesh.positions.len().saturating_mul(2).min(mesh.indices.len()))?;
+    reserve_remap(&mut remap, mesh.positions.len().saturating_mul(2).min(mesh.indices.len()).min(limits.vertices()))?;
     let (mut positions, mut normals, mut uvs, mut colors) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut indices = try_with_capacity(mesh.indices.len(), "unwrapped indices")?;
     for (t, &c) in chart_of.iter().enumerate() {
@@ -1462,6 +1463,10 @@ mod tests {
 
     #[test]
     fn rejected_meshes_are_left_unchanged() {
+        let mut out_of_range_index = quad();
+        out_of_range_index.indices[0] = 4;
+        let mut trailing_index = quad();
+        trailing_index.indices.push(0);
         let mut two_materials = quad();
         two_materials.materials = vec!["a".into(), "b".into()];
         two_materials.submeshes = vec![submesh(0, 0, 6), submesh(1, 3, 3)];
@@ -1479,6 +1484,8 @@ mod tests {
         let mut nan_position = quad();
         nan_position.positions[2] = Vec3::INFINITY;
         for (name, mut m) in [
+            ("out-of-range index", out_of_range_index),
+            ("trailing index", trailing_index),
             ("two materials", two_materials),
             ("infinite normal", nan_normal),
             ("short colors", short_colors),
