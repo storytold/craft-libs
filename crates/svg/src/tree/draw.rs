@@ -943,17 +943,22 @@ mod filter_region_tests {
         }
     }
 
-    /// The alpha at `points` of a rectangle that fills a drawing of 100 by 100 and has a filter of `primitives`.
-    fn alphas<const N: usize>(primitives: &str, points: [(u32, u32); N]) -> [u8; N] {
+    /// The alpha at `points` of a rectangle that fills a drawing of 100 by 100 and has a filter of `primitives`. `None`
+    /// when it cannot be drawn.
+    fn alphas<const N: usize>(primitives: &str, points: [(u32, u32); N]) -> Option<[u8; N]> {
         let svg = format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
               <filter id="f" x="0" y="0" width="1" height="1">{primitives}</filter>
               <rect width="100" height="100" filter="url(#f)"/>
             </svg>"#
         );
-        let tree = usvg::Tree::from_str(&svg, &usvg::Options::default()).unwrap();
-        let drawn = render(&tree, Transform::default(), 100, 100, 0, 1 << 30).unwrap();
-        points.map(|(x, y)| drawn.pixel(x, y).unwrap().alpha())
+        let tree = usvg::Tree::from_str(&svg, &usvg::Options::default()).ok()?;
+        let drawn = render(&tree, Transform::default(), 100, 100, 0, 1 << 30).ok()?;
+        let mut alphas = [0; N];
+        for (alpha, (x, y)) in alphas.iter_mut().zip(points) {
+            *alpha = drawn.pixel(x, y)?.alpha();
+        }
+        Some(alphas)
     }
 
     /// A blur of a flood is cut at the edges of the flood, unless it has a subregion of its own.
@@ -962,11 +967,11 @@ mod filter_region_tests {
         let flood = r#"<feFlood x="40" y="40" width="20" height="20"/>"#;
         // Next to an edge of the flood, on its outer and on its inner side.
         let points = [(62, 50), (57, 50)];
-        let [outside, inside] = alphas(&format!(r#"{flood}<feGaussianBlur stdDeviation="4"/>"#), points);
+        let [outside, inside] = alphas(&format!(r#"{flood}<feGaussianBlur stdDeviation="4"/>"#), points).unwrap();
         assert_eq!(outside, 0);
         assert!(inside > 0);
         let whole = r#"x="0" y="0" width="100" height="100""#;
-        let [outside, inside] = alphas(&format!(r#"{flood}<feGaussianBlur stdDeviation="4" {whole}/>"#), points);
+        let [outside, inside] = alphas(&format!(r#"{flood}<feGaussianBlur stdDeviation="4" {whole}/>"#), points).unwrap();
         assert!(0 < outside && outside < inside);
     }
 
@@ -1003,9 +1008,9 @@ mod filter_region_tests {
     fn a_primitive_without_an_area_does_not_end_the_filter() {
         for width in ["0", "-5"] {
             let none = format!(r#"<feFlood width="{width}" result="none"/>"#);
-            assert_eq!(alphas(&none, [(50, 50)]), [0], "{width}");
+            assert_eq!(alphas(&none, [(50, 50)]), Some([0]), "{width}");
             let merge = r#"<feMerge><feMergeNode in="none"/><feMergeNode in="SourceGraphic"/></feMerge>"#;
-            assert_eq!(alphas(&format!("{none}{merge}"), [(50, 50)]), [255], "{width}");
+            assert_eq!(alphas(&format!("{none}{merge}"), [(50, 50)]), Some([255]), "{width}");
         }
     }
 
@@ -1016,7 +1021,7 @@ mod filter_region_tests {
         let visible = r#"<feFlood x="40" y="40" width="20" height="20"/>"#;
         for blur in ["", r#"<feGaussianBlur stdDeviation="2"/>"#] {
             let primitives = format!("{offscreen}{blur}<feTile/>{visible}");
-            assert_eq!(alphas(&primitives, [(50, 50), (20, 20)]), [255, 0]);
+            assert_eq!(alphas(&primitives, [(50, 50), (20, 20)]), Some([255, 0]));
         }
     }
 }
