@@ -67,12 +67,11 @@ pub(crate) fn close_all(bp: &BezPath) -> BezPath {
     let mut out = BezPath::new();
     let mut open = false;
     for el in bp.iter() {
-        if out.elements().is_empty() {
-            if let Some(start) = el.end_point() {
-                out.move_to(start);
-                open = true;
-            }
-            continue;
+        if out.elements().is_empty() && !matches!(el, PathEl::MoveTo(_)) {
+            let Some(start) = el.end_point() else {
+                continue;
+            };
+            out.move_to(start);
         }
         match el {
             PathEl::MoveTo(_) => {
@@ -130,8 +129,8 @@ pub fn stroke_region(outlines: &[BezPath]) -> PathData {
 
 /// [`stroke_region`], or the first error: a coordinate that is not finite, or an outline that
 /// cannot be swept, on its own or together with the others. An empty path means that the outlines
-/// cover no area, or only slivers: parts thinner than [`DEFAULT_PRECISION`] or, at very large
-/// coordinates, than the tolerance of the sweep.
+/// cover no area or only slivers: parts with a mean width (twice the area divided by the perimeter)
+/// below [`DEFAULT_PRECISION`] or, at very large coordinates, below the tolerance of the sweep.
 pub fn try_stroke_region(outlines: &[BezPath]) -> Result<PathData, PathOpsError> {
     region_of_outlines(outlines, Err)
 }
@@ -867,7 +866,7 @@ mod tests {
     #[test]
     fn a_stroke_region_reports_an_outline_it_cannot_sweep() {
         let square = kurbo::Rect::new(600.0, 0.0, 610.0, 10.0).to_path(0.1);
-        let mut not_finite = square.clone();
+        let mut not_finite = kurbo::Rect::new(620.0, 0.0, 630.0, 10.0).to_path(0.1);
         not_finite.line_to((f64::NAN, 0.0));
         let mut crossed = bars(false);
         crossed.extend(bars(true));
@@ -876,8 +875,10 @@ mod tests {
             assert!(stroke_region(std::slice::from_ref(&outline)).is_empty(), "{error:?}: alone");
             for outlines in [[square.clone(), outline.clone()], [outline, square.clone()]] {
                 assert_eq!(try_stroke_region(&outlines), Err(error), "beside a square");
-                let left = crate::area(&stroke_region(&outlines), FillRule::NonZero);
+                let region = stroke_region(&outlines);
+                let left = crate::area(&region, FillRule::NonZero);
                 assert!((left - 100.0).abs() < 1e-6, "{error:?}: the square is left, not {left}");
+                assert_eq!(region.to_bezpath().bounding_box(), square.bounding_box(), "{error:?}");
             }
         }
     }
@@ -930,6 +931,21 @@ mod tests {
             assert!((area - 100.0).abs() < 1e-6, "{outline:?}: {area}");
         }
         assert_eq!(try_stroke_region(&[nothing]), Ok(PathData::default()));
+
+        let start = kurbo::Point::ORIGIN;
+        let curve = PathEl::CurveTo((20.0, 0.0).into(), (0.0, 20.0).into(), start);
+        let mut curve_first = BezPath::new();
+        curve_first.extend([curve]);
+        let mut with_move = BezPath::new();
+        with_move.extend([PathEl::MoveTo(start), curve]);
+        let swept_area = |outline| crate::area(&try_stroke_region(&[outline]).unwrap(), FillRule::NonZero);
+        let expected = swept_area(with_move);
+        let actual = swept_area(curve_first);
+        assert!(expected > 0.0 && (actual - expected).abs() < 1e-6, "{actual} vs {expected}");
+
+        let mut not_finite = BezPath::new();
+        not_finite.extend([PathEl::CurveTo((f64::NAN, 0.0).into(), (0.0, 20.0).into(), start)]);
+        assert_eq!(try_stroke_region(&[not_finite]), Err(PathOpsError::NonFinite));
     }
 
     #[test]
