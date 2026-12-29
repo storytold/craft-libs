@@ -11,6 +11,7 @@ use crate::display::{TargetMark, Text};
 use crate::list::{List, ListRow};
 use crate::popover::Popover;
 use crate::runtime::env::{Env, EnvValue, Label, with_env};
+use crate::runtime::focus;
 use crate::runtime::measure;
 use crate::runtime::memory::{sub, unique, with_session};
 use crate::style::TypeRole;
@@ -24,7 +25,6 @@ const HIGHLIGHT_SECONDS: f64 = 2.0;
 /// The passes the scroll to the picked setting's row takes when each is longer than the scroll: one asks for it, one
 /// finds the row, one starts the motion and one ends it.
 const REVEAL_PASSES: u8 = 4;
-
 /// The most of the window the panel covers; more results scroll in it.
 const PANEL_SHARE: ViewportShare = ViewportShare::new(0.5, 0.6);
 
@@ -44,11 +44,21 @@ pub(super) struct Located {
     /// Whether the results panel made the pick, in the window's session. A pick the host queues from code, before
     /// the window shows or while it is hidden, is not.
     in_session: bool,
+    /// Whether the row's control takes the keyboard focus, the first time the row is drawn with the highlight.
+    focus: bool,
+    /// The window appears in this pass, with the pick made before it.
+    opens: bool,
 }
 
 impl Located {
     pub(super) fn new(page: &str, key: &str) -> Self {
-        Located { page: page.to_owned(), key: key.to_owned(), until: None, passes: REVEAL_PASSES, in_session: false }
+        Located { page: page.to_owned(), key: key.to_owned(), until: None, passes: REVEAL_PASSES, in_session: false, focus: false, opens: false }
+    }
+
+    /// The pick also moves the keyboard focus to the row.
+    pub(super) fn focused(mut self) -> Self {
+        self.focus = true;
+        self
     }
 
     /// Ties the pick to the session that made it: `forget_session` drops it when the window appears again.
@@ -59,18 +69,25 @@ impl Located {
 }
 
 /// Drops a pick of the results panel, and a pick of the host whose highlight time passed while the window was hidden.
-/// A pick the host queued and a highlight in progress stay: the opening frame can run again.
+/// A pick the host queued and a highlight in progress stay: the opening frame can run again. Called in the pass the
+/// window appears in.
 pub(super) fn forget_session(cx: &BodyCx<'_>, state: &mut PreferencesState) {
     let now = cx.now();
     state.located.take_if(|located| located.in_session || located.until.is_some_and(|until| now >= until));
+    if let Some(located) = &mut state.located {
+        located.opens = true;
+    }
 }
 
 /// The row to highlight in this pass.
 #[derive(Clone, Debug, PartialEq, crate::contract::MemoProps)]
 pub(super) struct Mark {
+    page: String,
     key: String,
     /// The first pass of the highlight: the row scrolls into view.
     reveal: bool,
+    /// The window appears in this pass.
+    opens: bool,
 }
 
 /// Ends a highlight whose time is over, and gives the pass time.
@@ -117,12 +134,23 @@ pub(super) fn mark<H: PreferencesModel + ?Sized>(
             return None;
         };
         announce(ui.ctx(), words.page_shown.fill(&[("setting", label), ("page", title)]), Politeness::Polite);
+        with_session(ui.ctx(), RowSeen::slot(ui), |seen: &mut RowSeen| {
+            // An ask for the same row that no pass has drawn yet ends with a pick that moves no focus.
+            seen.focus.take_if(|ask| ask.page == located.page && ask.key == located.key);
+            if located.focus {
+                seen.focus = Some(FocusAsk { page: located.page.clone(), key: located.key.clone(), again: false });
+            }
+        });
     }
     if located.passes > 0 && !ui.is_sizing_pass() {
         located.passes -= 1;
         located.until = Some(now + HIGHLIGHT_SECONDS);
     }
-    Some(Mark { key: located.key.clone(), reveal })
+    let opens = located.opens;
+    if !ui.is_sizing_pass() {
+        located.opens = false;
+    }
+    Some(Mark { page: located.page.clone(), key: located.key.clone(), reveal, opens })
 }
 
 /// The highlight as the rows of a page the host draws read it ([`setting_row`]).
@@ -148,7 +176,8 @@ pub(super) fn mark_for_host<R>(ui: &mut Ui, mark: Option<&Mark>, page: impl FnOn
 }
 
 /// Draws the setting `key` of a custom page through `draw`. After a pick from the search's results
-/// ([`PreferencesState::pick_result`]) it scrolls into view and has the highlight around it, as a row of any other page.
+/// ([`PreferencesState::pick_result`]) it scrolls into view and has the highlight around it, as a row of any other page,
+/// and after [`PreferencesState::focus_result`] its first control that Tab reaches has the keyboard focus.
 pub fn setting_row<R>(ui: &mut Ui, key: &str, draw: impl FnOnce(&mut Ui) -> R) -> R {
     let mark = Env::of(ui).get::<HostMark>();
     show_marked(ui, mark.0.as_ref(), key, draw)
@@ -182,9 +211,33 @@ struct RowSeen {
     /// A resize hid the row at this scroll, below its view or above it: the next pass scrolls to the row again, unless
     /// the user scrolls away in it.
     hidden: Option<(Scrolled, bool)>,
+    /// The row whose control takes the keyboard focus in the next pass that draws it. The window's own pages draw
+    /// their rows out of view too, so the focus does not wait for the scroll.
+    focus: Option<FocusAsk>,
+}
+
+/// A row whose control is to take the keyboard focus.
+#[derive(Clone, Debug)]
+struct FocusAsk {
+    page: String,
+    key: String,
+    /// The pass before asked too, in a window that appeared in it.
+    again: bool,
 }
 
 impl RowSeen {
+    /// Whether the row `mark` names asks for the focus in this pass, where `opened` says that the focus is where the
+    /// opening of a window put it. A dialog's first field takes the focus after the rows of its first pass are drawn,
+    /// so the row asks again in the next pass, unless the user has moved the focus since.
+    fn asks_focus(&mut self, mark: &Mark, opened: bool) -> bool {
+        let Some(ask) = self.focus.take_if(|ask| ask.page == mark.page && ask.key == mark.key) else { return false };
+        let asks = !ask.again || opened;
+        if mark.opens {
+            self.focus = Some(FocusAsk { again: true, ..ask });
+        }
+        asks
+    }
+
     fn slot(ui: &Ui) -> egui::Id {
         sub(unique("preferences result row"), ui.ctx().viewport_id())
     }
@@ -221,9 +274,16 @@ pub(super) fn show_marked<R>(ui: &mut Ui, mark: Option<&Mark>, key: &str, draw: 
     // A contract scroll body ignores `scroll_to_rect`; a reveal mark at the row's top makes it glide there.
     Lazy::new(("result", key), 0.0).reveal(mark.reveal || again).mark(ui);
     let top = ui.cursor().min.y;
-    let drawn = draw(ui);
+    let ctx = ui.ctx().clone();
+    let (drawn, stops) = focus::stops_in(&ctx, || draw(ui));
     if !real {
         return drawn;
+    }
+    let opened = focus::focus_came_with_open(&ctx);
+    if with_session(&ctx, slot, |seen: &mut RowSeen| seen.asks_focus(mark, opened))
+        && let Some(control) = stops.first
+    {
+        focus::request(&ctx, control);
     }
     let bottom = ui.min_rect().bottom().max(top);
     let rect = Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=bottom).intersect(ui.clip_rect());

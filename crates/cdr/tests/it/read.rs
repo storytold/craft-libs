@@ -4311,6 +4311,91 @@ fn a_scaled_paragraph_frame_keeps_the_size_of_its_letters() {
     assert_eq!(text.matrix, Matrix::IDENTITY);
 }
 
+#[test]
+fn paragraph_text_in_a_shape_keeps_its_text_and_warns_about_the_rectangular_fallback() {
+    for version in [1600, 2400] {
+        let v = V(version);
+        let args = [synth::frame_arg(v, 200.0, 100.0)];
+        let text = || synth::numbered(synth::text_object16(v, 6, &args, None, &synth::Tx16Text::plain("framed", false)), 1);
+        let ellipse = || {
+            let ellipse = [v.coord(40.0), v.coord(-20.0), v.angle(270.0), v.angle(270.0), v.word(0)].concat();
+            synth::numbered(synth::object(v, 2, &[(30, ellipse)], None), 2)
+        };
+        let read_link = |link| read(&text_drawing_with(version, vec![link], vec![ellipse(), text()]), Limits::default()).unwrap();
+        let unrelated = read_link(synth::link_table(&[[0xd0, 17, 2]]));
+        assert!(unrelated.warnings.is_empty(), "{version}: {:?}", unrelated.warnings);
+        // The short table's only entry ends after the frame ID.
+        let short = chunk(b"lnkt", [28u32, 1, 12, 20, 28, 0xd0, 1].into_iter().flat_map(u32::to_le_bytes).collect());
+        for (case, link) in [("complete", synth::link_table(&[[0xd0, 1, 2]])), ("truncated", short)] {
+            let shaped = read_link(link);
+            assert_eq!(shaped.warnings, [Warning::UnsupportedObjects], "{version}: {case}");
+            assert_eq!(texts(&shaped), texts(&unrelated), "{version} {case}: the rectangular fallback keeps the editable text");
+            assert!(texts(&shaped)[0].frame.is_some(), "{version} {case}: the fallback keeps a frame");
+        }
+    }
+}
+
+#[test]
+fn a_shaped_paragraph_warns_only_when_its_grid_layer_is_retained() {
+    let v = V(1700);
+    for master in [false, true] {
+        let args = [synth::frame_arg(v, 200.0, 100.0)];
+        let frame = synth::numbered(synth::text_object16(v, 6, &args, None, &synth::Tx16Text::plain("framed", false)), 1);
+        let shape = synth::numbered(synth::object(v, 1, &[(30, v.rect(200.0, 100.0, 0.0))], None), 2);
+        let grid = synth::layer_of_type(v, [0x1a, 0, 1, 0x98], 11, "Grid", vec![shape, frame]);
+        let links = synth::link_table(&[[0xd0, 1, 2]]);
+        let file = synth::file_of(v.0, vec![list(b"doc ", vec![links]), synth::page(master, vec![grid])]);
+        let drawing = read(&file, Limits::default()).unwrap();
+
+        if master {
+            assert!(drawing.master.is_empty());
+            assert!(drawing.warnings.is_empty(), "{:?}", drawing.warnings);
+        } else {
+            assert_eq!(drawing.pages[0].layers[0].kind, LayerKind::Grid);
+            assert_eq!(texts(&drawing).len(), 1);
+            assert_eq!(drawing.warnings, [Warning::UnsupportedObjects]);
+        }
+    }
+}
+
+#[test]
+fn paragraph_shape_warnings_do_not_take_inflate_space_from_later_artwork() {
+    let v = V(1700);
+    for number_bytes in [None, Some(0), Some(1), Some(2), Some(3), Some(4)] {
+        let frame = synth::text_object16(v, 6, &[synth::frame_arg(v, 40.0, 20.0)], None, &synth::Tx16Text::plain("framed", false));
+        let frame = match (number_bytes, frame) {
+            (Some(len), synth::Node::List(form, mut children)) => {
+                children.insert(0, chunk(b"spnd", 1u32.to_le_bytes()[..len].to_vec()));
+                synth::Node::List(form, children)
+            }
+            (None, frame) => frame,
+            _ => panic!("expected a paragraph frame list"),
+        };
+        let ellipse = [v.coord(40.0), v.coord(-20.0), v.angle(270.0), v.angle(270.0), v.word(0)].concat();
+        let ellipse = synth::numbered(synth::object(v, 2, &[(30, ellipse)], None), 2);
+        let body = [
+            chunk(b"vrsn", v.0.to_le_bytes().to_vec()),
+            list(b"lnks", vec![synth::link_table(&[[0xd0, 1, 2]; 2000])]),
+            synth::page(false, vec![synth::layer(v, [0, 0, 0, 0x98], "L", vec![frame, ellipse])]),
+        ];
+        let members = synth::package16_members(v.0, &body, true, &[]);
+        let inflated = members.iter().filter(|member| member.name != "content/data/lnks.dat").map(|member| member.data.len()).sum();
+        let bytes = synth::zip(&members, b"");
+        let full = read(&bytes, Limits::default()).unwrap();
+        let limited = read(&bytes, Limits { inflated, ..Limits::default() }).unwrap();
+
+        assert_eq!(limited.pages, full.pages, "the link table cannot displace the drawing's objects");
+        assert!(texts(&limited)[0].frame.is_some());
+        if number_bytes == Some(4) {
+            assert_eq!(full.warnings, [Warning::UnsupportedObjects]);
+            assert!(limited.warnings.contains(&Warning::TooDeep));
+        } else {
+            assert!(full.warnings.is_empty(), "{:?}", full.warnings);
+            assert!(limited.warnings.is_empty(), "a frame without a readable number has no links to read: {:?}", limited.warnings);
+        }
+    }
+}
+
 /// Text whose paragraphs are marked as set along a path, but whose frame does not say where, is
 /// straight text with the unsupported-objects warning.
 #[test]

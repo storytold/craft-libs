@@ -141,6 +141,11 @@ pub(crate) fn fill_bezpath(p: &PathData) -> BezPath {
 
 /// Sweep tolerance for a set of paths (same scaling rule as linesweeper's own `binary_op`).
 pub(crate) fn eps_for<'a>(paths: impl IntoIterator<Item = &'a BezPath>) -> Result<f64, PathOpsError> {
+    eps_within(reach_of(paths)?)
+}
+
+/// The largest coordinate, either side of zero, of the points and handles of `paths`.
+pub(crate) fn reach_of<'a>(paths: impl IntoIterator<Item = &'a BezPath>) -> Result<f64, PathOpsError> {
     let mut m: f64 = 0.0;
     for p in paths {
         for el in p.elements() {
@@ -152,6 +157,11 @@ pub(crate) fn eps_for<'a>(paths: impl IntoIterator<Item = &'a BezPath>) -> Resul
             }
         }
     }
+    Ok(m)
+}
+
+/// [`eps_for`] paths whose coordinates reach `m` ([`reach_of`]).
+pub(crate) fn eps_within(m: f64) -> Result<f64, PathOpsError> {
     let eps = (m * f64::EPSILON * 64.0).max(1e-6);
     // Past this the sweep tolerance is wider than a document unit: features thinner than it collapse and the call
     // would answer `Ok` with part of the art (or all of it) gone. Refuse instead, so callers keep the original.
@@ -946,11 +956,36 @@ pub fn try_normalize(path: &PathData, rule: FillRule) -> Result<PathData, PathOp
     Ok(all_contours_to_path(&c, &Tidy::keeping(DEFAULT_PRECISION, [&bp])))
 }
 
+/// [`try_normalize`] that also resolves a non-zero path past its limit on overlapping segments, when
+/// the path can be united a few contours at a time, and those sweeps together stay within the limit,
+/// as do the curves of the result that lie over curves of `path`. Hundreds of copies of one shape can. A path with contours that cancel each other, or that keeps
+/// most of its crossings, is still refused as [`PathOpsError::TooComplex`].
+pub fn try_normalize_in_parts(path: &PathData, rule: FillRule) -> Result<PathData, PathOpsError> {
+    let bp = fill_bezpath(path);
+    let c = normalize_bez_in_parts(&bp, rule, crate::budget::MAX_SEGMENT_PAIRS)?;
+    Ok(all_contours_to_path(&c, &Tidy::keeping(DEFAULT_PRECISION, [&bp])))
+}
+
 pub(crate) fn normalize_bez(bp: &BezPath, rule: FillRule) -> Result<Contours, PathOpsError> {
     normalize_bez_budgeted(bp, rule, crate::budget::MAX_SEGMENT_PAIRS)
 }
 
-fn normalize_bez_budgeted(bp: &BezPath, rule: FillRule, cap: usize) -> Result<Contours, PathOpsError> {
+pub(crate) fn normalize_bez_in_parts(bp: &BezPath, rule: FillRule, cap: usize) -> Result<Contours, PathOpsError> {
+    match normalize_bez_budgeted(bp, rule, cap) {
+        Err(PathOpsError::TooComplex) if rule == FillRule::NonZero => {
+            let eps = eps_for([bp])?;
+            let mut bp = bp.clone();
+            snap_horizontals(&mut [&mut bp], eps);
+            let united = crate::halves::unite_within(&bp, eps, cap).ok_or(PathOpsError::TooComplex)?;
+            // [`Tidy`] measures each curve of the result against the curves of `bp` around it.
+            let measured = crate::budget::curve_pairs_between(united.contours().map(|c| &c.path), &bp);
+            if measured > cap { Err(PathOpsError::TooComplex) } else { Ok(united) }
+        }
+        swept => swept,
+    }
+}
+
+pub(crate) fn normalize_bez_budgeted(bp: &BezPath, rule: FillRule, cap: usize) -> Result<Contours, PathOpsError> {
     #[cfg(test)]
     NORMALIZE_SWEEPS.with(|n| n.set(n.get() + 1));
     let eps = eps_for([bp])?;

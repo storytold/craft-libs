@@ -126,7 +126,7 @@ fn a_waiting_client_gets_a_refusal_if_the_last_signed_in_place_is_taken() {
     let peer = TcpStream::connect(listener.local_addr().expect("an address")).expect("connected");
     let hang = Duration::from_secs(60);
     peer.set_read_timeout(Some(hang)).expect("timeout");
-    let (stream, _) = listener.accept().expect("accepted");
+    let stream = Arc::new(listener.accept().expect("accepted").0);
     let connections = Connections::new(1, 2);
     let mut seat = connections.admit_tcp(&stream).expect("a waiting place");
     let (tx, requests) = mpsc::channel();

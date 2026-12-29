@@ -829,6 +829,16 @@ pub fn shell_root(ctx: &Context, viewport: ViewportId) -> Option<Id> {
     })
 }
 
+/// Whether the shell of `window` that noted itself in `viewport` ([`note_shell`]) ran in the latest pass of `viewport`;
+/// during a pass of it, also when it ran in the pass before. An embedded shell can go while its viewport stays open.
+#[doc(hidden)]
+pub fn shell_shows(ctx: &Context, viewport: ViewportId, window: &WindowKey) -> bool {
+    let root = pass_state::with::<FrameState, _>(ctx, |state| {
+        state.shells.iter().find(|shell| shell.viewport == viewport && shell.window == *window).map(|shell| shell.root)
+    });
+    root.is_some_and(|root| commands::instance_shows(ctx, root))
+}
+
 /// Adds a chrome toggle of `viewport` to the next `FrameOutput` and aims it at the window of the viewport that holds
 /// focus, or at the first shell that asks when none does.
 pub fn request_chrome_toggle(ctx: &Context, viewport: ViewportId, toggle: ChromeToggle) {
@@ -1139,7 +1149,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput, (lifted, admitted)
     let absorbed = overlay::absorb_presses(ctx, viewport, &mut events);
     Arrived::into_input(ctx, events, input);
     // H4: release after an OS resize.
-    let (released, caption_pointed) = windows::input_hook(ctx, input, physical_press);
+    let (released, caption_pointed) = windows::input_hook(ctx, input, physical_press, absorbed);
     if caption_pointed {
         crate::runtime::egui::input::note_physical_pointer(ctx, viewport);
     }
@@ -1224,7 +1234,7 @@ pub(crate) fn begin_pass(ui: &mut Ui) {
     // Lead-1: an Escape over a captured press cancels the press and reaches no component. Any other Escape the key
     // stage took ends egui's own drag, as egui's Escape would have before any widget runs.
     // A drag whose release was seen is only waiting for its drop to be delivered: an Escape no longer cancels it.
-    let dragging = drag::running(&ctx) && !drag::delivering(&ctx);
+    let dragging = drag::cancellable(&ctx);
     let escapes = keys::begin(&ctx, pointer::press_captured(&ctx) || dragging);
     if escapes.cancels_press {
         pointer::cancel_press(&ctx, craft_behavior::PressCancel::Escape);
@@ -1265,6 +1275,8 @@ pub(crate) fn end_pass(ui: &mut Ui) {
     crate::runtime::egui::access::hide_behind_modal(&ctx, &written);
     crate::runtime::sampler::end_pass(&ctx);
     focus::end(&ctx);
+    keys::claim_dropdown_keys(&ctx);
+    access::end_live_focus(&ctx);
     let sweeps: Vec<fn(&Context)> = pass_state::with::<FrameState, _>(&ctx, |state| state.sweeps.values().copied().collect());
     for sweep in sweeps {
         sweep(&ctx);

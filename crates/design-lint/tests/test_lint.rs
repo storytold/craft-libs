@@ -412,9 +412,16 @@ fn a_file_that_is_private_on_unix_alone_is_checked() {
     let found =
         |src: &str, path: &str| -> Vec<_> { analyze_tests(src, Path::new(path), false, &|_| true).into_iter().map(|f| (f.rule, f.line)).collect() };
     let reject = fixture("reject", "private-mode.rs");
-    let lines = [10, 17, 25, 26, 33, 43, 51, 67, 82, 96, 109, 116, 136, 141, 148, 153, 163, 172];
-    assert_eq!(found(&reject, "crates/x/src/lib.rs"), lines.map(|line| (PRIVATE_MODE, line)));
-    assert_eq!(found(&fixture("accept", "private-mode.rs"), "crates/x/src/lib.rs"), []);
+    let lines = [
+        10, 17, 25, 26, 33, 43, 51, 67, 82, 96, 109, 116, 136, 141, 148, 153, 163, 172, 186, 193, 201, 213, 222, 231, 240, 258, 265, 278, 286, 295,
+        309, 316, 323, 329, 350, 369, 385, 400, 411, 428, 452, 459, 466, 473, 482, 506, 525, 531, 548, 555, 584, 603, 611, 640, 647, 666, 674,
+    ];
+    // Keep `cfg(unix)` mode settings out of the macOS walk.
+    let without_macos = |src: &str| src.replace("cfg(unix)", "cfg(all(unix, not(target_os = \"macos\")))");
+    let findings = analyze_tests(&without_macos(&reject), Path::new("crates/x/src/lib.rs"), false, &|_| true);
+    assert_eq!(findings.iter().map(|f| (f.rule, f.line)).collect::<Vec<_>>(), lines.map(|line| (PRIVATE_MODE, line)));
+    assert_eq!(found(&without_macos(&fixture("accept", "private-mode.rs")), "crates/x/src/lib.rs"), []);
+    assert!(findings.iter().all(|f| f.message.contains("on Windows")), "{findings:?}");
     for path in ["crates/x/build.rs", "crates/x/examples/load.rs", "crates/x-testkit/src/lib.rs"] {
         assert_eq!(found(&reject, path), [], "{path}");
     }
@@ -432,6 +439,129 @@ fn a_file_that_is_private_on_unix_alone_is_checked() {
         let marked = format!("// file/private-mode: allow(the file is empty)\n{body}");
         let left: Vec<_> = found(&marked, "crates/x/src/lib.rs").into_iter().filter(|(rule, _)| [PRIVATE_MODE, TEST_MARKER].contains(rule)).collect();
         assert_eq!(left, [], "{marked}");
+    }
+}
+
+/// On macOS a file can also get an access control list from its folder, which counts besides its mode.
+#[test]
+fn a_private_file_that_keeps_an_access_control_list_on_macos_is_checked() {
+    let found = |src: &str| analyze_tests(src, Path::new("crates/x/src/lib.rs"), false, &|_| true);
+    let lines = |src: &str| -> Vec<_> { found(src).into_iter().map(|f| (f.rule, f.line)).collect() };
+    let expected = [9, 16, 24, 32, 38, 44, 54, 62, 70, 88, 93, 98, 114, 122, 138, 144, 163, 179, 196, 201, 206, 217, 230, 241, 246]
+        .map(|line| (PRIVATE_MODE, line));
+    let reject = fixture("reject", "private-mode-macos.rs");
+    assert_eq!(lines(&reject), expected);
+    assert!(found(&reject).iter().all(|f| f.message.contains("macOS") && !f.message.contains("Windows")));
+    assert_eq!(lines(&fixture("accept", "private-mode-macos.rs")), []);
+    // One finding names both systems.
+    let both = found("fn f(p: &Path) {\n    #[cfg(unix)]\n    OpenOptions::new().mode(0o600).open(p);\n}\n");
+    assert_eq!(both.len(), 1, "{both:?}");
+    assert!(both[0].message.contains("on Windows") && both[0].message.contains("on macOS"), "{both:?}");
+    let marked =
+        "#[cfg(unix)]\nfn f(m: &Metadata) -> bool {\n    // file/private-mode: allow(the caller has the path)\n    m.mode() & 0o077 == 0\n}\n";
+    assert_eq!(lines(marked), []);
+}
+
+/// A function that `Option`, `Result` or `Iterator` calls before it returns has the helper of its caller, in every form of
+/// the call. One that other code gets as a value can be called without it.
+#[test]
+fn a_check_that_is_called_at_once_has_the_helper_of_its_caller() {
+    let found = |declared: &str, called: &str| -> Vec<_> {
+        let src = format!(
+            "{declared}\n#[cfg(target_os = \"macos\")]\nfn check(meta: Metadata) -> bool {{\n    meta.mode() & 0o077 == 0\n}}\n\
+             #[cfg(target_os = \"macos\")]\nfn f(path: &Path) -> io::Result<bool> {{\n    craft_owner_only::remove_access_list(path)?;\n    Ok({called})\n}}\n"
+        );
+        analyze_tests(&src, Path::new("crates/x/src/lib.rs"), false, &|_| true).into_iter().map(|f| (f.rule, f.line)).collect()
+    };
+    let at_once: &[(&str, &str)] = &[
+        ("", "fs::metadata(path).is_ok_and(check)"),
+        ("", "fs::metadata(path).is_ok_and(&check)"),
+        ("", "fs::metadata(path).is_ok_and((check))"),
+        ("", "opened(path).map_or_else((check), &kept)"),
+        ("", "(check)(fs::metadata(path)?)"),
+        ("", "(&check)(fs::metadata(path)?)"),
+        ("", "Result::is_ok_and(fs::metadata(path), check)"),
+        ("", "Result::<Metadata, io::Error>::is_ok_and(fs::metadata(path), &check)"),
+        ("", "(Result::is_ok_and)(fs::metadata(path), (check))"),
+        ("", "Result::map_or_else(opened(path), check, kept)"),
+        ("", "io::Result::is_ok_and(fs::metadata(path), check)"),
+        ("", "std::option::Option::is_none_or(found(path), check)"),
+        ("", "core::option::Option::map_or(found(path), false, check)"),
+        ("", "Iterator::any(&mut all_in(path), check)"),
+        ("", "<Found as Iterator>::all(&mut all_in(path), check)"),
+        ("use std::io::Result;", "Result::is_ok_and(fs::metadata(path), check)"),
+        ("type Result<T> = std::result::Result<T, Error>;", "Result::is_ok_and(fs::metadata(path), check)"),
+    ];
+    for (declared, called) in at_once {
+        assert_eq!(found(declared, called), [], "{declared} {called}");
+    }
+    let as_a_value: &[(&str, &str)] = &[
+        ("", "keeps(&check)"),
+        ("", "keeps((check))"),
+        ("", "is_ok_and(fs::metadata(path), check)"),
+        ("", "Option::insert(slot, check)"),
+        ("", "Option::is_some_and(check, kept)"),
+        ("", "Option::map_or(found(path), check, kept)"),
+        ("", "Store::is_some_and(store, check)"),
+        ("", "store::Option::is_some_and(store, check)"),
+        ("use crate::store::Option;", "Option::is_some_and(store, check)"),
+        ("use crate::store::Store as Option;", "Option::is_some_and(store, check)"),
+        ("use crate::io;", "io::Result::is_ok_and(store, check)"),
+        ("use io::Result; use crate::store as io;", "Result::is_ok_and(store, check)"),
+        ("mod io;", "io::Result::is_ok_and(store, check)"),
+        ("struct Option(Store);", "Option::is_some_and(store, check)"),
+        ("enum Option { Store }", "Option::is_some_and(store, check)"),
+        ("union Option { store: u32 }", "Option::is_some_and(store, check)"),
+        ("trait Iterator {}", "Iterator::any(store, check)"),
+        ("type Option = Store;", "Option::is_some_and(store, check)"),
+    ];
+    for (declared, called) in as_a_value {
+        assert_eq!(found(declared, called), [(PRIVATE_MODE, 4)], "{declared} {called}");
+    }
+}
+
+/// The module that gives an access list counts by its whole path, in a call and in an import.
+#[test]
+fn the_guards_of_a_private_file_are_those_of_craft_platform() {
+    let found = |import: &str, call: &str| -> Vec<_> {
+        let src = format!(
+            "{import}\nfn f(p: &Path) {{\n    #[cfg(windows)]\n    {call}(p);\n    #[cfg(target_os = \"linux\")]\n    OpenOptions::new().mode(0o600).open(p);\n}}\n"
+        );
+        analyze_tests(&src, Path::new("crates/x/src/lib.rs"), false, &|_| true).into_iter().map(|f| (f.rule, f.line)).collect()
+    };
+    let ours = [
+        ("use craft_platform::owner_only;", "owner_only::open_new_private_file"),
+        ("use craft_platform::{owner_only};", "owner_only::open_new_private_file"),
+        ("use craft_platform::owner_only::{self};", "owner_only::open_new_private_file"),
+        ("use craft_owner_only as owner_only;", "owner_only::open_new_private_file"),
+        ("use craft_owner_only::{self as files};", "files::open_new_private_file"),
+        ("use crate::owner_only as files;", "files::open_new_private_file"),
+        ("use craft_platform as platform;", "platform::owner_only::open_new_private_file"),
+        ("use platform::owner_only as files; use craft_platform as platform;", "files::open_new_private_file"),
+        ("mod owner_only; mod m { use other::owner_only; }", "owner_only::open_new_private_file"),
+        ("use craft_platform::owner_only::open_new_private_file as open;", "open"),
+        ("use super::owner_only::*;", "open_new_private_file"),
+        ("", "craft_owner_only::open_new_private_file"),
+    ];
+    for (import, call) in ours {
+        assert_eq!(found(import, call), [], "{import} {call}");
+    }
+    let of_others = [
+        ("use other::owner_only;", "owner_only::open_new_private_file"),
+        ("use other::files as owner_only;", "owner_only::open_new_private_file"),
+        ("use other::owner_only::{self};", "owner_only::open_new_private_file"),
+        ("use other::owner_only::{self as files};", "files::open_new_private_file"),
+        ("use other as platform;", "platform::owner_only::open_new_private_file"),
+        ("use other::owner_only::open_new_private_file as open;", "open"),
+        ("use other::owner_only::*;", "open_new_private_file"),
+        (
+            "use crate::owner_only as files; mod m { use other::files; pub use self::files as others; } use m::others;",
+            "others::open_new_private_file",
+        ),
+        ("", "crate::other::owner_only::open_new_private_file"),
+    ];
+    for (import, call) in of_others {
+        assert_eq!(found(import, call), [(PRIVATE_MODE, 6)], "{import} {call}");
     }
 }
 
