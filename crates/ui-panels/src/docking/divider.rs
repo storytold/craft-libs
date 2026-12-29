@@ -72,6 +72,10 @@ impl Divider {
         if self.axis == Axis::X { logical_x(rect, rtl, pos.x) } else { pos.y }
     }
 
+    fn has_ordered_range(&self) -> bool {
+        self.lo <= self.hi
+    }
+
     fn cursor(&self) -> CursorIcon {
         if self.axis == Axis::X { CursorIcon::ResizeHorizontal } else { CursorIcon::ResizeVertical }
     }
@@ -222,17 +226,25 @@ pub fn drag(phase: PressPhase, rect: Rect, rtl: bool, divider: &Divider) -> Opti
     }
 }
 
-/// Returns the divider's index and requested coordinate. A SetValue request targets a divider by its part, regardless
-/// of focus, and the coordinate stays within its range. For the focused divider, arrows move by `step`, or by `jump`
-/// with Shift or Page keys.
+/// Returns the divider's index and requested coordinate within its range. SetValue targets a divider by its part,
+/// regardless of focus. It is consumed without moving a divider if the component is disabled or read-only, or if
+/// one of these dividers is being dragged. Arrows move the focused divider by `step`, or by `jump` with Shift or Page
+/// keys. A divider whose `lo` is past its `hi` does not move.
 pub fn keys<C: Component>(cx: &mut Cx<'_, C>, key: PartKey, dividers: &[(u64, Divider)], step: f32, jump: f32) -> Option<(u64, f32)> {
     for (index, divider) in dividers {
         if let Some(value) = cx.intents().take_set_value_at(key.at(*index)) {
-            return Some((*index, value.max(f64::from(divider.lo)).min(f64::from(divider.hi)) as f32));
+            if !divider.has_ordered_range()
+                || !cx.resolved.enabled
+                || cx.resolved.read_only
+                || dividers.iter().any(|(index, _)| dragged(cx, key, *index))
+            {
+                continue;
+            }
+            return Some((*index, value.clamp(f64::from(divider.lo), f64::from(divider.hi)) as f32));
         }
     }
     let focused = cx.active_part().filter(|part| part.key == key).and_then(|part| part.index)?;
-    let (_, divider) = dividers.iter().find(|(index, _)| *index == focused)?;
+    let (_, divider) = dividers.iter().find(|(index, divider)| *index == focused && divider.has_ordered_range())?;
     let (mv, mods) = cx.intents().take_move()?;
     let (axes, mv) = match divider.axis {
         Axis::X => (ValueAxes::Horizontal, mv),

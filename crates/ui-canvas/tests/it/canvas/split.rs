@@ -9,11 +9,11 @@ use craft_ui::canvas::{
     Canvas, CanvasTool, PanePress, SplitAt, SplitLayout, SplitViews, TabDrop, TabDropTarget, ToolAction, ToolContext, ToolHost, ToolPath,
     ToolPointer, tool_pass,
 };
-use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Role, Show as _, ShowContainer as _};
 use craft_ui::primitives::Draw;
 use craft_ui::runtime::env::Direction;
 use craft_ui::tabs::{DocumentTab, DocumentTabs, DocumentTabsEvent};
-use craft_ui::testing::focus::AccessActionKind;
+use craft_ui::testing::focus::{AccessActionKind, access_request_on};
 use craft_ui::testing::{Fixture, Story, StoryData, StoryOutput, pointer, trial};
 use egui::{Pos2, Rect, Vec2};
 use std::cell::{Cell, RefCell};
@@ -501,14 +501,26 @@ fn set_value_moves_the_addressed_view_divider() {
     fixture.room(ROOM).settle();
     let owner = fixture.root_id().expect("the split views were shown");
     let target = fixture.part(owner, DIVIDER.at(1)).expect("the second column divider is shown");
+    let other = fixture.part(owner, DIVIDER.at(0)).expect("the first column divider is shown");
     let number = fixture.tree().numeric_of(target.node).expect("the divider has a range");
     let start = number.value.expect("the divider has a position");
     let requested = start.midpoint(*number.range.start());
-    let first = rect_of(&fixture, DIVIDER, 0).center().x;
-    fixture.access(AccessActionKind::SetValue(requested), &target).settle();
-    let moved = fixture.tree().numeric_of(target.node).and_then(|number| number.value).expect("the divider has a position");
+    let position = |fixture: &Fixture, node| fixture.tree().numeric_of(node).and_then(|number| number.value).expect("the divider has a position");
+    let stationary: Vec<_> = fixture
+        .by_role(Role::SPLITTER)
+        .into_iter()
+        .filter(|divider| divider.node != target.node)
+        .map(|divider| (divider.node, position(&fixture, divider.node)))
+        .collect();
+    fixture
+        .frame(vec![access_request_on(AccessActionKind::SetValue(requested), &target), access_request_on(AccessActionKind::Focus, &other)])
+        .settle();
+    assert_eq!(fixture.focused_stop(), Some((owner, Some(DIVIDER.at(0)))), "focus goes to the first column divider");
+    let moved = position(&fixture, target.node);
     assert!(moved < start && (moved - requested).abs() < f64::from(TOLERANCE));
-    assert!(near(rect_of(&fixture, DIVIDER, 0).center().x, first), "the first column divider stays in place");
+    for (node, before) in stationary {
+        assert!((position(&fixture, node) - before).abs() < f64::from(TOLERANCE), "divider {node:?} stays in place");
+    }
 }
 
 #[trial]
