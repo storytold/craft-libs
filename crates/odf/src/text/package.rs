@@ -811,19 +811,22 @@ fn conn_kinds(blocks: &[FBlock]) -> super::HashMap<u32, craft_wordmodel::para::S
         }
         for b in blocks {
             match b {
-                FBlock::Para(p) => p.inlines.iter().for_each(|i| inline(i, 0, out)),
+                FBlock::Para(p) => p.inlines.iter().for_each(|i| inline(i, 0, depth, out)),
                 FBlock::Table(t) => t.rows.iter().flatten().for_each(|c| walk(&c.blocks, depth + 1, out)),
             }
         }
     }
-    fn inline(i: &super::Inline, depth: usize, out: &mut super::HashMap<u32, craft_wordmodel::para::ShapeKind>) {
+    fn inline(i: &super::Inline, group: usize, depth: usize, out: &mut super::HashMap<u32, craft_wordmodel::para::ShapeKind>) {
         match i {
-            super::Inline::Shape { kind, look, .. } => {
+            super::Inline::Shape { kind, look, blocks, .. } => {
                 if let Some(c) = look.conn.as_deref().filter(|c| c.id != 0) {
                     out.insert(c.id, *kind);
                 }
+                walk(blocks, depth + 1, out);
             }
-            super::Inline::Group { members, .. } if depth < model::MAX_GROUP_DEPTH => members.iter().for_each(|m| inline(&m.inline, depth + 1, out)),
+            super::Inline::Group { members, .. } if group < model::MAX_GROUP_DEPTH => {
+                members.iter().for_each(|m| inline(&m.inline, group + 1, depth, out))
+            }
             _ => {}
         }
     }

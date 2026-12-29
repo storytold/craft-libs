@@ -440,9 +440,9 @@ fn story_starts_with_mark_run(doc: &Document, blocks: Option<&Blocks>, custom: &
 fn rich_inlines(doc: &Document, o: &InlineObject, f: &Fmt, opts: FlowOpts, links: &mut DrawingLinks) -> Option<Vec<Inline>> {
     Some(match o {
         InlineObject::NoteRef { kind, id, custom } if opts.notes => {
-            // The note's content without its own mark (a note holds no notes).
+            // The note's content without its own mark (a note holds no notes, nor text boxes).
             let story = doc.parts.get(id).map(|part| &part.blocks);
-            let mut blocks = story.map(|b| flow_blocks(doc, b, 0, FlowOpts { notes: false, ..opts }, links)).unwrap_or_default();
+            let mut blocks = story.map(|b| flow_blocks(doc, b, 0, FlowOpts { notes: false, frames: false, ..opts }, links)).unwrap_or_default();
             // The space after the mark is the mark's (see `to_doc`'s `note`); a tab or more
             // spaces there are the note's own.
             if let Some(FBlock::Para(first)) = blocks.first_mut() {
@@ -555,7 +555,7 @@ fn drawing_inline(doc: &Document, o: &InlineObject, opts: FlowOpts, depth: usize
                 ShapeKind::Frame => ShapeKind::Freeform,
                 k => *k,
             };
-            let inner = FlowOpts { notes: false, comments: false, boxes: false, ..opts };
+            let inner = FlowOpts { notes: false, comments: false, boxes: false, frames: false, ..opts };
             let part = story.and_then(|id| doc.parts.get(&id));
             let blocks = part.map(|p| flow_blocks(doc, &p.blocks, 0, inner, links)).unwrap_or_default();
             let look = BoxLook {
@@ -626,7 +626,7 @@ fn kept_float(f: &craft_wordmodel::para::Float) -> Option<Box<craft_wordmodel::p
 
 fn flow_comment(doc: &Document, c: &craft_wordmodel::Comment, parent: Option<u32>, opts: FlowOpts, links: &mut DrawingLinks) -> FComment {
     let story = doc.parts.get(&c.part).map(|p| &p.blocks);
-    let blocks = story.map(|b| flow_blocks(doc, b, 0, FlowOpts { notes: false, comments: false, ..opts }, links)).unwrap_or_default();
+    let blocks = story.map(|b| flow_blocks(doc, b, 0, FlowOpts { notes: false, comments: false, frames: false, ..opts }, links)).unwrap_or_default();
     FComment { author: c.author.clone(), initials: c.initials.clone(), date: c.date.clone(), resolved: c.resolved, parent, blocks }
 }
 
@@ -1238,6 +1238,8 @@ fn flow_blocks(doc: &Document, bl: &Blocks, depth: usize, tracked: FlowOpts, lin
             && depth == 0
             && let Some(ix) = kept_index(doc, bl, i)
         {
+            // Kept as read, it can't hold the frames before it.
+            frames.close(&mut out);
             let from = out.len();
             for b in bl.get(i..i + ix.0).unwrap_or(&[]) {
                 if let Block::Para(p) = &**b {

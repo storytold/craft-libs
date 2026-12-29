@@ -2,7 +2,7 @@
 //! address placed on a letter) as text boxes, for formats that place text only in those
 //! ([`super::FlowOpts::frames`]).
 
-use super::types::{BoxLook, FBlock, Inline, Para};
+use super::types::{BoxLook, FBlock, Inline, MAX_DEPTH, Para};
 use craft_wordmodel::para::{Anchor, Float, FloatAlign, ShapeKind, Wrap};
 use craft_wordmodel::props::TextFrame;
 use craft_wordmodel::{Block, Document, Paragraph};
@@ -16,7 +16,7 @@ impl TextFrames {
     /// Block `b` was read as the flow blocks `out[from..]`: they move to the frame it is in, or
     /// it holds the frames before it.
     pub(super) fn place(&mut self, doc: &Document, b: &Block, from: usize, out: &mut Vec<FBlock>) {
-        if let Some(f) = frame_of(doc, b) {
+        if let Some(f) = frame_of(doc, b).filter(|_| out.get(from..).is_some_and(|b| boxable(b, 0))) {
             let blocks = out.drain(from.min(out.len())..);
             // Blocks in a row with the same frame are in it together.
             match self.0.last_mut().filter(|(last, _)| *last == f) {
@@ -52,15 +52,29 @@ impl TextFrames {
     }
 }
 
-/// The text frame `b` is in: a paragraph's own or its style's, or the one that the first paragraph
-/// of each of a table's cells is in. A paragraph ending a section stays in the text, and so does
+/// Whether `blocks` can be a text box's text: one holds no text box, group, note or comment (see
+/// `drawing_inline`), so a framed paragraph with one stays in the text instead of losing it.
+fn boxable(blocks: &[FBlock], depth: usize) -> bool {
+    let held = |i: &Inline| {
+        matches!(i, Inline::Shape { kind: ShapeKind::TextBox, .. } | Inline::Group { .. } | Inline::Note { .. } | Inline::Comment { .. })
+            || matches!(i, Inline::CommentEnd(_))
+    };
+    depth <= MAX_DEPTH
+        && blocks.iter().all(|b| match b {
+            FBlock::Para(p) => !p.inlines.iter().any(held),
+            FBlock::Table(t) => t.rows.iter().flatten().all(|c| boxable(&c.blocks, depth + 1)),
+        })
+}
+
+/// The text frame `b` is in: a paragraph's own or its style's, or the one that every paragraph
+/// of a table is in. A paragraph ending a section stays in the text, and so does
 /// one whose frame places it nowhere.
 fn frame_of(doc: &Document, b: &Block) -> Option<TextFrame> {
     let own = |p: &Paragraph| doc.styles.resolve_para(&p.props).frame.filter(|f| f.x != 0.0 || f.x_align.is_some() || !level_with_text(f));
     match b {
         Block::Para(p) => own(p).filter(|_| p.section.is_none()),
         Block::Table(t) => {
-            let mut cells = t.rows.iter().flat_map(|r| &r.cells).map(|c| c.blocks.first()?.as_para().and_then(own));
+            let mut cells = t.rows.iter().flat_map(|r| &r.cells).flat_map(|c| c.blocks.iter()).map(|b| b.as_para().and_then(own));
             cells.next()?.filter(|f| cells.all(|c| c.as_ref() == Some(f)))
         }
     }
