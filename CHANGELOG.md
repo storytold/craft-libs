@@ -4,6 +4,30 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-platform, craft-wayland: every clipboard transfer on Wayland and the BSDs ends in time
+
+- On the BSDs a read of the data-control clipboard ends at the read's deadline, or once the owner has sent nothing for
+  2 s, and counts as nothing on offer, as on Linux. Before, an owner that never closed its pipe blocked a Paste for good.
+- On Linux and the BSDs, once the display server is asked to take a Copy or a clear, it has 2 s, and after that the
+  write fails with `ClipboardError::Other`. Before, a compositor that stopped after it had answered the question about
+  data control blocked the calling thread. That question, and the opening of the clipboard for a clear, come first and
+  wait up to 2 s each. A clear whose clipboard does not open fails with `ClipboardError::Unavailable`, as before. The
+  copy can still reach the clipboard later, so further writes fail at once until it has ended, on X11 too, and
+  `holds_write` no longer answers for the copy before it.
+- A deferred bitmap read of a data-control owner ends after 30 s, the limit of the other deferred reads, with
+  `ClipboardError::TimedOut`, and closes the owner's pipe. It had no time limit. It takes at most 128 MiB of PNG, as a read
+  through an attached Wayland display does. When the compositor has no seat, the bitmap still comes from X11.
+- The questions to the compositor in a read of a type's data from the data-control clipboard count toward the read's
+  deadline. Each one could add up to 2 s before. Text, HTML and bitmaps outside a deferred read keep their own limits.
+  The question to an attached display for its formats, which could add 3 s, counts too. A deferred bitmap read that is
+  over then gives `ClipboardError::TimedOut`. `craft_wayland::clipboard::WaylandClipboard::formats_until` is new.
+- `craft_wayland::pipe` holds `read_pipe`, `ReadError` and `READ_STALL_TIMEOUT`, and builds on the BSDs too.
+  `craft_wayland::clipboard` still exports them.
+- A read through an attached Wayland display whose owner does not send everything in time fails with
+  `ClipboardError::TimedOut` instead of `ClipboardError::Other`, for a bitmap, text, HTML and every other type. So does
+  a deferred read that is over before the display lists its formats, which counted as nothing on offer.
+  `craft_wayland::pipe::ReadError` has a new variant for it, `TimedOut`, so a `match` on it needs one more arm.
+
 ### craft-ui-contract, craft-ui-widgets, craft-ui-patterns: content stays whole and in reach in a narrow window
 
 - A `Stack` or `Row` that fills its width passes on what the containers in it ask for past their room, so a `Grid`
