@@ -1077,7 +1077,13 @@ fn show_all_menu_items_in_a_floating_window_s_title_row_menu_shows_the_hidden_ro
     assert!(menu_row(&fixture, "Secret Row").is_some(), "Show All Menu Items shows the hidden row in the open menu");
     assert!(menu_row(&fixture, "Show All Menu Items").is_none(), "with every row shown, Show All Menu Items goes");
 
-    right_click(&mut fixture, title - Vec2::new(60.0, 0.0));
+    // The menu that opens anew leaves the row out from the first frame it shows in.
+    let again = title - Vec2::new(60.0, 0.0);
+    fixture.frame(vec![pointer::moved(again)]).frame(vec![pointer::secondary(again, true)]);
+    assert!(menu_row(&fixture, "Secret Row").is_some(), "the press alone does not open the menu anew");
+    fixture.frame(vec![pointer::secondary(again, false)]);
+    assert!(menu_row(&fixture, "Secret Row").is_none(), "the frame of the right click hides the row");
+    fixture.idle(3);
     assert!(menu_row(&fixture, "Plain Row").is_some(), "the menu opened again");
     assert!(menu_row(&fixture, "Secret Row").is_none(), "a new opening over the open menu hides the row again");
 

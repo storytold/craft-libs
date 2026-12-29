@@ -12,7 +12,7 @@ use crate::contract::{
 use crate::display::{Shade, TargetMark, Text};
 use crate::layout_components::{Row, Stack};
 use crate::list::{List, ListRow, RowInk, RowRun};
-use crate::menu::{HiddenRows, Menu, PanelMenu, PanelRow};
+use crate::menu::{Menu, PanelMenu, PanelRow};
 use crate::popover::Popover;
 use crate::primitives::IconSpec;
 use crate::runtime::access::{Politeness, announce};
@@ -412,11 +412,9 @@ impl<T: Value + 'static> ToolbarDrawer<'_, T> {
                             Text::new(words.drawer_title.clone()).role(TypeRole::Title).show(ui);
                             if !menu.is_empty() {
                                 let more = IconButton::new(IconId::new("menu")).label(words.drawer_menu.clone()).popup(PopupKind::Menu).show(ui);
-                                let hidden = HiddenRows::of(ui, more.id);
-                                let shown = Menu::new(words.drawer_menu.clone())
-                                    .opened_by(&more, Trigger::Click)
-                                    .show(ui, |ui, _| PanelMenu::new(menu.clone(), Vec::new()).show_hidden(hidden.shown()).show(ui));
-                                hidden.keep(shown.inner.filter(|_| shown.output.closed.is_none()));
+                                let _ = Menu::new(words.drawer_menu.clone()).opened_by(&more, Trigger::Click).show(ui, |ui, _| {
+                                    PanelMenu::new(menu.clone(), Vec::new()).keep_hidden_rows(more.id).show(ui);
+                                });
                             }
                             let close = IconButton::new(IconId::new("close")).label(words.drawer_close.clone()).show(ui);
                             leave |= clicked(&close);

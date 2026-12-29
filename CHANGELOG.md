@@ -140,8 +140,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Show All Menu Items shows the rows the user hid (`PanelRow::Hidden`), until the menu closes, in the menu of a floating
   window's title row, the menu of `ToolbarDrawer` and the More menu of `TaskBar`. Before, it kept the menu open and
   showed nothing.
-- The new `FloatingGroupOutput::menu_requested` reports a context request that opened the title row's menu, also over
-  the menu while it is open.
 
 ### craft-ui: `Link::spoken`
 

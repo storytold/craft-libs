@@ -14,7 +14,7 @@ use crate::contract::{
     Pad, PaintUi, PopupKind, Props as _, Role, Show as _, ShowContainer as _, Sizing, Styled as _, Trigger,
 };
 use crate::display::{Divider, Icon};
-use crate::menu::{HiddenRows, Menu, MenuItem, PanelMenu, PanelMenuOutput, PanelRow};
+use crate::menu::{Menu, MenuItem, PanelMenu, PanelRow};
 use crate::primitives::{IconSpec, PaintShape};
 use crate::runtime::env::{Env, Label};
 use crate::runtime::overlay::CloseReason;
@@ -276,8 +276,7 @@ impl MoreMenu {
         ];
         let leading = &self.leading_actions;
         let host = &self.rows;
-        let hidden = HiddenRows::of(ui, more.id);
-        let shown = Menu::new(words.task_bar_more.clone()).opened_by(&more, Trigger::Click).align(Align::End).show(ui, |ui, _| {
+        let _ = Menu::new(words.task_bar_more.clone()).opened_by(&more, Trigger::Click).align(Align::End).show(ui, |ui, _| {
             for (index, label) in leading.iter().enumerate() {
                 if MenuItem::new(label.clone()).show(ui).ran {
                     pick = Some(MenuPick::Leading(index));
@@ -291,13 +290,11 @@ impl MoreMenu {
                     pick = Some(row);
                 }
             }
-            if host.is_empty() {
-                return PanelMenuOutput::default();
+            if !host.is_empty() {
+                Divider::horizontal().show(ui);
+                let _ = PanelMenu::new(host.clone(), Vec::new()).keep_hidden_rows(more.id).show(ui);
             }
-            Divider::horizontal().show(ui);
-            PanelMenu::new(host.clone(), Vec::new()).show_hidden(hidden.shown()).show(ui)
         });
-        hidden.keep(shown.inner.filter(|_| shown.output.closed.is_none()));
         self.pick = pick.or(self.pick);
     }
 }

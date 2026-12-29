@@ -26,7 +26,7 @@ pub use item::{
 };
 pub use level::ValueMark;
 #[doc(hidden)]
-pub use panel::HiddenRows;
+pub use panel::forget_hidden_rows;
 pub use panel::{GroupItem, PanelMenu, PanelMenuOutput, PanelRow};
 #[doc(hidden)]
 pub use popup::entry_rows;

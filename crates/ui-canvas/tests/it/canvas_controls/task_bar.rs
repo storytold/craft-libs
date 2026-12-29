@@ -8,12 +8,12 @@ use craft_behavior::overlay::{Align, Side};
 use craft_ui::bars::BarEdge;
 use craft_ui::buttons::Button;
 use craft_ui::canvas_controls::{TaskBar, TaskBarDismiss, TaskBarGrip, TaskBarHang, TaskBarPlace};
-use craft_ui::contract::{Bind, Show as _};
+use craft_ui::contract::{Bind, Role, Show as _};
 use craft_ui::menu::PanelRow;
 use craft_ui::runtime::commands::{CommandRef, EditCommands};
 use craft_ui::testing::canvas_story::{StoryDocument, on_canvas, on_canvas_view};
 use craft_ui::testing::pointer::{moved, press, release};
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::{Fixture, StoryOutput, trial};
 use egui::{Key, Modifiers, Rect, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -823,4 +823,48 @@ fn show_all_menu_items_in_the_more_menu_shows_the_hidden_row() {
         fixture.key(Key::Escape, Modifiers::NONE).idle(2);
         assert!(fixture.by_label("Undo").is_none(), "Escape closed the menu");
     }
+}
+
+/// A bar that goes while its More menu shows the hidden row, and comes back a frame later, opens the menu with the row
+/// left out.
+#[trial]
+fn a_task_bar_that_comes_back_leaves_the_hidden_row_out_of_its_more_menu() {
+    let scene = scene();
+    let shows = Rc::new(Cell::new(true));
+    let (shared, showing) = (Rc::clone(&scene), Rc::clone(&shows));
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = on_canvas(ui, |ui, area, view| {
+            let mut held = shared.borrow_mut();
+            let scene = &mut *held;
+            scene.bounds = Rect::from_points(&scene.anchor.iter().map(|point| view.to_screen(*point)).collect::<Vec<_>>());
+            if !showing.get() {
+                return StoryOutput::default();
+            }
+            let hidden = PanelRow::hidden(PanelRow::Command(CommandRef::from(EditCommands::Cut)));
+            let rows = vec![PanelRow::Command(CommandRef::from(EditCommands::Undo)), hidden];
+            let bar = TaskBar::new("Crop", &scene.anchor, Bind::bound(&mut scene.place)).more_rows(rows);
+            bar.show(ui, area, |ui, cx| cx.more_menu(ui)).output.into()
+        });
+    });
+    fixture.room(Vec2::new(1120.0, 720.0));
+    fixture.settle();
+    let open = |fixture: &mut Fixture| {
+        let more = fixture.by_label("More options").expect("the bar has its More button");
+        fixture.click(&more);
+        assert!(fixture.by_label("Undo").is_some(), "the click opens the menu");
+        assert!(fixture.by_label("Cut").is_none(), "the menu opens with the hidden row left out");
+        fixture.by_role(Role::MENU).first().map(|menu| menu.rect)
+    };
+    let first = open(&mut fixture);
+    fixture.idle(2);
+    let show_all = fixture.by_label("Show All Menu Items").expect("the menu offers the hidden row");
+    fixture.click(&show_all).idle(3);
+    assert!(fixture.by_label("Cut").is_some(), "Show All Menu Items shows the hidden row");
+    shows.set(false);
+    fixture.idle(1);
+    assert!(fixture.by_label("More options").is_none(), "the bar is gone");
+    shows.set(true);
+    fixture.idle(1);
+    assert!(fixture.by_label("Undo").is_none(), "the bar comes back with its menu closed");
+    assert_eq!(open(&mut fixture), first, "the menu has the size it first opened at");
 }
