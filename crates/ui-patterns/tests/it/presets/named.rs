@@ -3,16 +3,18 @@
 
 use craft_theme::Variant;
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, Role, ShowContainer as _};
+use craft_ui::contract::{Bind, FieldLayout, Role, Show as _, ShowContainer as _};
 use craft_ui::dialog::Dialog;
+use craft_ui::layout_components::{Row, Stack};
 use craft_ui::patterns::presets::{
-    BuiltInMark, NamedPresetEvent, NamedPresetRow, NamedPresetStyle, PresetExport, PresetFileRequest, PresetFiles, PresetFns, PresetPicker,
-    PresetRow, PresetSource, PresetState,
+    BuiltInMark, NamedPresetEvent, NamedPresetRow, NamedPresetStyle, PickerField, PresetExport, PresetFileRequest, PresetFiles, PresetFns,
+    PresetPicker, PresetRow, PresetSource, PresetState,
 };
-use craft_ui::runtime::env::with_env;
+use craft_ui::runtime::env::{Scale, with_env};
 use craft_ui::sections::{DialogRole, FooterButton};
+use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, trial};
-use egui::{Key, Modifiers};
+use egui::{Key, Modifiers, Rect, Vec2};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -239,6 +241,212 @@ fn the_icons_prompt_keeps_its_field_and_save_on_one_line() {
         field.rect
     );
     assert!(field.rect.right() <= commit.rect.left(), "the field ends before Save: {:?} then {:?}", field.rect, commit.rect);
+}
+
+const LONG_NAME: &str = "High Fidelity Photo of the Harbor";
+
+/// A row in `style`, its label placed by `layout`, on a user preset with a long name, in the fixture's default room.
+/// `files` adds the file entries.
+fn long_named(style: NamedPresetStyle, layout: FieldLayout, files: bool) -> Fixture {
+    let rows = PresetSource::new((), PresetFns::new(|_, _| vec![PresetRow::item(LINEAR, "Linear", 0), PresetRow::item(MINE, LONG_NAME, 0)]));
+    let mut value = Some(MINE);
+    let mut state = PresetState::<u32>::new();
+    let mut fixture = Fixture::new(move |ui| {
+        let picker = PresetPicker::new("Trace", Bind::bound(&mut value), &rows, Bind::bound(&mut state)).field(PickerField::Name);
+        let entries = PresetFiles::new("trace", "Trace presets", &["json"])
+            .replace(true)
+            .reveal_folder(true)
+            .export(|_: Option<&u32>| Some(PresetExport::new("Trace.json", Vec::new())));
+        let row = NamedPresetRow::new("Preset", picker).style(style).layout(layout).built_in(|key| *key == LINEAR).automation_key("trace");
+        let row = if files { row.files(&entries) } else { row };
+        let _ = row.show(ui);
+    });
+    fixture.settle();
+    fixture
+}
+
+/// The picker's rect and the rects of the nodes named `names`.
+fn picker_and(fixture: &Fixture, names: &[&str]) -> (Rect, Vec<Rect>) {
+    let picker = fixture.by_role(Role::COMBO_BOX).into_iter().next().expect("the picker").rect;
+    let rects = names.iter().map(|name| fixture.by_label(name).unwrap_or_else(|| panic!("{name} shows")).rect).collect();
+    (picker, rects)
+}
+
+/// Whether `a` and `b` stand on one line.
+fn share_a_line(a: Rect, b: Rect) -> bool {
+    a.top() < b.bottom() && b.top() < a.bottom()
+}
+
+/// In a room too narrow for the widest preset name and the row's own icon buttons, the picker narrows and the buttons
+/// stay beside it, inside the room.
+#[trial]
+fn a_narrow_row_narrows_its_picker_and_keeps_its_icon_buttons_beside_it() {
+    let menu: &[&str] = &["Manage presets"];
+    let icons: &[&str] = &["Save as New Preset…", "Delete"];
+    for (style, names) in [(NamedPresetStyle::Menu, menu), (NamedPresetStyle::Icons, icons)] {
+        for layout in [FieldLayout::Beside, FieldLayout::Above] {
+            for scale in [1.0, 2.0] {
+                let at = format!("{style:?} {layout:?} at {scale}");
+                let mut fixture = long_named(style, layout, false);
+                fixture.scale(Scale::new(scale)).room(Vec2::new(1600.0, 600.0)).settle();
+                let (natural, buttons) = picker_and(&fixture, names);
+                let width = buttons.last().expect("a button").right() - natural.width() / 4.0;
+                fixture.room(Vec2::new(width, 600.0)).settle();
+                let (picker, buttons) = picker_and(&fixture, names);
+                assert!(picker.width() < natural.width(), "{at}: the picker narrows: {picker:?} from {natural:?}");
+                let mut end = picker.right();
+                for button in buttons {
+                    assert!(share_a_line(picker, button), "{at}: the button is on the picker's line: {picker:?} {button:?}");
+                    assert!(button.left() >= end, "{at}: nothing overlaps: {button:?} after {end}");
+                    end = button.right();
+                }
+                assert!(end <= width + 0.5, "{at}: the row ends inside its room of {width}: {end}");
+            }
+        }
+    }
+}
+
+/// The icon buttons stay beside the picker down to the room that holds the picker at its least and the buttons, where a
+/// label beside the row goes above it. In a narrower room they wrap under the picker, inside the room.
+#[trial]
+fn the_icon_buttons_wrap_only_where_the_picker_at_its_least_leaves_them_no_room() {
+    let menu: &[&str] = &["Manage presets"];
+    let icons: &[&str] = &["Save as New Preset…", "Delete"];
+    for (style, names) in [(NamedPresetStyle::Menu, menu), (NamedPresetStyle::Icons, icons)] {
+        for layout in [FieldLayout::Beside, FieldLayout::Above] {
+            let at = format!("{style:?} {layout:?}");
+            let mut fixture = long_named(style, layout, false);
+            fixture.room(Vec2::new(1600.0, 600.0)).settle();
+            let (natural, buttons) = picker_and(&fixture, names);
+            let after = buttons.last().expect("a button").right() - natural.right();
+            // In a room with no width the picker shows at its least.
+            fixture.room(Vec2::new(1.0, 600.0)).settle();
+            let least = picker_and(&fixture, names).0.width();
+            assert!(least < natural.width(), "{at}: the picker has a least width under its own: {least} of {natural:?}");
+            for (width, beside) in [(least + after + 1.0, true), (least + after / 2.0, false)] {
+                fixture.room(Vec2::new(width, 600.0)).settle();
+                let (picker, buttons) = picker_and(&fixture, names);
+                let last = *buttons.last().expect("a button");
+                assert_eq!(share_a_line(picker, last), beside, "{at}: the last button beside the picker in {width}: {picker:?} {last:?}");
+                assert!(last.right() <= width + 0.5, "{at}: the last button ends inside its room of {width}: {last:?}");
+            }
+        }
+    }
+}
+
+/// As the room of a row with its label beside it narrows, the options button stays beside the picker the whole way to
+/// the room that holds the two alone: the label goes above the row before the button wraps.
+#[trial]
+fn a_label_beside_the_row_goes_above_it_before_the_options_button_wraps() {
+    const STEPS: u8 = 12;
+    let names: &[&str] = &["Manage presets"];
+    let mut fixture = long_named(NamedPresetStyle::Menu, FieldLayout::Beside, false);
+    fixture.room(Vec2::new(1600.0, 600.0)).settle();
+    let (natural, buttons) = picker_and(&fixture, names);
+    assert!(natural.left() > buttons[0].width(), "the label stands beside the picker in a wide room: {natural:?}");
+    let (widest, after) = (buttons[0].right(), buttons[0].right() - natural.right());
+    fixture.room(Vec2::new(1.0, 600.0)).settle();
+    let narrowest = picker_and(&fixture, names).0.width() + after + 1.0;
+    for step in 0..=STEPS {
+        let width = widest + (narrowest - widest) * f32::from(step) / f32::from(STEPS);
+        fixture.room(Vec2::new(width, 600.0)).settle();
+        let (picker, buttons) = picker_and(&fixture, names);
+        assert!(share_a_line(picker, buttons[0]), "the button is beside the picker in {width}: {picker:?} {:?}", buttons[0]);
+        assert!(buttons[0].right() <= width + 0.5, "the button ends inside its room of {width}: {:?}", buttons[0]);
+    }
+}
+
+/// In a column sized from its content beside another control, the preset row's least is its widest control's: both stay
+/// inside a room that holds the picker and the other control but not the preset row's buttons on the picker's line.
+#[trial]
+fn a_preset_row_beside_another_control_wraps_its_buttons_to_leave_it_room() {
+    let names: &[&str] = &["Manage presets"];
+    let mut value = Some(MINE);
+    let mut state = PresetState::<u32>::new();
+    let rows = PresetSource::new((), PresetFns::new(|_, _| vec![PresetRow::item(LINEAR, "Linear", 0), PresetRow::item(MINE, LONG_NAME, 0)]));
+    let mut fixture = Fixture::new(move |ui| {
+        Row::new().show(ui, |ui, _| {
+            Stack::new().show(ui, |ui, _| {
+                let picker = PresetPicker::new("Trace", Bind::bound(&mut value), &rows, Bind::bound(&mut state)).field(PickerField::Name);
+                let _ = NamedPresetRow::new("Preset", picker).style(NamedPresetStyle::Menu).layout(FieldLayout::Above).show(ui);
+            });
+            let _ = Button::new("Trace").show(ui);
+        });
+    });
+    fixture.room(Vec2::new(1.0, 600.0)).settle();
+    let least = picker_and(&fixture, names).0.width();
+    fixture.room(Vec2::new(1600.0, 600.0)).settle();
+    let (natural, buttons) = picker_and(&fixture, names);
+    let other = |fixture: &Fixture| {
+        let tree = fixture.tree();
+        let key = tree.keys().into_iter().find(|key| tree.role_of(*key) == Some(Role::BUTTON) && tree.name_of(*key) == Some("Trace"));
+        key.and_then(|key| tree.bounds_of(key)).expect("the other control shows")
+    };
+    let after = other(&fixture).right() - buttons[0].right();
+    let width = least + after + (buttons[0].right() - natural.right()) / 2.0;
+    fixture.room(Vec2::new(width, 600.0)).settle();
+    let (picker, buttons) = picker_and(&fixture, names);
+    assert!(buttons[0].top() >= picker.bottom(), "the button wraps under the picker: {picker:?} {:?}", buttons[0]);
+    assert!(other(&fixture).right() <= width + 0.5, "the other control ends inside the room of {width}: {:?}", other(&fixture));
+}
+
+/// An Icons row with file entries keeps Save and Delete beside the narrowed picker and wraps the file entries under
+/// it, inside the room.
+#[trial]
+fn a_narrow_icons_row_wraps_only_its_file_entries() {
+    let own = ["Save as New Preset…", "Delete"];
+    let mut fixture = long_named(NamedPresetStyle::Icons, FieldLayout::Above, true);
+    fixture.room(Vec2::new(1600.0, 600.0)).settle();
+    let (natural, buttons) = picker_and(&fixture, &own);
+    let width = buttons[1].right() - natural.width() / 4.0;
+    fixture.room(Vec2::new(width, 600.0)).settle();
+    let (picker, buttons) = picker_and(&fixture, &own);
+    assert!(buttons.iter().all(|button| share_a_line(picker, *button)), "Save and Delete stay beside the picker: {picker:?} {buttons:?}");
+    for key in ["trace.import", "trace.replace", "trace.export", "trace.folder"] {
+        let node = fixture.tree().find_key(key).into_iter().next().expect("the file entry shows");
+        let entry = fixture.target(node).expect("the file entry has a place").rect;
+        assert!(entry.top() >= picker.bottom(), "{key} wraps under the picker: {entry:?} under {picker:?}");
+        assert!(entry.right() <= width + 0.5, "{key} ends inside the room of {width}: {entry:?}");
+    }
+}
+
+/// The name prompt of a narrow Menu row opens after the menu's button, which stays beside the picker.
+#[trial]
+fn a_menu_rows_prompt_leaves_its_button_beside_the_picker() {
+    let mut fixture = long_named(NamedPresetStyle::Menu, FieldLayout::Above, false);
+    fixture.room(Vec2::new(1600.0, 600.0)).settle();
+    let (_, buttons) = picker_and(&fixture, &["Manage presets"]);
+    fixture.room(Vec2::new(buttons[0].right(), 600.0)).settle();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    fixture.key(Key::F2, Modifiers::NONE).settle();
+    let (picker, buttons) = picker_and(&fixture, &["Manage presets"]);
+    let name = fixture.by_role(Role::TEXT_INPUT).into_iter().next().expect("F2 opened the prompt").rect;
+    assert!(share_a_line(picker, buttons[0]), "the button stays beside the picker: {picker:?} {:?}", buttons[0]);
+    assert!(name.top() >= picker.bottom(), "the prompt wraps under them: {name:?} under {picker:?}");
+}
+
+/// New… is off while the name prompt is open, and on again in the frame of the key that closes it: the Enter that
+/// commits the name, or the Escape that drops what was typed.
+#[trial]
+fn new_is_enabled_in_the_frame_that_closes_the_prompt() {
+    let disabled = |rig: &Rig| {
+        let new = rig.fixture.tree().find_key("contour.save").into_iter().next().expect("New… shows");
+        rig.fixture.tree().is_disabled_key(new)
+    };
+    for (key, renames) in [(Key::Enter, true), (Key::Escape, false)] {
+        let mut rig = rig(NamedPresetStyle::Buttons, MINE);
+        rig.fixture.key(Key::Tab, Modifiers::NONE).settle();
+        rig.fixture.key(Key::F2, Modifiers::NONE).settle();
+        rig.fixture.type_text("Ridge").settle();
+        assert_eq!(rig.prompt().as_deref(), Some("Ridge"), "{key:?}: the prompt holds the typed name");
+        assert!(disabled(&rig), "{key:?}: New… is off while the prompt is open");
+        rig.fixture.frame(vec![key_press(key, Modifiers::NONE)]);
+        assert!(!disabled(&rig), "New… is on in the frame of the {key:?}");
+        let renamed = rig.events.borrow().iter().any(|event| matches!(event, NamedPresetEvent::Rename { .. }));
+        assert_eq!(renamed, renames, "{key:?}: {:?}", rig.events);
+        rig.fixture.settle();
+        assert!(rig.prompt().is_none(), "{key:?} closed the prompt");
+    }
 }
 
 /// The keyed icons of an Icons row from the start edge, with the app's icon order `order`.

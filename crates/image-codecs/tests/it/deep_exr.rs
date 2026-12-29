@@ -1170,6 +1170,12 @@ fn gen_deep_cropped(
     out
 }
 
+/// One deep pixel in the corner of a `side` × `side` display window, for the memory tests.
+#[cfg(target_os = "linux")]
+pub(crate) fn one_deep_pixel_on_a_stage(side: usize) -> Vec<u8> {
+    gen_deep_cropped(1, 1, 0, 0, side, side, &RGBA_NO_Z, &[1], &|_, _| vec![1.0])
+}
+
 /// A cropped render opens on the full display-window stage: MY27-style renders carry a
 /// `display_window` of the full frame (e.g. 4000×3000) while the deep data window is the
 /// render pass's crop inside it. The image must open at stage size with the data at its

@@ -167,9 +167,9 @@ pub struct TextOptions {
     /// Enter does something in the field itself (it saves or runs a search): the field takes the `Submit` intent, so the
     /// enclosing dialog's default button does not act on it.
     pub submits: bool,
-    /// The Enter that ends an edit (it commits a typed value) is the field's, so the enclosing dialog's default button
-    /// does not act on it; an Enter with no edit under way goes on to that button. A field the user types a value
-    /// into, then presses Enter again to accept the dialog.
+    /// The Enter that ends an edit (it commits a typed value, or refuses one that does not parse) is the field's, so the
+    /// enclosing dialog's default button does not act on it; an Enter with no edit under way goes on to that button. A
+    /// field the user types a value into, then presses Enter again to accept the dialog.
     pub submits_edit: bool,
     /// An Enter that commits, and Escape, end the edit and give up the focus, as leaving the field does: a field the
     /// user types one value into and goes back to what they were doing (a timecode). An Enter whose text is no value
@@ -245,6 +245,9 @@ pub enum LineBreaks {
     /// nothing selected, and a paste holding a line break are reported as an `EditResponse::line_break` and not
     /// applied, so the host splits, joins or inserts lines. The field keeps focus and its typing run.
     Host,
+    /// As `Field`, but typed, pasted, composed or dictated text of several lines enters only its first line. Text that
+    /// starts with a line break has no first line to keep: its breaks become spaces.
+    FirstLine,
 }
 
 /// A key or paste that would break or join a line, which a single-line text part under `LineBreaks::Host` reports

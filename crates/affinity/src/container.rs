@@ -2,9 +2,12 @@
 //! bounded, CRC-checked extraction of named entries such as `doc.dat` and raster tiles.
 
 use std::collections::{HashMap, HashSet};
-use std::io::Read;
+use std::io::{BufRead, BufReader, ErrorKind, Read};
 
-use crate::Error;
+use craft_media::ByteSource;
+
+use crate::source::{Src, Walk};
+use crate::{Error, stream};
 
 pub const MAGIC: &[u8; 4] = b"\x00\xffKA";
 /// Oldest and newest container versions seen in real documents (Affinity 1.x writes 8,
@@ -15,18 +18,16 @@ const DOCUMENT_KIND: &[u8; 4] = b"nsrP";
 
 /// A save appends one table; real files have one to a few hundred.
 const MAX_TABLES: usize = 4096;
-/// Allocation records read over the whole table chain. Each save lists every entry again, so a
-/// document with a few hundred saves of a few thousand entries stays far below; tables whose
-/// record regions overlap (or a table chain of thousands of huge tables) can't multiply the work.
-const MAX_INDEX_RECORDS: usize = 1 << 22;
-/// Bytes of entry names kept by the index (after lossy UTF-8 decoding, which can triple a name).
-/// Real names (`doc.dat`, `d/12`) are a few bytes each.
-const MAX_INDEX_NAME_BYTES: usize = 16 << 20;
 /// zstd window ceiling: real documents use a few MiB; this stops a header from reserving gigabytes.
 const MAX_ZSTD_WINDOW: u64 = 64 << 20;
 
-/// Decompression budget for one import. Every entry declares its size, which is checked against
+/// What one import may take. Every entry declares its size, which is checked against
 /// these limits before anything is allocated, and the decoded length must match it exactly.
+///
+/// The limits of the document hold for the whole read, documents embedded in it included; the
+/// limits of an archive's tables and of a stream hold for each archive and each stream. A caller
+/// that opens large files raises them, for example with the size of the file and the free memory,
+/// and takes the rest from [`Limits::default`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     /// Largest single entry (`doc.dat` or one tile).
@@ -38,11 +39,64 @@ pub struct Limits {
     /// it cost: a layer of one flat colour needs no entry at all. A layer that alone is over 64
     /// megapixels is read at a lower resolution; layers past this allowance are left out and said.
     pub max_pixel_bytes: usize,
+    /// Allocation records read over the whole table chain of an archive. Each save lists every
+    /// entry again, so a document with a few hundred saves of a few thousand entries stays far
+    /// below the default; tables whose record regions overlap (or a table chain of thousands of
+    /// huge tables) can't multiply the work.
+    pub max_records: usize,
+    /// Bytes of entry names kept by the index of an archive (after lossy UTF-8 decoding, which can
+    /// triple a name). Real names (`doc.dat`, `d/12`) are a few bytes each.
+    pub max_record_name_bytes: usize,
+    /// Objects in one stream (`doc.dat`, or the block that holds an original image).
+    pub max_objects: usize,
+    /// Values (fields and array elements) decoded from one stream. A value takes about 40 bytes in
+    /// memory however few it took in the file (a bool array packs eight in a byte), so the size of
+    /// the input alone doesn't bound what parsing allocates: a small compressed entry could
+    /// otherwise ask for tens of gigabytes.
+    pub max_values: usize,
+    /// Visits to layers of the document, counting a shared layer once per link. Pixel mask
+    /// layers aren't counted.
+    pub max_layers: usize,
+    /// Nodes of one curve (anchors and handles), and the geometry work of one outline: its curve
+    /// nodes, contours and segments, those of a compound's operands included.
+    pub max_outline_nodes: usize,
+    /// Characters of all stories together (a story may be shared by many text layers).
+    pub max_chars: usize,
+    /// Table cells of all tables together (each becomes a text object with its edge lines).
+    pub max_cells: usize,
+    /// Points of all strokes' pressure curves together (a stroke style may be shared by many layers).
+    pub max_pressure_points: usize,
+    /// Slots of object lists inspected, page rectangles produced, and outline segments of shapes
+    /// retained, plus one unit per spread (including master spreads). Shared objects are visited
+    /// once per link, so each visit is charged. The document's own lists of spreads and master
+    /// spreads, the outlines of vector masks and artboards, and the rectangles of fill layers
+    /// aren't counted. Real documents stay within a few times their layers. The default is about
+    /// 30 times the default of [`Limits::max_layers`].
+    pub max_work: usize,
+    /// Characters of layer names kept in all (each visit of a shared object keeps its own copy).
+    /// Each name keeps at most 1,024 characters regardless of this limit. Only hitting the
+    /// document-wide limit gives a warning.
+    pub max_layer_name_chars: usize,
 }
 
 impl Default for Limits {
     fn default() -> Self {
-        Self { max_entry: 256 << 20, max_total: 1 << 30, max_pixel_bytes: 2 << 30 }
+        Self {
+            max_entry: 256 << 20,
+            max_total: 1 << 30,
+            max_pixel_bytes: 2 << 30,
+            max_records: 1 << 22,
+            max_record_name_bytes: 16 << 20,
+            max_objects: 8_000_000,
+            max_values: stream::MAX_VALUES,
+            max_layers: 500_000,
+            max_outline_nodes: 4_000_000,
+            max_chars: 16 << 20,
+            max_cells: 1 << 18,
+            max_pressure_points: 1 << 20,
+            max_work: 1 << 24,
+            max_layer_name_chars: 16 << 20,
+        }
     }
 }
 
@@ -79,7 +133,7 @@ impl Entry {
 
 #[derive(Debug)]
 pub struct Archive<'a> {
-    bytes: &'a [u8],
+    src: Src<'a>,
     pub header: Header,
     /// Head revision of every named, non-deleted entry.
     entries: HashMap<String, Entry>,
@@ -90,6 +144,8 @@ pub struct Archive<'a> {
     /// Entries whose extraction failed after their size was charged: asked again, they fail
     /// again without being decompressed again.
     failed: HashMap<String, Error>,
+    /// Why the source could not be read, the first time it failed.
+    unread: Option<ErrorKind>,
 }
 
 pub(crate) struct Cursor<'a> {
@@ -130,9 +186,8 @@ impl<'a> Cursor<'a> {
     }
 }
 
-fn offset(v: u64) -> Result<usize, Error> {
-    usize::try_from(v).map_err(|_| Error::Malformed("offset beyond addressable memory"))
-}
+/// Bytes at the start of a file that hold all of its [`Header`].
+pub(crate) const HEADER_LEN: usize = 72;
 
 /// True when `bytes` start with the Affinity container signature (documents and libraries).
 pub fn is_affinity(bytes: &[u8]) -> bool {
@@ -171,16 +226,21 @@ pub fn header(bytes: &[u8]) -> Result<Header, Error> {
 }
 
 impl<'a> Archive<'a> {
+    /// Read the header and index the allocation tables in `bytes`. Entries are extracted on demand.
     pub fn open(bytes: &'a [u8], limits: Limits) -> Result<Self, Error> {
-        Self::open_within(bytes, limits, MAX_INDEX_RECORDS, MAX_INDEX_NAME_BYTES)
+        Self::open_src(Src::Bytes(bytes), limits)
     }
 
-    /// [`Archive::open`] reading at most `max_records` allocation records and keeping at most
-    /// `max_name_bytes` bytes of entry names, both over the whole table chain.
-    pub(crate) fn open_within(bytes: &'a [u8], limits: Limits, max_records: usize, max_name_bytes: usize) -> Result<Self, Error> {
-        let header = header(bytes)?;
-        let mut records_left = max_records;
-        let mut name_bytes_left = max_name_bytes;
+    /// [`Archive::open`] of a file that is read by ranges: the header and the tables now, and each
+    /// entry when it is asked for.
+    pub fn open_from(source: &'a (dyn ByteSource + Sync), limits: Limits) -> Result<Self, Error> {
+        Self::open_src(Src::Ranges(source), limits)
+    }
+
+    pub(crate) fn open_src(src: Src<'a>, limits: Limits) -> Result<Self, Error> {
+        let header = header(&src.head(HEADER_LEN)?)?;
+        let mut records_left = limits.max_records;
+        let mut name_bytes_left = limits.max_record_name_bytes;
         // Newest record per id: (table date, table index, record).
         let mut latest: HashMap<u32, (u64, usize, Option<Entry>)> = HashMap::new();
         let mut names: HashMap<u32, String> = HashMap::new();
@@ -195,7 +255,7 @@ impl<'a> Archive<'a> {
             if tables > MAX_TABLES {
                 return Err(Error::Limit("too many saved revisions"));
             }
-            let mut c = Cursor::new(bytes, offset(next)?);
+            let mut c = Walk::new(src, next);
             let tag = c.array::<4>()?;
             let level = match &tag {
                 b"#FAT" => 1,
@@ -206,11 +266,11 @@ impl<'a> Archive<'a> {
             };
             next = c.u64()?;
             let date = c.u64()?;
-            c.take(24)?;
+            c.skip(24)?;
             let files = c.u32()?;
-            c.take(8)?;
+            c.skip(8)?;
             let dirs = c.u16()?;
-            c.take(1)?;
+            c.skip(1)?;
             for _ in 0..files {
                 records_left = records_left.checked_sub(1).ok_or(Error::Limit("too many archive entries"))?;
                 let id = c.u32()?;
@@ -224,10 +284,10 @@ impl<'a> Archive<'a> {
                         let crc = c.u32()?;
                         let stored = c.u8()?;
                         if level >= 2 {
-                            c.take(4)?;
+                            c.skip(4)?;
                         }
                         if level >= 4 {
-                            c.take(4)?;
+                            c.skip(4)?;
                         }
                         // Old tables number the methods; newer ones store the method byte itself.
                         let compression = if level <= 2 {
@@ -248,12 +308,13 @@ impl<'a> Archive<'a> {
                 }
                 if flag == 0 {
                     let len = usize::from(c.u16()?);
-                    let raw = c.take(len)?;
                     // Only the first name of an id is kept: later ones are not even decoded.
                     if let std::collections::hash_map::Entry::Vacant(slot) = names.entry(id) {
-                        let name = String::from_utf8_lossy(raw);
+                        let name = String::from_utf8_lossy(c.take(len)?);
                         name_bytes_left = name_bytes_left.checked_sub(name.len()).ok_or(Error::Limit("archive entry names too long"))?;
                         slot.insert(name.into_owned());
+                    } else {
+                        c.skip(len)?;
                     }
                 }
                 // Equal dates: the first table in the chain (the newest) wins, as in afread.
@@ -265,8 +326,8 @@ impl<'a> Archive<'a> {
             for _ in 0..dirs {
                 records_left = records_left.checked_sub(1).ok_or(Error::Limit("too many archive entries"))?;
                 let len = usize::from(c.u16()?);
-                c.take(10)?;
-                c.take(len)?;
+                c.skip(10)?;
+                c.skip(len)?;
             }
         }
         let mut entries = HashMap::new();
@@ -276,7 +337,13 @@ impl<'a> Archive<'a> {
                 entries.insert(e.name.clone(), e);
             }
         }
-        Ok(Self { bytes, header, entries, revisions: tables, extracted: 0, limits, failed: HashMap::new() })
+        Ok(Self { src, header, entries, revisions: tables, extracted: 0, limits, failed: HashMap::new(), unread: None })
+    }
+
+    /// Why the source could not be read, when an entry asked for so far could not be for that
+    /// reason ([`Error::Io`]).
+    pub(crate) fn unread(&self) -> Option<Error> {
+        self.unread.map(Error::Io)
     }
 
     pub fn entry(&self, name: &str) -> Option<&Entry> {
@@ -292,7 +359,11 @@ impl<'a> Archive<'a> {
         self.extracted
     }
 
-    /// Extract an entry by name: decompress, undo the byte predictor and verify the CRC.
+    /// The limits the archive was opened with.
+    pub(crate) fn limits(&self) -> &Limits {
+        &self.limits
+    }
+
     /// What is left of the limits for documents embedded in this one.
     pub(crate) fn remaining(&self) -> Limits {
         Limits { max_total: self.limits.max_total.saturating_sub(self.extracted), ..self.limits }
@@ -308,6 +379,11 @@ impl<'a> Archive<'a> {
         Ok(())
     }
 
+    /// Extract an entry by name. Decompress it as needed, undo its byte predictor, and verify its CRC.
+    /// Check the entry's declared unpacked size against both size limits and charge it to the
+    /// total budget before extraction. If extraction fails, keep the charge and return the
+    /// same error on later requests. Missing entries return [`Error::Malformed`], exceeded
+    /// limits return [`Error::Limit`], and source read failures return [`Error::Io`].
     pub fn read(&mut self, name: &str) -> Result<Vec<u8>, Error> {
         if let Some(e) = self.failed.get(name) {
             return Err(*e);
@@ -324,27 +400,33 @@ impl<'a> Archive<'a> {
         // Charged before the work, and kept when it fails: an entry that fails its checksum
         // can't be decompressed over and over for free.
         self.extracted = total;
-        let result = extract(self.bytes, e, size);
+        let result = extract(self.src, e, size);
         if let Err(err) = result {
+            if let Error::Io(kind) = err {
+                self.unread.get_or_insert(kind);
+            }
             self.failed.insert(name.to_owned(), err);
         }
         result
     }
 }
 
-/// Decompress entry `e` of `bytes` (declared `size` bytes), undo its predictor and check its CRC.
-fn extract(bytes: &[u8], e: &Entry, size: usize) -> Result<Vec<u8>, Error> {
-    let mut c = Cursor::new(bytes, offset(e.offset)?);
-    if c.take(4)? != b"#Fil" {
+/// Decompress entry `e` of `src` (declared `size` bytes), undo its predictor and check its CRC.
+/// Compressed data is read as it is decoded, so its length takes no memory.
+fn extract(src: Src<'_>, e: &Entry, size: usize) -> Result<Vec<u8>, Error> {
+    if src.range(e.offset, 4)?.as_ref() != b"#Fil" {
         return Err(Error::Malformed("archive entry has no data block"));
     }
-    let method = e.compression & 3;
-    let stored_len = if matches!(method, 1 | 2) { e.compressed } else { e.size };
-    let data = c.take(offset(stored_len)?)?;
-    let mut out = match method {
-        1 => inflate(data, size)?,
-        2 => unzstd(data, size)?,
-        _ => data.to_vec(),
+    let data = e.offset.checked_add(4).ok_or(Error::Malformed("length overflow"))?;
+    let decoded = |decode: fn(&mut dyn BufRead, usize) -> Result<Vec<u8>, Error>| {
+        let mut reader = BufReader::new(src.reader(data, e.compressed)?);
+        let out = decode(&mut reader, size);
+        reader.get_ref().failed.map_or(out, |kind| Err(Error::Io(kind)))
+    };
+    let mut out = match e.compression & 3 {
+        1 => decoded(inflate)?,
+        2 => decoded(unzstd)?,
+        _ => src.range(data, size)?.into_owned(),
     };
     if out.len() != size {
         return Err(Error::Malformed("archive entry size mismatch"));
@@ -365,17 +447,16 @@ fn read_bounded(mut r: impl Read, size: usize) -> Result<Vec<u8>, Error> {
     Ok(out)
 }
 
-fn inflate(data: &[u8], size: usize) -> Result<Vec<u8>, Error> {
-    read_bounded(flate2::read::ZlibDecoder::new(data), size)
+fn inflate(data: &mut dyn BufRead, size: usize) -> Result<Vec<u8>, Error> {
+    read_bounded(flate2::bufread::ZlibDecoder::new(data), size)
 }
 
-fn unzstd(data: &[u8], size: usize) -> Result<Vec<u8>, Error> {
-    let mut src = data;
+fn unzstd(mut data: &mut dyn BufRead, size: usize) -> Result<Vec<u8>, Error> {
     let mut out = Vec::new();
     // Entries may hold several concatenated frames.
-    while !src.is_empty() {
+    while !data.fill_buf().map_err(|_| Error::Malformed("corrupt compressed entry"))?.is_empty() {
         let left = size.checked_sub(out.len()).ok_or(Error::Malformed("archive entry size mismatch"))?;
-        let decoder = ruzstd::decoding::StreamingDecoder::new_with_max_window_size(&mut src, MAX_ZSTD_WINDOW)
+        let decoder = ruzstd::decoding::StreamingDecoder::new_with_max_window_size(&mut data, MAX_ZSTD_WINDOW)
             .map_err(|_| Error::Malformed("corrupt compressed entry"))?;
         let frame = read_bounded(decoder, left)?;
         if frame.is_empty() {
