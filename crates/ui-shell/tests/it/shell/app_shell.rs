@@ -1350,8 +1350,7 @@ fn a_memoized_options_bar_centres_its_button_in_the_slot() {
                 out.set(Some(slot));
             }
         });
-        fixture.ctx().set_pixels_per_point(ppp);
-        fixture.room(Vec2::new(600.0, 300.0)).settle();
+        fixture.pixels_per_point(ppp).room(Vec2::new(600.0, 300.0)).settle();
         let slot = seen.get().expect("the options slot shows");
         let button = MEMO_BUTTON.with(Cell::get);
         assert!(button.height() > 0.0, "{ppp}: the button shows: {button:?}");
@@ -1441,6 +1440,27 @@ fn timed_shell(live: bool) -> (Fixture, Rc<Cell<usize>>, Rc<RefCell<String>>) {
     });
     fixture.room(Vec2::new(700.0, 400.0));
     (fixture, runs, time)
+}
+
+/// The status bar's trailing group stands on the line of the bar's members, in the middle of the slot: the slot is higher
+/// than the line the bar measures from its buttons, and both groups are centred in the slot, clear of the rule at its top.
+#[trial]
+fn a_status_bars_trailing_group_stands_on_the_members_line() {
+    for density in [Size::Compact, Size::Comfortable] {
+        for ppp in [1.0, 1.5, 2.0] {
+            for live in [false, true] {
+                let (mut fixture, _, _) = timed_shell(live);
+                fixture.pixels_per_point(ppp).density(density).settle();
+                let rect = |name: &str| fixture.by_label(name).unwrap_or_else(|| panic!("{name} shows")).rect;
+                let (bar, member, trailing) = (rect("Status"), rect("Zoom"), rect("Grid"));
+                let case = format!("{density:?} at {ppp}, live room {live}");
+                assert!(trailing.height() < bar.height(), "{case}: the button {trailing:?} leaves room in the bar {bar:?}");
+                for (name, button) in [("member", member), ("trailing", trailing)] {
+                    assert!((button.center().y - bar.center().y).abs() < 0.5, "{case}: the {name} button {button:?} is off the middle of {bar:?}");
+                }
+            }
+        }
+    }
 }
 
 /// The passes of the next `frames` frames of `fixture`.
