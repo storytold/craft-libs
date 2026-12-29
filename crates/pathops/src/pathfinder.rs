@@ -2121,6 +2121,44 @@ mod tests {
         assert_eq!(ends(rest.picked.as_ref().unwrap(), None), [50.0], "the part between the merged faces");
     }
 
+    /// A face merged on its own ends just short of a sliver, nearer than two copies of one edge can
+    /// lie, but has no edge with it. Its merge leaves the sliver out, so the rest takes it.
+    #[test]
+    fn the_rest_takes_a_sliver_that_a_face_merged_on_its_own_only_comes_near() {
+        let squares = [rect(200.0, 0.0, 210.0, 10.0), rect(300.0, 0.0, 310.0, 10.0)];
+        let join =
+            |first: PathData, more: &[PathData]| PathData::new([first].into_iter().chain(more.iter().cloned()).flat_map(|p| p.subpaths).collect());
+        let shapes = [
+            join(rect(0.0, -10.0, 100.0, 0.009), &squares),
+            join(rect(0.0, 0.0, 100.0, 0.009), &squares),
+            join(rect(0.0, 0.009_012, 100.0, 10.0), &squares[1..]),
+        ]
+        .map(|p| Shape::new(p, FillRule::NonZero, 1));
+        for with_open in [false, true] {
+            let mut shapes = shapes.to_vec();
+            if with_open {
+                shapes.push(Shape::new(line(400.0, false), FillRule::NonZero, 1));
+            }
+            let faces = if with_open { crate::shape_builder(&shapes, true).regions } else { regions(&shapes) };
+            let at = |x: f64, y: f64| faces.iter().find(|r| r.contains(Point::new(x, y))).expect("a face");
+            let (kept, merged) = ([at(50.0, -5.0), at(205.0, 5.0)], [at(50.0, 5.0), at(305.0, 5.0)]);
+            let merger = FaceMerger::new(&shapes);
+            if !with_open {
+                let slivers = |faces: &[&Region], rest: Option<(usize, &[&Region])>| {
+                    let known = merger.known.borrow_mut().find_all(faces);
+                    merger.exact(faces, &known, rest).expect("faces of the arrangement").1
+                };
+                assert_eq!(slivers(&merged, None), 0.0, "the merge of the faces on their own");
+                assert!((slivers(&kept, Some((0, &merged))) - 0.9).abs() < 1e-3, "the rest");
+            }
+            let area = |path: &PathData| crate::area(path, FillRule::NonZero);
+            let before: f64 = kept.iter().chain(&merged).map(|r| area(&r.path)).sum();
+            let after = area(&merger.merge(&merged)) + area(&merger.merge_rest(0, &kept, &merged));
+            // The planar sweep can join the edges across the 0.000012-point gap.
+            assert!((after - before - 0.9).abs() < 2e-3, "open path {with_open}: added area {}", after - before);
+        }
+    }
+
     /// The merger forgets the regions of earlier merges once it holds more than the limit.
     #[test]
     fn known_regions_go_once_there_are_more_than_the_limit() {
