@@ -3,6 +3,7 @@
 //! `windows.rs`.
 
 mod konica;
+pub(crate) mod paper_sizes;
 
 use crate::Error;
 use crate::windows_paper::PAPER_TOLERANCE;
@@ -593,13 +594,20 @@ fn unreliable_copy_provider(parameter: roxmltree::Node<'_, '_>) -> bool {
 /// Whether the job's copies are written as pages of a one-copy job, since the driver can't print
 /// them itself: it dropped the copy count from its validated ticket `xml`, it prints fewer copies
 /// than the job asks for, it multiplies them ([`Offered::software_copies`]), or it has no
-/// collation and the job has more than one page to order.
+/// collation or changed the requested collation and the job has more than one page to order.
 #[cfg(any(test, windows))]
 pub(crate) fn arranges_copies(xml: &str, job: &Job, pages: usize, offered: Offered) -> bool {
     let copies = job.copies.clamp(1, 999);
     let kept = || {
-        crate::xml::parse(xml)
-            .is_ok_and(|document| integer(&document, document.root_element(), "ParameterInit", "JobCopiesAllDocuments") == Some(copies))
+        crate::xml::parse(xml).is_ok_and(|document| {
+            let root = document.root_element();
+            let collate = root
+                .children()
+                .find(|n| n.has_tag_name((NS_PSF, "Feature")) && named(*n, "DocumentCollate"))
+                .and_then(|f| f.children().find(|n| n.has_tag_name((NS_PSF, "Option"))));
+            integer(&document, root, "ParameterInit", "JobCopiesAllDocuments") == Some(copies)
+                && (pages <= 1 || collate.is_some_and(|n| named(n, if job.collate { "Collated" } else { "Uncollated" })))
+        })
     };
     copies > 1
         && (offered.software_copies
@@ -608,12 +616,11 @@ pub(crate) fn arranges_copies(xml: &str, job: &Job, pages: usize, offered: Offer
             || !kept())
 }
 
-/// Whether a repeated job's validated one-copy ticket ([`crate::sheets::Repeat`]) prints on
-/// both sides; `None` when the copies can't safely share one job: a
-/// ambiguous duplex settings (the blank backs would be guessed), several pages per
-/// sheet, binding (booklets and offset stacking included) or stapling, which would treat every
-/// copy as one document.
-#[cfg(windows)]
+/// Whether a repeated job's one-copy ticket ([`crate::sheets::Repeat`]) prints on both sides;
+/// `None` when the copies can't safely share one job: ambiguous duplex settings (the blank backs
+/// would be guessed), several pages per sheet, binding (booklets and offset stacking included) or
+/// stapling, which would treat every copy as one document.
+#[cfg(any(test, windows))]
 pub(crate) fn one_job_sides(xml: &str, require_duplex_option: bool) -> Option<bool> {
     let document = crate::xml::parse(xml).ok()?;
     let features = |names: &'static [&'static str]| {

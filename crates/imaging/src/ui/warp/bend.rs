@@ -208,7 +208,7 @@ impl Component for WarpBend<'_> {
         let Some(space) = canvas_space(&cx.env) else { return };
         let view = &space.view;
         cx.part(HANDLE, HitShape::circle(view.to_screen(self.at), cx.style.reach))
-            .sense(Sense::DRAG | Sense::TAKE_FOCUS)
+            .sense(Sense::DRAG | Sense::TAKE_FOCUS | Sense::PASSES_MIDDLE)
             .priority(HitPriority::new(HitLevel::Handle, 0))
             .cursor(resize_cursor(view, self.per_unit))
             .focusable();

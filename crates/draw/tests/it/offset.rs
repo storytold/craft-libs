@@ -5,6 +5,7 @@ use craft_behavior::{CanvasView, PartKey};
 use craft_draw::ui::{OffsetHandle, OffsetHandles, OffsetMark, OffsetPlace};
 use craft_ui::canvas::Canvas;
 use craft_ui::contract::{Bind, CanvasControl as _, CanvasLayer, Props as _, Show as _, ShowContainer as _};
+use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{EditKind, Fixture, trial};
 use egui::{Id, Key, Modifiers, Shape, vec2};
 use std::cell::RefCell;
@@ -49,6 +50,34 @@ fn rig(rate: f64, distance: f64, reversed: bool) -> (Fixture, Rc<RefCell<Host>>)
     fixture.room(vec2(400.0, 400.0));
     fixture.settle();
     (fixture, host)
+}
+
+/// Assistive technology sets a handle's value, down to its least, as one edit; a request during a drag is dropped.
+#[trial]
+fn a_set_value_request_sets_an_offset_handle() {
+    let (mut fixture, host) = rig(1.0, 10.0, false);
+    let target = fixture.by_label("Feather").expect("handle");
+    for (asked, expected) in [(35.0, 35.0), (-4.0, 0.0), (0.0, 0.0)] {
+        fixture.access(AccessActionKind::SetValue(asked), &target).settle();
+        assert_eq!(host.borrow().handles[0].value, expected);
+    }
+    assert_eq!(host.borrow().events, [EditKind::Set, EditKind::Set], "the value it has is no edit");
+
+    host.borrow_mut().handles[0].value = -4.0;
+    host.borrow_mut().events.clear();
+    fixture.settle();
+    let shown = fixture.tree().numeric_of(target.node).and_then(|number| number.value).expect("the handle has a value");
+    fixture.access(AccessActionKind::SetValue(shown), &target).settle();
+    assert_eq!(host.borrow().handles[0].value, -4.0);
+    assert!(host.borrow().events.is_empty());
+
+    host.borrow_mut().handles[0].value = 0.0;
+    fixture.settle();
+    let from = fixture.by_label("Feather").expect("handle").center();
+    fixture.drag_hold_at(from, vec2(0.0, -20.0));
+    let dragged = host.borrow().handles[0].value;
+    fixture.access(AccessActionKind::SetValue(90.0), &target).settle();
+    assert_eq!(host.borrow().handles[0].value, dragged);
 }
 
 fn dragged(rate: f64, by: egui::Vec2) -> (f64, Vec<EditKind>) {

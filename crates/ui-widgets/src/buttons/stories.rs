@@ -4,7 +4,7 @@ use super::{
     Arrangement, Button, ButtonChord, CommandSearch, ControlPlace, GroupLevel, IconButton, IconButtonShape, Link, LinkLook, PopupMark, PressFocus,
     PushButtonLook, SplitButton, SplitMenu, SplitMenuEnablement, ToggleButton,
 };
-use crate::contract::{Bind, BodyCx, Entry, LeastWidth, PopupKind, Props as _, Show as _, ShowContainer as _, Sizing, Trigger, Validity};
+use crate::contract::{Bind, BodyCx, Entry, LeastWidth, PopupKind, Props as _, Show as _, ShowContainer as _, Sizing, Trigger, Validity, clicked};
 use crate::display::{Picture, PictureSize, Shade, Text};
 use crate::layout_components::{Grid, Row, Stack};
 use crate::list::{ThumbAspect, ThumbSize};
@@ -77,6 +77,21 @@ fn icon_button_drag_source(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
             .show(ui);
     }
     StoryOutput::default()
+}
+
+/// Push buttons that are drag sources and still click: a mixer's channel names, which a drag moves and a click picks.
+#[story(Button<'static>, covers = [], drive = Drive::Activate)]
+fn button_drag_source(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Row::new()
+        .show(ui, |ui, _| {
+            let mut output = StoryOutput::from(Button::new("Drums").drag_source("Drums", crate::contract::DragPreview::None).show(ui));
+            for name in ["Bass", "Keys"] {
+                output.clicked |= StoryOutput::from(Button::new(name).drag_source(name, crate::contract::DragPreview::None).show(ui)).clicked;
+            }
+            output
+        })
+        .inner
+        .unwrap_or_default()
 }
 
 /// Every variant at each size (rows, each under its name) at rest, disabled and loading (columns). Where the full grid
@@ -205,6 +220,18 @@ fn icon_button_round(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     IconButton::new(IconId::new("close")).label("Close").size(ControlSize::Md).shape(IconButtonShape::Round).show(ui).into()
 }
 
+/// The glyph alone, as wide as it is, for the end of a line of text.
+#[story(IconButton<'static>, covers = [], drive = Drive::Never, title = "Glyph")]
+fn icon_button_glyph(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    IconButton::new(IconId::new("refresh")).label("Refresh").shape(IconButtonShape::Glyph).show(ui).into()
+}
+
+/// While what it started is under way: a spinner in the glyph's place.
+#[story(IconButton<'static>,covers = [], drive = Drive::Never, title = "Loading")]
+fn icon_button_loading(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    IconButton::new(IconId::new("refresh")).label("Refresh").loading(true).show(ui).into()
+}
+
 /// A menu button that picks one of its menu's rows, as an Align To button does: it reads as a combo box named by its
 /// label, with the picked row as its value, and the picked row carries the check mark.
 #[story(IconButton<'static>, covers = [], title = "Choice")]
@@ -227,14 +254,17 @@ fn icon_button_choice(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     button.into()
 }
 
-/// A button whose press leaves the editor focused.
+/// A button whose press leaves the editor focused. Its click moves no focus, so the story reports it as its own.
 #[story(IconButton<'static>, covers = [], drive = Drive::Never, title = "Keep focus")]
 fn icon_button_keep_focus(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let shown = Row::new().show(ui, |ui, _| {
         crate::text::TextField::new("Text", Bind::bound(data.value("focus_text", String::new()))).show(ui);
-        IconButton::new(IconId::new("close")).label("Close").press_focus(PressFocus::Keep).show(ui);
+        clicked(&IconButton::new(IconId::new("close")).label("Close").press_focus(PressFocus::Keep).show(ui))
     });
-    shown.into()
+    let closed = shown.inner == Some(true);
+    let mut output = StoryOutput::from(shown);
+    output.clicked |= closed;
+    output
 }
 
 /// A tool strip: the first tool selected, as the gallery card shows it.
@@ -483,6 +513,18 @@ fn button_as_page_action(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
         },
     )
     .into()
+}
+
+/// The two states of a labelled toggle with a filled resting face.
+#[story(ToggleButton<'static>, covers = [], drive = Drive::Never)]
+fn toggle_button_filled(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(super::TextToggleLook::new(super::ActiveLook::Solid).filled());
+        },
+        |ui| toggle_button_on(ui, data),
+    )
 }
 
 /// One toggle off and one on with an icon, as the gallery card shows them.
