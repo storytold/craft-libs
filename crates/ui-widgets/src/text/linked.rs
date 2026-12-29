@@ -591,7 +591,7 @@ impl<const N: usize> Component for LinkedFields<'_, N> {
         // Read once: the link child below may write the link's binding.
         let lines = self.lines();
         let (cells, link_cell) = arrange(self.layout, self.field_count(lines), self.link_room(), cx.rect.size(), cx.style.metrics.gap);
-        let flow = Flow::new(cx.rect, cx.env.direction().is_rtl());
+        let flow = Flow::new(cx.rect, cx.flow.is_rtl());
         let place = |logical: Rect| flow.to_physical(logical.translate(cx.rect.min.to_vec2()));
         // In the gutter layout every caption keeps the link and the gap free before it; a field without one starts past them.
         let lead = if self.layout == LinkedLayout::Gutter && self.link_room() { link_cell.width() + cx.style.metrics.gap } else { 0.0 };
@@ -670,7 +670,7 @@ impl<const N: usize> Component for LinkedFields<'_, N> {
             let unscaled = |value: f64| scale.map_or(value, |(base, _)| base * value / 100.0);
             match child {
                 Part::Number(out) => cx.adopt(&out.edit, &base, |value: &Option<f64>, mine| {
-                    *mine = follow(mode, linked, base, changed, value.map(&unscaled), &ranges);
+                    *mine = follow(mode, linked, base, changed, value.map(unscaled), &ranges);
                 }),
                 Part::Slider(out) => cx.adopt(&out.edit, &base, |value: &f64, mine| {
                     *mine = follow(mode, linked, base, changed, Some(unscaled(*value)), &ranges);

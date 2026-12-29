@@ -4,12 +4,20 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['crates/geom/**', 'crates/pathops/**', 'crates/trace/**', 'crates/testkit/**', 'vendor/kurbo/**', 'vendor/linesweeper/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/vector-kernel.yml']
+    paths: ['crates/geom/**', 'crates/pathops/**', 'crates/trace/**', 'crates/testkit/**', 'vendor/kurbo/**', 'vendor/linesweeper/**', '.config/cargo-dev.toml', '.config/cargo-ci.toml', 'Cargo.toml', 'Cargo.lock', '.github/workflows/vector-kernel.yml']
   pull_request:
-    paths: ['crates/geom/**', 'crates/pathops/**', 'crates/trace/**', 'crates/testkit/**', 'vendor/kurbo/**', 'vendor/linesweeper/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/vector-kernel.yml']
+    paths: ['crates/geom/**', 'crates/pathops/**', 'crates/trace/**', 'crates/testkit/**', 'vendor/kurbo/**', 'vendor/linesweeper/**', '.config/cargo-dev.toml', '.config/cargo-ci.toml', 'Cargo.toml', 'Cargo.lock', '.github/workflows/vector-kernel.yml']
 
 permissions:
   contents: read
+
+env:
+  # A stalled git download is dropped and tried again (scripts/test-git-downloads.py).
+  CARGO_NET_GIT_FETCH_WITH_CLI: "false"
+  CARGO_NET_RETRY: "5"
+  GIT_HTTP_LOW_SPEED_LIMIT: "10000"
+  GIT_HTTP_LOW_SPEED_TIME: "60"
+  HTTP_TIMEOUT: "30"
 
 concurrency:
   # One group per pull request and per branch: a newer push cancels the run it supersedes, on main
@@ -21,6 +29,7 @@ concurrency:
 # that read PROPTEST_CASES get a deeper run, and the kernel is built for wasm32.
 jobs:
   proptests:
+    # property-seed: allow(starts only when the kernel, its test kit or its build changes, and searches deeper there)
     name: Kernel proptests at depth
     timeout-minutes: 30
     runs-on: ubuntu-latest
@@ -35,12 +44,12 @@ jobs:
           toolchain: stable
       - name: PathOps properties, 1024 cases
         if: github.event_name != 'workflow_dispatch'
-        run: cargo test --locked -p craft-pathops --test it -- 'props::' 'prop_pathops::'
+        run: cargo test --locked --config .config/cargo-dev.toml --config .config/cargo-ci.toml -p craft-pathops --test it -- 'props::' 'prop_pathops::'
         env:
           PROPTEST_CASES: "1024"
       - name: Full kernel suites with default features
         if: github.event_name == 'workflow_dispatch'
-        run: cargo test --locked -p craft-geom -p craft-pathops -p craft-trace
+        run: cargo test --locked --config .config/cargo-dev.toml --config .config/cargo-ci.toml -p craft-geom -p craft-pathops -p craft-trace
         env:
           PROPTEST_CASES: "1024"
 

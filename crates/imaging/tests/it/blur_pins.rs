@@ -10,8 +10,9 @@ use craft_imaging::ui::blur_pins::{
     iris_point, round_handle,
 };
 use craft_ui::canvas::Canvas;
-use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
-use craft_ui::testing::{Fixture, pointer, trial};
+use craft_ui::contract::{Bind, Role, Show as _, ShowContainer as _};
+use craft_ui::testing::focus::AccessActionKind;
+use craft_ui::testing::{Fixture, Target, pointer, trial};
 use egui::{Modifiers, Pos2, Rect, pos2};
 
 const BOUNDS: [f64; 4] = [0.0, 0.0, 1000.0, 800.0];
@@ -107,11 +108,18 @@ struct Overlay {
 }
 
 fn overlay(pins: BlurPins) -> Overlay {
+    overlay_with_rerun(pins, false)
+}
+
+fn overlay_with_rerun(pins: BlurPins, rerun: bool) -> Overlay {
     let pins = Rc::new(RefCell::new(pins));
     let view = Rc::new(Cell::new(None));
     let ignored = Rc::new(RefCell::new(Vec::new()));
     let (shown_pins, shown_view, seen) = (Rc::clone(&pins), Rc::clone(&view), Rc::clone(&ignored));
     let mut fixture = Fixture::new(move |ui| {
+        if rerun && ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("the trial runs the pass again");
+        }
         let room = ui.available_rect_before_wrap();
         let canvas_view = CanvasView::new(room, Point::new(200.0, 150.0), 1.0);
         shown_view.set(Some(canvas_view));
@@ -182,6 +190,31 @@ fn blur_pins_ring_drag_turns_the_amount_over_several_frames() {
     // Three quarter turns: 15 + 0.75 * 500.
     let amount = o.pins.borrow().pins[0].amount;
     assert!((amount - 390.0).abs() < 1.0, "{amount}");
+}
+
+/// Assistive technology sets a pin's amount, up to its kind's most, and selects the pin; a request during a drag is
+/// dropped.
+#[trial]
+fn blur_pins_take_an_amount_from_assistive_technology() {
+    let mut o = overlay_with_rerun(pins_of(BlurKind::Field, &[15.0, 40.0]), true);
+    let pins: Vec<_> = o.fixture.by_role(Role::SLIDER);
+    let amount = |o: &Overlay, target: &Target| o.fixture.tree().numeric_of(target.node).and_then(|number| number.value);
+    let second = *pins.iter().find(|pin| amount(&o, pin) == Some(40.0)).expect("the second pin has a node");
+    let shown = amount(&o, &second).expect("the pin has an amount");
+    o.fixture.access(AccessActionKind::SetValue(shown), &second).settle();
+    assert_eq!(o.pins.borrow().selected, Some(0), "the same amount leaves the selection alone");
+
+    for (asked, expected) in [(120.0, 120.0), (1e6, BlurKind::Field.max())] {
+        o.fixture.access(AccessActionKind::SetValue(asked), &second).settle();
+        let held = o.pins.borrow();
+        assert_eq!((held.pins[0].amount, held.pins[1].amount, held.selected), (15.0, expected, Some(1)));
+    }
+
+    let centre = o.at(100.0, 150.0);
+    o.press(centre);
+    o.move_to(centre + egui::Vec2::new(30.0, 0.0));
+    o.fixture.access(AccessActionKind::SetValue(1.0), &second).settle();
+    assert_eq!(o.pins.borrow().pins[1].amount, BlurKind::Field.max());
 }
 
 // A press with Cmd (Ctrl) held is the host's: no pin is added and the overlay reports the press.
