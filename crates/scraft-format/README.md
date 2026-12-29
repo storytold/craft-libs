@@ -28,6 +28,8 @@ likewise unknown to v1 and v2 readers, so those files declare at least 3. A sour
 (`reference.external`) also declares at least 3: a v1 or v2 reader would open it but drop the link on
 save, and the file would come back as managed media. Identities and digests alone keep the lower version,
 since losing them on an older build's save is harmless.
+MIDI hidden by a start trim (`Clip::before_start`) keeps the lower version too: it is never heard, so an
+older reader opens the session with the same sound, but drops the hidden events on its next save.
 
 The application still maps sessions to UI state, engine state, media paths and audio pools. The
 session schema and its format-specific parsing, writing, sanitization and validation live here.
