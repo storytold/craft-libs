@@ -5,9 +5,15 @@ use std::collections::{HashMap, HashSet};
 use glam::{DVec3, Vec3};
 
 use super::{
-    area_direction,
+    area_direction, reserve_entry, try_filled, try_grow, try_push, try_with_capacity,
     welded_face::{WeldedFace, directions_are_coplanar},
 };
+use crate::{GeomError, Result};
+
+/// What [`GeomError::OutOfMemory`] names when a list of the faces around a weld, or the set of
+/// their directions, cannot be reserved.
+const WELD_FACES: &str = "faces around a weld";
+const FACE_DIRECTIONS: &str = "face directions";
 
 /// Most distinct faces around one welded vertex whose sides are found by following shared edges.
 /// The search can compare every pair of them. A vertex with more keeps the sides its faces get
@@ -76,17 +82,18 @@ struct Scratch {
 /// One normal per vertex: the area-weighted sum of the faces at its welded position that lie on
 /// its side of the surface. A vertex whose own faces lie on both sides, or whose sum is zero,
 /// gets the sum of its own faces, and +Y when that is zero too. `face_at` returns a triangle's
-/// corners and area vector, or `None` when an index is out of range.
+/// corners and area vector, or `None` when an index is out of range. The only error is memory
+/// that cannot be reserved.
 pub(super) fn smooth_welded_normals(
     positions: &[Vec3],
     welded_vertices: &[u32],
     welded_count: usize,
     triangles: &[[u32; 3]],
     face_at: impl Fn([u32; 3]) -> Option<([usize; 3], DVec3)>,
-) -> Vec<Vec3> {
-    let mut own_sums = vec![DVec3::ZERO; welded_vertices.len()];
-    let mut incident_sides = vec![[false; 2]; welded_vertices.len()];
-    let mut welded_normals = vec![WeldedNormal::default(); welded_count];
+) -> Result<Vec<Vec3>> {
+    let mut own_sums = try_filled(welded_vertices.len(), DVec3::ZERO, "normal sums")?;
+    let mut incident_sides = try_filled(welded_vertices.len(), [false; 2], "vertex sides")?;
+    let mut welded_normals = try_filled(welded_count, WeldedNormal::default(), "welded normals")?;
 
     for (indices, area) in triangles.iter().copied().filter_map(&face_at) {
         let Some(direction) = area_direction(area) else {
@@ -109,18 +116,15 @@ pub(super) fn smooth_welded_normals(
     }
 
     if welded_normals.iter().any(WeldedNormal::needs_connectivity) {
-        resolve_connected_sides(positions, welded_vertices, triangles, &face_at, &mut welded_normals, &mut incident_sides);
+        resolve_connected_sides(positions, welded_vertices, triangles, &face_at, &mut welded_normals, &mut incident_sides)?;
     }
 
-    welded_vertices
-        .iter()
-        .zip(own_sums)
-        .zip(incident_sides)
-        .map(|((&weld, own_sum), sides)| {
-            let welded_sum = welded_normals[weld as usize].sum_for(sides);
-            welded_sum.and_then(area_direction).or_else(|| area_direction(own_sum)).unwrap_or(Vec3::Y)
-        })
-        .collect()
+    let mut normals = try_with_capacity(welded_vertices.len(), "normals")?;
+    normals.extend(welded_vertices.iter().zip(own_sums).zip(incident_sides).map(|((&weld, own_sum), sides)| {
+        let welded_sum = welded_normals[weld as usize].sum_for(sides);
+        welded_sum.and_then(area_direction).or_else(|| area_direction(own_sum)).unwrap_or(Vec3::Y)
+    }));
+    Ok(normals)
 }
 
 fn resolve_connected_sides(
@@ -130,7 +134,7 @@ fn resolve_connected_sides(
     face_at: &impl Fn([u32; 3]) -> Option<([usize; 3], DVec3)>,
     welded_normals: &mut [WeldedNormal],
     incident_sides: &mut [[bool; 2]],
-) {
+) -> Result<()> {
     // With this many faces or fewer, copies of a face are not looked up.
     const MAX_DIRECT_FACE_COUNT: usize = 16;
 
@@ -147,7 +151,7 @@ fn resolve_connected_sides(
         welded_normals[weld].needs_connectivity().then_some(weld)
     };
 
-    let mut offsets = vec![0; welded_normals.len() + 1];
+    let mut offsets = try_filled(welded_normals.len() + 1, 0, "weld offsets")?;
     for weld in source_indices.iter().filter_map(|&index| weld_at(welded_normals, index)) {
         offsets[weld] += 1;
     }
@@ -160,7 +164,7 @@ fn resolve_connected_sides(
     }
 
     // Filled backwards, so each range lists its corners in the mesh's order.
-    let mut corners = vec![0; corner_count];
+    let mut corners = try_filled(corner_count, 0, "weld corners")?;
     for (corner, &index) in source_indices.iter().enumerate().rev() {
         let Some(weld) = weld_at(welded_normals, index) else {
             continue;
@@ -201,19 +205,22 @@ fn resolve_connected_sides(
 
             let face_index = faces.len();
             let representative = if find_duplicates {
-                *representative_by_face.entry((neighbors, direction_bits(direction))).or_insert(face_index)
+                let key = (neighbors, direction_bits(direction));
+                reserve_entry(&mut representative_by_face, &key, "distinct faces")?;
+                *representative_by_face.entry(key).or_insert(face_index)
             } else {
                 face_index
             };
 
             if representative == face_index {
-                representatives.push(face_index);
+                try_push(&mut representatives, face_index, WELD_FACES)?;
             }
 
-            faces.push(WeldedFace { source_corner: corner, neighbors, area, direction, representative, opposite_side: None });
+            let face = WeldedFace { source_corner: corner, neighbors, area, direction, representative, opposite_side: None };
+            try_push(&mut faces, face, WELD_FACES)?;
         }
 
-        welded_normal.has_opposing_face |= classify_sides(&mut faces, &representatives, &mut scratch, &positions_at);
+        welded_normal.has_opposing_face |= classify_sides(&mut faces, &representatives, &mut scratch, &positions_at)?;
         if !welded_normal.has_opposing_face {
             continue;
         }
@@ -231,6 +238,7 @@ fn resolve_connected_sides(
             incident_sides[source_indices[face.source_corner] as usize][side] = true;
         }
     }
+    Ok(())
 }
 
 /// The components of a direction as bits, with a negative zero as zero.
@@ -241,17 +249,27 @@ fn direction_bits(direction: Vec3) -> [u32; 3] {
 /// Sets [`WeldedFace::opposite_side`] of every representative, and returns whether two of them
 /// face opposite ways. With more than [`MAX_CONNECTED_FACES`] of them, only exactly opposite
 /// directions count, such as those of a face and its reversed copy.
-fn classify_sides(faces: &mut [WeldedFace], representatives: &[usize], scratch: &mut Scratch, positions_at: &impl Fn(usize) -> [Vec3; 3]) -> bool {
+fn classify_sides(
+    faces: &mut [WeldedFace],
+    representatives: &[usize],
+    scratch: &mut Scratch,
+    positions_at: &impl Fn(usize) -> [Vec3; 3],
+) -> Result<bool> {
     if representatives.len() > MAX_CONNECTED_FACES {
         let anchor = faces[0].direction;
         for &index in representatives {
             faces[index].opposite_side = Some(disconnected_side(anchor, faces[index].direction));
         }
-        let directions: HashSet<[u32; 3]> = representatives.iter().map(|&index| direction_bits(faces[index].direction)).collect();
-        return representatives.iter().any(|&index| directions.contains(&direction_bits(-faces[index].direction)));
+        let mut directions: HashSet<[u32; 3]> = HashSet::new();
+        #[cfg(test)]
+        super::tests::reservation(FACE_DIRECTIONS)?;
+        directions.try_reserve(representatives.len()).map_err(|_| GeomError::OutOfMemory(FACE_DIRECTIONS))?;
+        directions.extend(representatives.iter().map(|&index| direction_bits(faces[index].direction)));
+        return Ok(representatives.iter().any(|&index| directions.contains(&direction_bits(-faces[index].direction))));
     }
 
     scratch.edges.clear();
+    try_grow(&mut scratch.edges, representatives.len() * 2, "edges around a weld")?;
     scratch.edges.extend(representatives.iter().flat_map(|&index| faces[index].neighbors.map(|neighbor| (neighbor, index))));
     scratch.edges.sort_unstable();
 
@@ -265,7 +283,7 @@ fn classify_sides(faces: &mut [WeldedFace], representatives: &[usize], scratch: 
         // Nothing connects this face to the ones before it, so its direction decides.
         faces[seed].opposite_side = Some(disconnected_side(faces[0].direction, faces[seed].direction));
         scratch.connected.clear();
-        has_opposing_face |= propagate_edges(faces, scratch, seed, positions_at);
+        has_opposing_face |= propagate_edges(faces, scratch, seed, positions_at)?;
 
         // A face in the plane of any connected one belongs to its sheet without a shared edge.
         let mut cursor = 0;
@@ -290,7 +308,7 @@ fn classify_sides(faces: &mut [WeldedFace], representatives: &[usize], scratch: 
                 let opposite = cosine < 0.0;
                 faces[candidate].opposite_side = Some(side ^ opposite);
                 has_opposing_face |= opposite;
-                has_opposing_face |= propagate_edges(faces, scratch, candidate, positions_at);
+                has_opposing_face |= propagate_edges(faces, scratch, candidate, positions_at)?;
                 if scratch.connected.len() == remaining {
                     break;
                 }
@@ -300,17 +318,17 @@ fn classify_sides(faces: &mut [WeldedFace], representatives: &[usize], scratch: 
         remaining -= scratch.connected.len();
     }
 
-    has_opposing_face
+    Ok(has_opposing_face)
 }
 
 /// Carries the side of `seed` across shared edges to every face they reach, adds those faces to
 /// `scratch.connected`, and returns whether an edge joins two faces that face opposite ways.
-fn propagate_edges(faces: &mut [WeldedFace], scratch: &mut Scratch, seed: usize, positions_at: &impl Fn(usize) -> [Vec3; 3]) -> bool {
+fn propagate_edges(faces: &mut [WeldedFace], scratch: &mut Scratch, seed: usize, positions_at: &impl Fn(usize) -> [Vec3; 3]) -> Result<bool> {
     let mut has_opposing_face = false;
-    scratch.pending.push(seed);
+    try_push(&mut scratch.pending, seed, WELD_FACES)?;
 
     while let Some(index) = scratch.pending.pop() {
-        scratch.connected.push(index);
+        try_push(&mut scratch.connected, index, WELD_FACES)?;
         let side = faces[index].opposite_side == Some(true);
         for neighbor in faces[index].neighbors {
             let first_edge = scratch.edges.partition_point(|&(edge, _)| edge < neighbor);
@@ -326,13 +344,13 @@ fn propagate_edges(faces: &mut [WeldedFace], scratch: &mut Scratch, seed: usize,
                 has_opposing_face |= opposite;
                 if faces[adjacent].opposite_side.is_none() {
                     faces[adjacent].opposite_side = Some(side ^ opposite);
-                    scratch.pending.push(adjacent);
+                    try_push(&mut scratch.pending, adjacent, WELD_FACES)?;
                 }
             }
         }
     }
 
-    has_opposing_face
+    Ok(has_opposing_face)
 }
 
 /// The side of a face that no edge or plane connects to the anchor. For perpendicular directions
@@ -357,6 +375,7 @@ fn dominant_component_is_negative(direction: Vec3) -> bool {
 mod tests {
     use super::*;
     use crate::Mesh;
+    use crate::mesh::tests::fail_reservation_after;
 
     thread_local! {
         /// Times [`classify_sides`] looked at a face while searching for one in the same plane.
@@ -409,6 +428,27 @@ mod tests {
 
             assert!(normals.iter().all(|normal| normal.is_normalized()), "every vertex has a unit normal");
             assert!((normals[3] + normals[0]).length() < 1e-5, "the reversed copy of the first sliver faces the other way: {:?}", normals[3]);
+        }
+    }
+
+    #[test]
+    fn a_weld_with_too_many_distinct_faces_reports_a_failed_reservation() {
+        for (allowed, fails) in [(0, true), (1, false)] {
+            let face = |source_corner| WeldedFace {
+                source_corner,
+                neighbors: [1, 2],
+                area: DVec3::Z,
+                direction: Vec3::Z,
+                representative: source_corner,
+                opposite_side: None,
+            };
+            let mut faces: Vec<_> = (0..=MAX_CONNECTED_FACES).map(face).collect();
+            let representatives: Vec<usize> = (0..faces.len()).collect();
+            fail_reservation_after(Some(allowed));
+            let result = classify_sides(&mut faces, &representatives, &mut Scratch::default(), &|_| [Vec3::ZERO; 3]);
+            fail_reservation_after(None);
+            assert_eq!(matches!(result, Err(GeomError::OutOfMemory(FACE_DIRECTIONS))), fails);
+            assert_eq!(matches!(result, Ok(false)), !fails);
         }
     }
 
