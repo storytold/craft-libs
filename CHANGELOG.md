@@ -396,6 +396,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A component that takes clicks or the focus and wraps its content tells the row so with `Component::wraps_whole`.
   `MeasureCx::widest_word`, `least_wrapped` and `least_doc` give the least of a text that wraps.
 
+### craft-drawingml: an equation's text is its linear format
+
+- The text of an equation read from a presentation (`RunKind::Math`) is craft-math's linear format: one half g t squared
+  is `h=1/2gt^2`. Before, it was the texts of its parts joined together, `h=12gt2`, so fractions, roots, scripts and the
+  signs of sums and integrals were lost. An equation that does not read completely as OMML keeps the joined text. The
+  kept OMML is unchanged.
+- The text is for display: the `▒` that ends the limits of a sum or integral is a space in it, so it may not read back
+  as the same equation.
+
 ### craft-font-store: a removed or replaced font stays away when its old file can't be deleted
 
 - After an install that was cut short, the old file of a font could go back into the family's folder although the font

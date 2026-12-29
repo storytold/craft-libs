@@ -2838,6 +2838,7 @@ dependencies = [
 name = "craft-drawingml"
 version = "0.1.0"
 dependencies = [
+ "craft-math",
  "craft-testkit",
  "craft-xml",
  "jiff",
