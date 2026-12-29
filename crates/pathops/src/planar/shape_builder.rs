@@ -429,7 +429,8 @@ fn on_one_line(sp: &SubPath) -> bool {
     let Some(from) = sp.anchors.first().map(|a| a.p) else { return true };
     let points = || sp.anchors.iter().flat_map(|a| [a.p, a.h_in, a.h_out]).map(|p| p - from);
     let along = points().max_by(|a, b| a.hypot2().total_cmp(&b.hypot2())).unwrap_or_default();
-    points().all(|v| v.cross(along).abs() <= 1e-12 * along.hypot2())}
+    points().all(|v| v.cross(along).abs() <= 1e-12 * along.hypot2())
+}
 
 /// `path` without `piece`, a run along one of its subpaths between two points (a Shape Builder
 /// edge): a closed subpath opens there, an open one splits in two (or loses an end), and a piece
