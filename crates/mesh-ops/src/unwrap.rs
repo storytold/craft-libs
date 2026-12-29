@@ -292,6 +292,21 @@ pub fn auto_unwrap(mesh: &mut Mesh, padding_texels: f32, resolution: u32) -> Res
     auto_unwrap_with_limits(mesh, padding_texels, resolution, UnwrapLimits::default())
 }
 
+/// The normal (`None` for a degenerate face) and the area of every triangle.
+fn face_normals_and_areas(mesh: &Mesh) -> Result<(Vec<Option<Vec3>>, Vec<f64>)> {
+    let n = mesh.triangle_count();
+    let pos = |v: usize| mesh.positions.get(v).copied().unwrap_or_default();
+    let mut normals = try_with_capacity(n, "face normals")?;
+    let mut areas = try_with_capacity(n, "face areas")?;
+    for t in 0..n {
+        let [a, b, c] = mesh.tri(t).unwrap_or([0; 3]).map(pos);
+        let cr = corner_cross(a, b, c);
+        areas.push(cr.length() * 0.5);
+        normals.push(cr.try_normalize().map(|n| n.as_vec3()));
+    }
+    Ok((normals, areas))
+}
+
 /// [`auto_unwrap`] with the size limits `limits` in place of the default ones.
 pub fn auto_unwrap_with_limits(mesh: &mut Mesh, padding_texels: f32, resolution: u32, limits: UnwrapLimits) -> Result<usize> {
     check_input(mesh, limits)?;
@@ -306,15 +321,7 @@ pub fn auto_unwrap_with_limits(mesh: &mut Mesh, padding_texels: f32, resolution:
     let pos = |v: usize| mesh.positions.get(v).copied().unwrap_or_default();
     let wid = |v: usize| weld.get(v).copied().unwrap_or(u32::MAX);
 
-    // Face normals (None for degenerate faces) and materials.
-    let mut normal: Vec<Option<Vec3>> = try_with_capacity(n, "face normals")?;
-    let mut area = try_with_capacity(n, "face areas")?;
-    for t in 0..n {
-        let [a, b, c] = mesh.tri(t).unwrap_or([0; 3]).map(pos);
-        let cr = corner_cross(a, b, c);
-        area.push(cr.length() * 0.5);
-        normal.push(cr.try_normalize().map(|n| n.as_vec3()));
-    }
+    let (normal, area) = face_normals_and_areas(mesh)?;
     let material = face_materials(mesh)?;
 
     // Manifold edge adjacency over welded vertices: edge → (face, face, count).
