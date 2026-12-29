@@ -227,6 +227,24 @@ pub(super) fn raw_attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
     }
 }
 
+/// The columns that the section or index `xml` (its markup) has by its own style, or the styles
+/// that one is based on, among the definitions kept (`defs`), in a text `width` points wide.
+pub(super) fn section_columns(defs: &BTreeMap<String, Arc<str>>, xml: &str, width: f32) -> Option<craft_wordmodel::section::Columns> {
+    let tag = |xml: &str, attr: &str| raw_attr(xml.get(..xml.find('>')?)?, attr).map(|v| attr_text(v).into_owned());
+    let name = tag(xml, "text:style-name")?;
+    let mut styles = String::new();
+    let mut next = Some(name.clone());
+    for _ in 0..16 {
+        let Some(n) = next else { break };
+        let Some(def) = ["auto", "common"].iter().find_map(|g| defs.get(&format!("{g}:{n}|section"))) else { break };
+        styles.push_str(def);
+        next = tag(def, "style:parent-style-name");
+    }
+    let mut read = super::styles::Styles::default();
+    read.read(format!("<styles>{styles}</styles>").as_bytes(), false);
+    read.columns(&name, width)
+}
+
 /// The children of `container` (a child of the root) in `xml` (a part WordCraft wrote): each
 /// one's key in `group` (as [`defs`] gives it) and its markup's byte range; and the range of
 /// the container's content (`None` when there is no such container).

@@ -31,8 +31,9 @@ impl Body<'_> {
             if self.index.is_none() && self.note.is_none() && self.del.is_none() && !self.in_tc && self.frame.is_none() {
                 self.end_para();
                 // In columns of its own on a page without (an index is a section too). Not at the
-                // start of the text, where they would be the page's.
-                if self.containers.first().is_some_and(|body| !body.is_empty()) {
+                // start of the text, where they would be the page's, nor in a section kept as read,
+                // which would end at theirs.
+                if self.kept_sections.iter().all(Option::is_none) && self.containers.first().is_some_and(|body| !body.is_empty()) {
                     self.start_columns(a, |c, open| c.count > 1 && open.count == 1);
                 }
                 self.start_index(name);

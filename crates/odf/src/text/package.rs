@@ -1182,7 +1182,7 @@ fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
         let wrapped = k > 0
             && sec.start == SectionStart::Continuous
             && (sec.columns.count != page_cols.count || (sec.columns.count > 1 && sec.columns != page_cols))
-            && !w.has_own_columns(flow.blocks.get(range.clone()).unwrap_or(&[]));
+            && !w.has_own_columns(sec, flow.blocks.get(range.clone()).unwrap_or(&[]));
         // A list cut at the boundary goes on numbering in the new section.
         let list_at = |b: Option<&FBlock>| matches!(b, Some(FBlock::Para(p)) if p.list.is_some());
         w.continue_list = k > 0 && list_at(flow.blocks.get(range.start)) && list_at(range.start.checked_sub(1).and_then(|i| flow.blocks.get(i)));

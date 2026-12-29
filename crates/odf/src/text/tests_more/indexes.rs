@@ -162,7 +162,25 @@ fn an_indexs_own_columns_are_read_and_written() {
     let craft_wordmodel::Block::Para(p) = std::sync::Arc::make_mut(&mut d.body[1]) else { panic!("a paragraph") };
     let end = p.text.len();
     p.insert_text(end, "0", &Default::default()).unwrap();
+    let bytes = export(&d).unwrap();
+    assert_eq!(sections(&import(&bytes).unwrap()), read);
+    assert!(content_of(&bytes).contains("apple, 10") && !content_of(&bytes).contains("apple, 1<"));
+    // Its columns those of a section around it, not its own: the section is written.
+    let around = |section: &str, own: &str| {
+        content
+            .replace(r#"<text:alphabetical-index text:style-name="Sect1""#, &format!("{section}<text:alphabetical-index{own}"))
+            .replace("</text:alphabetical-index>", "</text:alphabetical-index></text:section>")
+    };
+    let d = open(&around(r#"<text:section text:style-name="Sect1" text:name="S">"#, ""));
+    assert_eq!(sections(&d), read);
     assert_eq!(sections(&import(&export(&d).unwrap()).unwrap()), read);
+    // In a section without columns, which keeps all it is around.
+    let whole = around("", r#" text:style-name="Sect1""#)
+        .replace("<text:p>Before.", r#"<text:section text:protected="true" text:name="S"><text:p>Before."#)
+        .replace("</text:section><text:p>After.</text:p>", "<text:p>After.</text:p></text:section>");
+    let c = content_of(&export(&open(&whole)).unwrap());
+    let protected = c.split_once(r#"text:protected="true""#).unwrap().1.split_once("</text:section>").unwrap().0;
+    assert!(["Before.", "apple, 1", "After."].iter().all(|t| protected.contains(t)), "{c}");
     // First in the text, the page isn't set in its columns.
     let first = open(&content.replace("<text:p>Before.</text:p>", ""));
     assert_eq!(sections(&import(&export(&first).unwrap()).unwrap()), read[2..]);
