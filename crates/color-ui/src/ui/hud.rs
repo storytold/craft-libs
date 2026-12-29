@@ -11,8 +11,8 @@ use craft_behavior::{CancelReason, EditEvent, EditEvents, GesturePhase, Metrics,
 use craft_theme::{ModelValues, Srgba};
 use craft_ui::contract::overlay::{PopupRegion, layer_room};
 use craft_ui::contract::{
-    Bind, BindMut, Common, Component, Cx, DisabledLook, Edit as _, EditResponse, EscapeEdit, MeasureCx, Outcome, POPOVER_PAD, PaintUi, PartsCx,
-    Pattern, Props as _, Role, Show as _, ShowContainer as _, pad_of,
+    Access, Bind, BindMut, Common, Component, Cx, DisabledLook, Edit as _, EditResponse, EscapeEdit, MeasureCx, Numeric, Outcome, POPOVER_PAD,
+    PaintUi, PartsCx, Pattern, Props as _, Role, Show as _, ShowContainer as _, pad_of,
 };
 use craft_ui::popover::Popover;
 use craft_ui::runtime::env::{Env, Label};
@@ -554,6 +554,12 @@ impl Component for HudPick<'_> {
         {
             cx.core.memory.shown::<PickPath>(cx.core.id).freeze(self.at, frame.pass_nr, running);
         }
+    }
+
+    /// The hue control's value is only shown: the HUD takes no steps and no value from assistive technology.
+    fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
+        let hue = self.values(cx.value().copied().unwrap_or(BLACK)).values[MODE.strip()];
+        access.node(HUE, Role::SLIDER).numeric = Some(Numeric::new(f64::from(hue), 0.0..=360.0).settable(false));
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {

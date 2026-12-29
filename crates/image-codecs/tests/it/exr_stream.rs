@@ -51,19 +51,18 @@ fn change_window(bytes: &mut [u8], width: i32, height: i32) {
 /// A 2 x 2 half-float picture at `origin` in a square display window of side `display_size`, with
 /// an alpha channel when `alpha` is set.
 pub(crate) fn cropped_exr(display_size: usize, origin: (i32, i32), alpha: bool) -> Vec<u8> {
+    let channels = [("R", 0.25), ("G", 0.5), ("B", 0.75), ("A", 1.0)];
+    cropped_channels(display_size, origin, &channels[..if alpha { 4 } else { 3 }])
+}
+
+/// As [`cropped_exr`], with the half-float channels `channels`, each of one value.
+fn cropped_channels(display_size: usize, origin: (i32, i32), channels: &[(&str, f32)]) -> Vec<u8> {
     use exr::prelude::{
         AnyChannel, AnyChannels, Blocks, Compression, Encoding, FlatSamples, ImageAttributes, IntegerBounds, Layer, LayerAttributes, LineOrder,
         WritableImage,
     };
-    let mut channels = vec![
-        AnyChannel::new("R", FlatSamples::F16(vec![f16::from_f32(0.25); 4])),
-        AnyChannel::new("G", FlatSamples::F16(vec![f16::from_f32(0.5); 4])),
-        AnyChannel::new("B", FlatSamples::F16(vec![f16::from_f32(0.75); 4])),
-    ];
-    if alpha {
-        channels.push(AnyChannel::new("A", FlatSamples::F16(vec![f16::ONE; 4])));
-    }
-    let channels = AnyChannels::sort(channels.into_iter().collect());
+    let channels = channels.iter().map(|(name, value)| AnyChannel::new(*name, FlatSamples::F16(vec![f16::from_f32(*value); 4])));
+    let channels = AnyChannels::sort(channels.collect());
     let layer = Layer::new(
         (2, 2),
         LayerAttributes { layer_position: exr::math::Vec2(origin.0, origin.1), ..Default::default() },
@@ -157,6 +156,16 @@ fn oversized_contained_display_stage_is_rejected_by_both_decoders() {
     let bytes = cropped_exr(262_145, (0, 0), true);
     assert!(matches!(decode(&bytes), Err(CodecError::LimitExceeded(_))));
     assert!(matches!(Decoder::new(Cursor::new(bytes), &|| false), Err(CodecError::LimitExceeded(_))));
+}
+
+/// The default `max_alloc` has room for 12 bytes a pixel of this stage: enough for the 8 of gray and
+/// alpha, and too little for the 16 of RGBA.
+#[test]
+fn a_streamed_display_stage_is_limited_by_the_size_of_its_bands() {
+    let stream = |bytes: Vec<u8>| Decoder::new(Cursor::new(bytes), &|| false).map(|decoder| decoder.info().width as usize);
+    let side = (Limits::default().max_alloc / 12).isqrt() as usize;
+    assert_eq!(stream(cropped_channels(side, (1, 1), &[("Y", 0.5)])).unwrap(), side);
+    assert!(matches!(stream(cropped_exr(side, (1, 1), true)), Err(CodecError::LimitExceeded(_))));
 }
 
 #[test]

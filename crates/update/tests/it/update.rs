@@ -505,6 +505,36 @@ fn a_check_dialog_drawn_before_the_updater_runs_takes_its_icon() {
     assert!(!fixture.texts().iter().any(|t| t.text == "P"), "after it runs: the updater's icon");
 }
 
+/// Compare the live button targets, including platform-specific button order.
+#[trial]
+fn both_update_dialogs_follow_the_hosts_button_spacing() {
+    use craft_update::stack_dialogs::UpdateDialogSpacing;
+
+    for offer in [false, true] {
+        let mut host = DialogHost::new();
+        let (title, first, second) = if offer {
+            host.open(UpdatePromptDialog::new(newer(), "0.1.0", false));
+            ("Update available", "Download", "Later")
+        } else {
+            let mut check = UpdateCheckDialog::new("0.1.0");
+            check.set_status(Status::UpToDate);
+            host.open(check);
+            ("Check for Updates", "OK", "Check Again")
+        };
+        let (mut fixture, _) = rig(host);
+        let distances = |f: &Fixture| {
+            let rect = |label: &str| f.by_label(label).unwrap_or_else(|| panic!("missing {label}")).rect;
+            let (dialog, a, b) = (rect(title), rect(first), rect(second));
+            let row = a.union(b);
+            (dialog.right() - row.right(), dialog.bottom() - row.bottom(), row.width() - a.width() - b.width())
+        };
+        let (right, bottom, gap) = distances(&fixture);
+        fixture.root_value(UpdateDialogSpacing::Inset).settle();
+        let (inset_right, inset_bottom, spaced) = distances(&fixture);
+        assert!(inset_right > right && inset_bottom > bottom && spaced > gap, "{title} should gain space around and between actions");
+    }
+}
+
 /// The prompt's version line and the size of the app's mark for an app with an icon under the root value `look`.
 fn prompt_head(look: craft_update::stack_dialogs::UpdateHeadLook) -> (Vec<String>, f32) {
     let mut png = Vec::new();
