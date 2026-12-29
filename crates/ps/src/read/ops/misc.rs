@@ -236,14 +236,21 @@ pub fn eexec(ip: &mut Interp) -> R {
 pub fn filter(ip: &mut Interp) -> R {
     let fname = ip.pop_name()?;
     let mut params = FilterParams { early_change: true, ..Default::default() };
-    let mut subfile_eod = None;
     if fname == b"SubFileDecode" {
         let eod = ip.pop()?;
-        subfile_eod = match eod {
-            Obj::Str(s, _) => Some(s),
-            _ => return err("typecheck"),
+        let Obj::Str(eod, _) = eod else {
+            return err("typecheck");
         };
         params.eod_count = ip.pop_usize()?;
+        // Copy the end string now: a procedure source, called below, may write to its storage.
+        // The copy is charged on top of the matcher the filter builds from it.
+        ip.charge_bytes(eod.len)?;
+        if eod.len > ip.limits.memory.saturating_sub(ip.memory) {
+            ip.warnings.push("out of memory".into());
+            return err("ioerror");
+        }
+        ip.alloc(eod.len)?;
+        params.eod_string = eod.bytes();
         if let Ok(Obj::Dict(_)) = ip.top(0) {
             ip.pop()?;
         }
@@ -290,14 +297,6 @@ pub fn filter(ip: &mut Interp) -> R {
     // filter separately checks its predictor/reusable-stream/subfile storage against the remaining cap.
     ip.alloc(crate::read::interp::SOURCE_BYTES)?;
     let max_owned = ip.limits.memory.saturating_sub(ip.memory);
-    if let Some(eod) = subfile_eod {
-        ip.charge_bytes(eod.len)?;
-        if eod.len > max_owned {
-            ip.warnings.push("out of memory".into());
-            return err("ioerror");
-        }
-        params.eod_string = eod.bytes();
-    }
     match ip.srcs.filter(up, &fname, &params, max_owned) {
         Ok((source, owned_bytes)) => {
             ip.alloc(owned_bytes)?;

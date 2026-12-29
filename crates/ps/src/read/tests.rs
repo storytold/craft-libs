@@ -376,6 +376,17 @@ fn subfiledecode_charges_eod_matcher_memory_and_handles_repetitive_eod() {
 }
 
 #[test]
+fn subfiledecode_keeps_its_end_string_when_a_procedure_source_overwrites_it() {
+    let (c, converted) = run(concat!(
+        "/e (END) def /n 0 def\n",
+        "{ e 0 88 put n 0 eq { /n 1 def (abcENDtail) } { () } ifelse } 0 e /SubFileDecode filter\n",
+        "20 string readstring pop (abc) eq { 0 0 10 10 rectfill } if"
+    ));
+    assert!(converted.warnings.is_empty(), "{:?}", converted.warnings);
+    assert!(c.contains("0 0 m") && c.contains("10 10 l"), "{c}");
+}
+
+#[test]
 fn empty_filter_source_records_are_charged_to_the_memory_limit() {
     let limits = Limits { memory: 4096, keep_unpainted: true, ..Limits::default() };
     let converted = eps_to_pdf(&eps("10 20 1 1 rectfill 100000 { () 0 () /SubFileDecode filter pop } repeat"), limits).unwrap();
