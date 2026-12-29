@@ -1464,7 +1464,9 @@ impl Pict {
         // A matte is decoded beside the image, not beside its rows too.
         drop(data);
         let mut mix = mode::apply(&mut img.px, mode, &self.inks);
-        if dst.width() <= 0.0 || dst.height() <= 0.0 || mask.as_ref().is_some_and(Vec::is_empty) {
+        // Such a drawing shows nothing, so its matte is not decoded.
+        let empty = |r: Rect| r.width() <= 0.0 || r.height() <= 0.0;
+        if empty(src) || empty(dst) || mask.as_ref().is_some_and(Vec::is_empty) {
             return Some(());
         }
         self.fade(&mut img, matte, src, &mut mix);

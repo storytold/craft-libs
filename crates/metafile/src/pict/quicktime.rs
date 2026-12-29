@@ -644,8 +644,9 @@ fn unpack_line(line: &[u8], row: &mut [u8]) -> Option<usize> {
     Some(painted)
 }
 
-/// The pixels the vectors of a Cinepak frame paint, if its strips cover the image of `w` × `h`.
-/// A frame is coded in blocks of 4 × 4, so its size can be the image's rounded up to whole blocks.
+/// The pixels the vectors of a Cinepak frame paint, if its strips cover the image of `w` × `h`: each
+/// is as wide as the image and starts where the one before it ends. A frame is coded in blocks of
+/// 4 × 4, so its size can be the image's rounded up to whole blocks.
 fn cinepak_cost(d: &[u8], w: usize, h: usize) -> Option<u64> {
     let mut r = Be::new(d, 4);
     let (width, height) = (u32::from(r.u16()?), u32::from(r.u16()?));
@@ -655,23 +656,21 @@ fn cinepak_cost(d: &[u8], w: usize, h: usize) -> Option<u64> {
     let strips = r.u16()?;
     let mut offset = 10usize;
     let mut previous_bottom = 0;
-    let (mut cost, mut coverage) = (0u64, 0u64);
+    let mut cost = 0u64;
     for i in 0..strips {
         let strip = cinepak::StripHeader::parse(d.get(offset..)?).ok()?;
         let end = offset.checked_add(strip.size)?;
         cinepak_strip_vectors(d.get(offset..end)?)?;
         let (left, top, right, bottom) = strip.resolve_bounds(i == 0, previous_bottom, width, height).ok()?;
-        let area = |w, h| {
-            let across = u64::from(right.min(w).saturating_sub(left.min(w)));
-            let down = u64::from(bottom.min(h).saturating_sub(top.min(h)));
-            across.saturating_mul(down)
-        };
-        cost = cost.saturating_add(area(width, height));
-        coverage = coverage.saturating_add(area(w as u32, h as u32));
+        if left != 0 || (right as usize) < w || top != previous_bottom {
+            return None;
+        }
+        let down = bottom.min(height).saturating_sub(top.min(height));
+        cost = cost.saturating_add(u64::from(right.min(width)).saturating_mul(down.into()));
         previous_bottom = bottom;
         offset = end;
     }
-    (coverage >= (w as u64).saturating_mul(h as u64)).then_some(cost)
+    (previous_bottom as usize >= h).then_some(cost)
 }
 
 /// Check that a strip has one vector chunk that codes every block. A chunk of kind 0x31 can skip

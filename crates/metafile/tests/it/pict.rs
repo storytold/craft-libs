@@ -757,6 +757,30 @@ fn cinepak_images_are_read_in_color_and_in_palette_colors() {
     assert_eq!(decoded(image(b"cvid", 24, 3, 2, &short_strip)), None, "a strip that covers only the first row");
 }
 
+#[test]
+fn cinepak_strips_have_to_follow_each_other_down_the_image() {
+    let one = cinepak(4, 0x22, &[100, 50, 0, 0, 10, 20]);
+    let block = decoded(image(b"cvid", 24, 3, 4, &one)).unwrap();
+    let strip = &one[10..];
+    // A frame of 4 × 12 pixels with three strips, each from `left` between its top and its bottom.
+    let frame = |left: u8, spans: [[u8; 2]; 3]| {
+        let mut frame = one[..10].to_vec();
+        (frame[3], frame[7], frame[9]) = (10 + 3 * strip.len() as u8, 12, 3);
+        for [top, bottom] in spans {
+            let at = frame.len();
+            frame.extend_from_slice(strip);
+            (frame[at + 5], frame[at + 7], frame[at + 9]) = (top, left, bottom);
+        }
+        decoded(image(b"cvid", 24, 3, 12, &frame))
+    };
+    assert_eq!(frame(0, [[0, 4], [4, 8], [8, 12]]).unwrap(), block.repeat(3));
+    // A strip after the first whose top is 0 starts below the one before it.
+    assert_eq!(frame(0, [[0, 4], [0, 4], [0, 4]]).unwrap(), block.repeat(3));
+    assert_eq!(frame(0, [[0, 4], [4, 8], [4, 8]]), None, "the last four rows are not coded");
+    assert_eq!(frame(0, [[0, 4], [8, 12], [8, 12]]), None, "the middle four rows are not coded");
+    assert_eq!(frame(1, [[0, 4], [4, 8], [8, 12]]), None, "the first column is not coded");
+}
+
 /// The opcode `q` with a matte: the image of the opcode `matte`, and the part of it to use.
 fn with_matte(mut q: Vec<u8>, part: &[u8], matte: &[u8]) -> Vec<u8> {
     let coded = &matte[72..];
@@ -831,14 +855,20 @@ fn a_matte_that_does_not_fit_or_cannot_be_read_is_counted() {
 
 #[test]
 fn a_matte_weighs_the_pixel_map_of_an_uncompressed_image() {
-    let row = vec![0, 255, 0, 0, 0, 0, 0, 255];
-    let map = [be(&[0, 0xFF, 0x8008u16 as i16]), rect(5, 7, 6, 9), pixmap_fields(1, 32, 3)].concat();
-    let bits = [be(&[0x9A]), map, rect(5, 7, 6, 9), rect(0, 0, 1, 2), be(&[0]), row].concat();
-    let matrix = &quicktime(b"none", [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], 2, 1, &[])[4..42];
-    let matte = &image(b"raw ", 40, 2, 1, &[51, 255])[72..];
-    let body = [matrix, &2u32.to_be_bytes(), &rect(0, 0, 0, 0), matte, &bits].concat();
-    let op = [(body.len() as u32).to_be_bytes().to_vec(), body].concat();
-    assert_eq!(weighed(0x8201, op), (vec![51, 255], [0, 0]));
+    let op = |src: Vec<u8>, matte: &[u8; 4]| {
+        let row = vec![0, 255, 0, 0, 0, 0, 0, 255];
+        let map = [be(&[0, 0xFF, 0x8008u16 as i16]), rect(5, 7, 6, 9), pixmap_fields(1, 32, 3)].concat();
+        let bits = [be(&[0x9A]), map, src, rect(0, 0, 1, 2), be(&[0]), row].concat();
+        let matrix = &quicktime(b"none", [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], 2, 1, &[])[4..42];
+        let matte = &image(matte, 40, 2, 1, &[51, 255])[72..];
+        let body = [matrix, &2u32.to_be_bytes(), &rect(0, 0, 0, 0), matte, &bits].concat();
+        [(body.len() as u32).to_be_bytes().to_vec(), body].concat()
+    };
+    assert_eq!(weighed(0x8201, op(rect(5, 7, 6, 9), b"raw ")), (vec![51, 255], [0, 0]));
+    // A matte that cannot be read counts only for a drawing that shows something.
+    assert_eq!(weighed(0x8201, op(rect(5, 7, 6, 9), b"none")), (vec![255, 255], [1, 0]));
+    let p = parse_pict(&v2([0, 0, 50, 50], &[(0x8201, op(rect(6, 9, 5, 7), b"none"))])).unwrap();
+    assert_eq!((p.items.len(), p.dropped_images, p.ignored_clips), (0, 0, 0));
 }
 
 #[test]
@@ -869,7 +899,9 @@ fn damaged_quicktime_images_never_panic() {
     // A frame of 12 × 5 pixels: a second row of three blocks, and the sizes that count them.
     let mut vectors = [cinepak(12, 0x22, &[100, 50, 0, 0, 10, 20]), vec![0; 3]].concat();
     (vectors[7], vectors[19]) = (5, 5);
-    [3, 13, 35].map(|size| vectors[size] += 3);
+    for size in [3, 13, 35] {
+        vectors[size] += 3;
+    }
     assert!(decoded(image(b"cvid", 24, 9, 5, &vectors)).is_some());
     let samples: [(&[u8; 4], i16, &[u8]); _] = [
         (b"8BPS", 24, &planes),
