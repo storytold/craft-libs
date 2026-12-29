@@ -1478,6 +1478,15 @@ mod store {
         assert_eq!(store.user_sources(), listed);
         assert_eq!(std::fs::read(&cache).unwrap(), b"cached index");
 
+        // A folder in the place of the cached index can't be deleted as a file is.
+        std::fs::remove_file(&cache).unwrap();
+        std::fs::create_dir(&cache).unwrap();
+        for dropped in [store.replace_user_source(&address(0), &address(1)), store.remove_user_source(&address(0))] {
+            assert!(matches!(dropped, Err(Error::Io { what, .. }) if what == "deleting the saved index of the font source"));
+            assert_eq!(store.user_sources(), listed);
+        }
+        std::fs::remove_dir(&cache).unwrap();
+
         for n in changed.len()..MAX_USER_SOURCES {
             store.add_user_source(&address(n)).unwrap();
         }
