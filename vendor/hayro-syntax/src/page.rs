@@ -681,8 +681,12 @@ impl<'a> Page<'a> {
     }
 
     /// Return an untyped iterator over the operators of the page's content stream.
+    ///
+    /// Craft patch: its inline images have the decode limits of the page's document.
     pub fn operations(&self) -> UntypedIter<'_> {
-        self.operations_impl().unwrap_or(UntypedIter::empty())
+        let mut iter = self.operations_impl().unwrap_or(UntypedIter::empty());
+        iter.set_decode_limits(self.ctx.decode_limits());
+        iter
     }
 
     /// Get the raw dictionary of the page.
@@ -696,6 +700,8 @@ impl<'a> Page<'a> {
     }
 
     /// Return a typed iterator over the operators of the page's content stream.
+    ///
+    /// Craft patch: its inline images have the decode limits of the page's document.
     pub fn typed_operations(&self) -> TypedIter<'_> {
         TypedIter::from_untyped(self.operations())
     }

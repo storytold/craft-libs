@@ -84,6 +84,10 @@ pub enum PackageKind {
 }
 
 impl PackageKind {
+    /// Every format that [`parse_asset_name`] finds in a release.
+    pub(crate) const ALL: [Self; 9] =
+        [Self::PortableZip, Self::TarGz, Self::Msi, Self::Dmg, Self::AppImage, Self::Deb, Self::Rpm, Self::ArchPkg, Self::Flatpak];
+
     /// The name shown to the user, with the file extension.
     pub fn label(self) -> &'static str {
         match self {
@@ -241,18 +245,7 @@ pub struct AssetName {
 /// Reads suite package names or Tauri DMG/MSI names; `None` for checksums, zsync files, CLI
 /// and web bundles, or anything else.
 pub fn parse_asset_name(name: &str, stems: &[&str]) -> Option<AssetName> {
-    const KINDS: [PackageKind; 9] = [
-        PackageKind::PortableZip,
-        PackageKind::TarGz,
-        PackageKind::Msi,
-        PackageKind::Dmg,
-        PackageKind::AppImage,
-        PackageKind::Deb,
-        PackageKind::Rpm,
-        PackageKind::ArchPkg,
-        PackageKind::Flatpak,
-    ];
-    let (kind, base) = KINDS.iter().find_map(|k| name.strip_suffix(k.suffix()).map(|b| (*k, b)))?;
+    let (kind, base) = PackageKind::ALL.iter().find_map(|k| name.strip_suffix(k.suffix()).map(|b| (*k, b)))?;
     for stem in stems {
         let Some(rest) = base.strip_prefix(stem).and_then(|r| r.strip_prefix('-')) else { continue };
         // rest = <version>-<os>-<arch>; os and arch never contain '-', versions may.

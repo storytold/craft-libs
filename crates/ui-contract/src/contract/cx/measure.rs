@@ -82,7 +82,9 @@ impl<C: Component> MeasureCx<'_, C> {
             // The column is an input of this measure call besides its room (step 5 opens the call), and of the calls
             // around it that measure it.
             let ctx = self.ui.ctx();
-            let width = crate::layout::row_alone_room(self.scope).unwrap_or_else(|| crate::layout::flow_room(self.ui, self.scope).x);
+            let width = crate::layout::row_alone_room(self.scope)
+                .or_else(|| crate::layout::spread_alone_room(ctx, self.scope))
+                .unwrap_or_else(|| crate::layout::flow_room(self.ui, self.scope).x);
             let width = layout_memory::read_input(ctx, layout_memory::calls_from(ctx), self.id.with("column_room"), width);
             Some(width).filter(|width| width.is_finite())
         });
@@ -176,6 +178,27 @@ impl<C: Component> MeasureCx<'_, C> {
     /// ([`TextRun::READABLE_CHARACTERS`]): what an elidable text reports at `Proposal::Min`. Each is laid out once.
     pub fn least(&self, run: &TextRun<'_>) -> LeastLayout {
         run.least(self.ui.ctx(), &self.text_env())
+    }
+
+    /// The width of the widest word of `run`, up to the reading-width cap ([`wrap_limit`](Self::wrap_limit)): a line
+    /// breaks between words, so a run that wraps is no narrower. A no-break space ends no word.
+    pub fn widest_word(&self, run: &TextRun<'_>) -> f32 {
+        let widest = run.words().iter().map(|word| self.layout_at(word, f32::INFINITY).size().x).fold(0.0, f32::max);
+        widest.min(self.wrap_limit().unwrap_or(f32::INFINITY))
+    }
+
+    /// The size of `run`, a run that wraps, at the width of its widest word: what a wrapping text reports at
+    /// `Proposal::Min`. The reading-width cap limits it as in [`widest_word`](Self::widest_word).
+    pub fn least_wrapped(&self, run: &TextRun<'_>) -> Vec2 {
+        let width = self.widest_word(run);
+        Vec2::new(width, self.layout_at(run, width).size().y)
+    }
+
+    /// The size document `text` takes at its least: a text that wraps is as wide as its widest word, and one that elides
+    /// is at its readable least. Neither reads the text's own `wrap`. The reading-width cap limits the first as in
+    /// [`widest_word`](Self::widest_word).
+    pub fn least_doc(&self, text: &crate::primitives::DocText<'_>) -> Vec2 {
+        text.least(self.ui.ctx(), self.tokens, self.env.text_direction(), self.wrap_limit())
     }
 
     fn text_env(&self) -> TextEnv<'_> {
