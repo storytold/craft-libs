@@ -356,11 +356,138 @@ fn wmf_round_trips_through_the_reader() {
     assert_eq!(rgba.as_slice(), [1, 2, 3, 255].repeat(6));
 }
 
+/// The mix mode in effect at each record that paints, played from (kind, mode) pairs.
+fn mixes(records: impl Iterator<Item = (bool, Option<u32>)>) -> Vec<u32> {
+    let mut mode = 13;
+    let mut out = vec![];
+    for (paints, set) in records {
+        mode = set.unwrap_or(mode);
+        if paints {
+            out.push(mode);
+        }
+    }
+    out
+}
+
+#[test]
+fn only_an_inverted_path_is_painted_under_r2_not() {
+    let invert = |path| Op::Invert { path, even_odd: true };
+    let ops = [
+        fill(rect(0.0, 0.0, 50.0, 50.0), RED),
+        Op::Clip { path: rect(0.0, 0.0, 40.0, 40.0), even_odd: false },
+        invert(ellipse(10.0, 10.0, 60.0, 40.0)),
+        Op::Unclip,
+        stroke(line((0.0, 0.0), (50.0, 50.0)), pen(BLUE, 1.0)),
+        fill(rect(60.0, 60.0, 90.0, 90.0), RED),
+        // Nothing to invert.
+        invert(BezPath::new()),
+    ];
+    // R2_COPYPEN is 13, R2_NOT 6.
+    let want = [13, 6, 13, 13];
+    let e = write_emf(&ops, 100.0, 100.0);
+    let recs = emf_records(&e);
+    assert_eq!(mixes(recs.iter().map(|(k, r)| (matches!(k, 62 | 64), (*k == 20).then(|| u32_at(r, 8))))), want, "EMF");
+    let w = wmf(&ops, page(100.0, 100.0)).unwrap().bytes;
+    let recs = wmf_records(&w);
+    let painted = recs.iter().map(|(k, r)| (matches!(k, 0x0324 | 0x0325 | 0x0538), (*k == 0x0104).then(|| u32::from(u16_at(r, 6)))));
+    assert_eq!(mixes(painted), want, "WMF");
+    // A reader that plays R2_NOT as a copy sees a white shape.
+    for file in [&e, &w] {
+        let p = parse(file).unwrap();
+        assert_eq!((p.items.len(), p.skipped_records), (4, 0));
+        let Item::Path { segs, fill: Some([255, 255, 255, 255]), stroke: None, even_odd: true, .. } = &p.items[1] else {
+            panic!("the inverted path")
+        };
+        assert!(rect_near(bounds(segs), Rect::new(10.0, 10.0, 60.0, 40.0), 0.3), "{:?}", bounds(segs));
+    }
+}
+
+#[test]
+fn a_wmf_inverts_a_path_of_many_figures_once() {
+    // More figures than a POLYPOLYGON record counts: a square, and small squares inside it.
+    let mut path = rect(0.0, 0.0, 50.0, 50.0);
+    for _ in 0..70_000 {
+        path.extend(rect(10.0, 10.0, 11.0, 11.0));
+    }
+    let w = wmf(&[Op::Invert { path, even_odd: false }], page(100.0, 100.0)).unwrap();
+    assert!(!w.oversized_inversions);
+    let recs = wmf_records(&w.bytes);
+    assert_eq!(recs.iter().filter(|r| r.0 == 0x0538).count(), 1);
+    let p = parse(&w.bytes).unwrap();
+    let [Item::Path { segs, even_odd: false, .. }] = p.items.as_slice() else { panic!("one path") };
+    let poly = bez(segs);
+    for (x, y, inside) in [(10.5, 10.5, true), (40.0, 40.0, true), (2.0, 45.0, true), (60.0, 60.0, false), (55.0, 5.0, false)] {
+        assert_eq!(poly.winding(Point::new(x, y)) != 0, inside, "({x}, {y})");
+    }
+}
+
+#[test]
+fn a_wmf_reports_an_inversion_past_one_record() {
+    // The most polygons, the most points and the most points a polygon of one record, and one more of each.
+    let cases = [(65_535, 3, true), (65_536, 3, false), (100, 20_000, true), (101, 20_000, false), (1, 65_535, true), (1, 65_536, false)];
+    for (polygons, points, fits) in cases {
+        assert_eq!(super::wmf::fits_one_record(std::iter::repeat_n(points, polygons)), fits, "{polygons} polygons of {points} points");
+    }
+    // 65,536 figures, one more than a record counts, and a fill after them.
+    let written = |points: i32| {
+        let mut figure = line((10.0, 10.0), (11.0, 11.0));
+        for n in 2..points {
+            figure.line_to((10.0 + f64::from(n), 10.0 + f64::from(n % 2)));
+        }
+        figure.close_path();
+        let mut path = BezPath::new();
+        for _ in 0..=u16::MAX {
+            path.extend(&figure);
+        }
+        wmf(&[Op::Invert { path, even_odd: false }, fill(rect(60.0, 60.0, 90.0, 90.0), RED)], page(100.0, 100.0)).unwrap()
+    };
+    // Of 29 points each: with two joined, one record holds them. Joining more would pass its points.
+    let w = written(29);
+    assert!(!w.oversized_inversions);
+    assert_eq!(parse(&w.bytes).unwrap().items.len(), 2);
+    // Of 31 points each: 2,031,616 points.
+    let w = written(31);
+    assert_eq!(w, Wmf { bytes: w.bytes.clone(), oversized_inversions: true, ..Wmf::default() });
+    let p = parse(&w.bytes).unwrap();
+    let [Item::Path { fill: Some([255, 0, 0, 255]), .. }] = p.items.as_slice() else { panic!("only the fill") };
+    assert!(wmf_records(&w.bytes).iter().all(|r| r.0 != 0x0104), "no mix mode without its shape");
+}
+
+#[test]
+fn a_wmf_reports_an_inverted_figure_of_too_many_points() {
+    // A zigzag, alone and after a figure that fits. A polygon of the record holds 65,535 points.
+    for (points, fits) in [(40_000_u32, true), (65_535, true), (65_536, false)] {
+        let mut zigzag = line((10.0, 10.0), (11.0, 11.0));
+        for n in 2..points {
+            zigzag.line_to((10.0 + f64::from(n % 80), 10.0 + f64::from(n % 2)));
+        }
+        zigzag.close_path();
+        for mut path in [BezPath::new(), rect(10.0, 40.0, 50.0, 50.0)] {
+            path.extend(&zigzag);
+            let figures = path.elements().iter().filter(|el| matches!(el, kurbo::PathEl::ClosePath)).count();
+            let w = wmf(&[Op::Invert { path: path.clone(), even_odd: false }], page(100.0, 100.0)).unwrap();
+            assert_eq!(w.oversized_inversions, !fits, "{points} points, {figures} figures");
+            let recs = wmf_records(&w.bytes);
+            let painted: Vec<u16> = recs.iter().map(|r| r.0).filter(|k| matches!(k, 0x0104 | 0x0538)).collect();
+            assert_eq!(painted, if fits { vec![0x0104, 0x0538, 0x0104] } else { vec![] }, "{points} points, {figures} figures");
+            // The zigzag is written last, with every point: its count ends the record's list of counts.
+            if let Some((_, r)) = recs.iter().find(|r| r.0 == 0x0538) {
+                assert_eq!(u32::from(u16_at(r, 6 + 2 * figures)), points, "{figures} figures");
+            }
+            // A fill of the same path is still written, with its points thinned.
+            let w = wmf(&[fill(path, RED)], page(100.0, 100.0)).unwrap();
+            assert_eq!(wmf_records(&w.bytes).iter().filter(|r| r.0 == 0x0538).count(), 1);
+            assert_eq!(parse(&w.bytes).unwrap().items.len(), 1);
+        }
+    }
+}
+
 #[test]
 fn every_prefix_of_a_written_file_reads_without_a_panic() {
     let ops = [
         Op::Clip { path: rect(0.0, 0.0, 50.0, 50.0), even_odd: false },
         fill(ellipse(10.0, 10.0, 60.0, 40.0), RED),
+        Op::Invert { path: rect(5.0, 5.0, 20.0, 20.0), even_odd: false },
         stroke(line((0.0, 0.0), (50.0, 50.0)), Pen { dash: Some(Dash { pattern: vec![3.0, 2.0], offset: 0.0 }), ..pen(BLUE, 1.0) }),
         Op::Unclip,
         Op::Image { image: image(2, 2, [9, 9, 9, 90]), xf: Affine::rotate(0.2), opacity: 0.5 },
@@ -471,6 +598,23 @@ fn pict_writer_round_trips_through_the_reader() {
 }
 
 #[test]
+fn pict_writer_inverts_a_polygon() {
+    let mut w = PictWriter::new(100, 50, 16).unwrap();
+    assert!(w.paint_poly(RED, &[&square_fig(0, 0, 800, 640)]));
+    let (outer, hole) = (square_fig(160, 160, 800, 640), square_fig(320, 320, 640, 480));
+    assert!(w.invert_poly(&[&outer, &hole]));
+    assert!(w.paint_poly(RED, &[&square_fig(0, 0, 80, 80)]));
+    let p = crate::parse_pict_blended(&w.finish()).unwrap();
+    // The reader puts white paper of the inverted shape below everything.
+    assert_eq!(p.blends, [None, None, Some(crate::Blend::Difference), None]);
+    let Item::Path { segs, fill: Some([255, 255, 255, 255]), even_odd: true, .. } = &p.picture.items[2] else { panic!("the inverted polygon") };
+    assert!(rect_near(bounds(segs), Rect::new(10.0, 10.0, 50.0, 40.0), 1e-3), "{:?}", bounds(segs));
+    let poly = bez(segs);
+    let inside = |x: f64, y: f64| poly.winding(Point::new(x, y)) % 2 != 0;
+    assert!(inside(15.0, 15.0) && !inside(30.0, 25.0));
+}
+
+#[test]
 fn pict_writer_sets_a_black_foreground_before_a_pixel_map() {
     // CopyBits colorizes a pixel map with the foreground color, so a pixel map after a red
     // polygon is preceded by an RGBFgCol of black, and the next red polygon sets red again.
@@ -512,6 +656,7 @@ fn pict_writer_refuses_what_its_records_cannot_hold() {
     let rest = fig(PICT_MAX_POLY_POINTS - 2 - half.len());
     assert!(!w.paint_poly(RED, &[&half, &rest]));
     assert!(!w.paint_poly(RED, &[]));
+    assert!(!w.invert_poly(&[&too_many]) && !w.invert_poly(&[]) && !w.invert_poly(&[&[]]));
     assert!(!w.paint_poly(RED, &[&square_fig(0, 0, 9, 9), &[]]));
     assert!(!w.direct_bits(0, 1, &[], [0, 0, 1, 1]));
     assert!(!w.direct_bits(2, 1, &[RED], [0, 0, 1, 1]));

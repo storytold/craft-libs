@@ -716,6 +716,20 @@ impl StackDialog for HostedLayerStyle {
         }
     }
 
+    /// Sets the fields in turn, each over the draft the ones before it left. A refusal puts back the draft as it was
+    /// before the first, without an effect a `page` of the list added, and drops what the list asked of the app.
+    fn set_json_fields(&mut self, ctx: &Context, fields: &[(String, serde_json::Value)]) -> Result<(), String> {
+        let (draft, asked) = (self.draft.clone(), self.asks.len());
+        for (field, value) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, field, value.clone()) {
+                self.draft = draft;
+                self.asks.truncate(asked);
+                return Err(refusal);
+            }
+        }
+        Ok(())
+    }
+
     fn cancelled(&mut self, _: &Context) {
         self.draft.end_drag();
     }
