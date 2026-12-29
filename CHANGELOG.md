@@ -15,6 +15,40 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `Picture::truncated`. Before, a save past the 64th was ignored without a count, and the drawing after its `Restore`
   kept the wrong transform and clip.
 
+### craft-menu: the shortcut summary names a command's submenus
+
+- `summary::text`, `summary::text_for` and `summary::html` write the submenus of a command before its label, as the
+  Keyboard Shortcuts table shows them: `Scripts › Print › Run` under File. Before, they wrote the label alone, so two
+  scripts of the same name in two folders had the same name in the summary.
+- The message about a shortcut in use dropped a holder whose shown name matched another's. The message and the detail
+  pane now name holders of the same label with their menus when they have any.
+- In `Layout::CommandLists` the line under the New Shortcut field names every command that the shortcut conflicts
+  with. Before, it named the first one.
+- Empty parts of a menu path are left out of the names in the table and the summary.
+- Where the summary writes the scope of a shortcut that has another scope than its command, it names a panel by the
+  label from `Scopes::with_labelled_panel`. Before, it used the panel's id.
+- The table and the message about a shortcut in use name the application scope with the dialog's own word for it
+  (`keyboardShortcuts.application`). Before, they looked for a row `Application` in the app's catalog.
+
+### craft-pdf: SVG in a PDF is read with the usvg of craft-svg
+
+- `craft_pdf::write::svg` parses with usvg 0.48.1, the version craft-svg uses, where it had usvg 0.47.0 from crates.io.
+  The fixes in `vendor/usvg` now reach drawings in a PDF too, with the same `usvg` and `simplecss` entries in your
+  `[patch.crates-io]` as for craft-svg. `write::svg::usvg` is `craft_svg::tree::usvg`, so the options and the font
+  database are the types that craft-svg takes.
+- `vendor/krilla-svg` is a copy of krilla-svg 0.8.1 that draws from this usvg. It needs no entry in your
+  `[patch.crates-io]`. `write::svg::SvgSettings` is the type of this copy. An app that names usvg 0.47, fontdb 0.23 or
+  krilla-svg for this module takes the types from `write::svg` and `write::svg::usvg` instead. Fonts the database names
+  by file (`Source::File`) are read into memory and share a 512 MiB read limit per drawing. `Document::draw` returns
+  `Error::Draw` if a file that `Document::parse` could read can't be read within the limit any more or contains invalid
+  font data by then. Already mapped fonts (`Source::SharedFile`) and in-memory fonts (`Source::Binary`) are used as is.
+- With usvg 0.48, a drawing with a `viewBox` and only a width or only a height keeps the proportions of the `viewBox`,
+  and a plain `href` goes before `xlink:href`. Text of weight 400 in a variable font is drawn at 400, also when the
+  font's own default is another weight, and the underline and the baseline follow the axes that the drawing sets.
+- `max_style_parts` of the options also counts for the SVGs embedded in the drawing, and one past it is left out and
+  counted in `Document::omitted_svgs`. The new `craft_svg::tree::EmbeddedAllowance::check_text_for` takes the limit and
+  the style sheet from the options of the conversion.
+
 ### craft-geom: the compiler warns when the answer of a smoothing call is dropped
 
 - `SubPath::smooth_anchor` and `Anchor::smooth_between` are `#[must_use]`. They return `false` and change nothing when

@@ -53,7 +53,6 @@ enum CellKind {
     Hold,
     Clicks,
 }
-const PATH_SEPARATOR: &str = " \u{203a} ";
 /// The look of a group header, over its section row; the index is the header's line.
 const HEADER: PartKey = PartKey::new("group_header");
 /// The disclosure triangle in a group header's disclosure column; the index is the header's line.
@@ -636,7 +635,7 @@ impl CommandRow<'_> {
         let mut spans = Vec::new();
         for part in &line.prefix {
             spans.push(Span::new(part.as_str()).muted());
-            spans.push(Span::new(PATH_SEPARATOR).muted());
+            spans.push(Span::new(rows::PATH_SEPARATOR).muted());
         }
         spans.push(Span::new(line.label.as_str()));
         if line.cycles {

@@ -308,6 +308,9 @@ serialization uses the same backend version as before extraction. It provides:
 - `write::svg` (feature `write-svg`): bounded SVG/SVGZ text preflight, data-only image
   resolution, and vector drawing through krilla-svg. Callers provide font and fallback options;
   the adapter enforces input, nesting, embedded-image, destination-area and filter budgets.
+  `write::svg::usvg` is `craft_svg::tree::usvg`. krilla-svg comes from `vendor/krilla-svg`
+  without an entry in your `[patch.crates-io]`. The fixes in `vendor/usvg` reach the writer with
+  the `usvg` and `simplecss` entries that `vendor/usvg/README.craft.md` describes.
 - `safe_url` (crate root, any feature): the same rule, for apps that open links themselves,
   such as a slide show.
 
