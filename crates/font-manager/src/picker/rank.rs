@@ -5,7 +5,7 @@ use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use craft_font_catalog::{Catalog, FaceData, FaceInfo, LocalizedName, Outlines};
+use craft_font_catalog::{Catalog, FaceData, FaceInfo, LocalizedName, Outlines, ShaperRules, cluster_characters, is_hidden};
 use craft_font_cmap::CharacterMap;
 use craft_font_instructions::FaceOutlines;
 use craft_host::Wake;
@@ -20,6 +20,7 @@ use skrifa::instance::Size;
 use skrifa::outline::OutlinePen;
 use skrifa::raw::{FontRef, TableProvider};
 use skrifa::{GlyphId, Tag};
+use unicode_segmentation::UnicodeSegmentation as _;
 
 use super::{
     FamilyRow, FamilySet, FontCase, FontClass, FontFigures, FontFilters, FontFormat, FontPicker, FontPickerSettings, FontProperties, FontScript,
@@ -632,7 +633,29 @@ fn draws(face: &FaceBytes, sample: &str, shown: &str) -> Option<String> {
     // `CharacterMap` here would choose letters that it cannot find in the face.
     let map = font.charmap();
     let inked = inked(&font);
-    let drawn = |t: &str| t.chars().filter(|c| !c.is_whitespace()).all(|c| map.map(c).is_some_and(&inked));
+    let glyph = |c: char| map.map(c).filter(|glyph| *glyph != GlyphId::NOTDEF);
+    // Whether the face draws `cluster` with outlines and the cluster shows something; `None` when the face can't draw
+    // it. The painter sets a cluster in the face that has a glyph for its first character, so that character needs a
+    // glyph also where the shaper draws another one. It shapes text of several scripts in one run, so letters that
+    // compose by the rules of one script or font are not counted.
+    let shows = |cluster: &str| {
+        // In a face without a space the shaper takes these characters out.
+        if cluster.chars().all(is_hidden) {
+            return Some(false);
+        }
+        let drawn = cluster_characters(cluster, ShaperRules::default(), |c| glyph(c).is_some())?;
+        let mut shown = drawn.into_iter().filter(|c| !c.is_whitespace() && !is_hidden(*c)).peekable();
+        if shown.peek().is_none() {
+            return Some(false);
+        }
+        let set_here = cluster.chars().next().is_some_and(|first| glyph(first).is_some());
+        (set_here && shown.all(|c| glyph(c).is_some_and(&inked))).then_some(true)
+    };
+    let drawn = |text: &str| {
+        let clusters = || text.graphemes(true).filter(|cluster| !cluster.chars().all(char::is_whitespace));
+        // Each cluster is drawn, and one of them shows something, unless the text is all white space.
+        clusters().try_fold(false, |any, cluster| Some(shows(cluster)? || any)).is_some_and(|any| any || clusters().next().is_none())
+    };
     if drawn(sample) {
         return Some(sample.to_owned());
     }
