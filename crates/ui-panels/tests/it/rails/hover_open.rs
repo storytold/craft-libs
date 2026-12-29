@@ -248,6 +248,34 @@ impl Windows {
 }
 
 #[trial]
+fn revealing_another_slot_replaces_a_revealed_flyout_without_a_hover() {
+    use craft_ui::rails::RailTool;
+    use craft_ui::runtime::commands::EditCommands;
+
+    const COPY: u8 = 4;
+    let slots = Tracked::new(vec![
+        ToolSlot::new(0, tools(&[UNDO, REDO])),
+        ToolSlot::new(1, vec![RailTool::new(CUT, EditCommands::Cut), RailTool::new(COPY, EditCommands::Copy)]),
+    ]);
+    let last = Tracked::new(LastUsed::default());
+    let reveal = Rc::new(Cell::new(None));
+    let request = Rc::clone(&reveal);
+    let mut fixture = Fixture::new(move |ui| {
+        let rail = ToolRail::new("Tools", &slots, &UNDO, &last).hover_flyouts();
+        let target = request.take();
+        let rail = if let Some(tool) = &target { rail.reveal(tool) } else { rail };
+        rail.show_column(ui, |_, _| {});
+    });
+    fixture.room(Vec2::new(500.0, 600.0)).settle();
+    for (tool, name) in [(REDO, "Redo"), (COPY, "Copy"), (REDO, "Redo")] {
+        reveal.set(Some(tool));
+        fixture.idle(3).advance(LEFT).idle(3);
+        assert_eq!(fixture.by_role(Role::MENU).len(), 1, "revealing {name} leaves just its own flyout open");
+        assert!(fixture.by_role(Role::MENU_ITEM_CHECK_BOX).iter().any(|row| fixture.tree().name_of(row.node) == Some(name)));
+    }
+}
+
+#[trial]
 fn a_flyout_opened_in_one_window_replaces_the_one_held_open_in_another() {
     let mut windows = Windows { frames: Frames::new(), seen: Default::default() };
     windows.send(0, Vec::new());

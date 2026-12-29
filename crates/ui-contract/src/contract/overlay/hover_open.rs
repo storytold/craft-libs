@@ -99,8 +99,10 @@ impl HoverOpen {
         } else {
             None
         };
-        match step {
-            Some(HoverStep::Open) => {
+        // An explicit trigger runs before follow. It takes the turn once, without opting into hover dismissal.
+        let opened_explicitly = open && !self.was_open;
+        match (step, opened_explicitly) {
+            (Some(HoverStep::Open), _) | (None, true) => {
                 let shown = with_popups(ctx, |popups| std::mem::take(&mut popups.hover_shown));
                 for (shown_in, other) in shown.into_iter().filter(|(_, other)| Some(*other) != popup) {
                     if shown_in != viewport {
@@ -109,12 +111,12 @@ impl HoverOpen {
                         overlay::request_close(ctx, other, CloseReason::Requested);
                     }
                 }
-                (self.by_pointer, self.was_open, self.away) = (true, true, None);
+                (self.by_pointer, self.was_open, self.away) = (step == Some(HoverStep::Open), true, None);
             }
-            Some(HoverStep::Close) => (self.by_pointer, self.was_open, self.away) = (false, false, None),
+            (Some(HoverStep::Close), _) => (self.by_pointer, self.was_open, self.away) = (false, false, None),
             // The keyboard has it from here on: it no longer follows the pointer.
-            Some(HoverStep::Enter) => (self.by_pointer, self.away) = (false, None),
-            None => self.was_open = open,
+            (Some(HoverStep::Enter), _) => (self.by_pointer, self.away) = (false, None),
+            (None, false) => self.was_open = open,
         }
         // One whose close is queued, by the opener that takes its place, no longer has the turn.
         if let Some(popup) = popup.filter(|popup| self.was_open && overlay::peek_close(ctx, *popup).is_none()) {
