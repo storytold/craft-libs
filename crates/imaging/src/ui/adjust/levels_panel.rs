@@ -286,7 +286,7 @@ impl<'a> LevelsPanel<'a> {
         // Alt+2…Alt+6 pick the Channel select's entry in a dialog; Properties has no such keys.
         let stack = if context.is_dialog() { stack.command_scope(ToneChannelCommands::SCOPE) } else { stack };
         // Options… in the Channel row makes the panel the one instance of its command's scope in a dialog, so Alt+T
-        // reaches it wherever the focus is in the panel, and no panel without it. The inner stack is there either way,
+        // reaches it wherever the focus is in the dialog, and no panel without it. The inner stack is there either way,
         // so the panel's parts keep their ids when Options… comes and goes.
         let in_row = auto_options && footer_auto.is_none();
         let group = stack.show(ui, |ui, cx| {

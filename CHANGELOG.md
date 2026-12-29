@@ -3181,6 +3181,15 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - When `HostedPropertiesDialog` refuses one field of a list, the fields before it go back: a row that had no value is
   empty again, a mixed row is mixed, and a disabled row has its old value. Those rows kept the refused list's values.
 
+### craft-imaging, craft-ui-contract, craft-ui-macros: Alt+2 to Alt+6 work everywhere in a Curves or Levels dialog
+
+- In a Curves or Levels dialog the channel keys (`ToneChannelCommands`) also work with the focus in the footer or the
+  button column. So does Alt+T for Options… after Auto (`ToneAutoCommands`). They only worked with the focus in the
+  panel, so not in a Curves dialog that had just opened with OK focused (#10421, #10555). A text field being typed in
+  still keeps them.
+- Added: `#[command(whole_dialog)]` on a command set (`CommandSet::WHOLE_DIALOG`, `SetEntry::whole_dialog`) makes its keys
+  work from everywhere in the dialog its panel is in. A panel nearer the focus still takes a key first.
+
 ### craft-imaging: a refused `ui.dialog.set` list leaves the full-window workspaces as they were
 
 - When Adaptive Wide Angle, Content-Aware Fill, Filter Gallery, Liquify, Select and Mask or Vanishing Point refuses one

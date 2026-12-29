@@ -10,6 +10,7 @@ pub(crate) mod body;
 pub(crate) mod default_ring;
 pub(crate) mod dialog_lines;
 pub(crate) mod dialog_over_window;
+pub(crate) mod dialog_wide_keys;
 pub(crate) mod dialogs;
 pub(crate) mod dock_group;
 pub(crate) mod docking;

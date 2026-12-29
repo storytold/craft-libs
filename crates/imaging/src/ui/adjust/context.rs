@@ -260,13 +260,13 @@ impl ToneChannels {
     }
 }
 
-/// Alt+2 to Alt+6 in an adjustment dialog's Curves or Levels panel: picks an entry of the Channel select. The first
-/// command is the composite's and the others the components' in order, so in a document's list with no composite
-/// (Gray; Lab's Lightness, a, b) the first component is the second command's and the first command picks nothing.
-/// A list the host isolated ([`ToneChannels::isolated`], [`ToneChannels::listed`]) is picked by position. A command with
-/// no entry in the panel's [`ToneChannels`] is consumed and changes nothing.
+/// Alt+2 to Alt+6, outside a text field, in an adjustment dialog with a Curves or Levels panel: picks an entry of
+/// the Channel select. The first command is the composite's and the others the components' in order, so in a
+/// document's list with no composite (Gray; Lab's Lightness, a, b) the first component is the second command's and
+/// the first command picks nothing. A list the host isolated ([`ToneChannels::isolated`], [`ToneChannels::listed`])
+/// is picked by position. A command with no entry in the panel's [`ToneChannels`] is consumed and changes nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, CommandSet)]
-#[command(prefix = "adjustChannel", scope = "adjustChannel")]
+#[command(prefix = "adjustChannel", scope = "adjustChannel", whole_dialog)]
 #[non_exhaustive]
 pub enum ToneChannelCommands {
     /// The composite; the first entry of an isolated list.
@@ -286,12 +286,12 @@ pub enum ToneChannelCommands {
     Channel5,
 }
 
-/// Alt+T in an adjustment dialog's Levels panel: presses the Options… button the panel shows after its own Auto
-/// ([`LevelsPanel::auto_options`](super::LevelsPanel::auto_options)). Only that button opens the scope, so in a panel
-/// without it (no Options…, Curves, Auto in the host's button column) the key goes on to the next binding of its chord;
-/// in a disabled panel the press changes nothing.
+/// Alt+T, outside a text field, in an adjustment dialog with a Levels panel: presses the Options… button the panel
+/// shows after its own Auto ([`LevelsPanel::auto_options`](super::LevelsPanel::auto_options)). Only that button
+/// opens the scope, so in a panel without it (no Options…, Curves, Auto in the host's button column) the key goes
+/// on to the next binding of its chord; in a disabled panel the press changes nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, CommandSet)]
-#[command(prefix = "adjustAuto", scope = "adjustAuto")]
+#[command(prefix = "adjustAuto", scope = "adjustAuto", whole_dialog)]
 #[non_exhaustive]
 pub enum ToneAutoCommands {
     /// Options… after Auto.

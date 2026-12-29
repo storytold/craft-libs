@@ -915,6 +915,19 @@ impl Board {
         scopes
     }
 
+    /// `chain` (outermost first) with the instances whose keys work in the whole dialog around them
+    /// (`CommandSet::WHOLE_DIALOG`), for its innermost dialog: right after the dialog, so every nearer scope takes a
+    /// key first, and the first registered nearest, as in `pick`.
+    fn with_whole_dialog(&self, ctx: &Context, mut chain: Vec<Id>) -> Vec<Id> {
+        let Some(at) = chain.iter().rposition(|id| is_dialog_layer(ctx, *id)) else { return chain };
+        let dialog = Some(chain[at]);
+        let joins = |i: &&Instance| i.layer == dialog && self.registry.is_whole_dialog_scope(i.scope.name()) && self.live(ctx, i);
+        let mut joined: Vec<Id> = self.instances.iter().filter(joins).map(|i| i.id).filter(|id| !chain.contains(id)).collect();
+        joined.reverse();
+        chain.splice(at + 1..at + 1, joined);
+        chain
+    }
+
     /// The instances of `chain` (outermost first) inside the top modal layer: its root and the instances within it.
     /// Empty when the chain is outside every modal layer.
     fn inside_modal_of(chain: &[Id], is_root: impl Fn(Id) -> bool) -> Vec<Id> {
@@ -1749,6 +1762,7 @@ fn key_scopes_at_focus(ctx: &Context, viewport: ViewportId) -> Option<(KeyScopes
         } else {
             recorded.unwrap_or_else(|| board.here.focused.iter().find(|(at, _)| *at == viewport).map(|(_, chain)| chain.clone()).unwrap_or_default())
         };
+        let chain = board.with_whole_dialog(ctx, chain);
         Some((board.key_scopes(&chain)?, board.vantage_at(viewport, chain, external_modal, dialog)))
     })
 }
@@ -2809,8 +2823,9 @@ pub fn binds_scoped(ctx: &Context, chord: &Chord) -> bool {
     let layout = keys::layout_of(ctx);
     let external_modal = frame::external_modal_open(ctx);
     let found = with(ctx, |board| {
-        let chain = board.chains.get(&viewport).filter(|(id, _)| Some(*id) == focused).map(|(_, chain)| chain.clone())?;
-        let ids: Vec<Id> = chain.ids().collect();
+        let chain = board.chains.get(&viewport).filter(|(id, _)| Some(*id) == focused).map(|(_, chain)| chain.ids().collect())?;
+        let ids = board.with_whole_dialog(ctx, chain);
+        let chain = CommandChain::of(ids.iter().filter_map(|id| board.instances.get(*id)).map(|i| (i.scope, i.id)));
         Some((board.key_scopes(&ids)?, chain, board.vantage_at(viewport, ids, external_modal, dialog)))
     });
     let Some((keys, chain, from)) = found else { return false };
@@ -2998,6 +3013,7 @@ pub(crate) fn begin(ctx: &Context) {
             (true, Some(root)) => vec![*root],
             _ => chain,
         };
+        let chain = board.with_whole_dialog(ctx, chain);
         let view = board.views.entry(viewport).or_default();
         if !chain.is_empty() && view.last_focused != chain {
             view.last_focused.clone_from(&chain);
