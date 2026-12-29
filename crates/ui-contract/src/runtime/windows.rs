@@ -823,8 +823,9 @@ pub(crate) struct Record {
     owned: bool,
     /// Whether the builder names an opener that has an OS window in the current pass.
     has_os_owner: bool,
-    /// The window's X11 window, once it is marked as belonging to the root window ([`native::own_on_x11`]).
+    /// The window's X11 window and its immediate owner once marked ([`native::own_on_x11`]).
     x11_owned: Option<native::OnX11>,
+    x11_owner: Option<native::OnX11>,
     /// The search for the X11 window while it is not marked.
     x11_search: craft_window::native::X11Search,
     /// How many times this viewport's OS window has counted as recreated. The root window's count stays zero.
@@ -1039,9 +1040,9 @@ impl Record {
         self.has_os_owner && (os == Os::Windows || self.x11_owned.is_some())
     }
 
-    /// X11 tool palettes keep their usual level while the app has focus so they stay above other document windows too.
+    /// X11 palettes and their owned popovers stay above other documents while the app has focus.
     fn stands_at_owner_level(&self, os: Os, away: bool) -> bool {
-        let active_x11_tool = !away && self.x11_owned.is_some() && self.kind == Some(WindowKind::Tool) && self.opener.is_none();
+        let active_x11_tool = !away && self.x11_owned.is_some() && self.kind == Some(WindowKind::Tool) && !self.lifted;
         self.kept_above_owner(os) && !active_x11_tool
     }
 }

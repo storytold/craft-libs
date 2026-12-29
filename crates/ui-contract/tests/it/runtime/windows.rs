@@ -3565,6 +3565,31 @@ fn a_windows_palette_owns_the_popups_that_stay_open_while_the_app_is_inactive() 
     }
 }
 
+/// On X11 each persistent child popup keeps its immediate owner while another app has focus.
+#[trial]
+fn x11_persistent_popups_stay_above_their_immediate_palette_or_popup_owner() {
+    let mut bed = PaletteLayer::open(Os::Linux, Overlay::popover());
+    bed.windows.child_info(x11_info(300.0, false));
+    bed.windows.own_info(bed.popup, x11_info(300.0, true));
+    own_windows_on_x11(&bed.windows.ctx);
+    bed.frames(PAST_THE_WAIT);
+    bed.inner = layer_at_the_menu(Overlay::popover());
+    let inner = bed.open_inner();
+    let placement = |out: &Out, id| out.builders.iter().find(|(window, _)| *window == id).map(|(_, builder)| (builder.owner, builder.window_level));
+    let active = bed.frames(PAST_THE_WAIT);
+    let top = Some(egui::WindowLevel::AlwaysOnTop);
+    assert_eq!(placement(&active, bed.popup), Some((Some(bed.palette), top)));
+    assert_eq!(placement(&active, inner), Some((Some(bed.popup), top)));
+
+    bed.leave_the_app();
+    let away = bed.frames(PAST_THE_WAIT);
+    let normal = Some(egui::WindowLevel::Normal);
+    assert_eq!(placement(&away, bed.palette), Some((Some(ViewportId::ROOT), normal)));
+    assert_eq!(placement(&away, bed.popup), Some((Some(bed.palette), normal)));
+    assert_eq!(placement(&away, inner), Some((Some(bed.popup), normal)));
+    assert!(bed.closed.borrow().is_empty() && bed.inner_closed.borrow().is_empty());
+}
+
 /// On Windows a tooltip of an owned palette has no owner, and neither has the popover of a palette without one: the
 /// palette changes its level with the app's focus, and its popover follows a frame later.
 #[trial]

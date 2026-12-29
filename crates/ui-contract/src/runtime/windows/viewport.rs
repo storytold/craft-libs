@@ -124,6 +124,7 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     if away != state.away {
         ctx.request_repaint_of(ViewportId::ROOT);
     }
+    let x11_opener = super::native::x11_opener(ctx, owner);
     let (standing, owned, builder_owner, released) = PerViewport::<Record>::with(ctx, viewport, |record| {
         let level = *record.level.get_or_insert(spec.level);
         // A popup's host decides in each pass: the popup's palette can lose its own OS owner while the popup is open, and
@@ -132,12 +133,13 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         let stays = record.owned && spec.kind != WindowKind::Document && !popup;
         record.owned = stays || owned_by_opener(spec, level, opener_has_window);
         record.has_os_owner = record.owned && opener_has_window;
-        // Only the root window is marked as an owner on X11. A window that comes back to it is looked for anew.
-        let of_root = record.has_os_owner && owner == ViewportId::ROOT;
-        let released = record.x11_owned.take_if(|_| !of_root);
-        if !of_root {
+        let x11_owner = x11_opener.filter(|_| record.has_os_owner && (owner == ViewportId::ROOT || popup && !record.lifted));
+        let changed_owner = x11_owner != record.x11_owner || record.owner != Some(owner);
+        let released = record.x11_owned.take_if(|_| changed_owner);
+        if changed_owner {
             record.x11_search = craft_window::native::X11Search::default();
         }
+        record.x11_owner = x11_owner;
         record.owner = Some(owner);
         record.kind = Some(spec.kind);
         record.passes_pointer = spec.passes_pointer;
@@ -1048,8 +1050,9 @@ pub(crate) fn show_popup(ctx: &Context, open: &PopupOpen<'_>, body: impl FnMut(&
     if opening && open.spec.takes_focus {
         popup_opening(ctx, viewport);
     }
-    // The title is never shown. AppKit finds the window by it to put it in front ([`restack`]).
-    let title = if os_of(ctx) == Os::Mac { format!("popup {:x}", open.id.value()) } else { String::new() };
+    // Native lookup needs a unique title on macOS and for persistent X11 popups with a known owner.
+    let names_x11_popup = open.spec.owned && super::native::x11_opener(ctx, opener).is_some();
+    let title = if os_of(ctx) == Os::Mac || names_x11_popup { format!("popup {:x}", open.id.value()) } else { String::new() };
     let mount = ViewportOpen {
         id: open.id,
         title: &title,
