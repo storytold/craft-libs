@@ -5,18 +5,31 @@ use crate::Error;
 /// The most a read may take, checked before every allocation and descent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
-    /// Bytes of input.
+    /// Bytes of the file. The RIFF stream inside a package is held to `member`, not to this.
     pub input: usize,
-    /// Bytes inflated from compressed lists and package members, all of one file together.
+    /// Bytes inflated from compressed lists and package members, all of one file together. Members
+    /// needed only for blends and live drop shadows count separately against `blend_bytes`.
     pub inflated: usize,
     /// Bytes of one package member.
     pub member: usize,
+    /// Total bytes inflated from package members needed only for blends and live drop shadows.
+    /// A lower `inflated` limit applies here too. A blend or shadow past the limit is left out with
+    /// a warning.
+    pub blend_bytes: usize,
+    /// Total bytes charged for sharing by redirected records other than lists. Each record is
+    /// compared with earlier records that took their bytes from the same package member without
+    /// sharing them. If it shares any byte with those records, its full length counts. Records
+    /// past the limit are left out with a warning.
+    pub shared_bytes: usize,
     /// Members of a package.
     pub members: usize,
     /// Nested lists below the file's own. Deeper content is left out with a warning.
     pub depth: usize,
-    /// Chunks in the index, nested ones included, and the entries and styles of the style table;
-    /// in a `.cmx` file, its chunks, table entries and page instructions.
+    /// Chunks in the index, including nested chunks, plus style table entries and styles.
+    /// In a `.cmx` file, this counts chunks, table entries and page instructions.
+    /// The entries of the link table, which blends and text along a path need, are checked against
+    /// what is left of the limit without taking from it. Past it no blend is read and the text is
+    /// straight, with a warning.
     pub chunks: usize,
     /// Objects mapped (shapes, images, text, groups and guidelines).
     pub objects: usize,
@@ -25,7 +38,11 @@ pub struct Limits {
     /// after it. Past them a curve or an arrowhead is left out, with the [`Warning::TooDeep`]
     /// warning. The objects and curve segments the reader measures to place linked groups are
     /// counted apart, up to the same number; past it a linked group's matrix is not applied, with a
-    /// warning.
+    /// warning. So are the points of the paths text is set along, each path once; past them the text
+    /// is straight, with a warning. The points of the paths blends follow have a count of their own
+    /// too; past it a blend has no path, with a warning. The points of a bitmap's crop count toward
+    /// the curves only when the crop is kept, and toward a count of their own when it is read; past
+    /// either the bitmap shows whole, with a warning.
     ///
     /// [`Warning::TooDeep`]: crate::Warning::TooDeep
     pub coordinates: usize,
@@ -38,7 +55,8 @@ pub struct Limits {
     /// Chunks walked inside clipped groups, all containers together, a group's counted again for
     /// every container that names it. Each search of an object's list for its `loda`, `flgs`,
     /// `trfd`, `txsm` and `bbox` runs once per read and counts every chunk it looks at. Past them a
-    /// container's group is left out, with a warning.
+    /// container's group is left out, with a warning. Blend metadata searches have a separate
+    /// count up to the same limit.
     pub clipped_chunks: usize,
     /// Bytes of one bitmap's decoded pixels and transparency mask: 3 a pixel for RGB, indexed
     /// and L\*a\*b\*, 4 for CMYK, 1 for grayscale, 1 bit for 1-bit bitmaps, and 1 more for a mask.
@@ -62,8 +80,18 @@ pub struct Limits {
     ///
     /// [`Warning::TooDeep`]: crate::Warning::TooDeep
     pub tile_bytes: usize,
+    /// Stops of all fountain fills and graded transparencies together, a fill record's counted once
+    /// however many shapes use it. Past them a shape whose record is not read yet reads without its
+    /// fill, with the [`Warning::TooDeep`] warning, or without its transparency, with that warning
+    /// and [`Warning::Lenses`].
+    ///
+    /// [`Warning::Lenses`]: crate::Warning::Lenses
+    /// [`Warning::TooDeep`]: crate::Warning::TooDeep
+    pub fountain_stops: usize,
     /// Paragraphs, characters and character styles of all text together, counted before they are
     /// read, a text's counted again for every container that names the clipped group holding it.
+    /// From version 16, each JSON text counts one plus one for each KiB, and a text left out
+    /// counts what was read of it.
     /// A record that is parsed again instead of reused is also charged its frames, from the second
     /// time on. Past them a text object is left out, with a warning.
     pub text: usize,
@@ -79,6 +107,8 @@ impl Default for Limits {
             input: 512 * MIB,
             inflated: 1024 * MIB,
             member: 512 * MIB,
+            blend_bytes: 512 * MIB,
+            shared_bytes: 512 * MIB,
             members: 4096,
             depth: 256,
             chunks: 2_000_000,
@@ -90,6 +120,7 @@ impl Default for Limits {
             image_bytes: 320 * MIB,
             bitmap_bytes: 512 * MIB,
             tile_bytes: 320 * MIB,
+            fountain_stops: 1_000_000,
             text: 4_000_000,
         }
     }
@@ -100,6 +131,8 @@ impl Default for Limits {
             input: 256 << 20,
             inflated: 512 << 20,
             member: 256 << 20,
+            blend_bytes: 256 << 20,
+            shared_bytes: 256 << 20,
             members: 4096,
             depth: 256,
             chunks: 2_000_000,
@@ -111,6 +144,7 @@ impl Default for Limits {
             image_bytes: 160 << 20,
             bitmap_bytes: 256 << 20,
             tile_bytes: 160 << 20,
+            fountain_stops: 500_000,
             text: 2_000_000,
         }
     }
@@ -128,8 +162,13 @@ pub(crate) struct Budget {
     clipped_chunks: usize,
     bitmap_bytes: usize,
     tile_bytes: usize,
+    fountain_stops: usize,
     text: usize,
     measured: usize,
+    /// The points of the paths text is set along, which `coordinates` doesn't count.
+    text_paths: usize,
+    /// The points of the bitmap crops read, kept or not.
+    crops: usize,
     /// A request for coordinates was refused since [`Budget::coordinates_refused`] last asked.
     refused: bool,
 }
@@ -146,9 +185,23 @@ impl Budget {
             clipped_chunks: 0,
             bitmap_bytes: 0,
             tile_bytes: 0,
+            fountain_stops: 0,
             text: 0,
             measured: 0,
+            text_paths: 0,
+            crops: 0,
             refused: false,
+        }
+    }
+
+    /// `n` more stops of fountain fills, or `false` past the limit (nothing is taken then).
+    pub(crate) fn take_fountain_stops(&mut self, n: usize) -> bool {
+        match self.fountain_stops.checked_add(n).filter(|&t| t <= self.limits.fountain_stops) {
+            Some(t) => {
+                self.fountain_stops = t;
+                true
+            }
+            None => false,
         }
     }
 
@@ -204,7 +257,7 @@ impl Budget {
         self.take_chunks(1)
     }
 
-    /// `n` more chunks or style table entries.
+    /// `n` more chunks or table entries.
     pub(crate) fn take_chunks(&mut self, n: usize) -> Result<(), Error> {
         self.chunks = self.chunks.saturating_add(n);
         if self.chunks > self.limits.chunks { Err(Error::Limit("chunk count")) } else { Ok(()) }
@@ -231,6 +284,19 @@ impl Budget {
                 false
             }
         }
+    }
+
+    /// Makes [`Budget::take_coordinates`] count the points of a path text is set along, until the
+    /// next call makes it count the drawing's shapes again. The path's own object counts its points
+    /// among those, so reading it for its text leaves the shapes as many as before.
+    pub(crate) fn swap_text_paths(&mut self) {
+        std::mem::swap(&mut self.coordinates, &mut self.text_paths);
+    }
+
+    /// Makes [`Budget::take_coordinates`] count the points of a bitmap's crop apart, until the next
+    /// call makes it count the drawing's shapes again. A crop that is not kept takes none of theirs.
+    pub(crate) fn swap_crops(&mut self) {
+        std::mem::swap(&mut self.coordinates, &mut self.crops);
     }
 
     /// `n` more objects or curve segments measured to place linked groups, or `false` past the

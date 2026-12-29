@@ -117,6 +117,7 @@ fn home_row(fixture: &Fixture) -> usize {
 /// A click on the first row puts the lead there; the keys then move it: Down and Up by one row, End to the last,
 /// Home to the first, Page Down forward. A grid takes Ctrl+End and Ctrl+Home for the last and first row. A collection
 /// with a cursor of its own may take End, Home and Page Down for the cursor, which then moves while the lead stands.
+/// Where the whole set lies in one row, Down and Page Down may leave the lead; Right and Left then move it.
 pub(super) fn keys_move_the_lead(subject: &Subject) -> Result<(), String> {
     if !is_items(subject) {
         return Ok(());
@@ -137,7 +138,11 @@ pub(super) fn keys_move_the_lead(subject: &Subject) -> Result<(), String> {
         };
         let first = lead(&fixture, &container).ok_or_else(|| format!("{name}: a click on the first row left no lead"))?;
         // Where the second item sits beside the first, the items wrap in rows and Down moves a whole row.
-        let wrapped = shown.iter().skip(1).any(|other| (other.rect.min.y - shown[0].rect.min.y).abs() < shown[0].rect.height() / 2.0);
+        let beside = |other: &Target| (other.rect.min.y - shown[0].rect.min.y).abs() < shown[0].rect.height() / 2.0;
+        let wrapped = shown.iter().skip(1).any(beside);
+        // The set has no row below only when every item of it shows, and beside the first.
+        let one_row = shown.len() == size && shown.iter().all(beside);
+        let mut no_row_below = false;
         if owner_arrows(&fixture) {
             // The arrows reach the owner's commands or the collection's cursor: they are no moves of the lead.
             fixture.key(Key::ArrowDown, Modifiers::NONE);
@@ -148,7 +153,12 @@ pub(super) fn keys_move_the_lead(subject: &Subject) -> Result<(), String> {
             fixture.settle();
             match lead(&fixture, &container) {
                 Some(found) if found == first + 1 || (wrapped && found > first) => {}
+                Some(found) if one_row && found == first => no_row_below = true,
                 found => return Err(format!("{name}: after Down the lead is {found:?}, expected {}", first + 1)),
+            }
+            if no_row_below {
+                expect(&mut fixture, Key::ArrowRight, Modifiers::NONE, first + 1, "Right")?;
+                expect(&mut fixture, Key::ArrowLeft, Modifiers::NONE, first, "Left")?;
             }
             expect(&mut fixture, Key::ArrowUp, Modifiers::NONE, first, "Up")?;
         }
@@ -194,7 +204,7 @@ pub(super) fn keys_move_the_lead(subject: &Subject) -> Result<(), String> {
         let (stood, before) = (lead(&fixture, &container), fixture.data().snapshot());
         fixture.key(Key::PageDown, Modifiers::NONE);
         fixture.settle();
-        if lead(&fixture, &container).is_none_or(|found| found == 0) && !cursor_moved(&fixture, &container, stood, &before) {
+        if lead(&fixture, &container).is_none_or(|found| found == 0 && !no_row_below) && !cursor_moved(&fixture, &container, stood, &before) {
             return Err(format!("{name}: Page Down left the lead on the first row"));
         }
         // One story that ran the case stands for the type under the sampling gate.

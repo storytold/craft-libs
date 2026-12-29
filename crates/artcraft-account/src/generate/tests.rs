@@ -296,6 +296,42 @@ fn every_new_folder_is_flushed_into_the_one_above_it() {
     assert!(flushed.starts_with(&[top.clone(), top.join("records")]), "{flushed:?}");
 }
 
+#[cfg(windows)]
+#[test]
+fn only_the_person_can_use_the_records_and_their_folders() {
+    use craft_owner_only::{current_user_sid, foreign_access, sddl_of};
+    let desk = Desk::new(|_| {});
+    desk.ready();
+    let (top, me) = (desk.folder.path().join("records"), current_user_sid().unwrap());
+    let record = desk.files("json").remove(0);
+    let folders = record.ancestors().skip(1).take_while(|dir| dir.starts_with(&top));
+    let private: Vec<&Path> = std::iter::once(record.as_path()).chain(folders).collect();
+    assert!(private.len() > 1 && private.contains(&top.as_path()), "{private:?}");
+    for path in private {
+        let sddl = sddl_of(path).unwrap();
+        assert_eq!(foreign_access(&sddl, &me), None, "{}: {sddl}", path.display());
+    }
+}
+
+/// In a folder whose access control list gives every new file and folder an entry, the records and their folders get none.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_records_and_their_folders_get_no_access_control_list() {
+    let desk = Desk::new(|_| {});
+    let shared = desk.folder.path();
+    let entry = "everyone allow read,file_inherit,directory_inherit";
+    let chmod = std::process::Command::new("/bin/chmod").args(["+a", entry]).arg(shared).output().unwrap();
+    assert!(chmod.status.success(), "{}", String::from_utf8_lossy(&chmod.stderr));
+    desk.ready();
+    let top = shared.join("records");
+    let record = desk.files("json").remove(0);
+    let folders: Vec<&Path> = record.ancestors().skip(1).take_while(|dir| dir.starts_with(&top)).collect();
+    assert!(folders.contains(&top.as_path()), "{folders:?}");
+    for path in std::iter::once(record.as_path()).chain(folders) {
+        assert!(!craft_owner_only::has_access_list(path).unwrap(), "{}", path.display());
+    }
+}
+
 #[test]
 fn a_disk_with_no_way_to_flush_a_folder_can_keep_records() {
     let desk = Desk::new(|_| {});
@@ -446,6 +482,28 @@ fn files_stay_while_nobody_can_say_whether_their_job_is_worked_on() {
     }
     assert_eq!(desk.records.erase().unwrap(), 0);
     assert!(!left.exists() && !record.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_named_pipe_in_place_of_a_job_lock_is_not_waited_for() {
+    let desk = Desk::new(|_| {});
+    desk.ready();
+    let record = desk.files("json").remove(0);
+    let lock = record.with_file_name(format!("{}.lock", "a".repeat(32)));
+    let left = record.with_file_name(craft_atomic::temp_name(&format!("{}.json", "a".repeat(32))));
+    fs::write(&left, "A red fox").unwrap();
+    assert!(std::process::Command::new("mkfifo").arg(&lock).status().unwrap().success());
+    // The calls run in a thread, so that an open that waits fails the test instead of holding up the run.
+    let (sender, erased) = std::sync::mpsc::channel();
+    let at = folders(desk.folder.path());
+    std::thread::spawn(move || {
+        let records = Records::open(&at, &mira()).unwrap();
+        let _ = sender.send(records.erase().map_err(|error| error.kind));
+    });
+    let erased = erased.recv_timeout(Duration::from_secs(60)).expect("the open waited for the named pipe");
+    assert_eq!(erased.unwrap_err(), ErrorKind::Storage);
+    assert!(left.exists());
 }
 
 #[test]

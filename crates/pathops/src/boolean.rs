@@ -6,12 +6,10 @@
 //! results have roughly as few anchors as the inputs.
 
 use std::cell::RefCell;
-use std::cmp::Reverse;
-use std::collections::HashSet;
 
 use craft_geom::{Anchor, FillRule, PathData, SubPath};
 use kurbo::{BezPath, CubicBez, PathSeg, Point, Shape as _};
-use linesweeper::topology::{ContourIdx, Contours, Topology, WindingNumber};
+use linesweeper::topology::{ContourIdx, Contours, HalfOutputSegIdx, Topology, WindingNumber};
 
 use crate::PathOpsError;
 use crate::fit::{end_tangent, fit_single, is_straight, sample, start_tangent};
@@ -21,8 +19,15 @@ use crate::weld::Welds;
 thread_local! {
     /// The contour passes made over an arrangement on this thread, each of which walks all of it.
     pub(crate) static CONTOUR_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    /// The sweeps [`normalize_bez`] made on this thread.
+    /// How many of the next passes of [`Arrangement::contours_by_side`] on this thread give no
+    /// contours, as a pass that fails does.
+    pub(crate) static FAILING_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The times [`Arrangement::covered`] listed the inputs over a face on this thread.
+    pub(crate) static COVERS_LISTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The paths [`normalize_bez`] was given on this thread.
     pub(crate) static NORMALIZE_SWEEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The most segments [`sweep_path`] was given at once on this thread.
+    pub(crate) static MOST_SWEPT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The input curves [`exact_merge`] tested on this thread.
     static EXACT_MERGE_CURVES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -139,6 +144,11 @@ pub(crate) fn fill_bezpath(p: &PathData) -> BezPath {
 
 /// Sweep tolerance for a set of paths (same scaling rule as linesweeper's own `binary_op`).
 pub(crate) fn eps_for<'a>(paths: impl IntoIterator<Item = &'a BezPath>) -> Result<f64, PathOpsError> {
+    eps_within(reach_of(paths)?)
+}
+
+/// The largest coordinate, either side of zero, of the points and handles of `paths`.
+pub(crate) fn reach_of<'a>(paths: impl IntoIterator<Item = &'a BezPath>) -> Result<f64, PathOpsError> {
     let mut m: f64 = 0.0;
     for p in paths {
         for el in p.elements() {
@@ -150,6 +160,11 @@ pub(crate) fn eps_for<'a>(paths: impl IntoIterator<Item = &'a BezPath>) -> Resul
             }
         }
     }
+    Ok(m)
+}
+
+/// [`eps_for`] paths whose coordinates reach `m` ([`reach_of`]).
+pub(crate) fn eps_within(m: f64) -> Result<f64, PathOpsError> {
     let eps = (m * f64::EPSILON * 64.0).max(1e-6);
     // Past this the sweep tolerance is wider than a document unit: features thinner than it collapse and the call
     // would answer `Ok` with part of the art (or all of it) gone. Refuse instead, so callers keep the original.
@@ -394,7 +409,24 @@ impl Arrangement {
         Self::new_budgeted(paths, crate::budget::MAX_SEGMENT_PAIRS)
     }
 
+    /// [`Self::new`], or `Ok(None)` when the sweep cuts the paths into more than `max_edges` pieces.
+    /// The points of the pieces are then not gathered into [`Welds`], which takes time and memory in
+    /// proportion to the pieces.
+    pub(crate) fn new_within(mut paths: Vec<(BezPath, FillRule)>, max_edges: usize) -> Result<Option<Self>, PathOpsError> {
+        let (top, eps) = Self::sweep(&mut paths, crate::budget::MAX_SEGMENT_PAIRS)?;
+        if top.segment_indices().nth(max_edges).is_some() {
+            return Ok(None);
+        }
+        Ok(Some(Self::of_sweep(top, eps, &paths)))
+    }
+
     pub(crate) fn new_budgeted(mut paths: Vec<(BezPath, FillRule)>, cap: usize) -> Result<Self, PathOpsError> {
+        let (top, eps) = Self::sweep(&mut paths, cap)?;
+        Ok(Self::of_sweep(top, eps, &paths))
+    }
+
+    /// Snaps `paths` and sweeps them: what the sweep found, and the tolerance it ran with.
+    fn sweep(paths: &mut [(BezPath, FillRule)], cap: usize) -> Result<(Topology<Multi>, f64), PathOpsError> {
         let eps = eps_for(paths.iter().map(|p| &p.0))?;
         snap_horizontals(&mut paths.iter_mut().map(|p| &mut p.0).collect::<Vec<_>>(), eps);
         // Counted on the snapped geometry, which is what the sweep sees: snapping can bring boxes into contact.
@@ -407,9 +439,14 @@ impl Arrangement {
             Topology::<Multi>::from_paths(paths.iter().enumerate().map(|(i, (p, _))| (p, i)), eps)
         }));
         let top = sweep.map_err(|_| PathOpsError::Degenerate)?.map_err(|_| PathOpsError::OpenPath)?;
+        Ok((top, eps))
+    }
+
+    /// The arrangement of `paths`, which [`Self::sweep`] snapped and swept into `top` and `eps`.
+    fn of_sweep(top: Topology<Multi>, eps: f64, paths: &[(BezPath, FillRule)]) -> Self {
         let mut tidy = Tidy::keeping(DEFAULT_PRECISION, paths.iter().map(|p| &p.0));
         tidy.welds = Some(Welds::of_topology(&top, eps, tidy.precision, &tidy.keep));
-        Ok(Self { top, rules: paths.iter().map(|p| p.1).collect(), tidy, eps })
+        Self { top, rules: paths.iter().map(|p| p.1).collect(), tidy, eps }
     }
 
     /// Refit the results to `precision` instead of [`DEFAULT_PRECISION`].
@@ -437,6 +474,8 @@ impl Arrangement {
 
     /// The inputs that cover a face of winding `w` (`mask(w)`'s true indices), back to front.
     pub(crate) fn covered<'a>(&'a self, w: &'a Multi) -> impl DoubleEndedIterator<Item = usize> + 'a {
+        #[cfg(test)]
+        COVERS_LISTED.with(|n| n.set(n.get() + 1));
         w.iter().filter(|&(i, k)| self.rules.get(i).is_some_and(|&r| inside(r, k))).map(|(i, _)| i)
     }
 
@@ -445,6 +484,20 @@ impl Arrangement {
         #[cfg(test)]
         CONTOUR_PASSES.with(|n| n.set(n.get() + 1));
         self.top.contours(pred)
+    }
+
+    /// The contours of the faces where `pred` holds for the half-edges with the face on their
+    /// clockwise side, for a test whose answers [`Topology::map_sides`] found before.
+    pub(crate) fn contours_by_side(&self, pred: impl Fn(HalfOutputSegIdx) -> bool) -> Contours {
+        #[cfg(test)]
+        {
+            CONTOUR_PASSES.with(|n| n.set(n.get() + 1));
+            if let Some(left) = FAILING_PASSES.with(std::cell::Cell::get).checked_sub(1) {
+                FAILING_PASSES.with(|n| n.set(left));
+                return Contours::default();
+            }
+        }
+        self.top.contours_by_side(pred)
     }
 
     /// The contours of the faces where `pred` holds for the flags of [`Self::mask`]: the form the
@@ -472,30 +525,6 @@ impl Arrangement {
     /// guard report it.
     pub(crate) fn try_contours(&self, pred: impl Fn(&[usize]) -> bool) -> Result<Contours, PathOpsError> {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.contours_covering(pred))).map_err(|_| PathOpsError::Degenerate)
-    }
-
-    /// All distinct non-empty coverages that occur next to some edge, each as the inputs it covers
-    /// (ascending, as [`Self::covered`] gives them), in the order of their masks ([`Self::mask`])
-    /// sorted.
-    pub(crate) fn distinct_masks(&self) -> Vec<Vec<usize>> {
-        let mut set: HashSet<Vec<usize>> = HashSet::new();
-        let mut cover = Vec::new();
-        for s in self.top.segment_indices() {
-            let h = s.first_half();
-            for w in [self.top.winding_clockwise(h), self.top.winding_counter_clockwise(h)] {
-                cover.clear();
-                cover.extend(self.covered(w));
-                if !cover.is_empty() && !set.contains(cover.as_slice()) {
-                    set.insert(cover.clone());
-                }
-            }
-        }
-        let mut masks: Vec<Vec<usize>> = set.into_iter().collect();
-        // Masks sort by the first input only one of them covers: the one without it comes first.
-        // That input is the smaller of the first two entries that differ, or the next entry of the
-        // longer list where the shorter one ends.
-        masks.sort_unstable_by(|a, b| a.iter().map(Reverse).cmp(b.iter().map(Reverse)));
-        masks
     }
 
     /// Vertices where three or more edges meet (true intersections / touch points).
@@ -565,6 +594,11 @@ pub(crate) struct Seg {
 impl Seg {
     pub(crate) fn line(a: Point, b: Point) -> Self {
         Self { c: CubicBez::new(a, a, b, b), line: true }
+    }
+
+    /// The segment from its end to its start.
+    pub(crate) fn reversed(&self) -> Self {
+        Self { c: CubicBez::new(self.c.p3, self.c.p2, self.c.p1, self.c.p0), line: self.line }
     }
 }
 
@@ -931,23 +965,58 @@ pub fn try_normalize(path: &PathData, rule: FillRule) -> Result<PathData, PathOp
     Ok(all_contours_to_path(&c, &Tidy::keeping(DEFAULT_PRECISION, [&bp])))
 }
 
+/// [`try_normalize`] that also resolves a non-zero path past its limit on overlapping segments, when
+/// the path can be united a few contours at a time, and those sweeps together stay within the limit,
+/// as do the curves of the result that lie over curves of `path`. Hundreds of copies of one shape can. A path with contours that cancel each other, or that keeps
+/// most of its crossings, is still refused as [`PathOpsError::TooComplex`].
+pub fn try_normalize_in_parts(path: &PathData, rule: FillRule) -> Result<PathData, PathOpsError> {
+    let bp = fill_bezpath(path);
+    let c = normalize_bez_in_parts(&bp, rule, crate::budget::MAX_SEGMENT_PAIRS)?;
+    Ok(all_contours_to_path(&c, &Tidy::keeping(DEFAULT_PRECISION, [&bp])))
+}
+
 pub(crate) fn normalize_bez(bp: &BezPath, rule: FillRule) -> Result<Contours, PathOpsError> {
     normalize_bez_budgeted(bp, rule, crate::budget::MAX_SEGMENT_PAIRS)
 }
 
-fn normalize_bez_budgeted(bp: &BezPath, rule: FillRule, cap: usize) -> Result<Contours, PathOpsError> {
+pub(crate) fn normalize_bez_in_parts(bp: &BezPath, rule: FillRule, cap: usize) -> Result<Contours, PathOpsError> {
+    match normalize_bez_budgeted(bp, rule, cap) {
+        Err(PathOpsError::TooComplex) if rule == FillRule::NonZero => {
+            let eps = eps_for([bp])?;
+            let mut bp = bp.clone();
+            snap_horizontals(&mut [&mut bp], eps);
+            let united = crate::halves::unite_within(&bp, eps, cap).ok_or(PathOpsError::TooComplex)?;
+            // [`Tidy`] measures each curve of the result against the curves of `bp` around it.
+            let measured = crate::budget::curve_pairs_between(united.contours().map(|c| &c.path), &bp);
+            if measured > cap { Err(PathOpsError::TooComplex) } else { Ok(united) }
+        }
+        swept => swept,
+    }
+}
+
+pub(crate) fn normalize_bez_budgeted(bp: &BezPath, rule: FillRule, cap: usize) -> Result<Contours, PathOpsError> {
     #[cfg(test)]
     NORMALIZE_SWEEPS.with(|n| n.set(n.get() + 1));
     let eps = eps_for([bp])?;
     let mut bp = bp.clone();
     snap_horizontals(&mut [&mut bp], eps);
     // Counted on the snapped geometry, which is what the sweep sees: snapping can bring boxes into contact.
-    if !crate::budget::sweep_fits_within([&bp], cap) {
-        return Err(PathOpsError::TooComplex);
+    let pairs = crate::budget::pairs_within([&bp], cap).ok_or(PathOpsError::TooComplex)?;
+    // Under the other rule the overlaps of two contours are open, so their union is not the area.
+    if rule == FillRule::NonZero
+        && let Some(united) = crate::halves::unite_in_halves(&bp, eps, pairs)
+    {
+        return Ok(united);
     }
-    // As in `Sweep::new`, a panic in the sweep on near-degenerate input becomes an error.
-    let swept =
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Topology::<i32>::from_path(&bp, eps).map(|top| top.contours(|w| inside(rule, *w)))));
+    sweep_path(&bp, eps, |top| top.contours(|w| inside(rule, *w)))
+}
+
+/// What `read` takes from the sweep of `bp`, which [`snap_horizontals`] has snapped, with tolerance
+/// `eps`. As in `Arrangement::sweep`, a panic in the sweep on near-degenerate input becomes an error.
+pub(crate) fn sweep_path<T>(bp: &BezPath, eps: f64, read: impl FnOnce(&Topology<i32>) -> T) -> Result<T, PathOpsError> {
+    #[cfg(test)]
+    MOST_SWEPT.with(|n| n.set(n.get().max(bp.segments().count())));
+    let swept = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Topology::<i32>::from_path(bp, eps).map(|top| read(&top))));
     swept.map_err(|_| PathOpsError::Degenerate)?.map_err(|_| PathOpsError::OpenPath)
 }
 
@@ -1023,13 +1092,8 @@ fn arrangement_adds_up(arr: &Arrangement, inputs: [&BezPath; 2], strict: bool) -
     inputs.iter().enumerate().all(|(tag, p)| windings_add_up(&arr.top, |w: &Multi| w.get(tag), p).unwrap_or(!strict))
 }
 
-/// Does the winding `winding` that the sweep `top` gave its faces add up to the signed area of the
-/// path `input` it was made from? By Green's theorem the integral of a path's winding number over
-/// the plane is the path's signed area, and that integral is Σₖ |{w ≥ k}| − Σₖ |{w ≤ −k}| (k ≥ 1),
-/// each area read from the contours of that region. A face given a wrong winding (#5478) puts it
-/// off by the face's area. None when it can't tell: windings past [`MAX_CHECKED_WINDING`], or a
-/// contour pass that fails.
-fn windings_add_up<W: WindingNumber>(top: &Topology<W>, winding: impl Fn(&W) -> i32, input: &BezPath) -> Option<bool> {
+/// The lowest and the highest `winding` of the faces of `top`, with the 0 of the outside.
+pub(crate) fn winding_range<W: WindingNumber>(top: &Topology<W>, winding: impl Fn(&W) -> i32) -> (i32, i32) {
     let (mut lo, mut hi) = (0, 0);
     for s in top.segment_indices() {
         let h = s.first_half();
@@ -1038,6 +1102,17 @@ fn windings_add_up<W: WindingNumber>(top: &Topology<W>, winding: impl Fn(&W) -> 
             (lo, hi) = (lo.min(k), hi.max(k));
         }
     }
+    (lo, hi)
+}
+
+/// Does the winding `winding` that the sweep `top` gave its faces add up to the signed area of the
+/// path `input` it was made from? By Green's theorem the integral of a path's winding number over
+/// the plane is the path's signed area, and that integral is Σₖ |{w ≥ k}| − Σₖ |{w ≤ −k}| (k ≥ 1),
+/// each area read from the contours of that region. A face given a wrong winding (#5478) puts it
+/// off by the face's area. None when it can't tell: windings past [`MAX_CHECKED_WINDING`], or a
+/// contour pass that fails.
+fn windings_add_up<W: WindingNumber>(top: &Topology<W>, winding: impl Fn(&W) -> i32, input: &BezPath) -> Option<bool> {
+    let (lo, hi) = winding_range(top, &winding);
     if hi > MAX_CHECKED_WINDING || lo < -MAX_CHECKED_WINDING {
         return None;
     }

@@ -529,6 +529,7 @@ fn metric_candidates_leave_catalog_matching_explicit() {
 fn a_rescan_with_no_changes_keeps_the_generation() {
     let root = temp("rescan-same");
     write(&root.join("home/.local/share/fonts/Same-Regular.ttf"), font(&spec("Same", "Regular", 400)));
+    write(&root.join("home/.local/share/fonts/README"), "a file that is not a font");
     let cat = Catalog::new(linux_env(&root)).with_font_service(false);
     cat.rescan();
     let generation = cat.generation();
@@ -1699,8 +1700,11 @@ fn a_family_loads_once_for_every_thread() {
     assert!(Arc::ptr_eq(&host[0].data.bytes, &host[1].data.bytes));
     assert_eq!(host[1].data.index, 1);
     assert!(skrifa::FontRef::from_index(&host[1].data.bytes, 1).is_ok());
-    // Another family loads separately, and a rescan makes the next load read again.
+    // Another family loads separately, and a rescan that finds a change makes the next load read again.
     assert_eq!(cat.load_family("Test Sans").len(), 5);
+    cat.rescan();
+    assert!(Arc::ptr_eq(&cat.load_family("Host Serif"), &loads[0]), "nothing changed");
+    write(&root.join("usr/share/fonts/test/Another.ttf"), font(&spec("Another", "Regular", 400)));
     cat.rescan();
     assert!(!Arc::ptr_eq(&cat.load_family("Host Serif"), &loads[0]));
     assert!(cat.load_family("Missing").is_empty());
@@ -3041,6 +3045,42 @@ fn static_fonts_are_used_in_place_and_read_on_the_first_lookup() {
     cat.add_static(late, Source::User).unwrap();
     assert_eq!(cat.remove_added(Source::User), 0);
     assert_eq!(cat.family("Late Sans"), None);
+}
+
+/// A font the app stores compressed is listed from its metadata; its file is asked for only when a face is loaded.
+#[test]
+fn a_font_unpacked_later_is_listed_without_its_file() {
+    let root = temp("unpacked_later");
+    let metadata: &'static [u8] = Box::leak(font(&spec("Later Sans", "Regular", 400)).into_boxed_slice());
+    let mut whole = metadata.to_vec();
+    whole.extend_from_slice(b"rest");
+    let whole: &'static [u8] = whole.leak();
+    let cat = Arc::new(Catalog::new(linux_env(&root)).with_font_service(false));
+    let asked = Arc::new(AtomicUsize::new(0));
+    let (counter, reader) = (Arc::clone(&asked), Arc::downgrade(&cat));
+    let file = move || {
+        counter.fetch_add(1, Ordering::Relaxed);
+        // The catalog's locks are free meanwhile: other threads can look fonts up while one is unpacked.
+        assert!(reader.upgrade()?.family("Later Sans").is_some());
+        Some(whole)
+    };
+    cat.add_unpacked_later(metadata, file, Source::Bundled).unwrap();
+    let (face, matched) = cat.resolve("Later Sans", "Regular").unwrap();
+    assert_eq!((face.source, matched), (Source::Bundled, Match::Exact));
+    assert_eq!(asked.load(Ordering::Relaxed), 0, "listing the face asked for no file");
+    assert_eq!(cat.face_data(&face).unwrap().bytes().as_ptr(), whole.as_ptr(), "the face uses the file's bytes themselves");
+    let (first, second) = (cat.load(&face).unwrap(), cat.load(&face).unwrap());
+    assert!(Arc::ptr_eq(&first.bytes, &second.bytes), "the copy is shared while it is held");
+    assert_eq!(&*first.bytes, whole);
+    let max = metadata.len() as u64;
+    assert!(matches!(cat.load_within(&face, max), Err(FontFileError::TooLarge { .. })), "the limit is for the whole file");
+
+    let damaged: &'static [u8] = Box::leak(font(&spec("Damaged Sans", "Regular", 400)).into_boxed_slice());
+    cat.add_unpacked_later(damaged, || None, Source::Bundled).unwrap();
+    let (face, _) = cat.resolve("Damaged Sans", "Regular").unwrap();
+    assert!(matches!(cat.face_data(&face), Err(FontFileError::NotAFont)));
+    assert!(matches!(cat.load(&face), Err(FontFileError::NotAFont)));
+    assert!(matches!(cat.add_unpacked_later(b"not a font", || None, Source::Bundled), Err(FontFileError::NotAFont)));
 }
 
 /// With a complete lister, a system face found in a font folder that the lister does not name (a font the system keeps

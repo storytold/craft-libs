@@ -2463,6 +2463,51 @@ fn enter_over_a_fraction_in_a_whole_only_row_raises_the_alert_and_holds_ok() {
     assert_eq!((opacity_of(&answered), alerts.get()), (Some(20.5), 0), "a row that is not whole-only answers the fraction");
 }
 
+// A row that clamps quietly and gives unreadable text a value never holds the dialog back (photocraft#27906): Enter over
+// a number past the range answers its bound with no alert, and Enter over text that is no number, a decimal with the
+// other mark or empty text answers the set value, with the field marked invalid while it is typed.
+#[trial]
+fn a_quiet_row_answers_out_of_range_and_unreadable_text_at_once() {
+    let row = || Param::new("opacity", "Opacity", ParamKind::number(Some(1.0), Some(100.0), 50.0, 1.0, 1)).refuse_letters();
+    for (text, expected, invalid) in
+        [("0", 1.0, false), ("400", 100.0, false), ("a7", 7.0, false), ("1.235", 3.0, true), ("-", 3.0, true), ("", 3.0, true)]
+    {
+        let (mut fixture, answered, alerts) = opacity_row(row().clamp_quietly().unreadable_as(3.0), "de");
+        fixture.settle();
+        let field = fixture.by_label("Opacity").expect("the opacity row has a field");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).type_text(text);
+        fixture.idle(2);
+        let marked = fixture.tree().update().nodes.iter().any(|(_, node)| node.invalid().is_some());
+        assert_eq!(marked, invalid, "{text:?} shows the field invalid");
+        let ok = fixture.by_label("OK").expect("the footer has OK");
+        assert!(!fixture.tree().is_disabled_key(ok.node), "{text:?} leaves OK available");
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        let answer = answered.borrow().as_ref().and_then(|fields| fields.number("opacity"));
+        assert_eq!((answer, alerts.get()), (Some(expected), 0), "Enter over {text:?} answers at once");
+    }
+}
+
+// The value that stands in for unreadable text is committed as set, outside the bounds too, with no alert; a quiet
+// whole-only row answers a number past its bounds at once, but still reports a fraction it rounds.
+#[trial]
+fn an_unreadable_value_outside_the_bounds_and_a_quiet_whole_only_row_do_not_hold_the_dialog() {
+    let answer = |row: Param, text: &str| {
+        let (mut fixture, answered, alerts) = opacity_row(row, "en");
+        fixture.settle();
+        let field = fixture.by_label("Opacity").expect("the opacity row has a field");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).type_text(text);
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        (answered.borrow().as_ref().and_then(|fields| fields.number("opacity")), alerts.get())
+    };
+    let row = || Param::new("opacity", "Opacity", ParamKind::number(Some(1.0), Some(100.0), 50.0, 1.0, 1)).refuse_letters();
+    assert_eq!(answer(row().unreadable_as(0.0), ""), (Some(0.0), 0), "the set value is not held to the bounds");
+    assert_eq!(answer(row().unreadable_as(0.0), "-"), (Some(0.0), 0), "a lone minus is the set value too");
+    assert_eq!(answer(row().whole_only().clamp_quietly(), "400"), (Some(100.0), 0), "a number past the bounds answers at once");
+    assert_eq!(answer(row().whole_only().clamp_quietly(), "20.5"), (None, 1), "a fraction is still reported and held");
+}
+
 // An inline range row (a slider and its field) takes `whole_only_inline_range` and `explicit_plus`: a positive value
 // shows its plus sign (in a popup slider row's field too) and zero or a negative value none; a typed fraction raises
 // the range alert and the next Enter answers it rounded. Without the options the row shows no sign and raises no alert
@@ -2698,13 +2743,28 @@ fn a_host_refusal_keeps_ok_off_until_a_value_changes() {
     assert!(fixture.by_label(REFUSED).is_none());
 }
 
+/// [`blur`] with each slider under its number field.
+fn stacked_blur(fields: &mut DialogFields) -> ParamDialog<'_> {
+    blur(fields).layout(ParamLayout::Stacked)
+}
+
 // A refusal of one field shows its reason under that field, before the next row, and holds OK off until the host
 // withdraws it.
 #[trial]
 fn a_field_refusal_shows_under_its_field_and_keeps_ok_off() {
+    field_refusal(blur);
+}
+
+// The same in a dialog whose sliders stand under their number fields: the reason is under the slider.
+#[trial]
+fn a_field_refusal_shows_under_a_stacked_slider() {
+    field_refusal(stacked_blur);
+}
+
+fn field_refusal(build: fn(&mut DialogFields) -> ParamDialog<'_>) {
     let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
     let mut fixture = host_fixture(&host, &twice);
-    host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "blur", DialogFields::new(), blur));
+    host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "blur", DialogFields::new(), build));
     fixture.idle(6);
     let ok_off = |fixture: &Fixture| {
         let ok = fixture.by_label("OK").expect("the OK button");
@@ -2716,7 +2776,11 @@ fn a_field_refusal_shows_under_its_field_and_keeps_ok_off() {
     let reason = fixture.by_label(REFUSED).expect("the reason shows");
     let radius = fixture.by_label("Radius").expect("the radius row");
     let smooth = fixture.by_label("Smooth").expect("the smooth row");
-    assert!(reason.rect.top() >= radius.rect.bottom() - 0.5, "the reason stands under the refused field: {:?} {:?}", reason.rect, radius.rect);
+    let slider = *fixture.by_role(Role::SLIDER).first().expect("the radius row's slider");
+    for control in [&radius, &slider] {
+        let (reason, control) = (reason.rect, control.rect);
+        assert!(reason.top() >= control.bottom() - 0.5, "the reason stands under the refused field: {reason:?} {control:?}");
+    }
     assert!(reason.rect.bottom() <= smooth.rect.top() + 0.5, "before the next row: {:?} {:?}", reason.rect, smooth.rect);
 
     on_dialog(&host, |dialog| dialog.refuse_field("radius", None));

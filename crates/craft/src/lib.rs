@@ -83,6 +83,8 @@ pub use craft_crs as crs;
 pub use craft_crw as crw;
 #[cfg(feature = "csv")]
 pub use craft_csv as csv;
+#[cfg(feature = "cutout")]
+pub use craft_cutout as cutout;
 #[cfg(feature = "dav")]
 pub use craft_dav as dav;
 #[cfg(feature = "dds")]
@@ -226,6 +228,8 @@ pub use craft_heif as heif;
 pub use craft_host as host;
 #[cfg(feature = "html")]
 pub use craft_html as html;
+#[cfg(feature = "http-log")]
+pub use craft_http_log as http_log;
 #[cfg(feature = "http-server")]
 pub use craft_http_server as http_server;
 #[cfg(feature = "http-url")]
@@ -283,8 +287,12 @@ pub use craft_machine as machine;
 pub use craft_macho as macho;
 #[cfg(feature = "markdown")]
 pub use craft_markdown as markdown;
+#[cfg(feature = "material-document")]
+pub use craft_material_document as material_document;
 #[cfg(feature = "material-graph")]
 pub use craft_material_graph as material_graph;
+#[cfg(feature = "material-nodes")]
+pub use craft_material_nodes as material_nodes;
 #[cfg(feature = "material-source")]
 pub use craft_material_source as material_source;
 #[cfg(feature = "materialx")]
@@ -303,6 +311,8 @@ pub use craft_media as media;
 pub use craft_media_catalog as media_catalog;
 #[cfg(feature = "media-source")]
 pub use craft_media_source as media_source;
+#[cfg(feature = "memory")]
+pub use craft_memory as memory;
 #[cfg(feature = "menu")]
 pub use craft_menu as menu;
 #[cfg(feature = "mesh")]
@@ -319,6 +329,8 @@ pub use craft_midi as midi;
 pub use craft_mime as mime;
 #[cfg(feature = "naming")]
 pub use craft_naming as naming;
+#[cfg(feature = "native-crash")]
+pub use craft_native_crash as native_crash;
 #[cfg(feature = "nest")]
 pub use craft_nest as nest;
 #[cfg(feature = "nightly")]
@@ -371,6 +383,8 @@ pub use craft_platform as platform;
 pub use craft_plist as plist;
 #[cfg(feature = "plotter")]
 pub use craft_plotter as plotter;
+#[cfg(feature = "plugin-ui")]
+pub use craft_plugin_ui as plugin_ui;
 #[cfg(feature = "png")]
 pub use craft_png as png;
 #[cfg(feature = "ppt-binary")]

@@ -52,6 +52,7 @@ craft-jpeg = { workspace = true, optional = true }
 craft-keymap = { workspace = true, optional = true }
 craft-layers = { workspace = true, optional = true }
 craft-media = { workspace = true, optional = true }
+craft-memory = { workspace = true, optional = true }
 craft-menu = { workspace = true, optional = true }
 craft-pcraft-format = { workspace = true, optional = true }
 craft-pdf = { workspace = true, optional = true }
@@ -87,6 +88,7 @@ craft-cfb = { workspace = true, optional = true }
 craft-codepage = { workspace = true, optional = true }
 craft-crs = { workspace = true, optional = true }
 craft-csv = { workspace = true, optional = true }
+craft-cutout = { workspace = true, optional = true }
 craft-dav = { workspace = true, optional = true }
 craft-designcraft-format = { workspace = true, optional = true }
 craft-doc-binary = { workspace = true, optional = true }
@@ -122,7 +124,9 @@ craft-kra = { workspace = true, optional = true }
 craft-latex = { workspace = true, optional = true }
 craft-lottie = { workspace = true, optional = true }
 craft-markdown = { workspace = true, optional = true }
+craft-material-document = { workspace = true, optional = true }
 craft-material-graph = { workspace = true, optional = true }
+craft-material-nodes = { workspace = true, optional = true }
 craft-material-source = { workspace = true, optional = true }
 craft-materialx = { workspace = true, optional = true }
 craft-math = { workspace = true, optional = true }
@@ -144,6 +148,7 @@ craft-pdn = { workspace = true, optional = true }
 craft-penpot = { workspace = true, optional = true }
 craft-pkcs7 = { workspace = true, optional = true }
 craft-plotter = { workspace = true, optional = true }
+craft-plugin-ui = { workspace = true, optional = true }
 craft-png = { workspace = true, optional = true }
 craft-pptx = { workspace = true, optional = true }
 craft-prc = { workspace = true, optional = true }
@@ -185,6 +190,7 @@ craft-deckcraft-format = { workspace = true, optional = true }
 craft-fcproj-format = { workspace = true, optional = true }
 craft-gridcraft-format = { workspace = true, optional = true }
 craft-gzip = { workspace = true, optional = true }
+craft-http-log = { workspace = true, optional = true }
 craft-http-url = { workspace = true, optional = true }
 craft-image-codecs = { workspace = true, optional = true }
 craft-jsonrpc = { workspace = true, optional = true }
@@ -296,6 +302,7 @@ craft-vhd = { workspace = true, optional = true }
 craft-vmdk = { workspace = true, optional = true }
 craft-qcow2 = { workspace = true, optional = true }
 craft-rfb = { workspace = true, optional = true }
+craft-native-crash = { workspace = true, optional = true }
 
 [features]
 ui = [
@@ -312,6 +319,7 @@ ui = [
     "craft-host/ui",
     "craft-imaging?/ui",
     "craft-pages?/ui",
+    "craft-plugin-ui?/ui",
     "craft-print?/ui",
     "craft-quit?/ui",
     "craft-review?/ui",
@@ -337,6 +345,7 @@ screen-testing = [
     "craft-layers?/screen-testing",
     "craft-menu?/screen-testing",
     "craft-pages?/screen-testing",
+    "craft-plugin-ui?/screen-testing",
     "craft-print?/screen-testing",
     "craft-review?/screen-testing",
     "craft-table?/screen-testing",
@@ -360,6 +369,7 @@ suite = [
     "craft-layers?/suite",
     "craft-menu?/suite",
     "craft-pages?/suite",
+    "craft-plugin-ui?/suite",
     "craft-print?/suite",
     "craft-review?/suite",
     "craft-table?/suite",
@@ -498,6 +508,8 @@ crw = ["dep:craft-crw"]
 
 csv = ["dep:craft-csv"]
 
+cutout = ["dep:craft-cutout"]
+
 dav = ["dep:craft-dav"]
 
 dds = ["dep:craft-dds"]
@@ -616,7 +628,7 @@ font-info = ["dep:craft-font-info"]
 font-instructions = ["dep:craft-font-instructions"]
 font-instructions-test-support = ["font-instructions", "craft-font-instructions/test-support"]
 
-font-manager = ["dep:craft-font-manager", "font-cmap", "font-instructions"]
+font-manager = ["dep:craft-font-manager", "font-cmap", "font-instructions", "keymap"]
 font-manager-subset = ["font-manager", "craft-font-manager/subset"]
 
 font-marks = ["dep:craft-font-marks"]
@@ -695,6 +707,8 @@ html = ["dep:craft-html"]
 html-flow = ["html", "craft-html/flow"]
 html-standalone = ["html", "craft-html/standalone"]
 
+http-log = ["dep:craft-http-log"]
+
 http-server = ["dep:craft-http-server"] # native only: TCP sockets and getrandom without wasm support
 
 http-url = ["dep:craft-http-url"]
@@ -758,6 +772,7 @@ jsonrpc = ["dep:craft-jsonrpc"]
 jsonrpc-async-lines = ["jsonrpc", "craft-jsonrpc/async-lines"]
 
 jxl = ["dep:craft-jxl"]
+jxl-container = ["jxl", "craft-jxl/container"]
 jxl-decode = ["jxl", "craft-jxl/decode"]
 jxl-encode = ["jxl", "craft-jxl/encode"]
 
@@ -789,7 +804,11 @@ macho-serde = ["macho", "craft-macho/serde"]
 
 markdown = ["dep:craft-markdown"]
 
+material-document = ["dep:craft-material-document"]
+
 material-graph = ["dep:craft-material-graph"]
+
+material-nodes = ["dep:craft-material-nodes"]
 
 material-source = ["dep:craft-material-source"]
 material-source-net = ["material-source", "craft-material-source/net"]
@@ -821,6 +840,8 @@ media-catalog = ["dep:craft-media-catalog"]
 media-source = ["dep:craft-media-source"]
 media-source-y4m = ["media-source", "craft-media-source/y4m"]
 
+memory = ["dep:craft-memory"]
+
 menu = ["dep:craft-menu"]
 
 mesh = ["dep:craft-mesh"]
@@ -848,6 +869,8 @@ mime = ["dep:craft-mime"]
 mime-detect = ["mime", "craft-mime/detect"]
 
 naming = ["dep:craft-naming"]
+
+native-crash = ["dep:craft-native-crash"]
 
 nest = ["dep:craft-nest"]
 nest-voxel = ["nest", "craft-nest/voxel"]
@@ -938,6 +961,8 @@ plist = ["dep:craft-plist"]
 plotter = ["dep:craft-plotter"]
 plotter-serde = ["plotter", "craft-plotter/serde"]
 
+plugin-ui = ["dep:craft-plugin-ui"]
+
 png = ["dep:craft-png"]
 
 ppt-binary = ["dep:craft-ppt-binary"]
@@ -988,6 +1013,7 @@ raster-codecs = ["dep:craft-raster-codecs"]
 
 raster3d = ["dep:craft-raster3d"]
 raster3d-parallel = ["raster3d", "craft-raster3d/parallel"]
+raster3d-ray-trace = ["raster3d", "craft-raster3d/ray-trace"]
 
 raw = ["dep:craft-raw"]
 raw-arw = ["raw", "craft-raw/arw"]
@@ -1138,6 +1164,7 @@ tracked-serde = ["tracked", "craft-tracked/serde"]
 ui-app = ["ui", "craft-ui/app"]
 ui-cloud = ["ui", "craft-ui/cloud"]
 ui-color_fonts = ["ui", "craft-ui/color_fonts"]
+ui-egui_fonts = ["ui", "craft-ui/egui_fonts"]
 ui-esign = ["ui", "craft-ui/esign"]
 ui-share = ["ui", "craft-ui/share"]
 ui-snapshot = ["ui", "craft-ui/snapshot"]
