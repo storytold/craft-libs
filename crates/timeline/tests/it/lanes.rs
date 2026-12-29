@@ -10,6 +10,7 @@ use craft_timeline::ui::{
 };
 use craft_timeline::{FrameRate, Tick, TimeFormat, TimeRange, TimeView, format_time};
 use craft_ui::contract::{Bind, Role, Show as _, ShowContainer as _};
+use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, Target, trial};
 use egui::{Key, Modifiers, Rect, pos2, vec2};
 
@@ -410,41 +411,97 @@ fn a_lane_and_a_marker_strip_hold_their_menu_target_while_it_is_open() {
 /// A host building the line on demand only has to sample the clips inside the lane's time window.
 #[trial]
 fn scrolling_a_lane_requests_only_the_curves_in_view() {
-    use craft_timeline::ui::ClipLane;
+    use craft_timeline::ui::{ClipLane, ClipMenu};
     use craft_timeline::{ClipId, ClipInfo, TrackId};
 
-    let offset = Rc::new(std::cell::Cell::new(0.0));
-    let start = offset.clone();
-    let calls = Rc::new(RefCell::new(Vec::new()));
+    // The menu arrows of the name bands are placed from the lines, and ask for none of their own.
+    let mut requests = Vec::new();
+    for menu in [ClipMenu::None, ClipMenu::NameBand] {
+        requests.push(curve_requests(menu));
+    }
+    assert_eq!(requests[0], requests[1]);
+
+    fn curve_requests(menu: ClipMenu) -> Vec<usize> {
+        let offset = Rc::new(std::cell::Cell::new(0.0));
+        let start = offset.clone();
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let asked = calls.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let clip = |id, from| ClipInfo {
+                id: ClipId(id),
+                track: TrackId(1),
+                range: TimeRange::from_bounds(seconds(from), seconds(from + 2.0)),
+                name: "Automation",
+                enabled: true,
+                ..Default::default()
+            };
+            let clips = [clip(1, 1.0), clip(2, 51.0)];
+            let line = |id| {
+                asked.borrow_mut().push(id);
+                None
+            };
+            let view = Bind::given(TimeView::new(seconds(start.get()), 80.0));
+            TimelineView::new("Timeline", view, format(), seconds(100.0)).strip().show(ui, |ui, _| {
+                ClipLane::new(&clips).track(TrackId(1)).clip_menu(menu).lines(&line, None).show(ui);
+            });
+        });
+        fixture.room(vec2(900.0, 160.0));
+        let mut requests = Vec::new();
+        for (from, visible) in [(0.0, ClipId(1)), (50.0, ClipId(2))] {
+            offset.set(from);
+            fixture.settle();
+            calls.borrow_mut().clear();
+            fixture.idle(1);
+            let calls = calls.borrow();
+            assert!(!calls.is_empty() && calls.iter().all(|&id| id == visible), "{calls:?}");
+            requests.push(calls.len());
+        }
+        requests
+    }
+}
+
+/// The frame in which a menu arrow is activated samples the curves no more often than a frame without input.
+#[trial]
+fn activating_a_menu_arrow_requests_no_curve_twice() {
+    use craft_timeline::ui::{ClipLane, ClipMenu};
+    use craft_timeline::{ClipId, ClipInfo, TrackId};
+    use craft_ui::contract::{Props as _, Sizing};
+
+    let calls = Rc::new(std::cell::Cell::new(0));
     let asked = calls.clone();
+    let menus = Rc::new(std::cell::Cell::new(0));
+    let opened = menus.clone();
     let mut fixture = Fixture::new(move |ui| {
-        let clip = |id, from| ClipInfo {
-            id: ClipId(id),
+        let clip = ClipInfo {
+            id: ClipId(1),
             track: TrackId(1),
-            range: TimeRange::from_bounds(seconds(from), seconds(from + 2.0)),
+            range: TimeRange::from_bounds(seconds(1.0), seconds(5.0)),
             name: "Automation",
             enabled: true,
             ..Default::default()
         };
-        let clips = [clip(1, 1.0), clip(2, 51.0)];
-        let line = |id| {
-            asked.borrow_mut().push(id);
+        let line = |_| {
+            asked.set(asked.get() + 1);
             None
         };
-        let view = Bind::given(TimeView::new(seconds(start.get()), 80.0));
-        TimelineView::new("Timeline", view, format(), seconds(100.0)).strip().show(ui, |ui, _| {
-            ClipLane::new(&clips).lines(&line, None).show(ui);
+        let view = Bind::given(TimeView::new(Tick::ZERO, 80.0));
+        TimelineView::new("Timeline", view, format(), seconds(100.0)).show(ui, |ui, _| {
+            let lane = ClipLane::new(std::slice::from_ref(&clip)).track(TrackId(1)).clip_menu(ClipMenu::NameBand).lines(&line, None);
+            let events = lane.sizing(Sizing::Fill).show(ui);
+            if events.events.context.is_some() {
+                opened.set(opened.get() + 1);
+            }
         });
     });
     fixture.room(vec2(900.0, 160.0));
-    for (from, visible) in [(0.0, ClipId(1)), (50.0, ClipId(2))] {
-        offset.set(from);
-        fixture.settle();
-        calls.borrow_mut().clear();
-        fixture.idle(1);
-        let calls = calls.borrow();
-        assert!(!calls.is_empty() && calls.iter().all(|&id| id == visible), "{calls:?}");
-    }
+    fixture.settle();
+    let arrow = fixture.by_label("Automation menu").expect("the menu arrow");
+    calls.set(0);
+    fixture.idle(1);
+    let without = calls.replace(0);
+    fixture.access(AccessActionKind::Click, &arrow);
+    assert_eq!(menus.get(), 1, "the arrow asked for the clip's menu");
+    assert_eq!(calls.get(), without);
 }
 
 /// A clip's hint is the frame's hovered hint while the pointer rests on the clip, its value line included (LoopCraft's

@@ -488,6 +488,11 @@ impl<'a> ValueLine<'a> {
         self.band.height() >= look.min_band && self.band.height() > 0.0 && self.band.width() > 0.0
     }
 
+    /// The keys the clip's trim hides before its start and past its end, none where the line is not shown.
+    pub(super) fn hidden_keys(&self, look: &ValueLineLook) -> [u32; 2] {
+        if self.shown(look) { [self.info.hidden_before, self.info.hidden_after] } else { [0, 0] }
+    }
+
     /// Whether the line spans its whole band and takes the track look: a track's line and the strip's.
     fn spans_band(&self) -> bool {
         matches!(self.owner, LineOwner::Track(_) | LineOwner::Strip)

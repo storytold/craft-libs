@@ -234,6 +234,11 @@ pub struct ValueLineInfo<'a> {
     pub bends: &'a [ValueBend],
     /// The ink of the line when it is a track's (it spans its lane); a clip's line keeps the clip line ink.
     pub ink: LineInk,
+    /// The keys of the line's property that lie before the clip's start: the line does not list them, and the clip
+    /// marks its top left corner with their number. Zero by default, and of no effect on a track's line.
+    pub hidden_before: u32,
+    /// As [`hidden_before`](Self::hidden_before), past the clip's end: the top right corner.
+    pub hidden_after: u32,
 }
 
 /// The ink of a track's [`ValueLineInfo`].
@@ -253,7 +258,27 @@ pub enum LineInk {
 impl<'a> ValueLineInfo<'a> {
     /// A line through `points` with `keys`, automation key `key`.
     pub const fn new(points: &'a [(Tick, f32)], keys: &'a [ValueKey], key: &'a str) -> Self {
-        ValueLineInfo { points, keys, name: None, key, trace: None, heard: None, selected: &[], bends: &[], ink: LineInk::Data }
+        ValueLineInfo {
+            points,
+            keys,
+            name: None,
+            key,
+            trace: None,
+            heard: None,
+            selected: &[],
+            bends: &[],
+            ink: LineInk::Data,
+            hidden_before: 0,
+            hidden_after: 0,
+        }
+    }
+
+    /// How many keys the clip's trim hides before its start and past its end (see
+    /// [`hidden_before`](Self::hidden_before)): counted by the host, by the rule it picks [`keys`](Self::keys) with.
+    pub const fn hidden_keys(mut self, before: u32, after: u32) -> Self {
+        self.hidden_before = before;
+        self.hidden_after = after;
+        self
     }
 
     /// The ink of a track's line.
@@ -475,6 +500,15 @@ pub trait TimelineModel {
     fn clip_line(&self, clip: ClipId) -> Option<ValueLineInfo<'_>> {
         let _ = clip;
         None
+    }
+
+    /// The keys of `clip` that its trim hides before its start and past its end, for a clip that shows no value
+    /// line (a picture clip, or any clip of a track that shows its own line): the clip marks its top corners with
+    /// their numbers. A clip that shows a line takes the line's [`ValueLineInfo::hidden_keys`] instead. The panel
+    /// asks once a pass for each listed clip that shows no line, so answer from data at hand. None by default.
+    fn clip_hidden_keys(&self, clip: ClipId) -> (u32, u32) {
+        let _ = clip;
+        (0, 0)
     }
 
     /// The position line of `track`; a `Some` hides that track's clip lines.

@@ -4,12 +4,14 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use craft_behavior::{CancelReason, EditEvent, Mixed, SelectionChange};
-use craft_timeline::ui::{ClipLane, ContextTarget, LineOwner, Timeline, TimelineEdit, TimelineTool, TimelineView, ValueLineEdit, ValueTool};
+use craft_timeline::ui::{
+    ClipLane, ClipMenu, ContextTarget, LineOwner, Timeline, TimelineEdit, TimelineTool, TimelineView, ValueLineEdit, ValueTool,
+};
 use craft_timeline::{
     ClipId, ClipInfo, FrameRate, Tick, TimeFormat, TimeRange, TimeView, TimelineModel, TrackId, TrackInfo, TrackKind, ValueBend, ValueKey,
     ValueLineInfo,
 };
-use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Color32, Key, Modifiers, Pos2, Rect, Shape, pos2, vec2};
 
@@ -41,6 +43,12 @@ struct Model {
     over: Option<(f64, f64)>,
     /// A third clip, without a line, listed after the second, over this time.
     next: Option<(f64, f64)>,
+    /// The keys the host says the first clip's trim hides before its start and past its end.
+    hidden: (u32, u32),
+    /// The first clip shows no line: the model answers for its hidden keys.
+    no_line: bool,
+    /// The first clip's name, where not "alpha".
+    long_name: Option<String>,
 }
 
 impl Model {
@@ -100,7 +108,7 @@ impl TimelineModel for Model {
         let clip = |id, name, range| ClipInfo { id, track: A1, range, name, label: None, enabled: self.enabled, source: None, ..Default::default() };
         let over = self.over.map(|(start, end)| clip(ClipId(2), "beta", TimeRange::from_bounds(seconds(start), seconds(end))));
         let next = self.next.map(|(start, end)| clip(ClipId(3), "gamma", TimeRange::from_bounds(seconds(start), seconds(end))));
-        std::iter::once(clip(ALPHA, "alpha", range)).chain(over).chain(next).collect()
+        std::iter::once(clip(ALPHA, self.long_name.as_deref().unwrap_or("alpha"), range)).chain(over).chain(next).collect()
     }
 
     fn selection(&self) -> &[ClipId] {
@@ -108,8 +116,15 @@ impl TimelineModel for Model {
     }
 
     fn clip_line(&self, clip: ClipId) -> Option<ValueLineInfo<'_>> {
-        (clip == ALPHA && !self.on_track)
-            .then(|| ValueLineInfo::new(&self.points, &self.keys, "timeline.clip.1.volume").name("Volume").bends(&self.bends))
+        // A host with a track line may still offer the clip's own, which the panel hides.
+        (clip == ALPHA && (!self.on_track || self.hidden != (0, 0)) && !self.no_line).then(|| {
+            let line = ValueLineInfo::new(&self.points, &self.keys, "timeline.clip.1.volume").name("Volume").bends(&self.bends);
+            line.hidden_keys(self.hidden.0, self.hidden.1)
+        })
+    }
+
+    fn clip_hidden_keys(&self, clip: ClipId) -> (u32, u32) {
+        if clip == ALPHA && (self.no_line || self.on_track) { self.hidden } else { (0, 0) }
     }
 
     fn track_line(&self, track: TrackId) -> Option<ValueLineInfo<'_>> {
@@ -123,6 +138,8 @@ struct Seen {
     tool: TimelineTool,
     /// Every pass of a frame runs twice: the second pass gets none of the frame's input.
     twice: bool,
+    /// The name band of each clip the content painter was given, and what the corner boxes leave of it.
+    bands: Rc<RefCell<Vec<(Rect, Rect)>>>,
 }
 
 fn panel() -> (Fixture, Rc<RefCell<Model>>, Rc<RefCell<Seen>>) {
@@ -141,6 +158,9 @@ fn panel_at(view: TimeView) -> (Fixture, Rc<RefCell<Model>>, Rc<RefCell<Seen>>) 
         bends: Vec::new(),
         over: None,
         next: None,
+        hidden: (0, 0),
+        no_line: false,
+        long_name: None,
     };
     model.redraw();
     let model = Rc::new(RefCell::new(model));
@@ -151,7 +171,11 @@ fn panel_at(view: TimeView) -> (Fixture, Rc<RefCell<Model>>, Rc<RefCell<Seen>>) 
         if seen.twice && ui.ctx().current_pass_index() == 0 {
             ui.ctx().request_discard("the frame runs twice");
         }
-        let out = Timeline::new("Timeline", &mut *model).tool(seen.tool).show(ui);
+        let bands = seen.bands.clone();
+        let out = Timeline::new("Timeline", &mut *model)
+            .tool(seen.tool)
+            .content(move |_, face, _, _| bands.borrow_mut().push((face.name_band, face.clear_band)))
+            .show(ui);
         for edit in &out.edits {
             match edit {
                 TimelineEdit::Select { change: SelectionChange::Set(clips), .. } => model.selection = clips.clone(),
@@ -957,4 +981,192 @@ fn a_pen_click_beside_a_track_key_does_not_add_a_second_key_on_the_same_frame() 
     let edits = sets(&seen.borrow());
     assert!(matches!(edits.as_slice(), [ValueLineEdit::AddKey { at, .. }] if *at == seconds(7.0) + FrameRate::FPS_24.tick_of(1)), "{edits:?}");
     assert_eq!(model.borrow().keys.len(), 4);
+}
+
+/// What a frame paints of the marks of hidden keys: the black boxes from left to right, and every text.
+fn painted_marks(fixture: &mut Fixture) -> (Vec<Rect>, Vec<String>) {
+    let (mut boxes, mut texts) = (Vec::new(), Vec::new());
+    for shape in painted(&fixture.frame_shapes()) {
+        match shape {
+            Shape::Rect(face) if face.fill == Color32::BLACK => boxes.push(face.rect),
+            Shape::Text(text) => texts.push(text.galley.text().to_owned()),
+            _ => {}
+        }
+    }
+    boxes.sort_by(|a, b| a.left().total_cmp(&b.left()));
+    (boxes, texts)
+}
+
+/// The hidden-keys marks sit at the clip's own ends, inside it, the name clears the left one, and neither changes what
+/// takes a press.
+#[trial]
+fn hidden_keys_mark_the_clips_corners_without_taking_its_presses() {
+    let (mut fixture, model, seen) = panel();
+    let name = |fixture: &Fixture, text: &str| fixture.texts().iter().find(|run| run.text == text).map(|run| run.rect.left());
+    fixture.record_paint();
+    // Tall enough for a name band over the line.
+    model.borrow_mut().height = Some(60.0);
+    fixture.settle();
+    let clip = fixture.by_label("alpha").expect("the clip is in view").rect;
+    let at = name(&fixture, "alpha").expect("the clip's name");
+    assert!(painted_marks(&mut fixture).0.is_empty(), "nothing is hidden, nothing is drawn");
+
+    model.borrow_mut().hidden = (2, 13);
+    fixture.settle();
+    assert_eq!(fixture.by_label("alpha").expect("the clip").rect, clip, "the clip's hit area is as it was");
+    let (boxes, texts) = painted_marks(&mut fixture);
+    assert_eq!(boxes.len(), 2, "one box at each end: {boxes:?}");
+    assert!(boxes.iter().all(|boxed| clip.expand(0.5).contains_rect(*boxed)), "inside the clip: {boxes:?} in {clip:?}");
+    assert!(texts.iter().any(|text| text == "2") && texts.iter().any(|text| text == "+9"), "each box holds its count: {texts:?}");
+    let moved = name(&fixture, "alpha").expect("the clip's name");
+    assert!((moved - at - boxes[0].width()).abs() < 1.0, "the name moves right by the left box: {at} to {moved}");
+    let node = fixture.by_label("alpha").expect("the clip").node;
+    let tree = fixture.tree();
+    let said = tree.description_of(node).expect("the clip says what it hides");
+    let (before, after) = (said.find("before the start: 2"), said.find("after the end: 13"));
+    assert!(before.is_some() && before < after, "{said:?}");
+
+    // A press on the box still picks the clip.
+    fixture.click_at(boxes[1].center());
+    assert!(seen.borrow().edits.iter().any(|edit| matches!(edit, TimelineEdit::Select { .. })), "{:?}", seen.borrow().edits);
+}
+
+/// A clip that shows no line (a picture clip, or a clip under its track's line) takes its counts from the model, is
+/// marked in the same way, and says them; on a row too low for a name band of its own too.
+#[trial]
+fn a_clip_without_a_line_is_marked_with_the_models_counts() {
+    for on_track in [false, true] {
+        let (mut fixture, model, _) = panel();
+        fixture.record_paint();
+        {
+            let mut model = model.borrow_mut();
+            // Under the track's line the model still offers the clip's line, which is hidden.
+            (model.no_line, model.on_track, model.hidden) = (!on_track, on_track, (3, 0));
+        }
+        for height in [60.0, 24.0] {
+            model.borrow_mut().height = Some(height);
+            fixture.settle();
+            let (boxes, texts) = painted_marks(&mut fixture);
+            let clip = fixture.by_label("alpha").expect("the clip").rect;
+            assert!(boxes.len() == 1, "one box, height {height}, on_track {on_track}: {boxes:?}");
+            assert!((boxes[0].left() - clip.left()).abs() < 0.5, "at the start: {boxes:?} in {clip:?}");
+            assert!(texts.iter().any(|text| text == "3"), "{texts:?}");
+            let node = fixture.by_label("alpha").expect("the clip").node;
+            assert!(fixture.tree().description_of(node).is_some_and(|said| said.contains("before the start: 3")));
+        }
+    }
+}
+
+/// A long name ends before the box at the clip's end, and a host's content painter is told where the boxes begin.
+#[trial]
+fn the_name_and_the_hosts_badge_end_before_the_box_at_the_end() {
+    let (mut fixture, model, seen) = panel();
+    fixture.record_paint();
+    let long = "a name that runs on far past the end of its clip ".repeat(8);
+    {
+        let mut model = model.borrow_mut();
+        (model.height, model.hidden, model.long_name) = (Some(60.0), (0, 2), Some(long));
+    }
+    fixture.settle();
+    seen.borrow().bands.borrow_mut().clear();
+    let boxes = painted_marks(&mut fixture).0;
+    assert_eq!(boxes.len(), 1, "{boxes:?}");
+    let name = fixture.texts().iter().find(|run| run.text.starts_with("a name")).expect("the name").rect;
+    assert!(name.right() <= boxes[0].left(), "name {name:?}, box {boxes:?}");
+    let seen = seen.borrow();
+    let bands = seen.bands.borrow();
+    let (band, clear) = *bands.last().expect("the content painter ran");
+    assert!((clear.right() - boxes[0].left()).abs() < 0.5 && clear.right() < band.right(), "{clear:?} of {band:?}, box {boxes:?}");
+}
+
+/// The menu arrow of a clip's name band stands clear of the boxes. A clip too short for both full boxes beside the
+/// arrow and its title keeps the arrow and takes the thin strips.
+#[trial]
+fn the_menu_arrow_stands_clear_of_the_boxes() {
+    let shown = Rc::new(std::cell::Cell::new(((0, 0), CLIP_END)));
+    let read = shown.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let (hidden, end) = read.get();
+        let clip = ClipInfo {
+            id: ALPHA,
+            track: A1,
+            range: TimeRange::from_bounds(seconds(CLIP_START), seconds(end)),
+            name: "alpha",
+            enabled: true,
+            ..Default::default()
+        };
+        let of = move |_| hidden;
+        let time = Bind::given(TimeView::new(Tick::ZERO, POINTS_PER_SECOND));
+        TimelineView::new("Timeline", time, TimeFormat::timecode(FrameRate::FPS_24), seconds(60.0)).show(ui, |ui, _| {
+            ClipLane::new(std::slice::from_ref(&clip)).track(A1).clip_menu(ClipMenu::NameBand).hidden_keys(&of).sizing(Sizing::Fill).show(ui);
+        });
+    });
+    fixture.room(vec2(900.0, 200.0));
+    fixture.record_paint();
+    for (end, full) in [(CLIP_END, true), (CLIP_START + 2.5, false)] {
+        shown.set(((0, 0), end));
+        fixture.settle();
+        let bare = fixture.by_label("alpha menu").expect("the menu arrow").rect;
+        shown.set(((2, 2), end));
+        fixture.settle();
+        let boxes = painted_marks(&mut fixture).0;
+        let moved = fixture.by_label("alpha menu").expect("the menu arrow stays").rect;
+        assert_eq!(boxes.len(), 2, "{boxes:?}");
+        assert!(boxes.iter().all(|boxed| !boxed.intersects(moved.shrink(0.5))), "end {end}: arrow {moved:?}, boxes {boxes:?}");
+        let clip = fixture.by_label("alpha").expect("the clip").rect;
+        let widths: f32 = boxes.iter().map(Rect::width).sum();
+        if full {
+            assert!(moved.left() < bare.left(), "the arrow made room: {bare:?} to {moved:?}");
+            assert!(widths > clip.width() / 3.0, "the full boxes: {boxes:?} on {clip:?}");
+        } else {
+            assert!(widths < clip.width() / 3.0, "the strips: {boxes:?} on {clip:?}");
+        }
+    }
+}
+
+/// Where only one end of a long clip is in view, the menu arrow stays in view and clear of the box at that end, which
+/// gives way to it.
+#[trial]
+fn the_menu_arrow_stays_in_view_beside_a_box_at_either_end() {
+    const WIDE: f32 = 900.0;
+    // The view's start, the clip's start and end, and the counts.
+    let shown = Rc::new(std::cell::Cell::new((0.0, 0.0, 1.0, (0, 0))));
+    let read = shown.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let (from, start, end, hidden) = read.get();
+        let clip = ClipInfo {
+            id: ALPHA,
+            track: A1,
+            range: TimeRange::from_bounds(seconds(start), seconds(end)),
+            name: "alpha",
+            enabled: true,
+            ..Default::default()
+        };
+        let of = move |_| hidden;
+        let time = Bind::given(TimeView::new(seconds(from), POINTS_PER_SECOND));
+        TimelineView::new("Timeline", time, TimeFormat::timecode(FrameRate::FPS_24), seconds(100.0)).show(ui, |ui, _| {
+            ClipLane::new(std::slice::from_ref(&clip)).track(A1).clip_menu(ClipMenu::NameBand).hidden_keys(&of).sizing(Sizing::Fill).show(ui);
+        });
+    });
+    fixture.room(vec2(WIDE, 200.0));
+    fixture.record_paint();
+    let span = f64::from(WIDE) / POINTS_PER_SECOND;
+    let points = |width: f32| f64::from(width) / POINTS_PER_SECOND;
+    for in_view in [30.0_f32, 40.0, 60.0, 200.0] {
+        // Only the clip's end is in view, then only its start.
+        for (from, start, end, hidden) in [(20.0, 1.0, 20.0 + points(in_view), (0, 2)), (0.0, span - points(in_view), 60.0, (2, 0))] {
+            shown.set((from, start, end, (0, 0)));
+            fixture.settle();
+            let bare = fixture.by_label("alpha menu").map(|node| node.rect);
+            shown.set((from, start, end, hidden));
+            fixture.settle();
+            let arrow = fixture.by_label("alpha menu").map(|node| node.rect);
+            assert_eq!(arrow.is_some(), bare.is_some(), "{in_view} points of {hidden:?}: the arrow is as present as without a box");
+            let arrow = arrow.expect("the arrow");
+            assert!(arrow.left() >= 0.0 && arrow.right() <= WIDE, "{in_view} points of {hidden:?}: in view, {arrow:?}");
+            let boxes = painted_marks(&mut fixture).0;
+            assert_eq!(boxes.len(), 1, "{in_view} points of {hidden:?}: the end stays marked, {boxes:?}");
+            assert!(!boxes[0].intersects(arrow.shrink(0.5)), "{in_view} points of {hidden:?}: arrow {arrow:?}, box {boxes:?}");
+        }
+    }
 }

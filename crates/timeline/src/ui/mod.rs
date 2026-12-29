@@ -32,6 +32,7 @@ pub mod cell_cursor;
 pub mod clips;
 pub mod drops;
 pub mod graph;
+pub(crate) mod hidden_keys;
 pub mod keyframes;
 pub mod markers;
 pub mod overview;

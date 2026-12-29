@@ -72,6 +72,9 @@ craft_ui::words! {
         track_switch_hint: template "timeline.trackSwitchHint" = "{switch} {track}: click to switch, or drag across tracks to set them all";
         header_width: "timeline.headerWidth" = "Drag to change the width of the track headers";
         tracks: "timeline.tracks" = "Video and audio tracks";
+        /// What a clip says of the keyframes its trim hides ([`ValueLineInfo::hidden_keys`](crate::ValueLineInfo)).
+        hidden_keys_before: template "timeline.hiddenKeysBefore" = "Keyframes hidden before the start: {count}";
+        hidden_keys_after: template "timeline.hiddenKeysAfter" = "Keyframes hidden after the end: {count}";
         divider: "timeline.divider" = "Drag to change how the room is shared between video and audio tracks";
         /// The name of a clip's gain handle.
         gain: "timeline.gain" = "Gain";
