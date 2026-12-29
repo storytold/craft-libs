@@ -353,6 +353,8 @@ struct NativeDock {
     cells: usize,
     /// Whether the floating windows have a grip title row (`DockConfig::floating_grip`).
     grip: bool,
+    /// Whether every panel is a frame (`DockConfig::side_edge_zones`).
+    frames: bool,
     /// The width the app gives the palette in the next frame, before the dock draws, keeping the rest of the place
     /// `native::native_place` reads.
     widen: Option<f32>,
@@ -405,6 +407,7 @@ impl NativeDock {
             raise: None,
             cells,
             grip: false,
+            frames: false,
             widen: None,
         }
     }
@@ -422,7 +425,7 @@ impl NativeDock {
         let panels: &mut dyn DockPanels<u32> = if self.stepped { &mut stepped } else { &mut palettes };
         let specs = &self.specs;
         let raise = self.raise.take();
-        let grip = self.grip;
+        let (grip, frames) = (self.grip, self.frames);
         let widen = self.widen.take().zip(self.palette);
         // Another palette's pass may run first, which would get the events that name no window.
         let unnamed = match self.palette {
@@ -438,7 +441,7 @@ impl NativeDock {
                 place.normal.size[0] = width;
                 Arc::make_mut(workspace).apply(Action::set_native(1, Some(place)), false, |_| Permissions::ALL).expect("the model takes the place");
             }
-            let config = DockConfig::default().floating_grip(grip);
+            let config = DockConfig::default().floating_grip(grip).side_edge_zones(frames);
             let mut area = DockArea::new("Native dock", Bind::bound(workspace), specs, &mut *panels, config);
             if let Some(panel) = raise {
                 area = area.raise(panel);
@@ -676,6 +679,46 @@ fn a_drop_mark_under_a_dragged_palette_shows_in_a_still_window_of_rects() {
 }
 
 /// Where the other palette of [`dock_with_another`] is.
+/// The zones of a frame show in the window of rects as well: their slanted edges as rects of a pixel row each, so the main
+/// window paints no line of them, only the fill.
+#[trial]
+fn the_zones_of_a_frame_under_a_dragged_palette_show_in_the_window_of_rects() {
+    for (os, scale) in [(Os::Linux, 1.0), (Os::Windows, 1.5)] {
+        let system = Arc::new(FakeSystem::new());
+        let mut dock = NativeDock::unopened(os, Arc::clone(&system), single_float(101, 1), false, 0);
+        dock.frames = true;
+        dock.windows.root_info(scaled(true, MAIN_AT, scale));
+        dock.windows.child_info(scaled(true, FLOAT_AT, scale));
+        for _ in 0..3 {
+            dock.frame(vec![]);
+        }
+        drag_over_group(&mut dock, &system, os, scale);
+        for _ in 0..2 {
+            dock.frame(vec![]);
+        }
+        let Some(DropMark::Zones { zones, .. }) = drag::mark(&dock.windows.ctx) else { panic!("{os:?}: the main window's frame shows its zones") };
+        let shown = system.open_rects_windows();
+        let [Some(mark)] = shown.as_slice() else { panic!("{os:?}: one window shows the mark: {shown:?}") };
+        let covered = |at: Pos2| {
+            let [x, y] = [at.x, at.y].map(|at| (at * scale) as i32);
+            mark.rects.iter().any(|filled| {
+                let [left, top, right, bottom] = filled.rect;
+                (left - 1..=right).contains(&x) && (top - 1..=bottom).contains(&y)
+            })
+        };
+        let mut slanted = 0;
+        for shape in zones.shapes() {
+            for (one, other) in shape.corners.iter().zip(shape.corners.iter().cycle().skip(1)) {
+                slanted += usize::from(one.x != other.x && one.y != other.y);
+                assert!([0.25, 0.5, 0.75].iter().all(|along| covered(one.lerp(*other, *along))), "{os:?}: {one:?} to {other:?} shows");
+            }
+        }
+        assert_eq!(slanted, 8, "{os:?}: two zones share the slanted edge in each corner");
+        let lines = dock.root_shapes.iter().any(|shape| matches!(shape, Shape::LineSegment { points: [a, b], .. } if a.x != b.x && a.y != b.y));
+        assert!(!lines, "{os:?}: the main window paints none of them");
+    }
+}
+
 const OTHER_AT: Rect = Rect { min: Pos2::new(1500.0, 500.0), max: Pos2::new(1800.0, 740.0) };
 
 fn single_float(id: u64, panel: u32) -> Floating<u32> {

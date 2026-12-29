@@ -65,13 +65,28 @@ fn bed_with(root: Node<usize>, specs: impl PanelSpecs<usize> + 'static) -> Bed {
 
 /// `layout` with the panels of `specs` in a dock of `config` that fills `room`.
 pub(super) fn bed_in(room: Vec2, layout: Layout<usize>, specs: impl PanelSpecs<usize> + 'static, config: DockConfig) -> Bed {
+    bed_maximizing(None, room, layout, specs, config)
+}
+
+/// [`bed_in`] with the frame of `maximized` alone.
+pub(super) fn bed_maximizing(
+    maximized: Option<usize>,
+    room: Vec2,
+    layout: Layout<usize>,
+    specs: impl PanelSpecs<usize> + 'static,
+    config: DockConfig,
+) -> Bed {
     let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(layout))));
     let shown: Shown = Rc::default();
     let (held, seen, specs) = (Rc::clone(&workspace), Rc::clone(&shown), Tracked::new(specs));
     let mut fixture = Fixture::new(move |ui| {
         let mut workspace = held.borrow().clone();
         let mut panels = Panels { shown: Rc::clone(&seen) };
-        DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut panels, config.clone()).show(ui);
+        let mut area = DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut panels, config.clone());
+        if let Some(panel) = maximized {
+            area = area.maximized(panel);
+        }
+        area.show(ui);
         *held.borrow_mut() = workspace;
     });
     fixture.room(room).settle();

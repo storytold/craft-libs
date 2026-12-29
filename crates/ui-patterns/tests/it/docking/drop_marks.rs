@@ -2,7 +2,7 @@
 //! area with the zones of the group under the pointer.
 
 use super::drop_areas::{DRAGGED, PAGE, REST, ROOM, column, docked, icon, shown, sizes};
-use super::drop_preview::{Bed, Canvas, bed_in, hold_at, tab};
+use super::drop_preview::{Bed, Canvas, bed_in, bed_maximizing, hold_at, tab};
 use craft_behavior::dock::{Floating, Layout, Node, SplitSize, Workspace};
 use craft_behavior::{Axis, DockSide};
 use craft_theme::Size;
@@ -44,9 +44,11 @@ enum Shows {
     Upright(f32, f32),
     /// The area alone.
     Area,
+    /// A line across, between two heights, of a group whose own rect is not known: a column shows its icons alone.
+    Icon(f32, f32),
 }
 
-use Shows::{Area, Level, Upright};
+use Shows::{Area, Icon, Level, Upright};
 
 /// `root` under the window `unit` starts from and `others`. The canvas takes a row under it.
 fn bed_for(unit: Unit, root: Node<usize>, others: Vec<Floating<usize>>, config: DockConfig) -> Bed {
@@ -90,6 +92,7 @@ fn is(mark: Option<DropMark>, shows: Shows, rtl: bool) -> bool {
     let within = |at: f32, from: f32, to: f32| at >= from.min(to) - 0.5 && at <= from.max(to) + 0.5;
     match (mark, shows) {
         (Some(DropMark::Region { .. }), Area) => true,
+        (Some(DropMark::Line { from, to, .. }), Icon(above, below)) => from.y == to.y && within(from.y, above, below),
         (Some(DropMark::Slot { area, line: Some([from, to]), .. }), Level(above, below)) => {
             from.y == to.y && within(from.y, above, below) && near(area.top(), from.y) && near(area.width(), (to.x - from.x).abs())
         }
@@ -173,8 +176,8 @@ fn a_drop_marks_the_same_right_to_left_in_comfortable_density_and_in_cards() {
     check_docked(Unit::Tab, Direction::Ltr, Size::Compact, ColumnCards::All);
 }
 
-/// A collapsed column marks as an expanded one: a line between its icons and at both of its edges, the area over its bar and
-/// in the room under its icons.
+/// A collapsed column marks a line between its icons and at both of its edges, and over its bar and in the room under its
+/// icons a line above the first or below the last.
 #[trial]
 fn a_collapsed_column_marks_a_line_between_its_icons_and_at_its_edges() {
     for direction in [Direction::Ltr, Direction::Rtl] {
@@ -188,11 +191,11 @@ fn a_collapsed_column_marks_a_line_between_its_icons_and_at_its_edges() {
             let (at_open, at_page) = if rtl { (open.right(), page.left()) } else { (open.left(), page.right()) };
             let toward = |edge: f32, by: f32| Pos2::new(edge + (x - edge).signum() * by, first.center().y);
             let places = [
-                ("between the icons", first.center().lerp(second.center(), 0.5), Level(first.bottom(), second.top())),
+                ("between the icons", first.center().lerp(second.center(), 0.5), Icon(first.bottom(), second.top())),
                 ("the edge at the canvas", toward(at_page, 8.0), Upright(at_page, if rtl { first.right() } else { first.left() })),
                 ("the edge at the open column", toward(at_open, 8.0), Upright(at_open, if rtl { first.left() } else { first.right() })),
-                ("the bar", Pos2::new(x, 6.0), Area),
-                ("the foot", Pos2::new(x, ROOM.y * 0.6), Area),
+                ("the bar", Pos2::new(x, 6.0), Icon(first.top() - 10.0, first.top())),
+                ("the foot", Pos2::new(x, ROOM.y * 0.6), Icon(second.bottom(), second.bottom() + 10.0)),
                 ("an icon", first.center(), Area),
             ];
             let (what, from) = (format!("{unit:?}, {direction:?}"), handle(&bed, unit));
@@ -228,10 +231,17 @@ fn a_group_moved_in_its_own_column_marks_a_line_only_between_two_others() {
     );
 }
 
-/// `[20]` beside `[30, 31]` over `[40]`, every one a frame.
+/// The group of `[30, 31]` among other frames on all four sides, away from the window's edges.
 fn frames(unit: Unit, others: Vec<Floating<usize>>, config: DockConfig) -> Bed {
-    let rest = Node::split(Axis::Y, SplitSize::Ratio(0.5), Node::tabs(vec![30, 31], 0), Node::tabs(vec![40], 0));
-    let tree = Node::split(Axis::X, SplitSize::Ratio(0.3), Node::tabs(vec![20], 0), rest);
+    let side = Node::split(Axis::Y, SplitSize::Ratio(0.5), Node::tabs(vec![40], 0), Node::tabs(vec![41], 0));
+    let middle = Node::split(Axis::Y, SplitSize::Ratio(0.7), Node::tabs(vec![30, 31], 0), Node::tabs(vec![42], 0));
+    let rest = Node::split(Axis::X, SplitSize::Ratio(0.7), middle, side);
+    let tree = Node::split(
+        Axis::Y,
+        SplitSize::Ratio(0.15),
+        Node::tabs(vec![43], 0),
+        Node::split(Axis::X, SplitSize::Ratio(0.2), Node::tabs(vec![20], 0), rest),
+    );
     bed_for(unit, tree, others, config.side_edge_zones(true))
 }
 
@@ -330,4 +340,21 @@ fn a_frame_window_marks_only_the_zones_that_take_the_drop() {
     let group = shown(&bed, 40);
     let mark = mark_at(&mut bed, from, Pos2::new(group.left() + 10.0, group.center().y));
     assert!(matches!(mark, Some(DropMark::Slot { line: Some(_), .. })), "an app that asks for lines has them: {mark:?}");
+}
+
+/// A maximized frame takes a tab of its own beside it, in the zones it shows.
+#[trial]
+fn a_maximized_frame_shows_its_zones_and_splits() {
+    let tree = Node::split(Axis::X, SplitSize::Ratio(0.5), Node::tabs(vec![30, 31], 0), Node::tabs(vec![40], 0));
+    let config = DockConfig::default().side_edge_zones(true);
+    let mut bed = bed_maximizing(Some(30), ROOM, Layout::new(Some(tree), Vec::new()), Canvas { canvases: &[], splits: false }, config);
+    let group = *bed.shown.borrow().get(&vec![30, 31]).expect("the maximized frame shows");
+    assert!(group.width() > ROOM.x * 0.9, "alone: {group:?}");
+    let (from, to) = (tab(&bed, 31).center(), Pos2::new(group.left() + 50.0, group.center().y));
+    hold_at(&mut bed, from, to);
+    let (zones, ..) = zones_of(drag::mark(bed.fixture.ctx()));
+    assert!(zones.shapes().any(|shape| shape.hit && shape.side == DockSide::Start), "the start zone is filled: {zones:?}");
+    bed.fixture.frame(vec![release(to)]).settle();
+    let layout = bed.workspace.borrow().layout().clone();
+    assert!(layout.place(&31) != layout.place(&30) && layout.floating.is_empty(), "the tab has a frame of its own: {layout:?}");
 }

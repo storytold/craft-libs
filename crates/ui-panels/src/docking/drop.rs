@@ -6,6 +6,7 @@
 //! windows, and returns the mark the ghost paints. Every drag of a group, a window or a column starts through
 //! [`start_group_drag`], or [`start_icon_drag`] out of a collapsed column.
 
+use super::frame::maximize;
 use super::placed::{Laid, split_keeping_row_below};
 use super::targets::Landing;
 use super::{DockSpot, DockTargets, FloatSpace, GroupDrag, PanelDrag, PanelKey, Placing, WindowColumn, placed_rect};
@@ -414,9 +415,11 @@ where
 /// two things, such as two groups of a column, the line it goes in at; a tab insertion marks the group it joins as shown
 /// now, with its tab line; a reorder inside the unit's own group, and a drop whose panels get no rect of their own, mark
 /// the spot ([`DockSpot::mark`]). [`marks`](Self::marks) picks lines for every drop. Where every panel is a frame
-/// ([`frames`](Self::frames)) the mark is always the region, and over a group it shows the group's zones too. Ctrl or Cmd held at the release floats it instead (Photoshop: the key prevents docking),
-/// and with `float_on_empty` a release that no spot takes floats it over open ground and outside the dock's room; both
-/// float it into `space` under the pointer. Over panels and the boundaries between them
+/// ([`frames`](Self::frames)) the mark is always the region, and over a group it shows the group's zones too.
+///
+/// Ctrl or Cmd held at the release floats it instead (Photoshop: the key prevents docking), and with `float_on_empty` a
+/// release that no spot takes floats it over open ground and outside the dock's room; both float it into `space` under
+/// the pointer. Over panels and the boundaries between them
 /// ([`DockTargets::register_ground`]) a release that no spot takes leaves the unit where it is: the target refuses it
 /// and keeps it from the window-wide targets (`DropTarget::refusal`), such as the tab strip that would tear the tab
 /// off. The spot under the pointer stays the target until the pointer is clear of its border. A floating window
@@ -589,30 +592,23 @@ impl<P: Clone + Eq + Hash + Send + 'static> DockDropTarget<'_, P> {
             DockSpot::Row { .. } => return true,
             _ => {}
         }
+        let view = self.placing.as_ref().map(|placing| maximize(after, placing.maximized, placing.hide, placing.protected));
+        let shown: &Layout<P> = view.as_ref().map_or(after, |view| &view.layout);
         let moved = moving_panels(self.layout, unit);
-        let hidden = |panel: &P| self.placing.as_ref().is_some_and(|placing| placing.hide.hides(panel, placing.protected));
-        let shows = |group: &&Group<P>| group.panels.iter().any(|panel| !hidden(panel));
-        let column_shows = |column: &Column<P>| column.groups.iter().any(|group| shows(&group));
         let moves = |group: &Group<P>| group.panels.iter().any(|panel| moved.contains(panel));
         // A unit of several groups keeps them together, so the first and the last group tell what lies around it.
-        let inside = |column: &Column<P>| {
-            let mut groups = column.groups.iter().filter(shows);
-            let first = groups.next();
-            let last = groups.next_back().or(first);
-            [first, last].into_iter().all(|group| group.is_some_and(|group| !moves(group)))
-        };
-        match after.place(unit.lead()) {
+        let inside =
+            |column: &Column<P>| [column.groups.first(), column.groups.last()].into_iter().all(|group| group.is_some_and(|group| !moves(group)));
+        match moved.iter().find_map(|panel| shown.place(panel)) {
             Some(PanelPlace::Dock { path, column, .. }) => {
-                let Some(Node::Dock { columns, .. }) = after.root.as_ref().and_then(|root| node_at(root, &path)) else { return false };
+                let Some(Node::Dock { columns, .. }) = shown.root.as_ref().and_then(|root| node_at(root, &path)) else { return false };
                 let Some(own) = columns.get(column) else { return false };
-                if !own.groups.iter().all(moves) {
-                    return inside(own);
-                }
-                // A new column. The columns are listed from the window edge inwards, and past the last one lies what the dock
+                // The columns of a dock are listed from the window edge inwards, and past the last one lies what the dock
                 // stands beside.
-                columns[..column].iter().any(column_shows) && (columns[column + 1..].iter().any(column_shows) || !path.is_empty())
+                let new_column = own.groups.iter().all(moves);
+                if new_column { column > 0 && (column + 1 < columns.len() || !path.is_empty()) } else { inside(own) }
             }
-            Some(PanelPlace::Floating { window, .. }) => after.floating.get(window).is_some_and(|window| inside(&window.column)),
+            Some(PanelPlace::Floating { window, .. }) => shown.floating.get(window).is_some_and(|window| inside(&window.column)),
             _ => false,
         }
     }

@@ -8,7 +8,7 @@ use craft_ui::contract::{PlainData, Role};
 use craft_ui::docking::{DockConfig, DockSizes, PanelSpec, PanelSpecs};
 use craft_ui::runtime::drag;
 use craft_ui::runtime::env::Direction;
-use craft_ui::testing::pointer::{moved, release};
+use craft_ui::testing::pointer::{moved, release, wheel};
 use craft_ui::testing::trial;
 use egui::{Key, Modifiers, Pos2, Rect, Vec2};
 use std::sync::Arc;
@@ -316,6 +316,31 @@ fn a_collapsed_columns_edges_leave_its_icons_to_the_join() {
             ("the icon before that edge", from_open(13.0), 20, Joins),
         ];
         check(&mut bed, &[Unit::Panel, Unit::Window], &places);
+    }
+}
+
+/// A column whose groups are taller than it takes drops at the groups its scroll shows, and its bar one above the first,
+/// which lies out of view.
+#[trial]
+fn a_scrolled_column_takes_drops_at_the_groups_it_shows() {
+    let groups: Vec<usize> = (20..44).collect();
+    let mut bed = bed(docked(vec![column(&groups)]), Vec::new(), DockConfig::default());
+    let over = Pos2::new(ROOM.x - 100.0, ROOM.y * 0.5);
+    bed.fixture.frame(vec![moved(over)]).frame(vec![wheel(-300.0)]).settle();
+    assert!(shown(&bed, 20).bottom() < 0.0, "the first group is out of view: {:?}", shown(&bed, 20));
+    let in_view = |bed: &Bed| {
+        let group = groups.iter().copied().find(|group| shown(bed, *group).top() > ROOM.y * 0.4).expect("a group shows in the middle");
+        (group, shown(bed, group))
+    };
+    for unit in UNITS {
+        let (group, rect) = in_view(&bed);
+        let row = Pos2::new(rect.center().x, rect.top() + sizes(&bed).strip * 0.5);
+        check(&mut bed, &[unit], &[("the tab row of a group in view", row, group, Joins)]);
+        let (group, rect) = in_view(&bed);
+        let seam = Pos2::new(rect.center().x, rect.top() - 3.0);
+        check(&mut bed, &[unit], &[("the seam over a group in view", seam, group, Beside(DockSide::Top))]);
+        let bar = Pos2::new(rect.center().x, sizes(&bed).bar * 0.5);
+        check(&mut bed, &[unit], &[("the bar", bar, 20, Beside(DockSide::Top))]);
     }
 }
 
