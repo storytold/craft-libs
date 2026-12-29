@@ -287,9 +287,10 @@ impl AgentPanelState {
     /// turn is stopped. When the chat left behind can't be saved, the panel says so under the next one.
     ///
     /// When the saved chat can't be read (it is damaged, over 64 MiB or written by another version, or the
-    /// system refuses it), the panel says why and shows an empty chat. The file stays as it is until there
-    /// is a request to save; then it is renamed to a free name beside it, such as
-    /// `transcript.unread-1.json`, and so is the program's conversation.
+    /// system refuses it), the panel says why and shows an empty chat. The file stays as it is until a chat
+    /// with a request in it is saved or [`new_chat`](Self::new_chat) is called. It is then renamed to a
+    /// free name beside it, such as `transcript.unread-1.json`. The program's conversation is renamed when
+    /// its turn ends or the new chat starts.
     ///
     /// On macOS a transcript whose mode lets only its owner use it loses its access control list.
     /// The transcript is still restored if the list can't be removed.
@@ -950,7 +951,7 @@ fn conversation(ui: &mut Ui, state: &mut AgentPanelState, words: &AgentWords) {
 fn read_transcript(path: &Path) -> Result<Option<TranscriptFile>, String> {
     let (saved, bytes) = match crate::open_and_read(path) {
         Ok(read) => read,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) if !crate::present(path) => return Ok(None),
         Err(e) => return Err(crate::private_error(&e)),
     };
     let file: TranscriptFile = crate::parse_saved(&bytes)?;
@@ -1442,6 +1443,28 @@ mod tests {
         s.set_folder(None);
         assert!(shows(&s, "The last chat could not be saved: the chat is too large"), "{:?}", s.chat_file_failed);
         assert_eq!(std::fs::read(dir.path().join("transcript.json")).expect("kept"), saved);
+
+        // One that is there already is not read, and not replaced by the empty chat.
+        let large = crate::MAX_READ_FILE_BYTES + 1;
+        let path = dir.path().join("transcript.json");
+        std::fs::File::create(&path).expect("file").set_len(large).expect("length");
+        s.set_folder(Some(dir.path().to_path_buf()));
+        assert!(s.read_failed.as_ref().is_some_and(|e| e.contains("too large")), "{:?}", s.read_failed);
+        drop(s);
+        assert_eq!(std::fs::metadata(&path).expect("kept").len(), large);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_transcript_that_is_gone_is_kept() {
+        let dir = craft_testkit::temp::TempDir::new("agent-dangling").expect("dir");
+        let target = dir.path().join("away").join("transcript.json");
+        std::os::unix::fs::symlink(&target, dir.path().join("transcript.json")).expect("link");
+        let mut s = state();
+        s.set_folder(Some(dir.path().to_path_buf()));
+        assert!(s.read_failed.is_some(), "the link's target may come back");
+        s.new_chat();
+        assert_eq!(std::fs::read_link(dir.path().join("transcript.unread-1.json")).expect("renamed"), target);
     }
 
     #[test]

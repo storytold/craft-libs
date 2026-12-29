@@ -321,7 +321,8 @@ pub(crate) fn parse_saved<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Resul
     struct Version {
         version: u32,
     }
-    let damaged = |e: serde_json::Error| format!("the file is damaged ({e})");
+    // The place only: the error's own text can quote the chat.
+    let damaged = |e: serde_json::Error| format!("the file is damaged (line {}, column {})", e.line(), e.column());
     if serde_json::from_slice::<Version>(bytes).map_err(damaged)?.version != 1 {
         return Err("the file was saved by another version".to_string());
     }
@@ -333,14 +334,17 @@ pub(crate) fn parse_saved<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Resul
 /// none when there is no file; on an error the file stays where it is.
 pub(crate) fn set_aside(path: &Path) -> Result<Option<PathBuf>, String> {
     let failed = |e: std::io::Error| format!("can't keep the file that could not be read: {}", private_error(&e));
-    match std::fs::metadata(path) {
-        Ok(meta) if meta.is_file() => {}
+    // A link is renamed itself, whether its target can be reached or not.
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() || meta.is_symlink() => {}
         Ok(_) => return Err(failed(std::io::Error::other("not a regular file"))),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(failed(e)),
     }
-    let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let extension = path.extension().map(|s| format!(".{}", s.to_string_lossy())).unwrap_or_default();
+    // At most this much of each part, so the longer name is still one that a file can have.
+    let part = |s: Option<&std::ffi::OsStr>, max: usize| s.map(|s| s.to_string_lossy().chars().take(max).collect::<String>());
+    let stem = part(path.file_stem(), 40).unwrap_or_default();
+    let extension = part(path.extension(), 10).map(|s| format!(".{s}")).unwrap_or_default();
     for n in 1..=1000 {
         let aside = path.with_file_name(format!("{stem}.unread-{n}{extension}"));
         // An empty file takes the name first: a rename alone would replace a file already kept there.
@@ -680,9 +684,10 @@ fn save(agent: &Agent, path: Option<&Path>) -> Result<(), String> {
 }
 
 /// Whether something is saved at `path`. A missing file is the normal first-chat case; any other
-/// failure to look counts as present, so that reading it names the error.
-fn present(path: &Path) -> bool {
-    !std::fs::metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+/// failure to look counts as present, and so does a link whose target is missing, so that reading it
+/// names the error.
+pub(crate) fn present(path: &Path) -> bool {
+    !std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
 }
 
 #[cfg(test)]
@@ -699,6 +704,26 @@ mod tests {
         let small = dir.path().join("small");
         std::fs::write(&small, b"chat").expect("write");
         assert_eq!(read_file(&small).as_deref(), Some(&b"chat"[..]));
+    }
+
+    #[test]
+    fn a_file_set_aside_takes_a_free_name_that_a_file_can_have() {
+        let dir = craft_testkit::temp::TempDir::new("agent-set-aside").expect("dir");
+        let path = dir.path().join("s".repeat(255));
+        assert_eq!(set_aside(&path), Ok(None), "there is no file");
+        for text in ["first", "second"] {
+            std::fs::write(&path, text).expect("write");
+            let aside = set_aside(&path).expect("renamed").expect("a new name");
+            assert_eq!(std::fs::read_to_string(&aside).ok().as_deref(), Some(text));
+            assert!(!path.exists());
+        }
+        assert_eq!(std::fs::read_dir(dir.path()).expect("dir").count(), 2, "the first file is not replaced");
+    }
+
+    #[test]
+    fn a_damaged_file_is_named_without_its_text() {
+        let error = parse_saved::<Vec<u8>>(br#"{"version":"a private chat"}"#).expect_err("damaged");
+        assert!(error.contains("damaged") && !error.contains("private"), "{error}");
     }
 
     #[test]

@@ -49,7 +49,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - When the saved chat is damaged, written by another version or refused by the system, the panel says why under the
   conversation. Before, the chat was shown as empty and the empty chat was saved over the file.
-- The file stays as it is until there is a request to save or New chat is pressed. It is then renamed to a free name
+- The file stays as it is until a new request is saved or New chat is pressed. It is then renamed to a free name
   beside it, such as `transcript.unread-1.json`, together with the program's conversation (`session.unread-1.json`).
 - `Agent::save_history` keeps a file that `Agent::load_history` could not read in the same way. `Worker` reports such a
   conversation with the new `ChatEvent::Unread`, and the panel says that the agent does not remember the chat.

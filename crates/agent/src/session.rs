@@ -396,7 +396,7 @@ impl Agent {
     pub fn load_history(&mut self, path: &Path) -> Result<(), String> {
         self.set_unread(path, true);
         let (saved, bytes) = crate::open_and_read(path).map_err(|e| format!("can't read the conversation: {}", crate::private_error(&e)))?;
-        let file: HistoryFile = crate::parse_saved(&bytes)?;
+        let file = parse_history(&bytes)?;
         self.set_unread(path, false);
         crate::drop_access_list(path, &saved);
         self.usage = file.usage;
@@ -439,8 +439,17 @@ struct HistoryFile {
 
 /// The saved conversation at `path`, if there is one this version reads.
 fn history_in(path: &Path) -> Option<HistoryFile> {
-    let bytes = crate::read_file(path)?;
-    serde_json::from_slice::<HistoryFile>(&bytes).ok().filter(|file| file.version == 1)
+    parse_history(&crate::read_file(path)?).ok()
+}
+
+/// The saved conversation in `bytes`. One that names a program without its conversation, or the other way
+/// around, is damaged.
+fn parse_history(bytes: &[u8]) -> Result<HistoryFile, String> {
+    let file: HistoryFile = crate::parse_saved(bytes)?;
+    if file.cli_kind.is_some() != file.cli_session.is_some() {
+        return Err("the file is damaged (its conversation is incomplete)".to_string());
+    }
+    Ok(file)
 }
 
 /// Whether a chat opened with the file at `path` resumes a program's conversation.
@@ -709,7 +718,7 @@ mod tests {
         let read = |name: &str| std::fs::read(dir.path().join(name)).ok();
         let mut a = agent(CliKind::ClaudeCode);
         a.cli_session = Some((CliKind::ClaudeCode, "s-2".into()));
-        for (n, text) in [(1, &b"{"[..]), (2, br#"{"version":9}"#)] {
+        for (n, text) in [(1, &b"{"[..]), (2, br#"{"version":9}"#), (3, br#"{"version":1,"cli_kind":"claudeCode"}"#)] {
             std::fs::write(&path, text).expect("write");
             assert!(a.load_history(&path).is_err());
             assert!(a.left_unread(&path));
@@ -717,7 +726,7 @@ mod tests {
             a.save_history(&path).expect("saved again");
             assert_eq!(read(&format!("session.unread-{n}.json")).as_deref(), Some(text));
         }
-        assert_eq!(read("session.unread-3.json"), None, "only the files that could not be read are kept");
+        assert_eq!(read("session.unread-4.json"), None, "only the files that could not be read are kept");
         assert!(a.is_saved_in(&path));
 
         // Another file read in between changes nothing about it.
@@ -727,7 +736,7 @@ mod tests {
         assert!(a.load_history(&path).is_err());
         a.load_history(&other).expect("read back");
         a.save_history(&path).expect("saved");
-        assert_eq!(read("session.unread-3.json").as_deref(), Some(&b"{"[..]));
+        assert_eq!(read("session.unread-4.json").as_deref(), Some(&b"{"[..]));
 
         // A folder in the file's place can't be renamed: nothing is written or removed.
         std::fs::remove_file(&path).expect("remove");
