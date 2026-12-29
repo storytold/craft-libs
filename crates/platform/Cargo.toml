@@ -148,6 +148,10 @@ craft-testkit = { workspace = true, features = ["log"] }
 # Reads back the TIFF a macOS copy puts on the pasteboard, in the tests of every platform.
 craft-tiff = { workspace = true }
 
+# The flag of an open that does not wait, for the test of a FIFO among the recovery copies.
+[target.'cfg(unix)'.dev-dependencies]
+rustix = { version = "1.1.6", default-features = false, features = ["std", "fs"] }
+
 # The clipboard offer tests run an in-process compositor.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 wayland-server = "0.31"

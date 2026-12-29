@@ -11,13 +11,57 @@ All crates share the workspace version. See [the versioning policy](docs/version
   removals was renamed during the removal. The install's record now says that the file doesn't go back, and later calls
   try again to delete it. A file that is kept for the user stays in its temporary folder, also when the record of an
   earlier removal still names it, and so does an old file whose install record is damaged. When the install's record
-  can't say that a file is kept, the file gets another name there, and until that works no later call deletes it.
+  can't say that a file is kept, the file gets another name there, and until that works no later call deletes it. When
+  it has both names after a stop at that point, it doesn't go back either.
 - A replaced file that an install which failed could neither put back nor move to `.removing/` stays under `.staging/`
   until the user takes it. Before, a later install deleted it after an hour.
 - When the record of a removal is damaged and removed fonts are still beside it, an old file that `manifest.json` does
   not list waits. Before, it went back.
 - `FontStore::remove_user_source` and `replace_user_source` return an error when the source's cached index can't be
   removed, and the list stays as it was. Before, the old index could show up again under the same address.
+
+### craft-ui-widgets, craft-behavior: a `SwatchTable` with a row cap counts only the cells it shows
+
+- Each cell of a `SwatchTable` with `max_rows` tells assistive technology its place among the cells the table shows.
+  Before, the size of the set was the number of all entries, also of those that the row cap cuts off.
+- Page Down in such a table goes to the last shown row. Before, it could stay where it was.
+- `ItemLayout::item_count` is how many of the source's entries a layout keeps as items. By default it is all of them.
+
+### craft-pathops: a Shape Builder map of many areas that share edges takes less time
+
+- A Shape Builder map of 510 strips in two crossing stacks, 20,325 areas in all, takes about 8 s instead of about 18 s.
+  The areas and edges are the same. Other path operations on shapes whose edges run along each other take less time too.
+- `shape_builder_with_sweep` and `try_shape_builder_with_sweep` give the arrangement that `shape_builder_with_mixed_lines`
+  gives, and a `FilledSweep`. `FaceMerger::with_sweep` takes it and does not sweep the shapes again when the sweep
+  is of the same shapes. It is empty for some inputs, such as open paths and closed gaps. For the same strips the merger
+  takes about 0.06 s to make instead of about 2 s.
+- `start_nearest` and the refits that keep a closed path's start (such as Simplify) start a path that crosses itself at
+  the start point on the way through the crossing that comes first along the old path. Before, a figure eight could
+  start on the later one.
+
+### craft-design-lint, craft-platform: `file/private-mode` follows more calls, and a FIFO does not stop a recovery move
+
+- `file/private-mode` counts a check as called at once in `Result::is_ok_and(found, check)` and the other calls by path
+  of `Iterator`, `Option` and `Result`, as in the method call. A check or a called function can have `&` or parentheses
+  around it. Before, such a check was reported although its caller removes the access control list.
+- A comparison by order with more bits than those of the group and others, such as `meta.mode() & 0o7777 >= 0o4000`, is
+  no longer reported. It asks for a special bit.
+- `adopt_legacy_recovery` no longer opens a FIFO that has the name of a recovery copy set aside. Before, the start of the
+  app waited until something wrote to it.
+
+### craft-pdf: an image past the pixel limit is refused before its data is read
+
+- An image with JPEG 2000 data and `/SMaskInData` 1 or 2 whose dictionary gives more pixels than the limit is refused
+  before its data is read. Before, under a soft mask or in a knockout group, the filters ahead of the JPEG 2000 data ran
+  first, and a device could be told that the image replaces what is under it, though it is not drawn.
+
+### craft-proof: a capital I with a combining dot above finds its breaks
+
+- `hyphen::installed_run_breaks` reads `I` with a combining dot above as it reads `İ`, in a word that ends in a capital
+  sigma and in the patterns of a Language pack that do not know the dot. Before, it missed the exception word `iος` and
+  the Turkish patterns.
+- In a word that ends in a capital sigma, an I with a mark below finds the same exception word with and without a dot
+  above. An exception word that keeps the dot comes first, for `İ` too.
 
 ### craft-keymap, craft-menu: menu names of the user's own are not translated in the Keyboard Shortcuts dialog
 
@@ -231,6 +275,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the table needs.
 - The radio buttons of New Guide, Color Range, Selective Color, Color Balance, the layer styles and Page Setup wrap
   instead of squeezing the last label.
+
+### craft-ui-contract, craft-ui-patterns: a column ends at its tiles, and a form's line takes one indent
+
+- A `TileGrid`, or another collection that fills its width, in a `Stack` as wide as its content is as high as its rows
+  are at the width it shows at. Before, it kept the height of the rows in the narrower width it asks for, and the space
+  stayed empty under it.
+- In a form with a caption column, only the first row of a line leaves that column free. Before, each check box and each
+  row with a hidden caption that followed another row on its line left it free again.
+- A pair of rows (`Param::beside_next`) that starts with a check box starts in the control column. Before, it started
+  at the left edge of the form. A line of check boxes alone wraps in the control column, also while the rows nested
+  under one of them (`Param::under_row`) are hidden.
+- The wheel over a view keeps its scroll position when a scrolling body in a row of a capped list in that view gets
+  shorter in the same pass. Before, the view scrolled back to the focused control in the body.
 
 ### craft-design-lint: the contract rules leave a test file out, and `layout/radio-row` counts match guards
 
