@@ -4,6 +4,132 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract: a document canvas leaves Alt presses to the Alt variant of a command
+
+- A document canvas leaves Alt with Home, End, Page Up, Page Down, a Ctrl or Cmd arrow or a Ctrl or Cmd Enter to the
+  command bound to the key without Alt when that command has an Alt variant (`CommandDef::has_alt_variant`). Before, the
+  canvas could take the press, and the variant did not run.
+- The other checks for a bound Alt chord count the variant too: its press types no text, and it comes before a menu
+  title's access key. In a text field, Alt chords that the typing rule leaves to the text still type.
+
+### craft-ui-panels: dialog buttons stay whole beside footer controls that wrap
+
+- In a dialog too narrow for its footer's leading controls and buttons beside each other, the buttons move below
+  controls that wrap by themselves, such as a check box and a link in a wrapping `Row`. Before, the last button was cut
+  off at the dialog's edge. The What's New dialog cut off its Close button this way in a window about 420 points wide.
+- Dialog buttons that go below the leading controls and fit one line stand at the footer's end edge. Before, in a dialog
+  sized from its content they stood at the start edge.
+
+### craft-ui-patterns: a preferences window can open with the focus on a setting
+
+- `PreferencesState::focus_result` reveals and highlights a setting, as `pick_result` does, and gives the keyboard focus
+  to the first control of its row that Tab reaches. `pick_result` still leaves the focus where it is.
+
+### craft-ui-patterns: whole-number fields take `4.0`, and a refusal names the range
+
+- `set_param_field` and the hosted dialogs take a whole number written with a zero fraction for `Int`, `Channel` and
+  `Grid` rows, and so do the `number` of a Guide Layout group, `noise` of Image Size, `frame` of Save for Web and the tab
+  index of a properties dialog. Before, they refused `4.0`.
+- When `set_param_field` refuses a value for a row that holds one number, the message ends with the numbers the row
+  takes, such as `it takes a whole number from 0 to 50`.
+
+### craft-metafile: bitmaps and lines on a very long diagonal clip edge are kept
+
+- A turned or skewed bitmap with a corner on a very long diagonal edge of the clip is kept, and one with a corner just
+  past the edge is dropped. Before, rounding could decide either way.
+- A line along such an edge is kept too.
+
+### craft-proof: capitals with a special lowercase letter find their hyphenation exceptions
+
+- A Language pack's exception word applies to a word that begins with `İ` or `I`, or is written in capitals, when the
+  pack lists it with the Turkish `i` or `ı`: `İstanbul` finds `istanbul`, and `Irmak` finds `ırmak`. A Greek word in
+  capitals finds an entry that ends in `ς`. An entry written with the capital still comes first.
+
+### craft-platform, craft-wayland: every clipboard transfer on Wayland and the BSDs ends in time
+
+- On the BSDs a read of the data-control clipboard ends at the read's deadline, or once the owner has sent nothing for
+  2 s, and counts as nothing on offer, as on Linux. Before, an owner that never closed its pipe blocked a Paste for good.
+- On Linux and the BSDs, once the display server is asked to take a Copy or a clear, it has 2 s, and after that the
+  write fails with `ClipboardError::Other`. Before, a compositor that stopped after it had answered the question about
+  data control blocked the calling thread. That question, and the opening of the clipboard for a clear, come first and
+  wait up to 2 s each. A clear whose clipboard does not open fails with `ClipboardError::Unavailable`, as before. The
+  copy can still reach the clipboard later, so further writes fail at once until it has ended, on X11 too, and
+  `holds_write` no longer answers for the copy before it.
+- A deferred bitmap read of a data-control owner ends after 30 s, the limit of the other deferred reads, with
+  `ClipboardError::TimedOut`, and closes the owner's pipe. It had no time limit. It takes at most 128 MiB of PNG, as a read
+  through an attached Wayland display does. When the compositor has no seat, the bitmap still comes from X11.
+- The questions to the compositor in a read of a type's data from the data-control clipboard count toward the read's
+  deadline. Each one could add up to 2 s before. Text, HTML and bitmaps outside a deferred read keep their own limits.
+  The question to an attached display for its formats, which could add 3 s, counts too. A deferred bitmap read that is
+  over then gives `ClipboardError::TimedOut`. `craft_wayland::clipboard::WaylandClipboard::formats_until` is new.
+- `craft_wayland::pipe` holds `read_pipe`, `ReadError` and `READ_STALL_TIMEOUT`, and builds on the BSDs too.
+  `craft_wayland::clipboard` still exports them.
+- A read through an attached Wayland display whose owner does not send everything in time fails with
+  `ClipboardError::TimedOut` instead of `ClipboardError::Other`, for a bitmap, text, HTML and every other type. So does
+  a deferred read that is over before the display lists its formats, which counted as nothing on offer.
+  `craft_wayland::pipe::ReadError` has a new variant for it, `TimedOut`, so a `match` on it needs one more arm.
+
+### craft-ui-contract, craft-ui-widgets, craft-ui-patterns: content stays whole and in reach in a narrow window
+
+- A `Stack` or `Row` that fills its width passes on what the containers in it ask for past their room, so a `Grid`
+  around it stacks its cells for a container nested at any depth. Before, only the container directly in the cell
+  counted. A horizontally scrolling body still asks for no more than its view.
+- A `Content` column of a `Grid` whose cells all fill it is as wide as the widest content of theirs. Before, it had no
+  width and the next column covered it. A column with another cell keeps that cell's width.
+  `craft_behavior::grid::GridCursor::fills_next` reports the content width of such a cell.
+- A control that fills its width, such as a `Select` with `Sizing::FillWidth`, counts at its least width when a `Grid`
+  asks what its cells need. Before, a select with a long text stacked the grid where the select could narrow.
+- When a scroll body changes its size, it scrolls the control with the keyboard focus back into view if the control was
+  in view before. A control the user scrolled away from stays where it is. In a list this follows the lead row, and in a
+  table's header the focused cell, also when only a part of the list or table was in view.
+- `Field::trailing` under a label above the control is centered on the control. Before, it was centered on the label and
+  the control together.
+- `SwatchTable::per_row` wraps the cells in a room too narrow for that many, unless they `span` it. In Save for Web the
+  last colors of the Color Table were cut off in a narrow window. The keys reach only the cells that
+  `SwatchTable::max_rows` shows.
+- `List::lead_to` moves the keyboard lead to a row without scrolling. A `SectionList` in a scrolling body uses it, so the
+  arrow keys start from the section the app shows.
+- The print dialog with sections and the preferences window show their list as a select above the page where the list
+  would leave the page less than a dock column. A dialog as wide as its content is at least as wide as the list and a dock
+  column beside each other, where the window has that room.
+- The `Content`, `Even` and `Fill` columns of a table count at the width of their cells when a grid or a row asks what
+  the table needs.
+- The radio buttons of New Guide, Color Range, Selective Color, Color Balance, the layer styles and Page Setup wrap
+  instead of squeezing the last label.
+
+### craft-design-lint: `layout/radio-row` finds a row of radio buttons that does not wrap
+
+- A `Row` shown where it is built, with two or more `Radio::new` in its body, needs `.wrap(..)`. The last call decides.
+  The lint reports `.wrap(false)` and accepts `.wrap(true)` or an argument such as `.wrap(narrow)`.
+
+### Windows: closes, presses, raises and places follow what the windows did last
+
+- A windowless root is no longer asked to close when an egui plugin registered after the runtime discards the pass that
+  left out the last document window. The close now goes by the output of the pass.
+- A press that a menu of one window absorbs also closes the menus that are open in the app's other windows.
+- A window that a deferred window raises in the pass in which it takes the focus stays in front while the main window's
+  input still lists the deferred window without the focus.
+- `DocumentWindow::cascaded` takes the scale of the window whose corner is the previous rect's. Before, it took the scale
+  of a palette on top of that window.
+- An app move of a native dock window that the OS holds minimized, maximized or in full screen lands on the pixel the app
+  gave (the point on macOS) when the window comes back on a display of another scale.
+- The strip of a collapsed native dock window that keeps to the end edge no longer moves sideways for a pass when the OS
+  resizes it as the app edits its place.
+
+### craft-ui-patterns: a floating window's keys add up when the binding takes only commits
+
+- With `EditPolicy::OnCommit`, each arrow key of a floating window's move or resize in a `DockArea` starts from where the
+  one before left the window, and Enter commits them all. Before, each one started from the window's first place, and
+  Enter gave the window that place back. The window also shows at the size it is given while the keys or the pointer
+  resize it, as with `EditPolicy::WriteThrough`. An edit that the host makes meanwhile keeps that size, unless it sizes
+  or moves the window itself.
+- The Move command during a resize by keys commits the resize, and the Size command during a move commits the move.
+  Before, `DockAreaOutput::edit` told no end of the first one, so an undo history missed it.
+- A dock action during such a resize or move no longer takes back the place that the host gave the window since the last
+  key.
+- A tab or a group dropped on the dock while a floating window is resized by keys follows the commit of that resize, as
+  every other dock action does. Before, the drop's `Set` came first.
+
 ### craft-aaf: OMF files are written in the layout of the Bento specification, and clips in nested scopes are read
 
 - `omf::write` writes Bento version 2: the label, the table of contents, a reference list for each value with
@@ -132,6 +258,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The new `CgmNotes::bundled_attributes` is set when the first picture or the metafile's defaults have ASPECT SOURCE
   FLAGS, a bundle index or a bundle's representation. WebCGM prohibits them and `parse_cgm` does not apply them. The
   picture is drawn in the individual attributes, as before.
+
+### craft-native-crash: new crate that writes crashes without a panic to the crash log
+
+- `craft_native_crash::install(app, version, dir)` (in the facade, `craft::native_crash` with the feature
+  `native-crash`) adds an entry to `crash-<day>.log` when a fatal signal (Linux, FreeBSD, macOS) or an unhandled
+  exception (Windows) ends the process, for example a fault in a graphics driver. The first line has the form of the
+  panic entries of `craft_platform::logs::crash`, so code that reads those finds it.
+- The entry names the signal or exception and the thread. It gives the address and the program or library the crashed
+  code is in when the system provides them. The crash then goes to the earlier handler or to the system and its crash report.
+- An abort that a panic causes adds no entry. On Windows, `abort` and a corrupted heap leave none.
 
 ### Image readers: decode memory, damaged XMP, lone real masks and unsupported depths
 
@@ -400,8 +536,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A container asking for more than its column's room now makes the `Grid` measure the least width of each column. By
   default, the cells stack when those widths do not fit. Before, the grid counted the width the container was cut to, so
   two fill columns stayed beside each other and squeezed their containers. What a container scrolls horizontally does
-  not count, nor does a container in a fixed column, one that fills both axes of a grid given its height, or one that
-  fills its width inside another container that fills its width.
+  not count, nor does a container in a fixed column or one that fills both axes of a grid given its height.
 - `craft_behavior::grid::GridCursor::asks` reports the full width a cell's content asked for. A memoized view keeps
   that request with its measured extent and reports it when it takes the cell.
 - A container with a band behind its header (`Panel::band`) no longer adds its side padding to the width of the band,

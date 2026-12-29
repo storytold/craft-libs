@@ -393,6 +393,9 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let (offset, unpaged) = scroll_rows(cx.core, rect, self.scrolls, self.offset, (self.min_offset(view), self.max_offset(view)));
         self.offset = self.bar_zoom(cx.core, rect, offset).unwrap_or(offset);
         let swallowed = self.scrolls && middle_scroll(cx.core, comp.items(), &mut self.offset);
+        if self.offset != offset {
+            focus::note_body_scroll(&cx.core.ctx, cx.core.id);
+        }
         // A move of the bar, a page key, a reveal or the middle button leaves the end.
         self.follows_end &= self.offset == before;
         self.offset = self.in_range(self.offset, view);
@@ -408,6 +411,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             && let Some(range) = cx.core.scroll_moved(SCROLL_X)
         {
             self.offset_x = range.start;
+            focus::note_body_scroll(&cx.core.ctx, cx.core.id);
         }
         self.offset_x = self.offset_x.clamp(0.0, self.max_offset_x(rect.width()));
         self.open_lead(comp);
@@ -505,11 +509,9 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 None => focus::FocusShape::Rect,
             });
         }
-        if let Some((at, asked)) = self.page_reveal.take().filter(|&(at, _)| layout.shown(at)) {
-            // A row shown through a view's transform reveals where it shows.
-            let row = self.screen(&layout, rect, at, ScrollPos::default(), rtl);
-            let row = self.xf.map_or(row, |map| Rect::from_two_pos(map.to_screen(row.min), map.to_screen(row.max)));
-            cx.core.reveal = Some(AskedRect { rect: row, asked });
+        if let Some((at, asked)) = self.page_reveal.take() {
+            let row = self.page_reveal_rect(&layout, rect, at, rtl);
+            cx.core.reveal = row.map(|rect| AskedRect { rect, asked }).or(cx.core.reveal);
         }
     }
 
@@ -585,8 +587,9 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             crate::runtime::egui::repaint::request(&ctx);
         }
         let offset = ScrollPos { x: self.offset_x, y: self.offset };
-        if let Some(at) = self.reveal_around.take().filter(|&at| layout.shown(at)) {
-            cx.core.reveal = Some(AskedRect { rect: self.screen(&layout, rect, at, offset, rtl).intersect(rect), asked: self.input_at });
+        if let Some(at) = self.reveal_around.take() {
+            let row = self.page_reveal_rect(&layout, rect, at, rtl);
+            cx.core.reveal = row.map(|rect| AskedRect { rect, asked: self.input_at }).or(cx.core.reveal);
         }
         Arc::make_mut(&mut layout).set_view(rect.size(), offset);
         if self.scrolls {
@@ -1101,16 +1104,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
     #[inline(never)]
     fn settle(&mut self, comp: &mut C, cx: &mut Cx<'_, C>) {
         let id = cx.core.id;
-        // A collection's focus move reveals through its lead (`page_reveal`), never the collection's whole rect. A
-        // header cell's reveal moves the sideways offset the header and the rows share, to show the whole cell.
-        if let Some((Some(part), _)) = focus::take_reveal_of(&cx.core.ctx, id)
-            && self.scrolls
-            && let Some(by) = self.header.reveal_x(part, cx.core.flow.is_rtl())
-        {
-            let max = self.max_offset_x(self.rows_rect(cx).width());
-            self.offset_x = (self.offset_x + by).clamp(0.0, max);
-            crate::runtime::egui::repaint::request(&cx.core.ctx);
-        }
+        self.settle_reveal(cx);
         let view = self.rows_rect(cx).height();
         // The binding of rows aligned to their end takes the distance from the end; one the pass never placed stays.
         // Only a bound offset is held from the end, so the session memory keeps the offset itself.
@@ -1886,6 +1880,9 @@ fn read_scroll(stage: &mut MemoryStage, id: Id, bound: Option<Scrolled>, (scroll
     if let Some(share) = taken {
         read.offset.y -= f64::from(share.scroll.y);
         read.offset.x -= f64::from(share.scroll.x);
+        if moves && !quiet && share.scroll != Vec2::ZERO {
+            focus::note_body_scroll(&ctx, id);
+        }
         if share.zoom != 1.0
             && let Some(about) = share.at
         {
@@ -1910,6 +1907,7 @@ fn write_scroll(core: &mut CxCore<'_>, bound: Option<crate::contract::BindMut<'_
 /// Apply the collection's wheel displacement, the page and end moves a descendant left untaken and any reveal left by
 /// a descendant. Returns the offset and the moves addressed to the collection that did not page its rows, in order.
 fn scroll_rows(core: &mut CxCore<'_>, rect: Rect, scrolls: bool, mut offset: f64, (least, most): (f64, f64)) -> (f64, Vec<(NavMove, MoveMods)>) {
+    let before = offset;
     if let Some(range) = core.scroll_moved(SCROLL) {
         offset = range.start;
     }
@@ -1927,6 +1925,10 @@ fn scroll_rows(core: &mut CxCore<'_>, rect: Rect, scrolls: bool, mut offset: f64
             Some(range) => offset = range.start,
             None => unpaged.push((mv, mods)),
         }
+    }
+    // The user's own scrolling, which a resize of the body around does not undo; a reveal below is none.
+    if !quiet && offset != before {
+        focus::note_body_scroll(&ctx, id);
     }
     if scrolls {
         // A descendant's reveal, left for this pass: taken against this pass's rows (peeked while measuring).

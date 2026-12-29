@@ -329,6 +329,8 @@ pub use craft_midi as midi;
 pub use craft_mime as mime;
 #[cfg(feature = "naming")]
 pub use craft_naming as naming;
+#[cfg(feature = "native-crash")]
+pub use craft_native_crash as native_crash;
 #[cfg(feature = "nest")]
 pub use craft_nest as nest;
 #[cfg(feature = "nightly")]

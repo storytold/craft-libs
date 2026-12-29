@@ -59,6 +59,17 @@ fn int_is_number(int: i64, number: f64) -> bool {
     number.fract() == 0.0 && in_range && number as i64 == int
 }
 
+/// `number` as an integer when it has no fraction and is small enough that every integer near it is a float too.
+fn whole(number: f64) -> Option<i64> {
+    const MOST: f64 = 9_007_199_254_740_991.0;
+    (number.fract() == 0.0 && number.abs() <= MOST).then_some(number as i64)
+}
+
+/// The whole number `value` is, also when it is written with a zero fraction (`4.0`), as automation can send it.
+pub(super) fn whole_number(value: &serde_json::Value) -> Option<i64> {
+    value.as_i64().or_else(|| value.as_f64().and_then(whole))
+}
+
 impl From<bool> for FieldValue {
     fn from(value: bool) -> Self {
         FieldValue::Bool(value)
@@ -202,13 +213,12 @@ impl DialogFields {
         }
     }
 
-    /// `Int`, or a whole `Number`.
+    /// `Int`, or a `Number` or JSON number without a fraction. One stored as a float reads as `None` past 2^53 - 1.
     pub fn int(&self, key: &str) -> Option<i64> {
-        let whole = |n: f64| (n.fract() == 0.0 && n.abs() < 9.0e15).then_some(n as i64);
         match self.values.get(key)? {
             FieldValue::Int(i) => Some(*i),
             FieldValue::Number(n) => whole(*n),
-            FieldValue::Json(value) => value.as_i64().or_else(|| value.as_f64().and_then(whole)),
+            FieldValue::Json(value) => whole_number(value),
             _ => None,
         }
     }
