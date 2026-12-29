@@ -1328,10 +1328,34 @@ fn page_layout_fill(a: &super::xml::Attrs, fill_images: &HashMap<String, String>
     Some(((href.clone(), fill), name.to_string()))
 }
 
+/// The ODF namespaces whose attributes are read by name.
+const FO_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0";
+const DRAW_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0";
+
+/// The value of the attribute `local_name` in namespace `ns`: the canonical prefix when the
+/// element uses it, or any prefix the element binds to that namespace (a retained layout may
+/// rebind the canonical prefix, in which case our writer declares a fresh one).
+fn attr_in_ns<'a>(a: &'a super::xml::Attrs, ns: &str, local_name: &str, canonical: &str) -> Option<&'a str> {
+    if let Some(v) = get(a, &format!("{canonical}:{local_name}")) {
+        return Some(v);
+    }
+    for (name, value) in a.iter() {
+        if let Some(prefix) = name.strip_prefix("xmlns:") {
+            if value == ns {
+                let key = format!("{prefix}:{local_name}");
+                if let Some((_, v)) = a.iter().find(|(n, _)| n == &key) {
+                    return Some(v.as_str());
+                }
+            }
+        }
+    }
+    None
+}
+
 /// `draw:opacity` (§19.202) as percent opaque (0–100), clamped: `"25%"` is a quarter opaque.
 /// `None` when absent or unreadable.
 fn draw_opacity(a: &super::xml::Attrs) -> Option<f32> {
-    let v = get(a, "draw:opacity")?.trim().strip_suffix('%')?.trim().parse::<f32>().ok()?;
+    let v = attr_in_ns(a, DRAW_NS, "opacity", "draw")?.trim().strip_suffix('%')?.trim().parse::<f32>().ok()?;
     v.is_finite().then(|| v.clamp(0.0, 100.0))
 }
 
@@ -1508,7 +1532,7 @@ fn read_pages(xml: &[u8], paper: (f32, f32)) -> Pages {
         apply_layout(a, &mut sec);
         sec.line_numbers.clone_from(&lines);
         if pages.first.is_none() {
-            pages.doc.page_color = get(a, "fo:background-color").and_then(model::parse_color);
+            pages.doc.page_color = attr_in_ns(a, FO_NS, "background-color", "fo").and_then(model::parse_color);
             let transparency = |o: Option<f32>| o.map_or(0.0, |o| (100.0 - o).clamp(0.0, 100.0));
             // A modern bitmap declaration states no opacity of its own in ODF's schema; the nested
             // legacy declaration for the same picture carries the page background's `draw:opacity`.

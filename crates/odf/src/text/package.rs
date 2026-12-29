@@ -1719,10 +1719,26 @@ fn set_tag_attributes(open: &str, updates: &[(&str, Option<&str>)], scope: &NsSc
         let target_uri = known_ns(canonical).map(str::to_string);
         let emit = match &target_uri {
             Some(uri) => {
-                if !local.get(canonical).is_some_and(|u| u.as_ref() == uri.as_str()) && !decls.iter().any(|(p, _)| p == canonical) {
+                if local.get(canonical).is_some_and(|u| u.as_ref() == uri.as_str()) {
+                    // The canonical prefix already names this namespace here.
+                    format!("{canonical}:{local_name}")
+                } else if !local.has(canonical) {
+                    // The prefix is free: declare it here for the attribute we write.
                     decls.push((canonical.to_string(), uri.clone()));
+                    format!("{canonical}:{local_name}")
+                } else {
+                    // The retained scope binds this prefix to another namespace: write under a
+                    // fresh prefix declared here, so the retained binding (and the children
+                    // that use it) keep their meaning.
+                    let mut n = 1usize;
+                    let mut prefix = format!("{canonical}{n}");
+                    while local.has(&prefix) || decls.iter().any(|(p, _)| p == &prefix) {
+                        n += 1;
+                        prefix = format!("{canonical}{n}");
+                    }
+                    decls.push((prefix.clone(), uri.clone()));
+                    format!("{prefix}:{local_name}")
                 }
-                format!("{canonical}:{local_name}")
             }
             None => local_name.to_string(),
         };
@@ -1865,7 +1881,11 @@ fn layout_spans(styles: &str) -> Result<Vec<LayoutSpan>, String> {
                 if depth == 0
                     && let Some((open_span, open_scope)) = open.take()
                 {
-                    out.push(LayoutSpan { open: open_span, close: Some((start, end)), scope: open_scope });
+                    if out.len() >= MAX_LAYOUTS {
+                        overflow = true;
+                    } else {
+                        out.push(LayoutSpan { open: open_span, close: Some((start, end)), scope: open_scope });
+                    }
                 }
             }
             if let Some(saved) = frames.pop() {
@@ -2499,6 +2519,16 @@ mod setting_tests {
         assert!(out.contains(r##"fo:background-color="#123456""##), "{out}");
         assert!(out.contains(r##"xmlns:fo="##), "canonical FO prefix is declared locally: {out}");
         assert!(out.contains(r##"ext:background-color="#222222""##), "{out}");
+    }
+
+    #[test]
+    fn a_rebound_foreign_prefix_is_not_redeclared() {
+        let styles = r##"<office:document-styles xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:s="urn:oasis:names:tc:opendocument:xmlns:style:1.0"><office:automatic-styles><s:page-layout-properties xmlns:fo="urn:foreign" fo:note="keep"/></office:automatic-styles></office:document-styles>"##;
+        let out = super::set_page_background_color(styles.to_string(), Some(craft_wordmodel::props::Rgb(0x12, 0x34, 0x56))).unwrap();
+        assert_eq!(out.matches("xmlns:fo=").count(), 1, "the retained foreign binding is untouched: {out}");
+        assert!(out.contains(r##"xmlns:fo1="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0""##), "{out}");
+        assert!(out.contains(r##"fo1:background-color="#123456""##), "{out}");
+        assert!(out.contains(r##"fo:note="keep""##), "{out}");
     }
 
     #[test]
