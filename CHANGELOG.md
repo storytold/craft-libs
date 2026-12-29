@@ -4,6 +4,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-draw: a slice drag of three screen points or less draws no slice
+
+- `SliceTool` measures the click slop of a new slice on screen, from the press to the pointer: a press whose pointer
+  stays within three points of it on both axes is a click that selects the slice under the point, at any zoom. A drag
+  that goes further on an axis draws the slice, as long as it spans a pixel on both axes, and keeps drawing when it
+  comes back, also when it went out and back between two frames. A view that pans or zooms under the held pointer
+  does not count as travel: the distance is the pointer's own, on screen. A press that stays inside the three points
+  shows no preview and no size, also from a press between pixels. The slop was two document pixels of the drawn
+  rectangle, so a three pixel drag drew a slice at 100 % and the distance changed with the zoom. Fixed Size still
+  draws on a click; its preview stays anchored at the press and grows towards the side of it the pointer is on.
+
 ### craft-image-codecs: the rows of a PNG can be read from a saved place
 
 - New: `PngDecodeRows::seek_rows` gives a `PngSeekRows`, which reads rows one at a time from the last saved place at or

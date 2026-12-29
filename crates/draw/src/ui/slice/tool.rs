@@ -11,15 +11,17 @@ use craft_keymap::Mods;
 use craft_ui::canvas::{CanvasTool, ToolAccess, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer};
 use craft_ui::primitives::{Dashes, Draw, PaintShape, StrokeColor, StrokeWidth};
 use craft_ui::style::DataColor;
+use egui::Pos2;
 
 /// The Slice and Slice Select tools. The app owns one value, sets its [`mode`](Self::mode) from the selected tool and
 /// its snapshot (items, selection, lock, settings) each pass, hands it to `ToolHost::run` and drains
 /// [`take_events`](Self::take_events). The tool never changes the document.
 ///
 /// Slice mode:
-/// - Normal: press and drag; a drag no wider and no taller than two document pixels is a click that selects the slice
-///   under the point (a `Select` event, and `Command(Options)` on a double click). Shift makes the slice square and
-///   Alt draws it from the centre under [`SliceRules::modifiers`]. Fixed Ratio keeps the ratio
+/// - Normal: press and drag; a press whose pointer stays within three screen points of the press on both axes, at
+///   any zoom, is a click that selects the slice under the point (a `Select` event, and `Command(Options)` on a double
+///   click); a drag that went further keeps drawing when it comes back. Shift makes the slice square and Alt draws it
+///   from the centre under [`SliceRules::modifiers`]. Fixed Ratio keeps the ratio
 ///   ([`fixed_ratio_pixels`]). Fixed Size is exactly its pixels, made by a click and previewed from the press.
 /// - The pointer snaps by the canvas's snapping, the press included.
 ///
@@ -62,6 +64,12 @@ struct Drag {
     start: Point,
     at: Point,
     mods: Mods,
+    /// Where the pointer went down on screen: the click slop is the pointer's own travel from it, so neither a snap
+    /// of the press nor a view that pans or zooms under the held pointer counts.
+    press_at: Pos2,
+    /// Whether the pointer has been past the click slop since the press. It stays set when the pointer comes back, so
+    /// the drag keeps drawing.
+    past_slop: bool,
 }
 
 impl SliceTool {
@@ -140,9 +148,23 @@ impl SliceTool {
         }
     }
 
-    /// Whether `rect` is a slice: it has an area and, past a click, a drag the slop does not swallow.
-    fn drawn(&self, rect: Rect, began: bool) -> bool {
-        rect.width() > 0.0 && rect.height() > 0.0 && (began || self.fixed_size() || rect.width() > CLICK_SLOP || rect.height() > CLICK_SLOP)
+    /// Whether `rect` is a slice: it has an area and, past a click, a drag the slop does not swallow (`past_slop`).
+    fn drawn(&self, rect: Rect, began: bool, past_slop: bool) -> bool {
+        rect.width() > 0.0 && rect.height() > 0.0 && (began || self.fixed_size() || past_slop)
+    }
+
+    /// Whether `pointer` is further than [`CLICK_SLOP`] on an axis from the press of `drag`, on screen.
+    fn past_slop(drag: &Drag, pointer: &ToolPointer) -> bool {
+        let by = pointer.pos - drag.press_at;
+        by.x.abs() > CLICK_SLOP || by.y.abs() > CLICK_SLOP
+    }
+
+    /// The new slice as it is shown while the press is held: none while the press is still a click, so a press between
+    /// pixels, which rounds outward to one pixel, shows no slice the release will not draw.
+    fn preview(&self) -> Option<Rect> {
+        let drag = self.drag.as_ref()?;
+        let rect = self.new_rect(drag.start, drag.at, drag.mods);
+        self.drawn(rect, drag.run.began(), drag.past_slop).then_some(rect)
     }
 
     /// Reports the new slice's `Begin` (past the click slop, or at the press for Fixed Size) and an `Update` when its
@@ -150,7 +172,7 @@ impl SliceTool {
     fn update_new(&mut self) {
         let Some(mut drag) = self.drag.take() else { return };
         let rect = self.new_rect(drag.start, drag.at, drag.mods);
-        if self.drawn(rect, drag.run.began()) {
+        if self.drawn(rect, drag.run.began(), drag.past_slop) {
             self.events.extend(drag.run.follow(rect).into_iter().map(SliceEvent::Draw));
         }
         self.drag = Some(drag);
@@ -200,7 +222,14 @@ impl CanvasTool for SliceTool {
         let Some(at) = Self::point(pointer, cx) else { return ToolAction::Ignored };
         let label = cx.words::<SliceToolWords>().new_slice.as_str().into();
         let id = self.fresh();
-        self.drag = Some(Drag { run: Run::new(id, label, Rect::from_origin_size(at, (0.0, 0.0))), start: at, at, mods: pointer.mods });
+        self.drag = Some(Drag {
+            run: Run::new(id, label, Rect::from_origin_size(at, (0.0, 0.0))),
+            start: at,
+            at,
+            mods: pointer.mods,
+            press_at: pointer.pos,
+            past_slop: false,
+        });
         // Fixed Size is drawn from the press.
         self.update_new();
         ToolAction::Claimed
@@ -209,8 +238,15 @@ impl CanvasTool for SliceTool {
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         let Some(at) = Self::point(pointer, cx) else { return };
         if let Some(drag) = self.drag.as_mut() {
-            drag.at = at;
-            drag.mods = pointer.mods;
+            drag.past_slop |= Self::past_slop(drag, pointer);
+            // The host hands the tool the moves inside the click slop too (`takes_every_move`): they leave the drag
+            // as it was at the press, so a click that jitters shows no preview of a slice the release will not draw.
+            // A slice that has begun (Fixed Size, from the press) follows the pointer inside the slop too, as the
+            // release does.
+            if drag.past_slop || drag.run.began() {
+                drag.at = at;
+                drag.mods = pointer.mods;
+            }
         }
         self.update_new();
     }
@@ -220,13 +256,27 @@ impl CanvasTool for SliceTool {
         let to = Self::point(pointer, cx).unwrap_or(drag.at);
         let rect = self.new_rect(drag.start, to, pointer.mods);
         let began = drag.run.began();
-        if self.drawn(rect, began) {
+        let past_slop = drag.past_slop || Self::past_slop(&drag, pointer);
+        if self.drawn(rect, began, past_slop) {
             self.events.extend(drag.run.commit(rect).into_iter().map(SliceEvent::Draw));
         } else if began {
             self.events.extend(drag.run.cancel(CancelReason::Dismissed).map(SliceEvent::Draw));
         } else if self.select_at(to, pointer.mods).is_some() && pointer.clicks == 2 {
             self.events.push(SliceEvent::Command(SliceCommand::Options));
         }
+    }
+
+    /// A new slice takes every move, so a pointer that goes past the click slop and comes back within one pass is still
+    /// no click; the host's latest position alone would miss it.
+    fn takes_every_move(&self) -> bool {
+        self.drag.is_some()
+    }
+
+    /// The view scrolls for a pointer in the edge band only once the pointer has left the click slop: the host
+    /// delivers the moves inside it as drags (`takes_every_move`), and a click near the canvas edge must not shift the
+    /// document. The host asks after `drag`, so `past_slop` is up to date.
+    fn autoscrolls(&self) -> bool {
+        self.drag.as_ref().is_none_or(|drag| drag.past_slop)
     }
 
     fn cancel(&mut self, reason: CancelReason, _cx: &mut ToolContext<'_>) {
@@ -236,8 +286,7 @@ impl CanvasTool for SliceTool {
     }
 
     fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
-        let (Some(drag), Some(space), Some(style)) = (&self.drag, cx.space(), cx.style()) else { return };
-        let rect = self.new_rect(drag.start, drag.at, drag.mods);
+        let (Some(rect), Some(space), Some(style)) = (self.preview(), cx.space(), cx.style()) else { return };
         let quad = space.view.quad(rect).to_vec();
         let colors = &style.tokens.color.overlay;
         draw.stroke(&PaintShape::Polygon(quad.clone()), StrokeWidth::Thin, style.color(colors.handle_fill));
@@ -266,8 +315,7 @@ impl CanvasTool for SliceTool {
     }
 
     fn access(&self, cx: &ToolContext<'_>) -> Option<ToolAccess> {
-        let drag = self.drag.as_ref()?;
-        let rect = self.new_rect(drag.start, drag.at, drag.mods);
+        let rect = self.preview()?;
         let units = cx.units();
         let name = cx.words::<SliceToolWords>().tool.as_str().to_owned();
         Some(ToolAccess::new(name).value(format!("{} x {}", units.pixels(rect.width()), units.pixels(rect.height()))).bounds(rect))
