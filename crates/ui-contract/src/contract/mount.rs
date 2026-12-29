@@ -519,7 +519,8 @@ impl Host for ViewportHost {
             let real = !ui.is_sizing_pass();
             let scoped = focus != FocusPolicy::NONE && real;
             if scoped {
-                crate::runtime::focus::push_scope(&ctx, id, focus, None);
+                crate::runtime::focus::push_scope(&ctx, id, focus, window_rules.pane_title(&scoped_env));
+                window_rules.mark_pane(&ctx, id);
             }
             if real {
                 crate::runtime::overlay::begin_layer(&ctx, id, crate::runtime::egui::areas::Tier::Window, false, None);

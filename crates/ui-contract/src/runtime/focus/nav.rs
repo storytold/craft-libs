@@ -758,10 +758,12 @@ impl State {
             .copied()
             .filter(|id| self.last_scopes.get(id).is_some_and(|scope| scope.policy.kind == ScopeKind::Pane))
             .collect();
-        let rank = |id: &Id| self.last_scopes.get(id).and_then(|scope| scope.pane_order);
-        let ordered = !windows && panes.iter().any(|id| rank(id).is_some());
+        let ordered = !windows && panes.iter().any(|id| self.pane_rank(*id).is_some());
         if ordered {
-            panes.sort_by_key(|id| (rank(id).is_none(), rank(id)));
+            panes.sort_by_cached_key(|id| {
+                let rank = self.pane_rank(*id);
+                (rank.is_none(), rank)
+            });
         }
         // A pane around panes that hold windows (a floating window around its groups) is no place of the cycle: their
         // windows are its places.
@@ -775,7 +777,7 @@ impl State {
                 None => vec![(id, None)],
             })
             .collect();
-        let here = current.as_ref().and_then(|rec| if ordered { self.ordered_pane_of(rec) } else { self.pane_of(rec) });
+        let here = current.as_ref().and_then(|rec| self.pane_of(rec));
         let at = here.and_then(|pane| {
             let shown = held(&pane).map(|held| held.shown);
             places
@@ -797,7 +799,7 @@ impl State {
             let window = key.zip(held.as_ref()).and_then(|(key, held)| held.windows.iter().find(|window| window.key == key));
             let label = match window {
                 Some(window) => Some(window.label.to_string()),
-                None => self.last_scopes.get(&pane).and_then(|scope| scope.label.as_ref()).map(|label| label.to_string()),
+                None => self.entered_label(pane, current.as_ref()),
             };
             // A window behind this one has no registered stops in the current pass. Give its
             // owner a chance to show it before looking for a stop in that pane.
@@ -832,26 +834,43 @@ impl State {
         entries.first().map(|entry| entry.arrival().clone())
     }
 
-    /// The closest ordered pane boundary owns this stop. With no explicit boundary, use its nearest pane.
-    fn ordered_pane_of(&self, rec: &StopRec) -> Option<Id> {
-        let mut at = rec.scope;
-        let mut nearest = None;
+    /// The rank of the pane `pane` in the F6 order: its own, or that of the ranked pane around it, whose place it shares.
+    /// A pane that is a boundary or holds windows takes no rank from outside it, and a pane in a layer that Tab does not
+    /// reach from the ranked pane takes none from that pane.
+    fn pane_rank(&self, pane: Id) -> Option<u16> {
+        let mut at = Some(pane);
         while let Some(id) = at {
             let scope = self.last_scopes.get(&id)?;
-            if scope.policy.kind == ScopeKind::Pane {
-                if scope.pane_order.is_some() || scope.pane_boundary || scope.windows.is_some() {
-                    return if self.reaches(rec.scope, Some(id)) { Some(id) } else { nearest };
-                }
-                nearest = nearest.or(Some(id));
+            if scope.policy.kind == ScopeKind::Pane && (scope.pane_order.is_some() || scope.pane_boundary || scope.windows.is_some()) {
+                return scope.pane_order.filter(|_| self.reaches(Some(pane), Some(id)));
             }
             at = scope.parent;
         }
-        nearest
+        None
     }
 
+    /// What F6 announces as it moves from the stop `from` to the pane `pane`: the pane's label, or for a pane without one
+    /// the label of the closest labeled pane around it that the move enters. A move inside that pane announces nothing.
+    fn entered_label(&self, pane: Id, from: Option<&StopRec>) -> Option<String> {
+        let mut at = Some(pane);
+        while let Some(id) = at {
+            let scope = self.last_scopes.get(&id)?;
+            let inside = from.is_some_and(|rec| self.in_scope(rec.scope, Some(id)));
+            if id != pane && (inside || !self.reaches(Some(pane), Some(id))) {
+                return None;
+            }
+            if let Some(label) = scope.label.as_ref().filter(|_| scope.policy.kind == ScopeKind::Pane) {
+                return Some(label.to_string());
+            }
+            at = scope.parent;
+        }
+        None
+    }
+
+    /// The first Tab entry of the pane `pane` that no pane inside it holds: each of those is a place of its own.
     fn ordered_pane_entry(&self, pane: Id, all_controls: bool) -> Option<StopRec> {
         let lists = self.last();
-        let keep = |rec: &StopRec| self.reaches(rec.scope, Some(pane)) && self.ordered_pane_of(rec) == Some(pane);
+        let keep = |rec: &StopRec| self.reaches(rec.scope, Some(pane)) && self.pane_of(rec) == Some(pane);
         lists.entries(keep, all_controls).into_iter().find_map(|entry| {
             if keep(entry.arrival()) {
                 return Some(entry.arrival().clone());

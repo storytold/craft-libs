@@ -103,6 +103,7 @@ pub(crate) struct ScopeRec {
     pub(crate) policy: FocusPolicy,
     pub(crate) parent: Option<Id>,
     pub(crate) label: Option<Arc<str>>,
+    /// For a pane: its rank in the F6 order (`order_pane`), which the panes inside it without one share.
     pub(crate) pane_order: Option<u16>,
     /// The stop that held focus when the scope was first pushed, or for a scope that does not trap the stop focus last
     /// entered it from, which `restore` returns to.
@@ -114,7 +115,7 @@ pub(crate) struct ScopeRec {
     pub(crate) entering: Option<bool>,
     /// For a pane: the windows it holds, one shown at a time (`pane_windows`). A replay of the pane keeps them.
     pub(crate) windows: Option<Arc<PaneWindows>>,
-    /// The pane owns an F6 position even when it has a header but no shown window.
+    /// The pane keeps its own place in the F6 order: it takes no rank from a pane around it (`mark_pane_boundary`).
     pub(crate) pane_boundary: bool,
 }
 
@@ -144,7 +145,8 @@ pub(crate) struct PaneWindows {
     pub(crate) shown: u64,
 }
 
-/// Marks an open pane as an independent F6 destination, including when only its header is shown.
+/// Marks an open pane as one that keeps its own place in the F6 order inside a ranked pane (`order_pane`), including when
+/// only its header is shown.
 #[doc(hidden)]
 pub fn mark_pane_boundary(ctx: &Context, id: Id) {
     if !crate::runtime::measure::effect(ctx, "focus::mark_pane_boundary") {
@@ -1244,7 +1246,8 @@ pub fn open_scope(ctx: &Context) -> Option<Id> {
 /// Set the enclosing pane's F6 position for this pass. Unranked panes retain their relative
 /// order and come after ranked panes. Panes with the same rank keep their registration order.
 /// Call once from the pane's own body or shell slot, outside any optional or lazily shown content.
-/// A nested dock group keeps its own place in the cycle.
+/// An unranked pane inside a ranked one shares its rank and stays an F6 stop of its own. A nested dock group
+/// keeps its own place in the cycle.
 pub fn order_pane(ui: &egui::Ui, order: u16) {
     let ctx = ui.ctx();
     if ui.is_sizing_pass() || crate::runtime::measure::active(ctx) {
