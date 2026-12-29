@@ -169,6 +169,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             room,
             count: self.source.len(),
             content,
+            given: self.source.caller_positions_hash(),
             dress: comp.dress_inputs(),
             env: EnvFacts::of(env),
         })
@@ -247,7 +248,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         let column_count = cells.len();
         let mut icx = ItemCx {
             key: &key,
-            at,
+            at: self.source.caller_at(at, Some(&key)),
             rect,
             row: state.clone(),
             depth: self.source.depth(at),
@@ -439,10 +440,20 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         if tree { position.level(self.source.depth(at) + 1) } else { position }
     }
 
-    /// `env`, the env a collection is placed in, turned left to right for what the collection lays out when its axis
-    /// keeps that order (`Props::ltr_axis`). `None` when the two directions are the same.
+    /// `env`, the env a collection is placed in, as what the collection lays out (its header labels, its rows, the body
+    /// below them, its empty state) sees it: turned left to right when its axis keeps that order (`Props::ltr_axis`),
+    /// and disabled when the collection is, as a container's regions are. `None` when neither changes `env`.
     pub(super) fn kept_env(env: &Env, resolved: &Resolved<'_>) -> Option<Env> {
-        (resolved.ltr_axis && env.direction.is_rtl()).then(|| env.derive(|scoped| scoped.direction = Direction::Ltr))
+        let turned = resolved.ltr_axis && env.direction.is_rtl();
+        let disabled = env.enabled && !resolved.enabled;
+        (turned || disabled).then(|| {
+            env.derive(|scoped| {
+                if turned {
+                    scoped.direction = Direction::Ltr;
+                }
+                scoped.enabled &= resolved.enabled;
+            })
+        })
     }
 
     /// What `ask` says of the empty state measured in the direction of `env`, the env it is shown under (`kept_env`):
@@ -581,6 +592,8 @@ struct ItemsInputs {
     count: usize,
     /// The rows stamp and the source's revision.
     content: (Option<u64>, Option<u64>),
+    /// A hash of the `ItemCx::at` positions of all rows in the view, or `None` when the source is shown as given.
+    given: Option<u64>,
     dress: u64,
     env: EnvFacts,
 }

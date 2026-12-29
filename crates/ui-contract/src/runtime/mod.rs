@@ -53,6 +53,13 @@ pub use install::{InstallError, InstallSpec, LinkOpener, install};
 pub use replay::{hole as shown_apart, journal, open_depth};
 pub use shift::{Clip, Shift};
 
+/// Drops the kept runs, in every viewport, of the memoized views that showed the component `owner`, so each runs again
+/// instead of replaying: for a release, from outside its show pass, of what the component keeps, such as its textures.
+#[doc(hidden)]
+pub fn invalidate_owner(ctx: &::egui::Context, owner: ::egui::Id) {
+    lazy::invalidate_owner(ctx, owner);
+}
+
 /// Whether the running code is a run of the replay audit (`CRAFT_UI_AUDIT_REPLAY=1`, test builds only): a run of a view
 /// that would replay, which state kept across passes treats as that replay. `false` outside test builds.
 #[doc(hidden)]

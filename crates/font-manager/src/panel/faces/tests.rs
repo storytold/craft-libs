@@ -113,6 +113,27 @@ fn maps(face: &FaceBytes, text: &str) -> bool {
     present(font, "an sfnt").is_some_and(|font| text.chars().all(|c| font.charmap().map(c).is_some()))
 }
 
+/// The strips a sample fades out in cover its rect once, on whole pixels, each fainter than the one before it by the
+/// same small step.
+#[trial]
+fn a_fading_sample_is_painted_in_whole_pixel_strips() {
+    for pixels in [1.0, 1.25, 1.5, 2.0] {
+        for rtl in [false, true] {
+            let rect = egui::Rect::from_min_max(egui::pos2(10.3, 4.0), egui::pos2(211.7, 40.0));
+            let mut strips = super::faded_strips(rect, rtl, pixels);
+            assert_eq!(strips.first().map(|(_, share)| *share), Some(1.0));
+            let whole = |x: f32| (x * pixels - (x * pixels).round()).abs() < 0.01;
+            let steps: Vec<f32> = strips.windows(2).map(|pair| pair[0].1 - pair[1].1).collect();
+            assert!(steps.iter().all(|step| *step > 0.0 && (step - steps[0]).abs() < 0.001), "{pixels} {rtl}: {steps:?}");
+            if rtl {
+                strips.reverse();
+            }
+            assert!(strips.iter().all(|(strip, _)| whole(strip.left()) && whole(strip.right())), "{pixels} {rtl}: {strips:?}");
+            assert!(strips.windows(2).all(|pair| (pair[0].0.right() - pair[1].0.left()).abs() < 0.01), "{pixels} {rtl}: {strips:?}");
+        }
+    }
+}
+
 #[trial]
 fn a_face_of_a_file_too_large_to_draw_whole_draws_each_sample_from_its_own_cut() {
     assert!(each_sample_is_drawn_from_its_own_cut().is_some());
