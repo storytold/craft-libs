@@ -58,11 +58,17 @@ pub(crate) fn with_toc_links_styled(doc: &Document) -> Option<Document> {
     }
     let mut styled = doc.clone();
     for (start, end) in &ranges {
-        let _ = styled.format_range(start, end, &|c| {
-            if c.link.is_some() && c.style.is_none() && c.web_hidden != Some(true) {
-                c.style = Some(style.id.clone());
-            }
-        });
+        // Not `format_range`, which also formats the paragraph marks: they are saved as they are.
+        for path in styled.paths_between(start, end) {
+            let Ok(para) = styled.para_mut(start.story, &path) else { continue };
+            let from = if path == start.path { start.off } else { 0 };
+            let to = if path == end.path { end.off } else { para.len() };
+            let _ = para.format(from, to, &|c| {
+                if c.link.is_some() && c.style.is_none() && c.web_hidden != Some(true) {
+                    c.style = Some(style.id.clone());
+                }
+            });
+        }
     }
     Some(styled)
 }

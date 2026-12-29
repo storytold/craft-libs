@@ -313,6 +313,27 @@ fn toc_entry_links_are_saved_with_the_hyperlink_style() {
     }
 }
 
+/// Only the entries' text gets the style: a paragraph mark keeps the link formatting it has.
+#[test]
+fn styling_toc_entry_links_leaves_the_paragraph_marks_alone() {
+    // The TOC covers the middle entry whole, its paragraph mark included.
+    let entry = format!("{ENTRY}</w:hyperlink>");
+    let body = format!("<w:p>{}{entry}</w:p><w:p>{entry}</w:p><w:p>{entry}{END}</w:p>", start(r#"TOC \o "1-2" \h"#));
+    let styles = r#"<w:style w:type="character" w:styleId="Hyperlink"><w:name w:val="Hyperlink"/></w:style>"#;
+    let mut doc = craft_docx::read(&package_with_styles(&body, styles)).unwrap();
+    let para = doc.para_mut(craft_wordmodel::StoryRef::Body, &craft_wordmodel::Pos::body(1, 0).path).unwrap();
+    para.mark.link = para.props_of_char(para.text.find("Scope").unwrap()).link.clone();
+    para.mark.style = Some("Hyperlink".to_string());
+    assert!(para.mark.link.is_some());
+    let bytes = craft_docx::write(&doc).unwrap();
+    assert_eq!(run_styles(&bytes), vec![("Scope".to_string(), Some("Hyperlink".to_string())); 3]);
+    let mut xml = String::new();
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    std::io::Read::read_to_string(&mut zip.by_name("word/document.xml").unwrap(), &mut xml).unwrap();
+    let mark = xml.split_once("<w:pPr>").and_then(|(_, t)| t.split_once("</w:pPr>")).map(|(m, _)| m);
+    assert!(mark.is_some_and(|m| m.contains(r#"<w:rStyle w:val="Hyperlink"/>"#)), "{xml}");
+}
+
 /// A document without a Hyperlink style has none to give its entry links.
 #[test]
 fn toc_entry_links_stay_unstyled_without_a_hyperlink_style() {
