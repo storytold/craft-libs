@@ -175,7 +175,7 @@ pub fn check(nodes: &[usvg::Node], ts: Transform, width: u32, height: u32, held:
 
 /// Draws a complete tree onto a transparent pixmap after checking the peak RGBA allocation.
 /// `held` is caller-owned RGBA storage that remains live during the draw; the target itself is
-/// charged by this function.
+/// charged by this function. A panic in resvg returns an error in builds where panics unwind.
 #[cfg(feature = "draw")]
 pub fn render(tree: &usvg::Tree, ts: Transform, width: u32, height: u32, held: u64, budget: u64) -> Result<tiny_skia::Pixmap, Refusal> {
     check_filter_cost(tree, ts, 2_000_000_000, 10_000_000, 200)?;
@@ -191,16 +191,29 @@ pub fn render(tree: &usvg::Tree, ts: Transform, width: u32, height: u32, held: u
         memory: true,
         message: format!("the {width}×{height} px target pixmap could not be allocated"),
     })?;
-    resvg::render(tree, ts, &mut pixmap.as_mut());
+    caught(|| resvg::render(tree, ts, &mut pixmap.as_mut()))?;
     Ok(pixmap)
 }
 
 /// Draws one node onto `target` after checking the peak RGBA allocation. The node remains in its
-/// parent's coordinate space, matching `resvg::render_node`.
+/// parent's coordinate space, matching `resvg::render_node`. A panic in resvg returns an error in
+/// builds where panics unwind, and `target` may hold a part of the drawing.
 #[cfg(feature = "draw")]
 pub fn render_node(node: &usvg::Node, ts: Transform, target: &mut tiny_skia::Pixmap, held: u64, budget: u64) -> Result<bool, Refusal> {
     check(std::slice::from_ref(node), ts, target.width(), target.height(), held, budget)?;
-    Ok(resvg::render_node(node, ts, &mut target.as_mut()).is_some())
+    caught(|| resvg::render_node(node, ts, &mut target.as_mut()).is_some())
+}
+
+/// Runs `draw`, with a panic in it as an error. resvg 0.48.1 panics in a lighting, displacement map
+/// or arithmetic composite primitive whose input is not as large as the filter region: a layer that
+/// is rounded to one pixel more, or one that covers the regions of several filters.
+#[cfg(feature = "draw")]
+fn caught<T>(draw: impl FnOnce() -> T) -> Result<T, Refusal> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(draw)).map_err(|_| Refusal {
+        complex: false,
+        memory: false,
+        message: "the drawing has a part that cannot be drawn, such as a filter".into(),
+    })
 }
 
 /// Refuse a tree whose filters would exceed `max_work` pixel reads, or whose referenced roots
@@ -668,6 +681,35 @@ fn deeper(cx: Cx) -> Result<(), Refusal> {
 
 #[cfg(all(test, feature = "tree-render"))]
 mod decoder_edges;
+
+#[cfg(all(test, feature = "draw"))]
+mod caught_tests {
+    use super::*;
+
+    /// A light on a filter region that is smaller than the layer of the shape.
+    #[test]
+    fn a_filter_that_resvg_cannot_draw_is_an_error() {
+        let light = |second: &str| {
+            let svg = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="99" height="99">
+                  <filter id="small" x="0" y="0" width="1" height="1"><feDiffuseLighting><feDistantLight elevation="40"/></feDiffuseLighting></filter>
+                  <filter id="large" x="-1" y="-1" width="3" height="3"><feOffset/></filter>
+                  <rect id="r" x="30" y="30" width="30" height="30" filter="url(#small) {second}"/>
+                </svg>"#
+            );
+            usvg::Tree::from_str(&svg, &usvg::Options::default()).unwrap()
+        };
+        let mut target = tiny_skia::Pixmap::new(99, 99).unwrap();
+        for (second, drawn) in [("", true), ("url(#large)", false)] {
+            let tree = light(second);
+            let error = render(&tree, Transform::default(), 99, 99, 0, 1 << 30).err();
+            assert_eq!(error.is_none(), drawn, "{error:?}");
+            assert!(!error.is_some_and(|e| e.memory || e.complex));
+            let node = &tree.root().children()[0];
+            assert_eq!(render_node(node, Transform::default(), &mut target, 0, 1 << 30).is_ok(), drawn);
+        }
+    }
+}
 
 #[cfg(test)]
 mod filter_work_tests {
