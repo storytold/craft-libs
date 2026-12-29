@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-pathops: a stroke region that lacks an outline can be told from a complete one
+
+- New `try_stroke_region` returns a `PathOpsError` when an outline is too complex to sweep, on its own or together with
+  the others, or has a coordinate that is not finite. `stroke_region` still leaves out an outline that it cannot sweep,
+  and gives an empty path when it cannot sweep the outlines together.
+
 ### craft-pathops: a trap that cannot be made can be told from a trap that is not needed
 
 - New `try_trap_band` returns a `PathOpsError` when the shapes are too complex to combine, or when a size or a needed

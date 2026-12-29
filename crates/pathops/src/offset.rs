@@ -73,7 +73,8 @@ pub(crate) fn close_all(bp: &BezPath) -> BezPath {
                 open = true;
             }
             PathEl::ClosePath => open = false,
-            _ => {}
+            // Drawn after a `ClosePath`, these start another subpath at the same point.
+            PathEl::LineTo(_) | PathEl::QuadTo(..) | PathEl::CurveTo(..) => open = true,
         }
         out.push(el);
     }
@@ -99,11 +100,7 @@ pub(crate) fn outline_stroke_or_refusal(path: &PathData, width: f64, cap: Cap, j
     if width <= 0.0 || path.is_empty() {
         return Ok(PathData::default());
     }
-    let outline = stroke_bez(&path.to_bezpath(), width, cap, join, miter_limit);
-    if let Some([turned]) = crate::sweep_axis::turned_outlines(std::slice::from_ref(&outline)).as_deref() {
-        return one_outline_region(turned).map(crate::sweep_axis::unturn);
-    }
-    one_outline_region(&outline)
+    try_stroke_region(&[stroke_bez(&path.to_bezpath(), width, cap, join, miter_limit)])
 }
 
 /// The area covered by one stroke outline whose subpaths are closed, as one clean path.
@@ -116,30 +113,55 @@ fn one_outline_region(outline: &BezPath) -> Result<PathData, PathOpsError> {
 
 /// The area covered by stroke outlines (each filled with the non-zero rule, open subpaths
 /// closed) as one clean path: overlaps removed and the stroker's pieces refitted.
+/// Leaves out an outline that cannot be swept, and returns an empty path if the outlines together
+/// cannot be swept. [`try_stroke_region`] returns an error in both cases.
 pub fn stroke_region(outlines: &[BezPath]) -> PathData {
+    region_of_outlines(outlines, |_| Ok(())).unwrap_or_default()
+}
+
+/// [`stroke_region`], or the first error: a coordinate that is not finite, or an outline that
+/// cannot be swept, on its own or together with the others. An empty path means that the outlines
+/// cover no area, or only slivers: parts thinner than [`DEFAULT_PRECISION`] or, at very large
+/// coordinates, than the tolerance of the sweep.
+pub fn try_stroke_region(outlines: &[BezPath]) -> Result<PathData, PathOpsError> {
+    region_of_outlines(outlines, Err)
+}
+
+/// The area covered by `outlines`. When there are several, `refused` gets the error of each one
+/// that cannot be swept on its own, and leaves that outline out by returning `Ok`.
+fn region_of_outlines(outlines: &[BezPath], refused: impl Fn(PathOpsError) -> Result<(), PathOpsError>) -> Result<PathData, PathOpsError> {
     match crate::sweep_axis::turned_outlines(outlines) {
-        Some(turned) => crate::sweep_axis::unturn(stroke_region_upright(&turned)),
-        None => stroke_region_upright(outlines),
+        Some(turned) => region_of_outlines_upright(&turned, refused).map(crate::sweep_axis::unturn),
+        None => region_of_outlines_upright(outlines, refused),
     }
 }
 
-/// [`stroke_region`] with the sweep run on `outlines` as they are.
-pub(crate) fn stroke_region_upright(outlines: &[BezPath]) -> PathData {
+/// [`region_of_outlines`] with the sweep run on `outlines` as they are.
+fn region_of_outlines_upright(outlines: &[BezPath], refused: impl Fn(PathOpsError) -> Result<(), PathOpsError>) -> Result<PathData, PathOpsError> {
     let parts: Vec<BezPath> = outlines.iter().map(close_all).filter(|o| !o.elements().is_empty()).collect();
     if let [one] = &parts[..] {
-        return one_outline_region(one).unwrap_or_default();
+        return one_outline_region(one);
     }
     // Each outline is normalised on its own first: a hollow arrowhead may wind against the line
     // it overlaps, and the raw windings would cancel there under the non-zero rule.
     let mut all = BezPath::new();
     for p in &parts {
-        if let Ok(c) = normalize_bez(p, FillRule::NonZero) {
-            for ct in c.contours() {
-                all.extend(ct.path.iter());
+        match normalize_bez(p, FillRule::NonZero) {
+            Ok(c) => {
+                for ct in c.contours() {
+                    all.extend(ct.path.iter());
+                }
             }
+            Err(e) => refused(e)?,
         }
     }
-    one_outline_region(&all).unwrap_or_default()
+    one_outline_region(&all)
+}
+
+/// [`stroke_region`] with the sweep run on `outlines` as they are, for comparison in tests.
+#[cfg(test)]
+pub(crate) fn stroke_region_upright(outlines: &[BezPath]) -> PathData {
+    region_of_outlines_upright(outlines, |_| Ok(())).unwrap_or_default()
 }
 
 /// Validate that all anchor coordinates and control handles of `path` are finite.
@@ -815,6 +837,72 @@ mod tests {
         let area = crate::area(&region, FillRule::NonZero);
         // Ring 16·20 − 8·12 = 224, plus the bar outside it (10·4) and inside its hole (6·4).
         assert!((area - (224.0 + 40.0 + 24.0)).abs() < 1e-6, "{area}");
+    }
+
+    /// 1,100 thin bars side by side, as the outline of one stroke. Swept together with the same bars
+    /// lying across them, they cross more often than a sweep accepts.
+    fn bars(across: bool) -> BezPath {
+        let bar = |i: u32| {
+            let at = f64::from(i) * 0.5;
+            let upright = kurbo::Rect::new(at, 0.0, at + 0.25, 550.0);
+            if across { kurbo::Rect::new(upright.y0, upright.x0, upright.y1, upright.x1) } else { upright }
+        };
+        (0..1100).flat_map(|i| bar(i).to_path(0.1)).collect()
+    }
+
+    #[test]
+    fn a_stroke_region_reports_an_outline_it_cannot_sweep() {
+        let square = kurbo::Rect::new(600.0, 0.0, 610.0, 10.0).to_path(0.1);
+        let mut not_finite = square.clone();
+        not_finite.line_to((f64::NAN, 0.0));
+        let mut crossed = bars(false);
+        crossed.extend(bars(true));
+        for (outline, error) in [(not_finite, PathOpsError::NonFinite), (crossed, PathOpsError::TooComplex)] {
+            assert_eq!(try_stroke_region(std::slice::from_ref(&outline)), Err(error), "alone");
+            assert!(stroke_region(std::slice::from_ref(&outline)).is_empty(), "{error:?}: alone");
+            for outlines in [[square.clone(), outline.clone()], [outline, square.clone()]] {
+                assert_eq!(try_stroke_region(&outlines), Err(error), "beside a square");
+                let left = crate::area(&stroke_region(&outlines), FillRule::NonZero);
+                assert!((left - 100.0).abs() < 1e-6, "{error:?}: the square is left, not {left}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_stroke_region_reports_outlines_it_cannot_unite() {
+        let outlines = [bars(false), bars(true)];
+        for one in &outlines {
+            assert!(try_stroke_region(std::slice::from_ref(one)).is_ok_and(|p| p.subpaths.len() == 1100));
+        }
+        assert_eq!(try_stroke_region(&outlines), Err(PathOpsError::TooComplex));
+        assert!(stroke_region(&outlines).is_empty());
+    }
+
+    #[test]
+    fn a_stroke_region_closes_a_subpath_drawn_on_after_a_close() {
+        // A square, and from its first corner an open triangle on the other side of that corner.
+        let mut outline = kurbo::Rect::new(0.0, 0.0, 10.0, 10.0).to_path(0.1);
+        outline.line_to((-10.0, 0.0));
+        outline.line_to((0.0, -10.0));
+        let region = try_stroke_region(&[outline]).unwrap();
+        let area = crate::area(&region, FillRule::NonZero);
+        assert!((area - 150.0).abs() < 1e-6, "{area}");
+    }
+
+    #[test]
+    fn outlines_without_an_area_give_an_empty_stroke_region() {
+        let square = kurbo::Rect::new(0.0, 0.0, 10.0, 10.0).to_path(0.1);
+        let mut point = BezPath::new();
+        point.move_to((3.0, 3.0));
+        let mut line = point.clone();
+        line.line_to((30.0, 3.0));
+        assert_eq!(try_stroke_region(&[]), Ok(PathData::default()));
+        for flat in [BezPath::new(), point, line] {
+            assert_eq!(try_stroke_region(std::slice::from_ref(&flat)), Ok(PathData::default()), "{flat:?}");
+            assert_eq!(try_stroke_region(&[flat.clone(), flat.clone()]), Ok(PathData::default()), "{flat:?}");
+            let both = try_stroke_region(&[flat.clone(), square.clone()]).unwrap();
+            assert!((crate::area(&both, FillRule::NonZero) - 100.0).abs() < 1e-6, "{flat:?}: {both:?}");
+        }
     }
 
     #[test]
