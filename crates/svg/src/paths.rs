@@ -881,19 +881,29 @@ fn import_switch<'a, 'input, K: Kind>(
     depth: usize,
     context: &mut ImportContext<'a, 'input, K>,
 ) -> Result<(), Error> {
+    let mut passed_over = false;
     for child in node.children().filter(|n| n.is_element()) {
-        if is_alternative(child) {
+        let holds_nothing_drawn = is_never_drawn(child.tag_name().name());
+        if !holds_nothing_drawn && is_alternative(child) {
             return import_node(child, state, depth + 1, context);
         }
+        passed_over |= !holds_nothing_drawn;
         context.visited = context.visited.saturating_add(1);
         if context.visited > MAX_SVG_NODES {
             return Err(svg_error(context.path_name, "SVG exceeds the 100,000-node import limit"));
         }
     }
-    if !state.display_none && !state.visibility_hidden && node.has_children() {
+    if !state.display_none && !state.visibility_hidden && passed_over {
         context.warn(format!("{}: none of its alternatives can be read; skipped", label(node)));
     }
     Ok(())
+}
+
+/// Whether a `tag` element draws nothing where it stands, such as definitions and descriptions. In
+/// a `<switch>` it is passed over, so it doesn't stand in for the drawing after it.
+fn is_never_drawn(tag: &str) -> bool {
+    matches!(tag, "defs" | "symbol" | "clipPath" | "mask" | "pattern" | "title" | "desc" | "metadata" | "style")
+        || (is_supported_non_drawable(tag) && !matches!(tag, "a" | "switch"))
 }
 
 /// Whether `node`, in a `<switch>`, is an alternative for this reader (SVG 2, conditional
@@ -901,7 +911,7 @@ fn import_switch<'a, 'input, K: Kind>(
 /// `<foreignObject>`, which the alternatives after it stand in for.
 fn is_alternative(node: roxmltree::Node<'_, '_>) -> bool {
     let english = |list: &str| list.split(',').any(|l| l.trim().split('-').next().is_some_and(|l| l.eq_ignore_ascii_case("en")));
-    !matches!(node.tag_name().name(), "foreignObject" | "title" | "desc" | "metadata")
+    node.tag_name().name() != "foreignObject"
         && node.attribute("requiredExtensions").is_none()
         && node.attribute("systemLanguage").is_none_or(english)
 }
@@ -2513,6 +2523,12 @@ mod tests {
         let labels: Vec<&str> = got.shapes.iter().map(|s| s.label.as_str()).collect();
         assert_eq!(labels, [r#"<path id="art">"#, r#"<path id="more">"#, r#"<path id="en">"#]);
         assert!(got.warnings.is_empty(), "{:?}", got.warnings);
+        // Definitions and styles are no alternative to the drawing after them.
+        let got = read(
+            r#"<svg xmlns="http://www.w3.org/2000/svg"><switch><style/><defs/><linearGradient/><path id="art" d="M0 0L1 1"/></switch>
+                 <switch><defs/></switch></svg>"#,
+        );
+        assert!(got.shapes.len() == 1 && got.warnings.is_empty(), "{:?}", got.warnings);
         // With nothing to fall back on, what is lost is said.
         let lost = read(r#"<svg xmlns="http://www.w3.org/2000/svg"><switch id="s"><foreignObject/></switch></svg>"#);
         assert!(lost.shapes.is_empty() && lost.warnings.len() == 1 && lost.warnings[0].contains("alternatives"), "{:?}", lost.warnings);
