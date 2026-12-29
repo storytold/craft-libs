@@ -56,6 +56,8 @@ pub(super) struct Picked {
     pub(super) faces: Vec<usize>,
     /// The inputs over the regions whose coverage no face of the arrangement has.
     apart: HashSet<usize>,
+    /// Whether every region matched at least one face.
+    pub(super) all_placed: bool,
 }
 
 /// The faces merged on their own while the rest of input `shape` merges ([`FaceMerger::merge_rest`]).
@@ -64,8 +66,9 @@ pub(super) struct Rest<'a> {
     pub(super) shape: usize,
     /// The faces that merge on their own, which are not in the remainder.
     pub(super) merged: Vec<&'a Region>,
-    /// The arrangement faces they match by coverage and inside point. Regions with no match are
-    /// left out. `None` if a region has a source past the shapes or no inside point.
+    /// The faces matched by coverage and inside point. Gaps with an inside point are skipped.
+    /// `None` if any region has a source past the shapes, no inside point or, unless it is a gap, no
+    /// match.
     pub(super) picked: Option<Picked>,
 }
 
@@ -181,6 +184,7 @@ impl Faces {
         let mut order = vec![usize::MAX; self.of_cover.len()];
         let mut met = 0;
         let mut apart = HashSet::new();
+        let mut all_placed = true;
         let mut found: Vec<(usize, usize)> = Vec::with_capacity(regions.len());
         for (r, &at) in regions.iter().zip(places) {
             if r.sources.iter().any(|&s| s >= inputs) {
@@ -192,9 +196,11 @@ impl Faces {
                 place.faces = self.at(&r.sources, point);
             }
             let Some((cover, faces)) = &place.faces else {
+                all_placed = false;
                 apart.extend(&r.sources);
                 continue;
             };
+            all_placed &= !faces.is_empty();
             if let (Some(c), Some(o)) = (covers.get_mut(*cover), order.get_mut(*cover)) {
                 *c = true;
                 if *o == usize::MAX {
@@ -206,7 +212,7 @@ impl Faces {
         }
         found.sort_unstable();
         found.dedup();
-        Some(Picked { covers, faces: found.into_iter().map(|(_, f)| f).collect(), apart })
+        Some(Picked { covers, faces: found.into_iter().map(|(_, f)| f).collect(), apart, all_placed })
     }
 
     /// The coverage by exactly `sources`, and its faces around `point`.
@@ -229,18 +235,16 @@ impl Faces {
         raw
     }
 
-    /// The faces that [`regions`] drops as slivers ([`is_sliver`]) when they lie next to a face with
-    /// the coverage of one of the regions that are `picked`, and only shapes that cover those cover
-    /// them, such as the overlap of two shapes that overlap by less than the precision. Without them,
-    /// merging the faces on both sides of a sliver leaves a hairline gap between them. A sliver that
-    /// touches none of `picked` stays a contour of its own in the merge, which drops it. A sliver with
-    /// the coverage of a picked region goes in only when it shares an edge with one of `picked`.
+    /// The faces that [`regions`] drops as slivers ([`is_sliver`]) when they share an edge with one of
+    /// the `picked` faces ([`beside`]), and only shapes that cover those cover them, such as the
+    /// overlap of two shapes that overlap by less than the precision. Without them, merging the faces
+    /// on both sides of a sliver leaves a hairline gap between them. A sliver that is one of the
+    /// `picked` faces is not given again. Also returns the area of the slivers.
     ///
     /// With `rest`, the merge is what is left of an input when other faces merge on their own: a
-    /// sliver goes in only when that input covers it, and not when it has a corner on an edge between
-    /// one of those faces and a face that only shapes that cover them cover, as it goes to their merge.
-    ///
-    /// Also returns the area of the slivers that share an edge with one of `picked` ([`beside`]).
+    /// sliver goes in only when that input covers it, and not when it is one of those faces or has a
+    /// corner on an edge between one of them and a face that only shapes that cover them cover, as it
+    /// goes to their merge.
     ///
     /// [`is_sliver`]: crate::boolean::is_sliver
     pub(super) fn slivers(&self, arr: &Arrangement, picked: &Picked, rest: Option<&Rest>) -> (Vec<usize>, f64) {
@@ -301,11 +305,8 @@ impl Faces {
         let paths: Vec<BezPath> = found.iter().filter_map(|&i| self.faces.get(i)).map(|f| f.path.clone()).collect();
         let beside = beside(&self.contours(&picked.faces), &paths);
         let area = paths.iter().zip(&beside).filter(|(_, b)| **b).map(|(p, _)| p.area().abs()).sum();
-        // Slivers of a picked coverage and of one beside it can lie side by side away from the picked
-        // faces, and together be wide enough to stay in the merge.
-        let of_picked = |i: usize| is_picked(self.of_cover.partition_point(|range| range.end <= i));
         let mut touches = beside.into_iter();
-        found.retain(|&i| touches.next() == Some(true) || !of_picked(i));
+        found.retain(|_| touches.next() == Some(true));
         (found, area)
     }
 
