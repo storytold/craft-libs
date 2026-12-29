@@ -378,6 +378,9 @@ pub(super) struct Body<'a> {
     /// The open `svg:title` or `svg:desc` is a title: its text is the frame's title, not its
     /// description.
     in_title: bool,
+    /// How many more characters the open title may take, counted once when it opens instead of
+    /// on each run of its text.
+    title_room: usize,
     /// The master pages' page setups.
     pages: &'a Pages,
     /// The current master page's setup (a column section's page, without its columns).
@@ -530,6 +533,7 @@ impl<'a> Body<'a> {
             frame_unread: None,
             in_desc: false,
             in_title: false,
+            title_room: 0,
             pages,
             sec: page.clone(),
             page,
@@ -1372,8 +1376,9 @@ impl Body<'_> {
             // frame ends (see `end_frame`).
             if self.in_title {
                 if let Some(f) = self.frame_float.as_mut().filter(|_| self.frame.is_some()) {
-                    let room = craft_wordmodel::para::MAX_ALT_TEXT.saturating_sub(f.alt.title.chars().count());
-                    f.alt.title.extend(t.chars().take(room));
+                    let mut room = self.title_room;
+                    f.alt.title.extend(t.chars().take(room).inspect(|_| room -= 1));
+                    self.title_room = room;
                 }
             } else if let Some(fr) = &mut self.frame {
                 fr.3.push_str(t);
@@ -1841,6 +1846,10 @@ impl Body<'_> {
             "desc" | "title" if self.frame.is_some() => {
                 self.in_desc = true;
                 self.in_title = local(q) == "title";
+                if self.in_title {
+                    let held = self.frame_float.as_ref().map_or(0, |f| f.alt.title.chars().count());
+                    self.title_room = craft_wordmodel::para::MAX_ALT_TEXT.saturating_sub(held);
+                }
             }
             // The outline a frame's tight or through wrapping follows.
             "contour-polygon" if self.frame.is_some() => {
