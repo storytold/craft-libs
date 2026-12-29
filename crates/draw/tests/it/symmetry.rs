@@ -292,9 +292,14 @@ fn a_set_value_request_turns_the_axes() {
     fixture.access(AccessActionKind::SetValue(shown), &handle).settle();
     assert_eq!(symmetry.borrow().rotation, 360.0);
 
+    for action in [Declared::SetValue, Declared::Increment, Declared::Decrement] {
+        assert!(fixture.tree().declares_key(handle.node, action), "{action:?}");
+    }
     read_only.set(true);
     fixture.settle();
-    assert!(!fixture.tree().declares_key(handle.node, Declared::SetValue));
+    for action in [Declared::SetValue, Declared::Increment, Declared::Decrement] {
+        assert!(!fixture.tree().declares_key(handle.node, action), "{action:?}");
+    }
 }
 
 /// Radial and Mandala on 800 x 600 draw one spoke per segment from the centre (400, 300), 225 long, the first straight

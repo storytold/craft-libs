@@ -26,7 +26,7 @@ use craft_ui::primitives::{ContentPainterCx, Draw, PaintShape, StrokeWidth, Text
 use craft_ui::runtime::access::Numeric;
 use craft_ui::runtime::edit::next_gesture_id;
 use craft_ui::runtime::env::{Label, WordSet as _};
-use craft_ui::style::{ComponentStyle, DataColor, Stateful, States, StyleColor, StyleCx, TypeRole};
+use craft_ui::style::{ComponentStyle, DataColor, Flags, Stateful, States, StyleColor, StyleCx, TypeRole};
 use egui::{Color32, CornerRadius, Pos2, Rect, Response, Vec2, pos2, vec2};
 
 use super::transition::{TransitionContent, TransitionInfo, TransitionSpanEvents, TransitionSpans};
@@ -1721,7 +1721,7 @@ impl<'a> ClipLane<'a> {
         }
         if !self.locked && self.tool.works_lines() {
             for (owner, info, band) in self.value_lines(&geometry) {
-                ValueLine::new(owner, info, band).tool(self.line_tool).read_only(read_only).access(access, axis, &look.lines);
+                ValueLine::new(owner, info, band).tool(self.line_tool).read_only(read_only || !self.editing).access(access, axis, &look.lines);
             }
         }
         // The menu arrows and the handles have the nodes of the parts `lane_parts` declares, keyed after their clip's.
@@ -1757,7 +1757,10 @@ impl<'a> ClipLane<'a> {
                     };
                     // A gain edited by its travel has no value to set: its position does not hold the host's range.
                     let travels = matches!(handle.rest(handles, false), ClipHandleEdit::GainDrag { .. });
-                    node.numeric = Some(numeric.settable(!read_only && !travels));
+                    if read_only {
+                        node.flags |= Flags::READ_ONLY;
+                    }
+                    node.numeric = Some(numeric.settable(!travels));
                 }
             }
         }

@@ -1,6 +1,6 @@
 //! The value line a clip lane hosts: level drags, keys, and how its presses rank against the clip under it.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use craft_behavior::{CancelReason, EditEvent, Mixed, SelectionChange};
@@ -9,7 +9,7 @@ use craft_timeline::{
     ClipId, ClipInfo, FrameRate, Tick, TimeFormat, TimeRange, TimeView, TimelineModel, TrackId, TrackInfo, TrackKind, ValueBend, ValueKey,
     ValueLineInfo,
 };
-use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft_ui::testing::access::Declared;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, pointer, trial};
@@ -268,6 +268,113 @@ fn a_set_value_request_sets_a_flat_lines_level_and_a_bends_height() {
 
     let line = fixture.by_label("Volume").expect("the line is shown");
     assert!(!fixture.tree().declares_key(line.node, Declared::SetValue), "a line at two levels offers no value to set");
+}
+
+#[trial]
+fn a_lane_without_an_editing_tool_offers_no_value_to_set() {
+    let tool = Rc::new(Cell::new(Some(TimelineTool::Selection)));
+    let shown = tool.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let points = [(seconds(2.0), LEVEL), (seconds(6.0), LEVEL)];
+        let keys = points.map(|(at, position)| ValueKey::new(at, position));
+        let bends = [ValueBend::new(0, seconds(4.0), LEVEL)];
+        let line = ValueLineInfo::new(&points, &keys, "curve").name("Curve").bends(&bends);
+        let view = Bind::given(TimeView::new(Tick::ZERO, POINTS_PER_SECOND));
+        TimelineView::new("Time", view, TimeFormat::timecode(FrameRate::FPS_30), seconds(10.0)).plain().show(ui, |ui, _| {
+            ClipLane::new(&[]).track(A1).tool(shown.get()).lines(&|_| None, Some(line)).sizing(Sizing::Fill).show(ui);
+        });
+    });
+    fixture.room(vec2(600.0, 180.0)).settle();
+    let parts = ["Curve", "Curve bend 1"].map(|name| fixture.by_label(name).expect("the line's part"));
+    for part in &parts {
+        assert!(fixture.tree().declares_key(part.node, Declared::SetValue));
+    }
+    tool.set(None);
+    fixture.settle();
+    for part in &parts {
+        assert!(fixture.tree().numeric_of(part.node).is_some(), "the lane still shows the line");
+        assert!(!fixture.tree().declares_key(part.node, Declared::SetValue));
+    }
+}
+
+#[trial]
+fn a_read_only_line_drops_set_value_in_an_editable_host() {
+    use craft_behavior::Metrics;
+    use craft_timeline::ui::{ValueLine, ValueLineLook, time_axis};
+    use craft_ui::contract::{Access, Common, Component, Cx, PartsCx, Role};
+    use craft_ui::style::{ComponentStyle, StyleCx};
+
+    #[derive(Clone, Debug, PartialEq, ComponentStyle)]
+    struct LineHostStyle {
+        #[style(metrics)]
+        metrics: Metrics,
+        line: ValueLineLook,
+    }
+
+    #[derive(Component)]
+    #[component(unregistered)]
+    struct LineHost<'a> {
+        #[common]
+        common: Common,
+        line: ValueLine<'a>,
+        edits: &'a Cell<usize>,
+    }
+
+    impl Component for LineHost<'_> {
+        const ROLE: Role = Role::GROUP;
+        type Style = LineHostStyle;
+        type Output = egui::Response;
+
+        fn style(cx: &StyleCx<'_>, _: LineHostStyleKey) -> LineHostStyle {
+            LineHostStyle { metrics: Metrics::new(), line: ValueLineLook::of(cx) }
+        }
+
+        fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
+            let axis = time_axis(&cx.env).expect("the view's time axis");
+            let look = cx.style.line.clone();
+            self.line.parts(&axis, &look, false, cx);
+        }
+
+        fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
+            let axis = time_axis(&cx.env).expect("the view's time axis");
+            self.line.access(access, &axis, &cx.style.line);
+        }
+
+        fn update(&mut self, cx: &mut Cx<'_, Self>) {
+            let axis = time_axis(&cx.env).expect("the view's time axis");
+            let look = cx.style.line.clone();
+            if self.line.update(&axis, &look, false, cx).edit.is_some() {
+                self.edits.set(self.edits.get() + 1);
+            }
+        }
+
+        fn finish(self, cx: Cx<'_, Self>) -> Self::Output {
+            cx.response.clone()
+        }
+    }
+
+    let frozen = Rc::new(Cell::new(false));
+    let edits = Rc::new(Cell::new(0));
+    let (read_only, seen) = (frozen.clone(), edits.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let points = [(seconds(2.0), LEVEL), (seconds(6.0), LEVEL)];
+        let info = ValueLineInfo::new(&points, &[], "curve").name("Curve");
+        let view = Bind::given(TimeView::new(Tick::ZERO, POINTS_PER_SECOND));
+        TimelineView::new("Time", view, TimeFormat::timecode(FrameRate::FPS_30), seconds(10.0)).plain().show(ui, |ui, _| {
+            let rect = ui.available_rect_before_wrap();
+            let line = ValueLine::new(LineOwner::Strip, info.clone(), rect).read_only(read_only.get());
+            LineHost { common: Common::new(), line, edits: &seen }.show_at(ui, rect);
+        });
+    });
+    fixture.room(vec2(600.0, 180.0)).settle();
+    let line = fixture.by_label("Curve").expect("the line");
+    fixture.access(AccessActionKind::SetValue(0.75), &line).settle();
+    assert_eq!(edits.get(), 1);
+
+    frozen.set(true);
+    fixture.access(AccessActionKind::SetValue(0.75), &line).settle();
+    assert_eq!(edits.get(), 1);
+    assert!(!fixture.tree().declares_key(line.node, Declared::SetValue));
 }
 
 #[trial]

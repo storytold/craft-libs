@@ -913,13 +913,15 @@ fn strip(markers: Vec<Marker>) -> Strip {
 /// nor does a read-only strip.
 #[trial]
 fn a_set_value_request_on_a_marker_end_sets_its_length() {
-    let markers = vec![Marker { id: MarkerId(2), start: secs(2.0), duration: secs(3.0), name: "Swell".into(), ..Marker::default() }];
+    let duration = Rc::new(Cell::new(secs(3.0)));
+    let length = duration.clone();
     let spans = Rc::new(RefCell::new(Vec::new()));
     let (fixed, read_only) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
     let (seen, holds, frozen) = (spans.clone(), fixed.clone(), read_only.clone());
     let mut view = TimeView::new(Tick::ZERO, POINTS_PER_SECOND);
     let mut fixture = Fixture::new(move |ui| {
         TimelineView::new("Time", Bind::bound(&mut view), TimeFormat::timecode(FrameRate::FPS_30), secs(60.0)).strip().show(ui, |ui, _| {
+            let markers = [Marker { id: MarkerId(2), start: secs(2.0), duration: length.get(), name: "Swell".into(), ..Marker::default() }];
             let fixed: &[MarkerId] = if holds.get() { &[MarkerId(2)] } else { &[] };
             let out = MarkerStrip::new("Markers", &markers).fixed(fixed).read_only(frozen.get()).automation_key("markers").show(ui);
             seen.borrow_mut().extend(out.span);
@@ -949,6 +951,16 @@ fn a_set_value_request_on_a_marker_end_sets_its_length() {
         fixture.access(AccessActionKind::SetValue(9.5), &target).settle();
         assert!(spans.borrow().is_empty(), "{:?}", spans.borrow());
         state.set(false);
+    }
+    for length in [Tick::ZERO, secs(-1.0)] {
+        duration.set(secs(3.0));
+        fixture.settle();
+        assert!(fixture.tree().declares_key(end, Declared::SetValue));
+        spans.borrow_mut().clear();
+        duration.set(length);
+        fixture.access(AccessActionKind::SetValue(9.5), &target).settle();
+        assert!(spans.borrow().is_empty(), "{:?}", spans.borrow());
+        assert!(fixture.tree().find_key("markers.markerEnd.2").is_empty());
     }
 }
 

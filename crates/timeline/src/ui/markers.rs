@@ -21,7 +21,7 @@ use craft_ui::primitives::{IconSpec, PaintShape, StrokeWidth, TextRun};
 use craft_ui::runtime::edit::next_gesture_id;
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::KeyUse;
-use craft_ui::style::{ComponentStyle, DataColor, StyleColor, StyleCx, TypeRole};
+use craft_ui::style::{ComponentStyle, DataColor, Flags, StyleColor, StyleCx, TypeRole};
 use egui::{Color32, CornerRadius, Pos2, Rect, Response, Vec2, pos2};
 
 use super::clips::context_menu;
@@ -376,7 +376,11 @@ impl<'a> MarkerStrip<'a> {
     /// An assistive technology `SetValue` request on a marker's end sets the marker's length. One during a drag, and one on
     /// a fixed marker or a strip that is read-only or disabled, is dropped.
     fn run_set_value(&self, cx: &mut Cx<'_, Self>, axis: &TimeAxis, report: &mut Report) {
-        let asked = self.markers.iter().find_map(|marker| Some((marker, cx.intents().take_set_value_at(MARKER_END.at(marker.id.0))?)));
+        let asked = self.markers.iter().filter(|marker| marker.duration > Tick::ZERO).find_map(|marker| {
+            let part = MARKER_END.at(marker.id.0);
+            cx.part_if_declared(part)?;
+            Some((marker, cx.intents().take_set_value_at(part)?))
+        });
         let Some((marker, value)) = asked else { return };
         let live = cx.resolved.enabled && !cx.resolved.read_only && !self.fixed.contains(&marker.id);
         if !live || report.span.is_some() || cx.press_slot::<Grab>().is_some() {
@@ -824,8 +828,10 @@ impl Component for MarkerStrip<'_> {
                 // The end slides from the marker's start to the sequence's end, or to its own end where that is later.
                 let end = marker.start + marker.duration;
                 let range = marker.start.seconds()..=axis.end.max(end).seconds();
-                let settable = !cx.resolved.read_only && !self.fixed.contains(&marker.id);
-                node.numeric = Some(Numeric::new(end.seconds(), range).text(format_time(end, &axis.format)).settable(settable));
+                if cx.resolved.read_only || self.fixed.contains(&marker.id) {
+                    node.flags |= Flags::READ_ONLY;
+                }
+                node.numeric = Some(Numeric::new(end.seconds(), range).text(format_time(end, &axis.format)));
             }
             if cx.part_if_declared(MARKER_RANGE.at(marker.id.0)).is_some() {
                 let node = access.node(MARKER_RANGE.at(marker.id.0), Role::GRAPHICS_OBJECT);

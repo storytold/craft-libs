@@ -17,7 +17,7 @@ use craft_ui::primitives::{Draw, PaintShape, StrokeWidth, TextRun};
 use craft_ui::runtime::access::{Numeric, part_key};
 use craft_ui::runtime::edit::next_gesture_id;
 use craft_ui::runtime::env::Label;
-use craft_ui::style::{DataColor, ScrollBarKind, Stateful, States, StyleColor, StyleCx, TypeRole};
+use craft_ui::style::{DataColor, Flags, ScrollBarKind, Stateful, States, StyleColor, StyleCx, TypeRole};
 use egui::{CornerRadius, Pos2, Rect, Vec2, pos2, vec2};
 
 use super::clips::{LineOwner, context_menu};
@@ -457,7 +457,7 @@ impl<'a> ValueLine<'a> {
         ValueLine { owner, info, band, tool: ValueTool::Edit, hint: None, read_only: false }
     }
 
-    /// Whether the host takes no edits of the line: the nodes [`access`](Self::access) adds then offer no `SetValue`.
+    /// A read-only line offers no numeric actions and drops `SetValue` requests.
     #[must_use]
     pub fn read_only(mut self, read_only: bool) -> Self {
         self.read_only = read_only;
@@ -752,9 +752,12 @@ impl<'a> ValueLine<'a> {
         if let Some(part) = self.level_part(axis) {
             let node = access.node(part, Role::SLIDER);
             node.name = Name::Text(self.name().to_owned());
+            if self.read_only {
+                node.flags |= Flags::READ_ONLY;
+            }
             // A line at several levels has no one value to set.
             node.numeric = Some(match self.level() {
-                Some(level) => Numeric::new(f64::from(level), 0.0..=1.0).settable(!self.read_only),
+                Some(level) => Numeric::new(f64::from(level), 0.0..=1.0),
                 None => Numeric::empty(0.0..=1.0).settable(false),
             });
             node.full_key(self.info.key);
@@ -777,7 +780,10 @@ impl<'a> ValueLine<'a> {
         for (bend, _) in self.shown_bends(axis, look) {
             let node = access.node(self.bend_part(bend.segment), Role::SLIDER);
             node.name = Name::Text(format!("{} bend {}", self.name(), bend.segment + 1));
-            node.numeric = Some(Numeric::new(f64::from(bend.position.clamp(0.0, 1.0)), 0.0..=1.0).settable(!self.read_only));
+            if self.read_only {
+                node.flags |= Flags::READ_ONLY;
+            }
+            node.numeric = Some(Numeric::new(f64::from(bend.position.clamp(0.0, 1.0)), 0.0..=1.0));
             node.full_key(part_key(self.info.key, &format!("bend.{}", bend.segment)));
         }
     }
@@ -799,7 +805,7 @@ impl<'a> ValueLine<'a> {
     }
 
     /// The edit an assistive technology `SetValue` request on the line's node or a bend's asks for. A request during a
-    /// drag, and one on a read-only or disabled component, is dropped.
+    /// drag, on a read-only line, or on a read-only or disabled component is dropped.
     fn set_value<C: Component>(&self, axis: &TimeAxis, look: &ValueLineLook, cx: &mut Cx<'_, C>) -> Option<EditEvent<ValueLineEdit>> {
         let position = |value: f64| value.clamp(0.0, 1.0) as f32;
         let level = self.level_part(axis).zip(self.level()).and_then(|(part, from)| {
@@ -816,7 +822,7 @@ impl<'a> ValueLine<'a> {
                 (to != bend.position.clamp(0.0, 1.0)).then(|| (at(bend.position, 0.0), at(to, travel)))
             })
         })?;
-        let takes = cx.resolved.enabled && !cx.resolved.read_only && cx.press_slot::<LineDrag>().is_none();
+        let takes = cx.resolved.enabled && !cx.resolved.read_only && !self.read_only && cx.press_slot::<LineDrag>().is_none();
         takes.then(|| EditEvent::set(Mixed::Same(before), after, Arc::from(self.name()), None))
     }
 

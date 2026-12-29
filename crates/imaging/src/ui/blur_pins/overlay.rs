@@ -14,7 +14,7 @@ use craft_ui::contract::{
 use craft_ui::primitives::{ContentPainterCx, Draw, FocusKind, FocusRing, Marker, PaintShape, StrokeWidth};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::KeyUse;
-use craft_ui::style::StyleCx;
+use craft_ui::style::{Flags, StyleCx};
 use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
 
 use super::grab::{AXIS_HANDLES, BlurGrab, PinReach, drag, feather_handles, iris_point, round_handle, tilt_point, turn_handle};
@@ -502,7 +502,10 @@ impl Component for BlurPinsOverlay<'_> {
         for (index, pin) in pins.pins.iter().enumerate() {
             let node = access.node(PIN.at(index as u64), Role::SLIDER);
             node.name = Name::Text(Self::name_of(cx, pins, index, pin));
-            node.numeric = Some(Numeric::new(pin.amount, 0.0..=pins.kind.max()).settable(!cx.resolved.read_only));
+            if cx.resolved.read_only {
+                node.flags |= Flags::READ_ONLY;
+            }
+            node.numeric = Some(Numeric::new(pin.amount, 0.0..=pins.kind.max()));
         }
     }
 

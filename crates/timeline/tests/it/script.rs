@@ -10,6 +10,7 @@ use craft_timeline::ui::{
 use craft_ui::contract::{Bind, CommandSet, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft_ui::layout_components::Stack;
 use craft_ui::runtime::commands::Commands as _;
+use craft_ui::testing::access::Declared;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, Target, pointer, trial};
 use egui::{Modifiers, Pos2, Rect, Vec2, pos2, vec2};
@@ -455,6 +456,10 @@ fn parts_left_of_the_take_scroll_have_no_node_and_marks_outside_coverage_have_no
     let bar = target_at(&fixture, "script.takeScroll", bar.center());
     fixture.access(AccessActionKind::SetValue(shown), &bar).settle();
     assert_eq!(doc.borrow().take_scroll, before);
+    doc.borrow_mut().read_only = true;
+    fixture.settle();
+    assert!(fixture.tree().numeric_of(node).is_some());
+    assert!(!fixture.tree().declares_key(node, Declared::SetValue));
 }
 
 /// An editor the caller opens over a row shows its field keyed under that row and over it, takes the focus in the

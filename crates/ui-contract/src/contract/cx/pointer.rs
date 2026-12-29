@@ -423,6 +423,7 @@ impl<C: Component> Cx<'_, C> {
     /// Takes the AccessKit `SetValue` request on the node of the scroll bar `key`, whose value is where the visible range
     /// of `span` starts past the start of its content, and gives the range it asks for, kept inside the content. `None`
     /// without a request, for the place the bar already shows, and while a press holds the bar, which drops the request.
+    /// The component must publish a numeric accessibility node that offers `SetValue` for the same part.
     pub fn take_scroll_value(&mut self, key: PartKey, span: &ScrollSpan) -> Option<Range<f64>> {
         let value = self.core.intents.take_set_value_at(key)?;
         let parts = [PartRef::from(key), key.at(THUMB), key.at(THUMB_START), key.at(THUMB_END)];

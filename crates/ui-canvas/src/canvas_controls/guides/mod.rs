@@ -742,12 +742,15 @@ impl Component for Guides<'_> {
             let (lo, hi) = self.nudge_range(&space, guide.along);
             let range = lo.min(hi).min(guide.position)..=hi.max(lo).max(guide.position);
             let text = ruler.format_value(&units, guide.position, zero);
-            let mut numeric = Numeric::new(guide.position, range).text(text).settable(self.interactive && !cx.resolved.read_only);
+            let mut numeric = Numeric::new(guide.position, range).text(text).settable(self.interactive);
             if self.interactive {
                 numeric = numeric.step(self.step);
             }
             let node = access.node(guide.key.part(GUIDE), Role::SLIDER);
             node.name = Name::Text((if guide.along == Axis::Y { &words.vertical } else { &words.horizontal }).as_str().to_owned());
+            if cx.resolved.read_only {
+                node.flags |= Flags::READ_ONLY;
+            }
             node.numeric = Some(numeric);
             node.automation_key(&format!("guide.{}", guide.key.get()));
         }
