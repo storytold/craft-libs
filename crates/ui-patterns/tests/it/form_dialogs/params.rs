@@ -1987,6 +1987,34 @@ fn fields_beside_stacked_options_share_one_column() {
     assert!((set.left() - adjust.left()).abs() < 1.0, "the fields share one column: {set:?}, {adjust:?}");
 }
 
+// A stacked radio with a field beside each option inside a dialog runs both a sizing pass and a paint pass: every
+// radio and its label must stay visible and clickable after the sizing pass, and picking another option must enable
+// its field.
+#[trial]
+fn beside_stacked_options_show_and_select_in_a_dialog() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = host.clone();
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    let id = host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "gain", DialogFields::new(), |fields| {
+        let options = vec![("set".to_string(), "Set Gain to:".into()), ("adjust".to_string(), "Adjust Gain by:".into())];
+        let params = vec![
+            Param::new("mode", "", ParamKind::radio(options, Some("adjust".into()))).stacked_options().options_keyed_by_dialog(),
+            Param::number("set.value", "Set amount", 0.0, 0.1, 1).under_option("set").beside_previous().enabled_when("mode", "set"),
+            Param::number("adjust.value", "Adjust amount", 0.0, 0.1, 1).under_option("adjust").beside_previous().enabled_when("mode", "adjust"),
+        ];
+        ParamDialog::new("gain", "Audio Gain", params).values(Bind::bound(fields))
+    }));
+    fixture.settle();
+    let set_radio = fixture.by_label("Set Gain to:").expect("Set Gain radio is rendered");
+    let _adjust_radio = fixture.by_label("Adjust Gain by:").expect("Adjust Gain radio is rendered");
+    let set_field = fixture.by_label("Set amount").expect("Set amount field is shown");
+    assert!(fixture.tree().is_disabled_key(set_field.node), "inactive option's field starts disabled");
+    fixture.click(&set_radio).settle();
+    assert_eq!(host.borrow().get_by_id::<HostedParamDialog>(id).expect("open").fields().text("mode"), Some("set"));
+    let set_field = fixture.by_label("Set amount").expect("Set amount field is still shown");
+    assert!(!fixture.tree().is_disabled_key(set_field.node), "selecting the radio enables its field");
+}
+
 // Two untitled frames share one section key: before, their two stages opened under one id and the pass ended in a
 // crash ("an id is the base of two open stages in one pass"). Each now stands apart with its own rows.
 #[trial]
