@@ -60,7 +60,9 @@ workflows:
     '.github/workflows/menu.yml':
         - 'actions/checkout@v7.0.1'
         - 'dtolnay/rust-toolchain@stable'
-    '.github/workflows/nightly.yml': []
+    '.github/workflows/nightly.yml':
+        - 'actions/checkout@v7.0.1'
+        - 'step-security/harden-runner@v2.24.0'
     '.github/workflows/pbr.yml': []
     '.github/workflows/pdf.yml':
         - 'actions/checkout@v7.0.1'

@@ -129,6 +129,10 @@ A push cancels the tests of the older commit, and does not start them for the ne
 
 A new workflow with a `pull_request` trigger also gets a `workflow_call` trigger, the condition that the other workflows have on each of its jobs, and a job in `run-ci.yml` that calls it. `scripts/test-run-ci.py` fails when one of these is missing. `scripts/run-ci.py` reads the review threads and compares the changed files with each workflow's `paths`.
 
+The scheduled runs of `workspace.yml` on `main` run every test on Linux, macOS and Windows, and `nightly.yml` runs the hostile-input and property tests with all their cases. In both, the job `Scheduled run result` fails when another job of the workflow file fails, is skipped or reaches its time limit (`push-lint`, which has no scheduled run, is left out). Its log has the result of each of these jobs, and the minutes and the link of each failed or canceled job inside them when GitHub's list of jobs can be read.
+
+The jobs of `workspace.yml` and `nightly.yml` that build and run the tests also stop a command that hangs, and the log lists the processes that were running a minute earlier: after 105 minutes in `workspace.yml`, 60 in its test shards and 115 in `nightly.yml`. Each command has its own count, so the second command of a build job can still reach the job's limit of 120 minutes. `scripts/test-scheduled-result.py` fails when a new job of either file is not one of those that `Scheduled run result` waits for.
+
 ## Profiles
 
 `cl` passes the dev settings below to every cargo command as `--config` arguments (`DEV_PROFILE_CONFIG` in `tools/cl`), so Cargo.toml's `[profile]` table stays the one CI's cache key hashes and local builds keep these settings.

@@ -57,6 +57,9 @@ jobs:
     with:
       os: '["ubuntu-latest"]'
       timeout-minutes: 120
+      # Tests that hang are stopped before the job's limit when the setup took less than 5 minutes. The run is
+      # then a failed one instead of a canceled one, and the log lists the processes that were still running.
+      gate-timeout-minutes: 115
       tools: cargo-nextest@0.9.150
       packages: mesa-vulkan-drivers libvulkan1 libdbus-1-dev
       craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
@@ -83,3 +86,31 @@ jobs:
       egress-policy: block
       allowed-endpoints: >
         raw.githubusercontent.com:443
+
+  # As in workspace.yml: a job that reached its time limit makes this run a failed one.
+  scheduled-result:
+    name: Scheduled run result
+    needs: [seed, full]
+    if: ${{ always() && github.event_name == 'schedule' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/scheduled-result.py
+          sparse-checkout-cone-mode: false
+      - name: Every job passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEEDS: ${{ toJSON(needs) }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: python3 -I scripts/scheduled-result.py

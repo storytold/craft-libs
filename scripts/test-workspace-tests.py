@@ -34,6 +34,7 @@ if [ "$RUNNER_OS" = Linux ]; then
   python3 scripts/test-git-downloads.py
   python3 scripts/test-fetch-test-data.py
   python3 scripts/test-run-ci.py
+  python3 scripts/test-scheduled-result.py
   cargo run --locked -q -p craft-design-lint -- time-bounds
 fi
 if [ "$RUNNER_OS" != Windows ]; then

@@ -143,6 +143,12 @@ jobs:
         vendor/**
         crates/pdf/read-only-contract/**
       timeout-minutes: &timeout 120
+      # GitHub reports a job that reaches its limit as canceled. A command that runs longer than these
+      # minutes is stopped: the leg fails, and its log lists the processes that were still running. Each
+      # command has its own count, so a slow build and then a hung doctest can still reach the job's
+      # limit; `scheduled-result` reports that. The test shards take up to 30 minutes.
+      gate-timeout-minutes: &gate-timeout 105
+      shard-gate-timeout-minutes: &shard-gate-timeout 60
       # Every leg runs its tests with nextest, and its doctests with cargo test (.config/nextest.toml).
       tools: &tools cargo-nextest@0.9.150
       packages: mesa-vulkan-drivers libvulkan1 libdbus-1-dev
@@ -197,6 +203,7 @@ jobs:
           python3 scripts/test-git-downloads.py
           python3 scripts/test-fetch-test-data.py
           python3 scripts/test-run-ci.py
+          python3 scripts/test-scheduled-result.py
           cargo run --locked -q -p craft-design-lint -- time-bounds
         fi
         # One rustfmt call gets every source root of the workspace, which is longer than
@@ -252,11 +259,13 @@ jobs:
   # every push to main and on main's scheduled runs.
   # A pull request that needs them before it merges gets the full-ci label.
   # They also run when `platforms` did not succeed, so a failed selection never skips the gate.
-  # Each system builds once in a `build` job and runs its tests in two shard legs, so no job comes
-  # near the time limit; `gate (<os>)` passes only when the build and both shards did. Two shards
-  # start after the build, so a system never holds more runners at once than its build and lint legs
-  # do. One job per system, since the shards of a call wait for all of its builds; not a matrix,
-  # which would add the system to the name of every check.
+  # Each system builds once in a `build` job and runs its tests in two shard legs; `gate (<os>)`
+  # passes only when the build and both shards did. Without a cache entry the build job is the longest:
+  # 59 to 98 minutes on Windows and 82 to 93 on macOS in the first five scheduled runs with it, about
+  # half of that for the dependencies. It saves the entry, so a failed test does not leave the next
+  # run without one. Two shards start after the build, so a system never holds more runners at once
+  # than its build and lint legs do. One job per system, since the shards of a call wait for all of
+  # its builds; not a matrix, which would add the system to the name of every check.
   native-windows:
     name: Workspace
     needs: platforms
@@ -268,6 +277,8 @@ jobs:
       # Named by the dependency settings alone (`deps-profile`).
       cache-version: &platforms-cache-version v2-${{ needs.platforms.outputs.deps-profile }}
       timeout-minutes: *timeout
+      gate-timeout-minutes: *gate-timeout
+      shard-gate-timeout-minutes: *shard-gate-timeout
       tools: *tools
       craft-fonts-ref: *craft-fonts
       dev-strip: true
@@ -299,6 +310,8 @@ jobs:
       lint-cache: false
       cache-version: *platforms-cache-version
       timeout-minutes: *timeout
+      gate-timeout-minutes: *gate-timeout
+      shard-gate-timeout-minutes: *shard-gate-timeout
       tools: *tools
       craft-fonts-ref: *craft-fonts
       dev-strip: true
@@ -405,3 +418,34 @@ jobs:
       require-craft-fonts: false
       timeout-minutes: 15
       command: python scripts/ci-deny-warnings.py cargo check -p craft-ui -p craft-settings --all-features --locked --target wasm32-unknown-unknown
+
+  # The scheduled run is main's full test. GitHub reports a job that reached its time limit as
+  # canceled, and a run in which no job failed as canceled with it, which looks like a run that a newer
+  # push replaced. This job fails when any other job of the scheduled run did not pass, so the run is a
+  # failed one, and its log names those jobs.
+  scheduled-result:
+    name: Scheduled run result
+    needs: [platforms, native, native-windows, native-macos, font-install, cache-prune, msrv, wasm]
+    if: ${{ always() && github.event_name == 'schedule' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/scheduled-result.py
+          sparse-checkout-cone-mode: false
+      - name: Every job passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEEDS: ${{ toJSON(needs) }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: python3 -I scripts/scheduled-result.py

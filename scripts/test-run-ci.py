@@ -32,10 +32,11 @@ PUSH_LINT = f"github.workflow != 'Run CI' && {OWNER} == 'dotCooCoo'"
 START = f"""{OWNER} == 'dotCooCoo' && github.event.action == 'labeled' && contains(fromJSON('["run-ci","full-ci","full-validation"]'), github.event.label.name)"""
 # The checks of a minute or two, which a push to any pull request starts under their own `paths`.
 SHORT = {"advisories.yml", "house-rules.yml", "lockfile.yml"}
-# Jobs that have another condition: the lint of a push, and a job that no pull request runs.
+# Jobs that have another condition: the lint of a push, and two jobs that no pull request runs.
 OTHER_JOBS = {
     ("workspace.yml", "push-lint"): PUSH_LINT,
     ("workspace.yml", "cache-prune"): "!cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'",
+    ("workspace.yml", "scheduled-result"): "always() && github.event_name == 'schedule'",
 }
 
 
