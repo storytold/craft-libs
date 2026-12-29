@@ -127,6 +127,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   merges. What is left of one of 510 crossing strips takes about 0.06 s to find instead of about 1 s. The outlines are
   the same.
 - A region whose source index is past the shapes no longer matches a face by its position. It is united as it is given.
+- A region that matches no face of the shapes stays in a merge. Before, a merge of shapes whose outlines cross without
+  touching left it out.
+- When one of the `merged` regions of `FaceMerger::merge_rest` matches no face, the rest takes the thin overlaps between
+  the regions, because the merge of `merged` leaves them out. Before, a gap as wide as the overlap could be left.
+- A merge takes in the thin overlap between two of its faces also when another of its faces lies under the same shapes as
+  the overlap. Before, that left a gap as wide as the overlap, less than 0.01 pt. An overlap that shares no edge with a
+  merged face stays out.
 
 ### Image readers: DDS, DPX, Cineon, FITS and SGI decode without a second full-size buffer
 
