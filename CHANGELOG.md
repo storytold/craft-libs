@@ -218,9 +218,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
   wait up to 2 s each. A clear whose clipboard does not open fails with `ClipboardError::Unavailable`, as before. The
   copy can still reach the clipboard later, so further writes fail at once until it has ended, on X11 too, and
   `holds_write` no longer answers for the copy before it.
+- A Copy through data control ends once the compositor has it, within the same 2 s. Before, a clear or another Copy right
+  after it could reach the compositor first, and the older copy then replaced it. A paste whose reader stops holds
+  neither the other pastes of the copy nor its connection to the compositor.
+  `craft_wayland::data_control_copy::publish` is new, on Linux and the BSDs.
 - A deferred bitmap read of a data-control owner ends after 30 s, the limit of the other deferred reads, with
   `ClipboardError::TimedOut`, and closes the owner's pipe. It had no time limit. It takes at most 128 MiB of PNG, as a read
   through an attached Wayland display does. When the compositor has no seat, the bitmap still comes from X11.
+- A deferred bitmap read from X11 ends after 30 s too, with `ClipboardError::TimedOut`. Before, an owner that kept sending
+  small pieces could hold it for good. Until such an owner stops, further deferred reads of text, HTML and X11 bitmaps
+  fail at once. The questions to the compositor before a deferred bitmap or file list read falls back to X11 count
+  toward the 30 s.
 - The questions to the compositor in a read of a type's data from the data-control clipboard count toward the read's
   deadline. Each one could add up to 2 s before. Text, HTML and bitmaps outside a deferred read keep their own limits.
   The question to an attached display for its formats, which could add 3 s, counts too. A deferred bitmap read that is
@@ -229,7 +237,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `craft_wayland::clipboard` still exports them.
 - A read through an attached Wayland display whose owner does not send everything in time fails with
   `ClipboardError::TimedOut` instead of `ClipboardError::Other`, for a bitmap, text, HTML and every other type. So does
-  a deferred read that is over before the display lists its formats, which counted as nothing on offer.
+  a deferred read that is over before the display lists its formats, which counted as nothing on offer, also when the
+  compositor has not answered whether it has data control.
   `craft_wayland::pipe::ReadError` has a new variant for it, `TimedOut`, so a `match` on it needs one more arm.
 
 ### craft-ui-contract, craft-ui-widgets, craft-ui-patterns: content stays whole and in reach in a narrow window
