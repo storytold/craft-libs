@@ -1134,6 +1134,7 @@ struct Checkpoint {
     items: Arc<Vec<Option<RawDevelopSettings>>>,
     history: EditHistory<Develop>,
     selected: Selection<usize>,
+    stepping: Option<usize>,
     demosaic: Option<Demosaic>,
     demosaics: Vec<Option<Demosaic>>,
     /// Each tile's stars, label, reject and delete marks.
@@ -1158,6 +1159,7 @@ impl Checkpoint {
             items: w.items.clone(),
             history: w.history.clone(),
             selected: w.selected.clone(),
+            stepping: w.stepping,
             demosaic: w.demosaic,
             demosaics: w.filmstrip.iter().map(|item| item.demosaic).collect(),
             marks: w.filmstrip.iter().map(|item| (item.rating, item.label, item.rejected, item.delete)).collect(),
@@ -1180,6 +1182,7 @@ impl Checkpoint {
         w.items = self.items;
         w.history = self.history;
         w.selected = self.selected;
+        w.stepping = self.stepping;
         w.demosaic = self.demosaic;
         for (item, demosaic) in w.filmstrip.iter_mut().zip(self.demosaics) {
             item.demosaic = demosaic;
@@ -1850,6 +1853,8 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 Ok(())
             }
             "showNext" | "showPrevious" => {
+                // Before the first pass the order is the saved one, not the default.
+                self.open_browse(ctx);
                 if flag(field, &value)?
                     && let Some(index) = self.step_photo(field == "showNext")
                 {

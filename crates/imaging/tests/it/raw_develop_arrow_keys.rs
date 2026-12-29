@@ -79,8 +79,9 @@ impl Harness {
     /// Focuses the filmstrip or grid tile of raw `index` by a click.
     fn click_tile(&mut self, index: usize) -> &mut Self {
         let tree = self.fixture.tree();
-        let tiles = [Role::LIST_BOX_OPTION, Role::LIST_ITEM].into_iter().flat_map(|role| self.fixture.by_role(role));
-        let tile = tiles.into_iter().find(|target| tree.name_of(target.node).is_some_and(|name| name.contains(NAMES[index]))).expect("a tile");
+        let mut tiles = [Role::LIST_BOX_OPTION, Role::LIST_ITEM].into_iter().flat_map(|role| self.fixture.by_role(role));
+        // With the grid on, its tile comes after the filmstrip's one of the same photo.
+        let tile = tiles.rfind(|target| tree.name_of(target.node).is_some_and(|name| name.contains(NAMES[index]))).expect("a tile");
         self.fixture.click(&tile).idle(3);
         self.answer()
     }
@@ -150,4 +151,26 @@ fn automation_shows_the_next_and_previous_photo() {
     let mut harness = Harness::new();
     assert_eq!(harness.set("showNext", json!(true)).at().0, json!(1));
     assert_eq!(harness.set("showPrevious", json!(true)).at().0, json!(0));
+}
+
+#[trial]
+fn a_refused_request_forgets_the_step_it_asked_for() {
+    let mut harness = Harness::new();
+    harness.set("select", json!([2, 4]));
+    let ctx = harness.fixture.ctx().clone();
+    let refused = [("showNext".to_owned(), json!(true)), ("exposure".to_owned(), json!("no number"))];
+    assert!(harness.host.borrow_mut().set_json_fields(&ctx, dialog_id(RawDevelopWorkspace::KEY), &refused).is_err());
+    assert_eq!(harness.answer().at(), (json!(0), json!([0, 2, 4])));
+    assert_eq!(harness.set("show", json!(2)).at(), (json!(2), json!([2])), "shown by its place, a photo is selected alone");
+}
+
+#[trial]
+fn a_step_asked_for_before_the_first_pass_follows_the_saved_order() {
+    let mut harness = Harness::new();
+    harness.set("browse", json!({"reverse": true}));
+    let items: Vec<RawFilmItem> = NAMES.into_iter().map(RawFilmItem::new).collect();
+    let open = RawDevelopOpen::new(NAMES[2], PixelSize::new(400, 200), RawTarget::OpenRaw, RawDevelopSettings::default()).filmstrip(items, 2);
+    *harness.host.borrow_mut() = DialogHost::new();
+    harness.host.borrow_mut().open(HostedWorkspace::new(RawDevelopWorkspace::new(open), Source::new()));
+    assert_eq!(harness.set("showNext", json!(true)).at().0, json!(1), "the next photo in the reversed order");
 }
