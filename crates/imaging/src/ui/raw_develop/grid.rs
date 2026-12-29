@@ -17,7 +17,7 @@ use craft_ui::runtime::env::{Env, Label};
 use craft_ui::tile_grid::{GridEvent, GridZoom, ThumbnailSlider, TileGrid, TileZoom};
 use egui::Ui;
 
-use super::filmstrip::{Order, RawFilmItem, keep_current, tile_of};
+use super::filmstrip::{Order, RawFilmItem, keep_shown, tile_of};
 use super::words::RawDevelopWords;
 
 /// A photo's colour label, with the reference application's names and keys (6 to 9, Ctrl+Shift+0).
@@ -542,6 +542,16 @@ fn values(items: &[RawFilmItem], of: impl Fn(&RawFilmItem) -> Option<String>) ->
     all
 }
 
+/// The photos the grid's clicks act on: the workspace's own state.
+pub(crate) struct GridPicks<'a> {
+    /// The raw shown.
+    pub(crate) current: usize,
+    /// The selection, which is the filmstrip's.
+    pub(crate) selection: &'a mut craft_behavior::Selection<usize>,
+    /// The selection leaves the raw shown out: see [`RawFilmstrip::apart`](super::filmstrip::RawFilmstrip::apart).
+    pub(crate) apart: &'a mut bool,
+}
+
 /// What the grid view reports.
 #[derive(Default)]
 pub(crate) struct GridOutput {
@@ -554,21 +564,15 @@ pub(crate) struct GridOutput {
 /// The grid view: the raws `order` shows as large tiles with their names, stars and edited dot, and the size slider.
 /// The selection is the filmstrip's: a click shows a raw and selects it alone, Shift-click selects the range from the
 /// shown raw, Cmd/Ctrl-click adds a raw or takes it out, so the grid shows the photos the marks act on.
-pub(crate) fn grid_view(
-    ui: &mut Ui,
-    items: &[RawFilmItem],
-    order: &[usize],
-    current: usize,
-    selection: &mut craft_behavior::Selection<usize>,
-    browse: &mut RawBrowse,
-) -> GridOutput {
+pub(crate) fn grid_view(ui: &mut Ui, items: &[RawFilmItem], order: &[usize], picks: GridPicks<'_>, browse: &mut RawBrowse) -> GridOutput {
+    let GridPicks { current, selection, apart } = picks;
     let words = Env::of(ui).words::<RawDevelopWords>();
     let mut out = GridOutput::default();
     let show_marks = browse.show_marks;
     Stack::new().fill().label(words.grid_view.clone()).show(ui, |ui, _| {
         let mut size = browse.grid_size;
         let _ = ThumbnailSlider::new(words.thumbnail_size.clone(), Bind::bound(&mut size), GRID_ZOOM).show(ui);
-        keep_current(selection, current);
+        keep_shown(selection, current, apart);
         let grid = TileGrid::<usize>::new(words.grid_view.clone())
             .zoom(GridZoom::Bound(Bind::bound(&mut size), GRID_ZOOM))
             .select(SelectMode::Multi)
@@ -588,7 +592,15 @@ pub(crate) fn grid_view(
             }
         }
         selection.items.retain(|index| *index < items.len());
-        keep_current(selection, current);
+        // A raw picked is selected alone from now on: the raw still shown is out of the selection until the app shows
+        // the one picked.
+        match out.picked.filter(|index| *index != current && *index < items.len()) {
+            Some(index) => {
+                *selection = craft_behavior::Selection::single(index);
+                *apart = true;
+            }
+            None => keep_shown(selection, current, apart),
+        }
         for event in grid.events {
             if let GridEvent::Rate { keys, rating, .. } = event {
                 out.rated = Some((keys, rating));

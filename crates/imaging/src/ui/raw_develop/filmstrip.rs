@@ -195,7 +195,8 @@ pub struct RawFilmstripOutput {
 ///
 /// With [`selected`](Self::selected) the tiles select several raws beside the current one: a click shows the raw and
 /// selects it alone, Shift-click selects the range from the current raw, Cmd/Ctrl-click adds a raw or takes it out.
-/// The current raw keeps the keyboard focus and always stays selected; every selected tile reports itself selected.
+/// The current raw keeps the keyboard focus and stays selected; every selected tile reports itself selected. A raw
+/// picked is selected alone from that pass on, also while `current` still names the raw shown before.
 #[must_use = "show the filmstrip with `show`"]
 #[derive(Pattern)]
 pub struct RawFilmstrip<'a> {
@@ -207,6 +208,7 @@ pub struct RawFilmstrip<'a> {
     show_names: bool,
     show_marks: bool,
     save_rows: bool,
+    apart: Option<&'a mut bool>,
 }
 
 /// The filmstrip's memory: whether the right-click menu is open.
@@ -225,6 +227,7 @@ impl<'a> RawFilmstrip<'a> {
             show_names: true,
             show_marks: true,
             save_rows: false,
+            apart: None,
         }
     }
 
@@ -259,9 +262,19 @@ impl<'a> RawFilmstrip<'a> {
         self
     }
 
+    /// The caller's note that the selection leaves the current raw out, which it keeps between passes: set when a raw
+    /// is picked, so the raw still shown takes nothing meant for the one picked, and cleared once the selection holds
+    /// the current raw again.
+    pub(crate) fn apart(mut self, apart: &'a mut bool) -> Self {
+        self.apart = Some(apart);
+        self
+    }
+
     /// Draws the tiles.
     pub fn show(self, ui: &mut Ui) -> RawFilmstripOutput {
-        let Self { items, mut current, mut selected, order, orientation, show_names, show_marks, save_rows } = self;
+        let Self { items, mut current, mut selected, order, orientation, show_names, show_marks, save_rows, apart } = self;
+        let mut joined = false;
+        let apart = apart.unwrap_or(&mut joined);
         let all: Vec<usize> = (0..items.len()).collect();
         let order = order.unwrap_or(&all);
         let words = Env::of(ui).words::<RawDevelopWords>();
@@ -276,7 +289,7 @@ impl<'a> RawFilmstrip<'a> {
             let multi = selected.is_some();
             let selection = match selected.as_deref_mut() {
                 Some(selected) => {
-                    keep_current(selected, at);
+                    keep_shown(selected, at, apart);
                     selected
                 }
                 None => &mut single,
@@ -352,9 +365,13 @@ impl<'a> RawFilmstrip<'a> {
             if multi {
                 selection.items.retain(|index| *index < items.len());
                 match picked {
-                    // A plain click on another raw selects it alone.
-                    Some(index) => *selection = Selection::single(index),
-                    None => keep_current(selection, at),
+                    // A plain click on another raw selects it alone, from now on: the raw still shown is out of the
+                    // selection until the caller shows the one picked.
+                    Some(index) => {
+                        *selection = Selection::single(index);
+                        *apart = true;
+                    }
+                    None => keep_shown(selection, at, apart),
                 }
             }
             if let Some(index) = picked {
@@ -402,8 +419,19 @@ fn strip_menu(ui: &mut Ui, words: &RawDevelopWords, save_rows: bool) {
     MenuItem::command(RawDevelopCommands::ShowRatings).show(ui);
 }
 
+/// Keeps the current raw `at` in `selected`, unless the selection leaves it out (`apart`): a raw was picked and `at` is
+/// still the one shown before. A selection that holds `at` again, or holds nothing, is no longer apart.
+pub(crate) fn keep_shown(selected: &mut Selection<usize>, at: usize, apart: &mut bool) {
+    if selected.contains(&at) || selected.items.is_empty() {
+        *apart = false;
+    }
+    if !*apart {
+        keep_current(selected, at);
+    }
+}
+
 /// Keeps the current raw `at` in `selected`, as its anchor: Shift-click ranges from it.
-pub(crate) fn keep_current(selected: &mut Selection<usize>, at: usize) {
+fn keep_current(selected: &mut Selection<usize>, at: usize) {
     if !selected.contains(&at) {
         selected.items.insert(0, at);
     }
