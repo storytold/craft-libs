@@ -328,6 +328,11 @@ pub(super) fn move_new_between(stage: &Dir, path: &Path, to: &Dir) -> io::Result
     stage.rename_new(name, to, name)
 }
 
+/// Gives `name`, in the temporary folder open as `stage`, the name `new` there. An error when something has it.
+pub(super) fn rename_staged(stage: &Dir, name: &str, new: &str) -> io::Result<()> {
+    stage.rename_new(Path::new(name), stage, Path::new(new))
+}
+
 /// Makes the file at `path` in the temporary folder open as `stage`, for writing. An error when
 /// something is there.
 pub(super) fn create_staged(stage: &Dir, path: &Path) -> io::Result<File> {

@@ -4,6 +4,22 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-font-store: a removed or replaced font stays away when its old file can't be deleted
+
+- After an install that was cut short, the old file of a font could go back into the family's folder although the font
+  had been removed or replaced since. That happened when the file could not be deleted or moved, and when the folder of
+  removals was renamed during the removal. The install's record now says that the file doesn't go back, and later calls
+  try again to delete it. A file that is kept for the user stays in its temporary folder, also when the record of an
+  earlier removal still names it, and so does an old file whose install record is damaged. When the install's record
+  can't say that a file is kept, the file gets another name there, and until that works no later call deletes it. When
+  it has both names after a stop at that point, it doesn't go back either.
+- A replaced file that an install which failed could neither put back nor move to `.removing/` stays under `.staging/`
+  until the user takes it. Before, a later install deleted it after an hour.
+- When the record of a removal is damaged and removed fonts are still beside it, an old file that `manifest.json` does
+  not list waits. Before, it went back.
+- `FontStore::remove_user_source` and `replace_user_source` return an error when the source's cached index can't be
+  removed, and the list stays as it was. Before, the old index could show up again under the same address.
+
 ### craft-ui-contract: a button keeps its label in a short `SpaceBetween` row
 
 - In a `RowAlign::SpaceBetween` row that does not wrap and is too short for its children, a text that elides or wraps,
