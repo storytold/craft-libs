@@ -618,7 +618,7 @@ pub(crate) struct PointerRead {
 }
 
 /// One button release of a pass: the button, where it went up, its modifiers and whether the input hook added it
-/// because the platform sent none.
+/// because the platform sent none. A release the hook added has the modifiers held as the pass ends.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct PointerRelease {
     pub button: PointerButton,
@@ -717,6 +717,9 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
         let mut barrel_press = tablet.as_ref().is_some_and(|tablet| tablet.barrel_press);
         let mut barrel_pressed = false;
         let mut press_mods = None;
+        // A release the input hook added carries no modifiers of its own: it ends the press with the held ones.
+        let mods_at_release =
+            |carried: &egui::Modifiers, synthesized: bool| Mods::from_egui(if synthesized { &input.modifiers } else { carried }, os);
         for event in &input.raw.events {
             if let Event::PointerButton { pressed: true, modifiers, .. } = event {
                 press_mods = Some(Mods::from_egui(modifiers, os));
@@ -743,8 +746,9 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
                         }
                     } else {
                         release = Some(button);
-                        released_at = Some((*pos, Mods::from_egui(modifiers, os)));
-                        releases.push(PointerRelease { button, pos: *pos, mods: Mods::from_egui(modifiers, os), synthesized });
+                        let mods = mods_at_release(modifiers, synthesized);
+                        released_at = Some((*pos, mods));
+                        releases.push(PointerRelease { button, pos: *pos, mods, synthesized });
                     }
                 }
                 Event::PointerMoved(pos) => {
@@ -763,7 +767,9 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
                     }
                 }
                 Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers } => {
-                    released_at = Some((*pos, Mods::from_egui(modifiers, os)));
+                    let synthesized = synthesized.contains(&egui::PointerButton::Primary);
+                    let mods = mods_at_release(modifiers, synthesized);
+                    released_at = Some((*pos, mods));
                     if barrel_press {
                         // The contact that ends here was the barrel's, whose press went down as the secondary one.
                         barrel_press = false;
@@ -772,17 +778,12 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
                     } else {
                         // The primary press ends here, so a click of it reads this release's modifiers even when
                         // another button's release overwrites `released_at` in the same pass.
-                        click_mods = Some(Mods::from_egui(modifiers, os));
+                        click_mods = Some(mods);
                         release = Some(PointerButton::Primary);
                         events.push(PointerEvent::released(*pos));
                     }
                     if let Some(button) = release {
-                        releases.push(PointerRelease {
-                            button,
-                            pos: *pos,
-                            mods: Mods::from_egui(modifiers, os),
-                            synthesized: synthesized.contains(&egui::PointerButton::Primary),
-                        });
+                        releases.push(PointerRelease { button, pos: *pos, mods, synthesized });
                     }
                 }
                 Event::PointerGone => events.push(PointerEvent::Gone),

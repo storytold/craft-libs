@@ -1,8 +1,7 @@
 //! The largest item of a collection: the widest row of a content-sized collection, the cell of a collection that
 //! sizes its items from their measure. Measured, recorded, kept while the items' inputs hold, and read back.
 
-use super::ItemsHooks;
-use super::{header, rows};
+use super::{ItemsHooks, rows};
 use crate::contract::body::EnvFacts;
 use crate::contract::collection::{CollectionProps, Line, RowState};
 use crate::contract::run::{Measuring, ShowAt};
@@ -76,14 +75,14 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             ShowAt::Flow => crate::layout::flow_room(at.ui, at.place),
         };
         let room = Self::inner_room(comp, &at.env.tokens, room);
-        if self.source.is_empty() && self.header.has_content_columns() {
-            // No rows to measure: a `Content` column is as wide as its header label, so the label shows whole.
+        if self.source.is_empty() {
+            // With no rows, the header supplies the measured column widths.
             self.header.measure(at.scx, comp.column_lead(at.scx));
             let ctx = at.ui.ctx().clone();
-            let content: Vec<(usize, craft_behavior::ColumnKey)> = self.header.content_columns().map(|(at, key)| (at, key.clone())).collect();
+            let content: Vec<(usize, craft_behavior::ColumnKey)> = self.header.measured_columns().map(|(at, key)| (at, key.clone())).collect();
             for (column_at, column) in content {
                 let wide = self.header.label_width(at.ui, &at.place.view(), column_at);
-                layout_memory::emit_record(&ctx, header::content_id(id, &column), layout_memory::Measured::new(room, Vec2::new(wide, 0.0)));
+                self.header.note_cells(&ctx, id, column, (room, wide));
             }
             return;
         }
@@ -92,13 +91,12 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         // A collection that is the first control under a label holds every row the label's placement must leave room
         // for: its least is its widest row's least, as a row of controls reports the sum of theirs.
         let labelled = crate::runtime::access::scope::label_awaiting_min(at.ui.ctx());
-        if self.source.is_empty()
-            || (room.x.is_finite()
-                && !from_rows
-                && !comp.measures_items()
-                && !comp.items().unwrapped_rows
-                && !self.header.has_content_columns()
-                && labelled.is_none())
+        if room.x.is_finite()
+            && !from_rows
+            && !comp.measures_items()
+            && !comp.items().unwrapped_rows
+            && !self.header.has_content_columns()
+            && labelled.is_none()
         {
             return;
         }
@@ -115,7 +113,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
     /// The largest row in the room `room`: what a record of this pass under `sub(id, "largest")` found when it serves
     /// the room (`Measured::serves`), else what the measure kept from an earlier pass gives while the items' inputs
     /// hold, else the rows built and measured now, recorded there and kept. The widest cell of each `Content` column,
-    /// or its header label when wider, is recorded with it (`header::content_id`). The caller measures the header first.
+    /// or its header label when wider, is recorded with it (`Header::note_cells`). The caller measures the header first.
     /// `env` is the env `ui`'s children are placed under, in the direction the rows lay out in (`kept_env`).
     pub(super) fn largest_in(&mut self, comp: &C, (ui, env): (&Ui, &Env), id: Id, room: Vec2) -> Vec2 {
         let ctx = ui.ctx().clone();
@@ -152,7 +150,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             for (at, column) in content {
                 let widest = cells.iter().find(|(held, _)| *held == column).map_or(0.0, |(_, width)| *width);
                 let wide = widest.max(self.header.label_width(ui, &env.view(), at));
-                layout_memory::emit_record(&ctx, header::content_id(id, &column), layout_memory::Measured::new(room, Vec2::new(wide, 0.0)));
+                self.header.note_cells(&ctx, id, column, (room, wide));
             }
             if let Some(inputs) = inputs {
                 layout_memory::end_measure(&ctx, key, inputs, room);

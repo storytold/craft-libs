@@ -349,14 +349,7 @@ impl Lazy {
         if let Some(record) = record {
             // The props key from before the run: a run that wrote through its props moved the key, so the view runs once more,
             // from the written value, before it replays.
-            lazy::ran(
-                &ctx,
-                id,
-                record,
-                place,
-                rect,
-                lazy::Ran { key: stored_key, edits, seen, view, output: run.output.take(), asked_width: content_facts.asked_width },
-            );
+            lazy::ran(&ctx, id, record, place, rect, lazy::Ran { key: stored_key, edits, seen, view, output: run.output.take(), content_facts });
         }
         #[cfg(feature = "testing")]
         if memo {
@@ -480,8 +473,9 @@ fn place_skipped(ui: &mut Ui, env: &Env, (id, memo): (egui::Id, bool), rect: Rec
         return take_in_flow(ui, env, size).0;
     }
     let mut content_facts = lazy::content_facts(ui.ctx(), id, ui.is_sizing_pass());
-    // The remembered minimum stands for the requested width.
-    content_facts.asked_width = 0.0;
+    // The remembered minimum stands for the requested width, and for the content of a view that fills its column.
+    content_facts.asked_width = lazy::AskedWidth::default();
+    content_facts.fills_cell = content_facts.fills_cell.map(|_| rect.width());
     let took = place_view(ui, env, rect, (own, content_facts));
     if let Some(Shrink::Count(row)) = env.shrink {
         let width = rect.width();
@@ -749,14 +743,27 @@ fn place_unit(
 /// `Grid` or spread `Row` body that encloses `ui` directly the view takes the next cell at its extent, as its content
 /// starts a layout room of its own and takes none; elsewhere the flow moves past `rect`, and in a wrapping `Row` the view
 /// counts on its line (`layout::take_view_in_flow`), where a memoized view whose content holds it counts it `own` tall.
-/// Once placed, it forwards the width its direct children asked for to the grid or to the view that holds it.
+/// Once placed, it forwards the width its direct children asked for to the body or the view that holds it. A view whose
+/// direct children all fill a content column fills its cell, as such a child shown there directly does: in a real run what
+/// its content needs past the settled column runs past the cell and does not widen the column.
 fn place_view(ui: &mut Ui, env: &Env, rect: Rect, (own, content): (f32, lazy::ContentFacts)) -> Rect {
-    if take_cell(ui, env, rect.size()).is_none() {
+    let mut cell = rect.size();
+    if let Some(width) = content.fills_cell {
+        crate::layout::fills_next_cell(ui.ctx(), env, width);
+        let real = !ui.is_sizing_pass() && !crate::runtime::measure::active(ui.ctx());
+        if real && crate::layout::in_grid_content_column(ui.ctx(), env) {
+            let column = crate::layout::flow_fill_room(ui, env).x;
+            if column > 0.0 {
+                cell.x = cell.x.min(column);
+            }
+        }
+    }
+    if take_cell(ui, env, cell).is_none() {
         crate::layout::take_view_in_flow(ui, env, rect, own, content.centered);
+    } else if cell.x < rect.width() && !crate::layout::report_overhang(ui.ctx(), env, rect) {
+        ui.expand_to_include_x(if ui.layout().prefer_right_to_left() { rect.min.x } else { rect.max.x });
     }
-    if content.asked_width > 0.0 {
-        crate::layout::report_asked_width(ui.ctx(), env, content.asked_width);
-    }
+    crate::layout::report_asked_width(ui.ctx(), env, content.asked_width);
     rect
 }
 

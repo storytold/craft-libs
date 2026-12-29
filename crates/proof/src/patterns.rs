@@ -265,12 +265,22 @@ impl Patterns {
         Some(self.normalized_exception(&key)?.iter().filter_map(|&point| starts.get(point).copied().flatten()).collect())
     }
 
-    /// Match the source word's full lowercase spelling, retaining source-character offsets when
-    /// lowering expands a character. `lower` is the one-character-per-source spelling for patterns.
+    /// Break points of the exception word that `source` spells, counted in its characters: its full lowercase
+    /// spelling, else the one with the special lowercase letters ([`special_lowercase`]). `lower` is the
+    /// one-character-per-source spelling for patterns.
     pub(crate) fn source_exception_points(&self, source: &[char], lower: &[char]) -> Option<Vec<usize>> {
         if self.exceptions.is_empty() {
             return None;
         }
+        self.full_lowercase_exception(source, lower).or_else(|| {
+            let (special, starts) = special_lowercase(source, lower)?;
+            Some(self.preferred_exception(&special)?.into_iter().filter_map(|i| starts.get(i).copied()).collect())
+        })
+    }
+
+    /// Match the source word's full lowercase spelling, retaining source-character offsets when
+    /// lowering expands a character.
+    fn full_lowercase_exception(&self, source: &[char], lower: &[char]) -> Option<Vec<usize>> {
         if source.iter().all(|c| c.to_lowercase().nth(1).is_none()) {
             return self.preferred_exception(lower);
         }
@@ -407,6 +417,48 @@ impl Patterns {
         out.sort();
         out.into_iter().map(|x| x.1).collect()
     }
+}
+
+/// `source` in lowercase as Turkish and Azerbaijani spell the I (`İ` is `i`, `I` is `ı`) and Greek the sigma at the end
+/// of a word (`ς`), with the source index of each character. `None` for a word without one of these capitals. `lower` is
+/// the one-character-per-source lowercase spelling, which holds the other characters. Only a language that spells `I`
+/// this way has exception words with `ı`, so the word needs no language here. See
+/// <https://www.unicode.org/Public/UNIDATA/SpecialCasing.txt>.
+fn special_lowercase(source: &[char], lower: &[char]) -> Option<(Vec<char>, Vec<usize>)> {
+    let last = source.iter().rposition(|&c| !is_combining_mark(c))?;
+    let final_sigma = last > 0 && source.get(last) == Some(&'Σ');
+    if !final_sigma && !source.iter().any(|c| matches!(c, 'I' | 'İ')) {
+        return None;
+    }
+    let (mut special, mut starts) = (Vec::with_capacity(source.len()), Vec::with_capacity(source.len()));
+    // The dot of a decomposed `İ`, which is part of its `i`.
+    let mut dot = None;
+    for (i, (&c, &first)) in source.iter().zip(lower).enumerate() {
+        if dot == Some(i) {
+            continue;
+        }
+        special.push(match c {
+            'I' => {
+                dot = dot_above(source, i);
+                if dot.is_some() { 'i' } else { 'ı' }
+            }
+            'İ' => 'i',
+            'Σ' if final_sigma && i == last => 'ς',
+            _ => first,
+        });
+        starts.push(i);
+    }
+    Some((special, starts))
+}
+
+/// Where the combining dot above of the letter at `at` is: after it or after marks that sit elsewhere on the letter, as
+/// in the canonical order of a letter with a mark below it.
+fn dot_above(source: &[char], at: usize) -> Option<usize> {
+    use unicode_normalization::char::canonical_combining_class;
+    let above = canonical_combining_class('\u{0307}');
+    let marks = source.iter().enumerate().skip(at + 1);
+    let (i, &mark) = marks.into_iter().find(|&(_, &c)| matches!(canonical_combining_class(c), class if class == 0 || class == above))?;
+    (mark == '\u{0307}').then_some(i)
 }
 
 /// Compose a word with a map from each normalized character start to its original character
