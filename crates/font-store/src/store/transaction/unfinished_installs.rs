@@ -331,7 +331,7 @@ fn delete_from_install(store: &Path, waiting: &[WaitingFile]) -> std::io::Result
     let goes = left.into_iter().filter(|name| !kept.contains(name));
     let delete = |name: &str| {
         let old = dir.join(old_name(name));
-        if is_staged(&stage, &kept_path(&old))? &&!has_kept_name(&stage, &old) {
+        if is_staged(&stage, &kept_path(&old))? && !has_kept_name(&stage, &old) {
             return Ok(());
         }
         drop_for_good(&stage, name)
