@@ -40,8 +40,11 @@ a person's own Google Drive directly, with no service in between and no OAuth cl
   included, and `ureq` logs full URLs and `Location` headers there (a resumable upload's
   session address). When a call starts and the host's logger has either on at `TRACE`, the
   backend sends nothing and says why. That check can't see a level raised during a call, or a
-  logger that writes records it reported as disabled, so the host's logger must also drop the
-  records of `ureq` and `ureq_proto` below `DEBUG`; then no token reaches a log.
+  logger that writes records it reported as disabled. The host's logger has to filter those
+  itself: drop every `TRACE` record whose target is `ureq_proto`, `ureq` or one of their
+  modules (`ureq_proto::util`, `ureq::run`, …), in `log()` as well as in `enabled()`, whatever
+  level it is set to. `craft_platform::logs`' logger does; a host with a logger of its own must
+  add that filter, or tokens can reach its log.
 - **Desktop only.** On the web the crate compiles to nothing: a browser can't receive Google's
   loopback redirect.
 

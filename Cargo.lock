@@ -2364,6 +2364,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "craft-cloud",
+ "craft-platform",
  "craft-suite-account",
  "craft-ui",
  "egui",

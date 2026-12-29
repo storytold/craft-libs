@@ -32,3 +32,5 @@ ureq = { version = "3", default-features = false, features = ["rustls", "platfor
 proptest = { workspace = true }
 tempfile = "3"
 egui = { workspace = true }
+# `tests/wire_trace.rs`: the apps' logger, which drops the wire records itself.
+craft-platform = { workspace = true }

@@ -11,6 +11,8 @@
 //! Levels: `info` for the app's own crates, `warn` for the rest (wgpu and naga are chatty).
 //! `RUST_LOG` replaces that with env_logger-style directives (`debug`, `warn,photocraft_gpu=trace`);
 //! a directive ending in `*` matches every target starting with it (`photocraft*=debug`).
+//! `TRACE` records of `ureq` and `ureq_proto` are always dropped, whatever the filter says: they
+//! are the unredacted wire, sign-in tokens included.
 //!
 //! Records logged before the directory is known are kept (up to [`MAX_PENDING`]) and written
 //! once the file is attached. Writing never panics: a file that can't be created or written
@@ -182,6 +184,18 @@ impl Filter {
         // pc: apps/photocraft/src/logging.rs:75
         self.directives.iter().map(|(_, level)| *level).fold(self.default, Ord::max)
     }
+}
+
+/// Targets whose `TRACE` records are the unredacted wire: `ureq_proto` dumps every byte sent and
+/// received (bearer tokens, token endpoints' form bodies and answers), and `ureq` logs full URLs
+/// and `Location` headers (a resumable upload's session address).
+const WIRE_TARGETS: [&str; 2] = ["ureq_proto", "ureq"];
+
+/// A `TRACE` record of `ureq`, `ureq_proto` or one of their modules: dropped whatever the filter
+/// says. A level raised while a call runs, or a logger wrapping this one that asks [`log::Log::log`]
+/// to write a record its own `enabled` turned down, still writes none of them.
+fn is_wire_trace(metadata: &log::Metadata<'_>) -> bool {
+    metadata.level() > log::Level::Debug && WIRE_TARGETS.iter().any(|name| matches(name, metadata.target()))
 }
 
 fn parse_level(s: &str) -> Option<LevelFilter> {
@@ -844,7 +858,7 @@ impl AppLogger {
 impl log::Log for AppLogger {
     fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
         // pc: apps/photocraft/src/logging.rs:337
-        metadata.level() <= self.filter.level_for(metadata.target())
+        metadata.level() <= self.filter.level_for(metadata.target()) && !is_wire_trace(metadata)
     }
 
     /// Format outside the lock (timestamp, level, thread name or `?`, target), write standard
