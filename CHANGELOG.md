@@ -72,6 +72,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
   range. The arrow keys step it as they do in the app.
 - When a child of a composite control sends a one-shot change during its gesture and then proposes on, the composite
   opens a new gesture for it. The proposals had the id of the gesture that the change ended.
+
 ### craft-ui: value controls end steps, drags and wheel gestures where they should
 
 - A wheel gesture that begins in the frame in which another one ends is an edit of its own, also when it begins with
