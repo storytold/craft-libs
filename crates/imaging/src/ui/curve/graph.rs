@@ -15,10 +15,12 @@ use craft_ui::primitives::{ContentPainterCx, Draw, PaintShape, StrokeWidth};
 use craft_ui::runtime::access::Name;
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::{ActivateKeys, KeyUse};
+use craft_ui::runtime::memory::with_shown;
 use craft_ui::style::{ComponentStyle, DataChannel, DataColor, FocusLook, Mix as _, RuleKind, StyleColor, StyleCx};
 use egui::{Color32, CornerRadius, Pos2, Rect, Response, Vec2, pos2, vec2};
 use std::ops::Deref;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// The plot of the graph: the area inside the border, where levels `0..=levels` map to.
 pub(super) const PLOT: PartKey = PartKey::new("plot");
@@ -482,6 +484,9 @@ pub struct CurveGraph<'a> {
     chosen: Option<usize>,
     /// The input under the pointer after `update`, for the output.
     hovered: Option<f32>,
+    /// Count actual text formatting calls in the dense graph trial.
+    #[cfg(test)]
+    pub(crate) point_formats: Option<&'a std::cell::Cell<usize>>,
 }
 
 impl<'a> CurveGraph<'a> {
@@ -514,6 +519,8 @@ impl<'a> CurveGraph<'a> {
             fill_width: false,
             chosen: None,
             hovered: None,
+            #[cfg(test)]
+            point_formats: None,
         }
         .label(label)
         .ltr_axis()
@@ -600,6 +607,44 @@ impl<'a> CurveGraph<'a> {
             (false, None) => cx.format().number(f64::from(level), 0),
         }
     }
+
+    /// Only formatted text survives between passes. Report roles, bounds, actions and selection live.
+    fn refresh_labels(&self, labels: &mut PointLabels, cx: &Cx<'_, Self>, words: &Arc<CurveWords>, count: usize, name: impl Fn(usize) -> String) {
+        let format = cx.format().generation();
+        let scale = (self.levels.to_bits(), self.field_levels, self.percent);
+        if labels.points.len() == count
+            && labels.format == format
+            && labels.scale == scale
+            && labels.words.as_ref().is_some_and(|old| {
+                old.point == words.point
+                    && old.point_value == words.point_value
+                    && old.corner_value == words.corner_value
+                    && old.percent == words.percent
+            })
+        {
+            return;
+        }
+        *labels = PointLabels {
+            format,
+            scale,
+            words: Some(words.clone()),
+            points: (0..count).map(|i| PointLabel { name: name(i), value: None }).collect(),
+        };
+    }
+}
+
+#[derive(Clone, Default)]
+struct PointLabels {
+    words: Option<Arc<CurveWords>>,
+    format: u64,
+    scale: (u32, Option<u32>, bool),
+    points: Vec<PointLabel>,
+}
+
+#[derive(Clone)]
+struct PointLabel {
+    name: String,
+    value: Option<([u32; 2], bool, String)>,
 }
 
 /// The press this pass: the plot's, else the one on a point part. A press on a point's area outside the plot is
@@ -616,9 +661,9 @@ fn press_of(cx: &Cx<'_, CurveGraph<'_>>, points: usize) -> PressState {
 /// The pointer's effect on the points while a point is dragged: the curve after the pointer moved to `pos`, or `None`
 /// when nothing changed.
 fn follow(rules: &CurveRules, map: Map, reach: f32, curve: &Curve, drag: &mut Drag, pos: Pos2, selected: &mut Option<usize>) -> Option<Curve> {
-    let mut points = curve.points()?.to_vec();
+    let before = curve.points()?;
+    let mut points = before.to_vec();
     let mut flags = curve.corner_flags();
-    let before = points.clone();
     let outside = !map.area.expand(reach).contains(pos);
     let at = map.value_at(pos);
     let target = [at[0] + drag.offset[0], at[1] + drag.offset[1]];
@@ -641,7 +686,7 @@ fn follow(rules: &CurveRules, map: Map, reach: f32, curve: &Curve, drag: &mut Dr
         }
         None => false,
     };
-    follow_corners(&before, &points, &mut flags);
+    follow_corners(before, &points, &mut flags);
     if was.is_none()
         && let Some(i) = drag.index
         && drag.corner
@@ -872,15 +917,53 @@ impl Component for CurveGraph<'_> {
         access.value(value);
         let Some(points) = curve.and_then(Curve::points).filter(|_| !self.pencil) else { return };
         let count = cx.format().integer(n as u64);
-        for (i, p) in points.iter().enumerate() {
-            let name = words.point.fill(&[("i", cx.format().integer(i as u64 + 1).as_str()), ("n", count.as_str())]);
-            let template = if curve.is_some_and(|curve| curve.is_corner(i)) { &words.corner_value } else { &words.point_value };
-            let value = template.fill(&[("x", self.level_text(cx, &words, p[0]).as_str()), ("y", self.level_text(cx, &words, p[1]).as_str())]);
+        #[cfg(test)]
+        let formatted = || {
+            if let Some(calls) = self.point_formats {
+                calls.set(calls.get() + 1);
+            }
+        };
+        let name = |i: usize| {
+            #[cfg(test)]
+            formatted();
+            words.point.fill(&[("i", cx.format().integer(i as u64 + 1).as_str()), ("n", count.as_str())])
+        };
+        let corner = |i| curve.is_some_and(|curve| curve.is_corner(i));
+        let describe = |p: &[f32; 2], corner: bool| {
+            #[cfg(test)]
+            formatted();
+            let template = if corner { &words.corner_value } else { &words.point_value };
+            template.fill(&[("x", self.level_text(cx, &words, p[0]).as_str()), ("y", self.level_text(cx, &words, p[1]).as_str())])
+        };
+        let mut report = |i: usize, name, description| {
             let node = access.node(POINT.at(i as u64), Role::GRAPHICS_OBJECT);
             node.name = Name::Text(name);
-            node.description = Some(value);
+            node.description = Some(description);
             node.current(self.selection == Some(i));
+        };
+        // Skip small curves and cap each editor's retained text. The shown slot follows the graph's lifetime.
+        if !(128..=4096).contains(&n) {
+            for (i, p) in points.iter().enumerate() {
+                report(i, name(i), describe(p, corner(i)));
+            }
+            return;
         }
+        with_shown(&cx.response.ctx, cx.id, cx.id, |labels: &mut PointLabels| {
+            self.refresh_labels(labels, cx, &words, n, name);
+            for (i, (p, label)) in points.iter().zip(&mut labels.points).enumerate() {
+                let xy = p.map(f32::to_bits);
+                let corner = corner(i);
+                let value = match &label.value {
+                    Some((old, was, value)) if *old == xy && *was == corner => value.clone(),
+                    _ => {
+                        let value = describe(p, corner);
+                        label.value = Some((xy, corner, value.clone()));
+                        value
+                    }
+                };
+                report(i, label.name.clone(), value);
+            }
+        });
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {

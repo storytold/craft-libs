@@ -2,7 +2,7 @@
 
 use craft_behavior::nav::WheelCarry;
 use craft_behavior::overlay::{Align, Side};
-use craft_behavior::{GESTURE_GAP, Sense, Wheel, WheelNotch, WheelPhase, WheelSource, WheelTaker, WheelUnit};
+use craft_behavior::{GESTURE_GAP, Sense, SidewaysWheel, Wheel, WheelNotch, WheelPhase, WheelSource, WheelTaker, WheelUnit};
 use craft_host::target::Os;
 use craft_keymap::Mods;
 use craft_ui::contract::overlay::{Anchor, Place};
@@ -893,7 +893,7 @@ fn the_shares_of_two_turns_in_a_pass_scroll_by_their_own_notches() {
 /// When the notches of two turns come in a share each, the last notch of the first turn steps the control in the gesture
 /// it ends, so it stays in that gesture's undo step, and the next turn's notch begins one of its own. Notches that go the
 /// same way under the same modifiers are one share, which begins the later gesture. A notch back does not cancel the one
-/// before it, which can be at a limit.
+/// before it, which can be at a limit. A turn that begins with only part of a notch starts with its first whole one.
 #[trial]
 fn the_notches_of_two_turns_in_a_pass_step_in_order() {
     let (go, end) = (TouchPhase::Move, TouchPhase::End);
@@ -912,6 +912,21 @@ fn the_notches_of_two_turns_in_a_pass_step_in_order() {
             "a notch back in the next pass",
             vec![vec![down(0.5, end, plain), down(1.0, go, shift)], vec![down(-1.0, go, shift)]],
             vec![last, (-10.0, WheelPhase::Start), (10.0, WheelPhase::Move)],
+        ),
+        (
+            "part of a notch",
+            vec![vec![down(0.5, end, plain), down(0.25, go, plain)], vec![down(0.75, go, plain)], vec![down(1.0, go, plain)]],
+            vec![last, (-1.0, WheelPhase::Start), (-1.0, WheelPhase::Move)],
+        ),
+        (
+            "part of a notch, and a third turn that begins as it is whole",
+            vec![vec![down(0.5, end, plain), down(0.25, go, plain)], vec![down(0.75, end, plain), down(-1.0, go, plain)]],
+            vec![last, (-1.0, WheelPhase::Start), (1.0, WheelPhase::Start)],
+        ),
+        (
+            "a notch under Shift and part of a notch",
+            vec![vec![down(0.5, end, plain), down(1.0, end, shift), down(0.25, go, plain)], vec![down(0.75, go, plain)]],
+            vec![last, (-10.0, WheelPhase::Start), (-1.0, WheelPhase::Start)],
         ),
     ] {
         let passes: Vec<&[Event]> = passes.iter().map(Vec::as_slice).collect();
@@ -1493,6 +1508,37 @@ fn a_wheel_that_zooms_carries_its_lines_and_the_gesture_gathers_them() {
     fixture.advance(1.0);
     let alt = step(&mut fixture, vec![wheel_event(MouseWheelUnit::Line, Vec2::new(0.0, 1.0), TouchPhase::Move, Modifiers::ALT)]);
     assert!(alt.len() == 1 && near(alt[0].zoom_lines, Vec2::new(0.0, 1.0)), "one notch at three times the speed: {alt:?}");
+}
+
+/// A timeline turns the zoom wheel into a scroll. Under a dock over the canvas it does not reach that wheel, so the list
+/// in the dock is not scrolled by it.
+#[trial]
+fn a_covered_sideways_zone_leaves_the_zoom_wheel_of_the_dock_over_it_alone() {
+    let ctrl = Modifiers { ctrl: true, command: true, ..Modifiers::NONE };
+    let [timeline, dock, list] = ["covered_timeline", "covering_dock", "list_in_the_dock"].map(Id::unique);
+    let rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(200.0));
+    let scrolled = |covers: bool| {
+        let read = Cell::new((None, None));
+        let mut show_frame = |ui: &mut Ui| {
+            let zone = WheelTaker::new(timeline, rect).horizontal(true).vertical(true).zoom(true).sideways(Some(SidewaysWheel::Command));
+            register(ui.ctx(), zone);
+            if covers {
+                register(ui.ctx(), WheelTaker::new(dock, rect).covers(true));
+                register(ui.ctx(), WheelTaker::new(list, rect).vertical(true).scrolls(true));
+            }
+            read.set((take(ui.ctx(), timeline), take(ui.ctx(), list)));
+        };
+        let mut frames = Frames::new();
+        frames.idle(2, &mut show_frame);
+        frames.frame(vec![pointer::moved(rect.center())], &mut show_frame);
+        frames.hold(ctrl);
+        frames.frame(vec![wheel_event(MouseWheelUnit::Line, Vec2::new(0.0, -1.0), TouchPhase::Move, ctrl)], &mut show_frame);
+        let moves = |share: Option<Vec2>| share.is_some_and(|scroll| scroll.y != 0.0);
+        let (timeline, list) = read.get();
+        (moves(timeline), moves(list))
+    };
+    assert_eq!(scrolled(false), (true, false), "CONTROL: the bare timeline scrolls by the zoom wheel");
+    assert_eq!(scrolled(true), (false, false), "under the dock it does not, and neither does the list over it");
 }
 
 #[trial]

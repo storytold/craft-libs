@@ -1086,7 +1086,8 @@ mod store {
         let index = index_of(&fixture.index).unwrap();
         let dir = temp("cancel-lock");
         let mut store = user_store(&server, &dir).with_preview_env(None);
-        let lock = store.lock().unwrap();
+        let holder = FontStore::new(dir.clone(), Caller::User);
+        let lock = holder.lock().unwrap();
         let cancel = Cancel::new();
         let flag = cancel.clone();
         let (contended, waiting) = std::sync::mpsc::channel();
@@ -1372,6 +1373,141 @@ mod store {
         // A file from before the choice could be absent: its "off" is the user's.
         std::fs::write(dir.join("settings.json"), br#"{"network":"off","user_sources":[]}"#).unwrap();
         assert_eq!(host(Network::On).network(), Network::Off);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A download for an address that left the list returns and saves no index.
+    #[test]
+    fn a_download_of_a_changed_source_saves_nothing() {
+        use crate::store::INDEX_CACHE;
+        let (server, dir) = (Server::start(), temp("source-during-download"));
+        let store = user_store(&server, &dir);
+        std::fs::create_dir_all(dir.join(INDEX_CACHE)).unwrap();
+        let index = json!({
+            "schema": 1, "version": "1.3", "source": "studio/fonts", "commit": COMMIT,
+            "source_info": {"id": "studio/fonts", "name": "Studio", "file_urls": ["https://cdn.jsdelivr.net/gh/studio/fonts@{ref}/{path}"]},
+            "languages": [], "scripts": [], "families": []
+        });
+        server.serve("user", "a.json", Reply::Ok(index.to_string().into_bytes()));
+        let url = "https://fonts.example.org/a.json";
+        let saved = || entries(&dir.join(INDEX_CACHE)).into_iter().filter(|name| name.starts_with("user-")).count();
+        store.add_user_source(url).unwrap();
+        let source = store.user_sources().remove(0);
+        let settings = dir.join("settings.json");
+        let contents = std::fs::read(&settings).unwrap();
+        std::fs::write(&settings, b"{not json").unwrap();
+        assert!(matches!(store.fetch_user(&source, &Cancel::new()), Err(Error::Io { what, .. }) if what == "reading settings.json"));
+        assert_eq!(saved(), 0);
+        std::fs::write(&settings, contents).unwrap();
+
+        store.replace_user_source(url, "https://fonts.example.org/b.json").unwrap();
+        assert!(store.fetch_user(&source, &Cancel::new()).unwrap().is_none());
+        assert_eq!(saved(), 0, "the old address keeps no index");
+        assert_eq!(store.user_sources().remove(0).last_sha256, None, "the new address is not marked as downloaded");
+
+        store.replace_user_source("https://fonts.example.org/b.json", url).unwrap();
+        assert!(store.fetch_user(&source, &Cancel::new()).unwrap().is_some());
+        assert_eq!(saved(), 1);
+        assert!(store.user_sources().remove(0).last_sha256.is_some());
+        store.remove_user_source(url).unwrap();
+        assert!(store.fetch_user(&source, &Cancel::new()).unwrap().is_none());
+        assert_eq!(saved(), 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_refused_source_address_leaves_the_list_as_it_was() {
+        use crate::store::INDEX_CACHE;
+        const MAX_USER_SOURCES: usize = 64;
+
+        let dir = temp("source-addresses");
+        let mut store = FontStore::new(dir.clone(), Caller::User);
+        let urls = |store: &FontStore| store.user_sources().into_iter().map(|source| source.url).collect::<Vec<_>>();
+        let address = |n: usize| format!("https://example.com/{n}.json");
+        for n in 0..3 {
+            store.add_user_source(&address(n)).unwrap();
+        }
+        store.replace_user_source(&address(1), " https://example.com/new.json ").unwrap();
+        let changed = [address(0), "https://example.com/new.json".to_owned(), address(2)];
+        assert_eq!(urls(&store), changed, "a changed source keeps its place");
+
+        let key: String = sha256_hex(address(0).as_bytes()).chars().take(16).collect();
+        let cache = dir.join(INDEX_CACHE).join(format!("user-{key}"));
+        std::fs::create_dir_all(dir.join(INDEX_CACHE)).unwrap();
+        std::fs::write(&cache, b"cached index").unwrap();
+        let listed = store.user_sources();
+        for bad in [
+            "https://:/index.json",
+            "https://example.com:99999/x.json",
+            "https://example.com:port/x.json",
+            "https://fonts[abc]/x.json",
+            "https://example.com/%zz",
+        ] {
+            assert!(matches!(store.add_user_source(bad), Err(Error::BadUrl(_))), "{bad}");
+            assert!(matches!(store.replace_user_source(&address(0), bad), Err(Error::BadUrl(_))), "{bad}");
+            assert_eq!(store.user_sources(), listed);
+            assert_eq!(std::fs::read(&cache).unwrap(), b"cached index");
+        }
+
+        assert!(matches!(store.replace_user_source(&address(0), "http://example.com/0.json"), Err(Error::BadUrl(_))));
+        assert!(matches!(store.replace_user_source(&address(0), &address(2)), Err(Error::SourceListed(_))));
+        assert!(matches!(store.replace_user_source(&address(1), &address(9)), Err(Error::SourceNotListed(_))));
+        assert!(matches!(store.replace_user_source(&address(1), &address(1)), Err(Error::SourceNotListed(_))));
+        assert!(matches!(store.add_user_source(&address(0)), Err(Error::SourceListed(_))));
+        let agent = FontStore::new(dir.clone(), Caller::Agent);
+        assert!(matches!(agent.replace_user_source(&address(0), &address(9)), Err(Error::NotAllowed)));
+        store.replace_user_source(&address(0), &address(0)).unwrap();
+        assert_eq!(urls(&store), changed);
+
+        let settings = dir.join("settings.json");
+        let backup = settings.with_extension("backup");
+        store.before_write = Some(Box::new({
+            let backup = backup.clone();
+            move |path| {
+                if path.ends_with("settings.json") {
+                    std::fs::rename(path, &backup).unwrap();
+                    std::fs::create_dir(path).unwrap();
+                }
+            }
+        }));
+        let replaced = store.replace_user_source(&address(0), &address(1));
+        store.before_write = None;
+        std::fs::remove_dir(&settings).unwrap();
+        std::fs::rename(&backup, &settings).unwrap();
+        assert!(matches!(replaced, Err(Error::Io { what, .. }) if what == "saving settings.json"));
+        assert_eq!(store.user_sources(), listed);
+        assert_eq!(std::fs::read(&cache).unwrap(), b"cached index");
+
+        // The cached index can't be moved over a folder on its way out.
+        let aside = cache.with_extension("old");
+        std::fs::create_dir(&aside).unwrap();
+        for dropped in [store.replace_user_source(&address(0), &address(1)), store.remove_user_source(&address(0))] {
+            assert!(matches!(dropped, Err(Error::Io { .. })));
+            assert_eq!(store.user_sources(), listed);
+            assert_eq!(std::fs::read(&cache).unwrap(), b"cached index");
+        }
+        std::fs::remove_dir(&aside).unwrap();
+
+        for n in changed.len()..MAX_USER_SOURCES {
+            store.add_user_source(&address(n)).unwrap();
+        }
+        assert!(matches!(store.add_user_source(&address(MAX_USER_SOURCES)), Err(Error::TooManySources(MAX_USER_SOURCES))));
+        assert_eq!(urls(&store).len(), MAX_USER_SOURCES);
+        store.replace_user_source(&address(0), &address(1)).unwrap();
+        assert_eq!(urls(&store).first(), Some(&address(1)), "a full list still takes a changed address");
+        assert_eq!(entries(&dir.join(INDEX_CACHE)), [""; 0], "the old address's index is gone");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn source_addresses_accept_ports_and_ipv6() {
+        let dir = temp("source-hosts");
+        let store = FontStore::new(dir.clone(), Caller::User);
+        let addresses = ["https://sub.example.com:8443/index%2ejson?of[]=1", "https://[::1]/index.json", "https://[2001:db8::1]:8443/index.json"];
+        for address in addresses {
+            store.add_user_source(address).unwrap();
+        }
+        assert_eq!(store.user_sources().into_iter().map(|source| source.url).collect::<Vec<_>>(), addresses);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1976,6 +2112,14 @@ mod store {
         let catalog = catalog_of(&dir, &root);
         catalog.rescan();
         assert!(!catalog.scanned_faces().iter().any(|face| face.path.as_ref().is_some_and(|path| path.starts_with(&stage))));
+
+        // The next change of the store leaves a kept backup alone, also when it could go back.
+        std::fs::remove_dir(dir.join("manifest.json")).unwrap();
+        std::fs::rename(dir.join("manifest.backup"), dir.join("manifest.json")).unwrap();
+        std::fs::remove_dir(&original).unwrap();
+        drop(store.lock().unwrap());
+        assert_eq!(entries(&stage), [file.as_str()]);
+        assert!(!original.exists());
 
         // The same files in the folder of interrupted installs and removals that were saved.
         let staging = dir.join(".staging");

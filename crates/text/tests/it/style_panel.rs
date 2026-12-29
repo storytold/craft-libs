@@ -2,7 +2,7 @@
 //! the character style None (unless the app makes character style 0 a base style); at a bare caret every attempt to
 //! apply a character style warns.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use craft_behavior::Selection;
@@ -47,6 +47,160 @@ fn a_click_applies_alt_clears_overrides_and_a_double_click_opens_options_except_
     let none = fixture.by_label("None").expect("the None row is shown");
     fixture.click(&none).click(&none).idle(4);
     assert!(!taken(&state).contains(&TextStyleAction::Options(0)), "a double click on None opens nothing");
+}
+
+/// How many surfaces are painted behind the row `name`: at least one more than behind a plain row when the row is selected
+/// or has the hover look.
+fn surfaces(fixture: &mut Fixture, name: &str) -> usize {
+    let row = fixture.by_label(name).expect("the row is shown").rect;
+    surfaces_on(&fixture.frame_shapes(), row)
+}
+
+/// How many of `shapes` are surfaces behind `row`.
+fn surfaces_on(shapes: &[egui::Shape], row: egui::Rect) -> usize {
+    let on_row = |shape: &egui::Shape| {
+        let rect = match shape {
+            egui::Shape::Rect(rect) if rect.fill != egui::Color32::TRANSPARENT => rect.rect,
+            _ => return false,
+        };
+        rect.width() > row.width() / 2.0 && row.expand(1.0).contains_rect(rect)
+    };
+    shapes.iter().filter(|shape| on_row(shape)).count()
+}
+
+/// With `one_highlight`, the style in use has a look of its own only while no row is selected; its "+" stays.
+#[trial]
+fn one_highlight_marks_the_selected_row_and_not_the_style_in_use_beside_it() {
+    for one_highlight in [false, true] {
+        let state = Rc::new(RefCell::new(Selection::<u64>::default()));
+        let shared = state.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let rows = [TextStyleRow::new(1, "Emphasis"), TextStyleRow::new(2, "Strong"), TextStyleRow::new(3, "Plain")];
+            TextStylesPanel::new("Character Styles", TextStyleKind::Character, &rows, Bind::bound(&mut *shared.borrow_mut()))
+                .current(Some(1), true)
+                .target(true)
+                .one_highlight(one_highlight)
+                .show(ui);
+        });
+        fixture.idle(10);
+        let in_use = "Emphasis, overridden";
+        assert!(surfaces(&mut fixture, in_use) > surfaces(&mut fixture, "Plain"), "nothing selected: the style in use is marked");
+
+        *state.borrow_mut() = Selection::single(2);
+        fixture.idle(10);
+        assert!(surfaces(&mut fixture, "Strong") > surfaces(&mut fixture, "Plain"), "the selected row is marked");
+        let marked = surfaces(&mut fixture, in_use) > surfaces(&mut fixture, "Plain");
+        assert_eq!(marked, !one_highlight, "the style in use beside it, one_highlight {one_highlight}");
+    }
+}
+
+/// With `one_highlight`, an app that moves the selection off the row clicked last takes the keyboard's row along: the
+/// clicked row keeps no mark while the list holds the focus, and the arrows start from the selected row.
+#[trial]
+fn one_highlight_moves_the_keyboard_row_with_the_selection() {
+    let state = Rc::new(RefCell::new(Selection::<u64>::default()));
+    let shared = state.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let rows = [TextStyleRow::new(1, "Emphasis"), TextStyleRow::new(2, "Strong"), TextStyleRow::new(3, "Plain"), TextStyleRow::new(4, "Quiet")];
+        TextStylesPanel::new("Character Styles", TextStyleKind::Character, &rows, Bind::bound(&mut *shared.borrow_mut()))
+            .one_highlight(true)
+            .show(ui);
+    });
+    fixture.idle(10);
+    let plain = fixture.by_label("Plain").expect("the Plain row is shown");
+    fixture.click(&plain).idle(4);
+    assert_eq!(state.borrow().items, [3], "a click selects the row");
+    // Off the row, so it has no hover look either.
+    fixture.frame(vec![pointer::moved(egui::Pos2::new(-50.0, -50.0))]);
+    *state.borrow_mut() = Selection::single(1);
+    fixture.idle(10);
+    assert_eq!(surfaces(&mut fixture, "Plain"), surfaces(&mut fixture, "Quiet"), "the row clicked last has no mark");
+    fixture.key(Key::ArrowDown, Modifiers::NONE).idle(4);
+    assert_eq!(state.borrow().items, [2], "the arrow starts from the selected row");
+}
+
+/// With `one_highlight`, the arrows start from the style in use while no row is selected, also after a second click on
+/// the selected row deselects it and after the style in use changes.
+#[trial]
+fn one_highlight_starts_the_keys_from_the_style_in_use_while_no_row_is_selected() {
+    let state = Rc::new(RefCell::new((Selection::<u64>::default(), 1)));
+    let shared = state.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let rows = [TextStyleRow::new(1, "Emphasis"), TextStyleRow::new(2, "Strong"), TextStyleRow::new(3, "Plain"), TextStyleRow::new(4, "Quiet")];
+        let mut guard = shared.borrow_mut();
+        let (selection, in_use) = &mut *guard;
+        TextStylesPanel::new("Character Styles", TextStyleKind::Character, &rows, Bind::bound(selection))
+            .current(Some(*in_use), false)
+            .target(true)
+            .one_highlight(true)
+            .show(ui);
+    });
+    fixture.idle(10);
+    let plain = fixture.by_label("Plain").expect("the Plain row is shown");
+    fixture.click(&plain).idle(60);
+    assert_eq!(state.borrow().0.items, [3], "a click selects the row");
+    fixture.click(&plain).idle(4);
+    assert!(state.borrow().0.items.is_empty(), "a second click deselects the row");
+    fixture.key(Key::ArrowDown, Modifiers::NONE).idle(4);
+    assert_eq!(state.borrow().0.items, [2], "the arrow starts from the style in use");
+
+    state.borrow_mut().0 = Selection::default();
+    fixture.idle(10);
+    state.borrow_mut().1 = 3;
+    fixture.idle(10);
+    fixture.key(Key::ArrowDown, Modifiers::NONE).idle(4);
+    assert_eq!(state.borrow().0.items, [4], "the arrow starts from the new style in use");
+}
+
+/// With `one_highlight`, the frames that take a click never mark the style in use beside the row they select.
+#[trial]
+fn one_highlight_marks_one_style_in_the_frame_that_takes_a_click() {
+    let state = Rc::new(RefCell::new(Selection::<u64>::default()));
+    let shared = state.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let rows = [TextStyleRow::new(1, "Emphasis"), TextStyleRow::new(2, "Strong"), TextStyleRow::new(3, "Plain")];
+        TextStylesPanel::new("Character Styles", TextStyleKind::Character, &rows, Bind::bound(&mut *shared.borrow_mut()))
+            .current(Some(1), false)
+            .target(true)
+            .one_highlight(true)
+            .show(ui);
+    });
+    fixture.idle(10);
+    let [in_use, other, clicked] = ["Emphasis", "Strong", "Plain"].map(|name| fixture.by_label(name).expect("the row is shown").rect);
+    fixture.frame(vec![pointer::moved(clicked.center())]);
+    for event in [pointer::press(clicked.center()), pointer::release(clicked.center())] {
+        let shapes = fixture.frame_shapes_with(vec![event]);
+        if !state.borrow().items.is_empty() {
+            assert_eq!(surfaces_on(&shapes, in_use), surfaces_on(&shapes, other), "the style in use beside the clicked row");
+        }
+    }
+    assert_eq!(state.borrow().items, [3], "a click selects the row");
+}
+
+/// With `one_highlight`, a host that takes a click's selection back before the next pass takes the keyboard's row
+/// along.
+#[trial]
+fn one_highlight_follows_a_host_that_takes_a_click_back() {
+    let picks = Rc::new(RefCell::new(Vec::<u64>::new()));
+    let shared = picks.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let rows = [TextStyleRow::new(1, "Emphasis"), TextStyleRow::new(2, "Strong"), TextStyleRow::new(3, "Plain"), TextStyleRow::new(4, "Quiet")];
+        // The host keeps the selection on row 1, whatever the panel was asked to select.
+        let mut selection = Selection::single(1);
+        TextStylesPanel::new("Character Styles", TextStyleKind::Character, &rows, Bind::bound(&mut selection)).one_highlight(true).show(ui);
+        if selection.lead != Some(1) {
+            shared.borrow_mut().extend(selection.lead);
+        }
+    });
+    fixture.idle(10);
+    let plain = fixture.by_label("Plain").expect("the Plain row is shown");
+    fixture.click(&plain).idle(4);
+    assert!(std::mem::take(&mut *picks.borrow_mut()).contains(&3), "a click selects the row");
+    fixture.frame(vec![pointer::moved(egui::Pos2::new(-50.0, -50.0))]);
+    fixture.idle(10);
+    assert_eq!(surfaces(&mut fixture, "Plain"), surfaces(&mut fixture, "Quiet"), "the row clicked last has no mark");
+    fixture.key(Key::ArrowDown, Modifiers::NONE).idle(4);
+    assert_eq!(*picks.borrow(), [2], "the arrow starts from the row the host keeps");
 }
 
 #[trial]
@@ -306,8 +460,8 @@ fn duplicate_none_enables_only_duplicate_for_character_style_none() {
 }
 
 /// A Character Styles panel with [`TextStylesPanel::layer_clicks`] and without the Alt-click tip: None, Emphasis (in use,
-/// overridden) and Strong.
-fn layer_panel() -> (Fixture, Actions) {
+/// overridden) and Strong. `alt_keeps` turns [`TextStylesPanel::alt_click_keeps`] on.
+fn layer_panel(alt_keeps: bool) -> (Fixture, Actions) {
     let state = Rc::new(RefCell::new((Selection::<u64>::default(), Vec::<TextStyleAction>::new())));
     let shared = state.clone();
     let mut fixture = Fixture::new(move |ui| {
@@ -318,6 +472,7 @@ fn layer_panel() -> (Fixture, Actions) {
             .current(Some(1), true)
             .target(true)
             .layer_clicks(true)
+            .alt_click_keeps(alt_keeps)
             .alt_click_tip(false)
             .show(ui);
         actions.extend(out.action);
@@ -332,7 +487,7 @@ fn layer_panel() -> (Fixture, Actions) {
 #[trial]
 fn layer_clicks_apply_with_shift_and_ignore_alt() {
     let button = |pos, pressed, modifiers| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers };
-    let (mut fixture, state) = layer_panel();
+    let (mut fixture, state) = layer_panel(false);
     let mut click = |row: &str, held: u64, mods: Modifiers, one_frame: bool| {
         state.borrow_mut().0 = Selection::single(held);
         let target = fixture.by_label(row).expect("the row is shown");
@@ -407,10 +562,116 @@ fn layer_clicks_apply_with_shift_and_ignore_alt() {
     assert_eq!(state.borrow().0.items, [2]);
 }
 
+/// With `alt_click_keeps` as well, an Alt-click selects and applies as a click does and keeps the overrides, also when the
+/// window hears of the held key only after the click.
+#[trial]
+fn an_alt_click_that_keeps_the_overrides_acts_as_a_click() {
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    let (mut fixture, state) = layer_panel(true);
+    let strong = fixture.by_label("Strong").expect("the row is shown");
+    for late in [false, true] {
+        state.borrow_mut().0 = Selection::single(1);
+        fixture.advance(1.0);
+        if late {
+            fixture.frame(vec![pointer::moved(strong.center())]);
+            fixture.frame(vec![button(strong.center(), true)]);
+            fixture.frame(vec![button(strong.center(), false), egui::Event::ModifiersChanged(Modifiers::ALT)]);
+            fixture.idle(4).frame(vec![egui::Event::ModifiersChanged(Modifiers::NONE)]);
+        } else {
+            fixture.hold(Modifiers::ALT).click(&strong).idle(4);
+            fixture.hold(Modifiers::NONE).idle(2);
+        }
+        assert_eq!(std::mem::take(&mut state.borrow_mut().1), vec![TextStyleAction::apply(2, false)], "the key comes late: {late}");
+        assert_eq!(state.borrow().0.items, [2], "the key comes late: {late}");
+    }
+
+    // The first click of an Alt double click is such a click; the second opens Style Options.
+    fixture.advance(1.0).hold(Modifiers::ALT);
+    fixture.click(&strong).click(&strong).idle(4);
+    fixture.hold(Modifiers::NONE).idle(2);
+    assert_eq!(state.borrow().1, [TextStyleAction::apply(2, false), TextStyleAction::Options(2)]);
+}
+
+/// AccessKit's click on a row is no pointer click, also when the release of a click on no row shares its pass: it acts by
+/// the keys held, so with Alt held it applies and clears the overrides, as without `alt_click_keeps`, and with Alt up it
+/// applies and keeps them; it does not take the release's Alt-click for its own.
+#[trial]
+fn an_access_click_does_not_take_the_alt_release_of_a_click_elsewhere() {
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::ALT };
+    for alt_keeps in [true, false] {
+        for (held, clears) in [(Modifiers::ALT, true), (Modifiers::NONE, false)] {
+            let (mut fixture, state) = layer_panel(alt_keeps);
+            let strong = fixture.by_label("Strong").expect("the row is shown");
+            let beside = strong.center() + egui::vec2(0.0, strong.rect.height() * 1.5);
+            state.borrow_mut().0 = Selection::single(1);
+            fixture.advance(1.0).hold(held);
+            fixture.frame(vec![pointer::moved(beside)]);
+            fixture.frame(vec![button(beside, true)]);
+            fixture.frame(vec![craft_ui::testing::focus::access_request_on(AccessActionKind::Click, &strong), button(beside, false)]);
+            fixture.idle(4).hold(Modifiers::NONE);
+            fixture.idle(2);
+            assert_eq!(
+                std::mem::take(&mut state.borrow_mut().1),
+                vec![TextStyleAction::apply(2, clears)],
+                "alt_click_keeps {alt_keeps}, held {held:?}"
+            );
+            assert_eq!(state.borrow().0.items, [2], "the row it applies is selected: alt_click_keeps {alt_keeps}, held {held:?}");
+        }
+    }
+}
+
+/// A click that comes up a little off the row it went down on, within the click slop, is the click of that row: an
+/// Alt-click does nothing without `alt_click_keeps` and keeps the overrides with it, and a Shift-click applies.
+#[trial]
+fn a_click_released_just_off_its_row_is_still_a_click_of_that_row() {
+    let button = |pos, pressed, modifiers| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers };
+    for (alt_keeps, mods, ran) in [
+        (false, Modifiers::ALT, vec![]),
+        (true, Modifiers::ALT, vec![TextStyleAction::apply(2, false)]),
+        (false, Modifiers::SHIFT, vec![TextStyleAction::apply(2, false)]),
+        (true, Modifiers::SHIFT, vec![TextStyleAction::apply(2, false)]),
+    ] {
+        let (mut fixture, state) = layer_panel(alt_keeps);
+        let strong = fixture.by_label("Strong").expect("the row is shown");
+        let (x, edge) = (strong.center().x, strong.rect.max.y);
+        let (down, up) = (egui::pos2(x, edge - 1.0), egui::pos2(x, edge + 1.0));
+        state.borrow_mut().0 = Selection::single(1);
+        fixture.advance(1.0).hold(mods);
+        fixture.frame(vec![pointer::moved(down)]);
+        fixture.frame(vec![button(down, true, mods)]);
+        fixture.frame(vec![pointer::moved(up), button(up, false, mods)]);
+        fixture.idle(4).hold(Modifiers::NONE);
+        fixture.idle(2);
+        assert_eq!(std::mem::take(&mut state.borrow_mut().1), ran, "alt_click_keeps {alt_keeps}, {mods:?}");
+    }
+}
+
+/// A press of the secondary button while the primary one is held does not end the click of the row the primary one went
+/// down on: its Alt-click is still a click, which does nothing without `alt_click_keeps` and keeps the overrides with it.
+#[trial]
+fn a_secondary_press_during_a_click_leaves_it_a_click_of_its_row() {
+    let button = |pos, button, pressed| egui::Event::PointerButton { pos, button, pressed, modifiers: Modifiers::ALT };
+    for (alt_keeps, ran) in [(false, vec![]), (true, vec![TextStyleAction::apply(2, false)])] {
+        let (mut fixture, state) = layer_panel(alt_keeps);
+        let strong = fixture.by_label("Strong").expect("the row is shown");
+        let at = strong.center();
+        state.borrow_mut().0 = Selection::single(1);
+        fixture.advance(1.0).hold(Modifiers::ALT);
+        fixture.frame(vec![pointer::moved(at)]);
+        fixture.frame(vec![button(at, egui::PointerButton::Primary, true)]);
+        fixture.frame(vec![button(at, egui::PointerButton::Secondary, true)]);
+        fixture.frame(vec![button(at, egui::PointerButton::Primary, false)]);
+        fixture.idle(4).hold(Modifiers::NONE);
+        fixture.idle(2);
+        let applied = std::mem::take(&mut state.borrow_mut().1);
+        assert_eq!(applied, ran, "alt_click_keeps {alt_keeps}");
+    }
+}
+
 /// Without `alt_click_tip` a row's description leaves Alt-click out; the default keeps it ([`ROW_TIP`]).
 #[trial]
 fn a_row_does_not_describe_an_alt_click_the_app_turned_off() {
-    let (fixture, _state) = layer_panel();
+    let (fixture, _state) = layer_panel(false);
     let tip = description(&fixture, "Strong").expect("the row has a description");
     assert!(!tip.contains("Alt") && tip.contains("Style Options"), "{tip}");
     let (fixture, _state) = character_panel("None", false);
@@ -738,9 +999,198 @@ fn a_check_that_refuses_a_picked_batch_keeps_the_selection() {
     assert_eq!(std::mem::take(&mut state.borrow_mut().1), vec![TextStyleAction::Delete(2)], "Delete acts on the style still selected");
 }
 
+/// What the renamable panel holds: the styles, the selection, and the actions and names it reported.
+#[derive(Default)]
+struct Renaming {
+    rows: Vec<TextStyleRow>,
+    selection: Selection<u64>,
+    actions: Vec<TextStyleAction>,
+    names: Vec<(u64, String)>,
+    renamable: bool,
+}
+
+/// A panel over None, Emphasis (current and overridden) and Strong whose app applies the names it reports.
+fn renaming_panel(renamable: bool) -> (Fixture, Rc<RefCell<Renaming>>) {
+    let rows = vec![TextStyleRow::new(0, "None"), TextStyleRow::new(1, "Emphasis"), TextStyleRow::new(2, "Strong")];
+    let state = Rc::new(RefCell::new(Renaming { rows, renamable, ..Renaming::default() }));
+    let shared = state.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let state = &mut *shared.borrow_mut();
+        let out = TextStylesPanel::new("Character Styles", TextStyleKind::Character, &state.rows, Bind::bound(&mut state.selection))
+            .current(Some(1), true)
+            .target(true)
+            .highlighting(true)
+            .renamable(state.renamable)
+            .show(ui);
+        state.actions.extend(out.action);
+        if let Some(renamed) = out.renamed {
+            for row in state.rows.iter_mut().filter(|row| row.id == renamed.id) {
+                row.name.clone_from(&renamed.name);
+            }
+            state.names.push((renamed.id, renamed.name));
+        }
+    });
+    fixture.idle(10);
+    (fixture, state)
+}
+
+/// Selects `ids` and fires Rename as the panel menu does; whether the command was on offer.
+fn rename(fixture: &mut Fixture, state: &Rc<RefCell<Renaming>>, ids: &[u64]) -> bool {
+    state.borrow_mut().selection = Selection::new(ids.to_vec(), ids.last().copied(), ids.first().copied());
+    fixture.idle(2);
+    let queued = commands::fire(fixture.ctx(), TextStyleCommand::Rename, FireSource::Menu);
+    fixture.idle(6);
+    queued
+}
+
+/// Whether a name field is open in the list.
+fn renaming(fixture: &Fixture) -> bool {
+    !fixture.by_role(Role::TEXT_INPUT).is_empty()
+}
+
+/// Rename is on offer for one listed style, and only in a panel that is renamable.
+#[trial]
+fn rename_is_offered_for_one_style_that_is_not_none() {
+    for (renamable, ids, offered) in [
+        (true, &[2_u64][..], true),
+        (true, &[][..], true),
+        (true, &[0][..], false),
+        (true, &[1, 2][..], false),
+        (true, &[9][..], false),
+        (false, &[2][..], false),
+    ] {
+        let (mut fixture, state) = renaming_panel(renamable);
+        assert_eq!(rename(&mut fixture, &state, ids), offered, "renamable {renamable}, selected {ids:?}");
+        assert_eq!(renaming(&fixture), offered, "the field: renamable {renamable}, selected {ids:?}");
+    }
+}
+
+/// The field replaces the whole plain name; Enter reports it once and neither applies the style nor opens its options.
+#[trial]
+fn enter_in_the_row_reports_the_typed_name_of_an_overridden_style() {
+    let (mut fixture, state) = renaming_panel(true);
+    assert!(rename(&mut fixture, &state, &[1]));
+    fixture.type_text("  Loud ").idle(2);
+    fixture.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert_eq!(state.borrow().names, vec![(1, "Loud".to_owned())], "typing replaced all of the name, and its spaces are cut");
+    assert_eq!(state.borrow().actions, vec![], "Enter in the field is no Enter on the row");
+    assert!(!renaming(&fixture), "Enter closed the field");
+}
+
+/// Enter over an empty field or the name as it was, and Escape after typing, report nothing.
+#[trial]
+fn an_empty_or_unchanged_name_and_escape_report_nothing() {
+    for (typed, erase, end) in
+        [("", true, Key::Enter), ("   ", false, Key::Enter), ("", false, Key::Enter), ("Emphasis", false, Key::Enter), ("Loud", false, Key::Escape)]
+    {
+        let (mut fixture, state) = renaming_panel(true);
+        assert!(rename(&mut fixture, &state, &[1]));
+        if erase {
+            fixture.key(Key::Backspace, Modifiers::NONE).idle(2);
+        }
+        if !typed.is_empty() {
+            fixture.type_text(typed).idle(2);
+        }
+        fixture.key(end, Modifiers::NONE).idle(4);
+        assert_eq!(state.borrow().names, vec![], "{typed:?}, erased {erase}, {end:?}");
+        assert!(!renaming(&fixture), "the field closed: {typed:?}, erased {erase}, {end:?}");
+    }
+}
+
+/// Rename fired with the field open ends that edit with its typed name, reported once, and opens the field again.
+#[trial]
+fn rename_with_the_field_open_reports_the_typed_name_once() {
+    let (mut fixture, state) = renaming_panel(true);
+    assert!(rename(&mut fixture, &state, &[2]));
+    fixture.type_text("Loud").idle(2);
+    assert!(commands::fire(fixture.ctx(), TextStyleCommand::Rename, FireSource::Menu));
+    fixture.idle(6);
+    assert_eq!(state.borrow().names, vec![(2, "Loud".to_owned())], "the typed name is kept, once");
+    assert!(renaming(&fixture), "the field is open again");
+    fixture.key(Key::Escape, Modifiers::NONE).idle(4);
+    assert_eq!(state.borrow().names, vec![(2, "Loud".to_owned())], "the second edit reports nothing");
+    assert!(!renaming(&fixture));
+}
+
+/// A double click on a row of a renamable panel opens the options, and F2 starts nothing.
+#[trial]
+fn neither_a_double_click_nor_f2_starts_a_rename() {
+    let (mut fixture, state) = renaming_panel(true);
+    let strong = fixture.by_label("Strong").expect("the Strong row is shown");
+    fixture.click(&strong).click(&strong).idle(4);
+    assert!(state.borrow().actions.contains(&TextStyleAction::Options(2)));
+    assert!(!renaming(&fixture), "a double click");
+    fixture.key(Key::F2, Modifiers::NONE).idle(4);
+    assert!(!renaming(&fixture), "F2");
+}
+
+/// An app that turns renaming off while the field is open gets no name from it.
+#[trial]
+fn turning_renaming_off_closes_the_open_field_without_a_name() {
+    // A Rename still queued from the pass before must not keep the field open.
+    for queued in [false, true] {
+        let (mut fixture, state) = renaming_panel(true);
+        assert!(rename(&mut fixture, &state, &[2]));
+        fixture.type_text("Loud").idle(2);
+        if queued {
+            assert!(commands::fire(fixture.ctx(), TextStyleCommand::Rename, FireSource::Menu));
+        }
+        state.borrow_mut().renamable = false;
+        fixture.idle(4);
+        assert!(!renaming(&fixture), "the field closed, Rename queued: {queued}");
+        fixture.key(Key::Enter, Modifiers::NONE).idle(4);
+        assert_eq!(state.borrow().names, vec![], "Rename queued: {queued}");
+    }
+}
+
+/// An app that closes its document while the field is open gets no name from it, and the field is closed.
+#[trial]
+fn closing_the_document_closes_the_open_field_without_a_name() {
+    for queued in [false, true] {
+        let no_document = Rc::new(Cell::new(false));
+        let shared_flag = no_document.clone();
+        let state = Rc::new(RefCell::new(Renaming {
+            rows: vec![TextStyleRow::new(0, "None"), TextStyleRow::new(1, "Emphasis"), TextStyleRow::new(2, "Strong")],
+            renamable: true,
+            ..Renaming::default()
+        }));
+        let shared = state.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let state = &mut *shared.borrow_mut();
+            let out = TextStylesPanel::new("Character Styles", TextStyleKind::Character, &state.rows, Bind::bound(&mut state.selection))
+                .current(Some(1), true)
+                .target(true)
+                .highlighting(true)
+                .renamable(state.renamable)
+                .no_document(shared_flag.get())
+                .show(ui);
+            state.actions.extend(out.action);
+            if let Some(renamed) = out.renamed {
+                state.names.push((renamed.id, renamed.name));
+            }
+        });
+        fixture.idle(10);
+        assert!(rename(&mut fixture, &state, &[2]));
+        fixture.type_text("Loud").idle(2);
+        if queued {
+            assert!(commands::fire(fixture.ctx(), TextStyleCommand::Rename, FireSource::Menu));
+        }
+        no_document.set(true);
+        fixture.idle(4);
+        assert!(!renaming(&fixture), "the field closed, Rename queued: {queued}");
+        fixture.key(Key::Enter, Modifiers::NONE).idle(4);
+        assert_eq!(state.borrow().names, vec![], "Rename queued: {queued}");
+    }
+}
+
 /// A panel of `kind` with the four-button footer over style 0, "Emphasis" (current and overridden) and "Strong", whose
 /// rows can be dragged.
 fn four_button_panel(kind: TextStyleKind) -> (Fixture, Actions) {
+    four_button_panel_with(kind, false)
+}
+
+/// [`four_button_panel`] in an app with no document open when `no_document`.
+fn four_button_panel_with(kind: TextStyleKind, no_document: bool) -> (Fixture, Actions) {
     let state = Rc::new(RefCell::new((Selection::<u64>::default(), Vec::<TextStyleAction>::new())));
     let shared = state.clone();
     let mut fixture = Fixture::new(move |ui| {
@@ -752,6 +1202,7 @@ fn four_button_panel(kind: TextStyleKind) -> (Fixture, Actions) {
             .target(true)
             .highlighting(true)
             .four_button_footer(true)
+            .no_document(no_document)
             .show(ui);
         actions.extend(out.action);
     });
@@ -799,11 +1250,64 @@ fn a_row_dropped_on_new_or_delete_of_the_four_button_footer_is_duplicated_or_del
     }
 }
 
-/// The words about a character style are not shown in a Paragraph Styles panel.
+/// In a Paragraph Styles panel the four-button footer names the paragraph style.
 #[trial]
-fn the_four_button_footer_of_a_paragraph_panel_does_not_name_a_character_style() {
+fn the_four_button_footer_of_a_paragraph_panel_names_the_paragraph_style() {
     let (fixture, _) = four_button_panel(TextStyleKind::Paragraph);
     let names = button_names(&fixture);
     assert_eq!(names.len(), 4, "{names:?}");
-    assert!(!names.iter().any(|name| name.contains("character")), "{names:?}");
+    assert!(names[1..].iter().all(|name| name.contains("paragraph style")), "{names:?}");
+}
+
+/// With `no_document` rows the app still lists report nothing: not for a click, a double click, the Delete key, a drop on
+/// a footer button or a row menu entry, each of which reports an action with a document open.
+#[trial]
+fn no_document_silences_the_rows_the_app_still_lists() {
+    for no_document in [false, true] {
+        let (mut fixture, state) = four_button_panel_with(TextStyleKind::Paragraph, no_document);
+        let check = |what: &str, fixture: &mut Fixture| {
+            fixture.idle(4);
+            let ran = std::mem::take(&mut state.borrow_mut().1);
+            assert_eq!(ran.is_empty(), no_document, "{what}: {ran:?}");
+        };
+        let row = fixture.by_label("Strong").expect("the Strong row is shown");
+        fixture.advance(1.0).click(&row);
+        check("a click", &mut fixture);
+        fixture.advance(1.0).click(&row).click(&row);
+        check("a double click", &mut fixture);
+        fixture.advance(1.0).key(Key::Delete, Modifiers::NONE);
+        check("the Delete key", &mut fixture);
+        for at in [2, 3] {
+            let name = button_names(&fixture)[at].clone();
+            let to = fixture.by_label(&name).expect("the footer button").center();
+            fixture.advance(1.0).drag_at(row.center(), to - row.center());
+            check(&name, &mut fixture);
+        }
+        for item in ["Clear Override", "Delete Style"] {
+            let ran = menu_ran(&mut fixture, &state, "Strong", item);
+            assert_eq!(ran.is_empty(), no_document, "{item}: {ran:?}");
+        }
+    }
+}
+
+/// With `no_document` every footer button is disabled, also while the app still holds the selection of a closed document.
+#[trial]
+fn no_document_disables_every_footer_button() {
+    for no_document in [false, true] {
+        let mut selection = Selection::single(1);
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = TextStylesPanel::new("Styles", TextStyleKind::Paragraph, &[], Bind::bound(&mut selection))
+                .current(Some(1), true)
+                .target(true)
+                .four_button_footer(true)
+                .no_document(no_document)
+                .show(ui);
+        });
+        fixture.idle(10);
+        let buttons = fixture.by_role(Role::BUTTON);
+        assert_eq!(buttons.len(), 4);
+        for button in buttons {
+            assert_eq!(fixture.tree().is_disabled_key(button.node), no_document, "{:?}", fixture.tree().name_of(button.node));
+        }
+    }
 }

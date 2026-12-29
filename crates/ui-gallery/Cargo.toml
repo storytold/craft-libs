@@ -38,7 +38,7 @@ test = false
 # One feature per domain crate whose stories the viewer links; `apps` is all of them and the default. A build
 # that needs one crate's stories only (the story renderer) turns the default off and names the crate.
 default = ["apps"]
-apps = ["artcraft-ui", "automation", "browse", "color-ui", "draw", "imaging", "layers", "menu", "pages", "print", "review", "table", "text", "timeline", "audio", "dialogs", "font-manager", "update"]
+apps = ["artcraft-ui", "automation", "browse", "color-ui", "draw", "imaging", "layers", "menu", "pages", "plugin-ui", "print","review", "table", "text", "timeline", "audio", "dialogs", "font-manager", "update"]
 artcraft-ui = ["dep:craft-artcraft-ui"]
 automation = ["dep:craft-automation"]
 browse = ["dep:craft-browse"]
@@ -48,6 +48,7 @@ imaging = ["dep:craft-imaging"]
 layers = ["dep:craft-layers"]
 menu = ["dep:craft-menu"]
 pages = ["dep:craft-pages"]
+plugin-ui = ["dep:craft-plugin-ui"]
 print = ["dep:craft-print"]
 review = ["dep:craft-review"]
 table = ["dep:craft-table"]
@@ -94,6 +95,7 @@ craft-imaging = { workspace = true, features = ["suite"], optional = true }
 craft-layers = { workspace = true, features = ["suite"], optional = true }
 craft-menu = { workspace = true, features = ["suite"], optional = true }
 craft-pages = { workspace = true, features = ["suite"], optional = true }
+craft-plugin-ui = { workspace = true, features = ["suite"], optional = true }
 craft-print = { workspace = true, features = ["suite"], optional = true }
 craft-review = { workspace = true, features = ["suite"], optional = true }
 craft-table = { workspace = true, features = ["suite"], optional = true }

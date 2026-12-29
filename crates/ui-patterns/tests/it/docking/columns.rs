@@ -9,12 +9,13 @@ use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, BodyCx, Pad, PlainData, Role, Show as _, ShowContainer as _, SizeLimits, Tracked, Validity};
 use craft_ui::display::Text;
 use craft_ui::docking::{
-    ColumnCards, DividerKind, DockConfig, DockGrid, DockHeights, DockPanels, DockSizes, GroupAt, GroupSize, IconicMode, PanelSpec, PanelSpecs,
-    SourceKind, group_heights,
+    ColumnCards, DividerKind, DockConfig, DockGrid, DockHeights, DockPanels, DockSizes, GroupAt, GroupSize, HidePanels, IconicMode, PanelSpec,
+    PanelSpecs, SourceKind, group_heights,
 };
 use craft_ui::layout_components::Row;
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::runtime::env::{Direction, Message, RootEnv};
+use craft_ui::runtime::windows::ResizeEdge;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Modifiers, PointerButton, Pos2, Rect, Ui, Vec2};
 use std::cell::{Cell, RefCell};
@@ -2146,8 +2147,17 @@ struct RecordedArea {
     workspace: Rc<RefCell<SharedWorkspace>>,
     /// The events of `DockAreaOutput::edit`, in order.
     edits: Rc<RefCell<Vec<EditEvent<SharedWorkspace>>>>,
+    /// The start with every action of `DockAreaOutput::actions` applied in order, as a host that replays them holds it.
+    replayed: Rc<RefCell<SharedWorkspace>>,
     /// The inner edge of the dock column in the last pass.
     edge: Rc<Cell<Option<Rect>>>,
+}
+
+/// Applies `actions` to `replayed`, which takes every one of them.
+fn replay(replayed: &RefCell<SharedWorkspace>, actions: Vec<Action<u32>>) {
+    for action in actions {
+        Arc::make_mut(&mut replayed.borrow_mut()).apply(action, false, |_| Permissions::ALL).expect("the host's copy takes the action");
+    }
 }
 
 fn recorded_area(start: &SharedWorkspace, policy: EditPolicy) -> RecordedArea {
@@ -2168,7 +2178,8 @@ fn hosted_area(start: &SharedWorkspace, policy: Option<EditPolicy>, check: Works
     let shown = ShownViews::default();
     let edits: Rc<RefCell<Vec<EditEvent<SharedWorkspace>>>> = Rc::default();
     let edge: Rc<Cell<Option<Rect>>> = Rc::default();
-    let (held, recorded, column_edge) = (Rc::clone(&workspace), Rc::clone(&edits), Rc::clone(&edge));
+    let replayed = Rc::new(RefCell::new(Arc::clone(start)));
+    let (held, recorded, column_edge, copy) = (Rc::clone(&workspace), Rc::clone(&edits), Rc::clone(&edge), Rc::clone(&replayed));
     let mut panels = FloorViews { shown: Rc::clone(&shown), apart: false };
     let specs = Tracked::new(FloorSpecs);
     let mut fixture = Fixture::new(move |ui| {
@@ -2186,25 +2197,1379 @@ fn hosted_area(start: &SharedWorkspace, policy: Option<EditPolicy>, check: Works
         }
         *held.borrow_mut() = workspace;
         recorded.borrow_mut().extend(out.edit);
+        replay(&copy, out.actions);
         let is_edge = |kind: &SourceKind<u32>| matches!(kind, SourceKind::Divider(DividerKind::ColumnEdge(_)));
         column_edge.set(out.sources.iter().find(|source| is_edge(&source.kind)).map(|source| source.rect));
     });
     fixture.room(Vec2::new(900.0, 700.0)).settle();
-    RecordedArea { fixture, shown, workspace, edits, edge }
+    RecordedArea { fixture, shown, workspace, edits, replayed, edge }
+}
+
+/// The `before` and `after` of the only gesture in `events`: one `Begin`, its updates and one `Commit`.
+fn only_gesture(events: &[EditEvent<SharedWorkspace>], name: &str) -> (SharedWorkspace, SharedWorkspace) {
+    let [EditEvent::Begin { id, .. }, updates @ .., EditEvent::Commit { id: ended, before: Mixed::Same(before), after, .. }] = events else {
+        panic!("{name}: one gesture from its begin to its commit: {events:?}")
+    };
+    assert_eq!(ended, id, "{name}: the commit ends the gesture that began");
+    assert!(updates.len() > 1, "{name}: the drag proposes a size as it moves");
+    assert!(updates.iter().all(|event| matches!(event, EditEvent::Update { id: update, .. } if update == id)), "{name}: {updates:?}");
+    (Arc::clone(before), Arc::clone(after))
 }
 
 impl RecordedArea {
-    /// The `before` and `after` of the only gesture recorded since the last call: one `Begin`, its updates and one `Commit`.
+    /// The `before` and `after` of the only gesture recorded since the last call ([`only_gesture`]).
     fn gesture(&self, name: &str) -> (SharedWorkspace, SharedWorkspace) {
-        let events = std::mem::take(&mut *self.edits.borrow_mut());
-        let [EditEvent::Begin { id, .. }, updates @ .., EditEvent::Commit { id: ended, before: Mixed::Same(before), after, .. }] = events.as_slice()
-        else {
-            panic!("{name}: one gesture from its begin to its commit: {events:?}")
+        only_gesture(&std::mem::take(&mut *self.edits.borrow_mut()), name)
+    }
+
+    /// The rect the view of the group of `panel` showed at in the last pass.
+    fn view(&self, panel: u32) -> Rect {
+        self.shown.borrow().iter().find(|(shown, _, _)| *shown == panel).expect("the group's view runs").1
+    }
+}
+
+/// A press (`pressed`) or release of the middle button at `pos`, which no divider takes.
+fn middle(pos: Pos2, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton { pos, button: PointerButton::Middle, pressed, modifiers: Modifiers::NONE }
+}
+
+/// The dividers whose drags the area reports as resizes of a dock column, a flyout or an accordion, as
+/// [`divider_workspace`] and [`divider_drag`] name them.
+const COLUMN_DIVIDERS: [&str; 5] = ["groups", "column edge", "sections", "collapsed column edge", "flyout"];
+
+/// A workspace that shows the divider named `divider`, one of [`COLUMN_DIVIDERS`].
+fn divider_workspace(divider: &str) -> SharedWorkspace {
+    match divider {
+        "sections" => Arc::new(Workspace::new(Layout::new(Some(Node::stack(vec![StackEntry::new(10), StackEntry::new(12)])), Vec::new()))),
+        "collapsed column edge" | "flyout" => {
+            let column = Column::new(vec![Group::new(vec![10], 0)]).with_iconic(true);
+            let root = Node::split(Axis::X, SplitSize::Ratio(0.6), Node::tabs(vec![1], 0), Node::dock(DockEdge::End, vec![column]));
+            Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))
+        }
+        _ => with_dock_width(&floor_workspace([None, Some(500.0), None]), 280.0),
+    }
+}
+
+/// The grip of the divider named `divider` in an area over its [`divider_workspace`], and a drag of it. Opens the flyout
+/// first where the divider is its edge.
+fn divider_drag(area: &mut RecordedArea, divider: &str) -> (Pos2, Vec2) {
+    match divider {
+        "groups" => (last_grip(&area.shown), Vec2::new(0.0, -250.0)),
+        "column edge" => (area.edge.get().expect("the column shows its edge").center(), Vec2::new(-40.0, 0.0)),
+        "flyout" => {
+            let tree = area.fixture.tree();
+            let named = |node| craft_ui::testing::access::name(tree, node) == Some("Panel 10");
+            let icon = area.fixture.by_role(Role::BUTTON).into_iter().find(|button| named(button.node)).expect("the column shows the panel's icon");
+            area.fixture.click(&icon).settle();
+            area.edits.borrow_mut().clear();
+            let flyout = area.view(10);
+            (Pos2::new(flyout.center().x, flyout.bottom()), Vec2::new(0.0, 60.0))
+        }
+        _ => {
+            let dividers = area.fixture.by_role(Role::SPLITTER);
+            let by = if divider == "sections" { Vec2::new(0.0, 40.0) } else { Vec2::new(-30.0, 0.0) };
+            (dividers.last().expect("the area shows the divider").rect.center(), by)
+        }
+    }
+}
+
+/// Escape, or the window losing the focus, ends the drag of a column's, a flyout's or an accordion's divider with a
+/// cancel and no edit: every size goes back to the drag's start, also for a host that waits for the commit, applies the
+/// edits itself or replays the area's actions, and the release that follows edits nothing.
+#[trial]
+fn a_canceled_column_divider_drag_goes_back_to_its_start() {
+    let cases = [
+        (Some(EditPolicy::WriteThrough), CancelReason::Escape),
+        (Some(EditPolicy::OnCommit), CancelReason::Escape),
+        (None, CancelReason::Escape),
+        (Some(EditPolicy::WriteThrough), CancelReason::Blur),
+    ];
+    for (policy, reason) in cases {
+        for divider in COLUMN_DIVIDERS {
+            let name = format!("{divider}, {policy:?}, {reason:?}");
+            let start = divider_workspace(divider);
+            let mut area = hosted_area(&start, policy, |_| Validity::Ok);
+            let (grip, by) = divider_drag(&mut area, divider);
+            area.fixture.drag_hold_at(grip, by);
+            assert_ne!(*area.replayed.borrow(), start, "{name}: the actions follow the drag");
+            if reason == CancelReason::Escape {
+                area.fixture.key(egui::Key::Escape, Modifiers::NONE);
+            } else {
+                area.fixture.frame(vec![egui::Event::WindowFocused(false)]);
+            }
+            area.fixture.release_at(grip + by).settle();
+            let events = std::mem::take(&mut *area.edits.borrow_mut());
+            let [EditEvent::Begin { id, .. }, updates @ .., EditEvent::Cancel { id: ended, reason: told, before, .. }] = events.as_slice() else {
+                panic!("{name}: one gesture from its begin to its cancel: {events:?}")
+            };
+            assert!(updates.iter().all(|event| matches!(event, EditEvent::Update { id: update, .. } if update == id)), "{name}: {updates:?}");
+            assert_eq!(ended, id, "{name}: the cancel ends the gesture that began");
+            // A flyout's edge is a resize of its layer, which does not say why it was canceled.
+            assert_eq!(*told, if divider == "flyout" { CancelReason::Dismissed } else { reason }, "{name}");
+            assert_eq!(*before, Some(Mixed::Same(Arc::clone(&start))), "{name}: the cancel holds the drag's start");
+            assert_eq!(*area.workspace.borrow(), start, "{name}");
+            assert_eq!(*area.replayed.borrow(), start, "{name}: the actions end where the edit does");
+        }
+    }
+}
+
+/// Escape after a dock command ended the gesture of a drag that is still held edits nothing more: the sizes the gesture
+/// committed stay, and the canceled drag saves no heights of its own.
+#[trial]
+fn escape_after_a_dock_command_ended_a_column_drag_edits_nothing() {
+    use craft_ui::docking::DockCommands;
+    use craft_ui::runtime::commands::{FireSource, fire};
+
+    for divider in ["groups", "flyout"] {
+        let start = divider_workspace(divider);
+        let mut area = recorded_area(&start, EditPolicy::WriteThrough);
+        let (grip, by) = divider_drag(&mut area, divider);
+        area.fixture.drag_hold_at(grip, by);
+        assert!(fire(area.fixture.ctx(), DockCommands::ClosePanel, FireSource::Key), "{divider}: a panel can close");
+        area.fixture.idle(2);
+        let after_command = Arc::clone(&area.workspace.borrow());
+        let left = after_command.layout().panels();
+        assert_eq!(left.len() + 1, start.layout().panels().len(), "{divider}: a panel closed while the divider was held");
+        assert!(left.contains(&&10), "{divider}: the column under the drag stays");
+        area.edits.borrow_mut().clear();
+        area.fixture.key(egui::Key::Escape, Modifiers::NONE).release_at(grip + by).settle();
+        assert_eq!(area.edits.borrow().len(), 0, "{divider}: Escape edits nothing: {:?}", area.edits.borrow());
+        assert_eq!(*area.workspace.borrow(), after_command, "{divider}");
+    }
+}
+
+/// A native dialog that opens during a divider's drag ends the press for the host, not for the user: the drag commits the
+/// size it reached.
+#[trial]
+fn a_native_dialog_during_a_column_divider_drag_commits_it() {
+    use craft_ui::runtime::frame::FrameInput;
+
+    let start = divider_workspace("column edge");
+    let mut area = recorded_area(&start, EditPolicy::WriteThrough);
+    let dialog = Rc::new(Cell::new(false));
+    let open = Rc::clone(&dialog);
+    area.fixture.app_input(move |_, _| FrameInput::new(RootEnv::new()).external_modal(open.get())).settle();
+    let (grip, by) = divider_drag(&mut area, "column edge");
+    area.fixture.drag_hold_at(grip, by);
+    dialog.set(true);
+    area.fixture.idle(2);
+    let (before, after) = area.gesture("the dialog opened");
+    assert_eq!(before, start, "the commit goes back to the drag's start");
+    assert_ne!(after, start, "the drag changed the width");
+    assert_eq!(after, *area.workspace.borrow(), "the size the drag reached stays");
+}
+
+/// A divider's drag ends at its own release: another button that is still held then neither delays the commit nor the
+/// heights the release saves.
+#[trial]
+fn a_divider_drag_ends_at_its_own_release_while_another_button_is_held() {
+    for divider in COLUMN_DIVIDERS {
+        let mut area = recorded_area(&divider_workspace(divider), EditPolicy::WriteThrough);
+        let (grip, by) = divider_drag(&mut area, divider);
+        let started = Arc::clone(&area.workspace.borrow());
+        area.fixture.drag_hold_at(grip, by).frame(vec![middle(grip + by, true)]);
+        assert!(area.edits.borrow().iter().all(|event| !matches!(event, EditEvent::Commit { .. })), "{divider}: the drag goes on");
+        area.fixture.release_at(grip + by).idle(2);
+        let (before, after) = area.gesture(divider);
+        assert_eq!(before, started, "{divider}: the commit goes back to the drag's start");
+        assert_eq!(after, *area.workspace.borrow(), "{divider}: the commit holds what the release saved");
+        if divider == "groups" {
+            assert!(end_columns(after.layout())[0].groups[0].height.is_some(), "the release saves the height the drag showed");
+        }
+        area.fixture.frame(vec![middle(grip + by, false)]).settle();
+        assert_eq!(area.edits.borrow().len(), 0, "{divider}: the other button's release edits nothing: {:?}", area.edits.borrow());
+    }
+}
+
+/// A key on a divider is one edit, also while a button is held somewhere else: the held button is no drag of the
+/// divider.
+#[trial]
+fn a_key_on_a_divider_is_one_edit_while_a_button_is_held() {
+    let start = floor_workspace([None, Some(500.0), None]);
+    let mut area = recorded_area(&start, EditPolicy::WriteThrough);
+    focus_last_divider(&mut area.fixture, &area.shown);
+    let canvas = Pos2::new(100.0, 300.0);
+    area.fixture.frame(vec![pointer::moved(canvas)]).frame(vec![middle(canvas, true)]);
+    area.fixture.key(egui::Key::Home, Modifiers::NONE).idle(2);
+    {
+        let events = area.edits.borrow();
+        let [EditEvent::Set { before, after, .. }] = events.as_slice() else { panic!("one edit: {events:?}") };
+        assert_eq!(*before, Mixed::Same(Arc::clone(&start)));
+        assert_eq!(*after, *area.workspace.borrow());
+        assert!(end_columns(after.layout())[0].groups[0].height.is_some(), "the height the move saves is in the edit");
+    }
+    area.fixture.frame(vec![middle(canvas, false)]).settle();
+    assert_eq!(area.edits.borrow().len(), 1, "the button's release edits nothing: {:?}", area.edits.borrow());
+}
+
+/// A canvas split in two rows, with panels 13 and 14, beside the dock column of [`floor_workspace`].
+fn split_canvas_workspace() -> SharedWorkspace {
+    let floor = with_dock_width(&floor_workspace([None, Some(500.0), None]), 280.0);
+    let Some(Node::Split { second: dock, .. }) = floor.layout().root.clone() else { panic!("a dock beside the canvas") };
+    let canvas = Node::split(Axis::Y, SplitSize::Ratio(0.5), Node::tabs(vec![13], 0), Node::tabs(vec![14], 0));
+    Arc::new(Workspace::new(Layout::new(Some(Node::split(Axis::X, SplitSize::Ratio(0.6), canvas, *dock)), Vec::new())))
+}
+
+/// The size of the canvas' split in [`split_canvas_workspace`].
+fn canvas_split(workspace: &SharedWorkspace) -> SplitSize {
+    match workspace.layout().root.as_ref().and_then(|root| node_at(root, &[false])) {
+        Some(Node::Split { size, .. }) => *size,
+        other => panic!("the canvas stays split: {other:?}"),
+    }
+}
+
+/// The divider between the two rows of the canvas.
+fn canvas_divider(area: &RecordedArea) -> craft_ui::testing::Target {
+    let (above, below) = (area.view(13), area.view(14));
+    let between = |rect: &Rect| rect.center().y > above.center().y && rect.center().y < below.center().y && rect.center().x < above.right();
+    area.fixture.by_role(Role::SPLITTER).into_iter().find(|divider| between(&divider.rect)).expect("a divider between the rows")
+}
+
+/// The grip of the divider named `divider` in an area over [`split_canvas_workspace`], and a drag of it.
+fn named_divider(area: &RecordedArea, divider: &str) -> (Pos2, Vec2) {
+    match divider {
+        "groups" => (last_grip(&area.shown), Vec2::new(0.0, -100.0)),
+        "column edge" => (area.edge.get().expect("the column shows its edge").center(), Vec2::new(-40.0, 0.0)),
+        _ => (canvas_divider(area).center(), Vec2::new(0.0, 60.0)),
+    }
+}
+
+/// A drag whose commit the binding's check refuses also goes back for a host that replays the area's actions, whether or
+/// not the binding took the sizes of the drag as it moved.
+#[trial]
+fn a_refused_divider_drag_gives_its_actions_back() {
+    let start = split_canvas_workspace();
+    for policy in [EditPolicy::WriteThrough, EditPolicy::OnCommit] {
+        for divider in ["groups", "column edge", "split"] {
+            let mut area = checked_area(&start, policy, |_| Validity::Refuse(Message::new("The sizes stay")));
+            let (grip, by) = named_divider(&area, divider);
+            area.fixture.drag_hold_at(grip, by);
+            assert_ne!(*area.replayed.borrow(), start, "{policy:?}, {divider}: the actions follow the drag");
+            area.fixture.release_at(grip + by).settle();
+            let last = area.edits.borrow().last().cloned();
+            assert!(matches!(last, Some(EditEvent::Cancel { reason: CancelReason::Refused, .. })), "{policy:?}, {divider}: {last:?}");
+            assert_eq!(*area.workspace.borrow(), start, "{policy:?}, {divider}");
+            assert_eq!(*area.replayed.borrow(), start, "{policy:?}, {divider}: the actions end where the edit does");
+        }
+    }
+}
+
+/// Escape ends the drag of a split's divider before its release and takes its size back, also for a host that replays
+/// the area's actions.
+#[trial]
+fn escape_during_a_split_drag_gives_its_actions_back() {
+    let start = split_canvas_workspace();
+    for policy in [EditPolicy::WriteThrough, EditPolicy::OnCommit] {
+        let mut area = recorded_area(&start, policy);
+        let (grip, by) = named_divider(&area, "split");
+        area.fixture.drag_hold_at(grip, by);
+        assert_ne!(*area.replayed.borrow(), start, "{policy:?}: the actions follow the drag");
+        area.fixture.key(egui::Key::Escape, Modifiers::NONE);
+        let last = area.edits.borrow().last().cloned();
+        assert!(matches!(last, Some(EditEvent::Cancel { .. })), "{policy:?}: Escape ends the drag: {last:?}");
+        area.fixture.release_at(grip + by).settle();
+        assert_eq!(*area.workspace.borrow(), start, "{policy:?}");
+        assert_eq!(*area.replayed.borrow(), start, "{policy:?}: the actions end where the edit does");
+    }
+}
+
+/// A split's divider follows the pointer also for a host that takes only the commit: the drag ends at the size it ends at
+/// where the host takes each update, however many passes it is held.
+#[trial]
+fn a_split_drag_reaches_the_same_size_when_only_its_commit_is_taken() {
+    let start = split_canvas_workspace();
+    let [through, committed] = [EditPolicy::WriteThrough, EditPolicy::OnCommit].map(|policy| {
+        let mut area = recorded_area(&start, policy);
+        let (grip, by) = named_divider(&area, "split");
+        area.fixture.drag_hold_at(grip, by).idle(3).release_at(grip + by).settle();
+        let reached = canvas_split(&area.workspace.borrow());
+        let SplitSize::Ratio(share) = reached else { panic!("{policy:?}: the split keeps its unit: {reached:?}") };
+        share
+    });
+    assert!(through > 0.55, "the drag moves the divider: {through}");
+    assert!((through - committed).abs() < 0.001, "{through} with every update, {committed} with the commit alone");
+}
+
+/// The actions of a split's drag name only the splits it resizes: a host's edit of another split during the drag is not
+/// reported back.
+#[trial]
+fn a_split_drag_reports_no_split_the_host_resized() {
+    let start = split_canvas_workspace();
+    for policy in [EditPolicy::WriteThrough, EditPolicy::OnCommit] {
+        let mut area = recorded_area(&start, policy);
+        let (grip, by) = named_divider(&area, "split");
+        area.fixture.drag_hold_at(grip, by);
+        let share = |workspace: &SharedWorkspace| match workspace.layout().root {
+            Some(Node::Split { size, .. }) => size,
+            _ => panic!("the root stays split"),
         };
-        assert_eq!(ended, id, "{name}: the commit ends the gesture that began");
-        assert!(updates.len() > 1, "{name}: the drag proposes a size as it moves");
-        assert!(updates.iter().all(|event| matches!(event, EditEvent::Update { id: update, .. } if update == id)), "{name}: {updates:?}");
-        (Arc::clone(before), Arc::clone(after))
+        // The host's copy of the actions does not hear of the edit, so it shows whether an action names that split.
+        let resize = Action::resize_split(Vec::new(), SplitSize::Ratio(0.7));
+        Arc::make_mut(&mut *area.workspace.borrow_mut()).apply(resize, false, |_| Permissions::ALL).expect("the root's split resizes");
+        area.fixture.frame(vec![pointer::moved(grip + by * 0.5)]).release_at(grip + by * 0.5).settle();
+        assert_eq!(share(&area.workspace.borrow()), SplitSize::Ratio(0.7), "{policy:?}: the host's edit stays");
+        assert_eq!(share(&area.replayed.borrow()), share(&start), "{policy:?}: no action names the split the host resized");
+        assert_eq!(canvas_split(&area.replayed.borrow()), canvas_split(&area.workspace.borrow()), "{policy:?}: the actions end where the host is");
+    }
+}
+
+/// A refused drag also goes back for a host that replays the area's actions when the host edits its workspace in the
+/// pass of the release.
+#[trial]
+fn a_refused_divider_drag_gives_its_actions_back_beside_the_hosts_edit() {
+    let start = split_canvas_workspace();
+    let mut area = checked_area(&start, EditPolicy::OnCommit, |_| Validity::Refuse(Message::new("The sizes stay")));
+    let (grip, by) = (last_grip(&area.shown), Vec2::new(0.0, -100.0));
+    area.fixture.drag_hold_at(grip, by);
+    assert_ne!(*area.replayed.borrow(), start, "the actions follow the drag");
+    for workspace in [&area.workspace, &area.replayed] {
+        let minimize = Action::set_minimized(10, true);
+        Arc::make_mut(&mut *workspace.borrow_mut()).apply(minimize, false, |_| Permissions::ALL).expect("the group minimizes");
+    }
+    let edited = Arc::clone(&area.workspace.borrow());
+    area.fixture.release_at(grip + by).settle();
+    let last = area.edits.borrow().last().cloned();
+    assert!(matches!(last, Some(EditEvent::Cancel { reason: CancelReason::Refused, .. })), "{last:?}");
+    assert_eq!(*area.workspace.borrow(), edited, "the host's edit stays");
+    assert_eq!(*area.replayed.borrow(), edited, "the actions take back the drag alone");
+}
+
+/// A column whose width the user never set shows at the width it had, for a host that replays the actions of a refused
+/// drag: no action takes a width back.
+#[trial]
+fn a_refused_drag_of_an_unsized_column_replays_to_the_width_it_showed() {
+    let start = floor_workspace([None, Some(500.0), None]);
+    let mut area = checked_area(&start, EditPolicy::WriteThrough, |_| Validity::Refuse(Message::new("The sizes stay")));
+    let (shown, edge) = (area.view(11).width(), area.edge.get().expect("the column shows its edge").center());
+    area.fixture.drag_at(edge, Vec2::new(-40.0, 0.0)).settle();
+    assert_eq!(*area.workspace.borrow(), start);
+    let replayed = Arc::clone(&area.replayed.borrow());
+    let copy = recorded_area(&replayed, EditPolicy::WriteThrough);
+    assert!((copy.view(11).width() - shown).abs() < 1.0, "the copy shows the column as it was: {} for {shown}", copy.view(11).width());
+}
+
+/// A split's change that the binding's check refuses does not reach the divider drag of a column that runs in the same
+/// pass.
+#[trial]
+fn a_refused_split_change_reaches_no_column_drag_of_its_pass() {
+    let start = split_canvas_workspace();
+    let check = |workspace: &SharedWorkspace| {
+        if canvas_split(workspace) == SplitSize::Ratio(0.5) { Validity::Ok } else { Validity::Refuse(Message::new("The rows keep their share")) }
+    };
+    let mut area = checked_area(&start, EditPolicy::OnCommit, check);
+    let divider = canvas_divider(&area);
+    for _ in 0..24 {
+        if craft_ui::testing::access::focused_key(area.fixture.tree()) == divider.node {
+            break;
+        }
+        area.fixture.key(egui::Key::Tab, Modifiers::NONE).idle(2);
+    }
+    assert_eq!(craft_ui::testing::access::focused_key(area.fixture.tree()), divider.node, "Tab reaches the rows' divider");
+    let (grip, by) = (last_grip(&area.shown), Vec2::new(0.0, -100.0));
+    area.fixture.drag_hold_at(grip, by);
+    let key = |pressed| egui::Event::Key { key: egui::Key::ArrowDown, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+    let to = grip + by - Vec2::new(0.0, 20.0);
+    area.fixture.frame(vec![pointer::moved(to), key(true)]).frame(vec![key(false)]);
+    area.fixture.release_at(to).settle();
+    {
+        let events = area.edits.borrow();
+        let splits: Vec<SplitSize> = events.iter().filter_map(EditEvent::landed).map(canvas_split).collect();
+        assert!(splits.len() > 2, "the column's drag proposes its sizes: {events:?}");
+        assert!(splits.iter().all(|split| *split == SplitSize::Ratio(0.5)), "no edit carries the refused split: {splits:?}");
+    }
+    let (before, after) = area.gesture("the column's drag");
+    assert_eq!(before, start);
+    assert_eq!(after, *area.workspace.borrow());
+    assert_eq!(canvas_split(&area.replayed.borrow()), SplitSize::Ratio(0.5), "no action resizes the split");
+}
+
+/// The area reports an action's edit as the binding's check left it: nothing for one it refuses, and the value it gave
+/// in place of another.
+#[trial]
+fn an_actions_edit_is_reported_as_the_check_left_it() {
+    use craft_ui::docking::DockCommands;
+    use craft_ui::runtime::commands::{FireSource, fire};
+
+    let start = with_dock_width(&floor_workspace([None, Some(500.0), None]), 280.0);
+    let whole = |workspace: &SharedWorkspace| workspace.layout().panels().len() == 4;
+    assert!(whole(&start), "the workspace shows four panels");
+
+    let mut refused = checked_area(&start, EditPolicy::WriteThrough, |workspace| {
+        if workspace.layout().panels().len() == 4 { Validity::Ok } else { Validity::Refuse(Message::new("Every panel stays")) }
+    });
+    assert!(fire(refused.fixture.ctx(), DockCommands::ClosePanel, FireSource::Key), "a panel can close");
+    refused.fixture.settle();
+    assert_eq!(*refused.workspace.borrow(), start);
+    assert_eq!(refused.edits.borrow().len(), 0, "a refused action is no edit: {:?}", refused.edits.borrow());
+    assert_eq!(*refused.replayed.borrow(), start, "nor an action");
+
+    // The check answers the closed canvas with a workspace whose column is wider.
+    let mut fixed = checked_area(&start, EditPolicy::WriteThrough, |workspace| {
+        if workspace.layout().panels().len() == 4 { Validity::Ok } else { Validity::Fix(with_dock_width(workspace, 320.0)) }
+    });
+    assert!(fire(fixed.fixture.ctx(), DockCommands::ClosePanel, FireSource::Key), "a panel can close");
+    fixed.fixture.settle();
+    let events = fixed.edits.borrow();
+    let [EditEvent::Set { after, .. }] = events.as_slice() else { panic!("one edit: {events:?}") };
+    assert!(!whole(after), "the panel closed");
+    assert_eq!(*after, *fixed.workspace.borrow(), "the edit holds what the binding holds");
+    drop(events);
+
+    // The check answers with a workspace built anew, which knows nothing of the windows the area showed before.
+    let mut shown = Arc::clone(&start);
+    Arc::make_mut(&mut shown).raise_window_floor(500);
+    let mut anew = checked_area(&shown, EditPolicy::WriteThrough, |workspace| {
+        let layout = workspace.layout();
+        if layout.panels().len() == 4 { Validity::Ok } else { Validity::Fix(Arc::new(Workspace::new(Layout::new(layout.root.clone(), Vec::new())))) }
+    });
+    assert!(fire(anew.fixture.ctx(), DockCommands::ClosePanel, FireSource::Key), "a panel can close");
+    anew.fixture.settle();
+    assert_eq!(anew.workspace.borrow().layout().window_floor(), 500, "a new window takes no id the area has shown");
+}
+
+/// A dock area that shows only a floating window, and what it reported.
+struct RecordedWindow {
+    fixture: Fixture,
+    workspace: Rc<RefCell<SharedWorkspace>>,
+    edits: Rc<RefCell<Vec<EditEvent<SharedWorkspace>>>>,
+    /// As [`RecordedArea::replayed`].
+    replayed: Rc<RefCell<SharedWorkspace>>,
+    /// The grip on the window's right side in the last pass.
+    grip: Rc<Cell<Option<Rect>>>,
+    /// Whether the host hides the window.
+    hidden: Rc<Cell<bool>>,
+}
+
+/// An area showing `column` in a floating window over [`Tools`], bound with `policy`.
+fn recorded_window(column: Column<u32>, policy: EditPolicy) -> RecordedWindow {
+    hosted_window(column, Some(policy))
+}
+
+/// A [`RecordedWindow`] bound with `policy`, or with none over a given workspace, whose edits the host applies.
+fn hosted_window(column: Column<u32>, policy: Option<EditPolicy>) -> RecordedWindow {
+    let at = Rect::from_min_size(Pos2::new(200.0, 80.0), Vec2::new(100.0, 100.0));
+    let start = Arc::new(Workspace::new(Layout::new(None, vec![Floating::new(100, column, at)])));
+    let (workspace, replayed) = (Rc::new(RefCell::new(Arc::clone(&start))), Rc::new(RefCell::new(start)));
+    let edits: Rc<RefCell<Vec<EditEvent<SharedWorkspace>>>> = Rc::default();
+    let grip: Rc<Cell<Option<Rect>>> = Rc::default();
+    let (held, recorded, copy, right) = (Rc::clone(&workspace), Rc::clone(&edits), Rc::clone(&replayed), Rc::clone(&grip));
+    let hidden: Rc<Cell<bool>> = Rc::default();
+    let hides = Rc::clone(&hidden);
+    let specs = Tracked::new(Tools);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut workspace = held.borrow().clone();
+        let hide = if hides.get() { HidePanels::All } else { HidePanels::None };
+        let bind = match policy {
+            Some(policy) => Bind::bound(&mut workspace).policy(policy),
+            None => Bind::given(Arc::clone(&workspace)),
+        };
+        let out = DockArea::new("Recorded window", bind, &specs, &mut Tools, DockConfig::default()).hide(hide).show(ui);
+        if policy.is_none() {
+            for event in &out.edit {
+                event.apply(&mut workspace);
+            }
+        }
+        *held.borrow_mut() = workspace;
+        recorded.borrow_mut().extend(out.edit);
+        replay(&copy, out.actions);
+        let is_right = |kind: &SourceKind<u32>| matches!(kind, SourceKind::WindowResize(_, ResizeEdge::Right));
+        right.set(out.sources.iter().find(|source| is_right(&source.kind)).map(|source| source.rect));
+    });
+    fixture.settle();
+    edits.borrow_mut().clear();
+    RecordedWindow { fixture, workspace, edits, replayed, grip, hidden }
+}
+
+/// A resize of a floating window that also sets its column's steps, or the width of its collapsed column, is one
+/// gesture with both: an undo history gets one step, and Escape takes both back. The actions do the same when the
+/// binding takes only the commit.
+#[trial]
+fn a_window_resize_that_sizes_its_column_is_one_gesture() {
+    type Size = fn(&Column<u32>) -> Option<f32>;
+    let stepped = Column::new(vec![Group::new(vec![TOOLS], 0)]).with_steps(1);
+    let collapsed = Column::new(vec![Group::new(vec![1], 0)]).with_iconic(true);
+    let cases: [(&str, Column<u32>, Size, f32); 2] = [
+        ("steps", stepped, |column| column.steps.map(f32::from), 1.5 * (grid().width(2) - grid().width(1))),
+        ("collapsed width", collapsed, |column| column.iconic_width, 40.0),
+    ];
+    let bound = |policy: EditPolicy| cases.clone().map(|(name, column, size_of, by)| (format!("{name}, {policy:?}"), column, size_of, by, policy));
+    for (name, column, size_of, by, policy) in [bound(EditPolicy::WriteThrough), bound(EditPolicy::OnCommit)].concat() {
+        let name = name.as_str();
+        let size = |workspace: &SharedWorkspace| size_of(&workspace.layout().floating[0].column);
+        let mut window = recorded_window(column, policy);
+        let start = Arc::clone(&window.workspace.borrow());
+        let grip = window.grip.get().expect("the window shows its right grip").center();
+        let by = Vec2::new(by, 0.0);
+
+        let side = right_side(&window);
+        window.fixture.drag_hold_at(grip, by).idle(1);
+        assert_ne!(size(&window.replayed.borrow()), size(&start), "{name}: the drag sizes the column as it moves");
+        assert!(right_side(&window) > side + 1.0, "{name}: the window shows the size the drag reached");
+        window.fixture.key(egui::Key::Escape, Modifiers::NONE).release_at(grip + by).settle();
+        let canceled = std::mem::take(&mut *window.edits.borrow_mut());
+        let [EditEvent::Begin { .. }, .., EditEvent::Cancel { .. }] = canceled.as_slice() else { panic!("{name}: one gesture: {canceled:?}") };
+        assert!(!canceled.iter().any(|event| matches!(event, EditEvent::Set { .. })), "{name}: no edit stands beside the gesture: {canceled:?}");
+        assert_eq!(*window.workspace.borrow(), start, "{name}: Escape takes the size back");
+        assert_eq!(*window.replayed.borrow(), start, "{name}: and so do the actions");
+
+        window.fixture.drag_hold_at(grip, by).release_at(grip + by).settle();
+        let (before, after) = only_gesture(&std::mem::take(&mut *window.edits.borrow_mut()), name);
+        assert_eq!(before, start, "{name}: the commit goes back to the drag's start");
+        assert_eq!(after, *window.workspace.borrow(), "{name}");
+        assert!(size(&after) > size(&before), "{name}: the commit holds the column's size: {:?}", size(&after));
+        assert_eq!(*window.replayed.borrow(), after, "{name}: the actions make the same change");
+    }
+}
+
+/// A window that the host hides while it is resized goes back to where the resize began, also for a host that replays
+/// the area's actions.
+#[trial]
+fn a_window_hidden_during_its_resize_gives_its_actions_back() {
+    for policy in [EditPolicy::WriteThrough, EditPolicy::OnCommit] {
+        let collapsed = Column::new(vec![Group::new(vec![1], 0)]).with_iconic(true);
+        let mut window = recorded_window(collapsed, policy);
+        let start = Arc::clone(&window.workspace.borrow());
+        let grip = window.grip.get().expect("the window shows its right grip").center();
+        let by = Vec2::new(40.0, 0.0);
+        window.fixture.drag_hold_at(grip, by);
+        assert_ne!(*window.replayed.borrow(), start, "{policy:?}: the actions follow the drag");
+        window.hidden.set(true);
+        window.fixture.release_at(grip + by).settle();
+        let last = window.edits.borrow().last().cloned();
+        assert!(matches!(last, Some(EditEvent::Cancel { reason: CancelReason::Removed, .. })), "{policy:?}: {last:?}");
+        assert_eq!(*window.workspace.borrow(), start, "{policy:?}");
+        assert_eq!(*window.replayed.borrow(), start, "{policy:?}: the actions end where the edit does");
+    }
+}
+
+/// Escape gives a resized window its column's width back also after the panel the resize was named by left the window. The
+/// column that panel went to keeps its own width.
+#[trial]
+fn a_canceled_window_resize_sizes_its_own_window_after_a_panel_left_it() {
+    let collapsed = Column::new(vec![Group::new(vec![1, 2], 0)]).with_iconic(true);
+    let mut window = recorded_window(collapsed, EditPolicy::WriteThrough);
+    let grip = window.grip.get().expect("the window shows its right grip").center();
+    let by = Vec2::new(40.0, 0.0);
+    window.fixture.drag_hold_at(grip, by);
+    let away = Rect::from_min_size(Pos2::new(500.0, 300.0), Vec2::splat(100.0));
+    let widths = |workspace: &RefCell<SharedWorkspace>| {
+        let width = |panel: u32| {
+            let workspace = workspace.borrow();
+            let holds = workspace.layout().floating.iter().find(|window| window.contains(&panel)).expect("the panel floats");
+            holds.column.iconic_width
+        };
+        [width(1), width(2)]
+    };
+    for workspace in [&window.workspace, &window.replayed] {
+        let mut workspace = workspace.borrow_mut();
+        let next = Arc::make_mut(&mut workspace);
+        next.apply(Action::float(1, away), false, |_| Permissions::ALL).expect("the panel floats on its own");
+        next.apply(Action::resize_iconic(1, Some(90.0)), false, |_| Permissions::ALL).expect("its column takes a width");
+    }
+    window.fixture.settle();
+    let [moved, resized] = widths(&window.workspace);
+    assert_eq!(moved, Some(90.0), "the panel's own column");
+    assert_ne!(resized, None, "the drag sized the window's column");
+    window.fixture.key(egui::Key::Escape, Modifiers::NONE).release_at(grip + by).settle();
+    assert_eq!(widths(&window.workspace), [Some(90.0), None], "Escape takes back only the width of the resized window");
+    assert_eq!(widths(&window.replayed), [Some(90.0), None], "and so do the actions");
+}
+
+/// A dock action during a window's resize follows the resize's commit, so the workspace it is built on holds the size the
+/// resize has reached, also for a host that takes only commits, and an undo history gets a step for each. The resize goes
+/// on as another gesture, whose Escape takes back only its own part.
+#[trial]
+fn a_dock_action_during_a_window_resize_follows_its_commit() {
+    use craft_ui::docking::DockCommands;
+    use craft_ui::runtime::commands::{FireSource, fire};
+
+    let bound = |policy| [(policy, false), (policy, true)];
+    for (policy, moves) in [bound(EditPolicy::WriteThrough), bound(EditPolicy::OnCommit)].concat() {
+        let name = format!("{policy:?}, the pointer moves: {moves}");
+        let width = |workspace: &SharedWorkspace| workspace.layout().floating[0].column.iconic_width;
+        let collapsed = Column::new(vec![Group::new(vec![1, 2], 0)]).with_iconic(true);
+        let mut window = recorded_window(collapsed, policy);
+        let start = Arc::clone(&window.workspace.borrow());
+        let grip = window.grip.get().expect("the window shows its right grip").center();
+        let by = Vec2::new(40.0, 0.0);
+        window.fixture.drag_hold_at(grip, by);
+        assert!(fire(window.fixture.ctx(), DockCommands::ClosePanel, FireSource::Key), "{name}: a panel can close");
+        let to = if moves { grip + by + Vec2::new(10.0, 0.0) } else { grip + by };
+        window.fixture.frame(if moves { vec![pointer::moved(to)] } else { Vec::new() }).idle(2);
+
+        let events = std::mem::take(&mut *window.edits.borrow_mut());
+        let [gesture @ .., EditEvent::Set { before, after, .. }] = events.as_slice() else { panic!("{name}: the action comes last: {events:?}") };
+        let (began, reached) = only_gesture(gesture, &name);
+        assert_eq!(began, start, "{name}: the commit goes back to the resize's start");
+        assert!(width(&reached).is_some(), "{name}: the commit holds the width");
+        assert_eq!(*before, Mixed::Same(Arc::clone(&reached)), "{name}: the action starts from what the resize reached");
+        assert_eq!(width(after), width(&reached), "{name}: the action keeps the width");
+        assert_eq!(after.layout().panels().len(), 1, "{name}: a panel closed");
+        assert_eq!(*window.workspace.borrow(), *after, "{name}: the workspace holds both");
+        assert_eq!(*window.replayed.borrow(), *after, "{name}: and so do the actions");
+
+        // The button is still down.
+        let further = to + Vec2::new(20.0, 0.0);
+        window.fixture.frame(vec![pointer::moved(further)]);
+        assert!(width(&window.replayed.borrow()) > width(after), "{name}: the resize goes on");
+        window.fixture.key(egui::Key::Escape, Modifiers::NONE).release_at(further).settle();
+        assert_eq!(*window.workspace.borrow(), *after, "{name}: Escape goes back to the action");
+        assert_eq!(*window.replayed.borrow(), *after, "{name}: and so do the actions");
+    }
+}
+
+/// A resize by keys reports nothing between two keys, and a dock action that runs then still follows its commit.
+#[trial]
+fn a_dock_action_during_a_window_resize_by_keys_follows_its_commit() {
+    use craft_ui::docking::DockCommands;
+    use craft_ui::runtime::commands::{FireSource, WindowCommand, fire};
+
+    for policy in [EditPolicy::WriteThrough, EditPolicy::OnCommit] {
+        let name = format!("{policy:?}");
+        let mut window = recorded_window(Column::new(vec![Group::new(vec![1, 2], 0)]), policy);
+        let start = Arc::clone(&window.workspace.borrow());
+        let wide = |workspace: &SharedWorkspace| workspace.layout().floating[0].rect.width();
+        window.fixture.key(egui::Key::Tab, Modifiers::NONE).idle(2);
+        assert!(fire(window.fixture.ctx(), WindowCommand::Size, FireSource::Menu), "{name}: the window sizes by keys");
+        window.fixture.idle(2);
+        for _ in 0..3 {
+            window.fixture.key(egui::Key::ArrowRight, Modifiers::NONE).idle(1);
+        }
+        assert!(wide(&window.replayed.borrow()) > wide(&start), "{name}: the keys size the window");
+        assert!(fire(window.fixture.ctx(), DockCommands::ClosePanel, FireSource::Key), "{name}: a panel can close");
+        window.fixture.idle(2);
+
+        let events = std::mem::take(&mut *window.edits.borrow_mut());
+        let [gesture @ .., EditEvent::Set { before, after, .. }] = events.as_slice() else { panic!("{name}: the action comes last: {events:?}") };
+        let (began, reached) = only_gesture(gesture, &name);
+        assert_eq!(began, start, "{name}: the commit goes back to the resize's start");
+        assert!(wide(&reached) > wide(&start), "{name}: the commit holds the width");
+        assert_eq!(*before, Mixed::Same(Arc::clone(&reached)), "{name}: the action starts from what the resize reached");
+        assert_eq!(after.layout().panels().len(), 1, "{name}: a panel closed");
+        assert_eq!(*window.workspace.borrow(), *after, "{name}: the workspace holds both");
+        assert_eq!(*window.replayed.borrow(), *after, "{name}: and so do the actions");
+    }
+}
+
+/// Enter after a dock action ended a resize by keys edits nothing, and after another arrow key it commits that key's change
+/// alone.
+#[trial]
+fn enter_after_a_dock_action_ended_a_window_resize_by_keys_edits_only_what_changed_since() {
+    use craft_ui::docking::DockCommands;
+    use craft_ui::runtime::commands::{FireSource, WindowCommand, fire};
+
+    let bound = |policy| [(policy, false), (policy, true)];
+    for (policy, further) in [bound(EditPolicy::WriteThrough), bound(EditPolicy::OnCommit)].concat() {
+        let name = format!("{policy:?}, another arrow: {further}");
+        let mut window = recorded_window(Column::new(vec![Group::new(vec![1, 2], 0)]), policy);
+        let wide = |workspace: &SharedWorkspace| workspace.layout().floating[0].rect.width();
+        window.fixture.key(egui::Key::Tab, Modifiers::NONE).idle(2);
+        assert!(fire(window.fixture.ctx(), WindowCommand::Size, FireSource::Menu), "{name}: the window sizes by keys");
+        window.fixture.idle(2).key(egui::Key::ArrowRight, Modifiers::NONE).idle(1);
+        assert!(fire(window.fixture.ctx(), DockCommands::ClosePanel, FireSource::Key), "{name}: a panel can close");
+        window.fixture.idle(2);
+        let closed = Arc::clone(&window.workspace.borrow());
+        assert_eq!(closed.layout().panels().len(), 1, "{name}: a panel closed");
+        window.edits.borrow_mut().clear();
+
+        if further {
+            window.fixture.key(egui::Key::ArrowRight, Modifiers::NONE).idle(1);
+        }
+        window.fixture.key(egui::Key::Enter, Modifiers::NONE).idle(2);
+        let events = std::mem::take(&mut *window.edits.borrow_mut());
+        if further {
+            let [EditEvent::Begin { id, .. }, EditEvent::Update { .. }, EditEvent::Commit { id: ended, before, after, .. }] = events.as_slice()
+            else {
+                panic!("{name}: the arrow begins another gesture, which Enter commits: {events:?}")
+            };
+            assert_eq!((ended, before), (id, &Mixed::Same(Arc::clone(&closed))), "{name}");
+            assert!(wide(after) > wide(&closed), "{name}: the arrow widens the window: {events:?}");
+            assert_eq!(*window.workspace.borrow(), *after, "{name}");
+        } else {
+            assert_eq!(events.len(), 0, "{name}: {events:?}");
+            assert_eq!(*window.workspace.borrow(), closed, "{name}");
+        }
+        assert_eq!(*window.replayed.borrow(), *window.workspace.borrow(), "{name}: the actions end where the edits do");
+    }
+}
+
+/// The right end of the window's right grip, which moves with the window's right side.
+fn right_side(window: &RecordedWindow) -> f32 {
+    window.grip.get().expect("the window shows its right grip").right()
+}
+
+/// Starts `command` for the window by its keys.
+fn start_keys(window: &mut RecordedWindow, command: craft_ui::runtime::commands::WindowCommand) {
+    use craft_ui::runtime::commands::{FireSource, fire};
+
+    window.fixture.key(egui::Key::Tab, Modifiers::NONE).idle(2);
+    assert!(fire(window.fixture.ctx(), command, FireSource::Menu), "the window takes the command");
+    window.fixture.idle(2);
+}
+
+/// Each arrow key of a window's move or resize starts from where the one before left the window, which shows there, and
+/// Enter commits them all: also when the binding takes only the commit.
+#[trial]
+fn the_arrows_of_a_window_move_or_resize_add_up_with_each_binding() {
+    use craft_ui::runtime::commands::WindowCommand;
+
+    let plain = Column::new(vec![Group::new(vec![1, 2], 0)]);
+    let collapsed = plain.clone().with_iconic(true);
+    let cases = [
+        ("resize", WindowCommand::Size, plain.clone()),
+        ("move", WindowCommand::Move, plain),
+        ("resize of a collapsed window", WindowCommand::Size, collapsed),
+    ];
+    for (what, command, column) in cases {
+        let ends = [Some(EditPolicy::WriteThrough), Some(EditPolicy::OnCommit), None].map(|policy| {
+            let name = format!("{what}, {policy:?}");
+            let mut window = hosted_window(column.clone(), policy);
+            let start = Arc::clone(&window.workspace.borrow());
+            start_keys(&mut window, command);
+            let mut side = right_side(&window);
+            let steps = [(); 3].map(|()| {
+                window.fixture.key(egui::Key::ArrowRight, Modifiers::NONE).idle(1);
+                let step = right_side(&window) - side;
+                side += step;
+                step
+            });
+            assert!(steps[0] > 0.5, "{name}: the first arrow moves the window's side: {steps:?}");
+            assert!(steps.iter().all(|step| (step - steps[0]).abs() < 0.1), "{name}: each arrow adds the same step: {steps:?}");
+            window.fixture.key(egui::Key::Enter, Modifiers::NONE).idle(2);
+            assert!((right_side(&window) - side).abs() < 0.1, "{name}: Enter keeps the window where the keys left it");
+
+            let (before, after) = only_gesture(&std::mem::take(&mut *window.edits.borrow_mut()), &name);
+            assert_eq!(before, start, "{name}: the commit goes back to the start");
+            assert_eq!(after, *window.workspace.borrow(), "{name}");
+            assert_eq!(after, *window.replayed.borrow(), "{name}: the actions make the same change");
+            after
+        });
+        let [through, committed, given] = ends;
+        assert_eq!(committed, through, "{what}: a binding that takes only the commit ends at the same place");
+        assert_eq!(given, through, "{what}: and so does a given workspace");
+    }
+}
+
+/// Escape after the arrows of a window's resize shows the window at its start again, also when the binding never held the
+/// steps.
+#[trial]
+fn escape_takes_back_every_arrow_of_a_window_resize() {
+    use craft_ui::runtime::commands::WindowCommand;
+
+    for policy in [Some(EditPolicy::WriteThrough), Some(EditPolicy::OnCommit), None] {
+        let mut window = hosted_window(Column::new(vec![Group::new(vec![1, 2], 0)]), policy);
+        let (start, side) = (Arc::clone(&window.workspace.borrow()), right_side(&window));
+        start_keys(&mut window, WindowCommand::Size);
+        for _ in 0..2 {
+            window.fixture.key(egui::Key::ArrowRight, Modifiers::NONE).idle(1);
+        }
+        assert!(right_side(&window) > side + 0.5, "{policy:?}: the window shows the size the keys gave it");
+        window.fixture.key(egui::Key::Escape, Modifiers::NONE).idle(2);
+        assert!((right_side(&window) - side).abs() < 0.1, "{policy:?}: the window shows its first size");
+        let last = window.edits.borrow().last().cloned();
+        assert!(matches!(last, Some(EditEvent::Cancel { reason: CancelReason::Dismissed, .. })), "{policy:?}: {last:?}");
+        assert_eq!(*window.workspace.borrow(), start, "{policy:?}");
+        assert_eq!(*window.replayed.borrow(), start, "{policy:?}: the actions end where the edit does");
+    }
+}
+
+/// The Move command during a resize by keys commits the resize, so Escape takes back the move alone. A resize that no key
+/// changed ends without an edit.
+#[trial]
+fn a_move_that_begins_during_a_resize_by_keys_commits_the_resize() {
+    use craft_ui::runtime::commands::{FireSource, WindowCommand, fire};
+
+    for policy in [Some(EditPolicy::WriteThrough), Some(EditPolicy::OnCommit), None] {
+        for resized in [true, false] {
+            let name = format!("{policy:?}, resized: {resized}");
+            let mut window = hosted_window(Column::new(vec![Group::new(vec![1, 2], 0)]), policy);
+            let start = Arc::clone(&window.workspace.borrow());
+            start_keys(&mut window, WindowCommand::Size);
+            if resized {
+                window.fixture.key(egui::Key::ArrowRight, Modifiers::NONE).idle(1);
+            }
+            assert!(fire(window.fixture.ctx(), WindowCommand::Move, FireSource::Menu), "{name}: the window moves by keys");
+            window.fixture.idle(2);
+            let sized = Arc::clone(&window.workspace.borrow());
+            let events = std::mem::take(&mut *window.edits.borrow_mut());
+            match (resized, events.as_slice()) {
+                (true, [EditEvent::Begin { id, .. }, EditEvent::Update { .. }, EditEvent::Commit { id: ended, before, after, .. }, next]) => {
+                    assert_eq!((ended, before), (id, &Mixed::Same(Arc::clone(&start))), "{name}");
+                    assert!(after.layout().floating[0].rect.width() > start.layout().floating[0].rect.width(), "{name}: {events:?}");
+                    assert_eq!(sized, *after, "{name}: the host holds the size");
+                    assert!(matches!(next, EditEvent::Begin { id: next, .. } if next != id), "{name}: the move begins: {next:?}");
+                }
+                (false, [EditEvent::Begin { id, .. }, EditEvent::Cancel { id: ended, reason, before: None, .. }, next]) => {
+                    assert_eq!((ended, *reason), (id, CancelReason::Unchanged), "{name}");
+                    assert_eq!(sized, start, "{name}");
+                    assert!(matches!(next, EditEvent::Begin { id: next, .. } if next != id), "{name}: the move begins: {next:?}");
+                }
+                _ => panic!("{name}: the resize ends before the move begins: {events:?}"),
+            }
+
+            window.fixture.key(egui::Key::ArrowRight, Modifiers::NONE).idle(1);
+            assert_ne!(*window.replayed.borrow(), sized, "{name}: the arrow moves the window");
+            window.fixture.key(egui::Key::Escape, Modifiers::NONE).idle(2);
+            assert_eq!(*window.workspace.borrow(), sized, "{name}: Escape takes back the move alone");
+            assert_eq!(*window.replayed.borrow(), sized, "{name}: and so do the actions");
+        }
+    }
+}
+
+/// A move that begins during a resize by keys starts from the window's first size when the binding's check refuses the
+/// resize's commit.
+#[trial]
+fn a_move_after_a_refused_resize_by_keys_starts_from_the_first_size() {
+    use craft_ui::runtime::commands::{FireSource, WindowCommand, fire};
+    use craft_ui::testing::focus::{AccessActionKind, access_request_on};
+
+    const WIDTH: f32 = 200.0;
+    let at = Rect::from_min_size(Pos2::new(300.0, 60.0), Vec2::new(WIDTH, 200.0));
+    let start = Arc::new(Workspace::new(Layout::new(None, vec![Floating::single(100, vec![4], 0, at)])));
+    let mut area = checked_area(&start, EditPolicy::OnCommit, |workspace| {
+        if (workspace.layout().floating[0].rect.width() - WIDTH).abs() < 0.1 {
+            Validity::Ok
+        } else {
+            Validity::Refuse(Message::new("The width stays"))
+        }
+    });
+    let tabs = area.fixture.by_role(Role::TAB);
+    let tab = *tabs.first().expect("the window shows its tab");
+    area.fixture.frame(vec![access_request_on(AccessActionKind::Focus, &tab)]).idle(2);
+    assert!(fire(area.fixture.ctx(), WindowCommand::Size, FireSource::Menu), "the window sizes by keys");
+    area.fixture.idle(2).key(egui::Key::ArrowRight, Modifiers::NONE).idle(1);
+    let rect = |workspace: &RefCell<SharedWorkspace>| workspace.borrow().layout().floating[0].rect;
+    assert!(rect(&area.replayed).width() > WIDTH + 0.5, "the arrow proposes a larger width");
+
+    assert!(fire(area.fixture.ctx(), WindowCommand::Move, FireSource::Menu), "the window moves by keys");
+    area.fixture.idle(2);
+    assert_eq!(*area.workspace.borrow(), start, "the check refuses the resize");
+    assert_eq!(*area.replayed.borrow(), start, "and the actions take it back");
+    area.fixture.key(egui::Key::ArrowRight, Modifiers::NONE).idle(1).key(egui::Key::Enter, Modifiers::NONE).idle(2);
+    let moved = rect(&area.workspace);
+    assert!(moved.left() > at.left() + 0.5, "the move is kept: {moved:?}");
+    assert!((moved.width() - WIDTH).abs() < 0.1, "at the first width: {moved:?}");
+    assert_eq!(*area.replayed.borrow(), *area.workspace.borrow(), "the actions end where the edits do");
+}
+
+/// A host's own edit between two arrows of a window's resize keeps the size the first one reached. When the host gives the
+/// window itself another size, the next arrow starts from that one.
+#[trial]
+fn an_edit_of_the_host_between_two_arrows_keeps_the_size_unless_it_sizes_the_window() {
+    use craft_ui::runtime::commands::WindowCommand;
+
+    let wide =
+        |workspace: &SharedWorkspace| workspace.layout().floating.iter().find(|window| window.contains(&1)).expect("the window stays").rect.width();
+    let away = Rect::from_min_size(Pos2::new(500.0, 300.0), Vec2::splat(100.0));
+    let larger = Rect::from_min_size(Pos2::new(200.0, 80.0), Vec2::new(180.0, 100.0));
+    for policy in [EditPolicy::WriteThrough, EditPolicy::OnCommit] {
+        for sizes_window in [false, true] {
+            let name = format!("{policy:?}, the host sizes the window: {sizes_window}");
+            let mut window = recorded_window(Column::new(vec![Group::new(vec![1, 2], 0)]), policy);
+            let start = wide(&window.workspace.borrow());
+            start_keys(&mut window, WindowCommand::Size);
+            window.fixture.key(egui::Key::ArrowRight, Modifiers::NONE).idle(1);
+            let step = wide(&window.replayed.borrow()) - start;
+            assert!(step > 0.5, "{name}: the arrow widens the window");
+
+            let edit = if sizes_window { Action::move_floating(1, larger) } else { Action::float(2, away) };
+            for workspace in [&window.workspace, &window.replayed] {
+                let mut workspace = workspace.borrow_mut();
+                Arc::make_mut(&mut workspace).apply(edit.clone(), false, |_| Permissions::ALL).expect("the host's edit applies");
+            }
+            // The arrow comes in the first pass that shows the host's edit.
+            window.fixture.key(egui::Key::ArrowRight, Modifiers::NONE).idle(1);
+            window.fixture.key(egui::Key::Enter, Modifiers::NONE).idle(2);
+            let expected = if sizes_window { larger.width() + step } else { start + 2.0 * step };
+            let held = Arc::clone(&window.workspace.borrow());
+            assert!((wide(&held) - expected).abs() < 0.1, "{name}: {} for {expected}", wide(&held));
+            assert_eq!(held.layout().floating.len(), if sizes_window { 1 } else { 2 }, "{name}: the host's edit stays");
+            assert_eq!(*window.replayed.borrow(), held, "{name}: the actions end where the edit does");
+        }
+    }
+}
+
+/// A host that renames a window's only panel between two arrows of its resize keeps the size the first one reached: the
+/// next arrow adds to it, and Escape takes both back, the width of a collapsed column too.
+#[trial]
+fn a_window_whose_only_panel_is_renamed_keeps_its_running_resize() {
+    use craft_ui::runtime::commands::WindowCommand;
+
+    let plain = Column::new(vec![Group::new(vec![1], 0)]);
+    let columns = [("plain", plain.clone()), ("collapsed", plain.with_iconic(true))];
+    for (what, column) in columns {
+        for policy in [Some(EditPolicy::WriteThrough), Some(EditPolicy::OnCommit), None] {
+            for commits in [true, false] {
+                let name = format!("{what}, {policy:?}, commits: {commits}");
+                let mut window = hosted_window(column.clone(), policy);
+                let first = right_side(&window);
+                let mut renamed = Workspace::clone(&window.workspace.borrow());
+                renamed.rename(&1, 3).expect("the panel takes another name");
+                start_keys(&mut window, WindowCommand::Size);
+                window.fixture.key(egui::Key::ArrowRight, Modifiers::NONE).idle(1);
+                let step = right_side(&window) - first;
+                assert!(step > 0.5, "{name}: the arrow widens the window");
+                for workspace in [&window.workspace, &window.replayed] {
+                    Arc::make_mut(&mut workspace.borrow_mut()).rename(&1, 3).expect("the panel takes another name");
+                }
+                window.fixture.idle(2);
+                assert!((right_side(&window) - first - step).abs() < 0.1, "{name}: the window keeps its size under the new name");
+                window.fixture.key(egui::Key::ArrowRight, Modifiers::NONE).idle(1);
+                assert!((right_side(&window) - first - 2.0 * step).abs() < 0.1, "{name}: the next arrow adds to it");
+                window.fixture.key(if commits { egui::Key::Enter } else { egui::Key::Escape }, Modifiers::NONE).idle(2);
+                let side = if commits { first + 2.0 * step } else { first };
+                assert!((right_side(&window) - side).abs() < 0.1, "{name}: {} for {side}", right_side(&window));
+                let held = Arc::clone(&window.workspace.borrow());
+                assert_eq!(*window.replayed.borrow(), held, "{name}: the actions end where the edits do");
+                let last = window.edits.borrow().last().cloned();
+                match last {
+                    Some(EditEvent::Commit { before: Mixed::Same(before), after, .. }) if commits => {
+                        assert_eq!(*before, renamed, "{name}: the commit goes back to the start under the new name");
+                        assert_eq!(after, held, "{name}");
+                    }
+                    Some(EditEvent::Cancel { reason: CancelReason::Dismissed, .. }) if !commits => assert_eq!(*held, renamed, "{name}"),
+                    last => panic!("{name}: the key ends the resize: {last:?}"),
+                }
+            }
+        }
+    }
+}
+
+/// The place that a host gives a window during its resize by keys stays when the Move command or a dock action ends that
+/// resize before another arrow.
+#[trial]
+fn the_end_of_a_resize_by_keys_keeps_the_place_the_host_gave_the_window_since() {
+    use craft_ui::docking::DockCommands;
+    use craft_ui::runtime::commands::{FireSource, WindowCommand, fire};
+
+    let placed = Rect::from_min_size(Pos2::new(240.0, 120.0), Vec2::new(180.0, 140.0));
+    for policy in [EditPolicy::WriteThrough, EditPolicy::OnCommit] {
+        for moves in [true, false] {
+            let name = format!("{policy:?}, the Move command: {moves}");
+            let mut window = recorded_window(Column::new(vec![Group::new(vec![1, 2], 0)]), policy);
+            start_keys(&mut window, WindowCommand::Size);
+            window.fixture.key(egui::Key::ArrowRight, Modifiers::NONE).idle(1);
+            for workspace in [&window.workspace, &window.replayed] {
+                let mut workspace = workspace.borrow_mut();
+                let next = Arc::make_mut(&mut workspace);
+                next.apply(Action::move_floating(1, placed), false, |_| Permissions::ALL).expect("the host places the window");
+            }
+            let ctx = window.fixture.ctx();
+            let fired = if moves { fire(ctx, WindowCommand::Move, FireSource::Menu) } else { fire(ctx, DockCommands::ClosePanel, FireSource::Key) };
+            assert!(fired, "{name}: the command runs");
+            window.fixture.idle(2);
+            let held = Arc::clone(&window.workspace.borrow());
+            assert_eq!(held.layout().floating[0].rect, placed, "{name}");
+            assert_eq!(held.layout().panels().len(), if moves { 2 } else { 1 }, "{name}");
+            assert_eq!(*window.replayed.borrow(), held, "{name}: the actions end where the edits do");
+            window.fixture.key(egui::Key::Escape, Modifiers::NONE).idle(2);
+            assert_eq!(*window.workspace.borrow(), held, "{name}: Escape has nothing to take back");
+            assert_eq!(*window.replayed.borrow(), held, "{name}");
+        }
+    }
+}
+
+/// A drop on the dock while a window is resized by keys follows the resize's commit, as every other dock action does: the
+/// drop starts from the size the keys reached, and an undo history gets a step for each.
+#[trial]
+fn a_drop_on_the_dock_during_a_window_resize_by_keys_follows_its_commit() {
+    use craft_ui::runtime::commands::{FireSource, WindowCommand, fire};
+    use craft_ui::testing::focus::{AccessActionKind, access_request_on};
+
+    let at = Rect::from_min_size(Pos2::new(560.0, 60.0), Vec2::new(200.0, 200.0));
+    let docked = Node::split(Axis::X, SplitSize::Ratio(0.5), Node::tabs(vec![1, 2], 0), Node::tabs(vec![3], 0));
+    let start = Arc::new(Workspace::new(Layout::new(Some(docked), vec![Floating::single(100, vec![4], 0, at)])));
+    let wide =
+        |workspace: &SharedWorkspace| workspace.layout().floating.iter().find(|window| window.contains(&4)).expect("the window stays").rect.width();
+    for policy in [Some(EditPolicy::WriteThrough), Some(EditPolicy::OnCommit), None] {
+        let name = format!("{policy:?}");
+        let mut area = hosted_area(&start, policy, |_| Validity::Ok);
+        area.edits.borrow_mut().clear();
+        let tabs = area.fixture.by_role(Role::TAB);
+        let in_window = *tabs.iter().find(|tab| at.contains(tab.center())).expect("the window shows its tab");
+        let mut left: Vec<_> = tabs.iter().filter(|tab| tab.center().x < 440.0).copied().collect();
+        left.sort_by(|a, b| a.rect.left().total_cmp(&b.rect.left()));
+        let [_, second] = left.as_slice() else { panic!("{name}: the left group shows its two tabs: {tabs:?}") };
+        // The middle of the right group, below the window.
+        let over = Pos2::new(675.0, 480.0);
+        area.fixture.drag_hold_at(second.center(), over - second.center());
+
+        area.fixture.frame(vec![access_request_on(AccessActionKind::Focus, &in_window)]).idle(2);
+        assert!(fire(area.fixture.ctx(), WindowCommand::Size, FireSource::Menu), "{name}: the window sizes by keys");
+        area.fixture.idle(2);
+        for _ in 0..2 {
+            area.fixture.key(egui::Key::ArrowRight, Modifiers::NONE).idle(1);
+        }
+        assert!(wide(&area.replayed.borrow()) > wide(&start), "{name}: the keys size the window during the drag");
+        area.fixture.release_at(over).idle(2);
+
+        let events = std::mem::take(&mut *area.edits.borrow_mut());
+        let [gesture @ .., EditEvent::Set { before, after, .. }] = events.as_slice() else { panic!("{name}: the drop comes last: {events:?}") };
+        let (began, reached) = only_gesture(gesture, &name);
+        assert_eq!(began, start, "{name}: the commit goes back to the resize's start");
+        assert!(wide(&reached) > wide(&start), "{name}: the commit holds the width");
+        assert_eq!(*before, Mixed::Same(Arc::clone(&reached)), "{name}: the drop starts from what the resize reached");
+        assert_ne!(after.layout().place(&2), start.layout().place(&2), "{name}: the tab moved");
+        assert_eq!(*area.workspace.borrow(), *after, "{name}: the workspace holds both");
+        assert_eq!(*area.replayed.borrow(), *after, "{name}: and so do the actions");
+
+        // The mode of the keys still runs, and its end changes nothing more.
+        area.fixture.key(egui::Key::Enter, Modifiers::NONE).idle(2);
+        assert_eq!(area.edits.borrow().len(), 0, "{name}: {:?}", area.edits.borrow());
+        assert_eq!(*area.workspace.borrow(), *after, "{name}");
+    }
+}
+
+/// [`split_canvas_workspace`] with panels 1 and 2 in the lower row, whose group runs the dock commands.
+fn commanded_split_workspace() -> SharedWorkspace {
+    let Some(Node::Split { second: dock, .. }) = split_canvas_workspace().layout().root.clone() else { panic!("a dock beside the canvas") };
+    let canvas = Node::split(Axis::Y, SplitSize::Ratio(0.5), Node::tabs(vec![13], 0), Node::tabs(vec![1, 2], 0));
+    Arc::new(Workspace::new(Layout::new(Some(Node::split(Axis::X, SplitSize::Ratio(0.6), canvas, *dock)), Vec::new())))
+}
+
+/// The grip of the divider under panel 13 in an area over [`commanded_split_workspace`], and a drag of it.
+fn commanded_split_drag(area: &RecordedArea) -> (Pos2, Vec2) {
+    let above = area.view(13);
+    let under = |rect: &Rect| (rect.center().y - above.bottom()).abs() < 12.0 && above.x_range().contains(rect.center().x);
+    let divider = area.fixture.by_role(Role::SPLITTER).into_iter().find(|divider| under(&divider.rect)).expect("a divider under the upper row");
+    (divider.center(), Vec2::new(0.0, 60.0))
+}
+
+/// A dock action during the drag of a split's divider follows the drag's commit, as for the divider of a column.
+#[trial]
+fn a_dock_action_during_a_split_drag_follows_its_commit() {
+    use craft_ui::docking::DockCommands;
+    use craft_ui::runtime::commands::{FireSource, fire};
+
+    let start = commanded_split_workspace();
+    let bound = |policy: EditPolicy| [(policy, false), (policy, true)];
+    for (policy, moves) in [bound(EditPolicy::WriteThrough), bound(EditPolicy::OnCommit)].concat() {
+        let name = format!("{policy:?}, the pointer moves: {moves}");
+        let mut area = recorded_area(&start, policy);
+        let (grip, by) = commanded_split_drag(&area);
+        area.fixture.drag_hold_at(grip, by);
+        assert!(fire(area.fixture.ctx(), DockCommands::ClosePanel, FireSource::Key), "{name}: a panel can close");
+        let to = if moves { grip + by + Vec2::new(0.0, 10.0) } else { grip + by };
+        area.fixture.frame(if moves { vec![pointer::moved(to)] } else { Vec::new() }).idle(2).release_at(to).settle();
+
+        let events = std::mem::take(&mut *area.edits.borrow_mut());
+        let [gesture @ .., EditEvent::Set { before, after, .. }] = events.as_slice() else { panic!("{name}: the action comes last: {events:?}") };
+        let (began, reached) = only_gesture(gesture, &name);
+        assert_eq!(began, start, "{name}: the commit goes back to the drag's start");
+        assert_ne!(canvas_split(&reached), canvas_split(&start), "{name}: the commit holds the split's size");
+        assert_eq!(*before, Mixed::Same(Arc::clone(&reached)), "{name}: the action starts from what the drag reached");
+        assert_eq!(after.layout().panels().len(), start.layout().panels().len() - 1, "{name}: a panel closed");
+        assert_eq!(*area.workspace.borrow(), *after, "{name}: the workspace holds both");
+        assert_eq!(*area.replayed.borrow(), *after, "{name}: and so do the actions");
+    }
+}
+
+/// The drag of a split's divider goes on as another gesture after an action that the binding's check refused: its release
+/// commits the part since that action, Escape takes only that part back, and an end with no move since edits nothing.
+#[trial]
+fn a_split_drag_goes_on_as_another_gesture_after_a_refused_action() {
+    use craft_ui::docking::DockCommands;
+    use craft_ui::runtime::commands::{FireSource, fire};
+
+    let start = commanded_split_workspace();
+    assert_eq!(start.layout().panels().len(), 6, "the check below keeps every panel");
+    let ends = ["release", "escape", "release in place", "escape in place"];
+    let bound = |policy: EditPolicy| ends.map(|end| (policy, end));
+    for (policy, end) in [bound(EditPolicy::WriteThrough), bound(EditPolicy::OnCommit)].concat() {
+        let name = format!("{policy:?}, {end}");
+        let mut area = checked_area(&start, policy, |workspace| {
+            if workspace.layout().panels().len() == 6 { Validity::Ok } else { Validity::Refuse(Message::new("The panels stay")) }
+        });
+        let (grip, by) = commanded_split_drag(&area);
+        area.fixture.drag_hold_at(grip, by);
+        assert!(fire(area.fixture.ctx(), DockCommands::ClosePanel, FireSource::Key), "{name}: the command runs");
+        area.fixture.idle(2);
+        let (began, reached) = area.gesture(&name);
+        assert_eq!(began, start, "{name}: the action ends the gesture");
+        assert_ne!(canvas_split(&reached), canvas_split(&start), "{name}: at the size it reached");
+        assert_eq!(*area.workspace.borrow(), reached, "{name}: the refused action leaves the commit");
+
+        let to = if end.ends_with("in place") { grip + by } else { grip + by * 1.5 };
+        if to != grip + by {
+            area.fixture.frame(vec![pointer::moved(to)]).idle(1);
+        }
+        if end.starts_with("escape") {
+            area.fixture.key(egui::Key::Escape, Modifiers::NONE);
+        }
+        area.fixture.release_at(to).settle();
+        let events = std::mem::take(&mut *area.edits.borrow_mut());
+        match (end, events.as_slice()) {
+            ("release", [EditEvent::Begin { id, .. }, EditEvent::Update { .. }, EditEvent::Commit { id: ended, before, after, .. }]) => {
+                assert_eq!((ended, before), (id, &Mixed::Same(Arc::clone(&reached))), "{name}");
+                assert_ne!(canvas_split(after), canvas_split(&reached), "{name}: the later move counts");
+                assert_eq!(*area.workspace.borrow(), *after, "{name}");
+            }
+            ("escape", [EditEvent::Begin { id, .. }, EditEvent::Update { .. }, EditEvent::Cancel { id: ended, before, .. }]) => {
+                assert_eq!((ended, before), (id, &Some(Mixed::Same(Arc::clone(&reached)))), "{name}");
+                assert_eq!(*area.workspace.borrow(), reached, "{name}");
+            }
+            ("release in place" | "escape in place", []) => assert_eq!(*area.workspace.borrow(), reached, "{name}"),
+            _ => panic!("{name}: {events:?}"),
+        }
+        assert_eq!(*area.replayed.borrow(), *area.workspace.borrow(), "{name}: the actions end where the edits do");
+    }
+}
+
+/// The canvas of [`Fitting`].
+const CANVAS: u32 = 20;
+
+/// Specs of [`fitting_area`]: the window of panel 2 takes the size of its content.
+#[derive(PlainData)]
+struct Fitting;
+
+impl PanelSpecs<u32> for Fitting {
+    fn spec(&self, panel: &u32) -> PanelSpec {
+        let spec = PanelSpec::new(format!("Panel {panel}"));
+        match *panel {
+            2 => spec.float_fits_content(),
+            CANVAS => spec.canvas(),
+            _ => spec,
+        }
+    }
+}
+
+/// Panels of [`Fitting`], where panel 2 shows as many lines as the cell holds.
+struct Lines(Rc<Cell<usize>>);
+
+impl DockPanels<u32> for Lines {
+    fn body(&mut self, panel: &u32, ui: &mut Ui, _: &mut BodyCx<'_>) {
+        for _ in 0..if *panel == 2 { self.0.get() } else { 1 } {
+            Text::new("Line").show(ui);
+        }
+    }
+}
+
+/// A dock area with two rows, a window of panel 1 and a window that fits the content of panel 2, and what it reported.
+struct FittingArea {
+    fixture: Fixture,
+    workspace: Rc<RefCell<SharedWorkspace>>,
+    edits: Rc<RefCell<Vec<EditEvent<SharedWorkspace>>>>,
+    /// The lines of panel 2.
+    lines: Rc<Cell<usize>>,
+    /// The right grip of panel 1's window and the rows' divider in the last pass.
+    grips: Rc<Cell<[Option<Rect>; 2]>>,
+}
+
+/// A [`FittingArea`] with panel `above` over panel 14, bound with `policy`.
+fn fitting_area(above: u32, policy: EditPolicy, config: DockConfig) -> FittingArea {
+    let at = |x: f32| Rect::from_min_size(Pos2::new(x, 60.0), Vec2::new(120.0, 120.0));
+    let floating = [(100, 1, 40.0), (101, 2, 400.0)].map(|(id, panel, x)| Floating::new(id, Column::new(vec![Group::new(vec![panel], 0)]), at(x)));
+    let root = Node::split(Axis::Y, SplitSize::Ratio(0.6), Node::tabs(vec![above], 0), Node::tabs(vec![14], 0));
+    let workspace: Rc<RefCell<SharedWorkspace>> = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(root), floating.to_vec())))));
+    let edits: Rc<RefCell<Vec<EditEvent<SharedWorkspace>>>> = Rc::default();
+    let grips: Rc<Cell<[Option<Rect>; 2]>> = Rc::default();
+    let lines = Rc::new(Cell::new(1));
+    let (held, recorded, shown_grips) = (Rc::clone(&workspace), Rc::clone(&edits), Rc::clone(&grips));
+    let (specs, mut panels) = (Tracked::new(Fitting), Lines(Rc::clone(&lines)));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut workspace = held.borrow().clone();
+        let bind = Bind::bound(&mut workspace).policy(policy);
+        let out = DockArea::new("Fitting windows", bind, &specs, &mut panels, config.clone()).show(ui);
+        *held.borrow_mut() = workspace;
+        recorded.borrow_mut().extend(out.edit);
+        let grip = |is_grip: fn(&SourceKind<u32>) -> bool| out.sources.iter().find(|source| is_grip(&source.kind)).map(|source| source.rect);
+        shown_grips.set([
+            grip(|kind| matches!(kind, SourceKind::WindowResize(1, ResizeEdge::Right))),
+            grip(|kind| matches!(kind, SourceKind::Divider(DividerKind::Split(_)))),
+        ]);
+    });
+    fixture.room(Vec2::new(900.0, 700.0)).settle();
+    edits.borrow_mut().clear();
+    FittingArea { fixture, workspace, edits, lines, grips }
+}
+
+/// The height of the window that fits its content in a [`fitting_area`].
+fn fitted_height(workspace: &SharedWorkspace) -> f32 {
+    workspace.layout().floating.iter().find(|window| window.id == 101).expect("the window stays").rect.height()
+}
+
+/// A window whose content grows while another window is resized, or a split's divider dragged, takes its new size after
+/// that gesture's commit, so an undo history keeps a step for each.
+#[trial]
+fn a_window_fit_waits_for_the_end_of_a_gesture() {
+    let bound = |policy: EditPolicy| [(policy, "window"), (policy, "split")];
+    for (policy, drags) in [bound(EditPolicy::WriteThrough), bound(EditPolicy::OnCommit)].concat() {
+        let name = format!("{policy:?}, {drags}");
+        let mut area = fitting_area(13, policy, DockConfig::default());
+        let start = Arc::clone(&area.workspace.borrow());
+        let [window, split] = area.grips.get();
+        let (grip, by) = if drags == "window" { (window, Vec2::new(40.0, 0.0)) } else { (split, Vec2::new(0.0, 40.0)) };
+        let grip = grip.expect("the grip shows").center();
+        area.fixture.drag_hold_at(grip, by);
+        area.lines.set(6);
+        area.fixture.idle(3);
+        let sets = |events: &[EditEvent<SharedWorkspace>]| events.iter().filter(|event| matches!(event, EditEvent::Set { .. })).count();
+        assert_eq!(sets(&area.edits.borrow()), 0, "{name}: the fit waits: {:?}", area.edits.borrow());
+        area.fixture.release_at(grip + by).settle();
+
+        let events = area.edits.borrow();
+        let [gesture @ .., EditEvent::Set { before, after, .. }] = events.as_slice() else { panic!("{name}: the fit comes last: {events:?}") };
+        let (began, reached) = only_gesture(gesture, &name);
+        assert_eq!(began, start, "{name}: the commit goes back to the gesture's start");
+        assert_ne!(reached, start, "{name}: the gesture sized something");
+        assert_eq!(*before, Mixed::Same(Arc::clone(&reached)), "{name}: the fit starts from what the gesture reached");
+        assert!(fitted_height(after) > fitted_height(&reached), "{name}: the window grows with its content");
+        assert_eq!(*area.workspace.borrow(), *after, "{name}: the workspace holds both");
+    }
+}
+
+/// A window takes the size of its content again once the host closed the group whose divider was dragged over the canvas:
+/// no divider is left to report the end of that drag.
+#[trial]
+fn a_window_fits_its_content_after_the_dragged_divider_left_the_canvas() {
+    let mut area = fitting_area(CANVAS, EditPolicy::WriteThrough, DockConfig::default().docks_over_canvas(true));
+    let grip = area.grips.get()[1].expect("the divider shows").center();
+    let by = Vec2::new(0.0, 40.0);
+    area.fixture.drag_hold_at(grip, by);
+    assert!(matches!(area.edits.borrow().last(), Some(EditEvent::Update { .. })), "the drag runs: {:?}", area.edits.borrow());
+    let close = Action::close(14);
+    Arc::make_mut(&mut *area.workspace.borrow_mut()).apply(close, false, |_| Permissions::ALL).expect("the host closes the group");
+    area.fixture.idle(2).release_at(grip + by).settle();
+    assert_eq!(area.grips.get()[1], None, "no divider is left");
+    let before = fitted_height(&area.workspace.borrow());
+    area.lines.set(6);
+    area.fixture.settle();
+    assert!(fitted_height(&area.workspace.borrow()) > before, "the window grows with its content");
+}
+
+/// A host that closes a hidden panel during the drag of a split's divider changes the splits' paths, which the shown tree
+/// does not tell. An action then ends the drag without a size for another split.
+#[trial]
+fn an_action_after_the_host_closed_a_hidden_panel_resizes_no_other_split() {
+    use craft_ui::docking::{DockCommands, PanelKey};
+    use craft_ui::runtime::commands::{FireSource, fire};
+
+    for policy in [EditPolicy::WriteThrough, EditPolicy::OnCommit] {
+        let half = |first, second| Node::split(Axis::Y, SplitSize::Ratio(0.5), first, second);
+        let rows = half(Node::tabs(vec![13], 0), half(Node::tabs(vec![1, 2], 0), Node::tabs(vec![14], 0)));
+        let root = Node::split(Axis::X, SplitSize::Ratio(0.3), Node::tabs(vec![3], 0), rows);
+        let workspace: Rc<RefCell<SharedWorkspace>> = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))));
+        let edits: Rc<RefCell<Vec<EditEvent<SharedWorkspace>>>> = Rc::default();
+        let divider: Rc<Cell<Option<Rect>>> = Rc::default();
+        let (held, recorded, shown) = (Rc::clone(&workspace), Rc::clone(&edits), Rc::clone(&divider));
+        let mut panels = FloorViews { shown: ShownViews::default(), apart: false };
+        let specs = Tracked::new(FloorSpecs);
+        let keep = Tracked::new(std::collections::BTreeSet::from([13, 1, 2, 14].map(|panel: u32| PanelKey::of(&panel))));
+        let mut fixture = Fixture::new(move |ui| {
+            let mut workspace = held.borrow().clone();
+            let bind = Bind::bound(&mut workspace).policy(policy);
+            let area = DockArea::new("Hidden panel", bind, &specs, &mut panels, DockConfig::default());
+            let out = area.hide(HidePanels::Except(&keep)).show(ui);
+            *held.borrow_mut() = workspace;
+            recorded.borrow_mut().extend(out.edit);
+            let is_split = |kind: &SourceKind<u32>| matches!(kind, SourceKind::Divider(DividerKind::Split(_)));
+            shown.set(out.sources.iter().find(|source| is_split(&source.kind)).map(|source| source.rect));
+        });
+        fixture.room(Vec2::new(900.0, 700.0)).settle();
+        edits.borrow_mut().clear();
+        let sizes = |workspace: &SharedWorkspace| {
+            let root = workspace.layout().root.clone();
+            let size = |path: &[bool]| match root.as_ref().and_then(|root| node_at(root, path)) {
+                Some(Node::Split { size, .. }) => *size,
+                other => panic!("the rows stay split: {other:?}"),
+            };
+            [size(&[]), size(&[true])]
+        };
+
+        let grip = divider.get().expect("the upper divider shows").center();
+        fixture.drag_hold_at(grip, Vec2::new(0.0, 60.0));
+        assert!(matches!(edits.borrow().last(), Some(EditEvent::Update { .. })), "{policy:?}: the drag runs: {:?}", edits.borrow());
+        let close = Action::close(3);
+        Arc::make_mut(&mut *workspace.borrow_mut()).apply(close, false, |_| Permissions::ALL).expect("the host closes the panel");
+        let held = sizes(&workspace.borrow());
+        assert!(fire(fixture.ctx(), DockCommands::ClosePanel, FireSource::Key), "{policy:?}: a panel can close");
+        fixture.idle(2);
+        assert_eq!(workspace.borrow().layout().panels().len(), 3, "{policy:?}: a panel closed");
+        assert_eq!(sizes(&workspace.borrow()), held, "{policy:?}: each split keeps the size the host held");
+    }
+}
+
+/// A size of a split that the binding's check refused as an action ended the drag is not proposed again by a release where
+/// the pointer did not move since, though the check would take it by then.
+#[trial]
+fn a_refused_split_size_is_not_proposed_again_at_the_release() {
+    use craft_ui::docking::DockCommands;
+    use craft_ui::runtime::commands::{FireSource, fire};
+
+    thread_local! {
+        /// Whether the check takes a change.
+        static TAKES: Cell<bool> = const { Cell::new(false) };
+    }
+    let start = commanded_split_workspace();
+    let check: WorkspaceCheck = |_| if TAKES.get() { Validity::Ok } else { Validity::Refuse(Message::new("The workspace stays")) };
+    let mut area = checked_area(&start, EditPolicy::OnCommit, check);
+    let (grip, by) = commanded_split_drag(&area);
+    area.fixture.drag_hold_at(grip, by);
+    assert!(fire(area.fixture.ctx(), DockCommands::ClosePanel, FireSource::Key), "the command runs");
+    area.fixture.idle(2);
+    let last = area.edits.borrow().last().cloned();
+    assert!(matches!(last, Some(EditEvent::Cancel { reason: CancelReason::Refused, .. })), "the check refuses the drag's size: {last:?}");
+    area.edits.borrow_mut().clear();
+    TAKES.set(true);
+    area.fixture.release_at(grip + by).settle();
+    assert_eq!(area.edits.borrow().len(), 0, "{:?}", area.edits.borrow());
+    assert_eq!(*area.workspace.borrow(), start, "the workspace stays");
+}
+
+/// The release of a resize that a dock action ended edits nothing where the pointer did not move since.
+#[trial]
+fn the_release_after_a_dock_action_ended_a_window_resize_edits_nothing() {
+    use craft_ui::docking::DockCommands;
+    use craft_ui::runtime::commands::{FireSource, fire};
+
+    // The second command expands the window, whose drag goes on from the width of the collapsed one.
+    let commands = [DockCommands::ClosePanel, DockCommands::CollapseToIcons];
+    let bound = |policy: EditPolicy| commands.map(|command| (policy, command));
+    for (policy, command) in [bound(EditPolicy::WriteThrough), bound(EditPolicy::OnCommit)].concat() {
+        let name = format!("{policy:?}, {command:?}");
+        let collapsed = Column::new(vec![Group::new(vec![1, 2], 0)]).with_iconic(true);
+        let mut window = recorded_window(collapsed, policy);
+        let grip = window.grip.get().expect("the window shows its right grip").center();
+        let by = Vec2::new(40.0, 0.0);
+        window.fixture.drag_hold_at(grip, by);
+        assert!(fire(window.fixture.ctx(), command, FireSource::Key), "{name}: the command runs");
+        window.fixture.idle(2);
+        let changed = Arc::clone(&window.workspace.borrow());
+        let floating = &changed.layout().floating[0];
+        let expected = if command == DockCommands::ClosePanel { (1, true) } else { (2, false) };
+        assert_eq!((floating.panels().count(), floating.column.iconic), expected, "{name}: the action took effect");
+        window.edits.borrow_mut().clear();
+        window.fixture.release_at(grip + by).settle();
+        assert_eq!(window.edits.borrow().len(), 0, "{name}: {:?}", window.edits.borrow());
+        assert_eq!(*window.workspace.borrow(), changed, "{name}");
+    }
+}
+
+/// A resize by keys that a dock action ends before the first key changed nothing, and leaves no edit of its own.
+#[trial]
+fn a_dock_action_ends_an_untouched_window_resize_without_an_edit() {
+    use craft_ui::docking::DockCommands;
+    use craft_ui::runtime::commands::{FireSource, WindowCommand, fire};
+
+    for policy in [EditPolicy::WriteThrough, EditPolicy::OnCommit] {
+        let collapsed = Column::new(vec![Group::new(vec![1, 2], 0)]).with_iconic(true);
+        let mut window = recorded_window(collapsed, policy);
+        let start = Arc::clone(&window.workspace.borrow());
+        window.fixture.key(egui::Key::Tab, Modifiers::NONE).idle(2);
+        assert!(fire(window.fixture.ctx(), WindowCommand::Size, FireSource::Menu), "{policy:?}: the window sizes by keys");
+        window.fixture.idle(2);
+        assert!(fire(window.fixture.ctx(), DockCommands::ClosePanel, FireSource::Key), "{policy:?}: a panel can close");
+        window.fixture.idle(2);
+        let events = std::mem::take(&mut *window.edits.borrow_mut());
+        let [EditEvent::Begin { id, .. }, EditEvent::Cancel { id: ended, reason, before: None, .. }, EditEvent::Set { before, after, .. }] =
+            events.as_slice()
+        else {
+            panic!("{policy:?}: the resize ends without an edit, then the panel closes: {events:?}")
+        };
+        assert_eq!((ended, *reason), (id, CancelReason::Unchanged), "{policy:?}");
+        assert_eq!(*before, Mixed::Same(start), "{policy:?}: the action starts from the workspace as it was");
+        assert_eq!(*window.workspace.borrow(), *after, "{policy:?}");
+        assert_eq!(*window.replayed.borrow(), *after, "{policy:?}");
     }
 }
 
@@ -2440,12 +3805,16 @@ fn a_column_divider_drag_keeps_the_hosts_edits() {
         let grip = last_grip(&area.shown);
         area.fixture.drag_hold_at(grip, up);
         let to_start = Action::move_column(11, Target::new_dock(DockEdge::Start));
-        Arc::make_mut(&mut *area.workspace.borrow_mut()).apply(to_start, false, |_| Permissions::ALL).expect("the column moves");
+        for workspace in [&area.workspace, &area.replayed] {
+            let applied = Arc::make_mut(&mut *workspace.borrow_mut()).apply(to_start.clone(), false, |_| Permissions::ALL);
+            assert!(applied.is_ok(), "the column moves: {applied:?}");
+        }
         let moved = Arc::clone(&area.workspace.borrow());
         area.fixture.release_at(grip + up).settle();
         let events = area.edits.borrow();
         assert!(events.last().is_some_and(host_changed), "{policy:?}: the drag ends with the move: {events:?}");
         assert_eq!(*area.workspace.borrow(), moved, "{policy:?}: the moved column keeps the host's sizes");
+        assert_eq!(*area.replayed.borrow(), moved, "{policy:?}: and so it does where the host replays the actions");
     }
 
     let mut area = recorded_area(&start, EditPolicy::WriteThrough);

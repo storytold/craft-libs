@@ -232,6 +232,33 @@ fn scrolling_saved_heights_can_be_resized() {
     assert!((plan.heights.iter().sum::<f32>() - room.height()).abs() < 0.01, "resizing keeps the total height");
 }
 
+/// A band's drop line, registered inside a scrolled column's view, keeps only the part the view shows; a line the view
+/// does not show is no line, and one outside any view stays whole.
+#[trial]
+fn a_bands_drop_line_keeps_the_part_the_column_view_shows() {
+    use crate::docking::{DockSpot, DockTargets};
+    use craft_behavior::DockSide;
+    let dock = crate::runtime::memory::unique("clipped band lines");
+    let seen: Rc<RefCell<Vec<Option<Rect>>>> = Rc::default();
+    let answers = Rc::clone(&seen);
+    let view = Rect::from_min_max(Pos2::new(10.0, 120.0), Pos2::new(210.0, 200.0));
+    // The column edge lines run the column's whole height, the view shows 120 to 200 of it.
+    let column = |x: f32| Rect::from_x_y_ranges(x..=x, 60.0..=300.0);
+    let band = |x: f32| Rect::from_x_y_ranges((x - 4.0)..=(x + 4.0), 60.0..=300.0);
+    let probes = [Pos2::new(10.0, 160.0), Pos2::new(10.0, 80.0), Pos2::new(400.0, 160.0), Pos2::new(400.0, 80.0)];
+    let mut fixture = Fixture::new(move |ui| {
+        *answers.borrow_mut() = probes.iter().map(|at| DockTargets::<u8>::line_at(ui.ctx(), dock, *at)).collect();
+        DockTargets::<u8>::register_clip(ui.ctx(), dock, Some(view));
+        DockTargets::register_band(ui.ctx(), dock, DockSpot::column(1u8, DockSide::Start), band(10.0), column(10.0), 4.0);
+        DockTargets::<u8>::register_clip(ui.ctx(), dock, None);
+        DockTargets::register_band(ui.ctx(), dock, DockSpot::column(2u8, DockSide::Start), band(400.0), column(400.0), 4.0);
+    });
+    fixture.room(ROOM).settle();
+    let whole = column(400.0);
+    let shown = Rect::from_x_y_ranges(10.0..=10.0, 120.0..=200.0);
+    assert_eq!(*seen.borrow(), vec![Some(shown), None, Some(whole), Some(whole)]);
+}
+
 /// In a scrolling column a divider moves down past the minimum of the last group, and the groups get longer than the
 /// body, so a group made shorter can be made taller again. In a column whose groups fit, the last group's minimum stops
 /// it. Room a scrolling body has to spare goes to the last group alone, also beside a group that was never resized.
