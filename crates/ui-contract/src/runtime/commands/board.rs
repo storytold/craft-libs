@@ -1643,8 +1643,8 @@ fn binds_where(ctx: &Context, viewport: ViewportId, chord: &Chord, enabled: bool
 /// `canvas`, whether or not the command is enabled: a scope that applies to the focus ([`scope_applies`]), or one the canvas
 /// is itself an instance of, which it is with nothing focused too. A binding that would run only through panel fallthrough
 /// (another panel's key) does not count. A command the app runs itself ([`Dispatch::App`]) counts too: the lookup matches
-/// none of its chords, and the app reads the press. An Alt chord counts for the Alt variant it runs, as in [`runs_now`].
-/// Notes no reader.
+/// none of its chords, and the app reads the press. An Alt chord counts for the Alt variant it runs, as in [`runs_now`];
+/// it runs none while another panel's enabled command is bound to the Alt chord itself. Notes no reader.
 pub(crate) fn binds_on_canvas(ctx: &Context, viewport: ViewportId, canvas: Id, chord: &Chord) -> bool {
     let Some((keys, from)) = key_scopes_at_focus(ctx, viewport) else { return false };
     let own = with(ctx, |board| board.scopes_around(&[canvas]));
@@ -1668,7 +1668,11 @@ pub(crate) fn binds_on_canvas(ctx: &Context, viewport: ViewportId, canvas: Id, c
             || (chord.mods.alt && {
                 let applies = |command: &CommandRef| applies_to(command, without_alt(chord));
                 let runs = |command: &CommandRef| resolve_from(ctx, command, Some(&from)).0.enabled;
-                keys.finds_variant(chord, matched_as_typing(ctx, viewport, chord, platform), false, &applies, &runs)
+                // The matcher runs an enabled command bound to the Alt chord itself before any variant. One found here
+                // is another panel's.
+                let exact = |command: &CommandRef| with(ctx, |board| keys.reaches(board, command)) && runs(command);
+                matches!(keymap.lookup_where(chord, false, active, outer, &exact), craft_keymap::Lookup::None)
+                    && keys.finds_variant(chord, matched_as_typing(ctx, viewport, chord, platform), false, &applies, &runs)
             })
     })
 }
@@ -3526,6 +3530,53 @@ pub(crate) mod raw_focus_tests {
                 super::binds_on_canvas(&ctx, ViewportId::ROOT, unique("canvas"), &chord),
             );
             assert_eq!(actual, (runs, binds, binds), "{chord:?} with {disabled:?} disabled, typing: {typing}");
+        }
+        Ok(())
+    }
+
+    #[trial]
+    fn a_canvas_keeps_an_alt_chord_another_panel_binds_over_a_variant() {
+        let result = exact_binding_before_a_variant();
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    /// Checks `runs_now` and `binds_on_canvas` for an Alt chord that a panel's command is bound to itself, while an
+    /// application command bound to the chord without Alt has a variant. The panel's command goes before the variant.
+    fn exact_binding_before_a_variant() -> Result<(), String> {
+        use crate::runtime::commands::{CommandSet as _, WindowCommand};
+        use crate::runtime::egui::memory::unique;
+        use craft_keymap::{Binding, Key, Mods, Scope};
+        use egui::Id;
+
+        const STEP: &str = "rawExact.step";
+        let ctx = Context::default();
+        install(&ctx, false).map_err(|error| format!("{error:?}"))?;
+        let chord = Chord::new(Mods { alt: true, ..Mods::CMD }, Key::Up);
+        let step =
+            CommandDef::new(STEP, "Step", Scope::app()).with_default(Binding::new(Trigger::single(super::without_alt(&chord)))).with_alt_variant();
+        let catalog = AppCatalog::new(vec![step], 1)
+            .map_err(|error| format!("{error:?}"))?
+            .replace_defaults(WindowCommand::Move.id(), vec![Binding::new(Trigger::single(chord))]);
+        let [panel, canvas] = [unique("panel"), unique("canvas")];
+        register_instance(&ctx, WindowCommand::SCOPE, panel);
+        let chain = CommandChain::default().pushed(WindowCommand::SCOPE, panel);
+        // Whether the panel's command and the application's are enabled, the canvas the press is for, whether the press
+        // runs something and whether the canvas leaves it.
+        let cases: [(bool, bool, Id, bool, bool); 5] = [
+            (true, true, canvas, true, false),
+            (true, false, canvas, true, false),
+            (false, true, canvas, true, true),
+            (false, false, canvas, false, true),
+            // The canvas is the panel itself, so the panel's binding is the canvas's own.
+            (true, true, panel, true, true),
+        ];
+        for (exact, variant, canvas, runs, binds) in cases {
+            let mut states = crate::runtime::commands::CommandStates::new();
+            states.set(STEP, CommandState::new().enabled(variant));
+            set_input(&ctx, &CommandInput::new().catalog(catalog.clone()).states(&crate::contract::Tracked::new(states)));
+            super::publish(&ctx, &chain, &CommandRef::new(WindowCommand::Move.id()), CommandState::new().enabled(exact));
+            let actual = (runs_now(&ctx, ViewportId::ROOT, &chord), super::binds_on_canvas(&ctx, ViewportId::ROOT, canvas, &chord));
+            assert_eq!(actual, (runs, binds), "panel's enabled: {exact}, app's enabled: {variant}, canvas is the panel: {}", canvas == panel);
         }
         Ok(())
     }

@@ -59,7 +59,9 @@ bounded.
 program and model pickers, New chat, the Ask-first switch, the transcript with tool cards, code
 blocks, errors with Try again and approval cards with Allow and Deny, Working… while a turn runs,
 and the composer with Send or Stop. Its words are `panel::AgentWords` (`agent.*`). The end of a
-turn, an error and an approval request are announced through the live region.
+turn, an error and an approval request are announced through the live region. When a chat or the
+program's conversation can't be saved at the end of a turn or when the app moves to another folder,
+a line under the conversation says so and is announced too.
 
 ## Not here yet
 
