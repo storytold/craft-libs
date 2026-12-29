@@ -90,7 +90,9 @@ pub enum RowAlign {
     /// Spread over the row: the first child at the start edge, the last at the end edge, and the room left shared
     /// equally between the children (a footer's leading slot and its buttons). One child sits at the start edge. A row
     /// that wraps spreads its children the same way while they fit one line; once they take more lines, each line
-    /// starts at the start edge.
+    /// starts at the start edge. In a row that does not wrap and is too short for its children, but fits them at their
+    /// least widths, blank room goes first (a field's length past its text), then texts that elide or wrap and links
+    /// that elide narrow, and only then a button's label is cut.
     SpaceBetween,
 }
 
@@ -2427,23 +2429,74 @@ struct Spread {
     /// What the children took this pass at the gap alone: their widths and the gaps between them.
     natural: f32,
     count: usize,
-    /// The width each child placed took, in order.
-    widths: Vec<f32>,
-    /// The least widths of the children by index, as this pass's probe of a short row found them; empty without one.
-    /// A child's room leaves the leasts of the children after it.
-    leasts: Vec<f32>,
-    /// The sweep is the probe: every child measures unbounded, at its least.
-    probe: bool,
+    /// What each child placed took and asked for, in order.
+    children: Vec<SpreadChild>,
+    /// What the next child told the row before it takes its place (`note_spread_child`).
+    noted: Option<SpreadNote>,
+    /// A child of the row showed less than it asks for because its room ended (`note_spread_cut`).
+    cut: bool,
+    /// How the row gives its children room.
+    rooms: SpreadRooms,
+    sweep: SpreadSweep,
+}
+
+/// How a `SpaceBetween` row gives each child its room.
+enum SpreadRooms {
+    /// A row that fits: each child may take the rest of the row.
+    Rest,
+    /// A short row's measuring run: a child's room leaves the widths held for the children after it, by index
+    /// (`spread_widths`). The widths cap leaves only when the row shared its width.
+    Held { widths: Vec<f32>, shared: bool },
+    /// A short row's real run: the rooms its measuring run gave, by index. What a text that wrapped left over widens the
+    /// spaces between the children there, and no child's room.
+    Given(Vec<SpreadRoom>),
+}
+
+/// The room a `SpaceBetween` row gives a child.
+#[derive(Clone, Copy, Debug)]
+struct SpreadRoom {
+    width: f32,
+    /// The row shared its width between its children (`spread_widths`), so a leaf shows no wider than its room.
+    caps: bool,
+}
+
+/// What a sweep of a `SpaceBetween` row offers its children.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SpreadSweep {
+    /// The room each child is placed in.
+    Place,
+    /// Unbounded room, every leaf at its least.
+    Least,
+    /// Unbounded room, every child at the width it asks for.
+    Asks,
+}
+
+/// What a leaf of a `SpaceBetween` row tells the row in the sweep that asks what its children ask for.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SpreadNote {
+    /// The least width at which its content shows whole.
+    pub whole: f32,
+    /// It narrows without losing a label: its content is made to be cut (`Component::cut_first`), or it does not
+    /// sense a click and is taller at its least.
+    pub first: bool,
+}
+
+/// A child a `SpaceBetween` row placed.
+#[derive(Clone, Copy, Debug)]
+struct SpreadChild {
+    width: f32,
+    /// `width`, and `false` in `first`, for a child that told the row nothing: a body, a view.
+    note: SpreadNote,
+    room: SpreadRoom,
 }
 
 impl Spread {
     /// A cursor over `flow` with `gap` between children, spreading by `last` (the natural width and the number of the
-    /// children the measuring run found), each child's room leaving `leasts` for the children after it. A `probe`
-    /// sweep offers each child unbounded room.
-    fn new(flow: Flow, gap: f32, last: Option<Vec2>, leasts: Vec<f32>, probe: bool) -> Self {
+    /// children the measuring run found), each child in the room `rooms` gives it.
+    fn new(flow: Flow, gap: f32, last: Option<Vec2>, rooms: SpreadRooms, sweep: SpreadSweep) -> Self {
         let width = flow.rect().width();
         let between = last.filter(|last| last.y >= 2.0 && last.x < width).map_or(gap, |last| gap + (width - last.x) / (last.y - 1.0));
-        Spread { flow, gap, between, at: 0.0, last: 0.0, natural: 0.0, count: 0, widths: Vec::new(), leasts, probe }
+        Spread { flow, gap, between, at: 0.0, last: 0.0, natural: 0.0, count: 0, children: Vec::new(), noted: None, cut: false, rooms, sweep }
     }
 
     fn start(&self) -> f32 {
@@ -2451,28 +2504,40 @@ impl Spread {
     }
 
     fn cell(&mut self, size: Vec2) -> Rect {
-        let start = self.start();
+        let (start, room) = (self.start(), self.next_room());
         let span = self.flow.span(start, size.x);
         self.natural += size.x + if self.count == 0 { 0.0 } else { self.gap };
         (self.at, self.last, self.count) = (start + size.x, size.x, self.count + 1);
-        self.widths.push(size.x);
+        let note = self.noted.take().unwrap_or(SpreadNote { whole: size.x, first: false });
+        self.children.push(SpreadChild { width: size.x, note, room });
         Rect::from_min_size(span.min, Vec2::new(span.width(), size.y))
     }
 
-    /// The width the next child (index `count`) may take: the rest of the row less the least of each child after it,
-    /// with the gap before it.
-    fn rest(&self) -> f32 {
-        let after: f32 = self.leasts.iter().skip(self.count + 1).map(|least| least + self.gap).sum();
-        (self.flow.rect().width() - self.start() - after).max(0.0)
+    /// The room of the next child (index `count`): the one the measuring run gave it, else the rest of the row less the
+    /// width held for each child after it, with the gap before it. It caps the child where the row shared its width
+    /// and still has the room it held for that child.
+    fn next_room(&self) -> SpreadRoom {
+        let (held, shared) = match &self.rooms {
+            SpreadRooms::Given(rooms) if let Some(room) = rooms.get(self.count) => return *room,
+            SpreadRooms::Held { widths, shared } => (widths.as_slice(), *shared),
+            SpreadRooms::Rest | SpreadRooms::Given(_) => (&[][..], false),
+        };
+        let after: f32 = held.iter().skip(self.count + 1).map(|held| held + self.gap).sum();
+        let rest = (self.flow.rect().width() - self.start() - after).max(0.0);
+        match held.get(self.count) {
+            // The sums can round to a hair less than the width held for the child, which would cut its label.
+            Some(held) if shared && rest + ONE_LINE_SLACK >= *held => SpreadRoom { width: rest.max(*held), caps: true },
+            _ => SpreadRoom { width: rest, caps: false },
+        }
     }
 
     fn room(&self) -> Vec2 {
         let height = self.flow.rect().height();
-        Vec2::new(if self.probe { f32::INFINITY } else { self.rest() }, height)
+        Vec2::new(if self.sweep == SpreadSweep::Place { self.next_room().width } else { f32::INFINITY }, height)
     }
 
     fn region(&self) -> Rect {
-        self.flow.span(self.start(), self.rest())
+        self.flow.span(self.start(), self.next_room().width)
     }
 
     /// What `new` spreads by next pass.
@@ -2481,18 +2546,87 @@ impl Spread {
     }
 }
 
+/// The sweep of the `SpaceBetween` row that places the children shown under `env`, in a measuring run: `Some(true)` in
+/// the sweep that asks what they ask for, `Some(false)` where it places them. `None` in the sweep for their leasts and
+/// outside such a row.
+pub(crate) fn spread_asks(ctx: &egui::Context, env: &Env) -> Option<bool> {
+    let row = env.grid.filter(|_| measure::active(ctx))?;
+    pass_state::with::<Cursors, _>(ctx, |cursors| match cursors.0.get(&row) {
+        Some(Cursor::Spread(Spread { sweep: SpreadSweep::Asks, .. })) => Some(true),
+        Some(Cursor::Spread(Spread { sweep: SpreadSweep::Place, .. })) => Some(false),
+        _ => None,
+    })
+}
+
+/// Tells the `SpaceBetween` row that places the next child under `env` what the child asks for.
+pub(crate) fn note_spread_child(ctx: &egui::Context, env: &Env, note: SpreadNote) {
+    with_spread(ctx, env, |spread| spread.noted = Some(note));
+}
+
+/// Tells the `SpaceBetween` row that places the next child under `env` that the child takes less than it asks for.
+pub(crate) fn note_spread_cut(ctx: &egui::Context, env: &Env) {
+    with_spread(ctx, env, |spread| spread.cut = true);
+}
+
+/// The most width the next child placed under `env` shows at in a short `SpaceBetween` row that shared its width between
+/// its children (`spread_widths`): a leaf whose measure does not follow its room shows no wider. `None` in a row that
+/// fits, in one that only holds the leasts, and outside such a row.
+pub(crate) fn spread_cap(ctx: &egui::Context, env: &Env) -> Option<f32> {
+    with_spread(ctx, env, |spread| spread.next_room()).filter(|room| room.caps).map(|room| room.width)
+}
+
+/// The width a child placed under `env` takes alone in the `SpaceBetween` row that places it, as `row_alone_room` says it
+/// for the other rows: the row's, unbounded in a sweep that offers unbounded room. `None` outside such a row.
+pub(crate) fn spread_alone_room(ctx: &egui::Context, env: &Env) -> Option<f32> {
+    with_spread(ctx, env, |spread| if spread.sweep == SpreadSweep::Place { spread.flow.rect().width() } else { f32::INFINITY })
+}
+
+/// Whether the `SpaceBetween` row that places the next child under `env` holds widths based on its children's leasts
+/// (`spread_widths`).
+pub(crate) fn spread_holds(ctx: &egui::Context, env: &Env) -> bool {
+    with_spread(ctx, env, |spread| matches!(&spread.rooms, SpreadRooms::Held { .. })).unwrap_or(false)
+}
+
+fn with_spread<R>(ctx: &egui::Context, env: &Env, f: impl FnOnce(&mut Spread) -> R) -> Option<R> {
+    let row = env.grid?;
+    pass_state::with::<Cursors, _>(ctx, |cursors| match cursors.0.get_mut(&row) {
+        Some(Cursor::Spread(spread)) => Some(f(spread)),
+        _ => None,
+    })
+}
+
+/// The widths a `SpaceBetween` row `room` wide holds for its children, from what they `asked` for in no room and their
+/// `leasts`, with `gap` between them: blank room goes first, then the children that narrow without losing a label,
+/// then the others, each turn from the row's end (`shrink_in_turns`). A row that does not fit its children at their
+/// least, has a different child count in the two sweeps, or has a child asking for non-finite width holds the leasts
+/// without caps.
+fn spread_widths(asked: &[SpreadChild], leasts: Vec<f32>, gap: f32, room: f32) -> SpreadRooms {
+    let fixed = gap * asked.len().saturating_sub(1) as f32;
+    let fits = fixed + leasts.iter().sum::<f32>() - room < 0.5;
+    if asked.len() != leasts.len() || !fits || !asked.iter().all(|child| child.width.is_finite()) {
+        return SpreadRooms::Held { widths: leasts, shared: false };
+    }
+    let units: Vec<ShrinkUnit> =
+        asked.iter().zip(&leasts).map(|(child, least)| ShrinkUnit { ideal: child.width, least: least.min(child.width) }).collect();
+    let whole: Vec<f32> = asked.iter().map(|child| child.note.whole).collect();
+    let first: Vec<bool> = asked.iter().map(|child| child.note.first).collect();
+    let widths = shrink_in_turns(&units, &whole, &first, fixed, room, ShrinkOrder::FromEnd);
+    SpreadRooms::Held { widths, shared: true }
+}
+
 /// Runs `body`, the children of the `SpaceBetween` row `id` with `gap` between them, in `ui`, the block they are
 /// placed in, under the row's env. Returns what `body` returned and the width the children take at the gap alone.
 ///
-/// A measuring run sweeps the children once. When they do not fit the row (two or more children wider than it), it
-/// sweeps them again as a probe, each unbounded at its least (`Scoped::least`), and then once more: each child measures
-/// in the room the leasts of the children after it leave, so a child that wraps leaves the others their place. It
-/// records the natural width and count, and the leasts (none for a row that fits). The real run, including one a kept
-/// transcript serves, builds the same cursor from those records, so each child measures in the same room in both.
+/// A measuring run sweeps the children once. When they do not fit the row (two or more children wider than it, or one
+/// that takes less than it asks for), it sweeps them twice more in unbounded room, at their least (`Scoped::least`) and
+/// at the width they ask for, finds the widths to hold (`spread_widths`), and sweeps them once more: each child
+/// measures in the room the widths held for the children after it leave, so a text that elides or wraps leaves the
+/// others their place. It records the natural width and count, and the room it gave each child (none for a row that
+/// fits). The real run, including one a kept transcript serves, gives each child that room.
 /// Every sweep runs in a child of `ui` with its layout, so the children get the same ids in each.
 /// `env` is the row's env, installed for `ui`. `fits` is the natural width and count of the children of a wrapping row
-/// that fit its first line in this pass's measuring run (`one_line_spread`): the real run spreads them from it, with no
-/// leasts.
+/// that fit its first line in this pass's measuring run (`one_line_spread`): the real run spreads them from it, each
+/// child in the rest of the row.
 fn run_spread<R>(
     ui: &mut Ui,
     env: &Env,
@@ -2503,9 +2637,9 @@ fn run_spread<R>(
 ) -> (R, Option<f32>) {
     let ctx = ui.ctx().clone();
     let layout = child::row_layout(rtl, false);
-    let sweep = |ui: &mut Ui, env: &Env, last: Option<Vec2>, leasts: Vec<f32>, probe: bool, body: &mut dyn FnMut(&mut Ui) -> R| {
+    let run = |ui: &mut Ui, env: &Env, (last, rooms): (Option<Vec2>, SpreadRooms), sweep: SpreadSweep, body: &mut dyn FnMut(&mut Ui) -> R| {
         let flow = Flow::new(ui.available_rect_before_wrap(), rtl);
-        pass_state::with::<Cursors, _>(&ctx, |cursors| cursors.0.insert(id, Cursor::Spread(Spread::new(flow, gap, last, leasts, probe))));
+        pass_state::with::<Cursors, _>(&ctx, |cursors| cursors.0.insert(id, Cursor::Spread(Spread::new(flow, gap, last, rooms, sweep))));
         // The children run in the sweep's own `Ui`: the row's env is installed for it, so they are its direct children.
         let inner = Env::run_in(ui, env.clone(), body);
         let spread = match pass_state::with::<Cursors, _>(&ctx, |cursors| cursors.0.remove(&id)) {
@@ -2515,54 +2649,60 @@ fn run_spread<R>(
         (inner, spread)
     };
     let natural = |spread: &Option<Spread>| spread.as_ref().map(|spread| spread.measured().x);
-    let leasts_id = sub(id, "leasts");
+    let rooms_id = sub(id, "rooms");
     if let Some(fits) = fits.filter(|_| !measure::active(&ctx)) {
-        let (inner, spread) = child::block(ui, None, layout, |ui| sweep(ui, env, Some(fits), Vec::new(), false, body)).0;
+        let (inner, spread) = child::block(ui, None, layout, |ui| run(ui, env, (Some(fits), SpreadRooms::Rest), SpreadSweep::Place, body)).0;
         return (inner, natural(&spread));
     }
     if !measure::active(&ctx) {
-        let count = this_pass(&ctx, false, leasts_id).map_or(0, |count| count.x as usize);
-        let leasts = (0..count).map(|i| this_pass(&ctx, false, sub(id, ("least", i))).map_or(0.0, |least| least.x)).collect();
+        let count = this_pass(&ctx, false, rooms_id).map_or(0, |count| count.x as usize);
+        // The record holds the room's width, and whether it caps the child as 1 or 0.
+        let given = |i: usize| this_pass(&ctx, false, sub(id, ("room", i))).map(|room| SpreadRoom { width: room.x, caps: room.y > 0.5 });
+        let rooms = SpreadRooms::Given((0..count).map_while(given).collect());
         let last = this_pass(&ctx, false, id);
-        let (inner, spread) = child::block(ui, None, layout, |ui| sweep(ui, env, last, leasts, false, body)).0;
+        let (inner, spread) = child::block(ui, None, layout, |ui| run(ui, env, (last, rooms), SpreadSweep::Place, body)).0;
         return (inner, natural(&spread));
     }
     let room = ui.available_rect_before_wrap().size();
     let ((inner, spread), rect, short) = crate::contract::keeping_ids(&ctx, || {
         let mut first = laid_out_child(ui, layout);
-        let (inner, spread) = sweep(&mut first, env, None, Vec::new(), false, body);
+        let (inner, spread) = run(&mut first, env, (None, SpreadRooms::Rest), SpreadSweep::Place, body);
         // Half a point: less than a pixel shows at any scale the box runs.
-        let short = spread.as_ref().is_some_and(|spread| spread.count >= 2 && room.x.is_finite() && spread.natural > room.x + 0.5);
+        let short = spread.as_ref().is_some_and(|spread| spread.count >= 2 && room.x.is_finite() && (spread.cut || spread.natural > room.x + 0.5));
         (((inner, spread), first.min_rect(), short), short)
     });
-    let (inner, spread, leasts) = if short {
+    let (inner, spread) = if short {
         #[cfg(feature = "testing")]
         measure::count_least(&ctx, id);
-        let probe = env.derive_local(|scoped| {
-            scoped.unbounded.0 = true;
-            scoped.least = true;
-        });
-        let leasts = crate::contract::keeping_ids(&ctx, || {
-            let leasts = layout_memory::probing(&ctx, || {
-                let mut least = laid_out_child(ui, layout);
-                let (_, spread) = sweep(&mut least, &probe, None, Vec::new(), true, body);
-                spread.map_or_else(Vec::new, |spread| spread.widths)
+        let probe = |ui: &mut Ui, body: &mut dyn FnMut(&mut Ui) -> R, sweep: SpreadSweep| {
+            let env = env.derive_local(|scoped| {
+                scoped.unbounded.0 = true;
+                scoped.least |= sweep == SpreadSweep::Least;
             });
-            (leasts, true)
-        });
-        let (inner, spread) = child::block(ui, None, layout, |ui| sweep(ui, env, None, leasts.clone(), false, body)).0;
-        (inner, spread, leasts)
+            crate::contract::keeping_ids(&ctx, || {
+                let children = layout_memory::probing(&ctx, || {
+                    let mut probed = laid_out_child(ui, layout);
+                    let (_, spread) = run(&mut probed, &env, (None, SpreadRooms::Rest), sweep, &mut *body);
+                    spread.map_or_else(Vec::new, |spread| spread.children)
+                });
+                (children, true)
+            })
+        };
+        let leasts = probe(ui, body, SpreadSweep::Least).into_iter().map(|child| child.width).collect();
+        let held = spread_widths(&probe(ui, body, SpreadSweep::Asks), leasts, gap, room.x);
+        child::block(ui, None, layout, |ui| run(ui, env, (None, held), SpreadSweep::Place, body)).0
     } else {
         ui.advance_cursor_after_rect(rect);
-        (inner, spread, Vec::new())
+        (inner, spread)
     };
     if let Some(spread) = &spread {
         found(&ctx, true, id, room, spread.measured());
     }
-    // Recorded for a row that fits too, so the real run reads no leasts an earlier run of the pass left.
-    found(&ctx, true, leasts_id, room, Vec2::new(leasts.len() as f32, 0.0));
-    for (i, least) in leasts.iter().enumerate() {
-        found(&ctx, true, sub(id, ("least", i)), room, Vec2::new(*least, 0.0));
+    // Recorded for a row that fits too, so the real run reads no rooms an earlier run of the pass left.
+    let given = spread.as_ref().filter(|_| short).map_or(&[][..], |spread| spread.children.as_slice());
+    found(&ctx, true, rooms_id, room, Vec2::new(given.len() as f32, 0.0));
+    for (i, SpreadChild { room: given, .. }) in given.iter().enumerate() {
+        found(&ctx, true, sub(id, ("room", i)), room, Vec2::new(given.width, if given.caps { 1.0 } else { 0.0 }));
     }
     (inner, natural(&spread))
 }
