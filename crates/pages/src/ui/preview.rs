@@ -15,7 +15,7 @@ use craft_ui::dialog::Dialog;
 use craft_ui::layout_components::Row;
 use craft_ui::patterns::form_dialogs::{PagerStep, PanePager};
 use craft_ui::primitives::textures::{
-    MAX_TEXTURE, Priority, TextureState, TextureStoreOptions, TextureWords, ThumbPaint, ThumbRequest, ThumbnailOptions, Thumbnails,
+    Priority, TextureState, TextureStoreOptions, TextureWords, ThumbPaint, ThumbRequest, ThumbnailOptions, Thumbnails, texture_side,
 };
 use craft_ui::primitives::{PaintShape, TextRun};
 use craft_ui::runtime::commands::Commands as _;
@@ -24,6 +24,8 @@ use craft_ui::runtime::focus::KeyUse;
 use craft_ui::style::{ComponentStyle, DataColor, StyleColor, StyleCx, TypeRole};
 use egui::{CornerRadius, Rect, Response, Ui, Vec2};
 use std::cell::Cell;
+
+use super::texel::texel_aligned;
 
 craft_ui::words! {
     /// The preview's words (PdfCraft's strings).
@@ -77,9 +79,9 @@ impl Outcome for PagePreviewOutput {
 /// The preview over the window, shown each pass while the app keeps it open.
 ///
 /// - Over the whole window on the scrim, with dialog padding around it: the page's picture as large as the window
-///   leaves, through `Thumbnails<usize>` over the [`PageSource`] (side from `ThumbRequest::for_cell`, at most
-///   `MAX_TEXTURE`; the last picture stays as the stand-in until the new one lands), on `paper` while it loads. A page
-///   that fails to render shows [`PagePreviewWords::unavailable`].
+///   leaves, through `Thumbnails<usize>` over the [`PageSource`] (side from `ThumbRequest::exact`, at most
+///   `texture_side`; the picture is shown texel for texel, and the last picture stays as the stand-in until the new
+///   one lands), on `paper` while it loads. A page that fails to render shows [`PagePreviewWords::unavailable`].
 /// - Under the page, one centred row: previous, "Page {p} of {n}", next, Close. Previous and next are disabled at the
 ///   ends. The pages stepped through are `pages` (the pages a range selects), in order.
 /// - A modal dialog named "Page {p} of {n}" that traps the focus: Close holds it when the preview opens, and it goes
@@ -221,7 +223,11 @@ impl<'a> PagePicture<'a> {
 
     /// The page pictures of the component `id`.
     fn thumbnails(ctx: &egui::Context, id: egui::Id) -> Thumbnails<usize> {
-        Thumbnails::<usize>::in_context(ctx, id.with("pictures"), ThumbnailOptions::new().max_side(MAX_TEXTURE).store(TextureStoreOptions::pages()))
+        Thumbnails::<usize>::in_context(
+            ctx,
+            id.with("pictures"),
+            ThumbnailOptions::new().max_side(texture_side(ctx)).store(TextureStoreOptions::pages()),
+        )
     }
 
     /// The part of the room the whole page fills.
@@ -263,7 +269,7 @@ impl Component for PagePicture<'_> {
         let ctx = cx.ui.ctx().clone();
         let thumbs = Self::thumbnails(&ctx, cx.id);
         let shape = self.fitted(rect.size());
-        let request = ThumbRequest::for_cell(shape.max_elem(), ctx.pixels_per_point());
+        let request = ThumbRequest::exact(shape.max_elem(), ctx.pixels_per_point());
         let state = thumbs.state(&ctx, self.source, &self.page, &request, Priority::VISIBLE);
         if let TextureState::Failed { failure, .. } = &state {
             let reason = failure.text(&cx.env.words::<TextureWords>()).to_owned();
@@ -279,9 +285,11 @@ impl Component for PagePicture<'_> {
         let thumbs = Self::thumbnails(&ctx, cx.id);
         let area = cx.rect;
         let rect = Rect::from_center_size(area.center(), self.fitted(area.size()));
+        let ppp = painter.pixels_per_point();
+        let (target, fit) = texel_aligned(rect, &state, ppp, false);
         // The paper shows under a page that has no picture yet; under a picture the thumbnail paints it.
-        ui.draw().data_fill(&PaintShape::Rect(rect, CornerRadius::ZERO), self.paper);
-        thumbs.paint(&painter, rect, &state, &ThumbPaint::default().paper(self.paper));
+        ui.draw().data_fill(&PaintShape::Rect(target, CornerRadius::ZERO), self.paper);
+        thumbs.paint(&painter, target, &state, &ThumbPaint::default().paper(self.paper).fit(fit));
         if matches!(state, TextureState::Failed { .. }) {
             let run = TextRun::new(self.unavailable).role(TypeRole::Caption).color(cx.style.message);
             ui.draw().text(rect, &run);
