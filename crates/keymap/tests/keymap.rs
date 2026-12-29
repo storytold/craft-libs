@@ -564,7 +564,7 @@ fn a_default_hold_stays_in_its_scope() {
     assert!(km.remove(&preview, &elsewhere));
     assert!(km.bindings(&preview).is_empty());
     km.assign(&preview, elsewhere.clone(), Policy::Keep).expect("restore the scoped default");
-    assert_eq!(km.bindings(&preview), [elsewhere.clone()]);
+    assert_eq!(km.bindings(&preview), std::slice::from_ref(&elsewhere));
     km.assign(&preview, b("K"), Policy::Keep).expect("assign an extra binding");
     let reloaded = keymap().with_overrides(km.overrides().clone());
     assert!(reloaded.bindings(&preview).contains(&elsewhere));
