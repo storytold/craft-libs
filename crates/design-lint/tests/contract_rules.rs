@@ -31,7 +31,7 @@ fn rules_at(src: &str, path: &str, scope: &StaticScope) -> Vec<&'static str> {
 }
 
 /// Reject fixtures: file and the rules it must trigger (all of them, nothing else).
-const REJECT: [(&str, &[&str]); 20] = [
+const REJECT: [(&str, &[&str]); 22] = [
     ("behavior-pipeline-only.rs", &["behavior/pipeline-only"]),
     ("props-reserved-setter.rs", &["props/reserved-setter"]),
     ("props-hand-setter.rs", &["props/hand-setter"]),
@@ -52,6 +52,8 @@ const REJECT: [(&str, &[&str]); 20] = [
     ("contract-unsafe-allow.rs", &["contract/unsafe-allow"]),
     ("contract-registration.rs", &["contract/registration"]),
     ("contract-global-state.rs", &["contract/no-global-state"]),
+    ("contract-json-integers.rs", &["contract/json-integers"]),
+    ("layout-radio-row.rs", &["layout/radio-row"]),
 ];
 
 #[test]
@@ -73,9 +75,83 @@ fn unsafe_allow_is_accepted_only_in_the_ffi_crates() {
 
 #[test]
 fn accept_fixtures_pass() {
-    for file in ["behavior-pipeline-only.rs", "props.rs", "style.rs", "entry.rs", "global-state.rs"] {
+    for file in [
+        "behavior-pipeline-only.rs",
+        "props.rs",
+        "style.rs",
+        "entry.rs",
+        "global-state.rs",
+        "json-integers.rs",
+        "json-integers-no-dialog.rs",
+        "radio-row.rs",
+    ] {
         let findings = analyze_contract(&fixture("accept", file), Path::new(FAMILY), &scope(), false);
         assert!(findings.is_empty(), "{file}: {findings:?}");
+    }
+}
+
+#[test]
+fn json_integers_flags_the_method_and_the_path_form_outside_tests() {
+    let src = fixture("reject", "contract-json-integers.rs");
+    let found = analyze_contract(&src, Path::new(FAMILY), &scope(), false);
+    assert_eq!(found.iter().map(|f| f.line).collect::<Vec<_>>(), [9, 10, 11], "{found:?}");
+    assert!(rules_at(&src, "crates/x/tests/it/chips.rs", &scope()).is_empty(), "a test reads the numbers a dialog reports");
+}
+
+#[test]
+fn every_unwrapped_row_of_radio_buttons_is_flagged() {
+    let found = analyze_contract(&fixture("reject", "layout-radio-row.rs"), Path::new(FAMILY), &scope(), false);
+    assert_eq!(found.iter().map(|f| f.line).collect::<Vec<_>>(), [4, 11, 20, 30, 37, 45, 53, 63, 75], "{found:?}");
+
+    let row = "Row::new().show(ui, |ui, _| { Radio::new(1).show(ui); Radio::new(2).show(ui); });";
+    for test in [
+        format!("#[cfg(test)] mod tests {{ fn f(ui: &mut Ui) {{ {row} }} }}"),
+        format!("#[test] fn f() {{ {row} }}"),
+        format!("#[cfg(test)] impl A {{ fn f(ui: &mut Ui) {{ {row} }} }}"),
+        format!("impl A {{ #[cfg(test)] fn f(ui: &mut Ui) {{ {row} }} }}"),
+        format!("#![cfg(test)] fn f(ui: &mut Ui) {{ {row} }}"),
+        format!("#[cfg(test)] trait A {{ fn f(ui: &mut Ui) {{ {row} }} }}"),
+        format!("trait A {{ #[cfg(test)] fn f(ui: &mut Ui) {{ {row} }} }}"),
+        format!("#[cfg(test)] const F: fn(&mut Ui) = |ui| {{ {row} }};"),
+        format!("#[cfg(test)] static F: fn(&mut Ui) = |ui| {{ {row} }};"),
+    ] {
+        let hits = |include_tests| {
+            let found = analyze_contract(&test, Path::new(FAMILY), &scope(), include_tests);
+            found.iter().filter(|f| f.rule == "layout/radio-row").count()
+        };
+        assert_eq!((hits(false), hits(true)), (0, 1), "test code is checked where the config includes it: {test}");
+    }
+}
+
+/// A file that is test code itself (`#![cfg(test)]`) has the findings of the same code in a `#[cfg(test)]` module: only
+/// those of the rule that reads test code too.
+#[test]
+fn a_test_file_is_read_as_a_test_module_is() {
+    for (file, expected) in REJECT {
+        let src = fixture("reject", file);
+        let module = rules_at(&format!("#[cfg(test)] mod tests {{\n{src}\n}}"), FAMILY, &scope());
+        let read_everywhere = expected == ["contract/unsafe-allow"];
+        assert_eq!(module, if read_everywhere { expected } else { &[] }, "{file} in a test module");
+        assert_eq!(rules_at(&format!("#![cfg(test)]\n{src}"), FAMILY, &scope()), module, "{file} as a test file");
+    }
+}
+
+/// A call in a test-only trait, trait function, constant or static is test code, as one in a test-only function is.
+#[test]
+fn a_call_in_any_test_only_item_is_test_code() {
+    let call = "crate::runtime::focus::push_scope(ctx, id, policy, None);";
+    for test in [
+        format!("#[cfg(test)] fn f() {{ {call} }}"),
+        format!("#[cfg(test)] trait A {{ fn f() {{ {call} }} }}"),
+        format!("trait A {{ #[cfg(test)] fn f() {{ {call} }} }}"),
+        format!("#[cfg(test)] const F: fn() = || {{ {call} }};"),
+        format!("#[cfg(test)] static F: fn() = || {{ {call} }};"),
+    ] {
+        let hits = |include_tests| {
+            let found = analyze_contract(&test, Path::new(FAMILY), &scope(), include_tests);
+            found.iter().filter(|f| f.rule == "behavior/pipeline-only").count()
+        };
+        assert_eq!((hits(false), hits(true)), (0, 1), "test code is checked where the config includes it: {test}");
     }
 }
 

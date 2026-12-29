@@ -249,7 +249,8 @@ impl Pointer for CxCore<'_> {
 
     fn window_drop_target<P: Send + Sync + 'static, T: WindowDropTarget<P>>(&mut self, target: &T) -> Option<T::Drop> {
         let ordinal = drag::take_ordinal(&self.ctx, self.id);
-        if target.requires_pointer() && self.dragging::<P>().is_none() {
+        let covered = drag::window_covered(&self.ctx);
+        if target.requires_pointer() && !covered && self.dragging::<P>().is_none() {
             return None;
         }
         // A target under the pointer in another window takes the drop of a drag that left this one.
@@ -257,10 +258,10 @@ impl Pointer for CxCore<'_> {
             .filter(|_| !drag::moves_viewport(&self.ctx) && !drag::held_elsewhere(&self.ctx) && drag::reaches_window(&self.ctx))?;
         let op = drag::current_operation(&self.ctx, craft_behavior::CopyKeys::Alt);
         let drop = target.accept(&payload, op)?;
-        let reach = drag::TargetReach { window: true, under_modal: target.under_modal() };
+        let reach = drag::TargetReach { window: true, under_modal: target.under_modal(), covered };
         let shown = drag::Marked { mark: target.mark(&drop), beside: None };
         drag::register(&self.ctx, (self.id, ordinal), self.response.layer_id, shown, op, self.env.shared_tokens(), reach);
-        drag::take_drop(&self.ctx, self.id, ordinal, op, TypeId::of::<P>()).then_some(drop)
+        (!covered && drag::take_drop(&self.ctx, self.id, ordinal, op, TypeId::of::<P>())).then_some(drop)
     }
 
     fn drag_ended<P: Clone + Send + Sync + 'static>(&self) -> Option<DragEnd<P>> {
@@ -295,6 +296,13 @@ impl CxCore<'_> {
     /// The active drag payload whose type is `payload` and the pointer in this component's egui layer space.
     pub(crate) fn dragging_of(&self, payload: TypeId) -> Option<(Arc<dyn Any + Send + Sync>, Pos2)> {
         let (payload, at) = drag::dragging_of(&self.ctx, payload)?;
+        Some((payload, areas::layer_map(&self.ctx, self.response.layer_id).map_or(at, |map| map.to_layer(at))))
+    }
+
+    /// [`dragging_of`](Self::dragging_of) while another window of the app keeps the pointer from this one: only a drop target
+    /// registers with it (`TargetReach::covered`), and nothing else shows or follows the drag.
+    pub(crate) fn covered_drag_of(&self, payload: TypeId) -> Option<(Arc<dyn Any + Send + Sync>, Pos2)> {
+        let (payload, at) = drag::covered_drag_of(&self.ctx, payload)?;
         Some((payload, areas::layer_map(&self.ctx, self.response.layer_id).map_or(at, |map| map.to_layer(at))))
     }
 

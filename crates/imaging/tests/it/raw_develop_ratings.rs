@@ -181,6 +181,15 @@ fn the_automation_fields_set_and_read_the_marks_and_a_filter_has_none() {
     assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "label", json!(null)), Ok(()));
     assert_eq!(photos(&host)[0].label, None, "null takes the label off");
 
+    // Stars written with a zero fraction, for the shown photo and for every photo at once.
+    assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "rating", json!(4.0)), Ok(()));
+    assert_eq!(photos(&host)[0].rating, 4);
+    let mut marks = fields["photos"].clone();
+    marks[1]["rating"] = json!(2.0);
+    assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "photos", marks), Ok(()));
+    assert_eq!((photos(&host)[0].rating, photos(&host)[1].rating), (5, 2));
+    assert!(host.borrow_mut().set_json_field(&ctx, id, "rating", json!(4.5)).is_err(), "half a star is refused");
+
     let (filter, fixture) = opened(RawTarget::Filter);
     let refused = filter.borrow_mut().set_json_field(&fixture.ctx().clone(), id, "rating", json!(3));
     assert!(refused.is_err(), "a filter has no photos to rate");

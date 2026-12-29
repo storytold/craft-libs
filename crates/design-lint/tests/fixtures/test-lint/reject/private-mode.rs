@@ -350,3 +350,334 @@ mod generic_types {
         OpenOptions::new().mode(0o600).open(path)
     }
 }
+
+/// The method with the name gives an access list, and the function that the name alone means gives none.
+mod bare_names {
+    fn create(path: &Path) -> io::Result<File> {
+        File::create_new(path)
+    }
+
+    impl Store {
+        fn create(path: &Path) -> io::Result<File> {
+            crate::owner_only::open_new_private_file(path)
+        }
+
+        fn by_the_name_alone(path: &Path) -> io::Result<File> {
+            #[cfg(windows)]
+            return create(path);
+            #[cfg(unix)]
+            OpenOptions::new().mode(0o600).open(path)
+        }
+    }
+}
+
+mod lifetimes {
+    impl<'a> Borrowed<'a, Secret> {
+        fn create(path: &Path) -> io::Result<File> {
+            crate::owner_only::open_new_private_file(path)
+        }
+    }
+
+    fn by_another_type<'b>(path: &'b Path) -> io::Result<File> {
+        #[cfg(windows)]
+        return Borrowed::<'b, Plain>::create(path);
+        #[cfg(unix)]
+        OpenOptions::new().mode(0o600).open(path)
+    }
+}
+
+/// Only the trait's method gives an access list, or the one of the type for another kind of `self`.
+mod inherent_methods {
+    impl Vault {
+        fn create(&self, path: &Path) -> io::Result<File> {
+            File::create_new(path)
+        }
+
+        fn by_self(&self, path: &Path) -> io::Result<File> {
+            #[cfg(windows)]
+            return self.create(path);
+            #[cfg(unix)]
+            OpenOptions::new().mode(0o600).open(path)
+        }
+
+        fn replace(&mut self, path: &Path) -> io::Result<File> {
+            crate::owner_only::open_new_private_file(path)
+        }
+
+        fn by_another_kind_of_self(&self, path: &Path) -> io::Result<File> {
+            #[cfg(windows)]
+            return self.replace(path);
+            #[cfg(unix)]
+            OpenOptions::new().mode(0o600).open(path)
+        }
+    }
+
+    impl Create for Vault {
+        fn create(&self, path: &Path) -> io::Result<File> {
+            crate::owner_only::open_new_private_file(path)
+        }
+
+        fn replace(&self, path: &Path) -> io::Result<File> {
+            File::create_new(path)
+        }
+
+        fn by_the_one_of_a_child_module(&self, path: &Path) -> io::Result<File> {
+            #[cfg(windows)]
+            return self.append(path);
+            #[cfg(unix)]
+            OpenOptions::new().mode(0o600).open(path)
+        }
+
+        fn append(&self, path: &Path) -> io::Result<File> {
+            crate::owner_only::open_new_private_file(path)
+        }
+    }
+
+    mod child {
+        impl Vault {
+            fn append(&self, path: &Path) -> io::Result<File> {
+                File::create_new(path)
+            }
+        }
+    }
+}
+
+fn a_local_for_windows_with_the_name_of_the_builder(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    #[cfg(windows)]
+    let mut options = for_the_user();
+    #[cfg(windows)]
+    owner_only::create_private_dir(path, &owner_only::current_user_sid()?)?;
+    #[cfg(unix)]
+    options.mode(0o700).open(path)
+}
+
+fn a_parameter_for_windows(path: &Path, #[cfg(unix)] mut options: OpenOptions, #[cfg(target_os = "windows")] options: Options) -> io::Result<File> {
+    #[cfg(windows)]
+    owner_only::create_private_dir(path, &owner_only::current_user_sid()?)?;
+    #[cfg(unix)]
+    options.mode(0o700).open(path)
+}
+
+fn a_mode_of_a_block(path: &Path) {
+    #[cfg(unix)]
+    {
+        const BLOCK_MODE: u32 = 0o600;
+        OpenOptions::new().mode(BLOCK_MODE).open(path);
+    }
+}
+
+impl Openers {
+    const OPEN: Open = |path| {
+        #[cfg(unix)]
+        return OpenOptions::new().mode(0o600).open(path);
+        #[cfg(windows)]
+        File::create_new(path)
+    };
+}
+
+trait HasOpener {
+    const OPEN: Open = |path| {
+        #[cfg(unix)]
+        return OpenOptions::new().mode(0o600).open(path);
+        #[cfg(windows)]
+        File::create_new(path)
+    };
+}
+
+/// The method of the type is not there for every argument, and then the call means the one of the trait.
+mod bounds {
+    impl<T: Special> Shelf<T> {
+        fn create(path: &Path) -> io::Result<File> {
+            crate::owner_only::open_new_private_file(path)
+        }
+    }
+
+    impl<T> Create for Shelf<T> {
+        fn create(path: &Path) -> io::Result<File> {
+            File::create_new(path)
+        }
+    }
+
+    fn by_an_argument_without_the_bound(path: &Path) -> io::Result<File> {
+        #[cfg(windows)]
+        return Shelf::<Plain>::create(path);
+        #[cfg(unix)]
+        OpenOptions::new().mode(0o600).open(path)
+    }
+
+    impl<T> Case<T> {
+        fn create(path: &Path) -> io::Result<File> {
+            crate::owner_only::open_new_private_file(path)
+        }
+    }
+
+    impl<T: ?Sized> Create for Case<T> {
+        fn create(path: &Path) -> io::Result<File> {
+            File::create_new(path)
+        }
+    }
+
+    fn by_an_argument_without_a_size(path: &Path) -> io::Result<File> {
+        #[cfg(windows)]
+        return Case::<str>::create(path);
+        #[cfg(unix)]
+        OpenOptions::new().mode(0o600).open(path)
+    }
+
+    #[cfg(unix)]
+    impl<T: Special> Drawer<T> {
+        fn create(path: &Path) -> io::Result<File> {
+            OpenOptions::new().mode(0o600).open(path)
+        }
+    }
+
+    #[cfg(windows)]
+    impl<T> Drawer<T> {
+        fn create(path: &Path) -> io::Result<File> {
+            File::create_new(path)
+        }
+    }
+}
+
+/// Another module with the name of the one that gives access lists.
+fn by_the_path_of_another_module(path: &Path) -> io::Result<File> {
+    #[cfg(windows)]
+    return other::owner_only::open_new_private_file(path);
+    #[cfg(unix)]
+    OpenOptions::new().mode(0o600).open(path)
+}
+
+/// Both are there for three equal arguments.
+#[cfg(unix)]
+impl<T, U> Triple<T, T, U> {
+    fn create(path: &Path) -> io::Result<File> {
+        OpenOptions::new().mode(0o600).open(path)
+    }
+}
+
+#[cfg(windows)]
+impl<T, U> Triple<T, U, U> {
+    fn create(path: &Path) -> io::Result<File> {
+        File::create_new(path)
+    }
+}
+
+/// The method of the type is not there for these arguments, so the call is one of the trait's.
+mod only_the_method_of_a_trait {
+    impl<T> Case<T> {
+        fn create(path: &Path) -> io::Result<File> {
+            crate::owner_only::open_new_private_file(path)
+        }
+    }
+
+    impl Create for Case<str> {
+        fn create(path: &Path) -> io::Result<File> {
+            File::create_new(path)
+        }
+    }
+
+    fn by_an_argument_without_a_size(path: &Path) -> io::Result<File> {
+        #[cfg(windows)]
+        return Case::<str>::create(path);
+        #[cfg(unix)]
+        OpenOptions::new().mode(0o600).open(path)
+    }
+
+    impl<T> Pair<T, T> {
+        fn create(path: &Path) -> io::Result<File> {
+            crate::owner_only::open_new_private_file(path)
+        }
+    }
+
+    impl<A, B> Create for Pair<A, B> {
+        fn create(path: &Path) -> io::Result<File> {
+            File::create_new(path)
+        }
+    }
+
+    fn by_two_arguments(path: &Path) -> io::Result<File> {
+        #[cfg(windows)]
+        return Pair::<u8, u16>::create(path);
+        #[cfg(unix)]
+        OpenOptions::new().mode(0o600).open(path)
+    }
+}
+
+/// Both are there for `Couple<First, Second>`.
+#[cfg(unix)]
+impl<T> Couple<T, Second> {
+    fn create(path: &Path) -> io::Result<File> {
+        OpenOptions::new().mode(0o600).open(path)
+    }
+}
+
+#[cfg(windows)]
+impl<T> Couple<First, T> {
+    fn create(path: &Path) -> io::Result<File> {
+        File::create_new(path)
+    }
+}
+
+/// The method of the type can be there for the arguments of the call, and it goes before the one of the trait.
+mod for_some_arguments {
+    impl Shelf<u8> {
+        fn create(path: &Path) -> io::Result<File> {
+            File::create_new(path)
+        }
+    }
+
+    impl<T> Create for Shelf<T> {
+        fn create(path: &Path) -> io::Result<File> {
+            crate::owner_only::open_new_private_file(path)
+        }
+    }
+
+    fn by_no_argument(path: &Path) -> io::Result<File> {
+        #[cfg(windows)]
+        return Shelf::create(path);
+        #[cfg(unix)]
+        OpenOptions::new().mode(0o600).open(path)
+    }
+
+    fn by_an_inferred_argument(path: &Path) -> io::Result<File> {
+        #[cfg(windows)]
+        return Shelf::<_>::create(path);
+        #[cfg(unix)]
+        OpenOptions::new().mode(0o600).open(path)
+    }
+
+    impl<T> Rack<Vec<T>> {
+        fn create(path: &Path) -> io::Result<File> {
+            File::create_new(path)
+        }
+    }
+
+    impl Create for Rack<Vec<u8>> {
+        fn create(path: &Path) -> io::Result<File> {
+            crate::owner_only::open_new_private_file(path)
+        }
+    }
+
+    fn by_a_nested_argument(path: &Path) -> io::Result<File> {
+        #[cfg(windows)]
+        return Rack::<Vec<u8>>::create(path);
+        #[cfg(unix)]
+        OpenOptions::new().mode(0o600).open(path)
+    }
+}
+
+/// Both are there for `Nested<Vec<First>>`.
+#[cfg(unix)]
+impl<T> Nested<Vec<T>> {
+    fn create(path: &Path) -> io::Result<File> {
+        OpenOptions::new().mode(0o600).open(path)
+    }
+}
+
+#[cfg(windows)]
+impl Nested<Vec<First>> {
+    fn create(path: &Path) -> io::Result<File> {
+        File::create_new(path)
+    }
+}
