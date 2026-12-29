@@ -14799,6 +14799,146 @@ impl ForeignDrag {
     }
 }
 
+/// What the windows do between the release of a drag and the delivery of its drop decides which one takes it. A window that
+/// comes over the place takes nothing and blocks nothing, and one that leaves no longer blocks the window it lay over. The
+/// drag moves a window by its title row, which takes its last steps after the pointer let go, and it runs at once or was let
+/// go before the drop of an earlier drag found its target.
+#[trial]
+fn only_a_window_that_lay_over_the_place_at_the_release_and_still_does_keeps_a_drop_from_another() {
+    use craft_ui::runtime::drag;
+
+    let place = |x: f32, y: f32, size: f32| Rect::from_min_size(Pos2::new(x, y), Vec2::splat(size));
+    let (here, gone) = (place(300.0, 300.0, 200.0), place(1200.0, 300.0, 200.0));
+    let (over, away) = (place(330.0, 320.0, 100.0), place(1500.0, 1500.0, 100.0));
+    // Where the target's palette and a third one lie at the release and after it, and the window that takes the drop.
+    let cases = [
+        ("the target stays", [here, away], [here, away], "target"),
+        ("the target moves away", [here, away], [gone, away], "main"),
+        ("a third window comes over it", [here, away], [here, over], "target"),
+        ("a third window that lay over it leaves", [here, over], [here, away], "target"),
+        ("a third window that lay over it stays", [here, over], [here, over], "third"),
+        ("the target moves under the place", [gone, away], [here, away], "main"),
+    ];
+    let mut wrong = Vec::new();
+    for (queued, (case, at_release, later, takes)) in [false, true].into_iter().flat_map(|queued| cases.map(|case| (queued, case))) {
+        let windows = on_x11();
+        windows.root_info(at_rect(place(0.0, 0.0, 1000.0), true));
+        windows.child_info(at_rect(away, false));
+        let ids = Cell::new(None::<[ViewportId; 3]>);
+        let own = Cell::new(place(2000.0, 0.0, 800.0));
+        let palettes = Cell::new([here, away]);
+        // The drag that starts in the next frame: one with a number, or the window's own by its title row.
+        let (first_target, start) = (Cell::new(queued), Cell::new(None));
+        let (dropped, ends) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
+        let take = |ui: &egui::Ui, name: &'static str, rect: Rect| {
+            let zone = craft_ui::contract::DropZone::new(ui.layer_id(), rect);
+            let taken = drag::zone_target(ui, egui::Id::unique(("takes", name)), zone, &TakesNumber(rect));
+            dropped.borrow_mut().extend(taken.map(|at| (name, at)));
+        };
+        let whole = Rect::from_min_size(Pos2::ZERO, Vec2::splat(600.0));
+        let frames = Cell::new(0);
+        let far = place(620.0, 60.0, 150.0);
+        let frame = || {
+            if let Some([target, third, source]) = ids.get() {
+                for (window, rect) in [target, third].into_iter().zip(palettes.get()) {
+                    windows.own_info(window, at_rect(rect, false));
+                }
+                windows.own_info(source, at_rect(own.get(), false));
+            }
+            let out = windows.frame(vec![], vec![], |ui| {
+                let drag_from = |ui: &egui::Ui, id, number: u32| {
+                    let env = craft_ui::runtime::env::Env::of(ui);
+                    drag::start(ui.ctx(), id, &env.view(), Arc::new(number), Vec::new(), drag::DragPreview::None);
+                };
+                let window = Palette::moved_by_title_row("source").show(ui, |ui, _| {
+                    if start.get() == Some(1) {
+                        start.set(None);
+                        drag_from(ui, egui::Id::unique("in the body"), 1);
+                    }
+                    ends.borrow_mut().extend(drag::ended_with::<u32>(ui.ctx(), ui.layer_id()).map(|end| (end.payload, end.op.is_some())));
+                });
+                if let Some(number) = start.take() {
+                    drag_from(ui, window.id, number);
+                }
+                // The third palette opens once the other one shows, so it lies in front of it. It runs first: the other
+                // one then reads the place it has in this frame, and finds its target in time once the third one left.
+                let shown: &[&'static str] = if frames.get() > 2 { &["third", "target"] } else { &["target"] };
+                for title in shown.iter().copied() {
+                    Palette::new(title, Some(WindowSpec::tool())).show(ui, |ui, _| take(ui, title, whole));
+                }
+                // The first drag's target leaves after its release, so its drop waits as long as one can.
+                if first_target.get() {
+                    take(ui, "first", far);
+                } else {
+                    take(ui, "main", whole);
+                }
+            });
+            if frames.replace(frames.get() + 1) > 2 {
+                ids.set(Some(["target", "third", "source"].map(|title| builder_titled(&out, title).0)));
+            }
+        };
+        let send = |events: Vec<Event>| {
+            windows.send(ids.get().expect("the windows opened")[2], events);
+            frame();
+        };
+        for _ in 0..6 {
+            frame();
+        }
+        if queued {
+            let (body, to) = (Pos2::new(100.0, 300.0), far.center() - own.get().min.to_vec2());
+            send(vec![moved(body), press(body)]);
+            start.set(Some(1));
+            for events in [vec![moved(body + Vec2::splat(20.0))], vec![moved(to)], vec![], vec![release(to)]] {
+                send(events);
+            }
+            first_target.set(false);
+        }
+        let (title_row, pointer) = (Pos2::new(100.0, 12.0), Pos2::new(380.0, 370.0));
+        let last_move = pointer - own.get().min.to_vec2();
+        send(vec![moved(title_row), press(title_row)]);
+        start.set(Some(2));
+        // The release goes by the places the windows reported before it.
+        palettes.set(at_release);
+        send(vec![moved(last_move)]);
+        let running = drag::active::<u32>(&windows.ctx).map(|number| *number);
+        assert_eq!(running, Some(if queued { 1 } else { 2 }), "{case}, queued: {queued}: the drag that runs before the release");
+        for _ in 0..if queued { 0 } else { 3 } {
+            frame();
+        }
+        // The window reports a step in the frame of the release, which repeats the pointer's place from before it.
+        own.set(own.get().translate(pointer - (own.get().min + title_row.to_vec2())));
+        // The pointer moves on in the same batch of events.
+        send(vec![release(last_move), moved(last_move + Vec2::splat(150.0))]);
+        palettes.set(later);
+        own.set(own.get().translate(Vec2::new(40.0, 30.0)));
+        for _ in 0..6 {
+            frame();
+        }
+        let corner = match takes {
+            "target" => later[0].min,
+            "third" => later[1].min,
+            _ => Pos2::ZERO,
+        };
+        let expected = [(takes, Pos2::ZERO + (pointer - corner))];
+        let read: Vec<(u32, bool)> = if queued { vec![(1, false), (2, true)] } else { vec![(2, true)] };
+        if *dropped.borrow() != expected || *ends.borrow() != read {
+            wrong.push(format!("{case}, queued: {queued}: dropped {:?}, not {expected:?}; ends {:?}, not {read:?}", dropped.borrow(), ends.borrow()));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A window that reports its whole place, `rect`.
+fn at_rect(rect: Rect, focused: bool) -> ViewportInfo {
+    ViewportInfo {
+        focused: Some(focused),
+        inner_rect: Some(rect),
+        outer_rect: Some(rect),
+        native_pixels_per_point: Some(1.0),
+        ..ViewportInfo::default()
+    }
+}
+
 /// The first wheel event in a lifted menu can arrive before the lift reports mouse movement.
 #[trial]
 fn a_wheel_reaching_a_lift_before_its_mouse_move_uses_the_menu_pointer() {

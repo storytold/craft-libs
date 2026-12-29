@@ -1202,6 +1202,50 @@ fn the_window_above_a_dragged_palette_closes_with_the_release_on_macos() {
     assert!(docked, "the release docks the palette");
 }
 
+/// A drop that waits a frame more, as the pointer moved on over the target in the frame of the release, shows no mark
+/// meanwhile, on any system.
+#[trial]
+fn a_drop_that_waits_for_its_target_shows_no_mark() {
+    for os in [Os::Linux, Os::Windows, Os::Mac] {
+        let system = Arc::new(FakeSystem::new());
+        let mut dock = NativeDock::on(os, Arc::clone(&system));
+        if os == Os::Mac {
+            drag_mac_palette(&mut dock, &system, OVER_GROUP)
+        } else {
+            drag_over_group(&mut dock, &system, os, 1.0)
+        }
+        for _ in 0..5 {
+            dock.frame(vec![]);
+        }
+        let shown = |dock: &NativeDock| dock.lifted.len() + system.open_rects_windows().len();
+        assert_eq!(shown(&dock), 1, "{os:?}: a window shows the mark during the drag");
+        let by = Vec2::new(4.0, 0.0);
+        let events = match os {
+            Os::Mac => {
+                move_palette(&dock, &system, OVER_GROUP + by);
+                vec![]
+            }
+            Os::Windows => {
+                drag_on(&mut dock, &system, os, by, 1.0);
+                vec![release(ROW_AT)]
+            }
+            _ => vec![moved(ROW_AT + by), release(ROW_AT + by)],
+        };
+        if os != Os::Linux {
+            system.set_buttons_held(Some(HeldButtons::NONE));
+        }
+        let mut events = Some(events);
+        let docked: Vec<bool> = (0..5)
+            .map(|_| {
+                let docked = docks_window(&dock.frame(events.take().unwrap_or_default()).0);
+                assert_eq!(shown(&dock), 0, "{os:?}: no window shows a mark from the release on");
+                docked
+            })
+            .collect();
+        assert_eq!(docked.iter().filter(|docked| **docked).count(), 1, "{os:?}: the palette docks once: {docked:?}");
+    }
+}
+
 /// The mark of a target in another palette shows above both palettes, over the one the target is in. The dragged palette gets
 /// the focus back when a second window opens for a mark, and both windows go above it again, whichever palette's pass runs
 /// first.
