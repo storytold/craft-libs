@@ -903,7 +903,7 @@ fn prepare(f: &File<'_>, dir: &Ifd, limits: &Limits, whole: bool) -> Result<Prep
         palette,
         scratch_cap,
         extra_at,
-        fax: Fax::of(f, dir, cw, (offsets, sizes))?,
+        fax: Fax::of(f, dir, cw, (offsets, sizes), limits.alloc_usize())?,
     };
     // Extra samples share the allocation budget with the image: their interleaved buffer and the
     // planes split from it are held next to the image, so both count against `max_alloc`. When

@@ -21,11 +21,20 @@ pub(super) struct Fax {
     params: CcittParams,
     /// The offset and byte count of each strip or tile.
     chunks: Vec<(u64, u64)>,
+    /// The most coded bytes to read for one strip or tile.
+    max_coded: usize,
 }
 
 impl Fax {
     /// The Group 3 data of `dir`, `columns` pixels a strip or tile; `None` for any other compression.
-    pub(super) fn of(f: &File<'_>, dir: &Ifd, columns: usize, (offsets, sizes): (&ifd::Entry, &ifd::Entry)) -> Result<Option<Fax>, CodecError> {
+    /// Coded data longer than `max_coded` bytes a strip or tile is refused when it is read.
+    pub(super) fn of(
+        f: &File<'_>,
+        dir: &Ifd,
+        columns: usize,
+        (offsets, sizes): (&ifd::Entry, &ifd::Entry),
+        max_coded: usize,
+    ) -> Result<Option<Fax>, CodecError> {
         let compression = f.tag_uint(dir, ifd::TAG_COMPRESSION).unwrap_or(1);
         if !is_group3(compression) {
             return Ok(None);
@@ -44,7 +53,7 @@ impl Fax {
         let count = usize::try_from(offsets.count).unwrap_or(usize::MAX);
         chunks.try_reserve_exact(count).map_err(|_| CodecError::LimitExceeded("strip or tile table".into()))?;
         chunks.extend((0..offsets.count).map(|i| (f.uint(offsets, i).unwrap_or(0), f.uint(sizes, i).unwrap_or(0))));
-        Ok(Some(Fax { params, chunks }))
+        Ok(Some(Fax { params, chunks, max_coded }))
     }
 
     /// Decodes strip or tile `chunk` into the packed rows of `out`, `stride` bytes each. Rows the data
@@ -54,7 +63,11 @@ impl Fax {
         let &(at, len) = usize::try_from(chunk).ok().and_then(|i| self.chunks.get(i)).ok_or_else(|| err("chunk index out of range"))?;
         file.seek(SeekFrom::Start(at)).map_err(err)?;
         let mut coded = Vec::new();
-        file.take(len).read_to_end(&mut coded).map_err(err)?;
+        // One byte past the limit tells data that ends there from data that goes on.
+        file.take(len.min((self.max_coded as u64).saturating_add(1))).read_to_end(&mut coded).map_err(err)?;
+        if coded.len() > self.max_coded {
+            return Err(CodecError::LimitExceeded("the fax data of a strip or tile".into()));
+        }
         let wanted = out.chunks_exact(stride.max(1)).len();
         let rows = u32::try_from(wanted).map_err(|_| err("too many fax rows"))?;
         // The rows are bounded by `out`, which the image's limits already allow.

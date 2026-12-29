@@ -1,7 +1,7 @@
 use crate::common;
 
 use common::tiffgen::*;
-use craft_image_codecs::{DecodeWarning, Image, decode, exif_orientation, upright_exif};
+use craft_image_codecs::{CodecError, DecodeOptions, DecodeWarning, Image, Limits, decode, decode_with, exif_orientation, upright_exif};
 
 fn classic_white_is_zero() -> Vec<u8> {
     let width = 4u16;
@@ -185,6 +185,22 @@ fn group3_fax_tiffs_decode() {
     let cut = read(3, 0, 3, vec![one(&[white, dash])]);
     assert_eq!(cut.data(), [&page[..16], &[255; 8]].concat());
     assert!(matches!(cut.warnings[..], [DecodeWarning::Truncated { .. }]), "{:?}", cut.warnings);
+}
+
+/// The coded bytes of a strip count against the memory limit, however few pixels they stand for.
+#[test]
+fn group3_fax_data_beyond_the_memory_limit_is_refused() {
+    let mut dir = with_compression(strips(8, 1, 1, 1, 0, 1, &[0]), 2);
+    // A white row of eight pixels, then padding.
+    dir.chunks = vec![vec![0; 1 << 16]];
+    dir.chunks[0][0] = 0b1001_1000;
+    let file = build(true, false, &[dir], &[0]).bytes;
+    let within = |max_alloc| {
+        let limits = Limits { max_alloc, ..Default::default() };
+        decode_with(&file, &DecodeOptions { limits, ..Default::default() })
+    };
+    assert!(matches!(within(1 << 12), Err(CodecError::LimitExceeded(_))));
+    assert_eq!(within(1 << 16).unwrap().data(), [255; 8]);
 }
 
 /// #4484: a TIFF saved with the default options must open in software that only reads
