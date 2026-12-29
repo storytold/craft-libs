@@ -623,7 +623,7 @@ pub(crate) trait Erased {
 pub(crate) trait ErasedPass<'a> {
     fn core(&mut self) -> &mut CxCore<'a>;
     fn core_ref(&self) -> &CxCore<'a>;
-    /// The part of the component's `Shown` record that does not depend on its value type.
+    /// The component's pointer and focus history in this window.
     fn shown_state(&mut self) -> &mut steps::ShownState;
     fn value_text(&self) -> Option<String>;
     fn keys(&self) -> focus::KeyUse;

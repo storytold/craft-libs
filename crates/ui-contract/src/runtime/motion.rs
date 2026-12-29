@@ -231,14 +231,14 @@ struct KeyedEntry<P> {
     key: Id,
     tween: Tween<f32>,
     /// A key that no pass of the running frame drove open is closing.
-    open_in: Option<u64>,
+    open_in: Option<(u64, u64)>,
     payload: P,
 }
 
 /// The keys of one keyed presence name, in the order they first opened, and the frame the name was first driven.
 #[derive(Clone)]
 struct Keyed<P> {
-    born: u64,
+    born: (u64, u64),
     entries: Vec<KeyedEntry<P>>,
 }
 
@@ -277,15 +277,21 @@ pub(crate) fn end_pass(ctx: &Context) {
     }
 }
 
+/// The slot of `base`'s `anim` name in the running viewport: a component shown in two windows under one id (a tab
+/// strip in each document window) moves in each on its own instead of chasing the other window's target.
+fn anim_slot(ctx: &Context, base: Id, name: &'static str) -> Id {
+    memory::sub(base, ("anim", name, memory::slot_viewport(ctx)))
+}
+
 /// Whether the open tween of the layer `base` still shows it: it opens, shows, or fades out. Reads without driving.
 pub(crate) fn layer_fading(ctx: &Context, base: Id) -> bool {
-    store::peek_clone::<Tween<f32>>(ctx, memory::sub(base, ("anim", "open")))
+    store::peek_clone::<Tween<f32>>(ctx, anim_slot(ctx, base, "open"))
         .is_some_and(|tween| !tween.is_settled() || tween.target() > 0.0 || tween.shown() > 0.0)
 }
 
 /// Ends the open tween of the overlay layer `id` closed, with no fade: its hosts skip it from now on until it opens.
 pub(crate) fn close_layer(ctx: &Context, id: Id) {
-    let slot = memory::sub(memory::sub(id, "presence"), ("anim", "open"));
+    let slot = anim_slot(ctx, memory::sub(id, "presence"), "open");
     if store::take::<Tween<f32>>(ctx, slot).is_some() {
         store::put(ctx, slot, Tween::at(0.0_f32));
     }
@@ -311,7 +317,7 @@ pub(crate) fn layer_presence(ctx: &Context, base: Id, owner: Id, policy: MotionP
 
 /// Ends the overlay layer `base` with no exit: it forgets its openness, so its next opening starts as its first one did.
 pub(crate) fn end_layer(ctx: &Context, base: Id) {
-    let _ = store::take::<Tween<f32>>(ctx, memory::sub(base, ("anim", "open")));
+    let _ = store::take::<Tween<f32>>(ctx, anim_slot(ctx, base, "open"));
     // A record of a run that found the layer up does not hold for the next one.
     note_unsettled(ctx);
 }
@@ -345,9 +351,16 @@ fn advance_tween<T: Interpolate>(policy: &MotionPolicy, tween: &mut Tween<T>, ta
     }
 }
 
-/// The slot of the keyed presence `name` of the component `base`.
-fn keyed_slot_of(base: Id, name: &'static str) -> Id {
-    memory::sub(base, ("presence_keyed", name))
+/// The slot of the keyed presence `name` of the component `base` in the window being drawn: each window drives its
+/// own keys, as each keeps its own `anim_slot`.
+fn keyed_slot_of(ctx: &Context, base: Id, name: &'static str) -> Id {
+    memory::sub(base, ("presence_keyed", name, memory::slot_viewport(ctx)))
+}
+
+/// The slot of a face's or member's feedback tweens in the window being drawn: each window keeps its own, as each
+/// keeps its own `anim_slot`.
+fn child_feedback_slot(ctx: &Context, base: Id) -> Id {
+    memory::sub(base, ("child_feedback", memory::slot_viewport(ctx)))
 }
 
 /// The keys of the keyed presence `name` of the component `base` that are not among `listed`, closing from where
@@ -362,8 +375,8 @@ pub(crate) fn peek_exiting<P: Clone + Send + Sync + 'static>(
     spec: MotionSpec,
     listed: &[Id],
 ) -> Vec<(Presence, P)> {
-    let Some(keyed) = store::peek_clone::<Keyed<P>>(ctx, keyed_slot_of(base, name)) else { return Vec::new() };
-    let now = frame::clock(ctx);
+    let Some(keyed) = store::peek_clone::<Keyed<P>>(ctx, keyed_slot_of(ctx, base, name)) else { return Vec::new() };
+    let (now, _) = memory::motion_time(ctx);
     keyed
         .entries
         .into_iter()
@@ -398,8 +411,10 @@ struct ChildFeedback {
 /// A profile can disappear while its group or row stays alive. The next profiled paint
 /// must start at the current targets, even if selection changed in the meantime.
 pub(crate) fn forget_child_feedback(stage: &MemoryStage, id: Id) {
-    if !stage.is_peek() && store::peek_copy::<ChildFeedback>(stage.ctx(), id).is_some() {
-        store::take::<ChildFeedback>(stage.ctx(), id);
+    let ctx = stage.ctx();
+    let slot = child_feedback_slot(ctx, id);
+    if !stage.is_peek() && store::peek_copy::<ChildFeedback>(ctx, slot).is_some() {
+        store::take::<ChildFeedback>(ctx, slot);
     }
 }
 
@@ -413,19 +428,19 @@ pub(crate) struct Driver<'a> {
 impl Driver<'_> {
     /// The slot of a component's own `anim` name.
     fn slot(&self, name: &'static str) -> Id {
-        memory::sub(self.base, ("anim", name))
+        anim_slot(self.stage.ctx(), self.base, name)
     }
 
     pub(crate) fn anim<T: Interpolate>(&self, name: &'static str, target: T, spec: MotionSpec) -> T {
         self.run(name, target, spec, None)
     }
 
-    /// The pipeline's state values (`hover`, `press`, `on`, `focus`), stepped in `tweens`, which the component's `Shown`
-    /// record keeps; `None` the first pass, which starts at the targets. A sizing pass's stage keeps nothing, so it
+    /// The pipeline's state values (`hover`, `press`, `on`, `focus`), stepped in `tweens`, which the window's
+    /// `ShownState` record keeps; `None` the first pass, which starts at the targets. A sizing pass's stage keeps nothing, so it
     /// steps a copy.
     pub(crate) fn state_anims(&self, tweens: &mut Option<StateTweens>, targets: [bool; 4], immediate: bool, open: bool) -> [f32; 4] {
         let ctx = self.stage.ctx();
-        let now = frame::clock(ctx);
+        let (now, _) = memory::motion_time(ctx);
         let tweens = tweens.get_or_insert_with(|| StateTweens(targets.map(|on| Tween::at(f32::from(u8::from(on))))));
         let mut shown = [0.0; 4];
         if let Some(profile) = self.policy.controls {
@@ -460,6 +475,11 @@ impl Driver<'_> {
         shown
     }
 
+    fn adopt<T: Clone + Send + Sync + 'static>(&self, id: Id) {
+        let ctx = self.stage.ctx();
+        memory::adopt_in::<T>(ctx, self.stage.owner(), id, Some(pass::current_viewport(ctx)));
+    }
+
     /// The keyboard indication can appear while focus is already held by a pointer.
     pub(crate) fn ring_mix(&self, tween: &mut Option<Tween<f32>>, visible: bool, immediate: bool) -> f32 {
         let value = f32::from(u8::from(visible));
@@ -469,7 +489,8 @@ impl Driver<'_> {
         {
             let tween = tween.get_or_insert_with(|| Tween::at(value));
             let ctx = self.stage.ctx();
-            profile.advance(ctx, tween, visible, 0, frame::clock(ctx), self.stage.is_peek());
+            let (now, _) = memory::motion_time(ctx);
+            profile.advance(ctx, tween, visible, 0, now, self.stage.is_peek());
             return tween.shown();
         }
         *tween = Some(Tween::at(value));
@@ -477,10 +498,12 @@ impl Driver<'_> {
     }
 
     /// A face or member has no shown record. Its stage owns the tweens keyed by the child id, so removing
-    /// the owner also drops them. Stable buttons only read their slot, and sizing never changes it.
+    /// the owner also drops them. Stable buttons only read their slot, and sizing never changes it. Each window
+    /// keeps its own slot, as each keeps its own `anim_slot`.
     pub(crate) fn child_feedback(&self, targets: [bool; 4], immediate: bool, open: bool, keyboard: bool) -> ([f32; 4], bool) {
         let ctx = self.stage.ctx();
-        let before = store::peek_copy::<ChildFeedback>(ctx, self.base);
+        let slot = child_feedback_slot(ctx, self.base);
+        let before = store::peek_copy::<ChildFeedback>(ctx, slot);
         // Snap an existing slot even while feedback is immediate. A newly seen immediate row
         // needs neither a slot nor an owner, and a sizing pass never writes back.
         if immediate && before.is_none() {
@@ -495,9 +518,9 @@ impl Driver<'_> {
             && let Some(feedback) = after
         {
             if before.is_none() {
-                memory::adopt::<ChildFeedback>(ctx, self.stage.owner(), self.base);
+                self.adopt::<ChildFeedback>(slot);
             }
-            store::put(ctx, self.base, feedback);
+            store::put(ctx, slot, feedback);
         }
         (shown, keyboard)
     }
@@ -508,7 +531,7 @@ impl Driver<'_> {
         let ctx = self.stage.ctx();
         let id = self.slot(name);
         let sizing = self.stage.is_peek();
-        let now = frame::clock(ctx);
+        let (now, _) = memory::motion_time(ctx);
         let existing = if sizing { store::peek_clone::<Tween<T>>(ctx, id) } else { store::take::<Tween<T>>(ctx, id) };
         // A tween that moves in this pass (a new target, also one it jumps to, or a step, also its last one) leaves the
         // slot in another state than the run found it in, which the next run reads (`layer_fading` among others): a
@@ -518,7 +541,7 @@ impl Driver<'_> {
             Some(tween) => tween,
             None => {
                 if !sizing {
-                    memory::adopt::<Tween<T>>(ctx, self.stage.owner(), id);
+                    self.adopt::<Tween<T>>(id);
                 }
                 Tween::at(presence.map_or(target, |(_, initial)| initial))
             }
@@ -579,13 +602,14 @@ impl Driver<'_> {
 
     /// The slot of a component's keyed presence `name`.
     fn keyed_slot(&self, name: &'static str) -> Id {
-        keyed_slot_of(self.base, name)
+        keyed_slot_of(self.stage.ctx(), self.base, name)
     }
 
-    /// The frame the running pass belongs to; both passes of one frame share it.
-    fn frame(&self) -> u64 {
+    /// Two passes of a frame share a stamp. A copied frame belongs to a different generation.
+    fn keyed_time(&self) -> (f64, (u64, u64)) {
         let ctx = self.stage.ctx();
-        pass::frame_nr(ctx, pass::current_viewport(ctx))
+        let (now, generation) = memory::motion_time(ctx);
+        (now, (generation, pass::frame_nr(ctx, pass::current_viewport(ctx))))
     }
 
     /// The keys of `name` as stored; a sizing pass reads a copy and the real pass takes them out to put them back.
@@ -621,11 +645,10 @@ impl Driver<'_> {
         payload: P,
         spec: MotionSpec,
     ) -> Presence {
-        let ctx = self.stage.ctx();
-        let (now, frame) = (frame::clock(ctx), self.frame());
+        let (now, frame) = self.keyed_time();
         let mut keyed = self.load_keyed::<P>(name).unwrap_or_else(|| {
             if !self.stage.is_peek() {
-                memory::adopt::<Keyed<P>>(ctx, self.stage.owner(), self.keyed_slot(name));
+                self.adopt::<Keyed<P>>(self.keyed_slot(name));
             }
             Keyed { born: frame, entries: Vec::new() }
         });
@@ -657,7 +680,7 @@ impl Driver<'_> {
     /// this frame's open keys.
     pub(crate) fn exiting<P: Clone + Send + Sync + 'static>(&self, name: &'static str, spec: MotionSpec) -> Vec<(Presence, P)> {
         let Some(mut keyed) = self.load_keyed::<P>(name) else { return Vec::new() };
-        let (now, frame) = (frame::clock(self.stage.ctx()), self.frame());
+        let (now, frame) = self.keyed_time();
         let mut out = Vec::new();
         keyed.entries.retain_mut(|entry| {
             if entry.open_in == Some(frame) {
@@ -682,7 +705,7 @@ impl Driver<'_> {
         let ctx = self.stage.ctx();
         let id = self.slot(name);
         if store::peek_clone::<Tween<T>>(ctx, id).is_none() {
-            memory::adopt::<Tween<T>>(ctx, self.stage.owner(), id);
+            self.adopt::<Tween<T>>(id);
         }
         store::put(ctx, id, Tween::at(value));
     }

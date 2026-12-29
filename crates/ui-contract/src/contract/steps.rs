@@ -58,7 +58,7 @@ pub(crate) use style::{style, style_cx};
 pub(crate) use update::{
     after_update, edit_intents, expand_clicks, gesture_gate, key_activation, record_context, secondary_click, takes_activation, update_inputs,
 };
-pub(crate) use value::{Shown, ShownState, peek_value, value};
+pub(crate) use value::{ShownState, peek_value, value};
 
 /// The 17 steps of the pipeline, in order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

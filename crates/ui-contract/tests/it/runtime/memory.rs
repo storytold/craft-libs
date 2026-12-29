@@ -334,6 +334,56 @@ impl Container for Sheet<'_> {
     }
 }
 
+#[trial]
+fn a_closed_layer_leaves_the_same_layer_in_another_window_alone() {
+    for root_open in [true, false] {
+        let windows = craft_ui_test_kit::windows::Windows::new();
+        let passes = Cell::new(0);
+        let exiting = Cell::new(false);
+        let show = |ui: &mut Ui, open| {
+            let props = ContainerProps::new().mount(Mount::Layer(Overlay::floating()));
+            Sheet { common: Common::new(), props, open: Bind::given(open) }.id(Id::unique("sheet")).show(ui, |_, cx| {
+                let kept = cx.memory::<u32>();
+                *kept += 1;
+                if open {
+                    passes.set(*kept);
+                } else {
+                    exiting.set(true);
+                }
+            });
+        };
+        let frame = |both: bool, child_first: bool| {
+            exiting.set(false);
+            windows.frame(vec![], vec![], |ui| {
+                if !child_first {
+                    show(ui, both || root_open);
+                }
+                ui.ctx().show_viewport_immediate(egui::ViewportId::from_hash_of("child"), egui::ViewportBuilder::default(), |child, _| {
+                    show(child, both || !root_open);
+                });
+                if child_first {
+                    show(ui, both || root_open);
+                }
+            });
+        };
+        for _ in 0..5 {
+            frame(false, false);
+        }
+        assert!(passes.get() >= 4, "the open layer kept its history, root open: {root_open}, passes: {}", passes.get());
+        for _ in 0..12 {
+            frame(true, !root_open);
+        }
+        // The closing layer registers last through its fade, then runs first when hidden.
+        assert!((0..24).any(|_| {
+            frame(false, !root_open);
+            !exiting.get()
+        }));
+        let before = passes.get();
+        frame(false, root_open);
+        assert!(passes.get() > before, "closing the last owner reset the other window, root open: {root_open}");
+    }
+}
+
 /// A container that shows nothing ends its shown life at once: closed, its body runs no more, and its next open is a
 /// first pass with nothing kept, well inside the eviction grace. While it shows, its body keeps its entries.
 #[trial]

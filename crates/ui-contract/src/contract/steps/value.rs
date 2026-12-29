@@ -10,15 +10,24 @@ use craft_behavior::{CancelReason, EditEvent, Gesture, Mixed, Value};
 use egui::{Context, Id};
 use std::sync::Arc;
 
-/// What a component showed last pass, in one shown slot under its id: the shown copy of its value, the
-/// `(hovered, focus_visible)` that `PartsCx::hovered` and `focus_visible` read, whether it was enabled, and its eased
-/// hover, press and on.
+/// The shown copy of the component's value.
 pub(crate) struct Shown<V> {
     pub copy: Option<Arc<V>>,
-    pub state: ShownState,
 }
 
-/// The part of a `Shown` record that does not depend on the value type.
+impl<V> Clone for Shown<V> {
+    fn clone(&self) -> Self {
+        Shown { copy: self.copy.clone() }
+    }
+}
+
+impl<V> Default for Shown<V> {
+    fn default() -> Self {
+        Shown { copy: None }
+    }
+}
+
+/// The pointer, focus and animation state belong to the window drawing the component.
 #[derive(Clone, Default)]
 pub(crate) struct ShownState {
     pub last_state: (bool, bool),
@@ -32,15 +41,9 @@ pub(crate) struct ShownState {
     pub ring: Option<crate::runtime::motion::Tween<f32>>,
 }
 
-impl<V> Clone for Shown<V> {
-    fn clone(&self) -> Self {
-        Shown { copy: self.copy.clone(), state: self.state.clone() }
-    }
-}
-
-impl<V> Default for Shown<V> {
-    fn default() -> Self {
-        Shown { copy: None, state: ShownState::default() }
+impl ShownState {
+    pub(crate) fn slot(ctx: &Context, id: Id) -> Id {
+        crate::runtime::memory::sub(id, ("hover", crate::runtime::memory::slot_viewport(ctx)))
     }
 }
 

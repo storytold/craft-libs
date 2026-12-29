@@ -16,6 +16,7 @@ struct Hovered<'a> {
     #[common]
     common: Common,
     seen: &'a Cell<f32>,
+    history: Option<&'a Cell<(bool, bool, bool)>>,
 }
 
 impl Component for Hovered<'_> {
@@ -31,8 +32,19 @@ impl Component for Hovered<'_> {
         Sense::CLICK
     }
 
+    fn parts(&mut self, _: egui::Rect, cx: &mut craft_ui::contract::PartsCx<'_, Self>) {
+        if let Some(history) = self.history {
+            history.set((cx.hovered(), false, false));
+        }
+    }
+
     fn paint(&mut self, _: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        use craft_ui::contract::Pointer as _;
         self.seen.set(cx.state().t.hover);
+        if let Some(history) = self.history {
+            let hover = cx.hover();
+            history.set((history.get().0, hover.entered, hover.left));
+        }
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {
@@ -46,7 +58,7 @@ fn state_easing_reaches_its_end_value_and_stops_requesting_repaints() {
     let seen = Cell::new(0.0);
     let mut frames = Frames::new();
     let mut show = |ui: &mut egui::Ui| {
-        Hovered { common: Common::new(), seen: &seen }.show(ui);
+        Hovered { common: Common::new(), seen: &seen, history: None }.show(ui);
     };
     frames.idle(3, &mut show);
     assert_eq!(frames.repaint_delay(), None, "a resting component asks for nothing");
@@ -229,7 +241,7 @@ fn reduced_motion_snaps_travel_and_loops_and_runs_fades() {
     let mut frames = Frames::new();
     frames.root(RootEnv::default().motion(MotionMode::Reduced));
     let mut show = |ui: &mut egui::Ui| {
-        Hovered { common: Common::new(), seen: &hover }.show(ui);
+        Hovered { common: Common::new(), seen: &hover, history: None }.show(ui);
         Animator { common: Common::new(), open: open.get(), arrived: arrived.get(), seen: &seen }.show(ui);
     };
     frames.idle(3, &mut show);
@@ -317,4 +329,260 @@ fn a_follow_starts_when_its_target_moves_and_keeps_up_while_it_moves_on() {
     frames.advance(2.0);
     frames.frame(Vec::new(), &mut show);
     assert_eq!(seen.get(), target.get(), "it arrives");
+}
+
+/// A component that moves toward `target` and reports where its paint drew it.
+#[derive(Component)]
+struct Mover<'a> {
+    #[common]
+    common: Common,
+    target: f32,
+    seen: &'a Cell<f32>,
+}
+
+impl Component for Mover<'_> {
+    const ROLE: Role = Role::GROUP;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: MoverStyleKey) -> PlainStyle {
+        PlainStyle::min(egui::vec2(40.0, 20.0))
+    }
+
+    fn paint(&mut self, _: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        self.seen.set(cx.anim("at", self.target, spec::MOVE));
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+/// The same component in two windows under one id (a tab strip in each document window) keeps each window's value:
+/// neither window chases the other's target.
+#[trial]
+fn a_component_in_two_windows_animates_in_each_on_its_own() {
+    use craft_ui::contract::Props as _;
+    let windows = craft_ui_test_kit::windows::Windows::new();
+    let (root, child) = (Cell::new(f32::NAN), Cell::new(f32::NAN));
+    let mut intermediate = false;
+    for i in 0..60 {
+        windows.frame(vec![], vec![], |ui| {
+            Mover { common: Common::new(), target: 0.0, seen: &root }.id(egui::Id::unique("strip")).show(ui);
+            ui.ctx().show_viewport_immediate(egui::ViewportId::from_hash_of("child"), egui::ViewportBuilder::default(), |cui, _| {
+                Mover { common: Common::new(), target: if i < 30 { 100.0 } else { 200.0 }, seen: &child }.id(egui::Id::unique("strip")).show(cui);
+            });
+        });
+        assert_eq!(root.get(), 0.0);
+        if i < 30 {
+            assert_eq!(child.get(), 100.0);
+        } else {
+            intermediate |= child.get() > 100.0 && child.get() < 200.0;
+        }
+    }
+    assert!(intermediate, "the child eased toward the new target");
+    assert_eq!(child.get(), 200.0);
+}
+
+/// The same component in two windows under one id, hovered in one of them only: the hover fade runs to its end there
+/// and the other window's copy stays at rest, rather than both retargeting one shared tween each pass.
+#[trial]
+fn a_component_hovered_in_one_of_two_windows_eases_there_only() {
+    use craft_ui::contract::Props as _;
+    let windows = craft_ui_test_kit::windows::Windows::new();
+    let (root, child) = (Cell::new(f32::NAN), Cell::new(f32::NAN));
+    let (root_history, child_history) = (Cell::default(), Cell::default());
+    let mut show = |ui: &mut egui::Ui| {
+        Hovered { common: Common::new(), seen: &root, history: Some(&root_history) }.id(egui::Id::unique("strip")).show(ui);
+        ui.ctx().show_viewport_immediate(egui::ViewportId::from_hash_of("child"), egui::ViewportBuilder::default(), |cui, _| {
+            Hovered { common: Common::new(), seen: &child, history: Some(&child_history) }.id(egui::Id::unique("strip")).show(cui);
+        });
+    };
+    windows.frame(vec![], vec![], &mut show);
+    windows.frame(vec![moved(Pos2::new(10.0, 10.0))], vec![], &mut show);
+    for _ in 0..60 {
+        windows.frame(vec![], vec![], &mut show);
+    }
+    assert_eq!((root.get(), child.get()), (ON, 0.0), "the hovered window reached full hover, the other stayed at rest");
+    assert_eq!(root_history.get(), (true, false, false), "a steady hover enters only once");
+    assert_eq!(child_history.get(), (false, false, false), "the pointer never left a control it never entered");
+}
+
+/// Show the child before the parent's staged value is committed. Both runs use the same component id.
+#[derive(Component)]
+struct NestedStrip<'a> {
+    #[common]
+    common: Common,
+    child: Option<&'a Cell<[f32; 3]>>,
+    open: bool,
+    seen: &'a Cell<[f32; 3]>,
+}
+
+impl Component for NestedStrip<'_> {
+    const ROLE: Role = Role::BUTTON;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: NestedStripStyleKey) -> PlainStyle {
+        PlainStyle::min(egui::vec2(40.0, 20.0))
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::CLICK
+    }
+
+    fn paint(&mut self, _: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        use craft_ui::contract::Props as _;
+        let named = cx.anim_bool("named", self.open, spec::MOVE);
+        let presence = cx.presence_keyed("tabs", 1, self.open, (), spec::OPEN_FADE);
+        self.seen.set([cx.state().t.hover, named, presence.t]);
+        if let Some(child) = self.child {
+            cx.response.ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("child"), egui::ViewportBuilder::default(), |ui, _| {
+                NestedStrip { common: Common::new(), child: None, open: self.open, seen: child }.id(egui::Id::unique("strip")).show(ui);
+            });
+        }
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+#[trial]
+fn nested_window_keeps_its_hover_and_starts_fresh_after_close() {
+    use craft_ui::contract::Props as _;
+    let windows = craft_ui_test_kit::windows::Windows::new();
+    let (parent, child) = (Cell::new([0.0; 3]), Cell::new([0.0; 3]));
+    let draw = |show, open, events| {
+        windows.frame(vec![], events, |ui| {
+            NestedStrip { common: Common::new(), child: if show { Some(&child) } else { None }, open, seen: &parent }
+                .id(egui::Id::unique("strip"))
+                .show(ui);
+        });
+    };
+    draw(true, true, vec![]);
+    draw(true, true, vec![moved(Pos2::new(10.0, 10.0))]);
+    let mut eased = false;
+    for _ in 0..30 {
+        draw(true, true, vec![]);
+        eased |= child.get()[0] > 0.0 && child.get()[0] < ON;
+    }
+    assert!(eased, "the parent's write-back must preserve the child's hover history");
+    assert_eq!(child.get(), [ON, ON, ON]);
+    assert_eq!(parent.get(), [0.0, ON, ON]);
+    draw(false, false, vec![]);
+    draw(false, false, vec![]);
+    draw(true, false, vec![]);
+    assert_eq!(child.get(), [0.0; 3], "a closed viewport keeps no state, named or keyed animation");
+    assert!(parent.get()[1] > 0.0 && parent.get()[1] < ON, "the original window keeps easing");
+}
+
+#[trial]
+fn a_capture_of_a_child_window_keeps_its_named_and_keyed_motion() {
+    use craft_ui::contract::Props as _;
+    use craft_ui::runtime::memory::fork_into;
+    let windows = craft_ui_test_kit::windows::Windows::new();
+    let mut capture = Frames::new();
+    let shown = Cell::new([0.0; 3]);
+    let show = |ui: &mut egui::Ui, open| {
+        NestedStrip { common: Common::new(), child: None, open, seen: &shown }.id(egui::Id::unique("strip")).show(ui);
+    };
+    windows.frame(vec![], vec![], |ui| {
+        show(ui, false);
+        ui.ctx().show_viewport_immediate(egui::ViewportId::from_hash_of("child"), egui::ViewportBuilder::default(), |child, _| {
+            show(child, true);
+            fork_into(child.ctx(), &capture.ctx).unwrap();
+        });
+    });
+    capture.frame(vec![], |ui| show(ui, false));
+    let [_, named, keyed] = shown.get();
+    assert!(named > 0.0 && keyed > 0.0, "the capture fades from the child's values: {named}, {keyed}");
+}
+
+#[trial]
+fn a_capture_starts_its_own_frame_of_keys_even_at_the_same_frame_number() {
+    use craft_ui::contract::{ContainerProps, Props as _, ShowContainer as _};
+    use craft_ui::runtime::memory::fork_into;
+    use craft_ui_test_kit::body::Slab;
+    let (mut original, mut capture) = (Frames::new(), Frames::new());
+    let seen = Cell::new((0.0, None));
+    let draw = |ui: &mut egui::Ui, key: u8| {
+        Slab::new(ContainerProps::new()).id(egui::Id::unique("strip")).show(ui, |_, cx| {
+            let item = cx.presence_keyed("tabs", key, true, key, spec::OPEN_FADE);
+            let mut exiting = cx.exiting::<u8>("tabs", spec::OPEN_FADE);
+            seen.set((item.t, exiting.pop().map(|(_, key)| key)));
+        });
+    };
+    original.frame(vec![], |ui| draw(ui, 1));
+    fork_into(&original.ctx, &capture.ctx).unwrap();
+    capture.frame(vec![], |ui| draw(ui, 2));
+    let (progress, leaving) = seen.get();
+    assert_eq!(leaving, Some(1), "the old tab starts leaving on the first frame");
+    assert!(progress.abs() < f32::EPSILON, "the replacement starts closed: {progress}");
+}
+
+#[trial]
+fn a_capture_keeps_a_childs_progress_on_an_earlier_clock() {
+    use craft_ui::contract::Props as _;
+    use craft_ui::runtime::memory::fork_into;
+    let windows = craft_ui_test_kit::windows::Windows::new();
+    let seen = Cell::new(0.0);
+    let show = |ui: &mut egui::Ui, target| {
+        Mover { common: Common::new(), target, seen: &seen }.id(egui::Id::unique("strip")).show(ui);
+    };
+    for step in 0..30 {
+        windows.frame(vec![], vec![], |ui| {
+            ui.ctx().show_viewport_immediate(egui::ViewportId::from_hash_of("child"), egui::ViewportBuilder::default(), |child, _| {
+                show(child, if step == 0 { 0.0 } else { 100.0 });
+                if step == 4 || step == 29 {
+                    let before = seen.get();
+                    let mut capture = Frames::new();
+                    fork_into(child.ctx(), &capture.ctx).unwrap();
+                    capture.frame(vec![], |ui| show(ui, 100.0));
+                    assert_eq!(seen.get(), before, "the capture shows the current child value at step {step}");
+                    capture.advance(0.25);
+                    capture.frame(vec![], |ui| show(ui, 100.0));
+                    assert_eq!(seen.get(), 100.0, "the capture advances on its own clock");
+                }
+            });
+        });
+    }
+    assert_eq!(seen.get(), 100.0);
+}
+
+#[trial]
+fn a_fork_keeps_its_snapshot_when_dropping_an_old_slot_replaces_the_source() {
+    use craft_ui::contract::{Props as _, Remember as _};
+    use craft_ui::runtime::memory::fork_into;
+    use craft_ui::testing::memory::Stage;
+    use std::sync::Arc;
+    struct Replace(egui::Context, egui::Context);
+    impl Drop for Replace {
+        fn drop(&mut self) {
+            fork_into(&self.0, &self.1).unwrap();
+        }
+    }
+
+    let windows = craft_ui_test_kit::windows::Windows::new();
+    let (mut original, mut capture) = (Frames::new(), Frames::new());
+    let shown = Cell::new(0.0);
+    let show = |ui: &mut egui::Ui, target| {
+        Mover { common: Common::new(), target, seen: &shown }.id(egui::Id::unique("strip")).show(ui);
+    };
+    original.frame(vec![], |ui| show(ui, 100.0));
+    capture.frame(vec![], |ui| {
+        let mut stage = Stage::open(ui.ctx(), egui::Id::unique("old"));
+        stage.keep::<Option<Arc<Replace>>>().get_or_insert_with(|| Arc::new(Replace(windows.ctx.clone(), original.ctx.clone())));
+        stage.finish();
+    });
+    let copied = Cell::new(false);
+    windows.frame(vec![], vec![], |ui| {
+        ui.ctx().show_viewport_immediate(egui::ViewportId::from_hash_of("child"), egui::ViewportBuilder::default(), |_, _| {
+            if !copied.replace(true) {
+                fork_into(&original.ctx, &capture.ctx).unwrap();
+            }
+        });
+    });
+    capture.frame(vec![], |ui| show(ui, 0.0));
+    assert_eq!(shown.get(), 100.0, "the registry and values belong to the same snapshot");
 }

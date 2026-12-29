@@ -463,6 +463,9 @@ pub(crate) fn register_prune(ctx: &Context, key: TypeId, prune: fn(&Context, &[V
 /// frame it lacks the ones the frame opened.
 fn prune_closed(ctx: &Context) {
     let live = pass::live_viewports(ctx);
+    if ViewportRecord::records(ctx, |windows| windows.records.iter().any(|(id, _)| !live.contains(id))) {
+        memory::prune_windows(ctx, &live);
+    }
     let prunes: Vec<fn(&Context, &[ViewportId])> = store::with::<Prunes, _>(ctx, |prunes| prunes.closed.values().copied().collect());
     for prune in prunes {
         prune(ctx, &live);

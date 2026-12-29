@@ -22,7 +22,7 @@ pub(crate) fn register_reset<C: Component>(comp: &mut C, cx: &Cx<'_, C>) {
     scope::register_reset(&cx.core.ctx, cx.core.id, differs, default);
 }
 
-/// The eased hover, press and on values of a component, kept in its `Shown` record; a face shows its targets. In the
+/// The eased hover, press and on values of a component, kept in the window's `ShownState` record; a face shows its targets. In the
 /// pass that enables or disables the component the on value is at its target: the enabled and the disabled looks do
 /// not blend, so easing it would paint the old value in the new look.
 fn ease(p: &mut dyn ErasedPass<'_>, targets: [bool; 4], immediate: bool, open: bool) -> (StateMix, f32) {

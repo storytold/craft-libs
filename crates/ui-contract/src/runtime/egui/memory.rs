@@ -235,10 +235,12 @@ pub(crate) fn aliased(from: &Context, to: &Context) -> bool {
 /// Replaces `to`'s egui memory with a copy of `from`'s, and leaves `to` with its own runtime services (see
 /// [`keep_own_services`]). Both contexts' egui memory closures stay in this module, the one layer the workspace's
 /// `contract/egui-import` rule lets at egui's memory.
-pub(crate) fn copy_memory(from: &Context, to: &Context) {
+pub(crate) fn copy_memory(from: &Context, to: &Context, adopt: impl FnOnce()) {
     let copied = from.memory(Clone::clone);
     let mut replaced = None;
     let gone = keep_own_services(to, || replaced = Some(to.memory_mut(|memory| std::mem::replace(memory, copied))));
+    // A displaced slot's destructor may replace the source. Finish adopting the snapshot first.
+    adopt();
     drop(replaced);
     drop(gone);
 }
