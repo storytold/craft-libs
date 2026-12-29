@@ -340,7 +340,7 @@ impl<'a> RawFilmstrip<'a> {
             let grid = TileGrid::<usize>::new(words.filmstrip.clone())
                 .thumb_size(ThumbSize::Large)
                 .card_columns(1)
-                // One column, however wide the bar under it makes the strip.
+                // One column, however wide the strip's container is.
                 .column_rule(ColumnRule::Exactly(1))
                 // Under the preview, one row as wide as the strip, however many raws: the grid scrolls along it.
                 .one_row(horizontal)
@@ -428,6 +428,7 @@ fn strip_menu(ui: &mut Ui, words: &RawDevelopWords, save_rows: bool) {
     MenuItem::command(RawDevelopCommands::Reject).show(ui);
     MenuItem::command(RawDevelopCommands::MarkForDeletion).show(ui);
     Divider::horizontal().show(ui);
+    MenuItem::command(RawDevelopCommands::ShowFilmstrip).show(ui);
     Menu::submenu_row(ui, words.filmstrip_orientation.clone(), |ui, _| {
         MenuItem::command(RawDevelopCommands::FilmstripHorizontal).show(ui);
         MenuItem::command(RawDevelopCommands::FilmstripVertical).show(ui);
