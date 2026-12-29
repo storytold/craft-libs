@@ -174,6 +174,8 @@ fn registration_shows_as_its_tint_of_the_process_inks() {
         ([0.5, 0.5, 0.5, 0.5, 0.5, 0.5], [0.5, 0.5, 0.5, 0.5]),
         ([0.25, 0.25, 0.25, 0.25, 0.75, 0.25], [0.25, 0.325, 0.55, 0.2875]),
         ([0.0, 0.0, 0.0, 0.0, 1.0, 0.0], [0.0, 0.2, 0.8, 0.1]),
+        // The least tint is that of black.
+        ([0.75, 0.5, 0.5, 0.25, 0.25, 0.25], [0.75, 0.5, 0.5, 0.25]),
     ];
     for (tints, shown) in cases {
         let inks = |space: DeviceNSpace| -> backend::color::Color { device_n::Color::new_f32(tints.to_vec(), space).unwrap().into() };
