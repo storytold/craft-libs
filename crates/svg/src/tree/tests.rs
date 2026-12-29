@@ -138,6 +138,22 @@ fn a_chain_of_uses_is_as_deep_as_what_it_copies() {
 }
 
 #[test]
+fn of_two_references_only_the_plain_one_makes_a_drawing_deep() {
+    // Ten groups around the <use> and ten in what `deep` names: together past the limit, and neither on its own.
+    let limits = Limits { tree_depth: 16, ..shallow() };
+    let defs = format!("<defs><g id='deep'>{}</g><rect id='flat' width='1' height='1'/></defs>", groups(9));
+    let refusal = |links: &str| {
+        let text = svg(&format!("{defs}{}<use {links}/>{}", "<g>".repeat(10), "</g>".repeat(10)));
+        try_parse(&text, &limits).err()
+    };
+    for (plain, linked, expected) in [("flat", "deep", None), ("deep", "flat", Some(Error::TooDeep(16)))] {
+        for links in [format!("href='#{plain}' xlink:href='#{linked}'"), format!("xlink:href='#{linked}' href='#{plain}'")] {
+            assert_eq!(refusal(&links), expected, "{links}");
+        }
+    }
+}
+
+#[test]
 fn chains_of_clips_masks_and_patterns_count_by_attribute_style_and_style_sheet() {
     let by_attribute = |n: usize| -> String {
         (0..n).map(|i| format!("<clipPath id='c{i}' clip-path='url(#c{})'><rect width='1' height='1'/></clipPath>", i + 1)).collect()
@@ -242,14 +258,182 @@ fn style_sheets_past_what_the_parser_keeps_are_refused() {
 }
 
 #[test]
+fn the_options_say_how_many_styles_a_drawing_may_have() {
+    let read = |css: &str, max_style_parts: usize| {
+        let options = usvg::Options { max_style_parts, ..options() };
+        let text = svg(&format!("<style>{css}</style><rect width='1' height='1'/>"));
+        let scaled = preflight(&text, &shallow()).unwrap().parse_with_scaled_strokes(&options, 2.0).map(|tree| tree.styles_truncated());
+        assert_eq!(scaled, parse_text(&text, &shallow(), &options).map(|tree| tree.styles_truncated()));
+        scaled
+    };
+    let refused = |limit: usize| Err(Error::Stylesheet(format!("it holds more than {limit} rules and declarations")));
+    // Two rules with a declaration each are four parts, and 2,000 with 2,000 each are 4,002,000: more than the default.
+    for (css, parts) in [("a{b:c}a{b:c}".to_string(), 4), (rule_set(2000, 2000), 4_002_000)] {
+        assert_eq!(read(&css, parts), Ok(false), "{parts}");
+        assert_eq!(read(&css, parts - 1), refused(parts - 1), "{parts}");
+    }
+    // A rule set of three parts comes after one that is no rule at all.
+    for limit in [0, 1, 2] {
+        assert_eq!(read("a{}a{b:c;b:c}", limit), refused(limit));
+        assert_eq!(read("a{}/*b:c*/", limit), Ok(false), "{limit}");
+    }
+}
+
+#[test]
+fn a_style_sheet_of_another_type_takes_no_selector_tests() {
+    let rects = "<rect width='1' height='1'/>".repeat(1000);
+    let css = ["q~rect"].repeat(11).join(",");
+    let read = |kind: &str| height(&roxmltree::Document::parse(&svg(&format!("{rects}<style{kind}>{css}{{fill:red}}</style>"))).unwrap(), DEPTH);
+    assert_eq!(read(""), Err(too_large_for_elements()));
+    assert_eq!(read(" type='text/css'"), Err(too_large_for_elements()));
+    // usvg reads none of these.
+    for kind in [" type='text/plain'", " type=''", " type='TEXT/CSS'"] {
+        assert_eq!(read(kind), Ok(Some(2)), "{kind}");
+    }
+    // Nor does such a sheet name elements, whatever its medium.
+    let print = svg("<style type='text/plain' media='print'>a{fill:url(#b)}</style>");
+    assert_eq!(height(&roxmltree::Document::parse(&print).unwrap(), DEPTH), Ok(Some(2)));
+}
+
+#[test]
+fn many_rules_on_many_elements_are_no_reason_to_refuse_a_drawing() {
+    // 10,000 rules on 50,001 elements, the root and the `<style>` among them.
+    let css: String = (0..10_000).map(|n| format!(".c{n}{{fill:red}}")).collect();
+    let drawing = svg(&format!("<style>{css}</style>{}", "<rect/>".repeat(49_999)));
+    assert_eq!(preflight(&drawing, &Limits::default()).map(|checked| checked.height), Ok(2));
+    // As many in the caller's own sheet.
+    assert_eq!(check_text(&drawing, &Limits::default(), Some(&css)), Ok(()));
+}
+
+/// The selectors that `work` tries.
+fn tried(work: impl FnOnce()) -> usize {
+    use crate::selector_index::FOUND;
+    FOUND.with(|count| count.set(0));
+    work();
+    FOUND.with(Cell::get)
+}
+
+#[test]
+fn an_element_is_tried_only_with_the_selectors_that_ask_for_what_it_has() {
+    // 2,000 rules that name an element, and 2,000 with a combinator, on 2,000 rectangles with a class each.
+    let rects: String = (0..2000).map(|n| format!("<rect class='c{n}'/>")).collect();
+    let plain: String = (0..2000).map(|n| format!(".c{n}{{fill:url(#p)}}")).collect();
+    let nested: String = (0..2000).map(|n| format!("g > .c{n}{{fill:red}}")).collect();
+    let drawing = svg(&format!("<style>{plain}{nested}</style><pattern id='p'/>{rects}"));
+    // Every rule on every element would be 8,012,000.
+    assert_eq!(tried(|| assert_eq!(preflight(&drawing, &Limits::default()).map(|checked| checked.height), Ok(3))), 4000);
+    // The 2,000 with a combinator again, now of the caller's own sheet.
+    let checked = preflight(&drawing, &Limits::default()).unwrap();
+    let own = || Styles::Alone(checked.styles_left(MAX_STYLES));
+    assert_eq!(tried(|| assert_eq!(check_styles(&checked.xml, Some(&nested), own()), Ok(()))), 2000);
+}
+
+#[test]
+fn rules_that_repeat_a_selector_are_tried_once() {
+    let drawing = svg(&format!("<style>{}</style><g id='p'/>{}", "rect{fill:url(#p)}".repeat(1000), "<rect/>".repeat(1000)));
+    assert_eq!(tried(|| assert_eq!(preflight(&drawing, &Limits::default()).map(|checked| checked.height), Ok(3))), 1000);
+}
+
+#[test]
+fn a_drawing_with_more_rules_than_the_depth_check_reads_still_opens() {
+    // The depth check stops at 10,000 rules, and no rule here names an element. usvg applies them all.
+    let css: String = (0..10_001).map(|n| format!("g .c{n}{{display:none}}")).collect();
+    let rects: String = (9_000..10_002).map(|n| format!("<rect class='c{n}' width='1' height='1'/>")).collect();
+    let tree = try_parse(&svg(&format!("<style>{css}</style><g>{rects}</g>")), &shallow()).unwrap();
+    // The last rectangle is the only one without a rule.
+    let usvg::Node::Group(group) = &tree.root().children()[0] else { panic!("no group") };
+    assert_eq!(group.children().len(), 1);
+}
+
+#[test]
+fn the_depth_is_measured_with_the_rules_that_can_change_it() {
+    let pattern = "<pattern id='p'><g><g><rect/></g></g></pattern>";
+    let deep = |rect: &str| format!("{pattern}<rect id='r' class='a' {rect}/>");
+    for (body, css, kept, expected) in [
+        // Nothing names an element.
+        (deep(""), ".a{fill:red}.b{stroke:red}", 0, 5),
+        // An attribute, a `style` or another rule names one, and the rule for the same property takes its place.
+        (deep("fill='url(#p)'"), ".b{fill:red}.b{stroke:red}", 1, 6),
+        (deep("fill='url(#p)'"), ".a{fill:red}.b{stroke:red}", 1, 5),
+        (deep("style='stroke:red; FILL : url(#p)'"), ".a{fill:red !important}.b{stroke:red}", 1, 5),
+        (deep(""), ".a{fill:url(#p)}.b{stroke:red}", 1, 6),
+        (deep(""), ".a{fill:url(#p)}.b{stroke:red}#r{fill:red}", 2, 5),
+        // The steps of a combinator count, whatever its rule sets.
+        (deep(""), "g rect{stroke:red}.b{stroke:red}", 1, 5),
+    ] {
+        let text = svg(&format!("<style>{css}</style>{body}"));
+        let xml = roxmltree::Document::parse(&text).unwrap();
+        let mut rules = height_rules(&xml).unwrap();
+        let measure = |rules: &[CssRule]| {
+            let mut steps = 0;
+            (measure_height(&xml, DEPTH, rules, &mut steps), steps)
+        };
+        let all = measure(&rules);
+        drop_idle_rules(&xml, &mut rules);
+        assert_eq!((rules.len(), &all.0), (kept, &Ok(Some(expected))), "{css} on {body}");
+        assert_eq!(measure(&rules), all, "{css} on {body}");
+    }
+}
+
+#[test]
+fn only_a_selector_with_a_combinator_takes_steps() {
+    for (selector, expected) in [
+        ("*", false),
+        ("rect", false),
+        ("rect.a#b[c='d']:first-child", false),
+        ("a:hover", false),
+        ("g rect", true),
+        ("g > rect.a:first-child", true),
+        ("g + rect[c]", true),
+    ] {
+        let css = format!("{selector}{{fill:red}}");
+        let sheet = simplecss::StyleSheet::parse(&css);
+        assert_eq!(sheet.rules.iter().map(|rule| takes_steps(&rule.selector)).collect::<Vec<_>>(), [expected], "{selector}");
+    }
+}
+
+/// 1,000 rectangles in 19 groups. Each looks for a `q` in these and the root: 20,000 steps for each selector of
+/// [`climbing`].
+fn nested_rects(style: &str) -> String {
+    svg(&format!("{}{}{}{style}", "<g>".repeat(19), "<rect width='1' height='1'/>".repeat(1000), "</g>".repeat(19)))
+}
+
+fn climbing(selectors: usize) -> String {
+    format!("{}{{fill:red}}", ["q rect"].repeat(selectors).join(","))
+}
+
+#[test]
+fn the_callers_own_style_sheet_takes_from_the_selector_tests() {
+    let (plain, styled) = (nested_rects(""), nested_rects(&format!("<style>{}</style>", climbing(100))));
+    for (text, sheet, expected) in [
+        (&plain, climbing(250), Ok(())),
+        (&plain, climbing(251), Err(too_large_for_elements())),
+        // With the hundred selectors of the drawing's own sheet.
+        (&styled, climbing(150), Ok(())),
+        (&styled, climbing(151), Err(too_large_for_elements())),
+        // usvg has no rule for these selectors, so it takes no steps for them.
+        (&plain, climbing(251).replace("q rect", "q ~ rect"), Ok(())),
+    ] {
+        assert_eq!(check_text(text, &shallow(), Some(&sheet)), expected);
+        let options = usvg::Options { style_sheet: Some(sheet), ..options() };
+        assert_eq!(parse_text(text, &shallow(), &options).map(|_| ()), expected);
+    }
+}
+
+#[test]
 fn many_sheets_with_rules_that_go_before_others_are_refused() {
     let checked = |first: &str, others: &str| {
         let sheets = format!("<style>{first}</style>{}", format!("<style>{others}</style>").repeat(2000));
-        check_styles(&roxmltree::Document::parse(&svg(&sheets)).unwrap(), None)
+        check_styles(&roxmltree::Document::parse(&svg(&sheets)).unwrap(), None, Styles::Alone(StyleAllowance::new()))
     };
     // 60,000 rules in front of 2,000 sheets are 120,000,000 rules to put in order again when each has to go before them.
     let many = "#a{b:c}".repeat(60_000);
     assert!(matches!(checked(&many, "a{b:c}"), Err(Error::Stylesheet(_))));
+    // Also when the options allow any number of styles.
+    let sheets = svg(&format!("<style>{many}</style>{}", "<style>a{b:c}</style>".repeat(2000)));
+    let any = Styles::Alone(StyleAllowance { limit: usize::MAX, ..StyleAllowance::new() });
+    let order = Err(Error::Stylesheet("it has too many parts to put in order".into()));
+    assert_eq!(check_styles(&roxmltree::Document::parse(&sheets).unwrap(), None, any), order);
     assert_eq!(checked(&many, "#a{b:c}"), Ok(()));
     assert_eq!(checked("#a{b:c}", "a{b:c}"), Ok(()));
     // Only the rules that move count: here one for each sheet.
@@ -433,6 +617,167 @@ mod resource_limit_usage {
                 assert_eq!(counts(resolver.usage()), expected, "{attribute_work} {xml_nodes}");
             }
         }
+    }
+
+    /// What both resolvers count for the drawing holding `images`.
+    fn assert_counts(images: &str, expected: (usize, usize, usize, usize), what: &str) {
+        let (_, usage) = resolved(&svg(images), shallow(), 1);
+        assert_eq!(counts(usage), expected, "{what}");
+        #[cfg(feature = "tree-render")]
+        {
+            let resolver = ValidatedImageResolver::new(shallow());
+            resolver.parse_preflight(preflight(&svg(images), &shallow()).unwrap(), usvg::Options::default()).unwrap();
+            assert_eq!(counts(resolver.usage()), expected, "{what}");
+        }
+    }
+
+    #[test]
+    fn embedded_svgs_share_the_styles_one_document_may_hold() {
+        let styled = |css: &str, body: &str| svg(&format!("<style>{css}</style><rect width='1' height='1'/>{body}"));
+        // 1,000 rules of 999 declarations are 1,000,000 in all, a quarter of what the documents may hold.
+        let quarter = embed(&styled(&rule_set(1000, 999), ""));
+        let small = embed(&styled("a{b:c}", ""));
+        let plain = embed(&svg("<rect width='1' height='1'/>"));
+        let past = embed(&styled(&rule_set(2000, 2000), ""));
+        let nested = embed(&styled(&rule_set(1000, 999), &quarter.repeat(3)));
+        assert_counts(&quarter.repeat(4), (4, 0, 0, 0), "as many as one document may hold");
+        // The validated context reads these twice, for the image URL it repairs, and their styles count once.
+        let repaired = embed(&styled(&rule_set(1000, 999), "<image width='1' height='1' href='data:image/png;base64,A'/>"));
+        assert_counts(&repaired.repeat(4), (4, 0, 0, 0), "as many, with an image to repair");
+        assert_counts(&format!("{}{small}{plain}", quarter.repeat(4)), (5, 1, 1, 0), "one more, and one without styles");
+        assert_counts(&format!("{nested}{small}"), (4, 1, 1, 0), "one more after three in another");
+        // Too many on its own: they have been read, so nothing is left for the next.
+        assert_counts(&format!("{quarter}{past}{small}"), (1, 2, 2, 0), "too many on its own");
+        // Selector tests past the limit would make it invalid, and none are made once the styles are used up.
+        assert_counts(&format!("{}{}{plain}", quarter.repeat(4), tested(11)), (5, 1, 1, 0), "refused before its style sheet is read");
+        // Elements that nest too deep, whatever the style sheet says, are left out for that alone: seven here,
+        // in a drawing that is five deep, and then six, of which the deepest holds nothing. With five the styles
+        // decide, and so they do where references alone go deeper: a style sheet can turn those into a loop.
+        let uses: String = (0..10).map(|n| format!("<use id='u{n}' href='#u{}'/>", n + 1)).collect();
+        for (body, expected, what) in [
+            (format!("{}{}", "<g>".repeat(6), "</g>".repeat(6)), (5, 1, 0, 0), "too deep"),
+            (groups(4), (5, 1, 0, 0), "too deep by an element that holds nothing"),
+            (groups(3), (5, 1, 1, 0), "as deep as may be"),
+            (uses, (5, 1, 1, 0), "too deep by its references"),
+        ] {
+            let deep = embed(&styled("a{b:c}", &body));
+            let (_, usage) = resolved(&svg(&format!("{}{deep}{plain}", quarter.repeat(4))), Limits { tree_depth: 10, ..shallow() }, 5);
+            assert_eq!(counts(usage), expected, "{what}, and no styles left");
+        }
+        // A style sheet can take these references away, so without it the depth is not known.
+        let clips: String = (0..300).map(|n| format!("<clipPath id='c{n}'><path d='M0 0h1v1z' clip-path='url(#c{})'/></clipPath>", n + 1)).collect();
+        let shallow_if_read = embed(&styled("path{clip-path:none}", &clips));
+        assert_counts(&shallow_if_read, (1, 0, 0, 0), "clip paths its style sheet takes away");
+        assert_counts(&format!("{}{shallow_if_read}{plain}", quarter.repeat(4)), (5, 1, 1, 0), "the same, and no styles left");
+    }
+
+    /// An embedded document in which each of 1,000 rectangles looks for a `q` in all those before it:
+    /// 499,500 selector tests for each of the `selectors`.
+    fn tested(selectors: usize) -> String {
+        let css = ["q~rect"].repeat(selectors).join(",");
+        embed(&svg(&format!("{}<style>{css}{{fill:red}}</style>", "<rect width='1' height='1'/>".repeat(1000))))
+    }
+
+    #[test]
+    fn embedded_svgs_share_the_selector_tests_one_document_may_take() {
+        let plain = embed(&svg("<rect width='1' height='1'/>"));
+        assert_counts(&tested(5).repeat(2), (2, 0, 0, 0), "4,995,000 tests");
+        assert_counts(&format!("{}{plain}", tested(5).repeat(3)), (3, 1, 1, 0), "7,492,500 tests");
+        assert_counts(&format!("{}{plain}", tested(11)), (1, 0, 0, 1), "too many on its own");
+        // The tests stop at those the first one left, so how many it takes on its own is not known.
+        assert_counts(&format!("{}{}{plain}", tested(5), tested(11)), (2, 1, 1, 0), "too many on its own, after another");
+    }
+
+    #[test]
+    fn an_allowance_for_other_resolvers_shares_the_styles_and_their_order() {
+        let mut allowance = EmbeddedAllowance::new(shallow());
+        let (plain, sheet) = (svg(""), rule_set(1000, 999));
+        // The caller's own sheet counts for each document.
+        for _ in 0..4 {
+            assert_eq!(allowance.check_text(&plain, Some(&sheet)), Ok(()));
+        }
+        assert!(matches!(allowance.check_text(&plain, Some("a{b:c}")), Err(Error::Stylesheet(_))));
+        // A sheet without a declaration needs nothing.
+        for sheet in ["/* none */", "a{}"] {
+            assert_eq!(allowance.check_text(&plain, Some(sheet)), Ok(()));
+        }
+
+        // 60,000 rules go behind each of 1,000 sheets: 60,000,000 rules to put in order again.
+        let sheets = svg(&format!("<style>{}</style>{}", "#a{b:c}".repeat(60_000), "<style>a{b:c}</style>".repeat(1000)));
+        let mut allowance = EmbeddedAllowance::new(shallow());
+        assert_eq!(allowance.check_text(&sheets, None), Ok(()));
+        assert!(matches!(allowance.check_text(&sheets, None), Err(Error::Stylesheet(_))));
+        assert_eq!(allowance.check_text(&svg("<style>a{b:c}</style>"), None), Ok(()));
+    }
+
+    #[test]
+    fn a_sheet_cut_at_the_limit_uses_up_the_styles_also_when_the_order_takes_too_much() {
+        // With the last sheet, 60,000 rules go behind 1,667: 100,020,000 rules to put in order again.
+        let sheets = |last: &str| {
+            let before = format!("<style>{}</style>{}", "#a{b:c}".repeat(60_000), "<style>a{b:c}</style>".repeat(1666));
+            svg(&format!("{before}<style>a{{b:c}}{last}</style>"))
+        };
+        let small = svg("<style>a{b:c}</style>");
+        let mut allowance = EmbeddedAllowance::new(shallow());
+        assert_eq!(allowance.check_text(&sheets(""), None), Err(Error::Stylesheet("it has too many parts to put in order".into())));
+        assert_eq!(allowance.check_text(&small, None), Ok(()));
+        // A rule set that usvg leaves out follows in the last sheet.
+        assert!(matches!(allowance.check_text(&sheets(&rule_set(2000, 2000)), None), Err(Error::Stylesheet(_))));
+        assert!(matches!(allowance.check_text(&small, None), Err(Error::Stylesheet(_))));
+    }
+
+    /// What both resolvers count for the drawing holding `images`, converted with these options.
+    fn assert_counts_with(images: &str, options: impl Fn() -> usvg::Options<'static>, expected: (usize, usize, usize, usize), what: &str) {
+        let text = svg(images);
+        let resolver = ImageResolver::new(shallow());
+        parse_text(&text, &shallow(), &usvg::Options { image_href_resolver: resolver.resolver(), ..options() }).unwrap();
+        assert_eq!(counts(resolver.usage()), expected, "{what}");
+        #[cfg(feature = "tree-render")]
+        {
+            let resolver = ValidatedImageResolver::new(shallow());
+            resolver.parse_preflight(preflight(&text, &shallow()).unwrap(), options()).unwrap();
+            assert_eq!(counts(resolver.usage()), expected, "{what}");
+        }
+    }
+
+    #[test]
+    fn embedded_svgs_share_the_styles_the_options_allow() {
+        let small = embed(&svg("<style>a{b:c}a{b:c}</style><rect width='1' height='1'/>"));
+        let past = embed(&svg(&format!("<style>{}</style><rect width='1' height='1'/>", rule_set(2000, 2000))));
+        let with = |max_style_parts: usize| move || usvg::Options { max_style_parts, ..Default::default() };
+        for (images, limit, expected) in [
+            (small.clone(), 3, (0, 1, 1, 0)),
+            (small.repeat(3), 8, (2, 1, 1, 0)),
+            (small.repeat(3), 12, (3, 0, 0, 0)),
+            (past.clone(), 4_002_000, (1, 0, 0, 0)),
+            (format!("{past}{small}"), 4_002_003, (1, 1, 1, 0)),
+        ] {
+            assert_counts_with(&images, with(limit), expected, &format!("{limit}"));
+        }
+        // An allowance of the caller's own takes the limit and the style sheet from the options too: four parts for
+        // each document, and two more for the sheet.
+        let document = svg("<style>a{b:c}a{b:c}</style><rect width='1' height='1'/>");
+        let read = |max_style_parts: usize, own: Option<&str>| {
+            let options = usvg::Options { max_style_parts, style_sheet: own.map(str::to_owned), ..Default::default() };
+            let mut allowance = EmbeddedAllowance::new(shallow());
+            [(); 3].map(|()| allowance.check_text_for(&document, &options).is_ok())
+        };
+        assert_eq!(read(3, None), [false, false, false]);
+        assert_eq!(read(8, None), [true, true, false]);
+        assert_eq!(read(12, None), [true, true, true]);
+        assert_eq!(read(12, Some("a{b:c}")), [true, true, false]);
+    }
+
+    #[test]
+    fn the_callers_own_style_sheet_counts_for_each_embedded_svg() {
+        // 2,500,000 steps for each document.
+        let (css, document) = (climbing(125), nested_rects(""));
+        let options = || usvg::Options { style_sheet: Some(css.clone()), ..Default::default() };
+        assert_counts_with(&embed(&document).repeat(2), options, (2, 0, 0, 0), "5,000,000 steps");
+        assert_counts_with(&embed(&document).repeat(3), options, (2, 1, 1, 0), "7,500,000 steps");
+        let mut allowance = EmbeddedAllowance::new(shallow());
+        let checked: Vec<bool> = (0..3).map(|_| allowance.check_text(&document, Some(&css)).is_ok()).collect();
+        assert_eq!(checked, [true, true, false]);
     }
 
     #[test]
@@ -746,6 +1091,21 @@ mod invalid_image_accounting {
     }
 
     #[test]
+    fn of_two_references_only_the_plain_one_is_counted() {
+        let encoded: String = png().iter().map(|b| format!("%{b:02X}")).collect();
+        let good = format!("data:image/png,{encoded}");
+        let bad = "data:image/png;base64,A";
+        for (plain, linked, drawn, invalid) in [(good.as_str(), bad, 1, 0), (bad, good.as_str(), 0, 1)] {
+            for links in [format!("href='{plain}' xlink:href='{linked}'"), format!("xlink:href='{linked}' href='{plain}'")] {
+                let (found, report) = usage(&format!("<image width='1' height='1' {links}/>"), shallow());
+                assert_eq!((found.len(), report.invalid_raster_images), (drawn, invalid), "{links}");
+            }
+        }
+        let (found, report) = usage(&format!("<image xmlns:f='urn:foreign' width='1' height='1' f:href='{bad}'/>"), shallow());
+        assert_eq!((found.len(), report.invalid_raster_images), (0, 0));
+    }
+
+    #[test]
     fn malformed_data_url_without_comma_is_counted() {
         for href in ["data:image/png;base64", " data:image/png;base64", "da&#x9;ta:image/png;base64", "da&#xA;ta:image/png;base64"] {
             let bad = format!(r#"<image width="1" height="1" xlink:href="{href}"/>"#);
@@ -814,6 +1174,93 @@ fn preflight_keeps_source_depth_and_parses_the_checked_tree() {
     let tree = checked.parse(&options()).unwrap();
     assert_eq!(tree.size().width(), 10.0);
     assert!(matches!(preflight(&svg(&groups(30)), &shallow()), Err(Error::TooDeep(24))));
+}
+
+#[test]
+fn preflight_reports_elements_and_parsed_attributes() {
+    let text = svg("<!-- skipped --><g class='f&#105;xed' xml:space='preserve'><rect/><circle/></g><path/>");
+    let checked = preflight(&text, &Limits::default()).unwrap();
+    let elements: Vec<_> = checked.elements().collect();
+    assert_eq!(elements.iter().map(|element| element.tag_name().name()).collect::<Vec<_>>(), ["svg", "g", "rect", "circle", "path"]);
+    assert_eq!(elements[0].attribute("width"), Some("10"));
+    assert_eq!(elements[1].attribute("class"), Some("fixed"));
+    let space = elements[1].attributes().find(|attribute| attribute.name() == "space").unwrap();
+    assert!(space.namespace().is_some());
+    assert_eq!(&text[space.range_qname()], "xml:space");
+}
+
+/// The stroke width of every path of `svg` in document order, its strokes scaled by `factor`.
+fn scaled_widths(svg: &str, factor: f32) -> Vec<f32> {
+    fn collect(group: &usvg::Group, out: &mut Vec<f32>) {
+        for node in group.children() {
+            match node {
+                usvg::Node::Group(g) => collect(g, out),
+                usvg::Node::Path(path) => out.extend(path.stroke().map(|stroke| stroke.width().get())),
+                _ => {}
+            }
+        }
+    }
+    let tree = preflight(svg, &shallow()).unwrap().parse_with_scaled_strokes(&options(), factor).unwrap();
+    let mut widths = Vec::new();
+    collect(tree.root(), &mut widths);
+    widths
+}
+
+/// A stroked line with `attributes`.
+fn line(attributes: &str) -> String {
+    format!("<path d='M1 5 H9' stroke='red' {attributes}/>")
+}
+
+#[test]
+fn scaled_strokes_take_the_number_of_each_stroke_width_attribute() {
+    let double = line(r#"stroke-width="2""#);
+    let spaced = line("stroke-width = ' 4 '");
+    let inherited = format!("<g stroke-width='6'>{}</g>", line(""));
+    assert_eq!(scaled_widths(&svg(&[double.as_str(), &spaced, &inherited].concat()), 1.5), [3.0, 6.0, 9.0]);
+    // A thin line keeps its width instead of rounding to nothing.
+    assert_eq!(scaled_widths(&svg(&line("stroke-width='0.0004'")), 0.5), [0.0002]);
+
+    // Not the attribute, or not a plain number.
+    assert_eq!(scaled_widths(&svg(&line("data-stroke-width='8'")), 1.5), [1.0]);
+    assert_eq!(scaled_widths(&svg(&line("stroke-width='2px'")), 1.5), [2.0]);
+    assert_eq!(scaled_widths(&svg(&line(r#"data-note="stroke-width='8" stroke-width="2""#)), 1.5), [3.0]);
+    let text = "<!-- stroke-width='8 --><desc>stroke-width='8 <![CDATA[<path stroke-width='8]]></desc>";
+    assert_eq!(scaled_widths(&svg(&format!("{text}{}", line("stroke-width='2'"))), 1.5), [3.0]);
+}
+
+#[test]
+fn scaled_strokes_leave_what_the_style_sheets_match() {
+    let sheet = "<style>[stroke-width='2'] { stroke: none } [stroke-width='3'] { stroke-width: 7 }</style>";
+    // Scaled by 1.5, the line of 2 comes to the width of the second rule and the line of 4 to 6.
+    let lines = [line("stroke-width='2'"), line("stroke-width='4'"), line("stroke-width='3'")].concat();
+    assert_eq!(scaled_widths(&svg(&format!("{sheet}{lines}")), 1.5), [6.0, 7.0]);
+}
+
+#[test]
+fn scaled_strokes_keep_the_namespaces_of_the_source() {
+    let line = "<s:path d='M1 5 H9' stroke='red' source0:note='1' other:stroke-width='8' stroke-width='2'/>";
+    for uri in ["urn:craft:source1", "urn:craft:sourc&#101;1"] {
+        let text =
+            format!("<s:svg xmlns:s='http://www.w3.org/2000/svg' xmlns:source0='urn:a' xmlns:other='{uri}' width='10' height='10'>{line}</s:svg>");
+        assert_eq!(scaled_widths(&text, 1.5), [3.0], "{uri}");
+    }
+}
+
+#[test]
+fn scaled_strokes_hold_the_source_to_the_byte_limit() {
+    let text = svg(&line("stroke-width='1.5'"));
+    let limits = Limits { bytes: text.len(), ..shallow() };
+    let tree = preflight(&text, &limits).unwrap().parse_with_scaled_strokes(&options(), 1.1).unwrap();
+    assert_eq!(tree.root().children().len(), 1);
+    let small = Limits { bytes: text.len() - 1, ..shallow() };
+    assert_eq!(preflight(&text, &small).err(), Some(Error::Text(svgz::Error::TooLarge(text.len() - 1))));
+}
+
+#[test]
+fn scaled_strokes_reach_the_elements_of_an_entity() {
+    let shapes = "<path d='M1 5 H9' stroke='red' stroke-width='2'/>";
+    let text = format!(r#"<!DOCTYPE svg [<!ENTITY shape "{shapes}">]>{}"#, svg("&shape;&shape;"));
+    assert_eq!(scaled_widths(&text, 1.5), [3.0, 3.0]);
 }
 
 #[test]

@@ -117,7 +117,7 @@ pub(crate) mod windows {
 
     use super::{Profile, Step, plan, run_move};
     use crate::app::App;
-    use crate::install::windows::{reinstall, remove_product};
+    use crate::install::windows::{HeldMsi, reinstall, remove_product};
     use crate::msi_context::{MsiScope, scope_arguments};
 
     fn env_path(name: &str) -> Option<PathBuf> {
@@ -144,7 +144,7 @@ pub(crate) mod windows {
     }
 
     /// Quiet is limited to in-place per-user updates; migrations retain their permission UI.
-    pub(crate) fn run_with_ui(msi: &Path, step: &Step, quiet: bool) -> Result<(), String> {
+    pub(crate) fn run_with_ui(msi: &HeldMsi, step: &Step, quiet: bool) -> Result<(), String> {
         if let Step::Update(context) = step {
             return crate::install::windows::reinstall_with_ui(msi, context, None, quiet);
         }
@@ -152,15 +152,15 @@ pub(crate) mod windows {
     }
 
     /// Runs `step` with the downloaded package `msi`.
-    pub(crate) fn run(msi: &Path, step: &Step) -> Result<(), String> {
+    pub(crate) fn run(msi: &HeldMsi, step: &Step) -> Result<(), String> {
         match step {
             Step::Update(context) => reinstall(msi, context, None),
             Step::Move { product_code, folder, old_folder } => run_move(
-                || remove_product(product_code, &msi.with_extension("remove.log")),
+                || remove_product(product_code, &msi.path().with_extension("remove.log")),
                 || reinstall(msi, scope_arguments(MsiScope::PerMachine), Some(folder)),
                 // The fallback writes a fresh log; keep the failed install's beside it.
                 || {
-                    let _ = std::fs::rename(crate::install::msi_log(msi), msi.with_extension("everyone.log"));
+                    let _ = std::fs::rename(crate::install::msi_log(msi.path()), msi.path().with_extension("everyone.log"));
                 },
                 || reinstall(msi, scope_arguments(MsiScope::PerUser), Some(old_folder)),
             ),

@@ -89,6 +89,11 @@ impl Arrived {
         matches!(self.event, Event::PointerMoved(_) | Event::PointerButton { .. }) && !self.physical_pointer
     }
 
+    /// Whether the window system delivered this pointer press.
+    pub(crate) fn physical_press(&self) -> bool {
+        self.physical_pointer && matches!(self.event, Event::PointerButton { pressed: true, .. })
+    }
+
     /// Makes `events` egui's input events.
     pub(crate) fn into_input(ctx: &Context, events: Vec<Arrived>, input: &mut RawInput) {
         let injected_pointed = events.iter().any(Arrived::injected_pointer);
@@ -316,8 +321,10 @@ pub(crate) fn withdraw(ctx: &Context, places: &[usize], texts: &[usize]) -> Vec<
 }
 
 /// `event`, reported by a window that shows a layer of another one, as that one's: at the same place, `by` away in its
-/// points after dividing positions by `ratio`. The keys go only with `keys`, while the reporting window has the focus;
-/// what is about the reporting window itself gives `None`.
+/// points after dividing positions by `ratio`. The keys go only with `keys`, while the reporting window has the focus.
+/// Its loss of the focus goes always, so the owner lets go of what it holds by the keys (`KeyEvent::RightAlt`) when the
+/// focus leaves both windows; the owner's input drops it while the focus stays in one of them. What else is about the
+/// reporting window itself gives `None`.
 pub(crate) fn for_owner(event: Event, by: egui::Vec2, ratio: f32, keys: bool) -> Option<Event> {
     Some(match event {
         Event::PointerMoved(pos) => Event::PointerMoved(pos / ratio + by),
@@ -327,7 +334,9 @@ pub(crate) fn for_owner(event: Event, by: egui::Vec2, ratio: f32, keys: bool) ->
         Event::MouseWheel { unit: MouseWheelUnit::Point, delta, modifiers, phase, source } => {
             Event::MouseWheel { unit: MouseWheelUnit::Point, delta: delta / ratio, modifiers, phase, source }
         }
-        Event::PointerGone | Event::MouseMoved(_) | Event::MouseWheel { .. } | Event::Zoom(_) | Event::Rotate(_) => event,
+        Event::PointerGone | Event::MouseMoved(_) | Event::MouseWheel { .. } | Event::Zoom(_) | Event::Rotate(_) | Event::WindowFocused(false) => {
+            event
+        }
         Event::Key { .. } | Event::Text(_) | Event::Ime(_) | Event::Copy | Event::Cut | Event::Paste(_) | Event::ModifiersChanged(_) if keys => event,
         _ => return None,
     })
@@ -412,6 +421,17 @@ pub(crate) fn leftover(event: &Event) -> Leftover {
         Event::Text(_) | Event::Copy | Event::Cut | Event::Paste(_) | Event::PasteImage(_) => Leftover::Plain,
         _ => Leftover::Other,
     }
+}
+
+/// The key press `event` with Ctrl and Alt held, `None` for a press that reports either already and for any other event.
+pub(crate) fn with_ctrl_alt(event: &Event) -> Option<Event> {
+    let mut chord = event.clone();
+    let Event::Key { pressed: true, modifiers, .. } = &mut chord else { return None };
+    if modifiers.alt || modifiers.ctrl || modifiers.command {
+        return None;
+    }
+    *modifiers = Modifiers { alt: true, ctrl: true, command: true, ..*modifiers };
+    Some(chord)
 }
 
 /// The key stage's reading of `event`. `latin` is the raw input's Latin-layout characters; `held` are the modifiers
@@ -598,7 +618,7 @@ pub(crate) struct PointerRead {
 }
 
 /// One button release of a pass: the button, where it went up, its modifiers and whether the input hook added it
-/// because the platform sent none.
+/// because the platform sent none. A release the hook added has the modifiers held as the pass ends.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct PointerRelease {
     pub button: PointerButton,
@@ -697,6 +717,9 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
         let mut barrel_press = tablet.as_ref().is_some_and(|tablet| tablet.barrel_press);
         let mut barrel_pressed = false;
         let mut press_mods = None;
+        // A release the input hook added carries no modifiers of its own: it ends the press with the held ones.
+        let mods_at_release =
+            |carried: &egui::Modifiers, synthesized: bool| Mods::from_egui(if synthesized { &input.modifiers } else { carried }, os);
         for event in &input.raw.events {
             if let Event::PointerButton { pressed: true, modifiers, .. } = event {
                 press_mods = Some(Mods::from_egui(modifiers, os));
@@ -723,8 +746,9 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
                         }
                     } else {
                         release = Some(button);
-                        released_at = Some((*pos, Mods::from_egui(modifiers, os)));
-                        releases.push(PointerRelease { button, pos: *pos, mods: Mods::from_egui(modifiers, os), synthesized });
+                        let mods = mods_at_release(modifiers, synthesized);
+                        released_at = Some((*pos, mods));
+                        releases.push(PointerRelease { button, pos: *pos, mods, synthesized });
                     }
                 }
                 Event::PointerMoved(pos) => {
@@ -743,7 +767,9 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
                     }
                 }
                 Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers } => {
-                    released_at = Some((*pos, Mods::from_egui(modifiers, os)));
+                    let synthesized = synthesized.contains(&egui::PointerButton::Primary);
+                    let mods = mods_at_release(modifiers, synthesized);
+                    released_at = Some((*pos, mods));
                     if barrel_press {
                         // The contact that ends here was the barrel's, whose press went down as the secondary one.
                         barrel_press = false;
@@ -752,17 +778,12 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
                     } else {
                         // The primary press ends here, so a click of it reads this release's modifiers even when
                         // another button's release overwrites `released_at` in the same pass.
-                        click_mods = Some(Mods::from_egui(modifiers, os));
+                        click_mods = Some(mods);
                         release = Some(PointerButton::Primary);
                         events.push(PointerEvent::released(*pos));
                     }
                     if let Some(button) = release {
-                        releases.push(PointerRelease {
-                            button,
-                            pos: *pos,
-                            mods: Mods::from_egui(modifiers, os),
-                            synthesized: synthesized.contains(&egui::PointerButton::Primary),
-                        });
+                        releases.push(PointerRelease { button, pos: *pos, mods, synthesized });
                     }
                 }
                 Event::PointerGone => events.push(PointerEvent::Gone),
@@ -1449,12 +1470,10 @@ fn wheel_lines(unit: MouseWheelUnit, delta: Vec2, line: f32, page: f32) -> Vec2 
 /// Removes the events a modal layer in another viewport blocks: button and key presses, wheel, text, clipboard and
 /// touch. Pointer moves and releases stay, so the pointer position stays right and no press or key sticks down. The
 /// events `keep` admits stay too (the canvas the modal leaves open, `runtime::sampler`); `pointer` is where the pointer
-/// stood before `events`. Returns whether anything went, whether a pointer press did or was kept, and whether a wheel
-/// event went.
-pub(crate) fn drop_under_modal(events: &mut Vec<Arrived>, keep: Option<&crate::runtime::sampler::Hole>, pointer: Option<Pos2>) -> (bool, bool, bool) {
+/// stood before `events`.
+pub(crate) fn drop_under_modal(events: &mut Vec<Arrived>, keep: Option<&crate::runtime::sampler::Hole>, pointer: Option<Pos2>) -> DroppedUnderModal {
     let before = events.len();
-    let mut press = false;
-    let mut wheel = false;
+    let mut dropped = DroppedUnderModal::default();
     let mut at = pointer;
     events.retain(|Arrived { event, .. }| {
         match event {
@@ -1472,12 +1491,29 @@ pub(crate) fn drop_under_modal(events: &mut Vec<Arrived>, keep: Option<&crate::r
                 | Event::Paste(_)
                 | Event::Touch { .. }
         );
-        press |= matches!(event, Event::PointerButton { pressed: true, .. });
         let admitted = !blocked || keep.is_some_and(|hole| hole.admits(event, at));
-        wheel |= !admitted && matches!(event, Event::MouseWheel { .. });
+        if let Event::PointerButton { button, pressed: true, .. } = event {
+            dropped.press = true;
+            dropped.buttons.extend((!admitted).then_some(*button));
+        }
+        dropped.wheel |= !admitted && matches!(event, Event::MouseWheel { .. });
         admitted
     });
-    (events.len() != before, press, wheel)
+    dropped.any = events.len() != before;
+    dropped
+}
+
+/// What [`drop_under_modal`] found in the events.
+#[derive(Default)]
+pub(crate) struct DroppedUnderModal {
+    /// Whether anything went.
+    pub(crate) any: bool,
+    /// Whether the events had a pointer press, dropped or kept.
+    pub(crate) press: bool,
+    /// The buttons of the presses that went.
+    pub(crate) buttons: Vec<egui::PointerButton>,
+    /// Whether a wheel event went.
+    pub(crate) wheel: bool,
 }
 
 /// Adds a release of `button` at `pos` after the events of `input`; it carries no modifiers.

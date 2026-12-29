@@ -4,7 +4,7 @@
 
 use std::borrow::Cow;
 
-use crate::{MAX_BITMAP_SIDE, MAX_PIXELS, bytes::Bytes, rop};
+use crate::{MAX_BITMAP_SIDE, MAX_PIXELS, bytes::Bytes, limits, rop};
 
 const BI_RGB: u32 = 0;
 const BI_BITFIELDS: u32 = 3;
@@ -176,8 +176,11 @@ pub(crate) fn decode_compressed(bytes: &[u8]) -> Option<Rgba> {
     }
     // A few bytes of JPEG or PNG decode to millions of pixels, so the pixels of one file are
     // budgeted as a whole: an image past the budget is left out before it is decoded.
-    let (cost, read) = decode_work(bytes, w, h)?;
+    let (cost, read, kept) = decode_work(bytes, w, h)?;
     charge_decode(cost)?;
+    if !limits::may_add(kept * 4) {
+        return None;
+    }
     let img = reader(read)?.decode().ok()?.to_rgba8();
     Some(Rgba { w, h, px: img.into_raw() })
 }
@@ -229,12 +232,11 @@ impl std::io::Seek for Metered<'_> {
 /// frame (the decoder keeps both), more than [`MAX_DECODE_PIXELS`] in all, or a header that is cut
 /// short or that [`tiff_cost`] refuses.
 pub(crate) fn decode_cost(bytes: &[u8], w: usize, h: usize) -> Option<u64> {
-    decode_work(bytes, w, h).map(|(cost, _)| cost)
+    decode_work(bytes, w, h).map(|(cost, _, _)| cost)
 }
 
-/// [`decode_cost`], and the bytes the decoder may read. That is several times a TIFF's length, for
-/// its fields as well as its pixels, and what the decoder reads past the end of its parts.
-fn decode_work(bytes: &[u8], w: usize, h: usize) -> Option<(u64, u64)> {
+/// [`decode_cost`], the bytes the decoder may read, and the pixels it keeps.
+fn decode_work(bytes: &[u8], w: usize, h: usize) -> Option<(u64, u64, usize)> {
     let image = (w as u64).checked_mul(h as u64)?;
     let (kept, more, read) = match image::guess_format(bytes) {
         Ok(image::ImageFormat::Jpeg) => {
@@ -253,7 +255,7 @@ fn decode_work(bytes: &[u8], w: usize, h: usize) -> Option<(u64, u64)> {
         _ => (image, 0, u64::MAX),
     };
     let cost = kept.saturating_add(more);
-    (kept <= MAX_PIXELS as u64 && cost <= MAX_DECODE_PIXELS).then_some((cost, read))
+    (kept <= MAX_PIXELS as u64 && cost <= MAX_DECODE_PIXELS).then_some((cost, read, kept as usize))
 }
 
 /// The scans of a JPEG that cost as much as decoding its pixels once.
@@ -374,15 +376,16 @@ pub(crate) fn decode_left() -> u64 {
     DECODE_LEFT.with(std::cell::Cell::get)
 }
 
-/// Pixels that the compressed images of one file (nested metafiles included) may decode to.
+/// Pixels that one compressed image may decode to, and those of each chunk of a file
+/// ([`crate::Limits`], nested metafiles included) together.
 pub(crate) const MAX_DECODE_PIXELS: u64 = 1 << 28;
 
 thread_local! {
-    /// What is left of [`MAX_DECODE_PIXELS`] for the file being parsed on this thread.
+    /// The pixels left for the file being parsed on this thread.
     static DECODE_LEFT: std::cell::Cell<u64> = const { std::cell::Cell::new(MAX_DECODE_PIXELS) };
 }
 
-/// Starts a file's decode budget (`MAX_DECODE_PIXELS` for every parse outside the tests).
+/// Starts a file's decode budget (`MAX_DECODE_PIXELS` a chunk for every parse outside the tests).
 pub(crate) fn set_decode_budget(pixels: u64) {
     DECODE_LEFT.with(|d| d.set(pixels));
 }
@@ -421,7 +424,11 @@ pub(crate) fn decode_clip(info: Bytes, bits: Bytes, keep_alpha: bool, src: [i64;
         return None;
     }
     let (ow, oh) = (clip.x1 - clip.x0, clip.r1 - clip.r0);
-    let mut px = vec![0u8; ow.checked_mul(oh)?.checked_mul(4)?];
+    let len = ow.checked_mul(oh)?.checked_mul(4)?;
+    if !limits::may_add(len) {
+        return None;
+    }
+    let mut px = vec![0u8; len];
     // The depth, palette and masks are the same for every pixel: pick the row decoder once.
     let kind = RowKind::new(&hd, pal, keep_alpha);
     for (y, line) in (clip.r0..clip.r1).zip(px.chunks_exact_mut(ow * 4)) {

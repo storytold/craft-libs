@@ -47,6 +47,33 @@ fn a_draft_written_in_one_run_is_restored_in_the_next() {
     assert!(written.contains("kept by every write"), "an unknown key of the loaded file survives the write: {written}");
 }
 
+/// A record in the recovery folder that cannot be read is noted and stays for a later restore. One that another window of
+/// the app removed since the folder was listed is no fault.
+#[trial]
+fn a_restore_notes_a_draft_file_it_cannot_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut sessions = Sessions::default();
+    sessions.open(library_session()).edit(panel(70)).unwrap();
+    Drafts::open(dir.path()).unwrap().flush(&sessions);
+    let record = |entry: io::Result<std::fs::DirEntry>| {
+        let path = entry.unwrap().path();
+        (path.extension() == Some(craft_theme_editor::drafts::EXTENSION.as_ref())).then_some(path)
+    };
+    let record = std::fs::read_dir(dir.path()).unwrap().find_map(record).expect("the draft's record");
+    let aside = dir.path().join("aside");
+    std::fs::rename(&record, &aside).unwrap();
+    // Reading a folder as a file fails on every system.
+    std::fs::create_dir(&record).unwrap();
+    let mut drafts = Drafts::open(dir.path()).unwrap();
+    assert!(drafts.restore(&NoPickFiles::default()).is_empty(), "the record cannot be read");
+    assert!(drafts.take_note().is_some(), "the failed read is noted");
+    std::fs::remove_dir(&record).unwrap();
+    std::fs::rename(&aside, &record).unwrap();
+    assert!(drafts.restore(&craft_host::ScriptedFiles::default()).is_empty(), "a file service that does not find the record");
+    assert_eq!(drafts.take_note(), None, "a record that is gone is not noted");
+    assert_eq!(drafts.restore(&NoPickFiles::default()).len(), 1, "a later restore brings the draft back");
+}
+
 /// Holds the write job of `sessions`' one dirty draft in `probe`'s store, runs `change` while that write is running, and
 /// returns the first store step after it (`change` waiting for the write, leaving a removal to it, or reaching the
 /// store); none when `change` did none of these. The write is let go when `change` waits for it, or else when `change`
@@ -150,6 +177,78 @@ fn a_flush_makes_the_removal_a_discard_left_to_a_write() {
         removed_by_the_flush = probe.held() == 0 && probe.records().is_empty();
     });
     assert!(removed_by_the_flush, "the write finished and the record was removed before the flush returned");
+}
+
+/// A flush as the app quits waits for a removal that a write job has started for a discard, though nothing asks for that
+/// removal any more and the discarded draft's session is closed.
+#[trial]
+fn a_flush_waits_for_a_removal_that_has_started() {
+    let (probe, events) = Probe::new();
+    let mut drafts = Drafts::probed(Arc::clone(&probe));
+    let mut sessions = Sessions::default();
+    let session = sessions.open(library_session());
+    let pin = Edit::SetPin { slot: PinSlot::theme(), mode: Mode::Dark, token: ColorToken::SurfacePanel, color: Rgba::rgb(70, 70, 70) };
+    session.edit(SessionEdit::set(pin, "Panel color")).unwrap();
+    let key = session.key();
+    let (write, removal) = (probe.hold_next_write(), probe.hold_next_discard());
+    let jobs = ManualJobs::new();
+    let start = Instant::now();
+    drafts.tick(start, &sessions, &jobs);
+    drafts.tick(start + INTERVAL, &sessions, &jobs);
+    assert_eq!(jobs.waiting(), 1, "the dirty draft's write is queued");
+    // The events are closed when the job or the flush ends, also in a panic, so no receive waits for a step that cannot
+    // come, and what is held is let go whatever the discard and the flush did.
+    let (steps, ran, left) = std::thread::scope(|scope| {
+        let write = write;
+        let writer = scope.spawn(|| {
+            let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| jobs.run_all()));
+            probe.close();
+            ran
+        });
+        let (started, held) = std::sync::mpsc::channel::<()>();
+        let let_go = write.clone();
+        let releaser = scope.spawn(move || {
+            let (mut steps, mut removal) = (Vec::new(), Some(removal));
+            while let Ok(step) = events.recv() {
+                match step {
+                    ProbeEvent::Writing { .. } | ProbeEvent::Discarding { .. } => {
+                        let _ = started.send(());
+                    }
+                    // The discard's step lets the write go.
+                    ProbeEvent::Deferred { .. } => {
+                        let _ = let_go.send(());
+                    }
+                    // The flush's step lets the removal go, and a discard that waits gets both.
+                    _ => {
+                        let _ = let_go.send(());
+                        drop(removal.take());
+                    }
+                }
+                steps.push(step);
+            }
+            steps
+        });
+        let left = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = held.recv();
+            drafts.discard(key);
+            let _ = write.send(());
+            let _ = held.recv();
+            drafts.flush(&Sessions::default());
+            probe.records()
+        }));
+        probe.close();
+        drop(write);
+        (releaser.join(), writer.join(), left)
+    });
+    let left = left.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+    assert!(matches!(ran, Ok(Ok(1))), "the one write job ran");
+    let steps = steps.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+    assert!(
+        matches!(steps[..], [ProbeEvent::Writing { .. }, ProbeEvent::Deferred { .. }, ProbeEvent::Discarding { .. }, ..]),
+        "the write job makes the removal the discard left to it: {steps:?}"
+    );
+    assert!(matches!(steps.get(3), Some(ProbeEvent::Waiting { .. })), "the flush waits for the removal: {steps:?}");
+    assert_eq!(left, Vec::new(), "the record is removed before the flush returns");
 }
 
 /// A flush as the app quits removes the record of a draft that turned clean after its last write, before the timer's

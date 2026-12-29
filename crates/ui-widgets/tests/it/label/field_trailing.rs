@@ -2,9 +2,10 @@
 
 use craft_behavior::IconId;
 use craft_ui::buttons::IconButton;
-use craft_ui::contract::{Bind, Props as _, Role, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, FieldLayout, Props as _, Role, Show as _, ShowContainer as _};
 use craft_ui::form::{Field, FieldGroup, SliderField, SliderFieldLayout};
 use craft_ui::runtime::env::Direction;
+use craft_ui::testing::layout::Block;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers, Rect, Vec2};
 use std::cell::Cell;
@@ -84,6 +85,37 @@ fn a_field_ends_its_row_with_its_trailing_group() {
     fixture.key(Key::Tab, Modifiers::NONE).settle();
     let after = fixture.tree().focused_key();
     assert!(after != more && after != expose, "Tab did not leave the trailing group");
+}
+
+/// A trailing button of a field whose label stands above its control is centered on the control, not on the label and
+/// the control together, whether the control is taller or shorter than the button.
+#[trial]
+fn a_trailing_button_under_a_label_above_is_centered_on_the_control() {
+    for height in [12.0, 60.0] {
+        let seen = Rc::new(Cell::new((Rect::NOTHING, Rect::NOTHING)));
+        let out = Rc::clone(&seen);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut button = Rect::NOTHING;
+            let shown = Field::new("Profile")
+                .layout(FieldLayout::Above)
+                .trailing(|ui, _| button = IconButton::new(IconId::new("more")).label(MORE).show(ui).rect)
+                .show(ui, |ui, _| Block::new(Vec2::new(100.0, height)).show(ui).rect);
+            if let Some(control) = shown.inner {
+                out.set((control, button));
+            }
+        });
+        fixture.room(Vec2::new(300.0, 200.0)).settle();
+        let (control, button) = seen.get();
+        let label = fixture.texts().iter().find(|run| run.text == "Profile").expect("the label is painted").rect;
+        assert!(label.max.y <= control.min.y + SLACK, "the label stands above the control: {label:?} {control:?}");
+        assert!(button.width() > 0.0 && button.min.x >= control.max.x - SLACK, "the button stands after the control");
+        // A control shorter than the button leaves the button the room below the label.
+        if height > button.height() {
+            assert!((button.center().y - control.center().y).abs() <= 1.0, "the button is off the control: {button:?} {control:?}");
+        } else {
+            assert!(button.min.y <= control.max.y && button.max.y >= control.min.y, "the button is beside the control: {button:?} {control:?}");
+        }
+    }
 }
 
 /// What a group of three slider rows shows, the first with the two trailing buttons: each row and its control.

@@ -13,7 +13,7 @@ use crate::contract::{
     Show as _, Styled as _, WordSetCx as _,
 };
 use crate::primitives::{DataMode, DataWidth, PaintShape, Wrap};
-use crate::primitives::{IconSpec, TextRun, has_icon};
+use crate::primitives::{IconSpec, TextRun, draws_icon};
 use crate::runtime::access::items::{HeaderCell, report_header};
 use crate::runtime::access::{Name, SubDecl, SubNode, part_key, report_sub};
 use crate::runtime::commands::{self, CommandRef, CommandSet, CommandState};
@@ -202,6 +202,9 @@ pub(super) struct Header {
     /// (`ColumnSpec::min_width`) when wider, from the items' measure of this pass (`content_id`); zero for the other
     /// columns and while unknown. A `Fill` column's is only its natural width (`natural_width`): it still fills.
     content: Vec<f32>,
+    /// The widths this run's own measure of the items found for `content` (`note_cells`): a probe
+    /// (`layout_memory::probing`) reads no record of them.
+    cell_widths: Vec<(ColumnKey, f32)>,
     /// The column a double click on its edge fits to its widest cell in view, with its width as shown.
     pub(super) fit: Option<(ColumnKey, f32)>,
     /// The app's sort, drawn on the header and advanced by a press.
@@ -324,8 +327,19 @@ impl Header {
         }
     }
 
+    /// Records the widest cell `wide` of the column `key` that a measure of the items of the collection `id` found in
+    /// the room `room`, for `read_content` in this run and in the later runs of the pass.
+    pub(super) fn note_cells(&mut self, ctx: &Context, id: Id, key: ColumnKey, (room, wide): (Vec2, f32)) {
+        layout_memory::emit_record(ctx, content_id(id, &key), layout_memory::Measured::new(room, Vec2::new(wide, 0.0)));
+        match self.cell_widths.iter_mut().find(|(held, _)| *held == key) {
+            Some((_, held)) => *held = wide,
+            None => self.cell_widths.push((key, wide)),
+        }
+    }
+
     /// Reads the widest cell of each `Content`, `Even` and `Fill` column the items' measure recorded in this pass under
-    /// the collection `id`; every `Even` column takes the widest of theirs.
+    /// the collection `id`, or found in this run where a probe reads no record; every `Even` column takes the widest of
+    /// theirs.
     pub(super) fn read_content(&mut self, ctx: &Context, id: Id) {
         self.content = self
             .specs
@@ -334,7 +348,9 @@ impl Header {
                 if !(spec.width.from_cells() || matches!(spec.width, ColumnWidth::Fill { .. })) {
                     return 0.0;
                 }
-                layout_memory::measured(ctx, content_id(id, &spec.key)).map_or(0.0, |measured| measured.took.x).max(spec.min_width)
+                let found = || self.cell_widths.iter().find(|(key, _)| *key == spec.key).map(|(_, wide)| *wide);
+                let recorded = layout_memory::measured(ctx, content_id(id, &spec.key)).map(|measured| measured.took.x);
+                recorded.or_else(found).unwrap_or(0.0).max(spec.min_width)
             })
             .collect();
         let kinds: Vec<ColumnWidth> = self.specs.iter().map(|spec| spec.width).collect();
@@ -344,11 +360,6 @@ impl Header {
     /// Whether some column takes its width from its cells (`Content` or `Even`).
     pub(super) fn has_content_columns(&self) -> bool {
         self.specs.iter().any(|spec| spec.width.from_cells())
-    }
-
-    /// The `Content` and `Even` columns with their keys, in display order.
-    pub(super) fn content_columns(&self) -> impl Iterator<Item = (usize, &ColumnKey)> + '_ {
-        self.specs.iter().enumerate().filter(|(_, spec)| spec.width.from_cells()).map(|(at, spec)| (at, &spec.key))
     }
 
     /// The columns whose widest cell the items' measure records, `Content`, `Even` and `Fill`, with their keys, in
@@ -664,6 +675,15 @@ impl Header {
         // The offset runs from the reading start: in a right-to-left header a larger offset moves the cells right.
         let by = if rtl { -by.x } else { by.x };
         (by != 0.0).then_some(f64::from(by))
+    }
+
+    /// The full rect of the header cell `part`, in view or not, and the header's view: `None` for a part that is no
+    /// header cell.
+    pub(super) fn cell_and_view(&self, part: PartRef) -> Option<(Rect, Rect)> {
+        if part.key != HEADER {
+            return None;
+        }
+        Some((self.cell_rect(part.index?)?, self.view()?))
     }
 
     fn sort(&mut self, key: &ColumnKey) {
@@ -1314,7 +1334,8 @@ impl Component for HeaderText<'_> {
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let line = cx.layout(&self.run(cx.resolved.label)).size();
-        let width = self.header_icon.as_ref().filter(|icon| has_icon(icon)).map_or(line.x, |_| cx.style.mark);
+        let tokens = cx.env.shared_tokens();
+        let width = self.header_icon.as_ref().filter(|icon| draws_icon(&tokens, icon)).map_or(line.x, |_| cx.style.mark);
         let mark = if self.sort.is_some() { cx.style.mark + cx.style.gap } else { 0.0 };
         Vec2::new(self.lead + width + mark + 2.0 * self.inset, line.y)
     }
@@ -1332,7 +1353,8 @@ impl Component for HeaderText<'_> {
         let inner = Flow::new(Flow::new(padded, rtl).span(lead, padded.width() - lead), rtl);
         let ink = cx.resolve(if self.sort.is_some() { &cx.style.sorted } else { &cx.style.ink });
         let run = self.run(cx.core.resolved.label).color(ink);
-        let header_icon = self.header_icon.as_ref().filter(|icon| has_icon(icon));
+        let tokens = cx.core.env.shared_tokens();
+        let header_icon = self.header_icon.as_ref().filter(|icon| draws_icon(&tokens, icon));
         // The mark follows the label's end; a label too long for the cell is cut to leave the mark its room. An
         // end-aligned column puts the two at the cell's end.
         let mark = self.sort.map(|descending| (descending, cx.style.mark, cx.style.gap));

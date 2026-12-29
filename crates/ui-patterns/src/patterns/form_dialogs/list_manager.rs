@@ -46,10 +46,12 @@ craft_ui::words! {
 /// The id of the standard delete action, which Delete in the list runs.
 pub(crate) const DELETE: &str = "delete";
 
-/// Whether the last committed rename was refused because another entry has the name, kept in the open dialog's memory
-/// until the next edit.
-#[derive(Clone, Copy, Default)]
-struct NameTaken(bool);
+/// Why the last committed rename was refused, kept in the open dialog's memory until the next edit.
+#[derive(Clone, Default)]
+struct NameRefused(Option<Label>);
+
+/// Says why no entry can have a name, or `None` when one can.
+pub(crate) type RenameRefusal<'a> = &'a dyn Fn(&str) -> Option<Label>;
 
 /// One row.
 #[derive(Clone, Debug, PartialEq)]
@@ -251,9 +253,9 @@ impl ListManagerAction {
 
     /// The action this action's button runs on `target` for the name `name`: this one, or the one
     /// [`or`](ListManagerAction::or) names when only that one takes the entry.
-    fn running(&self, entries: &[ListManagerEntry], folder: &Folder, name: &str, target: Target) -> &ListManagerAction {
+    fn running(&self, entries: &[ListManagerEntry], naming: &Naming, name: &str, target: Target) -> &ListManagerAction {
         match &self.otherwise {
-            Some(other) if target.row(entries, folder, name, self).is_none() && target.row(entries, folder, name, other).is_some() => other,
+            Some(other) if target.row(entries, naming, name, self).is_none() && target.row(entries, naming, name, other).is_some() => other,
             _ => self,
         }
     }
@@ -273,7 +275,7 @@ pub enum ListManagerLayout {
     Stacked,
 }
 
-/// A button pressed: which action, on which entry (`None` for a new name) and the name box's text, trimmed.
+/// A button pressed: which action, on which entry (`None` for a new name) and the name box's text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ListManagerChoice {
@@ -283,7 +285,7 @@ pub struct ListManagerChoice {
     pub action: String,
     /// The id of the selected entry; `None` for a new name.
     pub entry: Option<String>,
-    /// The name box's text, trimmed.
+    /// The name box's text, trimmed unless [`ListManager`]'s `exact_names` is set.
     pub name: String,
 }
 
@@ -342,6 +344,8 @@ pub struct HostedListManager {
     automation_key: Option<Arc<str>>,
     /// The list's selection is its own, not the name box's ([`HostedListManager::independent_selection`]).
     independent: bool,
+    /// Spaces around a name count ([`HostedListManager::exact_names`]).
+    exact_names: bool,
     /// The selected entry's id under `independent`.
     selected: Option<String>,
     /// How the parts are arranged ([`HostedListManager::layout`]).
@@ -370,6 +374,7 @@ impl HostedListManager {
             choice: None,
             automation_key: None,
             independent: false,
+            exact_names: false,
             selected: None,
             layout: ListManagerLayout::Side,
         }
@@ -393,6 +398,14 @@ impl HostedListManager {
     #[must_use]
     pub fn independent_selection(mut self) -> Self {
         self.independent = true;
+        self
+    }
+
+    /// Names that differ by more than case (accents, the spaces around them) are different names, and a choice keeps
+    /// the spaces, as [`ListManager`]'s `exact_names`.
+    #[must_use]
+    pub fn exact_names(mut self) -> Self {
+        self.exact_names = true;
         self
     }
 
@@ -484,20 +497,17 @@ impl HostedListManager {
     pub fn take_choice(&mut self) -> Option<ListManagerChoice> {
         self.choice.take()
     }
-}
 
-impl StackDialog for HostedListManager {
-    type Result = ListManagerChoice;
-
-    fn id(&self) -> DialogId {
-        self.id
-    }
-
-    fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<ListManagerChoice>> {
+    /// Shows the dialog as the host does; `refusal` refuses a rename's new name ([`ListManager::rename_refusal`]).
+    pub(crate) fn show_refusing(&mut self, ui: &mut Ui, refusal: Option<RenameRefusal<'_>>) -> Option<DialogResult<ListManagerChoice>> {
         let mut list = ListManager::new(self.title.clone(), self.name_label.clone(), &self.entries[..], &self.actions[..])
             .name_box(Bind::bound(&mut self.name))
             .opened(Bind::bound(&mut self.open))
-            .layout(self.layout);
+            .layout(self.layout)
+            .exact_names(self.exact_names);
+        if let Some(refusal) = refusal {
+            list = list.rename_refusal(refusal);
+        }
         if let Some(empty) = &self.empty {
             list = list.empty(empty.clone());
         }
@@ -531,6 +541,18 @@ impl StackDialog for HostedListManager {
                 None
             }
         }
+    }
+}
+
+impl StackDialog for HostedListManager {
+    type Result = ListManagerChoice;
+
+    fn id(&self) -> DialogId {
+        self.id
+    }
+
+    fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<ListManagerChoice>> {
+        self.show_refusing(ui, None)
     }
 
     fn json_fields(&self) -> Option<serde_json::Value> {
@@ -592,8 +614,31 @@ impl ItemSource<usize> for Rows<'_> {}
 
 /// Whether the name box names `entry`: its trimmed text equals the entry's name, case and accents ignored in the
 /// scope's language.
-fn is_named(entry: &ListManagerEntry, folder: &Folder, name: &str) -> bool {
-    folder.fold(entry.box_name()).as_str() == folder.fold(name.trim()).as_str()
+fn is_named(entry: &ListManagerEntry, naming: &Naming, name: &str) -> bool {
+    naming.key(entry.box_name()) == naming.key(naming.clean(name))
+}
+
+/// How names compare: case and accents ignored, and the spaces around a typed name; `exact` names ignore case alone.
+struct Naming {
+    folder: Folder,
+    exact: bool,
+}
+
+impl Naming {
+    /// `name` as it is compared and reported: without the spaces around it unless names are exact.
+    fn clean<'n>(&self, name: &'n str) -> &'n str {
+        if self.exact { name } else { name.trim() }
+    }
+
+    /// A new name as a rename reports it: [`clean`](Naming::clean), and never with a line break or tab at its ends.
+    fn committed<'n>(&self, name: &'n str) -> &'n str {
+        self.clean(name.trim_matches(|c: char| matches!(c, '\t' | '\n' | '\u{b}' | '\u{c}' | '\r' | '\u{85}' | '\u{2028}' | '\u{2029}')))
+    }
+
+    /// What two names share when they are the same name.
+    fn key(&self, name: &str) -> String {
+        if self.exact { name.to_lowercase() } else { self.folder.fold(name).as_str().to_owned() }
+    }
 }
 
 /// The selected entry's id in `bind`: none while a kept binding holds none.
@@ -622,17 +667,17 @@ impl Target {
     }
 
     /// The row the entry actions act on for the name `name`, `action`'s kind taken into account.
-    fn row(self, entries: &[ListManagerEntry], folder: &Folder, name: &str, action: &ListManagerAction) -> Option<usize> {
+    fn row(self, entries: &[ListManagerEntry], naming: &Naming, name: &str, action: &ListManagerAction) -> Option<usize> {
         match self {
-            Target::Named => entries.iter().position(|entry| is_named(entry, folder, name) && accepts(action, entry)),
+            Target::Named => entries.iter().position(|entry| is_named(entry, naming, name) && accepts(action, entry)),
             Target::Selected(at) => at.filter(|at| entries.get(*at).is_some_and(|entry| accepts(action, entry))),
         }
     }
 
     /// The selected row: the one the name box names, or the list's own.
-    fn current(self, entries: &[ListManagerEntry], folder: &Folder, name: &str) -> Option<usize> {
+    fn current(self, entries: &[ListManagerEntry], naming: &Naming, name: &str) -> Option<usize> {
         match self {
-            Target::Named => entries.iter().position(|entry| is_named(entry, folder, name)),
+            Target::Named => entries.iter().position(|entry| is_named(entry, naming, name)),
             Target::Selected(at) => at.filter(|at| *at < entries.len()),
         }
     }
@@ -656,16 +701,16 @@ fn renames_in_place(entry: &ListManagerEntry, renames: Option<u32>, rename_actio
 fn is_enabled(
     action: &ListManagerAction,
     entries: &[ListManagerEntry],
-    folder: &Folder,
+    naming: &Naming,
     name: &str,
     name_check: Option<fn(&str) -> bool>,
     target: Target,
 ) -> bool {
     match action.enabled {
-        ActionEnabled::OnEntry { .. } => target.row(entries, folder, name, action).is_some(),
-        ActionEnabled::OnNewName => !name.trim().is_empty() && !entries.iter().any(|entry| is_named(entry, folder, name)),
+        ActionEnabled::OnEntry { .. } => target.row(entries, naming, name, action).is_some(),
+        ActionEnabled::OnNewName => !name.trim().is_empty() && !entries.iter().any(|entry| is_named(entry, naming, name)),
         ActionEnabled::OnValidName => match name_check {
-            Some(check) => check(name.trim()),
+            Some(check) => check(naming.clean(name)),
             None => !name.trim().is_empty(),
         },
         ActionEnabled::Never => false,
@@ -687,7 +732,8 @@ fn is_enabled(
 ///   [`ListManagerAction::rename`] action, its press (or F2) does so for the entries the action accepts. A commit puts
 ///   the name in the name box, reports a choice whose action is [`ListManagerChoice::RENAME`] and leaves the dialog
 ///   open; Escape reports nothing. A commit to a name another entry has (by the name box's rule: case and accents
-///   ignored) reports nothing and shows [`ListManagerWords::name_taken`] until the next edit of a name.
+///   ignored) reports nothing and shows [`ListManagerWords::name_taken`] until the next edit of a name. With
+///   `exact_names`, an entry that does not rename in place also keeps its name against the spaces around a new one.
 /// - Independent selection: with `independent_selection` the list's selection is its own: a click or the arrow keys
 ///   set it, typing in the name box does not. Selecting an entry puts its edit name in the box; the entry actions act
 ///   on the selected entry, whose description shows under the list.
@@ -722,12 +768,16 @@ pub struct ListManager<'a> {
     #[prop(name = "opened")]
     open: Option<Bind<'a, bool>>,
     /// Entries of this kind rename in place: a commit reports a [`ListManagerChoice`] with the `RENAME` action, the
-    /// entry's id and the trimmed name, and the dialog stays open.
+    /// entry's id and the new name, and the dialog stays open.
     #[prop]
     renames: Option<u32>,
     /// Whether a name is valid, for [`ActionEnabled::OnValidName`].
     #[prop]
     name_check: Option<fn(&str) -> bool>,
+    /// Asks about the new name at a rename's commit, when no other entry's name stands against it: the reason it gives
+    /// shows until the next edit of a name, and the rename is not reported.
+    #[prop(vis = "pub(crate)")]
+    rename_refusal: Option<RenameRefusal<'a>>,
     /// Draws a frame around the list.
     #[prop]
     framed: bool,
@@ -747,6 +797,10 @@ pub struct ListManager<'a> {
     /// The list's selection is its own, not the name box's: a click or the arrow keys set it, typing does not.
     #[prop]
     independent_selection: bool,
+    /// Names that differ by more than case (accents, the spaces around them) are different names, and a choice keeps
+    /// the spaces.
+    #[prop]
+    exact_names: bool,
     /// Binds the selected entry's id under `independent_selection`; without it the dialog keeps the selection, which
     /// each open starts from the entry the `name` prop names.
     #[prop]
@@ -778,12 +832,14 @@ impl<'a> ListManager<'a> {
             open: None,
             renames: None,
             name_check: None,
+            rename_refusal: None,
             cancel_label: None,
             framed: false,
             cancel_last: false,
             under: None,
             automation_key: None,
             independent_selection: false,
+            exact_names: false,
             selected_entry: None,
             layout: ListManagerLayout::Side,
         }
@@ -805,12 +861,14 @@ impl<'a> ListManager<'a> {
             open,
             renames,
             name_check,
+            rename_refusal,
             cancel_label,
             framed,
             cancel_last,
             under,
             automation_key,
             independent_selection,
+            exact_names,
             selected_entry,
             layout,
         } = self;
@@ -872,16 +930,16 @@ impl<'a> ListManager<'a> {
         let place = if stacked { ButtonPlace::Foot } else { ButtonPlace::Side };
         let mut dialog = Dialog::new(title.clone()).collection_body().close_on_enter(true).button_place(place).buttons(buttons).settle_buttons(
             move |cx, buttons| {
-                let folder = cx.env.folder();
+                let naming = Naming { folder: cx.env.folder(), exact: exact_names };
                 let typed = text_of(&mut settled.borrow_mut(), cx);
                 let selected = if independent_selection { selected_of(&mut settled_selection.borrow_mut(), cx) } else { None };
                 let target = Target::of(independent_selection, entries, selected.as_deref());
                 for (button, &at) in buttons.iter_mut().zip(&settled_actions) {
-                    let action = actions[at].running(entries, &folder, &typed, target);
+                    let action = actions[at].running(entries, &naming, &typed, target);
                     if actions[at].otherwise.is_some() {
                         button.set_label(action.label.clone());
                     }
-                    button.set_enabled(is_enabled(action, entries, &folder, &typed, name_check, target));
+                    button.set_enabled(is_enabled(action, entries, &naming, &typed, name_check, target));
                 }
             },
         );
@@ -889,15 +947,14 @@ impl<'a> ListManager<'a> {
             dialog = dialog.opened(open);
         }
         // The body copies its remembered refusal here in every run; the dialog reads it after the body ran.
-        let refused = Rc::new(Cell::new(false));
+        let refused = Rc::new(RefCell::new(None::<Label>));
         let shown_refused = Rc::clone(&refused);
-        let name_taken = words.name_taken.clone();
-        dialog = dialog.refusal(move || shown_refused.get().then(|| name_taken.clone()));
+        dialog = dialog.refusal(move || shown_refused.borrow().clone());
         if let Some(key) = &automation_key {
             dialog = dialog.automation_key(key.clone());
         }
 
-        let folder = env.folder();
+        let naming = Naming { folder: env.folder(), exact: exact_names };
         let activated = Cell::new(None::<usize>);
         let typed = RefCell::new(String::new());
         let renamed = RefCell::new(None::<(usize, String)>);
@@ -910,7 +967,7 @@ impl<'a> ListManager<'a> {
             let selected_before = if independent_selection { selected_of(&mut selection_bind, cx) } else { None };
             // A kept selection starts each open from the entry the opening name names.
             let selected_opened = if independent_selection && kept_selection && cx.appeared() {
-                entries.iter().find(|entry| is_named(entry, &folder, &opened)).map(|entry| entry.id.clone())
+                entries.iter().find(|entry| is_named(entry, &naming, &opened)).map(|entry| entry.id.clone())
             } else {
                 selected_before.clone()
             };
@@ -918,7 +975,7 @@ impl<'a> ListManager<'a> {
             let text = RefCell::new(opened);
             let mut field = field.borrow_mut();
             let extra = RefCell::new(field.as_mut().map(|(_, bind)| text_of(bind, cx)));
-            let taken = Cell::new(cx.memory::<NameTaken>().0);
+            let refusal = RefCell::new(cx.memory::<NameRefused>().0.clone());
             let name_field = |ui: &mut Ui, text: &mut String| {
                 let field = TextField::new(name_label.clone(), Bind::bound(text)).select_on_focus().drives(list_id);
                 let field = match &automation_key {
@@ -952,7 +1009,7 @@ impl<'a> ListManager<'a> {
                                 if let Some(at) = inline_rename {
                                     let action = &actions[at];
                                     let target = Target::of(independent_selection, entries, selected.borrow().as_deref());
-                                    let on = is_enabled(action, entries, &folder, &text, name_check, target);
+                                    let on = is_enabled(action, entries, &naming, &text, name_check, target);
                                     let mut button = Button::new(action.label.clone()).enabled(on);
                                     if let Some(tip) = if on { &action.tooltip } else { &action.reason } {
                                         button = button.tooltip(tip.clone());
@@ -982,7 +1039,7 @@ impl<'a> ListManager<'a> {
                     let target = Target::of(independent_selection, entries, selected.borrow().as_deref());
                     // An entry without a description shows no Description heading over nothing.
                     if let Some(entry) =
-                        target.current(entries, &folder, &text).map(|at| &entries[at]).filter(|entry| !entry.description.as_str().is_empty())
+                        target.current(entries, &naming, &text).map(|at| &entries[at]).filter(|entry| !entry.description.as_str().is_empty())
                     {
                         Text::new(words.description.clone()).show(ui);
                         Text::new(entry.description.clone()).shade(Shade::Muted).show(ui);
@@ -994,7 +1051,7 @@ impl<'a> ListManager<'a> {
                 .show(ui, |ui, _| {
                     let mut text = text.borrow_mut();
                     let mut selected = selected.borrow_mut();
-                    let current = Target::of(independent_selection, entries, selected.as_deref()).current(entries, &folder, &text);
+                    let current = Target::of(independent_selection, entries, selected.as_deref()).current(entries, &naming, &text);
                     let mut selection = current.map_or_else(Selection::default, Selection::single);
                     let source = Rows(entries);
                     let mut list = List::new(title.clone())
@@ -1054,7 +1111,7 @@ impl<'a> ListManager<'a> {
                                     entries[at].box_name().clone_into(&mut *text);
                                 }
                                 let target = Target::of(independent_selection, entries, selected.as_deref());
-                                let first = actions.first().filter(|action| is_enabled(action, entries, &folder, &text, name_check, target));
+                                let first = actions.first().filter(|action| is_enabled(action, entries, &naming, &text, name_check, target));
                                 activated.set(first.map(|_| 0));
                             }
                             CollectionEvent::Delete(rows) => {
@@ -1066,17 +1123,31 @@ impl<'a> ListManager<'a> {
                                 }
                                 let target = Target::of(independent_selection, entries, selected.as_deref());
                                 let delete = actions.iter().position(|action| action.id == DELETE);
-                                activated.set(delete.filter(|at| is_enabled(&actions[*at], entries, &folder, &text, name_check, target)));
+                                activated.set(delete.filter(|at| is_enabled(&actions[*at], entries, &naming, &text, name_check, target)));
                             }
-                            CollectionEvent::Rename(EditEvent::Begin { .. } | EditEvent::Update { .. }) => taken.set(false),
+                            CollectionEvent::Rename(EditEvent::Begin { .. } | EditEvent::Update { .. }) => *refusal.borrow_mut() = None,
                             CollectionEvent::Rename(EditEvent::Commit { after: rename, .. }) => {
-                                let name = rename.name.trim();
+                                let name = naming.committed(&rename.name);
                                 // The entry's own name, in other letters, is no clash.
-                                let clash = entries.iter().enumerate().any(|(at, entry)| at != rename.key && is_named(entry, &folder, name));
-                                if clash {
-                                    taken.set(true);
-                                } else if !name.is_empty() {
-                                    taken.set(false);
+                                // An entry that does not rename in place keeps its name against the spaces around a new one.
+                                let clash = entries.iter().enumerate().any(|(at, entry)| {
+                                    at != rename.key
+                                        && (is_named(entry, &naming, name)
+                                            || (naming.exact
+                                                && !renames_in_place(entry, renames, rename_action)
+                                                && naming.key(entry.box_name().trim()) == naming.key(name.trim())))
+                                });
+                                let reason = if clash {
+                                    Some(words.name_taken.clone())
+                                } else {
+                                    // An empty name leaves the entry's own.
+                                    let judge = rename_refusal.filter(|_| !name.trim().is_empty());
+                                    judge.and_then(|judge| judge(name))
+                                };
+                                if reason.is_some() {
+                                    *refusal.borrow_mut() = reason;
+                                } else if !name.trim().is_empty() {
+                                    *refusal.borrow_mut() = None;
                                     *text = name.to_owned();
                                     *renamed.borrow_mut() = Some((rename.key, text.clone()));
                                 }
@@ -1086,13 +1157,14 @@ impl<'a> ListManager<'a> {
                     }
                 });
             let text = text.into_inner();
+            let mut refusal = refusal.into_inner();
             if text != before {
-                taken.set(false);
+                refusal = None;
                 let event = EditEvent::set(Mixed::Same(before), text.clone(), Arc::from(name_label.as_str()), None);
                 let _ = bind.reborrow().write(cx, &event);
             }
-            cx.memory::<NameTaken>().0 = taken.get();
-            refused.set(taken.get());
+            cx.memory::<NameRefused>().0.clone_from(&refusal);
+            *refused.borrow_mut() = refusal;
             let selected = selected.into_inner();
             if independent_selection && selected != selected_before {
                 let event = EditEvent::set(Mixed::Same(selected_before), selected.clone(), Arc::from(title.as_str()), None);
@@ -1121,8 +1193,8 @@ impl<'a> ListManager<'a> {
         let at = picked.and_then(|at| footer_actions.get(at).copied()).or(activated.get());
         let typed = typed.take();
         let chosen = Target::of(independent_selection, entries, chosen.borrow().as_deref());
-        let running = |at: usize| actions[at].running(entries, &folder, &typed, chosen);
-        let target = |at: usize| chosen.row(entries, &folder, &typed, running(at));
+        let running = |at: usize| actions[at].running(entries, &naming, &typed, chosen);
+        let target = |at: usize| chosen.row(entries, &naming, &typed, running(at));
         let choice = match at {
             // The press only opens the row's rename field (at the list's next pass); its commit is the choice.
             Some(at) if actions[at].id == ListManagerChoice::RENAME => {
@@ -1135,7 +1207,7 @@ impl<'a> ListManager<'a> {
                 field: field_text.borrow().clone(),
                 action: running(at).id.clone(),
                 entry: target(at).map(|row| entries[row].id.clone()),
-                name: typed.trim().to_owned(),
+                name: naming.clean(&typed).to_owned(),
             }),
             None => None,
         };

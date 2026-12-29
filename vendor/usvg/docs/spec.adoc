@@ -348,17 +348,13 @@ The attributes below are the same for all filter primitives.
 
 * `color-interpolation-filters` = `sRGB`? +
   Default: linearRGB
-* `x` = <<number-type,<number> >>?
-* `y` = <<number-type,<number> >>?
-* `width` = <<number-type,<number> >>?
-* `height` = <<number-type,<number> >>?
+* `x` = <<number-type,<number> >>
+* `y` = <<number-type,<number> >>
+* `width` = <<number-type,<number> >>
+* `height` = <<number-type,<number> >>
 * `result` = <<string-type,<string> >>
 
-The `x`, `y`, `width` and `height` attributes can be omitted.
-SVG has a pretty complex
-https://www.w3.org/TR/SVG11/filters.html#FilterPrimitiveSubRegion[rules of resolving them]
-and I don't fully understand them yet.
-Neither do others, because they are pretty poorly implemented.
+The `x`, `y`, `width` and `height` attributes give the resolved subregion.
 
 === Filter primitive `feBlend`
 
