@@ -270,6 +270,10 @@ fn a_short_cell_record_follows_the_previous_cell() {
 
     assert_eq!(cells.iter().filter_map(|c| Some((c.at, c.cell_metadata?))).collect::<Vec<_>>(), [(at("G1"), 1)]);
 
+    let in_the_last_column = [row(0), cell(5, 16382, &1.0f64.to_le_bytes()), short_cell(15, 0, &[1])].concat();
+    let wb = read(&file(&worksheet(&in_the_last_column, &[]))).unwrap();
+    assert_eq!(wb.sheets[0].value(at("XFD1")), Value::Bool(true));
+
     let past_the_last_column = [row(0), cell(5, 16383, &1.0f64.to_le_bytes()), short_cell(15, 0, &[1])].concat();
     let with_a_column = [row(0), cell(5, 0, &1.0f64.to_le_bytes()), cell(15, 1, &[1])].concat();
     let long_padding = [row(0), short_cell(14, 0, &[7, 0, 0, 0, 0])].concat();
