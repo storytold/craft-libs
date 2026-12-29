@@ -59,11 +59,13 @@ pub(crate) fn fade(ui: &Ui, env: &Env, core: &mut CxCore<'_>) -> Option<Fade> {
 /// Over the ground the component sits on, each colour under it shows mixed toward that ground by the disabled share.
 /// A range that painted nothing adds no veil; a later range of the same component moves the veil to its own end, so
 /// one veil covers all the component paints. The veil is a shape of the paint list, so a settled view's record,
-/// taken when the region closes, keeps it.
+/// taken when the region closes, keeps it. A `Ui` egui disabled with its disabled alpha (`Ui::disable`,
+/// `add_enabled_ui`) already fades all it paints, the enabled look included, so there the component takes no veil:
+/// one on top would fade it a second time.
 pub(crate) fn unfade(ui: &Ui, core: &mut CxCore<'_>, fade: Option<Fade>) {
     core.fade = None;
     let Some(fade) = fade.filter(|fade| !fade.covered && fade.layer == ui.layer_id()) else { return };
-    if next_shape(ui) == fade.from {
+    if next_shape(ui) == fade.from || crate::runtime::egui::style::fades_disabled(ui) {
         return;
     }
     let painter = ui.painter();

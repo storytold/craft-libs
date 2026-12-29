@@ -100,6 +100,31 @@ fn a_malformed_or_oversized_svg_draws_nothing_and_never_panics() {
     }
 }
 
+/// Whether `shape` is a veil-like fill: an untextured rect with a visible fill that covers `rect`.
+fn covers(shape: &Shape, rect: Rect) -> bool {
+    matches!(shape, Shape::Rect(r) if r.fill.a() > 0 && r.brush.is_none() && r.rect.expand(0.5).contains_rect(rect))
+}
+
+/// A picture in a `Ui` egui disabled is faded once, by egui: it paints its picture and no veil over it. A picture
+/// disabled by Craft UI in an enabled `Ui` keeps its veil.
+#[trial]
+fn a_picture_in_an_egui_disabled_ui_takes_no_veil_of_its_own() {
+    let in_disabled = Rect::from_min_size(pos2(10.0, 10.0), vec2(40.0, 40.0));
+    let craft_disabled = Rect::from_min_size(pos2(80.0, 10.0), vec2(40.0, 40.0));
+    let mut fixture = Fixture::new(move |ui| {
+        ui.add_enabled_ui(false, |ui| {
+            Picture::svg("In a disabled Ui", MARK).show_at(ui, in_disabled);
+        });
+        Picture::svg("Disabled picture", MARK).enabled(false).show_at(ui, craft_disabled);
+    });
+    fixture.room(Vec2::new(200.0, 100.0)).settle();
+    let shapes = fixture.frame_shapes();
+    let drawn = pictures(&shapes);
+    assert!(drawn.iter().any(|picture| in_disabled.expand(0.5).contains_rect(*picture)), "the picture in the disabled Ui draws: {drawn:?}");
+    assert!(!shapes.iter().any(|shape| covers(shape, in_disabled)), "egui's fade alone: no veil over the picture");
+    assert!(shapes.iter().any(|shape| covers(shape, craft_disabled)), "a picture Craft UI disables keeps its veil");
+}
+
 /// The side, in texels, of the picture's image.
 const SIDE: usize = 32;
 
