@@ -91,7 +91,8 @@ pub struct Metadata {
     pub icc: Option<Vec<u8>>,
     /// TIFF-structured Exif payload, without an `Exif\0\0` prefix.
     pub exif: Option<Vec<u8>>,
-    /// XMP packet bytes.
+    /// The first XMP packet with valid UTF-8 within the metadata budgets, or the first damaged
+    /// packet's raw bytes if no valid packet fits.
     pub xmp: Option<Vec<u8>>,
 }
 

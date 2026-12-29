@@ -31,7 +31,10 @@ pub struct OpenLimits {
     pub compact_xref_rows: usize,
     /// The most cross-reference sections in the chain reached through `startxref` and `/Prev`.
     /// A hybrid stream (`/XRefStm`) is part of its table's section and does not count separately.
-    /// A file with more sections is read from its object headers. The default is 10,000.
+    /// A file with more sections is read from its object headers, and
+    /// [`Document::rebuilt_at_limit`](crate::cos::Document::rebuilt_at_limit) is true, as it is past
+    /// [`xref_rows`](Self::xref_rows). The next save then writes the whole file, and its signatures
+    /// do not hold any more. The default is 10,000.
     pub xref_sections: usize,
     /// The most references that are followed in a file rebuilt from its object headers, to find
     /// which generation of a reused object number the document reaches. If the limit is exceeded,

@@ -442,7 +442,7 @@ pub(crate) fn build_kept(raw: Vec<Raw>, frame: Option<Frame>, mut kept: impl FnM
             let (region, clips) = clip(region)?;
             Some(Item::Path { segs, fill, stroke, line: line.scaled(stroke_scale)?, even_odd, region, clips })
         }
-        Raw::Bitmap { rect: r, xf, img, region } => {
+        Raw::Bitmap { rect: r, xf, img, region, .. } => {
             let (x, y) = tf((r[0], r[1]));
             let rect = [f(x)?, f(y)?, f(r[2] * sx)?, f(r[3] * sy)?];
             let (e, g) = tf((xf[4], xf[5]));

@@ -699,6 +699,44 @@ fn recovery_checks_an_unchanged_token_file_once() {
     assert_eq!(link.token_checks(), 1, "a changed token file is checked once");
 }
 
+/// An access list that lets others read a token file recovery already accepted is seen, though the file's size, time,
+/// mode and contents are as they were: macOS removes the list, and Windows refuses the file until the entry is gone.
+#[cfg(any(target_os = "macos", windows))]
+#[trial]
+fn recovery_checks_a_token_file_whose_access_list_changed() {
+    let dir = temp_dir("link-recovery-list");
+    let host = host();
+    let mut link = link_in(dir.path(), "x").retry_after(Duration::ZERO);
+    assert!(link.sync(Some(&on(0)), &host).requests.is_some());
+    let port = link.status().port.expect("listening");
+    let token_file = dir.path().join(TOKEN_FILE);
+    let run = |program: &str, before: &[&str], after: &[&str]| {
+        let done = std::process::Command::new(program).args(before).arg(&token_file).args(after).output().unwrap();
+        assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+    };
+    let mut recover = || {
+        let _ = std::fs::remove_file(dir.path().join(CONNECTION_FILE));
+        link.sync(Some(&on(0)), &host);
+        (read_connection(dir.path()).unwrap().map(|connection| connection.port), link.token_checks())
+    };
+    assert_eq!(recover(), (Some(port), 0));
+    #[cfg(target_os = "macos")]
+    {
+        run("/bin/chmod", &["+a", "everyone allow read"], &[]);
+        assert_eq!(recover(), (Some(port), 1));
+        assert!(!craft_platform::owner_only::has_access_list(&token_file).unwrap());
+        // The check changed the file, so one more looks at what it left.
+        assert_eq!([recover(), recover()], [(Some(port), 2), (Some(port), 2)]);
+    }
+    #[cfg(windows)]
+    {
+        run("icacls", &[], &["/grant", "*S-1-5-32-545:R"]);
+        assert_eq!([recover(), recover()], [(None, 1), (None, 1)]);
+        run("icacls", &[], &["/remove", "*S-1-5-32-545"]);
+        assert_eq!([recover(), recover()], [(Some(port), 2), (Some(port), 2)]);
+    }
+}
+
 /// Recovery does not check an unchanged refused token file again at each retry, and publishes nothing for it; a
 /// fixed file is checked and published at the next check.
 #[trial]
@@ -763,7 +801,7 @@ fn recovery_checks_a_linked_refused_token_file_once() {
     }
     assert_eq!(link.token_checks(), 1, "a link to an unchanged refused token file is checked once");
 
-    // Another file with the same contents, size, time and mode: only its path differs (a Windows access list could).
+    // Another file with the same contents, size, time, mode and access list: only its path differs.
     let twin = dir.path().join("twin-token");
     write_private(&twin, &std::fs::read(&bad).unwrap());
     let modified = std::fs::metadata(&bad).unwrap().modified().unwrap();
@@ -780,8 +818,8 @@ fn recovery_checks_a_linked_refused_token_file_once() {
     assert_eq!(link.token_checks(), 3, "the link to the good file is checked");
 }
 
-/// Once the refusal's recheck time has passed, recovery checks an unchanged refused token file again, so a fix that
-/// leaves the file's stamp as it was (a Windows access list) is seen.
+/// Once the refusal's recheck time has passed, recovery checks an unchanged refused token file again, so a refusal for a
+/// passing reason (another program had the file open) ends.
 #[trial]
 fn recovery_checks_an_unchanged_refused_token_file_again_after_the_recheck_time() {
     let dir = temp_dir("link-recovery-recheck");

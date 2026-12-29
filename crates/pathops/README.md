@@ -113,7 +113,7 @@ pub fn split_into_grid(rect: Rect, rows: usize, cols: usize, gutter: f64) -> Vec
 
 ## Limits
 
-Every boolean, Pathfinder operation, region map and normalization goes through one sweep. The `try_` functions
+Every boolean, Pathfinder operation, region map and normalization goes through the same sweep. The `try_` functions
 (`try_boolean`, `try_normalize`, `try_unite_all`, …) refuse input it can't sweep with a [`PathOpsError`](src/lib.rs)
 rather than answering with part of the art missing. The others have no error to return: `boolean`, `normalize` and
 `area` answer an empty path or 0, and `unite_all` leaves a refused input out of the union, or answers an empty path
@@ -127,6 +127,14 @@ when the inputs together are refused.
 - `TooComplex`: more than [`MAX_SEGMENT_PAIRS`](src/budget.rs) pairs of segments have overlapping bounds. They
   are counted exactly before the sweep, in O(n log n). This bounds what the sweep is given, not how many times the
   segments cross: a compact path that crosses itself many times can stay under it and still take seconds.
+  When many segments of a non-zero path overlap and no contour cancels another, neighboring contours are united
+  first and then those unions with each other, so no sweep finds the crossings of all of them. Where that saves less
+  than half of the overlapping pairs, as with bars that cross, or a hole is not found with the contour around it, the
+  path is swept at once.
+  `try_normalize_in_parts` also unites a non-zero path past the limit that way. It refuses the path when contours cancel
+  each other, when there are fewer than four, when the sweeps of the parts together pass the limit, or when more pairs
+  of a curve of the result and a curve of the path than the limit have overlapping bounds. Small shapes inside many
+  copies of a ring can do that.
 
 Results are refitted within the precision (`DEFAULT_PRECISION`, unless `try_boolean`, `unite_all_with`,
 `try_unite_all_with` or `pathfinder_with` is given one) and contours thinner than it on average are dropped as slivers

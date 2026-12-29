@@ -181,7 +181,7 @@ pub struct Slider<'a> {
     scalar_delegate: bool,
     /// What the value belongs to, from a SliderField's edit target. When the target changes during a drag, the drag
     /// ends with `CancelReason::HostChanged` and the rest of the press changes nothing, even when the two values are
-    /// equal.
+    /// equal. A wheel run ends the same way, with the rest of its wheel gesture.
     #[prop(vis = "pub(crate)")]
     edit_target: Option<egui::IdSalt>,
     /// Reports a completed primary pointer interaction to the composite that owns this slider.
@@ -484,10 +484,10 @@ impl<'a> Slider<'a> {
         [Self::THUMB, TRACK].map(|key| cx.part_if_declared(key).map_or(PressPhase::Idle, |part| part.press.phase))
     }
 
-    /// Follows the edit target into this pass: a change ends the running gesture with `CancelReason::HostChanged`.
-    /// Returns whether this pass's press is dead: open when the target changed, or ending in that pass, it neither moves
-    /// nor sets the value of the new target until it ends.
-    fn follow_target(&self, cx: &mut Cx<'_, Self>) -> bool {
+    /// Follows the edit target into this pass: a change drops the running edit ([`Cx::drop_edit`]). Returns whether this
+    /// pass's press is dead: open when the target changed, or ending in that pass, it neither moves nor sets the value of
+    /// the new target until it ends.
+    fn follow_target(&mut self, cx: &mut Cx<'_, Self>) -> bool {
         let phases = Self::phases(cx);
         let pressed = phases.iter().any(PressPhase::is_press);
         let last = cx.memory::<Target>().clone();
@@ -499,7 +499,7 @@ impl<'a> Slider<'a> {
         let held = dead && phases.iter().any(PressPhase::button_down);
         *cx.memory::<Target>() = Target { seen: true, key: self.edit_target, dead: held };
         if changed {
-            cx.cancel(craft_behavior::CancelReason::HostChanged);
+            cx.drop_edit(self);
         }
         dead
     }
@@ -768,7 +768,7 @@ impl Component for Slider<'_> {
         // run the wheel began holds nothing back; a key or SetValue commits it first, so no one-shot change lands
         // beside its open proposal.
         // The press check reads the gesture slot, which holds for the whole press whatever this pass's press phase is.
-        let pressing = cx.gesture().is_some() && !cx.in_wheel_run();
+        let pressing = cx.in_press_gesture();
         let wheel = if pressing {
             let _ = cx.take_wheel();
             None

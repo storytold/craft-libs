@@ -5,7 +5,7 @@
 //! [`crate::PathOpsError::TooComplex`]: one compact self-crossing path could otherwise make
 //! millions of crossings, and a live effect rebuilt them on every draw.
 
-use kurbo::{BezPath, ParamCurveExtrema, Rect};
+use kurbo::{BezPath, ParamCurveExtrema, PathSeg, Rect};
 
 /// Most pairs of segments whose bounds overlap that a planar map is built from. Neighbouring
 /// segments of a path always overlap at their shared end; real art of 65,536 segments (the live
@@ -41,10 +41,10 @@ impl Counts {
     }
 }
 
-/// Do at most `cap` pairs of `boxes` overlap (touching counts)? A sweep in x keeps the open boxes
-/// in two Fenwick trees over their y extents, so this costs O(n log n) however they lie, and stops
-/// as soon as the count passes `cap`.
-pub(crate) fn overlaps_within(boxes: &[Rect], cap: usize) -> bool {
+/// The pairs of `boxes` that overlap (touching counts), or `None` past `cap`. A sweep in x keeps the
+/// open boxes in two Fenwick trees over their y extents, so this costs O(n log n) however they lie,
+/// and stops as soon as the count passes `cap`.
+fn overlaps_within(boxes: &[Rect], cap: usize) -> Option<usize> {
     // `f64::total_cmp` puts -0.0 before +0.0 although they are equal, which would hide an overlap
     // between a box ending at -0.0 and one starting at +0.0; adding 0.0 maps -0.0 to +0.0.
     let boxes: Vec<Rect> = boxes.iter().map(|b| Rect::new(b.x0 + 0.0, b.y0 + 0.0, b.x1 + 0.0, b.y1 + 0.0)).collect();
@@ -73,19 +73,42 @@ pub(crate) fn overlaps_within(boxes: &[Rect], cap: usize) -> bool {
         let under = by_y1.before(below(b.y0));
         overlaps = overlaps.saturating_add(usize::try_from(active - above - under).unwrap_or(0));
         if overlaps > cap {
-            return false;
+            return None;
         }
         by_y0.add(below(b.y0), 1);
         by_y1.add(below(b.y1), 1);
         active += 1;
     }
-    true
+    Some(overlaps)
+}
+
+/// The pairs of segments of `paths` whose bounds overlap, or `None` past `cap`.
+pub(crate) fn pairs_within<'a>(paths: impl IntoIterator<Item = &'a BezPath>, cap: usize) -> Option<usize> {
+    let boxes: Vec<Rect> = paths.into_iter().flat_map(|p| p.segments().map(|s| s.bounding_box())).collect();
+    overlaps_within(&boxes, cap)
+}
+
+/// The pairs of a curve of `paths` and a curve of `other` whose bounds overlap, lines left out.
+/// `usize::MAX` when there are too many pairs to count.
+pub(crate) fn curve_pairs_between<'a>(paths: impl IntoIterator<Item = &'a BezPath>, other: &BezPath) -> usize {
+    let bounds = |p: &BezPath, boxes: &mut Vec<Rect>| {
+        boxes.extend(p.segments().filter(|s| !matches!(s, PathSeg::Line(_))).map(|s| s.bounding_box()));
+    };
+    let (mut boxes, mut others) = (vec![], vec![]);
+    paths.into_iter().for_each(|p| bounds(p, &mut boxes));
+    bounds(other, &mut others);
+    let count = |boxes: &[Rect]| overlaps_within(boxes, usize::MAX - 1);
+    let within = [count(&boxes), count(&others)];
+    boxes.append(&mut others);
+    match (count(&boxes), within) {
+        (Some(all), [Some(a), Some(b)]) => all.saturating_sub(a).saturating_sub(b),
+        _ => usize::MAX,
+    }
 }
 
 /// Can a planar map be built of `paths` within `cap` segment pairs?
 pub(crate) fn sweep_fits_within<'a>(paths: impl IntoIterator<Item = &'a BezPath>, cap: usize) -> bool {
-    let boxes: Vec<Rect> = paths.into_iter().flat_map(|p| p.segments().map(|s| s.bounding_box())).collect();
-    overlaps_within(&boxes, cap)
+    pairs_within(paths, cap).is_some()
 }
 
 /// Can a planar map be built of `paths` within [`MAX_SEGMENT_PAIRS`]?
@@ -105,11 +128,22 @@ mod tests {
             let down = (0..n).map(|i| Rect::new(i as f64 * 2.0, 0.0, i as f64 * 2.0 + 1.0, 100.0));
             across.chain(down).collect()
         };
-        assert!(overlaps_within(&bars(10), 100));
-        assert!(!overlaps_within(&bars(10), 99));
+        assert_eq!(overlaps_within(&bars(10), 100), Some(100));
+        assert_eq!(overlaps_within(&bars(10), 99), None);
         // Disjoint boxes, many of them: none overlap.
         let apart: Vec<Rect> = (0..10_000).map(|i| Rect::new(i as f64 * 3.0, 0.0, i as f64 * 3.0 + 1.0, 1.0)).collect();
-        assert!(overlaps_within(&apart, 0));
+        assert_eq!(overlaps_within(&apart, 0), Some(0));
+    }
+
+    /// Only the pairs of a curve of one side and a curve of the other count: not those within a side,
+    /// and not lines.
+    #[test]
+    fn curve_pairs_between_paths_leave_out_lines_and_their_own_pairs() {
+        let path = |d: &str| BezPath::from_svg(d).unwrap();
+        let curves = path("M0 0 Q5 10 10 0 M0 1 Q5 11 10 1");
+        let other = path("M0 0 C3 9 6 9 10 0 L0 5 M50 0 Q55 10 60 0");
+        assert_eq!(curve_pairs_between([&curves], &other), 2);
+        assert_eq!(curve_pairs_between([&curves, &curves], &other), 4);
     }
 
     /// Boxes that touch at a signed zero still overlap: -0.0 and +0.0 are the same position.
@@ -117,7 +151,7 @@ mod tests {
     fn touching_at_a_signed_zero_counts_as_an_overlap() {
         let below = Rect::new(0.0, -1.0, 1.0, -0.0);
         let above = Rect::new(0.0, 0.0, 1.0, 1.0);
-        assert!(!overlaps_within(&[below, above], 0));
-        assert!(overlaps_within(&[below, above], 1));
+        assert_eq!(overlaps_within(&[below, above], 0), None);
+        assert_eq!(overlaps_within(&[below, above], 1), Some(1));
     }
 }
