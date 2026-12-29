@@ -1700,6 +1700,9 @@ fn resolve_attr(name: &str, scope: &NsScope) -> (Option<std::sync::Arc<str>>, St
 fn set_tag_attributes(open: &str, updates: &[(&str, Option<&str>)], scope: &NsScope) -> String {
     let (name_end, attrs) = scan_open_attrs(open);
     let local = scope_with_tag_decls(open, &attrs, scope);
+    // Prefixes declared on this element itself; aliases reused for a written attribute must
+    // be declared here so namespace-simple readers (and our importer) can resolve them.
+    let local_decls: Vec<String> = attrs.iter().filter_map(|(_, _, n)| n.strip_prefix("xmlns:").map(str::to_string)).collect();
     // Each update names an ODF attribute: it is written under a prefix bound to the ODF
     // namespace in this element's scope (the retained tag may rebind that prefix to something
     // else), and the prefix is declared here when the scope does not bind it.
@@ -1729,7 +1732,9 @@ fn set_tag_attributes(open: &str, updates: &[(&str, Option<&str>)], scope: &NsSc
                 } else if let Some(alias) = local
                     .visible()
                     .into_iter()
-                    .find(|(p, u)| !p.is_empty() && &**p != canonical && u.as_ref() == uri.as_str())
+                    .find(|(p, u)| {
+                        !p.is_empty() && &**p != canonical && u.as_ref() == uri.as_str() && local_decls.iter().any(|d| d.as_str() == p.as_ref())
+                    })
                     .map(|(p, _)| p.to_string())
                 {
                     // An alias for this namespace is already in scope: reuse it, so repeated
