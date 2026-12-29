@@ -47,6 +47,8 @@ pub enum Error {
     Origin,
     #[error("roll offset {0} mm outside 0..={MAX_RECUT_OFFSET_MM}")]
     RecutOffset(u32),
+    #[error("roll replay needs a contour under 14 MB, got {0} bytes")]
+    RecutSize(usize),
 }
 
 /// The printed marks. Sizes and distances are rounded to 0.025 mm, both in the commands and in
@@ -195,6 +197,10 @@ pub fn encode(marks: &Marks, job: &Job, run: Run) -> Result<Program, Error> {
     let end = if matches!(run, Run::Roll { .. }) { "e @" } else { "@" };
     let _ = write!(data, " U {top} 0 {end}");
 
+    if matches!(run, Run::Roll { recuts: 1.., .. }) && data.len() >= 14_000_000 {
+        return Err(Error::RecutSize(data.len()));
+    }
+
     let mut lines = vec![
         ENCAPSULATION.to_string(),
         "SET SPECIAL_LOAD=OPOS.".to_string(),
@@ -226,6 +232,18 @@ pub fn encode(marks: &Marks, job: &Job, run: Run) -> Result<Program, Error> {
 mod tests {
     use super::*;
     use crate::Operation;
+
+    #[test]
+    fn only_a_roll_with_recuts_needs_the_encoded_contour_to_fit() {
+        let marks = Marks::new((190.0, 280.0), 160.0, 100.0, 3);
+        // Ten bytes per coordinate pair, plus the framing and park commands.
+        let path = [(50.0, 200.0), (80.0, 200.0)].repeat(70_000);
+        let mut op = Operation { paths: vec![path], ..Operation::default() };
+        op.settings.passes = 10;
+        let job = Job { operations: vec![op], ..Job::default() };
+        assert!(encode(&marks, &job, Run::Roll { recuts: 1, offset_mm: 0 }).is_err());
+        assert!(encode(&marks, &job, Run::Roll { recuts: 0, offset_mm: 0 }).is_ok());
+    }
 
     #[test]
     fn a_small_job_gives_the_marks_and_commands_computed_by_hand() {
