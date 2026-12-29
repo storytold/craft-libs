@@ -2,8 +2,9 @@
 //! A channel name uses at most 1071 bytes. Even with 256 extra channels
 //! we neither store the names nor concatenate codestream boxes.
 
-use super::{MAX_BOXES, SIGNATURE, be32, box_iter, is_jxl_container};
+use super::{MAX_BOXES, SIGNATURE, be32, is_jxl_container};
 use crate::Orientation;
+use crate::cr3::box_iter_with_prefix;
 
 /// The image canvas and sample description in a JPEG XL codestream.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,7 +46,7 @@ impl std::error::Error for HeaderError {}
 /// validated. Accepts up to 4096 boxes and Main profile level 10 image dimensions and channel counts.
 pub fn header(bytes: &[u8]) -> Result<Header, HeaderError> {
     let mut budget = MAX_BOXES;
-    let mut boxes = box_iter(bytes, SIGNATURE.len(), bytes.len(), &mut budget);
+    let mut boxes = box_iter_with_prefix(bytes, SIGNATURE.len(), bytes.len(), &mut budget, |kind| matches!(kind, b"jxlc" | b"jxlp"));
     let mut index = 0;
     let bare = (!is_jxl_container(bytes)).then_some(bytes);
     let mut last = bare.is_some();

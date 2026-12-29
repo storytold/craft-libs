@@ -271,7 +271,19 @@ pub(crate) fn boxes(bytes: &[u8], from: usize, to: usize, budget: &mut usize) ->
 
 /// Lazy for readers that need only a prefix. CR3 collects siblings before descending
 /// so nested boxes continue to share the same budget in the original order.
-pub(crate) fn box_iter(bytes: &[u8], mut at: usize, to: usize, budget: &mut usize) -> impl Iterator<Item = BoxRef> {
+pub(crate) fn box_iter(bytes: &[u8], from: usize, to: usize, budget: &mut usize) -> impl Iterator<Item = BoxRef> {
+    box_iter_with_prefix(bytes, from, to, budget, |_| false)
+}
+
+/// A header probe can use the available prefix of the final payload for selected box types.
+/// The box header itself must still be complete.
+pub(crate) fn box_iter_with_prefix(
+    bytes: &[u8],
+    mut at: usize,
+    to: usize,
+    budget: &mut usize,
+    allow_prefix: fn(&[u8; 4]) -> bool,
+) -> impl Iterator<Item = BoxRef> {
     let to = to.min(bytes.len());
     std::iter::from_fn(move || {
         if at.checked_add(8)? > to || *budget == 0 {
@@ -280,11 +292,13 @@ pub(crate) fn box_iter(bytes: &[u8], mut at: usize, to: usize, budget: &mut usiz
         *budget -= 1;
         let size = be32(bytes, at)?;
         let kind = bytes.get(at + 4..at + 8)?.try_into().ok()?;
+        let remaining = (to - at) as u64;
         let (len, hdr) = match size {
-            0 => (to - at, 8),
-            1 => (usize::try_from(be64(bytes, at + 8)?).ok()?, 16),
-            n => (n as usize, 8),
+            0 => (remaining, 8),
+            1 => (be64(bytes, at + 8)?, 16),
+            n => (u64::from(n), 8),
         };
+        let len = usize::try_from(if allow_prefix(&kind) { len.min(remaining) } else { len }).ok()?;
         let end = at.checked_add(len).filter(|&e| e <= to && len >= hdr)?;
         let mut body = at + hdr;
         let uuid = if &kind == b"uuid" {

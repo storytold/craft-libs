@@ -192,3 +192,17 @@ fn feature_config_jxl_header_can_report_a_canvas_beyond_decode_limits() {
     #[cfg(not(feature = "jxl"))]
     assert!(matches!(probe_size(&bytes), Err(CodecError::Unsupported { format: Format::Jxl, .. })));
 }
+
+#[test]
+fn feature_config_jxl_allocation_reads_a_prefix_of_a_codestream_box() {
+    // Synthetic 8x8, square aspect ratio and default metadata. No frame bytes.
+    let bare = [0xff, 0x0a, 0x41, 0x02];
+    let expected = probe_allocation_size(&bare).unwrap();
+    let container = b"\0\0\0\x0cJXL \r\n\x87\n\0\0\0\x14ftypjxl \0\0\0\0jxl ";
+    // A 100-byte complete codestream box or a 100-byte extended-size final part.
+    for prefix in [b"\0\0\0\x64jxlc".as_slice(), b"\0\0\0\x01jxlp\0\0\0\0\0\0\0\x64\x80\0\0\0"] {
+        let bytes = [container.as_slice(), prefix, &bare].concat();
+        assert_eq!(probe_allocation_size(&bytes).unwrap(), expected);
+        assert!(probe_allocation_size(&bytes[..bytes.len() - 1]).is_err());
+    }
+}
