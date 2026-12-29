@@ -216,6 +216,41 @@ fn final_padding_and_a_presented_duration_trim_once() -> TestResult {
     Ok(())
 }
 
+/// A final BlockDuration counts from the block's first stored sample, front padding
+/// included (`MkvWriter` does not adjust it for the padding), so the block keeps the
+/// same samples whether it is the only block or the last of several.
+#[test]
+fn a_final_block_keeps_the_same_samples_after_front_padding_wherever_it_starts() -> TestResult {
+    let mut enc = Encoder::new(Config { codec: Codec::Ac3, sample_rate: 48_000, bitrate_kbps: 192, mode: CodingMode::Mono, lfe: false })?;
+    let packets = enc.push(&[&vec![0.1; 6000]])?;
+    let frames = |blocks: i64, last: u64| -> Result<Option<u64>, Box<dyn std::error::Error>> {
+        let mut spec = TrackSpec::new(TrackKind::Audio, "A_AC3");
+        spec.audio = Some((48000., 1, None));
+        let mut w = MkvWriter::new(Cursor::new(Vec::new()), vec![spec], MuxOptions::default())?;
+        for i in 0..blocks {
+            if i == blocks - 1 {
+                w.write_frame_with_discard_padding(0, i * 32_000_000, true, &packets[0].data, Some(last), -2_000_000)?;
+            } else {
+                w.write_frame(0, i * 32_000_000, true, &packets[0].data, None)?;
+            }
+        }
+        let bytes = w.finish()?.into_inner();
+        let indexed = craft_media::matroska::open(&bytes[..])?;
+        Ok(super::ac3_mkv::index(&super::Src::Slice(&bytes), &indexed.tracks[0], 48_000, None)?.map(|t| t.frames))
+    };
+    let earlier = frames(2, 32_000_000)?.ok_or("two blocks")? - frames(1, 32_000_000)?.ok_or("one block")?;
+    for ms in [30, 3, 2, 1] {
+        let alone = frames(1, ms * 1_000_000)?.ok_or("one block")?;
+        let after = frames(3, ms * 1_000_000)?.ok_or("three blocks")? - 2 * earlier;
+        assert_eq!(alone, after, "{ms} ms");
+        // The padding comes first, so the block keeps less than its duration.
+        assert!(alone < ms * 48, "{ms} ms: {alone}");
+    }
+    // A duration no longer than the padding leaves nothing of the block.
+    assert_eq!(frames(1, 2_000_000)?, Some(0));
+    Ok(())
+}
+
 /// A source still loading fails a read once with `WouldBlock`. The syncframe count is
 /// built once at open, so that error must reach the caller rather than leave the file
 /// timed by its rounded block timestamps for the rest of the session.

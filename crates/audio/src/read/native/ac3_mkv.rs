@@ -106,9 +106,10 @@ pub(super) fn index(src: &Src<'_>, t: &matroska::Track, rate: u32, tag_ns: Optio
             // never taken off twice. Compare at the duration's own resolution.
             let (num, mut den) = t.timebase;
             let Some(mut scale) = rate64.checked_mul(num) else { return Ok(None) };
-            // (samples the duration describes, where they start in `frames`, whether it
-            // is a track-level tag that can be stale)
-            let (measured, from, tagged) = if ticks == 0
+            // (samples the duration describes, where in `frames` they start, how many of
+            // its first samples come before that start, whether it is a track-level tag
+            // that can be stale)
+            let (measured, from, lead, tagged) = if ticks == 0
                 && let Some(ns) = tag_ns
             {
                 // A track DURATION tag is the presentation: from the first sample
@@ -129,17 +130,18 @@ pub(super) fn index(src: &Src<'_>, t: &matroska::Track, rate: u32, tag_ns: Optio
                     den = 1_000_000_000;
                 }
                 let skip = rescale_round(t.codec_delay_ns, 1_000_000_000, rate64);
-                (frames.saturating_sub(skip), skip, true)
+                (frames.saturating_sub(skip), skip, 0, true)
             } else {
-                // BlockDuration spans this block's stored samples from its first one.
-                // Either reading of it, with or without the padding, ends no later
-                // than the padding-adjusted count.
+                // BlockDuration spans this block's stored samples from its first one,
+                // so its front padding comes first and is not presented. Either
+                // reading of it, with or without the padding, ends no later than the
+                // padding-adjusted count.
                 let front = if padding < 0 { discard } else { 0 };
-                (total, base.saturating_sub(front), false)
+                (total, base, front, false)
             };
             let expected = rescale_round(measured, scale, den);
             if ticks > 0 && ticks < expected {
-                let end = from.saturating_add(rescale_round(ticks, den, scale));
+                let end = from.saturating_add(rescale_round(ticks, den, scale).saturating_sub(lead));
                 // A tag ending before the final block is stale. A BlockDuration
                 // shorter than its front padding leaves nothing of the block.
                 if end > base {
