@@ -184,8 +184,13 @@ fn detail(ui: &mut Ui, now: f64, env: &mut Env<'_>, state: &mut DialogState) {
     if let Some(field) = &state.field {
         let (held, shadowed) = env.field_names(field);
         let names = join_names(field.commands().zip(held.into_iter().chain(shadowed)));
-        let line =
-            if names.is_empty() { words.not_used_by_any_command.as_str().to_owned() } else { words.now_used_by_command.fill(&[("command", &names)]) };
+        let line = if !names.is_empty() {
+            words.now_used_by_command.fill(&[("command", &names)])
+        } else if env.keymap.bindings(&command).contains(&field.binding) {
+            words.now_used_by_command.fill(&[("command", &env.text.label_of(env.keymap, &command))])
+        } else {
+            words.not_used_by_any_command.as_str().to_owned()
+        };
         Text::new(line).shade(Shade::Muted).show(ui);
     }
     // A chord the command already holds is not assigned twice.

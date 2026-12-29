@@ -53,6 +53,15 @@ fn line(rig: &Rig, start: &str) -> String {
     texts.iter().find(|text| text.starts_with(start)).cloned().unwrap_or_else(|| panic!("{start} in {texts:?}"))
 }
 
+/// The line names the selected command when it is the only one with the shortcut.
+#[trial]
+fn the_line_under_the_field_names_the_selected_command_when_it_already_holds_the_shortcut() {
+    let mut rig = Rig::tuned(Platform::Mac, |options| options.layout = Layout::CommandLists);
+    rig.click("Save");
+    record(&mut rig, Key::S);
+    assert_eq!(line(&rig, "Now used by"), "Now used by Save");
+}
+
 /// Two commands that share a default in one scope do not both answer it: the line names the other one without saying
 /// that both work.
 #[trial]
@@ -93,6 +102,8 @@ fn rows_of_one_label_show_their_menus_in_the_commands_list() {
         command("script.print", &["File", "Print", "Run"]),
         command("script.web", &["File", "Web", "Run"]),
         command("file.place", &["File", "Import", "Place"]),
+        CommandDef::new("page.reload", "Reload", Scope::app()),
+        CommandDef::new("window.reload", "Reload", Scope::app()),
     ];
     let mut options = options();
     options.layout = Layout::CommandLists;
@@ -105,6 +116,12 @@ fn rows_of_one_label_show_their_menus_in_the_commands_list() {
     let described = |label: &str| rig.descriptions(Role::LIST_ITEM, label);
     assert_eq!(described("Run"), ["File › Print", "File › Web"]);
     assert_eq!(described("Place"), [""]);
+    assert_eq!(described("Reload"), ["", ""]);
+    let place_height = rig.named("Place", Role::LIST_ITEM).rect.height();
+    let tree = rig.fixture.tree();
+    for row in rig.fixture.by_role(Role::LIST_ITEM).into_iter().filter(|row| tree.name_of(row.node) == Some("Reload")) {
+        assert_eq!(row.rect.height(), place_height, "a row without menus takes one line");
+    }
 }
 
 /// The bindings of Bring to Front, compared as bindings rather than as their text.

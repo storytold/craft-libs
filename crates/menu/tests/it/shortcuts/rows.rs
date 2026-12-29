@@ -438,6 +438,28 @@ fn the_detail_pane_names_same_label_holders_with_their_folders() {
     }
 }
 
+/// The detail pane names both Run commands with their menus and marks the one in another scope.
+#[trial]
+fn the_detail_pane_marks_only_the_holder_in_another_scope_as_both_working() {
+    let run = |id: &str, folder: &str| CommandDef::new(id, "Run", Scope::app()).with_path(["File", folder, "Run"].map(str::to_owned).to_vec());
+    let chord = Binding::parse("Cmd+J").expect("a chord");
+    let catalog = vec![
+        run("script.print", "Print"),
+        run("script.web", "Web").with_default(Binding::parse("Text: Cmd+J").expect("a chord")),
+        CommandDef::new("file.place", "Place", Scope::app()).with_default(chord.clone()),
+        CommandDef::new("file.save", "Save", Scope::app()).with_default(chord.clone()),
+    ];
+    let mut keymap = Keymap::new(catalog, Scopes::new().with_context("Text"), Platform::Mac);
+    keymap.assign(&CommandRef::from("script.print"), chord, Policy::Keep).expect("assigns");
+    let mut rig = Rig::new(keymap, fixture::options(), None);
+    rig.shared.borrow_mut().state.select(&CommandRef::from("file.save"));
+    rig.pass();
+    rig.click("New shortcut: None");
+    rig.press(Modifiers::COMMAND, Key::J);
+    assert_eq!(rig.names_with(Role::LINK, "File ›"), ["File › Print › Run", "File › Web › Run (Text, both work)"]);
+    assert_eq!(rig.names_with(Role::LINK, "Place"), ["Place"]);
+}
+
 /// A row's description says what its name leaves out: the submenus painted before the label, that the shortcut is
 /// shared, and how to record one.
 #[trial]

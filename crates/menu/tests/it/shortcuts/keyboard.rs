@@ -97,6 +97,21 @@ fn a_key_two_commands_of_one_name_hold_names_both() {
     assert_eq!(links, ["File › Print › Run", "File › Web › Run", "Place", "Reload", "Reload"]);
 }
 
+/// A cap names a command once per scope even if it holds two equivalent bindings there.
+#[trial]
+fn a_key_names_a_command_with_equivalent_bindings_once_per_scope() {
+    let run = CommandDef::new("script.run", "Run", Scope::app())
+        .with_path(["File", "Scripts", "Run"].map(str::to_owned).to_vec())
+        .with_default(Binding::parse("Cmd+J").expect("a chord"))
+        .with_default(Binding::parse("Ctrl+J").expect("a chord"))
+        .with_default(Binding::parse("Text: Cmd+J").expect("a chord"));
+    let mut options = fixture::options();
+    pane_like_an_app(&mut options);
+    let mut rig = Rig::new(Keymap::new(vec![run], Scopes::new().with_context("Text"), Platform::Windows), options, None);
+    rig.click("Ctrl");
+    assert_eq!(rig.names_with(Role::BUTTON, "Ctrl+J:"), ["Ctrl+J: Run, Run (Text)"]);
+}
+
 /// A long menu path wraps beside the keys, with its last menu and command still visible.
 #[trial]
 fn holder_links_wrap_beside_the_keys() {
