@@ -2,6 +2,7 @@
 
 use super::context::{Cx, CxCore};
 use crate::contract::Component;
+use crate::contract::steps::scroll_owner::AskedRect;
 use crate::runtime::focus::{self};
 use crate::runtime::keys::{Intents, MenuKey};
 use crate::runtime::measure;
@@ -81,7 +82,8 @@ impl Focus for CxCore<'_> {
 
     fn focus_arrived_by_key(&self) -> Option<PartRef> {
         let facts = if focus::writes() == self.focus.at { self.focus } else { focus::facts(&self.ctx, self.id) };
-        self.focus_arrived().filter(|_| matches!(facts.arrived_origin, Some(focus::FocusOrigin::Request | focus::FocusOrigin::Open)))
+        self.focus_arrived()
+            .filter(|_| matches!(facts.arrived_origin, Some(focus::FocusOrigin::Request | focus::FocusOrigin::Open | focus::FocusOrigin::Returned)))
     }
 
     fn is_focused(&self) -> bool {
@@ -93,7 +95,7 @@ impl Focus for CxCore<'_> {
     }
 
     fn reveal(&mut self, rect: Rect) {
-        self.reveal = Some(rect);
+        self.reveal = Some(AskedRect::now(rect));
     }
 
     fn take_scroll_moves(&mut self) -> Vec<(NavMove, MoveMods)> {
@@ -103,13 +105,13 @@ impl Focus for CxCore<'_> {
     fn take_reveal(&mut self, view: Rect) -> Option<Vec2> {
         let quiet = measure::active(&self.ctx);
         let into = Some(self.response.layer_id);
-        let rect =
+        let AskedRect { rect, asked } =
             if quiet { crate::contract::peek_reveal(&self.ctx, self.id, into) } else { crate::contract::take_reveal(&self.ctx, self.id, into) }?;
         let (by, shown) = crate::contract::steps::reveal_move(rect, view);
         // The shown part goes on as a scroll body's does: settle widens it to the enclosing strip row, and an explicit
         // `reveal` of the component still comes first.
         if !quiet {
-            self.forwarded_reveal = Some(shown);
+            self.forwarded_reveal = Some(AskedRect { rect: shown, asked });
         }
         Some(by)
     }

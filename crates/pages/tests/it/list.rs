@@ -1,5 +1,5 @@
 //! `PageList`: with a document, a rename left open and the scroll position do not carry over to another document;
-//! Select All keeps the clicked row and can be left to the app.
+//! Select All keeps the clicked row and can be left to the app; a double-click on a name renames the picked rows.
 
 use craft_behavior::{Selection, SelectionChange};
 use craft_pages::ui::{PageList, PageListEvent, PageListRow};
@@ -172,6 +172,262 @@ fn select_all_keeps_the_clicked_row_and_can_be_left_to_the_app() {
             assert!(changes.is_empty(), "the list leaves Select All to the app: {changes:?}");
         }
     }
+}
+
+/// The list of four rows in an app that keeps the pick and the active row. With `go_picks` a row that becomes active is
+/// also the only picked one, unless the pick changed in the same pass.
+struct Host {
+    fixture: Fixture,
+    seen: Seen,
+    picked: Rc<RefCell<Selection<usize>>>,
+    names: Rc<RefCell<Vec<&'static str>>>,
+}
+
+impl Host {
+    fn new(go_picks: bool) -> Self {
+        let seen: Seen = Rc::default();
+        let picked = Rc::new(RefCell::new(Selection::single(0_usize)));
+        let (sink, choice, active) = (Rc::clone(&seen), Rc::clone(&picked), Cell::new(0));
+        let names = Rc::new(RefCell::new(vec!["Cover", "Spread", "Back", "Flap"]));
+        let listed = Rc::clone(&names);
+        let mut fixture = Fixture::new(move |ui| {
+            let rows: Vec<PageListRow> = listed.borrow().iter().copied().map(PageListRow::new).collect();
+            let mut picked = choice.borrow_mut();
+            let out = PageList::new("Artboards", &rows, &mut picked, active.get()).show(ui);
+            let changed = out.events.iter().any(|event| matches!(event, PageListEvent::Selection(_)));
+            for event in &out.events {
+                if let PageListEvent::Go(row) = event {
+                    active.set(*row);
+                    if go_picks && !changed {
+                        *picked = Selection::single(*row);
+                    }
+                }
+            }
+            sink.borrow_mut().extend(out.events);
+        });
+        fixture.room(PANEL);
+        fixture.settle();
+        Host { fixture, seen, picked, names }
+    }
+
+    /// Clicks the name painted in the row of `name`.
+    fn click(&mut self, name: &str) {
+        let at = self.fixture.texts().iter().find(|run| run.text == name).map(|run| run.rect.center()).expect("the name is painted");
+        self.fixture.click_at(at);
+    }
+
+    /// Picks the first three rows: a click on the first, then a Shift-click on the third.
+    fn pick_three(&mut self) {
+        self.click("Cover");
+        self.fixture.hold(Modifiers::SHIFT);
+        self.click("Back");
+        self.fixture.hold(Modifiers::NONE);
+        self.fixture.idle(2);
+        assert_eq!(self.rows(), [0, 1, 2], "CONTROL: three rows are picked");
+    }
+
+    /// The picked rows, in list order.
+    fn rows(&self) -> Vec<usize> {
+        let mut rows = self.picked.borrow().items.clone();
+        rows.sort_unstable();
+        rows
+    }
+
+    fn type_name(&mut self, name: &str) {
+        self.fixture.idle(2);
+        self.fixture.type_text(name);
+        self.fixture.idle(1);
+    }
+
+    /// The renames reported so far, as the field's row, the rows the name goes to, and the name.
+    fn renames(&self) -> Vec<(usize, Vec<usize>, String)> {
+        let seen = self.seen.borrow();
+        seen.iter()
+            .filter_map(|event| match event {
+                PageListEvent::Rename { row, rows, text, .. } => Some((*row, rows.clone(), text.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+/// A double-click on the name of one of several picked rows opens an empty field and picks those rows again, whether
+/// or not the app picks the row a press makes active; the name typed goes to all of them.
+#[trial]
+fn a_double_click_on_a_name_renames_the_rows_picked_before_it() {
+    for go_picks in [false, true] {
+        let mut host = Host::new(go_picks);
+        host.pick_three();
+        host.click("Spread");
+        assert_eq!(host.rows(), [1], "go_picks {go_picks}: the first click picks its row alone");
+        host.click("Spread");
+        assert_eq!(host.rows(), [0, 1, 2], "go_picks {go_picks}: the second click picks the three again");
+        assert_eq!(host.picked.borrow().anchor, Some(1), "go_picks {go_picks}: a Shift-click ranges from the clicked row");
+        host.type_name("abc");
+        host.fixture.key(Key::Enter, Modifiers::NONE);
+        host.fixture.idle(2);
+        assert_eq!(host.renames(), [(1, vec![0, 1, 2], "abc".to_owned())], "go_picks {go_picks}");
+    }
+}
+
+/// A double-click beside a row's name activates the row and opens no name field, and the pick stays as the first click
+/// left it.
+#[trial]
+fn a_double_click_beside_the_name_activates_the_row() {
+    let mut host = Host::new(false);
+    host.pick_three();
+    let row = host.fixture.by_label("Spread").expect("the row shows").rect;
+    let name = host.fixture.texts().iter().find(|run| run.text == "Spread").map(|run| run.rect).expect("the name is painted");
+    let blank = egui::pos2((name.right() + row.right()) / 2.0, name.center().y);
+    assert!(blank.x > name.right() + 20.0 && row.contains(blank), "room after the name: {name:?} in {row:?}");
+    host.fixture.click_at(blank).click_at(blank).idle(2);
+    assert!(host.seen.borrow().contains(&PageListEvent::Activate(1)), "{:?}", host.seen.borrow());
+    assert_eq!(host.rows(), [1]);
+    host.type_name("X");
+    host.fixture.key(Key::Enter, Modifiers::NONE);
+    host.fixture.idle(2);
+    assert_eq!(host.renames(), [], "no name field is open");
+    host.fixture.key(Key::F2, Modifiers::NONE);
+    host.type_name("X");
+    host.fixture.key(Key::Enter, Modifiers::NONE);
+    host.fixture.idle(2);
+    let renames = host.renames();
+    assert!(matches!(&renames[..], [(1, rows, _)] if *rows == [1]), "F2 after it names that row alone: {renames:?}");
+}
+
+/// A double-click with Cmd/Ctrl held takes the row out of the pick and puts it back, and the name goes to the rows
+/// picked then.
+#[trial]
+fn a_double_click_with_cmd_renames_the_rows_it_leaves_picked() {
+    let mut host = Host::new(false);
+    host.pick_three();
+    host.fixture.hold(Modifiers::COMMAND);
+    host.click("Spread");
+    assert_eq!(host.rows(), [0, 2], "CONTROL: the first click takes the row out");
+    host.click("Spread");
+    host.fixture.hold(Modifiers::NONE);
+    assert_eq!(host.rows(), [0, 1, 2]);
+    host.type_name("abc");
+    host.fixture.key(Key::Enter, Modifiers::NONE);
+    host.fixture.idle(2);
+    assert_eq!(host.renames(), [(1, vec![0, 1, 2], "abc".to_owned())]);
+}
+
+/// Alt does not change what a click picks, so a double-click with Alt held renames the picked rows too. Of those, a row
+/// the app removed between the two clicks is not picked again.
+#[trial]
+fn a_double_click_with_alt_picks_again_the_rows_that_are_left() {
+    let mut host = Host::new(false);
+    host.pick_three();
+    host.fixture.hold(Modifiers::ALT);
+    host.click("Cover");
+    assert_eq!(host.rows(), [0], "CONTROL: the first click picks its row alone");
+    host.names.borrow_mut().truncate(2);
+    host.click("Cover");
+    host.fixture.hold(Modifiers::NONE);
+    assert_eq!(host.rows(), [0, 1]);
+    host.type_name("abc");
+    host.fixture.key(Key::Enter, Modifiers::NONE);
+    host.fixture.idle(2);
+    assert_eq!(host.renames(), [(0, vec![0, 1], "abc".to_owned())]);
+}
+
+/// Rows the app picked between the two clicks of a double-click stay picked, and the name goes to them. An app that
+/// picks the row a press makes active leaves that row alone picked, and the rows from before the first click stay out.
+#[trial]
+fn a_double_click_keeps_a_pick_the_app_made_after_the_first_click() {
+    for (go_picks, left) in [(false, vec![1, 3]), (true, vec![1])] {
+        let mut host = Host::new(go_picks);
+        host.pick_three();
+        host.click("Spread");
+        *host.picked.borrow_mut() = Selection::new(vec![1, 3], Some(1), Some(1));
+        host.click("Spread");
+        host.type_name("abc");
+        host.fixture.key(Key::Enter, Modifiers::NONE);
+        host.fixture.idle(2);
+        assert_eq!(host.rows(), left, "go_picks {go_picks}");
+        assert_eq!(host.renames(), [(1, left, "abc".to_owned())], "go_picks {go_picks}");
+    }
+}
+
+/// A single click on one of several picked rows picks it alone: F2 then renames that row only. A double-click on a row
+/// that was not picked renames that row only as well.
+#[trial]
+fn a_name_goes_to_one_row_after_a_single_click_or_outside_the_pick() {
+    let mut host = Host::new(false);
+    host.pick_three();
+    host.click("Spread");
+    host.fixture.key(Key::F2, Modifiers::NONE);
+    host.type_name("X");
+    host.fixture.key(Key::Enter, Modifiers::NONE);
+    host.fixture.idle(2);
+    let renames = host.renames();
+    assert!(matches!(&renames[..], [(1, rows, _)] if *rows == [1]), "{renames:?}");
+
+    let mut host = Host::new(false);
+    host.pick_three();
+    host.click("Flap");
+    host.click("Flap");
+    host.type_name("X");
+    host.fixture.key(Key::Enter, Modifiers::NONE);
+    host.fixture.idle(2);
+    let renames = host.renames();
+    assert!(matches!(&renames[..], [(3, rows, _)] if *rows == [3]), "{renames:?}");
+    assert_eq!(host.rows(), [3]);
+}
+
+/// The name goes to the rows picked when the field opened, after the app changed the pick while it was typed and when a
+/// click on another row ends the rename.
+#[trial]
+fn a_name_goes_to_the_rows_the_field_opened_for() {
+    for app_picks in [false, true] {
+        let mut host = Host::new(true);
+        host.pick_three();
+        host.fixture.key(Key::F2, Modifiers::NONE);
+        host.type_name("abc");
+        if app_picks {
+            *host.picked.borrow_mut() = Selection::single(3);
+            host.fixture.key(Key::Enter, Modifiers::NONE);
+        } else {
+            host.click("Flap");
+        }
+        host.fixture.idle(2);
+        assert_eq!(host.rows(), [3], "CONTROL: app_picks {app_picks}: another row is picked");
+        assert_eq!(host.renames(), [(2, vec![0, 1, 2], "abc".to_owned())], "app_picks {app_picks}");
+    }
+}
+
+/// Shift+Enter applies the name and leaves the field open: the next name typed goes to the same rows, whose names the
+/// app has changed by then.
+#[trial]
+fn a_second_name_typed_in_the_same_field_goes_to_the_same_rows() {
+    let mut host = Host::new(false);
+    host.pick_three();
+    host.fixture.key(Key::F2, Modifiers::NONE);
+    host.type_name("abc");
+    host.fixture.key(Key::Enter, Modifiers::SHIFT);
+    *host.names.borrow_mut() = vec!["abc-1", "abc-2", "abc-3", "Flap"];
+    host.type_name("xyz");
+    host.fixture.key(Key::Enter, Modifiers::NONE);
+    host.fixture.idle(2);
+    let renames: Vec<_> = host.renames().into_iter().map(|(_, rows, _)| rows).collect();
+    assert_eq!(renames, [[0, 1, 2], [0, 1, 2]]);
+}
+
+/// A row the app removed while the name field was open moves the rows after it up: the name does not go to a row that
+/// was not picked and took the number of one that was.
+#[trial]
+fn a_name_leaves_out_rows_that_changed_while_it_was_typed() {
+    let mut host = Host::new(false);
+    host.pick_three();
+    host.click("Cover");
+    host.click("Cover");
+    host.type_name("abc");
+    host.names.borrow_mut().remove(1);
+    host.fixture.idle(2);
+    host.fixture.key(Key::Enter, Modifiers::NONE);
+    host.fixture.idle(2);
+    assert_eq!(host.renames(), [(0, vec![0], "abc".to_owned())]);
 }
 
 /// Both labels remain available to accessibility. Only the active row paints a filled color square,

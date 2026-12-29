@@ -7,3 +7,4 @@ pub mod language_packs;
 pub mod panels;
 pub mod preferences;
 pub mod presets;
+pub mod whats_new;
