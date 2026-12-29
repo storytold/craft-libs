@@ -667,3 +667,31 @@ fn a_frame_before_install_keeps_its_tree() {
     assert!(frames.platform_tree().has(id), "the platform gets the button's node");
     assert!(frames.tree().has(id), "the frames' tree has the button's node");
 }
+
+/// An egui `Ui` with no root env installed above it (an app that shows craft components in its own egui UI) reads the
+/// default root, built once per pass however often `Env::of` asks; a disabled `Ui` still reads disabled and its
+/// enabled parent enabled, and a new scale reaches the next pass.
+#[trial]
+fn an_egui_ui_with_no_root_env_builds_the_default_root_once_per_pass() {
+    use craft_ui::runtime::env::{Env, Scale};
+    use craft_ui::testing::fallback_root_builds;
+    let ctx = egui::Context::default();
+    let mut seen = Vec::new();
+    for zoom in [1.0, 1.0, 2.0] {
+        ctx.set_zoom_factor(zoom);
+        let before = fallback_root_builds();
+        let mut facts = None;
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            for _ in 0..20 {
+                assert!(Env::of(ui).enabled);
+            }
+            let disabled = ui.add_enabled_ui(false, |ui| Env::of(ui).enabled).inner;
+            facts = Some((Env::of(ui).view().scale(), Env::of(ui).enabled, disabled));
+        });
+        output.textures_delta.clear();
+        seen.push((fallback_root_builds() - before, facts.expect("the pass ran")));
+    }
+    assert!(seen.iter().all(|(builds, _)| *builds == 1), "one default root per pass: {seen:?}");
+    assert!(seen.iter().all(|(_, (_, enabled, disabled))| *enabled && !*disabled), "enabled and disabled Uis read their own state: {seen:?}");
+    assert_eq!((seen[2].1).0, Scale::new(2.0), "a new scale reaches the next pass: {seen:?}");
+}

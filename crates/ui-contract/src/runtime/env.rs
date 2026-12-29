@@ -1241,7 +1241,7 @@ impl Env {
             let stack::Found { value, grid } = stack::nearest(ui, |node| envs.entries.get(&node).cloned());
             (value.or_else(|| envs.root.clone().map(|env| (env, false))), grid)
         });
-        let (env, own) = found.unwrap_or_else(|| (Env::from_root(ctx, &RootEnv::fallback(ctx), None, scale::pixels_per_point(ctx)), false));
+        let (env, own) = found.unwrap_or_else(|| (Env::fallback_root(ctx, viewport), false));
         let egui_cell = env.egui_cell || grid;
         let env = if own || !(env.scoped.has_room() || egui_cell != env.egui_cell) {
             env
@@ -1261,7 +1261,27 @@ impl Env {
     pub fn of_root(ctx: &Context) -> Env {
         let viewport = pass::current_viewport(ctx);
         let found = PerViewport::<ViewportEnvs>::with(ctx, viewport, |envs| envs.root.clone());
-        found.unwrap_or_else(|| Env::from_root(ctx, &RootEnv::fallback(ctx), None, scale::pixels_per_point(ctx)))
+        found.unwrap_or_else(|| Env::fallback_root(ctx, viewport))
+    }
+
+    /// The root env of `viewport` when no begin hook installed one (an app that shows craft components in its own egui
+    /// UI): built from the default root once per pass, as a begin hook builds an installed root once per pass, so every
+    /// `Env::of` after the first is a lookup. A new pass or a new scale builds it again.
+    fn fallback_root(ctx: &Context, viewport: ViewportId) -> Env {
+        let (pass, ppp) = (pass::pass_nr(ctx, viewport), scale::pixels_per_point(ctx));
+        let kept = PerViewport::<ViewportEnvs>::with(ctx, viewport, |envs| {
+            envs.fallback.as_ref().filter(|kept| kept.pass == pass && kept.ppp == ppp).map(|kept| kept.env.clone())
+        });
+        if let Some(env) = kept {
+            return env;
+        }
+        // Built outside the lock: building reaches the context.
+        #[cfg(feature = "testing")]
+        FALLBACK_BUILDS.with(|builds| builds.set(builds.get() + 1));
+        let env = Env::from_root(ctx, &RootEnv::fallback(ctx), None, ppp);
+        let kept = FallbackRoot { pass, ppp, env: env.clone() };
+        PerViewport::<ViewportEnvs>::with(ctx, viewport, |envs| envs.fallback = Some(kept));
+        env
     }
 
     /// How far from a handle, point or edge a press still takes it, in screen points: the theme's `size.hit.target` as
@@ -1419,12 +1439,33 @@ pub fn env_walks() -> u64 {
     WALKS.with(std::cell::Cell::get)
 }
 
+#[cfg(feature = "testing")]
+thread_local! {
+    static FALLBACK_BUILDS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times this thread built the default root env of a viewport with no root installed (`Env::fallback_root`).
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+pub fn fallback_root_builds() -> u64 {
+    FALLBACK_BUILDS.with(std::cell::Cell::get)
+}
+
 /// One viewport's env entries by the `Ui` they are installed for, and its root env. The lock is held only to
 /// install or look up an entry or clone an `Arc`.
 #[derive(Default)]
 pub(crate) struct ViewportEnvs {
     entries: FastMap<Id, Env>,
     root: Option<Env>,
+    /// The default root built for a viewport with no `root`, kept for the pass and scale it was built in.
+    fallback: Option<FallbackRoot>,
+}
+
+/// The default root env of one pass at one scale (`Env::fallback_root`).
+struct FallbackRoot {
+    pass: u64,
+    ppp: f32,
+    env: Env,
 }
 
 /// What `install_for` replaced.

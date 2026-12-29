@@ -68,6 +68,8 @@ pub use crate::runtime::egui::repaint::{HeldWakes as HeldJobWakes, hold_wakes as
 #[cfg(feature = "testing")]
 pub use crate::runtime::env::env_walks;
 #[cfg(feature = "testing")]
+pub use crate::runtime::env::fallback_root_builds;
+#[cfg(feature = "testing")]
 pub use crate::runtime::env::reader_builds as unit_reader_builds;
 #[cfg(feature = "testing")]
 pub use crate::runtime::layout_memory::forget_kept as forget_measurements;
