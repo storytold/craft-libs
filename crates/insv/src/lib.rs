@@ -88,7 +88,7 @@ impl ByteSource for [u8] {
 
 impl ByteSource for Vec<u8> {
     fn len(&self) -> u64 {
-        self.as_slice().len() as u64
+        self.len() as u64
     }
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
         self.as_slice().read_at(offset, buf)

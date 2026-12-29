@@ -263,6 +263,25 @@ fn the_properties_rows_leave_out_baseline_shift_and_the_style_toggles() {
     }
 }
 
+/// The Tsume row stands alone between Kerning and the scales, as wide as Kerning, without the Insert Aki fields
+/// (PhotoCraft #32330).
+#[trial]
+fn the_tsume_row_stands_alone_under_kerning() {
+    let mut fixture = Fixture::new(|ui| {
+        let values = CharacterValues { tsume: Some(0.0), ..CharacterValues::default() };
+        CharacterControls::new("Character", &values, &[], &[]).rows(CharacterRows::default() | CharacterRows::TSUME).show(ui);
+    });
+    fixture.room(vec2(402.0, 1200.0)).settle();
+    assert!(fixture.by_label("Insert Aki Left").is_none() && fixture.by_label("Insert Aki Right").is_none());
+    let rect = |label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown")).rect;
+    let (kerning, tsume) = (rect("Kerning"), rect("Tsume"));
+    assert!((tsume.left() - kerning.left()).abs() < 0.5 && (tsume.width() - kerning.width()).abs() < 0.5, "{tsume} under {kerning}");
+    assert!(kerning.bottom() <= tsume.top(), "{tsume} is below {kerning}");
+    for scale in ["Vertical scale", "Horizontal scale"] {
+        assert!(tsume.bottom() <= rect(scale).top(), "{scale} is below the row");
+    }
+}
+
 /// A value typed into a number field and not yet committed belongs to the edit target it was typed for: when the
 /// target changes, the controls drop it, though the new target has the same values, and Enter commits nothing.
 #[trial]

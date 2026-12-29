@@ -465,7 +465,7 @@ impl FileChooser {
             PickKind::Save => (words.save_title.clone(), words.save.clone()),
             PickKind::Folder => (words.folder_title.clone(), words.choose.clone()),
         };
-        let title = self.request.title.clone().map_or_else(|| title, craft_ui::runtime::env::Label::from);
+        let title = self.request.title.clone().map_or(title, craft_ui::runtime::env::Label::from);
         let mut types: Vec<Choice<usize>> =
             self.request.filters.iter().enumerate().map(|(at, filter)| Choice::new(at, filter.name.clone())).collect();
         types.push(Choice::new(self.request.filters.len(), words.all_files.clone()));
@@ -699,6 +699,22 @@ impl StackDialog for FileChooser {
             }
             "listed" | "replace" => return Err(FieldRefusal::ReadOnly.message(field)),
             _ => return Err(FieldRefusal::Unknown.message(field)),
+        }
+        Ok(())
+    }
+
+    /// Sets the fields in turn, each over what the ones before it left. A refusal puts back the shown folder, the texts,
+    /// the selection and the note as they were before the first: `folder` takes no null, which it lists while no folder
+    /// is shown yet, and no field sets the note.
+    fn set_json_fields(&mut self, ctx: &Context, fields: &[(String, Value)]) -> Result<(), String> {
+        let shown = (self.folder.clone(), self.location.clone(), self.name.clone());
+        let picked = (self.selection.clone(), self.chosen.clone(), self.note.clone());
+        for (field, value) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, field, value.clone()) {
+                (self.folder, self.location, self.name) = shown;
+                (self.selection, self.chosen, self.note) = picked;
+                return Err(refusal);
+            }
         }
         Ok(())
     }

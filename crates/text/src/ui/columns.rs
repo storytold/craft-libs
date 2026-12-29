@@ -863,6 +863,7 @@ fn paint_columns(ui: &mut PaintUi<'_>, inks: [StyleColor; 4], pitch: f32, pane: 
     let line = |a: Pos2, b: Pos2, color: StyleColor| draw.stroke(&PaintShape::Path(vec![a, b]), StrokeWidth::Thin, color);
     for &(left, right) in &plan.columns {
         let mut y = plan.text.top();
+        #[expect(clippy::while_float, reason = "one turn for each line of the preview's page")]
         while y + pitch / 2.0 <= plan.text.bottom() {
             line(pos2(left, y), pos2(right, y), text);
             y += pitch;
