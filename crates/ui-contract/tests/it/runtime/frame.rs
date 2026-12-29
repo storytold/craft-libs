@@ -261,6 +261,29 @@ fn a_run_walks_its_ui_stack_for_its_env_at_most_once() {
     );
 }
 
+/// An egui UI the runtime plugin does not hook (an app that shows craft components in its own egui code): each
+/// component's run, and each `Env::of` walk outside a component, holds the pass state once and reads it through the
+/// binding, so a frame of eight leaves makes as many unbound pass-state reads as a frame of one.
+#[trial]
+fn components_in_an_unhooked_egui_ui_read_the_pass_state_through_a_binding() {
+    use craft_ui::testing::unbound_pass_state_reads;
+    let ctx = egui::Context::default();
+    let mut frames = Vec::new();
+    for leaves in [1, 8, 1, 8] {
+        let before = unbound_pass_state_reads();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            for at in 0..leaves {
+                let seen = RefCell::new(Seen::default());
+                Probe::new(&seen).label(format!("Leaf {at}")).show(ui);
+            }
+        });
+        output.textures_delta.clear();
+        frames.push((leaves, unbound_pass_state_reads() - before));
+    }
+    let (one, eight) = (frames[2].1, frames[3].1);
+    assert_eq!(one, eight, "unbound pass-state reads grow with the leaves (leaves, reads per frame): {frames:?}");
+}
+
 /// The app command the settled view's probe is bound to; its modal rule is the default one, `Blocked`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, CommandSet)]
 #[command(prefix = "frameTrial")]

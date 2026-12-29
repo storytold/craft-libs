@@ -1055,7 +1055,12 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
 pub trait Show: Component + Meta<Shape = shape::Leaf> + sealed::Show {
     /// Shows the component in the flow of `ui`.
     fn show(self, ui: &mut Ui) -> Self::Output {
-        label::show_leaf_in_flow(self, ui)
+        // The label scope is read between the environment walk and the run. Keep all three in the same tree.
+        if crate::runtime::pass_state::in_component_tree() {
+            return label::show_leaf_in_flow(self, ui);
+        }
+        let ctx = ui.ctx().clone();
+        crate::runtime::pass_state::with_component_tree(&ctx, || label::show_leaf_in_flow(self, ui))
     }
 
     /// Shows the component at `rect`, with no allocation.
