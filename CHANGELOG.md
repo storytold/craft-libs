@@ -44,6 +44,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A Language pack's exception word applies to a word that begins with `İ` or `I`, or is written in capitals, when the
   pack lists it with the Turkish `i` or `ı`: `İstanbul` finds `istanbul`, and `Irmak` finds `ırmak`. A Greek word in
   capitals finds an entry that ends in `ς`. An entry written with the capital still comes first.
+- A capital I that forms one letter with a mark, such as `Ị` or `Į`, finds the same entry as the I and the mark written
+  apart, with or without a dot above.
 
 ### craft-platform, craft-wayland: every clipboard transfer on Wayland and the BSDs ends in time
 
