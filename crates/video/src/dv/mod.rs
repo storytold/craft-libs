@@ -7,14 +7,17 @@
 //! - [`decode`]: a frame's picture, 720 × 480 or 720 × 576 8-bit Y'CbCr in its own sampling: 4:1:1 (525/60, and
 //!   DVCPRO's 625/50), 4:2:0 (IEC 61834's 625/50) or 4:2:2 (DVCPRO50). It converts into
 //!   [`crate::frame::VideoFrame`].
+//! - [`audio_header`] and [`audio`]: the sound in a frame, two or four channels of 48, 44.1 or 32 kHz.
 //!
 //! Written from ITU-R BT.1618-1 and SMPTE ST 314 (see `README.md` in this folder for what comes from where). Every
 //! length and number read from a frame is checked: a damaged frame gives a picture with the damaged blocks grey, or
-//! an error, never a panic. The sound in the frame's DIF blocks, DVCPRO HD (an error) and an encoder are not here yet.
+//! an error, never a panic. DVCPRO HD (an error) and an encoder are not here yet.
 
+mod audio;
 mod video;
 mod vlc;
 
+pub use audio::{AUDIO_HEADER_BYTES, Audio, AudioHeader, audio, audio_header};
 pub use video::{Layout, Picture};
 
 use crate::frame::FieldOrder;

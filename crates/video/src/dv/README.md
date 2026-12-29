@@ -12,8 +12,12 @@ Clean-room, pure-Rust (no `unsafe`) decoder of DV video pictures. Part of `craft
   noninterlaced, else bottom field first, or top field first when its first/second field flag says field 2 comes
   first; BT.601 colours: SMPTE 170M for 525/60, BT.470 BG for 625/50; the sample aspect ratio that makes the whole
   720 pixels 4:3 or 16:9).
-- **Not yet:** DVCPRO HD (SMPTE ST 370; a frame whose VAUX source pack signals it is refused), the sound and subcode
-  in the DIF blocks, and an encoder (storytold/craft-libs#1512).
+- **Sound:** the audio DIF blocks as 16-bit samples: 16-bit linear at 48, 44.1 or 32 kHz in two channels (four at
+  50 Mb/s), and the four 12-bit nonlinear channels of consumer DV, with which channels were recorded. The number of
+  samples is the frame's own: it varies from frame to frame, and a caller that joins frames has to allow for a sound
+  clock that is not locked to the picture. Preemphasis is not undone.
+- **Not yet:** DVCPRO HD (SMPTE ST 370; a frame whose VAUX source pack signals it is refused), the subcode in the DIF
+  blocks, long-play sound of signal type 00001, and an encoder (storytold/craft-libs#1512).
 
 ## Sources
 
@@ -34,6 +38,13 @@ Clean-room, pure-Rust (no `unsafe`) decoder of DV video pictures. Part of `craft
 - US 5,585,930 (a published patent): the 625/50 4:2:0 super block of IEC 61834 (12 × 5 macro block rows and columns,
   each a 9 × 3 group numbered down and up the columns) and its colour difference on every other line, which the two
   documents above do not give.
+- Sound: SMPTE ST 314 §4.6.2 (coding, the error code, the shuffling equations, Tables 15 to 17: the AAUX packs) and
+  Table 6 (TF1, sound invalid) for 16 bits at 48 kHz. IETF RFC 3190 Table 1 for the 12-bit nonlinear code. Microsoft's
+  "AAUX Source (AS) Pack" page for the consumer values of the pack (the sampling frequency and quantization codes, two
+  channels to an audio block, audio mode 1111 for no sound). What none of them gives was measured by running ffmpeg on
+  frames we changed, its source not read: the number of samples that AF SIZE 0 stands for at each rate, and the
+  12-bit sound's bytes (three for a sample of each of two channels: the upper 8 bits of the first, of the second, then
+  their lower 4 bits, shuffled as the 16-bit samples are).
 
 Two corrections to Table 25, found by checking every code against Table 24's lengths (a unit test checks that each
 code has the length Table 24 gives and that no code is a prefix of another): both the ITU and the SMPTE text print
@@ -60,6 +71,9 @@ to passes 2 and 3; if it is one of the continuous macro blocks, pass 3 stops bef
 unused space of the macro blocks after it in the segment can no longer be lined up. Their blocks keep what passes 1
 and 2 gave them.
 
+A sample with the error code (8000h, or 800h in 12 bits) is 0, and so is every sample of a DIF sequence whose header
+DIF block marks its sound invalid (TF1), whose AAUX packs are not read either.
+
 The frame size that `header` gives is only as sure as the VAUX source pack it found: without one in the bytes it
 read, the frame is taken for the 25 Mb/s structure.
 
@@ -76,3 +90,7 @@ Synthetic frames check that other signal types are refused, that the interlace a
 field order, that the packs of a sequence marked invalid are not read, and that a 50 Mb/s frame whose first channel
 is marked invalid is still read from its second channel's packs. Damaged and truncated frames go through
 `craft_media_testkit::hostile::hammer`.
+
+The sound is compared with ffmpeg's sample for sample: as ffmpeg records it (two channels in both systems, four at
+50 Mb/s), and for the rates and the 12-bit sound that ffmpeg does not write, with random bytes and rewritten AAUX packs
+in its frames.

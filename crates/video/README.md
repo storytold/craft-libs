@@ -35,7 +35,7 @@ No codec feature is on by default.
 | `cinepak` | `cinepak` | Cinepak (Compact Video / CVID): decoder (`cinepak-decode` alone) |
 | `vmd` | `vmd` | Sierra VMD video (the 8-bit paletted pictures of Sierra and Coktel Vision game videos): decoder (`vmd-decode`) |
 | `bink` | [`bink`](src/bink/README.md) | Bink video (Bink 1, revisions `f` and `i`): decoder (`bink-decode`) |
-| `dv` | [`dv`](src/dv/README.md) | DV (IEC 61834-2, SMPTE ST 314): consumer DV, DVCAM and DVCPRO at 25 Mb/s (4:1:1, 4:2:0) and DVCPRO50 (4:2:2): decoder (`dv-decode`) |
+| `dv` | [`dv`](src/dv/README.md) | DV (IEC 61834-2, SMPTE ST 314): consumer DV, DVCAM and DVCPRO at 25 Mb/s (4:1:1, 4:2:0) and DVCPRO50 (4:2:2): decoder of the pictures and the sound (`dv-decode`) |
 | `threads` | — | Multi-threaded slice/row parallelism via `rayon` |
 
 ## Decoded frames

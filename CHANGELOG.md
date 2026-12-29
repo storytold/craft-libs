@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-video: the sound in DV frames
+
+- New: `dv::audio` decodes the sound inside a DV frame: 16-bit at 48, 44.1 or 32 kHz, the four 12-bit channels of
+  consumer DV, and the four channels of DVCPRO50. `dv::audio_header` gives the rate, the number of samples and which
+  channels hold sound, the first two from the start of the frame alone (`dv::AUDIO_HEADER_BYTES`).
+
 ### craft-metafile: turned EMF+ images at a clip edge and more hatch styles are drawn
 
 - A turned or skewed EMF+ image that crosses a convex clip keeps its pixels and gets the clip as a path in `clips`.
