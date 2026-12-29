@@ -256,7 +256,7 @@ impl Mirror {
                 continue;
             }
             changed.push(*id);
-            let (tag, input) = tag(node.role());
+            let (tag, input) = tag(node);
             let element = self.nodes.get(id).filter(|(_, e)| e.tag_name().eq_ignore_ascii_case(tag)).map(|(_, e)| e.clone());
             let el = match element {
                 Some(el) => el,
@@ -417,9 +417,9 @@ impl Mirror {
                 }
             }
         }
+        let unset = n.role() == Role::Slider && now.is_none();
         // A range input always holds a number: with no value, the browser puts it in the middle of the range.
-        let unset = input == Some("range") && now.is_none();
-        attr(e, UNSET, unset.then_some(""));
+        attr(e, UNSET, (input == Some("range") && unset).then_some(""));
         attr(e, "role", kind);
         // ARIA gives a button no value, and `aria-label` hides its text, so a button's text value leads its description.
         // A valid `aria-describedby` reference overrides `aria-description` (an open tooltip adds one), so then the
@@ -439,7 +439,7 @@ impl Mirror {
         attr(e, "inert", n.is_hidden().then_some(""));
         attr(e, "aria-hidden", n.is_hidden().then_some("true"));
         attr(e, "aria-disabled", n.is_disabled().then_some("true"));
-        attr(e, "aria-readonly", n.is_read_only().then_some("true"));
+        attr(e, "aria-readonly", (n.is_read_only() || shown_only(n)).then_some("true"));
         attr(e, "aria-selected", n.is_selected().map(boolean));
         attr(e, "aria-expanded", n.is_expanded().map(boolean));
         states(e, n);
@@ -471,7 +471,7 @@ impl Mirror {
         for (name, num) in [("aria-valuenow", now), ("aria-valuemin", min), ("aria-valuemax", max)] {
             attr(e, name, num.map(|v| v.to_string()).as_deref());
         }
-        // Read out in place of the browser's middle of the range.
+        // Announce an empty slider's text or its empty value marker.
         let unset_text = unset.then(|| n.value().filter(|text| !text.is_empty()).unwrap_or(NO_VALUE));
         attr(e, "aria-valuetext", unset_text.or_else(|| n.value().filter(|_| now.is_some())));
         attr(e, "tabindex", n.supports_action(Action::Focus).then_some("0"));
@@ -668,8 +668,14 @@ fn boolean(v: bool) -> &'static str {
 fn flag(a: Action) -> String {
     format!("data-action-{}", a as u8)
 }
-fn tag(r: Role) -> (&'static str, Option<&'static str>) {
-    match r {
+/// A slider that takes neither a value nor a step: its number is only shown.
+fn shown_only(n: &Node) -> bool {
+    n.role() == Role::Slider && !n.is_disabled() && ![Action::SetValue, Action::Increment, Action::Decrement].iter().any(|a| n.supports_action(*a))
+}
+fn tag(n: &Node) -> (&'static str, Option<&'static str>) {
+    match n.role() {
+        // The browser moves a range input itself, `readonly` or not, so a slider that takes no value is not one.
+        Role::Slider if !n.is_disabled() && !n.supports_action(Action::SetValue) => ("div", None),
         Role::MultilineTextInput => ("textarea", None),
         Role::TextInput | Role::SearchInput | Role::EditableComboBox => ("input", Some("text")),
         Role::PasswordInput => ("input", Some("password")),

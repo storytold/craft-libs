@@ -36,7 +36,8 @@ pub enum Error {
     Malformed(&'static str),
     Unsupported(&'static str),
     Limit(&'static str),
-    /// The [`ByteSource`] could not be read.
+    /// The [`ByteSource`] could not be read or refused memory via [`ByteSource::check_memory`],
+    /// or an allocation failed ([`std::io::ErrorKind::OutOfMemory`], including reads from a slice).
     Io(std::io::ErrorKind),
 }
 

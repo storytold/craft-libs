@@ -4,16 +4,19 @@
 use craft_behavior::Axis;
 use craft_behavior::dock::{Action, Column, DockEdge, Floating, Group, Layout, Node, PanelPlace, Permissions, SplitSize, Workspace};
 use craft_theme::{Contrast, ControlSize, Mode, Variant};
-use craft_ui::contract::{Role, ShowContainer as _, SizeLimits};
+use craft_ui::contract::{Bind, Numeric, Props as _, Role, ShowContainer as _, SizeLimits};
+use craft_ui::docking::stack::{StackSection, StackSections};
 use craft_ui::docking::tree::{FrameRules, frames};
+use craft_ui::docking::{DockColumn, IconicColumn, SplitArea, SplitFramesCx as _};
 use craft_ui::docking::{
     DockCommands, DockConfig, DockGrid, DockScene, DockSizes, DockTo, DockWords, DragUnit, FloatSpace, PanelSpec, actions, dock_states, move_actions,
 };
-use craft_ui::docking::{SplitArea, SplitFramesCx as _};
 use craft_ui::runtime::env::Env;
 use craft_ui::testing::focus::AccessActionKind;
+use craft_ui::testing::input::key_press;
+use craft_ui::testing::memory::global;
 use craft_ui::testing::style::{tokens, with_cx};
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::{Fixture, Target, trial};
 use egui::{Key, Modifiers, Pos2, Rect, vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -33,6 +36,10 @@ fn workspace() -> Workspace<usize> {
 
 fn sizes() -> DockSizes {
     with_cx(&egui::Context::default(), &tokens(Mode::Light, Contrast::Standard), Variant::SECONDARY, ControlSize::Md, DockSizes::style)
+}
+
+fn divider_number(fixture: &Fixture, divider: &Target) -> Numeric {
+    fixture.tree().numeric_of(divider.node).expect("the divider has a numeric range")
 }
 
 fn space() -> FloatSpace<usize> {
@@ -134,8 +141,7 @@ fn a_divider_drag_in_a_first_body_shown_alone_keeps_the_second_body() {
     assert!(layout.contains(&0) && layout.contains(&1) && layout.contains(&2), "every body stays in the layout: {:?}", layout.root);
 }
 
-/// A folded pair whose first body is split itself: the first body keeps its own divider, which a drag and the arrow
-/// keys still move, while the pair's handle has no travel.
+/// The first body of a folded pair keeps its own divider. The pair's handle stays exposed with no travel.
 #[trial]
 fn a_folded_pair_keeps_the_dividers_inside_its_first_body_and_they_still_move() {
     use craft_ui::contract::Bind;
@@ -172,6 +178,8 @@ fn a_folded_pair_keeps_the_dividers_inside_its_first_body_and_they_still_move() 
 
     fixture.drag_at(pair.rect.center() + vec2(0.0, pair.rect.height() / 4.0), vec2(-100.0, 0.0)).settle();
     assert_eq!(*layout.borrow(), start, "the folded pair's handle has no travel");
+    fixture.access(AccessActionKind::SetValue(f64::from(pair.center().x - pair.rect.width())), &pair).settle();
+    assert_eq!(*layout.borrow(), start, "SetValue on the folded pair's handle leaves the layout unchanged");
 
     fixture.drag_at(inner(&fixture).rect.center(), vec2(0.0, 40.0)).settle();
     let dragged = layout.borrow().clone();
@@ -190,6 +198,14 @@ fn a_folded_pair_keeps_the_dividers_inside_its_first_body_and_they_still_move() 
     let keyed = layout.borrow().clone();
     assert_ne!(keyed, dragged, "the arrow keys move the first body's divider");
     assert!(second_kept(&keyed, &start), "the key edit stays inside the first body: {:?}", keyed.root);
+
+    let handle = inner(&fixture);
+    let number = divider_number(&fixture, &handle);
+    let requested = number.value.expect("the divider has a position").midpoint(*number.range.start());
+    let before = rect_of(0).expect("the top pane is shown").height();
+    fixture.access(AccessActionKind::SetValue(requested), &handle).settle();
+    assert!(rect_of(0).expect("the top pane is shown").height() < before, "SetValue shrinks the top pane");
+    assert!(second_kept(&layout.borrow(), &start), "SetValue leaves the pair's outer split size and second body unchanged");
 }
 
 /// `SplitterRest::Clear`: the splitter between two panes paints nothing at rest, so the gap's own fill shows, and its
@@ -287,11 +303,170 @@ fn a_split_drag_uses_the_release_position_when_the_last_moves_share_its_frame() 
         let middle = from + delta * 0.5;
         fixture.frame(vec![pointer::moved(middle)]).settle();
         assert!(handle(&fixture).distance(middle) <= 1.0, "a drag is in progress");
+        let divider = *fixture.by_role(Role::SPLITTER).first().expect("the pair has a divider");
+        let number = divider_number(&fixture, &divider);
+        let requested = number.value.expect("the divider has a position").midpoint(*number.range.start());
+        let held = handle(&fixture);
+        fixture.access(AccessActionKind::SetValue(requested), &divider);
+        assert!(handle(&fixture).distance(held) <= 1.0, "SetValue leaves the held drag's proposal unchanged");
+
         let to = from + delta;
         fixture.frame(vec![pointer::moved(from + delta * 0.75), pointer::moved(to), pointer::release(to), pointer::moved(to + delta)]).settle();
         let landed = handle(&fixture);
         assert!(landed.distance(to) <= 1.0, "{axis:?}: expected the release {to:?}, got {landed:?}");
     }
+}
+
+#[trial]
+fn set_value_moves_a_pair_divider_within_its_range() {
+    let size = Rc::new(Cell::new(SplitSize::FixedFirst(120.0)));
+    let bound = Rc::clone(&size);
+    let mut fixture = Fixture::new(move |ui| {
+        let floor = Env::of(ui).tokens.size.control.md;
+        let limits = |_: &usize| SizeLimits::at_least(vec2(floor, floor));
+        let pair = SplitArea::pair("Pair", Axis::X, (0, 1), bound.get(), FrameRules::new(&limits), u128::from(floor.to_bits())).show(ui, |_, _| ());
+        for event in pair.output.pair_size() {
+            if let Some(next) = event.value() {
+                bound.set(*next);
+            }
+        }
+    });
+    fixture.room(vec2(600.0, 200.0)).settle();
+    let divider = *fixture.by_role(Role::SPLITTER).first().expect("the pair has a divider");
+    let number = |fixture: &Fixture| divider_number(fixture, &divider);
+    let position = |fixture: &Fixture| number(fixture).value.expect("the divider has a position");
+    let start = position(&fixture);
+    let end = *number(&fixture).range.end();
+    let requested = start.midpoint(end);
+    fixture.access(AccessActionKind::SetValue(requested), &divider).settle();
+    let moved = position(&fixture);
+    assert!(start < moved && moved < end, "the divider moves toward the requested position");
+    let interior = size.get();
+    fixture.access(AccessActionKind::SetValue(f64::NAN), &divider).settle();
+    assert_eq!(size.get(), interior, "NaN leaves the split size unchanged");
+    fixture.access(AccessActionKind::SetValue(end + (end - start)), &divider).settle();
+    assert!((position(&fixture) - end).abs() < 0.5, "the divider stops at the end of its range");
+}
+
+#[trial]
+fn a_dock_column_edge_with_an_inverted_range_refuses_set_value_and_arrow_keys() {
+    let width = sizes().least;
+    let proposed = Rc::new(Cell::new(None));
+    let seen = proposed.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let column = Column::new(vec![Group::new(vec![EXPLORER], 0)]);
+        let spec = |_: &usize| PanelSpec::new("Explorer").limits(SizeLimits::at_least(vec2(width * 2.0, 0.0)));
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(width, width * 4.0));
+        let output =
+            DockColumn::new("Panels", global("dock", "narrow column"), &column, &spec).within(rect).show_groups_at(ui, rect, |_, _, _, _| ());
+        if output.width.is_some() {
+            seen.set(output.width);
+        }
+    });
+    fixture.room(vec2(width * 4.0, width * 4.0)).settle();
+    let edge = *fixture.by_role(Role::SPLITTER).first().expect("the narrow column has an edge divider");
+    let number = divider_number(&fixture, &edge);
+    assert!(number.range.start() > number.range.end(), "the panel minimum exceeds the width available to the column");
+    fixture.access(AccessActionKind::SetValue(number.range.start().midpoint(*number.range.end())), &edge);
+    assert_eq!(proposed.get(), None, "SetValue proposes no width");
+    assert_eq!(fixture.tree().focused_key(), edge.node, "the edge has focus before the arrow key");
+    fixture.frame(vec![key_press(Key::ArrowRight, Modifiers::NONE)]);
+    assert_eq!(proposed.get(), None, "the arrow key proposes no width");
+}
+
+#[trial]
+fn set_value_reports_dock_column_group_heights_and_edge_width_to_the_host() {
+    let sizes = sizes();
+    let rect = Rect::from_min_size(Pos2::new(sizes.least, 0.0), vec2(sizes.column, sizes.column * 2.0));
+    let room = Rect::from_min_size(Pos2::ZERO, vec2(rect.width() * 3.0, rect.height()));
+    let reported = Rc::new(RefCell::new((Vec::new(), None)));
+    let read_only = Rc::new(Cell::new(false));
+    let (seen, locked) = (reported.clone(), read_only.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let column = Column::new(vec![Group::new(vec![EXPLORER], 0), Group::new(vec![LIBRARY], 0)]);
+        let spec = |_: &usize| PanelSpec::new("Panel");
+        let output = DockColumn::new("Panels", global("dock", "resizable column"), &column, &spec)
+            .within(room)
+            .read_only(locked.get())
+            .show_groups_at(ui, rect, |_, _, _, _| ());
+        let mut seen = seen.borrow_mut();
+        seen.0.extend(output.resized);
+        seen.1 = output.width.or(seen.1);
+    });
+    fixture.room(room.size()).settle();
+    let dividers = fixture.by_role(Role::SPLITTER);
+    let groups = dividers.iter().find(|node| node.rect.width() > node.rect.height()).expect("the groups have a divider");
+    let edge = dividers.iter().find(|node| node.rect.height() > node.rect.width()).expect("the column has an edge divider");
+
+    let number = divider_number(&fixture, groups);
+    let requested = number.value.expect("the group divider has a position").midpoint(*number.range.end());
+    fixture.access(AccessActionKind::SetValue(requested), groups);
+    {
+        let (heights, width) = reported.take();
+        let [(EXPLORER, first), (LIBRARY, second)] = heights.as_slice() else { panic!("both group heights are reported: {heights:?}") };
+        assert!(first > second, "moving the boundary down makes the first group taller than the second");
+        assert_eq!(width, None, "the group divider leaves the width unchanged");
+    }
+
+    let number = divider_number(&fixture, edge);
+    let requested = number.value.expect("the edge has a position").midpoint(*number.range.end());
+    fixture.access(AccessActionKind::SetValue(requested), edge);
+    let (heights, width) = reported.take();
+    assert_eq!(width, Some(requested as f32 - rect.left()), "the host gets the width measured from the column's outer edge");
+    assert!(heights.is_empty(), "the edge divider leaves the group heights unchanged");
+
+    read_only.set(true);
+    fixture.access(AccessActionKind::SetValue(requested), edge);
+    assert_eq!(reported.borrow().1, None, "the column refuses a resize in the frame it becomes read-only");
+}
+
+#[trial]
+fn set_value_reports_an_iconic_column_edge_width_to_the_host() {
+    let sizes = sizes();
+    let rect = Rect::from_min_size(Pos2::new(sizes.least, 0.0), vec2(sizes.iconic_least, sizes.column * 2.0));
+    let room = Rect::from_min_size(Pos2::ZERO, vec2(sizes.column * 3.0, rect.height()));
+    let proposed = Rc::new(Cell::new(None));
+    let seen = proposed.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let column = Column::new(vec![Group::new(vec![EXPLORER], 0)]).with_iconic(true);
+        let spec = |_: &usize| PanelSpec::new("Explorer");
+        let output = IconicColumn::new("Panels", global("dock", "iconic column"), &column, Bind::kept(), &spec).within(room).show_flyouts_at(
+            ui,
+            rect,
+            |_, _, _, _| None,
+        );
+        if output.width.is_some() {
+            seen.set(output.width);
+        }
+    });
+    fixture.room(room.size()).settle();
+    let edge = *fixture.by_role(Role::SPLITTER).first().expect("the iconic column has an edge divider");
+    let number = divider_number(&fixture, &edge);
+    let requested = number.value.expect("the edge has a position").midpoint(*number.range.end());
+    fixture.access(AccessActionKind::SetValue(requested), &edge);
+    assert_eq!(proposed.get(), Some(requested as f32 - rect.left()), "the host gets the iconic width measured from the column's outer edge");
+}
+
+#[trial]
+fn set_value_reports_stack_section_body_heights_to_the_host() {
+    let resized = Rc::new(RefCell::new(Vec::new()));
+    let seen = resized.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let sections = vec![StackSection::new(true), StackSection::new(true)];
+        seen.borrow_mut().extend(StackSections::new(sections).label("Sections").show(ui, |_, _| ()).output.resized);
+    });
+    fixture.room(vec2(240.0, 300.0)).settle();
+    let divider = *fixture.by_role(Role::SPLITTER).first().expect("the open sections have a divider");
+    let number = divider_number(&fixture, &divider);
+    let start = number.value.expect("the divider has a position");
+    let (lo, hi) = (*number.range.start(), *number.range.end());
+    let requested = start.midpoint(hi);
+    fixture.access(AccessActionKind::SetValue(requested), &divider);
+    let resized = resized.borrow();
+    let [(0, first), (1, second)] = resized.as_slice() else { panic!("both section body heights are reported: {resized:?}") };
+    let available = (hi - lo) as f32;
+    assert!((first + second - available).abs() <= f32::EPSILON * available, "the two bodies keep the space available to them");
+    assert!(first > second, "moving the boundary down makes the first body taller than the second");
 }
 
 /// A pair sized in points: a drag past a pane's limit stops at it, keeps the unit, and a double click on the divider
