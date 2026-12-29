@@ -178,6 +178,10 @@ impl ScrubSeen {
 
 /// Whether this press belongs to an earlier edit target, including after coordinate remapping.
 pub fn scrub_press_blocked(core: &CxCore<'_>, press: craft_behavior::PressState) -> bool {
+    // Idle and hover have no press key. Avoid reading the component's press history on every idle pass.
+    if !press.phase.is_press() {
+        return false;
+    }
     if let Some(parts) = core.memory.recall_press::<PartPresses>(sub(core.id, "part_presses"))
         && press_key(&parts.seen, press).is_some_and(|key| parts.blocked.contains(&key))
     {
