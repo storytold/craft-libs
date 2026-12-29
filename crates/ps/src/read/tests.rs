@@ -983,6 +983,15 @@ fn letters_that_cannot_be_drawn_are_warned_about_once_per_font() {
 }
 
 #[test]
+fn a_rewritten_font_name_does_not_grow_the_warnings() {
+    // One long string as the name, changed before each glyph: every warning differs.
+    let (_, conv) = run("0 0 5 5 rectfill /S 60000 string def /Missing findfont dup /FontName S put 10 scalefont setfont \
+         10 20 moveto 0 1 149 { S 0 3 -1 roll put /A glyphshow } for");
+    assert!(!conv.warnings.is_empty() && conv.warnings.len() < 150, "{}", conv.warnings.len());
+    assert!(conv.warnings.iter().all(|w| w.len() < 1000));
+}
+
+#[test]
 fn readline_partial_line_and_eof() {
     let (c, conv) = run("/s 16 string def currentfile 0 (END) /SubFileDecode filter s readline\n\
          okEND { (ok) eq { 0 0 10 10 rectfill } if } { pop } ifelse");

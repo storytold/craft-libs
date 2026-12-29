@@ -550,7 +550,7 @@ fn show_glyphs(ip: &mut Interp, s: &[u8], draw: bool, replace: bool, per_char: &
                         None => {
                             let space = matches!(key, crate::read::composite::Key2::Code(c) if glyph_name(&leaf, c) == b"space");
                             if draw && !space {
-                                warn_undrawn(ip, &leaf);
+                                warn_undrawn(ip, &leaf)?;
                             }
                             match vmetrics {
                                 Some((w1, _)) => w1,
@@ -592,17 +592,28 @@ fn show_glyphs(ip: &mut Interp, s: &[u8], draw: bool, replace: bool, per_char: &
 const GLYPH_STEPS: u64 = 10;
 const GLYPH_JOB_BYTES: usize = 96;
 
+/// The most bytes of a font's name a warning quotes (PostScript's own limit for a name).
+const WARNED_NAME_BYTES: usize = 127;
+
 /// Say (once per font name) that a font's letters are missing from the output.
-fn warn_undrawn(ip: &mut Interp, font: &PDict) {
-    if ip.gs.nulldev {
-        return;
-    }
-    let name = font.get_name(b"CIDFontName").or_else(|| font.get_name(b"FontName")).map(|n| crate::read::ops::basic::text_of(&n));
-    let warning = format!("font {}: letters not drawn", String::from_utf8_lossy(name.as_deref().unwrap_or(b"(unnamed)")));
+fn warn_undrawn(ip: &mut Interp, font: &PDict) -> R {
     // A program can make any number of fonts, so the list is bounded.
-    if ip.warnings.len() < 100 && !ip.warnings.contains(&warning) {
+    if ip.gs.nulldev || ip.warnings.len() >= 100 {
+        return Ok(());
+    }
+    // The name can be a huge string the program rewrites: only its start is ever copied.
+    let name: Vec<u8> = match font.get_name(b"CIDFontName").or_else(|| font.get_name(b"FontName")) {
+        Some(Obj::Str(s, _)) => (0..s.len.min(WARNED_NAME_BYTES)).filter_map(|i| s.get(i)).collect(),
+        Some(Obj::Name(n, _)) => n.iter().take(WARNED_NAME_BYTES).copied().collect(),
+        Some(other) => crate::read::ops::basic::text_of(&other),
+        None => b"(unnamed)".to_vec(),
+    };
+    let warning = format!("font {}: letters not drawn", String::from_utf8_lossy(&name));
+    if !ip.warnings.contains(&warning) {
+        ip.alloc(warning.len())?;
         ip.warnings.push(warning);
     }
+    Ok(())
 }
 
 fn key_code(code: u32) -> Option<u8> {
@@ -726,8 +737,8 @@ pub fn glyphshow(ip: &mut Interp) -> R {
     let font = ip.gs.font.clone().ok_or(PsErr::Ps("invalidfont"))?;
     let (wx, wy) = font_matrix(&font).delta(500.0, 0.0);
     if let Some((cx, cy)) = ip.gs.cur {
-        if crate::read::ops::basic::text_of(&glyph) != b"space" {
-            warn_undrawn(ip, &font);
+        if !matches!(&glyph, Obj::Name(n, _) if **n == *b"space") {
+            warn_undrawn(ip, &font)?;
         }
         let (dx, dy) = ip.gs.ctm.delta(wx, wy);
         ip.gs.cur = Some((cx + dx, cy + dy));
