@@ -15,6 +15,72 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The SVG writer of `craft-pdf` reads drawings with usvg 0.47 and does not have this change.
 - An app that takes `vendor/usvg` through its own `[patch.crates-io]` entry moves that entry to get the change.
 
+### craft-font-catalog, craft-font-manager: hidden characters and combining marks do not decide the font
+
+- `cluster_face` keeps a font that lacks a character the shaper hides, such as a zero-width space, a word joiner, a
+  direction mark, a combining grapheme joiner or a Mongolian variation selector. Before, such a character moved its whole
+  cluster to a fallback font. A cluster of hidden characters alone needs glyphs for those characters or a font with a
+  space. A cluster made only of controls, joiners, or the variation selectors skipped by `drawable_characters` needs
+  no glyph.
+- New: `cluster_face_with_rules` is `cluster_face` with the `ShaperRules` of each face, which decide the few Bengali,
+  Devanagari, Hebrew and Tamil letters that compose only in some fonts. `ShaperRules::in_face` reads them from the
+  face's file data. `cluster_face` uses the default rules. In both functions, Hebrew, Arabic, Telugu, Thai and Tibetan
+  marks are now ordered as the shaper orders them.
+- New: `is_hidden`, `cluster_characters`, which gives the characters a font draws a cluster with, and
+  `composition_characters`, which gives the letters and parts a font cut to a text needs and can include characters
+  already in the text.
+- The font picker shows a sample typed with combining marks, such as `e` followed by U+0301, in a family that has the
+  letter and the composed letter and no glyph for the mark. Hidden characters in the sample no longer replace it with the
+  family's name. A sample cut from a large font file has the composed letters too.
+- On-demand font preview requests include composed letters when they fit within the request limit. A loaded preview also
+  shows selected document text whose marks it draws with composed letters.
+
+### craft-dialogs, craft-host: a file that appears after a Save panel closes is asked about
+
+- `FilePanels` looks whether a file is at the answered name as the Save panel closes. When none was there and another
+  program creates one before the answer is settled, the Replace question asks about that file. Before, it counted as one
+  the panel had asked about, and a save replaced it. `ReplaceGuard::Never` still never asks. There, when
+  `Files::save` finds no file as it settles the answer and another program creates one before the write, the save fails
+  instead of replacing it.
+- The Replace question also asks about a symbolic link that leads to no file, whether the link was there as the panel
+  closed or appeared after that. `Files::save` followed such a link without a question.
+- `Files::take_answer_unasked` takes an answer and tells whether nobody was asked about the path of a `Picked::Saved`
+  one. An app that writes the file itself creates it without replacing one, and asks when that fails with
+  `AlreadyExists`. The default answers `false`, so other implementations of `Files` compile unchanged.
+- `SaveFlow::write_unasked` tells the same about the write that a `SaveFlow` asked for.
+- `ScriptedFiles::saving_unasked` makes the scripted Save answers count as such.
+
+### craft-ui-widgets: a text that wraps takes more lines before the button beside it is cut
+
+- In a row too short for its children that does not wrap, a text that wraps narrows to its widest word before a button
+  beside it loses a part of its label. Before, both narrowed by the same share. In a bar nothing changes.
+- A link that wraps, document text (`Text::spans`), `SelectableText` with `multiline` and `DetailText` with `wraps`
+  report their widest word as their least width, and document text that elides its readable least. Before, they
+  reported their whole line, so a short row cut the button beside them.
+- An elided text in a `RowAlign::SpaceBetween` row narrows before a button inside a `Row` or a `Stack` in that row. Before,
+  the button could be cut in a row a few points too narrow.
+- A container inside a short row is measured again when the row gives it more room and a text or a label in it was cut.
+- The least width of Chinese and Japanese text that wraps is that of about four characters. Before, a sentence without a
+  space counted as one word.
+- A component that takes clicks or the focus and wraps its content tells the row so with `Component::wraps_whole`.
+  `MeasureCx::widest_word`, `least_wrapped` and `least_doc` give the least of a text that wraps.
+
+### craft-font-store: a removed or replaced font stays away when its old file can't be deleted
+
+- After an install that was cut short, the old file of a font could go back into the family's folder although the font
+  had been removed or replaced since. That happened when the file could not be deleted or moved, and when the folder of
+  removals was renamed during the removal. The install's record now says that the file doesn't go back, and later calls
+  try again to delete it. A file that is kept for the user stays in its temporary folder, also when the record of an
+  earlier removal still names it, and so does an old file whose install record is damaged. When the install's record
+  can't say that a file is kept, the file gets another name there, and until that works no later call deletes it. When
+  it has both names after a stop at that point, it doesn't go back either.
+- A replaced file that an install which failed could neither put back nor move to `.removing/` stays under `.staging/`
+  until the user takes it. Before, a later install deleted it after an hour.
+- When the record of a removal is damaged and removed fonts are still beside it, an old file that `manifest.json` does
+  not list waits. Before, it went back.
+- `FontStore::remove_user_source` and `replace_user_source` return an error when the source's cached index can't be
+  removed, and the list stays as it was. Before, the old index could show up again under the same address.
+
 ### craft-ui-contract: a button keeps its label in a short `SpaceBetween` row
 
 - In a `RowAlign::SpaceBetween` row that does not wrap and is too short for its children, a text that elides or wraps,
@@ -57,7 +123,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   takes about 0.06 s to make instead of about 2 s.
 - `start_nearest` and the refits that keep a closed path's start (such as Simplify) start a path that crosses itself at
   the start point on the way through the crossing that comes first along the old path. Before, a figure eight could
-  start on the later one.
+  start on the later one. That includes a segment that crosses itself at a small angle beside the start point, a long
+  one that crosses itself close to its ends, and a mirrored loop.
 
 ### craft-design-lint, craft-platform: `file/private-mode` follows more calls, and a FIFO does not stop a recovery move
 
@@ -122,6 +189,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   merges. What is left of one of 510 crossing strips takes about 0.06 s to find instead of about 1 s. The outlines are
   the same.
 - A region whose source index is past the shapes no longer matches a face by its position. It is united as it is given.
+- A region that matches no face of the shapes stays in a merge. Before, a merge of shapes whose outlines cross without
+  touching left it out.
+- When one of the `merged` regions of `FaceMerger::merge_rest` matches no face, the rest takes the thin overlaps between
+  the regions, because the merge of `merged` leaves them out. Before, a gap as wide as the overlap could be left.
+- A merge takes in the thin overlap between two of its faces also when another of its faces lies under the same shapes as
+  the overlap. Before, that left a gap as wide as the overlap, less than 0.01 pt. An overlap that shares no edge with a
+  merged face stays out.
 
 ### Image readers: DDS, DPX, Cineon, FITS and SGI decode without a second full-size buffer
 
@@ -1239,6 +1313,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
   unions with each other, when many segments overlap, no contour cancels another, and that saves at least half of the
   overlapping pairs. Before, one sweep found every crossing of all the contours, and the time grew with the square of
   the number of copies. The limit on overlapping segments (`TooComplex`) is the same.
+
+### craft-pages: a double-click on a name in `PageList` renames every picked row
+
+- A double-click on a name in the list opens the name field; before, only F2 and the app's Rename opened it. A
+  double-click beside the name still reports `PageListEvent::Activate`.
+- With several rows picked, the first click of a double-click picks the clicked row alone. When the second click opens
+  the name field, the list picks the earlier rows again and reports it as `PageListEvent::Selection`, so the field
+  opens empty and the name goes to all of them. A single click still picks the row alone.
+- `PageListEvent::Rename` has a new field, `rows`: the rows that were picked when the name field opened. An app names
+  these rows, also when a click elsewhere ended the rename and changed the pick. `PageListEvent::rename_several` builds
+  the event for several rows.
 
 ### craft-design-lint: `root/unchecked` reports commands that run as root without a reason
 
@@ -4564,6 +4649,14 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   counted the wrong number of columns and a collapsed window had the wrong height. `StyleCx::with_scoped` gives the style
   context of a scope inside the one a `Ui` is in, and `IconicSizes::of_scope` a collapsed column's sizes there.
 
+### craft-ui-panels: a right click on a tool of a rail can offer its settings
+
+- `RailTool::settings(label)` names a row for the tool's settings. A right click, or the Menu key, on the button that
+  shows the tool opens the flyout with that row under the tools and a rule, and a tool alone in its slot opens a menu of
+  the row alone. `ToolRailOutput::settings` is the tool whose row ran. A hold, a drag off the button and a double-click
+  open the flyout without the row, and a tool with no name set works as before.
+- `FlyoutButton` reports the row in `FlyoutOutput::settings_ran`.
+
 ### craft-ui-panels: a right click on a tool slot selects its tool
 
 - A right click, or the Menu key, on a `ToolRail` slot with a flyout selects the tool the slot shows as well as opening
@@ -7085,6 +7178,28 @@ Breaking (migrate as shown):
 - `BoxReadout`, set once at the app's root, picks how a `TransformBox` writes the readout beside the pointer. `Compact`
   shows whole pixels in pixel rulers, a move as an arrow and a distance along each axis, and a turn as the angle alone.
   The default, `Labelled`, reads as before.
+
+### Image readers: an OpenEXR display window counts at its image's size, and AVIF skips an impossible crop
+
+- `craft-image-codecs`: `Limits::max_alloc` counts an OpenEXR image that opens on its display window at its own channels
+  and sample size. Before, every pixel of the window counted as 16 bytes, so a gray half-float image was refused at an
+  eighth of the limit. `exr_stream` counts the two or four F32 channels of its bands. `exr_info`, `decode_exr_channels`
+  and `decode_cryptomatte` do not use the display window's size and no longer refuse a file because of it.
+- `probe_size` and the decoder skip the clean aperture (`clap`) of an AVIF file when it is smaller than one pixel on a
+  side or ends half a pixel or more outside the image. The file opens uncropped, and its rotation and mirroring still
+  apply. Before, an aperture outside the image was moved or cut to fit.
+- `craft-design-lint`: `test-lint` has the new rule `image/copied-samples`. It reports `Image::from_u16`, `from_f16` and
+  `from_f32` outside test code in `craft-image-codecs` and `craft-raster-codecs`, because they copy the samples that a
+  decoder just filled. A `// image/copied-samples: allow(<reason>)` marker exempts a call.
+
+### craft-heif: an impossible clean aperture opens the whole image
+
+- `probe`, `decode`, `decode_ne_bytes` and `decode_thumbnail` skip a clean aperture (`clap`) that is smaller than one
+  pixel on a side or reaches outside the image after it is rounded to whole pixels. The image opens uncropped, and its
+  rotation and mirroring still apply. Before, `decode` returned `Error::Malformed`, and `probe` returned the size of the
+  crop for an aperture that was only shifted outside the image. `craft-image-codecs` opens such HEIF files too.
+- A photo whose `clap` has a zero denominator is still refused with `Error::Malformed`, as an AVIF file is. A thumbnail
+  with such a box is still passed over.
 
 ## v0.1.0 — 2026-10-12
 
