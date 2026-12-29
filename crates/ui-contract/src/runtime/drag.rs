@@ -1081,7 +1081,7 @@ pub(crate) fn state(ctx: &Context) -> DragState {
     let frame = pass::root_frame_nr(ctx);
     let aim = Aim::foreign(ctx);
     let found = PerViewport::<Targets>::with(ctx, pass::current_viewport(ctx), |targets| aim.is_some_and(|aim| targets.won_for(aim)));
-    let reaches = [reaches_window(ctx) && !window_covered(ctx), held_elsewhere(ctx), found];
+    let reaches = [reaches_window(ctx) && !window_covered(ctx), held_elsewhere(ctx).is_some(), found];
     board(ctx, |board| {
         let ended = board.end_read_in(frame).map(|ended| ended.frame);
         let payloads = board.session.as_ref().map(|session| {
