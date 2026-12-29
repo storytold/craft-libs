@@ -185,6 +185,11 @@ const START_LEVEL: f64 = 1e-9;
 /// Parameter tolerance at the loop split, allowing for nearest-point accuracy and rounding.
 const VISIT_SPLIT_TOL: f64 = 2e-9;
 
+/// How far past the middle of a loop a second search for its other branch begins, as a part of the
+/// loop's parameter range. From a point on the axis of a mirrored loop, the distance has a critical
+/// point at the middle itself, and the root finder can miss the nearest point of a curve that ends there.
+const VISIT_SPLIT_GAP: f64 = 1e-5;
+
 /// A place on a closed path: a segment index and a parameter on that segment.
 type Place = (usize, f64);
 
@@ -219,15 +224,20 @@ fn visits(c: CubicBez, p: Point) -> impl Iterator<Item = (f64, f64)> {
     let again = near.and_then(|(d, t)| {
         // The middle of the loop is where one branch becomes the other.
         let (s, u) = loop_ends(&c)?;
-        let middle = f64::midpoint(s, u);
-        if !(0.0 < middle && middle < 1.0) {
-            return None;
-        }
-        let (from, to) = if t < middle { (middle, 1.0) } else { (0.0, middle) };
-        let (away, part) = nearest_on(c.subsegment(from..to), p)?;
-        let other = from + (to - from) * part;
-        // At the middle itself the other branch only leads away from the visit found.
-        ((other - middle).abs() > VISIT_SPLIT_TOL && away <= d + START_TIE).then_some((away, other))
+        let (middle, gap) = (f64::midpoint(s, u), (u - s) * VISIT_SPLIT_GAP);
+        let visit_beyond = |split: f64| {
+            if !(0.0 < split && split < 1.0) {
+                return None;
+            }
+            let (from, to) = if t < middle { (split, 1.0) } else { (0.0, split) };
+            let (away, part) = nearest_on(c.subsegment(from..to), p)?;
+            let other = from + (to - from) * part;
+            // At the split itself the other branch only leads away from the visit found.
+            ((other - split).abs() > VISIT_SPLIT_TOL && away <= d + START_TIE).then_some((away, other))
+        };
+        // From the middle on, a visit right beside it counts too.
+        let past = if t < middle { middle + gap } else { middle - gap };
+        [middle, past].into_iter().filter_map(visit_beyond).min_by(|a, b| a.0.total_cmp(&b.0))
     });
     let swapped = near.zip(again).is_some_and(|(near, again)| again.1 < near.1);
     let order = if swapped { [again, near] } else { [near, again] };
@@ -3024,6 +3034,38 @@ mod tests {
         assert_eq!(places, 1, "searches of the old path for 1000 candidates at one point");
     }
 
+    /// A mirrored loop has both of its visits at its crossing, where the distance along the curve also
+    /// has a critical point at the middle of the loop.
+    #[test]
+    fn a_mirrored_loop_has_both_visits_at_its_crossing() {
+        // Half the distance between the ends, and the place of the first handle.
+        for (a, b, h) in [(10.0, 60.0, 20.0), (20.0, 50.0, 20.0), (20.0, 70.0, 30.0), (20.0, 80.0, 10.0), (30.0, 90.0, 10.0)] {
+            let c = CubicBez::new((-a, 0.0), (b, h), (-b, h), (a, 0.0));
+            let (s, u) = loop_ends(&c).unwrap();
+            for t in [s, u] {
+                let hits: Vec<_> = visits(c, c.eval(t)).map(|(_, t)| t).collect();
+                assert_eq!(hits.len(), 2, "{a} {b} {h} at {t}: {hits:?}");
+                assert!((hits[0] - s).abs() < 1e-9 && (hits[1] - u).abs() < 1e-9, "{a} {b} {h} at {t}: {hits:?}");
+            }
+        }
+    }
+
+    /// A closed path with a mirrored loop restarted at the loop's crossing starts on the first branch.
+    #[test]
+    fn a_mirrored_loop_starts_on_its_first_branch_at_its_crossing() {
+        for (a, b, h) in [(10.0, 60.0, 30.0), (20.0, 120.0, 30.0), (60.0, 110.0, 30.0), (70.0, 120.0, 40.0)] {
+            let c = CubicBez::new((-a, 0.0), (b, h), (-b, h), (a, 0.0));
+            let (s, _) = loop_ends(&c).unwrap();
+            let start = Point::new(0.0, c.eval(s).y);
+            let anchors = [Anchor::with_handles(c.p0, c.p0, c.p1), Anchor::with_handles(c.p3, c.p2, c.p3), Anchor::corner(Point::new(0.0, -80.0))];
+            let orig = SubPath::new(anchors.to_vec(), true);
+            let got = start_nearest(orig.clone(), start, &orig);
+            assert!(got.anchors[0].p.distance(start) < 1e-9, "{a} {b} {h}");
+            let (leaves, first) = (start_tangent(&got.segment(0)), start_tangent(&c.subsegment(s..0.5)));
+            assert!((leaves - first).hypot() < 1e-6, "{a} {b} {h}: on the second branch");
+        }
+    }
+
     /// A segment that loops over itself has two visits only where both branches are as near, and one
     /// at the middle of its loop.
     #[test]
@@ -3036,7 +3078,12 @@ mod tests {
         };
         let c = loop_with_height(1.0);
         let shallow = loop_with_height(0.00016);
-        let cases: [(CubicBez, Point, &[f64]); 7] = [
+        // With z = t - 1/8, x = 12 z³ - 147/1024 z and y = 393216 z²: beside its middle the loop is so
+        // narrow that both branches are within the tolerance there.
+        let narrow =
+            CubicBez::new((-45.0 / 8192.0, 6144.0), (1099.0 / 8192.0, -26624.0), (-10045.0 / 8192.0, 71680.0), (64827.0 / 8192.0, 301_056.0));
+        let cases: [(CubicBez, Point, &[f64]); 8] = [
+            (narrow, narrow.eval(0.125 + 1.907e-6), &[0.125 - 1.87e-6, 0.125 + 1.907e-6]),
             (c, Point::ZERO, &[0.25, 0.75]),
             (c, c.eval(0.5), &[0.5]),
             (c, c.eval(0.5 - 1e-7), &[0.5 - 1e-7]),
