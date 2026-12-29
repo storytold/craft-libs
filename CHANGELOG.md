@@ -4,12 +4,95 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-ui-panels: the idle Extra Tools button is not reported as a tool's own button
+### craft-pathops: a Shape Builder map of many areas that share edges takes less time
 
-- While a rail's Extra Tools cell shows the Edit Toolbar icon, `commands::shown` reports it as the holder of every extra
-  tool, under the cell's own name. Before, it was reported as the button of one of them, so the command palette named that
-  tool beside the Edit Toolbar button.
-- craft-ui-contract: `commands::holds_group` records a button that holds a group's commands and shows none of them.
+- A Shape Builder map of 510 strips in two crossing stacks, 20,325 areas in all, takes about 8 s instead of about 18 s.
+  The areas and edges are the same. Other path operations on shapes whose edges run along each other take less time too.
+- `shape_builder_with_sweep` and `try_shape_builder_with_sweep` give the arrangement that `shape_builder_with_mixed_lines`
+  gives, and a `FilledSweep`. `FaceMerger::with_sweep` takes it and does not sweep the shapes again when the sweep
+  is of the same shapes. It is empty for some inputs, such as open paths and closed gaps. For the same strips the merger
+  takes about 0.06 s to make instead of about 2 s.
+- `start_nearest` and the refits that keep a closed path's start (such as Simplify) start a path that crosses itself at
+  the start point on the way through the crossing that comes first along the old path. Before, a figure eight could
+  start on the later one.
+
+### craft-design-lint, craft-platform: `file/private-mode` follows more calls, and a FIFO does not stop a recovery move
+
+- `file/private-mode` counts a check as called at once in `Result::is_ok_and(found, check)` and the other calls by path
+  of `Iterator`, `Option` and `Result`, as in the method call. A check or a called function can have `&` or parentheses
+  around it. Before, such a check was reported although its caller removes the access control list.
+- A comparison by order with more bits than those of the group and others, such as `meta.mode() & 0o7777 >= 0o4000`, is
+  no longer reported. It asks for a special bit.
+- `adopt_legacy_recovery` no longer opens a FIFO that has the name of a recovery copy set aside. Before, the start of the
+  app waited until something wrote to it.
+
+### craft-pdf: an image past the pixel limit is refused before its data is read
+
+- An image with JPEG 2000 data and `/SMaskInData` 1 or 2 whose dictionary gives more pixels than the limit is refused
+  before its data is read. Before, under a soft mask or in a knockout group, the filters ahead of the JPEG 2000 data ran
+  first, and a device could be told that the image replaces what is under it, though it is not drawn.
+
+### craft-proof: a capital I with a combining dot above finds its breaks
+
+- `hyphen::installed_run_breaks` reads `I` with a combining dot above as it reads `İ`, in a word that ends in a capital
+  sigma and in the patterns of a Language pack that do not know the dot. Before, it missed the exception word `iος` and
+  the Turkish patterns.
+- In a word that ends in a capital sigma, an I with a mark below finds the same exception word with and without a dot
+  above. An exception word that keeps the dot comes first, for `İ` too.
+
+### craft-keymap, craft-menu: menu names of the user's own are not translated in the Keyboard Shortcuts dialog
+
+- `CommandDef::with_named_path` adds a menu path and says which of its parts are names of the user's own, such as a
+  folder of scripts. `CommandDef::own_names` holds them and `CommandDef::is_own_name` asks for one.
+- The Keyboard Shortcuts dialog and its summary show those parts as written. Before, a folder named File was shown as
+  Fichier in French. The same holds for the command's own name when the path ends in it and marks it. A path added with
+  `with_path` is translated as before.
+- In an area listed as a tree, a folder the user named like an app's submenu beside it is a menu of its own.
+- `CommandDef` has a new public field, so code that builds one with a struct literal adds `own_names: Vec::new()`. Code
+  that uses `CommandDef::new` does not change.
+
+### craft-ui-contract: a list shows its row in the scroll body around it, and below its frozen rows
+
+- A list or table that scrolls its own rows inside a scroll body also scrolls the body to the row that a key move, type
+  to select, a rename or `Collection::reveal` brings into view. Before, only its own rows scrolled, and the row could
+  stay outside the body's view.
+- Focus that arrives on a list by Tab or a request scrolls the body around it to its lead row, or to its first row when
+  it has no lead. Focus on a header cell scrolls the body to the cell. A collection in the body of a view, such as a node
+  canvas, does not pan the view for this.
+- A row brought into view shows below the frozen rows of a sheet, not behind them. The same goes for a row whose control
+  takes the focus.
+- A scroll body that gets shorter keeps a focused part of a zoomed collection in view also when the body showed only a
+  piece of the collection.
+
+### craft-mesh-ops: apps can set the size limits of an unwrap
+
+- New `unwrap::auto_unwrap_with_limits` takes `unwrap::UnwrapLimits`: the most vertices, before and after the unwrap, and
+  the most triangles. `UnwrapLimits::UNLIMITED` allows at most `u32::MAX` vertices and `MAX_NUMBERED_TRIANGLES`
+  triangles in the mesh. `auto_unwrap` keeps its limits of 20 million vertices and 4 million triangles.
+- `unwrap::auto_unwrap` returns `GeomError::OutOfMemory` and leaves the mesh unchanged when the memory for the layout
+  cannot be reserved. It already returned this error when it could not reserve memory for welding or additional UV
+  layouts. Before this change, the process ended if it could not allocate the rest of the layout's memory.
+  Allocating the new tangents still ends the process if it fails.
+
+### craft-pathops: merges of a drawing with many areas take less time
+
+- `FaceMerger` finds the faces of its shapes, the size of each region and the edges that faces share once for all of its
+  merges. What is left of one of 510 crossing strips takes about 0.06 s to find instead of about 1 s. The outlines are
+  the same.
+- A region whose source index is past the shapes no longer matches a face by its position. It is united as it is given.
+
+### Image readers: DDS, DPX, Cineon, FITS and SGI decode without a second full-size buffer
+
+- `craft-image-codecs`: the decoders of DDS with more than 8 bits a channel, DPX, Cineon, 16-bit and float FITS, and SGI
+  write the image's bytes directly. Before, they filled a full-size buffer of samples and copied it, which
+  `Limits::max_alloc` did not count. `craft-raster-codecs` gets the same change for the formats it shares, and for each
+  level in `dds::decode_levels`. DPX, Cineon and SGI still use a one-row buffer, and an image still needs a second
+  buffer while it is turned upright according to its orientation.
+- `craft-dds`: `Texture::decode16_ne_bytes_with_limit` returns 16-bit samples as bytes in native order. A 16-bit decode
+  of BC1 to BC3 no longer holds an 8-bit decode beside its result.
+- A FITS image of 8- or 16-bit integers opens as F32 when a value other than a blank pixel is negative or above 65535
+  after `BZERO` is added. When the F32 samples exceed `Limits::max_alloc`, the image is now refused before they are
+  allocated. Before, it was refused afterward.
 
 ### craft-font-store: no font is deleted without proof after an install or a removal that was cut short
 
@@ -51,6 +134,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A `match` that lists every variant of `Error` needs arms for the three new ones.
 - An invalid HTTPS address is refused before it can replace a source or clear its cached index.
 - A download that ends after its address left the list is left out of the result and the cache.
+
+### craft-ui-panels: the idle Extra Tools button is not reported as a tool's own button
+
+- While a rail's Extra Tools cell shows the Edit Toolbar icon, `commands::shown` reports it as the holder of every extra
+  tool, under the cell's own name. Before, it was reported as the button of one of them, so the command palette named that
+  tool beside the Edit Toolbar button.
+- craft-ui-contract: `commands::holds_group` records a button that holds a group's commands and shows none of them.
 
 ### craft-ui: `Link::spoken`
 
@@ -394,7 +484,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### Image readers: decode memory, damaged XMP, lone real masks and unsupported depths
 
 - `craft-raster-codecs`: the format modules' `decode` functions no longer copy the decoded samples, so one copy is held, as
-  `Limits::max_alloc` counts. A DDS image with more than 8 bits a channel is still copied once while it is decoded.
+  `Limits::max_alloc` counts.
 - `craft-metadata`, `craft-jxl` and `craft-heif` prefer valid UTF-8 XMP. When no valid block fits, `craft-metadata` and
   `craft-heif::items::read` use replacement characters, `craft-jxl` returns the first damaged box's bytes, and the HEIF
   decoder leaves XMP absent. Before, the first block was taken even when a later one was valid.
