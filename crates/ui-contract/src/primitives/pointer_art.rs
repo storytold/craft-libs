@@ -709,21 +709,21 @@ pub(crate) fn outline(pen: &Pen, rings: &[Vec<Pos2>], weight: OutlineWeight) {
     }
 }
 
-/// The rings round a tool's pointer, at [`OutlineWeight::ExtraBold`]. A ring with fewer than
-/// three points or with one that is not finite is left out.
+/// The rings round a tool's pointer, at [`OutlineWeight::ExtraBold`], every line over every halo: rings close together
+/// both stay whole. A ring with fewer than three points or with one that is not finite is left out.
 fn pointer_rings(pen: &Pen, rings: &[CursorRing]) {
     let [halo, line] = ring_widths(pen, OutlineWeight::ExtraBold);
+    let mut paths: Vec<(Vec<Vec2>, bool)> = Vec::new();
     for ring in rings.iter().filter(|ring| ring.points.len() > 2 && ring.points.iter().all(|p| p.is_finite())) {
         let points: Vec<Vec2> = ring.points.iter().map(|p| p.to_vec2()).collect();
         match ring.dashed.then(|| ring_dashes(&points)).flatten() {
-            Some(dashes) => {
-                for (width, color) in [(halo, pen.halo), (line, pen.fill)] {
-                    for dash in &dashes {
-                        pen.push(Mark::Path(dash.clone(), false, Stroke::new(width, color)));
-                    }
-                }
-            }
-            None => outline(pen, std::slice::from_ref(&ring.points), OutlineWeight::ExtraBold),
+            Some(dashes) => paths.extend(dashes.into_iter().map(|dash| (dash, false))),
+            None => paths.push((points, true)),
+        }
+    }
+    for (width, color) in [(halo, pen.halo), (line, pen.fill)] {
+        for (points, closed) in &paths {
+            pen.push(Mark::Path(points.clone(), *closed, Stroke::new(width, color)));
         }
     }
 }

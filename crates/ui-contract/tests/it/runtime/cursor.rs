@@ -1327,6 +1327,24 @@ fn a_dashed_ring_round_a_pointer_has_even_dashes() {
     assert_eq!(runs(3.0), Vec::<usize>::new(), "a ring too short for dashes is solid");
 }
 
+/// A dashed ring a point inside a solid one does not cut the solid one's line with its halo.
+#[trial]
+fn rings_close_together_stay_whole() {
+    let mut frames = frames(linux(), 2.0);
+    let rings = vec![CursorRing::new(circle_points(40.0)), CursorRing::dashed(circle_points(39.0))];
+    let image = painted(&mut frames, PaintedCursor::Crosshair.ringed(rings).toned(RingTone::BlackOnWhite)).image.expect("the rings");
+    let hot = image.hotspot.map(f32::from);
+    // The darkest pixel across the outer line, at each step round it.
+    let lightest = (0..360)
+        .map(|i| Vec2::angled(i as f32 / 360.0 * std::f32::consts::TAU))
+        .map(|way| {
+            let across = [39.75_f32, 40.0, 40.25].map(|r| (Vec2::new(hot[0], hot[1]) + way * r * 2.0).round());
+            across.map(|p| pixel(&image, p.x as i32, p.y as i32)[0]).into_iter().min().unwrap_or(255)
+        })
+        .max();
+    assert!(lightest.is_some_and(|light| light < 128), "the outer line is black all the way round: {lightest:?}");
+}
+
 /// A dashed ring far larger than the screen has a bounded number of dashes, a point given twice changes nothing, and a
 /// ring that is no ring leaves the pointer alone.
 #[trial]
@@ -1355,10 +1373,10 @@ fn a_tools_pointer_stays_whole_where_the_window_cannot_take_its_ring() {
     let arrow = PaintedCursor::arrow(false);
     let ringed = |radius: f32| arrow.clone().ringed(vec![CursorRing::new(circle_points(radius))]);
     // The region's edge runs through a ring of 20 points.
-    let edge = Rect::from_min_max(Pos2::new(AT.x - 10.0, AT.y - 200.0), Pos2::new(AT.x + 200.0, AT.y + 200.0));
-    let cut = |frames: &mut Frames, cursor: PaintedCursor| {
+    let edge = |left: f32| Rect::from_min_max(Pos2::new(AT.x + left, AT.y - 200.0), Pos2::new(AT.x + 200.0, AT.y + 200.0));
+    let cut_at = |frames: &mut Frames, cursor: PaintedCursor, left: f32| {
         frames.frame_in_viewport(ViewportId::ROOT, vec![moved(AT)], |ui| {
-            let region = cursor::CursorRegion::new(egui::LayerId::background(), edge);
+            let region = cursor::CursorRegion::new(egui::LayerId::background(), edge(left));
             cursor::request_within(ui.ctx(), Cursor::Painted(cursor.clone()), CursorPriority::Tool, region);
         });
         let mut paint = frames.take_paint().expect("the frames record their paint");
@@ -1366,6 +1384,7 @@ fn a_tools_pointer_stays_whole_where_the_window_cannot_take_its_ring() {
         let shapes = paint.shapes.iter().filter(|s| !matches!(s.shape, egui::Shape::Noop)).count();
         Seen { image: frames.cursor_image().cloned(), icon: frames.cursor_icon(), shapes }
     };
+    let cut = |frames: &mut Frames, cursor: PaintedCursor| cut_at(frames, cursor, -10.0);
 
     // A window that takes no images: the ring is painted in its region, and the arrow over it as it is on its own.
     let mut wayland = frames(linux().backend(Backend::Wayland), 2.0);
@@ -1388,6 +1407,10 @@ fn a_tools_pointer_stays_whole_where_the_window_cannot_take_its_ring() {
     let seen = cut(&mut frames, ringed(20.0));
     assert!(seen.image.is_none() && seen.icon == egui::CursorIcon::None, "the window shows no part of it");
     assert!(seen.shapes > rings, "the arrow is painted with the ring");
+    // The pointer has left the region, and the ring reaches back into it.
+    let seen = cut_at(&mut frames, ringed(20.0), 10.0);
+    assert!(seen.image.is_some_and(|image| image.rgba == alone.rgba), "the window has the arrow again");
+    assert_eq!(seen.shapes, rings, "the ring stays in the region");
 }
 
 /// On Windows with tool cursors at one or two pixels per point, a pointer inside a ring is as large as it is on its own,
