@@ -224,12 +224,12 @@ fn apply_section(s: &mut SectionProps, prl: &Prl) {
 
 /// Apply one of the sprms of a section's document grid.
 fn apply_doc_grid(s: &mut SectionProps, prl: &Prl) {
-    use craft_wordmodel::section::{DocGridType, MAX_CHAR_SPACE};
+    use craft_wordmodel::section::{DocGridType, MAX_CHAR_SPACE, MAX_GRID_PITCH, MIN_GRID_PITCH};
     let grid = s.doc_grid.get_or_insert_default();
     match (prl.op, prl.operand) {
         // SClmOperand ([MS-DOC] §2.9.237).
-        (S_CLM, [kind, ..]) => {
-            grid.kind = match kind {
+        (S_CLM, &[b0, b1, ..]) => {
+            grid.kind = match u16::from_le_bytes([b0, b1]) {
                 1 => DocGridType::LinesAndChars,
                 2 => DocGridType::Lines,
                 3 => DocGridType::SnapToChars,
@@ -240,7 +240,7 @@ fn apply_doc_grid(s: &mut SectionProps, prl: &Prl) {
         (S_DYA_LINE_PITCH, &[b0, b1, ..]) => {
             let pitch = i16::from_le_bytes([b0, b1]);
             if pitch > 0 {
-                grid.line_pitch = f32::from(pitch) / 20.0;
+                grid.line_pitch = (f32::from(pitch) / 20.0).clamp(MIN_GRID_PITCH, MAX_GRID_PITCH);
             }
         }
         // 4096ths of a point.

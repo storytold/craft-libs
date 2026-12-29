@@ -2,7 +2,7 @@
 //! ([MS-DOC] §2.6.4: `sprmSClm`, `sprmSDyaLinePitch`, `sprmSDxtCharSpace`).
 
 use craft_wordmodel::props::CharProps;
-use craft_wordmodel::section::{DocGrid, DocGridType, MAX_CHAR_SPACE};
+use craft_wordmodel::section::{DocGrid, DocGridType, MAX_CHAR_SPACE, MAX_GRID_PITCH};
 use craft_wordmodel::{Document, Paragraph, para_block};
 
 use super::{grpprl, one_section, struct_doc};
@@ -29,6 +29,9 @@ fn a_section_keeps_its_document_grid() {
 fn hostile_grid_values_stay_in_bounds() {
     let read = grid(&[(0x5032, &[0xFF, 0xFF]), (0x9031, &[0, 0]), (0x9031, &[0xFF, 0xFF]), (0x7030, &[0, 0, 0, 0x80])]).expect("a grid");
     assert_eq!((read.kind, read.line_pitch, read.char_space), (DocGridType::Default, DocGrid::default().line_pitch, -MAX_CHAR_SPACE));
+    // A kind is two bytes, and the longest pitch is past what the model takes.
+    let read = grid(&[(0x5032, &[1, 1]), (0x9031, &[0xFF, 0x7F])]).expect("a grid");
+    assert_eq!((read.kind, read.line_pitch), (DocGridType::Default, MAX_GRID_PITCH));
 }
 
 #[test]
