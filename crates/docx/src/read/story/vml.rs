@@ -305,7 +305,7 @@ impl Reader<'_> {
         let stroke = freeform_stroke.filter(|_| !transparent);
         let stroke_width = attr("strokeweight").and_then(|v| measure(v, 1.0)).unwrap_or(0.75).clamp(0.0, 100.0);
         let fill = vml_fill(shape, shapetype);
-        let shadow = crate::read::shape_style::vml_shadow(shape, shapetype);
+        let shadow = crate::read::shape_style::vml_shadow(shape, shapetype, grp.is_none().then_some((w, h)));
         let effects = craft_wordmodel::effects::ShapeEffects { shadow, ..Default::default() };
         let cap = match stroke_prop("endcap", None) {
             Some("square") => craft_wordmodel::connector::LineCap::Square,

@@ -269,8 +269,14 @@ fn shadow(shape: &str) -> Option<((f32, f32), craft_wordmodel::props::Rgb, f32)>
         o => panic!("{o:?}"),
     };
     let saved = of(&craft_docx::read(&craft_docx::write(&d).unwrap()).unwrap());
-    assert_eq!(saved.map(|s| s.1), of(&d).map(|s| s.1), "{shape}");
-    of(&d)
+    let read = of(&d);
+    let near = |a: f32, b: f32| (a - b).abs() < 0.02;
+    let same = match (&saved, &read) {
+        (Some(s), Some(r)) => near(s.0.0, r.0.0) && near(s.0.1, r.0.1) && s.1 == r.1 && near(s.2, r.2),
+        (s, r) => s.is_none() && r.is_none(),
+    };
+    assert!(same, "{shape}: {read:?} became {saved:?}");
+    read
 }
 
 #[test]
@@ -288,6 +294,8 @@ fn a_vml_shape_has_the_shadow_it_states() {
         // What it leaves out is VML's default: gray, opaque, 2 points each way.
         (r#"on="t""#, (2.0, 2.0), gray, 1.0),
         (r#"on="t" offset="6pt""#, (6.0, 2.0), gray, 1.0),
+        // Percent of the shape's size.
+        (r#"on="t" offset="50%,-10%""#, (35.0, -3.5), gray, 1.0),
     ] {
         let ((sx, sy), c, o) = rect(attrs).unwrap_or_else(|| panic!("{attrs}: no shadow"));
         assert!(near(sx, x) && near(sy, y) && near(o, opacity) && c == color, "{attrs}: {sx} {sy} {c:?} {o}");
@@ -295,6 +303,14 @@ fn a_vml_shape_has_the_shadow_it_states() {
     // Not shown: Word keeps the settings of a shadow that is off.
     assert_eq!(rect(r#"color="black" offset="3pt,3pt""#), None);
     assert_eq!(rect(r#"on="f" offset="3pt,3pt""#), None);
+    // A path without shadows has none, its own or its type's.
+    let off = r#"<v:path shadowok="f"/>"#;
+    let own = format!(r#"<v:rect style="width:70pt;height:35pt">{off}<v:shadow on="t"/></v:rect>"#);
+    assert_eq!(shadow(&own), None);
+    let typed = format!(
+        r##"<v:shapetype id="plain" o:spt="4">{off}</v:shapetype><v:shape type="#plain" style="width:70pt;height:35pt"><v:path arrowok="t"/><v:shadow on="t"/></v:shape>"##
+    );
+    assert_eq!(shadow(&typed), None);
     assert!(rect(r#"on="t" offset="NaN,1e40pt" opacity="NaN" color="x""#).is_some());
 }
 

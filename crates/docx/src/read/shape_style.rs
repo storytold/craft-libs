@@ -280,16 +280,28 @@ pub(crate) fn vml_fraction(v: &str) -> Option<f32> {
 
 /// A VML shape's shadow (`v:shadow`, ECMA-376 Part 4): its colour, opacity and offset,
 /// each left out taking VML's default. Shown only when it says `on`. The second shadow of a double
-/// or embossed one, and a perspective one's `matrix`, are left out.
-pub(crate) fn vml_shadow(shape: &El, shapetype: Option<&El>) -> Option<Shadow> {
+/// or embossed one, and a perspective one's `matrix`, are left out. An offset in percent is of the
+/// shape's `size`, where that is known in points.
+pub(crate) fn vml_shadow(shape: &El, shapetype: Option<&El>, size: Option<(f32, f32)>) -> Option<Shadow> {
     let e = shape.child("v:shadow").or_else(|| shapetype.and_then(|t| t.child("v:shadow")))?;
     if !e.attr("on").is_some_and(|v| matches!(v.trim(), "t" | "true" | "1")) {
         return None;
     }
+    // A path that can't have a shadow has none, whatever `v:shadow` says.
+    let shadow_ok = |e: &El| e.child("v:path").and_then(|p| p.attr("shadowok")).map(|v| !matches!(v.trim(), "f" | "false" | "0"));
+    if shadow_ok(shape).or_else(|| shapetype.and_then(shadow_ok)) == Some(false) {
+        return None;
+    }
     // `offset="x,y"`, 2 points each way where it says nothing; a bare number is in EMUs.
     let (x, y) = e.attr("offset").map_or(("", ""), |v| v.split_once(',').unwrap_or((v, "")));
-    let len = |v: &str| measure(v, 12_700.0).filter(|v| v.is_finite()).unwrap_or(2.0);
-    let (x, y) = (len(x), len(y));
+    let len = |v: &str, side: Option<f32>| {
+        let v = match v.trim().strip_suffix('%') {
+            Some(part) => part.trim().parse::<f32>().ok().zip(side).map(|(part, side)| part / 100.0 * side),
+            None => measure(v, 12_700.0),
+        };
+        v.filter(|v| v.is_finite()).unwrap_or(2.0)
+    };
+    let (x, y) = (len(x, size.map(|s| s.0)), len(y, size.map(|s| s.1)));
     let shadow = Shadow {
         color: e.attr("color").and_then(vml_color).unwrap_or(Rgb(0x80, 0x80, 0x80)),
         transparency: 100.0 - e.attr("opacity").and_then(vml_fraction).unwrap_or(1.0) * 100.0,
