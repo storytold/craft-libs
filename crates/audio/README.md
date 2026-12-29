@@ -135,7 +135,8 @@ count per run of them), so the audio after them stays in place.
 For a raw MP1/MP2/MP3, ADTS or AC-3 stream, `info.stream_end` says where the last whole frame ends
 and what follows it before the tags at the end of the file (an APEv2 tag, an ID3v1 tag): nothing,
 a frame cut short (its declared and available bytes), zero padding, or unknown bytes. Those bytes are
-never decoded and are not counted in `damaged`, so a checker can choose its own policy for them.
+not counted in `damaged`, so a checker can choose its own policy for them. They are not decoded either,
+unless tags fill the space of a cut frame's missing bytes; that frame still plays.
 
 ### Choose a track
 

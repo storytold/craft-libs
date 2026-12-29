@@ -737,13 +737,14 @@ pub struct AudioInfo {
     pub damaged: u64,
     /// How a raw stream of self-delimiting frames (MP1, MP2 or MP3, ADTS AAC, AC-3 or E-AC-3)
     /// ends after its last whole frame, for callers that check files: playback, `frames` and
-    /// `damaged` do not depend on it. `None` for other containers and for streams decoded through
-    /// symphonia.
+    /// `damaged` do not depend on it. `None` for other containers, for streams decoded through
+    /// symphonia, and when reading the end of the file failed.
     pub stream_end: Option<StreamEnd>,
 }
 
 /// Where a raw stream's last whole frame ends, and what the bytes after it hold. The bytes after
-/// the last whole frame are never decoded.
+/// the last whole frame are not decoded, except when the tags after a frame cut short are long
+/// enough to stand in for its missing bytes: that frame still plays and counts.
 ///
 /// `#[non_exhaustive]`: fields may be added, so it is only built by this crate.
 #[non_exhaustive]

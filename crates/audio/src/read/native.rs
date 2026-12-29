@@ -727,9 +727,11 @@ impl<T, F: Fn(&[u8]) -> Option<(usize, T)>> Scanner<'_, '_, F> {
         (self.frame_len)(&avail[..avail.len().min(max_len)]).filter(|&(n, _)| n > 0)
     }
 
-    /// How the stream ends when its last whole frame ends at `frames_end`.
-    fn end(&mut self, frames_end: u64) -> Result<StreamEnd> {
-        let tags_start = tags_start(self.src, frames_end, self.total)?;
+    /// How the stream ends when the scan's last frame spans `last` to `scanned_end`. The scan does
+    /// not know about tags: a last frame that reaches into them was cut short.
+    fn end(&mut self, last: u64, scanned_end: u64) -> Result<StreamEnd> {
+        let tags_start = tags_start(self.src, last, scanned_end, self.total)?;
+        let frames_end = if tags_start < scanned_end { last } else { scanned_end };
         let tail = if frames_end >= tags_start {
             StreamTail::Empty
         } else if let Some((n, _)) = self.declared_at(frames_end, tags_start).filter(|&(n, _)| frames_end + n as u64 > tags_start) {
@@ -755,23 +757,26 @@ impl<T, F: Fn(&[u8]) -> Option<(usize, T)>> Scanner<'_, '_, F> {
 }
 
 /// Where the tags at the end of a stream start: an ID3v1 tag in the last 128 bytes, and an APEv2
-/// tag (header and footer, or footer only) before it. Tags that would start before `frames_end`
-/// overlap the audio and are not tags. `total` when there are none.
-fn tags_start(src: &Src<'_>, frames_end: u64, total: u64) -> Result<u64> {
+/// tag (header and footer, or footer only) before it. A tag may start inside the last frame, from
+/// `last` to `frames_end`, when that frame was cut short; an APEv2 tag there must have its header,
+/// as its size alone may be wrong. `total` when there are none.
+fn tags_start(src: &Src<'_>, last: u64, frames_end: u64, total: u64) -> Result<u64> {
     let mut start = total;
-    if let Some(id3v1) = total.checked_sub(128).filter(|&at| at >= frames_end)
+    if let Some(id3v1) = total.checked_sub(128).filter(|&at| at > last)
         && src.read(id3v1, 3)? == b"TAG"
     {
         start = id3v1;
     }
     // The APEv2 footer: "APETAGEX", version, the tag's size without its header, item count,
     // flags (bit 31: the tag has a header too), 8 reserved bytes; little-endian.
-    if let Some(footer) = start.checked_sub(32).filter(|&at| at >= frames_end) {
+    if let Some(footer) = start.checked_sub(32).filter(|&at| at > last) {
         let f = src.read(footer, 32)?;
         if &f[..8] == b"APETAGEX" {
             let size = u64::from(u32::from_le_bytes([f[12], f[13], f[14], f[15]]));
             let header = if u32::from_le_bytes([f[20], f[21], f[22], f[23]]) & (1 << 31) != 0 { 32 } else { 0 };
-            if let Some(at) = start.checked_sub(size + header).filter(|&at| size >= 32 && at >= frames_end) {
+            if let Some(at) = start.checked_sub(size + header).filter(|&at| size >= 32 && at > last)
+                && (at >= frames_end || (header != 0 && src.read(at, 8)? == b"APETAGEX"))
+            {
                 start = at;
             }
         }
@@ -793,8 +798,8 @@ fn all_zero(src: &Src<'_>, from: u64, to: u64) -> Result<bool> {
     Ok(true)
 }
 
-/// A raw stream's frames (offset, length, description) and how it ends.
-type RawFrames<T> = (Vec<(u64, u32, T)>, StreamEnd);
+/// A raw stream's frames (offset, length, description) and how it ends, if its end could be read.
+type RawFrames<T> = (Vec<(u64, u32, T)>, Option<StreamEnd>);
 
 /// Frame lengths of a raw stream of self-delimiting frames from `at`: `frame_len(rest)` gives the
 /// length and a description of a frame starting at `rest`, or `None`. The first frame must be
@@ -826,8 +831,9 @@ fn raw_frames<T>(src: &Src<'_>, at: u64, frame_len: impl Fn(&[u8]) -> Option<(us
     if let Some(e) = sc.failed.take() {
         return Err(e);
     }
-    // `p` is where the last whole frame ends: the scan stops only there.
-    let end = sc.end(p)?;
+    // `p` is where the last frame ends: the scan stops only there. Playback does not need to know
+    // how the stream ends, so a failed read there does not fail the stream.
+    let end = frames.last().and_then(|&(last, ..)| sc.end(last, p).ok());
     Ok(Some((frames, end)))
 }
 
@@ -870,7 +876,7 @@ fn open_adts<'a>(src: &Src<'a>, at: u64) -> Option<Result<Native<'a>>> {
         n.info.frames = frames.iter().map(|f| u64::from(f.2)).sum();
         n.frames_known = true;
     }
-    n.info.stream_end = Some(end);
+    n.info.stream_end = end;
     Some(Ok(n))
 }
 
@@ -923,7 +929,7 @@ fn open_mpa<'a>(src: &Src<'a>, at: u64) -> Option<Result<Native<'a>>> {
         Some(limit.unwrap_or(total)),
     )
     .map(|mut n| {
-        n.info.stream_end = Some(end);
+        n.info.stream_end = end;
         Ok(n)
     })
 }
@@ -946,7 +952,7 @@ fn open_ac3<'a>(src: &Src<'a>, at: u64) -> Option<Result<Native<'a>>> {
     };
     native(Container::Ac3, Packets::Raw { frames, src: src.clone(), next: 0 }, &CodecParams::new(CodecId::Ac3), &lookahead, 0, None, Some(total)).map(
         |mut n| {
-            n.info.stream_end = Some(end);
+            n.info.stream_end = end;
             Ok(n)
         },
     )
@@ -1623,13 +1629,27 @@ mod stream_end_tests {
     fn a_stream_cut_inside_its_last_frame_reports_the_cut_frame() {
         let whole = stream();
         let (whole_frames, ..) = read(&whole).unwrap();
-        for file in [whole[..whole.len() - 160].to_vec(), [&whole[..whole.len() - 160], &id3v1()[..]].concat()] {
+        let cut = &whole[..whole.len() - 160];
+        for file in [cut.to_vec(), [cut, &id3v1()].concat()] {
             let (frames, damaged, end) = read(&file).unwrap();
             assert!(frames < whole_frames && damaged == 0);
             let StreamTail::CutShortFrame { declared, available } = end.tail else { panic!("{:?}", end.tail) };
             assert!(available < declared, "{declared} {available}");
             assert_eq!(end.frames_end + available, end.tags_start);
             assert_eq!(&file[end.frames_end as usize..][..2], &[0xFF, 0xFB], "the cut frame's header");
+        }
+    }
+
+    /// Tags long enough to fill the space of the last frame's missing bytes are still tags.
+    #[test]
+    fn a_tag_does_not_complete_a_frame_cut_short() {
+        let whole = stream();
+        for (missing, tags) in [(128, id3v1()), (60, id3v1()), (20, ape()), (150, [ape(), id3v1()].concat())] {
+            let cut = whole.len() - missing;
+            let (.., end) = read(&[&whole[..cut], &tags].concat()).unwrap();
+            assert_eq!(end.tags_start, cut as u64, "{missing} bytes missing");
+            assert_eq!(end.frames_end, (whole.len() - 417) as u64, "{missing} bytes missing");
+            assert_eq!(end.tail, StreamTail::CutShortFrame { declared: 417, available: 417 - missing as u64 });
         }
     }
 
@@ -1770,6 +1790,26 @@ mod adts_tests {
         }
         let opened = Decoder::open(FailsFrames(frame(3).repeat(64)), Some("aac"), &DecodeOptions::default());
         assert!(matches!(opened, Err(AudioError::Io(_))), "{:?}", opened.err());
+    }
+
+    /// Only the check for tags at the end of the file fails: the audio still opens.
+    #[test]
+    fn a_source_failing_during_the_tag_check_still_opens() {
+        struct FailsTags(Vec<u8>);
+        impl ByteSource for FailsTags {
+            fn len(&self) -> u64 {
+                self.0.len() as u64
+            }
+            fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+                if buf.len() == 3 && offset + 128 == self.len() {
+                    return Err(std::io::Error::other("the source failed"));
+                }
+                self.0.as_slice().read_at(offset, buf)
+            }
+        }
+        let file = [frame(3).repeat(4), vec![0; 200]].concat();
+        let opened = Decoder::open(FailsTags(file), Some("aac"), &DecodeOptions::default());
+        assert_eq!(opened.unwrap().info().stream_end, None);
     }
 
     /// ADTS-framed HE-AAC whose sample durations count core frames is not cut to the durations'
