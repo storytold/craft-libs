@@ -16,7 +16,7 @@
 //! looks.style::<LevelMeter>(|cx, key| {
 //!     LevelMeter::style(cx, key)
 //!         .scale(MeterScale::new(-72.0, 0.0).unwrap_or_default())
-//!         .boundaries(-12.0, -3.0)
+//!         .boundaries(-12.0, -6.0)
 //! });
 //! // Pass `looks` to `InstallSpec::looks` before installing the runtime.
 //! // One hold per channel, kept between frames: a 1.5 s hold, then a fall of 20 dB per second.
