@@ -183,7 +183,10 @@ impl FakeStore {
     }
 
     /// Has the index at `url` "download" as `bytes` once added as a source.
+    /// A registration replaces any earlier one that matches by [`same_source_address`],
+    /// so lookup has one match.
     pub fn serving_index(mut self, url: &str, bytes: Vec<u8>) -> FakeStore {
+        self.served_indexes.retain(|address, _| !same_source_address(address, url));
         self.served_indexes.insert(url.to_owned(), bytes);
         self
     }

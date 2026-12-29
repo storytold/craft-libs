@@ -197,8 +197,9 @@ impl FontStore {
     /// Gives the source the user added at `url` the address `new_url`, from the user's own action.
     /// If the trimmed `new_url` exactly matches the listed address, nothing changes. A different
     /// spelling of the same request, such as a different `#fragment`, is accepted. The source keeps
-    /// its place in the list and is otherwise treated as newly added. Its cached index and
-    /// `last_sha256` are dropped. Families installed from it stay installed.
+    /// its place in the list and is otherwise treated as newly added. Its old `last_sha256` is
+    /// dropped. If its cached index file can't be deleted, it stays until the next download from
+    /// that address. Families installed from it stay installed.
     ///
     /// [`Error::NotAllowed`] for an agent, [`Error::BadUrl`] for an invalid new HTTPS address,
     /// [`Error::SourceListed`] for one that another source has ([`crate::same_source_address`]),
@@ -236,9 +237,10 @@ impl FontStore {
         Ok(UserSource { url: url.to_string(), added_at, last_sha256: None })
     }
 
-    /// Removes a source the user added, and its cached index, from the user's own action. Families
-    /// installed from it stay installed. [`Error::NotAllowed`] for an agent, and [`Error::Io`] when
-    /// `settings.json`, which has the list, can't be read.
+    /// Removes a source the user added, and its cached index, from the user's own action. If the
+    /// cached index file can't be deleted, it stays until the next download from that address.
+    /// Families installed from it stay installed. [`Error::NotAllowed`] for an agent, and
+    /// [`Error::Io`] when `settings.json`, which has the list, can't be read.
     pub fn remove_user_source(&self, url: &str) -> Result<(), Error> {
         if self.caller != Caller::User {
             return Err(Error::NotAllowed);
