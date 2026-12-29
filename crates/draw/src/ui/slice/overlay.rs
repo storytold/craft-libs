@@ -4,8 +4,8 @@
 
 use super::{EdgeSnap, Run, SliceEvent, SliceItem, SliceOrigin, SliceRules, SliceToolWords, handle_point, snapped_handle, snapped_move, whole};
 use crate::geometry::slice::{HANDLES, resized_rect};
-use craft_behavior::geometry::{SnapKinds, SnapLine};
 use craft_behavior::geometry::geom::clip_segment;
+use craft_behavior::geometry::{SnapKinds, SnapLine};
 use craft_behavior::kurbo::{Point, Rect as DocRect, Vec2 as DocVec};
 use craft_behavior::{
     Axis, CursorIcon, GestureId, Granularity, HitLevel, HitPriority, HitShape, Intent, Metrics, NavShape, PartKey, PointerButton, PressPhase, Roving,
