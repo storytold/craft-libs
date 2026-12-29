@@ -22,6 +22,81 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - New in `hayro-interpret`: `Device::groups_text_fill_and_stroke`. A device that returns `true` gets the group. The
   default is `false`, and such a device gets the same calls as before.
 
+### craft-menu: the shortcut summary names a command's submenus
+
+- `summary::text`, `summary::text_for` and `summary::html` write the submenus of a command before its label, as the
+  Keyboard Shortcuts table shows them: `Scripts › Print › Run` under File. Before, they wrote the label alone, so two
+  scripts of the same name in two folders had the same name in the summary.
+- The message about a shortcut in use dropped a holder whose shown name matched another's. The message and the detail
+  pane now name holders of the same label with their menus when they have any.
+- In `Layout::CommandLists` the line under the New Shortcut field names every command that the shortcut conflicts
+  with. Before, it named the first one.
+- Empty parts of a menu path are left out of the names in the table and the summary.
+- Where the summary writes the scope of a shortcut that has another scope than its command, it names a panel by the
+  label from `Scopes::with_labelled_panel`. Before, it used the panel's id.
+- The table and the message about a shortcut in use name the application scope with the dialog's own word for it
+  (`keyboardShortcuts.application`). Before, they looked for a row `Application` in the app's catalog.
+
+### craft-pdf: SVG in a PDF is read with the usvg of craft-svg
+
+- `craft_pdf::write::svg` parses with usvg 0.48.1, the version craft-svg uses, where it had usvg 0.47.0 from crates.io.
+  The fixes in `vendor/usvg` now reach drawings in a PDF too, with the same `usvg` and `simplecss` entries in your
+  `[patch.crates-io]` as for craft-svg. `write::svg::usvg` is `craft_svg::tree::usvg`, so the options and the font
+  database are the types that craft-svg takes.
+- `vendor/krilla-svg` is a copy of krilla-svg 0.8.1 that draws from this usvg. It needs no entry in your
+  `[patch.crates-io]`. `write::svg::SvgSettings` is the type of this copy. An app that names usvg 0.47, fontdb 0.23 or
+  krilla-svg for this module takes the types from `write::svg` and `write::svg::usvg` instead. Fonts the database names
+  by file (`Source::File`) are read into memory and share a 512 MiB read limit per drawing. `Document::draw` returns
+  `Error::Draw` if a file that `Document::parse` could read can't be read within the limit any more or contains invalid
+  font data by then. Already mapped fonts (`Source::SharedFile`) and in-memory fonts (`Source::Binary`) are used as is.
+- With usvg 0.48, a drawing with a `viewBox` and only a width or only a height keeps the proportions of the `viewBox`,
+  and a plain `href` goes before `xlink:href`. Text of weight 400 in a variable font is drawn at 400, also when the
+  font's own default is another weight, and the underline and the baseline follow the axes that the drawing sets.
+- `max_style_parts` of the options also counts for the SVGs embedded in the drawing, and one past it is left out and
+  counted in `Document::omitted_svgs`. The new `craft_svg::tree::EmbeddedAllowance::check_text_for` takes the limit and
+  the style sheet from the options of the conversion.
+
+### craft-geom: the compiler warns when the answer of a smoothing call is dropped
+
+- `SubPath::smooth_anchor` and `Anchor::smooth_between` are `#[must_use]`. They return `false` and change nothing when
+  the neighbors give no direction. Code that ignores the result now gets the `unused_must_use` warning, which is an
+  error in a build that denies warnings. Handle `false`, or write `let _ =` where the result does not matter. An anchor
+  that is already smooth with both handles still gives `true`.
+- When computing new handles, both return `false` if a neighbor is non-finite or a new handle would be.
+- For a subpath with anchors, `usize::MAX` no longer panics with overflow checks. `smooth_anchor` returns `false`,
+  and `segment` and `segment_is_line` wrap the index around the anchor count.
+
+### craft-keymap, craft-menu: an open Keyboard Shortcuts dialog follows a replaced keymap
+
+- When an app replaces the keymap while the dialog is open, the table shows the new names, menu paths and icons of
+  commands that keep their ids and places, and the keyboard pane shows new default shortcuts. Before, both kept the old
+  content until the view or the user's shortcuts changed.
+- New `Keymap::basis` and `Keymap::has_basis` tell a cache built from a keymap whether the catalog, the scopes, the
+  platform, the reserved chords or the shared tool keys are still the same.
+- A second `Keymap::with_reserved` brings back the default shortcuts that only the first call's chords dropped. Before,
+  they stayed dropped.
+
+### craft-pathops: Pathfinder operations can report shapes they cannot combine
+
+- New `try_pathfinder_woven` and `try_regions_woven` return a `PathOpsError` when the edges of the shapes cross too often
+  or the shapes are not valid. `pathfinder_woven` and `regions_woven` still give no shapes then, which looks the same as
+  an operation that leaves nothing. For Unite, `try_pathfinder_woven` also fails when only one of the shapes is refused,
+  which `pathfinder_woven` leaves out of the union.
+
+### craft-ui-widgets, craft-ui-contract, craft-behavior: a slider bound to NaN or infinity has no value
+
+- `Slider`, `SliderField`'s slider, `RangeSlider`, `AngleDial` and `PointPicker` treat a bound NaN or infinity as a mixed
+  value: they show no thumb, fill or needle where a mixed value shows none, and the first step counts from the same place.
+  Before, an arrow key on a slider bound to NaN went to the start of its range. `ThumbRow` already did this.
+- A `Fader` bound to infinity shows no cap, and its value does not read `floor_text`; the marks on its scale stay. Bind a
+  silent fader to the start of its range.
+- Assistive technology gets no number for a `Numeric` whose value is NaN or infinite. `Slider`, `RangeSlider`,
+  `ThumbRow` and `NumberField` ignore NaN or infinity in a `SetValue` request.
+- A drag that starts at NaN can commit even when the app keeps NaN until release.
+- A drag of one end of a `RangeSlider` goes on when the other end is NaN, and when the app stores the ends in `f32`.
+  Dragging the body requires two finite ends.
+- `same_in_f32` and `same_in_f32_at` treat two NaNs as the same value and match infinity only to itself.
+
 ### craft-dwg: the unpacked size of a DWG section follows the DWG limit
 
 - With `StreamLimits::max_dwg_bytes` or `Limits::max_dwg_bytes` over 512 MiB, one section of the drawing may unpack to
