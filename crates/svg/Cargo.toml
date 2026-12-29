@@ -14,8 +14,12 @@ workspace = true
 # when one of them changes (craft-common-actions' select-platforms).
 [package.metadata.craft]
 reads = [
+    "crates/font-subset/tests/data/abeezee/ABeeZee-Regular.ttf",
     "crates/font-subset/tests/data/abel/Abel-Regular.ttf",
+    "crates/font-subset/tests/data/bbhbartle/BBHBartle-Regular.ttf",
+    "crates/font-subset/tests/data/ubuntu/Ubuntu-Regular.ttf",
     "crates/ui-contract/tests/fonts/NotoSans-test.ttf",
+    "crates/ui-contract/tests/fonts/NotoSansArabic-test.ttf",
 ]
 
 [dependencies]

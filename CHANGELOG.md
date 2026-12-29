@@ -4,6 +4,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### vendor/usvg: a compound emoji in a span with another font no longer ends the app
+
+- An SVG text whose `tspan` has another font is read when the two fonts draw a character with different numbers of glyphs,
+  such as an emoji of several code points or a letter with a combining accent. Before, reading it could panic, or leave
+  out or repeat the glyphs next to that character. In right-to-left text, a letter could lose its dots.
+- A fallback font gives the characters it has also when it draws the text with another number of glyphs. Before, those
+  characters stayed empty boxes. When a font lacks an accent and a fallback font has both the letter and the accent, the
+  letter comes from the fallback font too.
+- An app gets this with the `usvg` entry in its `[patch.crates-io]`.
+
 ### craft-dialogs, craft-host: a file that appears after a Save panel closes is asked about
 
 - `FilePanels` looks whether a file is at the answered name as the Save panel closes. When none was there and another

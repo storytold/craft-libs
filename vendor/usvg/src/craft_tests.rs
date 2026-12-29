@@ -355,3 +355,75 @@ fn a_drawing_keeps_as_many_styles_as_its_options_say() {
     }
     assert_eq!(Options::default().max_style_parts, 4_000_000);
 }
+
+/// Pieces of text end where both fonts end a cluster, in both directions, and a run that one font
+/// has no glyph for is a piece for each cluster of the other. The tests in
+/// `crates/svg/src/tree/font_tests.rs` read such text from a drawing.
+#[cfg(feature = "text")]
+#[test]
+fn two_fonts_are_merged_where_both_end_a_cluster() {
+    use crate::text::layout::{ByteIndex, DatabaseExt, Glyph, merge_glyphs};
+
+    let mut fontdb = fontdb::Database::new();
+    fontdb.load_font_data(
+        include_bytes!("../../../crates/font-subset/tests/data/abel/Abel-Regular.ttf").to_vec(),
+    );
+    let id = fontdb.faces().next().unwrap().id;
+    let font = std::sync::Arc::new(fontdb.load_font(id, &[]).unwrap());
+    // Each glyph as its run, the start of its cluster and its length.
+    let list = |glyphs: &[(usize, usize, usize)], id: u32| -> Vec<Glyph> {
+        glyphs
+            .iter()
+            .map(|&(run, start, cluster_len)| Glyph {
+                id: crate::GlyphId(id),
+                byte_idx: ByteIndex::new(start),
+                run,
+                cluster_len,
+                text: String::new(),
+                dx: 0,
+                dy: 0,
+                width: 0,
+                font: font.clone(),
+            })
+            .collect()
+    };
+    let pieces = |first: &[(usize, usize, usize)], second: &[(usize, usize, usize)]| {
+        let pieces = std::cell::RefCell::new(Vec::new());
+        let merged = merge_glyphs(list(first, 1), list(second, 2), |a, b| {
+            assert!(a.iter().all(|g| g.id.0 == 1) && b.iter().all(|g| g.id.0 == 2));
+            pieces.borrow_mut().push((a.len(), b.len()));
+            b.len() == 1
+        });
+        // The second font gives the pieces for which it has one glyph.
+        let pieces = pieces.into_inner();
+        let expected = pieces.iter().flat_map(|&(a, b)| {
+            let (len, id) = if b == 1 { (b, 2) } else { (a, 1) };
+            std::iter::repeat_n(id, len)
+        });
+        assert!(merged.iter().map(|g| g.id.0).eq(expected));
+        pieces
+    };
+
+    // Ligatures of the characters 0 and 1 in one font, and 1 and 2 in the other.
+    assert_eq!(
+        pieces(
+            &[(0, 0, 2), (0, 2, 1), (0, 3, 1)],
+            &[(0, 0, 1), (0, 1, 2), (0, 3, 1)]
+        ),
+        [(2, 2), (1, 1)]
+    );
+    // The same from right to left, with a cluster of two glyphs at the end.
+    assert_eq!(
+        pieces(
+            &[(0, 3, 1), (0, 1, 2), (0, 0, 1)],
+            &[(0, 3, 1), (0, 2, 1), (0, 0, 2), (0, 0, 0)]
+        ),
+        [(1, 1), (2, 3)]
+    );
+    // The second font has no glyph for the first run, and the first font none for the last.
+    assert_eq!(
+        pieces(&[(0, 0, 1), (0, 1, 1), (1, 2, 1)], &[(1, 2, 1), (2, 3, 1)]),
+        [(1, 0), (1, 0), (1, 1), (0, 1)]
+    );
+    assert_eq!(pieces(&[], &[]), []);
+}
