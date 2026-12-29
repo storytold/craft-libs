@@ -8,7 +8,7 @@ mod image_stream;
 
 use std::io::{Cursor, Seek, SeekFrom};
 
-use exr::block::{UncompressedBlock, chunk::TileCoordinates, lines::LineRef};
+use exr::block::{UncompressedBlock, chunk::TileCoordinates, lines::LineRef, reader::Reader};
 use exr::image::read::layers::ChannelsReader;
 use exr::math::Vec2;
 use exr::meta::{MetaData, attribute::SampleType as ExrSample, header::Header};
@@ -332,9 +332,16 @@ impl<'s> ReadChannels<'s> for ReadPixels {
     }
 }
 
-/// Decodes the channels of `plan` from part `index`, on `stage` when there is one. The image's own
-/// buffer is the only one of its size. [`read_meta`] has checked the file's previews.
-fn read_image(bytes: &[u8], header: &Header, index: usize, plan: ColorPlan, stage: Option<Stage>) -> Result<Image, CodecError> {
+/// The `exr` crate's reader of a flat file, its headers read and checked. The crate refuses some that
+/// [`read_meta`] accepts, such as those with subsampled channels, and does so here, before
+/// [`read_image`] allocates. [`read_meta`] has checked the file's previews.
+fn open_chunks(bytes: &[u8]) -> Result<Reader<Cursor<&[u8]>>, CodecError> {
+    exr::block::read(Cursor::new(bytes), false).map_err(map_exr)
+}
+
+/// Decodes the channels of `plan` from part `index` of the file that [`open_chunks`] opened, on
+/// `stage` when there is one. The image's own buffer is the only one of its size.
+fn read_image(chunks: Reader<Cursor<&[u8]>>, header: &Header, index: usize, plan: ColorPlan, stage: Option<Stage>) -> Result<Image, CodecError> {
     let (w, h) = match &stage {
         Some(stage) => stage.size,
         None => (u32::try_from(header.layer_size.0).map_err(err)?, u32::try_from(header.layer_size.1).map_err(err)?),
@@ -347,7 +354,7 @@ fn read_image(bytes: &[u8], header: &Header, index: usize, plan: ColorPlan, stag
     let origin = stage.as_ref().map_or((0, 0), |stage| stage.origin);
     let reader = PixelReader { plan, width: w as usize, origin, pixels: alloc_zeroed(len)? };
     let only = OnlyPart { inner: ReadPixels(std::cell::Cell::new(Some(reader))), index, seen: std::cell::Cell::new(0) };
-    let part = only.first_valid_layer().all_attributes().from_buffered(Cursor::new(bytes)).map_err(map_exr)?;
+    let part = only.first_valid_layer().all_attributes().from_chunks(chunks).map_err(map_exr)?;
     let mut image = Image::from_raw(w, h, layout, sample, part.layer_data.channel_data)?;
     if stage.is_some() {
         let origin = (i32::try_from(origin.0).map_err(err)?, i32::try_from(origin.1).map_err(err)?);
@@ -400,7 +407,8 @@ pub(crate) fn decode(bytes: &[u8], limits: &Limits) -> Result<Image, CodecError>
 
     let pick = pick_part(&meta);
     let header = meta.headers.get(pick).ok_or_else(|| err("no parts"))?;
-    let mut img = read_image(bytes, header, pick, ColorPlan::of_part(header)?, stage_of(header, limits)?)?;
+    let chunks = open_chunks(bytes)?;
+    let mut img = read_image(chunks, header, pick, ColorPlan::of_part(header)?, stage_of(header, limits)?)?;
     if meta.headers.len() > 1 {
         let total = u32::try_from(meta.headers.len()).ok();
         img.warnings.push(DecodeWarning::MoreParts { total });
@@ -444,7 +452,8 @@ pub(crate) fn decode_part(bytes: &[u8], index: usize, limits: &Limits) -> Result
         return Err(err(format!("part index {index} is out of range ({} parts)", meta.headers.len())));
     }
     let header = &meta.headers[index];
-    read_image(bytes, header, index, ColorPlan::of_part(header)?, stage_of(header, limits)?)
+    let chunks = open_chunks(bytes)?;
+    read_image(chunks, header, index, ColorPlan::of_part(header)?, stage_of(header, limits)?)
 }
 
 /// Decodes the named channels of one flat part (exact names as the file stores them, e.g.
@@ -462,6 +471,7 @@ pub(crate) fn decode_channels(bytes: &[u8], index: usize, names: &[&str], limits
         return Err(err(format!("part index {index} is out of range ({} parts)", meta.headers.len())));
     }
     let header = &meta.headers[index];
+    let chunks = open_chunks(bytes)?;
     let mut picked: Vec<usize> = Vec::with_capacity(names.len());
     for name in names {
         let at = header.channels.list.iter().position(|c| c.name.to_string() == *name);
@@ -482,7 +492,7 @@ pub(crate) fn decode_channels(bytes: &[u8], index: usize, names: &[&str], limits
         // Also when the wider channel is a named one that the layout leaves out.
         plan.sample = SampleType::F32;
     }
-    read_image(bytes, header, index, plan, None)
+    read_image(chunks, header, index, plan, None)
 }
 
 /// Encode an image as named floating-point EXR channels using the requested compression.
@@ -610,6 +620,42 @@ mod preview_tests {
             cropped[at..at + 8].copy_from_slice(&[2i32.to_le_bytes(), 1i32.to_le_bytes()].concat());
             assert_eq!(decode(&cropped, &Limits::default()).unwrap().dimensions(), (3, 2));
             assert_eq!(crate::options::refusal::count(|| decode(&cropped, &Limits::default())), 1);
+        }
+    }
+
+    /// Channel sampling that the reader refuses is reported before the image's buffer is allocated,
+    /// and before the channels are chosen. Every allocation is refused here, so the error for a failed
+    /// one would show.
+    #[test]
+    fn refused_channel_sampling_is_reported_before_the_buffer_is_allocated() {
+        let img = Image::from_f32(2, 2, ChannelLayout::Rgb, &[0.5; 12]).unwrap();
+        let mut file = encode(&img, Plan { layout: ChannelLayout::Rgb, sample: SampleType::F32 }, &EncodeOptions::default()).unwrap();
+        // The first channel, B: its name, sample type and linearity, then its x and y sampling.
+        let tag = b"channels\0chlist\0";
+        let at = file.windows(tag.len()).position(|w| w == tag).unwrap() + tag.len() + 4 + 2 + 8;
+        assert_eq!(file[at..at + 8], [1, 0, 0, 0, 1, 0, 0, 0]);
+        let limits = Limits::default();
+        for (sampling, malformed) in [(2u32, false), (0, true)] {
+            file[at..at + 4].copy_from_slice(&sampling.to_le_bytes());
+            file[at + 4..at + 8].copy_from_slice(&sampling.to_le_bytes());
+            let results = crate::options::refusal::after(0, || {
+                [
+                    decode(&file, &limits),
+                    decode_part(&file, 0, &limits),
+                    decode_channels(&file, 0, &["R", "G", "B"], &limits),
+                    decode_channels(&file, 0, &["Z"], &limits),
+                ]
+            });
+            for (i, result) in results.into_iter().enumerate() {
+                let error = result.map(|image| image.dimensions()).unwrap_err();
+                // Subsampling is a feature that is not there; a factor of 0 is damage.
+                let expected = if malformed {
+                    matches!(&error, CodecError::Malformed { message, .. } if message.contains("sampling"))
+                } else {
+                    matches!(&error, CodecError::Unsupported { reason, .. } if reason.contains("subsampling"))
+                };
+                assert!(expected, "sampling {sampling}, call {i}: {error:?}");
+            }
         }
     }
 
