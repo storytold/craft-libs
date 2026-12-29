@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract: a button keeps its label in a short `SpaceBetween` row
+
+- In a `RowAlign::SpaceBetween` row that does not wrap and is too short for its children, a text that elides or wraps,
+  or a link that elides, narrows before a button beside it, and a field gives its blank length first. Before, the first
+  child kept its width and the button after it showed a cut label while the text still had room.
+
 ### craft-mesh-ops: normals and tangents can return an out-of-memory error
 
 - New `Mesh::try_compute_normals`, `Mesh::try_compute_tangents` and `Mesh::try_compute_tangents_split` return
@@ -363,6 +369,21 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A tool that runs when the person leaves the chat or closes the window is saved as failed. Before, it was still shown as
   running when the chat was opened again. One that an earlier version saved as running is shown as failed too.
 - New words: `agent.lastSaveFailed`, `agent.memorySaveFailed` and `agent.earlierMemorySaveFailed`.
+
+### craft-agent: a saved chat that can't be read back is named and kept
+
+- When the saved chat is damaged, written by another version or refused by the system, the panel says why under the
+  conversation. Before, the chat was shown as empty and the empty chat was saved over the file.
+- The file stays as it is until a new request is saved or New chat is pressed. It is then renamed to a free name
+  beside it, such as `transcript.unread-1.json`, together with the program's conversation (`session.unread-1.json`).
+  When New chat can't rename one of the two, both stay and the panel says so.
+- `transcript.json` and `session.json` carry the same new `chat` id. A conversation that could not be renamed at the end
+  of a turn has another one, so it is kept and not resumed when the chat is opened again. Files without an id are read
+  as before.
+- `Agent::save_history` keeps a file that `Agent::load_history` could not read in the same way. `Worker` reports such a
+  conversation with the new `ChatEvent::Unread`, and the panel says that the agent does not remember the chat.
+- A saved chat over 64 MiB is not read, and a chat that would be larger is not saved; the panel says so.
+- New words: `agent.readFailed` and `agent.memoryReadFailed`.
 
 ### craft-aaf: OMF files are written in the layout of the Bento specification, and clips in nested scopes are read
 
