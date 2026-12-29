@@ -256,6 +256,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `SubPath::closed_for_fill` gives a subpath closed that way. A caller that closes a filled open subpath itself uses it
   instead of setting `closed`, which makes those two handles part of the outline.
 
+### craft-ui-contract: closed documents leave less in the interface's memory
+
+- An app that shows a panel under a new id for each document kept the panel's memoized views, `Lazy` children and
+  collection rows after the document had closed, for as long as it ran. Now the 32 scroll areas that left the
+  screen last keep them. The areas that leave in one frame count as one. A tab that is shown again after that runs its
+  views again and takes the extents of its rows from their estimates until they show.
+- A container that never changed its window mode, and one that does not collapse and was never closed, no longer leaves a
+  memory slot when it goes. When such a container was hidden for a while and shows again with
+  `Collapse::initially_open(false)`, it starts closed.
+- The records of components that have gone and of their popups are dropped.
+- Dropping a memoized view's returned value or a derived value whose destructor uses the interface's memory (such as
+  `reset_scroll`) no longer panics.
+
 ### craft-platform: a picture copied by a program that offers only the picture pastes on X11
 
 - Some X11 programs, such as `xclip`, answer a request for a format they don't have with the content they do have. A

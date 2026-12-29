@@ -307,7 +307,7 @@ impl Host for LayerHost {
         if let Some(pos) = placement.pos {
             // A float takes the width of an anchor below which it hangs (`Overlay::least_width`). One moved off its
             // opener's panel keeps the least width it had there.
-            if overlay.min_width == MinWidth::Anchor && overlay.opener.as_ref().is_some_and(|first| first.active(&ctx, None).0.on_panel) {
+            if overlay.min_width == MinWidth::Anchor && overlay.opener.as_ref().is_some_and(|first| first.active(&ctx, id, None).0.on_panel) {
                 overlay.min_width = MinWidth::Points(overlay::anchor_floor(&ctx, id, &overlay, self.exiting));
             }
             overlay.place = Place::Float(FloatPlace::at(Pos2::from(pos)));

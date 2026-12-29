@@ -1116,7 +1116,7 @@ impl BodyHooks<'_> {
             let view = self.view.map(|view| [view.min.x, view.min.y, view.max.x, view.max.y]);
             *stage.shown::<BodyView>(sub(id, "view")) = BodyView { view, seen: self.seen };
         }
-        if *stage.session::<WindowMode>(sub(id, "window_mode")) != self.mode {
+        if stage.recall_session::<WindowMode>(sub(id, "window_mode")) != self.mode {
             *stage.session::<WindowMode>(sub(id, "window_mode")) = self.mode.clone();
         }
         if self.moved {
@@ -1277,7 +1277,7 @@ impl BodyHooks<'_> {
             }
             _ => Presence { t: f32::from(u8::from(self.open)), visible: self.open, exiting: false },
         };
-        self.mode = stage.session::<WindowMode>(sub(id, "window_mode")).clone();
+        self.mode = stage.recall_session::<WindowMode>(sub(id, "window_mode"));
         self.window_from_content = match &props.mount {
             Mount::Viewport { fallback, spec } => {
                 windows::mount_window(&ctx, id, spec.as_ref()) && crate::contract::mount::window_sized_by_content(fallback)
