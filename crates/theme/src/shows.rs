@@ -14,6 +14,7 @@ pub fn where_it_shows(token: ColorToken) -> &'static str {
         T::SurfaceChrome => "title bars, toolbars, rulers",
         T::SurfaceRaised => "cards and raised plates",
         T::SurfaceSunken => "text fields and wells",
+        T::SurfaceScreen => "unlit screens and media wells",
         T::SurfaceControl => "filled button backgrounds",
         T::SurfacePrimary => "primary button backgrounds",
         T::SurfacePrimaryHover => "primary buttons under pointer",

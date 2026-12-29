@@ -73,6 +73,8 @@ pub struct SurfaceColors {
     pub raised: Rgba,
     /// Fields and wells.
     pub sunken: Rgba,
+    /// An unlit display or empty media preview. Black in both modes unless pinned.
+    pub screen: Rgba,
     /// The resting fill of a filled control (`Emphasis::Filled`): a neutral tile with no edge. Follows
     /// `state.hover` unless pinned.
     pub control: Rgba,
@@ -393,6 +395,7 @@ impl ColorTokens {
                 title: c,
                 raised: c,
                 sunken: c,
+                screen: c,
                 control: c,
                 primary: c,
                 primary_hover: c,
@@ -549,6 +552,8 @@ color_tokens! {
     SurfaceRaised = "surface.raised" => surface.raised;
     /// `surface.sunken`
     SurfaceSunken = "surface.sunken" => surface.sunken;
+    /// `surface.screen`
+    SurfaceScreen = "surface.screen" => surface.screen;
     /// `surface.control`
     SurfaceControl = "surface.control" => surface.control;
     /// `surface.primary`
@@ -791,7 +796,7 @@ impl ColorToken {
     pub const fn is_opaque_surface(self) -> bool {
         use ColorToken::{
             SurfaceBackground, SurfaceCanvas, SurfaceCanvasPattern, SurfaceChrome, SurfaceInverse, SurfaceKnob, SurfaceLane, SurfacePage,
-            SurfacePanel, SurfaceRaised, SurfaceSunken,
+            SurfacePanel, SurfaceRaised, SurfaceScreen, SurfaceSunken,
         };
         matches!(
             self,
@@ -804,6 +809,7 @@ impl ColorToken {
                 | SurfacePanel
                 | SurfaceRaised
                 | SurfaceSunken
+                | SurfaceScreen
                 | SurfaceKnob
                 | SurfaceInverse
         )

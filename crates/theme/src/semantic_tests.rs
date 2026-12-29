@@ -113,6 +113,26 @@ pub(super) fn app(mode: Mode, contrast: Contrast) -> Appearance {
     Appearance { mode, contrast, size: Size::Compact, text_size: TextSize::Small, reduced_motion: false }
 }
 
+#[test]
+fn an_unlit_screen_stays_dark_in_both_modes_unless_pinned() {
+    use crate::contrast::relative_luminance as lum;
+    let screen = T::from_path("surface.screen").expect("an unlit display has its own surface");
+    assert!(screen.is_opaque_surface());
+    for theme in crate::builtins() {
+        for a in appearances() {
+            let color = resolve(theme, a, None).tokens.color(screen);
+            assert!(lum(color) < 0.2, "{} {a:?}: {color:?}", theme.name);
+        }
+    }
+    let mut def = grey_blue();
+    let dark = app(Mode::Dark, Contrast::Standard);
+    let original = resolve(&def, dark, None).tokens.color(screen);
+    let tint = hex("#101820");
+    def.pins.light = Pins::from_iter([(screen, tint)]);
+    assert_eq!(resolve(&def, app(Mode::Light, Contrast::Standard), None).tokens.color(screen), tint);
+    assert_eq!(resolve(&def, dark, None).tokens.color(screen), original);
+}
+
 pub(super) fn over(fg: Rgba, bg: Rgba) -> Rgba {
     let a = f64::from(fg.a()) / 255.0;
     let ch = |i: usize| (f64::from(fg.0[i]) * a + f64::from(bg.0[i]) * (1.0 - a)).round() as u8;
