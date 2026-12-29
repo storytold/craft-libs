@@ -254,10 +254,14 @@ fn an_edit_with_several_selected_changes_each_and_one_undo_restores_each() {
 }
 
 #[trial]
-fn open_names_the_selected_raws() {
+fn open_says_how_many_raws_it_opens_and_names_them() {
     let mut harness = Harness::new(open());
+    assert!(harness.fixture.by_label("Open").is_some(), "one raw: Open alone");
+    harness.click_tile(3, Modifiers::COMMAND);
     harness.click_tile(2, Modifiers::COMMAND);
-    let button = harness.fixture.by_label("Open").expect("Open");
+    assert!(harness.fixture.by_label("Open 3 Images").is_some(), "the button says how many raws it opens");
+    harness.click_tile(3, Modifiers::COMMAND);
+    let button = harness.fixture.by_label("Open 2 Images").expect("the count follows the selection");
     harness.fixture.click(&button).idle(4);
     let result = harness.host.borrow_mut().take::<Hosted>().and_then(DialogResult::ok).expect("Open finishes");
     assert_eq!(result.selected, vec![0, 2]);

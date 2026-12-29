@@ -1198,7 +1198,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
         // A held OK files its answer for the app and keeps the workspace open until the app answers; the buttons that finish wait meanwhile.
         let finishing = |button: FooterButton| button.stays_open(hold_ok).enabled(!ok_waits);
         let mut plan =
-            vec![(Footer::Finish(self.target.accept()), finishing(FooterButton::new(self.target_label(&words, &common), DialogRole::Accept)))];
+            vec![(Footer::Finish(self.target.accept()), finishing(FooterButton::new(self.target_label(&env, &words, &common), DialogRole::Accept)))];
         if self.target == RawTarget::OpenRaw {
             plan.push((Footer::Finish(RawFinish::Done), finishing(FooterButton::new(words.done.clone(), DialogRole::Other))));
         }
@@ -2329,10 +2329,14 @@ impl RawDevelopWorkspace {
         }
     }
 
-    /// The label of the default footer button: OK for a filter, Open for raws being opened.
-    fn target_label(&self, words: &RawDevelopWords, common: &CommonWords) -> Label {
+    /// The label of the default footer button: OK for a filter, Open for raws being opened, with how many it opens when
+    /// several are selected.
+    fn target_label(&self, env: &Env, words: &RawDevelopWords, common: &CommonWords) -> Label {
         match self.target {
-            RawTarget::OpenRaw => words.open.clone(),
+            RawTarget::OpenRaw => match self.selected().len() {
+                0 | 1 => words.open.clone(),
+                count => words.open_count.fill(&[("count", env.format().integer(count as u64).as_str())]).into(),
+            },
             RawTarget::Filter | RawTarget::SmartFilter => common.ok.clone(),
         }
     }

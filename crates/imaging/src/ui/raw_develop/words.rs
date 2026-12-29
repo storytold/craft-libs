@@ -14,6 +14,8 @@ craft_ui::words! {
         name_filter: "rawDevelop.nameFilter" = "RAW Develop Filter";
         /// The footer's Open button.
         open: "rawDevelop.open" = "Open";
+        /// The footer's Open button with several raws selected; `{count}` how many it opens.
+        open_count: template "rawDevelop.openCount" = "Open {count} Images";
         /// The footer's Done button.
         done: "rawDevelop.done" = "Done";
         /// The footer's Save Settings button.
