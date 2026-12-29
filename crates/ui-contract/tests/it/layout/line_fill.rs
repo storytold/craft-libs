@@ -3,13 +3,14 @@
 //! first frame and measures its content while the row measures, and a centred row in a unit of a row that scrolls
 //! centres across its own column, not in the view.
 
-use craft_ui::contract::{ContainerProps, HeaderRegion, Props as _, Scroll, Show as _, ShowContainer as _, Sizing};
+use craft_ui::contract::{ContainerProps, HeaderRegion, Pad, Props as _, Scroll, Show as _, ShowContainer as _, Sizing};
 use craft_ui::layout::{BodyLayout, RowAlign, levelled_unit};
+use craft_ui::style::SurfaceKind;
 use craft_ui::testing::{Frames, trial};
 use craft_ui_test_kit::body::Slab;
 use craft_ui_test_kit::contract::{Panel, Probe, Seen};
 use egui::{Id, Rect, Vec2};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 const SNAP: f32 = 1.0;
 
@@ -97,6 +98,24 @@ fn a_fill_height_container_on_a_shared_line_shows_all_its_content() {
             "{when}: the column {column:?} holds both its lines, {first:?} and {second:?}"
         );
     }
+}
+
+/// An inline header with a band starts at the container's edge, over its padding, and the body stands past its content.
+#[trial]
+fn the_body_beside_an_inline_header_with_a_band_stays_clear_of_the_header() {
+    /// The width of a `Slab`'s header.
+    const HEADER: f32 = 100.0;
+    let body = RefCell::new(Seen::default());
+    let header = HeaderRegion::new().inline(true).fill(SurfaceKind::Background);
+    let props = ContainerProps::new().layout(BodyLayout::row()).pad(Pad::Dialog).header(header);
+    let slab = Cell::new(Rect::NOTHING);
+    let mut frames = Frames::new();
+    frames.idle(4, |ui| {
+        slab.set(Slab::new(props.clone()).show(ui, |ui, _| _ = Probe::new(&body).show(ui)).output.rect);
+    });
+    let (slab, body) = (slab.get(), body.borrow().rect);
+    assert!(body.is_positive(), "the body shows");
+    assert!(body.left() >= slab.left() + HEADER - SNAP, "the body {body:?} starts past the header's content in {slab:?}");
 }
 
 #[trial]

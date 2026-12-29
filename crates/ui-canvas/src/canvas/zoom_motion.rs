@@ -5,6 +5,7 @@
 //! draw. Each canvas runs one, under its id: its own zoom commands start it, and the tool host and the Navigator
 //! start it through [`ease`].
 
+use super::ViewZoom;
 use super::frame_step;
 use super::navigate::{PanRest, TouchpadGlide, WheelNavigation};
 use crate::runtime::frame;
@@ -416,6 +417,8 @@ pub struct ZoomDrag {
     scrub_limit: Option<(f32, f64)>,
     left_first_scrub_limit: bool,
     corner: Option<Pos2>,
+    /// The view the rectangle was last placed on.
+    placed: CanvasView,
     fill: bool,
 }
 
@@ -437,13 +440,16 @@ impl ZoomDrag {
             scrub_limit: None,
             left_first_scrub_limit: false,
             corner: (!scrubby).then_some(screen),
+            placed: *view,
             fill: false,
         }
     }
 
     /// The pointer moved to `pointer`: a scrub zooms `view` about the press point; a rectangle moves its corner (the
-    /// view is unchanged).
+    /// view is unchanged). On a view that moved since the last call (the edge scroll) the rectangle's other corner stays
+    /// on its document point, so the rectangle grows.
     pub fn drag(&mut self, view: &mut CanvasView, pointer: Pos2, size: Size, pixels_per_point: f32, scheme: &ZoomScheme) {
+        self.follow(view);
         match self.corner.as_mut() {
             Some(corner) => *corner = pointer,
             None => {
@@ -479,12 +485,33 @@ impl ZoomDrag {
     }
 
     /// Moves a rectangle by `by` on `view`, keeping its size, as Space held during the drag moves a marquee. A rectangle
-    /// with no size yet stays at the press point, so the drag sizes it; a scrub has no rectangle to move.
+    /// with no size yet stays at the press point, so the drag sizes it; a scrub has no rectangle to move. On a view that
+    /// moved since the last call the rectangle keeps its place on screen, also with no `by`.
     pub fn shift(&mut self, view: &CanvasView, by: Vec2) {
-        if self.corner.is_some_and(|corner| corner != self.anchor) {
+        if self.sized() {
             self.anchor += by;
             self.doc = view.to_doc(self.anchor);
+            self.placed = *view;
         }
+    }
+
+    /// Whether the rectangle's corner has left the press point.
+    fn sized(&self) -> bool {
+        self.corner.is_some_and(|corner| corner != self.anchor)
+    }
+
+    /// Brings a rectangle to `view`, which may have moved under it: the corner under the press stays on its document
+    /// point. A rectangle with no size yet stays under the pointer.
+    fn follow(&mut self, view: &CanvasView) {
+        if self.corner.is_none() || *view == self.placed {
+            return;
+        }
+        if self.sized() {
+            self.anchor = view.to_screen(self.doc);
+        } else {
+            self.doc = view.to_doc(self.anchor);
+        }
+        self.placed = *view;
     }
 
     /// Whether the release fills the view with the rectangle instead of fitting it (Shift held at the release): its
@@ -504,28 +531,52 @@ impl ZoomDrag {
     /// [`release`](Self::release) for a document that covers `document`, which may start anywhere.
     pub fn release_in(self, view: &mut CanvasView, out: bool, document: DocRect, pixels_per_point: f32, least: f32, scheme: &ZoomScheme) {
         let size = document.size();
-        let Some(corner) = self.corner else { return };
-        let rect = Rect::from_two_pos(self.anchor, corner);
-        if rect.width() < least || rect.height() < least || rect.width() <= 0.0 || rect.height() <= 0.0 {
-            return;
-        }
+        let Some(rect) = self.sized_rect(least) else { return };
         let current = zoom::device(view, pixels_per_point);
         if out {
             let next = scheme.step(current, -1, size);
             zoom::anchor(view, self.anchor, self.doc, next, pixels_per_point);
             return;
         }
-        let on_document = [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom()].into_iter().all(|at| {
-            let at = view.to_doc(at);
-            (document.x0..=document.x1).contains(&at.x) && (document.y0..=document.y1).contains(&at.y)
-        });
         // The ratio of two screen lengths scales the zoom in any unit.
         let (across, down) = (view.rect.width() / rect.width(), view.rect.height() / rect.height());
-        let k = f64::from(if self.fill && on_document { across.max(down) } else { across.min(down) });
+        let k = f64::from(if self.fills(view, rect, document) { across.max(down) } else { across.min(down) });
         let next = scheme.clamp(current * k, size);
         let target = view.to_doc(rect.center());
         let middle = view.rect.center();
         zoom::anchor(view, middle, target, next, pixels_per_point);
+    }
+
+    /// The rectangle, unless it is narrower or shorter than `least` points or there is none.
+    fn sized_rect(&self, least: f32) -> Option<Rect> {
+        self.rect().filter(|rect| rect.width() >= least && rect.height() >= least && rect.width() > 0.0 && rect.height() > 0.0)
+    }
+
+    /// Whether the release fills `view` with `rect`: asked for ([`fill`](Self::fill)) and `rect` lies on the document.
+    fn fills(&self, view: &CanvasView, rect: Rect, document: DocRect) -> bool {
+        self.fill
+            && [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom()].into_iter().all(|at| {
+                let at = view.to_doc(at);
+                (document.x0..=document.x1).contains(&at.x) && (document.y0..=document.y1).contains(&at.y)
+            })
+    }
+
+    /// What [`release_in`](Self::release_in) does to `view`, the view before it: a step for `out`, else the part of the
+    /// document the rectangle frames. `None` for a scrub and for a rectangle too small to zoom to.
+    pub(super) fn released(&self, view: &CanvasView, out: bool, document: DocRect, least: f32) -> Option<ViewZoom> {
+        let rect = self.sized_rect(least)?;
+        if out {
+            return Some(ViewZoom::Step { out: true });
+        }
+        // Each screen side through the view's inverse mapping, so the pixel aspect, the turn and the flip count.
+        let side = |along: Vec2| view.unmap_vec(along).hypot();
+        let size = Size::new(side(Vec2::new(rect.width(), 0.0)), side(Vec2::new(0.0, rect.height())));
+        Some(ViewZoom::Rectangle { center: view.to_doc(rect.center()), size, fill: self.fills(view, rect, document) })
+    }
+
+    /// Whether this is a scrub that has begun to zoom.
+    pub(super) fn scrubbing(&self) -> bool {
+        self.scrub_start.is_some()
     }
 
     /// Shift at the release of a scrub: the zoom goes to the nearest Zoom In / Zoom Out rung within the document's

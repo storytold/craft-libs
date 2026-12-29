@@ -305,7 +305,10 @@ fn sweep(ctx: &Context) {
             }
             match memory::owner_pass(ctx, t.owner) {
                 None => false,
-                Some(owner_pass) if owner_pass != now || t.pass == now => true,
+                Some(_) if t.pass == now => true,
+                // The owner may run in another viewport than its content (a dialog in a window of its own), and each
+                // viewport counts its own passes.
+                Some(owner_pass) if memory::owner_viewport(ctx, t.owner).is_some_and(|of| owner_pass != pass::pass_nr(ctx, of)) => true,
                 Some(_) => {
                     dropped.push((*id, t.dispose));
                     false

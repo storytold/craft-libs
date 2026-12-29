@@ -770,6 +770,180 @@ fn page_frame(windows: &Windows, runs: &mut PageRuns, dialog: bool, events: Vec<
     out.commands.into_iter().filter(|(viewport, _)| *viewport == ViewportId::ROOT).map(|(_, command)| command).collect()
 }
 
+/// The shell paints a background over its whole window, so the gaps between its parts never show the platform's clear
+/// color. While the root window lies over the desktop it paints none, and its bars still paint their own surface.
+#[trial]
+fn a_shell_over_the_desktop_paints_its_bars_and_no_window_background() {
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Mac), Arc::new(NoWindows)));
+    // Whether a fill covers the window, and whether one covers the title slot.
+    let paged = Cell::new(false);
+    let painted = || {
+        let regions = RefCell::new(None);
+        let room = Cell::new(Rect::NOTHING);
+        let frame = || {
+            windows.frame(vec![], vec![], |ui| {
+                room.set(ui.ctx().content_rect());
+                let out = AppShell::new(WindowKey::main())
+                    .title_bar(
+                        |_| None,
+                        |ui, _, ()| {
+                            Text::new("Title").show(ui);
+                        },
+                    )
+                    .body(|_, _, ()| {})
+                    .page(
+                        paged.get(),
+                        CommandScope::APP,
+                        |_| None,
+                        |ui, _, ()| {
+                            Text::new("Print").show(ui);
+                        },
+                    )
+                    .page_kind(PageKind::BelowTitle)
+                    .show(ui, &mut ());
+                *regions.borrow_mut() = Some(out.regions);
+            })
+        };
+        frame();
+        let out = frame();
+        let title = regions.borrow().as_ref().and_then(|regions| regions.slots.first().map(|(_, rect)| *rect)).expect("the title slot is laid out");
+        let fills: Vec<Rect> = out
+            .shapes
+            .iter()
+            .filter(|(viewport, _)| *viewport == ViewportId::ROOT)
+            .flat_map(|(_, shapes)| shapes)
+            .filter_map(|shape| match shape {
+                egui::Shape::Rect(part) if part.fill.a() > 0 => Some(part.rect),
+                _ => None,
+            })
+            .collect();
+        let covers = |whole: Rect| fills.iter().any(|fill| fill.expand(1.0).contains_rect(whole));
+        let within = |bar: Rect| fills.iter().any(|fill| fill.expand(1.0).contains_rect(bar) && fill.height() < room.get().height() / 2.0);
+        (covers(room.get()), within(title))
+    };
+    assert_eq!(painted(), (true, true), "a window's shell fills it");
+    WindowHost::of(&windows.ctx).set_root_over_desktop(true);
+    assert_eq!(painted(), (false, true), "over the desktop only the bar is filled");
+    paged.set(true);
+    assert_eq!(painted(), (true, true), "a page takes the whole window and has its background");
+    paged.set(false);
+    WindowHost::of(&windows.ctx).set_root_over_desktop(false);
+    assert_eq!(painted(), (true, true), "a window again, it is filled");
+}
+
+/// A dialog in an embedded shell dims that shell alone, so it dims it in a root over the desktop too.
+#[trial]
+fn a_dialog_in_an_embedded_shell_dims_that_shell_over_the_desktop() {
+    // Whether a see-through fill covers the embedded shell, and whether one covers the window.
+    let dimmed = |over: bool, open: bool| {
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Mac), Arc::new(NoWindows)));
+        WindowHost::of(&windows.ctx).set_root_over_desktop(over);
+        let (shell, room) = (Cell::new(Rect::NOTHING), Cell::new(Rect::NOTHING));
+        let frame = || {
+            windows.frame(vec![], vec![], |ui| {
+                room.set(ui.ctx().content_rect());
+                ui.columns(2, |columns| {
+                    let out = AppShell::embedded(WindowKey::new("preview"))
+                        .body(|ui, _, ()| {
+                            Dialog::new("Setup").opened(Bind::given(open)).show(ui, |ui, _| {
+                                Text::new("Setup").show(ui);
+                            });
+                        })
+                        .show(&mut columns[0], &mut ());
+                    shell.set(out.response.rect);
+                });
+            })
+        };
+        for _ in 0..3 {
+            frame();
+        }
+        let out = frame();
+        let covers = |whole: Rect| {
+            let mut shapes = out.shapes.iter().filter(|(viewport, _)| *viewport == ViewportId::ROOT).flat_map(|(_, shapes)| shapes);
+            shapes.any(
+                |shape| matches!(shape, egui::Shape::Rect(part) if (1..255).contains(&part.fill.a()) && part.rect.expand(1.0).contains_rect(whole)),
+            )
+        };
+        (covers(shell.get()), covers(room.get()))
+    };
+    for over in [false, true] {
+        assert_eq!(dimmed(over, false), (false, false), "nothing is dimmed without the dialog, over the desktop: {over}");
+        assert_eq!(dimmed(over, true), (true, false), "the dialog dims its shell alone, over the desktop: {over}");
+    }
+}
+
+/// The title bar's title shows over the desktop too, and a title slot whose version holds gives up the room of the frame
+/// buttons there and takes it again as a window.
+#[trial]
+fn a_versioned_title_bar_over_the_desktop_shows_its_title_and_no_room_for_frame_buttons() {
+    let frame = Frame::Inset(MacInset::default());
+    let desktop = Desktop { kind: DesktopKind::Other, ssd: None, gtk_theme: None, icon_theme: None };
+    let spec = InstallSpec::new(ShellInfo::default().os(Os::Mac), Arc::new(NoWindows)).frame(Decision { frame, overridden: None, desktop });
+    let windows = Windows::with(spec);
+    // Where the leading text starts and whether the title is painted.
+    let bar = || {
+        let frame = || {
+            windows.frame(vec![], vec![], |ui| {
+                let _ = AppShell::new(WindowKey::main())
+                    .title_bar(
+                        |_| Some(1),
+                        |ui, _, ()| {
+                            let lead = |ui: &mut Ui, _: &mut BodyCx<'_>| {
+                                Text::new("Lead").show(ui);
+                            };
+                            let _ = TitleBar::new().show_titled(ui, Title::new("Landscape.psd"), lead, |_, _| {});
+                        },
+                    )
+                    .body(|_, _, ()| {})
+                    .show(ui, &mut ());
+            })
+        };
+        frame();
+        let out = frame();
+        let root = out.shapes.iter().filter(|(viewport, _)| *viewport == ViewportId::ROOT).flat_map(|(_, shapes)| shapes);
+        let texts: Vec<(String, f32)> = root
+            .filter_map(|shape| match shape {
+                egui::Shape::Text(text) => Some((text.galley.text().to_owned(), text.pos.x)),
+                _ => None,
+            })
+            .collect();
+        let at = |wanted: &str| texts.iter().find(|(text, _)| text == wanted).map(|(_, x)| *x);
+        (at("Lead").expect("the leading text is painted"), at("Landscape.psd").is_some())
+    };
+    let (window, titled) = bar();
+    assert!(titled, "a window's bar shows the title");
+    WindowHost::of(&windows.ctx).set_root_over_desktop(true);
+    let (over, titled) = bar();
+    assert!(titled, "no title bar of the OS shows the title over the desktop");
+    assert!(over < window, "the frame buttons have no room over the desktop: {over} against {window}");
+    WindowHost::of(&windows.ctx).set_root_over_desktop(false);
+    assert_eq!(bar(), (window, true), "a window again, the frame buttons have their room");
+}
+
+/// A bar given a frame draws that frame wherever its window is: a given native frame hides the title in a root over the
+/// desktop, as it does in a window.
+#[trial]
+fn a_title_bar_given_a_native_frame_hides_its_title_over_the_desktop() {
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Mac), Arc::new(NoWindows)));
+    let titled = |given: Option<Frame>| {
+        let out = windows.frame(vec![], vec![], |ui| {
+            let mut bar = TitleBar::new();
+            if let Some(frame) = given.clone() {
+                bar = bar.frame(frame);
+            }
+            let _ = bar.show_titled(ui, Title::new("Landscape.psd"), |_, _| {}, |_, _| {});
+        });
+        let mut shapes = out.shapes.iter().flat_map(|(_, shapes)| shapes);
+        shapes.any(|shape| matches!(shape, egui::Shape::Text(text) if text.galley.text() == "Landscape.psd"))
+    };
+    for over in [false, true] {
+        WindowHost::of(&windows.ctx).set_root_over_desktop(over);
+        assert!(!titled(Some(Frame::Native)), "a given native frame hides the title, over the desktop: {over}");
+        assert!(titled(Some(Frame::Inset(MacInset::default()))), "a given inset frame shows it, over the desktop: {over}");
+    }
+    assert!(titled(None), "the running root over the desktop shows its title");
+}
+
 /// The widths of the caption buttons the root window's last pass named, in the order of `names`.
 fn caption_widths(windows: &Windows, runs: &mut PageRuns, names: &[&str]) -> Vec<f32> {
     let out = windows.frame(vec![], vec![], |ui| {
