@@ -210,6 +210,8 @@ type Caption = (f32, String, Vec2);
 ///   five-bin binomial kernel (the two edge bins pinned), one shared scale and a `stroke.thin` outline per channel.
 ///   Fills are opaque: `rgb` adds the channel colours where fills overlap (saturating, as light), `channels` takes
 ///   their product (as inks). The plot sits on `data.scope`.
+/// - **Bars** ([`bars`](Histogram::bars)): the tone look with each bin a bar over its whole slot instead of an area
+///   through the bin centres, so the first and the last level are as wide as any other.
 /// - **Outline:** the original histogram as a `stroke.thin` line over the plot, on the plot's scale in the tone look
 ///   (a taller original is clamped to the top of the plot) and on its own scale in the RGB look.
 /// - **Marker, markers:** a tick at a level, standing on the bottom of the plot; markers add a caption beside the
@@ -278,6 +280,10 @@ pub struct Histogram<'a> {
     /// The edge round the plot. The Histogram panel has none; a levels editor turns it on.
     #[prop(flag)]
     bordered: bool,
+    /// A tone plot draws each bin as a bar over its whole slot ([`HistogramLook::Bars`]), so the first and the last
+    /// level show as wide as any other. Ribbons stay ribbons.
+    #[prop(flag)]
+    bars: bool,
     /// How tall the plot is.
     #[style_key]
     #[prop]
@@ -319,6 +325,7 @@ impl<'a> Histogram<'a> {
             kept: None,
             used: None,
             bordered: false,
+            bars: false,
             height: PlotHeight::Standard,
             ribbons: data.is_ribbons(),
             axis: HistogramAxis::LevelsAcross,
@@ -624,7 +631,11 @@ impl Component for Histogram<'_> {
             if let Some(range) = self.used {
                 paint_outside(&painter, rect, bins, range, OutsideFill::Hatch { ink: frame.edge(), pitch: style.hatch });
             }
-            let look = if self.ribbons { HistogramLook::Rgb } else { HistogramLook::Tone };
+            let look = match (self.ribbons, self.bars) {
+                (true, _) => HistogramLook::Rgb,
+                (false, true) => HistogramLook::Bars,
+                (false, false) => HistogramLook::Tone,
+            };
             super::paint::paint_bins(
                 &painter,
                 rect,

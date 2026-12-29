@@ -118,6 +118,8 @@ pub enum HistogramScale {
     /// For a one-channel plot, scale to the sixth tallest occupied bin, so isolated spikes do not flatten the
     /// distribution. Six or fewer occupied bins keep their peak scale, as do channel ribbons.
     ClipSpikes,
+    /// The tallest bin (the tallest interior bin of an RGB plot) at the full height of the plot.
+    Full,
 }
 
 /// Which way a [`Histogram`](super::Histogram)'s levels run.
@@ -138,6 +140,9 @@ pub enum HistogramAxis {
 pub enum HistogramLook {
     /// One channel as a filled area in its colour.
     Tone,
+    /// One channel in its colour, each bin a bar over its whole slot: the first and the last bin are as wide as any
+    /// other, and a bar's height does not slope into its neighbours'.
+    Bars,
     /// One grey, `text.muted` at half opacity, in every channel, to sit behind a curve.
     Backdrop,
     /// Overlapping ribbons: filled bands with exact overlap colours and an outline each.
