@@ -163,6 +163,14 @@ impl<'a> ReaderContext<'a> {
         Self::dummy_with_control(limits, None)
     }
 
+    /// Craft patch: [`Self::dummy_ref`] with `limits`, for the parts of a content stream that keep
+    /// their context.
+    pub(crate) fn content_with_limits(limits: crate::DecodeLimits) -> Self {
+        let mut ctx = Self::dummy_with_limits(limits);
+        ctx.set_in_content_stream(true);
+        ctx
+    }
+
     pub(crate) fn dummy_with_control(limits: crate::DecodeLimits, control: Option<crate::cancel::Control>) -> Self {
         let max_decoded_stream = limits.max_decoded_stream();
         if control.is_none() && limits == crate::DecodeLimits::DEFAULT.with_max_decoded_stream(max_decoded_stream) {

@@ -8,6 +8,7 @@ mod crop_spiral_smooth;
 mod draft;
 mod draft_lasso_alt_close;
 mod draft_lasso_retract;
+mod edge_drag_offset;
 mod lock;
 mod marquee;
 mod marquee_fixed_ratio_canvas;
