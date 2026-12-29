@@ -8,7 +8,7 @@ use craft_ui::primitives::{
     LoadFailure, LoadResult, LoadedPicture, LoaderOptions, Priority, Revision, TextureBudget, TextureLoader, TextureState, TextureStore,
     TextureStoreOptions,
 };
-use craft_ui::testing::{Frames, hold_job_wakes, trial};
+use craft_ui::testing::{Frames, hold_job_wakes, trial, wake_after_cleanup};
 use egui::{Color32, ColorImage, Context};
 use std::any::Any;
 use std::cell::Cell;
@@ -1028,6 +1028,19 @@ fn each_loader_job_that_ends_asks_for_a_pass() {
     assert!(!frames.repaint_requested(), "after the pass that takes its answer and egui's own follow-up, nothing asks for more");
     assert!(jobs.run_next(), "the second job runs");
     assert!(frames.repaint_requested(), "the job that ends after that pass asks for one too");
+}
+
+/// A cleanup that finds an idle queue takes back its own wake only: one armed while it counts the jobs still asks for
+/// a pass.
+#[trial]
+fn a_cleanup_keeps_the_wake_armed_while_it_counts_the_jobs() {
+    let mut frames = Frames::new();
+    let ctx = frames.ctx.clone();
+    frames.idle(3, |_| ());
+    wake_after_cleanup(&ctx, |_| ());
+    assert!(!frames.repaint_requested(), "the cleanup of an idle queue leaves nothing armed");
+    wake_after_cleanup(&ctx, |arm| arm());
+    assert!(frames.repaint_requested(), "the newer wake asks for a pass");
 }
 
 #[trial]

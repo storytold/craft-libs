@@ -172,6 +172,19 @@ pub fn hold_wakes<R>(f: impl FnOnce() -> R) -> (R, HeldWakes) {
     (out, HeldWakes(holding.restore()))
 }
 
+/// Runs the cleanup of an idle queue's wake, then calls the wake. `meanwhile` runs while the cleanup counts the queue's
+/// jobs, and gets a function that arms the wake for `ctx`.
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+pub fn wake_after_cleanup(ctx: &Context, meanwhile: impl FnOnce(&dyn Fn())) {
+    let wake = JobWake::default();
+    wake.arm_while(ctx, || {
+        meanwhile(&|| wake.arm(ctx));
+        0
+    });
+    wake.fire();
+}
+
 /// Puts back the holding [`hold_wakes`] replaced, also when its closure panics; the wakes held until the panic are
 /// called then.
 #[cfg(feature = "testing")]
