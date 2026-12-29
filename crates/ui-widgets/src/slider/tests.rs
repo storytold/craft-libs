@@ -1662,6 +1662,7 @@ fn the_plus_button_ignores_a_stale_click_when_disabled_or_clipped() {
     });
     let (_, p_disabled) = frame(vec![click.clone()], false, screen);
     assert_eq!(p_disabled, 100.0, "a disabled Zoom In does not step the percentage");
+    let (_, _) = frame(vec![], true, screen);
     let (_, p_clipped) = frame(vec![click.clone()], true, away);
     assert_eq!(p_clipped, 100.0, "a fully clipped Zoom In does not step the percentage");
     let (_, _) = frame(vec![], true, screen);

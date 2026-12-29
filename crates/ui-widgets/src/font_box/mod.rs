@@ -343,12 +343,15 @@ fn field(
     let text_reachable = crate::ribbon::control_reachable(ui, text_rect);
     let chevron_reachable = crate::ribbon::control_reachable(ui, chevron);
     if !text_reachable && !ui.is_sizing_pass() {
-        // Clipping disabled the field: abandon what was being typed rather than letting the
-        // focus loss commit unconfirmed text on the frame the field disappears.
+        // Clipping disabled the text input: abandon what was being typed rather than letting the
+        // focus loss commit unconfirmed text on the frame it disappears. The list stays open
+        // while its chevron is still reachable.
         clear_pending(ui, buf_id, edited_id);
         edited = false;
         buf = shown.to_string();
-        open = false;
+        if !chevron_reachable {
+            open = false;
+        }
     }
     // The fill goes under the text edit; the border is drawn over it below, once its state is known.
     ui.painter().rect_filled(rect, CornerRadius::same(style.radius), style.fill);
