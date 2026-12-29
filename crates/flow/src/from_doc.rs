@@ -654,8 +654,8 @@ fn flow_list(doc: &Document, kind: Kind, list: Option<ListInfo>, p: &Paragraph, 
         && matches!(kind, Kind::Heading(_))
         && li.level < 6
         // The outline has numbers only.
-        && li.label.and_then(|l| l.bullet()).is_none()
-        && (if p.props.numbering.is_none() { style_numbered_by_outline(doc, kind, &li) } else { numbered_by_outline(doc, p, &li) })
+        && li.label.is_none_or(|l| l.format != NumFormat::Bullet)
+        && (if p.props.numbering.is_none() { style_numbered_by_outline(doc, kind, p, &li) } else { numbered_by_outline(doc, p, &li) })
     {
         return None;
     }
@@ -663,10 +663,18 @@ fn flow_list(doc: &Document, kind: Kind, list: Option<ListInfo>, p: &Paragraph, 
     Some(li)
 }
 
-/// Whether `li`, the list the style of a heading of `kind` gives it, is the one that numbers the
-/// headings of that kind, and so the written outline. An annex's headings, say, have another.
-fn style_numbered_by_outline(doc: &Document, kind: Kind, li: &ListInfo) -> bool {
+/// Whether `li`, the list the style of heading `p` of `kind` gives it, is the one that numbers the
+/// headings of its outline level, and so the written outline. An annex's headings, say, have
+/// another.
+fn style_numbered_by_outline(doc: &Document, kind: Kind, p: &Paragraph, li: &ListInfo) -> bool {
     let Kind::Heading(n) = kind else { return false };
+    // The level as written (see `para_extra`): a style based on Heading 1 may set another.
+    let custom = p.props.style.as_deref().is_some_and(|id| is_custom_style(doc, id));
+    let own = p.props.outline_level.or_else(|| doc.styles.resolve_para(&p.props).outline_level.filter(|_| custom));
+    let n = own.map_or(n, |l| l.saturating_add(1));
+    if n > 6 {
+        return false;
+    }
     let outline = doc.styles.para_style_props(&format!("Heading{n}")).0.numbering;
     // Two numbers of one abstract list count on together, unless one starts again.
     let running = |num: u32| doc.numbering.num(num).filter(|n| n.start_overrides.is_empty()).map(|n| n.abstract_id);

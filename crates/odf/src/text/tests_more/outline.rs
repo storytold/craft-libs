@@ -398,31 +398,35 @@ fn headings_in_a_style_with_its_own_list_keep_that_list() {
     use craft_wordmodel::props::{NumRef, ParaProps};
     use craft_wordmodel::styles::{Style, StyleKind};
     use std::sync::Arc;
-    let mut d = Document::from_text("Chapter\nAnnex\nSection");
+    let mut d = Document::from_text("Chapter\nAnnex\nSection\nDeeper");
     let numbering = Arc::make_mut(&mut d.numbering);
     let (main, annex) = (numbering.add_list(ListKind::Numbered), numbering.add_list(ListKind::Numbered));
     let sheet = Arc::make_mut(&mut d.styles);
     sheet.get_mut("Heading1").unwrap().para.numbering = Some(NumRef { num: main, level: 0 });
     let para = ParaProps { outline_level: Some(0), numbering: Some(NumRef { num: annex, level: 0 }), ..Default::default() };
     let like = ParaProps { outline_level: Some(0), numbering: Some(NumRef { num: main, level: 0 }), ..Default::default() };
-    for (id, para) in [("Annex", para), ("Section", like)] {
+    // Looks as Heading 1, but is at Heading 2's level and has its number.
+    let second = Some(NumRef { num: main, level: 1 });
+    sheet.get_mut("Heading2").unwrap().para.numbering = second;
+    let deeper = ParaProps { outline_level: Some(1), numbering: second, ..Default::default() };
+    for (id, based_on, para) in [("Annex", "Normal", para), ("Section", "Normal", like), ("Deeper", "Heading1", deeper)] {
         sheet.styles.push(Style {
             id: id.into(),
             name: id.into(),
             kind: StyleKind::Paragraph,
-            based_on: Some("Normal".into()),
+            based_on: Some(based_on.into()),
             para,
             ..Default::default()
         });
     }
-    for (i, style) in ["Heading1", "Annex", "Section"].into_iter().enumerate() {
+    for (i, style) in ["Heading1", "Annex", "Section", "Deeper"].into_iter().enumerate() {
         let craft_wordmodel::Block::Para(p) = Arc::make_mut(&mut d.body[i]) else { panic!("a paragraph") };
         p.props.style = Some(style.into());
     }
     let content = crate::text::tests::content_of(&crate::text::tests::export_model(&d).unwrap());
     let before = |text: &str| content.split(text).next().unwrap().to_string();
     let open_lists = |text: &str| before(text).matches("<text:list ").count() - before(text).matches("</text:list>").count();
-    assert_eq!(["Chapter</", "Annex</", "Section</"].map(open_lists), [0, 1, 0], "{content}");
+    assert_eq!(["Chapter</", "Annex</", "Section</", "Deeper</"].map(open_lists), [0, 1, 0, 0], "{content}");
 }
 
 /// An outline has numbers only: a heading whose style gives it a bullet stays an item of its list,
@@ -444,6 +448,12 @@ fn headings_with_a_bullet_from_their_style_keep_it() {
     };
     let back = import(&crate::text::tests::export_model(&d).unwrap()).unwrap();
     assert_eq!(label(&back), label(&d));
+    // Also one that shows no character.
+    for a in &mut Arc::make_mut(&mut d.numbering).abstracts {
+        a.levels[0].text.clear();
+    }
+    let content = crate::text::tests::content_of(&crate::text::tests::export_model(&d).unwrap());
+    assert!(content.contains("<text:list "), "{content}");
 }
 
 /// A heading past level six numbered through its style keeps its list too, as the outline written
