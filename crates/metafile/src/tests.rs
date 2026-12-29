@@ -1501,6 +1501,8 @@ fn emf_arcs_join_the_current_point() {
     assert_eq!(piece_ends(&items[0]), [(0.0, 0.0), (90.0, 50.0), (50.0, 90.0), (10.0, 50.0), (50.0, 10.0)]);
     let angle = |start: f32, sweep: f32| erec(41, &cat(vec![e32(50), e32(50), h32(40), f32s(&[start, sweep])]));
     assert_eq!(after(angle(0.0, 90.0)), short);
+    // A start many turns round is the same place on the circle.
+    assert_eq!(after(angle(360.0 * 2f32.powi(56), 90.0)), short);
     // Many turns end where the last one does.
     let (drawn, next) = after(angle(0.0, 360.0 * 1000.0 + 90.0));
     assert!(drawn.len() < 12 && next == short.1, "{drawn:?} {next:?}");
@@ -1514,6 +1516,17 @@ fn an_emf_arc_continues_the_figure_of_a_path() {
     let items = in_square(&[erec(59, &[]), at(27, 50, 50), arc_to, erec(61, &[]), erec(60, &[]), erec(62, &[0; 16])]);
     assert_eq!(items.len(), 1);
     assert_eq!(piece_ends(&items[0]), [(50.0, 50.0), (90.0, 50.0), (50.0, 10.0)]);
+}
+
+/// POLYBEZIER leaves the current point where it was, so what follows it in a path starts there.
+#[test]
+fn an_emf_arc_after_a_separate_curve_in_a_path_starts_at_the_current_point() {
+    let start = erec(27, &cat(vec![e32(50), e32(50)]));
+    let curve = erec(2, &cat([0, 0, 0, 0, 4, 0, 0, 5, 0, 10, 0, 20, 10].map(e32).to_vec()));
+    let arc_to = erec(55, &cat([10, 10, 90, 90, 100, 50, 50, 0].map(e32).to_vec()));
+    let items = in_square(&[erec(59, &[]), start, curve, arc_to, erec(60, &[]), erec(64, &[0; 16])]);
+    assert_eq!(items.len(), 1);
+    assert!(piece_ends(&items[0]).ends_with(&[(20.0, 10.0), (50.0, 50.0), (90.0, 50.0), (50.0, 10.0)]), "{:?}", piece_ends(&items[0]));
 }
 
 // ---- EMF+ ----

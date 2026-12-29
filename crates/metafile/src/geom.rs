@@ -116,7 +116,8 @@ pub(crate) fn arc_to([l, t, r, b]: [f64; 4], s: P, e: P, clockwise: bool) -> Vec
 /// file's sweep ends.
 pub(crate) fn angle_arc((cx, cy): P, radius: f64, start: f64, sweep: f64) -> Vec<Op> {
     let sweep = if sweep.abs() > 360.0 { sweep.signum() * (360.0 + sweep.abs() % 360.0) } else { sweep };
-    line_and_arc(cx, cy, radius, radius, -start.to_radians(), -sweep.to_radians())
+    // A large start angle in radians would lose the turn within the circle.
+    line_and_arc(cx, cy, radius, radius, -(start % 360.0).to_radians(), -sweep.to_radians())
 }
 
 fn line_and_arc(cx: f64, cy: f64, rx: f64, ry: f64, a0: f64, sweep: f64) -> Vec<Op> {
