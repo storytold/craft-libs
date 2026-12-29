@@ -94,32 +94,36 @@ pub(in crate::text) fn join_deleted_marks(blocks: &[FBlock]) -> Option<JoinedMar
     Some((out, chains))
 }
 
-/// A deleted table as the deletion's region holds it, its own text not deleted again.
+/// A deleted table as the deletion's region holds it, its own text not deleted again. What someone
+/// else deleted in it, or at another time, stays a deletion of its own.
 fn undeleted(t: &FTable) -> FTable {
-    fn text(blocks: &mut [FBlock]) {
+    let same = |m: &RevMark, by: &RevMark| (&m.author, &m.date) == (&by.author, &by.date);
+    fn text(blocks: &mut [FBlock], by: &dyn Fn(&RevMark) -> bool) {
         for b in blocks {
             match b {
                 FBlock::Para(p) => {
-                    p.mark_del = None;
+                    p.mark_del.take_if(|m| by(m));
                     for i in &mut p.inlines {
                         if let Inline::Text(_, f) | Inline::Ruby { fmt: f, .. } | Inline::Field { fmt: f, .. } = i {
-                            f.del = None;
+                            f.del.take_if(|m| by(m));
                         }
                     }
                 }
-                FBlock::Table(t) => table(t),
+                FBlock::Table(t) => table(t, by),
             }
         }
     }
-    fn table(t: &mut FTable) {
+    fn table(t: &mut FTable, by: &dyn Fn(&RevMark) -> bool) {
         t.kept = None;
         if let Some(x) = &mut t.extra {
-            x.del = None;
+            x.del.take_if(|m| by(m));
         }
-        t.rows.iter_mut().flatten().for_each(|c| text(&mut c.blocks));
+        t.rows.iter_mut().flatten().for_each(|c| text(&mut c.blocks, by));
     }
     let mut t = t.clone();
-    table(&mut t);
+    if let Some(by) = table_del(&t).cloned() {
+        table(&mut t, &|m| same(m, &by));
+    }
     t
 }
 

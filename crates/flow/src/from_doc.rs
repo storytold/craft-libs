@@ -1506,8 +1506,12 @@ fn flow_table(doc: &Document, t: &Table, depth: usize, tracked: FlowOpts, links:
             rtl: t.props.bidi_visual,
         }
     });
-    // The others still get its direction (RTF's `\taprtl`), when it runs right to left.
-    let extra = extra.or_else(|| t.props.bidi_visual.then(|| super::types::TableExtra { rtl: true, ..Default::default() }));
+    // The others still get its direction (RTF's `\taprtl`), when it runs right to left, and its
+    // tracked deletion.
+    let extra = extra.or_else(|| {
+        let del = deleted_table(t).filter(|_| tracked.tracked).map(|i| rev_mark(doc, i));
+        (t.props.bidi_visual || del.is_some()).then(|| super::types::TableExtra { rtl: t.props.bidi_visual, del, ..Default::default() })
+    });
     // Kept whole for formats that ask for it: its header rows count even without the rest.
     let extra = extra.map(Box::new);
     let kept = (tracked.paras && depth == 0).then(|| doc.kept.of("odt").and_then(|k| k.table(t)).cloned()).flatten();

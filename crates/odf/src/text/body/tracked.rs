@@ -146,16 +146,27 @@ impl Body<'_> {
         let text = blocks.split_off(blocks.iter().take_while(|b| matches!(b, FBlock::Table(_))).count());
         if !blocks.is_empty() {
             if !cur.inlines.iter().all(|i| matches!(i, Inline::Anchor(_))) {
-                let rest = Para { kind: cur.kind, list: cur.list, align: cur.align, ..Default::default() };
+                let rest = Para {
+                    kind: cur.kind,
+                    list: cur.list,
+                    align: cur.align,
+                    rtl: cur.rtl,
+                    keep_next: cur.keep_next,
+                    spacing: cur.spacing,
+                    borders: cur.borders,
+                    extra: cur.extra.clone(),
+                    item: cur.item,
+                    ..Default::default()
+                };
                 self.finish_para(std::mem::replace(&mut cur, rest));
             }
             self.deleted_blocks(blocks, &mark);
         }
         let n = text.len();
         let mut it = text.into_iter();
-        let mut first_mark_ins = None;
+        let (mut first_mark_ins, mut first_mark_del) = (None, None);
         if let Some(FBlock::Para(first)) = it.next() {
-            first_mark_ins = first.mark_ins;
+            (first_mark_ins, first_mark_del) = (first.mark_ins, first.mark_del);
             append(&mut cur, first.inlines);
         }
         if n < 2 {
@@ -164,7 +175,7 @@ impl Body<'_> {
         }
         let mut rest = Para { kind: cur.kind, list: cur.list, align: cur.align, ..Default::default() };
         // The host paragraph now ends at the first deleted paragraph's mark.
-        cur.mark_del = Some(Box::new(mark.clone()));
+        cur.mark_del = first_mark_del.or_else(|| Some(Box::new(mark.clone())));
         cur.mark_ins = first_mark_ins;
         self.finish_para(cur);
         for (k, b) in it.enumerate() {
@@ -181,12 +192,23 @@ impl Body<'_> {
         self.para = Some(rest);
     }
 
+    /// A `text:change` (attributes `a`): the content of the deletion it names, once.
+    pub(in crate::text) fn change_point(&mut self, a: &Attrs) {
+        if let Some(id) = get(a, "text:change-id")
+            && self.regions.get(id).is_some_and(|r| r.kind == Some(RevisionKind::Delete))
+            && let Some(r) = self.regions.remove(id)
+        {
+            let mark = r.mark();
+            self.place_deletion(r.blocks, mark);
+        }
+    }
+
     /// Deleted paragraphs, their marks deleted too, and tables of their own.
     fn deleted_blocks(&mut self, blocks: Vec<FBlock>, mark: &RevMark) {
         for b in blocks {
             match b {
                 FBlock::Para(mut p) => {
-                    p.mark_del = Some(Box::new(mark.clone()));
+                    p.mark_del.get_or_insert_with(|| Box::new(mark.clone()));
                     self.finish_para(p);
                 }
                 table => self.container().push(table),
@@ -202,7 +224,8 @@ impl Body<'_> {
             self.tracked_start(q, a);
             return true;
         }
-        // Inside deleted content: only insertions (text inserted, then deleted) nest.
+        // Inside deleted content: insertions (text inserted, then deleted) nest, and deletions read
+        // before (text of a table deleted later).
         if matches!(local(q), "change-start" | "change-end") {
             let regions = &self.regions;
             if let Some(d) = &mut self.del {
@@ -210,7 +233,11 @@ impl Body<'_> {
             }
             return true;
         }
-        if matches!(local(q), "tracked-changes" | "changed-region" | "insertion" | "deletion" | "format-change" | "change") {
+        if local(q) == "change" {
+            self.change_point(a);
+            return true;
+        }
+        if matches!(local(q), "tracked-changes" | "changed-region" | "insertion" | "deletion" | "format-change") {
             self.skip = 1;
             return true;
         }
@@ -222,7 +249,8 @@ impl Body<'_> {
     }
 }
 
-/// Mark the content of a deletion as deleted: its text, and its tables whole.
+/// Mark the content of a deletion as deleted: its text, and its tables whole. What another
+/// deletion in it deleted already stays that one's.
 fn delete_blocks(blocks: &mut [FBlock], mark: &RevMark) {
     for b in blocks {
         match b {
@@ -231,13 +259,13 @@ fn delete_blocks(blocks: &mut [FBlock], mark: &RevMark) {
                 p.inlines.retain(|i| matches!(i, Inline::Text(..) | Inline::Anchor(_)));
                 for i in &mut p.inlines {
                     if let Inline::Text(_, f) = i {
-                        f.del = Some(mark.clone());
+                        f.del.get_or_insert_with(|| mark.clone());
                     }
                 }
             }
             FBlock::Table(t) => {
                 t.kept = None;
-                t.extra.get_or_insert_with(Default::default).del = Some(mark.clone());
+                t.extra.get_or_insert_with(Default::default).del.get_or_insert_with(|| mark.clone());
                 for c in t.rows.iter_mut().flatten() {
                     delete_blocks(&mut c.blocks, mark);
                 }

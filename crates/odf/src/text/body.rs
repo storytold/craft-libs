@@ -1485,15 +1485,7 @@ impl Body<'_> {
                     self.skip = 1;
                 }
             }
-            "change" => {
-                if let Some(id) = get(a, "text:change-id")
-                    && self.regions.get(id).is_some_and(|r| r.kind == Some(RevisionKind::Delete))
-                    && let Some(r) = self.regions.remove(id)
-                {
-                    let mark = r.mark();
-                    self.place_deletion(r.blocks, mark);
-                }
-            }
+            "change" => self.change_point(a),
             "change-start" | "change-end" => {
                 let start = local(q) == "change-start";
                 change_mark(&self.regions, &mut self.active_ins, RevisionKind::Insert, start, a);

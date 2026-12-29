@@ -100,6 +100,13 @@ fn a_deleted_table_is_left_out_with_the_deleted_text() {
     let doc = to_doc(&flow);
     let tables = |f: Flow| f.blocks.into_iter().filter_map(|b| if let FBlock::Table(t) = b { Some(t) } else { None }).collect::<Vec<_>>();
     assert_eq!(tables(from_doc(&doc)).len() + 1, tables(craft_flow::from_doc_tracked(&doc)).len());
+    // A flow that keeps tracked changes gives the document its deletion back.
+    let deleted = |d: &craft_wordmodel::Document| {
+        let rows = d.body.iter().filter_map(|b| if let craft_wordmodel::Block::Table(t) = &**b { Some(&t.rows) } else { None }).flatten();
+        rows.filter_map(|r| r.props.del.and_then(|i| d.revisions.get(i as usize)).map(|r| r.author.clone())).collect::<Vec<_>>()
+    };
+    assert_eq!(deleted(&doc), ["Ann", "Ann"]);
+    assert_eq!(deleted(&to_doc(&craft_flow::from_doc_tracked(&doc))), deleted(&doc));
     // A row deleted from a table that stays is that table's matter.
     let mut doc = doc;
     for b in doc.body.iter_mut() {
