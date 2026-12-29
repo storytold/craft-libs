@@ -1731,10 +1731,22 @@ impl Styles {
                 continue;
             }
             let mut look = ParaLook::default();
-            for (_, s) in self.chain(name).iter().rev().filter(|(n, _)| *n != "Standard") {
+            let chain = self.chain(name);
+            let own = || chain.iter().filter(|(n, _)| *n != "Standard");
+            for (_, s) in own().rev() {
                 s.fmt.apply(&mut look.fmt);
                 overlay_spacing(&mut look.spacing, &s.spacing);
                 look.align = s.align.or(look.align);
+            }
+            // As [`Self::named_style`]: a percent is of the size it inherits, and a style on none
+            // has the default style's size, not Standard's.
+            if own().any(|(_, s)| s.fmt.size_pct.is_some()) {
+                look.fmt.size = self.named_size(name);
+            } else if look.fmt.size.is_none()
+                && chain.last().is_some_and(|(n, s)| *n != "Standard" && s.parent.is_none())
+                && self.doc_size() != self.default_size
+            {
+                look.fmt.size = self.default_size;
             }
             looks.push((id, look));
         }

@@ -177,6 +177,26 @@ fn a_note_style_that_says_nothing_looks_as_the_text() {
 }
 
 #[test]
+fn a_note_styles_size_is_that_it_inherits() {
+    let size = |standard: &str, footnote: &str| {
+        let styles = format!(
+            r#"<office:document-styles {NS_T}><office:styles><style:default-style style:family="paragraph"><style:text-properties fo:font-size="10pt"/></style:default-style><style:style style:name="Standard" style:family="paragraph"><style:text-properties {standard}/></style:style><style:style style:name="Footnote" style:family="paragraph" {footnote}</style:style></office:styles></office:document-styles>"#
+        );
+        let content =
+            format!(r#"<office:document-content {NS_T}><office:body><office:text>{NOTES}</office:text></office:body></office:document-content>"#);
+        style_look(&import(&package(&content, Some(&styles))).unwrap(), "FootnoteText").0
+    };
+    let large = r#"fo:font-size="20pt""#;
+    // Based on no style, on the default style's; else on Standard's.
+    assert_eq!(size(large, ">"), 10.0);
+    assert_eq!(size(large, r#"style:parent-style-name="Standard">"#), 20.0);
+    // A percent is of that.
+    let percent = r#"<style:text-properties fo:font-size="100%"/>"#;
+    assert_eq!(size("", &format!(r#"style:parent-style-name="Standard">{percent}"#)), 10.0);
+    assert_eq!(size(large, &format!(r#"style:parent-style-name="Standard">{percent}"#)), 20.0);
+}
+
+#[test]
 fn a_note_cut_off_by_the_end_of_the_file_keeps_its_paragraph() {
     // Truncated XML: no end for the note, its paragraph or the body.
     let content = format!(r#"<office:document-content {NS_T}><office:body><office:text><text:p>before<text:note><text:note-body><text:p>in note"#);
