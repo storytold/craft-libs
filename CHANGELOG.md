@@ -38,6 +38,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A turned or skewed bitmap with a corner on a very long diagonal edge of the clip is kept, and one with a corner just
   past the edge is dropped. Before, rounding could decide either way.
 - A line along such an edge is kept too.
+- The side of a clip edge is exact for every finite coordinate. Before, a skewed bitmap with a corner past the edge was
+  kept when the clip had an ordinary width and almost no height.
 
 ### craft-proof: capitals with a special lowercase letter find their hyphenation exceptions
 

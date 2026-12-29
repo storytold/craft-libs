@@ -4086,6 +4086,7 @@ dependencies = [
  "encoding_rs",
  "image",
  "kurbo",
+ "num-bigint",
  "thiserror 2.0.21",
 ]
 
