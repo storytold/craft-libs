@@ -325,17 +325,7 @@ pub(crate) fn interpret_form_contents<'a>(
     device.set_soft_mask(context.get().graphics_state.soft_mask.clone());
     device.set_blend_mode(context.get().graphics_state.blend_mode);
 
-    device.push_clip_path(&ClipPath {
-        path: context.get().ctm
-            * Rect::new(
-                x_object.bbox[0] as f64,
-                x_object.bbox[1] as f64,
-                x_object.bbox[2] as f64,
-                x_object.bbox[3] as f64,
-            )
-            .to_path(0.1),
-        fill: FillRule::NonZero,
-    });
+    push_form_clip(x_object, context, device);
 
     interpret(
         TypedIter::new(x_object.decoded.as_ref()),
@@ -344,7 +334,24 @@ pub(crate) fn interpret_form_contents<'a>(
         device,
     );
 
+    pop_form_clip(context, device);
+}
+
+/// Clips to the `/BBox` of `x_object` in the current transform.
+fn push_form_clip<'a>(x_object: &FormXObject<'a>, context: &mut Context<'a>, device: &mut impl Device<'a>) {
+    let [x0, y0, x1, y1] = x_object.bbox.map(f64::from);
+    let path = context.get().ctm * Rect::new(x0, y0, x1, y1).to_path(0.1);
+    // PdfCraft patch (#7097): a soft mask set in the form knows its clip.
+    context.push_clip_box(path.bounding_box());
+    device.push_clip_path(&ClipPath {
+        path,
+        fill: FillRule::NonZero,
+    });
+}
+
+fn pop_form_clip<'a>(context: &mut Context<'a>, device: &mut impl Device<'a>) {
     device.pop_clip_path();
+    context.pop_clip_box();
 }
 
 pub(crate) fn draw_image_xobject<'a, 'b>(

@@ -267,6 +267,29 @@ pub fn render_into<'a>(
         render_mode: RenderMode::OptimizeSpeed,
     };
 
+    // PdfCraft patch (#7097): the full scaled page's visible device box in this render's
+    // coordinates, so `snap_hairline` keeps strokes on the page's outer edges visible without
+    // treating a tile seam as a page edge.
+    let (page_width, page_height) = page.render_dimensions();
+    // The page's last whole pixel, from the page and scale only, so a tile of any width shares
+    // the full render's edge. A fractional last pixel is left out: whole-page canvases are
+    // `floor` (`render_size`) or pdfcraft-render's `ceil` with a 0.01 px tolerance wide, and
+    // only a whole pixel exists in both, so an edge hairline snapped onto it stays visible.
+    // The scaled size is taken exactly as `render_size` takes it (an `f32` product, floored),
+    // so the edge never lies past the canvas `render_size` allocates.
+    let full_side = |pt: f32, scale: f32| {
+        let scaled = f64::from(pt * scale);
+        if !scaled.is_finite() || scaled <= 0.0 { 0.0 } else { scaled.floor() }
+    };
+    let x0 = -f64::from(render_settings.x_offset);
+    let y0 = -f64::from(render_settings.y_offset);
+    let snap_bounds = Rect::new(
+        x0,
+        y0,
+        x0 + full_side(page_width, x_scale),
+        y0 + full_side(page_height, y_scale),
+    );
+
     let mut device = Renderer::new(
         pix_width,
         pix_height,
@@ -276,6 +299,7 @@ pub fn render_into<'a>(
         interpreter_settings.preview,
         Edges::new(render_settings.hard_edges, render_settings.output_pixel),
         interpreter_settings.warning_sink.clone(),
+        snap_bounds,
     );
 
     if let Some(max) = render_settings.max_coverage {
@@ -1691,5 +1715,361 @@ mod skipped_image_tests {
         assert!(shaped[0] <= whole, "{} bytes, not more than {whole}", shaped[0]);
         // Over the whole group: the third pass, and the shape beside the finished group.
         assert_eq!(shaped_pixels - plain_pixels, 2 * 40 * 20);
+    }
+}
+
+/// PdfCraft patch (#7097): equivalent automatic and explicit viewport dimensions share the
+/// same snapping extent on a fractional-sized page.
+#[cfg(test)]
+mod hairline_viewport_tests {
+    use super::{InterpreterSettings, Pdf, RenderCache, RenderSettings, render};
+    use vello_cpu::color::palette::css::WHITE;
+
+    fn fractional_page_hairline_pdf() -> Vec<u8> {
+        page_hairline_pdf("130.25", "130")
+    }
+
+    fn page_hairline_pdf(page_width: &str, line_x: &str) -> Vec<u8> {
+        page_pdf(page_width, &format!("0 w 0 0 0 RG {line_x} 5 m {line_x} 35 l S"), "", &[])
+    }
+
+    /// A one-page PDF, 40 pt high, that draws `body` with `resources`. The `streams`, each the
+    /// entries of its dictionary and its content, are objects 5 and up.
+    fn page_pdf(page_width: &str, body: &str, resources: &str, streams: &[(&str, &str)]) -> Vec<u8> {
+        let stream = |entries: &str, content: &str| {
+            format!("<< {entries} /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes()
+        };
+        let mut objs: Vec<Vec<u8>> = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {page_width} 40] /Contents 4 0 R \
+                 /Resources << {resources} >> >>"
+            )
+            .into_bytes(),
+            stream("", body),
+        ];
+        objs.extend(streams.iter().map(|(entries, content)| stream(entries, content)));
+        let mut out = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::with_capacity(objs.len());
+        for (i, obj) in objs.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+            out.extend_from_slice(obj);
+            out.extend_from_slice(b"\nendobj\n");
+        }
+        let xref = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+        for o in offsets {
+            out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+        out
+    }
+
+    #[test]
+    fn hairline_snapping_matches_for_equivalent_auto_and_explicit_viewports() {
+        let pdf = Pdf::new(fractional_page_hairline_pdf()).unwrap();
+        let page = pdf.pages().get(0).expect("the fixture has one page");
+        let cache = RenderCache::new();
+        let interpreter = InterpreterSettings::default();
+        let auto = render(page, &cache, &interpreter, &RenderSettings { bg_color: WHITE, ..RenderSettings::default() });
+        let explicit = render(
+            page,
+            &cache,
+            &interpreter,
+            &RenderSettings { width: Some(130), height: Some(40), bg_color: WHITE, ..RenderSettings::default() },
+        );
+        assert_eq!(auto.data_as_u8_slice(), explicit.data_as_u8_slice());
+        let px = explicit.sample(129, 20);
+        assert_ne!([px.r, px.g, px.b, px.a], [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn a_tile_narrower_than_the_page_inks_the_page_edge_hairline_like_the_full_render() {
+        let pdf = Pdf::new(fractional_page_hairline_pdf()).unwrap();
+        let page = pdf.pages().get(0).expect("the fixture has one page");
+        let cache = RenderCache::new();
+        let interpreter = InterpreterSettings::default();
+        let full = render(page, &cache, &interpreter, &RenderSettings { bg_color: WHITE, ..RenderSettings::default() });
+        let tile = render(
+            page,
+            &cache,
+            &interpreter,
+            &RenderSettings {
+                width: Some(80),
+                height: Some(40),
+                x_offset: 50.0,
+                bg_color: WHITE,
+                ..RenderSettings::default()
+            },
+        );
+        for y in 0..40 {
+            for x in 0..80 {
+                let (a, b) = (full.sample(x + 50, y), tile.sample(x, y));
+                assert_eq!([a.r, a.g, a.b, a.a], [b.r, b.g, b.b, b.a], "tile pixel ({x}, {y})");
+            }
+        }
+        let px = tile.sample(79, 20);
+        assert_ne!([px.r, px.g, px.b, px.a], [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn a_page_just_short_of_a_whole_pixel_keeps_its_edge_hairline_on_the_canvas() {
+        // 130.995 px wide: the canvas is 130 px, and a hairline whose centre lies in the last
+        // partial pixel must not snap onto a column past the canvas.
+        let pdf = Pdf::new(page_hairline_pdf("130.995", "130.2")).unwrap();
+        let page = pdf.pages().get(0).expect("the fixture has one page");
+        let cache = RenderCache::new();
+        let interpreter = InterpreterSettings::default();
+        let full = render(page, &cache, &interpreter, &RenderSettings { bg_color: WHITE, ..RenderSettings::default() });
+        assert_eq!(full.width(), 130);
+        let px = full.sample(129, 20);
+        assert_ne!([px.r, px.g, px.b, px.a], [255, 255, 255, 255]);
+    }
+
+    /// The grey level of the pixels of row 20 of the page `pdf` draws on white.
+    fn middle_row(pdf: Vec<u8>) -> Vec<u8> {
+        let pdf = Pdf::new(pdf).unwrap();
+        let page = pdf.pages().get(0).expect("the fixture has one page");
+        let settings = RenderSettings { bg_color: WHITE, ..RenderSettings::default() };
+        let pixmap = render(page, &RenderCache::new(), &InterpreterSettings::default(), &settings);
+        (0..pixmap.width()).map(|x| pixmap.sample(x, 20).r).collect()
+    }
+
+    /// A hairline on the edge of a clip snaps onto the clip's own edge pixel: the pixel past it is
+    /// clipped away, and the line vanished. Once the clip is gone, the same line snaps as usual.
+    #[test]
+    fn a_hairline_on_a_clip_edge_stays_visible() {
+        let line = "0.1 w 10 0 m 10 40 l S";
+        let row = middle_row(page_pdf("40", &format!("q 0 0 10 40 re W n {line} Q"), "", &[]));
+        assert_eq!((row[8], row[9], row[10]), (255, 0, 255), "{row:?}");
+        let row = middle_row(page_pdf("40", &format!("q 10 0 20 40 re W n {line} Q"), "", &[]));
+        assert_eq!((row[9], row[10], row[11]), (255, 0, 255), "{row:?}");
+        let row = middle_row(page_pdf("40", &format!("q 0 0 10 40 re W n Q {line}"), "", &[]));
+        assert_eq!((row[9], row[10], row[11]), (255, 0, 255), "{row:?}");
+        // The inner of two clips that overlap ends at x = 10 as well.
+        let nested = format!("q 0 0 10 40 re W n 5 0 20 40 re W n {line} Q");
+        let row = middle_row(page_pdf("40", &nested, "", &[]));
+        assert_eq!((row[8], row[9], row[10]), (255, 0, 255), "{row:?}");
+    }
+
+    /// Snapping never costs a hairline much of the ink that a clip leaves it, wherever the clip's
+    /// edges and the line fall within their pixels.
+    #[test]
+    fn a_hairline_near_a_fractional_clip_edge_keeps_its_ink() {
+        for (x0, x1) in [(0.0, 10.05), (0.0, 9.7), (9.95, 30.0), (10.3, 30.0), (9.6, 10.0), (9.6, 10.02), (9.9, 10.4)] {
+            for step in 0..=20 {
+                let x = 9.0 + f64::from(step) * 0.1;
+                // The ink of the one-pixel line as given: a pixel's share of the line times its
+                // share of the clip, which is how the rasterizer applies an anti-aliased clip.
+                let share = |pixel: f64, from: f64, to: f64| ((pixel + 1.0).min(to) - pixel.max(from)).max(0.0);
+                let given: f64 =
+                    (0..40).map(f64::from).map(|p| share(p, x - 0.5, x + 0.5) * share(p, x0, x1)).sum();
+                // That smears a clip over its edge pixel; no more than this is truly inside it.
+                let given = given.min(((x + 0.5).min(x1) - (x - 0.5).max(x0)).max(0.0));
+                let body = format!("{x0} 0 {} 40 re W n 0.1 w {x} 0 m {x} 40 l S", x1 - x0);
+                let row = middle_row(page_pdf("40", &body, "", &[]));
+                let ink: f64 = row.iter().map(|v| f64::from(255 - v) / 255.0).sum();
+                assert!(ink > given - 0.05, "clip {x0}..{x1}, line at {x}: ink {ink} of {given}: {row:?}");
+            }
+        }
+    }
+
+    /// An isolated group that blends in `DeviceCMYK` is drawn on a canvas of its own, which ends
+    /// at the clip the group is painted through.
+    #[test]
+    fn a_hairline_in_a_cmyk_group_on_the_clip_edge_around_it_stays_visible() {
+        let row = middle_row(page_pdf(
+            "40",
+            "0 0 10 40 re W n /F0 Do",
+            "/XObject << /F0 5 0 R >>",
+            &[(
+                "/Type /XObject /Subtype /Form /BBox [0 0 40 40] \
+                 /Group << /S /Transparency /I true /CS /DeviceCMYK >>",
+                "0 0 0 1 K 0.1 w 10 0 m 10 40 l S",
+            )],
+        ));
+        assert!(row[9] < 128, "{row:?}");
+    }
+
+    /// A soft mask set inside a tiling-pattern cell is drawn on the cell's canvas, so its hairlines
+    /// keep to the cell's edges: a mask line on the cell's right edge snaps onto the cell's last
+    /// column instead of the next one, off the cell, where it vanished.
+    #[test]
+    fn a_soft_mask_hairline_on_a_pattern_cells_edge_stays_visible() {
+        // 10 pt cells filled black through a luminosity mask that is black (hides) except for a
+        // white 0.1 pt line down the cell's right edge.
+        let row = middle_row(page_pdf(
+            "40",
+            "/Pattern cs /P0 scn 0 0 40 40 re f",
+            "/Pattern << /P0 5 0 R >>",
+            &[
+                (
+                    "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 10 10] \
+                     /XStep 10 /YStep 10 \
+                     /Resources << /ExtGState << /G0 << /SMask << /S /Luminosity /G 6 0 R >> >> >> >>",
+                    "/G0 gs 0 0 0 rg 0 0 10 10 re f",
+                ),
+                (
+                    "/Type /XObject /Subtype /Form /BBox [0 0 10 10] \
+                     /Group << /S /Transparency /CS /DeviceGray >>",
+                    "1 G 0.1 w 10 0 m 10 10 l S",
+                ),
+            ],
+        ));
+        assert!(row.iter().any(|v| *v < 128), "the mask's edge hairline is drawn: {row:?}");
+    }
+
+    /// A soft mask's group: a form that covers the page and blends in gray.
+    const MASK_GROUP: &str =
+        "/Type /XObject /Subtype /Form /BBox [0 0 40 40] /Group << /S /Transparency /CS /DeviceGray >>";
+
+    /// A hairline in a soft mask keeps to the clip the mask is set in: masks of either kind, in gray
+    /// and in `DeviceCMYK`, with the line on the clip's right or left edge.
+    #[test]
+    fn a_soft_mask_hairline_on_the_edge_of_the_clip_around_it_stays_visible() {
+        let cmyk_group = MASK_GROUP.replace("DeviceGray", "DeviceCMYK");
+        for (kind, group, white) in
+            [("Luminosity", MASK_GROUP, "1 G"), ("Alpha", MASK_GROUP, "1 G"), ("Luminosity", &cmyk_group, "0 0 0 0 K")]
+        {
+            let resources = format!("/ExtGState << /G0 << /SMask << /S /{kind} /G 5 0 R >> >> >>");
+            let mask = format!("{white} 0.1 w 10 0 m 10 40 l S");
+            for (clip, column) in [("0 0 10 40", 9), ("10 0 20 40", 10)] {
+                let body = format!("{clip} re W n /G0 gs 0 0 40 40 re f");
+                let row = middle_row(page_pdf("40", &body, &resources, &[(group, &mask)]));
+                assert!(row[column] < 128, "{kind} {white}, clip {clip}: {row:?}");
+            }
+        }
+    }
+
+    /// The clip around a mask is also the `/BBox` of the form that sets it, and the clip around the
+    /// isolated `DeviceCMYK` group that sets it, whose canvas ends there.
+    #[test]
+    fn a_soft_mask_hairline_on_the_edge_of_the_form_or_cmyk_group_around_it_stays_visible() {
+        let resources = "/Resources << /ExtGState << /G0 << /SMask << /S /Luminosity /G 6 0 R >> >> >> >>";
+        let mask = (MASK_GROUP, "1 G 0.1 w 10 0 m 10 40 l S");
+        let form = format!("/Type /XObject /Subtype /Form /BBox [0 0 10 40] {resources}");
+        let group = format!(
+            "/Type /XObject /Subtype /Form /BBox [0 0 40 40] {resources} \
+             /Group << /S /Transparency /I true /CS /DeviceCMYK >>"
+        );
+        for (body, form) in [("/F0 Do", form), ("0 0 10 40 re W n /F0 Do", group)] {
+            let streams = [(form.as_str(), "/G0 gs 0 0 0 1 k 0 0 40 40 re f"), mask];
+            let row = middle_row(page_pdf("40", body, "/XObject << /F0 5 0 R >>", &streams));
+            assert!(row[9] < 140, "{body}: {row:?}");
+        }
+    }
+
+    /// Tiles whose seam lies on the edge of the clip around a mask draw the mask's hairlines as the
+    /// full render does, on either side of the seam.
+    #[test]
+    fn a_soft_mask_hairline_on_a_clip_edge_at_a_tile_seam_matches_the_full_render() {
+        let resources = "/ExtGState << /G0 << /SMask << /S /Luminosity /G 5 0 R >> >> >>";
+        for (clip, x) in [
+            ("0 0 20 40", "20"),
+            ("0 0 20 40", "20.3"),
+            ("20 0 20 40", "20"),
+            ("20 0 20 40", "19.7"),
+            // No clip edge at the seam: the seam must not count as one.
+            ("0 0 40 40", "20"),
+        ] {
+            let body = format!("{clip} re W n /G0 gs 0 0 40 40 re f");
+            let mask = format!("1 G 0.1 w {x} 0 m {x} 40 l S");
+            let (tiles, full) = seam_rows(page_pdf("40", &body, resources, &[(MASK_GROUP, &mask)]));
+            assert!(full.iter().any(|v| *v < 255), "clip {clip}, line at {x}: {full:?}");
+            assert_eq!(tiles, full, "clip {clip}, line at {x}");
+        }
+    }
+
+    /// So does a hairline drawn through such a clip itself. It covers a whole tile, which is thus
+    /// not clipped by it, but the line still has to keep to its edge.
+    #[test]
+    fn a_hairline_on_a_clip_edge_at_a_tile_seam_matches_the_full_render() {
+        for (clip, x) in [("0 0 20 40", "20"), ("20 0 20 40", "19.7")] {
+            let line = format!("0.1 w {x} 0 m {x} 40 l S");
+            let (tiles, full) = seam_rows(page_pdf("40", &format!("{clip} re W n {line}"), "", &[]));
+            assert!(full.iter().any(|v| *v < 255), "clip {clip}, line at {x}: {full:?}");
+            assert_eq!(tiles, full, "clip {clip}, line at {x}");
+            // The clip ends with its `Q`.
+            let (tiles, full) = seam_rows(page_pdf("40", &format!("q {clip} re W n Q {line}"), "", &[]));
+            assert_eq!(tiles, full, "after clip {clip}, line at {x}");
+        }
+    }
+
+    /// Row 20 of the 40 px wide page `pdf` draws, from two tiles that meet at x = 20 and in full.
+    fn seam_rows(pdf: Vec<u8>) -> (Vec<u8>, Vec<u8>) {
+        let pdf = Pdf::new(pdf).unwrap();
+        let page = pdf.pages().get(0).expect("the fixture has one page");
+        let row = |x_offset: f32, width: u16| -> Vec<u8> {
+            let settings = RenderSettings {
+                width: Some(width),
+                height: Some(40),
+                x_offset,
+                bg_color: WHITE,
+                ..RenderSettings::default()
+            };
+            let pixmap = render(page, &RenderCache::new(), &InterpreterSettings::default(), &settings);
+            (0..width).map(|x| pixmap.sample(x, 20).r).collect()
+        };
+        ([row(0.0, 20), row(20.0, 20)].concat(), row(0.0, 40))
+    }
+
+    /// The middle row of a page that shows one Type 3 glyph, which draws `content` with `resources`.
+    fn type3_glyph_row(content: &str, resources: &str, forms: &[(&str, &str)]) -> Vec<u8> {
+        let font = format!(
+            "/Font << /T0 << /Type /Font /Subtype /Type3 /FontBBox [0 0 40 40] /FontMatrix [1 0 0 1 0 0] \
+             /FirstChar 65 /LastChar 65 /Widths [40] /Encoding << /Type /Encoding /Differences [65 /a] >> \
+             /CharProcs << /a 5 0 R >> /Resources << {resources} >> >> >>"
+        );
+        let content = format!("40 0 d0 {content}");
+        let streams = [&[("", content.as_str())], forms].concat();
+        middle_row(page_pdf("40", "BT /T0 1 Tf (A) Tj ET", &font, &streams))
+    }
+
+    /// A thin stroke of a Type 3 glyph stays where the glyph put it, across the pixel edge at
+    /// x = 10, also in a group the glyph draws that blends in `DeviceCMYK`.
+    #[test]
+    fn a_thin_stroke_in_a_cmyk_group_of_a_type3_glyph_is_not_snapped() {
+        let group = "/Type /XObject /Subtype /Form /BBox [0 0 40 40] \
+                     /Group << /S /Transparency /I true /CS /DeviceCMYK >>";
+        let row = type3_glyph_row("/F0 Do", "/XObject << /F0 6 0 R >>", &[(group, "0 0 0 1 K 0.5 w 10 0 m 10 40 l S")]);
+        assert!(row[9] < 255 && row[9].abs_diff(row[10]) <= 2, "{row:?}");
+    }
+
+    /// Nor is one in a soft mask the glyph sets, or in a mask that mask sets.
+    #[test]
+    fn a_thin_stroke_in_a_soft_mask_of_a_type3_glyph_is_not_snapped() {
+        let resources = "/ExtGState << /G0 << /SMask << /S /Luminosity /G 6 0 R >> >> >>";
+        let line = (MASK_GROUP, "1 G 0.5 w 10 0 m 10 40 l S");
+        let row = type3_glyph_row("/G0 gs 0 0 40 40 re f", resources, &[line]);
+        assert!(row[9] < 255 && row[9].abs_diff(row[10]) <= 2, "{row:?}");
+        let outer = format!("{MASK_GROUP} /Resources << {} >>", resources.replace("6 0 R", "7 0 R"));
+        let row = type3_glyph_row("/G0 gs 0 0 40 40 re f", resources, &[(&outer, "/G0 gs 1 g 0 0 40 40 re f"), line]);
+        assert!(row[9] < 255 && row[9].abs_diff(row[10]) <= 2, "{row:?}");
+    }
+
+    /// A canvas rounded up from a fractional page (as PdfCraft sizes it) has a last column and row
+    /// the page barely reaches: a hairline just inside the page's right or bottom edge must not
+    /// move onto them, where the page's own clip leaves next to nothing of it.
+    #[test]
+    fn a_hairline_just_inside_a_fractional_page_edge_keeps_its_ink() {
+        // At this scale the page is 40.05 px wide and high; the lines lie at 40.0 px.
+        let scale = 40.05 / 40.0;
+        let (x, y) = (40.0 / scale, 0.05 / scale);
+        let body = format!("0.1 w {x} 0 m {x} 40 l S 0 {y} m 40 {y} l S");
+        let pdf = Pdf::new(page_pdf("40", &body, "", &[])).unwrap();
+        let page = pdf.pages().get(0).expect("the fixture has one page");
+        let settings = RenderSettings {
+            x_scale: scale as f32,
+            y_scale: scale as f32,
+            width: Some(41),
+            height: Some(41),
+            bg_color: WHITE,
+            ..RenderSettings::default()
+        };
+        let pixmap = render(page, &RenderCache::new(), &InterpreterSettings::default(), &settings);
+        let (right, bottom) = (pixmap.sample(39, 20).r, pixmap.sample(20, 39).r);
+        assert!(right < 140 && bottom < 140, "right edge {right}, bottom edge {bottom}");
     }
 }

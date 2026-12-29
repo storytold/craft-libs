@@ -36,6 +36,8 @@ pub struct CmykGroup<'a, 'b> {
     state: State<'a>,
     root_transform: Affine,
     bbox: Rect,
+    /// PdfCraft patch (#7097): see [`Context::clip_box`].
+    clip_box: Rect,
     interpreter_cache: InterpreterCache<'a>,
     settings: InterpreterSettings,
     xref: &'a XRef,
@@ -54,6 +56,7 @@ impl<'a, 'b> CmykGroup<'a, 'b> {
             state,
             root_transform: context.root_transform(),
             bbox: context.bbox(),
+            clip_box: context.clip_box(),
             interpreter_cache: context.interpreter_cache.clone(),
             settings: context.settings.clone(),
             xref: context.xref,
@@ -85,6 +88,7 @@ impl<'a, 'b> CmykGroup<'a, 'b> {
             state,
             self.nesting_depth,
         );
+        context.set_clip_box(shift.transform_rect_bbox(self.clip_box));
         interpret_form_contents(self.resources, self.form, &mut context, device);
     }
 }

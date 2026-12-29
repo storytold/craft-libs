@@ -71,6 +71,7 @@ where noted below.
 | [#4898](https://github.com/storytold/pdfcraft/pull/4898) | KenM76 | [6a76d28](https://github.com/KenM76/pdfcraft/commit/6a76d280168ebad42198de184d03ac11bf31f647) | hayro-interpret `device.rs`, `ocg.rs`, `x_object.rs`; hayro `renderer.rs` | A non-isolated knockout group entered at full opacity, without a soft mask and with Normal blending, composites each element with the backdrop in the element's own blend mode: the group is drawn once per blend mode its elements use (`Device::begin_knockout_pass`, `end_knockout_pass`), each pass a layer composited in its mode, in which elements of other modes clear their shape; a shading in a knockout group clears only where it paints (`Compose::DestOut`), so a mesh or a `/BBox` no longer clears its whole path |
 | [#7292](https://github.com/storytold/pdfcraft/pull/7292) | jayzed80 | [209e73c](https://github.com/jayzed80/pdfcraft/commit/209e73cb47444c47f3b7a7b222049f3b33a24d5b) | hayro-interpret `x_object.rs`; hayro-syntax `filter/jpx.rs`, `object/stream.rs` | A JPX image with `/SMaskInData 2` (PdfCraft #7250) takes its opacity channel as its soft mask, and its color samples are divided by it again in their own color space, before `/Decode`, the transfer function and the color conversion. Opacity in the data replaces the image's `/SMask` and its `/Matte` |
 | [#7665](https://github.com/storytold/pdfcraft/pull/7665) | alehel | [6276f86](https://github.com/alehel/pdfcraft/commit/6276f8665c87f830c3f950aa47f5af41f25f9558) | hayro-interpret `font/cid.rs` | Patch 107, vertical forms (PdfCraft #7167): for a font of an Adobe CJK collection (Japan1, GB1, CNS1, Korea1) that the PDF doesn't embed, a CID that is its character's vertical form draws the substitute's vertical glyph. A CID counts when the collection's UTF-16 `-V` CMap gives it for its character and the `-H` CMap gives another, or, for the few vertical forms only they name (Adobe-Japan1 CIDs 8270, 8279 and 8281), the UCS-2 `-V` and `-H` CMaps do. The glyph comes from the substitute's GSUB `vert` lookups (`vrt2` when it has no `vert`): single substitutions, directly or through an extension lookup, from the collection's script (`kana`, `hani`, `hang`), else `DFLT`, including a language system's required feature. A face without vertical forms draws the ordinary glyph; embedded fonts and text extraction are unchanged |
+| [#7757](https://github.com/storytold/pdfcraft/pull/7757) | jayzed80 | [5d79fe5](https://github.com/jayzed80/pdfcraft/commit/5d79fe5e27b792f5813d9cc335878abe9e33d77d) | hayro `lib.rs`, `renderer.rs` | Thin lines (PdfCraft #7097): a stroke widened to the one-pixel hairline is snapped to pixel centres so it inks whole pixels; strokes on the page's outer edges stay on the canvas, tiles share the page's snapping box, a dash pattern that only fits the unsnapped path strokes that path, and a Type 3 glyph restores the glyph flag instead of clearing it |
 | [#7291](https://github.com/storytold/pdfcraft/pull/7291) | jayzed80 | [e3fe7a7](https://github.com/jayzed80/pdfcraft/commit/e3fe7a7dc96a1ba223474869c958d3d4f6732f01) | hayro-interpret `color.rs`, `x_object.rs` | Matte in the source space (PdfCraft #7251): a soft mask's `/Matte` preblending is removed from the image's own decoded components before they are converted (ISO 32000-1 §11.6.5.3), not from the converted RGB, for every space but DeviceGray, DeviceRGB and Indexed (`unpremultiply_components`, each component kept within its range); a matted Separation or DeviceN image converts each distinct colour once (`get_rgb_data_converted_once`, at most 4096 kept), as patch 28's table did. An ICC `/Lab` space reads its `/Range`: decoded components in the profile's unit encoding are scaled to the physical L\*a\*b\* `ICCProfile::convert_f32` takes, the matte with them, and a physical `/Range` takes the image off the byte path |
 
 Code comments label #2974's changes `Knockout patch (pdfcraft #2974)` instead of a number: the
@@ -150,6 +151,29 @@ Its tests are adapted in `crates/pdf/tests/interpretation/vertical_forms.rs`, wi
 fixture `Tiny-glyf.ttf` as the substitute instead of PdfCraft's bundled Inter. Two changes
 are not in #7665: the UCS-2 CMaps alone decide when a resolver lacks the UTF-16 ones, and a script
 that lists no vertical feature leaves the lookups to `DFLT`, then to every script of the face.
+
+#7757 (fixes PdfCraft #7097) was open in PdfCraft when it was ported, at 5d79fe5. Its comments keep the label `PdfCraft patch (#7097)`. A stroke
+widened to the one-pixel hairline is snapped to pixel centres (`snap_hairline` in hayro
+`renderer.rs`), so it inks one whole row or column instead of two half-grey ones. Points on the
+page's outer edges snap onto the last pixel instead of off the canvas; `render_into` computes
+that box once per page and scale (`snap_bounds`), so tiles share it; its far edge is the
+scaled size floored exactly as `render_size` floors it, so it never lies past the canvas. The edges
+of the active clip's box (`clip_boxes`) count the same way, so a line on a clip's edge is not snapped
+out of the clip, and a line that snapping would still leave with less ink inside the clip is not
+moved. An ink pass of a CMYK group starts from the clip around the group, and a pattern cell passes
+its own box to the soft masks set inside it (PdfCraft 18d36203). A soft mask's hairlines keep to the
+clip the mask is set in (`SoftMask::clip_box` in hayro-interpret, part of its cache key), form
+`/BBox`es included, but not to a clip added after that: drawings are shared between those. A clip
+that covers the whole canvas is not pushed on the device, so its box is reported apart
+(`Device::push_covering_clip`): its edge may lie on the tile's seam. Strokes in a CMYK group or soft
+mask of a Type 3 glyph are neither widened nor snapped, like the glyph's own. A dash pattern that fits
+the given path but not the snapped one strokes the given path, a hairline is rejected before
+snapping when even the snapped path could not reach the canvas, and a Type 3 glyph saves and
+restores the glyph flag instead of clearing it. In this tree `snap_bounds` also reaches the
+renderers of the CMYK-mask patch (`soft_mask_renderer`, `cmyk_luminosity`). A renderer with hard
+edges or a supersampled floor (`Edges` other than `Edges::ANTIALIASED`) does not snap. Tests:
+`renderer::hairline_dash_tests` and `hairline_viewport_tests` in hayro. The PR's renderer-level
+tests (`crates/render/src/raster/tests/thin_lines.rs`) stay in PdfCraft.
 
 #7291 was open in PdfCraft when it was ported, at e3fe7a7. The pull request numbers it hayro-interpret
 patch 107, which #7665 already holds here, so code comments label it

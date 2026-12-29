@@ -849,14 +849,16 @@ fn paints_canvas(device: Rect, width: u16, height: u16) -> bool {
 /// fill; for a stroke, half its width times the larger of its miter limit (kurbo draws a miter
 /// only when its tip is within `limit × width / 2` of the vertex) and √2 (square caps). The box
 /// of the path's points and control points (a curve stays inside their hull) grown by that and
-/// [`DRAW_SLACK`], mapped to the device and grown by 2 pixels for antialiasing, contains
-/// everything it paints: a path whose box misses the canvas is skipped without changing a pixel,
-/// so a tile of a large page no longer strokes and fills every path on the page. Bounds that
-/// aren't finite (an empty path) are drawn as before.
+/// [`DRAW_SLACK`], mapped to the device and grown by 2 pixels for antialiasing and `pad` more,
+/// contains everything it paints: a path whose box misses the canvas is skipped without changing
+/// a pixel, so a tile of a large page no longer strokes and fills every path on the page. Bounds
+/// that aren't finite (an empty path) are drawn as before. `pad` is 0 except for a hairline about
+/// to be snapped, which can move by less than a pixel (see [`snap_hairline`]).
 fn may_paint_canvas(
     path: &BezPath,
     transform: Affine,
     reach: f64,
+    pad: f64,
     width: u16,
     height: u16,
 ) -> bool {
@@ -885,8 +887,143 @@ fn may_paint_canvas(
     let grow = reach + DRAW_SLACK;
     let device = transform
         .transform_rect_bbox(points.inflate(grow, grow))
-        .inflate(2.0, 2.0);
+        .inflate(2.0 + pad, 2.0 + pad);
     paints_canvas(device, width, height)
+}
+
+/// PdfCraft patch (#7097): `path` with each point moved, on the device, to the centre of the pixel
+/// it falls in, for a stroke widened to the one-pixel hairline. Such a stroke is one pixel wide,
+/// so where its centre line runs along a pixel edge it covered the two pixels beside it by half
+/// each: thin lines of a drawing turned grey and blurred, and lines two pixels apart merged into
+/// one grey band, while a zoom step that put them on pixel centres showed them sharp. Snapped,
+/// every horizontal and vertical hairline is one whole row or column wide at any zoom (what the
+/// PDF specification calls automatic stroke adjustment). Only the width is whole: the end points
+/// move to pixel centres too, so with butt caps a line's first and last pixels are half covered.
+/// Diagonal and curved hairlines stay anti-aliased. Points on or within 0.01 px of the
+/// visible device `bounds` edges snap onto the boundary pixel instead of being pushed outside it
+/// (e.g. a stroke along the right or bottom page edge), while genuine half-pixel overhangs stay
+/// unmoved so their partial coverage is kept. The edges of `clip`, the device box of the active
+/// clip, count the same way, at the whole pixels inside it; a coordinate that snapping would still
+/// leave with less of its pixel inside the clip than it had stays unmoved. A curve's control
+/// points move with the end beside them, so its tangents keep their direction. Each point moves
+/// less than a pixel. A subpath that snapping would shrink to a single point keeps its own points:
+/// a stroke of no length with butt caps draws nothing, and a short stroke or small mark must still
+/// draw. `None` when the transform can't be inverted or a point isn't finite (the path is drawn as
+/// given).
+fn snap_hairline(path: &BezPath, transform: Affine, bounds: Rect, clip: Rect) -> Option<BezPath> {
+    let det = transform.determinant();
+    if !det.is_finite() || det.abs() < 1e-12 {
+        return None;
+    }
+    let inverse = transform.inverse();
+    let mut out = BezPath::new();
+    // Snap one device coordinate to a pixel centre without pushing a visible hairline off
+    // `lo..hi`: on the right/bottom edge (`hi`, where `floor + 0.5` lands outside) or within
+    // float noise of an edge, snap onto the edge pixel; further into the half-pixel overhang,
+    // leave the coordinate unmoved so its partial coverage is kept without jumping inward.
+    const BOUNDARY_EPS: f64 = 0.01;
+    let snap_axis = |v: f64, lo: f64, hi: f64| {
+        let c = v.floor() + 0.5;
+        if hi > lo {
+            if v >= hi && v - 0.5 < hi {
+                return if v <= hi + BOUNDARY_EPS { hi.ceil() - 0.5 } else { v };
+            }
+            if v <= lo && v + 0.5 > lo {
+                return if v >= lo - BOUNDARY_EPS { lo.floor() + 0.5 } else { v };
+            }
+        }
+        c
+    };
+    let whole = bounds.intersect(Rect::new(
+        (clip.x0 - BOUNDARY_EPS).ceil(),
+        (clip.y0 - BOUNDARY_EPS).ceil(),
+        (clip.x1 + BOUNDARY_EPS).floor(),
+        (clip.y1 + BOUNDARY_EPS).floor(),
+    ));
+    // `snap_axis`, unless the clip `from..to` then shows less of the one-pixel line than before.
+    let snap_in_clip = |v: f64, lo: f64, hi: f64, from: f64, to: f64| {
+        let shown = |v: f64| ((v + 0.5).min(to) - (v - 0.5).max(from)).max(0.0);
+        let c = snap_axis(v, lo, hi);
+        if shown(c) + BOUNDARY_EPS < shown(v) { v } else { c }
+    };
+    // The current subpath, as given and snapped, and its on-curve points' pixel centres.
+    let mut given: Vec<kurbo::PathEl> = Vec::new();
+    let mut snapped: Vec<kurbo::PathEl> = Vec::new();
+    let mut ends: Vec<Point> = Vec::new();
+    // The device offset that moves `p` to the centre of its pixel; that centre is kept in `ends`.
+    let offset = |p: Point, ends: &mut Vec<Point>| {
+        let d = transform * p;
+        let centre = Point::new(
+            snap_in_clip(d.x, whole.x0, whole.x1, clip.x0, clip.x1),
+            snap_in_clip(d.y, whole.y0, whole.y1, clip.y0, clip.y1),
+        );
+        ends.push(centre);
+        centre - d
+    };
+    let moved = |p: Point, by: Vec2| inverse * (transform * p + by);
+    let flush = |out: &mut BezPath,
+                 given: &mut Vec<kurbo::PathEl>,
+                 snapped: &mut Vec<kurbo::PathEl>,
+                 ends: &mut Vec<Point>| {
+        let collapsed = ends.windows(2).all(|w| w[0] == w[1]);
+        let els = if collapsed { &*given } else { &*snapped };
+        for el in els {
+            out.push(*el);
+        }
+        given.clear();
+        snapped.clear();
+        ends.clear();
+    };
+    // The offset of the last on-curve point, which a curve's first control point moves by.
+    let mut last = Vec2::ZERO;
+    for el in path.elements() {
+        let el = *el;
+        let snapped_el = match el {
+            kurbo::PathEl::MoveTo(p) => {
+                flush(&mut out, &mut given, &mut snapped, &mut ends);
+                last = offset(p, &mut ends);
+                kurbo::PathEl::MoveTo(moved(p, last))
+            }
+            kurbo::PathEl::LineTo(p) => {
+                last = offset(p, &mut ends);
+                kurbo::PathEl::LineTo(moved(p, last))
+            }
+            kurbo::PathEl::QuadTo(c, p) => {
+                let by = offset(p, &mut ends);
+                let c = moved(c, (last + by) * 0.5);
+                last = by;
+                kurbo::PathEl::QuadTo(c, moved(p, by))
+            }
+            kurbo::PathEl::CurveTo(c1, c2, p) => {
+                let by = offset(p, &mut ends);
+                let c1 = moved(c1, last);
+                last = by;
+                kurbo::PathEl::CurveTo(c1, moved(c2, by), moved(p, by))
+            }
+            kurbo::PathEl::ClosePath => kurbo::PathEl::ClosePath,
+        };
+        given.push(el);
+        snapped.push(snapped_el);
+    }
+    flush(&mut out, &mut given, &mut snapped, &mut ends);
+    out.is_finite().then_some(out)
+}
+
+/// PdfCraft patch (#7097): the path to stroke — `snapped` when snapping happened and the dash
+/// pattern still fits it, else `given`. Snapping can lengthen a path: two points on opposite
+/// sides of a pixel edge move to centres a whole pixel apart, so a stroke of many tiny straddling
+/// segments grows by a pixel each. A pattern that fits `given` (checked in
+/// [`set_stroke_properties`]) could then cut `snapped` into more than [`MAX_DASHES_PER_STROKE`]
+/// pieces, so the pattern is checked again and `given`, which passed, is stroked instead. A
+/// pattern that `given` did not pass either was dropped: the solid stroke is snapped.
+fn stroked_path<'a>(
+    given: &'a BezPath,
+    snapped: Option<&'a BezPath>,
+    dashes: &[f32],
+) -> &'a BezPath {
+    let Some(snapped) = snapped else { return given };
+    let usable = |path| !usable_dash_pattern(path, dashes).is_empty();
+    if usable(given) && !usable(snapped) { given } else { snapped }
 }
 
 /// PdfCraft patch: whether a `rect` drawn with `transform` can paint a pixel of a `width` ×
@@ -1018,6 +1155,10 @@ pub(crate) struct Renderer {
     pub(crate) outline_cache: Rc<std::cell::RefCell<HashMap<u128, Rc<BezPath>>>>,
     pub(crate) cur_mask: Option<Mask>,
     pub(crate) in_type3_glyph: bool,
+    /// PdfCraft patch (#7097): inside a soft mask that a Type 3 glyph set, directly or through
+    /// another mask. Its strokes are the glyph's, neither widened nor snapped; its images do not
+    /// follow the glyph's image rules, so this is apart from `in_type3_glyph`.
+    in_type3_mask: bool,
     /// Craft patch (viewport cull): this renders a soft mask, which keeps the context area of the
     /// content that set it (see `culls_outside_view`).
     in_soft_mask: bool,
@@ -1034,6 +1175,12 @@ pub(crate) struct Renderer {
     /// Craft patch (skipped images): the page's warning sink, shared with every renderer nested in
     /// this one (see [`Renderer::skip_image`]).
     warning_sink: WarningSinkFn,
+    /// PdfCraft patch (#7097): the full scaled page's visible device box in this renderer's
+    /// coordinates, so [`snap_hairline`] keeps strokes on page edges visible across tiles.
+    snap_bounds: Rect,
+    /// PdfCraft patch (#7097): the device box of the clip in force after each clip path pushed,
+    /// innermost last, so [`snap_hairline`] keeps strokes on a clip's edges inside it.
+    clip_boxes: Vec<Rect>,
 }
 
 /// Craft patch (hard edges): how this renderer draws the edges of fills, strokes, glyph outlines
@@ -1237,6 +1384,7 @@ impl Renderer {
         preview: bool,
         edges: Edges,
         warning_sink: WarningSinkFn,
+        snap_bounds: Rect,
     ) -> Self {
         let mut ctx = RenderContext::new_with(width, height, settings);
         ctx.set_aliasing_threshold(edges.threshold);
@@ -1255,6 +1403,7 @@ impl Renderer {
             outline_cache: cache.outline_cache.clone(),
             cur_mask: None,
             in_type3_glyph: false,
+            in_type3_mask: false,
             in_soft_mask: false,
             scaler: Scaler::new(ResamplingFunction::CatmullRom),
             preview,
@@ -1262,16 +1411,25 @@ impl Renderer {
             ink: InkState::default(),
             edges,
             warning_sink,
+            snap_bounds,
+            clip_boxes: Vec::new(),
         }
     }
 
-    /// PdfCraft patch: returns the stroke's reach for [`may_paint_canvas`].
+    /// PdfCraft patch (#7097): the device box of the clip in force; unbounded without one.
+    fn clip_box(&self) -> Rect {
+        let unbounded = Rect::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::INFINITY);
+        self.clip_boxes.last().copied().unwrap_or(unbounded)
+    }
+
+    /// PdfCraft patch: returns the stroke's reach for [`may_paint_canvas`], and whether the
+    /// stroke was widened to the one-pixel hairline (for [`snap_hairline`]).
     fn set_stroke_properties(
         &mut self,
         stroke_props: &StrokeProps,
         is_text: bool,
         path: &BezPath,
-    ) -> f64 {
+    ) -> (f64, bool) {
         // Craft patch (hard edges): the floor is in output pixels, so a render the caller reduces
         // keeps its hairlines one output pixel wide.
         let threshold = (if is_text { 0.25 } else { 1.0 }) * self.edges.output_pixel;
@@ -1284,7 +1442,11 @@ impl Renderer {
         let transformed_width = line_width * min_factor;
 
         // Only enforce line width if not inside of pattern or type 3 glyph.
-        if transformed_width < threshold && !self.inside_pattern && !self.in_type3_glyph {
+        let widened = transformed_width < threshold
+            && !self.inside_pattern
+            && !self.in_type3_glyph
+            && !self.in_type3_mask;
+        if widened {
             line_width /= transformed_width;
             line_width *= threshold;
         }
@@ -1314,7 +1476,11 @@ impl Renderer {
 
         let reach = stroke_reach(&stroke);
         self.ctx.set_stroke(stroke);
-        reach
+        // PdfCraft patch (#7097): only an anti-aliased one-device-pixel hairline is snapped. With
+        // hard edges or a supersampled render (Craft patch (hard edges)) the floor is not one
+        // anti-aliased device pixel, and those strokes are drawn as that patch describes.
+        let one_pixel = self.edges == Edges::ANTIALIASED;
+        (reach, widened && !is_text && one_pixel)
     }
 
     /// Craft patch (skipped images): logs `reason` and reports an image that is left out because it
@@ -1415,6 +1581,7 @@ impl Renderer {
                 outline_cache: self.outline_cache.clone(),
                 cur_mask: None,
                 in_type3_glyph: false,
+                in_type3_mask: false,
                 in_soft_mask: false,
                 scaler: self.scaler,
                 preview: self.preview,
@@ -1424,6 +1591,8 @@ impl Renderer {
                 // anti-aliased edges (and draws no strokes).
                 edges: Edges::ANTIALIASED,
                 warning_sink: self.warning_sink.clone(),
+                snap_bounds: self.snap_bounds,
+                clip_boxes: Vec::new(),
             };
             let mut mask_pix = offscreen_pixmap(self.ctx.width(), self.ctx.height(), false);
             let rgb_data = ImageData::Rgb(RgbData {
@@ -1649,9 +1818,20 @@ impl Renderer {
         let settings = *self.ctx.render_settings();
         let edges = self.edges.soft_mask();
         let (width, height) = (self.ctx.width(), self.ctx.height());
+        let new_renderer = || {
+            let mut renderer =
+                soft_mask_renderer(&settings, width, height, self.preview, edges, &self.warning_sink, self.snap_bounds);
+            // PdfCraft patch (#7097): the mask's hairlines keep to the clip the mask was set in. That
+            // box is part of the cache key, so the drawing can depend on it; a clip added after the
+            // mask was set is not, and does not count.
+            renderer.clip_boxes.push(mask.clip_box());
+            // A mask set before the text is drawn before the glyph, so it is in the cache by now.
+            renderer.in_type3_mask = self.in_type3_glyph || self.in_type3_mask;
+            renderer
+        };
         self.soft_mask_cache
             .entry(mask.cache_key())
-            .or_insert_with(|| draw_soft_mask(mask, settings, width, height, self.preview, edges, &self.warning_sink))
+            .or_insert_with(|| draw_soft_mask(mask, width, height, new_renderer))
             .clone()
     }
 
@@ -1999,6 +2179,7 @@ impl Renderer {
             tiling_cells: TilingCells::default(),
             outline_cache: self.outline_cache.clone(),
             in_type3_glyph: false,
+            in_type3_mask: false,
             in_soft_mask: false,
             scaler: self.scaler,
             preview: self.preview,
@@ -2006,6 +2187,11 @@ impl Renderer {
             ink: InkState::default(),
             edges: self.edges,
             warning_sink: self.warning_sink.clone(),
+            // A cell's own strokes are never snapped, but a soft mask set inside it is drawn by
+            // a renderer that does snap: its hairlines must keep to the cell's canvas, or one on
+            // the cell's far edge snaps onto the pixel past it and vanishes.
+            snap_bounds: Rect::new(0.0, 0.0, f64::from(size.0), f64::from(size.1)),
+            clip_boxes: Vec::new(),
         };
         renderer.ctx.set_aliasing_threshold(self.edges.threshold);
         if rest {
@@ -2104,7 +2290,8 @@ impl Renderer {
             tiling_cells: TilingCells::default(),
             outline_cache: self.outline_cache.clone(),
             cur_mask: None,
-            in_type3_glyph: false,
+            in_type3_glyph: self.in_type3_glyph,
+            in_type3_mask: self.in_type3_mask,
             in_soft_mask: false,
             scaler: Scaler::new(ResamplingFunction::CatmullRom),
             preview: self.preview,
@@ -2120,6 +2307,9 @@ impl Renderer {
             blend_mode: BlendMode::Normal,
             alpha_is_shape: false,
             logged_kept_images: HashSet::new(),
+            snap_bounds: self.snap_bounds - Vec2::from(offset),
+            // The group's result is composited through the clip in force here.
+            clip_boxes: vec![self.clip_box() - Vec2::from(offset)],
         };
         renderer.ctx.set_aliasing_threshold(self.edges.threshold);
         // The pass draws inside a layer of its own. On the bare canvas, vello_cpu fills a tile
@@ -2633,9 +2823,23 @@ impl Renderer {
         is_text: bool,
     ) {
         self.ctx.set_transform(transform);
-        let reach = self.set_stroke_properties(stroke_props, is_text, path);
+        let (reach, hairline) = self.set_stroke_properties(stroke_props, is_text, path);
+        // PdfCraft patch: see `may_paint_canvas`. A hairline that cannot paint the canvas even
+        // once snapped is rejected before `snap_hairline` builds its buffers for every tile of a
+        // large page. Snapping moves a point by less than a pixel, so one pixel of padding
+        // keeps this exact; the check on the snapped path below still decides what is drawn.
+        if hairline
+            && !may_paint_canvas(path, transform, reach, 1.0, self.ctx.width(), self.ctx.height())
+        {
+            return;
+        }
+        // PdfCraft patch: see `snap_hairline` and `stroked_path`.
+        let snapped = hairline
+            .then(|| snap_hairline(path, transform, self.snap_bounds, self.clip_box()))
+            .flatten();
+        let path = stroked_path(path, snapped.as_ref(), &stroke_props.dash_array);
         // PdfCraft patch: see `may_paint_canvas`.
-        if !may_paint_canvas(path, transform, reach, self.ctx.width(), self.ctx.height()) {
+        if !may_paint_canvas(path, transform, reach, 0.0, self.ctx.width(), self.ctx.height()) {
             return;
         }
 
@@ -2657,7 +2861,7 @@ impl Renderer {
         self.ctx.set_fill_rule(convert_fill_rule(fill_rule));
         self.ctx.set_transform(transform);
         // PdfCraft patch: see `may_paint_canvas`.
-        if !may_paint_canvas(path, transform, 0.0, self.ctx.width(), self.ctx.height()) {
+        if !may_paint_canvas(path, transform, 0.0, 0.0, self.ctx.width(), self.ctx.height()) {
             return;
         }
 
@@ -2935,7 +3139,16 @@ impl<'a> Device<'a> for Renderer {
         self.ctx.set_aliasing_threshold(self.edges.threshold);
     }
 
+    fn push_covering_clip(&mut self, clip_box: Rect) {
+        self.clip_boxes.push(self.clip_box().intersect(clip_box));
+    }
+
+    fn pop_covering_clip(&mut self) {
+        self.clip_boxes.pop();
+    }
+
     fn push_clip_path(&mut self, clip_path: &ClipPath) {
+        self.clip_boxes.push(self.clip_box().intersect(clip_path.path.bounding_box()));
         self.push_clip_path_inner(&clip_path.path, clip_path.fill);
     }
 
@@ -3078,6 +3291,7 @@ impl<'a> Device<'a> for Renderer {
     }
 
     fn pop_clip_path(&mut self) {
+        self.clip_boxes.pop();
         self.ctx.pop_clip_path();
     }
 
@@ -3181,7 +3395,7 @@ impl<'a> Device<'a> for Renderer {
                 self.ctx.set_fill_rule(convert_fill_rule(*fill_rule));
                 self.ctx.set_transform(transform);
                 // PdfCraft patch: see `may_paint_canvas`.
-                if !may_paint_canvas(&path, transform, 0.0, self.ctx.width(), self.ctx.height()) {
+                if !may_paint_canvas(&path, transform, 0.0, 0.0, self.ctx.width(), self.ctx.height()) {
                     return;
                 }
 
@@ -3308,6 +3522,7 @@ fn soft_mask_renderer(
     preview: bool,
     edges: Edges,
     warning_sink: &WarningSinkFn,
+    snap_bounds: Rect,
 ) -> Renderer {
     Renderer {
         ctx: RenderContext::new_with(width, height, derive_settings(settings)),
@@ -3326,6 +3541,7 @@ fn soft_mask_renderer(
         tiling_cells: TilingCells::default(),
         outline_cache: Rc::new(std::cell::RefCell::new(HashMap::new())),
         in_type3_glyph: false,
+        in_type3_mask: false,
         in_soft_mask: true,
         scaler: Scaler::new(ResamplingFunction::CatmullRom),
         preview,
@@ -3335,22 +3551,16 @@ fn soft_mask_renderer(
         // thinnest-stroke floor (see `Edges::soft_mask`).
         edges,
         warning_sink: warning_sink.clone(),
+        snap_bounds,
+        clip_boxes: Vec::new(),
     }
 }
 
-fn draw_soft_mask(
-    mask: &SoftMask<'_>,
-    settings: RenderSettings,
-    width: u16,
-    height: u16,
-    preview: bool,
-    edges: Edges,
-    warning_sink: &WarningSinkFn,
-) -> Mask {
+fn draw_soft_mask(mask: &SoftMask<'_>, width: u16, height: u16, new_renderer: impl Fn() -> Renderer) -> Mask {
     let mut rendered_mask = if mask.mask_type() == MaskType::Luminosity && mask.is_device_cmyk() {
-        cmyk_luminosity(mask, &settings, width, height, preview, edges, warning_sink)
+        cmyk_luminosity(mask, width, height, new_renderer)
     } else {
-        let mut renderer = soft_mask_renderer(&settings, width, height, preview, edges, warning_sink);
+        let mut renderer = new_renderer();
 
         let bg_color = mask.background_color().to_rgba();
         let apply_bg = bg_color.to_rgba8() != BLACK.to_rgba8().to_u8_array();
@@ -3405,22 +3615,14 @@ fn draw_soft_mask(
 /// + 0.59m + 0.11y + k)`. Taken from the colors as drawn, through the CMYK profile, K 100%
 /// would leave about a tenth of the masked object visible. So each process ink's plate of the
 /// group is drawn over the backdrop's film, and the formula is applied to the four tints.
-fn cmyk_luminosity(
-    mask: &SoftMask<'_>,
-    settings: &RenderSettings,
-    width: u16,
-    height: u16,
-    preview: bool,
-    edges: Edges,
-    warning_sink: &WarningSinkFn,
-) -> Mask {
+fn cmyk_luminosity(mask: &SoftMask<'_>, width: u16, height: u16, new_renderer: impl Fn() -> Renderer) -> Mask {
     let backdrop = mask.background_color();
     let pixels = usize::from(width) * usize::from(height);
     let mut ink = vec![0.0_f32; pixels];
     for (plate_ink, weight) in hayro_interpret::color::Ink::PROCESS.into_iter().zip([0.3, 0.59, 0.11, 1.0]) {
         let plate = mask.plate(plate_ink);
         let film = 1.0 - plate.tint(&backdrop);
-        let mut renderer = soft_mask_renderer(settings, width, height, preview, edges, warning_sink);
+        let mut renderer = new_renderer();
         renderer.ctx.set_paint(AlphaColor::<Srgb>::new([film, film, film, 1.0]));
         renderer
             .ctx
@@ -3925,6 +4127,7 @@ pub(crate) mod skipped_image_tests {
                 assert!(matches!(warning, InterpreterWarning::ImageDecodeFailure), "{warning:?}");
                 sink.fetch_add(1, Ordering::Relaxed);
             }),
+            kurbo::Rect::new(0.0, 0.0, 8.0, 8.0),
         );
         draw(&mut renderer);
         count.load(Ordering::Relaxed)
@@ -4151,5 +4354,119 @@ pub(crate) mod skipped_image_tests {
             assert_eq!(ink, Some(vec![1, 2, 3, 1, 2, 3]));
         });
         assert_eq!(drawn, 0);
+    }
+}
+
+/// PdfCraft patch (#7097): snapping a hairline can lengthen it, so the dash budget is checked
+/// again on the snapped path.
+#[cfg(test)]
+mod hairline_dash_tests {
+    use super::{Affine, BezPath, Point, Rect, may_paint_canvas, snap_hairline, stroked_path};
+
+    const NO_CLIP: Rect = Rect::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::INFINITY);
+
+    /// A hairline zigzag along y = 20 whose points straddle the pixel edge at x = 11: snapping
+    /// moves each one to the centre of its own pixel, a whole pixel from its neighbours, so each
+    /// `0.0002` pt segment becomes one device pixel long.
+    fn straddling_zigzag(segments: usize) -> BezPath {
+        let mut path = BezPath::new();
+        path.move_to(Point::new(10.9999, 20.0));
+        for i in 0..segments {
+            let x = if i % 2 == 0 { 11.0001 } else { 10.9999 };
+            path.line_to(Point::new(x, 20.0));
+        }
+        path
+    }
+
+    /// A dash pattern that fits a hairline can cut the snapped one into a billion pieces: 1,000
+    /// segments of `0.0002` pt are 0.2 pt and 200,002 pieces of `[0.000001]`, under the budget,
+    /// but 1,000 px once snapped, over it. The given path is stroked instead. A solid stroke, and
+    /// a pattern that still fits after snapping, keep the snapped path.
+    #[test]
+    fn a_dash_pattern_that_fits_a_hairline_is_not_applied_to_the_snapped_one() {
+        let given = straddling_zigzag(1_000);
+        let snapped =
+            snap_hairline(&given, Affine::IDENTITY, Rect::new(0.0, 0.0, 40.0, 40.0), NO_CLIP)
+                .expect("a hairline snaps");
+        assert_eq!(stroked_path(&given, Some(&snapped), &[0.000001]), &given);
+        assert_eq!(stroked_path(&given, Some(&snapped), &[]), &snapped);
+        assert_eq!(stroked_path(&given, Some(&snapped), &[10.0]), &snapped);
+        assert_eq!(stroked_path(&given, None, &[0.000001]), &given);
+        // A pattern that is no use on the given path either was dropped before snapping: the
+        // stroke is solid, so it is snapped like any other.
+        for dropped in [&[0.0, 0.0][..], &[-1.0, 2.0], &[f32::NAN], &[1e-12]] {
+            assert_eq!(stroked_path(&given, Some(&snapped), dropped), &snapped, "{dropped:?}");
+        }
+    }
+
+    /// The precheck that rejects a hairline before snapping it is conservative: a path that
+    /// snapping could pull onto the canvas is kept, and one it cannot is rejected.
+    #[test]
+    fn a_hairline_snapping_could_pull_onto_the_canvas_is_not_rejected_first() {
+        let hairline = |x: f64| {
+            let mut path = BezPath::new();
+            path.move_to(Point::new(x, 10.0));
+            path.line_to(Point::new(x, 30.0));
+            path
+        };
+        // Half a pixel outside the canvas: snapping can pull it in, so it is kept.
+        assert!(may_paint_canvas(&hairline(40.4), Affine::IDENTITY, 0.5, 1.0, 40, 40));
+        // Well outside it: no snap can reach the canvas, so it is rejected before snapping.
+        assert!(!may_paint_canvas(&hairline(45.0), Affine::IDENTITY, 0.5, 1.0, 40, 40));
+    }
+
+    /// Strokes on the page's outer edges snap onto the boundary pixel instead of stepping outside
+    /// `bounds`, float noise within 0.01 px snaps to the boundary, genuine half-pixel overhangs
+    /// keep their position, and tile offsets leave interior seams snapping identically to full
+    /// renders.
+    #[test]
+    fn snap_hairline_keeps_boundary_strokes_visible_and_tile_consistent() {
+        let snap_vertical = |x: f64, bounds: Rect| {
+            let mut path = BezPath::new();
+            path.move_to(Point::new(x, 10.0));
+            path.line_to(Point::new(x, 30.0));
+            let snapped = snap_hairline(&path, Affine::IDENTITY, bounds, NO_CLIP).expect("vertical hairline snaps");
+            let kurbo::PathEl::MoveTo(p) = snapped.elements()[0] else {
+                panic!("expected MoveTo");
+            };
+            p.x
+        };
+        let snap_horizontal = |y: f64, bounds: Rect| {
+            let mut path = BezPath::new();
+            path.move_to(Point::new(10.0, y));
+            path.line_to(Point::new(30.0, y));
+            let snapped = snap_hairline(&path, Affine::IDENTITY, bounds, NO_CLIP).expect("horizontal hairline snaps");
+            let kurbo::PathEl::MoveTo(p) = snapped.elements()[0] else {
+                panic!("expected MoveTo");
+            };
+            p.y
+        };
+        let page = Rect::new(0.0, 0.0, 130.0, 70.0);
+        // Interior hairline stays snapped to pixel centre.
+        assert_eq!(snap_vertical(10.0, page), 10.5);
+        // Right and bottom page edges snap inward onto the last pixel instead of outside.
+        assert_eq!(snap_vertical(130.0, page), 129.5);
+        assert_eq!(snap_horizontal(70.0, page), 69.5);
+        // Tiny float noise within 0.01 px of left or right edge snaps onto the edge pixel.
+        assert_eq!(snap_vertical(-1e-12, page), 0.5);
+        assert_eq!(snap_vertical(130.005, page), 129.5);
+        // Genuine half-pixel overhangs stay unmoved.
+        assert_eq!(snap_vertical(130.2, page), 130.2);
+        assert_eq!(snap_vertical(-0.2, page), -0.2);
+        // Half a pixel or more outside stays outside.
+        assert_eq!(snap_vertical(130.5, page), 130.5);
+        assert_eq!(snap_vertical(-0.5, page), -0.5);
+        // Tile offset (50, 40) on the 130x70 page: tile-local x=80 is page right edge, while
+        // tile-local x=0 is an interior tile seam at page x=50 and still snaps to 0.5.
+        let tile = Rect::new(-50.0, -40.0, 80.0, 30.0);
+        assert_eq!(snap_vertical(80.0, tile), 79.5);
+        assert_eq!(snap_vertical(0.0, tile), 0.5);
+        // Fractional right edge: interior and boundary noise snap onto the last pixel, while a
+        // genuine half-pixel overhang stays unmoved so its partial coverage is kept.
+        let fractional = Rect::new(0.0, 0.0, 130.25, 70.0);
+        assert_eq!(snap_vertical(130.0, fractional), 130.5);
+        assert_eq!(snap_vertical(130.25, fractional), 130.5);
+        assert_eq!(snap_vertical(130.255, fractional), 130.5);
+        assert_eq!(snap_vertical(130.375, fractional), 130.375);
     }
 }
