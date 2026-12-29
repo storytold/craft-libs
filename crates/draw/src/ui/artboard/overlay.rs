@@ -141,8 +141,8 @@ enum Held {
     #[default]
     Hold,
     /// The boards `indices` move; a click that stays a click narrows a larger selection to `narrow`, and one on a
-    /// selected board's name label reports that board again. `by` is the move shown now. `boards` are the name and the rect
-    /// of each of `indices` at the press, and `count` the number of boards then ([`Held::end_lost`]).
+    /// selected board's name label reports that board again. `by` is the move shown now. `boards` are the last name and
+    /// the rect at the press of each of `indices`, and `count` the number of boards then ([`Held::end_lost`]).
     Move {
         indices: Vec<usize>,
         boards: Vec<(String, DocRect)>,
@@ -182,12 +182,22 @@ impl Held {
             Held::Resize { index, name, count, .. } => {
                 items.len() != *count || items.get(*index).is_none_or(|item| item.locked || item.name != *name)
             }
-            // A renamed board goes on moving, and so does one the app shows where the drag has it: only a board with
-            // another name and another rect is another board.
-            Held::Move { indices, boards, count, .. } => {
-                let other = |item: &ArtboardItem, (name, rect): &(String, DocRect)| item.locked || (item.name != *name && item.rect != *rect);
+            // A renamed board goes on moving, and so does one the app shows where the drag has it, or both: only a board
+            // with another name that stands at neither place is another board. A new name is kept, so a board renamed
+            // once is known by it when the app shows it at an earlier step of the drag.
+            Held::Move { indices, boards, count, by, .. } => {
+                let by = by.unwrap_or(DocVec::ZERO);
                 items.len() != *count
-                    || indices.iter().zip(boards.iter()).any(|(&index, board)| items.get(index).is_none_or(|item| other(item, board)))
+                    || indices.iter().zip(boards).any(|(&index, (name, rect))| {
+                        let Some(item) = items.get(index).filter(|item| !item.locked) else { return true };
+                        if item.name != *name {
+                            if item.rect != *rect && item.rect != *rect + by {
+                                return true;
+                            }
+                            name.clone_from(&item.name);
+                        }
+                        false
+                    })
             }
             Held::Hold | Held::New { .. } => false,
         };

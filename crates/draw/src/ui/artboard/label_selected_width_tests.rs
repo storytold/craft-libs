@@ -253,9 +253,12 @@ fn a_move_of_a_board_deleted_reordered_or_locked_meanwhile_is_cancelled() {
 /// where the drag has it, another selection, another board locked.
 #[trial]
 fn a_move_goes_on_while_its_board_stays_the_same() {
-    let changes: [(&str, Change); 4] = [
+    let changes: [(&str, Change); 5] = [
         ("renamed", |items, _| items[1].name = "Renamed page".to_owned()),
         ("shown where the drag has it", |items, _| items[1].rect = BOARD_TWO + craft_behavior::kurbo::Vec2::new(40.0, 0.0)),
+        ("renamed and shown where the drag has it", |items, _| {
+            items[1] = ArtboardItem::new("Renamed page", BOARD_TWO + craft_behavior::kurbo::Vec2::new(40.0, 0.0));
+        }),
         ("another selection", |_, selected| *selected = vec![2]),
         ("another board locked", |items, _| items[0].locked = true),
     ];
