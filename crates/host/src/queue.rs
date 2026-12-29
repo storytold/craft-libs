@@ -249,13 +249,20 @@ impl<K: Clone + Eq, R> Shared<K, R> {
 }
 
 impl<K, R> State<K, R> {
-    /// Drops the waiting jobs and cancels the running ones.
-    fn stop(&mut self) {
+    /// Takes the waiting jobs out and cancels the running ones. The caller drops the returned jobs once it has let go
+    /// of the lock: a job can own app values whose destructors call the queue.
+    #[must_use = "the jobs are dropped after the lock is released"]
+    fn stop(&mut self) -> Vec<Queued<K, R>> {
         self.stopped = true;
-        self.queued.clear();
         for r in &self.running {
             r.cancel.cancel();
         }
+        std::mem::take(&mut self.queued)
+    }
+
+    /// Whether the result of the running job `id` goes to nobody: its key was dropped or the queue has stopped.
+    fn discards(&self, id: u64) -> bool {
+        self.stopped || self.running.iter().find(|r| r.id == id).is_none_or(|r| r.cancel.is_cancelled())
     }
 }
 
@@ -349,16 +356,22 @@ impl<K: Clone + Eq + Send + 'static, R: Send + 'static> Shared<K, R> {
     /// the lane continues; otherwise the lane is given up here.
     fn run(&self, started: Started<R>, from_lane: bool) -> bool {
         let Started { id, cancel, job } = started;
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job(&cancel))).ok();
+        let mut result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job(&cancel))).ok();
         let (delivered, again) = {
             let mut state = self.lock();
+            if result.is_some() && state.discards(id) {
+                // A result can own app values whose destructors call the queue. The job still counts as running
+                // meanwhile, so `shutdown` waits for them too.
+                drop(state);
+                // Like the job's own panic, one in a destructor must not leave the key running for good.
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(result.take())));
+                state = self.lock();
+            }
             let pos = state.running.iter().position(|r| r.id == id);
             let running = pos.map(|i| state.running.swap_remove(i));
             let mut delivered = false;
-            if let (Some(running), Some(result)) = (running, result)
-                && !running.cancel.is_cancelled()
-                && !state.stopped
-            {
+            // The lock is held since `discards` was asked, so a result that is still here is wanted.
+            if let (Some(running), Some(result)) = (running, result) {
                 state.finished.push_back(Finished { key: running.key, result });
                 delivered = true;
             }
@@ -438,16 +451,21 @@ impl<K: Clone + Eq + Hash + Send + 'static, R: Send + 'static> JobQueue<K, R> {
     /// that one ends. After [`shutdown`](Self::shutdown) the job is dropped.
     // lightcraft: crates/preview/src/pool.rs:182 `submit`.
     pub fn submit(&self, key: K, priority: Priority, job: impl FnOnce(&Cancel) -> R + Send + 'static) {
-        {
+        let replaced = {
             let mut state = self.shared.lock();
             if state.stopped {
                 return;
             }
-            state.queued.retain(|q| q.key != key);
+            // At most one job of a key waits.
+            let waiting = state.queued.iter().position(|q| q.key == key);
+            let replaced = waiting.map(|i| state.queued.remove(i));
             state.seq += 1;
             let seq = state.seq;
             state.queued.push(Queued { key, priority, seq, job: Box::new(job) });
-        }
+            replaced
+        };
+        // Outside the lock: a job can own app values whose destructors call the queue.
+        drop(replaced);
         self.shared.spawn_lane_if_free();
     }
 
@@ -461,12 +479,14 @@ impl<K: Clone + Eq + Hash + Send + 'static, R: Send + 'static> JobQueue<K, R> {
     /// or `None` to drop the key. A dropped waiting job never runs; a dropped running job gets its
     /// [`Cancel`] set and its result is discarded. Returns the dropped keys, waiting ones first.
     /// Running jobs keep running at any priority they are given (the priority only orders the
-    /// waiting ones).
+    /// waiting ones). `f` runs under the queue's lock and must not call the queue; the dropped jobs are freed after the
+    /// lock is released, so the destructors of what they own may.
     // lightcraft: crates/preview/src/pool.rs:197 `reprioritize` (waiting jobs only; ours also
     // cancels running ones, so a thumbnail scrolled away stops decoding).
     pub fn reprioritize(&self, mut f: impl FnMut(&K, Priority) -> Option<Priority>) -> Vec<K> {
         let mut state = self.shared.lock();
         let mut dropped = Vec::new();
+        let mut dropped_jobs = Vec::new();
         let mut kept = Vec::with_capacity(state.queued.len());
         for mut q in std::mem::take(&mut state.queued) {
             match f(&q.key, q.priority) {
@@ -474,7 +494,10 @@ impl<K: Clone + Eq + Hash + Send + 'static, R: Send + 'static> JobQueue<K, R> {
                     q.priority = priority;
                     kept.push(q);
                 }
-                None => dropped.push(q.key),
+                None => {
+                    dropped.push(q.key);
+                    dropped_jobs.push(q.job);
+                }
             }
         }
         state.queued = kept;
@@ -490,7 +513,15 @@ impl<K: Clone + Eq + Hash + Send + 'static, R: Send + 'static> JobQueue<K, R> {
                 }
             }
         }
+        drop(state);
+        drop(dropped_jobs);
         dropped
+    }
+
+    /// Whether the queue's lock is held now, for a test that drops a value of a job.
+    #[cfg(test)]
+    pub(crate) fn is_locked(&self) -> bool {
+        matches!(self.shared.state.try_lock(), Err(std::sync::TryLockError::WouldBlock))
     }
 
     /// The oldest result not yet taken, if any. Results of cancelled jobs are never here.
@@ -599,8 +630,9 @@ impl<K: Clone + Eq + Hash + Send + 'static, R: Send + 'static> JobQueue<K, R> {
         let me = thread::current().id();
         let timeout = lane_timeout(timeout);
         let deadline = Instant::now().checked_add(timeout);
+        let waiting = self.shared.lock().stop();
+        drop(waiting);
         let mut state = self.shared.lock();
-        state.stop();
         loop {
             if !state.running.iter().any(|r| r.thread != me) {
                 return true;
@@ -621,6 +653,7 @@ impl<K, R> Drop for JobQueue<K, R> {
     /// Drops the waiting jobs and cancels the running ones, without waiting.
     fn drop(&mut self) {
         // new: dropping never blocks the UI thread; `shutdown` is the waiting form.
-        self.shared.state.lock().unwrap_or_else(|e| e.into_inner()).stop();
+        let waiting = self.shared.state.lock().unwrap_or_else(|e| e.into_inner()).stop();
+        drop(waiting);
     }
 }

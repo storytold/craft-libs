@@ -52,6 +52,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
   Before, building it panicked.
 - New `has_fonts` in `craft-font-os-fontconfig` tells whether fontconfig has any font.
 
+### craft-host, craft-ui-contract: an app can remove the thumbnails of a closed document
+
+- New `Thumbnails::remove(ctx, salt)`, called as `Thumbnails::<Key>::remove(ctx, salt)`. It frees everything that
+  `Thumbnails::in_context` stored under `salt`: the pictures, the jobs, the options and the record itself. Before,
+  `Thumbnails::retain` could drop the pictures and the jobs, but the options and an empty record stayed in the context
+  for each closed document.
+- `JobQueue` frees the jobs it drops, and the results it discards, after it has released its lock, and
+  `Thumbnails::retain` does the same with finished pictures. Before, a value in a job whose destructor called the queue
+  again, such as a `ThumbSource::revision_guard` that asks for a thumbnail, could lock up the thread.
+
 ### craft-image-codecs: the rows of a PNG can be read from a saved place
 
 - New: `PngDecodeRows::seek_rows` gives a `PngSeekRows`, which reads rows one at a time from the last saved place at or

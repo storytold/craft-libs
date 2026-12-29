@@ -280,3 +280,93 @@ fn a_higher_priority_runs_before_a_lower_one_in_either_order() {
         assert_eq!(run_one_by_one(&queue), ["visible", "near", "background"], "{order:?}");
     }
 }
+
+type ProbedQueue = JobQueue<&'static str, Option<ProbesTheLock>>;
+
+/// A value a job owns. Its destructor reports whether the queue's lock is held: one that called the queue would then
+/// lock up.
+struct ProbesTheLock {
+    queue: Arc<ProbedQueue>,
+    locked: mpsc::Sender<bool>,
+}
+
+impl Drop for ProbesTheLock {
+    fn drop(&mut self) {
+        let _ = self.locked.send(self.queue.is_locked());
+    }
+}
+
+fn probed_queue() -> (Arc<ProbedQueue>, Arc<ManualJobs>) {
+    let jobs = Arc::new(ManualJobs::new());
+    let options = QueueOptions { lanes: 1, name: "test", ..QueueOptions::default() };
+    (Arc::new(JobQueue::new(jobs.clone(), Wake::none(), options)), jobs)
+}
+
+// A waiting job that is replaced, dropped by its key or dropped at the end is freed once the queue's lock is released.
+#[test]
+fn a_waiting_job_is_dropped_outside_the_lock() {
+    type DropsTheJob = fn(&ProbedQueue);
+    let ways: [(&str, DropsTheJob); 3] = [
+        ("submit", |queue| queue.submit("a", Priority::VISIBLE, |_| None)),
+        ("reprioritize", |queue| assert_eq!(queue.reprioritize(|_, _| None), ["a"])),
+        ("shutdown", |queue| assert!(queue.shutdown(Duration::ZERO), "nothing runs")),
+    ];
+    for (way, drops_the_job) in ways {
+        let (queue, _jobs) = probed_queue();
+        let (locked, drops) = mpsc::channel();
+        let probe = ProbesTheLock { queue: Arc::clone(&queue), locked };
+        queue.submit("a", Priority::VISIBLE, move |_| Some(probe));
+        drops_the_job(&queue);
+        assert_eq!(drops.try_iter().collect::<Vec<_>>(), [false], "{way} drops the job's value once, unlocked");
+    }
+}
+
+// The result of a job whose key was dropped while it ran, or whose queue was stopped, is freed outside the lock too.
+#[test]
+fn a_discarded_result_is_dropped_outside_the_lock() {
+    type Discards = fn(&ProbedQueue);
+    let ways: [(&str, Discards); 2] = [
+        ("reprioritize", |queue| assert_eq!(queue.reprioritize(|_, _| None), ["a"])),
+        ("shutdown", |queue| assert!(queue.shutdown(Duration::ZERO), "only the calling job runs")),
+    ];
+    for (way, discards) in ways {
+        let (queue, jobs) = probed_queue();
+        let (locked, drops) = mpsc::channel();
+        let probe = ProbesTheLock { queue: Arc::clone(&queue), locked };
+        queue.submit("a", Priority::VISIBLE, move |_| {
+            discards(&probe.queue);
+            Some(probe)
+        });
+        assert!(jobs.run_next(), "the job runs");
+        assert_eq!(drops.try_iter().collect::<Vec<_>>(), [false], "{way} drops the result's value once, unlocked");
+        let counts = queue.counts();
+        assert_eq!((counts.queued, counts.running, counts.finished), (0, 0, 0), "{way} leaves nothing of the job");
+    }
+}
+
+/// A result whose destructor panics when it is the discarded one.
+struct PanicsWhenDropped(bool);
+
+impl Drop for PanicsWhenDropped {
+    fn drop(&mut self) {
+        assert!(!self.0, "the discarded result's destructor");
+    }
+}
+
+// A discarded result whose destructor panics leaves its key free: the next job of the key runs on the same lane.
+#[test]
+fn a_panic_while_a_result_is_discarded_does_not_keep_its_key_running() {
+    let jobs = Arc::new(ManualJobs::new());
+    let options = QueueOptions { lanes: 1, name: "test", ..QueueOptions::default() };
+    let queue = Arc::new(JobQueue::new(jobs.clone(), Wake::none(), options));
+    let inner = Arc::clone(&queue);
+    queue.submit("a", Priority::VISIBLE, move |_| {
+        inner.reprioritize(|_, _| None);
+        PanicsWhenDropped(true)
+    });
+    assert!(jobs.run_next(), "the first job runs");
+    assert_eq!(queue.counts().running, 0, "the first job has ended");
+    queue.submit("a", Priority::VISIBLE, |_| PanicsWhenDropped(false));
+    assert!(jobs.run_next(), "the key's next job runs");
+    assert_eq!(queue.try_recv().map(|done| done.key), Some("a"), "its result arrives");
+}
