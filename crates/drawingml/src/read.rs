@@ -708,14 +708,16 @@ fn joined_math_text(e: &El) -> String {
 
 /// The equations in `kept`, the children of an `a14:m`, in linear format (`h=1/2gt^2`): joined
 /// `m:t` texts alone would read a fraction, root or script as other digits (`h=12gt2`). `None`
-/// when a child doesn't read as OMML. An equation that converts to nothing keeps its joined text.
+/// when a child doesn't read as OMML. An equation that is read only in part keeps its joined text.
 fn linear_math_text(kept: &[String]) -> Option<String> {
     let mut equations = Vec::new();
     for xml in kept {
         let root = craft_math::omml::parse(xml)?;
         let linear = |m: &El| {
-            let text = craft_math::math::to_linear(&craft_math::omml::read_omath(m, Default::default()).nodes);
-            if text.trim().is_empty() { joined_math_text(m) } else { text }
+            let mut nodes = craft_math::omml::read_omath(m, Default::default()).nodes;
+            let (joined, mut read) = (joined_math_text(m), 0);
+            craft_math::math_tree::each_run_mut(&mut nodes, &mut |r| read += r.text.chars().count());
+            if read < joined.chars().count() { joined } else { craft_math::math::to_linear(&nodes) }
         };
         if root.name == "m:oMathPara" {
             equations.extend(root.children("m:oMath").map(linear));
@@ -791,15 +793,22 @@ mod tests {
     }
 
     #[test]
-    fn an_unreadable_equation_keeps_its_text_beside_a_readable_one() {
-        // `m:t` outside a run is not OMML: the second equation converts to nothing.
-        let equations = "<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath><m:oMath><m:t>word</m:t></m:oMath><m:oMath/>";
-        for body in [equations.to_string(), format!("<m:oMathPara>{equations}</m:oMathPara>")] {
-            let ns = craft_math::omml::MATH_NS;
-            let d = parse(format!(r#"<a14:m xmlns:a14="a" xmlns:m="{ns}">{body}</a14:m>"#).as_bytes()).unwrap();
-            let mut para = Paragraph::default();
-            push_math_run(&mut para, &crate::part::NoSource, &d);
-            assert_eq!(para.runs[0].text, "x word");
+    fn an_equation_read_in_part_keeps_its_joined_text() {
+        // `m:t` outside a run is not OMML, and the equation reader stops at its depth limit.
+        let run = "<m:r><m:t>x</m:t></m:r>";
+        let deep = format!("{}{run}{}", "<m:rad><m:e>".repeat(33), "</m:e></m:rad>".repeat(33));
+        for (equations, text) in [
+            (format!("<m:oMath>{run}</m:oMath><m:oMath><m:t>word</m:t></m:oMath><m:oMath/>"), "x word"),
+            (format!("<m:oMath>{run}<m:t>word</m:t></m:oMath>"), "xword"),
+            (format!("<m:oMath>{deep}</m:oMath>"), "x"),
+        ] {
+            for body in [equations.clone(), format!("<m:oMathPara>{equations}</m:oMathPara>")] {
+                let ns = craft_math::omml::MATH_NS;
+                let d = parse(format!(r#"<a14:m xmlns:a14="a" xmlns:m="{ns}">{body}</a14:m>"#).as_bytes()).unwrap();
+                let mut para = Paragraph::default();
+                push_math_run(&mut para, &crate::part::NoSource, &d);
+                assert_eq!(para.runs[0].text, text);
+            }
         }
     }
 
