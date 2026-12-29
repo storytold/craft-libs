@@ -15,22 +15,41 @@ use serde::{Deserialize, Serialize};
 pub(crate) struct Placement {
     pub pos: Option<[f32; 2]>,
     pub size: Option<[f32; 2]>,
+    /// The overlay's least size when the user left the layer smaller than it: a layer its content opens below that size
+    /// is resized from there. While the overlay still asks for the same least size, `size` is not raised to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub under: Option<[f32; 2]>,
 }
 
 impl Placement {
     /// The placement that puts the layer at `rect`.
     pub(super) fn at(rect: Rect) -> Placement {
-        Placement { pos: Some(rect.min.into()), size: Some(rect.size().into()) }
+        Placement { pos: Some(rect.min.into()), size: Some(rect.size().into()), under: None }
     }
 
     /// The placement that puts the layer's top left at `pos` and leaves its size to its content.
     fn at_pos(pos: Pos2) -> Placement {
-        Placement { pos: Some(pos.into()), size: None }
+        Placement { pos: Some(pos.into()), size: None, under: None }
     }
 
     /// The placement the caller of `overlay` gives, when it places the layer.
     fn given(overlay: &crate::contract::Overlay) -> Option<Placement> {
         overlay.placed.map(|rect| Placement::at(super::window::kept_in(rect, overlay.bounds))).or_else(|| overlay.placed_at.map(Placement::at_pos))
+    }
+
+    /// The placement after the user resized the layer of `overlay` from this placement to `rect`.
+    pub(super) fn resized(&self, rect: Rect, overlay: &crate::contract::Overlay) -> Placement {
+        let least: [f32; 2] = overlay.size_limits.min.into();
+        let from_content = self.size.is_none() || self.under == Some(least);
+        let smaller = rect.width() < overlay.size_limits.min.x || rect.height() < overlay.size_limits.min.y;
+        Placement { under: (from_content && smaller).then_some(least), ..Placement::at(rect) }
+    }
+
+    /// `size`, this placement's own, within the size limits of `overlay`. A least size raised since the user left the
+    /// layer at it raises it too; the one it was already under does not.
+    fn within_limits(&self, size: Vec2, overlay: &crate::contract::Overlay) -> Vec2 {
+        let clamped = overlay.size_limits.clamp(size);
+        if self.under == Some(overlay.size_limits.min.into()) { clamped.min(size) } else { clamped }
     }
 
     /// The rect it names, taking the position and size it lacks from `rect`.
@@ -112,7 +131,7 @@ impl<'s> PlacementSlot<'s> {
             Some(placement) => placement.clone(),
             None if self.anchored => {
                 let pos = if self.keeps_drop { self.stage.session::<Dropped>(dropped_id(self.id)).pos } else { None };
-                Placement { pos, size: self.stored().size }
+                Placement { pos, ..self.stored().clone() }
             }
             None => self.stored().clone(),
         }
@@ -246,7 +265,7 @@ fn resting_placement(
             let size = if fit_saved {
                 let room = float.room_in(region, (region.size() - Vec2::splat(2.0 * tokens.space.inset.screen)).max(Vec2::ZERO));
                 // A minimum raised since the size was saved (a wider section) raises it too, as far as the room allows.
-                overlay.size_limits.clamp(saved_size).min(room)
+                placement.within_limits(saved_size, overlay).min(room)
             } else {
                 saved_size
             };
@@ -283,7 +302,7 @@ fn fit_anchored_size(placement: &mut Placement, overlay: &crate::contract::Overl
         return;
     }
     let Some(size) = placement.size else { return };
-    let size = overlay.size_limits.clamp(Vec2::from(size)).min(region.size());
+    let size = placement.within_limits(Vec2::from(size), overlay).min(region.size());
     placement.size = Some(size.into());
     if let Some(pos) = placement.pos {
         let rect = Rect::from_min_size(Pos2::from(pos), size);

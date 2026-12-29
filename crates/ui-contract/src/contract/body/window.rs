@@ -305,8 +305,9 @@ impl Limits {
 
     /// `rect` with the edges `dx` and `dy` (-1: low edge, 1: high edge, 0: none) moved by `delta`, within the size
     /// limits and the bounds. The opposite edge stays. Where the bounds leave less than the least size from the edge
-    /// that stays, the bounds win. Without bounds the room limits the edges, but a rect that already hangs past it
-    /// keeps the part that hangs.
+    /// that stays, the bounds win. A rect already smaller than the least size, as a layer its content opens below it is,
+    /// gets no smaller but does not jump to that size either. Without bounds the room limits the edges, but a rect that
+    /// already hangs past it keeps the part that hangs.
     fn resized(&self, rect: Rect, dx: i8, dy: i8, delta: Vec2) -> Rect {
         let axis = |low: f32, high: f32, edge: i8, delta: f32, min: f32, max: f32, bounds: Option<(f32, f32)>| {
             let (bounds_low, bounds_high) = bounds.unwrap_or((f32::NEG_INFINITY, f32::INFINITY));
@@ -319,8 +320,9 @@ impl Limits {
         // The room only stops an edge from going further out: a layer that hangs past it (`DragBounds::TitleVisible`)
         // keeps the part that hangs, so the room is taken to include the rect.
         let bounds = self.bounds.or(self.room.map(|room| room.union(rect)));
-        let (left, right) = axis(rect.min.x, rect.max.x, dx, delta.x, self.min.x, self.max.x, bounds.map(|bounds| (bounds.min.x, bounds.max.x)));
-        let (top, bottom) = axis(rect.min.y, rect.max.y, dy, delta.y, self.min.y, self.max.y, bounds.map(|bounds| (bounds.min.y, bounds.max.y)));
+        let min = self.min.min(rect.size());
+        let (left, right) = axis(rect.min.x, rect.max.x, dx, delta.x, min.x, self.max.x, bounds.map(|bounds| (bounds.min.x, bounds.max.x)));
+        let (top, bottom) = axis(rect.min.y, rect.max.y, dy, delta.y, min.y, self.max.y, bounds.map(|bounds| (bounds.min.y, bounds.max.y)));
         Rect::from_min_max(Pos2::new(left, top), Pos2::new(right, bottom))
     }
 }
@@ -535,7 +537,7 @@ impl BodyHooks<'_> {
             let (size_x, size_y) = size_edges(overlay.resize.edges, Pinned::of(overlay, &ctx, id, rtl, retained));
             // A fitted saved position or size is only materialized after a keyboard step actually changes its displayed geometry.
             // Until then the stored placement remains intact, and Escape still restores that exact placement.
-            let remembered_size = current.size;
+            let remembered = (current.size, current.under);
             let mut placement = current;
             // A room change can clamp an already materialized keyboard resize on a later pass. Keep
             // using the displayed rectangle as the next step's baseline whenever the saved position or size is
@@ -563,9 +565,9 @@ impl BodyHooks<'_> {
                         };
                         if next != before {
                             placement = if kind == WindowModeKind::Move && fit_saved_size {
-                                Placement { pos: Some(next.min.into()), size: remembered_size }
+                                Placement { pos: Some(next.min.into()), size: remembered.0, under: remembered.1 }
                             } else {
-                                Placement::at(next)
+                                mode.restore.resized(next, overlay)
                             };
                             if kind == WindowModeKind::Move && fit_saved_size {
                                 fitted_move = Some(next);
@@ -690,8 +692,8 @@ impl BodyHooks<'_> {
         slot.write(match (gesture, grip) {
             (GesturePhase::Cancel, _) => self.mode.restore.clone(),
             (_, Some(_)) if fit_saved_size && next == began && current == self.mode.restore => current,
-            (_, Some(_)) => Placement::at(next),
-            (_, None) => Placement { pos: Some(next.min.into()), size: current.size },
+            (_, Some(_)) => self.mode.restore.resized(next, overlay),
+            (_, None) => Placement { pos: Some(next.min.into()), ..current },
         });
         if matches!(gesture, GesturePhase::Commit | GesturePhase::Cancel) {
             self.mode.began = None;
