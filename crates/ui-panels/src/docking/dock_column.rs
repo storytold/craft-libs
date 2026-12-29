@@ -8,7 +8,8 @@
 use super::divider::{self, Divider, EdgeReach};
 use super::group::strip_surface;
 use super::{
-    CardInset, ColumnsBeside, DividerKind, DockCommands, DockSizes, DockSpot, DockTargets, DockWords, DragUnit, PanelKey, PanelSpec, Splitter,
+    CardInset, ColumnBeside, ColumnsBeside, DividerKind, DockCommands, DockSizes, DockSpot, DockTargets, DockWords, DragUnit, PanelKey, PanelSpec,
+    Splitter,
 };
 use crate::contract::{
     Access, BodyCx, Common, Component, Container, ContainerProps, Cx, NoValue, Outcome, Pad, PaintUi, PartsCx, Pointer as _, Props as _, Role,
@@ -257,7 +258,7 @@ pub struct DockColumn<'a, P: Value + Hash + 'static> {
     /// sit inside the card, inset by that on its outer side and by [`DockSizes::card`] on its top and bottom.
     #[prop]
     card: Option<CardInset>,
-    /// The docked columns beside this one, whose icons the bands of the shared edges keep clear of.
+    /// What stands beside this column, whose icons the bands of the shared edges keep clear of.
     #[prop]
     beside: ColumnsBeside,
     /// The column's body scrolls: each open group keeps its minimum or its finite saved height, whichever is taller, and
@@ -826,7 +827,8 @@ pub(super) fn column_grip<P: Value + Hash>(column: &Column<P>, spec: &dyn Fn(&P)
 
 /// Registers the drop bands of the two edges of a docked column with the dock `dock`: a drop there makes a new column
 /// beside the one that holds `anchor`. `reach` is how far a band reaches into the column ([`DockSizes::edge_reach`]);
-/// over a column beside it a band reaches as far as that column's own, and elsewhere it takes the rest of its width.
+/// over a column beside it a band reaches as far as that column's own, and elsewhere it takes the rest of its width. The
+/// edge between a rail and the rest of its column has no band.
 pub(super) fn register_edges<P: Clone + Send + Sync + PartialEq + Debug + 'static>(
     ctx: &Context,
     dock: Id,
@@ -837,10 +839,14 @@ pub(super) fn register_edges<P: Clone + Send + Sync + PartialEq + Debug + 'stati
     sizes: &DockSizes,
 ) {
     let flow = Flow::new(rect, rtl);
-    let past = |beside: Option<f32>| beside.unwrap_or(sizes.column_edge_band - reach);
-    let start = (DockSide::Start, rect.left(), (past(beside.start), reach));
-    let end = (DockSide::End, rect.right(), (reach, past(beside.end)));
-    for (side, x, (before, after)) in [start, end] {
+    let past = |beside: ColumnBeside| match beside {
+        ColumnBeside::Nothing => Some(sizes.column_edge_band - reach),
+        ColumnBeside::Column(reach) => Some(reach),
+        ColumnBeside::OwnPart => None,
+    };
+    let start = past(beside.start).map(|past| (DockSide::Start, rect.left(), (past, reach)));
+    let end = past(beside.end).map(|past| (DockSide::End, rect.right(), (reach, past)));
+    for (side, x, (before, after)) in start.into_iter().chain(end) {
         let edge = Rect::from_x_y_ranges((x - before)..=(x + after), rect.y_range());
         let line = Rect::from_x_y_ranges(x..=x, rect.y_range());
         DockTargets::register_band(

@@ -12,7 +12,7 @@ use craft_ui::patterns::dock::DockArea;
 use craft_ui::runtime::env::Message;
 use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::{Fixture, trial};
-use egui::{Pos2, Rect, Ui, Vec2};
+use egui::{Modifiers, Pos2, Rect, Ui, Vec2};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::rc::Rc;
@@ -89,6 +89,19 @@ fn drag_tab_out(fixture: &mut Fixture, to: Pos2) {
         fixture.frame(vec![moved(from + (to - from) * (step as f32 / 4.0))]);
     }
     fixture.frame(vec![release(to)]).settle();
+}
+
+/// A tab let go over the flyout it came from stays there, and with Ctrl or Cmd held it floats there.
+#[trial]
+fn a_tab_let_go_over_its_own_flyout_stays() {
+    for (modifiers, floats) in [(Modifiers::NONE, 0), (Modifiers::COMMAND, 1)] {
+        let (mut fixture, workspace, _) = open_flyout(&[PANEL]);
+        let to = fixture.by_label("Inside").expect("the flyout's body shows").rect.center();
+        fixture.hold(modifiers);
+        drag_tab_out(&mut fixture, to);
+        let windows = workspace.borrow().layout().floating.len();
+        assert_eq!(windows, floats, "windows after a drop with {modifiers:?}");
+    }
 }
 
 /// The window [`PANEL`] floats in.

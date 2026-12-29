@@ -6,7 +6,7 @@ use super::drop_preview::{Bed, Canvas, bed_in, bed_maximizing, hold_at, tab};
 use craft_behavior::dock::{Floating, Layout, Node, SplitSize, Workspace};
 use craft_behavior::{Axis, DockSide};
 use craft_theme::Size;
-use craft_ui::docking::{ColumnCards, DockConfig, DropMarks};
+use craft_ui::docking::{ColumnCards, DockConfig, DropMarks, IconicMode};
 use craft_ui::runtime::drag::{self, DropMark, DropZones};
 use craft_ui::runtime::env::Direction;
 use craft_ui::testing::pointer::{moved, release};
@@ -211,6 +211,34 @@ fn a_collapsed_column_marks_a_line_between_its_icons_and_at_its_edges() {
             let (what, from) = (format!("{unit:?}, {direction:?}"), handle(&bed, unit));
             check(&mut bed, &what, from, rtl, &places);
         }
+    }
+}
+
+/// A rail and what stands beside it are one column: a new column beside them marks its line past the rail, also from the side
+/// of the group next to the rail, and nothing goes between the two.
+#[trial]
+fn a_column_beside_its_rail_marks_a_new_column_past_the_rail() {
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let config = DockConfig::default().iconic_mode(IconicMode::Rail);
+        let mut bed = bed_for(Unit::Tab, docked(vec![column(&[20]), column(&[30])]), Vec::new(), config);
+        bed.fixture.direction(direction).settle();
+        let rtl = direction == Direction::Rtl;
+        let (outer, inner, page) = (shown(&bed, 20), shown(&bed, 30), shown(&bed, PAGE));
+        let icon = icon(&bed, 30);
+        // The side of a rect toward the window edge or toward the canvas, `by` points inside it.
+        let toward_edge = |rect: Rect, by: f32| if rtl { rect.left() + by } else { rect.right() - by };
+        let toward_page = |rect: Rect, by: f32| if rtl { rect.right() - by } else { rect.left() + by };
+        let (past_rail, at_page) = (toward_page(outer, 0.0), toward_edge(page, 0.0));
+        let y = inner.center().y;
+        let places = [
+            ("the side of the group at its rail", Pos2::new(toward_edge(inner, 3.0), y), Upright(past_rail - 8.0, past_rail + 8.0)),
+            ("the rail's far edge", Pos2::new(past_rail, y), Upright(past_rail - 8.0, past_rail + 8.0)),
+            ("the side of the group at the canvas", Pos2::new(toward_page(inner, 3.0), y), Upright(at_page - 8.0, at_page + 8.0)),
+            ("an icon of the rail beside the group", Pos2::new(toward_page(icon, 2.0), icon.center().y), Area),
+            ("the side of the outer group at its rail", Pos2::new(toward_edge(outer, 3.0), y), Area),
+        ];
+        let from = handle(&bed, Unit::Tab);
+        check(&mut bed, &format!("{direction:?}"), from, rtl, &places);
     }
 }
 

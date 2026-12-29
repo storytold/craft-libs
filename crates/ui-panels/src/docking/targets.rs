@@ -136,20 +136,33 @@ pub enum CardInset {
     Gutter,
 }
 
-/// The columns beside a docked column, each as how far the band along its near edge reaches into it
-/// ([`DockSizes::edge_reach`]); `None` where no column stands.
+/// What stands beside a docked column on one side.
+#[derive(Clone, Copy, Debug, Default, PartialEq, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum ColumnBeside {
+    /// No column: the window's edge, or what the dock stands beside.
+    #[default]
+    Nothing,
+    /// Another column, with how far the band along the shared edge reaches into it ([`DockSizes::edge_reach`]).
+    Column(f32),
+    /// The other part of the same column, its rail or what stands beside the rail: no new column goes between the two, so
+    /// the edge takes no drop.
+    OwnPart,
+}
+
+/// What stands beside a docked column on its two sides.
 #[derive(Clone, Copy, Debug, Default, PartialEq, crate::contract::MemoProps)]
 #[non_exhaustive]
 pub struct ColumnsBeside {
-    /// The column before this one in reading order.
-    pub start: Option<f32>,
-    /// The column after it.
-    pub end: Option<f32>,
+    /// Before the column in reading order.
+    pub start: ColumnBeside,
+    /// After it.
+    pub end: ColumnBeside,
 }
 
 impl ColumnsBeside {
-    /// The columns before and after one in reading order.
-    pub fn new(start: Option<f32>, end: Option<f32>) -> Self {
+    /// What stands before and after a column in reading order.
+    pub fn new(start: ColumnBeside, end: ColumnBeside) -> Self {
         ColumnsBeside { start, end }
     }
 }
@@ -811,6 +824,13 @@ impl<P: Clone + Send + 'static> DockTargets<P> {
     /// registered.
     pub(crate) fn over_panels(ctx: &Context, dock: Id, at: Pos2) -> bool {
         Self::before(ctx, dock, |targets| targets.panels_at(at).then_some(())).is_some()
+    }
+
+    /// The drop line along the `side` of the column whose panels `in_column` names, by the bands of the previous pass
+    /// ([`Self::register_band`]).
+    pub(crate) fn column_line(ctx: &Context, dock: Id, side: DockSide, in_column: impl Fn(&P) -> bool) -> Option<Rect> {
+        let of_side = |spot: &DockSpot<P>| matches!(spot, DockSpot::Column { anchor, side: at } if *at == side && in_column(anchor));
+        Self::before(ctx, dock, |targets| targets.targets.iter().find(|target| of_side(&target.spot)).and_then(|target| target.line))
     }
 
     /// What `f` reads from the registry of the dock `dock` in the previous pass.

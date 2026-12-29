@@ -17,12 +17,12 @@ use crate::docking::{
     place_flyouts,
 };
 use crate::docking::{
-    ColumnArrow, ColumnBar, ColumnsBeside, DividerKind, DockColumn, DockCommandNames, DockCommandWords, DockCommands, DockConfig, DockDropTarget,
-    DockDropped, DockEvent, DockGroup, DockGroupOutput, DockPanels, DockRoot, DockScene, DockSizes, DockSource, DockSpot, DockTargets, DockTo,
-    DockWords, DragUnit, FloatSpace, FloatingGroup, FlyoutResize, Ground, GroupAt, GroupDrag, GroupGrip, HeaderPlace, HidePanels, IconicColumn,
-    IconicMode, IconicSizes, PanelDrag, PanelKey, PanelSpec, PanelSpecs, PanelTitle, Placing, SourceKind, SpecSource, SplitArea, SplitAreaOutput,
-    Titles, WindowColumn, ZoneRule, actions, column_scrolls, dock_states, fit_widths, frame, group_rects, move_actions, stacked_height,
-    stacked_saved_height,
+    ColumnArrow, ColumnBar, ColumnBeside, ColumnsBeside, DividerKind, DockColumn, DockCommandNames, DockCommandWords, DockCommands, DockConfig,
+    DockDropTarget, DockDropped, DockEvent, DockGroup, DockGroupOutput, DockPanels, DockRoot, DockScene, DockSizes, DockSource, DockSpot,
+    DockTargets, DockTo, DockWords, DragUnit, FloatSpace, FloatingGroup, FlyoutResize, Ground, GroupAt, GroupDrag, GroupGrip, HeaderPlace,
+    HidePanels, IconicColumn, IconicMode, IconicSizes, PanelDrag, PanelKey, PanelSpec, PanelSpecs, PanelTitle, Placing, SourceKind, SpecSource,
+    SplitArea, SplitAreaOutput, Titles, WindowColumn, ZoneRule, actions, column_scrolls, dock_states, fit_widths, frame, group_rects, move_actions,
+    stacked_height, stacked_saved_height,
 };
 use crate::layout_components::{Row, Stack};
 use crate::menu::{GroupItem, MenuWords, PanelMenu, PanelRow};
@@ -1581,7 +1581,7 @@ struct ColumnAt<P> {
     card: Option<CardInset>,
     /// The column is a tool rail alone in a compact floating window whose band holds the grip mark ([`Pass::bare_rail`]).
     bare: bool,
-    /// The dock's columns beside this one.
+    /// What stands beside this column in the dock.
     beside: ColumnsBeside,
 }
 
@@ -3733,8 +3733,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             }
             let card = plan.cards.get(at).copied().flatten();
             let place = docked_place(plan.edge, at);
-            let outer = at.checked_sub(1).and_then(|outer| reaches.get(outer)).map(|[_, inner]| *inner);
-            let inner = reaches.get(at + 1).map(|[outer, _]| *outer);
+            let outer =
+                at.checked_sub(1).and_then(|outer| reaches.get(outer)).map_or(ColumnBeside::Nothing, |[_, inner]| ColumnBeside::Column(*inner));
+            let inner = reaches.get(at + 1).map_or(ColumnBeside::Nothing, |[outer, _]| ColumnBeside::Column(*outer));
             let beside = if start { ColumnsBeside::new(outer, inner) } else { ColumnsBeside::new(inner, outer) };
             let at = ColumnAt { cell, edge: plan.edge, bar: ColumnBar::Own, within: plan.within, open: plan.open.clone(), card, bare: false, beside };
             self.shown_column(ui, &name, column, at, place);
@@ -4690,13 +4691,11 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 };
                 cell = rest;
                 // The rail stands square at the window edge; the expanded column's card is inward of it.
-                let sizes = &scene.sizes;
-                let (rail_reach, reach) = (Some(sizes.edge_reach(true, rail_cell.width())), Some(sizes.edge_reach(false, cell.width())));
                 let mut beside_rail = beside;
                 if edge == DockEdge::Start {
-                    (beside_rail.end, beside.start) = (reach, rail_reach);
+                    (beside_rail.end, beside.start) = (ColumnBeside::OwnPart, ColumnBeside::OwnPart);
                 } else {
-                    (beside_rail.start, beside.end) = (reach, rail_reach);
+                    (beside_rail.start, beside.end) = (ColumnBeside::OwnPart, ColumnBeside::OwnPart);
                 }
                 let Some(output) = icons(rail_cell, None, None, beside_rail) else { return };
                 self.report.drags += usize::from(output.dragging);
