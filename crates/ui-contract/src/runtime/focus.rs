@@ -103,6 +103,8 @@ pub(crate) struct ScopeRec {
     pub(crate) policy: FocusPolicy,
     pub(crate) parent: Option<Id>,
     pub(crate) label: Option<Arc<str>>,
+    /// For a pane: its rank in the F6 order (`order_pane`), which the panes inside it without one share.
+    pub(crate) pane_order: Option<u16>,
     /// The stop that held focus when the scope was first pushed, or for a scope that does not trap the stop focus last
     /// entered it from, which `restore` returns to.
     pub(crate) opener: Option<StopKey>,
@@ -113,6 +115,8 @@ pub(crate) struct ScopeRec {
     pub(crate) entering: Option<bool>,
     /// For a pane: the windows it holds, one shown at a time (`pane_windows`). A replay of the pane keeps them.
     pub(crate) windows: Option<Arc<PaneWindows>>,
+    /// The pane keeps its own place in the F6 order: it takes no rank from a pane around it (`mark_pane_boundary`).
+    pub(crate) pane_boundary: bool,
 }
 
 /// One of the windows a pane holds (`pane_windows`): its owner's key for it, and its name, which the window cycle
@@ -139,6 +143,22 @@ pub(crate) struct PaneWindows {
     pub(crate) owner: Id,
     pub(crate) windows: Vec<PaneWindow>,
     pub(crate) shown: u64,
+}
+
+/// Marks an open pane as one that keeps its own place in the F6 order inside a ranked pane (`order_pane`), including when
+/// only its header is shown.
+#[doc(hidden)]
+pub fn mark_pane_boundary(ctx: &Context, id: Id) {
+    if !crate::runtime::measure::effect(ctx, "focus::mark_pane_boundary") {
+        return;
+    }
+    with(ctx, |state| {
+        if state.open.iter().any(|(open, _)| *open == id)
+            && let Some(scope) = state.scopes.get_mut(&id).filter(|scope| scope.policy.kind == craft_behavior::ScopeKind::Pane)
+        {
+            scope.pane_boundary = true;
+        }
+    });
 }
 
 /// Declares the windows the innermost open pane holds, one shown at a time (a dock group's panels, or a floating window's),
@@ -1177,7 +1197,7 @@ pub(crate) fn push_scope_from(
         let focused = focused.filter(|_| !back && (policy.initial != Initial::KeyboardControl || state.visible));
         let noted = noted.filter(|_| !back);
         let opener = opener(state, id, noted, focused, entering == Some(true));
-        state.scopes.insert(id, ScopeRec { policy, parent, label, opener, closing, entering, windows: None });
+        state.scopes.insert(id, ScopeRec { policy, parent, label, opener, closing, entering, windows: None, pane_boundary: false, pane_order: None });
         state.scope_order.push(id);
         let first = state.stops.len();
         state.open.push((id, first));
@@ -1221,6 +1241,37 @@ pub(crate) fn end_scope(ctx: &Context, viewport: ViewportId, id: Id) {
 #[doc(hidden)]
 pub fn open_scope(ctx: &Context) -> Option<Id> {
     with(ctx, |state| state.open.last().map(|(id, _)| *id))
+}
+
+/// Set the enclosing pane's F6 position for this pass. Unranked panes retain their relative
+/// order and come after ranked panes. Panes with the same rank keep their registration order.
+/// Call once from the pane's own body or shell slot, outside any optional or lazily shown content.
+/// An unranked pane inside a ranked one shares its rank and stays an F6 stop of its own. A nested dock group
+/// keeps its own place in the cycle.
+pub fn order_pane(ui: &egui::Ui, order: u16) {
+    let ctx = ui.ctx();
+    if ui.is_sizing_pass() || crate::runtime::measure::active(ctx) {
+        return;
+    }
+    let pane = with(ctx, |state| {
+        state
+            .open
+            .iter()
+            .rev()
+            .find_map(|(id, _)| state.scopes.get(id).filter(|scope| scope.policy.kind == craft_behavior::ScopeKind::Pane).map(|_| *id))
+    });
+    if let Some(pane) = pane {
+        crate::runtime::replay::journal(ctx, || (pane, order), |ctx, &(pane, order)| set_pane_order(ctx, pane, order));
+        set_pane_order(ctx, pane, order);
+    }
+}
+
+fn set_pane_order(ctx: &Context, pane: Id, order: u16) {
+    with(ctx, |state| {
+        if let Some(scope) = state.scopes.get_mut(&pane) {
+            scope.pane_order = Some(order);
+        }
+    });
 }
 
 /// Closes the innermost open scope. A scope pushed for the first time (or again after a gap of a frame)

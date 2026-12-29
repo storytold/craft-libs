@@ -342,7 +342,9 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
         // not those of the scope it was opened in, so a trap around it leaves them out (a menu's companion bar).
         if real {
             let entering = !std::mem::replace(&mut memory.scope_entered, true);
-            focus::push_scope_from(ctx, layer.id, scope_focus(overlay.focus, memory.pointed), None, opener, layer.exiting, Some(entering));
+            let title = overlay.pane_title(layer.env);
+            focus::push_scope_from(ctx, layer.id, scope_focus(overlay.focus, memory.pointed), title, opener, layer.exiting, Some(entering));
+            overlay.mark_pane(ctx, layer.id);
             if let Some(adopted) = adopted {
                 focus::nest_scope(ctx, layer.id, adopted);
             }
@@ -597,7 +599,9 @@ fn show_in_popup(
         // back when the popup closes (`windows::close_popup`).
         if real {
             let entering = !std::mem::replace(&mut memory.scope_entered, true);
-            focus::push_scope_from(&ctx, layer.id, scope_focus(overlay.focus, memory.pointed), None, None, layer.exiting, Some(entering));
+            let title = overlay.pane_title(&env);
+            focus::push_scope_from(&ctx, layer.id, scope_focus(overlay.focus, memory.pointed), title, None, layer.exiting, Some(entering));
+            overlay.mark_pane(&ctx, layer.id);
             if let Some(adopted) = adopted {
                 focus::nest_scope(&ctx, layer.id, adopted);
             }

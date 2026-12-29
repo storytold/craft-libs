@@ -1175,6 +1175,7 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
         self.size = cx.rect.size();
         self.rect = cx.rect;
         self.id = cx.core.id;
+        focus::mark_pane_boundary(&cx.core.ctx, self.id);
         if let Some(panel) = self.centered_close().filter(|_| cx.part_activated(CLOSE).is_some()) {
             self.reported.closed.push(panel.key);
         }
