@@ -2,15 +2,49 @@
 
 use craft_behavior::{NavShape, Roving};
 use craft_ui::buttons::Button;
-use craft_ui::choice::Switch;
-use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
-use craft_ui::layout_components::Row;
+use craft_ui::choice::{Radio, RadioGroup, Switch};
+use craft_ui::contract::{Bind, Props as _, Scroll, Show as _, ShowContainer as _};
+use craft_ui::layout_components::{Row, Stack};
+use craft_ui::runtime::focus::{FocusTarget, request};
+use craft_ui::testing::layout::Block;
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::NumberField;
 use craft_ui::value_drag::AngleDial;
-use egui::{Key, Modifiers};
+use egui::{Id, Key, Modifiers, Rect, vec2};
 use std::cell::Cell;
 use std::rc::Rc;
+
+/// A partly clipped group still keeps its visible focused member in view on resize.
+#[trial]
+fn a_shorter_view_keeps_the_focused_radio_in_view() {
+    let first = Id::unique("focused radio");
+    let group = Rc::new(Cell::new(Rect::NOTHING));
+    let seen = Rc::clone(&group);
+    let mut fixture = Fixture::new(move |ui| {
+        Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
+            Block::new(vec2(100.0, 220.0)).show(ui);
+            let shown = RadioGroup::new("Units", Bind::given(0_u8)).show(ui, |ui, _| {
+                Radio::new(0_u8).id(first).label("Pixels").show(ui);
+                Block::new(vec2(100.0, 250.0)).show(ui);
+                Radio::new(1_u8).label("Points").show(ui);
+            });
+            seen.set(shown.output.response.rect);
+        });
+    });
+    let tall = 350.0;
+    fixture.room(vec2(400.0, tall)).settle();
+    request(fixture.ctx(), FocusTarget::Id(first));
+    fixture.settle();
+    assert_eq!(fixture.focused_stop(), Some((first, None)));
+    let radio = fixture.by_label("Pixels").expect("the focused radio").rect;
+    assert!(radio.top() >= 0.0 && radio.bottom() <= tall && group.get().bottom() > tall);
+
+    let short = radio.top() - 40.0;
+    fixture.room(vec2(400.0, short)).settle();
+    let radio = fixture.by_label("Pixels").expect("the revealed radio").rect;
+    assert!(radio.top() >= -0.5 && radio.bottom() <= short + 0.5, "the shorter view shows the focused radio: {radio:?}");
+    assert_eq!(fixture.focused_stop(), Some((first, None)));
+}
 
 /// Regression (L-208, journey 6): a switch, an angle dial and a readout number field kept a Tab stop each inside a row
 /// that is one roving stop, so Tab never got past a rack row to the steps. Tab enters the row once and the next Tab

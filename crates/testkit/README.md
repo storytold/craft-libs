@@ -282,8 +282,9 @@ unpacked elsewhere and the build machine's path is unavailable.
 
 The variables with the exact name come first, so a package with both `cli-tool` and `cli_tool`
 finds each binary under its own name when one of them is set. When only
-`NEXTEST_BIN_EXE_cli_tool` is set, `bin_path!("cli-tool")` cannot tell the two apart and may
-return `cli_tool`.
+`NEXTEST_BIN_EXE_cli_tool` is set and it names the file of `cli_tool`, `bin_path!("cli-tool")` uses
+the `cli-tool` file beside it, or passes the value over when there is none. A file name that differs
+in more than `-` and `_` is used as it is.
 
 A value counts only when it is an absolute path to an existing regular file; an empty, relative or
 missing path, or a folder, is passed over. A test run from an extracted nextest archive therefore
@@ -332,13 +333,13 @@ fn help_prints_usage() {
 
 `find(program, version_arg)` takes a bare file name: a name that is empty, `.` or `..`, or contains `/`, `\`, `:` or NUL returns `OracleError::InvalidName`. It looks in this order:
 
-1. The file that `CRAFT_<PROGRAM>` names, for example `CRAFT_FFMPEG`. `find_with` takes the variable name from the caller, such as `FILMCRAFT_FFMPEG` or `CRAFT_MEDIA_FFMPEG`. An empty value counts as unset. When the value fails the startable-file check that step 2 describes, or its launch is denied permission, the lookup returns `OracleError::InvalidExplicitPath` and does not search further. Other failures to start it return `OracleError::Start`.
+1. The file that `CRAFT_<PROGRAM>` names, for example `CRAFT_FFMPEG`. `find_with` takes the variable name from the caller, such as `FILMCRAFT_FFMPEG` or `CRAFT_MEDIA_FFMPEG`. An empty value counts as unset. When the value fails the startable-file check that step 2 describes, or its launch is denied permission, the lookup returns `OracleError::InvalidExplicitPath` and does not search further. Other failures to start it, `EPERM` on Unix included, return `OracleError::Start`.
 2. Each directory on `PATH`, in order. Empty entries are skipped, and a relative entry is resolved against the current directory at the time of the lookup. On Windows the search tries `<name>` with each supported suffix in `PATHEXT` order, first in lowercase and then with the suffix's original spelling when it differs. Suffixes are deduplicated without regard to ASCII case; empty entries and unsupported suffixes are skipped. An unset or empty `PATHEXT` uses `.COM;.EXE;.BAT;.CMD`. Elsewhere it tries the bare name, then `<name>.exe`. On every platform a name that already has an extension, such as `tool.v2` or `qpdf.exe`, is tried only as given, with no suffix added. A file the OS cannot start is skipped: on Windows a file whose extension is not `.com`, `.exe`, `.bat` or `.cmd` (in any case), and on Unix a file the current process does not have permission to execute.
 3. The install folders `known_dirs()` returns: `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`, `/opt/local/bin` and `/snap/bin`. On Windows, the folder is `%ProgramW6432%\ffmpeg\bin`, or `%ProgramFiles%\ffmpeg\bin` when `ProgramW6432` is unset. An unset, empty or non-absolute base omits this fallback. A program installed elsewhere on Windows, for example by Chocolatey, is found through `PATH` or the explicit variable.
 
 A `version_arg` containing NUL returns `OracleError::InvalidVersionArg` before the search, including when the program is missing.
 
-The program found is run once with `version_arg` and standard input connected to the null device. `Oracle::version()` is the first non-blank line of its standard output, or of its standard error when standard output is blank. `ProbeLimits` bounds the run: each output stream may hold at most `max_output_bytes`, and the child is killed and reaped when it passes `timeout` or the byte limit. On Unix the child runs in its own process group, and the whole group is killed. On Windows the child and its descendants run in a Job Object and are stopped together through `process-wrap`. On Windows, a process that escapes the job and holds an output pipe keeps that pipe's reader blocked until it exits; at most 64 readers may be alive in the test process, and a probe that would pass that limit waits up to 30 seconds for readers of earlier runs to end, then returns `OracleError::Read` without starting the program. The wait is not part of the probe `timeout`. `ProbeLimits::VERSION` (the default) allows 64 KiB per stream and 5 seconds, and `ProbeLimits::LISTING` allows 1 MiB per stream and 5 seconds. These values are this crate's own defaults. A timeout too long to set a deadline, such as `Duration::MAX`, returns `OracleError::InvalidTimeout` without starting the program. The probe runs in the current directory captured for the lookup. A successful lookup is cached for the process under every input it read; a failed lookup is not cached, so the next call searches again. When the current directory could not be captured or is no longer a reachable directory, the probe inherits the process's current directory and its result is not cached. The cache does not check the file itself, so a program replaced at the same path during the process keeps the version first probed.
+The program found is run once with `version_arg` and standard input connected to the null device. `Oracle::version()` is the first non-blank line of its standard output, or of its standard error when standard output is blank. `ProbeLimits` bounds the run: each output stream may hold at most `max_output_bytes`, and the child is killed and reaped when it passes `timeout` or the byte limit. On Unix the child runs in its own process group, and the whole group is killed only when the run fails, for example when it passes `timeout` or the byte limit. A run that ends on its own, with any exit status, leaves the other members of the group running. When the child does not exit within 2 seconds of being killed, or its exit cannot be checked, the probe returns `OracleError::Unreaped`; on Unix a background thread then waits for the child, so it does not stay a zombie. At most 64 such threads may be alive in the test process; a child past that limit, or one whose thread cannot be started, is not waited for. On Windows the child and its descendants run in a Job Object and are stopped together through `process-wrap`. On Windows, a process that escapes the job and holds an output pipe keeps that pipe's reader blocked until it exits; at most 64 readers may be alive in the test process, and a probe that would pass that limit waits up to 30 seconds for readers of earlier runs to end, then returns `OracleError::Read` without starting the program. The wait is not part of the probe `timeout`. `ProbeLimits::VERSION` (the default) allows 64 KiB per stream and 5 seconds, and `ProbeLimits::LISTING` allows 1 MiB per stream and 5 seconds. These values are this crate's own defaults. A timeout too long to set a deadline, such as `Duration::MAX`, returns `OracleError::InvalidTimeout` without starting the program. The probe runs in the current directory captured for the lookup. A successful lookup is cached for the process under every input it read; a failed lookup is not cached, so the next call searches again. When the current directory could not be captured or is no longer a reachable directory, the probe inherits the process's current directory and its result is not cached. The cache does not check the file itself, so a program replaced at the same path during the process keeps the version first probed.
 
 On Windows, drive-relative paths such as `C:tools\qpdf.exe` use the captured current directory on the same drive, or that drive's current directory otherwise. Returned executable paths are absolute. The resolved executable path is part of the cache key.
 
@@ -348,7 +349,9 @@ After one version probe succeeds, concurrent and later lookups with the same cac
 result. A failed probe can be retried by a waiting or later lookup.
 If a Unix permission query is unavailable, the lookup attempts to start the candidate. On every
 platform, an execution permission denial continues the search, or rejects an explicit path. Other failures to start return
-`OracleError::Start`. Unix process-group
+`OracleError::Start`. On Unix `EPERM` can come from a refused process-group setup, which says nothing
+about the file: the search goes on, but when no other candidate is left, or the path is explicit, the
+lookup returns `OracleError::Start` and not `OracleError::Missing`. Unix process-group
 cleanup sends a signal directly. An exit observed after the probe deadline returns a timeout.
 
 `find_in` takes the explicit path, the `PATH` list and the install folders as arguments, so a test can search folders it made without changing the process environment.
@@ -372,6 +375,8 @@ A missing program goes to `skip::skip` with the required variable the caller nam
 let dir = craft_testkit::TempDir::new("export")?;
 std::fs::write(dir.file("out.png")?, &png)?;
 ```
+
+On macOS, `temp::share_new_entries(dir)` gives a folder an access control list entry that every file and folder made in it from then on also gets, and that lets every account read them. Make a private file in such a folder to test that it does not keep the entry.
 
 ## log
 
@@ -606,6 +611,64 @@ test binary again as a child process with that variable set.
 
 The tests use channel handshakes and contain no sleeps or time limits.
 
+## peak_memory
+
+`peak_memory` is Linux only. It measures the peak of the memory that a call allocates, for a test that
+keeps a decoder within a memory limit.
+
+```rust
+#[cfg(target_os = "linux")]
+#[global_allocator]
+static ALLOCATOR: craft_testkit::peak_memory::PeakAlloc = craft_testkit::peak_memory::PeakAlloc;
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_large_image_stays_within_the_limit() {
+    use craft_testkit::peak_memory;
+
+    peak_memory::isolated("a_large_image_stays_within_the_limit", || {
+        let (decoded, grown) = peak_memory::growth(|| decode(FILE, LIMIT));
+        assert!(decoded.is_ok());
+        assert!(grown < LIMIT, "decoding raised the peak by {grown} bytes");
+    });
+}
+```
+
+- `isolated(name, measure)` starts the test binary again with only the test `name` in it, and runs
+  `measure` there. The name includes the modules of the test, such as `tests::a_large_image`. The test
+  fails when the name is that of no test or of another test.
+- `measure` must be a closure written in the calling test. If two tests pass the same function,
+  `isolated` cannot tell them apart when one names the other.
+- `growth(run)` returns the result of `run` and how many bytes it raised the peak, memory that `run`
+  freed again included. It fails the test when the test binary does not install `PeakAlloc` as its
+  global allocator, because nothing is counted then. A binary has one global allocator, so install it
+  once.
+- `PeakAlloc` counts the bytes that the code asks for, on every thread. A reallocation counts as a new
+  buffer beside the old one. Resident memory is not used: how much of an allocation is resident depends
+  on the C library, and the kernel's figure can be wrong by several MiB on a machine with many
+  processors.
+- `run` must not call `growth` because that resets the peak.
+- The thread of the test harness can add a few hundred bytes.
+
+## port
+
+`port` is native only. A test that needs a port number nothing listens on, or that closes a listener
+and binds its number again, takes a `ReservedPort` instead of binding port 0 and dropping the
+listener. With port 0 the system can give the number to another program in between.
+
+```rust
+let reserved = craft_testkit::port::ReservedPort::new()?;
+let listener = reserved.listen()?; // or pass `reserved.port()` to the server under test
+drop(listener);
+let again = reserved.listen()?;
+```
+
+- The number is from 20000 to 26999, below the ports that Linux, macOS and Windows hand out by
+  default.
+- Until it is dropped, a `ReservedPort` holds the UDP port of the same number, so no other
+  reservation in any process gets the number. Declare it before the servers that use it.
+- A program that binds a fixed port in the range during the test is not kept out.
+
 ## prop
 
 The `prop` feature adds the `prop` module and the `proptest` dependency. The module is not built for
@@ -620,7 +683,9 @@ reads proptest's own variables:
 | `PROPTEST_RNG_SEED` | `prop::SEED` (`0x5eed_9a7f`) | The value as a `u64`. Any other value makes `config` panic. |
 
 A suite under `prop::config` repeats the same cases on every run. To run it with other cases, set
-`PROPTEST_RNG_SEED` to another number. No file under `proptest-regressions/` is read
+`PROPTEST_RNG_SEED` to another number, as the nightly run does. CI sets the variable to `prop::SEED` for every other
+property test, except in `vector-kernel.yml` and the SonarCloud run, which leave it unset
+([docs/development.md](../../docs/development.md), "Property tests"). No file under `proptest-regressions/` is read
 or written, so a minimal failure found with other seeds or counts is kept as a named regression test
 in the suite.
 
@@ -643,6 +708,31 @@ proptest! {
     }
 }
 ```
+
+## waiting
+
+This module is available only on native targets.
+
+`waiting::fill_waiting_places` tests a local server whose clients sign in with a token. It fills every
+place for connections that have not signed in with silent ones, opens a new one for each that the
+server closes, and checks that a client with the token is served and that one that signed in before
+stays connected. The server needs places for two signed-in clients at once.
+
+```rust
+let silent = craft_testkit::waiting::fill_waiting_places(
+    MAX_WAITING,
+    || connect(address),               // sends nothing; has a read timeout
+    || signed_in(address, token),      // connects, shows the token and reads the answer
+    |client| client.ping(),            // one more request and its answer
+);
+```
+
+- For each new connection the server has to close the one that has waited longest, and no other.
+  `craft_control_protocol::connections::Connections` does this.
+- The server's time limit for signing in must not pass during the test. Set it far off, or stop the
+  server's clock. The read timeout only stops a hung test.
+- `silent.closed` holds what the server sent on each connection it closed, and `silent.waiting` the
+  connections it left open.
 
 ## Origin
 
@@ -746,6 +836,12 @@ PhotoCraft and DeckCraft. `holders_take_turns` waits on channels where the copie
 | Code | Repository | Path | SHA |
 |---|---|---|---|
 | The manifest rows and the digest check of `pinned` | storytold/craft-libs | `crates/affinity/tests/support/corpus.rs:18-35` | `75a654f4` |
+
+### peak_memory
+
+| Code | Repository | Path | Commit |
+|---|---|---|---|
+| `isolated`, `growth` | storytold/craft-libs | `crates/image-codecs/tests/it/common/peak_memory.rs` | `5aea2fa511` |
 
 ### skip
 
@@ -914,6 +1010,13 @@ Each adoption keeps the variable names the repository uses today. Its required v
 | PhotoCraft | `crates/io/tests/it/corpus.rs` and `xtask/*-corpus.sha256` (two-space lists, to be converted to tabs) | Pending |
 | CADCraft | `crates/io/src/roundtrip/tests.rs` scans `CADCRAFT_CORPUS_DIR` without a checksum list | Pending: needs a pinned list first |
 | VectorCraft | `crates/affinity/tests/support/corpus.rs` reads a two-space list, to be converted to tabs | Pending |
+
+### peak_memory
+
+| Consumer | Code it replaces | State |
+|---|---|---|
+| craft-libs `image-codecs` | `tests/it/common/peak_memory.rs` | Done |
+| craft-libs `raster-codecs` | `peak_rss_bytes` in `tests/it/pnm.rs`, in an ignored test | Done |
 
 ### skip
 

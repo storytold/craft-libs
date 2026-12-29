@@ -73,17 +73,22 @@ pub(crate) fn id(ui: &Ui, source: &IdSource, register: bool, advance: bool, ty: 
     let viewport = pass::current_viewport(ctx);
     let pass_nr = pass::pass_nr(ctx, viewport);
     let scope = ui.scope_id();
-    let id = match source {
-        IdSource::Id(id) => *id,
-        IdSource::Salt(salt) => scope.with(*salt),
-        _ => {
+    let id = match *source {
+        IdSource::Id(id) => id,
+        IdSource::Salt(salt) => scope.with(salt),
+        IdSource::Auto | IdSource::AutoFor(_) => {
+            let pattern = match *source {
+                IdSource::AutoFor(pattern) => Some(pattern),
+                _ => None,
+            };
+            let counter = pattern.map_or_else(|| scope.with(ty), |pattern| scope.with((ty, pattern)));
             let n = PerViewport::<Stamped<IdPass>>::with_pass(
                 ctx,
                 viewport,
                 pass_nr,
                 |pass, _| *pass = IdPass::default(),
                 |pass| {
-                    let slot = pass.next.entry(scope.with(ty)).or_insert(0);
+                    let slot = pass.next.entry(counter).or_insert(0);
                     let n = *slot;
                     if advance {
                         *slot += 1;
@@ -91,7 +96,7 @@ pub(crate) fn id(ui: &Ui, source: &IdSource, register: bool, advance: bool, ty: 
                     n
                 },
             );
-            scope.with((ty, n))
+            pattern.map_or_else(|| scope.with((ty, n)), |pattern| scope.with((ty, pattern, n)))
         }
     };
     if register {

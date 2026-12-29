@@ -127,6 +127,11 @@ fn a_job_cancels_until_it_starts_reaching_the_spooler() {
     assert_eq!(sending.start_sending(), Ok(()));
     assert!(!sending.cancel(), "a job being sent completes; the system's queue cancels it");
     assert_eq!(sending.start_sending(), Ok(()), "the next copy of the same job");
+    // Nothing was sent after all: cancelling works again, and no cancelled job is reopened.
+    sending.reopen();
+    assert!(sending.cancel());
+    sending.reopen();
+    assert!(sending.start_sending().is_err());
     // A clone is the same token: the UI keeps one while the worker submits with the other.
     let worker = Cancel::new();
     let ui = worker.clone();

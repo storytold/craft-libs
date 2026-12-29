@@ -3,6 +3,7 @@
 //! `windows.rs`.
 
 mod konica;
+pub(crate) mod paper_sizes;
 
 use crate::Error;
 use crate::windows_paper::PAPER_TOLERANCE;
@@ -615,12 +616,11 @@ pub(crate) fn arranges_copies(xml: &str, job: &Job, pages: usize, offered: Offer
             || !kept())
 }
 
-/// Whether a repeated job's validated one-copy ticket ([`crate::sheets::Repeat`]) prints on
-/// both sides; `None` when the copies can't safely share one job: a
-/// ambiguous duplex settings (the blank backs would be guessed), several pages per
-/// sheet, binding (booklets and offset stacking included) or stapling, which would treat every
-/// copy as one document.
-#[cfg(windows)]
+/// Whether a repeated job's one-copy ticket ([`crate::sheets::Repeat`]) prints on both sides;
+/// `None` when the copies can't safely share one job: ambiguous duplex settings (the blank backs
+/// would be guessed), several pages per sheet, binding (booklets and offset stacking included) or
+/// stapling, which would treat every copy as one document.
+#[cfg(any(test, windows))]
 pub(crate) fn one_job_sides(xml: &str, require_duplex_option: bool) -> Option<bool> {
     let document = crate::xml::parse(xml).ok()?;
     let features = |names: &'static [&'static str]| {

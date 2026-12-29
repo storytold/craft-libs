@@ -340,7 +340,7 @@ impl Component for ToneZones<'_> {
         }
         for at in 0..zones.len() {
             let key = ZONE.at(at as u64);
-            if let Some(to) = cx.intents().take_set_value_at(key).filter(|value| value.is_finite() && !running)
+            if let Some(to) = cx.intents().take_set_value_at(key).filter(|_| !running)
                 && let Some(values) = shown(cx, at, &|_: f32, _: &ZoneScale| to as f32)
             {
                 cx.set(values);

@@ -208,9 +208,9 @@ impl Component for LevelMeter<'_> {
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         let range = f64::from(*self.range.start())..=f64::from(*self.range.end());
         if self.level.is_finite() {
-            access.numeric(Numeric::new(f64::from(self.level), range));
+            access.numeric(Numeric::new(f64::from(self.level), range).settable(false));
         } else {
-            access.numeric(Numeric::empty(range));
+            access.numeric(Numeric::empty(range).settable(false));
         }
         if self.clip_latch.is_some() {
             let node = access.node(CLIP, Role::BUTTON);
@@ -642,7 +642,10 @@ impl MeterBridge<'_> {
             let column = if video && !scale_start { (inner.max.x - x).max(label_width) } else { label_width };
             let mut value = hi;
             // Starting at the high end keeps 0 dB at the top even when the range is not a multiple of the step.
-            while value >= lo {
+            for _ in 0..=((hi - lo) / step).ceil() as usize {
+                if value < lo {
+                    break;
+                }
                 // The video look centres each number on its level on the bars, kept inside the well; the standard look
                 // spreads them so the first and last stand within the bars' height.
                 let y = if video {

@@ -1,9 +1,9 @@
 //! The overlay host: shows a layer on an egui layer, remembers it while shown and closes its family.
 
-use super::dismissal::{dismissal, popup_dismissal};
-use super::opener::{Opening, Trigger};
+use super::dismissal::{dismissal, popup_dismissal, press_anchor};
+use super::opener::{Opener, Opening};
 use super::place::{OverlayFit, Place};
-use super::placement::{anchor_rect, layer_covers_anchor, opened_overlay, placement};
+use super::placement::{anchor_rect, layer_covers_anchor, opened_overlay, placement, shown_least_width};
 use super::popups;
 use super::props::{Outside, Overlay, UnfocusedEscape};
 use crate::runtime::access::{self};
@@ -73,6 +73,25 @@ pub(super) struct LayerMemory {
     pub(super) kept_on: Option<focus::StopKey>,
     /// Where a centered float opened; `None` before sizing or while anchored or explicitly placed.
     opened_at: Option<OpenedAt>,
+    /// The anchor beside which the body of a layer without a measured size filled its room and covered the rect the layer
+    /// avoids. The body is offered the room off that rect until the anchor moves or the layer hides, so one whose width
+    /// follows its height does not alternate between the two rooms.
+    pub(super) off_avoided: Option<OffAvoided>,
+}
+
+/// The offer of the room off the rect a layer avoids ([`LayerMemory::off_avoided`]).
+#[derive(Clone, Copy)]
+pub(super) struct OffAvoided {
+    /// The anchor the offer is for.
+    pub(super) anchor: Rect,
+    /// The room off the rect that the body was last laid out in. A length it took there says nothing about a room of
+    /// another size.
+    pub(super) room: Vec2,
+    /// The length the body took in that room, along the side of its anchor, when it was more than the room and still covers
+    /// the rect: it has its whole room back until the room off the rect holds this length. A body that fills its room takes
+    /// the same length there whatever its least one is, so a least length that gets smaller while the layer shows counts
+    /// once the anchor moves or the layer shows again.
+    pub(super) least: Option<f32>,
 }
 
 /// The opening top edge a centered float returns to when its content fits below it.
@@ -121,12 +140,7 @@ fn recall_shown(layer: &Layer<'_>, ctx: &Context, appears: bool) -> LayerMemory 
         return LayerMemory { pointed, kept_on, ..LayerMemory::default() };
     }
     let mut memory = recall(layer, ctx);
-    let pointed = layer.overlay.opener.as_ref().is_some_and(|first| {
-        first
-            .all()
-            .any(|opener| opener.fired && opener.trigger == Trigger::Context && matches!(opener.opening, Opening::Pointer | Opening::PointerAt(_)))
-    });
-    if pointed {
+    if layer.overlay.opener.as_ref().is_some_and(Opener::repoints) {
         memory.opening = None;
         memory.pointer_at = None;
     }
@@ -211,7 +225,7 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
     let bounds = layer.region.map_or_else(|| areas::safe_rect(ctx), |region| region.intersect(areas::safe_rect(ctx)));
     let anchor = anchor_rect(ctx, layer, bounds, &mut memory);
     let area = area_id(layer.id);
-    let min_width = overlay.least_width(anchor.width());
+    let min_width = shown_least_width(overlay, anchor, bounds);
     // A container's layer is placed by the size its container measured for this pass, at least its least width, so
     // its shown size is already the one it is placed by. A toast or a tooltip is placed by the size it took last pass:
     // for a tooltip, or another such layer that owns its memory, the layout memory entry under `size_id` marks that
@@ -242,9 +256,12 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
     let cover_id = sub(layer.id, "cover");
     let cover = match overlay.rank {
         Rank::Modal { backdrop } => {
+            // Over the desktop a cover of the whole window would dim the desktop and the windows behind it. One in the
+            // region of an embedded shell dims only that shell, which paints its own background.
+            let dims = layer.region.is_some() || !windows::WindowHost::of(ctx).over_desktop();
             let scrim = match backdrop {
-                Backdrop::Scrim => crate::style::scrim_color(layer.env).gamma_multiply(layer.fade),
-                Backdrop::None => egui::Color32::TRANSPARENT,
+                Backdrop::Scrim if dims => crate::style::scrim_color(layer.env).gamma_multiply(layer.fade),
+                Backdrop::Scrim | Backdrop::None => egui::Color32::TRANSPARENT,
             };
             let through = crate::runtime::sampler::through(ctx, crate::runtime::egui::pass::current_viewport(ctx), layer.id);
             // Work-area constraints place the dialog. Its modal cover spans the whole
@@ -376,12 +393,14 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
             },
         );
     }
+    let pressable = press_anchor(ctx, overlay, memory.opening, anchor);
     let mut entry = OpenEntry::new(layer.id, overlay.rank, overlay.keys, shown.rect, shown.layer);
     entry.parent = parent;
     entry.adopted = adopted.is_some();
     entry.role = overlay.role;
     entry.opened = overlay.opener.is_some();
     entry.anchor = matches!(overlay.place, Place::Anchored { .. }).then_some(anchor);
+    entry.pressable = entry.anchor.and(Some(pressable));
     entry.side = placed.side;
     entry.asked = placed.asked;
     entry.exiting = layer.exiting;
@@ -397,7 +416,7 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
     entry.closes_under_modal = overlay.dismiss.modal;
     entry.takes_unfocused_escape = overlay.dismiss.unfocused_escape == UnfocusedEscape::Layer;
     overlay::record(ctx, entry);
-    let dismissed = if layer.exiting { None } else { dismissal(ctx, layer, shown.rect, anchor, scope, &mut memory) };
+    let dismissed = if layer.exiting { None } else { dismissal(ctx, layer, shown.rect, pressable, scope, &mut memory) };
     // The layer closes after its body ran: the run shows it open, so a record of the run is not replayed.
     if dismissed.is_some() {
         crate::runtime::replay::note_unsettled(ctx);
@@ -422,7 +441,8 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
 /// of the app, and for a menu or a list of choices the app losing focus, close it too ([`popup_dismissal`]). An
 /// owned palette owns the window of a layer that takes the pointer and stays open while the app has no focus, so Windows
 /// keeps the layer above it ([`WindowSpec::owned`]). A palette without an owner changes its own level with the app's
-/// focus, and the layer's window follows it.
+/// focus, and the layer's window follows it. Where the window system puts such a palette in front of the layer's window,
+/// the app can bring that window forward again at the end of a later root pass.
 ///
 /// A layer whose size its container measured is placed before the window opens. A layer without one (a tooltip) is
 /// laid out in the popup's pass first, in the room its unplaced form has, and placed by the size it took there.
@@ -444,7 +464,7 @@ fn host_in_popup(ctx: &Context, layer: &Layer<'_>, popup: PopupRoom, body: &mut 
     let overlay = layer.overlay;
     let bounds = popup.room;
     let anchor = anchor_rect(ctx, layer, bounds, &mut memory);
-    let min_width = overlay.least_width(anchor.width());
+    let min_width = shown_least_width(overlay, anchor, bounds);
     let measured = layer.size.map(|size| egui::vec2(size.x.max(min_width), size.y));
     let unplaced = placement(ctx, layer, covers, measured, bounds, anchor, &mut memory);
     // A popup a host's dialog shows is a child of the layer the dialog was opened from, as in `host`.
@@ -476,12 +496,14 @@ fn host_in_popup(ctx: &Context, layer: &Layer<'_>, popup: PopupRoom, body: &mut 
     if known.is_none() {
         windows::place_popup(ctx, layer.id, rect.translate(popup.origin.to_vec2()));
     }
+    let pressable = press_anchor(ctx, overlay, memory.opening, anchor);
     let mut entry = OpenEntry::new(layer.id, overlay.rank, overlay.keys, rect, areas::layer_of(tier, area_id(layer.id)));
     entry.parent = parent;
     entry.adopted = adopted.is_some();
     entry.role = overlay.role;
     entry.opened = overlay.opener.is_some();
     entry.anchor = matches!(overlay.place, Place::Anchored { .. }).then_some(anchor);
+    entry.pressable = entry.anchor.and(Some(pressable));
     entry.side = placed.side;
     entry.asked = placed.asked;
     entry.exiting = layer.exiting;
@@ -495,7 +517,7 @@ fn host_in_popup(ctx: &Context, layer: &Layer<'_>, popup: PopupRoom, body: &mut 
     entry.popup = true;
     overlay::record(ctx, entry);
     let viewport = crate::runtime::egui::viewports::viewport_id(layer.id);
-    let dismissed = if layer.exiting { None } else { dismissed.or_else(|| popup_dismissal(ctx, layer, rect, anchor, viewport)) };
+    let dismissed = if layer.exiting { None } else { dismissed.or_else(|| popup_dismissal(ctx, layer, rect, pressable, viewport)) };
     close_family(ctx, layer, layer.exiting || dismissed.is_some(), &mut memory);
     remember(layer, ctx, memory);
     LayerOut { dismissed }

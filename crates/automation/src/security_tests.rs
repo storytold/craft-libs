@@ -159,6 +159,77 @@ fn given_server_token_never_generates_or_writes() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[cfg(unix)]
+#[trial]
+fn a_new_token_file_is_not_made_through_a_broken_link_or_over_another() {
+    let dir = scratch_dir("token-link");
+    let (link, target) = (dir.join("link"), dir.join("target"));
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    assert!(server_token(None, Some(&link)).is_err());
+    assert!(!target.exists());
+    std::fs::write(&target, "theirs").unwrap();
+    assert_eq!(create_token_file(&target, TOKEN).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "theirs");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(target_os = "macos")]
+#[trial]
+fn a_new_token_file_gets_no_access_control_list() {
+    let dir = scratch_dir("token-list");
+    craft_testkit::temp::share_new_entries(&dir).unwrap();
+    let file = dir.join("token");
+    let created = server_token(None, Some(&file)).unwrap();
+    assert!(!craft_platform::owner_only::has_access_list(&file).unwrap());
+    assert_eq!(server_token(None, Some(&file)).unwrap(), created);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A folder whose new files get an access control list, and a token file in it with one and mode 0600.
+#[cfg(target_os = "macos")]
+fn token_file_with_list(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch_dir(name);
+    craft_testkit::temp::share_new_entries(&dir).unwrap();
+    let file = dir.join("token");
+    std::fs::write(&file, format!("{TOKEN}\n")).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(craft_platform::owner_only::has_access_list(&file).unwrap());
+    (dir, file)
+}
+
+#[cfg(target_os = "macos")]
+#[trial]
+fn an_existing_token_file_loses_its_access_control_list_when_it_is_read() {
+    let (dir, file) = token_file_with_list("token-list-read");
+    assert_eq!(given_server_token(None, Some(&file)).unwrap(), TOKEN);
+    assert!(!craft_platform::owner_only::has_access_list(&file).unwrap());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(target_os = "macos")]
+#[trial]
+fn a_token_file_whose_access_control_list_cannot_be_removed_is_refused() {
+    let (dir, file) = token_file_with_list("token-list-locked");
+    let flag = |flag: &str| std::process::Command::new("/usr/bin/chflags").arg(flag).arg(&file).status().unwrap().success();
+    assert!(flag("uchg"));
+    let read = server_token(None, Some(&file));
+    assert!(flag("nouchg"));
+    let error = read.unwrap_err().to_string();
+    assert!(error.contains("access control list can't be removed"), "{error}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(target_os = "macos")]
+#[trial]
+fn a_file_without_a_valid_token_keeps_its_access_control_list() {
+    let (dir, file) = token_file_with_list("token-list-invalid");
+    std::fs::write(&file, "not a token").unwrap();
+    assert!(given_server_token(None, Some(&file)).is_err());
+    assert!(craft_platform::owner_only::has_access_list(&file).unwrap());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 // Tokens are 64 lower-case hex; a file token is trimmed; both supplied is a conflict.
 #[trial]
 fn server_token_sources_and_validation() {
@@ -227,7 +298,7 @@ fn the_authentication_deadline_holds_whatever_the_client_sends() {
     let at = std::sync::Arc::new(std::sync::Mutex::new(start));
     let read_at = std::sync::Arc::clone(&at);
     let clock: DeadlineClock = std::sync::Arc::new(move || *read_at.lock().unwrap());
-    let mut stream = AuthDeadlineStream::with_clock(server.try_clone().unwrap(), Duration::from_secs(10), clock);
+    let mut stream = AuthDeadlineStream::with_clock(server, Duration::from_secs(10), clock);
     let mut byte = [0];
     // Blank lines and partial frames, each read while the deadline is ahead.
     for (step, sent) in [b"\n", b" ", b"{", b"\n"].into_iter().enumerate() {
@@ -268,12 +339,79 @@ fn a_token_file_create_that_runs_out_of_time_is_an_error() {
 }
 
 #[trial]
+fn a_token_file_create_error_is_returned_even_when_it_left_a_valid_token() {
+    let dir = scratch_dir("token-create-error");
+    let file = dir.join("token");
+    let create = |p: &Path, _: &str| {
+        create_token_file(p, TOKEN).unwrap();
+        Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "token create failed"))
+    };
+    assert_eq!(server_token_with(None, Some(&file), create), Err(AutomationError::Io("token create failed".into())));
+    // Without a file at the path, the create had no free temporary name.
+    std::fs::remove_file(&file).unwrap();
+    let create = |_: &Path, _: &str| Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "no free name"));
+    assert_eq!(server_token_with(None, Some(&file), create), Err(AutomationError::Io("no free name".into())));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[trial]
+fn a_token_file_create_that_finds_the_winners_file_reads_its_token() {
+    let dir = scratch_dir("token-create-race");
+    let file = dir.join("token");
+    let create = |p: &Path, _: &str| {
+        create_token_file(p, TOKEN).unwrap();
+        create_token_file(p, &"f".repeat(TOKEN_HEX_LEN))
+    };
+    assert_eq!(server_token_with(None, Some(&file), create).unwrap(), TOKEN);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), format!("{TOKEN}\n"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The agent link removes a refused token file only when it was there before the create.
+#[trial]
+fn an_empty_file_of_the_winner_is_not_taken_for_an_earlier_token_file() {
+    let dir = scratch_dir("token-create-race-empty");
+    let file = dir.join("token");
+    let create = |p: &Path, _: &str| {
+        create_token_file(p, "").unwrap();
+        Err(std::io::ErrorKind::AlreadyExists.into())
+    };
+    let error = server_token_classified_with(None, Some(&file), create).unwrap_err();
+    assert!(error.creating && error.lost_create);
+    assert_eq!(error.kind, Some(std::io::ErrorKind::AlreadyExists));
+    assert!(matches!(error.error, AutomationError::BadRequest(_)), "{:?}", error.error);
+    let error = server_token_classified_with(None, Some(&file), |_, _| Ok(())).unwrap_err();
+    assert!(!error.creating && !error.lost_create);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The agent link tries again later when another process made the file first, also when a read of that file fails with an
+/// I/O error of its own. Bytes that are not text give one on Unix.
+#[trial]
+fn a_failed_read_of_the_winners_file_still_says_that_the_create_was_lost() {
+    let dir = scratch_dir("token-create-race-unreadable");
+    let file = dir.join("token");
+    let create = |p: &Path, _: &str| {
+        create_token_file(p, "").unwrap();
+        std::fs::write(p, [0xff, 0xfe]).unwrap();
+        Err(std::io::ErrorKind::AlreadyExists.into())
+    };
+    let error = server_token_classified_with(None, Some(&file), create).unwrap_err();
+    assert!(error.creating && error.lost_create);
+    #[cfg(unix)]
+    assert_eq!(error.kind, Some(std::io::ErrorKind::InvalidData));
+    assert_eq!(std::fs::read(&file).unwrap(), [0xff, 0xfe]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[trial]
 fn a_token_file_failure_retains_its_io_kind_without_changing_the_public_error() {
     let dir = scratch_dir("token-error-kind");
     for kind in [std::io::ErrorKind::TimedOut, std::io::ErrorKind::PermissionDenied] {
         let file = dir.join(format!("{kind:?}"));
         let error = server_token_classified_with(None, Some(&file), |_, _| Err(std::io::Error::new(kind, "token create failed"))).unwrap_err();
         assert_eq!(error.kind, Some(kind));
+        assert!(error.creating && !error.lost_create);
         assert_eq!(error.error, AutomationError::Io("token create failed".into()));
     }
     let _ = std::fs::remove_dir_all(&dir);
