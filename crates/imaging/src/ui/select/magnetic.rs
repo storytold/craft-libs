@@ -261,8 +261,8 @@ fn pen_pressure(pointer: &ToolPointer) -> Option<f32> {
 ///   the pointer, also once ⌥ is released, until the next plain click fastens its end and the edges
 ///   are traced from there.
 /// - A click within the close / zoom of the first point (once the outline is longer
-///   than twice that) closes along the edges (⌥ straight); so does a double-click, and Enter
-///   (⌥ Enter straight).
+///   than twice that) closes along the edges (⌥ straight); so does a double-click, Enter (⌥ Enter straight) and a
+///   Cmd-click anywhere, which fastens its point first.
 ///
 /// Keys: Backspace or Delete remove the last fastening point (the first cancels); Esc cancels
 /// (during a press too: the host's `cancel(Escape)` drops the outline, any other reason keeps it); `[`
@@ -399,6 +399,13 @@ impl<T: EdgeTracer> MagneticLassoTool<T> {
         if o.path.len() >= 3 {
             self.report.push(SelectEvent::Commit { shape: SelectionShape::Polygon(o.path), operation: o.operation });
         }
+    }
+
+    /// [`close`](Self::close) by the press `pointer`, straight with Alt.
+    fn close_by_press(&mut self, pointer: &ToolPointer) {
+        self.close(pointer.mods.alt);
+        // Only a first press of a run (a click on the start, a Cmd-click) leaves a second press to swallow.
+        self.closed = pointer.clicks < 2;
     }
 
     /// Remove the last fastening point and the outline back to the one before; with only the first
@@ -616,7 +623,7 @@ impl<T: EdgeTracer> CanvasTool for SelectToolPass<'_, MagneticLassoTool<T>> {
 
     /// With no outline open, a plain New press inside the selection drags it. Otherwise the first click starts an
     /// outline; later ones close near the first point, add a straight segment with Alt (and
-    /// freehand while dragging), or fasten a point; a double-click closes.
+    /// freehand while dragging), or fasten a point; a double-click closes, and so does a Cmd-click once its point is in.
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         let (tool, probe) = (&mut *self.tool, self.probe);
         // A double-click on the start closed the outline with its first press; its second must not take the new
@@ -658,9 +665,7 @@ impl<T: EdgeTracer> CanvasTool for SelectToolPass<'_, MagneticLassoTool<T>> {
             return ToolAction::Claimed;
         };
         if pointer.clicks >= 2 || o.near_start(pointer.pos, &place) {
-            tool.close(pointer.mods.alt);
-            // Only a first press of a run (a click on the start) leaves a second press to swallow.
-            tool.closed = pointer.clicks < 2;
+            tool.close_by_press(pointer);
             return ToolAction::Claimed;
         }
         o.down = true;
@@ -687,6 +692,9 @@ impl<T: EdgeTracer> CanvasTool for SelectToolPass<'_, MagneticLassoTool<T>> {
             if let Some(o) = tool.outline.as_mut() {
                 o.fasten_live();
             }
+        }
+        if pointer.mods.cmd {
+            tool.close_by_press(pointer);
         }
         ToolAction::Claimed
     }
