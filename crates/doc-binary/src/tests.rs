@@ -3273,9 +3273,8 @@ fn a_long_hyperlink_over_a_long_result_is_one_linked_run() {
 #[test]
 fn a_hyperlink_result_keeps_its_index_empty_across_paragraph_flushes() {
     use craft_wordmodel::props::CharProps;
-    let mut result = super::FieldResult::default();
-    // The separator sets this for a HYPERLINK field with a target.
-    result.skip_cached = true;
+    // The separator sets `skip_cached` for a HYPERLINK field with a target.
+    let mut result = super::FieldResult { skip_cached: true, ..Default::default() };
     result.push('a', CharProps::default());
     let mut f = super::FieldBuild {
         depth: 1,
@@ -3314,7 +3313,7 @@ fn parked_pairs_are_not_reconsidered_at_every_object_flush() {
     for i in 0..pairs {
         result.push_mark(super::InlineObject::BookmarkEnd { name: format!("b{i}") });
     }
-    let mut object = |result: &mut super::FieldResult| {
+    let object = |result: &mut super::FieldResult| {
         result.push_object(super::InlineObject::NoteRef { kind: super::NoteKind::Footnote, id: 1, custom: String::new() }, CharProps::default());
     };
     object(&mut result);
