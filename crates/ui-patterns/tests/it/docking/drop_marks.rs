@@ -1,0 +1,333 @@
+//! How a dock marks a drop: a line for one between two things, the area it takes for any other, and in a frame window the
+//! area with the zones of the group under the pointer.
+
+use super::drop_areas::{DRAGGED, PAGE, REST, ROOM, column, docked, icon, shown, sizes};
+use super::drop_preview::{Bed, Canvas, bed_in, hold_at, tab};
+use craft_behavior::dock::{Floating, Layout, Node, SplitSize, Workspace};
+use craft_behavior::{Axis, DockSide};
+use craft_theme::Size;
+use craft_ui::docking::{ColumnCards, DockConfig, DropMarks};
+use craft_ui::runtime::drag::{self, DropMark, DropZones};
+use craft_ui::runtime::env::Direction;
+use craft_ui::testing::pointer::{moved, release};
+use craft_ui::testing::trial;
+use egui::{Pos2, Rect, Shape, Vec2};
+use std::sync::Arc;
+
+/// The window a drag starts from and the one beside it, over the canvas in both directions of reading.
+const SOURCE_AT: Rect = Rect { min: Pos2::new(420.0, 340.0), max: Pos2::new(580.0, 480.0) };
+const OTHER_AT: Rect = Rect { min: Pos2::new(420.0, 40.0), max: Pos2::new(580.0, 300.0) };
+/// How far past a border the pointer keeps its target.
+const HOLD: f32 = 4.0;
+
+/// What is dragged out of the source window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Unit {
+    Tab,
+    Group,
+    /// A panel's icon in a collapsed window of two groups.
+    Icon,
+    /// The window of one group, by its title row.
+    Window,
+    /// The window of two groups, by its title row.
+    Stack,
+}
+
+const UNITS: [Unit; 5] = [Unit::Tab, Unit::Group, Unit::Icon, Unit::Window, Unit::Stack];
+
+/// What a mark shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Shows {
+    /// A line across, between two heights.
+    Level(f32, f32),
+    /// An upright line, between two places from left to right.
+    Upright(f32, f32),
+    /// The area alone.
+    Area,
+}
+
+use Shows::{Area, Level, Upright};
+
+/// `root` under the window `unit` starts from and `others`. The canvas takes a row under it.
+fn bed_for(unit: Unit, root: Node<usize>, others: Vec<Floating<usize>>, config: DockConfig) -> Bed {
+    let source = match unit {
+        Unit::Tab | Unit::Group | Unit::Window => Floating::single(100, vec![DRAGGED, REST], 0, SOURCE_AT),
+        Unit::Icon => Floating::new(100, column(&[DRAGGED, REST]).with_iconic(true), SOURCE_AT),
+        Unit::Stack => Floating::new(100, column(&[DRAGGED, REST]), SOURCE_AT),
+    };
+    let floating = std::iter::once(source).chain(others).collect();
+    bed_in(ROOM, Layout::new(Some(root), floating), Canvas { canvases: &[PAGE], splits: true }, config)
+}
+
+/// Where a press starts a drag of `unit`.
+fn handle(bed: &Bed, unit: Unit) -> Pos2 {
+    match unit {
+        Unit::Tab => tab(bed, DRAGGED).center(),
+        Unit::Group => {
+            let (first, last) = (tab(bed, DRAGGED), tab(bed, REST));
+            Pos2::new(last.center().x + (last.center().x - first.center().x).signum() * (last.width() * 0.5 + 8.0), last.center().y)
+        }
+        Unit::Icon => icon(bed, DRAGGED).center(),
+        Unit::Window | Unit::Stack => SOURCE_AT.min + Vec2::new(40.0, 12.0),
+    }
+}
+
+/// Drags from `from` to `at` and returns the mark there. The release goes with it, and the layout back to the one before.
+fn mark_at(bed: &mut Bed, from: Pos2, at: Pos2) -> Option<DropMark> {
+    let before = bed.workspace.borrow().layout().clone();
+    hold_at(bed, from, at);
+    bed.fixture.idle(1);
+    let mark = drag::mark(bed.fixture.ctx());
+    bed.fixture.frame(vec![release(at)]).settle();
+    *bed.workspace.borrow_mut() = Arc::new(Workspace::new(before));
+    bed.fixture.settle();
+    mark
+}
+
+/// Whether `mark` is what `shows` says. The room of a line's name starts at the line, in the direction of reading.
+fn is(mark: Option<DropMark>, shows: Shows, rtl: bool) -> bool {
+    let near = |a: f32, b: f32| (a - b).abs() <= 0.5;
+    let within = |at: f32, from: f32, to: f32| at >= from.min(to) - 0.5 && at <= from.max(to) + 0.5;
+    match (mark, shows) {
+        (Some(DropMark::Region { .. }), Area) => true,
+        (Some(DropMark::Slot { area, line: Some([from, to]), .. }), Level(above, below)) => {
+            from.y == to.y && within(from.y, above, below) && near(area.top(), from.y) && near(area.width(), (to.x - from.x).abs())
+        }
+        (Some(DropMark::Slot { area, line: Some([from, to]), .. }), Upright(one, other)) => {
+            let start = if rtl { area.right() } else { area.left() };
+            from.x == to.x && within(from.x, one, other) && near(start, from.x) && near(area.height(), (to.y - from.y).abs())
+        }
+        _ => false,
+    }
+}
+
+/// Drags from `from` to every place and compares the mark with what the table says.
+fn check(bed: &mut Bed, what: &str, from: Pos2, rtl: bool, places: &[(&str, Pos2, Shows)]) {
+    let mut wrong = Vec::new();
+    for (place, at, shows) in places {
+        let mark = mark_at(bed, from, *at);
+        if !is(mark, *shows, rtl) {
+            wrong.push(format!("{what} at {place} ({at:?}): {mark:?}, not {shows:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+}
+
+/// The canvas over the row of `55`, beside a dock of `[20, 30]` at the window edge and `[40]`, under a window of two groups;
+/// every place there that takes a drop, with its mark.
+fn check_docked(unit: Unit, direction: Direction, density: Size, cards: ColumnCards) {
+    let rtl = direction == Direction::Rtl;
+    let Node::Split { second: dock, .. } = docked(vec![column(&[20, 30]), column(&[40])]) else { unreachable!("the canvas beside a dock") };
+    let page = Node::split(Axis::Y, SplitSize::FixedSecond(200.0), Node::tabs(vec![PAGE], 0), Node::tabs(vec![55], 0));
+    let root = Node::split(Axis::X, SplitSize::FixedSecond(410.0), page, *dock);
+    let other = Floating::new(101, column(&[51, 52]), OTHER_AT);
+    let mut bed = bed_for(unit, root, vec![other], DockConfig::default().column_cards(cards));
+    bed.fixture.direction(direction).density(density).settle();
+    let [top, last, inner, page, row, over, under] = [20, 30, 40, PAGE, 55, 51, 52].map(|panel| shown(&bed, panel));
+    let sizes = sizes(&bed);
+    // `by` points into a rect from the edge where reading starts, and from the one where it ends.
+    let from_start = |rect: Rect, by: f32| if rtl { rect.right() - by } else { rect.left() + by };
+    let from_end = |rect: Rect, by: f32| if rtl { rect.left() + by } else { rect.right() - by };
+    let (seam, columns) = (Level(top.bottom(), last.top()), Upright(from_end(inner, 0.0), from_start(top, 0.0)));
+    let places = [
+        ("the seam of two groups", Pos2::new(top.center().x, last.top() - 6.0), seam),
+        ("the bottom band of the first group", Pos2::new(top.center().x, top.bottom() - 18.0), seam),
+        ("the start band of the outer column", Pos2::new(from_start(top, 18.0), top.center().y), columns),
+        ("the end band of the inner column", Pos2::new(from_end(inner, 18.0), inner.center().y), columns),
+        (
+            "the start band of the inner column",
+            Pos2::new(from_start(inner, 18.0), inner.center().y),
+            Upright(from_end(page, 0.0), from_start(inner, 0.0)),
+        ),
+        ("the line under the canvas", Pos2::new(page.center().x, page.bottom() - 1.0), Level(page.bottom(), row.top())),
+        ("the seam of a window's groups", Pos2::new(over.center().x, under.top() - 6.0), Level(over.bottom(), under.top())),
+        ("the end band of the outer column", Pos2::new(from_end(top, 18.0), top.center().y), Area),
+        ("the bar of a column", Pos2::new(top.center().x, sizes.bar * 0.5), Area),
+        ("the bottom band of the last group", Pos2::new(last.center().x, last.bottom() - 18.0), Area),
+        ("the middle of a group", inner.center(), Area),
+        ("the tab row of a group", Pos2::new(inner.center().x, inner.top() + sizes.strip * 0.5), Area),
+        ("the end band of the row", Pos2::new(from_end(row, 18.0), row.center().y), Area),
+        ("the top band of the row", Pos2::new(row.center().x, row.top() + sizes.strip + 12.0), Area),
+        ("the title row of a window", Pos2::new(over.center().x, OTHER_AT.top() + 12.0), Area),
+        ("the bottom band of a window", Pos2::new(under.center().x, under.bottom() - 18.0), Area),
+    ];
+    let (what, from) = (format!("{unit:?}, {direction:?}, {density:?}, {cards:?}"), handle(&bed, unit));
+    check(&mut bed, &what, from, rtl, &places);
+}
+
+/// Between two groups, two columns, the dock and the canvas, or the canvas and the row under it a line shows where the drop
+/// goes in, whatever is dragged. First or last in a column, at the window edge, in a join and in a split of a frame the area
+/// shows.
+#[trial]
+fn a_drop_between_two_things_marks_a_line_and_any_other_its_area() {
+    for unit in UNITS {
+        check_docked(unit, Direction::Ltr, Size::Compact, ColumnCards::None);
+    }
+}
+
+#[trial]
+fn a_drop_marks_the_same_right_to_left_in_comfortable_density_and_in_cards() {
+    check_docked(Unit::Tab, Direction::Rtl, Size::Compact, ColumnCards::None);
+    check_docked(Unit::Stack, Direction::Rtl, Size::Compact, ColumnCards::None);
+    check_docked(Unit::Tab, Direction::Ltr, Size::Comfortable, ColumnCards::None);
+    check_docked(Unit::Tab, Direction::Ltr, Size::Compact, ColumnCards::All);
+}
+
+/// A collapsed column marks as an expanded one: a line between its icons and at both of its edges, the area over its bar and
+/// in the room under its icons.
+#[trial]
+fn a_collapsed_column_marks_a_line_between_its_icons_and_at_its_edges() {
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        for unit in [Unit::Tab, Unit::Icon, Unit::Stack] {
+            let icons = column(&[20, 30]).with_iconic(true);
+            let mut bed = bed_for(unit, docked(vec![column(&[40]), icons]), Vec::new(), DockConfig::default());
+            bed.fixture.direction(direction).settle();
+            let rtl = direction == Direction::Rtl;
+            let (first, second, open, page) = (icon(&bed, 20), icon(&bed, 30), shown(&bed, 40), shown(&bed, PAGE));
+            let x = first.center().x;
+            let (at_open, at_page) = if rtl { (open.right(), page.left()) } else { (open.left(), page.right()) };
+            let toward = |edge: f32, by: f32| Pos2::new(edge + (x - edge).signum() * by, first.center().y);
+            let places = [
+                ("between the icons", first.center().lerp(second.center(), 0.5), Level(first.bottom(), second.top())),
+                ("the edge at the canvas", toward(at_page, 8.0), Upright(at_page, if rtl { first.right() } else { first.left() })),
+                ("the edge at the open column", toward(at_open, 8.0), Upright(at_open, if rtl { first.left() } else { first.right() })),
+                ("the bar", Pos2::new(x, 6.0), Area),
+                ("the foot", Pos2::new(x, ROOM.y * 0.6), Area),
+                ("an icon", first.center(), Area),
+            ];
+            let (what, from) = (format!("{unit:?}, {direction:?}"), handle(&bed, unit));
+            check(&mut bed, &what, from, rtl, &places);
+        }
+    }
+}
+
+/// A group that moves inside its own column is between two others only when one stays above it and one below.
+#[trial]
+fn a_group_moved_in_its_own_column_marks_a_line_only_between_two_others() {
+    let mut bed = bed_for(Unit::Tab, docked(vec![column(&[20, 30, 40])]), Vec::new(), DockConfig::default());
+    let [first, second, third] = [20, 30, 40].map(|panel| shown(&bed, panel));
+    let x = first.center().x;
+    let foot = |group: Rect| Pos2::new(x, group.bottom() - 18.0);
+    let (first_tab, third_tab) = (tab(&bed, 20).center(), tab(&bed, 40).center());
+    check(
+        &mut bed,
+        "the last group",
+        third_tab,
+        false,
+        &[("the first seam", Pos2::new(x, second.top() - 6.0), Level(first.bottom(), second.top())), ("the bar", Pos2::new(x, 6.0), Area)],
+    );
+    check(
+        &mut bed,
+        "the first group",
+        first_tab,
+        false,
+        &[
+            ("the bottom band of the second group", foot(second), Level(second.bottom(), third.top())),
+            ("the bottom band of the last group", foot(third), Area),
+        ],
+    );
+}
+
+/// `[20]` beside `[30, 31]` over `[40]`, every one a frame.
+fn frames(unit: Unit, others: Vec<Floating<usize>>, config: DockConfig) -> Bed {
+    let rest = Node::split(Axis::Y, SplitSize::Ratio(0.5), Node::tabs(vec![30, 31], 0), Node::tabs(vec![40], 0));
+    let tree = Node::split(Axis::X, SplitSize::Ratio(0.3), Node::tabs(vec![20], 0), rest);
+    bed_for(unit, tree, others, config.side_edge_zones(true))
+}
+
+/// The zones of a mark in a frame window, with whether it outlines the area the drop takes and shows a tab line.
+fn zones_of(mark: Option<DropMark>) -> (DropZones, bool, bool) {
+    match mark {
+        Some(DropMark::Zones { zones, area, line, .. }) => (zones, area.is_some(), line.is_some()),
+        mark => panic!("the group shows its zones: {mark:?}"),
+    }
+}
+
+/// How far `at` lies outside the shape of `corners`, which go around it.
+fn off(corners: [Pos2; 4], at: Pos2) -> f32 {
+    let middle = corners[0].lerp(corners[2], 0.5);
+    let out = |(one, other): (Pos2, Pos2)| {
+        let normal = (other - one).rot90().normalized();
+        let side = normal.dot(at - one);
+        if normal.dot(middle - one) > 0.0 { -side } else { side }
+    };
+    (0..4).map(|corner| out((corners[corner], corners[(corner + 1) % 4]))).fold(f32::MIN, f32::max)
+}
+
+/// In a frame window the zone that is filled is the one under the pointer, in the corners too, with every zone of the group
+/// and the outline of the area the drop takes.
+#[trial]
+fn a_frame_window_shows_the_zones_of_the_group_with_the_one_under_the_pointer_filled() {
+    for (unit, direction) in [(Unit::Tab, Direction::Ltr), (Unit::Stack, Direction::Ltr), (Unit::Icon, Direction::Rtl)] {
+        let mut bed = frames(unit, Vec::new(), DockConfig::default());
+        bed.fixture.direction(direction).settle();
+        let group = *bed.shown.borrow().get(&vec![30, 31]).expect("the group shows");
+        let body = group.with_min_y(group.top() + sizes(&bed).strip);
+        let from = handle(&bed, unit);
+        hold_at(&mut bed, from, body.center());
+        let mut hits = Vec::new();
+        for row in 0..12 {
+            for step in 0..12 {
+                let at = body.shrink(3.0).lerp_inside(Vec2::new(step as f32 / 11.0, row as f32 / 11.0));
+                bed.fixture.frame(vec![moved(at)]).idle(1);
+                let (zones, outlined, _) = zones_of(drag::mark(bed.fixture.ctx()));
+                let shapes: Vec<_> = zones.shapes().collect();
+                // The middle with the tab row, and the four sides.
+                assert!(outlined && shapes.len() == 6, "{unit:?} at {at:?}: every zone and the area: {shapes:?}");
+                let filled: Vec<_> = shapes.iter().filter(|shape| shape.hit).collect();
+                assert!(filled.iter().any(|shape| off(shape.corners, at) <= HOLD), "{unit:?}: {at:?} lies in what is filled: {filled:?}");
+                if !hits.contains(&filled[0].side) {
+                    hits.push(filled[0].side);
+                }
+            }
+        }
+        assert_eq!(hits.len(), 5, "{unit:?}: every zone takes a drop: {hits:?}");
+        bed.fixture.frame(vec![release(body.center())]).settle();
+    }
+}
+
+/// The zones are painted: the one that takes the drop filled, so what lies under it still shows, and the slanted edges as
+/// lines.
+#[trial]
+fn a_frame_window_paints_the_zones_it_marks() {
+    let mut bed = frames(Unit::Tab, Vec::new(), DockConfig::default());
+    let group = *bed.shown.borrow().get(&vec![30, 31]).expect("the group shows");
+    let from = handle(&bed, Unit::Tab);
+    hold_at(&mut bed, from, Pos2::new(group.left() + 10.0, group.center().y));
+    bed.fixture.idle(1);
+    let (zones, ..) = zones_of(drag::mark(bed.fixture.ctx()));
+    let hit = zones.shapes().find(|shape| shape.hit).expect("a zone takes the drop");
+    assert_eq!(hit.side, DockSide::Start);
+    let painted = bed.fixture.frame_shapes();
+    let fill = |shape: &Shape| matches!(shape, Shape::Path(path) if path.points == hit.corners && (1..u8::MAX).contains(&path.fill.a()));
+    assert!(painted.iter().any(fill), "the zone at the start is filled");
+    let slants = painted.iter().filter(|shape| matches!(shape, Shape::LineSegment { points: [a, b], .. } if a.x != b.x && a.y != b.y)).count();
+    assert!(slants >= 4, "an edge slants in every corner: {slants}");
+}
+
+/// What a frame window marks besides a zone of a docked group: a floating window has two zones, a tab that moves in its own
+/// row a tab line and no filled zone, and the window's edge the area alone. A panel that takes no others shows no zone that
+/// takes nothing. `DropMarks::Lines` keeps its lines.
+#[trial]
+fn a_frame_window_marks_only_the_zones_that_take_the_drop() {
+    let mut bed = frames(Unit::Tab, vec![Floating::single(101, vec![50], 0, OTHER_AT)], DockConfig::default());
+    let from = handle(&bed, Unit::Tab);
+    let over = shown(&bed, 50);
+    let sides = |zones: DropZones| zones.shapes().map(|shape| (shape.side, shape.hit)).collect::<Vec<_>>();
+    let (zones, outlined, _) = zones_of(mark_at(&mut bed, from, over.center()));
+    assert_eq!(sides(zones), [(DockSide::Bottom, false), (DockSide::Center, true), (DockSide::Center, true)]);
+    assert!(outlined);
+
+    let (own, next) = (tab(&bed, 30), tab(&bed, 31));
+    let (zones, outlined, line) = zones_of(mark_at(&mut bed, own.center(), Pos2::new(next.right() - 3.0, next.center().y)));
+    assert!(sides(zones).iter().all(|(side, hit)| *side != DockSide::Center && !hit), "a tab moves in its row: {:?}", sides(zones));
+    assert!(line && !outlined, "and shows only the place it goes to");
+
+    let mark = mark_at(&mut bed, from, Pos2::new(ROOM.x - 1.0, ROOM.y * 0.5));
+    assert!(matches!(mark, Some(DropMark::Region { .. })), "the window's edge has no zones: {mark:?}");
+
+    let mut bed = frames(Unit::Tab, Vec::new(), DockConfig::default().drop_marks(DropMarks::Lines));
+    let group = shown(&bed, 40);
+    let mark = mark_at(&mut bed, from, Pos2::new(group.left() + 10.0, group.center().y));
+    assert!(matches!(mark, Some(DropMark::Slot { line: Some(_), .. })), "an app that asks for lines has them: {mark:?}");
+}

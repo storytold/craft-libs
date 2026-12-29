@@ -268,9 +268,10 @@ fn a_tab_dropped_on_the_boundary_under_the_canvas_makes_a_row_above_the_one_ther
     let (canvas, row) = (group_rect(&bed, 1), group_rect(&bed, 2));
     let boundary = |canvas: Rect| Pos2::new(canvas.center().x, canvas.bottom() - 1.0);
     let mark = drop_tab(&mut bed, 5, boundary(canvas));
-    let DropMark::Region { area, line: None, .. } = mark else { panic!("the boundary marks the row the drop adds: {mark:?}") };
+    let DropMark::Slot { line: Some([from, end]), .. } = mark else { panic!("the boundary marks the line the row goes in at: {mark:?}") };
     let placed = group_rect(&bed, 5);
-    assert!(same(area, placed), "the mark {area:?} is the rect of the new row {placed:?}");
+    assert!(from.y == end.y && from.y >= canvas.bottom() - SLACK && from.y <= row.top() + SLACK, "between the canvas and the row: {from:?} {end:?}");
+    assert!((from.x - placed.left()).abs() <= SLACK && (end.x - placed.right()).abs() <= SLACK, "as wide as the new row {placed:?}");
     assert!((placed.width() - canvas.width()).abs() <= SLACK, "as wide as the canvas {canvas:?}: {placed:?}");
     assert!(placed.top() >= group_rect(&bed, 1).bottom() && placed.bottom() <= row.top() + SLACK, "between the canvas and the row: {placed:?}");
     assert!(same(group_rect(&bed, 2), row), "the row below keeps its place: {row:?}");

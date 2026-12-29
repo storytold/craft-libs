@@ -13,12 +13,12 @@ use craft_ui::testing::trial;
 use egui::{Key, Modifiers, Pos2, Rect, Vec2};
 use std::sync::Arc;
 
-const ROOM: Vec2 = Vec2::new(1000.0, 700.0);
+pub(super) const ROOM: Vec2 = Vec2::new(1000.0, 700.0);
 /// The canvas.
-const PAGE: usize = 1;
+pub(super) const PAGE: usize = 1;
 /// The panels of the window a drag starts from.
-const DRAGGED: usize = 7;
-const REST: usize = 8;
+pub(super) const DRAGGED: usize = 7;
+pub(super) const REST: usize = 8;
 /// Panels that take no others.
 const ALONE: usize = 60;
 const SOURCE_AT: Rect = Rect { min: Pos2::new(20.0, 60.0), max: Pos2::new(220.0, 240.0) };
@@ -67,7 +67,7 @@ impl PanelSpecs<usize> for Specs {
     }
 }
 
-fn column(groups: &[usize]) -> Column<usize> {
+pub(super) fn column(groups: &[usize]) -> Column<usize> {
     Column::new(groups.iter().map(|panel| Group::new(vec![*panel], 0)).collect()).with_width(200.0)
 }
 
@@ -84,18 +84,25 @@ fn bed_from(source: Rect, root: Node<usize>, others: Vec<Floating<usize>>, confi
 }
 
 /// The canvas beside an end dock of `columns`, the one at the window edge first.
-fn docked(columns: Vec<Column<usize>>) -> Node<usize> {
+pub(super) fn docked(columns: Vec<Column<usize>>) -> Node<usize> {
     let width = 205.0 * columns.len() as f32;
     Node::split(Axis::X, SplitSize::FixedSecond(width), Node::tabs(vec![PAGE], 0), Node::dock(DockEdge::End, columns))
 }
 
-fn sizes(bed: &Bed) -> DockSizes {
+pub(super) fn sizes(bed: &Bed) -> DockSizes {
     DockSizes::of(bed.fixture.ctx())
 }
 
 /// The rect of the group of `panel` alone, tab row and body, as the area first showed it.
-fn shown(bed: &Bed, panel: usize) -> Rect {
+pub(super) fn shown(bed: &Bed, panel: usize) -> Rect {
     *bed.shown.borrow().get(&vec![panel]).unwrap_or_else(|| panic!("the group of {panel} shows"))
+}
+
+/// The rect of the button that stands for `panel` in a collapsed column.
+pub(super) fn icon(bed: &Bed, panel: usize) -> Rect {
+    let (tree, name) = (bed.fixture.tree(), format!("Panel {panel}"));
+    let found = bed.fixture.by_role(Role::BUTTON).into_iter().find(|node| craft_ui::testing::access::name(tree, node.node) == Some(&name));
+    found.unwrap_or_else(|| panic!("the icon of {panel} shows")).rect
 }
 
 fn landed(before: &Layout<usize>, after: &Layout<usize>, target: usize) -> Landed {
@@ -290,12 +297,7 @@ fn a_collapsed_columns_edges_leave_its_icons_to_the_join() {
         let source = Rect::from_min_size(Pos2::new(420.0, 300.0), Vec2::new(160.0, 180.0));
         let mut bed = bed_from(source, docked(vec![column(&[40]), icons]), Vec::new(), DockConfig::default());
         bed.fixture.direction(direction).settle();
-        let icon = |panel: usize| {
-            let (tree, name) = (bed.fixture.tree(), format!("Panel {panel}"));
-            let found = bed.fixture.by_role(Role::BUTTON).into_iter().find(|node| craft_ui::testing::access::name(tree, node.node) == Some(&name));
-            found.unwrap_or_else(|| panic!("the icon of {panel} shows")).rect.center()
-        };
-        let (first, second, open) = (icon(20), icon(30), shown(&bed, 40));
+        let (first, second, open) = (icon(&bed, 20).center(), icon(&bed, 30).center(), shown(&bed, 40));
         // The icons lie between the canvas and the open column, `by` points from each edge of theirs.
         let width = 2.0 * if direction == Direction::Ltr { open.left() - first.x } else { first.x - open.right() };
         let sign = if direction == Direction::Ltr { 1.0 } else { -1.0 };
