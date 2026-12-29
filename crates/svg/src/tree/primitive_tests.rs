@@ -104,6 +104,14 @@ fn a_path_with_a_point_that_is_not_a_number_is_no_primitive() {
         segments.push(Segment::Close);
         assert_eq!(recognize(&segments), None, "{x}");
     }
+    let segments = [
+        Segment::MoveTo([0.0, 0.0]),
+        Segment::QuadTo([f64::NAN, 0.0], [10.0, 0.0]),
+        Segment::LineTo([10.0, 10.0]),
+        Segment::LineTo([0.0, 10.0]),
+        Segment::Close,
+    ];
+    assert_eq!(recognize(&segments), None);
 }
 
 #[test]

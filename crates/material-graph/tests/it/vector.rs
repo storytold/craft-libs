@@ -55,6 +55,14 @@ fn the_pieces_of_a_thin_stroke_turn_one_way_anywhere_in_a_large_image() {
             assert!(area > 0.0, "a piece at ({x}, {y}) turns the other way: {near:?}");
         }
     }
+
+    let segment = Poly { pts: vec![[1e6, 1e6], [0.0, 0.0]], closed: false };
+    let pieces = stroke(&[segment], 0.02);
+    assert_eq!(pieces.len(), 1, "one segment quad");
+    let pts = &pieces[0].pts;
+    let area: f64 =
+        pts.iter().zip(pts.iter().cycle().skip(1)).map(|(a, b)| f64::from(a[0]) * f64::from(b[1]) - f64::from(b[0]) * f64::from(a[1])).sum();
+    assert!(area > 0.0, "the segment quad must have positive area: {pts:?}");
 }
 
 #[test]

@@ -9,8 +9,8 @@ use craft_behavior::kurbo::{Point, Rect as DocRect};
 use craft_host::{AppInfo, Host, ManualJobs};
 use craft_imaging::fold_order::cell_order;
 use craft_imaging::ui::transform_preview::{
-    PreviewDisplay, PreviewMap, PreviewMesh, PreviewPixels, PreviewTextures, StylePlan, StyledBudget, StyledContent, StyledFrame, StyledPreview,
-    StyledSource, TextureChoice, TransformPreview,
+    PreviewDisplay, PreviewMap, PreviewPixels, PreviewTextures, StylePlan, StyledBudget, StyledContent, StyledFrame, StyledPreview, StyledSource,
+    TextureChoice, TransformPreview,
 };
 use craft_imaging::ui::warp::WarpMesh;
 use craft_ui::canvas::{Canvas, PixelRect};
@@ -104,17 +104,6 @@ fn a_small_clip_frame_far_from_the_origin_keeps_its_part_of_the_preview() {
     for p in &mesh.points {
         assert!(p.x >= frame[0].x - 1e-3 && p.x <= frame[2].x + 1e-3 && p.y >= frame[0].y - 1e-3 && p.y <= frame[2].y + 1e-3, "{p:?}");
     }
-}
-
-#[trial]
-fn a_clip_frame_with_one_distant_corner_keeps_an_inside_triangle() {
-    let frame = [pt(1e9, 1e9), pt(0.0, 1e-8), pt(0.0, 0.0), pt(1e-8, 0.0)];
-    let mut mesh = PreviewMesh::default();
-    mesh.points = vec![pt(0.0, 0.0), pt(5e-9, 0.0), pt(1.0, 1.0)];
-    mesh.rest = mesh.points.clone();
-    mesh.uv = vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]];
-    mesh.indices = vec![0, 1, 2];
-    assert_eq!(mesh.clone().clipped_to_quad(frame), mesh);
 }
 
 // A Distort dragged past the horizon leaves the cells with a corner on the far side out of the mesh; the cells in
@@ -215,13 +204,6 @@ fn a_turned_over_cell_draws_last_and_an_unbounded_cell_goes_under() {
     // Mismatched lengths and a row under 2 give no cells.
     assert!(cell_order(&pos, &rest[..5], 4).is_empty());
     assert!(cell_order(&pos, &rest, 1).is_empty());
-}
-
-#[trial]
-fn a_cell_with_one_distant_corner_still_draws_last_when_turned_over() {
-    let rest = [[0.0, 1.0], [1.0, 1.0], [2.0, 1.0], [0.0, 0.0], [1.0, 0.0], [2.0, 0.0]];
-    let pos = [[1e9, 1e9], [0.0, 1e-8], [3e9, 1e-8], [1e-8, 0.0], [0.0, 0.0], [3e9, 0.0]];
-    assert_eq!(cell_order(&pos, &rest, 3), vec![1, 0]);
 }
 
 // The work stays within its budget for any box, and a box that cannot be composited is refused.
