@@ -2,8 +2,8 @@
 //!
 //! The rows on screen ask for their face's sample subset first, then the rows one screen above and two below; rows
 //! that leave that window are cancelled. Once the screen's samples are in, its Latin rows also get the ASCII subset, so
-//! typed ASCII and the presets draw at once. Other typed text asks for a subset of its own characters, for the rows on
-//! screen only, once the typing pauses. Without a service nothing is asked and the list keeps its whole-family
+//! typed ASCII and the presets draw at once. Other typed text asks for its characters and composed letters for rows
+//! on screen once typing pauses. Without a service nothing is asked and the list keeps its whole-family
 //! previews; with the previews setting off, only subsets in the disk cache are shown.
 //!
 //! The details sheet asks for each file it shows, before the list's rows: a static file's subset as the list would, a
@@ -19,8 +19,9 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use craft_font_catalog::composition_characters;
 use craft_font_store::SERVICE_PAUSED;
-use craft_font_store::preview::{Codepoints, Instance, PreviewError, PreviewKey, Previews, SampleHash, Subset};
+use craft_font_store::preview::{Codepoints, Instance, MAX_CODEPOINTS, PreviewError, PreviewKey, Previews, SampleHash, Subset};
 use craft_host::Wake;
 use skrifa::{FontRef, MetadataProvider as _};
 
@@ -513,7 +514,7 @@ impl Subsets {
         None
     }
 
-    /// Uses the sample subset, ASCII, or the typed text's own codepoints.
+    /// Uses the sample subset, ASCII, or the typed and composed characters.
     fn ordinary_key(&self, index: &Index, family: &Family, file: &FontFile, instance: Instance, ordinary: &str) -> Option<PreviewKey> {
         let sample = index.sample_text(family, file);
         let in_sample = |c: char| c == ' ' || sample.is_some_and(|s| s.contains(c)) || family.family.contains(c);
@@ -526,11 +527,7 @@ impl Subsets {
                 return Some(fallback);
             }
         }
-        let subset = if covers_latin(family) && ordinary.chars().all(|c| matches!(c, ' '..='~')) {
-            Subset::Ascii
-        } else {
-            Subset::Codepoints(Codepoints::from_text(ordinary))
-        };
+        let subset = if covers_latin(family) && ordinary.chars().all(|c| matches!(c, ' '..='~')) { Subset::Ascii } else { text_subset(ordinary) };
         key_of(family, file, instance, subset)
     }
 
@@ -613,11 +610,53 @@ fn glyph_chars(text: &str) -> impl Iterator<Item = char> + '_ {
     text.chars().filter(|c| !c.is_whitespace() && !c.is_control())
 }
 
-/// The subset of the sample text's characters and the family name, which the sample subset holds too. `None` when that
-/// is more characters than a request may name.
+/// The subset of `text`'s characters and the letters they compose with their marks, or of the characters alone where
+/// both are more than a request may name.
+fn text_subset(text: &str) -> Subset {
+    let expanded: Codepoints = text.chars().chain(composition_characters(text)).collect();
+    Subset::Codepoints(if expanded.len() <= MAX_CODEPOINTS { expanded } else { Codepoints::from_text(text) })
+}
+
+/// The subset for the sample text and family name, including composed letters when they fit.
 fn sample_fallback(index: &Index, family: &Family, file: &FontFile, instance: Instance) -> Option<PreviewKey> {
     let text = index.sample_text(family, file)?;
-    key_of(family, file, instance, Subset::Codepoints(Codepoints::from_text(&format!("{text}{}", family.family))))
+    key_of(family, file, instance, text_subset(&format!("{text}{}", family.family)))
+}
+
+#[cfg(feature = "suite")]
+impl Subsets {
+    /// Checks the subsets that typed text asks for. `None` when the test's index cannot be read.
+    pub(crate) fn check_preview_request_keys() -> Option<()> {
+        let index = Index::from_json(
+            br#"{"schema":1,"version":"1.2","source":"google/fonts","commit":"45e3d5269e4a17d823f6d84470bc084dc5ae46f6",
+            "base_url":"https://cdn.jsdelivr.net/gh/google/fonts@45e3d5269e4a17d823f6d84470bc084dc5ae46f6/",
+            "languages":[],"scripts":[],"samples":{},"families":[{"family":"Example","categories":["SANS_SERIF"],
+            "languages":[],"scripts":[],"license":"OFL","files":[{"path":"ofl/example/Example-Regular.ttf","size":1000,
+            "sha256":"abababababababababababababababababababababababababababababababab","style":"normal",
+            "weight":400,"axes":[],"postscript":[],"sample_text":"o\u0301"}]}]}"#,
+        )
+        .ok()?;
+        let family = index.families().first()?;
+        let file = family.files.first()?;
+        let store = Arc::new(crate::store::FakeStore::new(std::env::temp_dir(), HashMap::new()));
+        let subsets = Subsets::new(store);
+        let ordinary = |text: &str| subsets.ordinary_key(&index, family, file, Instance::List, text);
+        let expected = |text: &str| key_of(family, file, Instance::List, Subset::Codepoints(Codepoints::from_text(text)));
+
+        assert_eq!(ordinary("i\u{301}")?, expected("i\u{301}í")?);
+        assert_eq!(ordinary("è")?, expected("è")?);
+        let jamo = "\u{1112}\u{1161}\u{11AB}";
+        assert_eq!(ordinary(jamo)?, expected(&format!("{jamo}한"))?);
+        assert_eq!(sample_fallback(&index, family, file, Instance::List)?, expected("o\u{301}óExample")?);
+        assert_eq!(ordinary("o\u{301}"), sample_subset(&index, family, file, Instance::List));
+
+        let mut text = String::from("e\u{301}");
+        text.extend((0xE000..).filter_map(char::from_u32).take(MAX_CODEPOINTS - 3));
+        assert_eq!(ordinary(&text)?, expected(&format!("{text}é"))?);
+        text.push('\u{E100}');
+        assert_eq!(ordinary(&text)?, expected(&text)?);
+        Some(())
+    }
 }
 
 #[cfg(feature = "suite")]

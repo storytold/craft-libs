@@ -290,12 +290,15 @@ mod tests {
         let morx = || -> Tables { vec![(b"morx", vec![0, 2, 0, 0, 0, 0, 0, 0])] };
         let (rra, rra_parts) = ("\u{931}\u{93F}", "\u{930}\u{93C}\u{93F}");
         let (yya, yya_parts) = ("\u{9DF}\u{9BF}", "\u{9AF}\u{9BC}\u{9BF}");
+        let (bengali_rra, bengali_rra_parts) = ("\u{9DC}\u{9BF}", "\u{9A1}\u{9BC}\u{9BF}");
+        let (tamil_au, tamil_au_parts) = ("\u{B94}\u{B82}", "\u{B92}\u{BD7}\u{B82}");
         // The shin dot composes before the dagesh.
         let (shin, shin_parts) = ("\u{FB2A}\u{FB2C}", "\u{5E9}\u{5BC}\u{5C1}");
-        let cases: [(Tables, &str, &str, bool); 17] = [
+        let cases: [(Tables, &str, &str, bool); 23] = [
             (vec![], rra_parts, rra, false),
             (gsub(b"dev2"), rra_parts, rra, false),
             (gsub(b"DFLT"), rra_parts, rra, true),
+            (gsub(b"latn"), rra_parts, rra, true),
             (gsub(b"dev3"), rra_parts, rra, true),
             (morx(), rra_parts, rra, true),
             (vec![(b"morx", vec![0])], rra_parts, rra, false),
@@ -303,12 +306,17 @@ mod tests {
             (gsub(b"beng"), yya, yya_parts, true),
             (gsub(b"DFLT"), yya, yya_parts, false),
             (morx(), yya, yya_parts, false),
+            (vec![], bengali_rra_parts, bengali_rra, false),
+            (gsub(b"DFLT"), bengali_rra_parts, bengali_rra, true),
+            (vec![], tamil_au_parts, tamil_au, false),
+            (gsub(b"DFLT"), tamil_au_parts, tamil_au, true),
             (vec![], shin, shin_parts, true),
             (vec![], "\u{FB49}\u{FB2C}", shin_parts, false),
             // Yod with hiriq has a form, but not with a meteg between them.
             (vec![], "\u{5B7}\u{FB1D}", "\u{5D9}\u{5B7}\u{5B4}", true),
             (vec![], "\u{5B7}\u{5BD}\u{FB1D}", "\u{5D9}\u{5B7}\u{5B4}\u{5BD}", false),
             (gpos(None), shin, shin_parts, true),
+            (vec![(b"GPOS", vec![0, 1, 0, 0, 0, 20, 0, 20, 0, 20])], shin, shin_parts, true),
             (gpos(Some(b"mark")), shin, shin_parts, false),
             (vec![(b"GSUB", layout_table(b"hebr", Some(b"mark")))], shin, shin_parts, false),
         ];
@@ -321,16 +329,19 @@ mod tests {
             assert_eq!(drawn.is_some(), drawable, "{cluster:?} in {characters:?} with {names:?}");
         }
         assert_eq!(ShaperRules::in_face(b"not a font", 0, rra), ShaperRules::default());
+        let bytes = font_with(rra_parts, gsub(b"DFLT"));
+        assert_eq!(ShaperRules::in_face(&bytes, 1, rra), ShaperRules::default());
     }
 
-    /// A Telugu length mark stays in place, a shadda goes before a vowel sign, and a Thai sara u goes
-    /// before a phinthu.
+    /// A Telugu length mark stays in place, a shadda goes before a vowel sign, a Thai sara u goes
+    /// before a phinthu, and a Tibetan vowel sign u goes before a vowel sign i.
     #[test]
     fn marks_are_ordered_by_the_classes_of_the_shaper() {
         let ordered = |cluster: &str| ordered_parts(cluster, ShaperRules::default(), &|_| false).into_iter().collect::<String>();
         assert_eq!(ordered("\u{C46}\u{C56}\u{C4D}"), "\u{C46}\u{C56}\u{C4D}");
         assert_eq!(ordered("\u{628}\u{64E}\u{651}"), "\u{628}\u{651}\u{64E}");
         assert_eq!(ordered("\u{E01}\u{E3A}\u{E38}"), "\u{E01}\u{E38}\u{E3A}");
+        assert_eq!(ordered("\u{F40}\u{F72}\u{F74}"), "\u{F40}\u{F74}\u{F72}");
     }
 
     #[test]

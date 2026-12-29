@@ -8,14 +8,14 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::composition::{composed, compositions};
 use crate::shaper_rules::ShaperRules;
 
-/// Characters that are neither controls, joiners nor variation selectors, after numeral or other
-/// caller-supplied mapping. Those characters affect shaping but never need a separate glyph.
-/// The rest includes characters that need a glyph only in some fonts ([`is_hidden`]).
+/// Characters after caller-supplied mapping, excluding controls, U+200C, U+200D, U+2028,
+/// U+FE00 to U+FE0F, and U+E0100 to U+E01EF. The rest includes U+2060 and the Mongolian selectors,
+/// some of which need a glyph only in some fonts ([`is_hidden`]).
 pub fn drawable_characters<'a>(cluster: &'a str, map: impl Fn(char) -> char + Copy + 'a) -> impl Iterator<Item = char> + 'a {
     cluster.chars().map(map).filter(|&c| is_drawable(c))
 }
 
-/// Is `c` neither a control, a joiner nor a variation selector?
+/// Does `c` belong in [`drawable_characters`]?
 fn is_drawable(c: char) -> bool {
     !(c.is_control() || matches!(c, '\u{200C}' | '\u{200D}' | '\u{2028}' | '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}'))
 }
@@ -55,8 +55,9 @@ fn needs_glyph(c: char) -> bool {
 /// letter, or else as typed. `None` when the font lacks a glyph the cluster needs.
 /// The result keeps the characters that need no glyph.
 ///
-/// A character that [`is_hidden`] needs no glyph beside a letter. In a cluster that shows nothing,
-/// it needs a glyph of its own or a font with a space, because the shaper draws it with the space's glyph.
+/// A cluster of only controls, joiners, and the variation selectors excluded by [`drawable_characters`] needs no glyph.
+/// Other characters that [`is_hidden`] need no glyph beside a letter. In a cluster that shows nothing,
+/// each needs a glyph of its own or a font with a space.
 pub fn cluster_characters(cluster: &str, rules: ShaperRules, has: impl Fn(char) -> bool) -> Option<Vec<char>> {
     if !cluster.chars().any(needs_glyph) {
         let drawn = cluster.chars().all(|c| !is_drawable(c) || has(c) || has(' '));
@@ -86,6 +87,7 @@ fn full_composition(cluster: &str) -> Vec<char> {
 /// The characters that some font draws `text` with where it composes letters with their marks or
 /// takes them apart. A font cut to the characters of `text` needs these too, where it has them:
 /// the cut then draws `e` followed by U+0301 with `é`, as the whole font does.
+/// The result can include characters already in `text`.
 pub fn composition_characters(text: &str) -> BTreeSet<char> {
     let clusters = text.graphemes(true).filter(|cluster| cluster.chars().nth(1).is_some());
     clusters.flat_map(|cluster| full_composition(cluster).into_iter().chain(compositions(cluster))).filter(|&c| needs_glyph(c)).collect()

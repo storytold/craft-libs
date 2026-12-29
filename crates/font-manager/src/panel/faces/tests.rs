@@ -207,11 +207,14 @@ fn a_mac_roman_face_has_no_sample() -> Option<()> {
 }
 
 /// Sarabun with only the characters `characters` in its character table.
+/// Maps missing characters to the space glyph and U+200B to the glyph for H.
 fn sarabun_with(characters: &str) -> Option<FaceBytes> {
     let mut bytes = std::fs::read(SARABUN).ok()?;
+    let map = skrifa::FontRef::new(&bytes).ok()?.charmap();
     let mut mapped = Vec::new();
     for c in characters.chars() {
-        mapped.push((u32::from(c), skrifa::FontRef::new(&bytes).ok()?.charmap().map(c)?.to_u32()));
+        let glyph = if c == '\u{200B}' { map.map('H') } else { map.map(c).or_else(|| map.map(' ')) }?;
+        mapped.push((u32::from(c), glyph.to_u32()));
     }
     mapped.sort_unstable();
     // A format 12 table at the end of the file, in place of the face's own `cmap`.
@@ -242,11 +245,25 @@ fn a_sample_with_marks_or_hidden_characters_is_drawn_in_a_face_that_has_its_lett
         // Nothing to see.
         ("Hcafe ", "\u{200D}", false),
         ("Hcafe ", " \u{FE0F}", false),
+        ("H🦀", "🦀", false),
+        ("H", "  \t ", true),
     ] {
         let face = present(sarabun_with(characters), "the test face with a few characters");
         let chosen = face.map(|face| sample_choice(sample, "H")(&face));
         assert_eq!(chosen.as_deref(), Some(if drawn { sample } else { "H" }), "{sample:?} in a face with {characters:?}");
     }
+}
+
+#[trial]
+fn the_first_mapped_glyphs_skip_hidden_characters() {
+    let face = present(sarabun_with("H\u{200B}"), "the test face with a hidden character mapped to H");
+    assert_eq!(face.map(|face| sample_choice("🦀", "🦀")(&face)).as_deref(), Some("H"));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[trial]
+fn preview_requests_include_composed_letters_when_they_fit() {
+    assert!(crate::panel::subsets::Subsets::check_preview_request_keys().is_some());
 }
 
 /// A cut holds the letters that its text composes, which the whole face may draw without a glyph for the mark.
