@@ -253,6 +253,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The radio buttons of New Guide, Color Range, Selective Color, Color Balance, the layer styles and Page Setup wrap
   instead of squeezing the last label.
 
+### craft-ui-contract, craft-ui-patterns: a column ends at its tiles, and a form's line takes one indent
+
+- A `TileGrid`, or another collection that fills its width, in a `Stack` as wide as its content is as high as its rows
+  are at the width it shows at. Before, it kept the height of the rows in the narrower width it asks for, and the space
+  stayed empty under it.
+- In a form with a caption column, only the first row of a line leaves that column free. Before, each check box and each
+  row with a hidden caption that followed another row on its line left it free again.
+- A pair of rows (`Param::beside_next`) that starts with a check box starts in the control column. Before, it started
+  at the left edge of the form. A line of check boxes alone wraps in the control column, also while the rows nested
+  under one of them (`Param::under_row`) are hidden.
+- The wheel over a view keeps its scroll position when a scrolling body in a row of a capped list in that view gets
+  shorter in the same pass. Before, the view scrolled back to the focused control in the body.
+
 ### craft-design-lint: the contract rules leave a test file out, and `layout/radio-row` counts match guards
 
 - A file with `#![cfg(test)]` is test code to the contract rules (`behavior/*`, `props/*`, `style/*`, `contract/*`,
