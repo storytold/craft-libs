@@ -17,7 +17,7 @@ const MARKERS: std::ops::Range<usize> = 2..5;
 pub(crate) type Slots = u8;
 
 /// Whether an element can have the value of its parent for a property that has a value of its own.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Inherits {
     Never,
     /// Only where a `<use>` copies the element, which then is the parent.
@@ -32,27 +32,27 @@ impl Inherits {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-struct Declared<S> {
-    value: S,
+#[derive(Clone, Copy)]
+struct Declared<'a> {
+    value: &'a str,
     important: bool,
     /// An `inherit` came before the value. It stays when the value of the parent is important.
     may_inherit: bool,
 }
 
 /// What the declarations read so far leave for each of [`PROPERTIES`].
-#[derive(Clone, Default, PartialEq, Eq, Hash)]
-pub(crate) struct Cascade<S>([Option<Declared<S>>; PROPERTIES.len()]);
+#[derive(Clone, Default)]
+pub(crate) struct Cascade<'a>([Option<Declared<'a>>; PROPERTIES.len()]);
 
-impl<'a> Cascade<&'a str> {
-    /// The declarations of one rule or `style` attribute.
+impl<'a> Cascade<'a> {
+    /// The declarations of a `style` attribute.
     pub(crate) fn of(text: &'a str) -> Self {
         let mut cascade = Self::default();
         cascade.read(text);
         cascade
     }
 
-    /// What `declarations` leave.
+    /// What the declarations of one rule leave.
     pub(crate) fn declaring(declarations: &[Declaration<'a>]) -> Self {
         let mut cascade = Self::default();
         cascade.add(declarations.iter().copied());
@@ -87,15 +87,13 @@ impl<'a> Cascade<&'a str> {
     }
 
     /// Adds the declarations of a rule.
-    pub(crate) fn apply<S: AsRef<str>>(&mut self, rule: &'a Cascade<S>) {
-        for (slot, declared) in rule.0.iter().enumerate() {
-            if let Some(Declared { value, important, may_inherit }) = declared {
-                self.declare(slot, Declared { value: value.as_ref(), important: *important, may_inherit: *may_inherit });
-            }
+    pub(crate) fn apply(&mut self, rule: &Cascade<'a>) {
+        for (slot, declared) in rule.declared() {
+            self.declare(slot, *declared);
         }
     }
 
-    fn declare(&mut self, slot: usize, mut later: Declared<&'a str>) {
+    fn declare(&mut self, slot: usize, mut later: Declared<'a>) {
         let Some(held) = self.0.get_mut(slot) else {
             return;
         };
@@ -108,38 +106,16 @@ impl<'a> Cascade<&'a str> {
         *held = Some(later);
     }
 
-    pub(crate) fn into_owned(self) -> Cascade<String> {
-        let owned = |Declared { value, important, may_inherit }: Declared<&str>| Declared { value: value.to_string(), important, may_inherit };
-        Cascade(self.0.map(|declared| declared.map(owned)))
-    }
-}
-
-impl<S: AsRef<str>> Cascade<S> {
-    pub(crate) fn as_strs<'a>(&'a self) -> Cascade<&'a str> {
-        let view = |held: &'a Declared<S>| Declared { value: held.value.as_ref(), important: held.important, may_inherit: held.may_inherit };
-        Cascade(self.0.each_ref().map(|held| held.as_ref().map(view)))
-    }
-
-    /// The properties that can have the value of the parent or a context paint, each with the word for that.
-    pub(crate) fn borrowed(&self) -> impl Iterator<Item = (&'static str, &'static str)> {
-        self.values(0).flat_map(|(property, value, inherits)| {
-            let inherit = (inherits != Inherits::Never).then_some("inherit");
-            let context = ["context-fill", "context-stroke"].into_iter().filter(move |paint| value.contains(*paint));
-            inherit.into_iter().chain(context).map(move |word| (property, word))
-        })
-    }
-
     /// Each property that has a value, with its place in [`PROPERTIES`].
-    fn declared(&self) -> impl Iterator<Item = (usize, &Declared<S>)> {
+    fn declared(&self) -> impl Iterator<Item = (usize, &Declared<'a>)> {
         self.0.iter().enumerate().filter_map(|(slot, declared)| Some((slot, declared.as_ref()?)))
     }
 
     /// The properties, each with its value. `outer` are the properties whose value is important in the parent.
-    pub(crate) fn values(&self, outer: Slots) -> impl Iterator<Item = (&'static str, &str, Inherits)> {
+    pub(crate) fn values(&self, outer: Slots) -> impl Iterator<Item = (&'static str, &'a str, Inherits)> {
         PROPERTIES.into_iter().zip(&self.0).enumerate().filter_map(move |(slot, (name, declared))| {
             let declared = declared.as_ref()?;
-            let value = declared.value.as_ref();
-            let inherits = match Inherits::of(value) {
+            let inherits = match Inherits::of(declared.value) {
                 Inherits::Never if declared.may_inherit => {
                     if has(outer, slot) {
                         Inherits::Here
@@ -149,36 +125,55 @@ impl<S: AsRef<str>> Cascade<S> {
                 }
                 inherits => inherits,
             };
-            Some((name, value, inherits))
+            Some((name, declared.value, inherits))
         })
     }
 
     /// The properties whose value can be important, also when an ancestor gave it. `outer` are those of the parent.
     pub(crate) fn important(&self, outer: Slots) -> Slots {
-        let is_important = |slot: usize, declared: &Option<Declared<S>>| match declared {
-            Some(held) => held.important || ((held.may_inherit || held.value.as_ref() == "inherit") && has(outer, slot)),
+        let is_important = |slot: usize, declared: &Option<Declared<'_>>| match declared {
+            Some(held) => held.important || ((held.may_inherit || held.value == "inherit") && has(outer, slot)),
             None => slot < INHERITED && has(outer, slot),
         };
-        self.0.iter().enumerate().filter(|(slot, declared)| is_important(*slot, declared)).fold(0, |slots, (slot, _)| slots | (1 << slot))
+        self.0.iter().enumerate().filter(|(slot, declared)| is_important(*slot, declared)).fold(0, |slots, (slot, _)| slots | bit(slot))
     }
 
     /// For each property that has a value: its place, whether the value is important, and whether an `inherit` can hold.
     pub(crate) fn effects(&self) -> impl Iterator<Item = (usize, bool, bool)> {
-        self.declared().map(|(slot, held)| (slot, held.important, held.may_inherit || held.value.as_ref() == "inherit"))
+        self.declared().map(|(slot, held)| (slot, held.important, held.may_inherit || held.value == "inherit"))
+    }
+
+    /// The properties that have a value.
+    pub(crate) fn slots(&self) -> Slots {
+        self.declared().fold(0, |slots, (slot, _)| slots | bit(slot))
+    }
+
+    /// The properties whose value [`names`] something.
+    pub(crate) fn naming(&self) -> Slots {
+        self.declared().filter(|(_, held)| names(held.value)).fold(0, |slots, (slot, _)| slots | bit(slot))
     }
 }
 
-/// Whether a declaration of `name` sets one of [`PROPERTIES`].
-pub(crate) fn is_tracked(name: &str) -> bool {
-    name == "marker" || slot_of(name).is_some()
+/// Whether `value` holds a reference or a context paint.
+pub(crate) fn names(value: &str) -> bool {
+    value.contains("url(") || value.contains("context-")
+}
+
+/// The property that a presentation attribute sets, as [`Slots`].
+pub(crate) fn slots_of(name: &str) -> Slots {
+    slot_of(name).map_or(0, bit)
 }
 
 fn slot_of(name: &str) -> Option<usize> {
     PROPERTIES.iter().position(|property| *property == name)
 }
 
+fn bit(slot: usize) -> Slots {
+    1 << slot
+}
+
 fn has(slots: Slots, slot: usize) -> bool {
-    slots & (1 << slot) != 0
+    slots & bit(slot) != 0
 }
 
 #[cfg(test)]
@@ -230,7 +225,7 @@ mod tests {
         let mut cascade = Cascade::default();
         cascade.attribute("fill", "inherit");
         cascade.attribute("fill", "a");
-        let held = |cascade: &Cascade<&str>| cascade.values(0).map(|(_, value, inherits)| (value.to_string(), inherits)).collect::<Vec<_>>();
+        let held = |cascade: &Cascade<'_>| cascade.values(0).map(|(_, value, inherits)| (value.to_string(), inherits)).collect::<Vec<_>>();
         assert_eq!(held(&cascade), [("inherit".to_string(), Inherits::Here)]);
         cascade.read("fill:b");
         assert_eq!(held(&cascade), [("b".to_string(), Inherits::InCopy)]);

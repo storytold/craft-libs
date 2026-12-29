@@ -479,10 +479,11 @@ fn the_first_important_value_of_an_element_holds() {
 fn a_rule_that_the_conversion_can_leave_out_replaces_nothing() {
     let link = |i: usize| format!("<pattern id='p{i}' width='1' height='1'><rect class='a' fill='url(#p{})'/></pattern>", i + 1);
     let drawing = |css: &str| svg(&format!("<style>{css}{{fill:red}}</style>{}", (0..DEPTH).map(link).collect::<String>()));
-    for selector in ["rect:last-child", "rect:not(.b)", "rect:last-child,.a"] {
+    for selector in ["rect:last-child", "rect:not(.b)", "rect:not(.b),.a"] {
         assert!(deep(&drawing(selector)), "{selector}");
     }
-    for selector in ["rect:first-child", "rect,.a"] {
+    // The conversion goes on with the next selector after some that it does not know.
+    for selector in ["rect:first-child", "rect,.a", "rect:last-child,.a"] {
         assert!(!deep(&drawing(selector)), "{selector}");
     }
 }
@@ -721,34 +722,158 @@ fn a_rule_that_is_read_in_another_way_hides_no_reference() {
         assert_eq!(deep(&drawing), expected, "{css} {own}");
     }
     // Beside such a rule, the steps of the others count.
-    let rects = "<rect fill='url(#p)'/>".repeat(1000);
     let steps = |css: &str| {
-        let text = svg(&format!("{rects}<style>{}{{fill:red}}{css}</style>", ["q~rect"].repeat(11).join(",")));
+        let text = nested_rects(&format!("<style>{}{css}</style>", climbing(251)));
         height(&roxmltree::Document::parse(&text).unwrap(), DEPTH)
     };
     for css in ["", ".a/**/b{fill:red}"] {
         assert_eq!(steps(css), Err(too_large_for_elements()), "{css}");
     }
-    // Where the sheet names elements too, it is refused.
-    let height = |css: &str| height(&roxmltree::Document::parse(&svg(&format!("<style>{css}</style><rect/>"))).unwrap(), DEPTH);
-    for css in [".a/**/b{fill:url(#p)}", "q{content:'}{';fill:url(#p)}", ".a{fill:url(#p/**/q)}"] {
-        assert!(matches!(height(css), Err(Error::Stylesheet(_))), "{css}");
-    }
-    let plain = "/**/.a/**/ , .b/**/.c/**/{/**/fill/**/:/**/url(#p)/**/;stroke:red/**/!important}/**/@font-face{src:url(#p)}";
-    assert_eq!(height(plain), Ok(Some(2)));
 }
 
 #[test]
-fn a_rule_that_is_not_read_here_can_pass_on_an_important_value() {
+fn a_style_sheet_that_names_elements_opens_and_counts_as_it_is_converted() {
+    let pattern = "<pattern id='p' width='1' height='1'><g><g><rect width='1' height='1'/></g></g></pattern>";
+    let paint = ".a{fill:url(#p)}";
+    // Whether the rectangle gets the pattern: then the drawing nests six levels, and else the five to the pattern's own.
+    for (media, css, painted) in [
+        ("", paint.to_string(), true),
+        // Comments and braces where a value or a string holds them.
+        ("", ".a{fill:/* a } */url(#p)/**/}".into(), true),
+        ("", ".a{stroke:red/* } */;fill:url(#p)}".into(), true),
+        ("", format!("q{{content:'}}{{'}}{paint}"), true),
+        ("", "/**/.b/**/ , .a/**/{/**/fill/**/:/**/url(#p)/**/!important}/**/@font-face{src:url(#p)}".into(), true),
+        ("", ".a{fill:url(#p/**/q)}".into(), false),
+        // usvg reads no block of an at-rule, and every sheet whatever its medium.
+        ("", format!("@media print{{{paint}}}"), false),
+        ("", format!("@media print{{.a{{fill:red}}}}{paint}"), true),
+        (" media='print'", paint.into(), true),
+        // Selectors that it does not know.
+        ("", format!(".a:last-child{{fill:red}}{paint}"), true),
+        ("", ".a:not(.b){fill:url(#p)}".into(), false),
+        ("", format!("[class~='']{{fill:red}}{paint}"), true),
+        ("", format!("q ~ .a{{fill:red}}{paint}"), true),
+        // A rule that the end of the sheet cuts short.
+        ("", ".a{fill:url(#p)".into(), true),
+    ] {
+        let text = svg(&format!("<style{media}>{css}</style>{pattern}<rect class='a' width='1' height='1'/>"));
+        let tree = try_parse(&text, &shallow()).unwrap();
+        assert_eq!(converted_depth(tree.root()) > 1, painted, "{media} {css}");
+        let measured = height(&roxmltree::Document::parse(&text).unwrap(), DEPTH);
+        assert_eq!(measured, Ok(Some(5 + usize::from(painted))), "{media} {css}");
+    }
+}
+
+#[test]
+fn a_style_sheet_for_many_siblings_opens() {
+    // `q ~ rect` would look at all the rectangles before each one, and usvg has no such rule.
+    let rects = "<rect width='1' height='1'/>".repeat(5000);
+    let drawing = svg(&format!("<style>rect + rect{{fill:url(#p)}}q ~ rect{{fill:red}}</style><g id='p'/>{rects}"));
+    let mut left = StyleAllowance::new();
+    let measured = height_within(&roxmltree::Document::parse(&drawing).unwrap(), DEPTH, &mut left).map_err(Error::from);
+    assert_eq!(measured, Ok(Some(3)));
+    // One for each rectangle, the first one after the group too.
+    assert_eq!(MAX_CSS_SELECTOR_CHECKS - left.selectors.steps, 5000);
+    assert_eq!(check_text(&drawing, &shallow(), None), Ok(()));
+}
+
+#[test]
+fn the_steps_to_farther_ancestors_do_not_take_from_the_budget() {
+    // Each rectangle has 200 groups to try for `.b`, and none of them has a parent that fits.
+    let css = [".q > .b rect"].repeat(20).join(",");
+    let rects = "<rect/>".repeat(1000);
+    let text = svg(&format!("<style>{css}{{fill:red}}</style>{}{rects}{}", "<g class='b'>".repeat(200), "</g>".repeat(200)));
+    let mut left = StyleAllowance::new();
+    let measured = height_within(&roxmltree::Document::parse(&text).unwrap(), DEPTH, &mut left).map_err(Error::from);
+    assert_eq!(measured, Ok(Some(202)));
+    // The nearest group and its parent, for each selector on each rectangle.
+    assert_eq!(MAX_CSS_SELECTOR_CHECKS - left.selectors.steps, 40_000);
+    // The try itself, two steps for each of the other 199 groups, and two at the root.
+    assert_eq!(MAX_TRIES - left.selectors.tries, 20_000 * 401);
+}
+
+#[test]
+fn style_sheets_that_the_importer_does_not_read_take_no_steps_from_the_budget() {
+    let many = |css: &str| format!("{css}{}", "q{b:c}".repeat(10_001));
+    for (media, css, expected) in [
+        ("", climbing(251), Err(too_large_for_elements())),
+        (" media='print'", climbing(251), Ok(Some(21))),
+        ("", climbing(251) + "q", Ok(Some(21))),
+        ("", many(&climbing(251)), Ok(Some(21))),
+    ] {
+        let text = nested_rects(&format!("<style{media}>{css}</style>"));
+        let mut left = StyleAllowance::new();
+        let measured = height_within(&roxmltree::Document::parse(&text).unwrap(), DEPTH, &mut left).map_err(Error::from);
+        assert_eq!(measured, expected, "{media}");
+        assert_eq!(left.selectors.steps == MAX_CSS_SELECTOR_CHECKS, expected.is_ok(), "{media}");
+    }
+    // Beside a sheet for print, one for a screen takes its own steps.
+    for (screen, expected) in [(100, Ok(Some(21))), (251, Err(too_large_for_elements()))] {
+        let text = nested_rects(&format!("<style media='print'>{}</style><style>{}</style>", climbing(251), climbing(screen)));
+        assert_eq!(height(&roxmltree::Document::parse(&text).unwrap(), DEPTH), expected, "{screen}");
+    }
+}
+
+/// How deep `text` nests when `tries` selectors may be tried.
+fn height_with(text: &str, tries: usize) -> Result<Option<usize>, Error> {
+    let mut left = StyleAllowance::new();
+    left.selectors.tries = tries;
+    height_within(&roxmltree::Document::parse(text).unwrap(), DEPTH, &mut left).map_err(Error::from)
+}
+
+#[test]
+fn rules_that_are_not_matched_count_at_every_element() {
+    // Nothing in the pattern is painted, so it cannot name itself.
+    let pattern = "<pattern id='p'><g><g><g/></g></g></pattern>";
+    let drawing = |css: &str, class: &str| svg(&format!("<style>{css}</style>{pattern}<rect class='{class}'/>"));
+    // Of the two rules one is tried, and `.a` could be the class of any element.
+    let named = drawing("rect{fill:red}.a{fill:url(#p)}", "b");
+    assert_eq!(height_with(&named, MAX_TRIES), Ok(Some(5)));
+    assert_eq!(height_with(&named, 1), Ok(Some(6)));
+    // No rule names an element here.
+    assert_eq!(height_with(&drawing("rect{fill:red}.a{fill:blue}", "b"), 1), Ok(Some(5)));
+
+    // They can pass on a paint of the parent, or that of the shape around a mask.
+    let link = |i: usize| format!("<g style='fill:url(#p{})'><pattern id='p{i}'><rect style='fill:red'/></pattern></g>", i + 1);
+    let inherited = |css: &str| svg(&format!("<style>{css}</style>{}", (0..DEPTH).map(link).collect::<String>()));
+    let half = groups(DEPTH / 2);
+    let masked = |css: &str| {
+        svg(&format!(
+            "<style>{css}</style><defs><pattern id='p'>{half}</pattern><mask id='m'><g fill='red'>{half}</g></mask><rect id='r'/></defs>
+            <use href='#r' fill='url(#p)' mask='url(#m)'/>"
+        ))
+    };
+    for (text, other) in [
+        (inherited("rect{fill:red}.a{fill:inherit}"), inherited("rect{fill:red}.a{fill:blue}")),
+        (masked("rect{fill:red}.a{fill:context-fill}"), masked("rect{fill:red}.a{fill:blue}")),
+    ] {
+        assert!(height_with(&text, MAX_TRIES).unwrap().is_some(), "{text}");
+        assert_eq!(height_with(&text, 1), Ok(None), "{text}");
+        assert!(height_with(&other, 1).unwrap().is_some(), "{other}");
+    }
+}
+
+#[test]
+fn a_rule_past_what_is_read_of_the_style_sheets_can_name_every_element() {
+    let pattern = "<pattern id='p'><g><g><rect/></g></g></pattern>";
+    let drawing = |css: &str| svg(&format!("<style>{}</style><style>{css}</style>{pattern}<rect class='a'/>", rule_set(2000, 2000)));
+    // Without a reference in the text, the root, the pattern and what is in it are the deepest.
+    assert_eq!(height_with(&drawing(".a{fill:red}"), MAX_TRIES), Ok(Some(5)));
+    // With one, which could name any element, those of the pattern could refer to it as well.
+    let named = height_with(&drawing(".a{fill:url(#q)}"), MAX_TRIES).unwrap().unwrap();
+    assert!((6..=DEPTH).contains(&named), "{named}");
+}
+
+#[test]
+fn a_rule_can_pass_on_an_important_value() {
     let drawing = |css: &str, important: &str| {
         let link =
             |i: usize| format!("<g style='fill:url(#p{}){important}'><pattern id='p{i}'><rect class='ж' style='fill:red'/></pattern></g>", i + 1);
         svg(&format!("<style{css}</style>{}", (0..DEPTH).map(link).collect::<String>()))
     };
-    // The first two count at every element, also where the value of the parent is not important.
-    for (css, otherwise) in [(">.ж{fill:inherit}", true), (" media='print'>rect{fill:inherit}", true), (">rect{fill:inherit}a:hover{b:c}", false)] {
+    for css in [">.ж{fill:inherit}", " media='print'>rect{fill:inherit}", ">rect{fill:inherit}a:hover{b:c}"] {
         assert!(deep(&drawing(css, " !important")), "{css}");
-        assert_eq!(deep(&drawing(css, "")), otherwise, "{css}");
+        assert!(!deep(&drawing(css, "")), "{css}");
     }
     assert!(!deep(&drawing(">.ж{fill:blue}", " !important")));
 }
@@ -779,26 +904,6 @@ fn an_inherited_paint_is_converted_under_everything_between() {
     let pattern = format!("<pattern id='p' width='1' height='1'>{}</pattern>", groups(half));
     assert!(!deep(&svg(&format!("<defs>{pattern}</defs><g fill='url(#p)'>{}</g>", groups(half / 2)))));
     assert!(deep(&svg(&format!("<defs>{pattern}</defs><g fill='url(#p)'>{}</g>", groups(half)))));
-}
-
-#[test]
-fn a_style_sheet_that_names_elements_and_cannot_be_read_is_refused() {
-    let sheet = |css: &str, media: &str| {
-        svg(&format!("<style{media}>{css}</style><pattern id='p' width='1' height='1'/><rect class='a' width='1' height='1'/>"))
-    };
-    let check = |text: &str| height(&roxmltree::Document::parse(text).unwrap(), DEPTH);
-    // The root, the rectangle, and under it the pattern its fill names.
-    assert_eq!(check(&sheet(".a{fill:url(#p)}", "")), Ok(Some(3)));
-    // An at-rule block, a sheet for another medium and a broken rule: read here they would add
-    // nothing, read by usvg they might.
-    assert!(matches!(check(&sheet("@media print{.a{fill:url(#p)}}", "")), Err(Error::Stylesheet(_))));
-    assert!(matches!(check(&sheet(".a{fill:url(#p)}", " media='print'")), Err(Error::Stylesheet(_))));
-    assert!(matches!(check(&sheet(".a{fill:url(#p)", "")), Err(Error::Stylesheet(_))));
-    assert!(matches!(try_parse(&sheet("@media print{.a{fill:url(#p)}}", ""), &shallow()), Err(Error::Stylesheet(_))));
-    // The same sheets naming no element add no nesting and are usvg's to read.
-    assert_eq!(check(&sheet("@media print{.a{fill:red}}", "")), Ok(Some(2)));
-    assert_eq!(check(&sheet(".a{fill:red", "")), Ok(Some(2)));
-    assert!(try_parse(&sheet(".a{fill:red}", " media='print'"), &shallow()).is_ok());
 }
 
 /// One rule set of this many selectors and declarations.
@@ -848,14 +953,15 @@ fn the_options_say_how_many_styles_a_drawing_may_have() {
 
 #[test]
 fn a_style_sheet_of_another_type_takes_no_selector_tests() {
-    let rects = "<rect width='1' height='1'/>".repeat(1000);
-    let css = ["q~rect"].repeat(11).join(",");
-    let read = |kind: &str| height(&roxmltree::Document::parse(&svg(&format!("{rects}<style{kind}>{css}{{fill:red}}</style>"))).unwrap(), DEPTH);
+    let read = |kind: &str| {
+        let text = nested_rects(&format!("<style{kind}>{}</style>", climbing(251)));
+        height(&roxmltree::Document::parse(&text).unwrap(), DEPTH)
+    };
     assert_eq!(read(""), Err(too_large_for_elements()));
     assert_eq!(read(" type='text/css'"), Err(too_large_for_elements()));
     // usvg reads none of these.
     for kind in [" type='text/plain'", " type=''", " type='TEXT/CSS'"] {
-        assert_eq!(read(kind), Ok(Some(2)), "{kind}");
+        assert_eq!(read(kind), Ok(Some(21)), "{kind}");
     }
     // Nor does such a sheet name elements, whatever its medium.
     let print = svg("<style type='text/plain' media='print'>a{fill:url(#b)}</style>");
@@ -902,8 +1008,8 @@ fn rules_that_repeat_a_selector_are_tried_once() {
 }
 
 #[test]
-fn a_drawing_with_more_rules_than_the_depth_check_reads_still_opens() {
-    // The depth check stops at 10,000 rules, and no rule here names an element. usvg applies them all.
+fn a_drawing_with_more_rules_than_the_importer_reads_still_opens() {
+    // `paths::import` stops at 10,000 rules. usvg applies them all.
     let css: String = (0..10_001).map(|n| format!("g .c{n}{{display:none}}")).collect();
     let rects: String = (9_000..10_002).map(|n| format!("<rect class='c{n}' width='1' height='1'/>")).collect();
     let tree = try_parse(&svg(&format!("<style>{css}</style><g>{rects}</g>")), &shallow()).unwrap();
@@ -922,7 +1028,9 @@ fn the_depth_is_measured_with_the_rules_that_can_change_it() {
         // An attribute, a `style` or another rule names one, and the rule for the same property takes its place.
         (deep("fill='url(#p)'"), ".b{fill:red}.b{stroke:red}", 1, 6),
         (deep("fill='url(#p)'"), ".a{fill:red}.b{stroke:red}", 1, 5),
-        (deep("style='stroke:red; FILL : url(#p)'"), ".a{fill:red !important}.b{stroke:red}", 1, 5),
+        (deep("style='stroke:red; fill : url(#p)'"), ".a{fill:red !important}.b{stroke:red}", 1, 5),
+        // usvg does not know this name.
+        (deep("style='stroke:red; FILL : url(#p)'"), ".a{fill:red !important}.b{stroke:red}", 0, 5),
         (deep(""), ".a{fill:url(#p)}.b{stroke:red}", 1, 6),
         (deep(""), ".a{fill:url(#p)}.b{stroke:red}#r{fill:red}", 2, 5),
         // The steps of a combinator count, whatever its rule sets.
@@ -930,15 +1038,15 @@ fn the_depth_is_measured_with_the_rules_that_can_change_it() {
     ] {
         let text = svg(&format!("<style>{css}</style>{body}"));
         let xml = roxmltree::Document::parse(&text).unwrap();
-        let mut rules = height_rules(&xml).unwrap();
-        let measure = |rules: &[CssRule]| {
-            let mut steps = 0;
-            (measure_height(&xml, DEPTH, rules, &mut steps), steps)
+        let mut sheets = Sheets::read(&xml);
+        let measure = |sheets: &Sheets<'_>| {
+            let walk = Walk { steps: Cell::new(0), first: None };
+            (measure_height(&xml, sheets, Some(&walk)), walk.steps.get())
         };
-        let all = measure(&rules);
-        drop_idle_rules(&xml, &mut rules);
-        assert_eq!((rules.len(), &all.0), (kept, &Ok(Some(expected))), "{css} on {body}");
-        assert_eq!(measure(&rules), all, "{css} on {body}");
+        let all = measure(&sheets);
+        sheets.drop_idle(&xml);
+        assert_eq!((sheets.rules.len(), all.0), (kept, Ok(expected)), "{css} on {body}");
+        assert_eq!(measure(&sheets), all, "{css} on {body}");
     }
 }
 
@@ -1238,18 +1346,16 @@ mod resource_limit_usage {
         assert_counts(&format!("{}{shallow_if_read}{plain}", quarter.repeat(4)), (5, 1, 1, 0), "the same, and no styles left");
     }
 
-    /// An embedded document in which each of 1,000 rectangles looks for a `q` in all those before it:
-    /// 499,500 selector tests for each of the `selectors`.
-    fn tested(selectors: usize) -> String {
-        let css = ["q~rect"].repeat(selectors).join(",");
-        embed(&svg(&format!("{}<style>{css}{{fill:red}}</style>", "<rect width='1' height='1'/>".repeat(1000))))
+    /// An embedded document that takes `times` 500,000 selector tests.
+    fn tested(times: usize) -> String {
+        embed(&nested_rects(&format!("<style>{}</style>", climbing(25 * times))))
     }
 
     #[test]
     fn embedded_svgs_share_the_selector_tests_one_document_may_take() {
         let plain = embed(&svg("<rect width='1' height='1'/>"));
-        assert_counts(&tested(5).repeat(2), (2, 0, 0, 0), "4,995,000 tests");
-        assert_counts(&format!("{}{plain}", tested(5).repeat(3)), (3, 1, 1, 0), "7,492,500 tests");
+        assert_counts(&tested(5).repeat(2), (2, 0, 0, 0), "5,000,000 tests");
+        assert_counts(&format!("{}{plain}", tested(5).repeat(3)), (3, 1, 1, 0), "7,500,000 tests");
         assert_counts(&format!("{}{plain}", tested(11)), (1, 0, 0, 1), "too many on its own");
         // The tests stop at those the first one left, so how many it takes on its own is not known.
         assert_counts(&format!("{}{}{plain}", tested(5), tested(11)), (2, 1, 1, 0), "too many on its own, after another");

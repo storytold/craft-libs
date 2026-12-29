@@ -242,6 +242,19 @@ impl Nesting {
         at
     }
 
+    /// A node that stands for all of `members`, each an element or what [`Nesting::gather`] returned. It has to be made
+    /// before the first [`Nesting::add`].
+    pub(super) fn gather_all(&mut self, members: impl IntoIterator<Item = u32>) -> u32 {
+        let has_references = self.has_references;
+        let at = size(&self.nodes);
+        self.nodes.push(EMPTY);
+        for member in members {
+            self.refer(at, member, Way::Mark);
+        }
+        self.has_references = has_references;
+        at
+    }
+
     /// Adds an element. Its parent has to be added before it.
     pub(super) fn add(&mut self, node: roxmltree::Node<'_, '_>, references: &References) {
         let at = index(node.id());

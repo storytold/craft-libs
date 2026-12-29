@@ -21,18 +21,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
   last one. An attribute in another namespace, such as `x:fill`, no longer hides the one that is converted, and one in
   the SVG namespace under a prefix, such as `s:fill`, counts as the attribute without a prefix does.
 - An id in `url()` or `href` is read as the conversion reads it, also with a space after the quote or a `)` in the quotes.
-- A rule that the check reads in another way than the conversion, for example because of a comment inside a class name,
-  no longer hides a reference. A style sheet that names elements and has such a rule is refused with `Error::Stylesheet`.
+- The style sheets are read and matched by the parser that the conversion uses. A drawing now opens when its style
+  sheets name elements and have a selector that is not supported, an `@media` block, another medium, more than 10,000
+  rules or a rule that the end of the sheet cuts short. Before, these were refused with `Error::Stylesheet`.
+- The steps that a selector makes back to a farther ancestor take nothing from the 5,000,000 selector tests of a drawing,
+  and neither does a selector that the conversion does not read.
 - A drawing whose references form a long loop can now be refused with `Error::TooDeep`: its depth is an upper limit.
   In a loop, what a marker or context paint can bring back counts each time.
 
 ### craft-svg: a selector with several steps finds every element it matches
 
-- In the style sheets that `paths::import` and the depth check of `tree` read, a descendant step or a `~` step tries the
-  farther elements when the nearest one does not lead to a match. Before, `.a > .b .c` missed a `.c` whose nearest `.b`
-  has another parent, so a shape could lose its style.
-- An attribute selector keeps a quote inside its value, as in `[id="a'"]`. One that asks for an empty word, as in
-  `[class~=""]`, is reported as not supported. It matches nothing.
+- In the style sheets that `paths::import` reads, a descendant step or a `~` step tries the farther elements when the
+  nearest one does not lead to a match. Before, `.a > .b .c` missed a `.c` whose nearest `.b` has another parent, so a
+  shape could lose its style.
+- An attribute selector keeps a quote inside its value, as in `[id="a'"]`.
 
 ### craft-svg, `vendor/usvg`: a filter primitive in box units covers the filter region by default
 
