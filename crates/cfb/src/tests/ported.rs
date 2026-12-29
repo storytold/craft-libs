@@ -4,7 +4,7 @@
 //! of a third-party reader (repeated FAT sectors, spare FAT sectors, zero-padded DIFAT sectors).
 //! Plus the limits, the listing API and exhaustive truncation and bit flips.
 
-use super::{bare_header, pattern, put_u32};
+use super::{bare_header, chain_steps, pattern, put_u32};
 use crate::{
     CompoundFile, ENDOFCHAIN, EntryKind, Error, FATSECT, FREESECT, Limits, NOSTREAM, SIGNATURE, Version, directory_names, has_entry_named,
     write_streams,
@@ -701,6 +701,120 @@ fn a_stream_cut_off_inside_its_last_mini_sector_fails_instead_of_coming_back_sho
     let cf = CompoundFile::open(&file[..ss + moved * ss + 448 + 16]).unwrap();
     assert_eq!(cf.read_path("a").unwrap(), data_a);
     assert!(cf.read_path("b").is_err());
+}
+
+/// Copies the 512-byte page `page` of stream `id`.
+fn page_of(cf: &CompoundFile<'_>, id: usize, page: usize) -> crate::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    cf.copy_stream_range(id, page as u64 * 512, 512, &mut out)?;
+    Ok(out)
+}
+
+/// Two streams of 200 sectors copied in turn, page by page, visit a few times the sectors of their chains, forward and
+/// backward. Following each page's chain from the start would visit 20,100 sectors for each stream.
+#[test]
+fn paged_copies_do_not_follow_the_chain_again_for_every_page() {
+    const PAGES: usize = 200;
+    let (left, right) = (pattern(PAGES * 512, 3), pattern(PAGES * 512, 8));
+    let bytes = foreign_file(&[("left", &left), ("right", &right)]);
+    for backward in [false, true] {
+        let cf = CompoundFile::open_reader(std::io::Cursor::new(bytes.clone()), Limits::default()).unwrap();
+        let before = chain_steps();
+        for page in 0..PAGES {
+            let page = if backward { PAGES - 1 - page } else { page };
+            for (name, data) in [("left", &left), ("right", &right)] {
+                assert_eq!(page_of(&cf, cf.find(name).unwrap(), page).unwrap(), data[page * 512..][..512], "{name} {page}");
+            }
+        }
+        let steps = chain_steps() - before;
+        assert!(steps <= 2 * 4 * PAGES, "{steps} steps for {PAGES} pages of two streams, backward: {backward}");
+        assert_eq!(cf.remembered_sectors(), 2 * PAGES);
+    }
+}
+
+/// A page of a chain that loops gives the same error whichever pages were copied before it, also where the stream is longer
+/// than the FAT. There the whole stream fails at the most steps a chain can take.
+#[test]
+fn a_looping_chain_gives_one_error_after_any_pages() {
+    for (pages, whole) in [(16, None), (200, Some("more than 129 sectors"))] {
+        let data = pattern(pages * 512, 4);
+        let mut bytes = foreign_file(&[("audio", &data)]);
+        let at = dir_at(&bytes, 1) + 116;
+        let first = u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+        // The chain goes to the seventh sector, back to the third and round again.
+        for (sector, next) in [(0, 6), (6, 2), (2, 6)] {
+            put_u32(&mut bytes, 512 + (first as usize + sector) * 4, first + next);
+        }
+        // The header counts one FAT sector, which holds 128 entries.
+        put_u32(&mut bytes, 44, 1);
+        let twice = format!("sector {} is visited twice", first + 6);
+        let error = Error::Invalid(format!("sector chain loops: {twice}"));
+        for before in [&[][..], &[2], &[0, 1, 2], &[2, pages - 1]] {
+            let cf = CompoundFile::open(&bytes).unwrap();
+            let id = cf.find("audio").unwrap();
+            for &page in before {
+                assert_eq!(page_of(&cf, id, page).is_ok(), page < 3, "{page} of {before:?}");
+            }
+            for page in [3, pages - 1] {
+                assert_eq!(page_of(&cf, id, page), Err(error.clone()), "page {page} of {pages} after {before:?}");
+            }
+        }
+        invalid_containing(CompoundFile::open(&bytes).unwrap().read_path("audio"), whole.unwrap_or(&twice));
+    }
+}
+
+/// The pages before the damage of a chain are copied, those after it give the damage as an error, and neither follows the
+/// chain again.
+#[test]
+fn paged_copies_of_a_damaged_chain_stop_at_the_damage() {
+    const PAGES: usize = 200;
+    const GOOD: usize = 150;
+    let data = pattern(PAGES * 512, 5);
+    // The sector after the last good one, in the FAT: an earlier sector, one past the FAT, and the end of the chain.
+    for (next, message) in [(Some(40), "loops"), (Some(1 << 20), "has no FAT entry"), (None, "truncated stream chain")] {
+        let mut bytes = foreign_file(&[("audio", &data)]);
+        let at = dir_at(&bytes, 1) + 116;
+        let first = u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+        put_u32(&mut bytes, 512 + (first as usize + GOOD - 1) * 4, next.map_or(ENDOFCHAIN, |next| first + next));
+        let cf = CompoundFile::open(&bytes).unwrap();
+        let id = cf.find("audio").unwrap();
+        let before = chain_steps();
+        for page in 0..GOOD {
+            assert_eq!(page_of(&cf, id, page).unwrap(), data[page * 512..][..512], "{message}: {page}");
+        }
+        // The sector past the FAT is part of the chain, and only the one after it is not known.
+        let past = GOOD + usize::from(message == "has no FAT entry");
+        for page in past..PAGES {
+            invalid_containing(page_of(&cf, id, page), message);
+        }
+        let steps = chain_steps() - before;
+        assert!(steps <= 4 * PAGES + 2, "{message}: {steps} steps for {PAGES} pages");
+        assert_eq!(cf.remembered_sectors(), past, "{message}");
+    }
+}
+
+/// Streams of a damaged file that share the sectors of one chain do not make the reader remember more sectors than the
+/// file has.
+#[test]
+fn remembered_chains_are_bounded_by_the_sectors_of_the_file() {
+    const PAGES: usize = 100;
+    let data = pattern(PAGES * 512, 7);
+    let small = pattern(4096, 9);
+    let mut bytes = foreign_file(&[("a", &data), ("b", &small), ("c", &small)]);
+    let start = dir_at(&bytes, 1) + 116;
+    let first = u32::from_le_bytes(bytes[start..start + 4].try_into().unwrap());
+    for entry in [2, 3] {
+        let at = dir_at(&bytes, entry) + 116;
+        put_u32(&mut bytes, at, first + entry as u32);
+        put_u32(&mut bytes, at + 4, ((PAGES - entry) * 512) as u32);
+    }
+    let sectors = bytes.len() / 512;
+    let cf = CompoundFile::open(&bytes).unwrap();
+    for (name, skipped) in [("a", 0), ("b", 2), ("c", 3), ("a", 0)] {
+        let last = PAGES - skipped - 1;
+        assert_eq!(page_of(&cf, cf.find(name).unwrap(), last).unwrap(), data[(PAGES - 1) * 512..], "{name}");
+        assert_eq!(cf.remembered_sectors(), last + 1, "{name}: a {sectors}-sector file has no room for two such chains");
+    }
 }
 
 #[test]

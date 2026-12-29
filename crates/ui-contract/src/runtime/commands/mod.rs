@@ -25,6 +25,7 @@ pub use board::clear_focus_vantage;
 pub use board::declare_child;
 #[doc(hidden)]
 pub use board::focus_within;
+pub(crate) use board::instance_shows;
 pub use board::keymap;
 #[doc(hidden)]
 pub use board::note_page_root;

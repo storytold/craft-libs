@@ -5,7 +5,7 @@ pub(crate) mod stories;
 
 use crate::contract::{
     Access, Accessible as _, Bind, BindCheck, BindMut, Common, Component, Cx, Edit as _, EditResponse, FieldLayout, Focus as _, MeasureCx, Outcome,
-    PaintUi, Props as _, Role, SideLabel, Sizing, Validity, WordSetCx as _,
+    PaintUi, Props as _, Remember as _, Role, SideLabel, Sizing, Validity, WordSetCx as _,
 };
 use crate::primitives::{IconSpec, TextRun};
 use crate::runtime::access::{FieldLabel, FieldLabelRole};
@@ -32,6 +32,13 @@ const LONG_STEP: f64 = 1.0;
 struct PointerFocus {
     requested_for: Option<(Option<egui::IdSalt>, egui::Id)>,
     revision: u64,
+}
+
+/// The edit target of the last pass; `seen` is false before the first one.
+#[derive(Clone, Default)]
+struct LastTarget {
+    seen: bool,
+    key: Option<egui::IdSalt>,
 }
 
 /// How a slider field arranges its caption, number field and slider.
@@ -115,6 +122,8 @@ pub struct SliderFieldStyle {
 /// the order they are read: the field then the slider when stacked, the slider then the field when inline. Clicking
 /// the label focuses the number field in either layout. A log, power, table or custom scale curves only the track:
 /// field, typing and steps stay in model units.
+///
+/// A mixed value shows the track without a thumb until an edit gives it a value.
 #[derive(crate::contract::Component, crate::contract::Props)]
 pub struct SliderField<'a> {
     #[common]
@@ -269,6 +278,17 @@ pub struct SliderField<'a> {
     /// rounds to zero unsigned: the slider and its field show that value the same way.
     #[prop(flag)]
     explicit_plus: bool,
+    /// The number field takes whole numbers only ([`NumberField::whole_only`]): a typed number with a fraction commits
+    /// rounded to the nearest whole number, then held to the whole numbers in the range, and is reported like one past
+    /// the range, in [`SliderFieldOutput::out_of_range`]. A drag on the number field's body scrubs by whole numbers
+    /// too, but one with `stored_offsets` that reaches a fractional range end holds that end. A drag on the slider or a
+    /// step is unchanged: a fractional [`step`](Self::step) still moves them, while a typed value does not snap to it.
+    #[prop(flag)]
+    whole_only: bool,
+    /// A typed decimal separator never reaches the number field's text ([`NumberField::refuse_typed_decimal`]): typing
+    /// 1.5 leaves 15. Pasted text keeps its separator.
+    #[prop(flag)]
+    refuse_typed_decimal: bool,
     /// A typed value is cut toward zero to the typed decimals instead of rounded ([`NumberField::truncate_typed`]): 2.5
     /// in a whole-number field is 2. A slider drag or a step is unchanged.
     #[prop(flag)]
@@ -308,8 +328,8 @@ pub struct SliderFieldOutput {
     /// when a press on the slider commits a typed number in the same pass, or from a key that a
     /// [`ScalarKeyPolicy`] handles.
     pub slid_events: usize,
-    /// A value typed into the field outside the range and clamped, in the pass it committed; never for a slider drag
-    /// or a step.
+    /// A value typed into the field outside the range and clamped, or with `whole_only` a typed fraction rounded, in the
+    /// pass it committed; never for a slider drag or a step.
     pub out_of_range: Option<RangeAlert>,
     /// Enter committed text in the field that is not a number, in that pass; the value stays.
     pub rejected: bool,
@@ -394,6 +414,8 @@ impl<'a> SliderField<'a> {
             select_on_focus: false,
             after_slider: AfterSlider::Stay,
             explicit_plus: false,
+            whole_only: false,
+            refuse_typed_decimal: false,
             truncate_typed: false,
             invalid_entries: false,
             edit_target: None,
@@ -427,7 +449,8 @@ impl<'a> SliderField<'a> {
     /// ([`NumberField::edit_target`]). Changing the key discards a value typed into the field and not yet committed,
     /// with its editor Undo/Redo and input-method composition, even when the two bound values are equal, so a later
     /// Enter or blur does not commit it to the new target. The field keeps its identity and focus. It also cancels a
-    /// drag on the slider (`CancelReason::HostChanged`), so the rest of that press does not change the new target.
+    /// drag or a wheel run on the slider (`CancelReason::HostChanged`), so the rest of that press or wheel gesture does
+    /// not change the new target.
     #[must_use]
     pub fn edit_target(mut self, key: impl egui::AsIdSalt) -> Self {
         self.edit_target = Some(egui::IdSalt::new(key));
@@ -511,6 +534,8 @@ impl<'a> SliderField<'a> {
             short: self.short,
             select_on_focus: self.select_on_focus,
             explicit_plus: self.explicit_plus,
+            whole_only: self.whole_only,
+            refuse_typed_decimal: self.refuse_typed_decimal,
             truncate_typed: self.truncate_typed,
             invalid_entries: self.invalid_entries,
             edit_target: self.edit_target,
@@ -567,6 +592,8 @@ struct Look {
     short: bool,
     select_on_focus: bool,
     explicit_plus: bool,
+    whole_only: bool,
+    refuse_typed_decimal: bool,
     truncate_typed: bool,
     invalid_entries: bool,
     edit_target: Option<egui::IdSalt>,
@@ -620,7 +647,6 @@ impl Look {
             Some(target) => slider.edit_target(target),
             None => slider,
         };
-        let slider = if self.blank { slider.hide_empty_thumb() } else { slider };
         let slider = match self.hue {
             Some(hue) => slider.hue(hue),
             None => slider,
@@ -772,6 +798,8 @@ impl Look {
         let field = if self.whole_steps { field.whole_steps() } else { field };
         let field = if self.select_on_focus { field.select_on_focus() } else { field };
         let field = if self.explicit_plus { field.explicit_plus() } else { field };
+        let field = if self.whole_only { field.whole_only(true) } else { field };
+        let field = if self.refuse_typed_decimal { field.refuse_typed_decimal(true) } else { field };
         let field = if self.truncate_typed { field.truncate_typed() } else { field };
         let field = if self.invalid_entries { field.invalid_entries() } else { field };
         let field = field.look(self.field_look);
@@ -899,10 +927,15 @@ impl Component for SliderField<'_> {
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        // The parts drop their own edits. Dropping the row's here gives them the new target's value in this pass.
+        let last = std::mem::replace(cx.memory::<LastTarget>(), LastTarget { seen: true, key: self.edit_target });
+        if last.seen && last.key != self.edit_target {
+            cx.drop_edit(self);
+        }
         let Some(policy) = self.key_policy.filter(|policy| policy.is_valid()) else { return };
         let helper = self.look().slider(&cx.label(), shown_of(cx.value()), None, None);
         while let Some((movement, modifiers)) = cx.intents().take_scalar_move() {
-            if !cx.resolved.enabled || cx.resolved.read_only || (cx.gesture().is_some() && !cx.in_wheel_run()) {
+            if !cx.resolved.enabled || cx.resolved.read_only || cx.in_press_gesture() {
                 continue;
             }
             if let Some(next) = helper.scalar_nudged(policy, cx.value().copied(), movement, modifiers) {

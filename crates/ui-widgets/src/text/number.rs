@@ -117,7 +117,9 @@ pub enum PopupSliderPlace {
     #[default]
     FieldAligned,
     /// An unframed strip below the chevron, with the thumb under it at the value shown when the slider opened. The strip
-    /// stays there while the value changes.
+    /// stays there while the value changes. When the field has no finite number, the middle of the range is under
+    /// the chevron and the strip has no thumb. The strip stays on screen, so near an edge the middle or the thumb
+    /// can be offset from the chevron.
     UnderThumb,
 }
 
@@ -375,6 +377,14 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// The change per point of scrub, in shown units. An omitted, non-positive or non-finite rate uses the field step.
     #[prop(quantity = "step")]
     scrub_step: Option<f64>,
+    /// What Up and Down add to the value as it is, in the shown unit; Shift+Up and Shift+Down add ten times that. Both
+    /// stay in the range: by 0.05, 40 goes to 40.05 and with Shift to 40.5. Every other way to step, and an arrow with
+    /// Alt or Ctrl, keeps the field's own step; so does a Shift arrow that
+    /// [`shift_fine_arrows`](Self::shift_fine_arrows) makes fine. A whole-only field with a popup slider rounds what it
+    /// adds to a whole number, at least 1. A step that is not a positive number changes nothing, and so does any step on
+    /// a field with a stepper of its own.
+    #[prop(quantity = "step")]
+    arrow_step: Option<f64>,
     /// The decimal precision of a scrub, in the shown unit, when the field needs different precision
     /// for its displayed text. The default uses the display and step precision.
     #[prop]
@@ -451,7 +461,9 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     #[prop]
     preset_click: PresetClick,
     /// A chevron after the field opens a slider over `range` below it; pressing the chevron and dragging moves the
-    /// value at once, as far as the slider would, and the release closes the slider.
+    /// value at once, as far as the slider would, and the release closes the slider. While the field has no finite
+    /// number (mixed, blank or a name) the slider has no thumb, and its first arrow or wheel step counts from the
+    /// middle of `range`, kept within the field's own range.
     #[prop]
     popup_slider: Option<RangeInclusive<f64>>,
     /// Where the popup slider opens: aligned to the field (the default) or as a strip with its opening thumb under
@@ -468,12 +480,13 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// back the value from before it opened ([`PopupSliderEscape::Restore`]).
     #[prop]
     popup_slider_escape: PopupSliderEscape,
-    /// The tooltip of the popup slider's thumb; none by default.
+    /// The tooltip of the popup slider's thumb; none by default. A slider without a thumb shows no tooltip.
     #[prop(into)]
     popup_slider_tooltip: Option<Tooltip>,
     /// Escape in the popup slider closes it and puts back the value from before the last drag or arrow step on the
     /// slider, keeping the steps before it; with no step since it opened the value stays. Without it, Escape keeps
-    /// every step. Only for a slider that keeps the last value ([`PopupSliderEscape::KeepLast`]).
+    /// every step. A finished step that gave a mixed field its value stays too, because an edit cannot make the value
+    /// mixed again. Only for a slider that keeps the last value ([`PopupSliderEscape::KeepLast`]).
     #[prop(flag)]
     popup_slider_escape_undoes_step: bool,
     /// The popup slider's chevron is a focus stop of its own after the field, named after the field ("Opacity slider"),
@@ -481,7 +494,8 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// on the field opens the slider.
     #[prop(flag)]
     popup_slider_focus_stop: bool,
-    /// A typed value goes to the nearest multiple of the step when it commits.
+    /// A typed value goes to the nearest multiple of the step when it commits. A [`whole_only`](Self::whole_only)
+    /// field does so only when the step is a whole number.
     #[prop]
     snap_typed: bool,
     /// Keep typed numbers in the draft until the field commits. Scrubbing, sliders and steps still edit as they move.
@@ -516,8 +530,8 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     #[prop(flag)]
     step_keeps_decimals: bool,
     /// Where the field can show fine steps, Shift+Up and Shift+Down step finely like Alt,
-    /// and Ctrl+Up and Ctrl+Down (Command on macOS) take large steps.
-    /// Defaults to false. Page keys retain the coarse step. Dialog and options bar keys,
+    /// and Ctrl+Up and Ctrl+Down (Command on macOS) take large steps. Both are of the field's own step, also with an
+    /// [`arrow_step`](Self::arrow_step). Defaults to false. Page keys retain the coarse step. Dialog and options bar keys,
     /// step buttons, the wheel and assistive steps keep their own bindings.
     #[prop]
     shift_fine_arrows: bool,
@@ -558,7 +572,8 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// The field takes whole numbers only, as `commit_decimals(0)` does, and a typed number with a fraction is
     /// reported like one past the range ([`NumberOutput::out_of_range`]): it commits rounded to the nearest whole
     /// number, half away from zero, then held to the whole numbers in the range (101 in 0 to 100.6 commits 100); a
-    /// range with no whole number in it holds it to its own ends. The Enter that commits a reported value stays with the
+    /// range with no whole number in it holds it to its own ends. Typed values do not snap to a fractional step
+    /// (`snap_typed`), which would round them a first time. The Enter that commits a reported value stays with the
     /// field, so an enclosing dialog's default button waits until the host has shown its alert.
     #[prop]
     whole_only: bool,
@@ -588,6 +603,20 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// refused and typed arithmetic still works; parsing remains unchanged (`NumberCodec::refuse_letters`).
     #[prop]
     refuse_letters: bool,
+    /// Text that is no number shows the field invalid while it is typed and commits as this value, in shown units,
+    /// instead of being dropped (`NumberCodec::unreadable_as`). With [`refuse_letters`](Self::refuse_letters) both `.`
+    /// and `,` still type. The mark the locale does not write is never a group mark, as with
+    /// [`strict_decimal`](Self::strict_decimal), so a decimal with it is unreadable and not a longer number. The value
+    /// is committed as it is, outside the range too: the range, whole-number and positive-only holds apply to typed
+    /// numbers, not to it. A draft of such text proposes nothing while it is typed. A mixed field, or a value type
+    /// with no blank, rejects empty text instead and keeps the value it held.
+    #[prop(quantity = "field value")]
+    unreadable_as: Option<f64>,
+    /// A typed number past the range is held to it for the host, which shows no alert for it: the Enter that commits
+    /// it is not kept back by [`whole_only`](Self::whole_only) either. A fraction in range that `whole_only` rounds
+    /// is still reported and still keeps its Enter. Off by default.
+    #[prop]
+    clamp_quietly: bool,
     /// Show, step and scrub from the bounded number without changing the binding or the gesture's original stored value.
     /// Relative text input still starts from that stored value, before display clamping.
     #[prop]
@@ -698,6 +727,9 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     step_ran: bool,
     /// The popup slider made this pass's edit ([`NumberOutput::slid`]).
     slid: bool,
+    /// A drag of the popup slider's arrow, which went with the slider, was committed in this pass
+    /// ([`NumberOutput::arrow_dragged`]).
+    arrow_dragged: bool,
     /// The text a step of this pass put in, in the shown unit, for a field that applies on commit: the next step of
     /// the same pass starts from it, as the draft changes only in the next pass.
     drafted: Option<f64>,
@@ -824,6 +856,8 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             commit_fractions: false,
             numeric_only: false,
             refuse_letters: false,
+            unreadable_as: None,
+            clamp_quietly: false,
             clamp_display: false,
             keeps_on_rounding: false,
             truncate_display: None,
@@ -851,11 +885,13 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             picked: None,
             bar_steps: false,
             shift_adds_ten: false,
+            arrow_step: None,
             label_scrub_only: false,
             preset_preview: Preview::Unchanged,
             stepped: false,
             step_ran: false,
             slid: false,
+            arrow_dragged: false,
             drafted: None,
             leading: Vec::new(),
             trailing: Vec::new(),
@@ -1373,7 +1409,13 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let codec = self.own_codec(units).round_trip_f32(self.round_trip_f32);
         let codec = if let Some(places) = self.truncate_display { codec.truncate_display(places) } else { codec };
         let codec = if self.numeric_only { codec.numeric_only() } else { codec };
-        let codec = if self.refuse_letters { codec.refuse_letters() } else { codec };
+        let refuses_letters = self.refuse_letters || codec.refuses_letters();
+        let codec = match (refuses_letters, self.unreadable_as) {
+            (true, Some(_)) => codec.refuse_letters_but_marks(),
+            (true, None) => codec.refuse_letters(),
+            (false, _) => codec,
+        };
+        let codec = if let Some(value) = self.unreadable_as { codec.unreadable_as(value).strict_decimal() } else { codec };
         let codec = if self.leading_plus_absolute { codec.leading_plus_absolute(true) } else { codec };
         let codec = if self.whole_percent_typing { codec.whole_percent_typing() } else { codec };
         let codec = if self.strict_decimal { codec.strict_decimal() } else { codec };
@@ -1856,14 +1898,24 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             if bar && bar_skips(mv, ctrl) {
                 continue;
             }
-            let Some((notches, scale)) = self.move_step(mv, mods, keyed, key_fine) else { continue };
+            let Some((notches, mut scale)) = self.move_step(mv, mods, keyed, key_fine) else { continue };
+            let plain = vertical && !(mods.fine || ctrl);
+            // A stepper reads the scale as the modifiers gave it, so the override leaves its field alone.
+            let own = self.arrow_step.filter(|step| plain && self.stepper.is_none() && step.is_finite() && *step > 0.0);
+            if let Some(step) = own {
+                // The scale is a share of the step `step_by` takes it of: a whole-only popup has a whole one.
+                let whole_popup = self.whole_only && self.popup_slider.is_some() && !self.step_keeps_decimals;
+                let of = self.rule().step;
+                let of = if whole_popup { whole_step(of) } else { of };
+                scale = step * if mods.extend { LARGE_STEPS } else { 1.0 } / of;
+            }
             if from_typed && invalid {
                 // The typing run's edit keeps what it applied (a number typed before the text that is no number), so
                 // dropping the draft below ends the run without putting back the value from before it.
                 cx.commit();
             }
-            let adds_ten = self.shift_adds_ten && mods.extend && !(mods.fine || ctrl);
-            let as_is = (bar || self.dialog_step_keys || adds_ten) && vertical;
+            let adds_ten = self.shift_adds_ten && mods.extend && plain;
+            let as_is = ((bar || self.dialog_step_keys) && vertical) || adds_ten || own.is_some();
             let stepped = self.step_by(cx, notches, scale, from_typed && invalid && empty, as_is);
             if from_typed {
                 // A draft that is no value goes: the step starts from blank or the applied value, and its text
@@ -1903,6 +1955,10 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let start = cx.value().cloned().or_else(V::blank).unwrap_or_else(|| V::of_number(self.rule().blank()));
         let mut ruled = self.ruled(&cx.env, false, names);
         ruled.stepped = cx.recall::<SteppedDraft>().0;
+        // Text that is no number commits as the fallback, but the draft stands for no number until then.
+        if ruled.misreads(&draft, &start) {
+            return None;
+        }
         let read = ruled.parse(&draft, &start).ok()?;
         self.shown_number(Some(&read))
     }
@@ -2207,8 +2263,13 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         Some(self.value.reborrow())
     }
 
-    /// A write-back equal to the proposal at the gesture's precision is the gesture's own write.
+    /// A write-back equal to the proposal at the gesture's precision is the gesture's own write. A NaN is the same as
+    /// another NaN, so a binding that keeps one does not end the gesture.
     fn same_value(&self, proposed: &V, host: &V) -> bool {
+        let nan = |value: &V| value.number().is_some_and(f64::is_nan);
+        if nan(proposed) && nan(host) {
+            return proposed.named() == host.named();
+        }
         if self.round_trip_f32 {
             return proposed.named() == host.named() && proposed.number().map(|v| v as f32) == host.number().map(|v| v as f32);
         }
@@ -2222,9 +2283,10 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         proposed == host || (proposed.named() == host.named() && at_precision(proposed) == at_precision(host))
     }
 
-    /// A drag on the body of a field not in edit (not with `label_scrub_only`), or on its side label with
-    /// `scrub_by_label`, moves by the scrub step per point;
-    /// a drag on the popup slider's chevron moves the value as far as the same drag on the slider.
+    /// Dragging the field body outside edit mode moves by the scrub step per point unless `label_scrub_only` is set.
+    /// With `scrub_by_label`, dragging the side label uses the same step.
+    /// Dragging the popup slider's chevron moves the value as far as the same drag on the slider.
+    /// A stored NaN or infinity scrubs from 0, as a blank field does.
     fn scrub(&self) -> Option<Scrub<V>> {
         let rule = self.rule();
         let field_rule = rule.clone();
@@ -2246,7 +2308,8 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         let decimals = self.commit_places().map_or(decimals, |places| places.min(decimals));
         let offset_precision = self.offset_precision;
         let scale = self.scale;
-        let whole_popup = self.whole_only && self.popup_slider.is_some();
+        let whole_only = self.whole_only;
+        let whole_popup = whole_only && self.popup_slider.is_some();
         let shown_rule = rule.clone();
         let clamp_display = self.clamp_display;
         let exact = self.round_trip_f32;
@@ -2258,11 +2321,17 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         // The cut goes toward where the scrub started, so a fine drag away from the start in either direction, from a
         // positive or a negative value, drops the fraction of a step instead of moving a whole one.
         let write = Arc::new(move |start: f64, number: f64| {
-            V::of_number(if exact {
+            if exact {
                 in_f32_range(number / scale, range.as_ref()).unwrap_or(fallback)
             } else if let OffsetPrecision::Stored(places) = offset_precision {
                 let from = truncate.then_some(start);
-                if whole_popup {
+                let at_end = || {
+                    let (stored, ends) = (stored_rule.store_shown(number, scale), stored_rule.bounds());
+                    stored == *ends.start() || stored == *ends.end()
+                };
+                // A whole-only field scrubs by whole shown numbers at the stored precision too. Without a popup
+                // slider (whose range is cut to whole bounds) a scrub to a fractional range end still holds that end.
+                if whole_popup || (whole_only && !at_end()) {
                     let shown = if truncate { truncate_toward(start, number, 0) } else { round_to(number, 0) };
                     stored_rule.store_whole_offset(shown, scale, places, from)
                 } else {
@@ -2271,15 +2340,19 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             } else {
                 let shown = field_rule.settle(if truncate { truncate_toward(start, number, decimals) } else { round_to(number, decimals) });
                 stored_rule.store_shown(shown, scale)
-            })
+            }
         });
-        let plain = Arc::clone(&write);
+        let (plain, part_write) = (Arc::clone(&write), Arc::clone(&write));
         let mut scrub = Scrub::new(
             drag,
-            move |value: &V| shown_rule.displayed(value.number().unwrap_or(0.0) * scale, clamp_display),
-            move |number| plain(number, number),
+            // A blank field or a stored NaN or infinity starts the scrub at 0.
+            move |value: &V| {
+                let number = value.number().filter(|number| number.is_finite()).map(|number| number * scale);
+                shown_rule.displayed(number.unwrap_or(0.0), clamp_display)
+            },
+            move |number| V::of_number(plain(number, number)),
         )
-        .write_from_start(move |start, number| write(start, number));
+        .write_from_start(move |start, number| V::of_number(write(start, number)));
         if !self.label_scrub_only {
             scrub = scrub.on_field();
         }
@@ -2298,6 +2371,16 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             }
             let rate = (shown.end() - shown.start()) / f64::from(self.track);
             scrub = scrub.part(SLIDER, ValueDrag::relative(rate, shown).modifiers(self.pointer_modifiers));
+            // The field can hold a wider range than the slider's track: rounding a drag of the arrow stops at the track's end.
+            // A whole track is cut to whole numbers above, and an exact f32 is not rounded to decimals. A track outside the
+            // field's range holds nothing, as the range comes first. The stored bounds decide that: two that differ can be the
+            // same number in the shown unit.
+            let (low, high) = (range.start().min(*range.end()), range.start().max(*range.end()));
+            let stored = Rule::new(self.range.as_ref(), None);
+            let on_track = low <= stored.high && high >= stored.low;
+            if !whole_only && !exact && on_track {
+                scrub = scrub.part_write(move |start, number| V::of_number(part_write(start, number).max(low).min(high)));
+            }
         }
         Some(scrub)
     }
@@ -2393,7 +2476,9 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         }
         // The Enter that committed a value the host reports is the alert's: the enclosing dialog does not take it as
         // its default button.
-        if self.whole_only && cx.text(&text_part::<V>()).and_then(|outcome| outcome.committed).is_some_and(|note| note.held.is_some()) {
+        // A quiet field's number past the range is held to it with no alert for the Enter to wait on.
+        let reported = |held: f64| !(self.clamp_quietly && !rule.bounds().contains(&held));
+        if self.whole_only && cx.text(&text_part::<V>()).and_then(|outcome| outcome.committed).and_then(|note| note.held).is_some_and(reported) {
             cx.intents().take(Intent::Submit);
         }
     }
@@ -2511,8 +2596,8 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         // An entry with a wrong decimal mark has one report, the invalid entry, whatever the range did to its number.
         // A strict field whose Enter over text that is no number lets it go (`cancel_rejected_submit`) reports that
         // entry too, with the number it went back to (not a number while it holds none: blank or mixed); focus that
-        // leaves such text lets it go silently, as before.
-        let refused = self.strict_decimal && self.options.cancel_rejected_submit && edit.rejected && !edit.text_lost_focus;
+        // leaves such text, with Tab or a press elsewhere, lets it go silently.
+        let refused = self.strict_decimal && text.is_some_and(|outcome| outcome.refused);
         // A field that reports every invalid entry also reports the focus that leaves text that is no number.
         let unreadable = self.invalid_entries && edit.rejected;
         let invalid_entry = committed
@@ -2525,9 +2610,15 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             .then(|| edit.events.iter().find_map(emptied_from))
             .flatten()
             .map(|before| self.range_alert(before, Some(before)));
+        // A step or text committed beside a drag of the arrow is not the drag's.
+        let arrow_moves =
+            |phase: PressPhase| matches!(phase, PressPhase::DragStart { .. } | PressPhase::Drag { .. } | PressPhase::Release { click: false, .. });
+        let arrow_dragged = self.arrow_dragged
+            || (committed.is_none() && !self.stepped && cx.part_if_declared(SLIDER).is_some_and(|arrow| arrow_moves(arrow.press.phase)));
         NumberOutput {
             // The slider's gesture can stay open over passes in which it edits nothing.
             slid: self.slid && !edit.events.is_empty(),
+            arrow_dragged: arrow_dragged && !edit.events.is_empty(),
             edit,
             stepped: self.step_ran,
             preset: self.picked,

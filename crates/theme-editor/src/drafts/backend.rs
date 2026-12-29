@@ -2,6 +2,8 @@
 //! web), or one item of the settings store.
 
 use super::items::{HeldItem, ItemsBox};
+#[cfg(not(target_arch = "wasm32"))]
+use craft_host::FileError;
 use craft_host::Files;
 #[cfg(not(target_arch = "wasm32"))]
 use craft_platform::autosave::{RecoveryEntry, RecoveryMeta, RecoveryStore};
@@ -18,8 +20,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 /// A record an earlier run left, and where it was found.
 pub(super) struct Leftover {
     origin: Origin,
-    /// The record's bytes; none when they could not be read.
-    pub(super) bytes: Option<Vec<u8>>,
+    /// The record's bytes, or why they could not be read.
+    pub(super) bytes: Result<Vec<u8>, String>,
 }
 
 enum Origin {
@@ -105,23 +107,35 @@ impl Backend {
         }
     }
 
-    /// The records earlier runs left, read through `files` where they are files.
-    pub(super) fn leftovers(&self, files: &dyn Files) -> Vec<Leftover> {
+    /// The records earlier runs left, read through `files` where they are files. An error when browser storage cannot be
+    /// listed.
+    pub(super) fn leftovers(&self, files: &dyn Files) -> Result<Vec<Leftover>, String> {
         #[cfg(target_arch = "wasm32")]
         let _ = files;
-        match self {
+        Ok(match self {
             #[cfg(not(target_arch = "wasm32"))]
             Backend::Recovery(store) => store
                 .leftovers()
                 .into_iter()
                 .filter(|entry| entry.meta.extension == super::EXTENSION)
-                .map(|entry| Leftover { bytes: files.read(&entry.path).ok(), origin: Origin::Recovery(entry) })
+                .filter_map(|entry| match files.read(&entry.path) {
+                    // Another window of the app removed it since the listing.
+                    Err(FileError::NotFound(_)) => None,
+                    read => Some(Leftover { bytes: read.map_err(|error| error.to_string()), origin: Origin::Recovery(entry) }),
+                })
                 .collect(),
             Backend::Settings(settings) => settings.leftovers(),
-            Backend::Items(items) => items.leftovers().into_iter().map(|(held, bytes)| Leftover { origin: Origin::Items(held), bytes }).collect(),
+            Backend::Items(items) => {
+                let records = items.leftovers().map_err(|error| error.to_string())?;
+                let left = |(held, read): (HeldItem, io::Result<Vec<u8>>)| Leftover {
+                    bytes: read.map_err(|error| error.to_string()),
+                    origin: Origin::Items(held),
+                };
+                records.into_iter().map(left).collect()
+            }
             #[cfg(feature = "testing")]
             Backend::Probe(_) => Vec::new(),
-        }
+        })
     }
 
     /// Makes document `doc`'s next write replace `left`. False when another window of the app changed or removed `left`
@@ -403,7 +417,7 @@ impl SettingsBox {
         let records = lock(&self.known).item.records.clone();
         let (own, bare): (Vec<_>, Vec<_>) = records.into_iter().partition(|(key, _)| key.contains(':'));
         let left = |(key, stored): (String, Value)| Leftover {
-            bytes: Some(text_of(&stored).unwrap_or_default().as_bytes().to_vec()),
+            bytes: Ok(text_of(&stored).unwrap_or_default().as_bytes().to_vec()),
             origin: Origin::Settings(Held { key: own_key(&key, &stored), stored }),
         };
         own.into_iter().chain(bare).map(left).collect()

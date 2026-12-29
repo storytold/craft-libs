@@ -48,6 +48,21 @@ pub trait Device<'a> {
         mask: Option<SoftMask<'a>>,
         blend_mode: BlendMode,
     );
+    /// Begin the implicit knockout group for a single combined fill-and-stroke operation.
+    fn push_fill_stroke_group(&mut self, mask: Option<SoftMask<'a>>, blend_mode: BlendMode) {
+        self.push_transparency_group(1.0, mask, blend_mode);
+        self.set_knockout();
+    }
+    /// End the implicit group begun by [`Device::push_fill_stroke_group`].
+    fn pop_fill_stroke_group(&mut self) {
+        self.pop_transparency_group();
+    }
+    /// Whether this device collects uncolored Type 3 glyph fills and stroke outlines into text
+    /// runs. Such a device receives the shapes directly, without the glyph's implicit
+    /// fill-and-stroke group.
+    fn collects_type3_glyph_shapes(&self) -> bool {
+        false
+    }
     /// Draw a glyph.
     fn draw_glyph(
         &mut self,
@@ -104,6 +119,9 @@ pub trait Device<'a> {
     /// `actual_text`, when the sequence has both).
     fn language(&mut self, _lang: &[u8]) {}
     /// Called at the end of a marked content sequence (EMC).
+    ///
+    /// Craft patch (stream state): also for a sequence that is still open where its content stream
+    /// ends, and not for an `EMC` without a sequence in the same stream, so the calls nest.
     fn end_marked_content(&mut self) {}
     /// Craft patch (text operators): a text object begins (`BT`; ISO 32000-2 §9.4). Calls nest
     /// where a form or a glyph procedure drawn within a text object has one of its own.
@@ -132,47 +150,59 @@ pub trait Device<'a> {
     /// elements drawn before it in the group (ISO 32000-2, knockout groups), until the
     /// matching `pop_transparency_group`.
     fn set_knockout(&mut self) {}
-    /// PdfCraft patch (39): an element whose shape is `shape` (device space) is about to be
-    /// drawn into a transparency group of its own. In a knockout group (`set_knockout`) the
-    /// element replaces what the group drew under its shape, so a device clears that first;
-    /// the element's layer then composites over the cleared area as usual.
-    fn knockout_shape(&mut self, _shape: &BezPath) {}
-    /// PdfCraft patch (39): whether `knockout_shape` would clear anything now, that is whether
-    /// the innermost transparency group is a knockout group. Lets the interpreter skip work it
-    /// only needs for the clear.
+    /// Craft patch (knockout groups): pushes a knockout group that is not isolated and is entered at
+    /// full opacity, without a soft mask and with Normal blending. Its initial backdrop is what is
+    /// drawn under it, so each of its elements blends with that in its own blend mode (ISO 32000-2
+    /// §11.4.6). `pop_transparency_group` ends it.
+    ///
+    /// Returns `false`, the default, when the device can't start a group from what is under it. It then
+    /// has pushed nothing, and gets `push_transparency_group` and `set_knockout` instead.
+    fn push_knockout_over_backdrop(&mut self) -> bool {
+        false
+    }
+    /// Craft patch (knockout groups): the alpha source parameter (`AIS`; ISO 32000-2 §11.6.4.3) for the
+    /// paints and transparency groups that follow, until the next call: whether the soft mask and the
+    /// constant alpha are part of their shape rather than their opacity. Called where `set_blend_mode`
+    /// is called for a paint, and before `push_transparency_group`. The two differ only in a knockout
+    /// group.
+    fn set_alpha_is_shape(&mut self, _alpha_is_shape: bool) {}
+    /// PdfCraft patch (39): whether the innermost transparency group is a knockout group. The
+    /// interpreter then tells the device the unmasked and color keyed images (`knockout_image_shape`).
     fn in_knockout_group(&mut self) -> bool {
         false
     }
-    /// PdfCraft patch (39): `image`, an unmasked raster image, is about to be drawn with
-    /// `transform` in a knockout group. A device that will draw it (it isn't skipped and it
-    /// decodes) clears what the group drew under its placement rectangle first, so the image
-    /// replaces it. Decided by the device, at the size it draws the image, so the draw reuses
-    /// that decode.
-    fn knockout_image(&mut self, _image: &crate::RasterImage<'_>, _transform: Affine) {}
-    /// PdfCraft patch (39): whether a transparency group drawn now is an element of a knockout
-    /// group that the device wants cleared under the group's shape first. If so the
-    /// interpreter draws the group's content once between `begin_knockout_erase` and
-    /// `end_knockout_erase`, in which every paint clears what is under its shape instead of
-    /// painting, and then draws the group as usual, in a layer of its own.
+    /// PdfCraft patch (39): whether a transparency group drawn now is an element of a knockout group.
+    /// Asked before each transparency group. If so the interpreter pushes a layer for it, also when it
+    /// would otherwise draw it straight onto its parent, where its elements would knock each other out.
+    ///
+    /// Craft patch (knockout groups): the group is interpreted once. It is no longer drawn in an erase
+    /// pass first, from which the method has its name.
     fn knockout_erase_wanted(&mut self) -> bool {
         false
     }
-    /// PdfCraft patch (39): see `knockout_erase_wanted`.
-    fn begin_knockout_erase(&mut self) {}
-    /// PdfCraft patch (39): see `knockout_erase_wanted`.
-    fn end_knockout_erase(&mut self) {}
-    /// PdfCraft patch (67): the knockout group just pushed (`set_knockout`) is drawn once per
-    /// blend mode its elements use, each pass into a layer of its own composited with that
-    /// mode. In this pass only elements whose blend mode is `mode` paint; every other element
-    /// clears what is under its shape, as it would replace it. Each pixel then holds the last
-    /// element covering it in exactly one pass, which composites it with the group's backdrop
-    /// in that element's own blend mode (#4886).
-    fn begin_knockout_pass(&mut self, _mode: BlendMode) {}
-    /// PdfCraft patch (67): ends the pass `begin_knockout_pass` started, before the layer is
-    /// popped. Returns the other blend modes the pass's elements used, each once. A device
-    /// that doesn't track them returns none, and the group is drawn in one Normal pass.
-    fn end_knockout_pass(&mut self) -> Vec<BlendMode> {
-        Vec::new()
+    /// PdfCraft patch (39): `image`, an unmasked raster image, is about to be drawn with
+    /// `transform` in a knockout group. A device without shapes (see `set_alpha_is_shape`) that will
+    /// draw it can clear what the group drew under its placement rectangle here, so the image
+    /// replaces it. Only the default `knockout_image_shape` calls this.
+    fn knockout_image(&mut self, _image: &crate::RasterImage<'_>, _transform: Affine) {}
+    /// Craft patch (image masks and the soft mask): as `knockout_image`, for an image that is
+    /// unmasked or colour keyed, with the `opacity`, `soft_mask` and `blend_mode` of the
+    /// transparency group it is then drawn in. The shape to clear is the placement rectangle,
+    /// without what a colour key leaves out ([`crate::RasterImage::is_color_keyed`]). With
+    /// [`crate::RasterImage::alpha_is_shape`] the opacity and the soft mask bound it as well.
+    ///
+    /// The default passes an unmasked image to `knockout_image`.
+    fn knockout_image_shape(
+        &mut self,
+        image: &crate::RasterImage<'_>,
+        transform: Affine,
+        _opacity: f32,
+        _soft_mask: Option<&SoftMask<'_>>,
+        _blend_mode: BlendMode,
+    ) {
+        if !image.is_color_keyed() {
+            self.knockout_image(image, transform);
+        }
     }
     /// PdfCraft patch (70): draw the contents of an isolated transparency group that blends
     /// in `DeviceCMYK` (ISO 32000-2 §11.3.4), already inside the layer it is composited

@@ -15,6 +15,8 @@ pub(crate) mod pass_through;
 pub(crate) mod read_only_actions;
 pub(crate) mod scope;
 pub(crate) mod scrolled;
+pub(crate) mod set_sizes;
 pub(crate) mod static_text;
 pub(crate) mod sub_node_keys;
 pub(crate) mod viewports;
+pub(crate) mod web_aria;

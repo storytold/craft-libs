@@ -60,6 +60,10 @@ pub enum PublishError {
     /// Retries ran out on server errors or a lost connection.
     #[error("network: {0}")]
     Network(String),
+    /// Nothing was sent: the app's log records whole requests or addresses, which hold the account's
+    /// tokens or the upload session's address. An upload can go on once the log is below trace level.
+    #[error("nothing is sent while the log records network data: turn off trace logging")]
+    LogRecordsRequests,
     /// The server took no new bytes over several attempts.
     #[error("the upload stopped making progress")]
     Stalled,

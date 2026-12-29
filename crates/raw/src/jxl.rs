@@ -2,6 +2,7 @@
 //!
 //! Per the DNG 1.7 specification a JPEG XL chunk holds N-bit unsigned integers (8 ≤ N ≤ 16) or 16-bit
 //! floats, in 1 or 3 planes, as either a bare codestream or an ISO-BMFF container; jxl-oxide reads both.
+//! It is given only the boxes of a container that pixels are decoded from.
 //!
 //! jxl-oxide renders every channel as `f32`: integer samples come out as `value / (2^bits − 1)` with
 //! `bits` the codestream's own declared bit depth, so scaling back by that maximum and rounding gives the
@@ -214,11 +215,13 @@ fn open(src: &[u8], cw: usize, ch: usize, vw: usize, vh: usize, cpp: usize, bits
     let pixels = cw.saturating_mul(ch);
     let budget = |planes: usize| pixels.saturating_mul(planes).saturating_mul(BYTES_PER_SAMPLE);
     let tracker = AllocTracker::with_limit(budget(cpp).saturating_add(MARGIN_BYTES));
+    #[expect(clippy::disallowed_methods, reason = "the decoder has a tracker and reads from pixel_boxes")]
     let mut img = JxlImage::builder()
         .pool(JxlThreadPool::none()) // chunks are already decoded in parallel
         .force_wide_buffers(true) // see the module documentation
         .alloc_tracker(tracker.clone())
-        .read(std::io::Cursor::new(src))
+        // the decoder would store and unpack the other boxes of a container outside that budget
+        .read(craft_jxl::pixel_boxes(src))
         .map_err(corrupt)?;
     // lossy (VarDCT) decoding always works on three colour channels, even for a grey tile
     if cpp == 1 && img.frame_header(0).is_some_and(|f| f.encoding == Encoding::VarDct) {
@@ -262,18 +265,26 @@ pub(crate) fn check(src: &[u8], cw: usize, ch: usize, vw: usize, vh: usize, cpp:
 /// in-image size `vw × vh` fills the top-left of that, the rest stays 0.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn decode(src: &[u8], cw: usize, ch: usize, vw: usize, vh: usize, cpp: usize, bits: u32, float: bool) -> Result<ChunkPx> {
-    let (img, max, output) = open(src, cw, ch, vw, vh, cpp, bits, float)?;
+    let (mut img, max, output) = open(src, cw, ch, vw, vh, cpp, bits, float)?;
     if img.num_loaded_keyframes() == 0 {
         return Err(corrupt("no complete frame"));
     }
+    // a spot colour is an extra channel, not part of the raw planes
+    img.set_render_spot_color(false);
     let render = img.render_frame(0).map_err(corrupt)?;
-    let fb = render.image_all_channels();
-    let (jw, jh, fc) = (fb.width(), fb.height(), fb.channels());
+    // the colour planes (then alpha) a row at a time: an interleaved copy of every channel is outside
+    // the decoder's budget
+    let mut stream = render.stream();
+    let (jw, jh, fc) = (stream.width() as usize, stream.height() as usize, stream.channels() as usize);
     if jw == 0 || jh == 0 || jw > cw || jh > ch || fc < cpp {
         return Err(corrupt(format!("rendered {jw}×{jh}×{fc}, expected {cw}×{ch}×{cpp}")));
     }
     let n = cw.saturating_mul(ch).saturating_mul(cpp);
-    let rows = fb.buf().chunks_exact(jw * fc);
+    let mut row = vec![0f32; jw * fc];
+    let mut read_row = |row: &mut [f32]| match stream.write_to_buffer(row) {
+        n if n == row.len() => Ok(()),
+        _ => Err(corrupt("too few samples")),
+    };
     // lossy data: restore the declared primaries and transfer curve (see the module documentation)
     let (matrix, curve) = match output {
         Output::FromXyb { matrix, curve } => (matrix, curve),
@@ -294,8 +305,9 @@ pub(crate) fn decode(src: &[u8], cw: usize, ch: usize, vw: usize, vh: usize, cpp
     };
     Ok(if float {
         let mut out = vec![0f32; n];
-        for (dst, src) in out.chunks_exact_mut(cw * cpp).zip(rows) {
-            for (d, s) in dst.chunks_exact_mut(cpp).zip(src.chunks_exact(fc)) {
+        for dst in out.chunks_exact_mut(cw * cpp).take(jh) {
+            read_row(&mut row)?;
+            for (d, s) in dst.chunks_exact_mut(cpp).zip(row.chunks_exact(fc)) {
                 restore(s, d);
             }
         }
@@ -303,8 +315,9 @@ pub(crate) fn decode(src: &[u8], cw: usize, ch: usize, vw: usize, vh: usize, cpp
     } else {
         let mut out = vec![0u16; n];
         let mut px = [0f32; 3];
-        for (dst, src) in out.chunks_exact_mut(cw * cpp).zip(rows) {
-            for (d, s) in dst.chunks_exact_mut(cpp).zip(src.chunks_exact(fc)) {
+        for dst in out.chunks_exact_mut(cw * cpp).take(jh) {
+            read_row(&mut row)?;
+            for (d, s) in dst.chunks_exact_mut(cpp).zip(row.chunks_exact(fc)) {
                 restore(s, &mut px[..cpp]);
                 // `as` saturates (NaN → 0): lossy overshoot clips to the integer range
                 d.iter_mut().zip(&px).for_each(|(d, s)| *d = (s * max).round() as u16);
@@ -318,6 +331,23 @@ pub(crate) fn decode(src: &[u8], cw: usize, ch: usize, vw: usize, vh: usize, cpp
 mod tests {
     use super::*;
     use jxl_oxide::color::Customxy;
+
+    #[test]
+    fn integer_tiles_decode_as_normalized_floats_with_zero_padding() {
+        use zune_core::bit_depth::BitDepth;
+        use zune_core::colorspace::ColorSpace;
+        use zune_core::options::EncoderOptions;
+
+        let samples = [1_u16, 1234, 65535, 4096, 32768, 64000];
+        let bytes: Vec<u8> = samples.iter().flat_map(|v| v.to_ne_bytes()).collect();
+        let options = EncoderOptions::new(3, 2, ColorSpace::Luma, BitDepth::Sixteen);
+        let mut tile = Vec::new();
+        zune_jpegxl::JxlSimpleEncoder::new(&bytes, options).encode(&mut tile).unwrap();
+
+        let ChunkPx::F32(px) = decode(&tile, 4, 3, 3, 2, 1, 16, true).unwrap() else { panic!("expected float samples") };
+        let [a, b, c, d, e, f] = samples.map(|v| f32::from(v) / 65535.0);
+        assert_eq!(px, [a, b, c, 0.0, d, e, f, 0.0, 0.0, 0.0, 0.0, 0.0]);
+    }
 
     fn linear(primaries: Primaries) -> ColourEncoding {
         ColourEncoding::Enum(EnumColourEncoding {
@@ -515,7 +545,88 @@ mod tests {
         bits.as_chunks::<8>().0.iter().map(|b| b.iter().enumerate().fold(0, |a, (i, v)| a | v << i)).collect()
     }
 
+    /// [`SRGB_TILE`] in a container that has a box of type `kind` before the codestream.
+    fn tile_with_box(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+        let boxed = |kind: &[u8; 4], data: &[u8]| [(data.len() as u32 + 8).to_be_bytes().as_slice(), kind, data].concat();
+        [b"\0\0\0\x0cJXL \r\n\x87\n".as_slice(), &boxed(b"ftyp", b"jxl \0\0\0\0jxl "), &boxed(kind, data), &boxed(b"jxlc", SRGB_TILE)].concat()
+    }
+
+    /// Neither box holds valid data, so the decoder fails on it when it is given one.
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "the test shows what the decoder does with the box")]
+    fn boxes_that_hold_no_pixels_are_not_given_to_the_decoder() {
+        for (kind, data) in [(b"jbrd", b"\0".as_slice()), (b"brob", b"Exif\xff\xff\xff")] {
+            let tile = tile_with_box(kind, data);
+            assert!(JxlImage::builder().read(tile.as_slice()).is_err(), "the decoder reads the box");
+            check(&tile, 16, 16, 16, 16, 3, 16, false).unwrap();
+            let ChunkPx::U16(px) = decode(&tile, 16, 16, 16, 16, 3, 16, false).unwrap() else { panic!("integer samples") };
+            let ChunkPx::U16(bare) = decode(SRGB_TILE, 16, 16, 16, 16, 3, 16, false).unwrap() else { panic!("integer samples") };
+            assert_eq!(px, bare);
+        }
+    }
+
+    /// Counts what the two memory tests measure.
+    #[cfg(target_os = "linux")]
+    #[global_allocator]
+    static ALLOCATOR: craft_testkit::peak_memory::PeakAlloc = craft_testkit::peak_memory::PeakAlloc;
+
+    /// The header of a `jbrd` box with no markers but the end of image, one component and four empty
+    /// Huffman tables, then the Brotli stream of 64 MiB of `a`.
+    #[cfg(target_os = "linux")]
+    const JBRD_64_MIB: [u8; 76] = [
+        0x32, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, //
+        0xcf, 0xff, 0xff, 0x7f, 0xf8, 0x25, 0xc2, 0xe2, 0xb1, 0x40, 0x20, 0xf7, 0xfe, 0x9f, 0xff, 0xff, 0xff, 0xf0, 0x4b, 0x00, 0xc4, 0x61, 0x01,
+        0x80, 0xee, 0xfd, 0x3f, 0xff, 0xff, 0xff, 0xe1, 0x97, 0x00, 0x88, 0xc3, 0x22, 0x00, 0xdd, 0xfb, 0x7f, 0xfe, 0xff, 0xff, 0xc3, 0x2f, 0x01,
+        0x10, 0x87, 0x05, 0x00, 0xba, 0xf7, 0xff, 0x03,
+    ];
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn compressed_boxes_of_a_tile_are_not_unpacked() {
+        use craft_testkit::peak_memory;
+
+        peak_memory::isolated("jxl::tests::compressed_boxes_of_a_tile_are_not_unpacked", || {
+            const LIMIT: u64 = 16 << 20;
+            let brotli = &JBRD_64_MIB[22..];
+            let jbrd = tile_with_box(b"jbrd", &JBRD_64_MIB);
+            let nested = tile_with_box(b"brob", &[b"jbrd".as_slice(), &JBRD_64_MIB].concat());
+            let exif = tile_with_box(b"brob", &[b"Exif".as_slice(), brotli].concat());
+            let xmp = tile_with_box(b"brob", &[b"xml ".as_slice(), brotli].concat());
+            for (name, tile) in [("jbrd", &jbrd), ("jbrd in brob", &nested), ("Exif in brob", &exif), ("XMP in brob", &xmp)] {
+                let (checked, grown) = peak_memory::growth(|| check(tile, 16, 16, 16, 16, 3, 16, false));
+                assert!(grown < LIMIT, "{name}: reading the headers raised the peak by {grown} bytes");
+                checked.unwrap();
+                let (decoded, grown) = peak_memory::growth(|| decode(tile, 16, 16, 16, 16, 3, 16, false));
+                assert!(grown < LIMIT, "{name}: decoding raised the peak by {grown} bytes");
+                assert!(matches!(decoded, Ok(ChunkPx::U16(_))), "{name}");
+            }
+        });
+    }
+
+    /// A lossless 8-bit RGB codestream of 512 × 512 pixels with 61 alpha channels, all samples 255
+    /// (original work). Its channels need more than the 12 MiB of decoder memory such a tile is allowed.
+    #[cfg(target_os = "linux")]
+    const TILE_OF_64_CHANNELS: &[u8] = &[
+        0xff, 0x0a, 0xf8, 0x0f, 0xfe, 0x83, 0xf3, 0xc0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x97, 0x08, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0x18, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x10, 0x00, 0x20, 0x00, 0x1b, 0xf2, 0x5f, 0xf4, 0x0f, 0xff, 0xbe, 0x01,
+    ];
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn extra_channels_of_a_tile_are_refused_before_they_take_memory() {
+        use craft_testkit::peak_memory;
+
+        peak_memory::isolated("jxl::tests::extra_channels_of_a_tile_are_refused_before_they_take_memory", || {
+            const LIMIT: u64 = 16 << 20; // the budget of the tile, and room for what the decoder does not track
+            check(TILE_OF_64_CHANNELS, 512, 512, 512, 512, 3, 8, false).unwrap();
+            let (decoded, grown) = peak_memory::growth(|| decode(TILE_OF_64_CHANNELS, 512, 512, 512, 512, 3, 8, false));
+            assert!(matches!(&decoded, Err(RawError::Corrupt(message)) if message.contains("failed to allocate")), "the tile is refused");
+            assert!(grown < LIMIT, "decoding raised the peak by {grown} bytes");
+        });
+    }
+
+    #[test]
+    #[expect(clippy::disallowed_methods, reason = "the test looks at every rendered channel of a 16 × 16 tile")]
     fn lossy_grey_tiles_decode_to_the_luminance_of_their_colour() {
         let srgb_eotf = |v: f32| if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
         let y = rgb_to_xyz(BT2100)[1].map(|v| v as f32);

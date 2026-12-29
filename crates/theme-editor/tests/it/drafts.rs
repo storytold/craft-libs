@@ -47,6 +47,33 @@ fn a_draft_written_in_one_run_is_restored_in_the_next() {
     assert!(written.contains("kept by every write"), "an unknown key of the loaded file survives the write: {written}");
 }
 
+/// A record in the recovery folder that cannot be read is noted and stays for a later restore. One that another window of
+/// the app removed since the folder was listed is no fault.
+#[trial]
+fn a_restore_notes_a_draft_file_it_cannot_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut sessions = Sessions::default();
+    sessions.open(library_session()).edit(panel(70)).unwrap();
+    Drafts::open(dir.path()).unwrap().flush(&sessions);
+    let record = |entry: io::Result<std::fs::DirEntry>| {
+        let path = entry.unwrap().path();
+        (path.extension() == Some(craft_theme_editor::drafts::EXTENSION.as_ref())).then_some(path)
+    };
+    let record = std::fs::read_dir(dir.path()).unwrap().find_map(record).expect("the draft's record");
+    let aside = dir.path().join("aside");
+    std::fs::rename(&record, &aside).unwrap();
+    // Reading a folder as a file fails on every system.
+    std::fs::create_dir(&record).unwrap();
+    let mut drafts = Drafts::open(dir.path()).unwrap();
+    assert!(drafts.restore(&NoPickFiles::default()).is_empty(), "the record cannot be read");
+    assert!(drafts.take_note().is_some(), "the failed read is noted");
+    std::fs::remove_dir(&record).unwrap();
+    std::fs::rename(&aside, &record).unwrap();
+    assert!(drafts.restore(&craft_host::ScriptedFiles::default()).is_empty(), "a file service that does not find the record");
+    assert_eq!(drafts.take_note(), None, "a record that is gone is not noted");
+    assert_eq!(drafts.restore(&NoPickFiles::default()).len(), 1, "a later restore brings the draft back");
+}
+
 /// Holds the write job of `sessions`' one dirty draft in `probe`'s store, runs `change` while that write is running, and
 /// returns the first store step after it (`change` waiting for the write, leaving a removal to it, or reaching the
 /// store); none when `change` did none of these. The write is let go when `change` waits for it, or else when `change`

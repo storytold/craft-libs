@@ -608,6 +608,16 @@ impl<'a> RasterDisplay<'a> {
         (image, read)
     }
 
+    /// Discard a display's source textures and retained detail pixels after its document closes, even when the
+    /// display is hidden. Pass the context and the `response.id` from its last [`RasterDisplayOutput`].
+    /// Call this outside the display's show pass, before its id is reused. Showing it again reads the source anew, and
+    /// a `MemoView` that showed it runs again instead of replaying it.
+    pub fn release_cached(ctx: &Context, id: Id) {
+        Self::release(ctx, id);
+        crate::runtime::memory::with_session(ctx, id, |held: &mut Held| *held = Held::default());
+        crate::runtime::invalidate_owner(ctx, id);
+    }
+
     /// Drops every texture of this display.
     fn release(ctx: &Context, id: Id) {
         for (sampling, wrap) in Self::samplings() {

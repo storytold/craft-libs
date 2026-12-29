@@ -57,7 +57,7 @@ const OLD_GEOMETRY: [&[u8]; 6] = [b"MediaBox", b"CropBox", b"BleedBox", b"TrimBo
 
 impl Sheets<'_> {
     /// Refuse annotation print/view visibility the Windows renderer cannot preserve.
-    #[cfg(windows)]
+    #[cfg(any(test, windows))]
     pub(crate) fn check_print_annotations(&self) -> Result<(), Error> {
         if self.sheets.iter().all(|s| s.print_annotations_safe) {
             Ok(())
