@@ -4,21 +4,50 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-artcraft-account, craft-artcraft-ui: a sign-in through the website or with Craft ID
+### craft-aaf: OMF files are written in the layout of the Bento specification, and clips in nested scopes are read
 
-- `AccountConfig::sign_in` chooses between `SignInWay::Website`, which stays the default, and `SignInWay::CraftId`. The
-  second needs the app's registration in `AccountConfig::craft_id` (`CraftIdClient`), and the crate has none built in.
-  Without it, `start_sign_in` gives an error and sends nothing.
-- `Session::way`, `SavedSignIn::way`, `PendingSignIn::way` and `ArtCraftAccount::sign_in_way` say which way a sign-in
-  goes or came from. A saved sign-in goes on working after a switch.
-- `PendingSignIn::code` is empty for a Craft ID sign-in. The dialog takes `Approval::without_code` for it, and
-  `Approval::code` is now an `Option`.
+- `omf::write` writes Bento version 2: the label, the table of contents, a reference list for each value with
+  references, and the header on object 1, as in OMF 2.0 files of other programs. Embedded audio has the property
+  `OMFI:WAVE:AudioData`. Before, the files had a layout of their own that no other program knows. `omf::read` still
+  reads those files, but earlier versions of `omf::read` may not read the new ones.
+- `omf::write` gives an error when the file would have more than 4 GiB, or when a list (the items of a track, the gain
+  points of a clip, the media) would have more than 65,535 entries. It wrote a damaged file before.
+- `omf::read` follows nested scopes and the scope references in them. Clips there were imported as gaps, so files of some
+  audio programs had no audio at all. This includes the scopes in master mobs. A reference that starts later than the
+  slot it names is still a gap.
+- `omf::read` reports a warning, not a note, when it imports a component as a gap because it does not know its class. An
+  effect without an input, a changing gain around several clips, a gain without a readable level and components that are
+  nested too deeply now give a warning too.
+- `omf::read` makes the content of an effect as long as the effect, and multiplies gains inside each other. The inner
+  gain was lost before. When both gains change over time, only the inner one is kept, with a warning. An effect in a
+  master mob is left out with a warning, and its source clip is used.
+- `omf::read` takes the part of a sequence in a master mob that a clip starts in, and makes several items of a clip that
+  goes through more than one part. It always took the first source clip of the sequence before. A sequence inside another
+  component is as long as it says, and a part of a master mob that ends early has a gap after it. A transition in a
+  master mob is a cut, with a warning when a clip plays there.
+- `aaf::read` and `omf::read` keep a constant gain around several clips on each of them.
+- `omf::bento::Writer::finish` panics when the container would have more than 4 GiB, and the new `try_finish` returns
+  `None`. `finish` returned damaged bytes before.
+- `aaf::read` and `omf::read` leave no transition at the start or the end of content that they cut, and the clip after a
+  transition that `aaf::read` cuts off starts at the right time. A gain on a clip with a gap after it is kept.
+- `omf::bento::Writer::set_with_references` sets a value together with the objects that the value refers to.
+  `Writer::set_references` is deprecated, because other programs do not read the list it writes.
 
-### craft-publish: the loopback listener works for other sign-ins
+### craft-ui: a value control keeps the app's change, and one with no value says so
 
-- `Loopback::bind_at` listens for a redirect address with a path, and `Loopback::receive` hands each request there to
-  the caller. `Pkce::verifier`, `random_text`, `form` and `parse_query` are public.
-- After receiving a code, `Loopback::wait` tells the person to return to the app to finish signing in.
+- When the app changes a value during a drag, or undoes something, and the button is released in the same frame, the
+  release no longer writes the dragged value over the app's. A new press changes the value at once, also in the next
+  frame.
+- When the app changes a value while the wheel steps a control, the rest of that wheel gesture changes nothing. The next
+  one starts from the app's value. This also holds after an undo, and for a control that was hidden for a frame. A
+  bound value that the app limits or rounds to a number that the control does not take for its own counts as such a
+  change.
+- A drag that scrubs a number field from NaN or infinity counts from 0, as in a blank field. Before, NaN stayed NaN and
+  infinity went to an end of the range. A binding that still holds NaN no longer cancels the drag.
+- In a browser, a slider with no value reads as the control's text for it or as a dash, and not as the middle of its
+  range. The arrow keys step it as they do in the app.
+- When a child of a composite control sends a one-shot change during its gesture and then proposes on, the composite
+  opens a new gesture for it. The proposals had the id of the gesture that the change ended.
 
 ### craft-ui: value controls end steps, drags and wheel gestures where they should
 
@@ -151,6 +180,22 @@ All crates share the workspace version. See [the versioning policy](docs/version
   answer in time, further ones fail at once until it ends, so repeated pastes add no threads or connections. A read of
   text, HTML, a bitmap or copied files then gives `ClipboardError::Unavailable`, and `ClipboardProbe` waits before it
   asks again, as after a failed connection.
+
+### craft-artcraft-account, craft-artcraft-ui: a sign-in through the website or with Craft ID
+
+- `AccountConfig::sign_in` chooses between `SignInWay::Website`, which stays the default, and `SignInWay::CraftId`. The
+  second needs the app's registration in `AccountConfig::craft_id` (`CraftIdClient`), and the crate has none built in.
+  Without it, `start_sign_in` gives an error and sends nothing.
+- `Session::way`, `SavedSignIn::way`, `PendingSignIn::way` and `ArtCraftAccount::sign_in_way` say which way a sign-in
+  goes or came from. A saved sign-in goes on working after a switch.
+- `PendingSignIn::code` is empty for a Craft ID sign-in. The dialog takes `Approval::without_code` for it, and
+  `Approval::code` is now an `Option`.
+
+### craft-publish: the loopback listener works for other sign-ins
+
+- `Loopback::bind_at` listens for a redirect address with a path, and `Loopback::receive` hands each request there to
+  the caller. `Pkce::verifier`, `random_text`, `form` and `parse_query` are public.
+- After receiving a code, `Loopback::wait` tells the person to return to the app to finish signing in.
 
 ### craft-gpu-wgpu: one rule for pending reads on a lost device
 
@@ -307,9 +352,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `iter()` stays the same. Code that sets them needs `.into()` on a `Vec`, and `Arc::default()` for no markers.
   `Arc::make_mut` gives a marker list to change, and `to_vec()` a copy of the audio.
 - Two new limits apply only to unusual files, which still open. `omf::read` reads up to the length of the file plus
-  16 MiB of embedded audio, so only audio that overlaps in part can be left out, with a warning. When the event slots of
-  an AAF master mob have no edit rate, the markers are read again for each edit rate of its other slots. These further
-  lists may take 16 MiB, and sources past that have no markers, with a warning.
+  16 MiB of embedded audio, so this limit leaves out only audio that overlaps in part, with a warning. A single piece of
+  embedded audio over 16 MiB is still left out, with a warning, also when it overlaps nothing. When the event slots of an
+  AAF master mob have no edit rate, the markers are read again for each edit rate of its other slots. These further lists
+  may take 16 MiB, and sources past that have no markers, with a warning.
 
 ### craft-aaf: OMF sound imports with its own channels, and files with many sources are written with less work
 
@@ -445,7 +491,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   reads the file there only when another process created it first.
 - An app's agent link does not remove a token file that another process made while its own create failed, also when that
   file is still empty or can't be read yet. The link then tries again a minute later. A change of the settings ends that
-  wait, also one made while a start is under way: if that start fails, the next one follows at once.
+  wait, also one made while a start is under way: if that start fails, the next one follows at once. So does a file that
+  is gone and can't be made, also when it goes while the link reads it.
 - New `craft_atomic::WriteOptions::write_new_no_follow` is `write_new` for a name where a symbolic link counts as an
   existing file.
 - New `craft_owner_only::remove_access_list_of` on macOS removes the list of an open file or folder.
@@ -485,6 +532,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   with another extension, which would hide it. It moves no copies while it can't list one of the two folders.
 - A recovery copy that a cut-short move left aside in the new folder is put back by a later launch, also when the
   earlier folder is gone by then. It gets a free key when a copy with another extension has its key.
+- A recovery copy that has moved, but whose name in the move could not be removed, is not offered a second time. Neither
+  is one that was copied to another volume by a move that was cut short, and its sidecar follows it. The name stays when
+  the store would not offer the copy under its new one.
+- The sidecar of a copy that was set aside gets its name back before the copy does, so the copy keeps its key beside one
+  with another extension. A sidecar without its copy waits in the earlier folder while the new one has only another copy
+  or an empty file of the same key.
+- When the earlier folder was set aside with such a copy in it and another program made the folder again, the next launch
+  offers the copy. It waits while a file in the new folder has its key.
 - `RecoveryStore::leftovers` does not list an empty file without a readable sidecar.
 - New in `craft_owner_only` on macOS: `has_access_list`, `remove_access_list`, `restrict_to_owner_where_kept`,
   `open_new_file_without_list`, `replace_if_listed`, `create_private_dir_where_kept` and
@@ -531,6 +586,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - New `craft_platform::owner_only::open_new_private_file` and `sddl_of_file`, and
   `craft_win32::security::create_shared_file` and `delete_shared_file`.
 
+### craft-design-lint: `file/private-mode` also checks macOS
+
+- `test-lint` reports owner-only modes on macOS when neither the function nor any function it calls in the same
+  file uses the right `craft_owner_only` helper. `open_new_file_without_list` and `replace_if_listed` cover new files.
+  `create_private_dir*_where_kept` covers new folders. `remove_access_list*` and
+  `restrict_to_owner_where_kept` cover new folders and existing files or folders.
+- A comparison such as `meta.mode() & 0o077 == 0` also needs an existing-file helper on macOS. `has_access_list`
+  counts too. All callers in the file can supply the check for a function with no `pub`, other than a method or one
+  that an import gives another name.
+  The marker `// file/private-mode: allow(<reason>)` covers these findings.
+
 ### craft-design-lint: `file/private-mode` reports files that are private on Unix only
 
 - `test-lint` reports `.mode(..)` with a mode for the owner alone, outside test code, when the function has no code for
@@ -539,6 +605,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - It also reads the values of associated constants. A module `owner_only` counts only as the one of `craft_platform`, or
   as one named from `crate`, `self` or `super`. An app that exports it from a module of its own imports it from
   `craft_platform` in the files that use it, or marks the finding.
+- When a call can also mean a method that is there for some arguments of its type only, that method has to give an
+  access list too.
 
 ### craft-pdf: a damaged encrypted PDF opens when its catalog is in an object stream
 
