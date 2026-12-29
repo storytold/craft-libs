@@ -290,7 +290,7 @@ impl Session {
 
     /// Ends the wait for the second click's name field once the button is up. A click can end one pass after its
     /// release, so the pass of the release still waits.
-    fn end_pass(&mut self, pointer: &PointerFrame) {
+    fn end_click(&mut self, pointer: &PointerFrame) {
         if self.second && pointer.release.is_none() && !pointer.buttons.contains(Buttons::PRIMARY) {
             self.second = false;
             self.before_click.clear();
@@ -514,7 +514,7 @@ impl<'a> PageList<'a> {
                         _ => {}
                     }
                 }
-                session.end_pass(&pointer);
+                session.end_click(&pointer);
                 shown.response
             });
         PageListOutput { response: response.output.response, events: events.into_inner(), focused: focused.get() }
