@@ -58,11 +58,12 @@ impl Placement {
     }
 
     /// The least size of `overlay` this placement is held to: its own size on an axis where the user left the layer
-    /// smaller. A least size raised since then holds again.
+    /// smaller, where a least size raised since then holds again, and on both when the caller places the layer
+    /// (`Overlay::placed`), since the caller decides its rect.
     pub(crate) fn least_size(&self, overlay: &crate::contract::Overlay) -> Vec2 {
         let least = overlay.size_limits.min;
         let Some(size) = self.size else { return least };
-        let axis = |axis: usize| if self.under_on(axis, least) { least[axis].min(size[axis]) } else { least[axis] };
+        let axis = |axis: usize| if overlay.placed.is_some() || self.under_on(axis, least) { least[axis].min(size[axis]) } else { least[axis] };
         Vec2::new(axis(0), axis(1))
     }
 
