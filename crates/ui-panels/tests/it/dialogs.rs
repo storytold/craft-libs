@@ -2,6 +2,7 @@
 
 use craft_behavior::{Metrics, MotionMode, PartKey, Sense};
 use craft_host::target::{Os, WindowChrome};
+use craft_theme::variant::Tone;
 use craft_ui::buttons::Button;
 use craft_ui::contract::overlay::{Dismiss, OpenFilter, Outside, UnfocusedEscape, any_open};
 use craft_ui::contract::{Bind, Common, Component, Cx, MeasureCx, PartsCx, Props as _, Role, Show as _, ShowContainer as _};
@@ -12,6 +13,7 @@ use craft_ui::dialog::{
     RecoveryDialog, StackDialog, StandardPrompt, StartupStage, UnsavedChangesDialog, dialog_id,
 };
 use craft_ui::display::Text;
+use craft_ui::notices::{Notice, NoticeLayout};
 use craft_ui::popover::Popover;
 use craft_ui::runtime::commands::{CommandSet as _, CommandState, Commands as _, EditCommands};
 use craft_ui::runtime::env::{Direction, Label};
@@ -601,6 +603,26 @@ fn automation_answers_a_recovery_prompt_with_discard() {
         matches!(host.take::<RecoveryDialog>(), Some(DialogResult::Ok(RecoveryChoice { answer: RecoveryAnswer::Recover, apply_to_all: false, .. }))),
         "Recover is the default choice"
     );
+}
+
+/// A refused list that chose Discard and a document that cannot be recovered leaves the first document and Recover.
+#[trial]
+fn a_refused_list_leaves_the_recovery_choice_and_the_chosen_document() {
+    let ctx = egui::Context::default();
+    let mut host = DialogHost::new();
+    let age = Duration::from_secs(300);
+    let documents =
+        [RecoveredDocument::new("poster", "poster.psd", age), RecoveredDocument::new("flyer", "flyer.psd", age).blocked("Stop recording first")];
+    let id = host.open(RecoveryDialog::sessions(documents).expect("two documents"));
+    let listed = |host: &DialogHost| host.open_dialogs().into_iter().find(|open| open.id == id).and_then(|open| open.fields);
+    let before = listed(&host);
+    let list =
+        [("choice", json!("discard")), ("document", json!("flyer")), ("noSuchField", json!(1))].map(|(field, value)| (field.to_owned(), value));
+    let refused = host.set_json_fields(&ctx, id, &list);
+    assert!(refused.as_ref().is_err_and(|message| message.contains("noSuchField")), "the unknown field refuses the list: {refused:?}");
+    assert_eq!(listed(&host), before);
+    assert!(host.confirm_by_id(&ctx, id));
+    assert!(matches!(host.take::<RecoveryDialog>(), Some(DialogResult::Ok(RecoveryChoice { answer: RecoveryAnswer::Recover, .. }))));
 }
 
 /// A prompt given an automation key is listed under it while open and keeps its answer under it, so automation finds
@@ -2280,6 +2302,61 @@ fn a_new_question_in_place_of_another_waits_again_for_its_armed_answer() {
     assert!(host.borrow().is_empty(), "after its delay the OK answers it");
 }
 
+/// An idle window draws no frames, so its next pass comes after a gap of any length. The gap does not count toward an
+/// armed answer's delay when the question opens after it, the window gets the focus back after it, a pointer button was
+/// held through it, or the window lost the focus and got it back within it.
+#[trial]
+fn a_gap_without_frames_does_not_arm_an_answer() {
+    const GAP: f64 = 10.0;
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = running(&host);
+    let waits = |fixture: &Fixture| fixture.tree().is_disabled_key(fixture.by_label("OK").expect("the OK button is shown").node);
+    fixture.frame(vec![egui::Event::WindowFocused(true)]).idle(2);
+
+    host.borrow_mut().open(Approval { key: "a" });
+    fixture.advance(GAP).idle(2);
+    assert!(waits(&fixture), "the question opened after the gap");
+    fixture.idle(60);
+    assert!(!waits(&fixture), "it arms once its delay has passed on the screen");
+
+    fixture.frame(vec![egui::Event::WindowFocused(false)]);
+    fixture.advance(GAP).frame(vec![egui::Event::WindowFocused(true)]).idle(2);
+    assert!(waits(&fixture), "the window was without the focus through the gap");
+
+    let corner = Pos2::new(1.0, 1.0);
+    fixture.frame(vec![pointer::press(corner)]);
+    fixture.advance(GAP).frame(vec![pointer::release(corner)]).idle(2);
+    assert!(waits(&fixture), "the button was held through the gap");
+
+    fixture.idle(60);
+    assert!(!waits(&fixture), "it arms again");
+    fixture.advance(GAP).frame(vec![egui::Event::WindowFocused(false), egui::Event::WindowFocused(true)]).idle(2);
+    assert!(waits(&fixture), "the window lost the focus and got it back within the gap");
+}
+
+/// An armed answer waits for the focus of its window and then its delay where the window system tells no window
+/// position, as on Wayland: the button stayed disabled there for as long as the question was open.
+#[trial]
+fn an_armed_answer_arms_in_a_window_that_reports_no_position() {
+    let windows = craft_ui_test_kit::windows::Windows::new();
+    let mut host = DialogHost::new();
+    host.open(Approval { key: "a" });
+    let mut armed_after = |focused: bool, frames: usize| {
+        windows.root_info(egui::ViewportInfo { focused: Some(focused), ..Default::default() });
+        let mut armed = None;
+        for _ in 0..frames {
+            let out = windows.frame(vec![], vec![], |ui| host.run(ui));
+            let (_, tree) = out.trees.iter().rfind(|(window, _)| *window == ViewportId::ROOT).expect("the root's tree");
+            let ok = tree.keys().into_iter().find(|key| tree.role_of(*key) == Some(Role::BUTTON) && tree.name_of(*key) == Some("OK"));
+            armed = ok.map(|key| !tree.is_disabled_key(key));
+        }
+        armed
+    };
+    assert_eq!(armed_after(false, 60), Some(false), "the delay does not count in a window without the focus");
+    assert_eq!(armed_after(true, 10), Some(false), "the focused window waits the delay");
+    assert_eq!(armed_after(true, 60), Some(true), "after its delay the answer takes input");
+}
+
 /// A dialog is padded `space.pad.dialog` and its footer buttons stand `size.dialog.button_height` high (VectorCraft's
 /// 22-point margin and 28-point buttons); an app that sets neither keeps a panel's padding and a push button's height.
 #[trial]
@@ -2311,6 +2388,211 @@ fn a_dialog_takes_its_padding_and_footer_button_height_from_the_dialog_sizes() {
         (follows.0 - dialog.0).abs() < 0.5 && (follows.1 - dialog.1).abs() < 0.5,
         "both follow the panel padding and the push button: {follows:?} and {dialog:?}"
     );
+}
+
+/// A dialog of the default kind, with more options than its room shows.
+fn options_dialog() -> Fixture {
+    Fixture::new(|ui| {
+        let mut open = true;
+        Dialog::new("Watermark")
+            .opened(Bind::bound(&mut open))
+            .buttons([FooterButton::new("OK", DialogRole::Accept), FooterButton::new("Cancel", DialogRole::Cancel)])
+            .show(ui, |ui, _| {
+                for line in 1..=40 {
+                    Text::new(format!("Option {line}")).show(ui);
+                }
+            });
+    })
+}
+
+/// The dialog's rect and its body's room: from the top of the first option to the top of OK.
+fn dialog_and_body(fixture: &Fixture) -> (Rect, f32) {
+    let dialog = fixture.by_role(Role::DIALOG).into_iter().next().expect("the dialog").rect;
+    let first = fixture.by_label("Option 1").expect("the first option").rect;
+    let ok = fixture.by_label("OK").expect("OK").rect;
+    (dialog, ok.top() - first.top())
+}
+
+/// A dialog made with `Dialog::new` resizes by its corner grip: dragged out, the dialog and the room of its scrolling
+/// body grow; dragged past the window, it stops at the window's edge; dragged far in, it stops at its least size with
+/// its footer still inside it.
+#[trial]
+fn a_default_dialog_grows_by_its_corner_and_stops_at_its_least_size() {
+    let room = Rect::from_min_size(Pos2::ZERO, Vec2::new(1920.0, 1080.0));
+    let mut fixture = options_dialog();
+    fixture.room(room.size());
+    fixture.settle();
+    let (before, body_before) = dialog_and_body(&fixture);
+    assert!(before.bottom() + 80.0 < room.bottom(), "the dialog opens with room below it: {before:?}");
+    let corner = before.right_bottom() - Vec2::splat(2.0);
+    fixture.drag_at(corner, Vec2::new(120.0, 80.0)).settle();
+    let (grown, body_grown) = dialog_and_body(&fixture);
+    assert!(grown.width() > before.width() && grown.height() > before.height(), "{before:?} grew to {grown:?}");
+    assert!(body_grown > body_before, "the body's room grew from {body_before} to {body_grown}");
+
+    let corner = grown.right_bottom() - Vec2::splat(2.0);
+    fixture.drag_at(corner, Vec2::new(4000.0, 4000.0)).settle();
+    let (widest, _) = dialog_and_body(&fixture);
+    assert!(room.contains_rect(widest), "dragged past the window, the dialog {widest:?} stays inside it");
+
+    let corner = widest.right_bottom() - Vec2::splat(2.0);
+    fixture.drag_at(corner, Vec2::new(-4000.0, -4000.0)).settle();
+    let (least, _) = dialog_and_body(&fixture);
+    assert!(least.width() > 0.0 && least.height() > 0.0, "the dialog keeps a size: {least:?}");
+    assert!(least.width() < before.width() && least.height() < before.height(), "it shrank from {before:?} to {least:?}");
+    assert!(least.width() >= 240.0 - 0.5 && least.height() >= 120.0 - 0.5, "it stops at the default least size of 240x120: {least:?}");
+    let ok = fixture.by_label("OK").expect("OK at the least size").rect;
+    assert!(least.contains_rect(ok), "OK {ok:?} stays inside the dialog {least:?}");
+}
+
+/// A `Dialog::new` the user resized keeps its `DragBounds::TitleVisible` rule: dragged by its title past the window's
+/// corner it hangs past the edges, and still hangs once the drag ends, with its title strip inside the window.
+#[trial]
+fn a_resized_dialog_keeps_its_title_visible_hang_after_a_drag_ends() {
+    use craft_ui::contract::overlay::DragBounds;
+    let room = Rect::from_min_size(Pos2::ZERO, Vec2::new(1920.0, 1080.0));
+    let mut fixture = Fixture::new(|ui| {
+        let mut open = true;
+        Dialog::new("Watermark")
+            .drag_bounds(DragBounds::TitleVisible)
+            .opened(Bind::bound(&mut open))
+            .buttons([FooterButton::new("OK", DialogRole::Accept), FooterButton::new("Cancel", DialogRole::Cancel)])
+            .show(ui, |ui, _| {
+                for line in 1..=40 {
+                    Text::new(format!("Option {line}")).show(ui);
+                }
+            });
+    });
+    fixture.room(room.size());
+    fixture.settle();
+    let (before, _) = dialog_and_body(&fixture);
+    fixture.drag_at(before.right_bottom() - Vec2::splat(2.0), Vec2::new(120.0, 80.0)).settle();
+    let (resized, _) = dialog_and_body(&fixture);
+    assert!(resized.width() > before.width() && resized.height() > before.height(), "the corner drag resized it: {before:?} to {resized:?}");
+
+    let title =
+        fixture.by_role(Role::HEADING).into_iter().find(|target| fixture.tree().name_of(target.node) == Some("Watermark")).expect("the title");
+    fixture.drag(&title, Vec2::new(4000.0, 4000.0)).settle();
+    let (moved, _) = dialog_and_body(&fixture);
+    assert!(moved.right() > room.right() + 1.0 && moved.bottom() > room.bottom() + 1.0, "the dialog hangs past the corner: {moved:?} in {room:?}");
+    assert!(moved.left() < room.right() && moved.top() < room.bottom(), "its title strip stays inside the window: {moved:?} in {room:?}");
+    fixture.settle();
+    let (rested, _) = dialog_and_body(&fixture);
+    assert_eq!(rested, moved, "the dialog stays where the drag left it, hanging past the window");
+}
+
+/// A dialog whose least size is larger than the room it is shown in still stops at the room's edges when a grip is
+/// dragged: the room wins over the least size, on both axes and from either side.
+#[trial]
+fn a_dialog_resize_stops_at_the_room_even_below_its_least_size() {
+    let room = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+    let mut fixture = Fixture::new(|ui| {
+        let mut open = true;
+        Dialog::new("Watermark")
+            .overlay(|overlay| overlay.min_size(Vec2::new(1000.0, 700.0)))
+            .opened(Bind::bound(&mut open))
+            .buttons([FooterButton::new("OK", DialogRole::Accept), FooterButton::new("Cancel", DialogRole::Cancel)])
+            .show(ui, |ui, _| {
+                for line in 1..=40 {
+                    Text::new(format!("Option {line}")).show(ui);
+                }
+            });
+    });
+    fixture.room(room.size());
+    fixture.settle();
+    let (before, _) = dialog_and_body(&fixture);
+    assert!(room.contains_rect(before), "the dialog opens inside the room: {before:?}");
+    let right = Pos2::new(before.right() - 2.0, before.center().y);
+    fixture.drag_at(right, Vec2::new(40.0, 0.0)).settle();
+    let (wider, _) = dialog_and_body(&fixture);
+    assert!(wider.right() <= room.right() + 0.5, "dragged right, the dialog {wider:?} stays inside the room");
+    let bottom = Pos2::new(wider.center().x, wider.bottom() - 2.0);
+    fixture.drag_at(bottom, Vec2::new(0.0, 40.0)).settle();
+    let (taller, _) = dialog_and_body(&fixture);
+    assert!(taller.bottom() <= room.bottom() + 0.5, "dragged down, the dialog {taller:?} stays inside the room");
+    let left = Pos2::new(taller.left() + 2.0, taller.center().y);
+    fixture.drag_at(left, Vec2::new(-40.0, 0.0)).settle();
+    let (left_wider, _) = dialog_and_body(&fixture);
+    assert!(left_wider.left() >= room.left() - 0.5, "dragged left, the dialog {left_wider:?} stays inside the room");
+}
+
+/// A remembered `Dialog::new` the user enlarged in a big window opens inside a smaller one, with its footer on screen,
+/// and shows at the larger size again when the window grows back.
+#[trial]
+fn a_remembered_default_dialog_opens_inside_a_smaller_window() {
+    let open = Rc::new(Cell::new(true));
+    let mut fixture = Fixture::new({
+        let open = open.clone();
+        move |ui| {
+            let mut now = open.get();
+            Dialog::new("Watermark")
+                .remember(craft_ui::contract::SaveKey::new("craft_ui_panels_tests.remembered_default_dialog"))
+                .opened(Bind::bound(&mut now))
+                .buttons([FooterButton::new("OK", DialogRole::Accept), FooterButton::new("Cancel", DialogRole::Cancel)])
+                .show(ui, |ui, _| {
+                    for line in 1..=40 {
+                        Text::new(format!("Option {line}")).show(ui);
+                    }
+                });
+            open.set(now);
+        }
+    });
+    fixture.room(vec2(1920.0, 1080.0));
+    fixture.settle();
+    let (before, _) = dialog_and_body(&fixture);
+    fixture.drag_at(before.right_bottom() - Vec2::splat(2.0), Vec2::new(4000.0, 4000.0)).settle();
+    let (large, _) = dialog_and_body(&fixture);
+    assert!(large.height() > before.height() + 100.0, "the dialog grew: {before:?} to {large:?}");
+    open.set(false);
+    fixture.settle();
+    let small = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+    fixture.room(small.size());
+    open.set(true);
+    fixture.settle();
+    let (reopened, _) = dialog_and_body(&fixture);
+    assert!(small.contains_rect(reopened), "reopened in a smaller window, the dialog {reopened:?} stays inside it");
+    let ok = fixture.by_label("OK").expect("OK").rect;
+    assert!(small.contains_rect(ok), "OK {ok:?} is on screen");
+    open.set(false);
+    fixture.settle();
+    fixture.room(large.size() + vec2(200.0, 200.0));
+    open.set(true);
+    fixture.settle();
+    let (again, _) = dialog_and_body(&fixture);
+    assert!((again.size() - large.size()).abs().max_elem() < 1.0, "the larger window shows the dialog at {large:?} again, not {again:?}");
+}
+
+/// A dialog that lost its grips opens at its content's size where the user left it, not at a size saved while it had
+/// them, which no grip could change back.
+#[trial]
+fn a_dialog_without_grips_leaves_a_saved_size() {
+    let (open, grips) = (Rc::new(Cell::new(true)), Rc::new(Cell::new(true)));
+    let mut fixture = Fixture::new({
+        let (open, grips) = (open.clone(), grips.clone());
+        move |ui| {
+            let mut now = open.get();
+            let dialog = Dialog::new("Picker").remember(craft_ui::contract::SaveKey::new("craft_ui_panels_tests.dialog_without_grips"));
+            let dialog = if grips.get() { dialog } else { dialog.resizable(false) };
+            dialog.opened(Bind::bound(&mut now)).buttons([FooterButton::new("OK", DialogRole::Accept)]).show(ui, |ui, _| {
+                Text::new("Option 1").show(ui);
+            });
+            open.set(now);
+        }
+    });
+    fixture.room(vec2(1280.0, 800.0));
+    fixture.settle();
+    let (before, _) = dialog_and_body(&fixture);
+    fixture.drag_at(before.right_bottom() - Vec2::splat(2.0), Vec2::new(200.0, 150.0)).settle();
+    let (large, _) = dialog_and_body(&fixture);
+    assert!(large.width() > before.width() + 100.0 && large.height() > before.height() + 100.0, "the dialog grew: {before:?} to {large:?}");
+    open.set(false);
+    fixture.settle();
+    grips.set(false);
+    open.set(true);
+    fixture.settle();
+    let (reopened, _) = dialog_and_body(&fixture);
+    assert!(reopened.width() < large.width() - 100.0 && reopened.height() < large.height() - 100.0, "{reopened:?} kept the size of {large:?}");
+    assert!((reopened.min - large.min).abs().max_elem() < 1.0, "the dialog {reopened:?} stays where {large:?} was");
 }
 
 /// A field with the options bar's keys (`NumberKeys::Bar`) in a dialog that Escape closes: the Escape is the dialog's,
@@ -3414,6 +3696,42 @@ fn a_dialogs_footer_content_holds_the_start_edge_apart_from_its_buttons() {
     }
 }
 
+/// A push button in a dialog's footer content is as high as the dialog's own buttons and stands on their line, also
+/// under a scope's own button height; its width stays its label's. A button of a popover opened there keeps a control's
+/// height.
+#[trial]
+fn a_button_in_a_dialogs_footer_content_is_as_high_as_the_buttons_beside_it() {
+    for size in [None, Some(craft_ui::buttons::DialogButtonSize::new(120.0, 40.0))] {
+        let mut fixture = Fixture::new(|ui| {
+            let (mut open, mut presets) = (true, true);
+            Dialog::new("Presets")
+                .opened(Bind::bound(&mut open))
+                .buttons([FooterButton::new("OK", DialogRole::Accept)])
+                .footer(|ui, _| {
+                    let opener = craft_ui::buttons::Button::new("In").show(ui);
+                    Popover::new("Presets", Bind::bound(&mut presets)).opened_by(&opener.response).show(ui, |ui, _| {
+                        craft_ui::buttons::Button::new("Popover").show(ui);
+                    });
+                })
+                .show(ui, |ui, _| {
+                    craft_ui::buttons::Button::new("Body").show(ui);
+                });
+        });
+        if let Some(size) = size {
+            fixture.root_value(size);
+        }
+        fixture.settle();
+        let rect = |name: &str| fixture.by_label(name).unwrap_or_else(|| panic!("{name} button")).rect;
+        let (content, ok, body, popover) = (rect("In"), rect("OK"), rect("Body"), rect("Popover"));
+        assert!((content.top() - ok.top()).abs() < 0.5 && (content.bottom() - ok.bottom()).abs() < 0.5, "{size:?}: {content:?} beside {ok:?}");
+        assert!(content.width() < ok.width(), "{size:?}: {content:?} beside {ok:?}");
+        if size.is_some() {
+            assert!(body.height() < ok.height(), "a button of the body keeps a control's height: {body:?}");
+            assert!(popover.height() < ok.height(), "and so does one of the popover: {popover:?}");
+        }
+    }
+}
+
 /// Under a right-to-left interface the footer content stands at the right, its start edge, and the buttons at the left.
 #[trial]
 fn a_dialogs_footer_content_and_buttons_change_edges_under_a_right_to_left_interface() {
@@ -3463,6 +3781,62 @@ fn a_dialog_that_gains_a_footer_button_beside_its_footer_content_keeps_its_butto
             assert_eq!(fixture.passes(), 1, "{os:?}, a button more {step}: the footer comes to rest");
             assert!(!fixture.repaint_requested(), "{os:?}, a button more {step}: the footer at rest asks for no repaint");
         }
+    }
+}
+
+/// A message that appears in the footer, on one line or wrapped onto more, leaves each button the size it had, inside
+/// the dialog and clear of the message, in a dialog sized from its content and in one of a set size.
+#[trial]
+fn a_message_in_a_dialogs_footer_leaves_its_buttons_their_size() {
+    let short = "The name can't be applied.";
+    let long = "This shortcut is already the shortcut of Zoom at the pointer. ".repeat(5);
+    for (size, direction) in [None, Some(vec2(800.0, 300.0))].into_iter().flat_map(|size| [(size, Direction::Ltr), (size, Direction::Rtl)]) {
+        let message = Rc::new(RefCell::new(String::new()));
+        let shown = Rc::clone(&message);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut open = true;
+            let dialog = Dialog::new("Preset Manager")
+                .opened(Bind::bound(&mut open))
+                .buttons([FooterButton::new("OK", DialogRole::Accept), FooterButton::new("Cancel", DialogRole::Cancel)])
+                .footer(|ui, _| {
+                    let message = shown.borrow().clone();
+                    if !message.is_empty() {
+                        Notice::new(Tone::Bad, message).layout(NoticeLayout::Inline).show(ui);
+                    }
+                });
+            let dialog = match size {
+                Some(size) => dialog.collection_body().resizable(true).overlay(|overlay| overlay.size(size)),
+                None => dialog,
+            };
+            dialog.show(ui, |ui, _| {
+                Text::new("Presets").show(ui);
+            });
+        });
+        fixture.os(Os::Linux).direction(direction).room(vec2(900.0, 700.0)).settle();
+        let buttons = |fixture: &Fixture| ["OK", "Cancel"].map(|label| fixture.by_label(label).unwrap_or_else(|| panic!("{label} button")).rect);
+        let before = buttons(&fixture);
+        let mut heights = Vec::new();
+        for words in [short, &long] {
+            let case = format!("dialog of {size:?}, {direction:?}, {words}");
+            words.clone_into(&mut message.borrow_mut());
+            fixture.settle();
+            let dialog = fixture.by_role(Role::DIALOG).first().map(|d| d.rect).expect("the dialog is shown");
+            let text = fixture.texts().iter().find(|run| run.text == words).expect("the message is painted").rect;
+            for (button, before) in buttons(&fixture).into_iter().zip(before) {
+                let sized = (button.size() - before.size()).length() < 1.0;
+                assert!(sized, "{case}: a button went from {before:?} to {button:?}");
+                assert!(dialog.contains_rect(button), "{case}: {button:?} lies outside the dialog {dialog:?}");
+                assert!(!text.intersects(button), "{case}: {button:?} stands over the message {text:?}");
+                let label = fixture.texts().iter().find(|run| button.contains_rect(run.rect)).expect("the button's label is painted");
+                assert!(label.clip.contains_rect(label.rect), "{case}: the label at {:?} is cut to {:?}", label.rect, label.clip);
+                // In a dialog of a set size the buttons go below a message that leaves them no room on its line.
+                let beside = text.top() < button.bottom() && button.top() < text.bottom();
+                let below = size.is_some() && words == long && button.top() >= text.bottom();
+                assert!(beside || below, "{case}: {button:?} does not stand beside the message {text:?}");
+            }
+            heights.push(text.height());
+        }
+        assert!(heights[1] > 1.5 * heights[0], "dialog of {size:?}, {direction:?}: the long message takes more lines: {heights:?}");
     }
 }
 
@@ -3993,4 +4367,31 @@ fn focus_return_skips_a_parent_dialog_that_closed_under_its_question() {
     assert!(host.borrow_mut().take::<HostedAlert>().is_some(), "Enter answers the question");
     assert_ne!(fixture.tree().focused_key(), ask_button.node, "the focus does not go back to the closed dialog's control");
     assert_eq!(fixture.tree().focused_key(), opener.node, "the focus goes back to the window's opener of the closed dialog");
+}
+
+/// A dialog opens with the focus on its default button, in the footer: the page keys scroll its body from there.
+#[trial]
+fn page_keys_on_a_footer_button_scroll_the_dialogs_body() {
+    let mut fixture = Fixture::new(|ui| {
+        Dialog::new("Long list").buttons([FooterButton::new("Done", DialogRole::Accept)]).show(ui, |ui, _| {
+            for row in 0..80 {
+                Text::new(format!("Row {row}")).show(ui);
+            }
+        });
+    });
+    fixture.window(vec2(500.0, 400.0)).settle();
+    let done = fixture.by_label("Done").expect("the button shows").node;
+    assert_eq!(fixture.tree().focused_key(), done, "the default button has the focus");
+    let shown = |fixture: &Fixture| ["Row 0", "Row 79"].map(|row| fixture.by_label(row).is_some_and(|text| !fixture.tree().clipped(text.node)));
+    let press = |fixture: &mut Fixture, key| {
+        fixture.key(key, Modifiers::NONE).settle();
+        shown(fixture)
+    };
+    assert_eq!(shown(&fixture), [true, false], "the dialog opens at its first row");
+    assert_eq!(press(&mut fixture, egui::Key::PageDown), [false, false], "Page Down leaves the first row and does not reach the last");
+    assert_eq!(press(&mut fixture, egui::Key::End), [false, true], "End shows the last row");
+    assert_eq!(press(&mut fixture, egui::Key::Home), [true, false], "Home shows the first row");
+    fixture.key(egui::Key::Tab, Modifiers::NONE).settle();
+    assert_ne!(fixture.tree().focused_key(), done, "Tab moves on to the header's Close");
+    assert_eq!(press(&mut fixture, egui::Key::PageDown), [false, false], "Page Down on the header's button scrolls the body too");
 }

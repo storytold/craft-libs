@@ -133,6 +133,24 @@ fn a_hosted_shortcuts_dialog_edits_its_own_keymap_and_hands_it_back_on_ok() {
     assert!(answer.keymap.bindings(&save).contains(&chord), "the answer's keymap has the new key");
 }
 
+/// A list that assigns a shortcut and is then refused leaves the command's shortcuts as they were.
+#[trial]
+fn a_refused_list_leaves_the_shortcuts() {
+    let save = CommandRef::parse_key("file.save").expect("a command key");
+    let chord = Binding::parse("Cmd+Shift+J").expect("a chord");
+    let ctx = egui::Context::default();
+    let mut host = DialogHost::new();
+    let id = host.open(HostedShortcuts::new(keymap(Platform::Mac)).automation_key("shortcuts"));
+    let assigned = |host: &DialogHost| host.get::<HostedShortcuts>().expect("the dialog is open").keymap().bindings(&save).contains(&chord);
+    let list = [("command", json!("file.save")), ("pressed", json!("Cmd+Shift+J")), ("assign", json!(true)), ("noSuchField", json!(1))]
+        .map(|(field, value)| (field.to_owned(), value));
+    let refused = host.set_json_fields(&ctx, id, &list);
+    assert!(refused.as_ref().is_err_and(|message| message.contains("noSuchField")), "the unknown field refuses the list: {refused:?}");
+    assert!(!assigned(&host), "the shortcut is not assigned");
+    assert_eq!(host.set_json_fields(&ctx, id, &list[..3]), Ok(()));
+    assert!(assigned(&host), "the list without the refused field assigns it");
+}
+
 /// The shortcuts dialog on a host shown each pass, opened with the fixture catalog for the Mac under the key
 /// `shortcuts`, and Save's cell clicked so it records; with the host, the fixture and the recording field.
 fn recording_save() -> (Rc<RefCell<DialogHost>>, Fixture, craft_ui::testing::Target) {

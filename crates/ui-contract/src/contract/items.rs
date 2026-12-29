@@ -7,6 +7,9 @@ use super::{Collection, ItemFn};
 use crate::runtime::egui::areas;
 use craft_behavior::{Axis, GestureId, ItemSource, ScrollPos, TypeAhead};
 use egui::{Pos2, Rect, Ui, Vec2};
+use std::cell::OnceCell;
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -179,18 +182,40 @@ struct Renaming<K> {
     held: bool,
     /// The field opened with a draft the collection proposed that differs from the row's text.
     proposed: bool,
+    /// Whether the rename began from the keyboard, or with the focus ring showing (`focus::request_rings`): with
+    /// `Some(false)` its end leaves the ring hidden, whatever was typed in the field. With no `key` it is the answer of
+    /// the rename that ended, for the one that continues it. A start that replaces an open rename continues it too: the
+    /// keys typed in the open field would otherwise count as a start from the keyboard. `Some(true)` does not turn the
+    /// ring on: a press in the field hides it, as a press anywhere does, and it stays hidden at the end.
+    ring: Option<bool>,
 }
 
 impl<K> Default for Renaming<K> {
     fn default() -> Self {
-        Renaming { key: None, draft: String::new(), original: None, gesture: GestureId::default(), focused: false, held: false, proposed: false }
+        Renaming {
+            key: None,
+            draft: String::new(),
+            original: None,
+            gesture: GestureId::default(),
+            focused: false,
+            held: false,
+            proposed: false,
+            ring: None,
+        }
+    }
+}
+
+impl<K> Renaming<K> {
+    /// Closes the rename field. `ring` stays until the end of the pass, or until a rename asked for in it begins.
+    fn close(&mut self) {
+        *self = Renaming { ring: self.ring, ..Renaming::default() };
     }
 }
 
 #[derive(Clone, Default)]
 struct Typing(TypeAhead);
 
-/// The item layout of the last pass, kept per collection in session memory.
+/// The full-width item layout of the last pass, kept per collection in session memory.
 #[derive(Clone)]
 struct LastLayout<L>(Option<Arc<L>>);
 
@@ -209,11 +234,55 @@ impl<S: Default> Default for Held<S> {
     }
 }
 
-/// The rows the item step walks in a pass: the source the caller gave, or the view `Collection::filtered` made of it,
-/// which the hooks own for the pass.
+/// The rows for this pass. A filtered source holds the view and the caller's source. When the view supplies no
+/// position, an indexed auto-row source looks up the key directly. Other sources build a map from keys to their
+/// first positions on the first lookup.
 enum Source<'s, K> {
     Given(&'s dyn ItemSource<K>),
-    Filtered(Box<dyn ItemSource<K> + 's>),
+    Filtered { given: &'s dyn ItemSource<K>, view: Box<dyn ItemSource<K> + 's>, positions: OnceCell<HashMap<K, usize>> },
+}
+
+impl<K: Clone + Eq + Hash> Source<'_, K> {
+    /// A hash of the view's caller positions in row order, or `None` for an unfiltered source.
+    /// Skips section stops because they build no items.
+    fn caller_positions_hash(&self) -> Option<u64> {
+        let Source::Filtered { view, .. } = self else {
+            return None;
+        };
+        let mut hash = DefaultHasher::new();
+        for at in 0..view.len() {
+            if !view.section_stop(at) {
+                self.caller_at(at, None).hash(&mut hash);
+            }
+        }
+        Some(hash.finish())
+    }
+
+    /// The position `ItemCx::at` reads. Uses `given_at` when supplied. Otherwise, it looks up the key with
+    /// `index_of` on an indexed auto-row source or with the position map on other sources. Reads the view's key
+    /// if the lookup needs it and `key` is absent. Falls back to the view index when the key is missing.
+    fn caller_at(&self, at: usize, key: Option<&K>) -> usize {
+        match self {
+            Source::Given(_) => at,
+            Source::Filtered { given, view, positions } => view.given_at(at).unwrap_or_else(|| {
+                let index_of = |key: &K| {
+                    if given.indexed_auto_rows() {
+                        return given.index_of(key);
+                    }
+                    let positions = positions.get_or_init(|| {
+                        let len = given.len();
+                        let mut positions = HashMap::with_capacity(len);
+                        for at in 0..len {
+                            positions.entry(given.key(at)).or_insert(at);
+                        }
+                        positions
+                    });
+                    positions.get(key).copied()
+                };
+                key.map_or_else(|| index_of(&view.key(at)), index_of).unwrap_or(at)
+            }),
+        }
+    }
 }
 
 impl<'s, K> std::ops::Deref for Source<'s, K> {
@@ -222,7 +291,7 @@ impl<'s, K> std::ops::Deref for Source<'s, K> {
     fn deref(&self) -> &(dyn ItemSource<K> + 's) {
         match self {
             Source::Given(given) => *given,
-            Source::Filtered(view) => &**view,
+            Source::Filtered { view, .. } => &**view,
         }
     }
 }
@@ -232,6 +301,8 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     source: Source<'s, C::Key>,
     item: &'s mut ItemFn<'r, C>,
     layout: Option<Arc<C::ItemLayout>>,
+    /// The full-width rows, kept while `layout` holds the rows beside the scroll bar.
+    across: Option<Arc<C::ItemLayout>>,
     /// The layout's column count this pass, which a row pick's whole-row cells span.
     columns: u32,
     /// The layout of the last pass, which `Collection::item_layout_in_room` may reuse.
@@ -306,6 +377,9 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     renaming_at_read: Option<C::Key>,
     renaming: Renaming<C::Key>,
     ended_rename: bool,
+    /// How many events the pass held once the lead followed its source: a `LeadMoved` after them is the user's move, not
+    /// the lead settling on the rows the host changed.
+    user_events_from: usize,
     /// The rename that ended was left by Tab from row `.0`, forward when `.1`: the rename continues on the next shown
     /// renamable row once the rows are drawn.
     tab_rename: Option<(usize, bool)>,
@@ -366,6 +440,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             source: Source::Given(source),
             item,
             layout: None,
+            across: None,
             columns: 0,
             previous: None,
             content: Vec2::ZERO,
@@ -406,6 +481,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             lead: Lead::default(),
             renaming: Renaming::default(),
             ended_rename: false,
+            user_events_from: 0,
             tab_rename: None,
             refocus: false,
             xf: None,
@@ -423,9 +499,8 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
     }
 }
 
-fn key_hash<K: std::hash::Hash>(key: &K) -> u64 {
-    use std::hash::Hasher;
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+fn key_hash<K: Hash>(key: &K) -> u64 {
+    let mut hasher = DefaultHasher::new();
     key.hash(&mut hasher);
     hasher.finish()
 }
