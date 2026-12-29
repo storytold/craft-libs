@@ -1804,7 +1804,7 @@ fn temporary_reader_keeps_file_views_and_evicts_data_of_its_own() {
     // cleared after the next read, including a failed one.
     let owned = Object::Stream(crate::cos::Stream::from_raw(Dict::new(), vec![b'y'; ObjectReader::STREAM_BYTES + 1]));
     let size = held_bytes(&owned, &reader.document.data, 0);
-    reader.document.cache.lock().unwrap().insert(3, Ok(Arc::new(owned)), size, Default::default());
+    reader.document.cache.lock().unwrap().insert(3, Ok(Arc::new(owned)), size, Default::default(), 1, size);
     assert_eq!(*reader.get(ObjRef::new(99, 0)), Object::Null);
     assert!(reader.document.cache.lock().unwrap().is_empty(), "owned data over budget is evicted");
 }
@@ -1944,11 +1944,24 @@ fn editor_cache_stays_bounded() {
         // Eviction keeps the newcomer.
         assert!(doc.cache.lock().unwrap().contains_key(&reference.num), "eviction must keep the newcomer");
     }
+    let kept = doc.cache.lock().unwrap().len();
+    assert!(kept > Document::EDITOR_CACHE_OBJECTS / 2, "crossing the count limit keeps much of the existing cache: {kept}");
     // Returned objects survive eviction, through both handles of the shared cache.
     assert_eq!(&held.unwrap().as_string().unwrap().bytes[..4], &0u32.to_le_bytes());
     let snapshot = doc.clone();
     let first = references[0].as_ref().unwrap();
     assert_eq!(&snapshot.get(first).as_string().unwrap().bytes[..4], &0u32.to_le_bytes());
+}
+
+#[test]
+fn editor_cache_keeps_small_objects_for_the_next_pass() {
+    let mut bodies = vec!["<< /Type /Catalog >>"];
+    bodies.extend(std::iter::repeat_n("(a comment)", 5000));
+    let doc = Document::open(Arc::new(build(&bodies, "/Root 1 0 R"))).unwrap();
+    let first: Vec<_> = (2..=5001).map(|num| doc.try_get(num).unwrap()).collect();
+    for (num, object) in (2..=5001).zip(first) {
+        assert!(Arc::ptr_eq(&object, &doc.try_get(num).unwrap()), "object {num} was parsed again");
+    }
 }
 
 #[test]
@@ -3365,17 +3378,26 @@ fn a_restored_revision_keeps_what_the_saved_file_held_in_object_streams() {
 #[test]
 fn the_object_cache_keeps_its_total_as_objects_come_and_go() {
     let data = Arc::new(Vec::new());
+    let mut detail = String::with_capacity(256);
+    detail.push_str("unreadable object");
+    let capacity = detail.capacity();
+    let error = Err(CosError::Syntax { offset: 0, detail });
+    assert_eq!(super::state::loaded_bytes(&error, &data), capacity);
     let one = Arc::new(Object::String(crate::cos::PdfString::literal(vec![b'x'; 100])));
     let two = Arc::new(Object::Array(vec![Object::Int(1); 10]));
     let (a, b) = (held_bytes(&one, &data, 0), held_bytes(&two, &data, 0));
     let mut cache = super::state::ObjectCache::default();
-    cache.insert(1, Ok(one.clone()), a, Default::default());
-    cache.insert(2, Ok(two), b, Default::default());
+    let bytes = a.max(b) + a + b;
+    cache.insert(1, Ok(one.clone()), a, Default::default(), 2, bytes);
+    cache.insert(2, Ok(two), b, Default::default(), 2, bytes);
     assert_eq!(cache.owned(), a + b);
-    cache.insert(2, Ok(one), a, Default::default());
+    cache.insert(2, Ok(one.clone()), a, Default::default(), 2, bytes);
     assert_eq!(cache.owned(), a + a, "a replaced object no longer counts");
-    cache.retain(|n| *n == 1);
-    assert_eq!((cache.len(), cache.owned()), (1, a));
+    cache.insert(3, Ok(one.clone()), bytes + 1, Default::default(), 2, bytes);
+    assert_eq!((cache.len(), cache.owned()), (2, a + a), "oversize objects leave the cache alone");
+    cache.insert(3, Ok(one), a, Default::default(), 2, bytes);
+    assert!(cache.contains_key(&3));
+    assert_eq!((cache.len(), cache.owned()), (2, a + a), "partial eviction accounts for removal and insertion");
     cache.clear();
     assert_eq!((cache.len(), cache.owned()), (0, 0));
 }

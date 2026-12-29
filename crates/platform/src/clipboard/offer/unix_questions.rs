@@ -1,5 +1,6 @@
-//! Questions to the Wayland compositor that a Copy, a Paste or the paste probe waits for. A compositor can accept a
-//! connection and never answer on it, so each question runs on a worker and the caller waits a bounded time.
+//! Questions to the Wayland compositor that a Copy, a Paste or the paste probe waits for, and the copies and clears that
+//! wait for the display server. A compositor can accept a connection and never answer on it, so each runs on a worker
+//! and the caller waits a bounded time.
 
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread::JoinHandle;
@@ -19,12 +20,23 @@ struct Questions {
     ended: Condvar,
 }
 
+/// Why a question gave nothing.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Missed {
+    /// It was not asked: an earlier one took the time or still waits, or no worker started.
+    NotStarted,
+    /// It was asked and had no answer in time.
+    GivenUp,
+}
+
 /// Who asks now. Locked only to read or change it, never while a caller waits for an answer.
 struct Turn {
     /// A caller waits for the answer to its question and still has time left.
     asking: bool,
     /// The worker of the last question that got no answer in time. Until it ends, no other question is asked.
     waiting: Option<JoinHandle<()>>,
+    /// The question of `waiting` puts something on the clipboard or clears it.
+    writes: bool,
     /// How often a caller found another one asking.
     #[cfg(test)]
     queued: usize,
@@ -41,6 +53,7 @@ impl Questions {
         let turn = Turn {
             asking: false,
             waiting: None,
+            writes: false,
             #[cfg(test)]
             queued: 0,
         };
@@ -74,17 +87,29 @@ impl Questions {
     /// asking, while the worker of an earlier question still waits. The time another caller's question takes first counts
     /// toward `limit`.
     fn ask<T: Send + 'static>(&self, limit: Duration, question: impl FnOnce() -> T + Send + 'static) -> Option<T> {
-        let (mut turn, left) = self.turn(limit)?;
+        self.run(limit, false, question).ok()
+    }
+
+    /// [`Questions::ask`] for a `write` to the clipboard, which can still reach it after `limit`
+    /// ([`Questions::unfinished`]).
+    fn publish<T: Send + 'static>(&self, limit: Duration, write: impl FnOnce() -> T + Send + 'static) -> Result<T, Missed> {
+        self.run(limit, true, write)
+    }
+
+    fn run<T: Send + 'static>(&self, limit: Duration, writes: bool, question: impl FnOnce() -> T + Send + 'static) -> Result<T, Missed> {
+        let (mut turn, left) = self.turn(limit).ok_or(Missed::NotStarted)?;
         if turn.silent() {
-            return None;
+            return Err(Missed::NotStarted);
         }
         turn.asking = true;
         turn.waiting = None;
         drop(turn);
         let (answer, waiting) = answer_of(left, question);
+        let answer = answer.ok_or(if waiting.is_some() { Missed::GivenUp } else { Missed::NotStarted });
         let mut turn = self.lock();
         turn.asking = false;
         turn.waiting = waiting;
+        turn.writes = writes;
         drop(turn);
         self.ended.notify_all();
         answer
@@ -93,6 +118,12 @@ impl Questions {
     /// Whether a question that got no answer in time still waits for one, or another caller's still has none after `limit`.
     fn silent(&self, limit: Duration) -> bool {
         self.turn(limit).is_none_or(|(turn, _)| turn.silent())
+    }
+
+    /// Whether a write that did not end in time still runs.
+    fn unfinished(&self) -> bool {
+        let turn = self.lock();
+        turn.writes && turn.silent()
     }
 }
 
@@ -120,6 +151,50 @@ pub(super) fn ask<T: Send + 'static>(limit: Duration, question: impl FnOnce() ->
 /// still has none after `limit`. A caller that then makes a call without a time limit of its own could wait for good.
 pub(super) fn silent(limit: Duration) -> bool {
     QUESTIONS.silent(limit)
+}
+
+/// Whether a question that got no answer in time still waits for one. Unlike [`silent`], this does not count one that
+/// another thread asks now, and it never waits.
+pub(super) fn unanswered() -> bool {
+    QUESTIONS.lock().silent()
+}
+
+/// Runs `write`, which puts a copy on the clipboard or clears it, as [`ask`] runs a question. After
+/// [`Missed::GivenUp`] it may still reach the clipboard while [`unfinished`].
+pub(super) fn publish<T: Send + 'static>(limit: Duration, write: impl FnOnce() -> T + Send + 'static) -> Result<T, Missed> {
+    QUESTIONS.publish(limit, write)
+}
+
+/// Whether a write that did not end in time still runs, so it could replace what a later one puts on the clipboard. The
+/// caller holds the process's write lock, so no other write starts meanwhile.
+pub(super) fn unfinished() -> bool {
+    QUESTIONS.unfinished()
+}
+
+#[cfg(test)]
+#[test]
+fn a_write_that_did_not_end_in_time_is_unfinished_until_it_ends() {
+    let questions = Questions::new();
+    let (answer, held) = mpsc::channel::<()>();
+    assert_eq!(questions.ask(Duration::ZERO, move || held.recv().is_ok()), None);
+    assert!(questions.silent(Duration::MAX));
+    assert!(!questions.unfinished(), "a question leaves the clipboard as it is");
+    answer.send(()).unwrap();
+    while questions.silent(Duration::MAX) {
+        std::thread::yield_now();
+    }
+
+    let (take, held) = mpsc::channel::<()>();
+    assert_eq!(questions.publish(Duration::ZERO, move || held.recv().is_ok()), Err(Missed::GivenUp));
+    assert!(questions.unfinished());
+    assert_eq!(questions.publish(Duration::MAX, || ()), Err(Missed::NotStarted));
+    assert!(questions.unfinished(), "the first write still runs");
+    take.send(()).unwrap();
+    while questions.silent(Duration::MAX) {
+        std::thread::yield_now();
+    }
+    assert!(!questions.unfinished());
+    assert_eq!(questions.publish(Duration::MAX, || 7), Ok(7));
 }
 
 #[cfg(test)]
