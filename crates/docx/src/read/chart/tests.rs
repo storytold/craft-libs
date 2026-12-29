@@ -568,6 +568,10 @@ fn values_show_as_their_number_format_says() {
     assert_eq!(t(0.0, "0;-0;\"none\""), "none");
     assert_eq!(t(2_500.0, "[>=1000]0.0,\"k\";0"), "2.5k");
     assert_eq!(t(1.5, "# ?/?"), "1 1/2");
+    // `General` takes the step's decimals in whichever section it is, and leaves the others alone.
+    let t = |v: f64, code: &str| format_value(v, code, 0.5);
+    assert_eq!((t(1.5, "General;0.00"), t(-1.5, "General;0.00")), ("1.5".into(), "1.50".into()));
+    assert_eq!((t(2.0, "0.00;-General"), t(-2.0, "0.00;-General")), ("2.00".into(), "-2.0".into()));
 }
 
 #[test]

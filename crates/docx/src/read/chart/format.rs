@@ -32,24 +32,51 @@ fn currency(inner: &str) -> Option<&str> {
 /// (as no code, or a date code) shows as many decimals as the tick step needs instead.
 pub(super) fn format_value(v: f64, code: &str, step: f64) -> String {
     let v = if v.abs() < step * 1e-9 { 0.0 } else { v };
-    let shown: String = format_toks_raw(code).collect();
+    let code = general_as_decimals(code, step);
+    let shown: String = format_toks_raw(&code).collect();
+    // These look at the first section, which doesn't show a negative number that has its own.
+    let has_own_section = v < 0.0 && sections(&code).len() > 1;
     let has_digits = shown.contains(['0', '#', '?']);
-    if !has_digits
-        && (is_date_code(code) || matches!(shown.trim(), "" | "@") && !code.contains('"') || shown.to_ascii_lowercase().contains("general"))
-    {
+    if !has_own_section && !has_digits && (is_date_code(&code) || matches!(shown.trim(), "" | "@") && !code.contains('"')) {
         return general(v, step);
     }
-    craft_drawingml::numfmt::format(code, v, None)
+    craft_drawingml::numfmt::format(&code, v, None)
+}
+
+/// The decimals the tick step needs, at most 6.
+fn step_decimals(step: f64) -> usize {
+    (0..6).find(|d| (step * 10f64.powi(*d)).fract().abs() <= 1e-9).unwrap_or(6) as usize
 }
 
 /// `v` with no number format (`General`): as many decimals as the tick step needs.
 fn general(v: f64, step: f64) -> String {
-    let mut d = 0;
-    while d < 6 && (step * 10f64.powi(d)).fract().abs() > 1e-9 {
-        d += 1;
-    }
-    let s = format!("{:.*}", d as usize, v);
+    let s = format!("{:.*}", step_decimals(step), v);
     if s.trim_start_matches(['-', '0', '.']).is_empty() { s.trim_start_matches('-').to_string() } else { s }
+}
+
+/// `code` with `General`, in whichever section, as the decimals the tick step needs.
+fn general_as_decimals(code: &str, step: f64) -> String {
+    const GENERAL: &str = "general";
+    let (mut out, mut quoted, mut bracket, mut escaped) = (String::new(), false, false, false);
+    let mut rest = code;
+    while let Some(c) = rest.chars().next() {
+        if !quoted && !bracket && !escaped && rest.get(..GENERAL.len()).is_some_and(|w| w.eq_ignore_ascii_case(GENERAL)) {
+            out.push_str(&format!("{:.*}", step_decimals(step), 0.0));
+            rest = rest.get(GENERAL.len()..).unwrap_or("");
+            continue;
+        }
+        match c {
+            _ if escaped => escaped = false,
+            '\\' if !quoted => escaped = true,
+            '"' if !bracket => quoted = !quoted,
+            '[' if !quoted => bracket = true,
+            ']' => bracket = false,
+            _ => {}
+        }
+        out.push(c);
+        rest = rest.get(c.len_utf8()..).unwrap_or("");
+    }
+    out
 }
 
 /// A moment as Excel shows a serial day number.

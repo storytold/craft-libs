@@ -7,6 +7,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### craft-docx: number formats in Word charts
 
 - Axis and data labels of a chart follow their whole number format: `0.0,,"M"` shows 1,500,000 as `1.5M` instead of `1,500,000.0M`. Optional digits (`0.##`), a section for zero, conditions and fractions work too. The reader now uses the formatter of `craft-drawingml`.
+- In `craft-drawingml`, a format with a quoted `E` before its digits (`"E"0.00E+00`) stays scientific, and finding a fraction (`# ????/????`) takes far less time.
 
 ### craft-pathops: a point inside a thin curved wall
 

@@ -430,7 +430,9 @@ fn lits(ts: &[Tok]) -> String {
 /// placeholders the exponent is a multiple of their count (engineering notation). `None` if the
 /// section has no exponent part.
 fn sci(toks: &[Tok], v: f64, sep: char, dec: char) -> Option<String> {
-    let e = toks.iter().position(|t| matches!(t, Tok::Lit(s) if s.as_str() == "E" || s.as_str() == "e"))?;
+    // The marker follows the mantissa's digits: an `E` before them is text (`"E"0.0E+0`).
+    let digit = toks.iter().position(|t| matches!(t, Tok::Digit(_)))?;
+    let e = digit + toks.get(digit..)?.iter().position(|t| matches!(t, Tok::Lit(s) if s.as_str() == "E" || s.as_str() == "e"))?;
     let e_char = if let Some(Tok::Lit(s)) = toks.get(e) { s.as_str() } else { "E" };
     let plus = match toks.get(e + 1)? {
         Tok::Lit(s) if s.as_str() == "+" => true,
@@ -548,6 +550,33 @@ fn fixed_with(toks: &[Tok], first: usize, last: usize, sep: char, dec: char, rou
     format!("{before}{num}{after}")
 }
 
+/// The denominator, at most `max`, of the fraction closest to `x` (finite, not negative), the
+/// smaller of two as close. From the continued fraction of `x`, so its cost doesn't grow with `max`:
+/// a chart can have a fraction label on every point.
+fn closest_denominator(x: f64, max: f64) -> f64 {
+    // The last two convergents, as numerator and denominator.
+    let (mut before, mut last) = ((0.0, 1.0), (1.0, 0.0));
+    let mut rest = x;
+    // Denominators grow at least as fast as the Fibonacci numbers, which pass 9,999 within 21.
+    for _ in 0..32 {
+        let whole = rest.floor();
+        let next = (whole * last.0 + before.0, whole * last.1 + before.1);
+        if next.1 > max {
+            break;
+        }
+        (before, last) = (last, next);
+        if rest - whole < 1e-12 {
+            return last.1;
+        }
+        rest = 1.0 / (rest - whole);
+    }
+    // The one closest on the other side of `x` with a denominator that still fits.
+    let steps = ((max - before.1) / last.1).floor();
+    let other = (before.0 + steps * last.0, before.1 + steps * last.1);
+    let off = |(n, d): (f64, f64)| (x - n / d).abs();
+    if off(other) < off(last) - 1e-12 { other.1 } else { last.1 }
+}
+
 /// A fraction format (`# ?/?`, `# ??/??`, `?/8`, `0/0`): the whole part, then the numerator over the
 /// denominator closest to the value, with at most as many digits as the denominator has
 /// placeholders (a fixed denominator as written), and whether it rounds to zero. `None` if the
@@ -605,23 +634,12 @@ fn fraction(toks: &[Tok], v: f64, sep: char) -> Option<(String, bool)> {
         let d = d.max(1);
         let (ip, _) = round_dec(f * f64::from(d), 0);
         (ip.parse::<f64>().unwrap_or(0.0), f64::from(d))
+    } else if !f.is_finite() {
+        (0.0, 1.0)
     } else {
-        let max = 10f64.powi(den_digits as i32) - 1.0;
-        let (mut best, mut best_err) = ((0.0, 1.0), f64::INFINITY);
-        let mut d = 1.0;
-        while d <= max {
-            let (ip, _) = round_dec(f * d, 0);
-            let n = ip.parse::<f64>().unwrap_or(0.0);
-            let err = (f - n / d).abs();
-            if err < best_err - 1e-12 {
-                (best, best_err) = ((n, d), err);
-            }
-            if err < 1e-12 {
-                break;
-            }
-            d += 1.0;
-        }
-        best
+        let d = closest_denominator(f, 10f64.powi(den_digits as i32) - 1.0);
+        let (ip, _) = round_dec(f * d, 0);
+        (ip.parse::<f64>().unwrap_or(0.0), d)
     };
     if has_whole && n >= d {
         whole += 1.0;
@@ -1013,6 +1031,7 @@ mod tests {
         assert_eq!(format("0.0E-0", 0.0012, None), "1.2E-3");
         assert_eq!(format("0E+00", 9999.0, None), "1E+04");
         assert_eq!(format("0.00E+00", 9.999, None), "1.00E+01");
+        assert_eq!(format("\"E\"0.00E+00", 1234.0, None), "E1.23E+03", "an E before the digits is text");
         assert_eq!(format("0.00e+00", 1234.0, None), "1.23e+03");
         assert_eq!(format("##0.0E+0", 12_345.0, None), "12.3E+3");
         assert_eq!(format("##0.0E+0", 0.012, None), "12.0E-3");
@@ -1177,6 +1196,21 @@ mod tests {
         assert_eq!(format(r"0\/8", 2.0, None), "2/8");
         assert_eq!(format(r#"0"/"8"#, 2.0, None), "2/8");
         assert_eq!(format("# ?/8", 2.5, None), "2 4/8");
+    }
+
+    #[test]
+    fn no_fraction_is_closer_than_the_one_shown() {
+        for (max, places) in [(9u32, "?"), (99, "??"), (999, "???")] {
+            // Values next to 0 and 1, next to simple fractions, and between them.
+            for k in 1..200u32 {
+                let x = f64::from(k * k) / 40_009.7;
+                let shown = format(&format!("?/{places}"), x, None);
+                let (n, d) = shown.split_once('/').unwrap();
+                let shown = n.trim().parse::<f64>().unwrap() / d.trim().parse::<f64>().unwrap();
+                let closest = (1..=max).map(f64::from).map(|d| ((x * d).round() / d - x).abs()).fold(f64::INFINITY, f64::min);
+                assert!((shown - x).abs() <= closest + 1e-12, "{x} as {shown}, {max}");
+            }
+        }
     }
 
     #[test]
