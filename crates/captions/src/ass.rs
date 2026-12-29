@@ -50,13 +50,21 @@ fn format_time(t: Tick) -> String {
     format!("{h}:{m:02}:{s:02}.{c:02}")
 }
 
-/// Adds `c` as cue text; `at` starts with it. A `<` becomes an entity so that it is not read as a tag, and so does a
-/// `&` that would read as an entity.
-fn push_char(out: &mut String, c: char, at: &str) {
-    match c {
-        '<' => out.push_str("&lt;"),
-        '&' if entity_at(at).is_some() => out.push_str("&amp;"),
-        c => out.push(c),
+/// Adds `c` as cue text. A `<` becomes an entity so that it is not read as a tag, and so does the `&` of what would
+/// read as an entity, which is known at its `;` because a dropped override can stand inside it.
+fn push_char(out: &mut String, c: char) {
+    /// The longest entity, `&nbsp;`.
+    const ENTITY: usize = 6;
+    if c == '<' {
+        out.push_str("&lt;");
+        return;
+    }
+    out.push(c);
+    if c == ';'
+        && let Some((at, _)) = out.char_indices().rev().take(ENTITY).find(|(_, c)| *c == '&')
+        && entity_at(out.get(at..).unwrap_or("")).is_some_and(|(_, len)| at + len == out.len())
+    {
+        out.insert_str(at + 1, "amp;");
     }
 }
 
@@ -65,12 +73,10 @@ fn convert_text(raw: &str) -> Option<String> {
     let mut out = String::new();
     // Open `<i>`, `<b>`, `<u>` in the order they were opened.
     let mut open: Vec<char> = Vec::new();
-    let mut chars = raw.chars();
+    let mut chars = raw.chars().peekable();
     let mut drawing = false;
     let mut dropped_drawing = false;
-    loop {
-        let at = chars.as_str();
-        let Some(c) = chars.next() else { break };
+    while let Some(c) = chars.next() {
         match c {
             '{' => {
                 let mut block = String::new();
@@ -85,8 +91,8 @@ fn convert_text(raw: &str) -> Option<String> {
                 if !closed {
                     // An unterminated block is literal text.
                     out.push('{');
-                    for (i, b) in block.char_indices() {
-                        push_char(&mut out, b, block.get(i..).unwrap_or(""));
+                    for b in block.chars() {
+                        push_char(&mut out, b);
                     }
                     continue;
                 }
@@ -120,7 +126,7 @@ fn convert_text(raw: &str) -> Option<String> {
                     }
                 }
             }
-            '\\' => match chars.as_str().chars().next() {
+            '\\' => match chars.peek() {
                 Some('N') => {
                     chars.next();
                     out.push('\n');
@@ -139,7 +145,7 @@ fn convert_text(raw: &str) -> Option<String> {
                 if drawing {
                     dropped_drawing = true;
                 } else {
-                    push_char(&mut out, c, at);
+                    push_char(&mut out, c);
                 }
             }
         }
@@ -206,8 +212,8 @@ pub fn parse(text: &str) -> Result<Document> {
 /// What stands between the `<` and `>` of a tag at the start of `s`: a name, as in `</font>` and `<c.loud>`, or a
 /// WebVTT time stamp. In "a < b > c" and "I <3 you >" the brackets are text.
 fn tag_at(s: &str) -> Option<&str> {
-    /// Longer than any time stamp, so text full of `<1` is not searched to its end at each one.
-    const STAMP: usize = 24;
+    /// The longest time stamp and its `>`, so text full of `<1` is not searched to its end at each one.
+    const STAMP: usize = 40;
     let tag = s.strip_prefix('<')?;
     let first = tag.strip_prefix('/').unwrap_or(tag).chars().next()?;
     if first.is_ascii_alphabetic() {

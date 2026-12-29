@@ -151,6 +151,7 @@ fn entities_and_foreign_tags_are_not_written_as_text() {
     };
     assert_eq!(text("1 &lt; 2 &amp; 3"), "1 < 2 & 3");
     assert_eq!(text("<font color=\"#ff0000\">Red</font> <c.loud>and</c> <00:00:01.500>timed"), "Red and timed");
+    assert_eq!(text("<000000001:000000002:000000003.123456789>late"), "late");
     assert_eq!(text("<I>a</I> <i.loud>b</i>"), text("<i>a</i> <i>b</i>"));
     for literal in ["a < b > c", "I <3 you > me", "a <b", "Q&A"] {
         assert_eq!(text(literal), literal);
@@ -168,5 +169,19 @@ fn brackets_and_ampersands_in_a_line_stay_text() {
         assert_eq!(craft_captions::plain_text(&doc.cues[0].text), line);
         let back = parse(&write(&doc, Format::Ass, WriteOptions::default()), Format::Ass).unwrap();
         assert_eq!(craft_captions::plain_text(&back.cues[0].text), line.replace('{', "\u{ff5b}"));
+    }
+}
+
+/// Dropping an override doesn't join the text around it into an entity.
+#[test]
+fn an_entity_split_by_an_override_stays_text() {
+    for (line, shown) in [("&{\\an8}lt;", "&lt;"), ("&am{\\c&HFF&}p; &amp;lt;", "&amp; &amp;lt;")] {
+        let file = format!(
+            "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{line}\n"
+        );
+        let doc = parse(file.as_bytes(), Format::Ass).unwrap();
+        assert_eq!(craft_captions::plain_text(&doc.cues[0].text), shown);
+        let written = String::from_utf8(write(&doc, Format::Ass, WriteOptions::default())).unwrap();
+        assert!(written.trim_end().ends_with(shown), "{written}");
     }
 }
