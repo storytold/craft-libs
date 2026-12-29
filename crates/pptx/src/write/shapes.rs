@@ -899,7 +899,7 @@ fn opaque(
     // Kept XML is written back as it was when every part it references was kept too, with those
     // parts re-added under this slide's relationship ids.
     if let Ok(doc) = crate::package::parse(xml.as_bytes())
-        && matches!(doc.root.local(), "graphicFrame" | "sp" | "grpSp" | "cxnSp")
+        && matches!(doc.root.local(), "graphicFrame" | "sp" | "grpSp" | "cxnSp" | "AlternateContent")
     {
         let mut part_map: std::collections::HashMap<&str, (&str, crate::MediaId)> = std::collections::HashMap::new();
         for (id, kind, m) in parts {
@@ -915,10 +915,17 @@ fn opaque(
         {
             let mut root = doc.root;
             set_rel_ids(&mut root, &ids, 0);
-            place(&mut root, s);
-            ole_fallback(&mut root, x, o, preview);
             let id = cx.id_for(s);
-            set_cnvpr_id(&mut root, id);
+            if root.is(Local("AlternateContent")) {
+                place_ink(&mut root, s);
+                for form in root.elements_mut() {
+                    set_cnvpr_id(form, id);
+                }
+            } else {
+                place(&mut root, s);
+                ole_fallback(&mut root, x, o, preview);
+                set_cnvpr_id(&mut root, id);
+            }
             w.raw(&root.to_xml());
             return;
         }
@@ -973,19 +980,40 @@ fn shape_with_id(w: &mut Writer, x: &mut Exp, o: &mut Out, cx: &mut Ctx, s: &Sha
     }
 }
 
+fn find<'a>(e: &'a mut craft_xml::El, names: &[&str]) -> Option<&'a mut craft_xml::El> {
+    match names {
+        [] => Some(e),
+        [first, rest @ ..] => find(e.elements_mut().find(|c| c.is(Local(first)))?, rest),
+    }
+}
+
+/// Ink and the picture of it: the shape has the place of the picture, which is a little larger than
+/// the ink, so the ink follows the picture.
+fn place_ink(root: &mut craft_xml::El, s: &Shape) {
+    let Some(picture) = find(root, &["Fallback", "pic"]) else { return };
+    let was = find(picture, &["spPr", "xfrm"]).map(|x| craft_drawingml::read::xfrm(x).0);
+    place(picture, s);
+    let Some(ink) = find(root, &["Choice", "contentPart"]) else { return };
+    let mut moved = Shape { xfrm: None, ..s.clone() };
+    if let (Some(was), Some(now)) = (was.filter(|x| x.w > 0.0 && x.h > 0.0), s.xfrm)
+        && was != now
+        && let Some(at) = find(ink, &["xfrm"]).map(|x| craft_drawingml::read::xfrm(x).0)
+    {
+        let (sx, sy) = (now.w / was.w, now.h / was.h);
+        moved.xfrm = Some(Xfrm { x: now.x + (at.x - was.x) * sx, y: now.y + (at.y - was.y) * sy, w: at.w * sx, h: at.h * sy, ..now });
+    }
+    place(ink, &moved);
+}
+
 /// Kept XML has the place, name and alternative text the object had when it was read: give it the
 /// ones it has now.
 fn place(root: &mut craft_xml::El, s: &Shape) {
-    fn find<'a>(e: &'a mut craft_xml::El, names: &[&str]) -> Option<&'a mut craft_xml::El> {
-        match names {
-            [] => Some(e),
-            [first, rest @ ..] => find(e.elements_mut().find(|c| c.is(Local(first)))?, rest),
-        }
-    }
     let nv = match root.local() {
         "graphicFrame" => "nvGraphicFramePr",
         "grpSp" => "nvGrpSpPr",
         "cxnSp" => "nvCxnSpPr",
+        "pic" => "nvPicPr",
+        "contentPart" => "nvContentPartPr",
         _ => "nvSpPr",
     };
     if let Some(p) = find(root, &[nv, "cNvPr"]) {
@@ -999,7 +1027,7 @@ fn place(root: &mut craft_xml::El, s: &Shape) {
         }
     }
     let at: &[&str] = match root.local() {
-        "graphicFrame" => &["xfrm"],
+        "graphicFrame" | "contentPart" => &["xfrm"],
         "grpSp" => &["grpSpPr", "xfrm"],
         _ => &["spPr", "xfrm"],
     };
