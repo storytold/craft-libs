@@ -121,13 +121,18 @@ impl<'a> FullWindowZoomBar<'a> {
             entries.extend(zooms.into_iter().map(|zoom| Entry::new(zoom, Label::from(units.zoom_percent(zoom as f64 / 100.0)))));
             let picked =
                 Select::new(words.full_window_zoom.clone(), Bind::given(current), &entries).size(ControlSize::Sm).sizing(Sizing::Content).show(ui);
-            if let Some(&picked) = picked.value().filter(|picked| **picked != current) {
+            if let Some(&picked) = picked.value() {
+                // The level itself where it is one: a third is not 33.33 %. A zoom that only reads as the level shares its
+                // row, so picking the row the list shows as held sets it too.
+                let level = levels.iter().copied().find(|level| hundredths(level * 100.0) == picked);
                 if picked == FIT {
-                    next.apply(ViewCommands::FitOnScreen);
-                } else {
-                    // The level itself where it is one: a third is not 33.33 %.
-                    let level = levels.iter().copied().find(|level| hundredths(level * 100.0) == picked);
-                    next.set_device_zoom(level.unwrap_or(picked as f64 / 10000.0));
+                    if current != FIT {
+                        next.apply(ViewCommands::FitOnScreen);
+                    }
+                } else if let Some(level) = level {
+                    next.set_device_zoom(level);
+                } else if picked != current {
+                    next.set_device_zoom(picked as f64 / 10000.0);
                 }
             }
             if next != shown {
