@@ -219,6 +219,27 @@ fn strokes_paint_in_the_current_pattern() {
     let (c, _) = run(&format!("{tiles} 20 30 moveto 40 30 lineto 40 50 lineto 60 30 10 10 rectstroke fill"));
     assert_eq!(c.matches("/P0 scn").count(), 2, "{c}");
     assert!(c.trim_end().ends_with("40 50 l\nf"), "{c}");
+    // A line one unit wide is as wide when that takes a small number under a large scale.
+    let draw = |line: &str| run(&format!("{tiles} {line} stroke")).0;
+    let edges = |c: &str| -> Vec<f64> {
+        let on = c.lines().filter(|l| l.ends_with(" m") || l.ends_with(" l"));
+        on.filter_map(|l| l.split(' ').nth(1)?.parse().ok()).collect()
+    };
+    let c = draw("10000 10000 scale 0.0001 setlinewidth 0.002 0.003 moveto 0.009 0.003 lineto");
+    let (low, high) = edges(&c).iter().fold((f64::MAX, f64::MIN), |(low, high), y| (low.min(*y), high.max(*y)));
+    assert!((high - low - 1.0).abs() < 0.01, "{c}");
+}
+
+#[test]
+fn a_coloured_cell_that_sets_no_colour_does_not_paint_with_its_own_pattern() {
+    for paint in ["0 2 moveto 4 2 lineto stroke", "0 0 2 4 rectfill"] {
+        let (c, conv) = run(&format!(
+            "<< /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 4 4] /XStep 4 /YStep 4 /PaintProc {{ pop {paint} }} >>
+             matrix makepattern setpattern 20 30 20 30 rectfill"
+        ));
+        assert!(conv.warnings.is_empty(), "{:?}", conv.warnings);
+        assert!(c.contains("/P0 scn"), "{c}");
+    }
 }
 
 #[test]

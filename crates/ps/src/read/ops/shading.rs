@@ -379,6 +379,8 @@ fn cell(ip: &mut Interp, p: &PDict, color: Option<Vec<f64>>) -> R<usize> {
     ip.gs.path.clear();
     ip.gs.cur = None;
     ip.gs.nulldev = false;
+    // A cell that sets no colour must not paint with the pattern it is the cell of.
+    ip.gs.pattern = None;
     if let Some(c) = color {
         // An uncoloured cell paints in the colour given with the pattern.
         ip.gs.space = under.unwrap_or(match c.len() {
@@ -387,7 +389,6 @@ fn cell(ip: &mut Interp, p: &PDict, color: Option<Vec<f64>>) -> R<usize> {
             _ => crate::read::gstate::Space::Gray,
         });
         ip.gs.color = c;
-        ip.gs.pattern = None;
         ip.gs.color_locked = true;
     }
     let r = ip.push(Obj::Dict(p.clone())).and_then(|()| ip.call(paint));

@@ -633,7 +633,9 @@ pub fn strokepath(ip: &mut Interp) -> R {
         2 => Join::Bevel,
         _ => Join::Miter,
     };
-    let mut style = Stroke::new(g.line_width.max(1e-3)).with_caps(cap).with_join(join).with_miter_limit(g.miter.max(1.0));
+    let scale = (ctm.0[0] * ctm.0[3] - ctm.0[1] * ctm.0[2]).abs().sqrt().max(1e-9);
+    // The thinnest line has a width in device units, as a user unit can be any size.
+    let mut style = Stroke::new(g.line_width.max(1e-3 / scale)).with_caps(cap).with_join(join).with_miter_limit(g.miter.max(1.0));
     let user: Vec<Seg> = g.path.iter().map(|s| s.map(&inv)).collect();
     if !user.iter().all(|s| match *s {
         Seg::Move(x, y) | Seg::Line(x, y) => x.is_finite() && y.is_finite(),
@@ -647,7 +649,6 @@ pub fn strokepath(ip: &mut Interp) -> R {
         style = style.with_dashes(g.dash.1, g.dash.0.clone());
     }
     // Tolerance in user space, about a twentieth of a device unit.
-    let scale = (ctm.0[0] * ctm.0[3] - ctm.0[1] * ctm.0[2]).abs().sqrt().max(1e-9);
     let out = kurbo::stroke(els, &style, &StrokeOpts::default(), (0.05 / scale).max(1e-6));
     let mut path = Vec::with_capacity(out.elements().len());
     let mut cur = (0.0, 0.0);
