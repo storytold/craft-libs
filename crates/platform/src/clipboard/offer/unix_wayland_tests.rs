@@ -55,6 +55,8 @@ struct Compositor {
     offered: Vec<String>,
     /// The file that gets the types of a copy the client selected ([`copied_file`]).
     copied: PathBuf,
+    /// The client has started to make a copy.
+    copying: bool,
 }
 
 /// The pipes of [`Session::Holds`] and [`Session::HoldsAttached`], which stay open after the client that asked for the
@@ -81,7 +83,7 @@ impl Compositor {
         let svg: &'static [u8] = if session == Session::EmptySvg { b"" } else { SVG_BYTES };
         let png = (session == Session::Picture).then(|| super::encode_png(&picture()).unwrap());
         let holds_core = session == Session::HoldsAttached;
-        Self { formats, replaces, svg, png, device: None, holds_core, offered: Vec::new(), copied }
+        Self { formats, replaces, svg, png, device: None, holds_core, offered: Vec::new(), copied, copying: false }
     }
 
     /// Makes a new offer the selection.
@@ -202,6 +204,7 @@ impl Dispatch<ExtDataControlManagerV1, ()> for Compositor {
                 state.select(client, display);
             }
             manager::Request::CreateDataSource { id } => {
+                state.copying = true;
                 init.init(id, ());
             }
             _ => {}
@@ -279,6 +282,8 @@ enum Session {
     HoldsAttached,
     /// [`Session::Both`] without a seat.
     Seatless,
+    /// [`Session::Both`], where a connection stays open without another answer once its client makes a copy.
+    StopsAtCopy,
 }
 
 /// Serves one client until it disconnects.
@@ -309,6 +314,12 @@ fn serve(mut stream: UnixStream, session: Session, copied: PathBuf) {
     while connected.0.load(Ordering::SeqCst) {
         async_io::block_on(requests.readable()).unwrap();
         display.dispatch_clients(&mut compositor).unwrap();
+        if session == Session::StopsAtCopy && compositor.copying {
+            // The connection stays open until this process ends.
+            loop {
+                std::thread::park();
+            }
+        }
         display.flush_clients().unwrap();
     }
 }
@@ -572,9 +583,9 @@ fn a_question_that_gets_no_answer_ends_and_counts_as_failed() {
     state.set_compositor_wait(Duration::MAX);
     assert_eq!(super::formats(&mut state), Vec::<String>::new());
     assert_eq!(state.data_control, None, "the compositor may still have data control");
-    assert!(super::compositor_silent(&state));
+    assert!(super::compositor_silent(&state, None));
     state.data_control = Some(false);
-    assert!(!super::compositor_silent(&state), "an open handle is X11's, which needs no answer from the compositor");
+    assert!(!super::compositor_silent(&state, None), "an open handle is X11's, which needs no answer from the compositor");
 }
 
 #[test]
@@ -735,9 +746,15 @@ fn a_deferred_read_that_ends_before_the_attached_display_lists_its_types_times_o
         assert_eq!(clipboard.read(&[mime], 1024), Ok(None), "the display answers that it has no {mime}");
     }
     clipboard.offer_mut().state.deferred_wait = Duration::ZERO;
-    for mime in [SVG, URI_LIST] {
-        assert_eq!(clipboard.read(&[mime], 1024), Err(ClipboardError::TimedOut), "{mime}");
+    // Without an answer about data control the attached display was not asked either.
+    for data_control in [Some(false), None] {
+        clipboard.offer_mut().state.data_control = data_control;
+        for mime in [SVG, URI_LIST, BITMAP] {
+            assert_eq!(clipboard.read(&[mime], 1024), Err(ClipboardError::TimedOut), "{mime}, data control {data_control:?}");
+        }
     }
+    clipboard.offer_mut().state.data_control = Some(true);
+    assert_eq!(clipboard.read(&[SVG], 1024), Ok(None), "the attached display is not the clipboard");
 }
 
 /// arboard uses X11 when the compositor has no seat, so the bitmap may be there.
@@ -765,16 +782,25 @@ fn a_copy_and_a_clear_reach_the_compositor() {
     assert_eq!(clipboard.write(&[Flavor::text("copied")]), Ok(0));
     let mut types = [TEXT_ALIASES.as_slice(), &[OWNER_MIME]].concat();
     types.sort_unstable();
-    // The copy's own thread sends it, so it arrives some time after the write returns.
-    let arrives = copied.clone();
-    craft_testkit::with_deadline(Duration::from_secs(60), "the copy to reach the compositor", move || {
-        while !arrives.exists() {
-            std::thread::yield_now();
-        }
-    });
+    // The compositor has the copy once the write returns, so a clear on another connection comes after it.
     assert_eq!(std::fs::read_to_string(&copied).unwrap(), types.join("\n"));
     assert_eq!(clipboard.write(&[]), Ok(0));
     assert_eq!(std::fs::read_to_string(&copied).unwrap(), "");
+}
+
+/// The copy is sent here, but the compositor never tells that it has it. A clear could still overtake it, so the copy
+/// is not reported as made.
+#[test]
+fn a_copy_the_compositor_does_not_confirm_ends_at_the_time_limit() {
+    if std::env::var_os(CHILD).is_none() {
+        return run_in_session("a_copy_the_compositor_does_not_confirm_ends_at_the_time_limit", Session::StopsAtCopy);
+    }
+    let mut clipboard = SystemClipboard::new();
+    clipboard.set_compositor_wait(Duration::MAX);
+    clipboard.set_publish_wait(Duration::from_secs(1));
+    let given_up = Err(ClipboardError::Other(NOT_PUBLISHED.to_owned()));
+    assert_eq!(clipboard.write(&[Flavor::text("copied")]), given_up);
+    assert_eq!(clipboard.write(&[]), given_up, "the copy may still arrive after a clear");
 }
 
 #[test]
@@ -840,6 +866,57 @@ fn a_deferred_bitmap_read_of_an_offer_without_a_picture_gives_nothing() {
     clipboard.set_compositor_wait(Duration::MAX);
     clipboard.defer_images(super::x11::PIECES_WAIT);
     assert_eq!(clipboard.read_image(1024), Ok(None));
+}
+
+/// A clipboard for deferred reads that found no data control, so arboard reads the bitmap. It looks for data control
+/// again itself, as it does when the compositor gets a seat meanwhile.
+fn left_to_arboard(deferred_wait: Duration) -> SystemClipboard {
+    let mut clipboard = SystemClipboard::new();
+    clipboard.set_compositor_wait(Duration::MAX);
+    clipboard.defer_images(Duration::MAX);
+    let state = &mut clipboard.offer_mut().state;
+    state.data_control = Some(false);
+    state.deferred_wait = deferred_wait;
+    clipboard
+}
+
+#[test]
+fn a_deferred_read_that_is_over_does_not_open_arboard() {
+    if std::env::var_os(CHILD).is_none() {
+        return run_in_session("a_deferred_read_that_is_over_does_not_open_arboard", Session::Silent);
+    }
+    craft_testkit::with_deadline(Duration::from_secs(60), "deferred reads that are over", || {
+        let mut clipboard = left_to_arboard(Duration::ZERO);
+        assert_eq!(clipboard.read(&[BITMAP], 1024), Err(ClipboardError::TimedOut));
+        assert_eq!(clipboard.read(&[URI_LIST], 1024), Ok(None));
+        assert!(!clipboard.unreadable(), "opening arboard would have failed");
+    });
+}
+
+#[test]
+fn opening_arboard_ends_with_the_deferred_read() {
+    if std::env::var_os(CHILD).is_none() {
+        return run_in_session("opening_arboard_ends_with_the_deferred_read", Session::Silent);
+    }
+    craft_testkit::with_deadline(Duration::from_secs(60), "a deferred read that opens arboard", || {
+        let mut clipboard = left_to_arboard(Duration::from_secs(1));
+        assert_eq!(clipboard.read(&[BITMAP], 1024), Err(ClipboardError::Unavailable));
+        assert!(clipboard.unreadable(), "arboard was asked to open");
+    });
+}
+
+#[test]
+fn a_bitmap_that_arboard_reads_ends_with_the_deferred_read() {
+    if std::env::var_os(CHILD).is_none() {
+        return run_in_session("a_bitmap_that_arboard_reads_ends_with_the_deferred_read", Session::Holds);
+    }
+    craft_testkit::with_deadline(Duration::from_secs(60), "a bitmap whose owner sends nothing", || {
+        let mut clipboard = left_to_arboard(super::x11::PIECES_WAIT);
+        // This finds no list and opens the handle, so only the bitmap's transfer takes the next read's time.
+        assert_eq!(clipboard.read(&[URI_LIST], 1024), Ok(None));
+        clipboard.offer_mut().state.deferred_wait = Duration::from_secs(1);
+        assert_eq!(clipboard.read(&[BITMAP], 1024), Err(ClipboardError::TimedOut));
+    });
 }
 
 /// The error of each read that needs the handle, and of clearing the clipboard.

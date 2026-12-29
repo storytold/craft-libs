@@ -2209,15 +2209,19 @@ dependencies = [
 name = "craft-artcraft-account"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
+ "base64 0.23.1",
  "craft-atomic",
  "craft-http-log",
  "craft-image-codecs",
  "craft-owner-only",
+ "craft-publish",
  "craft-suite-account",
  "craft-testkit",
  "getrandom 0.3.4",
  "jiff",
  "log",
+ "ring",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
@@ -5395,6 +5399,7 @@ dependencies = [
  "craft-theme",
  "craft-time",
  "craft-ui",
+ "craft-ui-test-kit",
  "craft-xml",
  "egui",
  "proptest",
@@ -15032,6 +15037,7 @@ dependencies = [
  "wayland-client",
  "wayland-protocols",
  "wayland-scanner",
+ "wayland-server",
 ]
 
 [[package]]

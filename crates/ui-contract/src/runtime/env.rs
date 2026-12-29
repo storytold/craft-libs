@@ -652,12 +652,15 @@ pub struct ItemFacts {
 
 /// The innermost body that owns the scroll of a scope (`Scoped::scroll_owner`).
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ScrollOwner {
     pub(crate) id: Id,
     /// The owner shows its body through a view of its own (a canvas with a view, `ContainerProps::scroll_owner`),
     /// not through a scroll region: a stop in the body is on a document, with its key role.
     pub(crate) view: bool,
+    /// The height at the top of the owner's view that covers the scope, in the scope's space: a collection's frozen
+    /// rows over a scrolled row. A reveal shows what it is asked for below it.
+    pub(crate) covered: f32,
 }
 
 impl Scoped {
@@ -933,7 +936,8 @@ impl Scoped {
             // The OS, which `EnvView::os` reads without subscribing to `Input::Shell`: a measuring replay has no place to
             // compare `EnvKey`, so a size measured for another OS must not match.
             key.feed_hash(&self.os);
-            key.feed_hash(&(self.arena, self.roving, self.item, self.row, self.scroll_owner.map(|owner| (owner.id, owner.view)), self.page_keys));
+            let owner = self.scroll_owner.map(|owner| (owner.id, owner.view, owner.covered.to_bits()));
+            key.feed_hash(&(self.arena, self.roving, self.item, self.row, owner, self.page_keys));
             key.feed_hash(&self.sweep_group);
             // The scale only: a zoom re-measures, a pan moves the settled region, which the layer's transform places.
             key.feed_hash(&self.view_scale.to_bits());

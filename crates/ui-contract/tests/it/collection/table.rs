@@ -4,13 +4,14 @@ use super::kit::{Count, Dismissed, ROW_H, Row};
 use craft_behavior::{CanvasTransform, ColumnKey, ColumnWidth, ItemSource, Selection, SpanLayout};
 use craft_ui::contract::{
     Bind, BindMut, Collection, CollectionEvent, CollectionProps, CollectionResponse, ColumnEvent, ColumnLayout, ColumnSpec, Common, Component,
-    ContainerProps, Cx, Props as _, Role, ShowCollection as _,
+    ContainerProps, Cx, Props as _, Role, Scroll, Show as _, ShowCollection as _, ShowContainer as _, scroll_position,
 };
 use craft_ui::style::StyleCx;
-use craft_ui::testing::layout::in_region;
+use craft_ui::testing::layout::{Block, in_region};
 use craft_ui::testing::{Frames, input, pointer, trial};
+use craft_ui_test_kit::body::Slab;
 use craft_ui_test_kit::contract::PlainStyle;
-use egui::{Key, Modifiers, Pos2, Rect, Ui, Vec2};
+use egui::{Id, Key, Modifiers, Pos2, Rect, Ui, Vec2};
 use std::cell::RefCell;
 
 /// A list of rows at `ROW_H` with the collection props the trial gives, and the column layout it binds.
@@ -193,6 +194,40 @@ fn focus_on_an_out_of_view_header_cell_scrolls_it_in() {
     events.borrow_mut().clear();
     pointer::click(&mut frames, Pos2::new((cell.start() + cell.end()) / 2.0, header_y), &mut show);
     assert_eq!(sorts(&events.borrow()), vec![last], "the header cell sits where the rows' sideways offset puts it");
+}
+
+/// Shift+Tab from the rows of a table that scrolls its own rows to its header scrolls the body around, which showed the
+/// lead row and cut the header off, back to the header cell. Regression: the table took the reveal and asked for none.
+#[trial]
+fn focus_on_a_header_cell_out_of_view_scrolls_the_body_around_to_it() {
+    const ABOVE: f32 = 300.0;
+    const LEAD: usize = 6;
+    let (rows, source) = (Rows::default(), Count(20));
+    let body = Id::unique("body around a table");
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        // Lower than the rows down to the lead row.
+        in_region(ui, Rect::from_min_size(ORIGIN, Vec2::new(VIEW.x, 4.0 * ROW_H)), |ui| {
+            Slab::new(ContainerProps::new().scroll(Scroll::vertical())).id(body).show(ui, |ui, _| {
+                Block::new(Vec2::new(100.0, ABOVE)).show(ui);
+                let columns = vec![ColumnSpec::new(ColumnKey::new("a"), "a", ColumnWidth::Fixed(COL)).sortable()];
+                let items = CollectionProps::new().columns(columns).max_rows(10).keyboard_lead(Some(LEAD));
+                Table::new(items).id_salt("table").show_items(ui, &source, &mut |key, cx| {
+                    rows.note(*key, cx.rect);
+                    Row::new()
+                });
+            });
+        });
+    };
+    frames.idle(3, &mut show);
+    press(&mut frames, Key::Tab, Modifiers::NONE, &mut show);
+    frames.idle(3, &mut show);
+    let on_rows = scroll_position(&frames.ctx, body).y;
+    assert!(on_rows > f64::from(ABOVE + ROW_H), "the body shows the lead row and not the header: {on_rows}");
+    press(&mut frames, Key::Tab, Modifiers::SHIFT, &mut show);
+    frames.idle(3, &mut show);
+    let on_header = scroll_position(&frames.ctx, body).y;
+    assert!((on_header - f64::from(ABOVE)).abs() <= f64::from(ROW_H) / 2.0, "the body goes back to the header, at {ABOVE}: {on_header}");
 }
 
 /// Six removable columns wider together than the table: the header cells and remove controls past the table's end are

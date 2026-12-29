@@ -387,6 +387,14 @@ impl ItemLayout for SwatchLayout {
             SwatchLayout::Honeycomb(cells) => cells.shown(at),
         }
     }
+
+    /// The cells past the row cap are no items.
+    fn item_count(&self, len: usize) -> usize {
+        match self {
+            SwatchLayout::Grid(tiles) => tiles.count,
+            SwatchLayout::Honeycomb(cells) => cells.item_count(len),
+        }
+    }
 }
 
 /// A table of touching colour cells, one per entry, wrapping to the width or to a fixed count per row. Entries are
