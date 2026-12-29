@@ -558,10 +558,12 @@ impl<P: Clone + Eq + Hash + Send + 'static> DockDropTarget<'_, P> {
 
     /// The refusal of a drop of `drag` at `at` that [`Self::take`] takes nowhere. `None` lets a window-wide target take it: a
     /// drop that floats the unit anywhere (Ctrl or Cmd), and one where the unit would not stay. A floating window moves with
-    /// the pointer, whatever lies under it.
+    /// the pointer, whatever lies under it, and a tab alone in its window moves the window also from over it.
     fn refuse<D: DockDrag<P>>(&self, drag: &D, at: Pos2) -> Option<Arc<dyn Any + Send + Sync>> {
         let unit = drag.unit(self.layout).filter(|unit| !matches!(unit, DragUnit::Window(_)))?;
-        (!drag::drop_modifiers(self.ctx).cmd && self.stays(&unit, at)).then(|| Arc::new(Stays) as Arc<dyn Any + Send + Sync>)
+        let here = self.placing.as_ref().and_then(|placing| placing.window);
+        let moves_here = here.is_some() && self.whole_window(&unit).map(|window| window.id) == here;
+        (!drag::drop_modifiers(self.ctx).cmd && !moves_here && self.stays(&unit, at)).then(|| Arc::new(Stays) as Arc<dyn Any + Send + Sync>)
     }
 
     /// [`Self::float`] for the pointer at `at` in the target's own window: the action's rect is in `space`, and the marks

@@ -134,16 +134,19 @@ pub(super) fn same(a: Rect, b: Rect) -> bool {
     (a.min - b.min).length() <= SLACK && (a.max - b.max).length() <= SLACK
 }
 
+/// A point in the bottom zone of a docked group's body, for a group clear of the layout's bottom edge band.
+pub(super) fn foot(group: Rect) -> Pos2 {
+    Pos2::new(group.center().x, group.bottom() - 12.0)
+}
+
 #[trial]
 fn a_tab_dropped_beside_a_group_marks_the_rect_its_group_takes() {
     let mut bed = bed();
-    let right = group_rect(&bed, 3);
-    // In the bottom third of the right group's body, clear of the layout's bottom edge band.
-    let to = Pos2::new(right.center().x, right.bottom() - right.height() * 0.2);
-    let mark = drop_tab(&mut bed, 2, to);
+    let top = group_rect(&bed, 4);
+    let mark = drop_tab(&mut bed, 2, foot(top));
     let DropMark::Region { area, line: None, .. } = mark else { panic!("a side drop marks a region without a line: {mark:?}") };
     let placed = group_rect(&bed, 2);
-    assert!(placed.top() > right.top(), "the tab went below the right group: {placed:?}");
+    assert!(placed.top() > top.top() && placed.bottom() <= top.bottom() + SLACK, "the tab went below the top group: {placed:?}");
     assert!(same(area, placed), "the mark {area:?} is the rect the dropped panel's group took: {placed:?}");
 }
 
@@ -183,10 +186,9 @@ fn a_tab_joining_a_group_marks_the_group_as_shown_now_not_the_rect_it_grows_to()
 fn a_tab_drag_names_its_panel_inside_the_drop_region_and_not_by_the_pointer() {
     let mut bed = bed();
     let own = tab(&bed, 2);
-    let right = group_rect(&bed, 3);
-    let to = Pos2::new(right.center().x, right.bottom() - right.height() * 0.2);
+    let to = foot(group_rect(&bed, 4));
     hold_tab_at(&mut bed, 2, to);
-    let Some(DropMark::Region { area, .. }) = drag::mark(bed.fixture.ctx()) else { panic!("the dock marks the region below the right group") };
+    let Some(DropMark::Region { area, .. }) = drag::mark(bed.fixture.ctx()) else { panic!("the dock marks the region below the top group") };
     assert!(to.y > area.center().y, "the pointer {to:?} is in the region's lower half: {area:?}");
     let names: Vec<Rect> = bed
         .fixture

@@ -2,7 +2,7 @@
 //! a float.
 
 use super::Numbered;
-use super::drop_preview::{Bed, Panels, ROOM, SLACK, Shown, drop_tab, group_rect, hold_tab_at, row, same, tab};
+use super::drop_preview::{Bed, Panels, ROOM, SLACK, Shown, drop_tab, foot, group_rect, hold_tab_at, row, same, tab};
 use craft_behavior::Axis;
 use craft_behavior::dock::{Column, DockEdge, Group, Layout, Node, SplitSize, Workspace};
 use craft_ui::contract::{Bind, PlainData, Tracked};
@@ -66,13 +66,12 @@ fn tinted(bed: &mut Bed, strip: Rect) -> bool {
 #[trial]
 fn a_dock_that_marks_lines_marks_the_edge_a_drop_goes_in_at() {
     let mut bed = bed_marking(DropMarks::Lines);
-    let right = group_rect(&bed, 3);
-    let to = Pos2::new(right.center().x, right.bottom() - right.height() * 0.2);
-    let mark = drop_tab(&mut bed, 2, to);
+    let top = group_rect(&bed, 4);
+    let mark = drop_tab(&mut bed, 2, foot(top));
     let DropMark::Slot { area, line: Some([from, end]), .. } = mark else { panic!("a side drop marks a line: {mark:?}") };
     let placed = group_rect(&bed, 2);
     assert!(same(area, placed), "the slot {area:?} is the rect the panel took: {placed:?}");
-    assert!((from.y - right.bottom()).abs() <= SLACK && from.y == end.y, "the line runs along the group's bottom edge: {from:?} {end:?}");
+    assert!((from.y - top.bottom()).abs() <= SLACK && from.y == end.y, "the line runs along the group's bottom edge: {from:?} {end:?}");
     assert!((from.x - placed.left()).abs() <= SLACK && (end.x - placed.right()).abs() <= SLACK, "as long as the new row {placed:?}");
 
     let mut bed = bed_marking(DropMarks::Lines);
