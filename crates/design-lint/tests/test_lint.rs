@@ -919,6 +919,31 @@ fn a_test_of_a_library_without_a_harness_never_runs() {
     assert_eq!(findings_of(HARNESS, &tree), found.map(|(path, line)| (path.to_owned(), line)));
     let message = check_tests(&tree.0).unwrap().findings.remove(0).message;
     assert!(message.contains("mark it `#[trial]` (`craft_ui::testing::trial`)"), "{message}");
+    // Without the harness, `main` cannot call a function that still has its `#[test]`.
+    assert!(message.contains("remove `#[test]` and call the plain function from the target's own `main`"), "{message}");
+}
+
+#[test]
+fn a_target_of_another_package_does_not_replace_the_ones_that_cargo_finds() {
+    let named = "[package]\nname = 'a'\n[lib]\npath = '../b/src/lib.rs'\nharness = false\n\
+                 [[bin]]\nname = 'tool'\npath = '../b/src/main.rs'\nharness = false\n\
+                 [[bin]]\nname = 'more'\npath = '../b/src/bin/more.rs'\nharness = false\n\
+                 [[test]]\nname = 'it'\npath = '../b/tests/it.rs'\nharness = false\n\
+                 [[test]]\nname = 'own'\npath = '../b/checks/own.rs'\nharness = false\n";
+    let tree = Tree::new(
+        "harness-other-package",
+        &[
+            ("crates/a/Cargo.toml", named),
+            ("crates/b/Cargo.toml", "[package]\nname = 'b'\n"),
+            ("crates/b/src/lib.rs", ONE_TEST),
+            ("crates/b/src/main.rs", ONE_TEST),
+            ("crates/b/src/bin/more.rs", ONE_TEST),
+            ("crates/b/tests/it.rs", ONE_TEST),
+            // Only the target of the first package compiles this file.
+            ("crates/b/checks/own.rs", ONE_TEST),
+        ],
+    );
+    assert_eq!(findings_of(HARNESS, &tree), [("crates/b/checks/own.rs".to_owned(), 2)]);
 }
 
 #[test]

@@ -58,21 +58,18 @@ struct Runners {
     skipped_library: bool,
     /// Nobody, for another target that `cargo test` skips.
     skipped_program: bool,
-    /// The manifest names a library that starts at the file or has the name of the target that Cargo would find there.
-    /// Cargo then finds no other target of that kind there itself.
-    library: bool,
-    /// The same for a program.
-    program: bool,
-    /// The same for a target of each folder of [`FOUND`].
-    found_kind: [bool; FOUND.len()],
 }
 
 /// What the `Cargo.toml` files say about the harness of each target.
 #[derive(Debug, Default)]
 pub(crate) struct TestTargets {
-    /// The files that the targets named in a manifest start at, and the usual files for their names. A target without a path
-    /// can start at each of its usual files.
+    /// The files that the targets named in a manifest start at. A target without a path can start at each of the usual
+    /// files for its name.
     named: HashMap<PathBuf, Runners>,
+    /// The same files and the usual files for the names of targets with a path, each with the folder of the kind in
+    /// [`KINDS`] and the folder of the package that names it. Cargo finds no other target of that kind there itself for
+    /// that package, but it still does for another package.
+    taken: HashMap<PathBuf, Vec<(&'static str, PathBuf)>>,
     /// The folders of [`FOUND`] that Cargo looks through.
     searched: HashSet<PathBuf>,
 }
@@ -102,12 +99,7 @@ impl TestTargets {
                 };
                 let paths = text(target, "path").map_or_else(|| usual.clone(), |path| vec![path]);
                 for path in usual.iter().chain(&paths) {
-                    let runners = self.named.entry(normalize(&folder.join(path))).or_default();
-                    runners.library |= kind == "lib";
-                    runners.program |= kind == "bin";
-                    for (named, (folder, _)) in runners.found_kind.iter_mut().zip(FOUND) {
-                        *named |= folder == sources;
-                    }
+                    self.taken.entry(normalize(&folder.join(path))).or_default().push((sources, normalize(folder)));
                 }
                 let standard = flag(target, "harness") != Some(false);
                 let tested = flag(target, "test").unwrap_or(tested);
@@ -122,14 +114,20 @@ impl TestTargets {
         }
     }
 
+    /// Whether the manifest in `package` names a target of the kind whose folder in [`KINDS`] is `sources`, and the target
+    /// starts at the file at `path` or has the name of the one that Cargo would find there.
+    fn takes(&self, package: &Path, sources: &str, path: &Path) -> bool {
+        self.taken.get(path).is_some_and(|by| by.iter().any(|(kind, folder)| *kind == sources && folder == package))
+    }
+
     /// Whether Cargo takes the file at `path` as a target of each folder of [`FOUND`] without an entry in the manifest.
     fn found(&self, path: &Path) -> [bool; FOUND.len()] {
-        let named = self.named.get(path).map_or([false; FOUND.len()], |runners| runners.found_kind);
         let parent = path.parent();
         std::array::from_fn(|kind| {
             let (sources, _) = FOUND[kind];
             let folder = parent.filter(|parent| parent.ends_with(sources) || !path.ends_with("main.rs")).or_else(|| parent.and_then(Path::parent));
-            !named[kind] && folder.is_some_and(|folder| folder.ends_with(sources) && self.searched.contains(folder))
+            let searched = folder.filter(|folder| folder.ends_with(sources) && self.searched.contains(*folder));
+            searched.and_then(Path::parent).is_some_and(|package| !self.takes(package, sources, path))
         })
     }
 }
@@ -143,10 +141,11 @@ pub(crate) fn gaps(files: &[&FileModules], targets: &Targets) -> Vec<Gap> {
         // A target that Cargo finds itself has the standard harness, also when the manifest names its file as another one.
         // A `src/lib.rs` in a folder without a package is a module like any other.
         let package = path.ancestors().find(|folder| folder.ends_with("src")).and_then(Path::parent);
-        let ships = package.is_some_and(|package| targets.packages.contains_key(package)) && is_default_target(path, targets);
-        let named = if path.ends_with("src/lib.rs") { runners.library } else { runners.program };
+        let sources = if path.ends_with("src/lib.rs") { "src" } else { "src/bin" };
+        let finds = |package: &Path| targets.packages.contains_key(package) && !targets.tests.takes(package, sources, path);
+        let ships = package.is_some_and(finds) && is_default_target(path, targets);
         let [test, bench, example] = targets.tests.found(path);
-        runners.standard |= !named && ships || test;
+        runners.standard |= ships || test;
         runners.skipped_program |= bench || example;
         runners
     });
@@ -219,7 +218,7 @@ impl Tests {
             (Kind::Trial, Gap::Library { all_trials }) if !all_trials && !self.under_test => return,
             (Kind::Test, Gap::Harness) => format!(
                 "`#[test]` fn `{name}` never runs: only targets with `harness = false` compile this file; mark it `#[trial]` \
-                 (`craft_ui::testing::trial`), or call it from the target's own `main`"
+                 (`craft_ui::testing::trial`), or remove `#[test]` and call the plain function from the target's own `main`"
             ),
             (Kind::Test, Gap::Library { .. }) => format!(
                 "`#[test]` fn `{name}` never runs: only a library with `test = false` compiles this file; mark it `#[trial]` \
