@@ -20,6 +20,7 @@ reads = [
     "crates/font-subset/tests/data/ubuntu/Ubuntu-Regular.ttf",
     "crates/ui-contract/tests/fonts/NotoSans-test.ttf",
     "crates/ui-contract/tests/fonts/NotoSansArabic-test.ttf",
+    "crates/ui-contract/tests/fonts/NotoSansCJKsc-test.otf",
 ]
 
 [dependencies]

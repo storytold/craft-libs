@@ -1414,7 +1414,7 @@ pub(crate) fn shape_text(
     .unwrap_or_default();
 
     // Craft patch (glyphs of several fonts)
-    // Skip a missing character once the resolver cannot give it a new, loadable font.
+    // Skip a missing character when the resolver gives no new font.
     let mut used_fonts = vec![font.id];
     let mut skipped_chars = Vec::new();
 
@@ -1425,14 +1425,16 @@ pub(crate) fn shape_text(
         .find(|c| !skipped_chars.contains(c))
         .filter(|_| skipped_chars.len() < MAX_SKIPPED_CHARS)
     {
-        let Some(fallback_font) = (resolver.select_fallback)(c, &used_fonts, fontdb)
+        let Some(id) = (resolver.select_fallback)(c, &used_fonts, fontdb)
             .filter(|id| !used_fonts.contains(id))
-            .and_then(|id| fontdb.load_font(id, variations))
         else {
             skipped_chars.push(c);
             continue;
         };
-        used_fonts.push(fallback_font.id);
+        used_fonts.push(id);
+        let Some(fallback_font) = fontdb.load_font(id, variations) else {
+            continue;
+        };
 
         let Some(fallback_glyphs) = shape_text_with_font(
             text,

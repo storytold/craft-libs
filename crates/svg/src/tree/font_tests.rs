@@ -15,6 +15,8 @@ const ABEEZEE: &[u8] = include_bytes!("../../../font-subset/tests/data/abeezee/A
 const UBUNTU: &[u8] = include_bytes!("../../../font-subset/tests/data/ubuntu/Ubuntu-Regular.ttf");
 /// It draws a letter and its dots as two glyphs.
 const ARABIC: &[u8] = include_bytes!("../../../ui-contract/tests/fonts/NotoSansArabic-test.ttf");
+/// It draws the family emoji as three empty boxes without drawing the joiners.
+const CJK: &[u8] = include_bytes!("../../../ui-contract/tests/fonts/NotoSansCJKsc-test.otf");
 
 /// The font of a glyph and the characters it stands for. When several glyphs draw a character
 /// together, one of them has the characters and the others have none.
@@ -30,7 +32,7 @@ fn glyphs(content: &str, select_fallback: FallbackSelectionFn<'_>) -> Vec<Vec<Dr
         font_resolver: FontResolver { select_font: FontResolver::default_font_selector(), select_fallback },
         ..usvg::Options::default()
     };
-    for font in [BARTLE, ABEEZEE, UBUNTU, ARABIC] {
+    for font in [BARTLE, ABEEZEE, UBUNTU, ARABIC, CJK] {
         options.fontdb_mut().load_font_data(font.to_vec());
     }
     let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">{content}</svg>"#);
@@ -53,6 +55,17 @@ fn a_character_with_fewer_glyphs_in_a_span_replaces_only_its_own() {
     assert_eq!(read(&format!("x{accent}")), [x.clone(), e.clone()]);
     let yz = span(&[("BBH Bartle", "y"), ("BBH Bartle", "z")]);
     assert_eq!(read(&format!("x{accent}yz")), [x, e, yz]);
+}
+
+#[test]
+fn a_compound_emoji_in_a_span_replaces_only_its_own_glyphs() {
+    let emoji = "👨‍👩‍👧";
+    let cjk = "Noto Sans CJK SC";
+    let text = format!(r#"<text font-family="BBH Bartle">x<tspan font-family="{cjk}">{emoji}</tspan>yz</text>"#);
+    assert_eq!(
+        glyphs(&text, no_fallback()),
+        [span(&[("BBH Bartle", "x")]), span(&[(cjk, ""), (cjk, ""), (cjk, emoji)]), span(&[("BBH Bartle", "y"), ("BBH Bartle", "z")])]
+    );
 }
 
 /// A span whose font draws a character with more glyphs keeps all of them, and no glyph is drawn
@@ -153,5 +166,19 @@ fn a_fallback_font_is_tried_once() {
         fontdb.faces().find(|f| f.families.first().is_some_and(|(name, _)| name == "ABeeZee")).map(|f| f.id)
     });
     assert_eq!(glyphs(r#"<text font-family="BBH Bartle">a&#xe01;</text>"#, same), [span(&[("BBH Bartle", "a"), ("BBH Bartle", "\u{e01}")])]);
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
+}
+
+#[test]
+fn fallback_retries_the_same_character_when_a_font_fails_to_load() {
+    let calls = AtomicUsize::new(0);
+    let select_default = FontResolver::default_fallback_selector();
+    let fallback: FallbackSelectionFn<'_> = Box::new(|c, used_fonts, fontdb| {
+        assert!(calls.fetch_add(1, Ordering::Relaxed) < 2, "the resolver was asked more than twice");
+        assert_eq!(c, 'é');
+        let dummy = usvg::fontdb::ID::dummy();
+        if used_fonts.contains(&dummy) { select_default(c, used_fonts, fontdb) } else { Some(dummy) }
+    });
+    assert_eq!(glyphs(r#"<text font-family="BBH Bartle">é</text>"#, fallback), [span(&[("ABeeZee", "é")])]);
     assert_eq!(calls.load(Ordering::Relaxed), 2);
 }
