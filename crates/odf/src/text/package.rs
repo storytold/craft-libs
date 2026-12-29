@@ -1136,7 +1136,7 @@ fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
         (o.num_fmt, o.num_start)
     }));
     let settings = settings_xml(doc);
-    w.note_space = settings.contains("config:name=\"NoGapAfterNoteNumber\" config:type=\"boolean\">true<");
+    w.note_space = super::import::setting(settings.as_bytes(), "NoGapAfterNoteNumber") == Some(true);
     w.kept_defs = std::sync::Arc::new(kept.map(|k| k.defs.clone()).unwrap_or_default());
     w.reserved = std::sync::Arc::new(kept.map(|k| k.files.keys().cloned().collect()).unwrap_or_default());
     let ours = |id: &str| super::writer::odf_name(id);

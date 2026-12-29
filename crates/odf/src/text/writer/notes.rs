@@ -102,7 +102,9 @@ impl Writer {
 fn after_number(blocks: &[FBlock], custom: &str) -> Option<Vec<FBlock>> {
     let Some(FBlock::Para(p)) = blocks.first().filter(|b| matches!(b, FBlock::Para(p) if p.list.is_none() && !p.is_empty())) else { return None };
     let own = |t: &str| t.starts_with('\t') || (!custom.is_empty() && t.starts_with(' '));
-    if matches!(p.inlines.first(), Some(Inline::Text(t, _)) if own(t)) {
+    // A bookmark shows nothing.
+    let first = p.inlines.iter().find(|i| !matches!(i, Inline::Anchor(_) | Inline::AnchorEnd(_)));
+    if matches!(first, Some(Inline::Text(t, _)) if own(t)) {
         return None;
     }
     let mut blocks = blocks.to_vec();

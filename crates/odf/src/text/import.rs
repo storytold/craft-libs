@@ -555,7 +555,7 @@ fn runs_one_size(blocks: &mut [Arc<craft_wordmodel::Block>], depth: usize, style
 }
 
 /// The boolean configuration item `name` of `settings.xml` (ODF 1.3 §3.10), when it has one.
-fn setting(xml: &[u8], name: &str) -> Option<bool> {
+pub(super) fn setting(xml: &[u8], name: &str) -> Option<bool> {
     let mut inside = false;
     let mut value = None;
     events(xml, |ev| match ev {

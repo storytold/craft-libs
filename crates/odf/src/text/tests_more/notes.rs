@@ -223,6 +223,21 @@ fn a_word_documents_note_keeps_the_space_after_its_number() {
     let d = note(" A note", "");
     assert_eq!(spaces(&d), (1, false));
     assert_eq!(spaces(&note("\tA note", "")), (0, true), "a tab of its own instead");
+    // Behind a bookmark, too.
+    let mut marked = note("\tA note", "");
+    for part in marked.parts.values_mut() {
+        if let Some(Block::Para(p)) = part.blocks.first_mut().map(std::sync::Arc::make_mut) {
+            p.insert_object(0, InlineObject::BookmarkStart { name: "b".into() }, &CharProps::default()).unwrap();
+            p.insert_object(p.text.len(), InlineObject::BookmarkEnd { name: "b".into() }, &CharProps::default()).unwrap();
+        }
+    }
+    assert_eq!(spaces(&marked), (0, true));
+    // Settings kept from a file count however it orders the attributes.
+    let mut kept = d.clone();
+    let settings = crate::text::tests::entry(&export(&d).unwrap(), "settings.xml")
+        .replace(r#"config:name="NoGapAfterNoteNumber" config:type="boolean""#, r#"config:type="boolean" config:name="NoGapAfterNoteNumber""#);
+    kept.passthrough.insert(crate::text::package::SETTINGS_PART.into(), std::sync::Arc::new(settings.into_bytes()));
+    assert_eq!(spaces(&kept), (1, false));
     // Read again and written again, the same.
     assert_eq!(spaces(&import(&export(&d).unwrap()).unwrap()), (1, false));
     // LibreOffice's own documents have the gap from their settings.
