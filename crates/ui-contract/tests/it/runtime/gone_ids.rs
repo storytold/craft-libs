@@ -5,9 +5,9 @@ use super::popup_registry::Holder;
 use craft_ui::contract::{
     Collapse, Common, ContainerProps, Lazy, MemoProps, MemoView, Props as _, Scroll, Show as _, ShowContainer as _, reset_scroll,
 };
-use craft_ui::runtime::{RecordShift, Shift};
+use craft_ui::runtime::{RecordShift, Shift, measure};
 use craft_ui::testing::memory::{KeptById, kept_by_id};
-use craft_ui::testing::{Fixture, MemoRun, last_frame_memo_runs, trial};
+use craft_ui::testing::{Fixture, Frames, MemoRun, last_frame_memo_runs, trial};
 use craft_ui_test_kit::body::Slab;
 use egui::Ui;
 use std::cell::Cell;
@@ -227,6 +227,32 @@ fn a_dropped_output_can_reach_the_runtime() {
     APP_RUNS.set(false);
     let kept = kept_by_id(fixture.ctx());
     assert!((20..60).contains(&kept.scroll_areas), "the outputs of the first tabs left are dropped: {kept:?}");
+}
+
+#[trial]
+fn a_measuring_run_leaves_pruning_to_the_real_run() {
+    let mut frames = Frames::new();
+    frames.frame(Vec::new(), |ui| {
+        let _ = MemoView::new("absent", 0u32, |_, ui| ResetsScroll(ui.ctx().clone())).show(ui);
+    });
+    frames.idle(2, |_| {});
+
+    let probe = |ui: &mut Ui| {
+        let _ = MemoView::new("probe", 0u32, |_, _| 0u32).show(ui);
+    };
+    let mut measured = false;
+    APP_RUNS.set(true);
+    frames.frame(Vec::new(), |ui| {
+        let ctx = ui.ctx().clone();
+        if !measured {
+            measure::run(&ctx, || probe(ui));
+            assert_eq!(kept_by_id(&ctx).children, 2, "measuring keeps the absent view beside the probe");
+            measured = true;
+        }
+        probe(ui);
+        assert_eq!(kept_by_id(&ctx).children, 1, "the real run drops the absent view in the same frame");
+    });
+    APP_RUNS.set(false);
 }
 
 /// A container that did not collapse is open, and stays open when it starts to collapse while it shows, whatever that

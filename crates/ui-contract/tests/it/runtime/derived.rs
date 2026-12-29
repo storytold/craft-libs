@@ -1,7 +1,7 @@
 //! Derived values: built once per key, kept while the key is unchanged, and dropped by the memo rule once absent.
 
 use craft_ui::runtime::derived::{derived, derived_kept};
-use craft_ui::testing::{Fixture, MemoRun, last_frame_memo_runs, last_pass_derived_builds, trial};
+use craft_ui::testing::{Fixture, Frames, MemoRun, last_frame_memo_runs, last_pass_derived_builds, trial};
 use egui::Id;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -90,6 +90,36 @@ fn an_absent_derived_value_is_dropped_by_the_memo_rule() {
     *ids.borrow_mut() = vec![1];
     fixture.frame(Vec::new());
     assert_eq!(builds(&fixture), 1, "with none shown, every absent value was dropped");
+}
+
+thread_local! {
+    static DROPPED: Cell<Option<bool>> = const { Cell::new(None) };
+}
+
+struct DerivesOnDrop(egui::Context);
+
+impl Drop for DerivesOnDrop {
+    fn drop(&mut self) {
+        if matches!(DROPPED.try_with(Cell::get), Ok(Some(_))) {
+            let _ = derived(&self.0, Id::new("from drop"), &0u32, || 1u32);
+            DROPPED.set(Some(true));
+        }
+    }
+}
+
+#[trial]
+fn a_pruned_derived_value_can_derive_on_drop() {
+    let mut frames = Frames::new();
+    frames.frame(Vec::new(), |ui| {
+        let _ = derived(ui.ctx(), Id::new("absent caller"), &0u32, || DerivesOnDrop(ui.ctx().clone()));
+    });
+    DROPPED.set(Some(false));
+    frames.idle(2, |_| {});
+    frames.frame(Vec::new(), |ui| {
+        let _ = derived(ui.ctx(), Id::new("current caller"), &0u32, || 0u32);
+    });
+    let dropped = DROPPED.replace(None);
+    assert_eq!(dropped, Some(true), "pruning ran the destructor");
 }
 
 /// A memoized view that replays asks for no derived value, and its values stay kept: when the pointer then runs the

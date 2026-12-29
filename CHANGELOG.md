@@ -14,8 +14,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   memory slot when it goes. When such a container was hidden for a while and shows again with
   `Collapse::initially_open(false)`, it starts closed.
 - The records of components that have gone and of their popups are dropped.
-- The value a memoized view returned can use the interface's memory (`reset_scroll`) when it is dropped. Before, the
-  drop panicked.
+- A memoized view's returned value or a derived value can use the interface's memory (such as `reset_scroll`) when
+  dropped. Before, the drop panicked.
 
 ### craft-image-codecs: the rows of a PNG can be read from a saved place
 

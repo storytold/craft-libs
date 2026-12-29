@@ -780,11 +780,8 @@ impl Store {
         entry
     }
 
-    /// Takes out the entries nothing keeps, once per frame; the caller drops them outside the store.
+    /// Takes out entries nothing keeps and marks the frame pruned.
     fn prune(&mut self, frame: u64) -> Vec<Entry> {
-        if self.pruned == frame {
-            return Vec::new();
-        }
         self.pruned = frame;
         // A child its scroll area did not reach in a frame the area ran is gone from it. An area that did not run (a tab
         // switched away) keeps its children while it is among the last areas that left the screen.
@@ -849,13 +846,21 @@ pub(crate) fn absent_past_room(shown: usize, absent: impl IntoIterator<Item = (u
     absent.into_iter().map(|(_, id)| id).collect()
 }
 
+/// Runs `f` on the store, dropping pruned entries before `f` and outside the borrow.
+/// The first access outside a measuring run prunes the frame.
 fn with<R>(ctx: &Context, f: impl FnOnce(&mut Store, u64, u64) -> R) -> R {
     let viewport = pass::current_viewport(ctx);
     let (pass_nr, frame) = (pass::pass_nr(ctx, viewport), pass::frame_nr(ctx, viewport));
-    let (gone, out) = PerViewport::<Store>::with(ctx, viewport, |store| (store.prune(frame), f(store, pass_nr, frame)));
-    // A kept output can own values whose destruction reaches the runtime again.
-    drop(gone);
-    out
+    let first = PerViewport::<Store>::with(ctx, viewport, |store| {
+        if store.pruned != frame && !crate::runtime::measure::active(ctx) { Err((store.prune(frame), f)) } else { Ok(f(store, pass_nr, frame)) }
+    });
+    match first {
+        Ok(out) => out,
+        Err((gone, f)) => {
+            drop(gone);
+            PerViewport::<Store>::with(ctx, viewport, |store| f(store, pass_nr, frame))
+        }
+    }
 }
 
 /// Runs `f` on the store as `with` does, for a write to the entry of the child `id`: inside a draft
