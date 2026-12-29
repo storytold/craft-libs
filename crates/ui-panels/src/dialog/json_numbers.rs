@@ -16,8 +16,8 @@ pub fn whole_number<N: TryFrom<i128>>(value: &serde_json::Value) -> Option<N> {
 
 /// Reads `value` as a `T` whose integers can be written with a zero fraction (`4.0`), as automation can send them.
 ///
-/// `T` reads `value` as it is written when it can. Otherwise every whole float in `value` is given to it as an integer,
-/// which a float field reads as the same number; an untyped [`Value`] in `T` then holds `4` for `4.0`.
+/// `T` reads `value` as it is written when it can. Otherwise every float in `value` that [`whole_number`] takes is given to
+/// it as an integer, which a float field reads as the same number; an untyped [`Value`] in `T` then holds `4` for `4.0`.
 pub fn read_json<T: DeserializeOwned>(value: &serde_json::Value) -> Result<T, serde_json::Error> {
     T::deserialize(value).or_else(|refused| {
         let mut integers = value.clone();
@@ -25,7 +25,7 @@ pub fn read_json<T: DeserializeOwned>(value: &serde_json::Value) -> Result<T, se
     })
 }
 
-/// Rewrites every float of `value` that is a whole number as an integer; whether there was one.
+/// Rewrites every float of `value` that [`whole_number`] takes as an integer; whether there was one.
 pub(super) fn to_integers(value: &mut Value) -> bool {
     match value {
         Value::Array(items) => items.iter_mut().fold(false, |any, item| to_integers(item) | any),
