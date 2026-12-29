@@ -149,7 +149,8 @@ impl Lexer<'_> {
                 while is_ident(self.at(0)) {
                     self.pos += 1;
                 }
-                Tok::Ident(text(self.s.get(start..self.pos).unwrap_or_default()))
+                let word = std::str::from_utf8(self.s.get(start..self.pos).unwrap_or_default());
+                Tok::Ident(word.map_err(|_| self.err("a name is not UTF-8 text"))?.into())
             }
             c => {
                 self.pos += 1;

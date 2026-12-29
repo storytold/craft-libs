@@ -283,4 +283,6 @@ fn usda_names_outside_ascii() {
     assert_eq!(value("primvars:長さ"), Some(Val::Num(vec![3.0])));
     assert_eq!(value("été"), Some(Val::Path(vec!["/Würfel.höhe".into()])));
     assert_eq!(prim.props["x"].connect.as_deref(), Some("/Würfel.primvars:長さ"));
+    // Names of other bytes are refused: read as text, both of these would be the same name.
+    assert!(read_layer(b"#usda 1.0\ndef \"A\" {\n    float \x80 = 1\n    float \x81 = 2\n}\n").is_err());
 }
