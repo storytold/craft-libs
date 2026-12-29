@@ -116,18 +116,17 @@ label/comment skipping and encoded polyline values. It does not interpret drawin
 commands or replace the existing cutter encoder. The caller supplies numeric
 storage and controls document/geometry budgets. For a file in memory, scanning
 time is proportional to input consumed. PJL language detection copies at most 256
-bytes of a line. Malformed-input recovery retains the original VectorCraft behavior,
-except that only `@PJL ENTER LANGUAGE` selects a language: COMMENT/ECHO/SET text
-mentioning LANGUAGE no longer hides subsequent HP-GL commands. This is not a full
-PJL validator; the remaining permissive language-value handling is unchanged.
+bytes of a line. Only `@PJL ENTER LANGUAGE` selects a language. A value that starts
+with `HPGL` selects HP-GL. Any other value selects PCL.
 
 `Lexer::op` reads a file that is in memory. For a file read in pieces, `Lexer::step`
 reads what comes before an instruction one part at a time. On `Step::More`, the caller
 keeps the unread bytes starting at `pos()` and appends more input. `Lexer::state`
 and `Lexer::resume` carry the printer language and an unfinished escape sequence,
-raster block or PJL line to the next piece. Only `step()` can be resumed. The readers
-for parameters, labels, comments and encoded data take the end of the slice as the
-end of the instruction, so the caller must give them the whole instruction.
+raster block or PJL line to the next piece. The caller combines `Lexer::raster` over
+the pieces. Only `step()` can be resumed. The readers for parameters, labels,
+comments and encoded data take the end of the slice as the end of the instruction,
+so the caller must give them the whole instruction.
 
 In the example, `read_more` is the caller's function that doubles the buffer for each
 `Step::More` without progress, keeping scanning time proportional to the input. It

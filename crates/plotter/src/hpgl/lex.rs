@@ -85,11 +85,15 @@ pub struct Pe {
     absolute: bool,
 }
 
+/// Reads the instructions of an HP-GL file from a slice. Only [`Lexer::step`] can be continued in
+/// another slice. The readers for parameters, labels, comments and encoded data need the whole
+/// instruction.
 pub struct Lexer<'a> {
     b: &'a [u8],
     at: usize,
     state: State,
-    /// The file holds HP RTL or PCL raster image data.
+    /// The bytes read by this lexer hold HP RTL or PCL raster image data. A caller reading a file
+    /// in pieces combines the flags from its lexers.
     pub raster: bool,
 }
 
@@ -104,8 +108,8 @@ impl<'a> Lexer<'a> {
         Self::resume(b, State::default())
     }
 
-    /// Reads on in a file whose earlier bytes left `state` ([`Lexer::state`]): `b` starts at the byte
-    /// after the last one read. [`Lexer::raster`] tells of these bytes alone.
+    /// Continues [`Lexer::step`] with the state left by the earlier bytes ([`Lexer::state`]). The
+    /// slice `b` starts at the first unread byte. [`Lexer::raster`] starts as `false` for this slice.
     pub fn resume(b: &'a [u8], state: State) -> Self {
         Self { b, at: 0, state, raster: false }
     }
@@ -122,11 +126,6 @@ impl<'a> Lexer<'a> {
     /// Restrict a format probe to the given absolute byte boundary; playback uses the full input.
     pub(super) fn limit_probe(&mut self, end: usize) {
         self.b = &self.b[..end.min(self.b.len())];
-    }
-
-    /// An artificial probe boundary may split a two-letter instruction after its first letter.
-    pub(super) fn incomplete_probe_mnemonic(&self) -> bool {
-        self.b.len().saturating_sub(self.at) == 1 && self.peek().is_some_and(|c| c.is_ascii_alphabetic())
     }
 
     /// Whether everything has been read.
@@ -315,9 +314,9 @@ impl<'a> Lexer<'a> {
 
     /// Reads one value of a parameterized PCL sequence and returns whether the value is whole.
     /// An uppercase letter ends the sequence. For `W`, `*b…V` (raster data by plane) and `&p…X`
-    /// (transparent print data), the value counts the bytes that follow. A missing count or a count
-    /// below one, including a negative count, has no data. The fractional part is dropped, and a
-    /// count past the end of the file takes the rest of the file.
+    /// (transparent print data), the value counts the bytes that follow. A count without a digit is
+    /// missing. A missing count or a count below one, including a negative count, has no data.
+    /// The fractional part is dropped, and a count past the end of the file takes the rest of the file.
     fn pcl_value(&mut self, sequence: [u8; 2]) -> bool {
         self.state.open = Open::Nothing;
         let (v, end) = self.value();
@@ -751,7 +750,7 @@ mod step_tests {
 
     #[test]
     fn a_step_that_needs_more_bytes_reads_nothing() {
-        for cut in ["\x1b", "\x1b%0", "\x1b*", "\x1b.", "\x1b.r1", "P"] {
+        for cut in ["\x1b", "\x1b%0", "\x1b*", "\x1b.", "\x1b.r1", "\x1b(8", "P"] {
             let mut lex = Lexer::new(cut.as_bytes());
             assert_eq!(lex.step(true, false), Step::More, "{}", cut.escape_debug());
             assert_eq!((lex.pos(), lex.state()), (0, State::default()), "{}", cut.escape_debug());
@@ -763,6 +762,7 @@ mod step_tests {
             ("\x1b*b5W", 5),
             ("\x1b.R", 3),
             ("\x1b.r1:", 5),
+            ("\x1b(8U", 4),
             ("\x1b*b12", 3),
             ("\x1b%-12345X@PJL\nP", 14),
             ("\x1b%-12345X@PJL ENTER", 9),
