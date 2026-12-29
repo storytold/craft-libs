@@ -60,11 +60,20 @@ fn stroke_bez_without_spine_compact(bp: &BezPath, width: f64, cap: Cap, join: Jo
 }
 
 /// `bp` with a `ClosePath` at the end of every subpath, such as the outline of an open path, which
-/// kurbo's stroker may leave without one.
+/// kurbo's stroker may leave without one. A path built with `extend` can lack the first
+/// `MoveTo`: it starts at the end of its first segment, as in [`BezPath::segments`], and a
+/// `ClosePath` before that, on which `segments` panics, is left out.
 pub(crate) fn close_all(bp: &BezPath) -> BezPath {
     let mut out = BezPath::new();
     let mut open = false;
     for el in bp.iter() {
+        if out.elements().is_empty() {
+            if let Some(start) = el.end_point() {
+                out.move_to(start);
+                open = true;
+            }
+            continue;
+        }
         match el {
             PathEl::MoveTo(_) => {
                 if open {
@@ -130,22 +139,27 @@ pub fn try_stroke_region(outlines: &[BezPath]) -> Result<PathData, PathOpsError>
 /// The area covered by `outlines`. When there are several, `refused` gets the error of each one
 /// that cannot be swept on its own, and leaves that outline out by returning `Ok`.
 fn region_of_outlines(outlines: &[BezPath], refused: impl Fn(PathOpsError) -> Result<(), PathOpsError>) -> Result<PathData, PathOpsError> {
-    match crate::sweep_axis::turned_outlines(outlines) {
-        Some(turned) => region_of_outlines_upright(&turned, refused).map(crate::sweep_axis::unturn),
-        None => region_of_outlines_upright(outlines, refused),
+    let closed = closed_outlines(outlines);
+    match crate::sweep_axis::turned_outlines(&closed) {
+        Some(turned) => region_of_closed(&turned, refused).map(crate::sweep_axis::unturn),
+        None => region_of_closed(&closed, refused),
     }
 }
 
-/// [`region_of_outlines`] with the sweep run on `outlines` as they are.
-fn region_of_outlines_upright(outlines: &[BezPath], refused: impl Fn(PathOpsError) -> Result<(), PathOpsError>) -> Result<PathData, PathOpsError> {
-    let parts: Vec<BezPath> = outlines.iter().map(close_all).filter(|o| !o.elements().is_empty()).collect();
-    if let [one] = &parts[..] {
+/// `outlines` with every subpath closed, without the empty ones.
+fn closed_outlines(outlines: &[BezPath]) -> Vec<BezPath> {
+    outlines.iter().map(close_all).filter(|o| !o.elements().is_empty()).collect()
+}
+
+/// [`region_of_outlines`] with the sweep run on the [`closed_outlines`] `parts` as they are.
+fn region_of_closed(parts: &[BezPath], refused: impl Fn(PathOpsError) -> Result<(), PathOpsError>) -> Result<PathData, PathOpsError> {
+    if let [one] = parts {
         return one_outline_region(one);
     }
     // Each outline is normalised on its own first: a hollow arrowhead may wind against the line
     // it overlaps, and the raw windings would cancel there under the non-zero rule.
     let mut all = BezPath::new();
-    for p in &parts {
+    for p in parts {
         match normalize_bez(p, FillRule::NonZero) {
             Ok(c) => {
                 for ct in c.contours() {
@@ -161,7 +175,7 @@ fn region_of_outlines_upright(outlines: &[BezPath], refused: impl Fn(PathOpsErro
 /// [`stroke_region`] with the sweep run on `outlines` as they are, for comparison in tests.
 #[cfg(test)]
 pub(crate) fn stroke_region_upright(outlines: &[BezPath]) -> PathData {
-    region_of_outlines_upright(outlines, |_| Ok(())).unwrap_or_default()
+    region_of_closed(&closed_outlines(outlines), |_| Ok(())).unwrap_or_default()
 }
 
 /// Validate that all anchor coordinates and control handles of `path` are finite.
@@ -902,6 +916,20 @@ mod tests {
             closed.extend(next.iter());
             assert_eq!(close_all(&open), closed, "{drawn:?}");
         }
+    }
+
+    #[test]
+    fn a_stroke_region_takes_an_outline_without_its_first_move() {
+        let square = kurbo::Rect::new(0.0, 0.0, 10.0, 10.0).to_path(0.1);
+        let (mut closed_first, mut drawn_first, mut nothing) = (BezPath::new(), BezPath::new(), BezPath::new());
+        closed_first.extend(std::iter::once(PathEl::ClosePath).chain(square.iter()));
+        drawn_first.extend([(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)].map(|p| PathEl::LineTo(p.into())));
+        nothing.extend([PathEl::ClosePath]);
+        for outline in [closed_first, drawn_first] {
+            let area = crate::area(&try_stroke_region(std::slice::from_ref(&outline)).unwrap(), FillRule::NonZero);
+            assert!((area - 100.0).abs() < 1e-6, "{outline:?}: {area}");
+        }
+        assert_eq!(try_stroke_region(&[nothing]), Ok(PathData::default()));
     }
 
     #[test]
