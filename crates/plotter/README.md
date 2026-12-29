@@ -121,6 +121,33 @@ except that only `@PJL ENTER LANGUAGE` selects a language: COMMENT/ECHO/SET text
 mentioning LANGUAGE no longer hides subsequent HP-GL commands. This is not a full
 PJL validator; the remaining permissive language-value handling is unchanged.
 
+`Lexer::op` reads a file that is in memory. For a file read in pieces, `Lexer::step`
+reads what comes before an instruction one part at a time and returns `Step::More` when
+the piece ends inside a part. `Lexer::state` and `Lexer::resume` carry the printer
+language and an unfinished escape sequence, raster block or PJL line to the next piece:
+
+```rust
+use craft_plotter::hpgl::lex::{Lexer, State, Step};
+
+let (mut piece, mut at, mut state) = (Vec::new(), 0, State::default());
+let op = loop {
+    let mut lexer = Lexer::resume(&piece[at..], state);
+    let step = lexer.step(true, file_ended);
+    at += lexer.pos();
+    state = lexer.state();
+    match step {
+        Step::Op(op) => break Some(op),
+        Step::Skipped => {}
+        Step::More => {
+            piece.drain(..at);
+            at = 0;
+            file_ended = !read_more(&mut piece)?;
+        }
+        Step::End => break None,
+    }
+};
+```
+
 This module comes from dotCooCoo's VectorCraft `crates/cad/src/hpgl/lex.rs`,
 commit `74ea25cd6c4dffa4cd41f6ee9a76f7afd4225622` (MIT OR Apache-2.0),
 with public visibility for reuse. Existing plotter encoders and their device limits are unchanged.
