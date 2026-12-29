@@ -81,8 +81,8 @@ pub fn blend_channel(mode: i32, b: f32, f: f32) -> f32 {
 }
 
 /// Blend `fg` over `bg` with `mode`, weighted by `opacity` (0..1, already including any mask).
-/// `blend_alpha` enables coverage compositing. Switch, Straight alpha, and Copy with Premultiplied alpha
-/// can change the background alpha even when `blend_alpha` is false.
+/// For modes that honor `blend_alpha`, true composites the returned alpha and false keeps the background alpha.
+/// Switch, Straight alpha, and Copy with Premultiplied alpha return their own alpha. RGB is independent of the flag.
 #[inline]
 pub fn blend_px(mode: i32, bg: [f32; 4], fg: [f32; 4], opacity: f32, color_blending: i32, blend_alpha: bool, clamp: bool) -> [f32; 4] {
     if mode == SWITCH_BLEND_MODE {

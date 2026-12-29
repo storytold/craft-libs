@@ -108,13 +108,13 @@ impl MaterialImage {
         cancel: Option<&AtomicBool>,
     ) -> Option<([f32; 4], u64)> {
         use crate::texture_sampler::{UniformSample, sample_uniform};
-        if self.size.contains(&0) {
-            return None;
-        }
         if let Some(host) = self.ready_host() {
             return Some((sample_uniform(host, uv, format, bilinear, repeat), 0));
         }
 
+        if self.size.contains(&0) {
+            return None;
+        }
         let Some(sample) = UniformSample::new(self.size, uv, bilinear, repeat) else {
             return Some(([0.0, 0.0, 0.0, 1.0], 0));
         };
