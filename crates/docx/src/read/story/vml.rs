@@ -128,7 +128,11 @@ impl Reader<'_> {
         // have: such a space is made smaller, with as much room again for members outside it.
         let (max, larger) = (crate::units::MAX_LEN_PT, ch_w.max(ch_h));
         let k = if larger > max { max / 2.0 / larger } else { 1.0 };
-        let (ch_w, ch_h) = (ch_w * k, ch_h * k);
+        // The same for both ways, so turned members keep their shape, but a very short side stays
+        // long enough to be written.
+        let fit = |side: f32| k.max((1.0 / side).min(1.0));
+        let (kx, ky) = (fit(ch_w), fit(ch_h));
+        let (ch_w, ch_h) = (ch_w * kx, ch_h * ky);
         let mut children = Vec::new();
         let mut remaining = craft_wordmodel::para::MAX_GROUP_CHILDREN;
         self.vml_group_members(
@@ -136,7 +140,7 @@ impl Reader<'_> {
             links,
             grp,
             rels,
-            VmlGroupSpace { origin: (-cx * k, -cy * k), scale: (k, k), depth: 0 },
+            VmlGroupSpace { origin: (-cx * kx, -cy * ky), scale: (kx, ky), depth: 0 },
             (&mut children, &mut remaining),
         );
         if children.is_empty() {

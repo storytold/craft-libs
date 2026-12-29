@@ -136,6 +136,13 @@ fn a_vml_group_in_words_large_units_keeps_its_layout() {
     let large = group(127.0);
     same(&group(1.0), &large);
     same(&large, &craft_docx::read(&craft_docx::write(&large).unwrap()).unwrap());
+
+    // A space far longer one way than the other: the member still fills the group once saved.
+    let d =
+        read_body(&pict(r#"<v:group style="width:100pt;height:100pt" coordsize="200000000,1"><v:rect style="width:200000000;height:1"/></v:group>"#));
+    let saved = craft_docx::read(&craft_docx::write(&d).unwrap()).unwrap();
+    let [(_, [x, y, w, h])] = boxes(&saved)[..] else { panic!("{:?}", boxes(&saved)) };
+    assert!(x.abs() < 0.2 && y.abs() < 0.2 && (w - 100.0).abs() < 0.2 && (h - 100.0).abs() < 0.2, "{x} {y} {w} {h}");
 }
 
 #[test]
