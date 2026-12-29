@@ -2335,7 +2335,7 @@ impl RawDevelopWorkspace {
         match self.target {
             RawTarget::OpenRaw => match self.selected().len() {
                 0 | 1 => words.open.clone(),
-                count => words.open_count.fill(&[("count", env.format().integer(count as u64).as_str())]).into(),
+                count => words.open_count.text(count as u64, &env.format().integer(count as u64)).into(),
             },
             RawTarget::Filter | RawTarget::SmartFilter => common.ok.clone(),
         }
