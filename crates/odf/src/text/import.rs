@@ -433,6 +433,20 @@ fn number_headings(doc: &mut Document, levels: &[super::styles::ListLevel], off:
             st.para.numbering = Some(NumRef { num: 0, level: 0 });
         }
     }
+    // One that names the outline as its list has its number again, below a style that has none.
+    let again = |st: &craft_wordmodel::styles::Style| {
+        let at = craft_wordmodel::props::ParaProps { style: Some(st.id.clone()), ..Default::default() };
+        let under = styles.resolve_para(&at);
+        let level = under.outline_level.filter(|l| numbered.get(usize::from(*l)) == Some(&true))?;
+        (st.para.numbering.is_none() && !off.contains(&st.id) && under.numbering.is_none_or(|n| n.num == 0)).then(|| (st.id.clone(), level))
+    };
+    let numbered_again: Vec<(String, u8)> = styles.styles.iter().filter_map(again).collect();
+    let styles = Arc::make_mut(&mut doc.styles);
+    for (id, level) in numbered_again {
+        if let Some(st) = styles.get_mut(&id) {
+            st.para.numbering = Some(NumRef { num: nid, level });
+        }
+    }
     // A heading's own outline level goes before its style's, which may have none: LibreOffice
     // numbers it by that level, unless its style is one of `off`. A heading in a list is that
     // list's.

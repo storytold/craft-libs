@@ -263,8 +263,8 @@ struct StyleInfo {
     /// `fo:keep-with-next`: `Some(true)` for "always", `Some(false)` for "auto".
     keep_next: Option<bool>,
     outline: Option<u8>,
-    /// Whether the list it names (`style:list-style-name`) is the outline style's.
-    outline_list: Option<bool>,
+    /// The list it names (`style:list-style-name`; empty for none), which may be the outline style.
+    list: Option<String>,
     border_bottom: bool,
     /// `fo:background-color` of a table-cell style's `style:table-cell-properties`.
     cell_background: Option<Option<Rgb>>,
@@ -1136,6 +1136,8 @@ pub(super) struct Styles {
     faces: HashMap<String, String>,
     /// The levels of `text:outline-style` (heading numbering, ODF 1.3 §16.34), when there is one.
     pub(super) outline: Option<Vec<ListLevel>>,
+    /// The name the outline style gives itself, when it does.
+    outline_name: Option<String>,
     pub(super) lists: HashMap<String, Vec<ListLevel>>,
     /// Font of `style:default-style` for paragraphs (the document default, ODF 1.3 §16.4).
     default_font: Option<String>,
@@ -1214,7 +1216,7 @@ impl Styles {
                             auto: in_auto && auto_section_is_auto,
                             declared_auto: in_auto,
                             outline: get(&a, "style:default-outline-level").and_then(|v| v.trim().parse::<u8>().ok()),
-                            outline_list: get(&a, "style:list-style-name").map(|l| l == "Outline"),
+                            list: get(&a, "style:list-style-name").map(String::from),
                             master_page: get(&a, "style:master-page-name").map(String::from),
                             ..Default::default()
                         };
@@ -1268,7 +1270,10 @@ impl Styles {
                 // Dashes and gradients; and the part's root, whose version they depend on.
                 "stroke-dash" | "gradient" | "document-styles" | "document-content" | "document" => self.defs.element(&q, &a),
                 "list-style" => list = get(&a, "style:name").map(|n| (n.to_string(), vec![ListLevel::default(); 10])),
-                "outline-style" => self.outline = Some(vec![ListLevel::default(); 10]),
+                "outline-style" => {
+                    self.outline = Some(vec![ListLevel::default(); 10]);
+                    self.outline_name = get(&a, "style:name").map(String::from);
+                }
                 "outline-level-style" => {
                     let lv = get(&a, "text:level").and_then(|l| l.trim().parse::<usize>().ok()).unwrap_or(1).clamp(1, 10);
                     if let Some(slot) = self.outline.as_mut().and_then(|o| o.get_mut(lv - 1)) {
@@ -1412,10 +1417,11 @@ impl Styles {
     fn off_outline(&self, name: &str) -> bool {
         let chain = self.chain(name);
         let Some(((_, own), based_on)) = chain.split_first() else { return false };
-        match own.outline_list {
+        let named = |s: &StyleInfo| s.list.as_deref().map(|l| l == self.outline_name.as_deref().unwrap_or("Outline"));
+        match named(own) {
             Some(on) => !on,
-            None if own.outline.is_some() => based_on.iter().find_map(|(_, s)| s.outline_list) == Some(false),
-            None => based_on.iter().any(|(_, s)| s.outline.is_some() || s.outline_list.is_some()),
+            None if own.outline.is_some() => based_on.iter().find_map(|(_, s)| named(s)) == Some(false),
+            None => based_on.iter().any(|(_, s)| s.outline.is_some() || s.list.is_some()),
         }
     }
 
@@ -1925,7 +1931,7 @@ impl Styles {
             keep_next,
             fmt: f,
             // An automatic style that names a list, or none; the common style says it for itself.
-            off_outline: chain.iter().take_while(|(_, s)| s.auto).any(|(_, s)| s.outline_list.is_some()),
+            off_outline: chain.iter().take_while(|(_, s)| s.auto).any(|(_, s)| s.list.is_some()),
             spacing,
             tabs,
             borders,

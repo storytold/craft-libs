@@ -256,6 +256,8 @@ fn a_headings_style_can_leave_it_without_a_number() {
         style("OffLevel", "Standard", &format!("{level} {none}")),
         style("OfOutline", "Heading_20_2", &format!(r#"{level} style:list-style-name="Outline""#)),
         style("BelowHeading", "Heading_20_2", ""),
+        style("HeadingOff", "Heading_20_2", none),
+        style("OnAgain", "HeadingOff", r#"style:list-style-name="Outline""#),
         outline.to_string(),
     ];
     let auto = [style("PText", "Text", ""), style("PTextOff", "Text", none), style("PHeadingOff", "Heading_20_2", none)].concat();
@@ -268,6 +270,8 @@ fn a_headings_style_can_leave_it_without_a_number() {
         ("BelowOff", false),
         ("OffLevel", false),
         ("BelowHeading", false),
+        ("HeadingOff", false),
+        ("OnAgain", true),
         ("PTextOff", false),
         ("PHeadingOff", false),
     ];
@@ -276,13 +280,17 @@ fn a_headings_style_can_leave_it_without_a_number() {
     let content = format!(
         r#"<office:document-content {NS_T}><office:automatic-styles>{auto}</office:automatic-styles><office:body><office:text>{body}</office:text></office:body></office:document-content>"#
     );
-    let d = import(&package(&content, Some(&styles))).unwrap();
-    for ((style, numbered), number) in cases.iter().zip(number_levels(&d)) {
-        assert_eq!(number, numbered.then_some(1), "{style}");
-    }
-    // A heading without a number is still one.
-    for p in d.body.iter().filter_map(|b| b.as_para()) {
-        assert_eq!(d.styles.resolve_para(&p.props).outline_level, Some(1), "{}", p.text);
+    // The outline style can have a name of its own.
+    for styles in [styles.clone(), styles.replace("\"Outline\"", "\"Chapters\"")] {
+        let d = import(&package(&content, Some(&styles))).unwrap();
+        assert_eq!(number_levels(&d).len(), cases.len());
+        for ((style, numbered), number) in cases.iter().zip(number_levels(&d)) {
+            assert_eq!(number, numbered.then_some(1), "{style}");
+        }
+        // A heading without a number is still one.
+        for p in d.body.iter().filter_map(|b| b.as_para()) {
+            assert_eq!(d.styles.resolve_para(&p.props).outline_level, Some(1), "{}", p.text);
+        }
     }
 }
 
