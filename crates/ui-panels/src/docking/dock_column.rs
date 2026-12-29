@@ -274,6 +274,8 @@ pub struct DockColumn<'a, P: Value + Hash + 'static> {
     laid: Option<Plan>,
     resized: Vec<(P, f32)>,
     width: Option<f32>,
+    /// What [`beside`](DockColumn::beside) gave.
+    beside: f32,
     /// The bar's chevron was clicked this pass: the column collapses to icons.
     collapse: bool,
     /// What [`DockColumnOutput::dragged`] reports.
@@ -309,12 +311,21 @@ impl<'a, P: Value + Hash + Debug + 'static> DockColumn<'a, P> {
             laid: None,
             resized: Vec::new(),
             width: None,
+            beside: 0.0,
             collapse: false,
             dragged: None,
             canceled: None,
             dividing: None,
         }
         .label(label)
+    }
+
+    /// The width of the column's cell beside the rect it is shown in, as a scroll bar takes. The inner edge sets the
+    /// width of the whole cell, within the column's bounds.
+    #[doc(hidden)]
+    pub fn beside(mut self, width: f32) -> Self {
+        self.beside = width;
+        self
     }
 
     /// Shows the column; `view` shows one group in the rect it gets.
@@ -379,8 +390,10 @@ impl<'a, P: Value + Hash + Debug + 'static> DockColumn<'a, P> {
     fn edge_divider(&self, rect: Rect, sizes: &DockSizes) -> Divider {
         let (least, most) = sizes.shown_bounds(self.column, self.spec);
         let inset = self.card.map_or(0.0, |place| sizes.inset(place));
-        let (least, most) = (least + inset, most + inset);
-        Divider::column_edge(rect, self.edge, (least, most.min((self.within.width() - sizes.least_pane).max(rect.width()))), sizes.reach)
+        // The bounds are the cell's; the divider moves the edge of the rect, which is narrower by what is beside it.
+        let (least, most) = (least + inset - self.beside, most + inset - self.beside);
+        let room = self.within.width() - sizes.least_pane - self.beside;
+        Divider::column_edge(rect, self.edge, (least, most.min(room.max(rect.width()))), sizes.reach)
     }
 
     /// Returns the divider's reach into the end padding of a start-docked rail, limited to half that padding.
@@ -394,7 +407,7 @@ impl<'a, P: Value + Hash + Debug + 'static> DockColumn<'a, P> {
     fn move_edge(&mut self, rect: Rect, divider: &Divider, coord: f32) {
         let width = Divider::column_width(rect, self.edge, coord.clamp(divider.lo, divider.hi));
         if (width - rect.width()).abs() > f32::EPSILON {
-            self.width = Some(width);
+            self.width = Some(width + self.beside);
         }
     }
 

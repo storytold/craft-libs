@@ -478,9 +478,9 @@ fn groups_taller_than_the_column_scroll_into_reach() {
     assert!(last.top() >= 0.0 && last.bottom() <= 300.0, "scrolling brings the last group's body inside the window: {last:?}");
 }
 
-/// The width an end-docked 250 pt column of six tall groups has after a drag of its inner edge 20 pt inward, in a window
-/// `height` points tall.
-fn width_after_edge_drag(height: f32) -> f32 {
+/// The width an end-docked 250 pt column of six tall groups has after a drag of its inner edge by `by` points across, in
+/// a window `height` points tall.
+fn width_after_edge_drag(height: f32, by: f32) -> f32 {
     let groups = (10..16).map(|panel| Group::new(vec![panel], 0)).collect();
     let column = Column::new(groups).with_width(250.0);
     let edges: Rc<RefCell<Vec<DockSource<u32>>>> = Rc::default();
@@ -500,7 +500,9 @@ fn width_after_edge_drag(height: f32) -> f32 {
     fixture.room(Vec2::new(900.0, height)).settle();
     let edge = edges.borrow().iter().find(|source| matches!(source.kind, SourceKind::Divider(DividerKind::ColumnEdge(_)))).map(|source| source.rect);
     let edge = edge.expect("the column reports its inner edge");
-    fixture.drag_at(edge.center(), Vec2::new(-20.0, 0.0)).settle();
+    // A scrolling column's divider is taller than the window: press the part the window shows.
+    let shown = edge.intersect(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, height)));
+    fixture.drag_at(shown.center(), Vec2::new(by, 0.0)).settle();
     let columns = end_columns(workspace.borrow().layout());
     columns[0].width.expect("the drag gave the column a width")
 }
@@ -509,10 +511,13 @@ fn width_after_edge_drag(height: f32) -> f32 {
 /// drag changes it by as much as it does when the groups fit.
 #[trial]
 fn dragging_the_edge_of_a_scrolling_column_changes_its_width_as_when_it_fits() {
-    let fits = width_after_edge_drag(1200.0);
-    let scrolls = width_after_edge_drag(300.0);
+    let fits = width_after_edge_drag(1200.0, -20.0);
+    let scrolls = width_after_edge_drag(300.0, -20.0);
     assert!(fits > 255.0, "the drag widens the column when the groups fit: {fits}");
     assert!((fits - scrolls).abs() <= 0.5, "the drag widens a scrolling column as much: {fits} against {scrolls}");
+    let fits = width_after_edge_drag(1200.0, 240.0);
+    let scrolls = width_after_edge_drag(300.0, 240.0);
+    assert!((fits - scrolls).abs() <= 0.5, "a scrolling column narrows to the same least width: {fits} against {scrolls}");
 }
 
 #[trial]

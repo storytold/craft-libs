@@ -4554,7 +4554,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     .pointer_keeps_focus(scene.config.flyout_pointer_keeps_focus)
                     .icon_menu(&icon_rows)
                     .icon_command_enabled(&icon_runs)
-                    .collapse_pressed(&collapsed);
+                    .collapse_pressed(&collapsed)
+                    // Icons that scroll are laid out beside the scroll bar; the column is as wide as its cell.
+                    .beside(cell.width() - rect.width());
                 let shown = if scene.config.tab_context_menu { shown.icon_menu_after(&icon_after) } else { shown };
                 let shown = if scene.config.tab_context_menu && !in_window {
                     shown.column_menu_after(&column_after).column_menu_command_states(&column_states)
@@ -4606,10 +4608,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 .show_at(ui, cell, |ui, _| {
                     // design: allow[contract/allocate](the column lays its icons out in a rect of their own: the panel body claims their height and scrolls it, and a host's footer sits under them)
                     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), egui::Sense::hover());
-                    let mut output = draw(ui, rect, open.clone());
-                    // The icons are laid out left of the scroll bar; the column is as wide as its cell.
-                    output.width = output.width.map(|width| width + (cell.width() - rect.width()));
-                    output
+                    draw(ui, rect, open.clone())
                 })
                 .inner
         };
@@ -4683,7 +4682,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     .arrow(arrow)
                     .within(within)
                     .auto_collapse(scene.auto_collapse)
-                    .tab_look(scene.config.tab_look);
+                    .tab_look(scene.config.tab_look)
+                    // Groups that scroll are laid out beside the scroll bar; the column is as wide as its cell.
+                    .beside(cell.width() - rect.width());
                 let shown = if scene.config.tab_context_menu && !in_window {
                     shown.column_menu_after(&column_after).column_menu_command_states(&column_states)
                 } else {
@@ -4745,9 +4746,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     // The groups take drops and the pointer only where the view shows them.
                     let outer = self.scroll_clip.replace(ui.clip_rect());
                     DockTargets::<P>::register_clip(ui.ctx(), dock, self.scroll_clip);
-                    let mut output = show(ui, rect, true, column, self);
-                    // The groups are laid out left of the scroll bar; the column is as wide as its cell.
-                    output.width = output.width.map(|width| width + (cell.width() - rect.width()));
+                    let output = show(ui, rect, true, column, self);
                     DockTargets::<P>::register_clip(ui.ctx(), dock, outer);
                     self.scroll_clip = outer;
                     output
