@@ -991,13 +991,15 @@ impl<'m> ToolHost<'m> {
         }
         // A key change or a scrolling view can drag a still pointer. Reuse the gesture's last observation
         // only until another pointer event arrives, even if that event has no verified kind.
-        let verified_kind = if let Some(active) = state.gesture
-            && pointer::with_pass_pointer(&ctx, |pass| pass.events.is_empty())
-        {
-            active.last.verified_kind
-        } else {
-            input.verified_kind
-        };
+        let mut verified_kind = input.verified_kind;
+        if let Some(active) = &mut state.gesture {
+            if pointer::with_pass_pointer(&ctx, |pass| pass.events.is_empty()) {
+                verified_kind = active.last.verified_kind;
+            } else {
+                // A repeated position can carry a new observation without delivering a drag.
+                active.last.verified_kind = verified_kind;
+            }
+        }
         let mut run = Run {
             selected: &mut *tool,
             temporary_tool,
