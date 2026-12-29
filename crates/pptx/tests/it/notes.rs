@@ -88,3 +88,45 @@ fn notes_formatting_survives_a_round_trip() {
     assert!(xml.contains(r#"lvl="1""#) && xml.contains(r#"marL="285750""#) && xml.contains(r#"indent="-285750""#), "{xml}");
     assert!(xml.contains(r#"<a:buFont typeface="Wingdings""#) && xml.contains("<a:buChar") && xml.contains("<a:buNone/>"), "{xml}");
 }
+
+/// The page number, the header and what else is on the notes page, and how its text box is set up,
+/// are not in the notes themselves.
+#[test]
+fn the_rest_of_the_notes_page_stays() {
+    let number = r#"<p:sp><p:nvSpPr><p:cNvPr id="4" name="Slide Number Placeholder 3"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph type="sldNum" sz="quarter" idx="10"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:fld id="{4725E8E8-1528-48FB-B845-BEC6BE7B33E1}" type="slidenum"><a:rPr lang="en-GB"/><a:t>1</a:t></a:fld></a:p></p:txBody></p:sp>"#;
+    let page = NOTES_XML.replace("</p:spTree>", &format!("{number}</p:spTree>")).replacen(
+        "<a:bodyPr/>",
+        r#"<a:bodyPr numCol="2" anchor="b"><a:normAutofit/></a:bodyPr>"#,
+        1,
+    );
+    let src = rewrite(&deck(), |name, data| Some(if name == NOTES { page.as_bytes().to_vec() } else { data.to_vec() }), &[]);
+    let mut p = import(&src);
+    assert_formatted(&p.slides[0].notes);
+    let saved = part(&export(&p), NOTES);
+    for kept in [r#"type="sldNum""#, r#"type="slidenum""#, r#"numCol="2""#, r#"anchor="b""#, "normAutofit", r#"type="sldImg""#] {
+        assert!(saved.contains(kept), "{kept} not in {saved}");
+    }
+
+    assert!(!saved.contains(r#"anchor="ctr""#) && !saved.contains("prstGeom"), "nothing it did not say: {saved}");
+
+    // New notes go in the same box.
+    Arc::make_mut(&mut p.slides[0]).notes = TextBody::from_text("Other notes");
+    let bytes = export(&p);
+    let saved = part(&bytes, NOTES);
+    assert!(saved.contains("Other notes") && !saved.contains("Reflexia") && saved.contains(r#"numCol="2""#) && saved.contains("sldNum"), "{saved}");
+    assert_eq!(import(&bytes).slides[0].notes.text(), "Other notes");
+}
+
+/// Notes added to a page that had no box for them get one.
+#[test]
+fn notes_on_a_page_without_a_text_box_are_written() {
+    let bare = {
+        let at = NOTES_XML.match_indices("<p:sp>").nth(1).unwrap().0;
+        format!("{}</p:spTree></p:cSld></p:notes>", &NOTES_XML[..at])
+    };
+    let src = rewrite(&deck(), |name, data| Some(if name == NOTES { bare.as_bytes().to_vec() } else { data.to_vec() }), &[]);
+    let mut p = import(&src);
+    assert!(!part(&export(&p), NOTES).contains(r#"type="body""#), "nothing to write, nothing added");
+    Arc::make_mut(&mut p.slides[0]).notes = TextBody::from_text("New notes");
+    assert_eq!(import(&export(&p)).slides[0].notes.text(), "New notes");
+}
