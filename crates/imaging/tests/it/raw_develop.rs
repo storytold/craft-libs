@@ -375,6 +375,21 @@ fn before_shows_the_before_picture_and_edits_nothing() {
     assert_eq!(exposure(&host), 0.0, "Before records no history step");
 }
 
+#[trial]
+fn the_preview_says_before_only_while_the_before_picture_shows() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = fixture(&host, &Rc::new(Cell::new(false)));
+    host.borrow_mut().open(HostedWorkspace::new(RawDevelopWorkspace::new(open(RawTarget::Filter)), Source::new()));
+    fixture.idle(10);
+    focus_canvas(&mut fixture);
+    let badge = |fixture: &Fixture| fixture.texts().iter().any(|run| run.text == "Before");
+    assert!(!badge(&fixture));
+    fixture.frame(vec![key_event(Key::Y, true)]).idle(4);
+    assert!(badge(&fixture), "Y held: the preview is labelled");
+    fixture.frame(vec![key_event(Key::Y, false)]).idle(4);
+    assert!(!badge(&fixture), "Y released: the label goes");
+}
+
 /// photocraft#23834: the Show Before button under the preview, and \, keep the before picture shown until pressed again.
 #[trial]
 fn show_before_keeps_the_before_picture_until_pressed_again() {
