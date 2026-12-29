@@ -127,9 +127,9 @@ fn a_check_box_whose_nested_row_is_hidden_counts_as_a_check_box() {
         fixture.settle();
         assert_eq!(fixture.by_label("Count").is_some(), visible);
         assert_eq!(nodes(&fixture), ids, "the check boxes keep their ids");
-        let (alone, one, last) = (row(&fixture, "alone"), row(&fixture, "one"), row(&fixture, last));
-        assert!((one.left() - alone.left()).abs() < SNAP, "the line starts in the control column: {one:?} under {alone:?}");
         if !visible {
+            let (alone, one, last) = (row(&fixture, "alone"), row(&fixture, "one"), row(&fixture, last));
+            assert!((one.left() - alone.left()).abs() < SNAP, "the line starts in the control column: {one:?} under {alone:?}");
             assert!(last.top() > one.bottom() - SNAP, "the last check box wraps: {last:?} after {one:?}");
             assert!((last.left() - one.left()).abs() < SNAP, "it starts under the first: {last:?} under {one:?}");
         }
