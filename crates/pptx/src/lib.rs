@@ -524,6 +524,8 @@ pub struct Shape {
     /// On a SmartArt graphic saved without a drawing of it, as PowerPoint 2007 does: the drawing its
     /// layout gives, as a group of shapes without an id. Only for showing it; a save writes the
     /// graphic as it came.
+    ///
+    /// On a chart: what was drawn over it (`c:userShapes`), which the chart keeps as a part.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub drawing: Option<Box<Shape>>,
 }

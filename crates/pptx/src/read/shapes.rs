@@ -468,6 +468,7 @@ fn frame(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El, depth: usize) -> S
             && let Some(chart) = super::chart::frame_chart(imp, part, c.attr_local("r:id").unwrap_or(""), uri)
         {
             s.kind = ShapeKind::Chart(Box::new(chart));
+            s.drawing = drawn_on_chart(imp, part, c.attr_local("r:id").unwrap_or(""), &s, depth).map(Box::new);
             return s;
         }
         if uri.ends_with("/diagram")
@@ -630,6 +631,57 @@ fn smartart(imp: &mut Imp, part: &Part, gd: &El, frame: &Shape, depth: usize) ->
         }
     }
     Some(g)
+}
+
+/// What was drawn over a chart (`c:userShapes`): text boxes, arrows and other shapes in a part of
+/// their own, each between two points of the chart. A group for showing only, as big as `frame`;
+/// the part itself is kept with the chart. Pictures are left out.
+fn drawn_on_chart(imp: &mut Imp, part: &Part, rid: &str, frame: &Shape, depth: usize) -> Option<Shape> {
+    let x = frame.xfrm?;
+    if depth > 8 {
+        return None;
+    }
+    let chart = part.rels.by_id(rid).filter(|r| !r.external)?.target.clone();
+    let name = imp.pkg.rels(&chart).all("chartUserShapes").find(|r| !r.external)?.target.clone();
+    let doc = imp.pkg.xml(&name)?;
+    let over = Part::new(imp.pkg, &name, &doc);
+    let mut sub = IdCtx { fresh: true, ..Default::default() };
+    let mut children = vec![];
+    let at = |a: &El, end: &str| {
+        let e = a.child(Local(end))?;
+        let get = |n: &str| e.child(Local(n))?.deep_text().trim().parse::<f64>().ok().filter(|v| v.is_finite());
+        Some((get("x")? * x.w, get("y")? * x.h))
+    };
+    for a in doc.root.elements().take(MAX_SHAPES) {
+        let Some(from) = at(a, "from") else { continue };
+        let ext = || {
+            let e = a.child(Local("ext"))?;
+            let get = |n: &str| e.attr_local(n)?.parse::<f64>().ok().map(|v| v / 12700.0);
+            Some((from.0 + get("cx")?, from.1 + get("cy")?))
+        };
+        let Some(to) = at(a, "to").or_else(ext) else {
+            continue;
+        };
+        let mut one = a.clone();
+        one.children.retain(|n| !matches!(n, craft_xml::Node::El(e) if e.is(Local("pic")) || e.is(Local("graphicFrame"))));
+        for mut s in sp_tree(imp, &over, &mut sub, &one, depth + 1) {
+            let turned = s.xfrm.unwrap_or_default();
+            let (w, h) = (to.0 - from.0, to.1 - from.1);
+            // A shape lying on its side is anchored by the room it takes that way.
+            let side = ((turned.rot / 90.0).round() as i64).rem_euclid(2) == 1;
+            let (own_w, own_h) = if side { (h, w) } else { (w, h) };
+            let (cx, cy) = (from.0 + w / 2.0, from.1 + h / 2.0);
+            s.xfrm = Some(Xfrm { x: cx - own_w / 2.0, y: cy - own_h / 2.0, w: own_w, h: own_h, ..turned });
+            // Not a shape of the slide, and the same each time it is read.
+            s.id = ShapeId(0);
+            children.push(s);
+        }
+    }
+    if children.is_empty() {
+        return None;
+    }
+    let kind = ShapeKind::Group { children, child: Xfrm::new(0.0, 0.0, x.w, x.h) };
+    Some(Shape { name: frame.name.clone(), xfrm: frame.xfrm, kind, ..Default::default() })
 }
 
 /// SmartArt without a drawing part: the shapes its layout gives, as a group.
