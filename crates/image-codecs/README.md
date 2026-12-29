@@ -248,8 +248,8 @@ embedded table (and a PNG's transparent entry) so `photocraft-io` can open them 
   one `av01` image or a `grid`, 8/10/12-bit, 4:2:0/4:2:2/4:4:4/monochrome, the `nclx` colour (or
   the sequence header's) and an ICC profile, an `auxl` alpha plane (`prem` too), the Exif and XMP
   items, and `clap`/`irot`/`imir`, which are applied unless `keep_orientation` is set, as for HEIF.
-  A `clap` below one pixel, or one that ends half a pixel or more outside the image, is
-  `CodecError::Malformed` in `probe_size` and in a decode without `keep_orientation`.
+  A `clap` that is below one pixel on a side, or that ends half a pixel or more outside the image,
+  crops nothing; the other transforms still apply.
   PQ and HLG open as linear light in F32, as HEIF does. Image sequences (animated AVIF), depth and
   gain-map auxiliary images and layered progressive images aren't read. It is bounded like the
   other decoders: the `Limits` are checked against the declared size before any picture decodes,
