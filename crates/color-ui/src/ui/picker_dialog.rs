@@ -577,6 +577,7 @@ impl ColorPickerDialog {
     /// convert the color differently. If any channel is non-finite, the fields convert the color. An edit keeps the
     /// other channels. With [`lab_values_as_shown`](Self::lab_values_as_shown), it rounds the other Lab channels to
     /// their displayed precision.
+    /// Float (`ChannelPrecision::Float32`) working RGB fields use the color itself and ignore mismatched RGB values.
     /// OK returns the kept values. A [`working_rgb`](Self::working_rgb) model that changes the color drops the values,
     /// as does an edit that snaps the color to a web color with Only Web Colors on. The callback returns `None` to
     /// pick the color alone. Set it before [`pick_swatch`](Self::pick_swatch).
@@ -627,9 +628,9 @@ impl ColorPickerDialog {
         self
     }
 
-    /// The model values the colour was picked in (a CMYK fill's inks): the fields show them as they were typed, not
-    /// what the sRGB colour converts to (storytold/photocraft#4196), also when the dialog's own converter gives them
-    /// another sRGB color.
+    /// The fields show the original model values, such as a CMYK fill's inks.
+    /// This holds even if the dialog's converter maps those values to a different sRGB color (storytold/photocraft#4196).
+    /// Float (`ChannelPrecision::Float32`) working RGB fields use the color itself and ignore mismatched RGB values.
     #[must_use]
     pub fn kept(mut self, values: ModelValues) -> ColorPickerDialog {
         let keep_current = self.picked_swatch.is_none() || self.restored_swatch;
@@ -871,9 +872,10 @@ impl ColorPickerDialog {
         Some(())
     }
 
-    /// Picks `swatch` of the Color Swatches view as a click on it would, for automation and scripts: the colour becomes
-    /// the swatch's, with its [`swatch_values`](Self::swatch_values), and its library the one shown. `None` when the
-    /// layout is not Full or the view has no such swatch.
+    /// Picks `swatch` as a click in the Color Swatches view would.
+    /// Sets the color with its [`swatch_values`](Self::swatch_values) and shows its library.
+    /// Returns `None` outside the Full layout or when the swatch is missing.
+    /// With a float working RGB model, it also returns `None` if any color channel is non-finite.
     pub fn pick_swatch(&mut self, swatch: PickedSwatch) -> Option<()> {
         if self.layout != ColorPickerDialogLayout::Full {
             return None;

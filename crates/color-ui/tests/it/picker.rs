@@ -1358,6 +1358,55 @@ fn refused_swatches_leave_the_earlier_pick_and_its_values() {
     assert_eq!(dialog.picked_swatch(), Some(swatch));
 }
 
+#[trial]
+fn swatch_clicks_apply_the_bounded_working_rgb_model() {
+    use craft_theme::FloatRgbModel;
+
+    let values = ModelValues::new("cmyk", &[10.0, 20.0, 30.0, 40.0]);
+    let wide = Srgba::rgb(2.0, 0.25, -0.5).with_alpha(0.75);
+    let infinite = Srgba::rgb(f32::INFINITY, 0.0, 0.0);
+    let libraries =
+        vec![PickerLibrary::new("Inks", vec![(Label::from("Blue"), SWATCH_BLUE), (Label::from("Wide"), wide), (Label::from("Infinite"), infinite)])];
+    let dialog = ColorPickerDialog::new("fill", "Fill", SWATCH_RED)
+        .layout(ColorPickerDialogLayout::Full)
+        .working_rgb(FloatRgbModel::bounded())
+        .swatch_view(PickerSwatches::new(libraries, "No swatches"))
+        .swatch_values(move |_| Some(values));
+    let dialogs = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&dialogs);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(vec2(900.0, 700.0));
+    dialogs.borrow_mut().open(dialog);
+    fixture.idle(6);
+    let ctx = fixture.ctx().clone();
+    let id = dialog_id(("color-picker", "fill"));
+    assert_eq!(dialogs.borrow_mut().set_json_field(&ctx, id, "swatches", serde_json::json!(true)), Ok(()));
+    fixture.idle(4);
+
+    let click = |fixture: &mut Fixture, name: &str| {
+        let cell = fixture.by_label(name).unwrap_or_else(|| panic!("the swatch view shows {name}"));
+        fixture.click(&cell).idle(4);
+    };
+    let check = |index, picked| {
+        let dialogs = dialogs.borrow();
+        let dialog = dialogs.get::<ColorPickerDialog>().expect("the picker is open");
+        assert_eq!(dialog.picked_swatch(), Some(PickedSwatch::new(0, index)));
+        assert_eq!(dialog.current(), Some(picked));
+    };
+    let blue = PickedColor::in_model(SWATCH_BLUE, values);
+    click(&mut fixture, "Blue");
+    check(0, blue);
+
+    click(&mut fixture, "Wide");
+    let bounded = Srgba::rgb(1.0, 0.25, 0.0).with_alpha(0.75);
+    check(1, PickedColor::rgb(bounded));
+
+    click(&mut fixture, "Blue");
+    check(0, blue);
+    click(&mut fixture, "Infinite");
+    check(0, blue);
+}
+
 /// Without the opening color in the compare block, a click on its current half sets the first color shown again, with
 /// the model values the host gave for it, also after the host set another color.
 #[trial]
