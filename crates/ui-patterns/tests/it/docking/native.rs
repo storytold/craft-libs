@@ -1890,6 +1890,33 @@ fn a_windows_palette_move_uses_the_final_os_rect_after_the_cursor_moves_on() {
     assert_eq!(ended_at(Vec2::ZERO), ended_at(Vec2::new(100.0, 0.0)), "unpressed cursor motion does not move the completed window");
 }
 
+/// On Windows a palette the OS moves docks on the spot under its release, though the cursor moved on before the app read the
+/// release.
+#[trial]
+fn a_windows_palette_docks_where_it_was_let_go_after_the_cursor_moves_on() {
+    let docks_after = |past: Vec2| {
+        let system = Arc::new(FakeSystem::new());
+        let mut dock = NativeDock::on(Os::Windows, system.clone());
+        drag_over_group(&mut dock, &system, Os::Windows, 1.0);
+        for _ in 0..3 {
+            dock.frame(vec![]);
+        }
+        let on = OVER_GROUP + past;
+        system.set_pointer(Some([on.x, on.y]));
+        system.set_buttons_held(Some(HeldButtons::NONE));
+        let mut docked = Vec::new();
+        for events in [vec![release(ROW_AT)], vec![], vec![], vec![], vec![]] {
+            docked.extend(dock.frame(events).0.into_iter().filter(|action| matches!(action, Action::MoveWindow { .. })));
+        }
+        docked
+    };
+    let still = docks_after(Vec2::ZERO);
+    assert_eq!(still.len(), 1, "the palette docks once");
+    for past in [Vec2::new(100.0, 0.0), Vec2::new(0.0, 700.0)] {
+        assert_eq!(docks_after(past), still, "the cursor moved on by {past:?}");
+    }
+}
+
 /// Escape ends the Windows move loop without the button's release, and the OS then sends the app a release while the
 /// button is still down: the move is canceled, the palette goes back to where it was before the drag, nothing docks
 /// (even when the OS window was over the main window's group when the loop ended), modifiers in the main window are

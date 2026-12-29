@@ -746,10 +746,12 @@ impl LetGo {
     /// move the app ran of that window ([`windows::note_let_go`]).
     fn of(ctx: &Context, raw: &pointer::PointerFrame, button: PointerButton, origin: Option<WindowPlace>, moved: Option<DesktopPoint>) -> Self {
         let released = raw.releases.iter().rev().find(|released| released.button == button);
-        let desktop = if moved.is_some() {
+        // The primary button drags a window by its title row.
+        let moved = moved.filter(|_| button == PointerButton::Primary);
+        let desktop = if released.is_some_and(|released| released.synthesized) {
+            windows::system_point(ctx).or(moved)
+        } else if moved.is_some() {
             moved
-        } else if released.is_some_and(|released| released.synthesized) {
-            windows::system_point(ctx)
         } else {
             released.map(|released| released.pos).or(raw.pos).zip(origin).map(|(at, origin)| origin.to_desktop(at))
         };

@@ -903,8 +903,8 @@ impl BodyHooks<'_> {
             }
             if moving.begun {
                 self.reports.push(change(moving.at, ended));
-                // A finger's or pen's release tells its own place.
-                if ended == GesturePhase::Commit && moving.mouse {
+                // A finger's or pen's release tells its own place, and so does that of a window the OS moves.
+                if ended == GesturePhase::Commit && moving.mouse && !moving.tracked {
                     windows::note_let_go(&ctx, viewport, last_move(&ctx));
                 }
             }
