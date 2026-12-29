@@ -68,7 +68,7 @@ FRAMEWORK = ["craft-ui-contract", "craft-ui-widgets", "craft-ui-panels", "craft-
 ROOT = "feature-root"
 # Domain crates the story renderer can link, by the crate's short name.
 RENDER_FEATURES = {
-    "automation", "browse", "color-ui", "draw", "imaging", "layers", "menu", "pages", "print", "review", "table", "text",
+    "automation", "browse", "color-ui", "draw", "imaging", "layers", "menu", "pages", "plugin-ui", "print", "review", "table", "text",
     "theme-store", "timeline", "artcraft-ui", "audio", "dialogs", "font-manager", "update",
 }
 # The egui crates every framework crate builds on: a feature only a dev-dependency line asks of one rebuilds the framework.

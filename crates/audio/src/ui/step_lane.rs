@@ -762,10 +762,13 @@ impl Component for StepLane<'_> {
                     node.numeric = Some(Numeric::new(value, lo..=hi).step(controls.steps(value, lo, hi).small).text((controls.reading)(value)));
                 }
             } else if self.bars().is_some() {
-                node.numeric = Some(match self.shown(n) {
-                    Some(StepValue::Value(value)) => Numeric::new(value.clamp(lo, hi), lo..=hi).step((hi - lo) / KEY_STEPS),
-                    _ => Numeric::empty(lo..=hi),
-                });
+                node.numeric = Some(
+                    match self.shown(n) {
+                        Some(StepValue::Value(value)) => Numeric::new(value.clamp(lo, hi), lo..=hi),
+                        _ => Numeric::empty(lo..=hi),
+                    }
+                    .settable(false),
+                );
             }
         }
     }
