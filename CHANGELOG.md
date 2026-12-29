@@ -4,6 +4,25 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-pdf: SVG in a PDF is read with the usvg of craft-svg
+
+- `craft_pdf::write::svg` parses with usvg 0.48.1, the version craft-svg uses, where it had usvg 0.47.0 from crates.io.
+  The fixes in `vendor/usvg` now reach drawings in a PDF too, with the same `usvg` and `simplecss` entries in your
+  `[patch.crates-io]` as for craft-svg. `write::svg::usvg` is `craft_svg::tree::usvg`, so the options and the font
+  database are the types that craft-svg takes.
+- `vendor/krilla-svg` is a copy of krilla-svg 0.8.1 that draws from this usvg. It needs no entry in your
+  `[patch.crates-io]`. `write::svg::SvgSettings` is the type of this copy. An app that names usvg 0.47, fontdb 0.23 or
+  krilla-svg for this module takes the types from `write::svg` and `write::svg::usvg` instead. Fonts the database names
+  by file (`Source::File`) are read into memory and share a 512 MiB read limit per drawing. `Document::draw` returns
+  `Error::Draw` if a file that `Document::parse` could read can't be read within the limit any more or contains invalid
+  font data by then. Already mapped fonts (`Source::SharedFile`) and in-memory fonts (`Source::Binary`) are used as is.
+- With usvg 0.48, a drawing with a `viewBox` and only a width or only a height keeps the proportions of the `viewBox`,
+  and a plain `href` goes before `xlink:href`. Text of weight 400 in a variable font is drawn at 400, also when the
+  font's own default is another weight, and the underline and the baseline follow the axes that the drawing sets.
+- `max_style_parts` of the options also counts for the SVGs embedded in the drawing, and one past it is left out and
+  counted in `Document::omitted_svgs`. The new `craft_svg::tree::EmbeddedAllowance::check_text_for` takes the limit and
+  the style sheet from the options of the conversion.
+
 ### craft-geom: the compiler warns when the answer of a smoothing call is dropped
 
 - `SubPath::smooth_anchor` and `Anchor::smooth_between` are `#[must_use]`. They return `false` and change nothing when
