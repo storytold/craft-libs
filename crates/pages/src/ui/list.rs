@@ -244,7 +244,11 @@ impl Session {
     fn rows_to_restore(&mut self, pointer: &PointerFrame, picked: &[usize], count: usize) -> Vec<usize> {
         if let Some(press) = &pointer.press {
             self.second = press.button == PointerButton::Primary && press.clicks == 2;
-            if !self.second {
+            // The rows picked now are the clicked one, or still all of them when this press came with the first release.
+            // Others are the app's, which it picked after the first click.
+            let clicked = self.before_click.last().is_some_and(|row| picked == [*row]);
+            let unchanged = picked.len() == self.before_click.len() && picked.iter().all(|row| self.before_click.contains(row));
+            if !self.second || !(clicked || unchanged) {
                 self.before_click.clear();
             }
         }
@@ -273,14 +277,15 @@ impl Session {
 
     /// The rows the name typed for `row` goes to. Another row whose name in `rows` is not the one it had when the field
     /// opened is left out: the app may have removed or moved rows since. After a first name from the same field the
-    /// names are the app's new ones, so only a row that is gone is left out.
+    /// names are the app's new ones, so only a row that is gone is left out. A row left out once stays out.
     fn renamed(&mut self, row: usize, rows: &[PageListRow]) -> Vec<usize> {
         let named = std::mem::replace(&mut self.named, true);
         if !self.renaming.iter().any(|(at, _)| *at == row) {
             return vec![row];
         }
         let same = |at: usize, name: &str| at == row || rows.get(at).is_some_and(|now| named || now.name == name);
-        self.renaming.iter().filter(|(at, name)| same(*at, name)).map(|(at, _)| *at).collect()
+        self.renaming.retain(|(at, name)| same(*at, name));
+        self.renaming.iter().map(|(at, _)| *at).collect()
     }
 
     /// Ends the wait for the second click's name field once the button is up. A click can end one pass after its

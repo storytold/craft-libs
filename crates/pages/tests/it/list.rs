@@ -332,19 +332,22 @@ fn a_double_click_with_alt_picks_again_the_rows_that_are_left() {
     assert_eq!(host.renames(), [(0, vec![0, 1], "abc".to_owned())]);
 }
 
-/// Rows the app picked between the two clicks of a double-click stay picked, and the name goes to them.
+/// Rows the app picked between the two clicks of a double-click stay picked, and the name goes to them. An app that
+/// picks the row a press makes active leaves that row alone picked, and the rows from before the first click stay out.
 #[trial]
 fn a_double_click_keeps_a_pick_the_app_made_after_the_first_click() {
-    let mut host = Host::new(false);
-    host.pick_three();
-    host.click("Spread");
-    *host.picked.borrow_mut() = Selection::new(vec![1, 3], Some(1), Some(1));
-    host.click("Spread");
-    host.type_name("abc");
-    host.fixture.key(Key::Enter, Modifiers::NONE);
-    host.fixture.idle(2);
-    assert_eq!(host.rows(), [1, 3]);
-    assert_eq!(host.renames(), [(1, vec![1, 3], "abc".to_owned())]);
+    for (go_picks, left) in [(false, vec![1, 3]), (true, vec![1])] {
+        let mut host = Host::new(go_picks);
+        host.pick_three();
+        host.click("Spread");
+        *host.picked.borrow_mut() = Selection::new(vec![1, 3], Some(1), Some(1));
+        host.click("Spread");
+        host.type_name("abc");
+        host.fixture.key(Key::Enter, Modifiers::NONE);
+        host.fixture.idle(2);
+        assert_eq!(host.rows(), left, "go_picks {go_picks}");
+        assert_eq!(host.renames(), [(1, left, "abc".to_owned())], "go_picks {go_picks}");
+    }
 }
 
 /// A single click on one of several picked rows picks it alone: F2 then renames that row only. A double-click on a row
@@ -373,18 +376,25 @@ fn a_name_goes_to_one_row_after_a_single_click_or_outside_the_pick() {
     assert_eq!(host.rows(), [3]);
 }
 
-/// A click on another row ends the rename and picks that row; the name still goes to the rows picked when the field
-/// opened.
+/// The name goes to the rows picked when the field opened, after the app changed the pick while it was typed and when a
+/// click on another row ends the rename.
 #[trial]
-fn a_name_ended_by_a_click_elsewhere_goes_to_the_rows_the_field_opened_for() {
-    let mut host = Host::new(true);
-    host.pick_three();
-    host.fixture.key(Key::F2, Modifiers::NONE);
-    host.type_name("abc");
-    host.click("Flap");
-    host.fixture.idle(2);
-    assert_eq!(host.rows(), [3], "CONTROL: the click picked another row");
-    assert_eq!(host.renames(), [(2, vec![0, 1, 2], "abc".to_owned())]);
+fn a_name_goes_to_the_rows_the_field_opened_for() {
+    for app_picks in [false, true] {
+        let mut host = Host::new(true);
+        host.pick_three();
+        host.fixture.key(Key::F2, Modifiers::NONE);
+        host.type_name("abc");
+        if app_picks {
+            *host.picked.borrow_mut() = Selection::single(3);
+            host.fixture.key(Key::Enter, Modifiers::NONE);
+        } else {
+            host.click("Flap");
+        }
+        host.fixture.idle(2);
+        assert_eq!(host.rows(), [3], "CONTROL: app_picks {app_picks}: another row is picked");
+        assert_eq!(host.renames(), [(2, vec![0, 1, 2], "abc".to_owned())], "app_picks {app_picks}");
+    }
 }
 
 /// Shift+Enter applies the name and leaves the field open: the next name typed goes to the same rows, whose names the
