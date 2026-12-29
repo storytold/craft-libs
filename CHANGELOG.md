@@ -4,6 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-mesh-ops: normals and tangents can return an out-of-memory error
+
+- New `Mesh::try_compute_normals`, `Mesh::try_compute_tangents` and `Mesh::try_compute_tangents_split` return
+  `GeomError::OutOfMemory` and leave the mesh unchanged when memory cannot be reserved. `compute_normals`,
+  `compute_tangents` and `compute_tangents_split` still end the process. MikkTSpace allocates its own working buffers,
+  and a failed allocation there ends the process in both forms.
+- `unwrap::auto_unwrap`, `Mesh::try_flat_normals`, `Mesh::append`, `Mesh::append_all`, `Mesh::from_parts` and their
+  `_with_limit(s)` forms return the same error when memory for the normals or tangents they compute cannot be reserved.
+
 ### craft-mesh-ops: apps can set the size limits of an unwrap
 
 - New `unwrap::auto_unwrap_with_limits` takes `unwrap::UnwrapLimits`: the most vertices, before and after the unwrap, and
@@ -12,8 +21,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `unwrap::auto_unwrap` returns `GeomError::OutOfMemory` and leaves the mesh unchanged when the memory for the layout
   cannot be reserved. It already returned this error when it could not reserve memory for welding or additional UV
   layouts. Before this change, the process ended if it could not allocate the rest of the layout's memory.
-  Allocating the new tangents still ends the process if it fails.
-
 ### craft-ui-patterns: a floating window's keys add up when the binding takes only commits
 
 - With `EditPolicy::OnCommit`, each arrow key of a floating window's move or resize in a `DockArea` starts from where the

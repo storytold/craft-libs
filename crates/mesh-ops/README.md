@@ -62,6 +62,10 @@ crate has no UI, does no file or network I/O and has no `unsafe` code. File form
   Two consecutive triangles whose `Mesh::diagonals` mark their shared edge may go to MikkTSpace as
   one face with four corners, so a warped quad gets the frames of the original quad. See
   `Mesh::compute_tangents` for the attribute, geometry, UV gradient and work limits for joining.
+  `try_compute_normals`, `try_compute_tangents` and `try_compute_tangents_split` return
+  `GeomError::OutOfMemory` and leave the mesh unchanged when memory cannot be reserved. The forms without `try_` end
+  the process. MikkTSpace allocates its own working buffers, and a failed allocation there ends the process in both forms.
+  See `Mesh::try_compute_tangents` for large meshes and the thread pool.
 - **UV unwrapping.** `unwrap::auto_unwrap` makes a non-overlapping layout per material, splitting
   vertices where charts meet. The new layout replaces `uvs`, and the additional layouts keep their
   UVs. It checks the mesh against its size limits and its attribute data
@@ -78,8 +82,9 @@ crate has no UI, does no file or network I/O and has no `unsafe` code. File form
   a triangle once for each submesh that lists it. `unwrap::auto_unwrap_with_limits` takes those limits as
   `UnwrapLimits`. `UnwrapLimits::UNLIMITED` allows at most `u32::MAX` vertices and `MAX_NUMBERED_TRIANGLES` triangles
   in the mesh. The submeshes may list up to `usize::MAX` triangles in all.
-  Both return an error without changing the mesh when the memory for the layout cannot be reserved. Allocating the new
-  tangents ends the process when it fails.
+  Both return an error without changing the mesh when the memory for the layout or the new tangents cannot be reserved.
+  The exceptions are MikkTSpace's own working buffer allocations and Rayon's thread pool
+  allocations for starting threads and queuing work. See `Mesh::try_compute_tangents`.
   `unwrap::try_weld_ids` gives each vertex the id of its position and returns an error when the
   memory cannot be reserved. It replaces `unwrap::weld_ids`.
 - **UV G-buffer.** `UvGBuffer` records, for each texel of one material's UV space, the triangle
