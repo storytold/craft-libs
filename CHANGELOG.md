@@ -4,6 +4,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-metafile: turned EMF+ images at a clip edge and more hatch styles are drawn
+
+- A turned or skewed EMF+ image that crosses a convex clip keeps its pixels and gets the clip as a path in `clips`.
+  Before, it was left out and not counted. A picture without a frame takes its size from the part of a clipped image
+  that shows, also when the image is in a nested picture.
+- EMF+ hatch styles 18 to 29 (light, dark, wide and narrow lines) and 48 to 51 (the small grid, both checkerboards and
+  the outlined diamond) are pattern tiles. Before, they filled with a blend of their two colors.
+- Up to 1,024 nested EMF+ `Save` and container records are kept, as for `SAVEDC`, and one more stops the parse and sets
+  `Picture::truncated`. Before, a save past the 64th was ignored without a count, and the drawing after its `Restore`
+  kept the wrong transform and clip.
+
 ### craft-geom: the compiler warns when the answer of a smoothing call is dropped
 
 - `SubPath::smooth_anchor` and `Anchor::smooth_between` are `#[must_use]`. They return `false` and change nothing when
