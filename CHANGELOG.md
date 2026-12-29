@@ -4,6 +4,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### vendor/usvg, craft-svg: a drawing whose references form a loop no longer hangs or ends the app
+
+- A gradient, pattern or filter whose `href` leads into a loop further on is read. Before, reading it never ended.
+- A loop of clip paths, masks, patterns, filters and markers is cut at the reference that closes it, however long it is
+  and also when it goes through different kinds. Before, a loop of three or more, and a pattern whose shape inherits the
+  pattern as its paint, overflowed the stack.
+- Drawings with such a loop that did open can look different: a mask, pattern or marker outside the loop is drawn where it
+  was left out.
+- An app gets this with the `usvg` entry in its `[patch.crates-io]`, at the same revision as craft-svg.
+- `tree::draw::render` and `render_node` return a `Refusal` when resvg fails while it draws, for example at a light on a
+  filter region that is smaller than the layer of the shape. Before, the panic reached the caller. After such an error the
+  target of `render_node` may hold a part of the node.
+
 ### craft-ui-widgets: a text that wraps takes more lines before the button beside it is cut
 
 - In a row too short for its children that does not wrap, a text that wraps narrows to its widest word before a button
