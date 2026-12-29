@@ -58,15 +58,30 @@ struct Styles(HashMap<String, [bool; 3]>);
 /// The tag of each flag of a style.
 const LETTERS: [char; 3] = ['i', 'b', 'u'];
 
+/// Columns of a Style line: its name and its flags. Found once per `Format:` line, so a file with a
+/// long one and many styles does not search it again for each.
+#[derive(Default)]
+struct StyleCols {
+    name: Option<usize>,
+    flags: [Option<usize>; 3],
+}
+
+impl StyleCols {
+    fn new(cols: &[String]) -> Self {
+        let at = |name: &str| cols.iter().position(|c| c == name);
+        Self { name: at("name"), flags: ["italic", "bold", "underline"].map(at) }
+    }
+}
+
 impl Styles {
-    /// Add a `Style:` line, whose fields `cols` names.
-    fn add(&mut self, cols: &[String], line: &str) {
+    /// Add a `Style:` line.
+    fn add(&mut self, cols: &StyleCols, line: &str) {
         let fields: Vec<&str> = line.split(',').map(str::trim).collect();
-        let get = |name: &str| cols.iter().position(|c| c == name).and_then(|i| fields.get(i)).copied();
+        let get = |col: Option<usize>| fields.get(col?).copied();
         // -1 is on, 0 is off.
-        let on = |name: &str| get(name).and_then(|v| v.parse::<i32>().ok()).is_some_and(|v| v != 0);
-        if let Some(name) = get("name") {
-            self.0.insert(name.to_string(), [on("italic"), on("bold"), on("underline")]);
+        let on = |col: Option<usize>| get(col).and_then(|v| v.parse::<i32>().ok()).is_some_and(|v| v != 0);
+        if let Some(name) = get(cols.name) {
+            self.0.insert(name.to_string(), cols.flags.map(on));
         }
     }
 
@@ -105,6 +120,8 @@ fn convert_text(raw: &str, style: [bool; 3], styles: &Styles) -> Option<String> 
     let mut chars = raw.chars().peekable();
     let mut drawing = false;
     let mut dropped_drawing = false;
+    // Whether there is text to see, which a tag is not.
+    let mut visible = false;
     while let Some(c) = chars.next() {
         match c {
             '{' => {
@@ -120,6 +137,7 @@ fn convert_text(raw: &str, style: [bool; 3], styles: &Styles) -> Option<String> 
                 if !closed {
                     // An unterminated block is literal text.
                     set_tags(&mut out, &mut open, now);
+                    visible = true;
                     out.push('{');
                     out.push_str(&block);
                     continue;
@@ -157,16 +175,18 @@ fn convert_text(raw: &str, style: [bool; 3], styles: &Styles) -> Option<String> 
                     chars.next();
                 }
                 set_tags(&mut out, &mut open, now);
+                visible |= shown.is_none();
                 out.push(shown.unwrap_or('\\'));
             }
             _ if drawing => dropped_drawing = true,
             c => {
                 set_tags(&mut out, &mut open, now);
+                visible |= !c.is_whitespace();
                 out.push(c);
             }
         }
     }
-    if dropped_drawing && out.trim().is_empty() {
+    if dropped_drawing && !visible {
         return None;
     }
     while let Some(o) = open.pop() {
@@ -182,8 +202,7 @@ pub fn parse(text: &str) -> Result<Document> {
     let mut in_styles = false;
     let mut saw_events = false;
     let mut styles = Styles::default();
-    // Column of each field in a Style line.
-    let mut style_cols: Vec<String> = Vec::new();
+    let mut style_cols = StyleCols::default();
     // Column of each field in a Dialogue line.
     let mut cols: Vec<String> =
         ["layer", "start", "end", "style", "name", "marginl", "marginr", "marginv", "effect", "text"].map(String::from).to_vec();
@@ -201,10 +220,10 @@ pub fn parse(text: &str) -> Result<Document> {
         }
         let Some((key, rest)) = line.split_once(':') else { continue };
         let rest = rest.trim_start();
-        let columns = || rest.split(',').map(|f| f.trim().to_ascii_lowercase()).collect();
+        let columns = || -> Vec<String> { rest.split(',').map(|f| f.trim().to_ascii_lowercase()).collect() };
         if in_styles {
             match key.trim().to_ascii_lowercase().as_str() {
-                "format" => style_cols = columns(),
+                "format" => style_cols = StyleCols::new(&columns()),
                 "style" => styles.add(&style_cols, rest),
                 _ => {}
             }

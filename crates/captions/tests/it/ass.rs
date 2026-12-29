@@ -86,6 +86,9 @@ fn a_line_takes_its_styles_italic_bold_and_underline() {
     // `\r` goes back to the line's style or to a named one.
     assert_eq!(text("Default", r"{\b1}one{\r} two {\rThought}three"), "<b>one</b> two <i>three</i>");
     assert_eq!(text("Sign", "EXIT"), "<b><u>EXIT</u></b>");
+    // The style's tags are not text: a drawing is still skipped.
+    let doc = parse(format!("{file}Dialogue: 0,0:00:01.00,0:00:02.00,Thought,,0,0,0,,{{\\p1}}m 0 0 l 1 1\\N\n").as_bytes(), Format::Ass).unwrap();
+    assert!(doc.cues.is_empty() && doc.warnings.len() == 1, "{doc:?}");
 }
 
 fn ffmpeg_run(ff: &std::path::Path, args: &[&str]) {
