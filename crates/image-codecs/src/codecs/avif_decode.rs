@@ -187,8 +187,9 @@ struct Stored {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Transform {
-    /// Clean aperture: width, height, horizontal and vertical offset of the centre.
-    Clap { w: f64, h: f64, dx: f64, dy: f64 },
+    /// Clean aperture: width, height, horizontal and vertical offset of the centre, each as the
+    /// numerator and the nonzero denominator of the file.
+    Clap { w: (u32, u32), h: (u32, u32), dx: (i32, u32), dy: (i32, u32) },
     /// Anticlockwise rotation by `n` × 90°.
     Rot(u8),
     /// Mirror, as HEIF amendment 2, libheif and libavif read it: 0 = top and bottom exchanged,
@@ -417,17 +418,15 @@ fn parse_prop(t: &[u8; 4], b: &[u8]) -> Result<Prop> {
         b"clap" => {
             // Width and height are unsigned fractions; the centre offsets have signed numerators
             // (and unsigned denominators), as libavif and libheif read them.
-            let mut q = |signed: bool| -> Result<f64> {
-                let raw = r.u32()?;
-                let n = if signed { f64::from(raw as i32) } else { f64::from(raw) };
-                let d = r.u32()?;
+            let mut fraction = || -> Result<(u32, u32)> {
+                let (n, d) = (r.u32()?, r.u32()?);
                 if d == 0 {
                     return Err(bad("clap with a zero denominator"));
                 }
-                Ok(n / f64::from(d))
+                Ok((n, d))
             };
-            let (w, h, dx, dy) = (q(false)?, q(false)?, q(true)?, q(true)?);
-            Prop::T(Transform::Clap { w, h, dx, dy })
+            let (w, h, dx, dy) = (fraction()?, fraction()?, fraction()?, fraction()?);
+            Prop::T(Transform::Clap { w, h, dx: (dx.0 as i32, dx.1), dy: (dy.0 as i32, dy.1) })
         }
         _ => Prop::Other,
     })
@@ -553,21 +552,28 @@ fn item_size(c: &Container, id: u32) -> Result<(u32, u32)> {
 /// The first pixel and the length that a `clap` box keeps of one side of an image, `full` pixels
 /// long: `size` is the aperture's length, and `offset` the distance of its center from the image's.
 /// Both results are rounded to whole pixels. It is `None` for an aperture below one pixel, and for one
-/// with an end half a pixel or more outside the image, which no rounding brings back.
-fn aperture(full: usize, size: f64, offset: f64) -> Option<(usize, usize)> {
-    let full = full as f64;
-    let first = (full - size) / 2.0 + offset;
-    if !(size >= 1.0 && first > -0.5 && first + size < full + 0.5) {
+/// with an end half a pixel or more outside the image, which no rounding brings back. The fractions
+/// are compared as integers, so an end at exactly half a pixel is found.
+fn aperture(full: usize, size: (u32, u32), offset: (i32, u32)) -> Option<(usize, usize)> {
+    let full = full as i128;
+    let (size, size_den) = (i128::from(size.0), i128::from(size.1));
+    let (offset, offset_den) = (i128::from(offset.0), i128::from(offset.1));
+    // `size`, twice `offset` and `full + 1` over the denominator `size_den * offset_den`. The
+    // aperture ends less than half a pixel outside the image when size ± 2 offset < full + 1.
+    let (length, shift, room) = (size * offset_den, 2 * offset * size_den, (full + 1) * size_den * offset_den);
+    if size < size_den || length - shift >= room || length + shift >= room {
         return None;
     }
-    let kept = size.round().min(full);
-    let start = ((full - kept) / 2.0 + offset).round().clamp(0.0, full - kept);
+    let kept = ((2 * size + size_den) / (2 * size_den)).min(full);
+    // (full - kept) / 2 + offset, rounded. A negative sum is moved to the first pixel.
+    let twice_start = (full - kept) * offset_den + 2 * offset;
+    let start = ((twice_start + offset_den) / (2 * offset_den)).clamp(0, full - kept);
     Some((start as usize, kept as usize))
 }
 
 /// The columns and rows that a `clap` box keeps of a `w` × `h` image, each as [`aperture`] gives them.
 /// A box that is impossible on either side keeps the whole image.
-fn kept_by_clap((w, h): (usize, usize), (cw, ch): (f64, f64), (dx, dy): (f64, f64)) -> [(usize, usize); 2] {
+fn kept_by_clap((w, h): (usize, usize), (cw, ch): ((u32, u32), (u32, u32)), (dx, dy): ((i32, u32), (i32, u32))) -> [(usize, usize); 2] {
     aperture(w, cw, dx).zip(aperture(h, ch, dy)).map_or([(0, w), (0, h)], |(columns, rows)| [columns, rows])
 }
 
@@ -1026,7 +1032,7 @@ fn apply_transforms(mut cv: Canvas, ts: &[Transform]) -> Result<Canvas> {
     Ok(cv)
 }
 
-fn clap(cv: Canvas, cw: f64, chh: f64, dx: f64, dy: f64) -> Result<Canvas> {
+fn clap(cv: Canvas, cw: (u32, u32), chh: (u32, u32), dx: (i32, u32), dy: (i32, u32)) -> Result<Canvas> {
     let (w, ch) = (cv.w, cv.ch);
     let [(x0, nw), (y0, nh)] = kept_by_clap((w, cv.h), (cw, chh), (dx, dy));
     if (nw, nh) == (w, cv.h) {
@@ -1692,11 +1698,11 @@ mod tests {
         // axis 0 exchanges top and bottom, axis 1 left and right (libheif's and libavif's reading)
         assert_eq!(apply(Transform::Mir(0)).2, [3, 4, 5, 0, 1, 2]);
         assert_eq!(apply(Transform::Mir(1)).2, [2, 1, 0, 5, 4, 3]);
-        let (w, h, data) = apply(Transform::Clap { w: 1.0, h: 1.0, dx: 1.0, dy: 0.0 });
+        let (w, h, data) = apply(Transform::Clap { w: (1, 1), h: (1, 1), dx: (1, 1), dy: (0, 1) });
         assert_eq!((w, h), (1, 1));
         assert!(data == [2] || data == [5]);
         // The rounded start is 2, but keeping two columns requires starting at 1.
-        assert_eq!(apply(Transform::Clap { w: 1.6, h: 2.0, dx: 1.0, dy: 0.0 }), (2, 2, vec![1, 2, 4, 5]));
+        assert_eq!(apply(Transform::Clap { w: (8, 5), h: (2, 1), dx: (1, 1), dy: (0, 1) }), (2, 2, vec![1, 2, 4, 5]));
         assert_eq!(displayed(3, 2, &[Transform::Rot(3)]), (2, 3));
     }
 
@@ -1722,6 +1728,9 @@ mod tests {
             // 33.25 pixels, and 31.6 pixels up to 0.1 pixels from the right edge
             ([133, 4, 17, 1, 0, 1, 0, 1], (33, 17)),
             ([158, 5, 17, 1, 3, 5, 0, 1], (32, 17)),
+            // 31.4 pixels up to 0.49 pixels outside the left and the right edge
+            ([157, 5, 17, 1, minus(129), 100, 0, 1], (31, 17)),
+            ([157, 5, 17, 1, 129, 100, 0, 1], (31, 17)),
         ] {
             let file = with(clap);
             assert_eq!(crate::probe_size(&file).unwrap(), size, "{clap:?}");
@@ -1737,6 +1746,11 @@ mod tests {
             [33, 1, 18, 1, 0, 1, 0, 1],
             // half a pixel past the left edge
             [33, 1, 17, 1, minus(1), 2, 0, 1],
+            // 31.4 columns or 15.4 rows, half a pixel past the left, right, upper and lower edges
+            [157, 5, 17, 1, minus(13), 10, 0, 1],
+            [157, 5, 17, 1, 13, 10, 0, 1],
+            [33, 1, 77, 5, 0, 1, minus(13), 10],
+            [33, 1, 77, 5, 0, 1, 13, 10],
             // past the left, right, upper and lower edges
             [31, 1, 15, 1, minus(2), 1, 0, 1],
             [31, 1, 15, 1, 2, 1, 0, 1],
@@ -1755,9 +1769,15 @@ mod tests {
             assert_eq!(rgb8(&image), whole_turned, "{clap:?}");
         }
         // The aperture is measured on the image as the transforms before it leave it.
-        let clap = Transform::Clap { w: 15.0, h: 31.0, dx: 0.0, dy: 0.0 };
+        let clap = Transform::Clap { w: (15, 1), h: (31, 1), dx: (0, 1), dy: (0, 1) };
         assert_eq!(displayed(33, 17, &[Transform::Rot(1), clap]), (15, 31));
         assert_eq!(displayed(33, 17, &[clap, Transform::Rot(1)]), (17, 33));
+        // The largest fractions fit the arithmetic.
+        let (side, most) = (u32::MAX as usize, u32::MAX);
+        assert_eq!(aperture(side, (most, 1), (0, most)), Some((0, side)));
+        assert_eq!(aperture(side, (most, most), (i32::MIN, most)), Some((side / 2 - 1, 1)));
+        assert_eq!(aperture(side, (most, 1), (i32::MIN, 1)), None);
+        assert_eq!(aperture(side, (most, 1), (i32::MAX, 1)), None);
     }
 
     #[test]
@@ -1790,7 +1810,7 @@ mod tests {
     fn feature_config_a_refused_allocation_is_an_error() {
         let decoded = || {
             let canvas = Canvas::new(4, 2, ChannelLayout::Rgb, &Limits::default())?;
-            let canvas = apply_transforms(canvas, &[Transform::Clap { w: 2.0, h: 2.0, dx: 0.0, dy: 0.0 }, Transform::Rot(1)])?;
+            let canvas = apply_transforms(canvas, &[Transform::Clap { w: (2, 1), h: (2, 1), dx: (0, 1), dy: (0, 1) }, Transform::Rot(1)])?;
             canvas.into_image(ChannelLayout::Rgb, 8)
         };
         assert_eq!(crate::options::refusal::count(decoded), 4);
