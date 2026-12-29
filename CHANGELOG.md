@@ -19,6 +19,49 @@ All crates share the workspace version. See [the versioning policy](docs/version
   before the lock when copies are made for other programs. Before, a `Catalog::notify_when_ready` callback that used the
   store could wait forever.
 
+### craft-font-manager: the address of a font source is edited in place
+
+- In `FontSources`, a click on the address of a source the user added, or Enter or Space on it, opens the address in a
+  field. Enter or leaving the field saves it, and Escape puts the old address back. An address the store refuses stays
+  in the field with the reason under it. Injected input can't change an address.
+- The Remove buttons keep their whole label at every width and end at one edge. A long name or address is shortened
+  beside them, and the address's tooltip has all of it. A source without a name shows its address once.
+- `FontsPanel::poll_sources` is public: a host that shows neither the panel nor the sources calls it while `is_busy` is
+  true, so the font list follows an update that ends after both were closed.
+- Adding, changing or removing a source and Try Again read the indexes in a job of the host. Some hosts run the job at
+  once on the calling thread. `is_busy` counts that job. A new address is downloaded at once when downloads are allowed.
+- A source removed or changed during an update no longer comes back with the update's result. `reload_index` and
+  `set_index` drop the result of a running read or update and start a running update again.
+- `FontSources` says when the built-in list could not be updated or read, with Try Again for a list that can't be read.
+- New `Installer::replace_user_source`, with a default that refuses.
+
+### craft-font-store: a refused source address is an error, `replace_user_source`
+
+- `FontStore::add_user_source` returns the new `Error::SourceListed` for an address that is already in the list, and
+  the new `Error::TooManySources` when the list is full (64 sources). It used to return `Ok` and add nothing.
+- New `FontStore::replace_user_source`, which gives a source another address in its place in the list. It returns the
+  new `Error::SourceNotListed` when the old address is not in the list.
+- A `match` that lists every variant of `Error` needs arms for the three new ones.
+- An invalid HTTPS address is refused before it can replace a source or clear its cached index.
+- A download that ends after its address left the list is left out of the result and the cache.
+
+### craft-ui: `Link::spoken`
+
+- `Link::spoken` gives a link an accessible name other than its text, for a link whose text is the value it edits.
+  A link inside a sentence keeps its text as its name.
+
+### craft-ui-panels: every hosted dialog takes a whole number written `4.0`
+
+- `set_serde_field` takes a whole number with a zero fraction for an integer, also inside a nested value. So do the
+  counts and indices of the print, adjustment, RAW Develop, Wide Angle, Vanishing Point, Filter Gallery and color picker
+  dialogs. Before, they refused `4.0`.
+- `craft_ui::dialog::whole_number` reads such a number, and `read_json` reads a whole value whose integers can be
+  written that way. An app's own `set_json_field` can use both.
+- A Vanishing Point `select` that names no plane is refused. Before, it cleared the selection and reported success.
+- A Filter Gallery `effects` value with a grid cell that is not a whole number is refused.
+- craft-design-lint has the new rule `contract/json-integers`. It reports `as_u64` and `as_i64` in a file that names
+  `FieldRefusal`.
+
 ### craft-ui-contract: a document canvas leaves Alt presses to the Alt variant of a command
 
 - A document canvas leaves Alt with Home, End, Page Up, Page Down, a Ctrl or Cmd arrow or a Ctrl or Cmd Enter to the
@@ -59,6 +102,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A Language pack's exception word applies to a word that begins with `İ` or `I`, or is written in capitals, when the
   pack lists it with the Turkish `i` or `ı`: `İstanbul` finds `istanbul`, and `Irmak` finds `ırmak`. A Greek word in
   capitals finds an entry that ends in `ς`. An entry written with the capital still comes first.
+- A capital I that forms one letter with a mark, such as `Ị` or `Į`, finds the same entry as the I and the mark written
+  apart, with or without a dot above.
 
 ### craft-platform, craft-wayland: every clipboard transfer on Wayland and the BSDs ends in time
 
@@ -231,6 +276,22 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `end_nested_content`. `knockout_erase_wanted` is still asked before each transparency group, and `true` now only gives
   the group a layer of its own.
 
+### craft-pdf: images and Type 3 glyphs keep the soft mask that applies to them
+
+- An image with JPEG 2000 data and `/SMaskInData` 1 or 2 is drawn through the soft mask of the graphics state when its
+  data has no opacity, unless it has an `/SMask` or a stencil `/Mask`. Before, it was drawn without that soft mask.
+- The soft mask of text in a Type 3 font applies to the stencils and transparency groups in an uncolored glyph (`d1`).
+  Before, they were drawn without it. The same holds for a path that the glyph fills and strokes at once with `AIS` true
+  or in a knockout group.
+- In a knockout group, a stencil in an uncolored glyph replaces what is under it also when the text is faded, unless
+  `AIS` is true. Debug builds no longer panic there.
+- The opacity of the text applies once to a transparency group in an uncolored glyph, also where its parts overlap.
+- For an app with its own `hayro_interpret::Device`: a stencil or a transparency group in an uncolored glyph comes in a
+  transparency group with the opacity, soft mask and blend mode of the text when one of them has an effect or the device
+  is in a knockout group. A device whose `collects_type3_glyph_shapes` is `true` gets it as before.
+- `hayro_syntax::object::Stream::image_has_opacity` is new. It tells from the headers of JPEG 2000 data whether the
+  decoded image has an opacity.
+
 ### craft-owner-only, craft-win32, craft-ipc: private files on Windows are handled through the handle that is held
 
 - `create_private_file`, `create_private_file_unsynced` and `create_private_file_for_current_user` name, check and, after
@@ -283,6 +344,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The entry names the signal or exception and the thread. It gives the address and the program or library the crashed
   code is in when the system provides them. The crash then goes to the earlier handler or to the system and its crash report.
 - An abort that a panic causes adds no entry. On Windows, `abort` and a corrupted heap leave none.
+- On Windows, a library that the entry names stays loaded when no thread can start to let go of it. Before, its unload
+  code ran on the thread that writes the entries and could keep it from the next crash.
 
 ### Image readers: decode memory, damaged XMP, lone real masks and unsupported depths
 
@@ -669,6 +732,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A recovery copy that has moved, but whose name in the move could not be removed, is not offered a second time. Neither
   is one that was copied to another volume by a move that was cut short, and its sidecar follows it. The name stays when
   the store would not offer the copy under its new one.
+- When such a copy is in the new folder beside one with another extension, its sidecar moves there before the name goes.
+  When the new folder has another sidecar of that key, the copy and its sidecar stay in the earlier folder. Before, the
+  copy there was removed, and discarding the other one in the new folder deleted the last one. A copy set aside in the
+  new folder stays when only the earlier folder has the same contents, and a sidecar set aside stays when only another
+  key has the same one.
+- The next launch after a cut-short move no longer reads the new folder again for each copy in it that has another key.
 - The sidecar of a copy that was set aside gets its name back before the copy does, so the copy keeps its key beside one
   with another extension. A sidecar without its copy waits in the earlier folder while the new one has only another copy
   or an empty file of the same key.
@@ -727,8 +796,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `create_private_dir*_where_kept` covers new folders. `remove_access_list*` and
   `restrict_to_owner_where_kept` cover new folders and existing files or folders.
 - A comparison such as `meta.mode() & 0o077 == 0` also needs an existing-file helper on macOS. `has_access_list`
-  counts too. All callers in the file can supply the check for a function with no `pub`, other than a method or one
-  that an import gives another name.
+  counts too. All callers in the file can supply the check for a function with no `pub`, other than a method, one
+  that an import gives another name, or one that the code keeps, returns or passes on. So does a comparison with more
+  bits and an owner-only mode, such as `meta.mode() & 0o777 == 0o600`.
   The marker `// file/private-mode: allow(<reason>)` covers these findings.
 
 ### craft-design-lint: `file/private-mode` reports files that are private on Unix only
@@ -5328,6 +5398,9 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 
 ### craft-text
 
+- `TextStylesPanel::one_highlight` drops the hover look of the style in use while a row is selected, so the list never
+  marks two styles. The "+" of an overridden style stays. The app moves the selection as the type target changes, and
+  the row the keys start from follows; while no row is selected, the keys start from the style in use. Off by default.
 - `CharacterControls::language_mixed_label` sets the word the Language select shows, and reads as its value, while
   the selected text mixes languages; the other selects keep theirs.
 - `TextStylesPanel::renamable` lets the user rename the selected style in its row. `TextStyleCommand::Rename` opens the
