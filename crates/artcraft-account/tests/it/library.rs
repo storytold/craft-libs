@@ -172,7 +172,8 @@ fn an_empty_library_an_ended_session_no_connection_and_a_damaged_answer_differ()
         assert!(shelf.asked(ALL).is_empty(), "no list without a session");
     }
 
-    let gone = library_of(AccountConfig::new(Server::dead_url()));
+    let closed = Server::closed();
+    let gone = library_of(AccountConfig::new(closed.url.as_str()));
     let failed = gone.first_page(&LibraryView::AllPictures, &CancelToken::new()).unwrap_err();
     assert_eq!(failed.kind, ErrorKind::Network);
 

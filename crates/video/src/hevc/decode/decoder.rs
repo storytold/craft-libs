@@ -14,7 +14,7 @@ use crate::hevc::decode::picture::{Frame, FrameRef, Sample, stores_u8};
 use crate::hevc::decode::slice::{NalHeader, SliceHeader, nal_type};
 use crate::hevc::decode::slicedec::{Blk, F_INTRA, F_SKIP, PicState, SliceDecoder, SliceJob, prepare_slices};
 use crate::hevc::decode::{ChromaFormat, ColorInfo, Picture};
-use craft_media::bitstream::{annexb_nals, length_prefixed_nals, unescape_rbsp};
+use craft_media::bitstream::{annexb_nals, length_prefixed_nals, unescape_rbsp, unescape_rbsp_recording};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
@@ -456,7 +456,8 @@ impl Decoder {
     }
 
     fn handle_slice(&mut self, nal: &[u8], hdr: NalHeader, pts: i64) -> Result<()> {
-        let (rbsp, epb) = unescape_with_positions(&nal[2..]);
+        let mut epb = Vec::new();
+        let rbsp = unescape_rbsp_recording(&nal[2..], |offset| epb.push(offset as u32));
         // a first_slice_segment_in_pic_flag of 1 starts a new picture
         let first = rbsp.first().is_some_and(|b| b & 0x80 != 0);
         if first {
@@ -720,24 +721,6 @@ impl Decoder {
         }
         run_job(PicJob { helpers: 0, ..job }, &shared);
     }
-}
-
-/// Unescape a NAL unit payload (7.4.2), also returning for each removed emulation prevention
-/// byte the number of payload bytes before it.
-fn unescape_with_positions(data: &[u8]) -> (Vec<u8>, Vec<u32>) {
-    let mut out = Vec::with_capacity(data.len());
-    let mut removed = Vec::new();
-    let mut zeros = 0;
-    for &b in data {
-        if zeros >= 2 && b == 3 {
-            zeros = 0;
-            removed.push(out.len() as u32);
-            continue;
-        }
-        out.push(b);
-        zeros = if b == 0 { zeros + 1 } else { 0 };
-    }
-    (out, removed)
 }
 
 /// Everything needed to decode one picture on a worker.

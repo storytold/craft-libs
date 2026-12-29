@@ -7,7 +7,7 @@ use craft_behavior::{IconId, Proposal};
 use craft_keymap::Key;
 use craft_theme::variant::Tone;
 use craft_ui::contract::{Gap, Props as _, RowAlign, Show as _, ShowContainer as _, response_of};
-use craft_ui::display::{Divider, Shade, Text};
+use craft_ui::display::{Divider, Shade};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::notices::{EmptyStateLook, Notice, NoticeAction, NoticeIcon, NoticeLayout};
 use craft_ui::primitives::IconSpec;
@@ -28,7 +28,7 @@ use super::form::form;
 use super::recent::recent;
 use super::view::{CreditNewsKind, Draft, GenerateAction, GenerateView, Models, PictureId, Price, Reach, RecordTrouble, Work};
 use super::work;
-use crate::account::{Account, AccountAction, SignedIn, WebPage, one_ending};
+use crate::account::{Account, AccountAction, SignedIn, WebPage, one_ending, text_in_own_direction};
 use crate::look::{centered_text, end_gap, warning};
 use crate::notices::{AccountNotices, FocusIn, Kind, News, NoticePress, Step};
 use crate::page::{browser_link, page_link};
@@ -559,7 +559,7 @@ fn buy_link(ui: &mut Ui, words: &ArtCraftWords, signed_in: &SignedIn) -> Option<
     Stack::new().gap(Gap::Tight).id_salt("buy").show(ui, |ui, _| {
         pressed |= browser_link(ui, WebPage::BuyCredits, words.buy.clone(), TypeRole::Label, &words.opens_browser);
         let check = one_ending(&words.check_website_short.fill(&[("name", &signed_in.name.short())]));
-        Text::new(check).role(TypeRole::Label).shade(Shade::Muted).show(ui);
+        text_in_own_direction(&Env::of(ui), check).role(TypeRole::Label).shade(Shade::Muted).show(ui);
     });
     pressed.then_some(AccountAction::Open(WebPage::BuyCredits))
 }

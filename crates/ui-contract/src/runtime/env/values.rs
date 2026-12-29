@@ -111,12 +111,14 @@ pub struct MotionPolicy {
     /// How a text caret blinks where `mode` lets it: the system's setting, or [`CaretBlink::DEFAULT`] where the system
     /// gives none. Read through `Driver::blink` only, which notes the read (`Input::Caret`).
     pub(crate) caret: CaretBlink,
+    /// Optional control feedback supplied by the host.
+    pub controls: Option<&'static crate::runtime::motion::ControlMotion>,
 }
 
 impl MotionPolicy {
     /// The policy that runs animations at `mode` with `tokens`, and blinks a caret at [`CaretBlink::DEFAULT`].
     pub const fn new(mode: MotionMode, tokens: MotionTokens) -> Self {
-        Self { mode, tokens, caret: CaretBlink::DEFAULT }
+        Self { mode, tokens, caret: CaretBlink::DEFAULT, controls: None }
     }
 }
 
@@ -160,8 +162,8 @@ pub enum RowPressed {
 
 /// Set by a bar for its body: its fields put `space.gap.item` between a caption and the control, a vertical divider
 /// takes a box wider than its line, a select fits its widest entry up to a field length, a rule shows only with the
-/// member after it, and a row too long for its room narrows its last units first. A layer or pane opened from the bar
-/// starts without it.
+/// member after it, and a row too long for its room narrows its last units first. The look of the bar's rules is in
+/// `BarRules`. A layer or pane opened from the bar starts without it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::contract::MemoProps)]
 #[doc(hidden)]
 pub struct InBar(pub bool);
@@ -237,6 +239,25 @@ impl EnterConfirms {
     /// The region leaves Enter to its dialog when `confirms` is true.
     pub const fn new(confirms: bool) -> Self {
         EnterConfirms(confirms)
+    }
+}
+
+/// Feedback for list items, tree items and rows in a scope with a control motion profile. Menu items and
+/// listbox options always respond immediately, even inside an animated collection.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, EnvValue, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum ListItemMotion {
+    /// Show the current hover and selection without a transition.
+    #[default]
+    Immediate,
+    /// Follow the control profile, including the user's reduced motion preference.
+    Control,
+}
+
+impl ListItemMotion {
+    pub(crate) fn applies_to(role: crate::runtime::access::Role) -> bool {
+        use crate::runtime::access::Role;
+        matches!(role, Role::LIST_ITEM | Role::TREE_ITEM | Role::ROW)
     }
 }
 

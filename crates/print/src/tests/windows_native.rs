@@ -5,6 +5,31 @@
 use crate::Error;
 use craft_ui::testing::trial;
 
+#[cfg(windows)]
+#[trial]
+fn the_default_printer_read_retries_invalid_parameter_up_to_four_reads() {
+    use crate::windows::default_printer_from;
+    use winsafe::co::ERROR;
+
+    let mut reads = 0;
+    let printer = default_printer_from(|| {
+        reads += 1;
+        if reads <= 2 { Err(ERROR::INVALID_PARAMETER) } else { Ok("Office".into()) }
+    });
+    assert_eq!(printer.as_deref(), Some("Office"));
+    assert_eq!(reads, 3);
+
+    for (error, expected_reads) in [(ERROR::INVALID_PARAMETER, 4), (ERROR::FILE_NOT_FOUND, 1)] {
+        let mut reads = 0;
+        let printer = default_printer_from(|| {
+            reads += 1;
+            Err(error)
+        });
+        assert_eq!(printer, None);
+        assert_eq!(reads, expected_reads);
+    }
+}
+
 /// One page of a test PDF: its MediaBox (`None` = inherited from the page tree's root, which is
 /// Letter), CropBox and `/Rotate`.
 #[derive(Clone, Copy)]

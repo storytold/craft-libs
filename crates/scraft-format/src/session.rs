@@ -521,7 +521,7 @@ impl Default for Session {
 impl Session {
     /// Highest session version this build reads. Newer files get `SessionError::Version`,
     /// not a parse error.
-    pub const FORMAT_VERSION: u32 = Self::GROUP_DEFAULTS_FORMAT_VERSION;
+    pub const FORMAT_VERSION: u32 = Self::OWN_PARAMS_FORMAT_VERSION;
 
     /// The version a session declares when nothing in it needs a newer reader.
     const BASE_FORMAT_VERSION: u32 = 1;
@@ -544,6 +544,9 @@ impl Session {
     /// taken by the basic folder track kind, so these take 5: a v4 reader refuses them by
     /// version as well.
     const GROUP_DEFAULTS_FORMAT_VERSION: u32 = 5;
+
+    /// A reader through v5 drops the user's pre-automation plugin parameter values on save.
+    const OWN_PARAMS_FORMAT_VERSION: u32 = 6;
 
     pub fn new(name: impl Into<String>, sample_rate: SampleRate) -> Self {
         let mut s = Session {
@@ -912,6 +915,7 @@ impl Session {
     /// A basic folder declares v4 so older readers reject the version before parsing its kind.
     /// A session with group default attributes or a group that follows them declares v5: an
     /// older reader would drop the relationship when it saves.
+    /// Plugin-owned parameter values declare v6, since older builds would lose the user's settings.
     /// Identities and digests stay readable by older builds, which only lose them on save.
     fn saved_format_version(&self) -> u32 {
         let needs = |version: u32, used: bool| if used { version } else { Self::BASE_FORMAT_VERSION };
@@ -920,6 +924,13 @@ impl Session {
             .max(needs(Self::INSTRUMENT_ROUTE_VERSION, self.uses_instrument_routes()))
             .max(needs(Self::BASIC_FOLDER_FORMAT_VERSION, self.tracks.iter().any(|t| t.kind == TrackKind::BasicFolder)))
             .max(needs(Self::GROUP_DEFAULTS_FORMAT_VERSION, self.uses_group_attribute_defaults()))
+            .max(needs(Self::OWN_PARAMS_FORMAT_VERSION, self.uses_own_params()))
+    }
+
+    fn uses_own_params(&self) -> bool {
+        self.tracks
+            .iter()
+            .any(|track| track.mixer.inserts.iter().flatten().chain(track.instrument.iter()).any(|insert| !insert.own_params.is_empty()))
     }
 
     fn uses_group_attribute_defaults(&self) -> bool {
@@ -1640,12 +1651,46 @@ mod tests {
     /// The highest version this build reads is checked against literals, so raising the ceiling
     /// without a feature that needs it fails here.
     #[test]
-    fn this_build_reads_up_to_version_5_and_refuses_6() {
+    fn this_build_reads_up_to_version_6_and_refuses_7() {
         let mut v = serde_json::to_value(Session::default()).unwrap();
-        v["format_version"] = serde_json::json!(5);
-        assert_eq!(Session::from_json(&v.to_string()).map(|s| s.format_version), Ok(5));
-        v["format_version"] = serde_json::json!(6);
-        assert_eq!(Session::from_json(&v.to_string()), Err(SessionError::Version(6)));
+        for ver in [5, 6] {
+            v["format_version"] = serde_json::json!(ver);
+            assert_eq!(Session::from_json(&v.to_string()).map(|s| s.format_version), Ok(ver));
+        }
+        v["format_version"] = serde_json::json!(7);
+        assert_eq!(Session::from_json(&v.to_string()), Err(SessionError::Version(7)));
+    }
+
+    #[test]
+    fn plugin_owned_parameters_declare_v6_only_while_present() {
+        let saved = |s: &Session| serde_json::from_str::<serde_json::Value>(&s.to_json().unwrap()).unwrap()["format_version"].clone();
+        let mut s = Session::default();
+        let effect = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, None);
+        let synth = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, None);
+        let make_insert = || {
+            let mut i = crate::Insert::new("clap:x");
+            i.set_state_bytes(b"captured");
+            i
+        };
+        s.track_mut(effect).unwrap().mixer.inserts[0] = Some(make_insert());
+        s.track_mut(synth).unwrap().instrument = Some(make_insert());
+        assert_eq!(saved(&s), serde_json::json!(1));
+        assert!(!s.to_json().unwrap().contains("own_params"));
+        s.track_mut(effect).unwrap().mixer.inserts[0].as_mut().unwrap().own_params.insert("cutoff".into(), 0.7);
+        assert_eq!(saved(&s), serde_json::json!(6), "insert alone needs v6");
+        let back = Session::from_json(&s.to_json().unwrap()).unwrap();
+        assert_eq!(back.track(effect).unwrap().mixer.inserts[0].as_ref().unwrap().own_params["cutoff"], 0.7);
+        s.track_mut(synth).unwrap().instrument.as_mut().unwrap().own_params.insert("gain".into(), 0.25);
+        s.track_mut(effect).unwrap().mixer.inserts[0].as_mut().unwrap().set_state_bytes(b"preset");
+        assert_eq!(saved(&s), serde_json::json!(6), "instrument alone needs v6");
+        let back = Session::from_json(&s.to_json().unwrap()).unwrap();
+        assert_eq!(back.track(synth).unwrap().instrument.as_ref().unwrap().own_params["gain"], 0.25);
+        s.group_attribute_defaults = Some(vec!["volume".into()]);
+        s.track_mut(synth).unwrap().instrument.as_mut().unwrap().set_state_bytes(&[]);
+        assert_eq!(saved(&s), serde_json::json!(5), "previous v5 floor remains after last map is cleared");
+        s.group_attribute_defaults = None;
+        s.format_version = 6;
+        assert_eq!(saved(&s), serde_json::json!(1), "saved version depends on content, not prior header");
     }
 
     #[test]

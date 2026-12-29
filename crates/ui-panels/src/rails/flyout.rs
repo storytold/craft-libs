@@ -8,7 +8,7 @@ use crate::contract::{
     Access, Common, Component, Cx, DragPreview, Focus as _, MeasureCx, Name, NoValue, Outcome, OverlayUi, Overlays as _, PaintUi, PartsCx,
     Pointer as _, PopupKind, Props as _, Remember as _, Role, Show as _, ShowContainer as _, Sizing, Trigger, WordSetCx as _,
 };
-use crate::display::TargetMark;
+use crate::display::{Divider, TargetMark};
 use crate::layout_components::Row;
 use crate::menu::{self, Menu, MenuIconScale, MenuItem};
 use crate::primitives::{IconSpec, PaintShape, StrokeWidth};
@@ -16,7 +16,7 @@ use crate::runtime::commands::{CommandRef, FireSource, ResolvedCommand};
 use crate::runtime::env::{Label, Overrides, with_env};
 use crate::style::{ComponentStyle, FocusLook, GlyphRole, StyleColor, StyleCx};
 use craft_behavior::overlay::{Align, Side};
-use craft_behavior::{CursorIcon, HitLevel, HitPriority, IconId, Metrics, PartKey, PointerButton, PressPhase, Sense, Value};
+use craft_behavior::{CursorIcon, HitLevel, HitPriority, IconId, Intent, Metrics, PartKey, PointerButton, PressPhase, Sense, Value};
 use egui::{Pos2, Rect, Response, Vec2};
 use std::sync::Arc;
 
@@ -125,6 +125,8 @@ pub struct FlyoutOutput<T> {
     pub torn_off: Option<Pos2>,
     /// The flyout's lead row ([`FlyoutButton::lead_row`]) ran this pass.
     pub lead_ran: bool,
+    /// The settings row of the shown tool ([`RailTool::settings`]) ran this pass.
+    pub settings_ran: bool,
     /// A click, Enter or Space activated the button this pass; the release that ends a hold or a drag away does not.
     pub activated: bool,
 }
@@ -140,6 +142,15 @@ impl<T: Value> Outcome for FlyoutOutput<T> {
 /// Whether the ongoing press opened the flyout, including its row/bar release routing.
 #[derive(Clone, Copy, Default)]
 struct Held(bool);
+
+/// Whether a right click or the Menu key asked for the open flyout, which then shows the settings row. The answer stays
+/// until the next opening, so the rows do not change while the closed flyout fades.
+#[derive(Clone, Copy, Default)]
+struct ByContext {
+    asked: bool,
+    /// The flyout was open in the last pass.
+    open: bool,
+}
 
 /// Whether the second press of an ongoing double-click opened the flyout, so its release still activates as a click.
 #[derive(Clone, Copy, Default)]
@@ -228,7 +239,12 @@ struct Laid {
 /// With a `lead_row` the flyout starts with a row of the host's above the tools, which reports `lead_ran`, and the
 /// button has a flyout even with no tools; the lead row then stands for the button and wears the check mark. With an `idle_icon` the button shows that icon while it is not selected, named
 /// and tipped by its own label. With `context_selects` a right click or the Menu key also selects the shown tool on a button
-/// that has a flyout.
+/// that opens a menu for it.
+///
+/// Where the shown tool has [`settings`](RailTool::settings), the flyout of a right click or the Menu key ends with a rule
+/// and that row, which reports `settings_ran`. A one-tool button, which has no other flyout, then opens a menu of that row
+/// alone. A right click on a button whose flyout is open for another reason adds the row to it. An idle button stands for
+/// no tool and shows no such row.
 #[derive(crate::contract::Component, crate::contract::Props)]
 #[component(overlay, probe(FlyoutButton<'static, u8>))]
 pub struct FlyoutButton<'a, T: Value + 'static> {
@@ -290,6 +306,10 @@ pub struct FlyoutButton<'a, T: Value + 'static> {
     /// mode button shows the current mode. Has no effect without `click`, nor while the button shows its `idle_icon`.
     #[prop(into)]
     face_icon: Option<IconId>,
+    /// The flyout's rows show the key of the `click` command, each row whose own command has no key: the click steps
+    /// through the rows, so its key reaches them all. Has no effect without `click`.
+    #[prop(flag)]
+    click_key_on_rows: bool,
     /// The command of the state a button with a `click` command stands in, as a mode button's current mode: its label is
     /// the button's accessible value. It need not be one of the tools. Has no effect without `click`, nor while the
     /// button shows its `idle_icon`.
@@ -320,9 +340,12 @@ pub struct FlyoutButton<'a, T: Value + 'static> {
     held: bool,
     /// Up or Down moves the focus into the flyout this pass.
     enter: bool,
+    /// The Menu key, Shift+F10 or assistive technology asked for the menu this pass.
+    context_key: bool,
     dropped: Option<ToolDropped>,
     torn_off: Option<Pos2>,
     lead_ran: bool,
+    settings_ran: bool,
     activated: bool,
 }
 
@@ -347,6 +370,7 @@ impl<'a, T: Value + 'static> FlyoutButton<'a, T> {
             lead_row: None,
             idle_icon: None,
             face_icon: None,
+            click_key_on_rows: false,
             current: None,
             context_selects: false,
             reveal_row: None,
@@ -359,11 +383,25 @@ impl<'a, T: Value + 'static> FlyoutButton<'a, T> {
             double: false,
             held: false,
             enter: false,
+            context_key: false,
             dropped: None,
             torn_off: None,
             lead_ran: false,
+            settings_ran: false,
             activated: false,
         }
+    }
+
+    /// The name of the shown tool's settings row, unless the toolbar is being edited.
+    fn settings_label(&self) -> Option<&'a Label> {
+        let tools: &'a [RailTool<T>] = self.tools;
+        tools.get(self.shown_at()).filter(|_| self.edit.is_none()).and_then(|tool| tool.settings.as_ref())
+    }
+
+    /// Whether a right click or the Menu key opens a menu: the flyout, or the settings row of a one-tool button that is
+    /// not `idle`.
+    fn has_context_menu(&self, idle: bool) -> bool {
+        self.has_flyout() || (!idle && self.settings_label().is_some())
     }
 
     /// Whether the button has a flyout: two tools or more, or a lead row.
@@ -389,10 +427,16 @@ impl<'a, T: Value + 'static> FlyoutButton<'a, T> {
         face.popup(PopupKind::Menu).popup_mark(PopupMark::ToolGroup)
     }
 
-    /// Whether the flyout can show: the button has one, or it is a one-tool button whose double-click or hover opens a
-    /// one-row flyout, as the reference application's Zoom tool does. Only those two open that one.
-    fn can_open(&self) -> bool {
-        self.has_flyout() || ((self.double_click_opens || self.hover_opens) && self.edit.is_none() && !self.tools.is_empty())
+    /// Whether the flyout can show: the button has one, a right click opens the settings row, or it is a one-tool button
+    /// whose double-click or hover opens a one-row flyout, as the reference application's Zoom tool does. Only those two
+    /// open that one.
+    fn can_open(&self, idle: bool) -> bool {
+        self.has_context_menu(idle) || self.opens_one_row()
+    }
+
+    /// Whether a double-click or the pointer's hover opens a flyout of one row or more.
+    fn opens_one_row(&self) -> bool {
+        (self.double_click_opens || self.hover_opens) && self.edit.is_none() && !self.tools.is_empty()
     }
 
     /// The icon of the lead row, of the idle face, and of the selected face of a button with no tools.
@@ -489,13 +533,14 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
     }
 
     /// A button that is edited is dragged; one with a flyout senses a drag away from it and a right click, which open
-    /// the flyout. Without `CONTEXT_CLICK` the press machine never takes a secondary press, so `Trigger::Context` has
-    /// nothing to fire on.
+    /// the flyout. A one-tool button with a settings row senses the right click alone. Without `CONTEXT_CLICK` the press
+    /// machine never takes a secondary press, so `Trigger::Context` has nothing to fire on.
     fn sense(&self) -> Sense {
         let base = Sense::CLICK | Sense::FOCUS;
         match (self.edit.is_some(), self.has_flyout()) {
             (_, true) => base | Sense::DRAG | Sense::CONTEXT_CLICK,
             (true, false) => base | Sense::DRAG,
+            (false, false) if self.has_context_menu(false) => base | Sense::CONTEXT_CLICK,
             (false, false) => base,
         }
     }
@@ -516,7 +561,7 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
                 None => Label::Shared(title),
             });
         }
-        if self.has_flyout() {
+        if self.has_context_menu(idle) {
             // The corner square holds the painted triangle and its inset. Its padding around them ends where the
             // centered glyph begins, so a press on the glyph picks the shown tool, while a press on the painted
             // triangle always opens the flyout.
@@ -533,7 +578,7 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
             // Without the triangle the corner takes no press of its own. The part stays: it is what gives the button's
             // node its open state, Expand and Collapse, and Alt+Down.
             cx.part(MARK, mark)
-                .sense(if self.marked() { Sense::CLICK } else { Sense::empty() })
+                .sense(if self.has_flyout() && self.marked() { Sense::CLICK } else { Sense::empty() })
                 .priority(HitPriority::new(HitLevel::Handle, 0))
                 .pointer_only("the Menu key and a right click open the flyout")
                 .toggles("menu");
@@ -568,10 +613,15 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
             None
         };
         let mut open = false;
-        if self.can_open() {
+        let idle = self.idle(cx.resolved.selected == Some(true));
+        if self.can_open(idle) {
             let menu = cx.popup("menu");
             if self.has_flyout() {
                 menu.trigger_hold(TOOL_HOLD, cx);
+            }
+            if self.has_context_menu(idle) {
+                // The trigger takes the key's request, so `overlay` does not find it.
+                self.context_key = cx.intents().untaken(&Intent::ContextMenu);
                 menu.trigger(Trigger::Context, cx);
             }
             let away = match cx.press().phase {
@@ -609,6 +659,11 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
             }
             open = menu.is_open(cx);
         }
+        let by_context = cx.memory::<ByContext>();
+        if open && !by_context.open {
+            by_context.asked = false;
+        }
+        by_context.open = open;
         if self.reveal_row.is_some() {
             cx.reveal(cx.rect);
         }
@@ -667,12 +722,21 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
     /// none, and with `tear_off` the bar beside the rows. Running a row reports its tool and closes the flyout; tearing
     /// it off by the bar reports the pointer and closes it.
     fn overlay(&mut self, ui: &mut OverlayUi<'_>, cx: &mut Cx<'_, Self>) {
-        if !self.can_open() {
+        // An idle button stands for none of its tools, so no row is checked.
+        let idle = self.idle(cx.resolved.selected == Some(true));
+        if !self.can_open(idle) {
             return;
         }
-        // A right click selects the shown tool too: the request is recorded after `update`, so it is read here.
-        // A one-tool button has no flyout for the request to open, so the request selects nothing there.
-        if self.context_selects && self.has_flyout() && self.picked.is_none() && cx.context_requested() {
+        // A right click is recorded after `update`, so it is read here. It is also recorded on a disabled button, whose
+        // menu does not open.
+        let asked = self.has_context_menu(idle) && cx.response.enabled() && (self.context_key || cx.context_requested());
+        if asked {
+            // A flyout that a hold, a double-click or the pointer opened gets the settings row too.
+            cx.memory::<ByContext>().asked = true;
+        }
+        // The request selects the shown tool too. A one-tool button without a settings row has nothing for the request to
+        // open, so the request selects nothing there.
+        if self.context_selects && asked && self.picked.is_none() {
             // The shown tool's own command is what runs, not the button's click command.
             let enabled =
                 self.laid.as_ref().and_then(|laid| laid.resolved.get(laid.shown)).and_then(Option::as_deref).is_some_and(|resolved| resolved.enabled);
@@ -682,16 +746,25 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
                 self.picked = Some(tool.id);
             }
         }
-        // An idle button stands for none of its tools, so no row is checked.
-        let idle = self.idle(cx.resolved.selected == Some(true));
         let popup = cx.popup("menu");
         let hover = if self.hover_opens { *cx.memory::<HoverOpen>() } else { HoverOpen::default() };
         let enter = self.enter;
-        let (tools, shown, tips, marked, tear_off) = (self.tools, self.shown, self.tips, self.marked_row, self.tear_off);
+        // A button that has no other popup shows its settings row however the popup was opened (Alt+Down, Expand).
+        let asked = cx.memory::<ByContext>().asked || !(self.has_flyout() || self.opens_one_row());
+        let settings = self.settings_label().cloned().filter(|_| !idle && asked);
+        // The menu of a button with no flyout of its own holds the settings row alone: a flyout's rows and bar are left out.
+        let alone = settings.is_some() && !self.has_flyout();
+        let (tools, shown, tips, marked) = (self.tools, self.shown, self.tips, self.marked_row);
+        let tear_off = self.tear_off && !alone;
         let row_keys = self.row_keys.clone();
         let lead = self.lead_row.clone().map(|label| (label, self.idle_glyph()));
         let name = self.laid.as_ref().and_then(|laid| laid.resolved.get(laid.shown)).and_then(Option::as_ref).map(|resolved| resolved.label.clone());
         let name = name.map_or(Label::Empty, Label::Shared);
+        // The click command's key as the keymap has it, for the rows whose own command has none.
+        let laid = self.laid.as_ref();
+        let click_key = laid.filter(|_| self.click_key_on_rows).and_then(|laid| laid.click.as_ref()?.chord_text.clone());
+        let own_key = |at: usize| laid.and_then(|laid| laid.resolved.get(at)?.as_ref()).is_some_and(|row| row.chord.is_some());
+        let row_keys_shown: Vec<Option<Label>> = (0..tools.len()).map(|at| click_key.clone().filter(|_| !own_key(at)).map(Label::Shared)).collect();
         let bar_name = cx.words::<RailWords>().tear_off.clone();
         let layer = menu::layer(false).place(Place::anchored(Anchor::Response, self.opens, Align::Start));
         // The rows show their tools' icons at the size of a scaled rail they open from, else at the scope's own.
@@ -718,12 +791,15 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
                                 ran = Some(FlyoutRow::Lead);
                             }
                         }
-                        for (at, tool) in tools.iter().enumerate() {
+                        for (at, tool) in tools.iter().enumerate().filter(|_| !alone) {
                             // A check before the shown tool and nothing before the others, as the reference application's
                             // flyouts do: an unchosen radio row would draw an empty ring before every other tool.
                             let mut item = MenuItem::command(tool.command.clone()).check(tool.id == *shown && !idle);
                             if let Some(icon) = &tool.icon {
                                 item = item.icon(icon.clone());
+                            }
+                            if let Some(key) = row_keys_shown.get(at).cloned().flatten() {
+                                item = item.shortcut(key);
                             }
                             // A keyed tool's row is `<row keys>.<tool key>`; a tool without a key has none.
                             if let (Some(owner), Some(key)) = (row_keys.as_deref(), tool.key.as_deref()) {
@@ -735,6 +811,14 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
                             }
                             if row.ran {
                                 ran = Some(FlyoutRow::Tool(at));
+                            }
+                        }
+                        if let Some(label) = &settings {
+                            if !alone {
+                                Divider::horizontal().show(ui);
+                            }
+                            if MenuItem::new(label.clone()).show(ui).ran {
+                                ran = Some(FlyoutRow::Settings);
                             }
                         }
                         ran
@@ -761,6 +845,7 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
             match row {
                 FlyoutRow::Lead => self.lead_ran = true,
                 FlyoutRow::Tool(at) => self.picked = Some(tools[at].id.clone()),
+                FlyoutRow::Settings => self.settings_ran = true,
             }
             popup.close(cx);
         } else if let Some(pointer) = torn {
@@ -800,7 +885,7 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
         // The face covers the whole button, so the button's own node is the face's node. The corner mark is the
         // pointer's and has no node: the button's node reports the flyout open or closed and serves Expand and Collapse.
         access.node(FACE, Role::None);
-        if self.has_flyout() {
+        if self.has_context_menu(idle) {
             access.has_popup(PopupKind::Menu);
         }
     }
@@ -820,6 +905,7 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
             dropped: self.dropped,
             torn_off: self.torn_off,
             lead_ran: self.lead_ran,
+            settings_ran: self.settings_ran,
             activated: self.activated,
         }
     }
@@ -832,6 +918,8 @@ enum FlyoutRow {
     Lead,
     /// The tool at this index.
     Tool(usize),
+    /// The shown tool's settings row.
+    Settings,
 }
 
 /// The style of a tear-off bar: a large handle's width, its grip in the faint ink.
