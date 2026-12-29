@@ -33,7 +33,7 @@ impl Outlines {
 ///
 /// kurbo takes the accuracy of a curve's nearest point in the curve's parameter, so the same accuracy
 /// is a longer way along a longer curve: 1e-9 is up to 5e-5 on a curve 16000 long.
-pub(super) fn nearest_for(s: &PathSeg, p: Point, tol: f64) -> kurbo::Nearest {
+pub(crate) fn nearest_for(s: &PathSeg, p: Point, tol: f64) -> kurbo::Nearest {
     /// The part of `tol` that the point found can lie from the nearest one.
     const PART: f64 = 1.0 / 64.0;
     /// About the least step between two parameters near 1.

@@ -1352,6 +1352,7 @@ Item geometry: where each item of a collection sits for a scroll offset and view
   - `fn row_len(&self, _row: usize) -> Option<usize>`. `NavShape::RaggedGrid`: the number of items in `row`, rows holding consecutive items and a run of hidden items counting as a row of its own; `None` past the last row.
   - `fn column_shift(&self, _from: usize, _to: usize) -> isize`. `NavShape::RaggedGrid`: the columns a vertical move from row `from` to row `to` shifts the column by, when the rows are offset against each other; 0 when they line up.
   - `fn shown(&self, _at: usize) -> bool`. Whether item `at` takes a place in the layout; a hidden item (in a closed group) cannot take the lead.
+  - `fn item_count(&self, len: usize) -> usize`. How many of the source's `len` entries, from the first, are items: fewer for a layout that cuts the rest off (a table with a row cap), whose `shown` is false for the rest.
   - `fn cells(&self, _at: usize, _offset: ScrollPos, _out: &mut Vec<(ColumnKey, Rect)>)`. The cells of item `at`, with their rects.
   - `fn grid(&self) -> Option<&GridView>`. Column virtualisation and sections of a sheet.
   - `fn frozen_band(&self, _at: usize) -> f32`. The height at the top of the view that item `at` must not paint into: the zoomed frozen-row band for a scrolled row, zero for a frozen row and for a layout without frozen rows.

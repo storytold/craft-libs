@@ -527,6 +527,7 @@ fn the_room_a_wrapped_text_leaves_does_not_widen_a_button_that_fills_its_slot() 
         assert!(text.width() > 0.0 && content.width() > 0.0, "both show in a row {width} wide: {text:?} {content:?}");
         let dump = format!("the text is {text:?} and the button {button:?} in a row {width} wide, beside {content:?} for its content");
         assert!((button.width() - content.width()).abs() <= SLACK && (button.right() - content.right()).abs() <= SLACK, "{dump}");
+        assert!((button.right() - width).abs() <= SLACK, "the button does not end where the row does: {dump}");
         gaps.push(button.left() - text.right());
     }
     let (least, most) = gaps.iter().fold((f32::INFINITY, 0.0_f32), |(least, most), gap| (least.min(*gap), most.max(*gap)));
