@@ -112,6 +112,8 @@ pub(super) struct BodyHooks<'b> {
     close: bool,
     /// Why the container closes this pass, the first reason given.
     reason: Option<CloseReason>,
+    /// The close `overlay::end_popups` queued: nothing of the container shows in this run, which writes the close.
+    ended: Option<CloseReason>,
     /// The container is closed and its layer is fading out: the body shows as it was and nothing is written.
     exiting: bool,
     offset: ScrollPos,
@@ -281,6 +283,7 @@ impl<'b> BodyHooks<'b> {
             gate_at_read: None,
             close: false,
             reason: None,
+            ended: None,
             exiting: false,
             offset: ScrollPos::default(),
             offset_at_read: ScrollPos::default(),

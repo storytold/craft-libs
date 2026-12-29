@@ -400,6 +400,9 @@ including chunks after IDAT. This budget is separate from pixels, not a total pr
 `Image::try_to_rgba8(&limits)` and `Image::try_to_rgba16(&limits)` do the same for the 8-bit and
 16-bit RGBA copies. `Image::into_rgba8(&limits)` consumes the image and returns the pixel buffer of
 an RGBA8 image without copying it; other images are converted with the same check.
+JPEG decoding, `decode_jpeg_inks`, `convert_samples` and TIFF encoding also return
+`CodecError::LimitExceeded`, with a message that starts with "cannot allocate", when the system has no
+memory for the picture's buffers.
 PNG `cICP` and `cLLI` values are retained as image color metadata. `encode_png_pq` writes linear-light
 Rec. 2020 RGB as 16-bit BT.2100 PQ, with measured content-light levels and the required chunks.
 

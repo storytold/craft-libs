@@ -66,7 +66,8 @@ pub struct DesktopPointer {
     pub pixels: Option<[f32; 2]>,
 }
 
-/// OS services the multi-window driver reads. Every method runs in the UI's `set_input`, outside every egui lock.
+/// OS services the multi-window driver reads. Every method runs on the UI thread, outside every egui lock:
+/// [`window_maximized`](Self::window_maximized) in the pass that asks, the others in the UI's `set_input`.
 pub trait WindowSystem: Send + Sync {
     /// The system pointer in desktop points, or `None` where the platform does not tell (Wayland, the web).
     fn desktop_pointer(&self) -> Option<[f32; 2]>;
@@ -100,6 +101,14 @@ pub trait WindowSystem: Send + Sync {
     /// Whether the app is the active app now, or `None` where the platform does not tell. Read so that a window focus
     /// change the app never received (one lost while the computer slept) does not keep its palettes above other apps.
     fn app_active(&self) -> Option<bool> {
+        None
+    }
+
+    /// Whether the app's window titled `title` is maximized now, or `None` where the platform does not tell or the title
+    /// does not name one state. Read when an action turns on the state (a double click on the title bar), because on
+    /// macOS egui reports the state the window was created with, or the last one the app set.
+    fn window_maximized(&self, title: &str) -> Option<bool> {
+        let _ = title;
         None
     }
 
@@ -259,6 +268,11 @@ impl WindowSystem for SystemWindows {
         {
             None
         }
+    }
+
+    /// AppKit's `NSWindow.isZoomed` ([`crate::mac::is_zoomed`]); `None` elsewhere, where egui reports the state itself.
+    fn window_maximized(&self, title: &str) -> Option<bool> {
+        crate::mac::is_zoomed(title)
     }
 
     fn monitors(&self) -> Vec<Monitor> {
@@ -474,6 +488,10 @@ impl WindowSystem for ListingWindows {
 
     fn app_active(&self) -> Option<bool> {
         SystemWindows.app_active()
+    }
+
+    fn window_maximized(&self, title: &str) -> Option<bool> {
+        SystemWindows.window_maximized(title)
     }
 
     /// The monitors of the last listing that succeeded, listed again once [`RELIST_AFTER`] has passed since the last
@@ -713,8 +731,8 @@ fn from_edges(left: i32, top: i32, right: i32, bottom: i32) -> Option<([i32; 2],
     Some(([left, top], [width, height]))
 }
 
-/// A scripted system: the pointer, the button, modifier and key state, whether the app is active and the monitors are
-/// set by the test.
+/// A scripted system: the pointer, the button, modifier and key state, whether the app is active, whether a window is
+/// maximized and the monitors are set by the test.
 #[derive(Debug, Default)]
 pub struct FakeSystem {
     state: Mutex<FakeState>,
@@ -730,6 +748,8 @@ struct FakeState {
     keys: Option<Vec<String>>,
     /// Whether the app is active; `None` where the platform does not tell.
     active: Option<bool>,
+    /// The title of a window and whether it is maximized; `None` where the platform does not tell.
+    maximized: Option<(String, bool)>,
     monitors: Vec<Monitor>,
 }
 
@@ -774,6 +794,11 @@ impl FakeSystem {
         self.with(|state| state.active = active);
     }
 
+    /// Sets whether the test system reports the window titled `title` maximized. It tells nothing of any other window.
+    pub fn set_window_maximized(&self, title: &str, maximized: bool) {
+        self.with(|state| state.maximized = Some((title.to_owned(), maximized)));
+    }
+
     /// Sets the monitors.
     pub fn set_monitors(&self, monitors: Vec<Monitor>) {
         self.with(|state| state.monitors = monitors);
@@ -814,6 +839,10 @@ impl WindowSystem for FakeSystem {
 
     fn app_active(&self) -> Option<bool> {
         self.with(|state| state.active)
+    }
+
+    fn window_maximized(&self, title: &str) -> Option<bool> {
+        self.with(|state| state.maximized.as_ref().filter(|(window, _)| window == title).map(|(_, maximized)| *maximized))
     }
 
     fn monitors(&self) -> Vec<Monitor> {

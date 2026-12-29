@@ -33,7 +33,7 @@ fn install_from(app: &App, file: &Path, staging: &Path) -> Result<(PathBuf, Vec<
     // ~/.local/bin is often not on PATH for the desktop: point the menu entry at the binary.
     let bin = prefix.join("bin").join(app.id);
     let desktop = prefix.join("share/applications").join(format!("{}.desktop", app.bundle_id()));
-    if let Ok(text) = std::fs::read_to_string(&desktop) {
+    if let Ok(text) = crate::paths::read_regular_text(&desktop, crate::desktop_entry::LIMIT) {
         let exec = format!("Exec=\"{}\"", bin.display());
         let fixed: String = text
             .lines()

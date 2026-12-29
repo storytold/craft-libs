@@ -279,6 +279,14 @@ pub(crate) fn layer_fading(ctx: &Context, base: Id) -> bool {
         .is_some_and(|tween| !tween.is_settled() || tween.target() > 0.0 || tween.shown() > 0.0)
 }
 
+/// Ends the open tween of the overlay layer `id` closed, with no fade: its hosts skip it from now on until it opens.
+pub(crate) fn close_layer(ctx: &Context, id: Id) {
+    let slot = memory::sub(memory::sub(id, "presence"), ("anim", "open"));
+    if store::take::<Tween<f32>>(ctx, slot).is_some() {
+        store::put(ctx, slot, Tween::at(0.0_f32));
+    }
+}
+
 /// The open-close presence of an overlay layer `base` that no component context drives: the overlay host reads it.
 /// A layer that is closed and fully faded out answers without opening a stage.
 pub(crate) fn layer_presence(ctx: &Context, base: Id, owner: Id, policy: MotionPolicy, open: bool, spec: MotionSpec) -> Presence {
