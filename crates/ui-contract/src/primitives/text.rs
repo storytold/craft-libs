@@ -1052,17 +1052,22 @@ fn ellipsis_between(full: &str, pieces: &[Piece], index: usize, rtl_text: bool) 
 /// The marks that close the embeddings, overrides and isolates `text` leaves open, the innermost first.
 fn closing_marks(text: &str) -> String {
     let mut open = Vec::new();
+    // Where in `open` each open isolate is, so a mark that ends no isolate costs no search.
+    let mut isolates = Vec::new();
     for c in text.chars() {
         match c {
             '\u{202A}' | '\u{202B}' | '\u{202D}' | '\u{202E}' => open.push('\u{202C}'),
-            '\u{2066}'..='\u{2068}' => open.push('\u{2069}'),
+            '\u{2066}'..='\u{2068}' => {
+                isolates.push(open.len());
+                open.push('\u{2069}');
+            }
             // Ends the innermost embedding or override, but not one outside an open isolate.
             '\u{202C}' if open.last() == Some(&c) => {
                 open.pop();
             }
-            // Ends the innermost isolate and what is open inside it.
+            // Ends the innermost isolate and what is open inside it. Without an open isolate it ends nothing.
             '\u{2069}' => {
-                if let Some(at) = open.iter().rposition(|&mark| mark == c) {
+                if let Some(at) = isolates.pop() {
                     open.truncate(at);
                 }
             }
@@ -1697,6 +1702,52 @@ pub(crate) mod memo_tests {
             let pixel = ctx.pixels_per_point().recip();
             assert!((least - digit).abs() < pixel, "{least} for a digit after the ellipsis, {digit} wide");
         });
+    }
+
+    /// The closing marks of `text`, found by searching all open marks for each isolate closer.
+    fn closing_marks_by_search(text: &str) -> String {
+        let mut open: Vec<char> = Vec::new();
+        for c in text.chars() {
+            match c {
+                '\u{202A}' | '\u{202B}' | '\u{202D}' | '\u{202E}' => open.push('\u{202C}'),
+                '\u{2066}'..='\u{2068}' => open.push('\u{2069}'),
+                '\u{202C}' if open.last() == Some(&c) => {
+                    open.pop();
+                }
+                '\u{2069}' => {
+                    if let Some(at) = open.iter().rposition(|&mark| mark == c) {
+                        open.truncate(at);
+                    }
+                }
+                _ => {}
+            }
+        }
+        open.into_iter().rev().collect()
+    }
+
+    #[trial]
+    fn closing_marks_match_a_search_for_every_short_mix_of_marks() {
+        let marks = ['a', '\u{202A}', '\u{202E}', '\u{2067}', '\u{2068}', '\u{202C}', '\u{2069}'];
+        let mut texts = vec![String::new()];
+        for _ in 0..5 {
+            for text in &texts {
+                assert_eq!(super::closing_marks(text), closing_marks_by_search(text), "{}", text.escape_unicode());
+            }
+            texts = texts.iter().flat_map(|text| marks.map(|mark| format!("{text}{mark}"))).collect();
+        }
+        assert_eq!(texts.len(), 7_usize.pow(5));
+        for text in &texts {
+            assert_eq!(super::closing_marks(text), closing_marks_by_search(text), "{}", text.escape_unicode());
+        }
+    }
+
+    /// Isolate closers without an isolate, after many open overrides, close none of them. A search of the open marks
+    /// for each closer would compare 10^12 marks here and not end.
+    #[trial]
+    fn unmatched_isolate_closers_after_many_overrides_close_nothing() {
+        let count = 1_000_000;
+        let text = "\u{202E}".repeat(count) + &"\u{2069}".repeat(count);
+        assert!(super::closing_marks(&text) == "\u{202C}".repeat(count), "every override stays open");
     }
 
     #[trial]
