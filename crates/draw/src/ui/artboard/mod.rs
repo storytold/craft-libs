@@ -177,9 +177,10 @@ pub enum ArtboardEvent {
         rect: Rect,
     },
     /// The selected boards moving by an offset in whole pixels (with their contents); `copy` for an Alt-drag. A drag ends
-    /// in a `Cancel` when the number of boards changes under it, a moved board is locked, or its index holds another board:
-    /// one whose name stood at another index before, or one with both another name and another rect. Boards that share a
-    /// name are not told apart. So add a copy on the `Commit`.
+    /// in a `Cancel` when the number of boards changes under it, a moved board is locked, or its index holds another board.
+    /// That is a board with another name, when a board at another index had that name until now, or when its rect is
+    /// neither the one at the press nor that one moved by the offset. Boards that share a name are not told apart. So add
+    /// a copy on the `Commit`.
     #[non_exhaustive]
     Move {
         /// Indices of the moved boards.
