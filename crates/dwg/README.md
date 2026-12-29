@@ -27,6 +27,9 @@ while let Some(part) = parts.next_part()? {
 
 The worker holds the DWG while it reads it, and the drawing `acadrust` builds from it until the DXF
 is written. `StreamLimits` rejects DWG inputs over 512 MiB and stops the DXF at 8 GiB by default.
+One section of a DWG, such as its objects, may unpack to 1 GiB. With a `max_dwg_bytes` over 512 MiB
+it may unpack to twice `max_dwg_bytes`, in `StreamLimits` and in `Limits`. A 32-bit build holds a
+section to less than 2 GiB.
 
 The rest of this section is about `decode` and `encode_*`, which hold the whole DXF. Their default
 limits reject DWG inputs over 512 MiB and stop DXF output over 1 GiB. `Limits` holds

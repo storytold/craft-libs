@@ -549,6 +549,8 @@ impl Host for ViewportHost {
         });
         // A window that could not be opened ran no body to take the close request `show_viewport` queued for it.
         if !windows::take_close_request(&ctx, id) {
+            // The window's pass has read the drag's pointer and keys, so a drag that ended in it shows no mark.
+            windows::lift_drop_mark(&ctx, id);
             return;
         }
         if !attached && self.preferred && windows::fall_back_to_layer(&ctx, id) {

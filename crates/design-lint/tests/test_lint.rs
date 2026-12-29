@@ -9,9 +9,9 @@
 use std::path::{Path, PathBuf};
 
 use craft_design_lint::{
-    COMMITTED_TEXT, CONTROL_CLICK, HELD_FOLDER, LOGGED_CREDENTIAL, NAME_COUNT, NO_ASSERTION, PRIVATE_MODE, RANDOM_SEED, RANDOM_SOURCE,
-    ROOT_UNCHECKED, SAVE_KEY, SLEEP, SYSTEM_UNWRAP, TEMP_PATH_TEXT, TEST_LINT_BASELINE, TEST_MARKER, THREAD_JOBS, THREAD_SPAWN, UNFLUSHED,
-    VISIBLE_CENTER, WAITING_PLACES, WHEEL_FOCUS, WINDOW_OS, analyze_tests, check_tests,
+    COMMITTED_TEXT, CONTROL_CLICK, COPIED_SAMPLES, HELD_FOLDER, LOGGED_CREDENTIAL, NAME_COUNT, NO_ASSERTION, PRIVATE_MODE, RANDOM_SEED,
+    RANDOM_SOURCE, ROOT_UNCHECKED, SAVE_KEY, SLEEP, SYSTEM_UNWRAP, TEMP_PATH_TEXT, TEST_LINT_BASELINE, TEST_MARKER, THREAD_JOBS, THREAD_SPAWN,
+    UNFLUSHED, VISIBLE_CENTER, WAITING_PLACES, WHEEL_FOCUS, WINDOW_OS, analyze_tests, check_tests,
 };
 
 /// Each rule, its fixture's name, and the lines it reports in the reject fixture.
@@ -426,7 +426,7 @@ fn a_file_that_is_private_on_unix_alone_is_checked() {
         assert_eq!(found(&reject, path), [], "{path}");
     }
     assert_eq!(hits(&reject, &[]), []);
-    // A file that only a `cfg(unix)` elsewhere declares calls `mode` without a `cfg` of its own.
+    // A file alone does not tell that its module is declared under a `cfg(unix)`.
     let unix = "fn f(p: &Path) {\n    OpenOptions::new().mode(0o600).open(p);\n}\n";
     assert_eq!(found(unix, "crates/x/src/unix.rs"), []);
     let marked = "fn f(p: &Path) {\n    #[cfg(unix)]\n    // file/private-mode: allow(the file is empty)\n    options.mode(0o600);\n}\n";
@@ -447,8 +447,8 @@ fn a_file_that_is_private_on_unix_alone_is_checked() {
 fn a_private_file_that_keeps_an_access_control_list_on_macos_is_checked() {
     let found = |src: &str| analyze_tests(src, Path::new("crates/x/src/lib.rs"), false, &|_| true);
     let lines = |src: &str| -> Vec<_> { found(src).into_iter().map(|f| (f.rule, f.line)).collect() };
-    let expected =
-        [9, 16, 24, 32, 38, 44, 54, 62, 70, 88, 93, 98, 114, 122, 138, 144, 163, 179, 196, 201, 206, 217, 230].map(|line| (PRIVATE_MODE, line));
+    let expected = [9, 16, 24, 32, 38, 44, 54, 62, 70, 88, 93, 98, 114, 122, 138, 144, 163, 179, 196, 201, 206, 217, 230, 241, 246]
+        .map(|line| (PRIVATE_MODE, line));
     let reject = fixture("reject", "private-mode-macos.rs");
     assert_eq!(lines(&reject), expected);
     assert!(found(&reject).iter().all(|f| f.message.contains("macOS") && !f.message.contains("Windows")));
@@ -460,6 +460,130 @@ fn a_private_file_that_keeps_an_access_control_list_on_macos_is_checked() {
     let marked =
         "#[cfg(unix)]\nfn f(m: &Metadata) -> bool {\n    // file/private-mode: allow(the caller has the path)\n    m.mode() & 0o077 == 0\n}\n";
     assert_eq!(lines(marked), []);
+}
+
+/// The `cfg` attributes of the declarations that lead to a file count as if they were around its code.
+#[test]
+fn a_private_file_in_a_module_for_one_system_is_checked() {
+    let private = "pub fn f(p: &Path) {\n    OpenOptions::new().mode(0o600).open(p);\n}\n";
+    let guarded =
+        "pub fn g(p: &Path) {\n    let file = OpenOptions::new().mode(0o600).open(p);\n    craft_owner_only::replace_if_listed(CWD, p, file);\n}\n";
+    let tree = Tree::new(
+        "module-cfg",
+        &[
+            (
+                "crates/a/src/lib.rs",
+                "#[cfg(unix)]\nmod unix;\n#[cfg(target_os = \"macos\")]\nmod storage;\n#[cfg(target_os = \"linux\")]\nmod linux;\n\
+                 #[cfg(windows)]\nmod windows;\nmod plain;\nmod inner;\n#[cfg(unix)]\nmod inline {\n    mod deep;\n    #[cfg_attr(target_os = \"macos\", path = \"on_macos.rs\")]\n    mod child;\n}\n\
+                 #[cfg(windows)]\n#[path = \"both.rs\"]\nmod one;\n#[cfg(unix)]\n#[path = \"both.rs\"]\nmod other;\n\
+                 #[cfg(unix)]\n#[path = \"bin/tool.rs\"]\nmod tool;\n\
+                 #[cfg(unix)]\n#[cfg_attr(target_os = \"macos\", path = \"on_macos.rs\")]\nmod by_path;\n\
+                 #[cfg(unix)]\n#[cfg_attr(target_os = \"macos\", path = \"first.rs\")]\n#[path = \"second.rs\"]\nmod by_order;\n\
+                 #[cfg(unix)]\n#[cfg_attr(windows, path = \"windows_default.rs\")]\nmod default_path;\n\
+                 #[cfg(unix)]\n#[cfg_attr(windows, path = \"windows_override.rs\")]\n#[path = \"plain_path.rs\"]\nmod by_plain_path;\n",
+            ),
+            ("crates/a/src/first.rs", private),
+            ("crates/a/src/second.rs", private),
+            ("crates/a/src/on_macos.rs", private),
+            ("crates/a/src/by_path.rs", private),
+            ("crates/a/src/default_path.rs", private),
+            ("crates/a/src/plain_path.rs", private),
+            ("crates/a/src/unix.rs", &format!("mod child;\n{private}")),
+            ("crates/a/src/unix/child.rs", private),
+            ("crates/a/src/storage.rs", &format!("{private}{guarded}")),
+            ("crates/a/src/linux.rs", private),
+            ("crates/a/src/windows.rs", private),
+            ("crates/a/src/plain.rs", private),
+            ("crates/a/src/inner.rs", "#![cfg(unix)]\nmod child;\n"),
+            ("crates/a/src/inner/child.rs", private),
+            ("crates/a/src/inline/deep.rs", private),
+            ("crates/a/src/inline/on_macos.rs", private),
+            // Two declarations load this file, and together they are for every system.
+            ("crates/a/src/both.rs", &format!("mod nested;\n{private}")),
+            ("crates/a/src/nested.rs", private),
+            // A program of its own besides the module.
+            ("crates/a/src/bin/tool.rs", private),
+            // This crate has the functions that the rule asks for.
+            ("crates/owner-only/src/lib.rs", "#[cfg(target_os = \"macos\")]\nmod macos;\n"),
+            ("crates/owner-only/src/macos.rs", private),
+        ],
+    );
+    let findings = check_tests(&tree.0).unwrap().findings;
+    let mut found: Vec<_> = findings.iter().map(|f| (f.path.to_string_lossy().replace('\\', "/"), f.rule, f.line)).collect();
+    found.sort();
+    let expected = [
+        ("default_path", 2),
+        ("first", 2),
+        ("inline/deep", 2),
+        ("inline/on_macos", 2),
+        ("inner/child", 2),
+        ("on_macos", 2),
+        ("plain_path", 2),
+        ("storage", 2),
+        ("unix", 3),
+        ("unix/child", 2),
+    ]
+    .map(|(name, line)| (format!("crates/a/src/{name}.rs"), PRIVATE_MODE, line));
+    assert_eq!(found, expected);
+    assert!(findings.iter().all(|f| f.message.contains("on macOS") && !f.message.contains("on Windows")), "{findings:?}");
+}
+
+/// A function that `Option`, `Result` or `Iterator` calls before it returns has the helper of its caller, in every form of
+/// the call. One that other code gets as a value can be called without it.
+#[test]
+fn a_check_that_is_called_at_once_has_the_helper_of_its_caller() {
+    let found = |declared: &str, called: &str| -> Vec<_> {
+        let src = format!(
+            "{declared}\n#[cfg(target_os = \"macos\")]\nfn check(meta: Metadata) -> bool {{\n    meta.mode() & 0o077 == 0\n}}\n\
+             #[cfg(target_os = \"macos\")]\nfn f(path: &Path) -> io::Result<bool> {{\n    craft_owner_only::remove_access_list(path)?;\n    Ok({called})\n}}\n"
+        );
+        analyze_tests(&src, Path::new("crates/x/src/lib.rs"), false, &|_| true).into_iter().map(|f| (f.rule, f.line)).collect()
+    };
+    let at_once: &[(&str, &str)] = &[
+        ("", "fs::metadata(path).is_ok_and(check)"),
+        ("", "fs::metadata(path).is_ok_and(&check)"),
+        ("", "fs::metadata(path).is_ok_and((check))"),
+        ("", "opened(path).map_or_else((check), &kept)"),
+        ("", "(check)(fs::metadata(path)?)"),
+        ("", "(&check)(fs::metadata(path)?)"),
+        ("", "Result::is_ok_and(fs::metadata(path), check)"),
+        ("", "Result::<Metadata, io::Error>::is_ok_and(fs::metadata(path), &check)"),
+        ("", "(Result::is_ok_and)(fs::metadata(path), (check))"),
+        ("", "Result::map_or_else(opened(path), check, kept)"),
+        ("", "io::Result::is_ok_and(fs::metadata(path), check)"),
+        ("", "std::option::Option::is_none_or(found(path), check)"),
+        ("", "core::option::Option::map_or(found(path), false, check)"),
+        ("", "Iterator::any(&mut all_in(path), check)"),
+        ("", "<Found as Iterator>::all(&mut all_in(path), check)"),
+        ("use std::io::Result;", "Result::is_ok_and(fs::metadata(path), check)"),
+        ("type Result<T> = std::result::Result<T, Error>;", "Result::is_ok_and(fs::metadata(path), check)"),
+    ];
+    for (declared, called) in at_once {
+        assert_eq!(found(declared, called), [], "{declared} {called}");
+    }
+    let as_a_value: &[(&str, &str)] = &[
+        ("", "keeps(&check)"),
+        ("", "keeps((check))"),
+        ("", "is_ok_and(fs::metadata(path), check)"),
+        ("", "Option::insert(slot, check)"),
+        ("", "Option::is_some_and(check, kept)"),
+        ("", "Option::map_or(found(path), check, kept)"),
+        ("", "Store::is_some_and(store, check)"),
+        ("", "store::Option::is_some_and(store, check)"),
+        ("use crate::store::Option;", "Option::is_some_and(store, check)"),
+        ("use crate::store::Store as Option;", "Option::is_some_and(store, check)"),
+        ("use crate::io;", "io::Result::is_ok_and(store, check)"),
+        ("use io::Result; use crate::store as io;", "Result::is_ok_and(store, check)"),
+        ("mod io;", "io::Result::is_ok_and(store, check)"),
+        ("struct Option(Store);", "Option::is_some_and(store, check)"),
+        ("enum Option { Store }", "Option::is_some_and(store, check)"),
+        ("union Option { store: u32 }", "Option::is_some_and(store, check)"),
+        ("trait Iterator {}", "Iterator::any(store, check)"),
+        ("type Option = Store;", "Option::is_some_and(store, check)"),
+    ];
+    for (declared, called) in as_a_value {
+        assert_eq!(found(declared, called), [(PRIVATE_MODE, 4)], "{declared} {called}");
+    }
 }
 
 /// The module that gives an access list counts by its whole path, in a call and in an import.
@@ -594,6 +718,31 @@ fn a_server_without_places_for_waiting_connections_is_found() {
         assert_eq!(found("reject", path), [], "{path}");
     }
     assert_eq!(hits(&fixture("reject", "waiting-places.rs"), &[]), []);
+}
+
+/// The rule reads the code of the image readers outside tests.
+#[test]
+fn an_image_made_with_a_copy_of_its_samples_is_found() {
+    let found = |dir: &str, path: &str| hits_at(path, &fixture(dir, "copied-samples.rs"));
+    let lines = [6, 10, 14, 18, 24, 29, 33, 37, 39, 42, 46, 47].map(|line| (COPIED_SAMPLES, line));
+    assert_eq!(found("reject", "crates/image-codecs/src/codecs/x.rs"), lines);
+    assert_eq!(found("reject", "crates/raster-codecs/src/x.rs"), lines);
+    assert_eq!(found("accept", "crates/image-codecs/src/codecs/x.rs"), []);
+    for path in ["crates/x/src/lib.rs", "crates/image-codecs/build.rs", "crates/image-codecs/examples/x.rs"] {
+        assert_eq!(found("reject", path), [], "{path}");
+    }
+    let test_file = Path::new("crates/image-codecs/tests/it/x.rs");
+    assert_eq!(analyze_tests(&fixture("reject", "copied-samples.rs"), test_file, true, &|_| true), []);
+    let test_src = format!("#![cfg(test)]\n{}", fixture("reject", "copied-samples.rs"));
+    assert_eq!(hits_at("crates/image-codecs/src/x.rs", &test_src), []);
+
+    let marked = |reason: &str| {
+        let src =
+            format!("fn f(line: &[u16]) -> Image {{\n    // image/copied-samples: allow({reason})\n    Image::from_u16(4, 1, GRAY, line)\n}}\n");
+        hits_at("crates/image-codecs/src/x.rs", &src)
+    };
+    assert_eq!(marked("one line"), []);
+    assert_eq!(marked(""), [(TEST_MARKER, 2), (COPIED_SAMPLES, 3)]);
 }
 
 /// The rule reads the same code as `thread/spawn`, in files that name the HTTP client.
