@@ -4,6 +4,25 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-mesh-ops: normals and tangents can return an out-of-memory error
+
+- New `Mesh::try_compute_normals`, `Mesh::try_compute_tangents` and `Mesh::try_compute_tangents_split` return
+  `GeomError::OutOfMemory` and leave the mesh unchanged when memory cannot be reserved. `compute_normals`,
+  `compute_tangents` and `compute_tangents_split` still end the process. MikkTSpace allocates its own working buffers,
+  and a failed allocation there ends the process in both forms.
+- `unwrap::auto_unwrap`, `Mesh::try_flat_normals`, `Mesh::append`, `Mesh::append_all`, `Mesh::from_parts` and their
+  `_with_limit(s)` forms return the same error when memory for the normals or tangents they compute cannot be reserved.
+
+### craft-color-ui: a swatch picked in the color picker keeps its CMYK or Lab values
+
+- `ColorPickerDialog::swatch_values` takes the model values of each swatch in the Color Swatches view. After a pick, the
+  CMYK or Lab fields show those values, an edit of one field leaves the others as they are, and `ColorPickerResult::picked`
+  has them. Without it, a swatch is picked as its sRGB color alone, as before. With Only Web Colors on, an edit that
+  snaps the color to a web color drops the values.
+- The values given with `kept` and `set_color` stay in the fields also when the dialog's own converter gives them another
+  sRGB color, as it does when the app converted them through another profile. Before, the fields showed values converted
+  from the sRGB color, and an edit of one field changed the others.
+
 ### craft-ui-widgets, craft-behavior: a `SwatchTable` with a row cap counts only the cells it shows
 
 - Each cell of a `SwatchTable` with `max_rows` tells assistive technology its place among the cells the table shows.
@@ -79,7 +98,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `unwrap::auto_unwrap` returns `GeomError::OutOfMemory` and leaves the mesh unchanged when the memory for the layout
   cannot be reserved. It already returned this error when it could not reserve memory for welding or additional UV
   layouts. Before this change, the process ended if it could not allocate the rest of the layout's memory.
-  Allocating the new tangents still ends the process if it fails.
 
 ### craft-pathops: merges of a drawing with many areas take less time
 
@@ -3852,7 +3870,8 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   patch winit set `rev` to this revision.
 - On X11, a window created hidden, or hidden and shown again, gets its window level when it is shown, so an
   always-on-top window stays above the ordinary windows (storytold/winit#81).
-- Wayland and X11 gain an API to start a drag out of a window (storytold/winit#78).
+- On Wayland, `platform::wayland::Clipboard::start_drag` starts a drag out of a window. On X11,
+  `WindowExtX11::release_pointer_grab` lets the app's own drag source take the pointer (storytold/winit#78).
 - On Windows, deleting the last character of an input method composition ends the composition (storytold/winit#41).
 - On macOS, Apple Korean key text that was dropped is committed (storytold/winit#87).
 - On macOS, the Space key types the character the keyboard layout gives, such as the zero-width non-joiner of
@@ -3892,6 +3911,49 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   longer counts as a use of another account.
 - `Error::InvalidAccount` is new: a service address no token may be sent to, or an empty user. `update_token` answers it,
   and stores nothing, for a row on the list whose token `shared` never hands out.
+
+### craft-ui-contract, craft-window, craft-win32: the drop mark under a dragged floating panel stays in place
+
+- While a floating panel in a window of its own is dragged over a drop target, the target's mark shows in a click-through
+  window above the panel, which stays over the target's window however the panel moves. Before, the panel painted a copy
+  of the mark, which slid along with the panel between its frames.
+- On macOS that window is transparent and shows the whole mark. On Windows and X11 (XWayland included) the window system
+  fills a window outside egui with the mark's opaque lines, and the target's window paints only a region's wash or a tab
+  strip's tint, under the panel. If the system does not give the window, the target's window paints the whole mark. On Wayland a floating panel is
+  part of the main window, so no window opens.
+- The window opens with the first mark and closes when the drag ends. It shows nothing while the drag is over no target. A
+  drag over targets in several windows opens one for each on macOS, and moves the one on Windows and X11.
+- `craft_window::system::WindowSystem::open_rects` opens a `RectsWindow`, a window of filled rects above the others, on
+  Windows and X11. An implementation of the trait that leaves it out gets the running platform's window, so one for tests
+  overrides it. `FakeSystem` tells what its windows show, and `NoWindows` opens none.
+- Where floating panels overlap, the one the desktop shows in front alone gets the drag, shows the mark and takes the drop.
+  `craft_window::system::WindowSystem::window_order` tells the order of the app's windows on Windows, macOS and X11
+  (XWayland included), and is read only during a drag. An implementation of the trait that wraps `SystemWindows` passes the
+  call on; one that leaves it out tells no order. Without one, as on X11 without a running window manager that lists its
+  windows (`_NET_CLIENT_LIST_STACKING`) and says so in `_NET_SUPPORTED`, the panel in front is the one that last opened, was
+  pressed, got the focus, was raised, was shown again or took its level back.
+- A tab let go over a floating panel that covers another window's tab strip no longer joins that strip: where the panel takes
+  no drop, the tab tears off.
+- Once the button went up over a target, a loss of the focus no longer takes the drop away before the target gets it, as an
+  Escape did not. That holds for every framework drag.
+- A window that comes over the place of the release before the drop is delivered neither takes the drop nor keeps it from the
+  window under it.
+- In a drag from another window a target of the whole window (`window_drop_target`) takes no drop let go where another window
+  of the app lies over its own. It still takes one let go beside its window. Files dragged from the system are not affected.
+- On X11 the main window is found in that order by its id (`X11Window::in_order`, `NativeWindow::of_x11_id`). The other
+  windows are found by their titles (`NativeWindow::on_x11`), so two of them with one title keep the place the app knows,
+  as does one the app titles through egui itself.
+- On macOS a menu, tooltip or drop mark shown above the panels comes in front of a panel that opens or is shown again
+  after it, and of one that takes the focus back from it. A level change moves no window there. `NativeWindow::order_front`
+  and `craft_window::mac::order_front` do it, without giving the window the focus.
+- A drag that marks targets in two windows keeps the windows that show the marks above the dragged panel, also when it
+  comes back to the first target.
+- `WindowAction::SetTitle` sends a title again after a new title of the window's builder replaced it.
+- `WindowHost::viewport_at` and the lists beside it go by that order during a drag. Without one, of windows at one level
+  that do not have the focus, one that opened, was pressed, was shown again or took its level since the others came to the
+  front is listed before them.
+- `craft_win32::picture_window` opens the Windows window, and its `testing` feature adds
+  `screen_color`, which reads a pixel of the screen.
 
 ### craft-ui-contract: Shift+Enter in a rename selects the committed name
 
