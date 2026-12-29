@@ -9,13 +9,15 @@ use craft_behavior::{
 use craft_keymap::Mods;
 use craft_ui::contract::{
     Bind, BindMut, Collection, CollectionEvent, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, EditResponse, Focus as _,
-    MeasureCx, Overlay, OverlayUi, Overlays as _, PartsCx, Pointer as _, Props as _, Role, SelectMode, Show as _, ShowCollection as _, cancel_rename,
-    commit_rename, request_rename,
+    MeasureCx, Overlay, OverlayUi, Overlays as _, PartsCx, Pointer as _, Props as _, Role, Scroll, SelectMode, Show as _, ShowCollection as _,
+    ShowContainer as _, cancel_rename, commit_rename, request_rename, reset_scroll, scroll_position,
 };
 use craft_ui::runtime::focus::{FocusTarget, request};
 use craft_ui::style::StyleCx;
-use craft_ui::testing::layout::in_region;
-use craft_ui::testing::{Frames, input, pointer, trial};
+use craft_ui::testing::focus::{AccessActionKind, access_request_on};
+use craft_ui::testing::layout::{Block, in_region};
+use craft_ui::testing::{Frames, Target, input, pointer, trial};
+use craft_ui_test_kit::body::Slab;
 use craft_ui_test_kit::contract::PlainStyle;
 use egui::{Id, Key, Modifiers, Pos2, Rect, Ui, Vec2};
 use std::cell::{Cell, RefCell};
@@ -1083,6 +1085,61 @@ fn a_reveal_from_a_hosted_field_scrolls_its_collection_in_the_same_pass() {
     let held: Vec<f64> = std::iter::once(before).chain(offsets.borrow().iter().copied()).collect();
     let changes = held.windows(2).filter(|pair| (pair[0] - pair[1]).abs() > f64::EPSILON).count();
     assert_eq!(changes, 1, "the collection scrolls once for the reveal: {held:?}");
+}
+
+/// Input that asks for a row, End in a list its body scrolls and Scroll Into View in a capped list that scrolls itself,
+/// scrolls the body around the list to the row. A reset of the body in the pass of the input, before the list or after
+/// it, is the newer request: the body stays at the top.
+#[trial]
+fn a_reset_of_the_body_drops_the_row_reveal_of_the_same_pass() {
+    for capped in [false, true] {
+        for reset_before in [None, Some(true), Some(false)] {
+            let (log, source) = (Log::new(), Count(30));
+            let body = Id::unique("body around the list");
+            let reset = Cell::new(None);
+            let mut frames = Frames::new();
+            let mut show = |ui: &mut Ui| {
+                if !ui.is_sizing_pass() && reset.get() == Some(true) {
+                    reset.set(None);
+                    reset_scroll(ui.ctx(), body);
+                }
+                in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+                    Slab::new(ContainerProps::new().scroll(Scroll::vertical())).id(body).show(ui, |ui, _| {
+                        Block::new(Vec2::new(100.0, VIEW.y - 1.5 * ROW_H)).show(ui);
+                        let mut list = Probe::new(SelectMode::Single).id_salt("list");
+                        if capped {
+                            list.items = list.items.max_rows(5);
+                        }
+                        log.take(list.show_items(ui, &source, &mut |key, _| ProbeRow::new(*key, log)));
+                    });
+                });
+                if !ui.is_sizing_pass() && reset.get() == Some(false) {
+                    reset.set(None);
+                    reset_scroll(ui.ctx(), body);
+                }
+            };
+            frames.idle(3, &mut show);
+            let input = if capped {
+                // The lowest row: the tree lists its nodes in no order, and the body shows the first row already.
+                let tree = frames.tree();
+                let top = |node| tree.bounds_of(node).map_or(f32::NEG_INFINITY, |rect| rect.top());
+                let rows = tree.with_role(Role::LIST_ITEM);
+                let node = rows.into_iter().max_by(|a, b| top(*a).total_cmp(&top(*b))).expect("the list's rows have nodes");
+                access_request_on(AccessActionKind::ScrollIntoView, &Target { node, rect: Rect::NOTHING })
+            } else {
+                request(&frames.ctx, FocusTarget::Id(log.id()));
+                frames.idle(2, &mut show);
+                input::key_press(Key::End, Modifiers::NONE)
+            };
+            assert_eq!(scroll_position(&frames.ctx, body), ScrollPos::default(), "the body starts at the top");
+            reset.set(reset_before);
+            frames.frame(vec![input], &mut show);
+            frames.idle(3, &mut show);
+            assert_eq!(reset.get(), None, "the pass made the reset");
+            let y = scroll_position(&frames.ctx, body).y;
+            assert_eq!(y > 0.0, reset_before.is_none(), "capped {capped}, reset before the list {reset_before:?}: the body is at {y}");
+        }
+    }
 }
 
 /// A reveal of a rect the view already shows moves nothing, so it asks for no second pass: a part that asks every frame

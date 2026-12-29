@@ -41,6 +41,7 @@ fn query_param(url: &str, name: &str) -> String {
 }
 
 /// A fake Google token endpoint: answers a code exchange when the verifier matches `challenge`.
+#[expect(clippy::disallowed_methods, reason = "a test server that starts no child process")]
 fn token_server(challenge: Arc<Mutex<String>>) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/token", listener.local_addr().unwrap());

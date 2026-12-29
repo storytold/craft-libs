@@ -14,6 +14,7 @@ use craft_behavior::{EditCommand, OwnerClass};
 use craft_host::target::{Os, Runtime};
 use craft_keymap::{Chord, Key, KeyInput, Layout, Mods};
 use egui::{Context, Event, Id, ViewportId};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 /// What the strip of one event decided.
@@ -1000,7 +1001,7 @@ pub(crate) fn input_hook(
         buttons_held.retain(|button| !let_go.contains(button));
     }
     let touch_end = crate::runtime::windows::let_go_at_touch_end(ctx, viewport, events);
-    // A modal layer in another viewport blocks this one (app-modal, 15.5): nothing below reaches the key stage.
+    // A native modal or a modal layer in another viewport blocks this one (app-modal, 15.5).
     if overlay::modal_elsewhere(ctx, viewport) {
         let pointer = ctx.input_for(viewport, |state| state.pointer.latest_pos());
         // A release reads the pointer and the keys pressed as they are after the modal closes: the events it drops
@@ -1044,6 +1045,8 @@ pub(crate) fn input_hook(
             overlay::note_dropped_press(ctx, viewport);
         }
         with(ctx, viewport, |stage| {
+            // Carry forward the holds that survived the blocked releases and focus loss, with no presses to route.
+            stage.batch = Batch { previous_holds: stage.down.iter().map(|(key, _)| (*key, None)).collect(), ..Batch::default() };
             stage.keyed = false;
             stage.stirred = false;
             stage.releases.clear();
@@ -1131,7 +1134,7 @@ pub(crate) fn input_hook(
             hold_bound: &hold_bound,
             app_bound: &app_bound,
         };
-        let mut batch = Batch::default();
+        let mut batch = Batch { previous_holds: stage.down.iter().map(|(key, _)| (*key, None)).collect(), ..Batch::default() };
         let mut keyed = None;
         let mut visible = None;
         // The last press ran a command's single key, so the text that key typed shows no ring. Text after a Cmd or Ctrl
@@ -1254,15 +1257,13 @@ pub(crate) fn input_hook(
             {
                 batch.releases.push(Released { key, pointer, place: batch.place });
             }
-            if repeats_held(&mut stage.down, &read, cmd_hides_releases) {
+            let repeat = repeats_held(&mut stage.down, &read, cmd_hides_releases);
+            if repeat {
                 batch.repeats.push(batch.place);
             }
             note_pressed(&mut stage.pressed, &arrived.event, &read);
-            // The right Alt key's own release lets go of no other key; a lost focus (read as the same event) lets go of
-            // them all.
-            if !matches!(arrived.event, egui::Event::Key { physical_key: Some(egui::Key::AltRight), pressed: false, .. }) {
-                note_down(&mut stage.down, &read);
-            }
+            count_press(&mut stage.presses, &stage.down, &read);
+            note_batch_down(&mut batch, &mut stage.down, &arrived.event, &read, repeat);
             note_fired_up(&mut stage.fired_down, &mut stage.hold_ends, batch.egui_events, &read);
             if batch.focus_lost {
                 // The releases of the keys held now go to another window.
@@ -1485,6 +1486,25 @@ pub(super) fn repeats_held(down: &mut Vec<(Key, KeyInput)>, event: &KeyEvent, cm
     }
 }
 
+/// Records where a key held from an earlier pass ended, before updating the active holds.
+fn note_batch_down(batch: &mut Batch, down: &mut Vec<(Key, KeyInput)>, raw: &egui::Event, read: &KeyEvent, repeat: bool) {
+    // Right Alt's release leaves other keys down. Losing window focus (read as the same event) releases them all.
+    if matches!(raw, egui::Event::Key { physical_key: Some(egui::Key::AltRight), pressed: false, .. }) {
+        return;
+    }
+    let ended = match read {
+        KeyEvent::Press { input, .. } if !repeat => input.physical.or(input.typed),
+        KeyEvent::Release { input } => input.physical.or(input.typed),
+        _ => None,
+    };
+    for (key, end) in &mut batch.previous_holds {
+        if end.is_none() && (Some(*key) == ended || matches!(read, KeyEvent::RightAlt(false))) {
+            *end = Some(batch.place);
+        }
+    }
+    note_down(down, read);
+}
+
 /// Follows the window's focus: the release of an Alt held as the focus goes reaches another window, and an Alt held
 /// until the focus is back began elsewhere.
 fn note_focus(alt: &mut AltTrack, event: &egui::Event) {
@@ -1557,6 +1577,24 @@ pub fn held_in(ctx: &Context, viewport: ViewportId) -> Vec<Key> {
         }
     }
     keys
+}
+
+/// Counts the press of a key that was up. Called before `Stage::down` notes the key, so a repeat counts nothing.
+fn count_press(presses: &mut HashMap<Key, u64>, down: &[(Key, KeyInput)], read: &KeyEvent) {
+    if let KeyEvent::Press { input, .. } = read
+        && let Some(key) = input.physical.or(input.typed)
+        && !down.iter().any(|(held, _)| *held == key)
+    {
+        *presses.entry(key).or_default() += 1;
+    }
+}
+
+/// Which press of `key` holds it down in `viewport`: a number that changes when the key is let go and pressed again, and
+/// not with its repeats. `None` while the key is up, or while only automation holds it.
+#[doc(hidden)]
+pub fn press_in(ctx: &Context, viewport: ViewportId, key: Key) -> Option<u64> {
+    crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Keys);
+    with(ctx, viewport, |stage| stage.down.iter().any(|(held, _)| *held == key).then(|| stage.presses.get(&key).copied().unwrap_or(0)))
 }
 
 /// The keys down in the running viewport this pass, as [`held`] lists them, with what a held chord is matched against:

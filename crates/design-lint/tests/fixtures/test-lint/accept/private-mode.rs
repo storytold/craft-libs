@@ -306,3 +306,385 @@ mod renamed_module {
         OpenOptions::new().mode(0o600).open(path)
     }
 }
+
+fn a_folder_builder_of_a_closure(dir: &Path) -> io::Result<()> {
+    let options = OpenOptions::new();
+    #[cfg(windows)]
+    return owner_only::create_private_dir(dir, &owner_only::current_user_sid()?);
+    #[cfg(unix)]
+    {
+        let make = |mut options: DirBuilder| options.mode(0o700).create(dir);
+        make(DirBuilder::new())
+    }
+}
+
+fn a_file_builder_after_a_closure(path: &Path) -> io::Result<File> {
+    #[cfg(windows)]
+    return owner_only::open_new_private_file(path);
+    #[cfg(unix)]
+    {
+        let mut options = OpenOptions::new();
+        let make = |options: DirBuilder| options.create(path);
+        make(DirBuilder::new())?;
+        options.mode(0o700).open(path)
+    }
+}
+
+/// A local with the name of a function of the file, where it is out of scope.
+mod names_of_locals {
+    fn open(path: &Path) -> io::Result<File> {
+        crate::owner_only::open_new_private_file(path)
+    }
+
+    fn after_their_scopes(path: &Path, given: Option<Open>, mut more: Vec<Open>) -> io::Result<File> {
+        {
+            let open = |path: &Path| File::open(path);
+            open(path)?;
+        }
+        if let Some(open) = given {
+            open(path)?;
+        }
+        while let Some(open) = more.pop() {
+            open(path)?;
+        }
+        for open in [File::open, File::create] {
+            open(path)?;
+        }
+        match given {
+            Some(open) => drop(open),
+            None => {}
+        }
+        let exists = |open: &Path| open.exists();
+        #[cfg(windows)]
+        return open(path);
+        #[cfg(unix)]
+        OpenOptions::new().mode(0o600).open(path)
+    }
+
+    fn in_the_other_branch(path: &Path, given: Option<Open>) -> io::Result<File> {
+        #[cfg(windows)]
+        if let Some(open) = given {
+            drop(open);
+        } else {
+            return open(path);
+        }
+        #[cfg(unix)]
+        OpenOptions::new().mode(0o600).open(path)
+    }
+
+    fn by_an_alias(path: &Path) -> io::Result<File> {
+        let open = open;
+        #[cfg(windows)]
+        return open(path);
+        #[cfg(unix)]
+        OpenOptions::new().mode(0o600).open(path)
+    }
+
+    fn for_unix_alone(path: &Path) -> io::Result<File> {
+        #[cfg(unix)]
+        let open = |path: &Path| OpenOptions::new().mode(0o600).open(path);
+        open(path)
+    }
+}
+
+/// A call names the type of the method with its arguments, without them or as `Self`.
+mod generic_types {
+    struct Shelf<T>(T);
+
+    impl<T> Shelf<T> {
+        fn private(path: &Path) -> io::Result<File> {
+            crate::owner_only::open_new_private_file(path)
+        }
+
+        fn with_the_argument(path: &Path) -> io::Result<File> {
+            #[cfg(windows)]
+            return Shelf::<T>::private(path);
+            #[cfg(unix)]
+            OpenOptions::new().mode(0o600).open(path)
+        }
+
+        fn by_self(path: &Path) -> io::Result<File> {
+            #[cfg(windows)]
+            return Self::private(path);
+            #[cfg(unix)]
+            OpenOptions::new().mode(0o600).open(path)
+        }
+    }
+
+    impl Shelf<Secret> {
+        fn secret(path: &Path) -> io::Result<File> {
+            crate::owner_only::open_new_private_file(path)
+        }
+    }
+
+    fn with_the_same_argument(path: &Path) -> io::Result<File> {
+        #[cfg(windows)]
+        return Shelf::<Secret>::secret(path);
+        #[cfg(unix)]
+        OpenOptions::new().mode(0o600).open(path)
+    }
+
+    fn without_the_argument(path: &Path) -> io::Result<File> {
+        #[cfg(windows)]
+        return Shelf::private(path);
+        #[cfg(unix)]
+        OpenOptions::new().mode(0o600).open(path)
+    }
+
+    impl<T> Pair<T, T> {
+        fn create(path: &Path) -> io::Result<File> {
+            crate::owner_only::open_new_private_file(path)
+        }
+    }
+
+    fn by_one_argument_twice(path: &Path) -> io::Result<File> {
+        #[cfg(windows)]
+        return Pair::<Secret, Secret>::create(path);
+        #[cfg(unix)]
+        OpenOptions::new().mode(0o600).open(path)
+    }
+
+    impl<T: Private> Bounded<T> {
+        fn create(path: &Path) -> io::Result<File> {
+            crate::owner_only::open_new_private_file(path)
+        }
+    }
+
+    impl<U> Bounded<U>
+    where
+        U: Clone + Private,
+    {
+        fn by_self_with_the_same_bound(path: &Path) -> io::Result<File> {
+            #[cfg(windows)]
+            return Self::create(path);
+            #[cfg(unix)]
+            OpenOptions::new().mode(0o600).open(path)
+        }
+    }
+
+    impl<T: ?Sized + 'static> Unbounded<T> {
+        fn create(path: &Path) -> io::Result<File> {
+            crate::owner_only::open_new_private_file(path)
+        }
+    }
+
+    fn by_an_argument_of_an_impl_for_all(path: &Path) -> io::Result<File> {
+        #[cfg(windows)]
+        return Unbounded::<Plain>::create(path);
+        #[cfg(unix)]
+        OpenOptions::new().mode(0o600).open(path)
+    }
+}
+
+/// A name alone is the function of the module, also in an `impl` with a method of that name.
+mod bare_names {
+    fn create(path: &Path) -> io::Result<File> {
+        crate::owner_only::open_new_private_file(path)
+    }
+
+    impl Store {
+        fn create(path: &Path) -> io::Result<File> {
+            File::create_new(path)
+        }
+
+        fn by_the_name_alone(path: &Path) -> io::Result<File> {
+            #[cfg(windows)]
+            return create(path);
+            #[cfg(unix)]
+            OpenOptions::new().mode(0o600).open(path)
+        }
+    }
+}
+
+/// The lifetimes of a type don't choose its methods.
+mod lifetimes {
+    struct Borrowed<'a, T>(&'a T);
+
+    impl<T> Borrowed<'_, T> {
+        fn private(&self, path: &Path) -> io::Result<File> {
+            crate::owner_only::open_new_private_file(path)
+        }
+    }
+
+    impl<'a, T> Borrowed<'a, T> {
+        fn for_every_type(&self, path: &Path) -> io::Result<File> {
+            #[cfg(windows)]
+            return self.private(path);
+            #[cfg(unix)]
+            OpenOptions::new().mode(0o600).open(path)
+        }
+    }
+
+    impl<'a> Borrowed<'a, &'a str> {
+        fn text(path: &Path) -> io::Result<File> {
+            crate::owner_only::open_new_private_file(path)
+        }
+
+        fn for_one_type(&self, path: &Path) -> io::Result<File> {
+            #[cfg(windows)]
+            return self.private(path);
+            #[cfg(unix)]
+            OpenOptions::new().mode(0o600).open(path)
+        }
+    }
+
+    fn by_a_path(path: &Path) -> io::Result<File> {
+        #[cfg(windows)]
+        return Borrowed::<&str>::text(path);
+        #[cfg(unix)]
+        OpenOptions::new().mode(0o600).open(path)
+    }
+
+    fn by_a_path_with_lifetimes<'b>(path: &'b Path) -> io::Result<File> {
+        #[cfg(windows)]
+        return Borrowed::<'b, &'b str>::text(path);
+        #[cfg(unix)]
+        OpenOptions::new().mode(0o600).open(path)
+    }
+}
+
+/// The method of the type goes before the one of a trait.
+mod inherent_methods {
+    impl Vault {
+        fn create(&self, path: &Path) -> io::Result<File> {
+            crate::owner_only::open_new_private_file(path)
+        }
+
+        fn by_self(&self, path: &Path) -> io::Result<File> {
+            #[cfg(windows)]
+            return self.create(path);
+            #[cfg(unix)]
+            OpenOptions::new().mode(0o600).open(path)
+        }
+    }
+
+    impl Create for Vault {
+        fn create(&self, path: &Path) -> io::Result<File> {
+            File::create_new(path)
+        }
+    }
+
+    fn by_the_type(vault: &Vault, path: &Path) -> io::Result<File> {
+        #[cfg(windows)]
+        return Vault::create(vault, path);
+        #[cfg(unix)]
+        OpenOptions::new().mode(0o600).open(path)
+    }
+
+    mod of_a_trait {
+        impl Create for Vault {
+            fn create(&self, path: &Path) -> io::Result<File> {
+                crate::owner_only::open_new_private_file(path)
+            }
+
+            fn beside_another_type(&self, path: &Path) -> io::Result<File> {
+                #[cfg(windows)]
+                return self.create(path);
+                #[cfg(unix)]
+                OpenOptions::new().mode(0o600).open(path)
+            }
+        }
+    }
+
+    mod of_another_type {
+        impl Vault {
+            fn create(&self, path: &Path) -> io::Result<File> {
+                File::create_new(path)
+            }
+        }
+    }
+
+    mod for_another_kind_of_self {
+        impl Create for Vault {
+            fn create(&self, path: &Path) -> io::Result<File> {
+                crate::owner_only::open_new_private_file(path)
+            }
+
+            fn by_the_method_of_the_trait(&self, path: &Path) -> io::Result<File> {
+                #[cfg(windows)]
+                return self.create(path);
+                #[cfg(unix)]
+                OpenOptions::new().mode(0o600).open(path)
+            }
+        }
+
+        mod child {
+            impl Vault {
+                fn create(&mut self, path: &Path) -> io::Result<File> {
+                    File::create_new(path)
+                }
+            }
+        }
+    }
+}
+
+fn a_local_for_windows_with_the_name_of_the_builder(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    #[cfg(windows)]
+    let mut options = for_the_user();
+    #[cfg(windows)]
+    return owner_only::open_new_private_file(path);
+    #[cfg(unix)]
+    options.mode(0o700).open(path)
+}
+
+fn a_parameter_for_windows(path: &Path, #[cfg(unix)] mut options: OpenOptions, #[cfg(target_os = "windows")] options: Options) -> io::Result<File> {
+    #[cfg(windows)]
+    return owner_only::open_new_private_file(path);
+    #[cfg(unix)]
+    options.mode(0o700).open(path)
+}
+
+fn ignores_modes_of_test_statements(path: &Path, way: Way) {
+    const BLOCK_MODE: u32 = 0o644;
+    const ARM_MODE: u32 = 0o644;
+    #[cfg(test)]
+    {
+        const BLOCK_MODE: u32 = 0o600;
+        drop(BLOCK_MODE);
+    }
+    match way {
+        #[cfg(test)]
+        Way::Test => {
+            const ARM_MODE: u32 = 0o600;
+            drop(ARM_MODE);
+        }
+        _ => {}
+    }
+    #[cfg(unix)]
+    {
+        OpenOptions::new().mode(BLOCK_MODE).open(path);
+        OpenOptions::new().mode(ARM_MODE).open(path);
+    }
+}
+
+impl Openers {
+    const OPEN: Open = |path| {
+        #[cfg(windows)]
+        return owner_only::open_new_private_file(path);
+        #[cfg(unix)]
+        OpenOptions::new().mode(0o600).open(path)
+    };
+
+    #[cfg(test)]
+    const IN_TESTS: Open = |path| {
+        #[cfg(unix)]
+        OpenOptions::new().mode(0o600).open(path)
+    };
+}
+
+trait HasOpener {
+    const OPEN: Open = |path| {
+        #[cfg(windows)]
+        return owner_only::open_new_private_file(path);
+        #[cfg(unix)]
+        OpenOptions::new().mode(0o600).open(path)
+    };
+}
+
+fn by_the_whole_path(path: &Path) -> io::Result<File> {
+    #[cfg(windows)]
+    return ::craft_platform::owner_only::open_new_private_file(path);
+    #[cfg(unix)]
+    OpenOptions::new().mode(0o600).open(path)
+}

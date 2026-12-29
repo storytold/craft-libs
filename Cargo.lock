@@ -2537,6 +2537,7 @@ dependencies = [
  "craft-owner-only",
  "craft-platform",
  "craft-testkit",
+ "craft-win32",
  "dirs",
  "log",
  "proptest",
@@ -4788,6 +4789,7 @@ dependencies = [
  "base64 0.23.1",
  "craft-dds",
  "craft-image-codecs",
+ "craft-testkit",
  "image",
  "thiserror 2.0.21",
 ]

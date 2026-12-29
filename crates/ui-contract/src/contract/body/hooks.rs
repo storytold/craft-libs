@@ -22,6 +22,7 @@ use crate::contract::cx::{BodyCx, BodyOwner, RegionShare};
 use crate::contract::label::{self, LabelIn};
 use crate::contract::overlay::{Anchor, Opener, Place, fits_by_panel};
 use crate::contract::run::{Measuring, ShapeHooks, ShowAt};
+use crate::contract::steps::scroll_owner::AskedRect;
 use crate::contract::{Container, ContainerProps, Cx, DragBand, Gap, Internal, Mount, PartsCx, Resolved, Scroll, SetPosition, Sizing, ValueOf};
 use crate::layout::{self};
 use crate::primitives::SurfaceSlot;
@@ -1370,12 +1371,20 @@ impl BodyHooks<'_> {
         if scroll.is_some() {
             self.scroll_input(props, core);
         }
+        if let Some((scroll, view)) = scroll.zip(self.view)
+            && !core.memory.is_peek()
+        {
+            let view = self.seen_view(scroll, view);
+            let placed = placed_offset(self.view_offset, core.ctx.pixels_per_point());
+            let x = if core.flow.is_rtl() { view.max.x + placed.x } else { view.min.x - placed.x };
+            crate::contract::steps::scroll_owner::note_content_start(&core.ctx, core.id, Pos2::new(x, view.min.y - placed.y));
+        }
         // A reveal queued for the body moves its offset against the view this pass shows, on top of a move
         // `scroll_input` queued, within the offsets the content allows; the next pass takes the offset at step 4, as it
         // takes the scroll bar's, and places by it. A reveal that moves nothing queues no jump, so it costs no pass. The
         // part of the rect the moved view shows goes on to the scroll owner around.
         if let Some((scroll, view)) = scroll.zip(self.view)
-            && let Some(rect) = crate::contract::take_reveal(&core.ctx, core.id, Some(core.response.layer_id))
+            && let Some(AskedRect { rect, asked }) = crate::contract::take_reveal(&core.ctx, core.id, Some(core.response.layer_id))
         {
             let view = self.seen_view(scroll, view);
             let (by, _) = crate::contract::steps::reveal_move(rect, view);
@@ -1392,7 +1401,7 @@ impl BodyHooks<'_> {
             }
             let moved = placed_offset(offset, pixels_per_point) - placed_offset(from, pixels_per_point);
             let moved = Vec2::new(if rtl { -moved.x } else { moved.x }, moved.y);
-            core.forwarded_reveal = Some(rect.translate(-moved).intersect(view));
+            core.forwarded_reveal = Some(AskedRect { rect: rect.translate(-moved).intersect(view), asked });
         }
         // AccessKit Expand, Collapse and Click reach a collapsible container as an activation: it folds or unfolds.
         if props.collapse.is_some() && core.activation().is_some_and(|activation| activation.by_key) {
@@ -2074,6 +2083,8 @@ impl BodyHooks<'_> {
         .with_header_room(keeps_header_room(props).then_some(self.header_room.under));
         let trailing = props.header.is_some_and(|header| header.trailing);
         let inset = props.header.map_or(0.0, |header| pad_of(&env.tokens, header.inset));
+        // An inline header's width also places the body beside it, so its band counts whole.
+        let bleed = if props.header.is_some_and(|header| header.fill.is_some() && !header.inline) { plan.pad.x } else { 0.0 };
         // A container that takes its width from its content holds a fill-width child of its header at its measured
         // width and shows it across the header's band in the real run too, as it does in its body.
         let column = !self.wide();
@@ -2091,7 +2102,7 @@ impl BodyHooks<'_> {
         let frame = RegionFrame { id: plan.id, rtl: plan.rtl, node: plan.node, env: &header_env, gap: plan.gap };
         // A container the header shows marks no body in the scope: only the body below the header is one.
         let clear_header_mark = plan.real && !crate::runtime::focus::has_body_mark(&plan.ctx);
-        let closed = self.header_region(comp, ui, &mut bcx, &frame, plan.regions.header, (trailing, inset, header_parts));
+        let closed = self.header_region(comp, ui, &mut bcx, &frame, plan.regions.header, (trailing, inset, bleed, header_parts));
         if clear_header_mark {
             crate::runtime::focus::clear_body_mark(&plan.ctx);
         }
