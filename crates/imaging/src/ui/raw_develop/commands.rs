@@ -114,9 +114,12 @@ pub enum RawDevelopCommands {
     /// The tiles show the raws' names.
     #[command(modal = "in_dialogs", label = "Show Filenames", kind = "toggle")]
     ShowFilenames,
-    /// The tiles show the stars and the colour labels.
-    #[command(modal = "in_dialogs", label = "Show Ratings & Color Labels", kind = "toggle")]
+    /// The tiles show the stars.
+    #[command(modal = "in_dialogs", label = "Show Star Ratings", kind = "toggle")]
     ShowRatings,
+    /// The tiles show the colour labels.
+    #[command(modal = "in_dialogs", label = "Show Color Labels", kind = "toggle")]
+    ShowLabels,
 }
 
 impl RawDevelopCommands {
