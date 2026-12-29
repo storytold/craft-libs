@@ -10,8 +10,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   value: they show no thumb, fill or needle where a mixed value shows none, and the first step counts from the same place.
   Before, an arrow key on a slider bound to NaN went to the start of its range. `ThumbRow` already did this.
 - A `Fader` bound to infinity shows no cap and no `floor_text`. Bind a silent fader to the start of its range.
-- Assistive technology gets no number for a `Numeric` whose value is NaN or infinite. `Slider`, `RangeSlider` and
-  `ThumbRow` ignore NaN or infinity in a `SetValue` request.
+- Assistive technology gets no number for a `Numeric` whose value is NaN or infinite. `Slider`, `RangeSlider`,
+  `ThumbRow` and `NumberField` ignore NaN or infinity in a `SetValue` request.
 - A drag that starts at NaN can commit even when the app keeps NaN until release.
 - A drag of one end of a `RangeSlider` goes on when the other end is NaN, and when the app stores the ends in `f32`.
   Dragging the body requires two finite ends.

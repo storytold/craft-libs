@@ -13,7 +13,9 @@ use crate::primitives::PaintShape;
 use crate::runtime::env::Label;
 use crate::runtime::focus::{ActivateKeys, FocusShape, KeepKeys, KeyUse};
 use crate::style::{ComponentStyle, FocusLook, StyleColor, StyleCx, SurfaceStyle, TextLook, TrackLook};
-use craft_behavior::{AccessAction, Flow, HitLevel, HitPriority, Metrics, Mixed, MoveMods, NavMove, PartKey, PressPhase, PressState, Sense};
+use craft_behavior::{
+    AccessAction, Flow, HitLevel, HitPriority, Metrics, Mixed, MoveMods, NavMove, PartKey, PressPhase, PressState, Sense, same_in_f32,
+};
 use craft_theme::Stateful;
 use egui::{Pos2, Rect, Vec2};
 use std::ops::RangeInclusive;
@@ -88,6 +90,14 @@ fn number(end: &Mixed<f64>) -> Option<f64> {
     track::finite(end.same())
 }
 
+/// Whether two ends are both mixed or hold the same number at `f32` precision.
+fn same_mixed_in_f32(proposed: &Mixed<f64>, host: &Mixed<f64>) -> bool {
+    match (proposed, host) {
+        (Mixed::Same(proposed), Mixed::Same(host)) => same_in_f32(*proposed, *host),
+        _ => proposed == host,
+    }
+}
+
 /// The thumbs as drawn, in order and inside the range. An end with no number sits at its end of the range, so both
 /// thumbs stay free to move.
 fn placed(scale: &Scale, (lower, upper): &Pair) -> (f64, f64) {
@@ -134,8 +144,9 @@ pub struct RangeSlider<'a> {
     #[prop]
     #[style_key]
     form: RangeSliderForm,
-    /// The least end distance every edit must leave. Infeasible edits are refused without repairing the supplied
-    /// values; a feasible end may repair a short span. A minimum larger than the range permits no edit.
+    /// The least distance between ends. A mixed or non-finite end counts as standing at its end of the range.
+    /// An edit must keep the minimum distance from there. Infeasible edits leave the values unchanged.
+    /// A feasible end edit can repair a short span. A minimum larger than the range permits no edit.
     #[prop(quantity = "span")]
     min_span: Option<f64>,
     /// Fills from the categorical data series.
@@ -346,7 +357,7 @@ impl Component for RangeSlider<'_> {
 
     /// A host that keeps the ends in `f32` writes the proposal back rounded to it: that is the gesture's own value.
     fn same_value(&self, proposed: &Pair, host: &Pair) -> bool {
-        track::same_mixed_in_f32(&proposed.0, &host.0) && track::same_mixed_in_f32(&proposed.1, &host.1)
+        same_mixed_in_f32(&proposed.0, &host.0) && same_mixed_in_f32(&proposed.1, &host.1)
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
@@ -403,6 +414,7 @@ impl Component for RangeSlider<'_> {
                     } else {
                         press_at(&from, start.origin.x)
                     };
+                    let begin = picked != Some(Press::Span) || self.movable_span(&scale, &from);
                     if let Some(picked) = picked {
                         let xs = thumbs_at(&from);
                         // A span focuses the thumb nearer the press.
@@ -410,7 +422,7 @@ impl Component for RangeSlider<'_> {
                             (picked == Press::Span).then(|| usize::from((start.origin.x - xs[0]).abs() > (start.origin.x - xs[1]).abs()))
                         });
                         let held = cx.memory::<Held>();
-                        held.drag = Some((from, picked));
+                        held.drag = begin.then_some((from, picked));
                         if self.form == RangeSliderForm::Span {
                             held.upper_last = key == UPPER;
                             cx.focus_part(key);
@@ -419,7 +431,9 @@ impl Component for RangeSlider<'_> {
                             cx.focus_part(key_of(thumb == 1));
                         }
                     }
-                    cx.begin();
+                    if begin {
+                        cx.begin();
+                    }
                 }
                 PressPhase::Drag { .. } => {
                     if let Some((from, picked)) = cx.memory::<Held>().drag

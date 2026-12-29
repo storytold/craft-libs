@@ -1,14 +1,15 @@
 //! A value control bound to NaN or infinity has no number to show: it looks, reads and steps as a mixed one does.
 
 use super::FIELD;
-use craft_behavior::{EditEvent, EditEvents, EditPolicy, Mixed, MotionMode, Value};
+use craft_behavior::{CancelReason, EditEvent, EditEvents, EditPolicy, Mixed, MotionMode, Value};
 use craft_ui::contract::{Bind, Props as _, Role, Show as _};
 use craft_ui::form::SliderField;
 use craft_ui::testing::access::Declared;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, Target, pointer, trial};
 use craft_ui::value_drag::{
-    AngleDial, DialDrag, DialFill, PointPicker, RangeSlider, ScalarKeyPolicy, Slider, SliderFill, Thumb, ThumbRow, TrackPress,
+    AngleDial, DialDrag, DialFill, PointMark, PointPicker, RangeSlider, RangeSliderForm, ScalarKeyPolicy, Slider, SliderFill, Thumb, ThumbRow,
+    TrackPress,
 };
 use egui::{Event, Id, Key, Modifiers, Pos2, Rect, Ui, Vec2};
 use std::cell::{Cell, RefCell};
@@ -135,13 +136,13 @@ fn a_slider_bound_to_no_finite_number_steps_as_a_mixed_one() {
 #[trial]
 fn a_slider_field_bound_to_no_finite_number_steps_its_slider_as_a_mixed_one() {
     let row = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(300.0, 70.0));
-    let stepped = |start: Mixed<f64>, policy: bool| {
+    let stepped = |start: Mixed<f64>, policy: Option<ScalarKeyPolicy>, key| {
         let value = shared(start);
         let bound = Rc::clone(&value);
         let mut fixture = Fixture::new(move |ui| {
             let mut value = bound.borrow_mut();
             let field = SliderField::new("Opacity", Bind::bound_mixed(&mut *value), 0.0..=100.0);
-            let field = if policy { field.key_policy(ScalarKeyPolicy::new(4.0)) } else { field };
+            let field = if let Some(policy) = policy { field.key_policy(policy) } else { field };
             field.show_at(ui, row);
         });
         fixture.motion(MotionMode::Off).settle();
@@ -151,16 +152,21 @@ fn a_slider_field_bound_to_no_finite_number_steps_its_slider_as_a_mixed_one() {
         fixture.click_at(track.rect.center()).settle();
         *value.borrow_mut() = start;
         fixture.settle();
-        fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
+        fixture.key(key, Modifiers::NONE).settle();
         let value = value.borrow();
         (read, *value.same().expect("the key gives the field a value"))
     };
-    for policy in [false, true] {
-        let mixed = stepped(Mixed::Mixed, policy);
+    let plain_policy = ScalarKeyPolicy::new(4.0);
+    let grid_policy = plain_policy.model_step(5.0);
+    for (policy, key) in [(None, Key::ArrowRight), (Some(plain_policy), Key::ArrowRight), (Some(grid_policy), Key::ArrowUp)] {
+        let mixed = stepped(Mixed::Mixed, policy, key);
         assert_eq!(mixed.0, None);
         assert!(mixed.1 > 0.0 && mixed.1 < 100.0);
+        if policy == Some(grid_policy) {
+            assert_eq!(mixed.1.rem_euclid(5.0), 0.0, "the key lands on the model grid");
+        }
         for start in NOT_NUMBERS {
-            assert_eq!(stepped(Mixed::Same(start), policy), mixed, "{start}, key policy: {policy}");
+            assert_eq!(stepped(Mixed::Same(start), policy, key), mixed, "{start}, {key:?}, key policy: {policy:?}");
         }
     }
 }
@@ -169,29 +175,41 @@ type Ends = (Mixed<f64>, Mixed<f64>);
 
 /// A range slider from 0 to 100 over `ends` with the least span `least`, and the events it reports.
 fn range(ends: &Shared<Ends>, least: Option<f64>) -> (Fixture, Shared<Vec<EditEvent<Ends>>>) {
+    let (fixture, events, _) = range_with_form(ends, least, RangeSliderForm::default());
+    (fixture, events)
+}
+
+fn range_with_form(ends: &Shared<Ends>, least: Option<f64>, form: RangeSliderForm) -> (Fixture, Shared<Vec<EditEvent<Ends>>>, Rc<Cell<bool>>) {
     let events = shared(Vec::new());
+    let changed = Rc::new(Cell::new(false));
     let (bound, reported) = (Rc::clone(ends), Rc::clone(&events));
+    let saw_change = Rc::clone(&changed);
     let mut fixture = Fixture::new(move |ui| {
         let mut ends = bound.borrow_mut();
-        let slider = RangeSlider::new(Bind::bound(&mut *ends), 0.0..=100.0).step(1.0).label("Hue");
+        let slider = RangeSlider::new(Bind::bound(&mut *ends), 0.0..=100.0).step(1.0).form(form).label("Hue");
         let slider = if let Some(least) = least { slider.min_span(least) } else { slider };
-        reported.borrow_mut().extend(slider.show_at(ui, FIELD).events);
+        let out = slider.show_at(ui, FIELD);
+        saw_change.set(saw_change.get() || out.response.changed());
+        reported.borrow_mut().extend(out.events);
     });
     fixture.motion(MotionMode::Off).settle();
-    (fixture, events)
+    (fixture, events, changed)
 }
 
 #[trial]
 fn a_range_body_drag_leaves_a_pair_with_a_missing_end_unchanged() {
-    for least in [None, Some(5.0)] {
-        for lower in [Mixed::Mixed, Mixed::Same(f64::NAN)] {
-            let ends = shared((lower, Mixed::Same(60.0)));
-            let (mut fixture, events) = range(&ends, least);
-            let at = Pos2::new(FIELD.left() + FIELD.width() * 0.3, FIELD.center().y);
-            fixture.drag_at(at, Vec2::new(30.0, 0.0)).settle();
-            assert_eq!(ends.borrow().0.same().map(|n| n.to_bits()), lower.same().map(|n| n.to_bits()), "{least:?}, {lower:?}");
-            assert_eq!(ends.borrow().1, Mixed::Same(60.0));
-            assert!(!events.borrow().iter().any(|event| matches!(event, EditEvent::Commit { .. })), "{least:?}, {lower:?}");
+    for form in [RangeSliderForm::default(), RangeSliderForm::Span] {
+        for least in [None, Some(5.0)] {
+            for lower in [Mixed::Mixed, Mixed::Same(f64::NAN)] {
+                let ends = shared((lower, Mixed::Same(60.0)));
+                let (mut fixture, events, changed) = range_with_form(&ends, least, form);
+                let at = Pos2::new(FIELD.left() + FIELD.width() * 0.3, FIELD.center().y);
+                fixture.drag_at(at, Vec2::new(30.0, 0.0)).settle();
+                assert_eq!(ends.borrow().0.same().map(|n| n.to_bits()), lower.same().map(|n| n.to_bits()), "{form:?}, {least:?}, {lower:?}");
+                assert_eq!(ends.borrow().1, Mixed::Same(60.0));
+                assert!(events.borrow().is_empty(), "{form:?}, {least:?}, {lower:?}: no edit");
+                assert!(!changed.get(), "{form:?}, {least:?}, {lower:?}: response unchanged");
+            }
         }
     }
 }
@@ -327,6 +345,28 @@ fn a_dial_bound_to_no_finite_number_reads_none_and_steps_as_a_mixed_one() {
     }
 }
 
+#[trial]
+fn a_pointing_dial_bound_to_no_finite_number_looks_and_points_like_a_mixed_one() {
+    let clicked = |start| {
+        let value = shared(start);
+        let bound = Rc::clone(&value);
+        let mut fixture = Fixture::new(move |ui| {
+            AngleDial::new(Bind::bound_mixed(&mut *bound.borrow_mut())).label("Angle").show(ui);
+        });
+        fixture.motion(MotionMode::Off).settle();
+        let shapes = fixture.shape_bounds().len();
+        let face = fixture.by_label("Angle").expect("the dial").rect;
+        fixture.click_at(face.center() - Vec2::new(0.0, face.height() * 0.3)).settle();
+        let angle = *value.borrow().same().expect("the click gives the dial an angle");
+        (shapes, angle)
+    };
+    let mixed = clicked(Mixed::Mixed);
+    assert!(mixed.1.is_finite());
+    for start in NOT_NUMBERS {
+        assert_eq!(clicked(Mixed::Same(start)), mixed, "{start}: same shape count and angle");
+    }
+}
+
 /// An axis with no number reads none and steps from the middle; the other axis keeps its number.
 #[trial]
 fn a_point_picker_axis_bound_to_no_finite_number_reads_none_and_steps_as_a_mixed_one() {
@@ -429,6 +469,56 @@ fn a_point_picker_drag_from_nan_commits_on_release() {
 }
 
 #[trial]
+fn a_small_host_change_cancels_a_point_picker_drag_when_the_policy_rejects_it() {
+    let point = shared(Mixed::each([0.5, 0.5]));
+    let events = shared(Vec::new());
+    let (bound, reported) = (Rc::clone(&point), Rc::clone(&events));
+    let mut fixture = Fixture::new(move |ui| {
+        let out = PointPicker::new(Bind::bound(&mut *bound.borrow_mut()), 0.0..=1.0, 0.0..=1.0).host_same(|_, _| false).label("Point").show(ui);
+        reported.borrow_mut().extend(out.events);
+    });
+    fixture.motion(MotionMode::Off).settle();
+    let start = fixture.by_label("Point").expect("the picker").center();
+    let by = Vec2::new(20.0, 15.0);
+    fixture.drag_hold_at(start, by);
+    assert!(events.borrow().iter().any(|event| matches!(event, EditEvent::Update { .. })), "the drag is running");
+    let mut changed = *point.borrow();
+    changed[0] = Mixed::Same(changed[0].same().expect("the drag gives x a value") + 1e-7);
+    *point.borrow_mut() = changed;
+    fixture.frame(vec![pointer::moved(start + by * 1.5)]);
+    fixture.release_at(start + by * 1.5).settle();
+    assert_eq!(*point.borrow(), changed, "the host's value stays");
+    let events = events.borrow();
+    assert!(events.iter().any(|event| matches!(event, EditEvent::Cancel { reason: CancelReason::HostChanged, .. })), "{events:?}");
+    assert!(!events.iter().any(|event| matches!(event, EditEvent::Commit { .. })), "{events:?}");
+}
+
+#[trial]
+fn a_point_picker_keeps_its_pointer_mark_when_the_host_keeps_a_nan_axis() {
+    let point = shared(Mixed::each([f64::NAN, 50.0]));
+    let bound = Rc::clone(&point);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut stored = bound.borrow_mut();
+        let bind = Bind::given(*stored).policy(EditPolicy::OnCommit);
+        let out = PointPicker::new(bind, 0.0..=100.0, 0.0..=100.0).step(10.0).mark(PointMark::Ring).mark_at_pointer(true).label("Point").show(ui);
+        if let Some(next) = out.events.committed() {
+            stored[1] = next[1];
+        }
+    });
+    fixture.motion(MotionMode::Off).settle();
+    let well = fixture.by_label("Point").expect("the picker").rect;
+    let picked = well.min + well.size() * 0.23;
+    fixture.click_at(picked).settle();
+    assert!(point.borrow()[0].same().is_some_and(|x| x.is_nan()), "the host keeps x as NaN");
+    assert!(point.borrow()[1].same().is_some_and(|y| *y < 50.0), "the host accepts y");
+    let ring = fixture.frame_shapes().iter().find_map(|shape| match shape {
+        egui::Shape::Circle(circle) if circle.stroke.width > 0.0 && well.expand(0.5).contains(circle.center) => Some(circle.center),
+        _ => None,
+    });
+    assert!(ring.expect("the picker's ring").distance(picked) <= 1.0, "the ring stays at the pointer");
+}
+
+#[trial]
 fn a_slider_ignores_non_finite_set_value_requests() {
     let value = shared(40.0);
     let events = shared(Vec::new());
@@ -444,6 +534,27 @@ fn a_slider_ignores_non_finite_set_value_requests() {
         fixture.access(AccessActionKind::SetValue(next), &node).settle();
         assert_eq!(*value.borrow(), 40.0, "{next}");
         assert!(events.borrow().is_empty(), "{next}: no edit");
+    }
+}
+
+#[trial]
+fn a_slider_fields_number_child_ignores_non_finite_set_value_requests() {
+    for round_trip in [false, true] {
+        let value = shared(40.0);
+        let events = shared(Vec::new());
+        let (bound, reported) = (Rc::clone(&value), Rc::clone(&events));
+        let row = Rect::from_min_size(FIELD.min, Vec2::new(300.0, 70.0));
+        let mut fixture = Fixture::new(move |ui| {
+            let out = SliderField::new("Opacity", Bind::bound(&mut *bound.borrow_mut()), 0.0..=100.0).round_trip_f32(round_trip).show_at(ui, row);
+            reported.borrow_mut().extend(out.edit.events);
+        });
+        fixture.motion(MotionMode::Off).settle();
+        let number = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the number child");
+        for next in NOT_NUMBERS {
+            fixture.access(AccessActionKind::SetValue(next), &number).settle();
+            assert_eq!(*value.borrow(), 40.0, "{next}, round_trip_f32: {round_trip}");
+            assert!(events.borrow().is_empty(), "{next}, round_trip_f32: {round_trip}: no edit");
+        }
     }
 }
 

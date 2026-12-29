@@ -224,8 +224,13 @@ struct PointerMark {
 impl PointerMark {
     /// The point to mark for `value` in `context`.
     fn point_for(&self, value: &[Mixed<f64>; 2], context: u64) -> Option<[f64; 2]> {
-        self.point.filter(|_| self.value == Some((*value, context)))
+        self.point.filter(|_| self.value.is_some_and(|(kept, key)| key == context && same_point(&kept, value)))
     }
+}
+
+/// Exact equality on each axis, with two NaNs treated as equal.
+fn same_point(a: &[Mixed<f64>; 2], b: &[Mixed<f64>; 2]) -> bool {
+    a.iter().zip(b).all(|(a, b)| a == b || matches!((a, b), (Mixed::Same(a), Mixed::Same(b)) if a.is_nan() && b.is_nan()))
 }
 
 impl<'a> PointPicker<'a> {
@@ -495,7 +500,7 @@ impl Component for PointPicker<'_> {
     /// A host that settles a pick on a point that is the same to it (`same`: a web colour's own point for a pick inside
     /// its cell) has not changed the value under the gesture, so the drag runs on.
     fn same_value(&self, proposed: &[Mixed<f64>; 2], host: &[Mixed<f64>; 2]) -> bool {
-        if track::same_mixed_in_f32(&proposed[0], &host[0]) && track::same_mixed_in_f32(&proposed[1], &host[1]) {
+        if same_point(proposed, host) {
             return true;
         }
         let points = (proposed.each_ref().map(Mixed::same), host.each_ref().map(Mixed::same));
@@ -613,7 +618,9 @@ impl Component for PointPicker<'_> {
                 // The first value after the pick is the host's answer to it; any later change forgets the point.
                 match mark.value {
                     None if !running => mark.value = value,
-                    Some(kept) if Some(kept) != value => *mark = PointerMark::default(),
+                    Some((kept, key)) if value.is_none_or(|(current, context)| key != context || !same_point(&kept, &current)) => {
+                        *mark = PointerMark::default();
+                    }
                     _ => {}
                 }
             }
