@@ -707,14 +707,25 @@ fn vertical_swipe(fixture: &mut Fixture, modifiers: Modifiers, per_frame: f32, p
     fixture.frame(vec![event(TouchPhase::End, 0.0)]);
 }
 
-/// With Touchpad Glide on, a fast Alt + vertical trackpad swipe that alt_wheel_sideways pans sideways glides
-/// sideways after the lift, not along the device's vertical axis.
+/// With Touchpad Glide on, an Alt + vertical trackpad swipe glides on the pan it was classified into: sideways when
+/// alt_wheel_sideways is on, while with the option off Alt still zooms and nothing glides sideways.
 #[trial]
-fn alt_wheel_sideways_touchpad_glide_glides_sideways() {
-    let mut options = NavigationOptions::default();
-    options.alt_wheel_sideways = true;
-    options.touchpad_glide = true;
-    let (mut fixture, view, _, _) = wheel_rig(Platform::Linux, options);
+fn alt_wheel_sideways_touchpad_glide_follows_the_option() {
+    let mut off = NavigationOptions::default();
+    off.touchpad_glide = true;
+    let (mut fixture, view, _, _) = wheel_rig(Platform::Linux, off);
+    fixture.frame(vec![pointer::moved(view.get().rect.center())]);
+    vertical_swipe(&mut fixture, Modifiers::ALT, 30.0, 0.0);
+    let lifted = view.get();
+    assert!((lifted.zoom - 1.0).abs() > 1e-3, "with the option off Alt + vertical swipe still zooms");
+    fixture.idle(1);
+    let after = view.get();
+    assert_eq!(after, lifted, "with the option off the lift does not glide sideways or vertically");
+
+    let mut on = NavigationOptions::default();
+    on.alt_wheel_sideways = true;
+    on.touchpad_glide = true;
+    let (mut fixture, view, _, _) = wheel_rig(Platform::Linux, on);
     fixture.frame(vec![pointer::moved(view.get().rect.center())]);
     vertical_swipe(&mut fixture, Modifiers::ALT, 30.0, 0.0);
     let lifted = view.get();
