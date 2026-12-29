@@ -113,6 +113,8 @@ pub(crate) struct ScopeRec {
     pub(crate) entering: Option<bool>,
     /// For a pane: the windows it holds, one shown at a time (`pane_windows`). A replay of the pane keeps them.
     pub(crate) windows: Option<Arc<PaneWindows>>,
+    /// The pane owns an F6 position even when it has a header but no shown window.
+    pub(crate) pane_boundary: bool,
 }
 
 /// One of the windows a pane holds (`pane_windows`): its owner's key for it, and its name, which the window cycle
@@ -139,6 +141,21 @@ pub(crate) struct PaneWindows {
     pub(crate) owner: Id,
     pub(crate) windows: Vec<PaneWindow>,
     pub(crate) shown: u64,
+}
+
+/// Marks an open pane as an independent F6 destination, including when only its header is shown.
+#[doc(hidden)]
+pub fn mark_pane_boundary(ctx: &Context, id: Id) {
+    if !crate::runtime::measure::effect(ctx, "focus::mark_pane_boundary") {
+        return;
+    }
+    with(ctx, |state| {
+        if state.open.iter().any(|(open, _)| *open == id)
+            && let Some(scope) = state.scopes.get_mut(&id).filter(|scope| scope.policy.kind == craft_behavior::ScopeKind::Pane)
+        {
+            scope.pane_boundary = true;
+        }
+    });
 }
 
 /// Declares the windows the innermost open pane holds, one shown at a time (a dock group's panels, or a floating window's),
@@ -1177,7 +1194,7 @@ pub(crate) fn push_scope_from(
         let focused = focused.filter(|_| !back && (policy.initial != Initial::KeyboardControl || state.visible));
         let noted = noted.filter(|_| !back);
         let opener = opener(state, id, noted, focused, entering == Some(true));
-        state.scopes.insert(id, ScopeRec { policy, parent, label, opener, closing, entering, windows: None });
+        state.scopes.insert(id, ScopeRec { policy, parent, label, opener, closing, entering, windows: None, pane_boundary: false });
         state.scope_order.push(id);
         let first = state.stops.len();
         state.open.push((id, first));
