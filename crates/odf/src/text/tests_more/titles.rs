@@ -119,6 +119,32 @@ fn a_frame_read_with_a_title_and_a_description_keeps_them_apart() {
     }
 }
 
+/// A title longer than the longest kept is cut where the room ends, however its text arrives:
+/// in many runs (each entity reference ends one) or in a second `svg:title` of the same frame.
+#[test]
+fn a_title_longer_than_the_cap_is_read_up_to_it() {
+    const NS_D: &str = r#"xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" xmlns:xlink="http://www.w3.org/1999/xlink""#;
+    let cap = craft_wordmodel::para::MAX_ALT_TEXT;
+    // Each half alone fits; the two together do not.
+    let (written, read) = ("ab&amp;", "ab&");
+    let half = cap / read.chars().count() / 2 + 5;
+    let whole = read.repeat(2 * half);
+    assert!(read.chars().count() * half < cap && whole.chars().count() > cap);
+    let one_element = format!("<svg:title>{}</svg:title>", written.repeat(2 * half));
+    let two_elements = format!("<svg:title>{0}</svg:title><svg:title>{0}</svg:title>", written.repeat(half));
+    for titles in [one_element, two_elements] {
+        let content = format!(
+            r#"<office:document-content {NS_T} {NS_D}><office:body><office:text><text:p><draw:frame text:anchor-type="as-char" svg:width="2in" svg:height="1in"><draw:image xlink:href="Pictures/a.png"/>{titles}</draw:frame></text:p></office:text></office:body></office:document-content>"#
+        );
+        let (title, _) = title_and_description(&import(&zip_of(&[("content.xml", content.as_bytes()), ("Pictures/a.png", &png())])).unwrap());
+        let kept = title.chars().count();
+        assert!(whole.starts_with(&title), "the title read is the start of the one written: {kept} characters");
+        assert!(kept <= cap, "{kept} characters of title were kept, over the cap of {cap}");
+        // More than either half: the text of every run and of both elements was read.
+        assert!(kept > read.chars().count() * half, "only {kept} characters of title were kept");
+    }
+}
+
 /// `saved` with its text in the one cell of a table row repeated 2000 times.
 fn in_a_repeated_row(saved: &[u8]) -> Vec<u8> {
     use std::io::Read;
