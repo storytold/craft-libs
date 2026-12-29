@@ -216,6 +216,25 @@ impl Anchor {
     /// one): handles in line with them, each a third of the way to that side's point. A smooth
     /// anchor with both handles keeps them. False, with no change, when the two points give no
     /// direction. [`SubPath::smooth_anchor`] calls it with the anchor's neighbors.
+    ///
+    /// ```
+    /// #![deny(unused_must_use)]
+    /// # use craft_geom::{Anchor, Point};
+    /// let mut a = Anchor::corner(Point::new(3.0, 3.0));
+    /// let p = Point::new(0.0, 0.0);
+    /// assert!(!a.smooth_between(Some(p), Some(p)));
+    /// ```
+    ///
+    /// The compiler warns about a call that drops the answer:
+    ///
+    /// ```compile_fail
+    /// #![deny(unused_must_use)]
+    /// # use craft_geom::{Anchor, Point};
+    /// let mut a = Anchor::corner(Point::new(3.0, 3.0));
+    /// let p = Point::new(0.0, 0.0);
+    /// a.smooth_between(Some(p), Some(p));
+    /// ```
+    #[must_use = "false means that the points give no direction and the anchor is unchanged"]
     pub fn smooth_between(&mut self, prev: Option<Point>, next: Option<Point>) -> bool {
         if self.kind == AnchorKind::Smooth && self.has_in() && self.has_out() {
             return true;
@@ -616,7 +635,25 @@ impl SubPath {
     }
     /// Make anchor `i` smooth: handles in line with its neighbours (its one neighbour at an open
     /// end), each a third of the way to that side's neighbour. A smooth anchor with both handles
-    /// keeps them. False when there is no such anchor or no direction (the neighbours coincide).
+    /// keeps them. False, with no change, when there is no such anchor or no direction (the
+    /// neighbours coincide).
+    ///
+    /// ```
+    /// #![deny(unused_must_use)]
+    /// # use craft_geom::{Anchor, Point, SubPath};
+    /// let mut sp = SubPath::new(vec![Anchor::corner(Point::new(3.0, 3.0))], false);
+    /// assert!(!sp.smooth_anchor(0));
+    /// ```
+    ///
+    /// The compiler warns about a call that drops the answer:
+    ///
+    /// ```compile_fail
+    /// #![deny(unused_must_use)]
+    /// # use craft_geom::{Anchor, Point, SubPath};
+    /// let mut sp = SubPath::new(vec![Anchor::corner(Point::new(3.0, 3.0))], false);
+    /// sp.smooth_anchor(0);
+    /// ```
+    #[must_use = "false means that there is no such anchor or no direction, and nothing changed"]
     pub fn smooth_anchor(&mut self, i: usize) -> bool {
         let n = self.anchors.len();
         let prev = if i > 0 {

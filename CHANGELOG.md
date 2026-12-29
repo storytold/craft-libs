@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-geom: the compiler warns when a "no direction" answer is dropped
+
+- `SubPath::smooth_anchor` and `Anchor::smooth_between` are `#[must_use]`. Both return `false` and leave the anchor as it
+  was when its neighbors give no direction. Code that ignores the result now gets the `unused_must_use` warning, which is
+  an error in a build that denies warnings. Handle `false`, or write `let _ =` where the result does not matter.
+
 ### craft-font-store: a removed or replaced font stays away when its old file can't be deleted
 
 - After an install that was cut short, the old file of a font could go back into the family's folder although the font
