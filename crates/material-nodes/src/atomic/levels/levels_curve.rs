@@ -74,9 +74,9 @@ impl LevelsCurve {
 }
 
 impl ChannelRange {
-    fn bits(&self) -> [u32; 8] {
-        let Self { in_low, in_high, in_span, scale, gamma, out_low, out_high, out_span } = *self;
-        [in_low, in_high, in_span, scale, gamma, out_low, out_high, out_span].map(f32::to_bits)
+    fn bits(&self) -> [u32; 7] {
+        let Self { in_low, in_span, scale, gamma, out_low, out_high, out_span } = *self;
+        [in_low, in_span, scale, gamma, out_low, out_high, out_span].map(f32::to_bits)
     }
 }
 

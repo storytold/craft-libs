@@ -87,7 +87,6 @@ pub fn levels_fn(v: f32, in_low: f32, in_mid: f32, in_high: f32, out_low: f32, o
 #[derive(Clone)]
 struct ChannelRange {
     in_low: f32,
-    in_high: f32,
     /// The width of the input range, or 0.0001 for coincident endpoints
     in_span: f32,
     /// The reciprocal of `in_span`, which is infinite for the narrowest ranges
@@ -109,18 +108,10 @@ impl ChannelRange {
         let scale = if scale.is_subnormal() { 0.0_f32.copysign(scale) } else { scale };
         let mid = if in_mid.is_finite() { in_mid.clamp(0.0, 1.0) } else { 0.5 };
         let gamma = if mid <= 0.5 { (9.0 - 16.0 * mid).recip() } else { 16.0 * mid - 7.0 };
-        Self { in_low, in_high, in_span, scale, gamma, out_low, out_high, out_span: out_high - out_low }
+        Self { in_low, in_span, scale, gamma, out_low, out_high, out_span: out_high - out_low }
     }
 
     fn map(&self, value: f32, clamp: bool) -> f32 {
-        if value == self.in_high
-            && self.in_low != self.in_high
-            && self.scale != 0.0
-            && [self.in_low, self.in_high, self.out_low, self.out_high].into_iter().all(f32::is_finite)
-        {
-            return self.out_high;
-        }
-
         let t = (value - self.in_low) * self.scale;
         if !t.is_finite() {
             return self.map_wide(value, clamp);
@@ -241,10 +232,13 @@ mod levels_tests {
 
     #[test]
     fn the_upper_input_maps_exactly_when_its_normalized_value_rounds_down() {
-        let high = 0.0009_f32;
-        let range = super::ChannelRange::new(0.0, 1.0, high, 1e30, 0.0);
-        assert_eq!(range.map(high, true).to_bits(), 0);
-        assert_eq!(range.map(high, false).to_bits(), 0);
+        for high in [0.0009_f32, 0.0018, 0.0029, 0.0035] {
+            assert!(high * high.recip() < 1.0);
+            for mid in [0.0, 0.3, 0.5, 0.7, 1.0] {
+                let range = super::ChannelRange::new(0.0, mid, high, 1e30, 0.0);
+                assert_eq!([true, false].map(|clamp| range.map(high, clamp).to_bits()), [0; 2], "{high}, {mid}");
+            }
+        }
     }
 
     #[test]

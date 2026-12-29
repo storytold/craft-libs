@@ -127,7 +127,9 @@ mod tests {
     #[test]
     fn a_nearer_faint_stroke_does_not_hide_a_strong_one() {
         let stroke = |y: f32, weight| CapsuleSegment { start: [70.0, y], end: [120.0, y], weight };
-        let segments: Vec<_> = (0..40).map(|index| stroke(30.0 + index as f32 * 0.1, if index % 2 == 0 { 0.25 } else { 1.0 })).collect();
+        // The faint strokes alone reach the pixels above the strong ones
+        let segments: Vec<_> =
+            (0..20).flat_map(|index| [(30.0, 0.25), (32.0, 1.0)].map(|(y, weight)| stroke(y + index as f32 * 0.1, weight))).collect();
         let (coverage, _) = cooked(&segments, 3.0);
 
         assert_eq!(coverage, direct(&segments, 3.0));
