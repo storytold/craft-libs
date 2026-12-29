@@ -652,12 +652,14 @@ pub(crate) fn regions_capped_with_sweep(shapes: &[Shape], precision: f64, max_ed
 }
 
 /// [`regions_capped`], or `None` as well when an outline runs through one of the areas
-/// ([`own_edges_inside`]): the areas are then not all bounded by edges. `sweep` becomes the sweep
-/// they come from.
-pub(crate) fn undivided_regions(shapes: &[Shape], precision: f64, max_edges: usize, sweep: &mut FilledSweep) -> Option<Vec<Region>> {
+/// ([`own_edges_inside`]): the areas are then not all bounded by edges. `sweep`, when given, becomes
+/// the sweep they come from.
+pub(crate) fn undivided_regions(shapes: &[Shape], precision: f64, max_edges: usize, sweep: Option<&mut FilledSweep>) -> Option<Vec<Region>> {
     let Some(a) = arrangement_within(outlines(shapes), precision, max_edges).ok()? else { return Some(Vec::new()) };
     let regions = if own_edges_inside(&a) { None } else { Some(regions_of(&a)) };
-    *sweep = FilledSweep::new(a, shapes);
+    if let Some(sweep) = sweep {
+        *sweep = FilledSweep::new(a, shapes);
+    }
     regions
 }
 
@@ -2494,12 +2496,12 @@ mod tests {
     #[test]
     fn an_even_odd_path_that_crosses_itself_has_no_edge_inside_its_filled_areas() {
         let star = [crossing_star(FillRule::EvenOdd)];
-        let filled = undivided_regions(&star, DEFAULT_PRECISION, usize::MAX, &mut FilledSweep::default()).unwrap();
+        let filled = undivided_regions(&star, DEFAULT_PRECISION, usize::MAX, None).unwrap();
         assert_eq!(filled.len(), 5);
         let faces = crate::shape_builder(&star, false).regions;
         assert_eq!(faces.len(), 6);
         assert_eq!(faces.iter().filter(|f| f.sources.is_empty()).count(), 1, "the pentagon");
-        assert_eq!(undivided_regions(&star, DEFAULT_PRECISION, 1, &mut FilledSweep::default()), None, "more pieces than the limit");
+        assert_eq!(undivided_regions(&star, DEFAULT_PRECISION, 1, None), None, "more pieces than the limit");
     }
 
     /// Two subpaths on top of each other change nothing about an even-odd fill, though the winding
@@ -2771,6 +2773,27 @@ mod tests {
                 assert_eq!(merged, again.merge(picked));
             }
         }
+    }
+
+    #[test]
+    fn a_merger_with_bridged_gaps_skips_the_filled_sweep() {
+        let circle = |x, y, key| Shape::new(shapes::ellipse(Rect::new(x - 10.0, y - 10.0, x + 10.0, y + 10.0)), FillRule::NonZero, key);
+        let side = 20.02;
+        let height = side * 3f64.sqrt() / 2.0;
+        let shapes = [circle(0.0, 0.0, 0), circle(side, 0.0, 1), circle(side / 2.0, height, 2)];
+        let middle = Point::new(side / 2.0, height / 3.0);
+        let (unbridged, _, sweep) = crate::shape_builder_with_sweep(&shapes, false, 0.0);
+        assert!(sweep.arr.is_some());
+        assert!(unbridged.regions.iter().all(|face| !face.contains(middle)));
+
+        let (bridged, report) = crate::shape_builder_with_gap_report(&shapes, false, 0.05);
+        assert!(!report.gaps.is_empty());
+        let pocket = bridged.regions.iter().find(|face| face.contains(middle)).expect("the bridges enclose the pocket");
+        let merger = FaceMerger::with_sweep(&shapes, &report, &sweep);
+        assert!(merger.arr.is_none());
+        let merged = merger.merge(&[pocket]);
+        assert_ne!(merged.to_bezpath().winding(middle), 0);
+        assert_eq!(merged, FaceMerger::with_gap_report(&shapes, &report).merge(&[pocket]));
     }
 
     /// A map made without a sweep of its shapes' filled areas, or whose sweep left a shape out,

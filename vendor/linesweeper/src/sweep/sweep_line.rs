@@ -2684,6 +2684,27 @@ mod tests {
     }
 
     #[test]
+    fn scan_comparison_expires_an_immediate_crossing_at_the_scan_height() {
+        let segs = mk_segs(&[(-1.0, 1.0), (1.0, -1.0)]);
+        let mut sweep = Sweeper::new(&segs, 1e-6);
+        let (left, right) = (SegIdx(0), SegIdx(1));
+        let (y, later) = (0.75, 0.875);
+        assert!(
+            sweep
+                .compare_segments(left, right)
+                .iter()
+                .any(|(start, end, order)| start <= y && later < end && order == Order::Right)
+        );
+
+        let (pair, _) = sweep.scan_pair(left, right, right, y);
+        assert!(matches!(pair.touch, Some(CurveInteraction::Cross(start, end)) if start == y && end == y));
+        assert!(pair.first.is_some_and(|(end, _)| later < end));
+        assert_eq!(pair.until, Some(y));
+        assert!(pair.holds_at(y));
+        assert!(!pair.holds_at(later));
+    }
+
+    #[test]
     fn scan_pass_requeues_a_cached_event_at_the_current_height() {
         let segs = mk_segs(&[(-1.0, 1.0), (1.0, -1.0)]);
         let scan_at = |y| Scan::new(SegIdx(0), &segs[SegIdx(0)], true, y, WhichTouch::Mid);

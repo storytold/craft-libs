@@ -711,7 +711,10 @@ fn gap_detection_closes_between_closed_curves() {
     let s = [circle(0.0, 0.0, 10.0, 11), circle(side, 0.0, 10.0, 12), circle(side / 2.0, height, 10.0, 13)];
     let middle = Point::new(side / 2.0, height / 3.0);
     assert!(shape_builder_with_gap(&s, false, 0.005).regions.iter().all(|f| !f.contains(middle)));
-    let arr = shape_builder_with_gap(&s, true, 0.05);
+    let (arr, report, sweep) = try_shape_builder_with_sweep(&s, true, 0.05).expect("the gap search fits its budgets");
+    assert_eq!(arr, shape_builder_with_gap(&s, true, 0.05));
+    assert!(report.searched);
+    assert!(sweep.arr.is_none());
     let pocket = arr.regions.iter().find(|f| f.contains(middle)).expect("the closed gaps bound the pocket");
     assert!(pocket.sources.is_empty(), "a temporary bridge adds no filled source");
     assert!(arr.edges.iter().all(|e| e.key < s.len() as u64), "bridges are not returned as artwork");
@@ -719,6 +722,7 @@ fn gap_detection_closes_between_closed_curves() {
     assert_ne!(merged.to_bezpath().winding(middle), 0);
     let (paint, _, gaps) = live_paint_with_gaps(&s, 0.05);
     assert!(!gaps.is_empty());
+    assert_eq!(report.gaps, gaps);
     assert!(paint.iter().any(|f| f.contains(middle) && f.sources.is_empty()));
 }
 
@@ -1580,7 +1584,7 @@ fn a_map_past_its_edge_cap_is_not_built() {
 /// are gathered, and those cut into as many as the limit are not given up.
 #[test]
 fn filled_areas_past_their_edge_cap_are_not_welded() {
-    use crate::pathfinder::{FilledSweep, regions_capped, regions_with, undivided_regions};
+    use crate::pathfinder::{regions_capped, regions_with, undivided_regions};
     let bars = bar_grid(20);
     let welded = |run: &dyn Fn() -> Option<Vec<crate::Region>>| {
         crate::weld::WELDED_PIECES.with(|n| n.set(0));
@@ -1590,9 +1594,9 @@ fn filled_areas_past_their_edge_cap_are_not_welded() {
     let (all, pieces) = welded(&|| Some(regions_with(&bars, DEFAULT_PRECISION)));
     assert!(pieces > 1000, "{pieces} pieces");
     assert_eq!(welded(&|| regions_capped(&bars, DEFAULT_PRECISION, pieces)), (all.clone(), pieces));
-    assert_eq!(welded(&|| undivided_regions(&bars, DEFAULT_PRECISION, pieces, &mut FilledSweep::default())), (all, pieces));
+    assert_eq!(welded(&|| undivided_regions(&bars, DEFAULT_PRECISION, pieces, None)), (all, pieces));
     assert_eq!(welded(&|| regions_capped(&bars, DEFAULT_PRECISION, pieces - 1)), (None, 0));
-    assert_eq!(welded(&|| undivided_regions(&bars, DEFAULT_PRECISION, pieces - 1, &mut FilledSweep::default())), (None, 0));
+    assert_eq!(welded(&|| undivided_regions(&bars, DEFAULT_PRECISION, pieces - 1, None)), (None, 0));
 }
 
 #[test]
