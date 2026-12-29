@@ -843,15 +843,16 @@ mod tests {
     }
 
     #[test]
-    fn missing_and_unreachable_paths_are_absent_and_existing_is_present() {
+    fn a_missing_file_is_absent_and_one_that_cant_be_reached_is_present() {
         let dir = std::env::temp_dir().join(format!("craft-agent-present-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("dir");
         let file = dir.join("file.txt");
         std::fs::write(&file, b"x").expect("write");
         assert!(present(&file));
         assert!(!present(&dir.join("missing.json")));
-        // A parent that is a regular file fails with a non-NotFound error (the warn arm).
-        assert!(!present(&file.join("child")));
+        // Below a regular file the error is another one than for a missing file, except on Windows.
+        #[cfg(unix)]
+        assert!(present(&file.join("child")), "reading it names the error");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
