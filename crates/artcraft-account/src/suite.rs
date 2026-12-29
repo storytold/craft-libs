@@ -73,6 +73,11 @@ impl<S: TokenStore> SuiteStore<S> {
         Ok(here.map(|account| account.id).collect())
     }
 
+    /// Whether an account of the website is on the list, with or without its session.
+    fn lists_website(&self) -> Result<bool, Error> {
+        Ok(self.accounts.accounts().map_err(refused)?.current_for_service(SERVICE).is_some())
+    }
+
     /// The ArtCraft sign-in, of either way. A build from before Craft ID sees and removes the website's
     /// account only, so it can leave one of each. The website's sign-in counts then: either such a build
     /// added it later, or saving the Craft ID sign-in failed before it was removed. The dates on the list do
@@ -157,6 +162,9 @@ impl<S: TokenStore> SignInStore for SuiteStore<S> {
         // the other way between the reads of the two, and that looks the same. Only damage, or no
         // sign-in, is still there when it is read again.
         let offer = match self.offered()? {
+            // The website's account counts first, and it is on the list. An app that replaces it lists the new
+            // one before it removes the session of the old one, so a second read finds the new one.
+            Offer::Found(found) if service_of(found.way()) != SERVICE && self.lists_website()? => self.offered()?,
             Offer::Found(found) => Offer::Found(found),
             Offer::None | Offer::Damaged(_) => self.offered()?,
         };

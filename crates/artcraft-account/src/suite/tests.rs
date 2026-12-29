@@ -346,6 +346,46 @@ fn a_read_finds_a_sign_in_that_switches_ways_while_reading_the_keychain() {
     assert_eq!(reading.get().unwrap(), Some(next));
 }
 
+/// A keychain in which a build from before Craft ID replaces the website's account on the first read.
+struct ReplacedMeanwhile {
+    tokens: Memory,
+    dir: std::path::PathBuf,
+    done: std::cell::Cell<bool>,
+}
+
+impl TokenStore for ReplacedMeanwhile {
+    fn available(&self) -> Result<(), String> {
+        self.tokens.available()
+    }
+    fn get(&self, handle: &str) -> Result<Option<Secret>, String> {
+        if !self.done.replace(true) {
+            let store = store(&self.dir, &self.tokens);
+            let new = NewAccount { service: SERVICE.to_owned(), user: "b".to_owned(), display: "name-b".to_owned(), ..NewAccount::default() };
+            store.accounts.sign_in_for_service(&new, &Secret::new("third"), now()).unwrap();
+            store.accounts.discard(&accounts::handle(SERVICE, "a")).unwrap();
+        }
+        self.tokens.get(handle)
+    }
+    fn put(&self, handle: &str, token: &Secret) -> Result<(), String> {
+        self.tokens.put(handle, token)
+    }
+    fn remove(&self, handle: &str) -> Result<(), String> {
+        self.tokens.remove(handle)
+    }
+}
+
+#[test]
+fn a_website_account_that_is_replaced_while_it_is_read_counts_before_craft_id() {
+    let (dir, tokens) = (tempfile::tempdir().unwrap(), Memory::new());
+    let store = store(dir.path(), &tokens);
+    store.set(&saved("a", "craft-id:first")).unwrap();
+    let old = NewAccount { service: SERVICE.to_owned(), user: "a".to_owned(), ..NewAccount::default() };
+    store.accounts.sign_in_for_service(&old, &Secret::new("second"), now()).unwrap();
+    let keychain = ReplacedMeanwhile { tokens, dir: dir.path().to_owned(), done: false.into() };
+    let reading = SuiteStore::new(Store::at(Some(dir.path().to_owned()), keychain));
+    assert_eq!(reading.get().unwrap(), Some(saved("b", "third")));
+}
+
 /// A keychain that stores a session and then puts a folder where the account list was, so the list
 /// cannot be written.
 struct ThenNoList {
