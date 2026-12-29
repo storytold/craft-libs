@@ -13,7 +13,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - When the function given to `reprioritize` panics, the waiting jobs it had not rejected stay in the queue. They were
   dropped.
 - `TextureLoader::retain` and `Thumbnails::retain` drop the leases of retired results after they release the loader's
-  lock, so a lease may call the loader when it is dropped.
+  lock, so a lease may call the loader when it is dropped. When they drop the last waiting job, the loader no longer
+  keeps a context alive that the app has dropped.
 
 ### craft-image-codecs: the rows of a PNG can be read from a saved place
 

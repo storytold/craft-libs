@@ -602,7 +602,7 @@ impl Drop for ReentrantLease {
 }
 
 /// Retiring a finished result drops its lease with no lock held, so the lease's destructor may call the thumbnails.
-/// With a lock held this test never ends.
+/// With a lock held this test never ends. The finished result of a key that stays keeps its lease and is shown.
 #[trial]
 fn a_retired_lease_may_call_the_thumbnails_when_dropped() {
     let mut frames = Frames::new();
@@ -612,11 +612,33 @@ fn a_retired_lease_may_call_the_thumbnails_when_dropped() {
     let (mut source, _) = LeasedThumb::new(1, RenderMode::Later);
     source.lease = Some(Arc::new(ReentrantLease { ctx: ctx.clone(), thumbnails: thumbnails.clone(), released: Arc::clone(&released) }));
     thumb_frame(&mut frames, &thumbnails, &source, 1);
-    drop(source);
+    let (staying, staying_weak) = LeasedThumb::new(1, RenderMode::Later);
+    let unleased = staying.unleased();
+    thumb_frame(&mut frames, &thumbnails, &staying, 2);
+    drop((source, staying));
     jobs.run_all();
     assert_eq!(released.load(Ordering::Relaxed), 0, "the finished result keeps the lease");
-    thumbnails.retain(&ctx, |_| false);
+    thumbnails.retain(&ctx, |key| *key == 2);
     assert_eq!(released.load(Ordering::Relaxed), 1);
+    assert!(staying_weak.upgrade().is_some(), "a kept result keeps its lease");
+    assert!(matches!(thumb_frame(&mut frames, &thumbnails, &unleased, 2), TextureState::Ready(_)), "a kept result is shown");
+}
+
+/// Retiring the last waiting job lets go of the context, although the job never ran and so calls no wake.
+#[trial]
+fn a_context_whose_waiting_loader_job_was_retired_is_freed_when_dropped() {
+    let mut frames = Frames::new();
+    let ctx = frames.ctx.clone();
+    let (loader, jobs) = loader_with(&ctx, 1, 16);
+    let watch = freed_watch(&ctx);
+    frame(&mut frames, || {
+        loader.request(&ctx, &1, Revision::new(1), Priority::VISIBLE, || blank);
+    });
+    loader.retain(&ctx, |_| false);
+    // The lane finds nothing to run, and lets go of the queue.
+    jobs.run_all();
+    drop((loader, jobs, ctx, frames));
+    assert!(watch.upgrade().is_none(), "the context is freed");
 }
 
 #[trial]

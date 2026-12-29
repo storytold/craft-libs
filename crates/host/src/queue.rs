@@ -452,17 +452,18 @@ impl<K: Clone + Eq + Hash + Send + 'static, R: Send + 'static> JobQueue<K, R> {
     /// that one ends. After [`shutdown`](Self::shutdown) the job is dropped.
     // lightcraft: crates/preview/src/pool.rs:182 `submit`.
     pub fn submit(&self, key: K, priority: Priority, job: impl FnOnce(&Cancel) -> R + Send + 'static) {
-        let replaced: Vec<_> = {
+        // Declared before the guard, so it is dropped after the lock is released also when a key's `eq` panics.
+        let mut replaced = Vec::new();
+        {
             let mut state = self.shared.lock();
             if state.stopped {
                 return;
             }
-            let replaced = state.queued.extract_if(.., |q| q.key == key).collect();
+            replaced.extend(state.queued.extract_if(.., |q| q.key == key));
             state.seq += 1;
             let seq = state.seq;
             state.queued.push(Queued { key, priority, seq, job: Box::new(job) });
-            replaced
-        };
+        }
         drop(replaced);
         self.shared.spawn_lane_if_free();
     }
@@ -484,7 +485,8 @@ impl<K: Clone + Eq + Hash + Send + 'static, R: Send + 'static> JobQueue<K, R> {
     /// or `None` to drop the key. A dropped waiting job never runs; a dropped running job gets its
     /// [`Cancel`] set and its result is discarded. Returns the dropped keys, waiting ones first.
     /// Running jobs keep running at any priority they are given (the priority only orders the
-    /// waiting ones).
+    /// waiting ones). When `f` panics, the keys it has answered for keep their new priority or stay
+    /// dropped, and the others stay as they were.
     // lightcraft: crates/preview/src/pool.rs:197 `reprioritize` (waiting jobs only; ours also
     // cancels running ones, so a thumbnail scrolled away stops decoding).
     pub fn reprioritize(&self, mut f: impl FnMut(&K, Priority) -> Option<Priority>) -> Vec<K> {

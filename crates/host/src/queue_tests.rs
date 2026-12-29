@@ -256,11 +256,17 @@ fn a_cancelled_result_is_dropped_outside_the_lock_while_its_job_still_runs() {
     queue.submit("a", Priority::VISIBLE, move |_| {
         inner.reprioritize(|_, _| None);
         let unlocked = inner.unlocked();
-        let look = move || (unlocked(), unlocked() && inner.contains(&"a"));
-        OnDrop { look: Box::new(look) as Box<dyn Fn() -> (bool, bool) + Send>, seen }
+        let look = move || {
+            let stopping = Arc::clone(&inner);
+            // Another thread's call: `shutdown` never waits for a job of its own thread.
+            let shut_down = || thread::spawn(move || stopping.shutdown(Duration::ZERO)).join().expect("shutdown returns");
+            unlocked() && !shut_down()
+        };
+        OnDrop { look: Box::new(look) as Box<dyn Fn() -> bool + Send>, seen }
     });
     assert_eq!(queue.run_inline(1), 1);
-    assert_eq!(looks.try_iter().collect::<Vec<_>>(), [(true, true)], "unlocked, and still running");
+    assert_eq!(looks.try_iter().collect::<Vec<_>>(), [true], "unlocked, and `shutdown` finds the job running");
+    assert!(queue.shutdown(Duration::ZERO));
     assert_eq!(queue.counts(), QueueCounts::default(), "the job has ended and delivered nothing");
 }
 
@@ -273,17 +279,19 @@ impl Drop for PanicsOnDrop {
     }
 }
 
-// A cancelled result whose destructor panics still ends its job, so the key's next job can start.
+// A cancelled result whose destructor panics still ends its job, and the lane goes on to the key's next job.
 #[test]
 fn a_cancelled_result_that_panics_when_dropped_ends_its_job() {
-    let queue =
-        Arc::new(JobQueue::new(Arc::new(ManualJobs::new()), Wake::none(), QueueOptions { lanes: 0, name: "test", ..QueueOptions::default() }));
+    let jobs = Arc::new(ManualJobs::new());
+    let queue = Arc::new(JobQueue::new(jobs.clone(), Wake::none(), QueueOptions { lanes: 1, name: "test", ..QueueOptions::default() }));
     let inner = Arc::clone(&queue);
     queue.submit("a", Priority::VISIBLE, move |_| {
         inner.reprioritize(|_, _| None);
-        PanicsOnDrop
+        inner.submit("a", Priority::VISIBLE, |_| None);
+        Some(PanicsOnDrop)
     });
-    assert_eq!(queue.run_inline(1), 1);
+    jobs.run_all();
+    assert!(queue.try_recv().is_some_and(|done| done.result.is_none()), "the next job delivers");
     assert_eq!(queue.counts(), QueueCounts::default());
 }
 
@@ -293,17 +301,23 @@ fn a_panic_while_reprioritizing_keeps_the_other_waiting_jobs() {
     let queue = inline_queue(QueueOrder::default());
     let (seen, unlocked) = mpsc::channel();
     let held = OnDrop { look: queue.unlocked(), seen };
+    queue.submit("raised", Priority::BACKGROUND, |_| "raised");
     queue.submit("rejected", Priority::VISIBLE, move |_| {
         drop(held);
         "rejected"
     });
-    queue.submit("kept", Priority::VISIBLE, |_| "kept");
+    queue.submit("panics", Priority::NEAR, |_| "panics");
+    queue.submit("not asked", Priority::BACKGROUND, |_| "not asked");
     let ranked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        queue.reprioritize(|key, _| if *key == "rejected" { None } else { panic!("the ranking panics") })
+        queue.reprioritize(|key, _| match *key {
+            "raised" => Some(Priority::VISIBLE),
+            "rejected" => None,
+            _ => panic!("the ranking panics"),
+        })
     }));
     assert!(ranked.is_err());
     assert_eq!(unlocked.try_iter().collect::<Vec<_>>(), [true], "the rejected job is dropped");
-    assert_eq!(run_one_by_one(&queue), ["kept"]);
+    assert_eq!(run_one_by_one(&queue), ["raised", "panics", "not asked"]);
 }
 
 /// A key equal to every other one, which says on its channel that it was compared.

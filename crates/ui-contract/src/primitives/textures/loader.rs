@@ -343,15 +343,28 @@ impl<K: TextureKey> TextureLoader<K> {
         let removed: std::collections::HashSet<_> = keys.into_iter().filter(|k| !keep(k)).collect();
         self.with(ctx, |p| p.asked.retain(|k, _| !removed.contains(k)));
         self.queue.reprioritize(|k, priority| (!removed.contains(k)).then_some(priority));
+        // A job dropped unrun calls no wake, so an armed wake would hold the context.
+        self.wake.arm_while(ctx, || {
+            let counts = self.queue.counts();
+            counts.queued + counts.running
+        });
+        // An app's lease may call the loader when it is dropped: declared before the guard, the retired results are
+        // dropped after the lock is released also when a key's `eq` or `hash` panics.
+        let mut retired = Vec::new();
         let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut kept = false;
         while let Some(finished) = self.queue.try_recv() {
             let (revision, result, guard) = finished.result;
             waiting.push((finished.key, revision, result, guard));
+            kept |= waiting.last().is_some_and(|(k, _, _, _)| !removed.contains(k));
         }
-        let retired: Vec<_> = waiting.extract_if(.., |(k, _, _, _)| removed.contains(k)).collect();
+        retired.extend(waiting.extract_if(.., |(k, _, _, _)| removed.contains(k)));
         drop(waiting);
-        // An app's lease may call the loader when it is dropped.
         drop(retired);
+        if kept {
+            // The disarmed wake may have missed the end of the job that made it.
+            repaint::request(ctx);
+        }
         self.store.retain(ctx, keep);
     }
 
