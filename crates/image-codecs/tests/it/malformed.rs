@@ -59,10 +59,21 @@ fn feature_config_truncated_at_many_offsets() {
 fn feature_config_truncated_files_mostly_error() {
     // Chopping off the second half must not silently succeed for formats
     // with length-checked rasters.
+    let mut partial_pngs = 0;
     for (f, bytes) in samples() {
-        if matches!(f, Format::Png | Format::Pnm | Format::Fits | Format::Dpx | Format::Qoi | Format::OpenExr | Format::Tiff | Format::Bmp) {
+        if matches!(f, Format::Pnm | Format::Fits | Format::Dpx | Format::Qoi | Format::OpenExr | Format::Tiff | Format::Bmp) {
             let r = decode_as_with(f, &bytes[..bytes.len() / 2], &tight());
             assert!(r.is_err(), "{f:?} decoded half a file");
+        }
+        // A PNG cut off inside its image data keeps the rows it has, never silently; an
+        // interlaced one (IHDR interlace byte) still fails.
+        if f == Format::Png {
+            let interlaced = bytes.get(28) == Some(&1);
+            if let Ok(img) = decode_as_with(f, &bytes[..bytes.len() / 2], &tight()) {
+                assert!(!interlaced, "half an interlaced PNG decoded");
+                assert_eq!(img.warnings, [DecodeWarning::Truncated { format: f }]);
+                partial_pngs += 1;
+            }
         }
         // JPEG decodes leniently (the missing part grey) but never silently (#518).
         if f == Format::Jpeg {
@@ -72,6 +83,7 @@ fn feature_config_truncated_files_mostly_error() {
             }
         }
     }
+    assert!(partial_pngs > 0, "no PNG sample was cut inside its image data");
 }
 
 #[test]
