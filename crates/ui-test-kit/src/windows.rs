@@ -294,7 +294,8 @@ fn has_own_facts(ctx: &Context, ids: egui::ViewportIdPair) -> bool {
 /// Patches the window of `ids.this` with `builder`, as an integration does before the child's pass: the fields that
 /// changed go to the window as commands. The first builder opens the window; one with its own facts ([`has_own_facts`])
 /// opens where the builder puts it, with focus unless the builder opens it inactive, or with the facts the trial gave it
-/// before. Returns the moves among the commands, which the window system carries out after the child's pass: the pass's input reads the window where it was before.
+/// before. Returns the moves among the commands, which the window system carries out after the child's pass: the pass's
+/// input reads the window where it was before.
 fn patch_window(ctx: &Context, ids: egui::ViewportIdPair, builder: ViewportBuilder) -> Vec<ViewportCommand> {
     let id = ids.this;
     let commands = BUILDERS.with(|kept| {
