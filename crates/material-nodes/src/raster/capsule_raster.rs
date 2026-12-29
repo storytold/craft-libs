@@ -1,4 +1,9 @@
-use super::capsule_segment::CapsuleSegment;
+use std::ops::Range;
+
+use rayon::prelude::*;
+
+use super::capsule_segment::{CapsuleSegment, MIN_LENGTH_SQUARED_PX};
+use super::crowded_bin::CrowdedBin;
 
 const MAX_GRID_SIDE: usize = 128;
 
@@ -9,15 +14,21 @@ const MAX_BIN_ENTRIES: usize = MAX_GRID_SIDE * MAX_GRID_SIDE * CapsuleRaster::MA
 const SEGMENT_WORDS: usize = 6;
 const MAX_SEGMENTS: usize = MAX_BIN_ENTRIES / SEGMENT_WORDS;
 
-// Coincident endpoints still need a finite projection on both CPU and GPU
-const MIN_LENGTH_SQUARED_PX: f32 = 1e-12;
-
 pub(crate) struct CapsuleRaster {
     segments: Vec<CapsuleSegment>,
     radius: f32,
     grid_side: usize,
     cell_size: [f32; 2],
     bins: Vec<Vec<u32>>,
+    /// The finished pixels of each bin that [`Self::with_crowded_bins`] evaluated, or no pixels
+    finished: Vec<FinishedBin>,
+}
+
+#[derive(Default)]
+struct FinishedBin {
+    columns: Range<u32>,
+    rows: Range<u32>,
+    pixels: Vec<f32>,
 }
 
 impl CapsuleRaster {
@@ -128,11 +139,60 @@ impl CapsuleRaster {
             }
         }
 
-        Some(CapsuleRaster { segments, radius, grid_side, cell_size, bins })
+        Some(CapsuleRaster { segments, radius, grid_side, cell_size, bins, finished: Vec::new() })
+    }
+
+    /// Evaluate every pixel of the bins that many strokes cross, for a `w` × `h` canvas. [`Self::coverage`] then reads
+    /// those pixels instead of measuring each stroke of the bin. A bin whose pixels do not fit in memory is left as it is.
+    pub fn with_crowded_bins(mut self, w: u32, h: u32) -> Self {
+        // Fewer strokes than this are measured at each pixel
+        const CROWDED: usize = 64;
+
+        if self.bins.iter().all(|bin| bin.len() <= CROWDED) {
+            return self;
+        }
+
+        let edges = |axis: usize, extent: u32| -> Vec<u32> {
+            // The first pixel whose center lies in a bin or past it
+            let first = |bin: usize| {
+                let mut pixel = ((bin as f32 * self.cell_size[axis]) as u32).saturating_sub(1).min(extent);
+                while pixel < extent && self.bin_along(axis, pixel as f32 + 0.5) < bin {
+                    pixel += 1;
+                }
+                pixel
+            };
+            (0..self.grid_side).map(first).chain([extent]).collect()
+        };
+        let (columns, rows) = (edges(0, w), edges(1, h));
+        let range = |edges: &[u32], bin: usize| match edges.get(bin..) {
+            Some([first, end, ..]) => *first..*end,
+            _ => 0..0,
+        };
+        self.finished = self
+            .bins
+            .par_iter()
+            .enumerate()
+            .map(|(index, bin)| {
+                if bin.len() <= CROWDED {
+                    return FinishedBin::default();
+                }
+
+                let (columns, rows) = (range(&columns, index % self.grid_side), range(&rows, index / self.grid_side));
+                let crowded = CrowdedBin { segments: &self.segments, radius: self.radius, columns: columns.clone(), rows: rows.clone() };
+                crowded.coverage(bin).map_or_else(FinishedBin::default, |pixels| FinishedBin { columns, rows, pixels })
+            })
+            .collect();
+        self
+    }
+
+    /// The column or row of the bin that holds `position`
+    fn bin_along(&self, axis: usize, position: f32) -> usize {
+        ((position / self.cell_size[axis]) as usize).min(self.grid_side - 1)
     }
 
     /// Pack the built-in font's unit-weight strokes for text.wgsl. Each bin
     /// spans two adjacent offsets and contains word addresses of segment data.
+    /// `None` for a visible stroke that a device cannot measure.
     pub fn text_geometry(&self) -> Option<Vec<u32>> {
         let header = 4 + self.bins.len() + 1;
         let segments = header + self.bins.iter().map(Vec::len).sum::<usize>();
@@ -147,10 +207,14 @@ impl CapsuleRaster {
         for &index in self.bins.iter().flatten() {
             words.push(u32::try_from(segments + index as usize * SEGMENT_WORDS).ok()?);
         }
-        for segment in &self.segments {
-            // Binary32 cannot distinguish adjacent pixels beyond its significand
-            const PIXEL_LIMIT: f32 = (1_u32 << f32::MANTISSA_DIGITS) as f32;
-            if !segment.start.iter().chain(&segment.end).all(|v| v.abs() < PIXEL_LIMIT) {
+        let mut visible = vec![false; self.segments.len()];
+        for &index in self.bins.iter().flatten() {
+            *visible.get_mut(index as usize)? = true;
+        }
+        for (segment, visible) in self.segments.iter().zip(visible) {
+            // A device measures in binary32, whose steps along a visible stroke must stay far below a pixel
+            const PIXEL_LIMIT: f32 = (1_u32 << (f32::MANTISSA_DIGITS - 6)) as f32;
+            if visible && !segment.start.iter().chain(&segment.end).all(|v| v.abs() < PIXEL_LIMIT) {
                 return None;
             }
 
@@ -162,18 +226,63 @@ impl CapsuleRaster {
         Some(words)
     }
 
-    /// Coverage (0..1, the strongest segment's weight) at pixel coordinates `(x, y)`
-    pub fn coverage(&self, x: f32, y: f32) -> f32 {
-        let (gx, gy) = (((x / self.cell_size[0]) as usize).min(self.grid_side - 1), ((y / self.cell_size[1]) as usize).min(self.grid_side - 1));
-        let mut best = 0.0f32;
-        for &index in self.bins.get(gy * self.grid_side + gx).into_iter().flatten() {
-            let Some(segment) = self.segments.get(index as usize) else { continue };
-            let (px, py) = (x - segment.start[0], y - segment.start[1]);
-            let (dx, dy) = (segment.end[0] - segment.start[0], segment.end[1] - segment.start[1]);
-            let t = ((px * dx + py * dy) / (dx * dx + dy * dy).max(MIN_LENGTH_SQUARED_PX)).clamp(0.0, 1.0);
-            let d = ((px - dx * t).powi(2) + (py - dy * t).powi(2)).sqrt();
-            best = best.max((self.radius - d + 0.5).clamp(0.0, 1.0) * segment.weight);
+    /// Coverage (0..1, the strongest segment's weight) at the center of pixel `(x, y)`
+    pub fn coverage(&self, x: u32, y: u32) -> f32 {
+        let bin = self.bin_along(1, y as f32 + 0.5) * self.grid_side + self.bin_along(0, x as f32 + 0.5);
+        if let Some(finished) = self.finished.get(bin)
+            && finished.columns.contains(&x)
+            && finished.rows.contains(&y)
+        {
+            let row = (y - finished.rows.start) as usize * finished.columns.len();
+            return finished.pixels.get(row + (x - finished.columns.start) as usize).copied().unwrap_or(0.0);
         }
-        best
+
+        let segments = self.bins.get(bin).into_iter().flatten().filter_map(|&index| self.segments.get(index as usize));
+        segments.fold(0.0, |best, segment| best.max(segment.coverage(self.radius, x, y)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stroke_far_longer_than_the_canvas_has_no_gaps() {
+        let long = CapsuleSegment { start: [-2e7, 32.5], end: [2e7, 32.5], weight: 1.0 };
+        for count in [1, 100] {
+            let raster = CapsuleRaster::try_new(vec![long; count], 1.6, 64, 64, [false; 2], usize::MAX).unwrap().with_crowded_bins(64, 64);
+            assert!((0..64).all(|x| raster.coverage(x, 31) == 1.0 && raster.coverage(x, 35) == 0.0), "{count} strokes");
+        }
+    }
+
+    #[test]
+    fn a_device_gets_no_visible_stroke_too_long_to_measure() {
+        let geometry = |reach: f32, y: f32| {
+            let stroke = CapsuleSegment { start: [-reach, y], end: [reach, y], weight: 1.0 };
+            CapsuleRaster::try_new(vec![stroke], 1.6, 64, 64, [false; 2], usize::MAX).unwrap().text_geometry()
+        };
+
+        assert!(geometry(1e4, 32.5).is_some());
+        assert!(geometry(1e7, 32.5).is_none());
+        assert!(geometry(1e7, 500.0).is_some(), "no pixel reads a stroke outside the canvas");
+    }
+
+    #[test]
+    fn crowded_bins_give_the_coverage_of_their_strokes() {
+        // The canvas sides are not multiples of the bins, and some bins hold few strokes
+        let (w, h) = (101, 37);
+        let segments: Vec<_> = (0..300)
+            .map(|index| {
+                let shift = index as f32 * 0.02;
+                CapsuleSegment { start: [90.0 - shift, 3.0 + shift], end: [40.0, 30.0], weight: 1.0 }
+            })
+            .collect();
+        let raster = || CapsuleRaster::try_new(segments.clone(), 0.8, w, h, [true; 2], usize::MAX).unwrap();
+        let (direct, crowded) = (raster(), raster().with_crowded_bins(w, h));
+
+        assert!(crowded.finished.iter().any(|bin| !bin.pixels.is_empty()) && crowded.finished.iter().any(|bin| bin.pixels.is_empty()));
+        for (x, y) in (0..h).flat_map(|y| (0..w).map(move |x| (x, y))) {
+            assert_eq!(crowded.coverage(x, y), direct.coverage(x, y), "pixel {x}, {y}");
+        }
     }
 }

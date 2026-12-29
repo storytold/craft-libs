@@ -8,10 +8,17 @@ pub struct LevelsCurve {
 }
 
 impl LevelsCurve {
-    /// Separate the output endpoints from the input table for device evaluation. `None` without the intermediate clamp,
-    /// or when an `f32` cannot hold the distance between two output endpoints.
+    /// Splits the output endpoints from the input table when intermediate clamping is enabled, the output spans fit in
+    /// `f32`, and adding each used channel's span to its lower endpoint stores the same normalized 16-bit level as its
+    /// upper endpoint.
+    /// A device whose endpoints come from functions has to return the upper endpoint itself where the table holds 1.
     pub fn split_output(&self) -> Option<(Self, [f32; 4], [f32; 4])> {
         if !self.clamp || self.ranges.iter().any(|channel| channel.out_span.is_infinite()) {
+            return None;
+        }
+
+        let stored_level = |value: f32| (value.clamp(0.0, 1.0) * f32::from(u16::MAX)).round() as u16;
+        if self.ranges[..self.channels].iter().any(|channel| stored_level(channel.out_low + channel.out_span) != stored_level(channel.out_high)) {
             return None;
         }
 
@@ -57,9 +64,9 @@ impl LevelsCurve {
 }
 
 impl ChannelRange {
-    fn bits(&self) -> [u32; 6] {
-        let Self { in_low, scale, gamma, out_low, out_high, out_span } = *self;
-        [in_low, scale, gamma, out_low, out_high, out_span].map(f32::to_bits)
+    fn bits(&self) -> [u32; 7] {
+        let Self { in_low, in_span, scale, gamma, out_low, out_high, out_span } = *self;
+        [in_low, in_span, scale, gamma, out_low, out_high, out_span].map(f32::to_bits)
     }
 }
 

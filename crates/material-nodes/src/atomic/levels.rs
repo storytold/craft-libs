@@ -85,6 +85,9 @@ pub fn levels_fn(v: f32, in_low: f32, in_mid: f32, in_high: f32, out_low: f32, o
 #[derive(Clone)]
 struct ChannelRange {
     in_low: f32,
+    /// The width of the input range, or 0.0001 for coincident endpoints
+    in_span: f32,
+    /// The reciprocal of `in_span`, which is infinite for the narrowest ranges
     scale: f32,
     gamma: f32,
     out_low: f32,
@@ -98,25 +101,55 @@ impl ChannelRange {
     fn new(in_low: f32, in_mid: f32, in_high: f32, out_low: f32, out_high: f32) -> Self {
         let span = in_high - in_low;
         // Coincident endpoints use the slope of a 0.0001-wide interval. Narrow nonzero spans retain their own slope.
-        let scale = if span == 0.0 { 10_000.0 } else { span.recip() };
+        let (in_span, scale) = if span == 0.0 { (0.0001, 10_000.0) } else { (span, span.recip()) };
         // The texture evaluator flushes a subnormal slope before it multiplies the input.
         let scale = if scale.is_subnormal() { 0.0_f32.copysign(scale) } else { scale };
         let mid = if in_mid.is_finite() { in_mid.clamp(0.0, 1.0) } else { 0.5 };
         let gamma = if mid <= 0.5 { (9.0 - 16.0 * mid).recip() } else { 16.0 * mid - 7.0 };
-        Self { in_low, scale, gamma, out_low, out_high, out_span: out_high - out_low }
+        Self { in_low, in_span, scale, gamma, out_low, out_high, out_span: out_high - out_low }
     }
 
     fn map(&self, value: f32, clamp: bool) -> f32 {
         let t = (value - self.in_low) * self.scale;
+        if !t.is_finite() {
+            return self.map_wide(value, clamp);
+        }
+
+        let t = if clamp { t.clamp(0.0, 1.0) } else { t };
+        let curved = if t == 0.0 || t == 1.0 { t } else { crate::function::signed_pixel_power(t, self.gamma) };
+        // Adding the rounded distance to a much larger lower endpoint can miss the upper one
+        if curved == 1.0 {
+            return self.out_high;
+        }
+
+        let output = curved.mul_add(self.out_span, self.out_low);
+        if output.is_finite() {
+            output
+        } else if curved.is_finite() {
+            self.output_wide(curved.into())
+        } else {
+            self.map_wide(value, clamp)
+        }
+    }
+
+    /// [`Self::map`] with the range for a step that overflows an `f32`, such as the slope of a narrow input range
+    fn map_wide(&self, value: f32, clamp: bool) -> f32 {
+        let t = (f64::from(value) - f64::from(self.in_low)) / f64::from(self.in_span);
         // A nonfinite input or range must not spread NaN through the graph.
         let t = if t.is_finite() { t } else { 0.0 };
         let t = if clamp { t.clamp(0.0, 1.0) } else { t };
-        let curved = if t == 0.0 || t == 1.0 { t } else { crate::function::signed_pixel_power(t, self.gamma) };
-        if self.out_span.is_infinite() {
-            let (low, high) = (f64::from(self.out_low), f64::from(self.out_high));
-            return f64::from(curved).mul_add(high - low, low) as f32;
+        self.output_wide(t.abs().powf(self.gamma.into()).copysign(t))
+    }
+
+    /// The output for the value `curved` of the curve, or the largest `f32` in its direction
+    fn output_wide(&self, curved: f64) -> f32 {
+        if curved == 1.0 {
+            return self.out_high;
         }
-        curved.mul_add(self.out_span, self.out_low)
+
+        let (low, high) = (f64::from(self.out_low), f64::from(self.out_high));
+        let output = curved.clamp(f64::MIN, f64::MAX).mul_add(high - low, low);
+        output.clamp(f32::MIN.into(), f32::MAX.into()) as f32
     }
 }
 
@@ -131,6 +164,32 @@ mod levels_tests {
     }
 
     #[test]
+    fn a_narrow_input_range_maps_the_values_above_it_to_the_upper_output() {
+        // The reciprocal of the first range overflows, and the product with the slope of the second one
+        for high in [1e-39, 2e-38] {
+            assert_eq!([-9.0, 0.0, high, 9.0].map(|value| levels_fn(value, 0.0, 0.5, high, 0.25, 0.75)), [0.25, 0.25, 0.75, 0.75], "{high}");
+        }
+
+        assert!((levels_fn(5e-40, 0.0, 0.5, 1e-39, 0.25, 0.75) - 0.5).abs() < 1e-3, "the ramp between the endpoints remains");
+
+        // The normalized value does not fit in an `f32`, and the output does
+        let steep = super::ChannelRange::new(0.0, 0.5, 1e-39, 0.0, 1e-38);
+        assert!((steep.map(10.0, false) - 100.0).abs() < 1e-3);
+
+        let unclamped = super::ChannelRange::new(0.0, 1.0, 1e-39, 0.0, 2.0);
+        assert_eq!([-9.0, 9.0].map(|value| unclamped.map(value, false)), [f32::MIN, f32::MAX]);
+        assert_eq!(unclamped.map(f32::INFINITY, false), 0.0);
+    }
+
+    #[test]
+    fn the_upper_output_is_exact_beside_a_much_larger_lower_one() {
+        for (low, high) in [(1e10, 1.0), (-2e38, 3.0), (1.0, 1e-9)] {
+            assert_eq!(levels_fn(1.0, 0.0, 0.5, 1.0, low, high), high);
+            assert_eq!(levels_fn(0.0, 0.0, 0.5, 1.0, low, high), low);
+        }
+    }
+
+    #[test]
     fn output_endpoints_further_apart_than_the_largest_float_stay_finite() {
         use super::{ChannelRange, LevelsCurve};
 
@@ -140,8 +199,17 @@ mod levels_tests {
         // Such endpoints are not split for a device, which subtracts them as `f32`. Their tables still differ.
         let curve = |high| LevelsCurve { ranges: [0; 4].map(|_| ChannelRange::new(0.0, 0.5, 1.0, -2e38, high)), channels: 1, clamp: true };
         assert!(curve(2e38).split_output().is_none());
-        assert!(curve(1.0).split_output().is_some());
+        assert!(curve(1.0).split_output().is_none());
         assert!(!curve(2e38).same_table(&curve(3e38)));
+    }
+
+    #[test]
+    fn splitting_output_preserves_the_stored_upper_level() {
+        use super::{ChannelRange, LevelsCurve};
+
+        let curve = |low, high| LevelsCurve { ranges: [0; 4].map(|_| ChannelRange::new(0.0, 0.5, 1.0, low, high)), channels: 1, clamp: true };
+        assert!(curve(1.0, 0.00000764).split_output().is_none());
+        assert!(curve(0.1, 0.7).split_output().is_some());
     }
 
     #[test]

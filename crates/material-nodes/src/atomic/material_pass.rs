@@ -9,133 +9,77 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, atomic::AtomicBool};
 
 /// Normalized material filters accepted by the native executor.
+///
+/// `tile` repeats the inputs instead of extending their edges, along x and along y when it has two values. The images
+/// that a pass reads are the inputs of its node, in port order.
 pub enum MaterialPass {
-    DynamicProperties {
-        filter: Box<MaterialPass>,
-        functions: BTreeMap<String, crate::function::GpuFunction>,
-    },
-    Blend {
-        mode: i32,
-        opacity: f32,
-        alpha: bool,
-        color_blending: i32,
-    },
-    DynamicBlend {
-        mode: i32,
-        opacity: crate::function::GpuFunction,
-        alpha: bool,
-        color_blending: i32,
-    },
-    Gradient {
-        table: Image,
-        tile: bool,
-    },
-    Curve {
-        table: Image,
-        tile: bool,
-    },
-    GradientDynamic {
-        position: f32,
-        vertical: bool,
-        tile: bool,
-    },
-    Blur {
-        passes: [super::BlurAxis; 2],
-    },
+    /// `filter` with some parameters read from `functions`, by parameter name.
+    DynamicProperties { filter: Box<MaterialPass>, functions: BTreeMap<String, crate::function::GpuFunction> },
+    /// [`crate::ops::blend_px`] of the foreground over the background, weighted by `opacity` and the mask. `alpha` is
+    /// its `blend_alpha`.
+    Blend { mode: i32, opacity: f32, alpha: bool, color_blending: i32 },
+    /// A [`Self::Blend`] with its opacity read from a function.
+    DynamicBlend { mode: i32, opacity: crate::function::GpuFunction, alpha: bool, color_blending: i32 },
+    /// The color of `table` at the gray of each pixel.
+    Gradient { table: Image, tile: bool },
+    /// The value of `table` at each color channel of each pixel.
+    Curve { table: Image, tile: bool },
+    /// The color of the gradient image at the gray of each pixel, read along the row or column at `position`.
+    GradientDynamic { position: f32, vertical: bool, tile: bool },
+    /// Two box filters, the second over the stored result of the first.
+    Blur { passes: [super::BlurAxis; 2] },
+    /// One filtered resize of a stored bitmap, or the pattern of a node without one.
     Bitmap,
-    LinearBitmap {
-        tile: bool,
-    },
+    /// A box resize of a bitmap whose values were not stored as integers.
+    LinearBitmap { tile: bool },
+    /// The input without a change.
     Copy,
-    Distance {
-        radius: f32,
-        tile: [bool; 2],
-        units: [f32; 2],
-        jumps: Vec<[i32; 4]>,
-        metric: i32,
-        combine: bool,
-    },
-    AxisBlur {
-        axis: super::BlurAxis,
-    },
-    ShortBlur {
-        delta: [f32; 2],
-        tile: [bool; 2],
-        center: f32,
-        edge: f32,
-    },
-    ShearedBlur {
-        axis: super::BlurAxis,
-        uv_slope: f32,
-    },
-    Levels {
-        curve: super::LevelsCurve,
-    },
-    Grayscale {
-        weights: [f32; 4],
-        flatten: bool,
-        matte: f32,
-    },
-    Shuffle {
-        selectors: [u32; 4],
-        tile: bool,
-    },
-    Svg {
-        background: Option<[f32; 4]>,
-        tile: bool,
-    },
-    Text {
-        geometry: Vec<u32>,
-        background: Option<[f32; 4]>,
-        tile: bool,
-    },
-    Sharpen {
-        weights: [f32; 3],
-        tile: [bool; 2],
-    },
-    Emboss {
-        light: [f32; 2],
-        highlight: [f32; 3],
-        shadow: [f32; 3],
-        tile: [bool; 2],
-        resize_tile: bool,
-    },
-    Hsl {
-        shifts: [f32; 3],
-    },
-    Warp {
-        scale: [f32; 2],
-        tile: [bool; 2],
-        directional: bool,
-        nearest: bool,
-    },
-    DynamicWarp {
-        scale: [f32; 2],
-        tile: [bool; 2],
-        nearest: bool,
-        intensity: crate::function::GpuFunction,
-    },
+    /// The distance to the nearest site of the mask, up to `radius` in texels of the shorter side. `units` is the length
+    /// of a texel along each axis, and each of `jumps` holds the left, right, upper and lower offsets of one step.
+    Distance { radius: f32, tile: [bool; 2], units: [f32; 2], jumps: Vec<[i32; 4]>, metric: i32, combine: bool },
+    /// One box filter.
+    AxisBlur { axis: super::BlurAxis },
+    /// Three samples: the pixel with the weight `center`, and one `delta` before and after it in texture coordinates with
+    /// the weight `edge`.
+    ShortBlur { delta: [f32; 2], tile: [bool; 2], center: f32, edge: f32 },
+    /// A box filter along a line that moves `uv_slope` periods across for each period along `axis`.
+    ShearedBlur { axis: super::BlurAxis, uv_slope: f32 },
+    /// The levels of each channel.
+    Levels { curve: super::LevelsCurve },
+    /// The weighted sum of the channels. `flatten` blends it over `matte` by the alpha of the pixel.
+    Grayscale { weights: [f32; 4], flatten: bool, matte: f32 },
+    /// The source of each output channel: 0 to 3 is a channel of the first input, and 4 to 7 one of the second.
+    Shuffle { selectors: [u32; 4], tile: bool },
+    /// The drawing over `background`, or over the connected background without one.
+    Svg { background: Option<[f32; 4]>, tile: bool },
+    /// White strokes over `background`, or over the connected background without one. `geometry` holds the strokes and
+    /// the grid that finds them.
+    Text { geometry: Vec<u32>, background: Option<[f32; 4]>, tile: bool },
+    /// The pixel less its neighbors. `weights` are those of the horizontal neighbors, the vertical ones and the pixel.
+    Sharpen { weights: [f32; 3], tile: [bool; 2] },
+    /// The input lit by the slopes of a height map. `resize_tile` is the tiling of an input that is resized first.
+    Emboss { light: [f32; 2], highlight: [f32; 3], shadow: [f32; 3], tile: [bool; 2], resize_tile: bool },
+    /// Shifts of the hue in sixths of a turn, the saturation and the lightness.
+    Hsl { shifts: [f32; 3] },
+    /// The input moved by `scale` times the second image, or times its slopes when the warp is not `directional`.
+    Warp { scale: [f32; 2], tile: [bool; 2], directional: bool, nearest: bool },
+    /// A slope warp with its intensity read from a function.
+    DynamicWarp { scale: [f32; 2], tile: [bool; 2], nearest: bool, intensity: crate::function::GpuFunction },
+    /// A directional warp with its intensity, its angle or both read from functions. With an `angle` function, `scale`
+    /// holds the intensity of the node and the factor from intensity to texture coordinates. Otherwise it is the step of
+    /// an intensity of 1.
     DynamicDirectionalWarp {
         scale: [f32; 2],
         tile: [bool; 2],
         intensity: Option<crate::function::GpuFunction>,
         angle: Option<crate::function::GpuFunction>,
     },
-    Transform {
-        nearest: bool,
-        transpose: bool,
-        tile: [bool; 2],
-        source: [u32; 2],
-        scale: [f32; 2],
-        translation: [f32; 2],
-    },
-    AffineTransform {
-        nearest: bool,
-        matrix: [f32; 4],
-        translation: [f32; 2],
-        tile: [bool; 2],
-        matte: [f32; 4],
-    },
+    /// A scale and a translation of an input of the size `source`, after an exchange of its axes for `transpose`.
+    Transform { nearest: bool, transpose: bool, tile: [bool; 2], source: [u32; 2], scale: [f32; 2], translation: [f32; 2] },
+    /// The input at the position that `matrix` and `translation` give each pixel, with `matte` outside an axis that does
+    /// not repeat.
+    AffineTransform { nearest: bool, matrix: [f32; 4], translation: [f32; 2], tile: [bool; 2], matte: [f32; 4] },
+    /// A [`Self::AffineTransform`] moved further by the value of a function.
     DynamicTransform {
         nearest: bool,
         matrix: [f32; 4],
@@ -144,15 +88,10 @@ pub enum MaterialPass {
         matte: [f32; 4],
         offset: crate::function::GpuFunction,
     },
-    Uniform {
-        color: [f32; 4],
-    },
-    Normal {
-        intensity: f32,
-        directx: bool,
-        tile: bool,
-        height_alpha: bool,
-    },
+    /// One color.
+    Uniform { color: [f32; 4] },
+    /// [`super::height_to_normal`] of the input. `height_alpha` stores the height in alpha.
+    Normal { intensity: f32, directx: bool, tile: bool, height_alpha: bool },
 }
 
 // Limit per-invocation work for the exact box reduction in sized_input

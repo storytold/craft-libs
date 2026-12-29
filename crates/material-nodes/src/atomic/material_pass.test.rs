@@ -93,6 +93,24 @@ fn a_placed_or_nearest_bitmap_stays_on_the_cpu() {
 }
 
 #[test]
+fn a_nearest_or_offset_directional_warp_stays_on_the_cpu() {
+    let image = Image::filled(16, 16, Kind::Gray, [1.0; 4]).with_integer_sampling(true);
+    let accepts = |values: &[(&str, Value)]| {
+        with_context("directional_warp", [16; 2], values, |context| {
+            let inputs = [Some(MaterialInput::Host(&image)); 2];
+            let executed = MaterialPass::execute("directional_warp", context, &inputs, &Accepting, None).is_some();
+            assert_eq!(MaterialPass::prepare("directional_warp", context, &inputs).is_some(), executed, "{values:?}");
+            executed
+        })
+    };
+
+    assert!(accepts(&[]));
+    assert!(!accepts(&[("nearest", Value::Bool(true))]));
+    assert!(!accepts(&[("map_offset", Value::Float(0.5))]));
+    assert!(!accepts(&[("intensity", Value::Float(1e30))]), "the device cannot address such a distance");
+}
+
+#[test]
 fn an_output_size_no_image_can_have_is_declined() {
     let accepts = |id, size| {
         with_context(id, size, &[], |context| {

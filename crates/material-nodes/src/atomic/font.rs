@@ -130,12 +130,41 @@ struct Drawing {
     height: u16,
     tiled: [bool; 2],
     remaining: usize,
+    opaque: OpaqueRows,
+}
+
+/// The rows of the image that are covered from side to side. No other glyph can change them.
+struct OpaqueRows {
+    rows: Vec<bool>,
+    open: usize,
+}
+
+impl OpaqueRows {
+    fn new(height: u16) -> Self {
+        Self { rows: vec![false; usize::from(height)], open: usize::from(height) }
+    }
+
+    fn contains(&self, row: u16) -> bool {
+        self.rows.get(usize::from(row)).copied().unwrap_or_default()
+    }
+
+    fn insert(&mut self, row: u16) {
+        if let Some(opaque) = self.rows.get_mut(usize::from(row))
+            && !std::mem::replace(opaque, true)
+        {
+            self.open -= 1;
+        }
+    }
 }
 
 /// A solid span is opaque. An edge span stores one column of byte coverage at a time.
-fn paint_strip(image: &mut [u8], stride: usize, clip: RectU16, span: StripFillSegment, alphas: Option<&[u8]>) {
+fn paint_strip(image: &mut [u8], opaque: &mut OpaqueRows, stride: usize, clip: RectU16, span: StripFillSegment, alphas: Option<&[u8]>) {
     let rect = span.pixel_rect().intersect(clip);
     for y in rect.y0..rect.y1 {
+        if opaque.contains(y) {
+            continue;
+        }
+
         let offset = usize::from(y) * stride;
         let Some(row) = image.get_mut(offset + usize::from(rect.x0)..offset + usize::from(rect.x1)) else { continue };
         if let Some(alphas) = alphas {
@@ -146,6 +175,10 @@ fn paint_strip(image: &mut [u8], stride: usize, clip: RectU16, span: StripFillSe
             }
         } else {
             row.fill(255);
+            // An edge at the side of the image has its own span. Reading a row costs no more than a long fill.
+            if row.len() * 2 >= stride && image.get(offset..offset + stride).is_some_and(|row| row.iter().all(|&ink| ink == 255)) {
+                opaque.insert(y);
+            }
         }
     }
 }
@@ -153,7 +186,7 @@ fn paint_strip(image: &mut [u8], stride: usize, clip: RectU16, span: StripFillSe
 impl Drawing {
     fn composite_glyph(&mut self, path: &BezPath, transform: Affine, window: Rect) {
         let clip = RectU16::new(window.x0 as u16, window.y0 as u16, window.x1 as u16, window.y1 as u16);
-        if clip.is_empty() {
+        if clip.is_empty() || self.opaque.open == 0 {
             return;
         }
         // Generate coverage in canvas coordinates. Moving an edge into a temporary
@@ -167,12 +200,12 @@ impl Drawing {
         visit_strip_fill_segments(
             &self.strips.strips,
             tiles,
-            &mut self.coverage,
-            |image, span| {
+            &mut (&mut self.coverage, &mut self.opaque),
+            |(image, opaque), span| {
                 let bytes = alphas.get(span.alpha_idx as usize..).unwrap_or_default();
-                paint_strip(image, stride, clip, span.fill, Some(bytes));
+                paint_strip(image, opaque, stride, clip, span.fill, Some(bytes));
             },
-            |image, span| paint_strip(image, stride, clip, span, None),
+            |(image, opaque), span| paint_strip(image, opaque, stride, clip, span, None),
         );
     }
 
@@ -244,12 +277,19 @@ pub fn text_with_font(context: &CookContext<'_>, bytes: &[u8]) -> CookResult {
         height,
         tiled: context.tiling_axes(),
         remaining: MAX_ELEMENTS,
+        opaque: OpaqueRows::new(height),
     };
 
     let [a, b, c, d] = context.v4("matrix").map(f64::from);
     let inverse = if a * d == b * c { Affine::IDENTITY } else { Affine::new([a, b, c, d, 0.0, 0.0]).inverse() };
     let [x, y] = context.v2("position").map(f64::from);
-    let scale = f64::from(context.f("fontsize").max(0.0)) / height_units;
+    let size = f64::from(context.f("fontsize").max(0.0));
+    // A curve that crosses the image is divided for its full length, which has no bound for a nearly singular matrix
+    if !inverse.as_coeffs().into_iter().all(|value| (value * size).abs() <= super::text::MAX_DRAW_SCALE) {
+        return Err("the transform matrix is nearly singular: a line of text would be more than 10000 times the image size".into());
+    }
+
+    let scale = size / height_units;
     let frame = Affine::scale_non_uniform(f64::from(width), f64::from(height))
         * Affine::translate((0.5 + x, 0.5 + y))
         * inverse
@@ -260,7 +300,7 @@ pub fn text_with_font(context: &CookContext<'_>, bytes: &[u8]) -> CookResult {
     let [xx, yx, xy, yy, _, _] = frame.as_coeffs();
     // Curves are divided for the axis with fewer pixels per unit, also when the image is not square
     let pixels_per_unit = xx.hypot(xy).min(yx.hypot(yy));
-    let text = context.text("text").chars().take(super::text::MAX_CHARS).collect::<String>().replace("\\n", "\n");
+    let text = super::text::drawn_text(context);
     let mut cache = BTreeMap::new();
     let mut outline_budget = MAX_ELEMENTS;
     let mut positioned = Vec::new();

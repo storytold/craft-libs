@@ -96,24 +96,31 @@ pub(super) fn axis(input: &Image, reach: f32, horizontal: bool, tile: bool, sour
         let get = |position: i64| {
             if horizontal { input.get(position, i64::from(line), tile) } else { input.get(i64::from(line), position, tile) }
         };
+        // Each window is the end of one block of samples and the start of the next. No sample is ever subtracted, so a
+        // large or infinite one leaves no error in the windows after it.
+        let mut block_end = vec![Sum::default(); (2 * extent - 1) as usize];
         for channel in 0..channels {
-            // Count NaN, positive infinity and negative infinity separately
-            let mut sum = 0.0_f64;
-            let mut non_finite = [0_i64; 3];
-            for position in (1 - extent)..extent {
-                accumulate(&mut sum, &mut non_finite, get(position)[channel], 1);
-            }
+            let mut block_start = Sum::default();
+            for (index, pixel) in output.chunks_exact_mut(channels).enumerate() {
+                let position = index as i64;
+                let offset = index % block_end.len();
+                if offset == 0 {
+                    let mut sum = Sum::default();
+                    for (sample, total) in block_end.iter_mut().enumerate().rev() {
+                        sum = sum.plus(get(position + 1 - extent + sample as i64)[channel].into());
+                        *total = sum;
+                    }
+                    block_start = Sum::default();
+                } else {
+                    block_start = block_start.plus(get(position + extent - 1)[channel].into());
+                }
 
-            for (position, pixel) in output.chunks_exact_mut(channels).enumerate() {
-                let position = position as i64;
-                let mut value = window_total(sum, non_finite) * weight;
+                let mut value = block_end[offset].join(block_start) * weight;
                 if edge_weight > 0.0 {
                     value += (f64::from(get(position - extent)[channel]) + f64::from(get(position + extent)[channel])) * edge_weight;
                 }
 
                 pixel[channel] = value as f32;
-                accumulate(&mut sum, &mut non_finite, get(position + extent)[channel], 1);
-                accumulate(&mut sum, &mut non_finite, get(position - extent + 1)[channel], -1);
             }
         }
     };
@@ -150,30 +157,59 @@ pub(super) fn axis(input: &Image, reach: f32, horizontal: bool, tile: bool, sour
     Image::from_data(input.width(), input.height(), input.kind(), data, &limits).unwrap_or_else(|_| input.clone())
 }
 
-fn accumulate(sum: &mut f64, non_finite: &mut [i64; 3], value: f32, sign: i64) {
-    if value.is_finite() {
-        *sum += f64::from(value) * sign as f64;
-    } else {
-        let index = if value.is_nan() {
-            0
-        } else if value.is_sign_positive() {
-            1
-        } else {
-            2
-        };
-        non_finite[index] += sign;
+/// A sum that keeps what each addition rounds off, so that large samples of opposite sign leave the small ones.
+#[derive(Clone, Copy, Default)]
+struct Sum {
+    rounded: f64,
+    lost: f64,
+}
+
+impl Sum {
+    fn plus(self, value: f64) -> Self {
+        let rounded = self.rounded + value;
+        let (large, small) = if self.rounded.abs() >= value.abs() { (self.rounded, value) } else { (value, self.rounded) };
+        Self { rounded, lost: self.lost + ((large - rounded) + small) }
+    }
+
+    fn join(self, other: Self) -> f64 {
+        let sum = self.plus(other.rounded);
+        // The rounding of an infinite sum is not a number
+        if sum.rounded.is_finite() { sum.rounded + (sum.lost + other.lost) } else { sum.rounded }
     }
 }
 
-fn window_total(sum: f64, non_finite: [i64; 3]) -> f64 {
-    // A non-finite sample must stop affecting the running sum once it leaves the window
-    if non_finite[0] > 0 || (non_finite[1] > 0 && non_finite[2] > 0) {
-        f64::NAN
-    } else if non_finite[1] > 0 {
-        f64::INFINITY
-    } else if non_finite[2] > 0 {
-        f64::NEG_INFINITY
-    } else {
-        sum
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn opposite_large_samples_leave_the_small_ones_of_their_window() {
+        for row in [[-1e30, 1.0, 1e30], [1.0, 1e30, -1e30], [1e30, -1e30, 1.0]] {
+            let input = Image::gray(3, 1, |x, _| row[x as usize]);
+
+            // The tiled window of a reach of 1 is the whole row
+            let output = axis(&input, 1.0, true, true, OutputFormat::F32, OutputFormat::F32);
+            assert!(output.data().iter().all(|value| (value * 3.0 - 1.0).abs() < 1e-5), "{row:?}: {:?}", output.data());
+        }
+    }
+
+    #[test]
+    fn a_large_sample_changes_only_the_windows_that_hold_it() {
+        for (large, horizontal) in [(1e30, true), (f32::INFINITY, true), (f32::NAN, false)] {
+            let sample = |along: u32| if along == 5 { large } else { along as f32 };
+            let (w, h) = if horizontal { (40, 2) } else { (2, 40) };
+            let input = Image::gray(w, h, |x, y| sample(if horizontal { x } else { y }));
+
+            // A reach of 2.5 averages the pixel and three samples on each side, the outer ones at half their weight
+            let output = axis(&input, 2.5, horizontal, false, OutputFormat::F32, OutputFormat::F32);
+            for along in 3..37_u32 {
+                let actual = if horizontal { output.get_gray(along.into(), 1, false) } else { output.get_gray(1, along.into(), false) };
+                if along.abs_diff(5) <= 3 {
+                    assert!(actual.is_nan() || actual > 1e28, "{large} at {along}: {actual}");
+                } else {
+                    assert!((actual - along as f32).abs() < 1e-4, "{large} at {along}: {actual}");
+                }
+            }
+        }
     }
 }

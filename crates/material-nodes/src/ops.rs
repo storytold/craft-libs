@@ -80,6 +80,12 @@ pub fn blend_channel(mode: i32, b: f32, f: f32) -> f32 {
     }
 }
 
+/// `value` as a factor of `weight`. A weight of zero hides a value that is not finite, such as an overflowed blend.
+#[inline]
+fn weighed(value: f32, weight: f32) -> f32 {
+    if weight == 0.0 && !value.is_finite() { 0.0 } else { value }
+}
+
 /// Blend `fg` over `bg` with `mode`, weighted by `opacity` (0..1, already including any mask).
 /// For modes that honor `blend_alpha`, true composites the returned alpha and false keeps the background alpha.
 /// Switch, Straight alpha, and Copy with Premultiplied alpha return their own alpha. RGB is independent of the flag.
@@ -95,7 +101,7 @@ pub fn blend_px(mode: i32, bg: [f32; 4], fg: [f32; 4], opacity: f32, color_blend
                 flush_subnormal(flush_subnormal(bg[k]).mul_add(1.0 - opacity, foreground))
             })
         } else {
-            std::array::from_fn(|k| bg[k].mul_add(1.0 - opacity, fg[k] * opacity))
+            std::array::from_fn(|k| weighed(bg[k], 1.0 - opacity).mul_add(1.0 - opacity, weighed(fg[k], opacity) * opacity))
         };
         if clamp {
             for c in &mut out[..3] {
@@ -111,7 +117,8 @@ pub fn blend_px(mode: i32, bg: [f32; 4], fg: [f32; 4], opacity: f32, color_blend
         let background_weight = (-alpha).mul_add(opacity, 1.0);
         let mut out = bg;
         for k in 0..3 {
-            let color = bg[k].mul_add(background_weight, blend_channel(mode, bg[k], fg[k]) * source_weight);
+            let source = weighed(blend_channel(mode, bg[k], fg[k]), source_weight);
+            let color = weighed(bg[k], background_weight).mul_add(background_weight, source * source_weight);
             out[k] = if clamp { color.clamp(0.0, 1.0) } else { color };
         }
         if blend_alpha {
@@ -125,17 +132,20 @@ pub fn blend_px(mode: i32, bg: [f32; 4], fg: [f32; 4], opacity: f32, color_blend
     let mut o = [0.0; 4];
     for k in 0..3 {
         let v = blend_channel(mode, bg[k], fg[k]);
+        let term = |value, weight| weighed(value, weight) * weight;
 
         // Weight before adding to preserve integer-boundary rounding
         o[k] = match color_blending {
-            1 => bg[k] * (1.0 - opacity) + v * opacity,
+            1 => term(bg[k], 1.0 - opacity) + term(v, opacity),
             2 if coverage > 0.0 => {
                 let v = if clamp { v.clamp(0.0, 1.0) } else { v };
-                (bg[k] * bg[3] * (1.0 - t) + fg[k] * t * (1.0 - bg[3]) + v * bg[3] * t) / coverage
+                // Each product keeps its order, which its rounding depends on
+                let product = |value, first: f32, second: f32| weighed(value, first.abs().min(second.abs())) * first * second;
+                (product(bg[k], bg[3], 1.0 - t) + product(fg[k], t, 1.0 - bg[3]) + product(v, bg[3], t)) / coverage
             }
             2 => bg[k],
-            3 if mode == 0 => bg[k] * (1.0 - t) + fg[k] * opacity,
-            _ => bg[k] * (1.0 - t) + v * t,
+            3 if mode == 0 => term(bg[k], 1.0 - t) + term(fg[k], opacity),
+            _ => term(bg[k], 1.0 - t) + term(v, t),
         };
         if clamp {
             o[k] = o[k].clamp(0.0, 1.0);
@@ -166,6 +176,21 @@ mod tests {
             let result = blend_px(3, background, [0.0, -1.0, -0.5, alpha], 1.0, 0, true, false);
             assert_eq!(result.map(f32::to_bits), expected.map(f32::to_bits));
         }
+    }
+
+    #[test]
+    fn an_overflowed_blend_without_weight_leaves_the_background() {
+        let background = [f32::MAX, 0.5, -3.0, 1.0];
+        for mode in 0..BLEND_MODES.len() as i32 {
+            for color_blending in 0..=3 {
+                let hidden = blend_px(mode, background, [f32::MAX, f32::INFINITY, f32::NAN, 1.0], 0.0, color_blending, true, false);
+                assert_eq!(hidden, background, "mode {mode}, color blending {color_blending}");
+            }
+        }
+
+        // A foreground that replaces the background hides its color in the same way
+        assert_eq!(blend_px(0, [f32::INFINITY; 4], [0.5; 4], 1.0, 1, false, false)[0], 0.5);
+        assert_eq!(blend_px(SWITCH_BLEND_MODE, [f32::INFINITY; 4], [0.5; 4], 1.0, 0, false, false), [0.5; 4]);
     }
 
     #[test]

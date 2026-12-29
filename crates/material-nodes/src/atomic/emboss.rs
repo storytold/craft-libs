@@ -28,8 +28,8 @@ pub(super) fn lighting(context: &CookContext, kind: Kind) -> ([f32; 2], [f32; 3]
     let light_x = cos * pixel_size[0] * intensity;
     let light_y = sin * pixel_size[1] * intensity;
     let tint = |id: &str| {
-        let [r, g, b, _] = context.v4(id);
-        if kind == Kind::Gray { [(r + g + b) / 3.0; 3] } else { [r, g, b] }
+        let color @ [r, g, b, _] = context.v4(id);
+        if kind == Kind::Gray { [crate::ops::mean_rgb(color); 3] } else { [r, g, b] }
     };
     let highlight = tint("highlight");
     let shadow = tint("shadow").map(|v| 1.0 - v);

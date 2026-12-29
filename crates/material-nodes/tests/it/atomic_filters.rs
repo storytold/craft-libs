@@ -954,9 +954,29 @@ fn sliced_directional_warp_preserves_resampling_and_stored_output() {
             vars: &vars,
         };
         let expected = craft_material_nodes::output_precision::apply((definition.cook)(&context).unwrap().remove(0), format);
-        let mut cook = std::pin::pin!(craft_material_nodes::atomic::directional_warp_sliced(&context, || ready(true)));
-        let Poll::Ready(Ok(actual)) = cook.as_mut().poll(&mut Context::from_waker(Waker::noop())) else { panic!("warp failed to finish") };
+        // Cook until the host refuses the slice with this number
+        let slices = std::cell::Cell::new(0);
+        let cook = |last: usize| {
+            slices.set(0);
+            let proceed = || {
+                slices.set(slices.get() + 1);
+                ready(slices.get() < last)
+            };
+            let mut cook = std::pin::pin!(craft_material_nodes::atomic::directional_warp_sliced(&context, proceed));
+            match cook.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+                Poll::Ready(result) => result,
+                Poll::Pending => panic!("a ready host left the warp pending"),
+            }
+        };
+
+        let actual = cook(usize::MAX).unwrap();
         assert_eq!(actual[0], expected);
         assert_eq!(actual[0].integer_sampling(), expected.integer_sampling());
+
+        // A refusal in the resizes, the conversion of the map or the output stops there
+        for last in 1..=slices.get() {
+            assert!(cook(last).is_err(), "slice {last}");
+            assert_eq!(slices.get(), last);
+        }
     }
 }

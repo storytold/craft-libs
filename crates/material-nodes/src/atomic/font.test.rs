@@ -46,7 +46,68 @@ fn drawing(tiled: [bool; 2]) -> Drawing {
         height: 64,
         tiled,
         remaining: MAX_ELEMENTS,
+        opaque: OpaqueRows::new(64),
     }
+}
+
+#[test]
+fn a_nearly_singular_matrix_is_refused_by_the_drawn_size() {
+    let definition = crate::find("text").unwrap();
+    let draw = |matrix, size| {
+        let values = BTreeMap::from([
+            ("text".into(), Value::Text("So".into())),
+            ("fontsize".into(), Value::Float(size)),
+            ("matrix".into(), Value::Float4(matrix)),
+        ]);
+        let params = crate::resolve_params(definition, &values);
+        let context = CookContext {
+            w: 64,
+            h: 64,
+            seed: 0,
+            format: OutputFormat::U16,
+            input_formats: &[],
+            tile: false,
+            inputs: &[],
+            params: &params,
+            resource: &|_| None,
+            vars: &BTreeMap::new(),
+        };
+        text_with_font(&context, INTER)
+    };
+
+    assert!(draw([1.0, 0.0, 0.0, 1e-30], 0.5).is_err());
+    assert!(draw([1.0, 1.0, 1.0, 1.000_001], 0.5).is_err());
+
+    // A small font enlarged by the same kind of matrix has an ordinary size
+    assert_eq!(draw([1e-5, 0.0, 0.0, 1e-5], 5e-6).unwrap()[0].data().len(), 64 * 64);
+}
+
+#[test]
+fn glyphs_behind_an_opaque_image_are_not_drawn() {
+    let mut drawing = drawing([false; 2]);
+    let canvas = Rect::new(0.0, 0.0, 64.0, 64.0);
+    let glyph = Rect::new(-1e3, -1e3, 1e3, 1e3).to_path(0.1);
+
+    drawing.composite_glyph(&glyph, Affine::translate((1032.0, 0.0)), canvas);
+    assert!(drawing.opaque.open > 0, "the left half is empty");
+
+    drawing.composite_glyph(&glyph, Affine::IDENTITY, canvas);
+    assert!(drawing.coverage.iter().all(|&ink| ink == 255));
+    drawing.strips.clear();
+    drawing.composite_glyph(&glyph, Affine::IDENTITY, canvas);
+    assert!(drawing.strips.strips.is_empty());
+}
+
+#[test]
+fn outlines_past_the_drawing_budget_are_refused() {
+    let bounds = Rect::new(0.0, 0.0, 8.0, 8.0);
+    let ink = Glyph { path: bounds.to_path(0.1), bounds };
+    let mut drawing = drawing([false; 2]);
+    drawing.remaining = ink.path.elements().len();
+    let mut draw = || drawing.glyph(&ink, Affine::IDENTITY, bounds);
+
+    assert!(draw().is_ok());
+    assert!(draw().is_err());
 }
 
 #[test]

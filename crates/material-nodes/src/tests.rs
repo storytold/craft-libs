@@ -360,6 +360,32 @@ fn cook_sized(def: &NodeDefinition, inputs: &[Option<Image>], w: u32, h: u32, re
     (def.cook)(&ctx)
 }
 
+#[test]
+fn a_resource_that_the_package_lacks_is_an_error() {
+    for id in ["bitmap", "svg"] {
+        let cook = |name: &str| {
+            let params = resolve_params(find(id).unwrap(), &BTreeMap::from([("resource".into(), Value::Text(name.into()))]));
+            assert_eq!(params["resource"], Value::Text(name.into()));
+            let vars = BTreeMap::new();
+            (find(id).unwrap().cook)(&CookContext {
+                input_formats: &[],
+                format: craft_material_document::OutputFormat::F32,
+                w: 4,
+                h: 4,
+                seed: 0,
+                tile: false,
+                inputs: &[],
+                params: &params,
+                resource: &|_| None,
+                vars: &vars,
+            })
+        };
+
+        assert!(cook("").is_ok(), "{id} without a resource");
+        assert!(cook("missing").is_err_and(|error| error.contains("`missing`")), "{id}");
+    }
+}
+
 /// A request wider than the size limit spreads the normalized coordinates over the clamped width.
 #[test]
 fn an_oversized_transformation_covers_the_whole_input() {

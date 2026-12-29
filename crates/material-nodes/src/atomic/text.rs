@@ -139,7 +139,7 @@ pub(super) fn definition() -> NodeDefinition {
 
 /// The most a stored matrix may enlarge the drawing. A nearly singular matrix has a huge inverse that would draw strokes
 /// far past the canvas, which tiling then wraps across every bin; the cook refuses it instead of running for minutes.
-const MAX_DRAW_SCALE: f64 = 1e4;
+pub(super) const MAX_DRAW_SCALE: f64 = 1e4;
 
 /// The matrix glyphs are drawn through, in the stored order. Files store a Text node's matrix as Transformation 2D's,
 /// mapping output positions to the drawing (a stored `0.5 0 0 0.5` draws twice as large), so glyphs are drawn through
@@ -218,19 +218,23 @@ fn layout(context: &CookContext, text: &str) -> Result<Vec<CapsuleSegment>, Stri
     Ok(segments)
 }
 
+/// The first [`MAX_CHARS`] characters of the node's text. An escaped newline counts as the one character it becomes.
+pub(super) fn drawn_text(context: &CookContext) -> String {
+    let mut chars = context.text("text").chars().peekable();
+    std::iter::from_fn(|| {
+        let next = chars.next()?;
+        Some(if next == '\\' && chars.next_if_eq(&'n').is_some() { '\n' } else { next })
+    })
+    .take(MAX_CHARS)
+    .collect()
+}
+
 fn raster(context: &CookContext, max_bin: usize) -> Result<CapsuleRaster, String> {
     if context.text("fontdata") != BUILTIN_STROKE_FONT {
         return Err(format!("font resource `{}` is unavailable", context.text("fontdata")));
     }
 
-    // Count escaped newlines as one character without copying the rest of a long input
-    let mut chars = context.text("text").chars().peekable();
-    let text: String = std::iter::from_fn(|| {
-        let next = chars.next()?;
-        Some(if next == '\\' && chars.next_if_eq(&'n').is_some() { '\n' } else { next })
-    })
-    .take(MAX_CHARS)
-    .collect();
+    let text = drawn_text(context);
 
     // The built-in glyph grid is eight units high with a 0.7-unit pen
     const STROKE_WIDTH: f32 = 0.7;
@@ -250,8 +254,9 @@ fn text(context: &CookContext) -> CookResult {
         return Ok(vec![crate::raster::text_background(context)]);
     }
 
-    let raster = raster(context, usize::MAX)?;
-    Ok(vec![composite_text(context, |x, y| raster.coverage(x as f32 + 0.5, y as f32 + 0.5))])
+    let (width, height) = craft_texture::clamp_size(context.w, context.h);
+    let raster = raster(context, usize::MAX)?.with_crowded_bins(width, height);
+    Ok(vec![composite_text(context, |x, y| raster.coverage(x, y))])
 }
 
 #[cfg(test)]
@@ -350,7 +355,7 @@ mod tests {
                 resource: &|_| None,
                 vars: &BTreeMap::new(),
             };
-            assert_eq!(raster(&context, usize::MAX).unwrap().coverage(16.5, 16.5), 0.0);
+            assert_eq!(raster(&context, usize::MAX).unwrap().coverage(16, 16), 0.0);
             assert!(gpu_geometry(&context).is_some());
         }
     }
@@ -360,7 +365,7 @@ mod tests {
         use craft_material_document::Value;
 
         // The dash crosses the left edge, and the text line crosses the top edge
-        let covered = |text: &str, position: [f32; 2], mask: i32, at: [f32; 2]| {
+        let covered = |text: &str, position: [f32; 2], mask: i32, at: [u32; 2]| {
             let controls = BTreeMap::from([
                 ("fontdata".into(), Value::Text(BUILTIN_STROKE_FONT.into())),
                 ("text".into(), Value::Text(text.into())),
@@ -385,8 +390,8 @@ mod tests {
         };
 
         for mask in 0..=3 {
-            assert_eq!(covered("-", [-0.5, 0.0], mask, [63.0, 32.0]), mask & 1 != 0, "horizontal, mask {mask}");
-            assert_eq!(covered("I", [0.0, -0.5], mask, [32.0, 60.0]), mask & 2 != 0, "vertical, mask {mask}");
+            assert_eq!(covered("-", [-0.5, 0.0], mask, [63, 32]), mask & 1 != 0, "horizontal, mask {mask}");
+            assert_eq!(covered("I", [0.0, -0.5], mask, [32, 60]), mask & 2 != 0, "vertical, mask {mask}");
         }
     }
 
@@ -395,7 +400,7 @@ mod tests {
         let far = CapsuleSegment { start: [-1e6, -500.0], end: [1e6, -500.0], weight: 1.0 };
         let raster = |tile| CapsuleRaster::try_new(vec![far; 100], 1.0, 64, 64, tile, usize::MAX);
 
-        assert!(raster([true, false]).is_some_and(|raster| raster.coverage(32.0, 32.0) == 0.0));
+        assert!(raster([true, false]).is_some_and(|raster| raster.coverage(32, 32) == 0.0));
         assert!(raster([true; 2]).is_none(), "the copies of the same strokes exceed the limit when they are visible");
     }
 
@@ -403,16 +408,16 @@ mod tests {
     fn enlarged_untiled_strokes_span_the_visible_canvas() {
         let line = scaled_strokes("-", 0.001, false).unwrap();
 
-        assert!(line.coverage(32.0, 512.0) > 0.0);
-        assert!(line.coverage(992.0, 512.0) > 0.0);
+        assert!(line.coverage(32, 512) > 0.0);
+        assert!(line.coverage(992, 512) > 0.0);
     }
 
     #[test]
     fn enlarged_tiled_strokes_span_the_visible_canvas() {
         let line = scaled_strokes("-", 0.001, true).unwrap();
 
-        assert!(line.coverage(32.0, 512.0) > 0.0);
-        assert!(line.coverage(992.0, 512.0) > 0.0);
+        assert!(line.coverage(32, 512) > 0.0);
+        assert!(line.coverage(992, 512) > 0.0);
     }
 
     #[test]
@@ -421,6 +426,29 @@ mod tests {
 
         assert!(scaled_strokes(&text, 1.0, true).is_ok());
         assert!(scaled_strokes(&text, 0.001, true).is_err());
+    }
+
+    #[test]
+    fn an_escaped_newline_at_the_character_limit_is_one_character() {
+        use craft_material_document::Value;
+
+        let content = "a".repeat(MAX_CHARS - 1) + "\\nb";
+        let params = resolve_params(&definition(), &BTreeMap::from([("text".into(), Value::Text(content))]));
+        let context = CookContext {
+            w: 8,
+            h: 8,
+            seed: 0,
+            format: craft_material_document::OutputFormat::F32,
+            tile: false,
+            inputs: &[],
+            input_formats: &[],
+            params: &params,
+            resource: &|_| None,
+            vars: &BTreeMap::new(),
+        };
+        let drawn = drawn_text(&context);
+
+        assert!(drawn.ends_with("a\n") && drawn.chars().count() == MAX_CHARS);
     }
 
     #[test]

@@ -16,9 +16,13 @@ use std::{
 
 /// Material intermediate backed by the compute device until a CPU consumer requests pixels.
 pub struct MaterialImage {
+    /// Width and height in pixels.
     pub size: [u32; 2],
+    /// The channels of the pixels.
     pub kind: Kind,
+    /// The precision at which the pixels were stored.
     pub format: OutputFormat,
+    /// The pixels on the device.
     pub plane: Arc<dyn MaterialPlane>,
     host: Arc<HostView>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -45,6 +49,7 @@ impl MaterialImage {
         }
     }
 
+    /// An image on the device. `fallback` supplies the host pixels when `plane` cannot be downloaded.
     pub fn new(
         size: [u32; 2],
         kind: Kind,
@@ -82,6 +87,7 @@ impl MaterialImage {
         self
     }
 
+    /// The host pixels. The first call downloads them, or takes them from the fallback, and blocks until it has them.
     pub fn host(&self) -> Option<&Image> {
         self.host.resolve()
     }
@@ -125,6 +131,7 @@ impl MaterialImage {
         Some((sample.filter(pixels, format), bytes))
     }
 
+    /// The size of a download that no earlier call reported, or 0.
     pub fn take_download_bytes(&self) -> u64 {
         if self.host.download_unreported.swap(false, Ordering::AcqRel) { self.plane.bytes() } else { 0 }
     }
@@ -159,6 +166,7 @@ impl MaterialImage {
         false
     }
 
+    /// Read the histogram on another thread, and call `wake` when that ends. Nothing is called after an earlier read.
     pub fn request_histogram(self: &Arc<Self>, wake: impl FnOnce() + Send + 'static) {
         #[cfg(target_arch = "wasm32")]
         drop(wake);
@@ -178,18 +186,22 @@ impl MaterialImage {
         }
     }
 
+    /// The histogram if a request has read it.
     pub fn ready_histogram(&self) -> Option<&[[u32; 256]]> {
         self.histogram.get()?.as_deref()
     }
 
+    /// Whether a finished request got no histogram from the device.
     pub fn histogram_unavailable(&self) -> bool {
         matches!(self.histogram.get(), Some(None))
     }
 
+    /// Whether no attempt to read the host pixels has finished.
     pub fn host_pending(&self) -> bool {
         self.host.pixels.get().is_none()
     }
 
+    /// The host pixels if they were read before. This call never waits.
     pub fn ready_host(&self) -> Option<&Image> {
         self.host.pixels.get().and_then(Option::as_ref)
     }
