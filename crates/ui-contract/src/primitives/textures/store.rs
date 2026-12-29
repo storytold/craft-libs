@@ -527,19 +527,17 @@ impl<K: TextureKey> TextureStore<K> {
         Self { options, ..probe }
     }
 
-    /// Removes the store of `ctx` under `salt` with its entries and pages. A store that held bytes reports to its
-    /// ledger that it holds none now. Does nothing when there is no such store.
-    pub(super) fn remove(ctx: &Context, salt: impl Hash) {
-        let id = Self::salt_of(&salt);
-        let Some(mut inner) = memory::with(ctx, |stores: &mut Stores<K>| stores.by_salt.remove(&id)) else {
-            return;
-        };
-        let report = inner.ledger.take().filter(|_| inner.bytes != 0);
-        // Entries hold app keys, sources and leases, whose destructors run outside the service lock.
-        drop(inner);
-        if let Some(ledger) = report {
-            ledger.held(0);
-        }
+    /// Takes the store of `ctx` under `id` ([`Self::salt_of`]) out of the context and returns its entries and pages for
+    /// the caller to drop: they hold app keys, sources and leases, whose destructors can make the store again. A store
+    /// that held bytes reports to its ledger that it holds none now, before a new one can report to the same ledger.
+    #[must_use = "the entries are dropped when nothing is locked"]
+    pub(super) fn remove(ctx: &Context, id: u64) -> impl Sized + use<K> {
+        memory::with(ctx, |stores: &mut Stores<K>| stores.by_salt.remove(&id)).map(|mut inner| {
+            if let Some(ledger) = inner.ledger.take().filter(|_| inner.bytes != 0) {
+                ledger.held(0);
+            }
+            inner
+        })
     }
 
     /// The key in runtime memory of the state under `salt`.

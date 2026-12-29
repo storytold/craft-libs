@@ -390,8 +390,9 @@ impl<K: TextureKey> Thumbnails<K> {
     /// `TextureLoader<K>` or `TextureStore<K>` an app made itself under `salt` is the thumbnails' own and goes too.
     ///
     /// The next [`in_context`](Self::in_context) with `salt` starts empty and takes its own options. Drop the handles
-    /// kept from before the call: asking one again stores its pictures under `salt` once more, without the ledger. Call
-    /// it on the thread that asks for the thumbnails, and not from one of their jobs or a [`TextureLedger`]'s methods.
+    /// kept from before the call: asking one again stores its pictures under `salt` once more, without the ledger, or
+    /// with the jobs, the store and the ledger that `salt` was made again with. Call `remove` on the thread that asks
+    /// for the thumbnails, and not from one of their jobs or a [`TextureLedger`]'s methods.
     pub fn remove(ctx: &Context, salt: impl std::hash::Hash) {
         let id = super::TextureStore::<K>::salt_of(&salt);
         // The options hold the app's jobs and ledger, whose destructors run outside the service lock.
@@ -473,7 +474,7 @@ impl<K: TextureKey> Thumbnails<K> {
                 TextureState::Empty
             }
             ThumbRender::Later(job) => {
-                if self.loader.runs_inline() {
+                if self.loader.runs_inline_now(ctx) {
                     self.lock().renders += 1;
                 }
                 self.loader.submit_guarded(ctx, key.clone(), revision, priority, guard, job)
@@ -522,6 +523,9 @@ impl<K: TextureKey> Thumbnails<K> {
 
     /// Stops the queue of `Later` renders and waits up to `timeout` for the running ones to end
     /// (`TextureLoader::shutdown`); returns whether they have. For an app about to exit the process.
+    ///
+    /// A handle kept from before [`remove`](Self::remove) does not stop the jobs its salt was made again with, so call
+    /// it on a handle from the latest [`in_context`](Self::in_context).
     pub fn shutdown(&self, timeout: Duration) -> bool {
         self.loader.shutdown(timeout)
     }

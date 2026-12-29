@@ -503,27 +503,253 @@ fn a_removed_salt_lets_go_of_the_context_and_a_kept_handle_still_works() {
     assert!(watch.upgrade().is_none(), "the kept handle and its queue do not hold the context");
 }
 
-/// A handle that is asked again after its salt was removed puts its deferred results where the next removal finds them.
+/// Asks `thumbnails` for the keys from 0, one per source, in a frame.
+fn ask_all(frames: &mut Frames, thumbnails: &Thumbnails<u32>, sources: &[LeasedThumb]) {
+    frames.frame(Vec::new(), |ui| {
+        for (key, source) in (0..).zip(sources) {
+            thumbnails.state(ui.ctx(), source, &key, &ThumbRequest::for_cell(32.0, 1.0), Priority::VISIBLE);
+        }
+    });
+}
+
+/// A handle that is asked again after its salt was removed puts its waiting job and its deferred result where the next
+/// removal finds them, also when the salt was made again in between: the handle then uses the new jobs.
 #[trial]
-fn a_second_removal_frees_the_deferred_results_of_a_kept_handle() {
+fn a_second_removal_frees_the_work_of_a_kept_handle() {
+    for made_again in [false, true] {
+        let mut frames = Frames::new();
+        let ctx = frames.ctx.clone();
+        let (thumbnails, first_jobs) = leased_thumbnails(&ctx, 1, 1, usize::MAX);
+        Thumbnails::<u32>::remove(&ctx, "leased-thumbnails");
+        let again = made_again.then(|| leased_thumbnails(&ctx, 1, 1, usize::MAX));
+        let jobs = again.as_ref().map_or(&first_jobs, |(_, new_jobs)| new_jobs);
+        let (sources, leases): (Vec<_>, Vec<_>) = (0..3).map(|_| LeasedThumb::new(1, RenderMode::Later)).unzip();
+        ask_all(&mut frames, &thumbnails, &sources);
+        for _ in 0..2 {
+            assert!(jobs.run_next(), "made again {made_again}: the salt's jobs make the pictures");
+        }
+        ask_all(&mut frames, &thumbnails, &sources);
+        let ran: usize = sources.iter().map(|source| source.runs.load(Ordering::Relaxed)).sum();
+        assert_eq!(ran, 2, "made again {made_again}: two jobs ran and one waits");
+        drop(sources);
+        assert_eq!(thumbnails.cache().statistics(&ctx).entries, 1, "made again {made_again}: the other result is deferred");
+        let held = || leases.iter().filter(|lease| lease.upgrade().is_some()).count();
+        assert_eq!(held(), 3, "made again {made_again}: every revision is held");
+        Thumbnails::<u32>::remove(&ctx, "leased-thumbnails");
+        assert_eq!(held(), 0, "made again {made_again}: the removal frees them while the handle lives");
+    }
+}
+
+/// A handle whose salt was made again with jobs that run inline keeps to the render budget: its `Later` renders are
+/// UI-thread work now, although the jobs it was made with ran elsewhere.
+#[trial]
+fn a_kept_handle_counts_inline_renders_of_the_new_jobs() {
     let mut frames = Frames::new();
     let ctx = frames.ctx.clone();
-    let (thumbnails, jobs) = leased_thumbnails(&ctx, 1, 1, usize::MAX);
-    Thumbnails::<u32>::remove(&ctx, "leased-thumbnails");
-    let (sources, leases): (Vec<_>, Vec<_>) = (0..2).map(|_| LeasedThumb::new(1, RenderMode::Later)).unzip();
-    for _ in 0..2 {
-        frames.frame(Vec::new(), |ui| {
-            for (key, source) in (0..).zip(&sources) {
-                thumbnails.state(ui.ctx(), source, &key, &ThumbRequest::for_cell(32.0, 1.0), Priority::VISIBLE);
-            }
-        });
-        jobs.run_all();
+    let options = || ThumbnailOptions::new().lanes(1).renders_per_pass(1);
+    let kept = Thumbnails::<u32>::in_context(&ctx, "kept-inline", options().jobs(Arc::new(ManualJobs::new())));
+    Thumbnails::<u32>::remove(&ctx, "kept-inline");
+    let _again = Thumbnails::<u32>::in_context(&ctx, "kept-inline", options().jobs(Arc::new(InlineJobs)));
+    let (sources, _leases): (Vec<_>, Vec<_>) = (0..3).map(|_| LeasedThumb::new(1, RenderMode::Later)).unzip();
+    ask_all(&mut frames, &kept, &sources);
+    let ran: usize = sources.iter().map(|source| source.runs.load(Ordering::Relaxed)).sum();
+    assert_eq!(ran, 1, "one render fills the pass's budget");
+}
+
+/// How an [`AsksWhenDropped`] asks.
+#[derive(Clone)]
+enum Asking {
+    /// On the thread that drops the guard: the only one that may ask inside a frame.
+    Here,
+    /// On a second thread, so a lock held by the thread that drops the guard fails the test in place of hanging it.
+    Elsewhere,
+    /// Like `Elsewhere`, and the new job has finished before the destructor returns.
+    ElsewhereAndRun(Arc<ManualJobs>),
+}
+
+/// The revision guard of an [`AsksAgain`] source: its destructor asks the same thumbnails for `key` again and reports
+/// whether the answer came.
+struct AsksWhenDropped {
+    ctx: Context,
+    thumbnails: Thumbnails<u32>,
+    key: u32,
+    answered: mpsc::Sender<bool>,
+    asking: Asking,
+}
+
+impl Drop for AsksWhenDropped {
+    fn drop(&mut self) {
+        let (ctx, thumbnails, key) = (self.ctx.clone(), self.thumbnails.clone(), self.key);
+        let ask = move || {
+            let (source, _) = LeasedThumb::new(2, RenderMode::Later);
+            let state = thumbnails.state(&ctx, &source, &key, &ThumbRequest::for_cell(32.0, 1.0), Priority::VISIBLE);
+            matches!(state, TextureState::Loading { .. })
+        };
+        let answered = if let Asking::Here = self.asking {
+            ask()
+        } else {
+            let (answer, answers) = mpsc::channel();
+            std::thread::spawn(move || answer.send(ask()));
+            answers.recv_timeout(CANCEL_TIMEOUT) == Ok(true)
+        };
+        if let Asking::ElsewhereAndRun(jobs) = &self.asking
+            && answered
+        {
+            jobs.run_all();
+        }
+        let _ = self.answered.send(answered);
     }
-    drop(sources);
-    assert_eq!(thumbnails.cache().statistics(&ctx).entries, 1, "one result is stored and the other is deferred");
-    assert!(leases.iter().all(|lease| lease.upgrade().is_some()), "both revisions are held");
-    Thumbnails::<u32>::remove(&ctx, "leased-thumbnails");
-    assert!(leases.iter().all(|lease| lease.upgrade().is_none()), "the removal frees both while the handle lives");
+}
+
+/// A source of `Later` pictures whose guard is an [`AsksWhenDropped`].
+struct AsksAgain {
+    ctx: Context,
+    thumbnails: Thumbnails<u32>,
+    answered: mpsc::Sender<bool>,
+    asking: Asking,
+}
+
+impl ThumbSource<u32> for AsksAgain {
+    fn revision_guard(&self, key: &u32, _request: &ThumbRequest) -> Option<Arc<dyn Any + Send + Sync>> {
+        let (ctx, thumbnails) = (self.ctx.clone(), self.thumbnails.clone());
+        Some(Arc::new(AsksWhenDropped { ctx, thumbnails, key: *key, answered: self.answered.clone(), asking: self.asking.clone() }))
+    }
+
+    fn revision(&self, _key: &u32, _request: &ThumbRequest) -> Revision {
+        Revision::new(1)
+    }
+
+    fn render(&self, _key: &u32, _request: &ThumbRequest) -> ThumbRender {
+        ThumbRender::Later(Box::new(|_| Ok(LoadedPicture::Image(ColorImage::filled([4, 4], Color32::WHITE)))))
+    }
+}
+
+/// `remove` and `retain` drop the guards of a stored picture, a deferred result and a waiting job with no lock held: a
+/// guard whose destructor asks the same thumbnails again gets its answer, and the pictures it asked for arrive, also
+/// when their jobs finish while the call still runs.
+#[trial]
+fn a_revision_guard_can_ask_the_thumbnails_again_when_it_is_dropped() {
+    type DropsAll = fn(&Context, &Thumbnails<u32>);
+    let ways: [(&str, DropsAll); 2] =
+        [("remove", |ctx, _| Thumbnails::<u32>::remove(ctx, "leased-thumbnails")), ("retain", |ctx, thumbnails| thumbnails.retain(ctx, |_| false))];
+    for ((way, drops_all), finish_at_once) in ways.into_iter().flat_map(|way| [(way, false), (way, true)]) {
+        let way = format!("{way}, finished at once: {finish_at_once}");
+        let mut frames = Frames::new();
+        let ctx = frames.ctx.clone();
+        let (thumbnails, jobs) = leased_thumbnails(&ctx, 1, 1, usize::MAX);
+        let (answered, answers) = mpsc::channel();
+        let asking = if finish_at_once { Asking::ElsewhereAndRun(Arc::clone(&jobs)) } else { Asking::Elsewhere };
+        let source = AsksAgain { ctx: ctx.clone(), thumbnails: thumbnails.clone(), answered, asking };
+        let ask = |frames: &mut Frames| {
+            frame(frames, || {
+                for key in 0..3 {
+                    thumbnails.state(&ctx, &source, &key, &ThumbRequest::for_cell(32.0, 1.0), Priority::VISIBLE);
+                }
+            });
+        };
+        ask(&mut frames);
+        for _ in 0..2 {
+            assert!(jobs.run_next(), "{way}: two jobs finish");
+        }
+        ask(&mut frames);
+        assert_eq!(answers.try_iter().count(), 0, "{way}: every guard is held");
+
+        drops_all(&ctx, &thumbnails);
+        assert_eq!(answers.try_iter().collect::<Vec<_>>(), [true; 3], "{way}: each guard asks again and is answered");
+        jobs.run_all();
+        let again: Vec<_> = (0..3).map(|_| LeasedThumb::new(2, RenderMode::Later).0).collect();
+        // One picture is uploaded per frame, and the guards asked under the number of the first of these frames.
+        for _ in 0..4 {
+            ask_all(&mut frames, &thumbnails, &again);
+        }
+        assert_eq!(thumbnails.cache().statistics(&ctx).entries, 3, "{way}: the pictures the guards asked for arrive");
+        assert_eq!(again.iter().map(|source| source.runs.load(Ordering::Relaxed)).sum::<usize>(), 0, "{way}: no job is made twice");
+    }
+}
+
+/// A revision guard whose destructor makes the thumbnails of a removed salt again and stores a picture there.
+struct MakesAgain {
+    ctx: Context,
+    ledger: Arc<Ledger>,
+}
+
+impl Drop for MakesAgain {
+    fn drop(&mut self) {
+        let options = ThumbnailOptions::new().lanes(1).jobs(Arc::new(ManualJobs::new())).ledger(self.ledger.clone());
+        let thumbnails = Thumbnails::<u32>::in_context(&self.ctx, "made-in-drop", options);
+        let (source, _) = LeasedThumb::new(2, RenderMode::Ready);
+        thumbnails.state(&self.ctx, &source, &7, &ThumbRequest::for_cell(32.0, 1.0), Priority::VISIBLE);
+    }
+}
+
+/// A source of one `Later` picture whose guard is a [`MakesAgain`].
+struct MakesAgainThumb(Cell<Option<MakesAgain>>);
+
+impl ThumbSource<u32> for MakesAgainThumb {
+    fn revision_guard(&self, _key: &u32, _request: &ThumbRequest) -> Option<Arc<dyn Any + Send + Sync>> {
+        self.0.take().map(|guard| Arc::new(guard) as Arc<dyn Any + Send + Sync>)
+    }
+
+    fn revision(&self, _key: &u32, _request: &ThumbRequest) -> Revision {
+        Revision::new(1)
+    }
+
+    fn render(&self, _key: &u32, _request: &ThumbRequest) -> ThumbRender {
+        ThumbRender::Later(Box::new(|_| Ok(LoadedPicture::Blank)))
+    }
+}
+
+/// `remove` keeps the thumbnails that the guard of a dropped job makes under the same salt: their picture, and the
+/// ledger, which hears what the new store holds after it heard that the removed one holds nothing.
+#[trial]
+fn thumbnails_made_again_by_a_dropped_guard_outlive_the_removal() {
+    let mut frames = Frames::new();
+    let ctx = frames.ctx.clone();
+    let ledger = Arc::new(Ledger::default());
+    let jobs = Arc::new(ManualJobs::new());
+    let thumbnails = Thumbnails::<u32>::in_context(&ctx, "made-in-drop", ThumbnailOptions::new().lanes(1).jobs(jobs).ledger(ledger.clone()));
+    let (shown, _) = LeasedThumb::new(1, RenderMode::Ready);
+    thumb_frame(&mut frames, &thumbnails, &shown, 0);
+    let source = MakesAgainThumb(Cell::new(Some(MakesAgain { ctx: ctx.clone(), ledger: ledger.clone() })));
+    frame(&mut frames, || {
+        thumbnails.state(&ctx, &source, &1, &ThumbRequest::for_cell(32.0, 1.0), Priority::VISIBLE);
+    });
+
+    Thumbnails::<u32>::remove(&ctx, "made-in-drop");
+    let held = thumbnails.cache().statistics(&ctx);
+    assert_eq!(held.entries, 1, "the picture stored by the guard stays");
+    assert!(held.bytes > 0, "it holds bytes");
+    assert_eq!(ledger.held.load(Ordering::Relaxed), held.bytes, "the ledger hears what the new store holds");
+    thumbnails.cache().clear(&ctx);
+    assert_eq!(ledger.held.load(Ordering::Relaxed), 0, "the new store still reports to it");
+}
+
+/// Without lanes, a frame that drops the jobs nobody asked for runs one job right after. When a dropped guard asked for
+/// its key again, that job is the new one, and its picture arrives.
+#[trial]
+fn a_picture_asked_for_by_a_dropped_guard_arrives_without_lanes() {
+    let mut frames = Frames::new();
+    let ctx = frames.ctx.clone();
+    let (thumbnails, _jobs) = leased_thumbnails(&ctx, 0, 16, usize::MAX);
+    let (answered, answers) = mpsc::channel();
+    let source = AsksAgain { ctx: ctx.clone(), thumbnails: thumbnails.clone(), answered, asking: Asking::Here };
+    let (other, _) = LeasedThumb::new(1, RenderMode::Ready);
+    frame(&mut frames, || {
+        thumbnails.state(&ctx, &source, &0, &ThumbRequest::for_cell(32.0, 1.0), Priority::VISIBLE);
+    });
+    // The next frame that asks for anything is two frames later, so the job is dropped before it could run.
+    for _ in 0..2 {
+        frame(&mut frames, || {});
+    }
+    thumb_frame(&mut frames, &thumbnails, &other, 1);
+    assert_eq!(answers.try_iter().collect::<Vec<_>>(), [true], "the dropped guard asks again and is answered");
+    let (again, _) = LeasedThumb::new(2, RenderMode::Later);
+    let mut state = TextureState::Missing;
+    for _ in 0..3 {
+        state = thumb_frame(&mut frames, &thumbnails, &again, 0);
+    }
+    assert!(matches!(state, TextureState::Ready(_)), "the picture arrives");
+    assert_eq!(again.runs.load(Ordering::Relaxed), 0, "the job the guard asked for made it");
 }
 
 /// A standalone store or loader is removed with its salt and can start over with fresh options. A ledger whose store
