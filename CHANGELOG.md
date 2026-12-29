@@ -4,6 +4,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-agent: a chat that can't be saved is named when the document changes
+
+- `AgentPanelState::set_folder` shows and announces a line under the next chat when the one left behind could not be
+  saved. Before, only the log said so. An empty chat, and one that its file already holds, count as saved.
+- When the program's conversation can't be saved after a turn or when the document changes, the panel says that the agent
+  may not remember all of that chat when it is opened again. `Worker` reports it with the new `ChatEvent::Unsaved`.
+- A saved conversation that has not changed is no longer deleted when writing it again fails.
+- A New chat that can't clear the saved chat keeps the program's conversation and the token counts too. Before, only the
+  transcript stayed.
+- A tool that runs when the person leaves the chat or closes the window is saved as failed. Before, it was still shown as
+  running when the chat was opened again. One that an earlier version saved as running is shown as failed too.
+- New words: `agent.lastSaveFailed`, `agent.memorySaveFailed` and `agent.earlierMemorySaveFailed`.
+
 ### craft-ui: value controls end steps, drags and wheel gestures where they should
 
 - A wheel gesture that begins in the frame in which another one ends is an edit of its own, also when it begins with
