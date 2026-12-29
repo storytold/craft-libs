@@ -15,7 +15,7 @@ use egui::{Rect, Vec2, ViewportInfo, pos2, vec2};
 pub const TASKBAR: f32 = 48.0;
 /// Below this, the guess about where the monitor is went wrong: use the whole window.
 const MIN_VISIBLE: f32 = 160.0;
-/// How far a maximized window may reach past its monitor: Windows puts the resize borders there.
+/// How much larger than its monitor a maximized window may be: Windows puts the resize borders outside, 8 pt a side.
 const MAXIMIZED_OVERHANG: f32 = 16.0;
 
 /// Whether a window of outer size `outer` fits `monitor`: `outer.x <= monitor.x + 0.5` and
@@ -93,9 +93,8 @@ pub fn visible_part(content: Rect, monitor: Option<Vec2>, inner: Option<Rect>, s
 /// Whether a maximized window at `inner` shows that its monitor is not at `screen`: it fits a monitor of that size, but
 /// not there.
 fn lies_elsewhere(inner: Rect, screen: Rect) -> bool {
-    let reach = screen.expand(MAXIMIZED_OVERHANG);
-    let fits = inner.width() <= reach.width() && inner.height() <= reach.height();
-    fits && !reach.contains_rect(inner)
+    let fits = inner.width() <= screen.width() + MAXIMIZED_OVERHANG && inner.height() <= screen.height() + MAXIMIZED_OVERHANG;
+    fits && !screen.expand(MAXIMIZED_OVERHANG).contains_rect(inner)
 }
 
 /// The visible part when the host knows the actual desktop layout. Monitor positions
@@ -219,6 +218,12 @@ mod tests {
         let (content, inner) = window(-8.0, -8.0, 1024.0, 640.0);
         let visible = visible_part(content, Some(vec2(911.0, 512.0)), Some(inner), Maximized);
         assert_eq!(visible, Rect::from_min_max(pos2(8.0, 8.0), pos2(919.0, 512.0 - TASKBAR + 8.0)));
+        // Also when it is only a little too tall, or too wide.
+        for (w, h) in [(1366.0, 768.0 + 20.0), (1366.0 + 20.0, 768.0)] {
+            let (content, inner) = window(0.0, 0.0, w, h);
+            let visible = visible_part(content, Some(MONITOR), Some(inner), Maximized);
+            assert_eq!(visible, Rect::from_min_max(pos2(0.0, 0.0), pos2(1366.0, 768.0 - TASKBAR)));
+        }
     }
 
     #[test]
