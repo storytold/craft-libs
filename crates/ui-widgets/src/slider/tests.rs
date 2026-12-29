@@ -1702,6 +1702,47 @@ fn a_set_value_action_publishes_the_accepted_snapped_value() {
     let node = update.nodes.iter().map(|(_, n)| n).find(|n| n.role() == egui::accesskit::Role::SpinButton).expect("the field node");
     assert_eq!(node.numeric_value(), Some(120.0), "the SpinButton publishes the accepted value");
     assert_eq!(node.value(), Some("120"), "the SpinButton text shows the accepted value");
+
+    // Focused SpinButton: the same SetValue request also applies and publishes that frame.
+    {
+        let ctx = Context::default();
+        ctx.enable_accesskit();
+        let style = SliderStyle::from_visuals(&egui::Visuals::light());
+        let mut value = 100.0;
+        let mut response = None;
+        let mut frame = |events: Vec<Event>| {
+            let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 100.0))), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                response = Some(Slider::new(&mut value, 0.0..=400.0, "Zoom", &style).width(200.0).step(10.0).editable(0, "").show(ui));
+            });
+            out.textures_delta.clear();
+            (response.take().expect("the slider was shown"), out)
+        };
+        let (_, full) = frame(vec![]);
+        let update = full.platform_output.accesskit_update.as_ref().expect("accesskit is on");
+        let spin = update.nodes.iter().find(|(_, n)| n.role() == egui::accesskit::Role::SpinButton).map(|(id, _)| *id).expect("the field");
+        let b = update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == egui::accesskit::Role::SpinButton)
+            .and_then(|(_, n)| n.bounds())
+            .expect("the editable field bounds");
+        let p = pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32);
+        frame(vec![Event::PointerMoved(p), pointer(p, true)]);
+        frame(vec![pointer(p, false)]);
+        let (r, full) = frame(vec![Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+            action: egui::accesskit::Action::SetValue,
+            target_node: spin,
+            target_tree: egui::accesskit::TreeId::ROOT,
+            data: Some(egui::accesskit::ActionData::NumericValue(123.0)),
+        })]);
+        assert!(r.changed(), "the focused SetValue action changes the slider");
+        assert_eq!(value, 120.0, "the focused SetValue snaps to the step grid");
+        let update = full.platform_output.accesskit_update.as_ref().expect("accesskit is on");
+        let node = update.nodes.iter().map(|(_, n)| n).find(|n| n.role() == egui::accesskit::Role::SpinButton).expect("the field node");
+        assert_eq!(node.numeric_value(), Some(120.0), "the focused SpinButton publishes the accepted value");
+        assert_eq!(node.value(), Some("120"), "the focused SpinButton text shows the accepted value");
+    }
 }
 
 /// A track drag stays open across another button's release, keeps updating while the
@@ -1760,4 +1801,48 @@ fn another_buttons_release_does_not_complete_the_track_drag() {
     let (_, commits_after_drag, committed_after_drag, _) = frame(vec![pointer(pos2(p.x + 70.0, y), false)]);
     assert_eq!(commits_after_drag, 1, "releasing the initiating button completes the track drag once");
     assert_eq!(committed_after_drag, after_move, "the release applies the value shown before release");
+}
+
+/// Escape cancels a track drag, retiring its saved state so a later external update is not
+/// overwritten when the initiating button is finally released.
+#[test]
+fn escape_cancels_a_track_drag_without_late_completion() {
+    let ctx = Context::default();
+    ctx.enable_accesskit();
+    let style = SliderStyle::from_visuals(&egui::Visuals::light());
+    let mut model = 100.0;
+    let mut commits = 0;
+    let mut committed = 100.0;
+    let mut frame = |events: Vec<Event>, set: Option<f64>| -> (FullOutput, usize, f64, Rect) {
+        if let Some(v) = set {
+            model = v;
+        }
+        let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 100.0))), events, ..Default::default() };
+        let mut rect = Rect::NOTHING;
+        let mut out = ctx.run_ui(input, |ui| {
+            let mut local = model;
+            let resp = Slider::new(&mut local, 10.0..=400.0, "Zoom", &style).width(200.0).mark(100.0).show(ui);
+            rect = resp.rect;
+            if resp.drag_stopped() {
+                model = local;
+                committed = local;
+                commits += 1;
+            }
+        });
+        out.textures_delta.clear();
+        (out, commits, committed, rect)
+    };
+    let (_, _, _, rect) = frame(vec![], None);
+    let y = rect.center().y;
+    let p = pos2(rect.left() + THUMB_RADIUS + 80.0, y);
+    frame(vec![Event::PointerMoved(p), pointer(p, true)], None);
+    frame(vec![Event::PointerMoved(pos2(p.x + 30.0, y))], None);
+    let (_, commits_escape, committed_escape, _) = frame(vec![key(Key::Escape)], None);
+    assert_eq!(commits_escape, 0, "Escape cancels the drag without completion");
+    assert_eq!(committed_escape, 100.0, "the model keeps its value on cancellation");
+    let (_, commits_after, _, _) = frame(vec![], Some(200.0));
+    assert_eq!(commits_after, 0, "no completion is reported while the button is held");
+    let (_, commits_release, committed_release, _) = frame(vec![pointer(pos2(p.x + 30.0, y), false)], None);
+    assert_eq!(commits_release, 0, "releasing after an Escape-cancelled drag does not complete it");
+    assert_eq!(committed_release, 100.0, "the external value is not replaced by the cancelled drag: {committed_release}");
 }

@@ -426,6 +426,7 @@ impl<'a> Slider<'a> {
         let released = initiating.is_some_and(|button| ui.input(|i| i.pointer.button_released(button)));
         let other_release = initiating
             .is_some_and(|button| ui.input(|i| !i.pointer.button_released(button) && i.pointer.any_released() && i.pointer.button_down(button)));
+        let cancelled = response.drag_stopped() && !released && !other_release;
         if enabled
             && response.double_clicked()
             && let Some(mark) = self.mark
@@ -436,7 +437,8 @@ impl<'a> Slider<'a> {
                 response.mark_changed();
             }
             *thumb_fraction = self.fraction(v);
-        } else if let Some(p) = response.interact_pointer_pos()
+        } else if !cancelled
+            && let Some(p) = response.interact_pointer_pos()
             && (response.dragged() || response.clicked() || response.drag_started() || (response.drag_stopped() && !other_release))
         {
             let f = f64::from(((p.x - x0) / (x1 - x0).max(1.0)).clamp(0.0, 1.0));
@@ -450,6 +452,12 @@ impl<'a> Slider<'a> {
                 response.mark_changed();
             }
         }
+        if cancelled {
+            // Escape cancelled the native drag: retire the saved state and do not report a
+            // completion, instead of refreshing it for a later release or external value update.
+            ui.data_mut(|d| d.remove::<(PointerButton, u64, f64)>(drag_id));
+            response.flags.remove(egui::response::Flags::DRAG_STOPPED);
+        }
         if other_release {
             // Another button's release ended egui's drag bookkeeping while the drag's own button
             // is still held: hide completion and restore the drag so movement keeps updating it.
@@ -461,7 +469,10 @@ impl<'a> Slider<'a> {
         // so a caller that applies on release (and re-seeds `value` from its model every frame)
         // gets the dragged-to value, not the one it started from. This settles a drag that began
         // while visible even if the track is clipped on its release frame.
-        if released && let Some(f) = fraction {
+        if !cancelled
+            && released
+            && let Some(f) = fraction
+        {
             let v = self.value_at(f);
             if v != *self.value {
                 *self.value = v;
@@ -592,7 +603,10 @@ impl<'a> Slider<'a> {
             let access_increment = prev_field_id.is_some_and(|id| {
                 ui.input(|i| {
                     use egui::accesskit::Action;
-                    i.num_accesskit_action_requests(id, Action::Increment) + i.num_accesskit_action_requests(id, Action::Decrement) > 0
+                    i.num_accesskit_action_requests(id, Action::Increment)
+                        + i.num_accesskit_action_requests(id, Action::Decrement)
+                        + i.num_accesskit_action_requests(id, Action::SetValue)
+                        > 0
                 })
             });
             let increment = arrow_increment || access_increment;
