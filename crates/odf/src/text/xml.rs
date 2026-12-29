@@ -61,9 +61,20 @@ pub(super) fn events_at(xml: &[u8], mut f: impl FnMut(Ev, (usize, usize))) {
         let span = events.span();
         let at = (span.start, span.end);
         match ev {
-            craft_xml::Event::Start { name, mut attrs } => {
-                attrs.truncate(128);
-                f(Ev::Start(name, attrs), at)
+            craft_xml::Event::Start { name, attrs } => {
+                // At most 128 ordinary attributes are kept per element; namespace declarations
+                // are always kept, so an element's own prefix bindings survive that cutoff.
+                let mut kept: Vec<(String, String)> = Vec::with_capacity(attrs.len());
+                let mut ordinary = 0usize;
+                for (name, value) in attrs {
+                    if name == "xmlns" || name.starts_with("xmlns:") {
+                        kept.push((name, value));
+                    } else if ordinary < 128 {
+                        ordinary += 1;
+                        kept.push((name, value));
+                    }
+                }
+                f(Ev::Start(name, kept), at)
             }
             craft_xml::Event::End { name } => f(Ev::End(name), at),
             craft_xml::Event::Text(t) | craft_xml::Event::CData(t) => f(Ev::Text(t), at),

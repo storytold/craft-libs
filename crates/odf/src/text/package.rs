@@ -927,14 +927,22 @@ fn with_kept_files(
     }
     // A file linked, or one in a folder linked (an object's).
     let dir_prefixes: std::collections::HashSet<&str> = wanted.iter().chain(&styles_wanted).map(|w| w.trim_end_matches('/')).collect();
+    // A path is looked up in its ancestor directories, at most [`MAX_LINK_DEPTH`] of them: the
+    // walk stays linear in the path's length instead of hashing every prefix of a deep path.
+    const MAX_LINK_DEPTH: usize = 32;
     let linked = |p: &str| {
         if wanted.contains(p) || styles_wanted.contains(p) {
             return true;
         }
         let mut cur = p;
+        let mut depth = 0usize;
         while let Some((dir, _)) = cur.rsplit_once('/') {
             if dir_prefixes.contains(dir) {
                 return true;
+            }
+            depth += 1;
+            if depth >= MAX_LINK_DEPTH {
+                break;
             }
             cur = dir;
         }
@@ -1541,23 +1549,60 @@ fn resolve_attr(name: &str, scope: &NsMap) -> (Option<std::sync::Arc<str>>, Stri
 fn set_tag_attributes(open: &str, updates: &[(&str, Option<&str>)], scope: &NsMap) -> String {
     let (name_end, attrs) = scan_open_attrs(open);
     let local = scope_with_tag_decls(open, &attrs, scope);
-    let targets: Vec<(Option<std::sync::Arc<str>>, String, Option<&str>)> = updates
-        .iter()
-        .map(|(name, value)| {
-            let (uri, local) = resolve_attr(name, &local);
-            (uri, local, *value)
-        })
-        .collect();
+    // Each update names an ODF attribute: it is written under a prefix bound to the ODF
+    // namespace in this element's scope (the retained tag may rebind that prefix to something
+    // else), and the prefix is declared here when the scope does not bind it.
+    let mut targets: Vec<(Option<String>, String, Option<&str>, String)> = Vec::new();
+    let mut decls: Vec<(String, String)> = Vec::new();
+    for (name, value) in updates {
+        let (canonical, local_name) = match name.split_once(':') {
+            Some((prefix, local)) => (prefix, local),
+            None => ("", *name),
+        };
+        let target_uri = known_ns(canonical).map(str::to_string);
+        let prefix = match &target_uri {
+            Some(uri) => {
+                if local.get(canonical).is_some_and(|u| u.as_ref() == uri.as_str()) {
+                    canonical.to_string()
+                } else {
+                    let mut pick = None;
+                    for (p, u) in &local {
+                        if !p.is_empty() && u.as_ref() == uri.as_str() {
+                            pick = Some(p.clone());
+                            break;
+                        }
+                    }
+                    match pick {
+                        Some(p) => p,
+                        None => {
+                            let decl = (canonical.to_string(), uri.clone());
+                            if !decls.contains(&decl) {
+                                decls.push(decl);
+                            }
+                            canonical.to_string()
+                        }
+                    }
+                }
+            }
+            None => String::new(),
+        };
+        let emit = if prefix.is_empty() { local_name.to_string() } else { format!("{prefix}:{local_name}") };
+        targets.push((target_uri, local_name.to_string(), *value, emit));
+    }
     let mut out = String::with_capacity(open.len() + 32);
     out.push_str(&open[..name_end]);
+    for (prefix, uri) in &decls {
+        out.push_str(&format!(" xmlns:{prefix}=\"{uri}\""));
+    }
     let mut done = vec![false; updates.len()];
     for (start, end, name) in &attrs {
         let (uri, local_name) = resolve_attr(name, &local);
-        if let Some(pos) = targets.iter().position(|(u, l, _)| *u == uri && *l == local_name) {
+        let uri = uri.map(|u| u.to_string());
+        if let Some(pos) = targets.iter().position(|(u, l, _, _)| *u == uri && *l == local_name) {
             done[pos] = true;
-            if let Some(value) = updates[pos].1 {
+            if let Some(value) = targets[pos].2 {
                 out.push(' ');
-                out.push_str(updates[pos].0);
+                out.push_str(&targets[pos].3);
                 out.push_str("=\"");
                 out.push_str(value);
                 out.push('"');
@@ -1567,12 +1612,12 @@ fn set_tag_attributes(open: &str, updates: &[(&str, Option<&str>)], scope: &NsMa
             out.push_str(&open[*start..*end]);
         }
     }
-    for (pos, (name, value)) in updates.iter().enumerate() {
+    for pos in 0..updates.len() {
         if !done[pos]
-            && let Some(value) = value
+            && let Some(value) = targets[pos].2
         {
             out.push(' ');
-            out.push_str(name);
+            out.push_str(&targets[pos].3);
             out.push_str("=\"");
             out.push_str(value);
             out.push('"');
@@ -2267,9 +2312,9 @@ mod setting_tests {
         let styles = r##"<office:document-styles xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:s="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:ext="urn:ext"><office:automatic-styles><s:page-layout-properties xmlns:f="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible&#58;1.0" f:background-color="#111111" ext:background-color="#222222"/></office:automatic-styles></office:document-styles>"##;
         let out = super::set_page_background_color(styles.to_string(), Some(craft_wordmodel::props::Rgb(0x12, 0x34, 0x56)));
         assert_eq!(out.matches("background-color").count(), 2, "one FO attribute plus the foreign one: {out}");
-        assert!(out.contains(r##"fo:background-color="#123456""##), "{out}");
+        // The colour is written under a prefix bound to the ODF FO namespace here (`f`).
+        assert!(out.contains(r##"f:background-color="#123456""##), "{out}");
         assert!(out.contains(r##"ext:background-color="#222222""##), "{out}");
-        assert!(!out.contains("f:background-color"), "{out}");
     }
 
     #[test]
