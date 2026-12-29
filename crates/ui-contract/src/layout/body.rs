@@ -2599,12 +2599,14 @@ fn with_spread<R>(ctx: &egui::Context, env: &Env, f: impl FnOnce(&mut Spread) ->
 /// `leasts`, with `gap` between them: blank room goes first, then the children that narrow without losing a label,
 /// then the others, each turn from the row's end (`shrink_in_turns`). A row that does not fit its children at their
 /// least, has a different child count in the two sweeps, or has a child asking for non-finite width holds the leasts
-/// without caps.
-fn spread_widths(asked: &[SpreadChild], leasts: Vec<f32>, gap: f32, room: f32) -> SpreadRooms {
+/// without caps where its children `overflow` it. Where they took no more than the row, it holds nothing: the leasts
+/// would only take width from the first children, whose content would run over the next.
+fn spread_widths(asked: &[SpreadChild], leasts: Vec<f32>, gap: f32, (room, overflow): (f32, bool)) -> SpreadRooms {
     let fixed = gap * asked.len().saturating_sub(1) as f32;
     let fits = fixed + leasts.iter().sum::<f32>() - room < 0.5;
     if asked.len() != leasts.len() || !fits || !asked.iter().all(|child| child.width.is_finite()) {
-        return SpreadRooms::Held { widths: leasts, shared: false };
+        // No widths give the rooms of `Rest`, and the leasts still join the row's transcript (`spread_holds`).
+        return SpreadRooms::Held { widths: if overflow { leasts } else { Vec::new() }, shared: false };
     }
     let units: Vec<ShrinkUnit> =
         asked.iter().zip(&leasts).map(|(child, least)| ShrinkUnit { ideal: child.width, least: least.min(child.width) }).collect();
@@ -2664,11 +2666,12 @@ fn run_spread<R>(
         return (inner, natural(&spread));
     }
     let room = ui.available_rect_before_wrap().size();
+    // Half a point: less than a pixel shows at any scale the box runs.
+    let overflows = |spread: &Spread| spread.natural > room.x + 0.5;
     let ((inner, spread), rect, short) = crate::contract::keeping_ids(&ctx, || {
         let mut first = laid_out_child(ui, layout);
         let (inner, spread) = run(&mut first, env, (None, SpreadRooms::Rest), SpreadSweep::Place, body);
-        // Half a point: less than a pixel shows at any scale the box runs.
-        let short = spread.as_ref().is_some_and(|spread| spread.count >= 2 && room.x.is_finite() && (spread.cut || spread.natural > room.x + 0.5));
+        let short = spread.as_ref().is_some_and(|spread| spread.count >= 2 && room.x.is_finite() && (spread.cut || overflows(spread)));
         (((inner, spread), first.min_rect(), short), short)
     });
     let (inner, spread) = if short {
@@ -2689,7 +2692,8 @@ fn run_spread<R>(
             })
         };
         let leasts = probe(ui, body, SpreadSweep::Least).into_iter().map(|child| child.width).collect();
-        let held = spread_widths(&probe(ui, body, SpreadSweep::Asks), leasts, gap, room.x);
+        let overflow = spread.as_ref().is_some_and(overflows);
+        let held = spread_widths(&probe(ui, body, SpreadSweep::Asks), leasts, gap, (room.x, overflow));
         child::block(ui, None, layout, |ui| run(ui, env, (None, held), SpreadSweep::Place, body)).0
     } else {
         ui.advance_cursor_after_rect(rect);
