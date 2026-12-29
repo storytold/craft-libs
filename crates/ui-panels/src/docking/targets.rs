@@ -582,7 +582,7 @@ pub(crate) struct Landing<P> {
 
 impl<P: Clone + Hash> Landing<P> {
     fn of(dock: Id, target: &Target<P>) -> Self {
-        Landing { spot: target.spot.clone(), applies: target.applies, line: target.line, place: dock.with(&target.spot) }
+        Landing { spot: target.spot.clone(), applies: target.applies, line: target.line, place: dock.with(egui::util::hash(&target.spot)) }
     }
 }
 
@@ -600,7 +600,16 @@ pub enum Ground {
     OverCanvas,
 }
 
-craft_ui_contract::stays!(Ground);
+/// The ground has no place of its own: a replay at another place keeps it.
+impl crate::runtime::Shift for Ground {
+    fn shifted(&self, _: &egui::RecordShift) -> Self {
+        *self
+    }
+
+    fn snapped(&self, _: &Self, _: f32) -> Self {
+        *self
+    }
+}
 
 /// The spots of one dock in one pass with their hit rects, and the room the dock laid its panels out in. Spots are
 /// added back to front.
