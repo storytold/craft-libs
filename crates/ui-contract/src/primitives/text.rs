@@ -9,7 +9,7 @@ use crate::style::{DataColor, LetterCase, StyleColor, TypeRole, UiTokens};
 use craft_behavior::layout_memory::measure_tolerance;
 use craft_i18n::Direction;
 use craft_theme::variant::Tone;
-use egui::epaint::text::{FontCacheRevision, PlacedRow};
+use egui::epaint::text::{FontCacheRevision, LineBreakKind, LineBreaker as _, PlacedRow, SimpleLineBreaker};
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{Color32, Context, Galley};
 use std::borrow::Cow;
@@ -158,6 +158,27 @@ impl<'a> TextRun<'a> {
         self.spans.iter().map(|s| s.text.as_ref()).collect()
     }
 
+    /// The words of the run, each a run of its own in the style of the spans it is in. A no-break space ends no word.
+    pub(crate) fn words(&self) -> Vec<TextRun<'_>> {
+        let words = words_of(self.spans.iter().map(|span| span.text.as_ref()));
+        let part = |(at, range): (usize, Range<usize>)| {
+            let span = self.spans.get(at)?;
+            Some(span.with_text(span.text.get(range)?))
+        };
+        let word = |parts: Vec<(usize, Range<usize>)>| TextRun {
+            spans: parts.into_iter().filter_map(part).collect(),
+            role: self.role,
+            color: self.color,
+            wrap: self.wrap,
+            ltr: self.ltr,
+            align: self.align,
+            rotation: self.rotation,
+            link_color: self.link_color,
+            size_scale: self.size_scale,
+        };
+        words.into_iter().map(word).collect()
+    }
+
     /// Borrows the common single-span case; only a multi-span run needs joining.
     fn full_text_cow(&self) -> Cow<'_, str> {
         match self.spans.as_slice() {
@@ -167,7 +188,94 @@ impl<'a> TextRun<'a> {
     }
 }
 
-/// The galley moved so its rect starts at x = 0: egui anchors a centred or right-aligned galley at its centre or
+impl Span<'_> {
+    fn with_text<'a>(&self, text: &'a str) -> Span<'a> {
+        Span {
+            text: Cow::Borrowed(text),
+            italic: self.italic,
+            tabular: self.tabular,
+            mono: self.mono,
+            role_size: self.role_size,
+            muted: self.muted,
+            shortcut: self.shortcut,
+            highlight: self.highlight,
+            underline: self.underline,
+            strikethrough: self.strikethrough,
+            strong: self.strong,
+            link: self.link,
+            flag: self.flag,
+        }
+    }
+}
+
+/// The words of the text that `pieces` join to, each as the parts of the pieces it covers (a piece's index and the bytes
+/// of it). A line breaks after white space other than a no-break space, so a word can go on into the next piece. Where it
+/// also breaks between two characters (Chinese and Japanese), a word between such breaks has at least four characters.
+/// The last word before white space or the end of the text can be shorter. A fallback break, as after a hyphen, ends
+/// no word. The breaks are those of the default line breaker: a `Context` does not tell of another one set on it.
+pub(super) fn words_of<'p>(pieces: impl Iterator<Item = &'p str>) -> Vec<Vec<(usize, Range<usize>)>> {
+    let mut text = String::new();
+    let starts: Vec<usize> = pieces
+        .map(|piece| {
+            let start = text.len();
+            text.push_str(piece);
+            start
+        })
+        .collect();
+    let mut breaks = Vec::new();
+    SimpleLineBreaker.line_breaks(&text, None, &mut breaks);
+    let ends = breaks.iter().filter(|at| at.kind == LineBreakKind::Soft { penalty: 0 }).map(|at| at.offset).chain([text.len()]);
+    let space = |c: char| c.is_whitespace() && c != '\u{a0}';
+    let mut words = Vec::new();
+    let mut start = 0;
+    // The piece the next word starts in, or one before it.
+    let mut first = 0;
+    for end in ends {
+        let Some(line) = text.get(start..end) else { continue };
+        let word = line.trim_matches(space);
+        let between = end < text.len() && !line.ends_with(space);
+        if between && word.chars().count() < TextRun::READABLE_CHARACTERS {
+            continue;
+        }
+        let from = start + (line.len() - line.trim_start_matches(space).len());
+        start = end;
+        if word.is_empty() {
+            continue;
+        }
+        let to = from + word.len();
+        while starts.get(first + 1).is_some_and(|next| *next <= from) {
+            first += 1;
+        }
+        let covered = starts.iter().enumerate().skip(first).take_while(|(_, piece)| **piece < to);
+        let parts = covered.filter_map(|(at, piece)| {
+            let piece_end = starts.get(at + 1).copied().unwrap_or(text.len());
+            let (part, part_end) = (from.max(*piece), to.min(piece_end));
+            (part < part_end).then(|| (at, part - piece..part_end - piece))
+        });
+        words.push(parts.collect());
+    }
+    words
+}
+
+#[cfg(all(feature = "testing", any(test, feature = "suite")))]
+pub(crate) mod word_trials {
+    use super::words_of;
+    use crate::testing::trial;
+
+    #[trial]
+    fn a_word_goes_on_across_pieces_and_no_break_spaces() {
+        let words = |pieces: &[&str]| -> Vec<String> {
+            words_of(pieces.iter().copied()).into_iter().map(|parts| parts.into_iter().map(|(at, range)| &pieces[at][range]).collect()).collect()
+        };
+        assert_eq!(words(&["see the ", "style\u{a0}guide", ". Then\n", "", " go"]), ["see", "the", "style\u{a0}guide.", "Then", "go"]);
+        assert_eq!(words(&["a well-known/path"]), ["a", "well-known/path"]);
+        // Characters a line breaks between: no word of fewer than four, and none that starts with a closing mark.
+        assert_eq!(words(&["書類を", "保存する。次へ"]), ["書類を保", "存する。", "次へ"]);
+        assert_eq!(words(&["", " "]), Vec::<String>::new());
+    }
+}
+
+/// The galley moved so its rect starts at x = 0:egui anchors a centred or right-aligned galley at its centre or
 /// right edge, while every caller places a layout by its top-left corner.
 pub(super) fn anchored_at_start(mut galley: Arc<Galley>) -> Arc<Galley> {
     let shift = -galley.rect.min.x;
@@ -1006,7 +1114,7 @@ fn is_direction_mark(c: char) -> bool {
 }
 
 /// The start of each visible character in `kept`, followed by the end of `kept`.
-fn shown_ends(full: &str, kept: Range<usize>) -> Vec<usize> {
+pub(super) fn shown_ends(full: &str, kept: Range<usize>) -> Vec<usize> {
     let text = full.get(kept.clone()).unwrap_or_default();
     text.char_indices().filter(|(_, c)| !is_direction_mark(*c)).map(|(at, _)| kept.start + at).chain([kept.end]).collect()
 }

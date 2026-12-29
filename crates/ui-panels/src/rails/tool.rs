@@ -143,6 +143,8 @@ pub struct ToolRailOutput<T> {
     pub select: Option<T>,
     /// The shown tool of a slot that was double clicked; the host decides what that means.
     pub double_clicked: Option<T>,
+    /// The tool whose settings row ran, in the menu a right click opened ([`RailTool::settings`]).
+    pub settings: Option<T>,
     /// The Edit Toolbar button's response while the rail shows it: the drawer takes it as its opener
     /// ([`ToolbarDrawer::opened_by`](crate::rails::ToolbarDrawer::opened_by)). While the rail shows the Extra Tools
     /// slot in its place this is `None`.
@@ -176,6 +178,8 @@ impl<T: Value> Outcome for ToolRailOutput<T> {
 enum RailEvent<T> {
     Select(T),
     DoubleClicked(T),
+    /// A tool's settings row ran.
+    Settings(T),
     Flyout(SlotId),
     Dropped(ToolDropped),
     TornOff(TornOff<SlotId>),
@@ -920,6 +924,9 @@ impl<T: Value + MemoProps + PlainData> ExtraSlot<'_, T> {
         if out.double_clicked {
             events.push(RailEvent::DoubleClicked(shown.id.clone()));
         }
+        if out.settings_ran {
+            events.push(RailEvent::Settings(shown.id.clone()));
+        }
         if out.lead_ran {
             events.push(RailEvent::EditToolbarRow);
         }
@@ -1051,6 +1058,9 @@ fn slot_button<T: Value + MemoProps + PlainData>(props: &mut SlotProps<'_, T>, u
     if out.double_clicked {
         sent.send(RailEvent::DoubleClicked(shown.id.clone()));
     }
+    if out.settings_ran {
+        sent.send(RailEvent::Settings(shown.id.clone()));
+    }
     if out.opened {
         sent.send(RailEvent::Flyout(slot.id));
     }
@@ -1101,10 +1111,12 @@ impl<'a, T: Value + MemoProps + PlainData + 'static> ToolRail<'a, T> {
         let (mut select, mut double_clicked, mut flyout, mut dropped, mut torn_off, mut ran, mut measured) =
             (None, None, None, None, None, None, None);
         let (mut edit_toolbar_row, mut edit_toolbar_clicked) = (false, false);
+        let mut settings = None;
         for event in events {
             match event {
                 RailEvent::Select(tool) => select = Some(tool),
                 RailEvent::DoubleClicked(tool) => double_clicked = Some(tool),
+                RailEvent::Settings(tool) => settings = Some(tool),
                 RailEvent::Flyout(slot) => flyout = Some(slot),
                 RailEvent::Dropped(drop) => dropped = Some(drop),
                 RailEvent::TornOff(torn) => torn_off = Some(torn),
@@ -1122,6 +1134,7 @@ impl<'a, T: Value + MemoProps + PlainData + 'static> ToolRail<'a, T> {
         ToolRailOutput {
             select,
             double_clicked,
+            settings,
             edit_toolbar,
             edit_toolbar_clicked,
             edit_toolbar_row,
@@ -1189,6 +1202,7 @@ impl<T: Value + MemoProps + PlainData + 'static> Component for ToolRail<'_, T> {
             response: cx.response.clone(),
             select: None,
             double_clicked: None,
+            settings: None,
             edit_toolbar: None,
             edit_toolbar_clicked: false,
             edit_toolbar_row: false,

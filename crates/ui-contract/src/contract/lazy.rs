@@ -1,7 +1,7 @@
 //! `Lazy`: a child of a scroll area that runs only while it is in view, and the runner a memoized view shares with it
 //! (`runtime::lazy`).
 
-use crate::layout::{flow_region, room_moved, take_cell, take_in_flow};
+use crate::layout::{GivesWay, flow_region, room_moved, take_cell, take_in_flow};
 use crate::runtime::egui::alloc;
 use crate::runtime::env::{Env, Flow, Shrink};
 use crate::runtime::focus;
@@ -479,7 +479,7 @@ fn place_skipped(ui: &mut Ui, env: &Env, (id, memo): (egui::Id, bool), rect: Rec
     let took = place_view(ui, env, rect, (own, content_facts));
     if let Some(Shrink::Count(row)) = env.shrink {
         let width = rect.width();
-        crate::layout::report_shrink(ui.ctx(), row, id, width, width, Some((width, width)), (false, None));
+        crate::layout::report_shrink(ui.ctx(), row, id, width, width, Some((width, width)), (GivesWay::Last, None));
     }
     took
 }
@@ -723,7 +723,7 @@ fn place_unit(
     let Some((axis, weight)) = fills.filter(|(axis, _)| env.shares() == Some(*axis)) else {
         let took = place_view(ui, env, rect, content);
         match shrink {
-            Some(Shrink::Count(row)) => crate::layout::report_shrink(&ctx, row, id, rect.width(), rect.width(), None, (false, None)),
+            Some(Shrink::Count(row)) => crate::layout::report_shrink(&ctx, row, id, rect.width(), rect.width(), None, (GivesWay::Last, None)),
             Some(Shrink::Least(row)) => crate::layout::report_least(&ctx, row, id, rect.width()),
             _ => {}
         }
