@@ -62,7 +62,8 @@ centered, aligned right or justified, and for fields that hold values no sample 
 
 The scale of a paragraph text's transform sizes its frame without stretching the letters. A scale
 that flattens a side stays in the matrix. Paragraph text of versions 7 to 15 in several columns reads
-as one column from the top of its frame, with the unsupported-objects warning.
+as one column from the top of its frame, with the unsupported-objects warning. A paragraph that
+flows inside a shape reads as editable text in a rectangular frame and gives the same warning.
 
 In text of version 16 and later, spacing between characters and words, indents, bullets, drop caps,
 hyphenation, tab characters, dashed text outlines, underlines, shifted or turned characters and colors
@@ -329,6 +330,11 @@ which gives the length of a file and the bytes at an offset. They return the dra
 `read_with_blends`, `read_with_effects` and `read_cmx` return for the same bytes in memory. The first
 error of the `ReadAt` ends the read and is returned as `ReadError::Source`.
 
+The reader calls `ReadAt::check_memory` before it allocates a range of the file, what a compressed
+list or package member inflates to, or a decoded picture. An error from it ends the read the same way.
+By default it lets every allocation go ahead. The tables of chunks and objects, which `Limits` bounds,
+and the decoders' working buffers of a fixed size are not announced.
+
 | File | Bytes read |
 |---|---|
 | RIFF files | chunk headers and record IDs used for lookups, and the chunks that the drawing needs, in blocks of 16 KiB or, for a longer chunk, its own range |
@@ -340,7 +346,9 @@ The blocks and ranges of RIFF and `.cmx` files and the bytes of stored package m
 memory until the read ends. The raw package directory and headers are temporary. For compressed
 lists and deflated package members, the inflated bytes stay. A damaged RIFF or `.cmx` file with
 overlapping chunks may be read whole, with up to three times its size held. `is_cdr_from` recognizes
-a drawing, zipped ones included, from the same source. `is_cmx` needs the first 12 bytes only.
+a drawing, zipped ones included, from the same source. `is_cdr_within` and `is_cdr_from_within` take
+`Limits`, so that a package with more members than the default is recognized too. `is_cmx` needs the
+first 12 bytes only.
 
 ## Limits
 
@@ -358,5 +366,10 @@ of a version 1 or 2 file counts toward the chunk count, and the transform entrie
 object are held to the arguments one record may have. A package's
 data stream is read once however many lines of `content/dataFileList.dat` name it. A redirected
 list whose bytes overlap those of an earlier redirected list is left out with the damage warning.
-Other records may share bytes, and the bytes read again may add up to the member limit; past it
-the records are left out with the limit warning.
+Each other redirected record is compared with earlier records that took their bytes from the same
+package member without sharing them. If it shares any byte with those records, its full length
+counts toward `Limits::shared_bytes`.
+Records past the limit are left out with a warning. Bytes inflated from package members needed only
+for blends and live drop shadows count separately toward `Limits::blend_bytes`. Stored members
+count nothing toward this limit. A lower `Limits::inflated` applies to those inflated bytes too.
+`Limits::input` holds for the file, and the RIFF stream inside a package is held to the member limit.

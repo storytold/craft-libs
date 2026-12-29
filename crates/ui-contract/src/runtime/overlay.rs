@@ -1735,6 +1735,25 @@ pub(crate) fn key_layer_at_end(ctx: &Context, scopes: &[Id]) -> LayerKeys {
     layer_keys(ctx, scopes, None, |pass| &pass.current)
 }
 
+/// Whether the body of a modal over the window lies over `layer` at the screen place `at`, for a hook at the end of a
+/// pass: judged by the modals this pass showed, without one `layer` lies in.
+pub(crate) fn modal_body_at_end(ctx: &Context, layer: Layer, at: Pos2) -> bool {
+    let bodies: Vec<Layer> = with_pass(ctx, |pass| {
+        let shown = pass.current.iter().filter(|entry| entry.blocks_window() && !entry.exiting && !entry.window);
+        shown.filter(|entry| entry.rect.contains(at)).map(|entry| entry.layer).collect()
+    });
+    bodies.into_iter().any(|body| !areas::within_layer(ctx, layer, body))
+}
+
+/// The key class of the layer a focus in `scopes` (innermost first) is in, for a hook at the end of a pass: judged by
+/// the layers this pass showed, whatever modal layer stands above. `None` when it is in no layer.
+pub(crate) fn layer_class_at_end(ctx: &Context, scopes: &[Id]) -> Option<OwnerClass> {
+    with_pass(ctx, |pass| {
+        let shown = |scope: &Id| pass.current.iter().find(|entry| entry.id == *scope && !entry.exiting);
+        scopes.iter().find_map(shown).map(|entry| entry.keys)
+    })
+}
+
 fn layer_keys(ctx: &Context, scopes: &[Id], below: Option<Id>, shown: impl Fn(&Pass) -> &Vec<OpenEntry>) -> LayerKeys {
     let viewport = pass::current_viewport(ctx);
     let stack = with_persist(ctx, viewport, |persist| persist.stack.clone());

@@ -59,8 +59,8 @@ pub(crate) use tokens::root_token_resolves;
 use tokens::tokens_for;
 pub use values::EnterConfirms;
 pub use values::{
-    AltCodeKeys, AltCodePages, ArenaId, ColumnAlign, InBar, InDialogButtonRow, MotionPolicy, PaneEdge, PopupRegion, PressKeepsFocus, RowPressed,
-    Scale, ScaleChoice, WheelSpeed,
+    AltCodeKeys, AltCodePages, ArenaId, ColumnAlign, InBar, InDialogButtonRow, ListItemMotion, MotionPolicy, PaneEdge, PopupRegion, PressKeepsFocus,
+    RowPressed, Scale, ScaleChoice, WheelSpeed,
 };
 pub use view::EnvView;
 
@@ -751,6 +751,8 @@ impl Scoped {
         self.inherited_mut().values.set(PressKeepsFocus(false));
         self.inherited_mut().values.set(EnterConfirms(false));
         self.inherited_mut().values.set(windows::OnMoveBand(false));
+        self.inherited_mut().values.set(crate::style::PanelRules::Theme);
+        self.inherited_mut().values.set(crate::style::BarRules(None));
     }
 
     /// Keep the outermost fitting row in this strip view as the reveal target, in the view's layer.
@@ -946,6 +948,7 @@ impl Scoped {
             }
             key.feed_hash(&(
                 std::mem::discriminant(&self.motion.mode),
+                self.motion.controls,
                 self.canvas_pattern,
                 self.tab_toggles_chrome,
                 self.escape_leaves_fields,
@@ -1098,6 +1101,7 @@ impl Env {
         let tokens = tokens_for(ctx, &inputs);
         let mut motion = MotionPolicy::new(motion_mode(ctx, resolved.motion), tokens.tokens().motion);
         motion.caret = system::caret_blink(ctx);
+        motion.controls = root.control_motion;
         let os = windows::os_of(ctx);
         let scale = Scale(pixels_per_point);
         let line_ratio = crate::fonts::stack_facts(ctx).line_ratio;
@@ -1304,8 +1308,9 @@ impl Env {
     }
 
     /// This env for a body that starts a layout room of its own (a layer, a pane): the flow grid and the content
-    /// column of the room around it do not reach in. When opened inside a bar, it leaves the bar (`InBar(false)`) and
-    /// recomputes the env key so styles do not reuse the bar's cache entries.
+    /// column of the room around it do not reach in. When opened inside a bar or a tool rail, it leaves the bar
+    /// (`InBar(false)`) and the look of its rules (`BarRules(None)`) and recomputes the env key so styles do not reuse
+    /// the bar's cache entries.
     pub(crate) fn new_room(&self) -> Env {
         let reset = |scoped: &mut Scoped| {
             scoped.start_room();
@@ -1313,11 +1318,12 @@ impl Env {
             scoped.lazy = None;
             scoped.measure = None;
         };
-        if self.get::<InBar>().0 {
+        if self.get::<InBar>().0 || self.get::<crate::style::BarRules>().0.is_some() {
             self.derive(|scoped| {
                 reset(scoped);
                 // A pane opened from a bar is not the bar's line.
                 scoped.inherited_mut().values.set(InBar(false));
+                scoped.inherited_mut().values.set(crate::style::BarRules(None));
             })
         } else {
             self.derive_local(reset)

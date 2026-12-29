@@ -212,8 +212,8 @@ pub fn clip(text: &str, max: usize) -> String {
 }
 
 /// Create `path`, which must not exist yet, holding `bytes` and readable only by the person: mode
-/// `0600` on Unix, and on Windows an access list of the person and SYSTEM only from the moment the
-/// file exists. An existing `path` is an error of kind [`std::io::ErrorKind::AlreadyExists`] and is
+/// `0600` on Unix and no access control list on macOS, and on Windows an access list of the person
+/// and SYSTEM only from the moment the file exists. An existing `path` is an error of kind [`std::io::ErrorKind::AlreadyExists`] and is
 /// left as it is; a file that was created but could not be written is removed again.
 pub(crate) fn create_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     #[cfg(windows)]
@@ -224,14 +224,19 @@ pub(crate) fn create_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     #[cfg(not(windows))]
     {
         use std::io::Write as _;
-        let mut opts = std::fs::OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            opts.mode(0o600);
-        }
-        let mut file = opts.open(path)?;
+        #[cfg(target_os = "macos")]
+        let mut file = craft_owner_only::open_new_file_without_list(path)?;
+        #[cfg(not(target_os = "macos"))]
+        let mut file = {
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt as _;
+                opts.mode(0o600);
+            }
+            opts.open(path)?
+        };
         let written = file.write_all(bytes).and_then(|()| file.flush());
         drop(file);
         if written.is_err() {
@@ -248,8 +253,8 @@ pub(crate) fn private_error(e: &std::io::Error) -> String {
 }
 
 /// Write `bytes` to `path` through a temporary file beside it, readable only by the person (mode
-/// `0600` on Unix; on Windows an access list of the person and SYSTEM only, which replaces the one
-/// an earlier file at `path` had). It fails on a Windows volume that keeps no access lists.
+/// `0600` on Unix, without an access control list on macOS; on Windows an access list of the person
+/// and SYSTEM only, which replaces the one an earlier file at `path` had). It fails on a Windows volume that keeps no access lists.
 /// The temporary file is always a new one: a file someone else left at that name is never written.
 pub fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -273,6 +278,36 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
         }
     }
     Err("can't write the file: no free temporary name".to_string())
+}
+
+/// The open file at `path` and its bytes, for [`drop_access_list`] once the bytes are known to be the
+/// person's chat.
+pub(crate) fn open_and_read(path: &Path) -> std::io::Result<(std::fs::File, Vec<u8>)> {
+    use std::io::Read as _;
+    let mut file = std::fs::File::open(path)?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok((file, bytes))
+}
+
+const MAX_READ_FILE_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Read a regular file at `path` up to 64 MiB. Metadata is checked before reading.
+/// Non-regular files, oversized files and errors count as none.
+pub(crate) fn read_file(path: &Path) -> Option<Vec<u8>> {
+    std::fs::metadata(path).ok().filter(|meta| meta.is_file() && meta.len() <= MAX_READ_FILE_BYTES)?;
+    std::fs::read(path).ok()
+}
+
+/// Remove the access control list that an earlier version could leave on the private `file`, opened at
+/// `path`, on macOS. When that fails, the log has a warning and the file stays in use.
+pub(crate) fn drop_access_list(path: &Path, file: &std::fs::File) {
+    #[cfg(target_os = "macos")]
+    if let Err(e) = craft_owner_only::remove_access_list_if_private(path, file) {
+        log::warn!("the access control list of the saved chat can't be removed ({})", e.kind());
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (path, file);
 }
 
 /// One run of the program: a tool call belongs to the run it arrived in, and acts only while that
@@ -393,17 +428,24 @@ impl Worker {
                             false
                         });
                         // The program's conversation is saved before the panel saves the transcript on
-                        // `Done`: a reopened chat never pairs this turn with an older conversation.
-                        save(&agent, history.as_deref());
+                        // `Done`: a reopened chat pairs this turn with an older conversation only when
+                        // `Unsaved` said so.
+                        if let Err(error) = save(&agent, history.as_deref()) {
+                            sink(ChatEvent::Unsaved { error, left: false });
+                        }
                         sink(ChatEvent::Done { stopped });
                     }
                     Command::Clear => {
                         agent.clear();
-                        save(&agent, history.as_deref());
+                        // Only logged: there is no conversation to lose, and the panel resumes none for
+                        // a chat it reads back empty.
+                        let _ = save(&agent, history.as_deref());
                     }
                     Command::SetConnection(c) => agent.set_connection(c),
                     Command::SetHistory(path) => {
-                        save(&agent, history.as_deref());
+                        if let Err(error) = save(&agent, history.as_deref()) {
+                            sink(ChatEvent::Unsaved { error, left: true });
+                        }
                         history = path;
                         // The next conversation starts empty unless its own file holds one.
                         agent.clear();
@@ -458,7 +500,8 @@ impl Worker {
         self.commands.send(Command::SetConnection(connection)).map_err(|_| STOPPED.to_string())
     }
 
-    /// Move the conversation to another file (the next document's chat).
+    /// Move the conversation to another file (the next document's chat). When the current one can't be
+    /// saved first, [`ChatEvent::Unsaved`] says so.
     pub fn set_history(&self, path: Option<PathBuf>) -> Result<(), String> {
         self.commands.send(Command::SetHistory(path)).map_err(|_| STOPPED.to_string())
     }
@@ -502,19 +545,28 @@ impl Drop for Worker {
     }
 }
 
-fn save(agent: &Agent, path: Option<&Path>) {
-    if let Some(path) = path
-        && let Err(e) = agent.save_history(path)
-    {
-        log::warn!("{e}");
-        // The file left would resume an older conversation than the transcript shows: without it,
-        // the chat goes on in a new one.
-        if let Err(e) = std::fs::remove_file(path)
-            && e.kind() != std::io::ErrorKind::NotFound
-        {
-            log::warn!("can't remove the outdated conversation: {}", e.kind());
-        }
+/// Save the program's conversation to `path`, when the chat has one. The error is for a chat that would
+/// go on without all of its conversation once it is opened again.
+fn save(agent: &Agent, path: Option<&Path>) -> Result<(), String> {
+    let Some(path) = path else { return Ok(()) };
+    let Err(error) = agent.save_history(path) else { return Ok(()) };
+    log::warn!("{error}");
+    // An unchanged conversation in a place that can't be written now is still there to resume.
+    if agent.is_saved_in(path) {
+        return Ok(());
     }
+    // The file left would resume an older conversation than the transcript shows: without it,
+    // the chat goes on in a new one.
+    if let Err(e) = std::fs::remove_file(path)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        log::warn!("can't remove the outdated conversation: {}", e.kind());
+    }
+    // No conversation yet, and no older one that would be resumed in its place.
+    if agent.resume().is_none() && !session::resumes(path) {
+        return Ok(());
+    }
+    Err(error)
 }
 
 /// Whether a saved conversation exists at `path`. A missing file is the normal first-chat case and
@@ -535,6 +587,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn read_file_refuses_an_oversized_file() {
+        let dir = craft_testkit::temp::TempDir::new("agent-read-file").expect("dir");
+        let large = dir.path().join("large");
+        std::fs::File::create(&large).expect("file").set_len(MAX_READ_FILE_BYTES + 1).expect("length");
+        assert!(read_file(&large).is_none());
+
+        let small = dir.path().join("small");
+        std::fs::write(&small, b"chat").expect("write");
+        assert_eq!(read_file(&small).as_deref(), Some(&b"chat"[..]));
+    }
+
+    #[test]
     fn clipping_keeps_both_ends_and_stays_on_char_boundaries() {
         let s = format!("start{}end", "é".repeat(100));
         let out = clip(&s, 40);
@@ -548,10 +612,13 @@ mod tests {
     }
 
     /// Make the folder `dir`, where a new file or folder made without care can be read by others: on
-    /// Windows by the Users group, on Unix by the usual file mode.
+    /// Windows by the Users group, on Unix by the usual file mode, and on macOS also by an entry of the
+    /// folder's access control list.
     #[cfg(any(unix, windows))]
     pub(crate) fn shared_folder(dir: &Path) {
         std::fs::create_dir_all(dir).expect("dir");
+        #[cfg(target_os = "macos")]
+        craft_testkit::temp::share_new_entries(dir).expect("chmod");
         #[cfg(windows)]
         {
             let done = std::process::Command::new("icacls").arg(dir).args(["/grant", "*S-1-5-32-545:(OI)(CI)R"]).output().expect("icacls");
@@ -568,6 +635,8 @@ mod tests {
             let mode = std::fs::metadata(path).expect("metadata").permissions().mode();
             assert_eq!(mode & 0o077, 0, "{}: {mode:o}", path.display());
         }
+        #[cfg(target_os = "macos")]
+        assert!(!craft_owner_only::has_access_list(path).expect("access control list"), "{}", path.display());
         #[cfg(windows)]
         {
             use craft_platform::owner_only;
@@ -591,6 +660,13 @@ mod tests {
         assert_private(&path);
         assert_eq!(std::fs::read_dir(&dir).expect("dir").count(), 1, "no temporary file is left");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Give the file `path` an access control list, as an earlier version could leave it.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn share_file(path: &Path) {
+        let done = std::process::Command::new("/bin/chmod").args(["+a", "everyone allow read"]).arg(path).status().expect("chmod");
+        assert!(done.success() && craft_owner_only::has_access_list(path).expect("access control list"));
     }
 
     #[test]

@@ -5,7 +5,7 @@ use super::regions::footer_in_end;
 use super::reorder::REORDER_SCOPE;
 use super::scroll::scroll_of;
 use super::view::ContainerPass;
-use crate::contract::{ContainerProps, DragBand, Mount, QuietHeader, Scroll};
+use crate::contract::{ContainerProps, DragBand, Mount, QuietHeader, Scroll, WrapWidth};
 use crate::runtime::commands::{self, CommandSet as _, WindowCommand};
 use crate::runtime::env::{AppValues, ArenaId, Scoped, ScrollOwner};
 use crate::style::SurfaceKind;
@@ -142,8 +142,10 @@ impl BodyHooks<'_> {
         {
             scoped.inherited_mut().commands = scoped.commands.pushed(scope, id);
         }
-        // A container given its width (a resized dialog) leaves its paragraphs the room it has.
-        if let Some(wrap) = props.wrap_width.filter(|_| !self.wide()) {
+        // A container given its width (a resized dialog) leaves its paragraphs the room it has. One that wraps at its
+        // room does so at any width it is given, whatever line length it inherits: a form's line of controls in a body
+        // that fills its dialog.
+        if let Some(wrap) = props.wrap_width.filter(|wrap| !self.wide() || *wrap == WrapWidth::Room) {
             scoped.measure = Some(wrap.points(scoped.tokens.tokens())).filter(|points| points.is_finite());
         }
         // A container whose content is at least a size role wide (a wide dialog's credit tab) lays its paragraphs and

@@ -700,9 +700,10 @@ fn rebound_momentary(
     if within(held_mods, mods) { None } else { Some((mods, bound(Mods::NONE))) }
 }
 
-/// Ends a key's held command once neither the board nor the key that started it holds it down. While the board holds
-/// it, notes the board's press as the one that started it, so a keymap change during the hold does not end it. A hold
-/// the board never named falls back to the command's bound keys.
+/// Ends a key's held command once neither the board nor the press that started it holds it down. While the board holds
+/// it, notes the board's press as the one that started it, so a keymap change during the hold does not end it. A key let go
+/// and pressed again while the canvas did not run is another press, whatever it runs now. A hold the board never named
+/// falls back to the command's bound keys.
 ///
 /// A hold that began in another window ends here only once the board and that window have let its key go, or the window
 /// is closed: this window never sees the key, and the canvas that took the press may be gone.
@@ -721,7 +722,10 @@ fn release_when_up(ctx: &Context, at: Id, around: &commands::CommandChain, down:
     let there = elsewhere.map(|place| keys::held_in(ctx, place.viewport));
     let is_down = |key: Key| there.as_ref().map_or_else(|| down.contains(key), |there| there.contains(&key));
     let up = match momentary.held_start() {
-        Some(start) => !is_down(start.key),
+        Some(start) => {
+            let again = keys::press_in(ctx, start.viewport, start.key).is_some_and(|press| Some(press) != start.press);
+            again || !is_down(start.key)
+        }
         None => !commands::bindings(ctx, &commands::CommandRef::from(held))
             .iter()
             .any(|binding| binding.trigger.chord().is_some_and(|chord| is_down(chord.key))),

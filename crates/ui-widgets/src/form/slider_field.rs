@@ -5,7 +5,7 @@ pub(crate) mod stories;
 
 use crate::contract::{
     Access, Accessible as _, Bind, BindCheck, BindMut, Common, Component, Cx, Edit as _, EditResponse, FieldLayout, Focus as _, MeasureCx, Outcome,
-    PaintUi, Props as _, Role, SideLabel, Sizing, Validity, WordSetCx as _,
+    PaintUi, Props as _, Remember as _, Role, SideLabel, Sizing, Validity, WordSetCx as _,
 };
 use crate::primitives::{IconSpec, TextRun};
 use crate::runtime::access::{FieldLabel, FieldLabelRole};
@@ -32,6 +32,13 @@ const LONG_STEP: f64 = 1.0;
 struct PointerFocus {
     requested_for: Option<(Option<egui::IdSalt>, egui::Id)>,
     revision: u64,
+}
+
+/// The edit target of the last pass; `seen` is false before the first one.
+#[derive(Clone, Default)]
+struct LastTarget {
+    seen: bool,
+    key: Option<egui::IdSalt>,
 }
 
 /// How a slider field arranges its caption, number field and slider.
@@ -442,7 +449,8 @@ impl<'a> SliderField<'a> {
     /// ([`NumberField::edit_target`]). Changing the key discards a value typed into the field and not yet committed,
     /// with its editor Undo/Redo and input-method composition, even when the two bound values are equal, so a later
     /// Enter or blur does not commit it to the new target. The field keeps its identity and focus. It also cancels a
-    /// drag on the slider (`CancelReason::HostChanged`), so the rest of that press does not change the new target.
+    /// drag or a wheel run on the slider (`CancelReason::HostChanged`), so the rest of that press or wheel gesture does
+    /// not change the new target.
     #[must_use]
     pub fn edit_target(mut self, key: impl egui::AsIdSalt) -> Self {
         self.edit_target = Some(egui::IdSalt::new(key));
@@ -919,10 +927,15 @@ impl Component for SliderField<'_> {
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        // The parts drop their own edits. Dropping the row's here gives them the new target's value in this pass.
+        let last = std::mem::replace(cx.memory::<LastTarget>(), LastTarget { seen: true, key: self.edit_target });
+        if last.seen && last.key != self.edit_target {
+            cx.drop_edit(self);
+        }
         let Some(policy) = self.key_policy.filter(|policy| policy.is_valid()) else { return };
         let helper = self.look().slider(&cx.label(), shown_of(cx.value()), None, None);
         while let Some((movement, modifiers)) = cx.intents().take_scalar_move() {
-            if !cx.resolved.enabled || cx.resolved.read_only || (cx.gesture().is_some() && !cx.in_wheel_run()) {
+            if !cx.resolved.enabled || cx.resolved.read_only || cx.in_press_gesture() {
                 continue;
             }
             if let Some(next) = helper.scalar_nudged(policy, cx.value().copied(), movement, modifiers) {

@@ -935,7 +935,8 @@ impl<'p> Pass<'p> {
                 Unit::One(param) => pass.row(ui, param, false),
                 Unit::WithNested(param, under) => pass.row_with(ui, param, false, under),
                 Unit::Pair(param, next) => {
-                    Row::new().id_salt(param.key.as_str()).wrap(true).fill_width().show(ui, |ui, _| {
+                    // As the lines of `sides`, the pair holds together up to the room the form has.
+                    Row::new().id_salt(param.key.as_str()).wrap(true).wrap_width(WrapWidth::Room).fill_width().show(ui, |ui, _| {
                         pass.row(ui, param, true);
                         pass.row(ui, next, true);
                     });
@@ -1359,6 +1360,10 @@ impl<'p> Pass<'p> {
             }
             _ => line.show(ui, show),
         }
+        // A stacked row stands in no field, which would show the reason under its control.
+        if let Some(reason) = line.refused.as_ref().filter(|_| layout == SliderFieldLayout::Stacked && !line.bare) {
+            Text::new(reason.clone()).role(TypeRole::Caption).tone(Tone::Bad).show(ui);
+        }
     }
 
     fn popup_range(&mut self, ui: &mut Ui, line: &Line<'_>, range: RangeInclusive<f64>, value: f64, set_step: Option<f64>) {
@@ -1482,7 +1487,7 @@ impl<'p> Pass<'p> {
                 self.note_emptied(line, shown.emptied);
                 self.unparsed |= shown.edit.unparsed;
                 // A whole shown value keeps the precision the stored unit needs, so the row's decimals do not round it again.
-                let slid = shown.slid;
+                let slid = shown.slid || shown.arrow_dragged;
                 let stored = |v: f64| if slid { line.param.slid_value_at(v, places) } else { line.param.range_value_at(v, places) };
                 self.note(&shown.edit.events, |v| v.map(stored));
                 if let Some(value) = shown.edit.value().copied().flatten() {

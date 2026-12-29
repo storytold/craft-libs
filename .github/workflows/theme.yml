@@ -19,6 +19,12 @@ permissions:
   contents: read
 
 env:
+  # A stalled git download is dropped and tried again (scripts/test-git-downloads.py).
+  CARGO_NET_GIT_FETCH_WITH_CLI: "false"
+  CARGO_NET_RETRY: "5"
+  GIT_HTTP_LOW_SPEED_LIMIT: "10000"
+  GIT_HTTP_LOW_SPEED_TIME: "60"
+  HTTP_TIMEOUT: "30"
   # The same property test cases on every run (docs/development.md, "Property tests").
   PROPTEST_RNG_SEED: "1592629887"
 

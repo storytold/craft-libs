@@ -10,6 +10,29 @@ impl Drop for Root {
     }
 }
 
+/// A folder that can't be opened now can still hold the font that an install moved out.
+#[cfg(unix)]
+#[test]
+fn a_temporary_folder_that_cannot_be_opened_is_not_swept() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = Root(std::env::temp_dir().join(format!("craft-font-store-unopened-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&root.0);
+    let stage = Stage::new(&root.0).unwrap();
+    let (path, name) = (root.0.join(STAGING), Path::new(stage.dir.file_name().unwrap()));
+    let staging = open_or_create_folder(&path).unwrap();
+    assert!(!is_waiting(&staging, name), "it has no record");
+    let set_mode = |mode| std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+    set_mode(0o000);
+    if std::fs::metadata(&stage.dir).is_ok() {
+        set_mode(0o755);
+        return; // Modes don't hold root back.
+    }
+    let is_kept = is_waiting(&staging, name);
+    set_mode(0o755);
+    assert!(is_kept);
+    assert!(!is_waiting(&staging, Path::new("1-1")), "it is gone");
+}
+
 /// A new font can't move to the temporary folder, where a folder has its name.
 #[test]
 fn a_new_font_that_cannot_move_out_is_deleted_only_while_it_is_the_stores() {

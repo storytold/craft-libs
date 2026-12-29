@@ -68,12 +68,14 @@ crate has no UI, does no file or network I/O and has no `unsafe` code. File form
   first and returns an error without changing the mesh when a check fails. Charts are projected
   and packed in `f64`. Overlapping projected interiors get separate charts. Stacked faces
   whose projected interiors overlap are moved apart into separate charts, and when a chart's overlap search runs out of its work
-  budget, each of its remaining faces becomes its own chart. A mesh with many stacked faces, or
+  budget, the parts already checked stay whole and each other face becomes its own chart. A mesh with many stacked faces, or
   one that exhausts the budget, can then fail with "UV charts cannot fit" where a layout with
   overlapping charts would fit. Padding uses the
   requested resolution, with a minimum resolution of 16. A layout that cannot fit returns an
   error without changing the mesh. Missing normals use area-weighted `f64` accumulation and normalization.
   A triangle with one corner far from the other two is projected along its own normal, whichever corner comes first.
+  `unwrap::try_weld_ids` gives each vertex the id of its position and returns an error when the
+  memory cannot be reserved. It replaces `unwrap::weld_ids`.
 - **UV G-buffer.** `UvGBuffer` records, for each texel of one material's UV space, the triangle
   and barycentrics under the texel center; `surface_at` turns them into a position, normal and
   tangent frame. `UvGBuffer::new` returns an error for a side of 0 or above `MAX_SIDE` (16,384),
@@ -82,8 +84,9 @@ crate has no UI, does no file or network I/O and has no `unsafe` code. File form
   `UvGBuffer::with_limits` takes those three limits as `GBufferLimits`, for wide strips and
   atlases of many tiles. `GBufferLimits::UNLIMITED` accepts sides up to `MAX_EXACT_SIDE`
   (2^29) and every texel and band count that fits in memory.
-  `overlaps` counts the texels under overlapping triangles, each once. The count stops at
-  `u32::MAX`. `shared_surfaces` is true when a texel belongs to more than one surface, which
+  `overlaps` counts the texels under overlapping triangles, each once. Triangles that hold a texel
+  center on their edges or corners are compared exactly there, so an overlap of any width counts and
+  a touch does not. The count stops at `u32::MAX`. `shared_surfaces` is true when a texel belongs to more than one surface, which
   includes parts that only touch without an indexed edge or corner in common.
 - **Primitives.** Sphere, rounded box, cube, cylinder, torus and plane with UVs and tangents, and
   the built-in scenes in `primitives::BUILTINS`. `primitives::cube` and `primitives::rounded_box`
