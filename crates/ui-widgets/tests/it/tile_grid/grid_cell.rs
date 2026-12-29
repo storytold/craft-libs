@@ -153,6 +153,37 @@ fn tiles_take_the_width_of_the_other_even_column() {
     });
 }
 
+#[trial]
+fn a_stack_of_tiles_fits_the_room_left_in_an_even_column() {
+    const WIDTH: f32 = 440.0;
+    let [direct, stacked] = [InStack::No, InStack::One].map(|stack| {
+        let ([lead, tiles, next], fixture) = settled("two even columns", WIDTH, move |ui| {
+            Grid::new(&[ColumnWidth::Even; 2])
+                .gap(Gap::Tight)
+                .show(ui, |ui, _| {
+                    let lead = Text::new("The first column holds a line of text that wraps to the room it has beside the tiles").show(ui).rect;
+                    let tiles = held_tiles(ui, Case { stack, ..PLAIN });
+                    [lead, tiles, Button::new("Next").show(ui).rect]
+                })
+                .inner
+        });
+        let [first, second] = ["Tile 0", "Tile 1"].map(|name| fixture.by_label(name).expect("the tile shows").rect);
+        assert!(lead.right() <= tiles.left() && lead.bottom() > tiles.top(), "the columns stand beside each other: {lead:?} {tiles:?}");
+        assert!(tiles.left() - lead.left() > WIDTH - tiles.left() + MOST_GAP, "the even column is wider than the room left: {lead:?} {tiles:?}");
+        assert!(first.bottom() <= second.top(), "the tiles wrap in the room left: {first:?} {second:?}");
+        for rect in [first, second] {
+            assert!(rect.right() <= WIDTH + SNAP, "the tiles stay within the grid's room: {rect:?}");
+        }
+        let gap = next.top() - tiles.bottom();
+        assert!((0.0..MOST_GAP).contains(&gap), "the next row follows the tiles with a gap of {gap}");
+        [first, second, next]
+    });
+    for (direct, stacked) in direct.into_iter().zip(stacked) {
+        let apart = (direct.min - stacked.min).length().max((direct.max - stacked.max).length());
+        assert!(apart <= SNAP, "the tiles show in the same place: {direct:?} {stacked:?}");
+    }
+}
+
 struct PortraitTiles(f32);
 
 impl DisplayOrder<usize> for PortraitTiles {
@@ -273,6 +304,30 @@ fn tiles_in_a_stack_lie_across_its_wide_header() {
             })
             .inner
     });
+}
+
+/// A stack with a width of its own keeps its tiles to that width in a column that another cell makes wider.
+#[trial]
+fn a_stack_with_a_width_keeps_its_tiles_to_it_in_a_wider_column() {
+    // One tile and a half.
+    const CAP: u16 = 150;
+    let ([tiles, wide, next], fixture) = settled("a stack with a width", ROOM, |ui| {
+        Grid::new(&[ColumnWidth::Content])
+            .gap(Gap::Tight)
+            .show(ui, |ui, _| {
+                let stack = Stack::new().fill_width().width(LeastWidth::Points(CAP)).show(ui, |ui, _| two_tiles(&mut false, ui));
+                [stack.inner.expect("the stack shows"), Button::new(WIDE).show(ui).rect, Button::new("After").show(ui).rect]
+            })
+            .inner
+    });
+    let [first, second] = ["Tile 0", "Tile 1"].map(|name| fixture.by_label(name).expect("the tile shows").rect);
+    assert!(wide.width() > f32::from(CAP) + SNAP, "the button makes the column wider: {wide:?}");
+    assert!(tiles.width() <= f32::from(CAP) + SNAP, "the tiles keep to the stack's width: {tiles:?}");
+    assert!(first.bottom() <= second.top(), "the tiles stand one under the other: {first:?} {second:?}");
+    for (above, below) in [(tiles, wide), (wide, next)] {
+        let gap = below.top() - above.bottom();
+        assert!((0.0..MOST_GAP).contains(&gap), "a row follows the one before it a gap apart, not {gap}");
+    }
 }
 
 /// The cells give a `Fill` column its width in a grid sized from its content: the tiles, directly in it or in a stack,
@@ -405,6 +460,61 @@ fn memoized_tiles_follow_a_column_that_changes_its_width() {
                 let apart = (direct.min - memoized.min).length().max((direct.max - memoized.max).length());
                 assert!(apart <= SNAP, "{columns:?}, step {step}: {memoized:?} against the direct {direct:?}");
             }
+        }
+    }
+}
+
+#[trial]
+fn a_memoized_stack_of_tiles_follows_a_column_that_changes_width_out_of_view() {
+    let show = |memo| {
+        let name = Rc::new(Cell::new(WIDE));
+        let seen = Rc::new(Cell::new(None));
+        let (named, held) = (Rc::clone(&name), Rc::clone(&seen));
+        let mut fixture = Fixture::new(move |ui: &mut Ui| {
+            let scroller = Stack::new().id_salt("scroller").fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
+                let grid = Grid::new(&[ColumnWidth::Content]).gap(Gap::Tight).show(ui, |ui, _| {
+                    let stack = |_: &mut (), ui: &mut Ui| held_tiles(ui, Case { stack: InStack::One, ..PLAIN });
+                    let tiles = if memo { MemoView::new("stack", (), stack).show(ui) } else { Some(stack(&mut (), ui)) };
+                    (tiles, Button::new(named.get()).show(ui).rect)
+                });
+                craft_ui::layout::place_in_flow(ui, Vec2::new(20.0, 1200.0));
+                grid.inner
+            });
+            held.set(scroller.inner.flatten().map(|(tiles, button)| (tiles, button, scroller.output.rect)));
+        });
+        let shown = || seen.get().expect("the grid shows");
+        let visible = |fixture: &Fixture| {
+            let (tiles, button, view) = shown();
+            let tiles = tiles.expect("the stack is in view");
+            assert!(view.contains_rect(tiles), "the stack fits in the view: {tiles:?} {view:?}");
+            let [first, second] = ["Tile 0", "Tile 1"].map(|name| fixture.by_label(name).expect("the tile shows").rect);
+            [tiles, button, first, second]
+        };
+        fixture.room(Vec2::new(ROOM, 480.0)).settle();
+        let before = visible(&fixture);
+        fixture.frame(vec![pointer::moved(shown().2.center())]);
+        fixture.frame(vec![pointer::wheel(-1000.0)]).settle();
+        let out_of_view = || {
+            let (tiles, button, view) = shown();
+            assert!(
+                if memo { tiles.is_none() } else { tiles.is_some_and(|tiles| tiles.bottom() <= view.top()) },
+                "the tiles scroll above the view: {tiles:?} {view:?}"
+            );
+            button
+        };
+        let wide = out_of_view();
+        name.set("Go");
+        fixture.settle();
+        assert!(out_of_view().width() < wide.width() - SNAP, "the button narrows while the tiles are out of view");
+        fixture.frame(vec![pointer::wheel(2000.0)]).settle();
+        let after = visible(&fixture);
+        assert!(after[0].width() < before[0].width() - SNAP, "the tiles return in a narrower column: {before:?} {after:?}");
+        [before, after]
+    };
+    for (direct, memoized) in show(false).into_iter().zip(show(true)) {
+        for (direct, memoized) in direct.into_iter().zip(memoized) {
+            let apart = (direct.min - memoized.min).length().max((direct.max - memoized.max).length());
+            assert!(apart <= SNAP, "the stack shows in the same place: {direct:?} {memoized:?}");
         }
     }
 }

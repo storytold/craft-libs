@@ -511,6 +511,7 @@ impl BodyHooks<'_> {
     // Kept out of `measured_extent_in`, whose frame is on the stack of every body.
     #[inline(never)]
     fn measure_in_cell(&mut self, pass: &mut dyn ContainerPass<'_>, at: &Measuring<'_, '_>, scrolled_share: bool, width: f32) -> Result<Vec2, Vec2> {
+        let width = width.min(self.room.x);
         let (ctx, id) = (at.ui.ctx().clone(), pass.core().id);
         let ((took, _), kept) = crate::contract::draft(
             &ctx,

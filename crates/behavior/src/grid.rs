@@ -465,7 +465,8 @@ impl GridCursor {
         self.fills.get(self.column()).copied().unwrap_or(false)
     }
 
-    /// The width of each column, as wide as the cells placed so far made it.
+    /// The current resolved width of each column: fixed, shared by weight, or sized from its cells and an earlier
+    /// measure. Placing a cell can widen a column sized from its cells.
     pub fn widths(&self) -> &[f32] {
         &self.widths
     }
