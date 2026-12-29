@@ -20,7 +20,7 @@ use hayro_syntax::object::Name;
 use hayro_syntax::object::Object;
 use hayro_syntax::object::Stream;
 use hayro_syntax::object::dict::keys::*;
-use hayro_syntax::object::stream::{FilterResult, ImageColorSpace, ImageDecodeParams};
+use hayro_syntax::object::stream::{DecodeCut, FilterResult, ImageColorSpace, ImageDecodeParams};
 use hayro_syntax::page::Resources;
 use kurbo::{Affine, Rect, Shape};
 use smallvec::{SmallVec, smallvec};
@@ -172,7 +172,10 @@ pub(crate) fn draw_form_xobject<'a, 'b>(
     if !context.enter_form(id) {
         return;
     }
+    // Craft patch (skipped images): also around a form that the budget refuses.
+    device.begin_nested_content();
     draw_form_xobject_once(resources, x_object, context, device);
+    device.end_nested_content();
     context.leave_form(id);
 }
 
@@ -205,6 +208,10 @@ fn draw_form_xobject_once<'a, 'b>(
         }
         context.end_nested_interpretation();
         return;
+    }
+    // Craft patch (XObject groups): tell the device a form with a group of its own begins.
+    if has_oc {
+        device.begin_xobject_optional_content(&x_object.dict);
     }
 
     context.path_mut().truncate(0);
@@ -277,6 +284,7 @@ fn draw_form_xobject_once<'a, 'b>(
         context.restore_state(device);
         if has_oc {
             context.ocg_state.end_marked_content();
+            device.end_xobject_optional_content();
         }
         context.end_nested_interpretation();
         return;
@@ -339,6 +347,7 @@ fn draw_form_xobject_once<'a, 'b>(
 
     if has_oc {
         context.ocg_state.end_marked_content();
+        device.end_xobject_optional_content();
     }
 
     context.end_nested_interpretation();
@@ -482,6 +491,10 @@ pub(crate) fn draw_image_xobject<'a, 'b>(
         on_plate = Some(x_object.for_plate(plate));
     }
     let x_object = on_plate.as_ref().unwrap_or(x_object);
+    // Craft patch (XObject groups): tell the device an image with a group of its own begins.
+    if has_oc {
+        device.begin_xobject_optional_content(x_object.stream.dict());
+    }
 
     let width = x_object.width as f64;
     let height = x_object.height as f64;
@@ -507,6 +520,9 @@ pub(crate) fn draw_image_xobject<'a, 'b>(
         soft_mask = None;
     }
 
+    // Craft patch (alpha is shape): this draw's alpha source parameter.
+    let alpha_is_shape = context.get().graphics_state.alpha_is_shape;
+
     // Knockout patch (pdfcraft #2974): an image without a mask covers its whole placement
     // rectangle, so in a knockout group it replaces what the group drew there (pdfcraft #2971). A
     // stencil's or a masked image's shape is its mask; those composite as before (exact where the
@@ -515,7 +531,7 @@ pub(crate) fn draw_image_xobject<'a, 'b>(
     // skips (a preview's tiny image) replaces nothing. The device decides, at its own draw size
     // (review on #2974: a full-size decode here cost a second decode of every downscaled image).
     if !x_object.is_mask && !has_alpha && device.in_knockout_group() {
-        device.knockout_image(&RasterImage(x_object.clone()), transform);
+        device.knockout_image(&RasterImage(x_object.clone(), alpha_is_shape), transform);
     }
 
     device.push_transparency_group(
@@ -545,7 +561,7 @@ pub(crate) fn draw_image_xobject<'a, 'b>(
             image_xobject: x_object.clone(),
         })
     } else {
-        Image::Raster(RasterImage(x_object.clone()))
+        Image::Raster(RasterImage(x_object.clone(), alpha_is_shape))
     };
 
     device.draw_image(image, transform);
@@ -556,6 +572,7 @@ pub(crate) fn draw_image_xobject<'a, 'b>(
 
     if has_oc {
         context.ocg_state.end_marked_content();
+        device.end_xobject_optional_content();
     }
 }
 
@@ -1079,8 +1096,10 @@ fn decode_context<'a>(
 ) -> Option<DecodeContext<'a>> {
     // PdfCraft patch: images and masks over `MAX_IMAGE_PIXELS` are not decoded at all (the
     // renderer skips them anyway): a fuzzed `/W 4294967295` stencil mask allocated gigabytes here.
-    // The document's decode limits may set another pixel count.
-    if !image_size_within(obj.width, obj.height, obj.stream.decode_limits().max_image_pixels()) {
+    // The document's decode limits may set another pixel count, which may follow the length of the
+    // image's own data.
+    let max_pixels = obj.stream.image_limits().max_image_pixels();
+    if !image_size_within(obj.width, obj.height, max_pixels) {
         // PdfCraft patch (73): a picture's JBIG2 mask of a size this bound refuses is one a limit
         // refused, as when the decoder refuses it (below), and its size is the stream's own.
         // `ImageXObject::new` refuses a size of 0, so this is past the bound.
@@ -1112,9 +1131,8 @@ fn decode_context<'a>(
     // PdfCraft patch (73): what refused an image decoded before this one says nothing about it,
     // whether or not its filters reach JBIG2.
     hayro_syntax::clear_jbig2_limited();
-    let decoded = obj
-        .stream
-        .decoded_image(&decode_params)
+    let (decoded, cut) = obj.stream.decoded_image_and_cut(&decode_params);
+    let decoded = decoded
         .map_err(|_| {
             // PdfCraft patch (73): left out for the page's allowance, it is content the page's
             // budget skipped, which is reported, and no failure of this image. So is a picture's
@@ -1125,10 +1143,15 @@ fn decode_context<'a>(
             let limited = obj.masks_picture && hayro_syntax::jbig2_limited();
             let left_out =
                 (hayro_syntax::page_jbig2_work_spent() || limited) && uses_jbig2(&obj.stream);
-            crate::cache::note_stream_limited(
-                left_out && obj.masks_picture && hayro_syntax::jbig2_limited_by_stream(),
-            );
-            (obj.warning_sink)(if left_out {
+            // Craft patch (cut images): so is an image that failed on data a decode limit cut, each
+            // time it is decoded.
+            let cut = cut != DecodeCut::None;
+            crate::cache::note_stream_limited(if left_out {
+                obj.masks_picture && hayro_syntax::jbig2_limited_by_stream()
+            } else {
+                cut
+            });
+            (obj.warning_sink)(if left_out || cut {
                 InterpreterWarning::ContentTruncated
             } else {
                 InterpreterWarning::ImageDecodeFailure
@@ -1149,7 +1172,7 @@ fn decode_context<'a>(
         })
         .unwrap_or((obj.width, obj.height));
     // Craft patch: the size an image codec decoded to is held to the same limit.
-    if !image_size_within(width, height, obj.stream.decode_limits().max_image_pixels()) {
+    if !image_size_within(width, height, max_pixels) {
         (obj.warning_sink)(InterpreterWarning::ImageDecodeFailure);
         return None;
     }
@@ -1184,6 +1207,22 @@ fn decode_context<'a>(
         .map(|i| i.bits_per_component)
         .or(dict_bpc)
         .unwrap_or(fallback_bpc);
+
+    // Craft patch (cut images): a decode limit left out samples the stream holds. A filter also
+    // stops at twice the image's own bytes, which leaves out none of them.
+    let lacks_samples = match cut {
+        DecodeCut::None => false,
+        DecodeCut::End => {
+            let row_bits = u64::from(width) * u64::from(color_space.num_components()) * u64::from(bits_per_component);
+            (decoded.data.len() as u64) < row_bits.div_ceil(8).saturating_mul(u64::from(height))
+        }
+        // `CodecInput`: the length doesn't show what is missing.
+        _ => true,
+    };
+    if lacks_samples {
+        crate::cache::note_stream_limited(true);
+        (obj.warning_sink)(InterpreterWarning::ContentTruncated);
+    }
 
     let decode_arr = dict
         .get::<Array<'_>>(D)

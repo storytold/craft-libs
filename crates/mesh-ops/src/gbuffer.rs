@@ -39,6 +39,14 @@ pub struct UvGBuffer {
     /// (overlapping UVs). Triangles that meet at the center only along an edge or at a corner do
     /// not count, and each texel counts once.
     pub overlaps: u32,
+    /// Whether some texel belongs to more than one surface: its center lies on (or within the
+    /// inside test's tolerance of) two triangles that overlap there, or that touch there without
+    /// having that edge or corner's vertices in common. Triangles that meet along an edge or at a
+    /// corner they both index are one surface, so this is false for a layout whose parts keep
+    /// their distance. Each triangle is compared with the one that owns the texel. Where a
+    /// triangle narrower than the tolerance lies between two others, the answer can therefore
+    /// depend on the triangle order.
+    pub shared_surfaces: bool,
 }
 
 /// Interpolated surface attributes at a texel.
@@ -133,6 +141,285 @@ fn filled<T: Clone>(n: usize, value: T) -> Result<Vec<T>> {
     v.try_reserve_exact(n).map_err(|e| GeomError::Invalid(format!("G-buffer of {n} texels: {e}")))?;
     v.resize(n, value);
     Ok(v)
+}
+
+/// [`filled`] on all threads, for the buffers that hold a value per texel.
+fn filled_in_parallel<T: Copy + Send + Sync>(n: usize, value: T) -> Result<Vec<T>> {
+    let mut v = Vec::new();
+    v.try_reserve_exact(n).map_err(|e| GeomError::Invalid(format!("G-buffer of {n} texels: {e}")))?;
+    v.par_extend((0..n).into_par_iter().map(|_| value));
+    Ok(v)
+}
+
+/// The farthest a texel center may lie outside a triangle and still count as inside, in texels,
+/// for a buffer whose larger side is `side`: 1e-6 texel and the rounding of a coordinate.
+fn largest_slack(side: f64) -> f64 {
+    1e-6 + 8.0 * f64::EPSILON * side
+}
+
+/// The signed area used for coverage. Use the exact sum when rounding can change the area
+/// cutoff, or when the triangle's smallest height can limit the slack.
+fn coverage_area([a, b, c]: [DVec2; 3], longest_edge: f64, max_slack: f64) -> f64 {
+    let (area, error) = edge_bounded(a, b, c);
+    let abs_area = area.abs();
+    let crosses_cutoff = (abs_area - 1e-12).abs() <= error;
+    let height_limits_slack = abs_area + error >= 1e-12 && 1e-3 * ((abs_area - error) / longest_edge) <= max_slack;
+    if error > 0.0 && (crosses_cutoff || height_limits_slack) { edge_exact(a, b, c) } else { area }
+}
+
+/// The three edge functions of a triangle over the texel centers of its box, stepped from the
+/// box's first center. Each one is its distance to the edge times the edge's length, positive
+/// inside the triangle.
+struct EdgeSteps {
+    /// The values at the first center.
+    base: [f64; 3],
+    /// The change per texel to the right and per texel down.
+    step: [DVec2; 3],
+    /// The error of each value in `base`.
+    seed_error: [f64; 3],
+    /// A center with a value below this is outside, whatever the rounding.
+    outer: [f64; 3],
+    /// A center whose three values are above these is inside, off every edge, and its values are
+    /// within 1e-8 of the exact ones.
+    inner: [f64; 3],
+}
+
+impl EdgeSteps {
+    /// `eps` holds the lowest values that count as inside, and `far` the steps from the first
+    /// center to the last column and row.
+    fn new(base: [f64; 3], step: [DVec2; 3], seed_error: [f64; 3], eps: [f64; 3], far: DVec2) -> EdgeSteps {
+        // The largest bound `value_with_bound` returns for a center of the box.
+        let most = [0, 1, 2].map(|i| 4.0 * f64::EPSILON * (base[i].abs() + (step[i].x * far.x).abs() + (step[i].y * far.y).abs()) + seed_error[i]);
+        EdgeSteps { base, step, seed_error, outer: [0, 1, 2].map(|i| eps[i] - most[i]), inner: most.map(|bound| 1.01e8 * bound) }
+    }
+
+    /// Edge function `i` at `d` texels from the first center.
+    #[inline]
+    fn value(&self, i: usize, d: DVec2) -> f64 {
+        self.base[i] + (self.step[i].x * d.x + self.step[i].y * d.y)
+    }
+
+    /// [`EdgeSteps::value`] and a bound on its error: a few rounding steps of its largest term.
+    #[inline]
+    fn value_with_bound(&self, i: usize, d: DVec2) -> (f64, f64) {
+        let (sx, sy) = (self.step[i].x * d.x, self.step[i].y * d.y);
+        (self.base[i] + (sx + sy), 4.0 * f64::EPSILON * (self.base[i].abs() + sx.abs() + sy.abs()) + self.seed_error[i])
+    }
+
+    /// The first of `columns` columns that can hold a center inside, in the row `dy` texels down.
+    /// The values change monotonically along a row, rounding included, so a column whose value is
+    /// outside an edge that rises to the right rules out every column before it.
+    fn first_column(&self, dy: f64, columns: u32) -> u32 {
+        // Short rows are scanned faster than they are divided.
+        if columns < 32 {
+            return 0;
+        }
+        let mut first = 0;
+        for (i, step) in self.step.iter().enumerate().filter(|(_, step)| step.x > 0.0) {
+            let column = ((self.outer[i] - self.value(i, DVec2::new(0.0, dy))) / step.x - 1.0).min(f64::from(columns)) as u32;
+            if column > first && self.value(i, DVec2::new(f64::from(column), dy)) < self.outer[i] {
+                first = column;
+            }
+        }
+        first
+    }
+}
+
+/// A texel center that a triangle holds.
+#[derive(Clone, Copy)]
+struct Hit {
+    /// The texel's index in its band.
+    texel: usize,
+    triangle: u32,
+    vertices: [usize; 3],
+    center: DVec2,
+}
+
+/// The texels of one band of rows while its triangles are written.
+struct BandTexels<'a> {
+    mesh: &'a Mesh,
+    size: DVec2,
+    tri: &'a mut [u32],
+    bary: &'a mut [[f32; 2]],
+    /// Where the triangles that wrote each texel hold its center, within the inside test's
+    /// tolerance.
+    contact: Vec<Contact>,
+    /// The texel and wedge of each boundary hit on a texel in the Boundary state.
+    wedges: Vec<(usize, Wedge, u64)>,
+    overlaps: u32,
+    shared_surfaces: bool,
+}
+
+impl BandTexels<'_> {
+    /// Writes a hit whose center lies inside the triangle, or on its boundary with the wedge of
+    /// directions the triangle covers around it. Every second write is an overlap, unless both
+    /// triangles hold the center on their boundary: their wedges decide that in `settle_with`.
+    /// A texel counts once however many triangles write it.
+    #[inline]
+    fn write_inside(&mut self, hit: Hit, wedge: Option<(Wedge, u64)>, weights: [f32; 2]) -> Result<()> {
+        let Some(&seen) = self.contact.get(hit.texel) else { return Ok(()) };
+        let empty = self.tri.get(hit.texel) == Some(&NO_TRI);
+        if !empty {
+            self.note_shared_surfaces(hit);
+        }
+        let next = if empty || seen == Contact::Outside {
+            if wedge.is_some() { Contact::Boundary } else { Contact::Interior }
+        } else if seen == Contact::Counted || (seen == Contact::Boundary && wedge.is_some()) {
+            seen
+        } else {
+            self.overlaps += 1;
+            Contact::Counted
+        };
+        if let (Contact::Boundary, Some((wedge, key))) = (next, wedge) {
+            push_wedge(&mut self.wedges, hit.texel, wedge, key)?;
+        }
+        self.set(hit, next, weights);
+        Ok(())
+    }
+
+    /// Writes a hit whose center lies outside the triangle, within the inside test's tolerance.
+    /// It writes the texel only when no triangle holds the center, and never counts as an
+    /// overlap.
+    fn write_outside(&mut self, hit: Hit, weights: impl FnOnce() -> [f32; 2]) {
+        let empty = self.tri.get(hit.texel) == Some(&NO_TRI);
+        if !empty {
+            self.note_shared_surfaces(hit);
+        }
+        if empty || self.contact.get(hit.texel) == Some(&Contact::Outside) {
+            self.set(hit, Contact::Outside, weights());
+        }
+    }
+
+    #[inline]
+    fn set(&mut self, hit: Hit, contact: Contact, weights: [f32; 2]) {
+        if let (Some(slot), Some(bary), Some(seen)) = (self.tri.get_mut(hit.texel), self.bary.get_mut(hit.texel), self.contact.get_mut(hit.texel)) {
+            *slot = hit.triangle;
+            *bary = weights;
+            *seen = contact;
+        }
+    }
+
+    /// Notes shared surfaces when `hit` and the triangle already at its texel do not meet at the
+    /// center along an edge or at a corner that both index.
+    fn note_shared_surfaces(&mut self, hit: Hit) {
+        if self.shared_surfaces {
+            return;
+        }
+        let other = self.tri.get(hit.texel).and_then(|&t| self.mesh.tri(t as usize)).unwrap_or_default();
+        let mut common = hit.vertices.iter().filter(|v| other.contains(v)).filter_map(|&v| self.mesh.uvs.get(v)).map(|uv| uv.as_dvec2() * self.size);
+        let distance = match (common.next(), common.next(), common.next()) {
+            (Some(corner), None, _) => (hit.center - corner).length(),
+            (Some(a), Some(b), None) => segment_distance(a, b, hit.center),
+            _ => f64::INFINITY,
+        };
+        // Each triangle holds the center within the slack of its own edges.
+        self.shared_surfaces = distance > 2.0 * largest_slack(self.size.max_element());
+    }
+}
+
+/// The distance from `p` to the segment from `a` to `b`. Each end is tested from its own corner
+/// and the distance to the line comes from [`edge`], so corners far from `p` do not round it.
+fn segment_distance(a: DVec2, b: DVec2, p: DVec2) -> f64 {
+    if (p - a).dot(b - a) <= 0.0 {
+        (p - a).length()
+    } else if (p - b).dot(a - b) <= 0.0 {
+        (p - b).length()
+    } else {
+        edge(a, b, p).abs() / (b - a).length()
+    }
+}
+
+/// The stored weights of a center whose weights round to `b1` and `b2`. While the weight that
+/// `surface_at` takes for vertex 0, `1 - b1 - b2`, is negative, the larger weight steps down by
+/// one `f32` step, so a small weight is kept. Each step moves the sum by at least half a step of
+/// 1, so a few steps reach it.
+#[inline]
+fn with_nonnegative_rest(mut b1: f32, mut b2: f32) -> [f32; 2] {
+    for _ in 0..8 {
+        if 1.0 - b1 - b2 >= 0.0 {
+            break;
+        }
+        if b1 >= b2 {
+            b1 = b1.next_down();
+        } else {
+            b2 = b2.next_down();
+        }
+    }
+    [b1, b2]
+}
+
+/// Stores a center's weights. A center admitted by the slack is projected onto the triangle.
+fn hit_weights(
+    weights: [f64; 2],
+    strict: bool,
+    on_opposite_edge: bool,
+    center: DVec2,
+    edges: &[(DVec2, DVec2); 3],
+    lengths: &[f64; 3],
+    exact_edge: &impl Fn(usize) -> f64,
+) -> [f32; 2] {
+    let [mut b1, mut b2] = weights;
+    // A strict hit exactly on the edge from vertex 1 to vertex 2 keeps
+    // the weight of vertex 0 at zero, as a projected hit does.
+    let mut opposite_zero = strict && on_opposite_edge;
+    if !strict {
+        // Project the center onto the closest edge segment or corner
+        // among the edges whose line the center lies outside.
+        let mut nearest = f64::INFINITY;
+        for (i, &(a, b)) in edges.iter().enumerate() {
+            if exact_edge(i) >= 0.0 {
+                continue;
+            }
+            let (from_a, from_b) = (center - a, center - b);
+            let (da, db) = (endpoint_dot(center, a, b), endpoint_dot(center, b, a));
+            let (wa, wb, distance) = if da <= 0.0 {
+                (1.0, 0.0, from_a.length_squared())
+            } else if db <= 0.0 {
+                (0.0, 1.0, from_b.length_squared())
+            } else {
+                // Compute the smaller distance along the segment from
+                // its nearer corner. Use the exact edge value for the
+                // normal distance.
+                let length_squared = (b - a).length_squared();
+                let (wa, wb) = if from_a.length_squared() <= from_b.length_squared() {
+                    let t = (da / length_squared).clamp(0.0, 1.0);
+                    (1.0 - t, t)
+                } else {
+                    let t = (db / length_squared).clamp(0.0, 1.0);
+                    (t, 1.0 - t)
+                };
+                let distance = exact_edge(i) / lengths[i];
+                (wa, wb, distance * distance)
+            };
+            if distance < nearest {
+                nearest = distance;
+                opposite_zero = i == 0;
+                (b1, b2) = match i {
+                    0 => (wa, wb),
+                    1 => (0.0, wa),
+                    _ => (wb, 0.0),
+                };
+            }
+        }
+    }
+    let (mut b1, mut b2) = (b1 as f32, b2 as f32);
+    // A strict hit keeps the smaller weight as rounded when its
+    // complement would move it by more than 2^-20 of itself, as near
+    // vertex 1 or vertex 2 of a long edge; `with_nonnegative_rest`
+    // then keeps the weight of vertex 0 nonnegative.
+    let smaller = b1.min(b2);
+    let keeps_small = !strict || ((1.0 - b1.max(b2)) - smaller).abs() <= smaller * 2.0_f32.powi(-20);
+    if opposite_zero && keeps_small && 1.0 - b1 - b2 != 0.0 {
+        // On the edge from vertex 1 to vertex 2 the larger weight is
+        // rounded and the smaller one is its exact complement in
+        // `f32`, so the weight of vertex 0 is exactly zero.
+        if b1 >= b2 {
+            b2 = 1.0 - b1;
+        } else {
+            b1 = 1.0 - b2;
+        }
+    }
+    with_nonnegative_rest(b1, b2)
 }
 
 /// Where the triangles that wrote a texel hold its center.
@@ -696,46 +983,51 @@ impl UvGBuffer {
                 *k += 1;
             }
         }
-        let mut tri = filled(n, NO_TRI)?;
-        let mut bary = filled(n, [0.0f32; 2])?;
+        let mut tri = filled_in_parallel(n, NO_TRI)?;
+        let mut bary = filled_in_parallel(n, [0.0f32; 2])?;
         let band_len = BAND as usize * w as usize;
-        let overlaps: u32 = tri
+        let max_slack = largest_slack(size.max_element());
+        let reach = 2.0 * max_slack;
+        let (overlaps, shared_surfaces) = tri
             .par_chunks_mut(band_len)
             .zip(bary.par_chunks_mut(band_len))
             .enumerate()
-            .map(|(bi, (tri, bary))| -> Result<u32> {
-                let mut overlaps = 0u32;
-                // Where the triangles that wrote each texel hold its center, within the inside
-                // test's tolerance.
-                let mut contact: Vec<Contact> = filled(tri.len(), Contact::Interior)?;
-                // The texel and wedge of each boundary hit on a texel in the Boundary state.
-                let mut wedges: Vec<(usize, Wedge, u64)> = Vec::new();
-                let (mut group, mut keys, mut scratch) = (Vec::new(), Vec::new(), Vec::new());
-                let mut settle_at = SETTLE_AT;
-                let row0 = bi as u32 * BAND;
-                let corner = |wedge| collapsed_corner(wedge, mesh, size);
-                let lines = |key| wedge_lines(key, mesh, size);
-                let rows = (tri.len() as u32) / w;
+            .map(|(bi, (tri, bary))| -> Result<(u32, bool)> {
                 let band = match (start.get(bi), start.get(bi + 1)) {
                     (Some(&s), Some(&e)) => bins.get(s..e).unwrap_or(&[]),
                     _ => &[],
                 };
+                if band.is_empty() {
+                    return Ok((0, false));
+                }
+                let row0 = bi as u32 * BAND;
+                let rows = (tri.len() as u32) / w;
+                let contact = filled(tri.len(), Contact::Interior)?;
+                let mut texels = BandTexels { mesh, size, tri, bary, contact, wedges: Vec::new(), overlaps: 0, shared_surfaces: false };
+                let (mut group, mut keys, mut scratch) = (Vec::new(), Vec::new(), Vec::new());
+                let mut settle_at = SETTLE_AT;
+                let corner = |wedge| collapsed_corner(wedge, mesh, size);
+                let lines = |key| wedge_lines(key, mesh, size);
                 for &t in band {
-                    let Some([a, b, c]) = mesh.tri(t as usize) else { continue };
+                    let Some(vertices @ [a, b, c]) = mesh.tri(t as usize) else { continue };
                     let (Some(&ua), Some(&ub), Some(&uc)) = (mesh.uvs.get(a), mesh.uvs.get(b), mesh.uvs.get(c)) else { continue };
                     let (qa, qb, qc) = (ua.as_dvec2() * size, ub.as_dvec2() * size, uc.as_dvec2() * size);
                     if !(qa.is_finite() && qb.is_finite() && qc.is_finite()) {
                         continue;
                     }
-                    let x0 = qa.x.min(qb.x).min(qc.x).floor().max(0.0) as u32;
-                    let x1 = (qa.x.max(qb.x).max(qc.x).ceil().min(size.x) as u32).min(w);
-                    let y0 = (qa.y.min(qb.y).min(qc.y).floor().max(f64::from(row0)) as u32).max(row0);
-                    let y1 = (qa.y.max(qb.y).max(qc.y).ceil() as u32).min(row0 + rows);
+                    // The columns and rows whose centers lie within the slack of the triangle's
+                    // box. A triangle between the centers has none.
+                    let first = (qa.min(qb).min(qc) - 0.5 - reach).ceil().max(DVec2::ZERO);
+                    let end = ((qa.max(qb).max(qc) - 0.5 + reach).floor() + 1.0).clamp(DVec2::ZERO, size);
+                    let (x0, x1) = (first.x as u32, end.x as u32);
+                    let (y0, y1) = ((first.y as u32).max(row0), (end.y as u32).min(row0 + rows));
                     if y0 >= y1 || x0 >= x1 {
                         continue;
                     }
-                    // The area sets the slack cutoff, so it is taken exactly.
-                    let area = edge_exact(qa, qb, qc);
+                    let edges = [(qb, qc), (qc, qa), (qa, qb)];
+                    let lengths = edges.map(|(a, b)| (b - a).length());
+                    let longest_edge = lengths.into_iter().fold(0.0, f64::max);
+                    let area = coverage_area([qa, qb, qc], longest_edge, max_slack);
                     if area.abs() < 1e-12 {
                         continue;
                     }
@@ -747,31 +1039,45 @@ impl UvGBuffer {
                     // inside: both triangles that share the edge write it. The slack is at most
                     // 1e-3 of the triangle's smallest height, so a thin triangle is not widened.
                     let start = DVec2::new(f64::from(x0) + 0.5, f64::from(y0) + 0.5);
-                    let edges = [(qb, qc), (qc, qa), (qa, qb)];
                     let seeds = edges.map(|(a, b)| edge_bounded(a, b, start));
                     let base = seeds.map(|(e, _)| e * area.signum());
                     // The plain seed's own error is carried into each stepped value's bound.
                     let seed_error = seeds.map(|(_, e)| e);
                     let step = edges.map(|(a, b)| DVec2::new(a.y - b.y, b.x - a.x) * area.signum());
-                    let lengths = edges.map(|(a, b)| (b - a).length());
-                    let lowest = area.abs() / lengths.iter().copied().fold(0.0, f64::max);
-                    let slack = (1e-6 + 8.0 * f64::EPSILON * size.max_element()).min(1e-3 * lowest);
+                    let lowest = area.abs() / longest_edge;
+                    let slack = max_slack.min(1e-3 * lowest);
                     let eps = lengths.map(|length| -slack * length);
+                    let steps = EdgeSteps::new(base, step, seed_error, eps, DVec2::new(f64::from(x1 - x0), f64::from(y1 - y0)));
+                    let inv = 1.0 / area.abs();
                     for y in y0..y1 {
-                        for x in x0..x1 {
-                            let d = DVec2::new(f64::from(x - x0), f64::from(y - y0));
+                        let dy = f64::from(y - y0);
+                        for x in x0 + steps.first_column(dy, x1 - x0)..x1 {
+                            let d = DVec2::new(f64::from(x - x0), dy);
+                            let values = [0, 1, 2].map(|i| steps.value(i, d));
+                            // Outside an edge that does not rise to the right, the rest of the row
+                            // is outside too.
+                            let outside = |i: usize| values[i] < steps.outer[i];
+                            if (0..3).any(|i| outside(i) && step[i].x <= 0.0) {
+                                break;
+                            }
+                            if (0..3).any(outside) {
+                                continue;
+                            }
+                            let center = start + d;
+                            let hit = Hit { texel: (y - row0) as usize * w as usize + x as usize, triangle: t, vertices, center };
+                            if (0..3).all(|i| values[i] > steps.inner[i]) {
+                                texels.write_inside(hit, None, with_nonnegative_rest((values[1] * inv) as f32, (values[2] * inv) as f32))?;
+                                continue;
+                            }
                             // A stepped value is within a few rounding steps of its largest term.
                             // When that bound reaches the threshold, the edge is taken again at
                             // this center, so cancellation cannot erase its signed distance.
-                            let center = start + d;
                             let exact = |i: usize| {
                                 let (a, b) = edges[i];
                                 edge_exact(a, b, center) * area.signum()
                             };
                             let stepped = [0, 1, 2].map(|i| {
-                                let (sx, sy) = (step[i].x * d.x, step[i].y * d.y);
-                                let w = base[i] + (sx + sy);
-                                let bound = 4.0 * f64::EPSILON * (base[i].abs() + sx.abs() + sy.abs()) + seed_error[i];
+                                let (w, bound) = steps.value_with_bound(i, d);
                                 // From the threshold up to zero both the coverage and the sign
                                 // that picks the segment test below depend on it.
                                 if w >= eps[i] - bound && w <= bound { (exact(i), 0.0) } else { (w, bound) }
@@ -807,91 +1113,7 @@ impl UvGBuffer {
                                 let (w, bound) = stepped[i];
                                 if bound > 1e-8 * w.abs() { exact(i) } else { w }
                             });
-                            let i = (y - row0) as usize * w as usize + x as usize;
-                            // The stored weights. A strict hit, with the center inside or on every
-                            // edge, keeps its own weights; a hit that only the slack admits is
-                            // projected onto the triangle.
-                            let weights = |strict: bool| -> [f32; 2] {
-                                let inv = 1.0 / area.abs();
-                                let (mut b1, mut b2) = (w1 * inv, w2 * inv);
-                                // A strict hit exactly on the edge from vertex 1 to vertex 2 keeps
-                                // the weight of vertex 0 at zero, as a projected hit does.
-                                // A stepped value is exact when it is zero (see `stepped` above).
-                                let mut opposite_zero = strict && stepped[0].0 == 0.0;
-                                if !strict {
-                                    // Project the center onto the closest edge segment or corner
-                                    // among the edges whose line the center lies outside.
-                                    let mut nearest = f64::INFINITY;
-                                    for (i, &(a, b)) in edges.iter().enumerate() {
-                                        if exact(i) >= 0.0 {
-                                            continue;
-                                        }
-                                        let (from_a, from_b) = (center - a, center - b);
-                                        let (da, db) = (endpoint_dot(center, a, b), endpoint_dot(center, b, a));
-                                        let (wa, wb, distance) = if da <= 0.0 {
-                                            (1.0, 0.0, from_a.length_squared())
-                                        } else if db <= 0.0 {
-                                            (0.0, 1.0, from_b.length_squared())
-                                        } else {
-                                            // Compute the smaller distance along the segment from
-                                            // its nearer corner. Use the exact edge value for the
-                                            // normal distance.
-                                            let length_squared = (b - a).length_squared();
-                                            let (wa, wb) = if from_a.length_squared() <= from_b.length_squared() {
-                                                let t = (da / length_squared).clamp(0.0, 1.0);
-                                                (1.0 - t, t)
-                                            } else {
-                                                let t = (db / length_squared).clamp(0.0, 1.0);
-                                                (t, 1.0 - t)
-                                            };
-                                            let distance = exact(i) / lengths[i];
-                                            (wa, wb, distance * distance)
-                                        };
-                                        if distance < nearest {
-                                            nearest = distance;
-                                            opposite_zero = i == 0;
-                                            (b1, b2) = match i {
-                                                0 => (wa, wb),
-                                                1 => (0.0, wa),
-                                                _ => (wb, 0.0),
-                                            };
-                                        }
-                                    }
-                                }
-                                let (mut b1, mut b2) = (b1 as f32, b2 as f32);
-                                // A strict hit keeps the smaller weight as rounded when its
-                                // complement would move it by more than 2^-20 of itself, as near
-                                // vertex 1 or vertex 2 of a long edge; the loop below then keeps
-                                // the weight of vertex 0 nonnegative.
-                                let smaller = b1.min(b2);
-                                let keeps_small = !strict || ((1.0 - b1.max(b2)) - smaller).abs() <= smaller * 2.0_f32.powi(-20);
-                                if opposite_zero && keeps_small && 1.0 - b1 - b2 != 0.0 {
-                                    // On the edge from vertex 1 to vertex 2 the larger weight is
-                                    // rounded and the smaller one is its exact complement in
-                                    // `f32`, so the weight of vertex 0 is exactly zero.
-                                    if b1 >= b2 {
-                                        b2 = 1.0 - b1;
-                                    } else {
-                                        b1 = 1.0 - b2;
-                                    }
-                                }
-                                // The two weights round apart in `f32`. While the weight that
-                                // `surface_at` takes for vertex 0, `1 - b1 - b2`, is negative,
-                                // the larger weight steps down by one `f32` step, so a small
-                                // weight is kept. Each step moves the sum by at least half a
-                                // step of 1, so a few steps reach it.
-                                for _ in 0..8 {
-                                    if 1.0 - b1 - b2 >= 0.0 {
-                                        break;
-                                    }
-                                    if b1 >= b2 {
-                                        b1 = b1.next_down();
-                                    } else {
-                                        b2 = b2.next_down();
-                                    }
-                                }
-                                [b1, b2]
-                            };
+                            let weights = |strict| hit_weights([w1 * inv, w2 * inv], strict, stepped[0].0 == 0.0, center, &edges, &lengths, &exact);
                             // A center on a triangle's boundary gets the wedge of directions the
                             // triangle covers around it. Triangles whose wedges at a center do not
                             // overlap (two sides of a shared edge, a fan around a shared corner)
@@ -906,20 +1128,14 @@ impl UvGBuffer {
                             // above, so the sign of each stepped value is the exact sign.
                             let side = stepped.map(|(v, _)| v);
                             if side.iter().any(|v| *v < 0.0) {
-                                if let (Some(slot), Some(bw), Some(seen)) = (tri.get_mut(i), bary.get_mut(i), contact.get_mut(i))
-                                    && (*slot == NO_TRI || *seen == Contact::Outside)
-                                {
-                                    *seen = Contact::Outside;
-                                    *slot = t;
-                                    *bw = weights(false);
-                                }
+                                texels.write_outside(hit, || weights(false));
                                 continue;
                             }
                             let indexed_corner = |v, q, r, k: u32| {
                                 let wedge = corner_wedge(v, q, r);
                                 if wedge.1 == f64::MIN_POSITIVE { (wedge.0, -(3.0 * f64::from(t) + f64::from(k) + 1.0)) } else { wedge }
                             };
-                            let hit = match side.map(|v| v <= 0.0) {
+                            let wedge = match side.map(|v| v <= 0.0) {
                                 [false, false, false] => None,
                                 [true, false, false] => Some((edge_wedge(qb, qc, qa), wedge_key(t, 3))),
                                 [false, true, false] => Some((edge_wedge(qc, qa, qb), wedge_key(t, 4))),
@@ -928,44 +1144,25 @@ impl UvGBuffer {
                                 [true, false, true] => Some((indexed_corner(qb, qc, qa, 1), wedge_key(t, 1))),
                                 _ => Some((indexed_corner(qa, qb, qc, 0), wedge_key(t, 0))),
                             };
-                            if let (Some(slot), Some(bw), Some(seen)) = (tri.get_mut(i), bary.get_mut(i), contact.get_mut(i)) {
-                                if *slot == NO_TRI || *seen == Contact::Outside {
-                                    *seen = match hit {
-                                        Some((wedge, key)) => {
-                                            push_wedge(&mut wedges, i, wedge, key)?;
-                                            Contact::Boundary
-                                        }
-                                        None => Contact::Interior,
-                                    };
-                                } else if *seen != Contact::Counted {
-                                    match (*seen, hit) {
-                                        (Contact::Boundary, Some((wedge, key))) => push_wedge(&mut wedges, i, wedge, key)?,
-                                        _ => {
-                                            overlaps += 1;
-                                            *seen = Contact::Counted;
-                                        }
-                                    }
-                                }
-                                *slot = t;
-                                *bw = weights(true);
-                            }
+                            texels.write_inside(hit, wedge, weights(true))?;
                         }
                     }
-                    if wedges.len() >= settle_at {
+                    if texels.wedges.len() >= settle_at {
                         // Texels whose wedges already overlap drop them, so stacked copies do
                         // not keep a wedge per copy.
-                        overlaps += settle_with(&mut wedges, &mut contact, &mut group, &mut keys, &mut scratch, &corner, &lines)?;
-                        settle_at = wedges.len().saturating_mul(2).max(SETTLE_AT);
+                        texels.overlaps +=
+                            settle_with(&mut texels.wedges, &mut texels.contact, &mut group, &mut keys, &mut scratch, &corner, &lines)?;
+                        settle_at = texels.wedges.len().saturating_mul(2).max(SETTLE_AT);
                     }
                 }
                 // Each texel still in the Boundary state counts once when two of its wedges
                 // overlap. Each texel's wedges are checked in one sorted order, so the count is
                 // exact and does not depend on the triangle order.
-                overlaps += settle_with(&mut wedges, &mut contact, &mut group, &mut keys, &mut scratch, &corner, &lines)?;
-                Ok(overlaps)
+                texels.overlaps += settle_with(&mut texels.wedges, &mut texels.contact, &mut group, &mut keys, &mut scratch, &corner, &lines)?;
+                Ok((texels.overlaps, texels.shared_surfaces || texels.overlaps > 0))
             })
-            .try_reduce(|| 0, |a, b| Ok(a + b))?;
-        Ok(UvGBuffer { width: w, height: h, tri, bary, overlaps })
+            .try_reduce(|| (0, false), |a, b| Ok((a.0 + b.0, a.1 || b.1)))?;
+        Ok(UvGBuffer { width: w, height: h, tri, bary, overlaps, shared_surfaces })
     }
 
     pub fn covered(&self, i: usize) -> bool {
@@ -1096,6 +1293,14 @@ mod tests {
     }
 
     /// A one-triangle mesh whose UVs are set to `uvs` after it is built.
+    /// A mesh with these UVs, which can be beyond [`crate::MAX_UV`].
+    fn mesh_with_wide_uvs(uvs: Vec<Vec2>, indices: Vec<u32>) -> Mesh {
+        let positions = [Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z].into_iter().cycle().take(uvs.len()).collect();
+        let mut m = Mesh::from_parts(positions, None, vec![Vec2::ZERO; uvs.len()], indices, "m").unwrap();
+        m.uvs = uvs;
+        m
+    }
+
     fn mesh_with_uvs(uvs: [[f32; 2]; 3]) -> Mesh {
         let mut m = Mesh::from_parts(vec![Vec3::ZERO, Vec3::X, Vec3::Y], None, vec![Vec2::ZERO, Vec2::X, Vec2::Y], vec![0, 1, 2], "m").unwrap();
         m.uvs = uvs.map(Vec2::from).to_vec();
@@ -1305,6 +1510,106 @@ mod tests {
         assert!(g.covered_count() > 0);
     }
 
+    /// A mesh of triangles with one vertex per entry of `uvs`.
+    fn layout(uvs: &[Vec2], indices: Vec<u32>) -> Mesh {
+        let positions = (0..uvs.len()).map(|i| Vec3::new(i as f32, (i * i) as f32, 0.0)).collect();
+        Mesh::from_parts(positions, None, uvs.to_vec(), indices, "m").unwrap()
+    }
+
+    #[test]
+    fn neighbors_with_an_indexed_edge_through_texel_centers_share_no_surface() {
+        // An 8×8 grid of quads at 512 texels: each quad's diagonal runs through 64 texel centers.
+        let g = UvGBuffer::new(&primitives::plane(1.0, 8), 0, 512, 512).unwrap();
+        assert_eq!(g.covered_count(), 512 * 512);
+        assert_eq!(g.overlaps, 0);
+        assert!(!g.shared_surfaces);
+        // A second part over the same UVs is another surface.
+        let mut stacked = primitives::plane(1.0, 8);
+        stacked.append(&primitives::plane(1.0, 8)).unwrap();
+        let count = stacked.indices.len() as u32;
+        stacked.submeshes = vec![SubMesh { name: "m".into(), material: 0, start: 0, count }];
+        let g = UvGBuffer::new(&stacked, 0, 64, 64).unwrap();
+        assert!(g.shared_surfaces && g.overlaps == 64 * 64, "{}", g.overlaps);
+    }
+
+    #[test]
+    fn parts_that_only_touch_at_a_texel_center_are_shared_surfaces_without_an_overlap() {
+        let (a, b, c, d) = (Vec2::ZERO, Vec2::ONE, Vec2::Y, Vec2::X);
+        // The diagonal from `a` to `b` runs through the texel centers. Moved by 1e-7 of the
+        // width, the centers lie within the inside test's tolerance of it.
+        for shift in [0.0, 1e-7_f32] {
+            let (a, b) = (a + Vec2::X * shift, b + Vec2::X * shift);
+            for indices in [vec![0, 1, 2, 0, 3, 1], vec![0, 3, 1, 0, 1, 2]] {
+                let g = UvGBuffer::new(&layout(&[a, b, c, d], indices.clone()), 0, 8, 8).unwrap();
+                assert!(!g.shared_surfaces && g.overlaps == 0, "indexed, {shift}, {indices:?}");
+            }
+            for indices in [vec![0, 1, 2, 4, 3, 5], vec![4, 3, 5, 0, 1, 2]] {
+                let g = UvGBuffer::new(&layout(&[a, b, c, d, a, b], indices.clone()), 0, 8, 8).unwrap();
+                assert!(g.shared_surfaces && g.overlaps == 0, "split, {shift}, {indices:?}");
+            }
+        }
+        // Apart from each other the two parts share nothing.
+        let gap = Vec2::new(0.1, -0.1);
+        let g = UvGBuffer::new(&layout(&[a, b, c, d, a + gap, b + gap], vec![0, 1, 2, 4, 3, 5]), 0, 8, 8).unwrap();
+        assert!(!g.shared_surfaces);
+    }
+
+    #[test]
+    fn a_corner_at_a_texel_center_joins_only_the_triangles_that_index_it() {
+        // Two opposite triangles touch at the center of the middle texel.
+        let middle = Vec2::splat(0.5);
+        let ends = [Vec2::new(0.1, 0.3), Vec2::new(0.1, 0.7), Vec2::new(0.9, 0.3), Vec2::new(0.9, 0.7)];
+        let uvs = [middle, ends[0], ends[1], ends[2], ends[3], middle];
+        let indexed = UvGBuffer::new(&layout(&uvs, vec![0, 1, 2, 0, 3, 4]), 0, 9, 9).unwrap();
+        assert!(indexed.covered(4 * 9 + 4) && !indexed.shared_surfaces && indexed.overlaps == 0);
+        let split = UvGBuffer::new(&layout(&uvs, vec![0, 1, 2, 5, 3, 4]), 0, 9, 9).unwrap();
+        assert!(split.shared_surfaces && split.overlaps == 0);
+    }
+
+    #[test]
+    fn every_texel_of_a_large_triangle_matches_its_own_edge_functions() {
+        let corners = [Vec2::new(0.013, 0.021), Vec2::new(0.97, 0.33), Vec2::new(0.41, 0.985)];
+        // Mirrored and turned, every edge rises and falls along the rows in turn. A triangle
+        // that reaches past the buffer starts its rows at the border.
+        for (scale, offset) in
+            [(Vec2::ONE, Vec2::ZERO), (Vec2::new(-1.0, 1.0), Vec2::X), (Vec2::new(1.0, -1.0), Vec2::Y), (Vec2::splat(3.0), Vec2::splat(-0.8))]
+        {
+            for order in [[0, 1, 2], [2, 0, 1], [0, 2, 1]] {
+                let uvs = order.map(|k| corners[k] * scale + offset);
+                let g = UvGBuffer::new(&layout(&uvs, vec![0, 1, 2]), 0, 200, 160).unwrap();
+                let q = uvs.map(|uv| uv.as_dvec2() * DVec2::new(200.0, 160.0));
+                let area = edge_exact(q[0], q[1], q[2]);
+                let mut inside = 0;
+                for i in 0..200 * 160 {
+                    let p = DVec2::new((i % 200) as f64 + 0.5, (i / 200) as f64 + 0.5);
+                    let b = [(q[1], q[2]), (q[2], q[0]), (q[0], q[1])].map(|(a, b)| edge_exact(a, b, p) / area);
+                    assert_eq!(g.covered(i), b.iter().all(|b| *b >= 0.0), "{p}: {b:?}");
+                    if g.covered(i) {
+                        inside += 1;
+                        let [b1, b2] = g.bary[i].map(f64::from);
+                        assert!((b1 - b[1]).abs() < 2e-7 && (b2 - b[2]).abs() < 2e-7, "{p}: {b1} {b2} {b:?}");
+                    }
+                }
+                assert!(inside > 5_000, "{inside}");
+            }
+        }
+    }
+
+    #[test]
+    fn skipped_columns_hold_no_center_inside() {
+        // The rows start far left of the triangle, whose left edge rises to the right.
+        let step = [DVec2::new(1.0, -0.25), DVec2::new(-0.5, 0.0), DVec2::new(0.0, 1.0)];
+        let steps = EdgeSteps::new([-700.0, 600.0, 1.0], step, [0.0; 3], [-1e-6; 3], DVec2::new(1000.0, 10.0));
+        for dy in [0.0, 4.0, 9.0] {
+            let first = steps.first_column(dy, 1000);
+            let inside = (0..1000).find(|&x| (0..3).all(|i| steps.value(i, DVec2::new(f64::from(x), dy)) >= steps.outer[i])).unwrap();
+            assert!(first <= inside && inside - first <= 2, "{first} {inside}");
+        }
+        // A row without a center inside is skipped whole, and a short row is not skipped.
+        assert_eq!(steps.first_column(0.0, 300), 300);
+        assert_eq!(steps.first_column(0.0, 20), 0);
+    }
+
     #[test]
     fn shared_diagonal_is_not_an_overlap() {
         // Two triangles that split the unit square share its diagonal. Both write the eight
@@ -1367,7 +1672,7 @@ mod tests {
         // The corner at the only center has a nonzero exact area, but its two edge directions
         // round to the same angle.
         let uv = vec![Vec2::splat(0.5), Vec2::new(2f32.powi(60), 2f32.powi(61)), Vec2::new(2f32.powi(61), 2f32.powi(62))];
-        let m = Mesh::from_parts(vec![Vec3::ZERO, Vec3::X, Vec3::Y], None, uv, vec![0, 1, 2, 0, 1, 2], "m").unwrap();
+        let m = mesh_with_wide_uvs(uv, vec![0, 1, 2, 0, 1, 2]);
         let g = UvGBuffer::new(&m, 0, 1, 1).unwrap();
         assert_eq!((g.covered_count(), g.overlaps), (1, 1));
     }
@@ -1820,7 +2125,7 @@ mod tests {
             let x = 2.0_f32.powi(60 + k as i32);
             Vec2::new(x, 2.0 * x)
         }));
-        Mesh::from_parts(vec![Vec3::ZERO; uv.len()], None, uv, indices, "m").unwrap()
+        mesh_with_wide_uvs(uv, indices)
     }
 
     #[test]
@@ -1860,7 +2165,7 @@ mod tests {
         let m = 2f32.powi(60);
         let mesh = |s: Vec2| {
             let uv = vec![Vec2::splat(0.5), Vec2::new(m, 2.0 * m), Vec2::new(2.0 * m, 4.0 * m), s];
-            Mesh::from_parts(vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z], None, uv, vec![0, 1, 2, 0, 2, 3], "m").unwrap()
+            mesh_with_wide_uvs(uv, vec![0, 1, 2, 0, 2, 3])
         };
         for (s, overlaps) in [(Vec2::new(0.5, 1.5), 1), (Vec2::new(1.5, 0.5), 0)] {
             let g = UvGBuffer::new(&mesh(s), 0, 1, 1).unwrap();
@@ -2040,9 +2345,11 @@ mod tests {
     #[test]
     fn exact_edge_at_the_slack_cutoff_covers_the_center() {
         let y = 0.5 + 3.0 * 2.0_f32.powi(-24);
-        let m = mesh_with_uvs([[-3.0 * 2.0_f32.powi(-53), y], [1.003_f32, y], [0.5, y + 3000.0 * 2.0_f32.powi(-24)]]);
-        let g = UvGBuffer::new(&m, 0, 1, 1).unwrap();
-        assert!(g.covered(0));
+        for x in [-3.0 * 2.0_f32.powi(-53), -2.0_f32.powi(-53)] {
+            let m = mesh_with_uvs([[x, y], [1.003_f32, y], [0.5, y + 3000.0 * 2.0_f32.powi(-24)]]);
+            let g = UvGBuffer::new(&m, 0, 1, 1).unwrap();
+            assert!(g.covered(0), "first U {x}");
+        }
     }
 
     #[test]

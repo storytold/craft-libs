@@ -113,12 +113,27 @@ impl Hub {
 
     /// [`Hub::listen`], and a [`Stop`] that closes the listener and the connections it accepted
     /// (a channel turned off in the app's settings). Dropping the [`Stop`] leaves it serving.
+    /// When no thread can start to accept connections, the error is returned and the port is closed.
+    /// When none can start for one connection, that connection is refused with the reason.
     pub fn listen_stoppable(
         self: &Arc<Self>,
         listener: TcpListener,
         token: String,
         requests: Sender<ControlRequest>,
         patient: bool,
+    ) -> std::io::Result<Stop> {
+        let start: Start = Arc::new(|work| std::thread::Builder::new().name("craft-control".into()).spawn(work).map(drop));
+        self.listen_on(listener, token, requests, patient, start)
+    }
+
+    /// [`Hub::listen_stoppable`], with `start` for its threads.
+    fn listen_on(
+        self: &Arc<Self>,
+        listener: TcpListener,
+        token: String,
+        requests: Sender<ControlRequest>,
+        patient: bool,
+        start: Start,
     ) -> std::io::Result<Stop> {
         let addr = listener.local_addr()?;
         if !addr.ip().is_loopback() {
@@ -129,20 +144,41 @@ impl Hub {
         let shared = Arc::new(Accepted::default());
         let (closed_tx, closed) = channel::<()>();
         let stop = Stop { addr, shared: Arc::clone(&shared), closed };
-        std::thread::spawn(move || {
+        let start_connection = Arc::clone(&start);
+        start(Box::new(move || {
             // Dropped when this thread ends, with the listener: `Stop::stop` waits for that.
             let _closed = closed_tx;
+            let refuse = |mut stream: TcpStream, why: &str| {
+                let _ = send(&mut stream, &json!({"ok": false, "error": why}));
+                discard_received(&stream);
+            };
             for stream in listener.incoming().flatten() {
                 if shared.stopped.load(Ordering::SeqCst) {
                     break;
                 }
                 if hub.open.fetch_add(1, Ordering::Relaxed) >= MAX_CONNECTIONS {
                     hub.open.fetch_sub(1, Ordering::Relaxed);
-                    let mut refused = stream;
-                    let _ = send(&mut refused, &json!({"ok": false, "error": "too many connections"}));
+                    refuse(stream, "too many connections");
                     continue;
                 }
                 let id = shared.next.fetch_add(1, Ordering::Relaxed);
+                // The thread starts first and is then given the connection, so one that can't start
+                // leaves the connection here to be refused.
+                let (give, given) = channel::<TcpStream>();
+                let serving = (Arc::clone(&hub), requests.clone(), Arc::clone(&token), Arc::clone(&shared));
+                let started = start_connection(Box::new(move || {
+                    let (hub, tx, token, shared) = serving;
+                    if let Ok(stream) = given.recv() {
+                        hub.serve(stream, &token, tx, patient);
+                    }
+                    hub.open.fetch_sub(1, Ordering::Relaxed);
+                    shared.lock().retain(|(i, _)| *i != id);
+                }));
+                if started.is_err() {
+                    hub.open.fetch_sub(1, Ordering::Relaxed);
+                    refuse(stream, "no thread can start for this connection");
+                    continue;
+                }
                 if let Ok(copy) = stream.try_clone() {
                     shared.lock().push((id, copy));
                 }
@@ -150,20 +186,35 @@ impl Hub {
                 if shared.stopped.load(Ordering::SeqCst) {
                     shared.close_all();
                 }
-                let (hub, tx, token, shared) = (Arc::clone(&hub), requests.clone(), Arc::clone(&token), Arc::clone(&shared));
-                std::thread::spawn(move || {
-                    hub.serve(stream, &token, tx, patient);
-                    hub.open.fetch_sub(1, Ordering::Relaxed);
-                    shared.lock().retain(|(i, _)| *i != id);
-                });
+                let _ = give.send(stream);
             }
             // A captured value drops after the body's locals, so without this `_closed` would tell
             // `Stop::stop` the port is free while the listener still holds it (#14752).
             drop(listener);
-        });
+        }))?;
         Ok(stop)
     }
 }
+
+/// Read and drop what a refused client has sent so far, at most 64 KiB, without waiting for more.
+/// Closing a socket with input left unread resets the connection, and the client may then see the
+/// reset instead of the reply.
+fn discard_received(mut stream: &TcpStream) {
+    use std::io::Read as _;
+    if stream.set_nonblocking(true).is_err() {
+        return;
+    }
+    let mut sink = [0u8; 1024];
+    for _ in 0..64 {
+        if !matches!(stream.read(&mut sink), Ok(1..)) {
+            break;
+        }
+    }
+}
+
+/// Runs a job on a thread of its own, or gives the error when no thread can start; the job is then
+/// dropped without having run.
+type Start = Arc<dyn Fn(Box<dyn FnOnce() + Send>) -> std::io::Result<()> + Send + Sync>;
 
 /// The connections a stoppable listener accepted, so stopping it can close them too.
 #[derive(Default)]
@@ -1563,6 +1614,86 @@ mod tests {
         assert_eq!(serde_json::from_slice::<Value>(&out.bytes).unwrap(), reply);
     }
 
+    /// A listener whose accepting thread can't start gives the error and leaves its port free.
+    #[test]
+    fn a_listener_that_gets_no_thread_is_an_error_and_closes_its_port() {
+        let reserved = craft_testkit::port::ReservedPort::new().unwrap();
+        let (tx, _rx) = channel::<ControlRequest>();
+        let start: Start = Arc::new(|_| Err(std::io::Error::other("no thread left")));
+        let hub = hub(Waits::default(), &DOCUMENT_WATCH);
+        let e = hub.listen_on(reserved.listen().unwrap(), "0123456789abcdef0123456789abcdef".into(), tx, false, start).err().unwrap();
+        assert!(e.to_string().contains("no thread left"), "{e}");
+        let bound = reserved.listen();
+        assert!(bound.is_ok(), "the port is free again: {:?}", bound.err());
+    }
+
+    /// A connection whose thread can't start is told why and closed. It keeps no place, so after
+    /// more of them than the listener serves at once, the next connection is served.
+    #[test]
+    fn connections_that_get_no_thread_are_refused_and_the_next_one_is_served() {
+        let token = "0123456789abcdef0123456789abcdef";
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = channel::<ControlRequest>();
+        std::thread::spawn(move || {
+            for req in rx {
+                let _ = req.reply.send(json!({"ok": true, "result": req.method}));
+            }
+        });
+        let refused = MAX_CONNECTIONS + 1;
+        let asked = AtomicUsize::new(0);
+        // The first thread accepts the connections; the next ones, one per connection, fail.
+        let start: Start = Arc::new(move |work| {
+            if (1..=refused).contains(&asked.fetch_add(1, Ordering::SeqCst)) {
+                return Err(std::io::Error::other("no thread left"));
+            }
+            std::thread::Builder::new().spawn(work).map(drop)
+        });
+        let stop = hub(Waits::default(), &DOCUMENT_WATCH).listen_on(listener, token.into(), tx, false, start).unwrap();
+        let connect = || {
+            let s = TcpStream::connect(addr).unwrap();
+            // Only stops a hung test.
+            s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+            s
+        };
+        for at in 0..refused {
+            let mut lines = BufReader::new(connect());
+            let mut l = String::new();
+            lines.read_line(&mut l).unwrap();
+            let reply: Value = serde_json::from_str(&l).unwrap();
+            assert!(reply["ok"] == false && reply["error"].as_str().is_some_and(|e| e.contains("no thread")), "connection {at}: {reply}");
+            l.clear();
+            assert_eq!(lines.read_line(&mut l).unwrap(), 0, "connection {at} is closed: {l}");
+        }
+        let mut client = connect();
+        writeln!(client, "{}", json!({"id": 1, "method": "ui.view", "token": token})).unwrap();
+        let mut l = String::new();
+        BufReader::new(&client).read_line(&mut l).unwrap();
+        assert!(serde_json::from_str::<Value>(&l).is_ok_and(|r| r["ok"] == true), "{l}");
+        stop.stop();
+    }
+
+    /// A refused client that has sent its first request reads the reply and then the end, not a
+    /// reset.
+    #[test]
+    fn input_sent_before_a_refusal_does_not_reset_the_connection() {
+        use std::io::Read;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        // Only stops a hung test.
+        client.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        let (mut refused, _) = listener.accept().unwrap();
+        client.write_all(b"a request\n").unwrap();
+        // Waits until the request has arrived.
+        refused.peek(&mut [0u8; 1]).unwrap();
+        refused.write_all(b"a refusal\n").unwrap();
+        discard_received(&refused);
+        drop(refused);
+        let mut said = String::new();
+        client.read_to_string(&mut said).unwrap();
+        assert_eq!(said, "a refusal\n");
+    }
+
     /// A stopped listener frees its port at once and ends the connections it had, so a channel
     /// turned off in the settings leaves nothing listening and can be turned on again on the
     /// same port.
@@ -1570,8 +1701,9 @@ mod tests {
     fn a_stopped_listener_closes_its_port_and_its_connections() {
         use std::io::Read;
         let token = "0123456789abcdef0123456789abcdef";
-        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let port = listener.local_addr().unwrap().port();
+        let reserved = craft_testkit::port::ReservedPort::new().unwrap();
+        let listener = reserved.listen().unwrap();
+        let port = reserved.port();
         let (tx, rx) = channel::<ControlRequest>();
         std::thread::spawn(move || {
             for req in rx {
@@ -1598,7 +1730,7 @@ mod tests {
             }
         }
         // `stop` returns once the port is closed.
-        let bound = TcpListener::bind(("127.0.0.1", port));
+        let bound = reserved.listen();
         assert!(bound.is_ok(), "the port is free again: {:?}", bound.err());
     }
 }

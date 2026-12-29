@@ -54,6 +54,7 @@ fn text_is_refused() {
     let text = craft_cdr::model::Text {
         frame: Some((100.0, 50.0)),
         matrix: Matrix::IDENTITY,
+        on_path: None,
         paragraphs: Vec::new(),
         opacity: 1.0,
         blend: Blend::Normal,

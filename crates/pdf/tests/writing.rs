@@ -46,6 +46,46 @@ fn fixed_input_does_not_read_a_clock_or_change_pdf_bytes() {
     assert_eq!(document(true), document(true));
 }
 
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn an_attached_file_is_listed_in_the_catalog() {
+    use hayro_syntax::object::{Array, Dict, Object, Stream};
+
+    /// The name and the content of the first file in the catalog's list, without the list `None`.
+    fn first_file(bytes: Vec<u8>) -> Option<(Vec<u8>, Vec<u8>)> {
+        let pdf = hayro_syntax::Pdf::new(std::sync::Arc::new(bytes)).unwrap();
+        let catalog = pdf.xref().get::<Dict<'_>>(pdf.xref().root_id()).unwrap();
+        let files = catalog.get::<Dict<'_>>(b"Names")?.get::<Dict<'_>>(b"EmbeddedFiles")?;
+        let entries: Vec<_> = files.get::<Array<'_>>(b"Names").unwrap().iter::<Object<'_>>().collect();
+        let name = entries[0].clone().into_string().unwrap().as_bytes().to_vec();
+        let spec = entries[1].clone().into_dict().unwrap();
+        let content = spec.get::<Dict<'_>>(b"EF").unwrap().get::<Stream<'_>>(b"F").unwrap();
+        Some((name, content.decoded().unwrap().into_owned()))
+    }
+
+    let pdf = |attach: bool| {
+        let mut writer = Writer::new(backend::SerializeSettings::default(), Metadata::default());
+        writer.document_mut().start_page_with(PageSettings::from_wh(40.0, 20.0).unwrap()).finish();
+        if attach {
+            let file = backend::embed::EmbeddedFile {
+                path: "note.txt".into(),
+                mime_type: None,
+                description: None,
+                association_kind: backend::embed::AssociationKind::Supplement,
+                data: b"attached text".to_vec().into(),
+                modification_date: None,
+                compress: Some(false),
+                location: None,
+            };
+            writer.document_mut().embed_file(file).unwrap();
+        }
+        writer.finish().unwrap()
+    };
+
+    assert_eq!(first_file(pdf(true)), Some((b"note.txt".to_vec(), b"attached text".to_vec())));
+    assert_eq!(first_file(pdf(false)), None);
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn retaining_a_writer_after_page_unwind_cannot_serialize_missing_pages() {

@@ -4,7 +4,7 @@
 #[cfg(feature = "appearance")]
 pub mod appearance;
 pub mod autosave;
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod autosave_tests;
 #[cfg(all(feature = "browser", target_arch = "wasm32"))]
 pub mod browser;
@@ -26,6 +26,10 @@ pub mod diagnostics;
 pub mod dialog_outcome;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod dialogs;
+#[cfg(feature = "drag-out")]
+pub mod drag_out;
+#[cfg(all(test, feature = "drag-out"))]
+mod drag_out_tests;
 pub mod home;
 #[cfg(test)]
 mod home_tests;

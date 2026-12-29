@@ -24,6 +24,7 @@
 //! The interchange modules do no file I/O: documents are text or bytes, and media references are
 //! strings. Each format module gives the document as the format writes it; mapping it onto an
 //! application's own timeline is the caller's.
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable))]
 
 pub mod ale;
 pub mod build;
