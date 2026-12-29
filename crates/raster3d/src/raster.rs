@@ -10,7 +10,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::scene::{NO_PART, Scene, Vertex, validate, validate_aux, validate_passes, validate_shadow_refs};
-use crate::shade::{Frag, shade};
+use crate::shade::{Frag, MapShadows, shade};
 use crate::{Limits, RenderError, filled, for_each_chunk_five, for_each_chunk_pair};
 
 #[cfg(test)]
@@ -585,8 +585,6 @@ fn cover(t: &STri, px: f64, py: f64) -> Option<(f32, [f32; 3])> {
 
 /// Interpolate the original triangle's vertex attributes at screen-corner weights `l`.
 fn frag(s: &Scene, t: &STri, l: [f32; 3]) -> Frag {
-    let base = t.tri as usize * 3;
-    let v: [&Vertex; 3] = [0, 1, 2].map(|k| &s.vertices[s.indices[base + k] as usize]);
     // Weights over the original vertices.
     let mut wv = [0.0f32; 3];
     for c in 0..3 {
@@ -594,7 +592,13 @@ fn frag(s: &Scene, t: &STri, l: [f32; 3]) -> Frag {
             wv[k] += l[c] * t.w[c][k];
         }
     }
-    let mut f = Frag { pos: [0.0; 3], normal: [0.0; 3], uv: [0.0; 2], tangent: [0.0; 4], material: v[0].material, front: t.front };
+    fragment(s, t.tri as usize, wv, t.front)
+}
+
+/// The fragment of triangle `tri` at the weights `wv` of its three vertices.
+pub(crate) fn fragment(s: &Scene, tri: usize, wv: [f32; 3], front: bool) -> Frag {
+    let v: [&Vertex; 3] = [0, 1, 2].map(|k| &s.vertices[s.indices[tri * 3 + k] as usize]);
+    let mut f = Frag { pos: [0.0; 3], normal: [0.0; 3], uv: [0.0; 2], tangent: [0.0; 4], material: v[0].material, front };
     for k in 0..3 {
         let x = wv[k];
         for i in 0..3 {
@@ -617,7 +621,7 @@ const BAND: i32 = 16;
 /// The clip coordinates of every vertex a drawn triangle uses (zero for any other vertex), or the
 /// first such vertex whose clip position is not finite. A triangle is drawn when its first
 /// vertex's material is visible, as in [`setup`].
-fn clip_positions(s: &Scene) -> Result<Vec<[f32; 4]>, RenderError> {
+pub(crate) fn clip_positions(s: &Scene) -> Result<Vec<[f32; 4]>, RenderError> {
     let mut used = crate::filled(s.vertices.len(), false)?;
     for t in s.indices.as_chunks::<3>().0 {
         let visible = s.vertices.get(t[0] as usize).and_then(|v| s.materials.get(v.material as usize)).is_some_and(|m| m.visible);
@@ -710,23 +714,28 @@ fn nearer(z: f32, than: f32) -> bool {
     z > than && (0.0..=1.0).contains(&z)
 }
 
+/// Camera-space depth of a world point, NaN when it overflows `f32` (infinity marks an empty pixel,
+/// and [`try_render`] rejects NaN).
+pub(crate) fn camera_depth(s: &Scene, p: [f32; 3]) -> f32 {
+    let row = s.view[2];
+    let z = row[0] * p[0] + row[1] * p[1] + row[2] * p[2] + row[3];
+    if z.is_finite() {
+        return z;
+    }
+    if !p.iter().all(|value| value.is_finite()) {
+        return f32::NAN;
+    }
+    // An intermediate product may overflow even when the completed dot product fits.
+    let [x, y, z, translation] = row.map(f64::from);
+    let [px, py, pz] = p.map(f64::from);
+    let wide = crate::scene::sum_of_products([(x, px), (y, py), (z, pz), (translation, 1.0)]) as f32;
+    if wide.is_finite() { wide } else { f32::NAN }
+}
+
 impl Band<'_> {
-    /// Camera-space depth of a world point, NaN when it overflows `f32` (infinity marks an
-    /// empty pixel, and [`try_render`] rejects NaN).
+    /// [`camera_depth`] in the band's scene.
     fn cam_z(&self, p: [f32; 3]) -> f32 {
-        let row = self.s.view[2];
-        let z = row[0] * p[0] + row[1] * p[1] + row[2] * p[2] + row[3];
-        if z.is_finite() {
-            return z;
-        }
-        if !p.iter().all(|value| value.is_finite()) {
-            return f32::NAN;
-        }
-        // An intermediate product may overflow even when the completed dot product fits.
-        let [x, y, z, translation] = row.map(f64::from);
-        let [px, py, pz] = p.map(f64::from);
-        let wide = crate::scene::sum_of_products([(x, px), (y, py), (z, pz), (translation, 1.0)]) as f32;
-        if wide.is_finite() { wide } else { f32::NAN }
+        camera_depth(self.s, p)
     }
 
     /// The untranslated camera-depth dot product in `f64` for auxiliary surface comparisons.
@@ -894,7 +903,7 @@ impl Band<'_> {
             }
             let t = &opaque.tris[ti as usize];
             let f = frag(s, t, l);
-            match shade(s, &f) {
+            match shade(s, &f, &MapShadows(s)) {
                 Some(c) => {
                     crow[i] = c;
                     drow[i] = self.cam_z(f.pos);
@@ -966,7 +975,7 @@ impl Band<'_> {
                         && nearer(z, best[i].map_or(EMPTY, |b| b.ndc_z))
                     {
                         let f2 = frag(s, t2, l2);
-                        if let Some(c) = shade(s, &f2) {
+                        if let Some(c) = shade(s, &f2, &MapShadows(s)) {
                             best[i] = Some(FallbackFragment { ndc_z: z, color: c, camera_depth: self.cam_z(f2.pos) });
                             if let Some(surface) = &mut surface {
                                 surface[i] = (tj, l2);
@@ -1017,7 +1026,7 @@ impl Band<'_> {
                         && nearer(z, vis[i].1)
                     {
                         let f = frag(s, t, l);
-                        let Some(c) = shade(s, &f) else { continue };
+                        let Some(c) = shade(s, &f, &MapShadows(s)) else { continue };
                         let d = crow[i];
                         let k = 1.0 - c[3];
                         crow[i] = [c[0] + d[0] * k, c[1] + d[1] * k, c[2] + d[2] * k, c[3] + d[3] * k];
@@ -1111,7 +1120,7 @@ fn prepare(s: &Scene, limits: &Limits, aux: bool) -> Result<(usize, Vec<STri>, V
 
 /// The first pixel whose color is not finite or whose depth is NaN: finite inputs near the top
 /// of the `f32` range can still overflow in shading.
-fn bad_pixel(t: &Target) -> Option<usize> {
+pub(crate) fn bad_pixel(t: &Target) -> Option<usize> {
     t.color.iter().zip(&t.depth).position(|(c, d)| !c.iter().all(|v| v.is_finite()) || d.is_nan())
 }
 

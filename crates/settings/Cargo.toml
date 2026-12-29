@@ -29,6 +29,9 @@ web-time = "1.1"
 craft-atomic = { workspace = true }
 dirs = "7"
 
+[target.'cfg(all(unix, not(target_arch = "wasm32")))'.dependencies]
+rustix = { version = "1.1.6", default-features = false, features = ["std", "fs"] }
+
 # `LocalStorage`: the browser's localStorage.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = "0.2"

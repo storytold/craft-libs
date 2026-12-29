@@ -344,9 +344,19 @@ pub struct Access {
     pub(crate) keeps_name: bool,
     /// The tooltip does not describe the node.
     pub(crate) untipped: bool,
+    /// The own node declares no `Click` though the component senses a click.
+    pub(crate) no_click: bool,
 }
 
 impl Access {
+    /// The component's own node declares no `Click`, for a component whose press acts on the part under the pointer
+    /// (a lane of steps): a click on the whole would name none of them. The parts declare theirs
+    /// ([`SubNode::click`]).
+    pub fn no_click(&mut self) -> &mut Self {
+        self.no_click = true;
+        self
+    }
+
     /// The component's own node reports no automation key, because the component gave its key to one of its parts
     /// or to a child it shows (a section's key names its header's disclosure), so the key names that one node alone.
     pub fn key_moved(&mut self) -> &mut Self {
@@ -631,6 +641,9 @@ pub struct SubNode {
     pub(crate) orientation: Option<craft_behavior::Axis>,
     /// Whether the node's popup or region is open; the node is expandable when this or its face says.
     pub expanded: Option<bool>,
+    /// Whether the part is selected (a picked key of a line), written as a component node's selected state is; `None`
+    /// says nothing.
+    pub selected: Option<bool>,
     /// The place in a closed set.
     pub position: Option<SetPosition>,
     /// The indexes of a cell.
@@ -654,6 +667,13 @@ pub struct SubNode {
     pub flags: Flags,
     pub(crate) custom_actions: Vec<(i32, Label)>,
     pub(crate) steps: bool,
+    /// The node declares `Click` though its part senses none.
+    pub(crate) click: bool,
+    /// Expand and Collapse on the node of a part with no focus stop are a click on the part.
+    pub(crate) expands_by_click: bool,
+    /// The component is read-only and refuses the activation or click that Expand and Collapse on this node become,
+    /// so the node offers neither. The report step fills it.
+    pub(crate) refuses_expand: bool,
     pub(crate) bounds: Option<egui::Rect>,
     pub(crate) run: Option<RunFacts>,
     /// The part name `automation_key` recorded, composed with the owner's key at report time.
@@ -661,7 +681,8 @@ pub struct SubNode {
     /// The whole key the node reports as its author id.
     pub(crate) key: Option<std::sync::Arc<str>>,
     /// The node keeps its left-to-right place under a right-to-left interface: a body part of a collection whose
-    /// body is document content (`Collection::body_is_document`).
+    /// body is document content (`Collection::body_is_document`), or a member or a part's face
+    /// that declares `Props::ltr_axis`.
     pub(crate) ltr_axis: bool,
 }
 
@@ -682,6 +703,7 @@ impl SubNode {
             color: None,
             orientation: None,
             expanded: None,
+            selected: None,
             position: None,
             grid: GridPlace::default(),
             level: None,
@@ -699,6 +721,9 @@ impl SubNode {
             flags: Flags::empty(),
             custom_actions: Vec::new(),
             steps: false,
+            click: false,
+            expands_by_click: false,
+            refuses_expand: false,
             bounds: None,
             run: None,
             key_part: None,
@@ -754,6 +779,13 @@ impl SubNode {
         self
     }
 
+    /// Declares `Click` on the node of a focusable part whose press the whole component takes (a step of a lane): the
+    /// click moves the focus to the part and activates it, as Enter on it does.
+    pub fn click(&mut self) -> &mut Self {
+        self.click = true;
+        self
+    }
+
     /// The heading level or tree depth.
     pub fn level(&mut self, level: usize) -> &mut Self {
         self.level = Some(level);
@@ -803,6 +835,17 @@ impl SubNode {
     /// Whether the sub-node's popup or region is open.
     pub fn expanded(&mut self, on: bool) -> &mut Self {
         self.expanded = Some(on);
+        self
+    }
+
+    /// Makes Expand and Collapse on the node of a part with no focus stop a click on the part, for a part whose click
+    /// opens and closes what [`expanded`](Self::expanded) reports: a later row of a link that wraps. The component
+    /// reads it as it reads AccessKit's Click on the part, and a read-only component offers neither action there.
+    /// Where the app opens and closes it, `Component::part_expanded` says which it is when the request arrives.
+    /// Without this the part gets the request itself (`Intents::take_access_where`). A part with a focus stop takes
+    /// both as its activation, with or without this.
+    pub fn expands_by_click(&mut self) -> &mut Self {
+        self.expands_by_click = true;
         self
     }
 

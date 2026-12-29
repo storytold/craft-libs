@@ -698,7 +698,7 @@ pub(crate) fn integrate_into(data: &Path, app: &App, appimage: &Path, replaced: 
         return written;
     };
     let desktop = desktop_path(data, app);
-    let replace = match std::fs::read_to_string(&desktop) {
+    let replace = match crate::paths::read_regular_text(&desktop, crate::desktop_entry::LIMIT) {
         Ok(old) => {
             crate::desktop_entry::is_ours(&old)
                 || crate::desktop_entry::exec_program(&old).is_some_and(|p| Path::new(&p) == appimage || replaced.iter().any(|r| r == Path::new(&p)))
@@ -728,7 +728,7 @@ pub fn unintegrate(app: &App, appimage: &Path, record: Option<&Record>) {
 /// launcher's record lists it.
 pub(crate) fn unintegrate_from(data: &Path, app: &App, appimage: &Path, record: Option<&Record>) {
     let desktop = desktop_path(data, app);
-    if let Ok(text) = std::fs::read_to_string(&desktop) {
+    if let Ok(text) = crate::paths::read_regular_text(&desktop, crate::desktop_entry::LIMIT) {
         let program = crate::desktop_entry::exec_program(&text).map(PathBuf::from);
         let runs_removed = program.as_deref() == Some(appimage);
         let ours_and_dangling = crate::desktop_entry::is_ours(&text) && program.is_none_or(|p| !p.exists());

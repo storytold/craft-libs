@@ -41,6 +41,9 @@ pub struct AppValues {
 /// Stands among a run's reads for every value keyed when read ([`AppValues::whole_scope`]).
 enum WholeScope {}
 
+/// Stands among a run's reads for the panel around its scope ([`AppValues::enclosing_panel`]).
+enum PanelAround {}
+
 /// Feeds the value behind an entry into a key.
 type Keyer = fn(&(dyn Any + Send + Sync), &mut MemoKey);
 
@@ -82,6 +85,13 @@ impl AppValues {
     /// values set now, and those a scope sets later.
     pub(crate) fn whole_scope() -> TypeId {
         TypeId::of::<WholeScope>()
+    }
+
+    /// What a layer placed from the panel around its opener (`Scoped::panel`) notes as its read. The panel is no value
+    /// of the set, and [`whole_scope`](Self::whole_scope) does not stand for it: a view that opens no such layer does
+    /// not run because its panel got another size.
+    pub(crate) fn enclosing_panel() -> TypeId {
+        TypeId::of::<PanelAround>()
     }
 
     /// Sets the value of type `T`.

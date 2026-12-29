@@ -58,7 +58,8 @@ pub use report::{Finding, Report, Severity};
 use resolve::Parsed;
 pub use rules::{Analysis, RULES, analyze_source};
 pub use test_lint::{
-    COMMITTED_TEXT, CONTROL_CLICK, NO_ASSERTION, SLEEP, TEMP_PATH_TEXT, TEST_LINT_BASELINE, TEST_MARKER, THREAD_JOBS, analyze_tests, check_tests,
+    COMMITTED_TEXT, CONTROL_CLICK, HELD_FOLDER, NAME_COUNT, NO_ASSERTION, RANDOM_SEED, SAVE_KEY, SLEEP, SYSTEM_UNWRAP, TEMP_PATH_TEXT,
+    TEST_LINT_BASELINE, TEST_MARKER, THREAD_JOBS, THREAD_SPAWN, UNFLUSHED, VISIBLE_CENTER, WHEEL_FOCUS, WINDOW_OS, analyze_tests, check_tests,
     run_test_lint,
 };
 pub use time_bounds::{

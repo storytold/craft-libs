@@ -45,6 +45,30 @@ fn a_shortcut_cell_is_keyed_and_its_recording_field_keeps_the_key() {
     assert_eq!(fixture.tree().focused_key(), recording.node, "the recording field took the focus from the search field");
 }
 
+/// A command's row, its shortcut cell and the search field each show a hint under the pointer (LoopCraft's shortcut
+/// cells said how to record one).
+#[trial]
+fn a_commands_row_its_cell_and_the_search_show_hints() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let seen: Rc<RefCell<Option<std::sync::Arc<str>>>> = Rc::new(RefCell::new(None));
+    let read = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        shown.borrow_mut().run(ui);
+        *read.borrow_mut() = craft_ui::contract::tooltip::hovered_hint(ui.ctx());
+    });
+    fixture.room(egui::vec2(1000.0, 700.0));
+    host.borrow_mut().open(HostedShortcuts::new(keymap(Platform::Mac)).automation_key("shortcuts"));
+    fixture.settle();
+    for key in ["shortcuts.row.file.save", "shortcuts.cell.file.save", "shortcuts.search"] {
+        let keyed = fixture.tree().find_key(key);
+        let [node] = keyed.as_slice() else { panic!("{key} names one node, not {}", keyed.len()) };
+        let at = fixture.target(*node).expect("the node is on screen").center();
+        fixture.frame(vec![craft_ui::testing::pointer::moved(at)]).idle(1);
+        assert!(seen.borrow().as_deref().is_some_and(|hint| !hint.is_empty()), "{key} shows a hint");
+    }
+}
+
 /// A keyed dialog keys its footer buttons under its key, also while a cell records: a script presses OK as `<key>.ok`,
 /// and that click answers OK. Guards against a footer with unkeyed buttons, which a script could not press after
 /// assigning a key (FilmCraft's Close Gap shortcut, clicked through `shortcuts.ok`).
@@ -107,6 +131,24 @@ fn a_hosted_shortcuts_dialog_edits_its_own_keymap_and_hands_it_back_on_ok() {
     let answer = host.borrow_mut().take::<HostedShortcuts>();
     let Some(DialogResult::Ok(answer)) = answer else { panic!("OK hands the keymap back: {answer:?}") };
     assert!(answer.keymap.bindings(&save).contains(&chord), "the answer's keymap has the new key");
+}
+
+/// A list that assigns a shortcut and is then refused leaves the command's shortcuts as they were.
+#[trial]
+fn a_refused_list_leaves_the_shortcuts() {
+    let save = CommandRef::parse_key("file.save").expect("a command key");
+    let chord = Binding::parse("Cmd+Shift+J").expect("a chord");
+    let ctx = egui::Context::default();
+    let mut host = DialogHost::new();
+    let id = host.open(HostedShortcuts::new(keymap(Platform::Mac)).automation_key("shortcuts"));
+    let assigned = |host: &DialogHost| host.get::<HostedShortcuts>().expect("the dialog is open").keymap().bindings(&save).contains(&chord);
+    let list = [("command", json!("file.save")), ("pressed", json!("Cmd+Shift+J")), ("assign", json!(true)), ("noSuchField", json!(1))]
+        .map(|(field, value)| (field.to_owned(), value));
+    let refused = host.set_json_fields(&ctx, id, &list);
+    assert!(refused.as_ref().is_err_and(|message| message.contains("noSuchField")), "the unknown field refuses the list: {refused:?}");
+    assert!(!assigned(&host), "the shortcut is not assigned");
+    assert_eq!(host.set_json_fields(&ctx, id, &list[..3]), Ok(()));
+    assert!(assigned(&host), "the list without the refused field assigns it");
 }
 
 /// The shortcuts dialog on a host shown each pass, opened with the fixture catalog for the Mac under the key

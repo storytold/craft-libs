@@ -8,6 +8,7 @@ use craft_behavior::value::{EditEvent, Mixed};
 use craft_behavior::{Axis, Intent, Monitor, MonitorKey};
 use craft_host::target::{Backend, Caps, Os, ShellInfo};
 use craft_ui::buttons::Button;
+use craft_ui::choice::Segmented;
 use craft_ui::contract::Role;
 use craft_ui::contract::{Bind, BodyCx, DropMark, Entry, PlainData, Show as _, ShowContainer as _, SizeLimits, Tracked};
 use craft_ui::display::Text;
@@ -200,7 +201,7 @@ fn a_float_opens_an_os_window_where_the_host_reports_window_positions() {
         (child, recorded)
     };
     assert_eq!(opened(Windows::new()), (true, true), "an OS window opens and its placement is recorded");
-    let wayland = ShellInfo::default().backend(Backend::Wayland);
+    let wayland = ShellInfo::default().os(Os::Linux).backend(Backend::Wayland).caps(Caps::native(Os::Linux));
     assert_eq!(opened(Windows::with(InstallSpec::new(wayland, Arc::new(FakeSystem::new())))), (false, false), "Wayland: in the app window");
 }
 
@@ -2411,7 +2412,12 @@ const COLLAPSED_SCALE: f32 = 1.25;
 
 /// A native palette collapsed to icons on Windows at 125 %, and the rect its OS window shows the strip at.
 fn collapsed_palette() -> (NativeDock, Rect) {
-    let mut dock = NativeDock::on(Os::Windows, Arc::new(FakeSystem::new()));
+    collapsed_palette_on(Arc::new(FakeSystem::new()))
+}
+
+/// [`collapsed_palette`] on a desktop whose pointer `system` reports.
+fn collapsed_palette_on(system: Arc<FakeSystem>) -> (NativeDock, Rect) {
+    let mut dock = NativeDock::on(Os::Windows, system);
     // Both windows report the display at 125 % before the column collapses.
     dock.windows.root_info(scaled(true, MAIN_AT, COLLAPSED_SCALE));
     let mut at = FLOAT_AT;
@@ -2502,8 +2508,8 @@ fn open_flyout(dock: &mut NativeDock, panels: &mut dyn DockPanels<u32>, at: &mut
 }
 
 /// A click on the icon of a native palette collapsed to icons opens the panel's flyout in a popup OS window of its
-/// own, beside the strip against its side away from the edge it keeps to, in desktop points: a palette-level window
-/// with no taskbar entry that takes the focus. The flyout's body runs in the popup's pass only, as often in each
+/// own, beside the strip against its side away from the edge it keeps to, in desktop points: a window the palette owns,
+/// with no taskbar entry, that takes the focus. The flyout's body runs in the popup's pass only, as often in each
 /// frame, never in the palette's.
 #[trial]
 fn a_click_on_an_icon_of_a_collapsed_native_palette_opens_its_flyout_in_an_os_window_beside_it() {
@@ -2519,7 +2525,8 @@ fn a_click_on_an_icon_of_a_collapsed_native_palette_opens_its_flyout_in_an_os_wi
     assert!(flyout.min.y >= at.min.y - 0.5 && flyout.min.y < at.max.y, "the flyout's top is level with the strip: {flyout:?}, {at:?}");
     let out = collapsed_frame(&mut dock, &mut probe, &mut at, vec![], vec![]);
     let builder = &out.builders.iter().find(|(viewport, _)| *viewport == popup).expect("the popup shows").1;
-    assert_eq!(builder.window_level, Some(egui::WindowLevel::AlwaysOnTop), "the popup stands as a palette of the active app");
+    let stands = (builder.owner, builder.window_level);
+    assert_eq!(stands, (Some(palette), Some(egui::WindowLevel::Normal)), "the palette owns the popup, so Windows keeps it above the palette");
     assert_eq!(builder.taskbar, Some(false), "the popup has no taskbar entry");
     assert_ne!(builder.active, Some(false), "the flyout takes the focus");
     assert_eq!(builder.transparent, Some(true), "the popup's window is transparent outside the flyout's rounded frame");
@@ -2617,6 +2624,52 @@ fn a_tooltip_from_a_native_palette_opens_in_a_popup_os_window() {
     let rect = window_rect(&dock, tip);
     assert!(rect.min.y >= at.min.y + arrow.max.y - 0.5, "the tooltip stands below the arrow: {rect:?}, arrow {arrow:?} in {at:?}");
     assert!(rect.width() > at.width() && rect.height() < rect.width(), "the tooltip's text runs on one line, wider than the strip: {rect:?}");
+}
+
+/// The tooltips of the two segments of a [`FillRule`] panel.
+const SEGMENT_TIPS: [&str; 2] = ["Fill the outer region", "Fill the inner region"];
+
+/// A palette panel whose body shows a segmented strip with a tooltip on each segment.
+struct FillRule;
+
+impl DockPanels<u32> for FillRule {
+    fn body(&mut self, panel: &u32, ui: &mut Ui, _: &mut BodyCx<'_>) {
+        if *panel == 1 {
+            let [outer, inner] = SEGMENT_TIPS;
+            let entries = [Entry::new(0_u8, "Outer").description(outer), Entry::new(1, "Inner").description(inner)];
+            let _ = Segmented::new("Fill rule", Bind::given(0_u8), &entries).show(ui);
+        }
+    }
+}
+
+/// The pointer that goes along a segmented strip in a native palette on Windows gets the next segment's tooltip in a
+/// popup window without the delay, while the first one's closes. No frame shows both, and the second stays while the
+/// pointer rests.
+#[trial]
+fn the_tooltips_of_a_native_palettes_segments_follow_the_pointer() {
+    let mut dock = NativeDock::on(Os::Windows, Arc::new(FakeSystem::new()));
+    let mut at = FLOAT_AT;
+    let mut run = |events| collapsed_frame(&mut dock, &mut FillRule, &mut at, vec![], events);
+    let tips = |out: &Out| -> Vec<String> {
+        let texts = out.texts.iter().flat_map(|(_, texts)| texts).map(|text| text.text.clone());
+        texts.filter(|text| SEGMENT_TIPS.contains(&text.as_str())).collect()
+    };
+    let out = (0..3).map(|_| run(vec![])).last().expect("frames ran");
+    let segment = |name| {
+        let shown = out.trees.iter().find_map(|(_, tree)| node_rect(tree, name, Role::RADIO_BUTTON));
+        shown.expect("the palette shows the segment").center()
+    };
+    let (outer, inner) = (segment("Outer"), segment("Inner"));
+    run(vec![moved(outer)]);
+    let rest = (craft_ui::contract::tooltip::DELAY * 60.0).ceil() as usize + 2;
+    let rested = (0..rest).map(|_| run(vec![])).last().expect("frames ran");
+    assert_eq!(tips(&rested), [SEGMENT_TIPS[0]], "premise: a rest shows the first segment's tooltip");
+    let swap = [tips(&run(vec![moved(inner)])), tips(&run(vec![]))];
+    assert!(!swap.iter().flatten().any(|text| text == SEGMENT_TIPS[0]), "the first tooltip goes with the pointer: {swap:?}");
+    assert_eq!(swap[1], [SEGMENT_TIPS[1]], "the next segment's tooltip shows once its window measured it");
+    for frame in 0..rest {
+        assert_eq!(tips(&run(vec![])), [SEGMENT_TIPS[1]], "it stays while the pointer rests, frame {frame}");
+    }
 }
 
 /// With Auto-Collapse Iconic Panels on, a press in the main window closes the flyout a collapsed native palette opened
@@ -3782,6 +3835,49 @@ fn tear_palette_off_to_the_desktop(dock: &mut NativeDock, system: &FakeSystem) -
         .find_map(|action| if let Action::Float { panel: 1, rect, .. } = action { Some(*rect) } else { None })
         .expect("the release floats the palette");
     (drop_at, rect)
+}
+
+/// The tab of a collapsed native palette's flyout, released over the desktop outside every window, floats the panel
+/// expanded and closes the flyout: the palette's window does not carry the strip and an open flyout to the pointer.
+#[trial]
+fn a_collapsed_native_palettes_flyout_tab_released_on_the_desktop_floats_the_panel_expanded() {
+    let system = Arc::new(FakeSystem::new());
+    let (mut dock, mut at) = collapsed_palette_on(Arc::clone(&system));
+    let mut probe = BodyProbe::default();
+    let popup = open_flyout(&mut dock, &mut probe, &mut at);
+    let out = collapsed_frame(&mut dock, &mut probe, &mut at, vec![], vec![]);
+    let flyout = window_rect(&dock, popup);
+    let tab = node_rect(tree_of_viewport(&out, popup), PALETTE_TITLE, Role::TAB).expect("the flyout shows the panel's tab").center();
+    let start = flyout.min + tab.to_vec2();
+    let drop_at = Pos2::new(flyout.center().x, flyout.max.y.max(MAIN_AT.max.y) + 200.0);
+    let mut step = |pointer: Pos2, buttons: HeldButtons, event: fn(Pos2) -> Event| {
+        system.set_pointer(Some([pointer.x, pointer.y]));
+        system.set_buttons_held(Some(buttons));
+        dock.windows.send(popup, vec![event(pointer - flyout.min.to_vec2())]);
+        collapsed_frame(&mut dock, &mut probe, &mut at, vec![], vec![]);
+    };
+    step(start, HeldButtons::NONE, moved);
+    step(start, HeldButtons::PRIMARY, press);
+    for part in 1..=4 {
+        step(start + (drop_at - start) * (part as f32 / 4.0), HeldButtons::PRIMARY, moved);
+    }
+    step(drop_at, HeldButtons::NONE, release);
+
+    let closed = (0..60).any(|_| {
+        let out = collapsed_frame(&mut dock, &mut probe, &mut at, vec![], vec![]);
+        !popups(&dock, &out).contains(&popup)
+    });
+    let window = dock.workspace.layout().floating.iter().find(|window| window.contains(&1)).expect("the panel still floats");
+    assert!(!window.column.iconic, "the panel floats expanded: {window:?}");
+    assert!(closed, "the flyout's window closes");
+    for _ in 0..4 {
+        collapsed_frame(&mut dock, &mut probe, &mut at, vec![], vec![]);
+    }
+    let after = window_rect(&dock, dock.palette.expect("the palette has its window"));
+    assert!(
+        after.x_range().contains(drop_at.x) && (after.min.y..=after.min.y + ROW_AT.y * 2.0).contains(&drop_at.y),
+        "the pointer is on its title row: {after:?}"
+    );
 }
 
 /// A minimized native palette's tab torn off to the desktop floats the palette expanded, as a float opens: its window
