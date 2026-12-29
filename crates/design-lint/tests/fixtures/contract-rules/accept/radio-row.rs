@@ -51,6 +51,17 @@ fn nested(ui: &mut Ui) {
     });
 }
 
+/// The function declared in the row shows its radio button in the stack.
+fn declared_inside(ui: &mut Ui) {
+    Row::new().show(ui, |ui, _| {
+        fn stacked(ui: &mut Ui) {
+            Radio::new(2u8).show(ui);
+        }
+        Radio::new(1u8).show(ui);
+        Stack::new().show(ui, |ui, _| stacked(ui));
+    });
+}
+
 fn positioned(ui: &mut Ui) {
     Row::new().show(ui, |ui, _| {
         Stack::new().show_at(ui, rect, |ui, _| {

@@ -83,7 +83,7 @@ fn accept_fixtures_pass() {
 #[test]
 fn every_unwrapped_row_of_radio_buttons_is_flagged() {
     let found = analyze_contract(&fixture("reject", "layout-radio-row.rs"), Path::new(FAMILY), &scope(), false);
-    assert_eq!(found.iter().map(|f| f.line).collect::<Vec<_>>(), [4, 11, 20, 30, 37, 45], "{found:?}");
+    assert_eq!(found.iter().map(|f| f.line).collect::<Vec<_>>(), [4, 11, 20, 30, 37, 45, 53, 65], "{found:?}");
 
     let row = "Row::new().show(ui, |ui, _| { Radio::new(1).show(ui); Radio::new(2).show(ui); });";
     for test in [
@@ -100,6 +100,38 @@ fn every_unwrapped_row_of_radio_buttons_is_flagged() {
         let hits = |include_tests| {
             let found = analyze_contract(&test, Path::new(FAMILY), &scope(), include_tests);
             found.iter().filter(|f| f.rule == "layout/radio-row").count()
+        };
+        assert_eq!((hits(false), hits(true)), (0, 1), "test code is checked where the config includes it: {test}");
+    }
+}
+
+/// A file that is test code itself (`#![cfg(test)]`) has the findings of the same code in a `#[cfg(test)]` module: only
+/// those of the rules that read test code too.
+#[test]
+fn a_test_file_is_read_as_a_test_module_is() {
+    for (file, expected) in REJECT {
+        let src = fixture("reject", file);
+        let module = rules_at(&format!("#[cfg(test)] mod tests {{\n{src}\n}}"), FAMILY, &scope());
+        let read_everywhere = ["contract/no-global-state", "contract/unsafe-allow"].contains(&expected[0]);
+        assert_eq!(module, if read_everywhere { expected } else { &[] }, "{file} in a test module");
+        assert_eq!(rules_at(&format!("#![cfg(test)]\n{src}"), FAMILY, &scope()), module, "{file} as a test file");
+    }
+}
+
+/// A call in a test-only trait, trait function, constant or static is test code, as one in a test-only function is.
+#[test]
+fn a_call_in_any_test_only_item_is_test_code() {
+    let call = "crate::runtime::focus::push_scope(ctx, id, policy, None);";
+    for test in [
+        format!("#[cfg(test)] fn f() {{ {call} }}"),
+        format!("#[cfg(test)] trait A {{ fn f() {{ {call} }} }}"),
+        format!("trait A {{ #[cfg(test)] fn f() {{ {call} }} }}"),
+        format!("#[cfg(test)] const F: fn() = || {{ {call} }};"),
+        format!("#[cfg(test)] static F: fn() = || {{ {call} }};"),
+    ] {
+        let hits = |include_tests| {
+            let found = analyze_contract(&test, Path::new(FAMILY), &scope(), include_tests);
+            found.iter().filter(|f| f.rule == "behavior/pipeline-only").count()
         };
         assert_eq!((hits(false), hits(true)), (0, 1), "test code is checked where the config includes it: {test}");
     }
