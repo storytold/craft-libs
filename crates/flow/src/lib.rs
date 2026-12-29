@@ -177,31 +177,45 @@ mod tests {
         let mut own_level = numbering.level(first, 0).unwrap().clone();
         own_level.format = craft_wordmodel::section::NumFormat::UpperRoman;
         let (again, third, own) = (first + 1, first + 2, first + 3);
-        for (id, start_overrides, level_overrides) in
-            [(again, vec![(0, 1)], vec![]), (third, vec![(0, 5)], vec![]), (own, vec![], vec![(0, own_level)])]
-        {
+        for (id, start_overrides, level_overrides) in [
+            (again, vec![(0, 1)], vec![]),
+            (third, vec![(0, 5)], vec![]),
+            (own, vec![], vec![(0, own_level.clone())]),
+            (first + 4, vec![(0, 1)], vec![(0, own_level)]),
+            (first + 5, vec![(1, 1)], vec![]),
+        ] {
             numbering.nums.push(Num { id, abstract_id, start_overrides, level_overrides });
         }
-        let lists = |nums: &[u32]| {
+        let flow = |items: &[(u32, u8)]| {
             let mut doc = empty.clone();
-            doc.body = nums
+            doc.body = items
                 .iter()
-                .map(|num| {
+                .map(|(num, level)| {
                     let mut p = craft_wordmodel::Paragraph::with_text("item", Default::default());
-                    p.props.numbering = Some(NumRef { num: *num, level: 0 });
+                    p.props.numbering = Some(NumRef { num: *num, level: *level });
                     craft_wordmodel::para_block(p)
                 })
                 .collect();
             from_doc_with(&doc, FlowOpts { lists: true, ..Default::default() })
                 .blocks
                 .iter()
-                .filter_map(|b| if let FBlock::Para(p) = b { p.list.map(|l| l.list) } else { None })
+                .filter_map(|b| if let FBlock::Para(p) = b { p.list.map(|l| (l.list, l.start)) } else { None })
                 .collect::<Vec<_>>()
         };
+        let lists_at = |items: &[(u32, u8)]| flow(items).iter().map(|l| l.0).collect::<Vec<_>>();
+        let lists = |nums: &[u32]| lists_at(&nums.iter().map(|num| (*num, 0)).collect::<Vec<_>>());
         assert_eq!(lists(&[again, first, again]), [again; 3]);
         assert_eq!(lists(&[first, again, first, third, first, again]), [first, again, again, third, third, third]);
         // A list that numbers its items another way stays apart.
         assert_eq!(lists(&[again, own]), [again, first]);
+        // An item in between that does not go on from the restart leaves the count as Word has it.
+        let own_again = first + 4;
+        assert_eq!(flow(&[(again, 0), (first, 0), (own_again, 0), (first, 0)])[2..], [(own_again, 1), (first, 2)]);
+        // A nested item does not use up the start of the level above, already counting.
+        assert_eq!(lists_at(&[(first, 0), (again, 1), (first, 0), (again, 0)]), [first, again, first, again]);
+        // A nested list that starts over is nothing to the level above, which goes on.
+        let nested = first + 5;
+        assert_eq!(lists_at(&[(first, 0), (nested, 1), (first, 1), (first, 0)]), [first, nested, nested, first]);
     }
 
     /// Word restarts a list with a num that overrides the start of level 0 only; its nested items

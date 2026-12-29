@@ -14,8 +14,19 @@ struct DrawingLinks {
     lists: RestartedLists,
 }
 
-/// By abstract list, the lists of a story that started over (their `num`), in document order.
-type RestartedLists = std::collections::HashMap<u32, Vec<u32>>;
+/// The lists of a story so far.
+#[derive(Default)]
+struct RestartedLists {
+    /// By abstract list with an item so far, its lists that started over and that items still go on
+    /// from (their `num`, and the level that started over), in document order.
+    restarted: std::collections::HashMap<u32, Vec<(u32, u8)>>,
+    /// The levels of nums that have started over: each does so once.
+    started: std::collections::HashSet<(u32, u8)>,
+    /// The items' numbers, as the model counts them.
+    counters: craft_wordmodel::numbering::Counters,
+    /// The identities given so far.
+    given: std::collections::HashSet<u32>,
+}
 
 impl DrawingLinks {
     fn keep(&mut self, target: Option<&str>) -> Option<String> {
@@ -664,29 +675,54 @@ fn flow_list(doc: &Document, kind: Kind, list: Option<ListInfo>, p: &Paragraph, 
     Some(li)
 }
 
+/// Gives `li`, whose `list` is its paragraph's num, the identity of its list ([`list_identity`]). A
+/// list first seen when its abstract list has started over goes on from the number that has come to.
+fn identify_list(doc: &Document, li: &mut ListInfo, lists: &mut RestartedLists) {
+    let num = li.list;
+    if lists.counters.next_label(&doc.numbering, num, li.level).is_none() {
+        return;
+    }
+    let (list, apart) = list_identity(doc, num, li.level, lists);
+    li.list = list;
+    if lists.given.insert(list)
+        && apart
+        && let Some(n) = lists.counters.values(&doc.numbering, num).and_then(|v| v.get(usize::from(li.level)).copied())
+    {
+        li.start = n;
+    }
+}
+
 /// The identity of `num`'s list, the same at every level so its nested items stay in it: the
 /// model counts per abstract list, so nums of one abstract list with no start override are one
 /// continuing sequence and share the first such num's id; a num with a start override is a list
 /// of its own, which starts over once. Items after it count on from it, whichever of the abstract
-/// list's nums they have, so they are in it too (`restarted` has the lists that started over so
-/// far), unless their num defines levels of its own.
-fn list_identity(doc: &Document, num: u32, restarted: &mut RestartedLists) -> u32 {
+/// list's nums they have, so they are in it too (`lists` has the lists that started over so
+/// far), unless their num defines levels of its own: then they are in a list apart, and the second
+/// value is true.
+fn list_identity(doc: &Document, num: u32, level: u8, lists: &mut RestartedLists) -> (u32, bool) {
     let restarts = |n: &craft_wordmodel::numbering::Num| !n.start_overrides.is_empty();
-    let Some(n) = doc.numbering.num(num) else { return num };
-    let started = restarted.entry(n.abstract_id).or_default();
-    if restarts(n) && !started.contains(&num) {
-        started.push(num);
-        return num;
+    let Some(n) = doc.numbering.num(num) else { return (num, false) };
+    let first_item = !lists.restarted.contains_key(&n.abstract_id);
+    let restarted = lists.restarted.entry(n.abstract_id).or_default();
+    // The levels below this item's count anew after it, whatever list they were in.
+    restarted.retain(|(_, l)| *l <= level);
+    let mut starts_over = |l: u8| n.start_overrides.iter().any(|(k, _)| *k == l) && lists.started.insert((num, l));
+    // A nested item starts the top level too only when nothing counted there before it.
+    let top = first_item && starts_over(0);
+    if starts_over(level) || top {
+        restarted.push((num, if top { 0 } else { level }));
+        return (num, false);
     }
-    if let Some(last) = started.last()
+    if let Some((last, _)) = restarted.last()
         && doc.numbering.num(*last).is_some_and(|l| l.level_overrides == n.level_overrides)
     {
-        return *last;
+        return (*last, false);
     }
+    let apart = !restarted.is_empty();
     if restarts(n) {
-        return num;
+        return (num, apart);
     }
-    doc.numbering.nums.iter().find(|m| m.abstract_id == n.abstract_id && !restarts(m)).map_or(num, |m| m.id)
+    (doc.numbering.nums.iter().find(|m| m.abstract_id == n.abstract_id && !restarts(m)).map_or(num, |m| m.id), apart)
 }
 
 /// The spacing and indents a paragraph sets itself (its style's are not included).
@@ -752,7 +788,7 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, links: &mut Draw
     out.extra = flow_para_extra(doc, &p.props, opts);
     // `para_kind` gives the paragraph's num.
     if let Some(li) = &mut out.list {
-        li.list = list_identity(doc, li.list, &mut links.lists);
+        identify_list(doc, li, &mut links.lists);
     }
     let in_code = kind == Kind::Code;
     let mut k = 0usize;
