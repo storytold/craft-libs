@@ -301,10 +301,10 @@ pub(super) struct Body<'a> {
     fmt: Vec<Fmt>,
     /// For each paragraph being read: the size its heading, title or code style gives its text.
     para_sizes: Vec<(Option<f32>, bool)>,
-    /// For each paragraph being read: whether it holds an equation in line with its text that
-    /// only a formula not WordCraft's own calls a display equation (some writers say so of every
-    /// formula object).
-    display_unsure: Vec<bool>,
+    /// For each paragraph being read, for each equation put in its text, in their order: whether
+    /// it is in line with the text and only a formula not WordCraft's own calls it a display
+    /// equation (some writers say so of every formula object).
+    display_unsure: Vec<Vec<bool>>,
     /// The open frame's formula is such a one.
     frame_display_unsure: bool,
     /// That size for the paragraph being finished.
@@ -1234,7 +1234,7 @@ impl Body<'_> {
         }
         let kind_size = matches!(kind, Kind::Code | Kind::Heading(_) | Kind::Title).then(|| style.and_then(|s| self.styles.named_size(s))).flatten();
         self.para_sizes.push((kind_size, style.is_some_and(|s| self.styles.states_size(s))));
-        self.display_unsure.push(false);
+        self.display_unsure.push(Vec::new());
         self.fmt.push(base);
         // Drawings waiting outside a paragraph come first in it, when it is the text's own (not
         // a text box's, a note's or a cell's).
@@ -1253,9 +1253,7 @@ impl Body<'_> {
         self.index_marks.clear();
         let Some(mut p) = self.para.take() else { return };
         self.glue_connectors(&mut p);
-        if self.display_unsure.pop().unwrap_or(false) {
-            drawing::equations_in_text(&mut p);
-        }
+        drawing::equations_in_text(&mut p, &self.display_unsure.pop().unwrap_or_default());
         self.para_size = self.para_sizes.pop().and_then(|(size, stated)| size.filter(|_| stated));
         // A paragraph without text has its own text formatting as its mark's: its size is its
         // height, and its drawings' runs have it.

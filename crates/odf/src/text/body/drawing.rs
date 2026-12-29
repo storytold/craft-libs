@@ -69,14 +69,25 @@ pub(in crate::text) fn read_formula(xml: &[u8]) -> Option<((String, bool), bool)
     Some((craft_math::mathml::read(&math)?, ours))
 }
 
-/// The display equations of a paragraph that also holds words become equations in its text: a
-/// display equation is alone in its paragraph.
-pub(in crate::text) fn equations_in_text(p: &mut model::Para) {
-    if p.inlines.iter().any(|i| matches!(i, Inline::Text(t, _) if !t.trim().is_empty())) {
-        for i in &mut p.inlines {
-            if let Inline::Equation { display, .. } = i {
-                *display = false;
-            }
+/// Whether an inline shows words: text, or what a field, a ruby or a control shows.
+fn shows_words(i: &Inline) -> bool {
+    match i {
+        Inline::Text(t, _) => !t.trim().is_empty(),
+        Inline::Field { result, .. } => !result.trim().is_empty(),
+        Inline::Ruby { base, ruby, .. } => !base.trim().is_empty() || !ruby.trim().is_empty(),
+        Inline::Control { text, .. } => !text.trim().is_empty(),
+        _ => false,
+    }
+}
+
+/// The equations of a paragraph that also holds words, of which only a formula not WordCraft's
+/// own says they are display equations (`unsure`, one for each equation in the paragraph's text,
+/// in order), become equations in its text: a display equation is alone in its paragraph.
+pub(in crate::text) fn equations_in_text(p: &mut model::Para, unsure: &[bool]) {
+    if unsure.contains(&true) && p.inlines.iter().any(shows_words) {
+        let equations = p.inlines.iter_mut().filter_map(|i| if let Inline::Equation { display, .. } = i { Some(display) } else { None });
+        for (display, _) in equations.zip(unsure).filter(|(_, unsure)| **unsure) {
+            *display = false;
         }
     }
 }
@@ -203,15 +214,13 @@ impl Body<'_> {
                         g.members.push(model::Member { x, y, inline, link: None });
                     }
                 } else {
-                    let equation = matches!(inline, Inline::Equation { display: true, .. });
+                    let equation = if let Inline::Equation { display, .. } = &inline { Some(*display) } else { None };
                     self.push_inline(inline);
                     // In line with the text, it is a display equation only alone in its paragraph.
-                    if equation
-                        && display_unsure
-                        && in_line
-                        && let Some(unsure) = self.display_unsure.last_mut()
-                    {
-                        *unsure = true;
+                    // (This is the one place an equation goes into a paragraph's text, so each has
+                    // its entry, in order.)
+                    if let Some((display, unsure)) = equation.zip(self.display_unsure.last_mut()) {
+                        unsure.push(display && display_unsure && in_line);
                     }
                 }
             }
