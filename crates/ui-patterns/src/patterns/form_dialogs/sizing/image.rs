@@ -7,6 +7,7 @@ use crate::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswe
 use crate::form::{Field, SliderField, SliderFieldLayout};
 use crate::layout_components::Row;
 use crate::patterns::form_dialogs::TypedSide;
+use crate::patterns::form_dialogs::fields::whole_number;
 use crate::pickers::Select;
 use crate::runtime::env::{ColumnSize, Env, Label, UnitKind};
 use crate::runtime::focus::{self, Initial};
@@ -554,8 +555,8 @@ impl StackDialog for HostedImageSize {
                 if values.active_noise().is_none() {
                     return Err(FieldRefusal::Inactive.message(field));
                 }
-                let percent = value.as_u64().filter(|percent| *percent <= 100).ok_or_else(rejects)?;
-                values.noise = Some(percent as u8);
+                let percent = whole_number(&value).and_then(|percent| u8::try_from(percent).ok()).filter(|percent| *percent <= 100);
+                values.noise = Some(percent.ok_or_else(rejects)?);
             }
             "resolution" => {
                 let number = value.as_f64().ok_or_else(rejects)?;

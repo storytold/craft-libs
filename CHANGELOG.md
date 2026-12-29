@@ -10,6 +10,47 @@ All crates share the workspace version. See [the versioning policy](docs/version
   or a link that elides, narrows before a button beside it, and a field gives its blank length first. Before, the first
   child kept its width and the button after it showed a cut label while the text still had room.
 
+### craft-ui-contract: a document canvas leaves Alt presses to the Alt variant of a command
+
+- A document canvas leaves Alt with Home, End, Page Up, Page Down, a Ctrl or Cmd arrow or a Ctrl or Cmd Enter to the
+  command bound to the key without Alt when that command has an Alt variant (`CommandDef::has_alt_variant`). Before, the
+  canvas could take the press, and the variant did not run.
+- The other checks for a bound Alt chord count the variant too: its press types no text, and it comes before a menu
+  title's access key. In a text field, Alt chords that the typing rule leaves to the text still type.
+
+### craft-ui-panels: dialog buttons stay whole beside footer controls that wrap
+
+- In a dialog too narrow for its footer's leading controls and buttons beside each other, the buttons move below
+  controls that wrap by themselves, such as a check box and a link in a wrapping `Row`. Before, the last button was cut
+  off at the dialog's edge. The What's New dialog cut off its Close button this way in a window about 420 points wide.
+- Dialog buttons that go below the leading controls and fit one line stand at the footer's end edge. Before, in a dialog
+  sized from its content they stood at the start edge.
+
+### craft-ui-patterns: a preferences window can open with the focus on a setting
+
+- `PreferencesState::focus_result` reveals and highlights a setting, as `pick_result` does, and gives the keyboard focus
+  to the first control of its row that Tab reaches. `pick_result` still leaves the focus where it is.
+
+### craft-ui-patterns: whole-number fields take `4.0`, and a refusal names the range
+
+- `set_param_field` and the hosted dialogs take a whole number written with a zero fraction for `Int`, `Channel` and
+  `Grid` rows, and so do the `number` of a Guide Layout group, `noise` of Image Size, `frame` of Save for Web and the tab
+  index of a properties dialog. Before, they refused `4.0`.
+- When `set_param_field` refuses a value for a row that holds one number, the message ends with the numbers the row
+  takes, such as `it takes a whole number from 0 to 50`.
+
+### craft-metafile: bitmaps and lines on a very long diagonal clip edge are kept
+
+- A turned or skewed bitmap with a corner on a very long diagonal edge of the clip is kept, and one with a corner just
+  past the edge is dropped. Before, rounding could decide either way.
+- A line along such an edge is kept too.
+
+### craft-proof: capitals with a special lowercase letter find their hyphenation exceptions
+
+- A Language pack's exception word applies to a word that begins with `İ` or `I`, or is written in capitals, when the
+  pack lists it with the Turkish `i` or `ı`: `İstanbul` finds `istanbul`, and `Irmak` finds `ırmak`. A Greek word in
+  capitals finds an entry that ends in `ς`. An entry written with the capital still comes first.
+
 ### craft-platform, craft-wayland: every clipboard transfer on Wayland and the BSDs ends in time
 
 - On the BSDs a read of the data-control clipboard ends at the read's deadline, or once the owner has sent nothing for
