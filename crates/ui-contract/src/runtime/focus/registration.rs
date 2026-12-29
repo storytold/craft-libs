@@ -5,7 +5,7 @@ use super::{ActivateKeys, FocusPolicy, Initial, KeyUse, Roving, StopKey, with};
 use crate::runtime::egui::memory as store;
 use crate::runtime::memory::sub;
 use craft_behavior::{KeyRole, PartRef};
-use egui::{Context, Id};
+use egui::{Context, Id, Pos2, Rect};
 
 /// A stop as registered at step 7 of the pipeline.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -318,4 +318,30 @@ pub(crate) fn record_lead(ctx: &Context, collection: Id, lead: bool) {
 pub(crate) fn lacks_lead(ctx: &Context, collection: Id) -> bool {
     store::peek_clone::<LeadFact>(ctx, lead_slot(collection))
         .is_some_and(|fact| !fact.lead && fact.pass.saturating_add(1) >= crate::runtime::pointer::pass_of(ctx))
+}
+
+/// Where a focused collection showed its lead row, from the collection's top left corner; `None` for a lead row its
+/// rows scrolled out.
+#[derive(Clone, Copy)]
+struct ShownLead(Option<Rect>);
+
+fn shown_lead_slot(collection: Id) -> Id {
+    sub(collection, "shown_lead")
+}
+
+/// Records what the focused collection `collection`, whose rect starts at `at`, shows of its lead row. The place is
+/// kept relative to the collection, so it holds while a memoized view replays the collection elsewhere.
+pub(crate) fn record_shown_lead(ctx: &Context, collection: Id, at: Pos2, shown: Option<Rect>) {
+    let slot = shown_lead_slot(collection);
+    store::put(ctx, slot, ShownLead(shown.map(|rect| rect.translate(-at.to_vec2()))));
+    crate::runtime::memory::adopt::<ShownLead>(ctx, collection, slot);
+}
+
+/// What the focused component `id`, shown at `rect`, last showed of the row its focus is on (`record_shown_lead`):
+/// `rect` for a component that is no collection, `None` for a lead row scrolled out in the collection.
+pub(crate) fn shown_lead(ctx: &Context, id: Id, rect: Rect) -> Option<Rect> {
+    match store::peek_copy::<ShownLead>(ctx, shown_lead_slot(id)) {
+        Some(ShownLead(shown)) => shown.map(|shown| shown.translate(rect.min.to_vec2())),
+        None => Some(rect),
+    }
 }

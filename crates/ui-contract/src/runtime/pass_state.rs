@@ -121,6 +121,7 @@ pass_state! {
         wrap_rows: crate::layout::body::WrapRows,
         flow_starts: crate::layout::body::FlowStarts,
         brackets: crate::layout::body::Brackets,
+        asked_widths: crate::layout::body::AskedWidths,
         cursors: crate::layout::body::Cursors,
         footer_slots: crate::contract::footer_slot::Slots,
         column_groups: crate::layout::column_group::Open,
