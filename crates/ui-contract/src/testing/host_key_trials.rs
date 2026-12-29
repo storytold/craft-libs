@@ -10,7 +10,7 @@ use crate::runtime::drag::{self, DragPreview};
 use crate::runtime::egui::{areas, fixture};
 use crate::runtime::env::{Env, RootEnv};
 use crate::runtime::focus::{EditSet, FocusPolicy, FocusTarget, KeepKeys, KeyUse, host_canvas, request};
-use crate::runtime::frame::{ChromeToggle, take_output};
+use crate::runtime::frame::{ChromeToggle, FrameInput, take_output};
 use crate::runtime::ime;
 use crate::runtime::keys::with_window_intents;
 use crate::style::{ComponentStyle, StyleCx};
@@ -273,6 +273,32 @@ fn a_press_during_an_app_editor_s_composition_fences_its_late_ime_events() {
     assert_eq!(*editor.borrow(), "ab", "the composition's late deletion and commit never reach the editor");
     frames.frame(vec![Event::ImeResetCompleted { request_id: reset }, Event::Ime(ImeEvent::Commit("X".to_owned()))], &mut show);
     assert_eq!(*editor.borrow(), "abX", "the commit after the completion reaches the editor");
+}
+
+/// The end of the app's editor's composition that the key stage holds after a Tab reaches the editor in the next frame
+/// when a system dialog opens there.
+#[trial]
+fn an_app_editor_s_composition_whose_end_waits_after_tab_ends_under_a_system_dialog() {
+    let (editor, mut show) = host_editor();
+    let dialog = Rc::new(Cell::new(false));
+    let open = Rc::clone(&dialog);
+    let mut frames = Frames::new();
+    frames.app_input(move |_, _| FrameInput::new(RootEnv::new()).external_modal(open.get()));
+    frames.idle(2, &mut show);
+    frames.frame(vec![Event::Ime(ImeEvent::Preedit { text: "k".to_owned(), active_range_chars: None })], &mut show);
+    let events = vec![
+        key_press(Key::A, Modifiers::NONE),
+        key_release(Key::A, Modifiers::NONE),
+        key_press(Key::Tab, Modifiers::NONE),
+        key_release(Key::Tab, Modifiers::NONE),
+        Event::Ime(ImeEvent::Preedit { text: String::new(), active_range_chars: None }),
+        Event::Ime(ImeEvent::Commit("か".to_owned())),
+    ];
+    frames.frame(events, &mut show);
+    assert_eq!(*editor.borrow(), "", "the key stage holds the commit after Tab for the next frame");
+    dialog.set(true);
+    frames.frame(Vec::new(), &mut show);
+    assert_eq!(*editor.borrow(), "か", "the held commit reaches the editor");
 }
 
 /// The app's own resetting editor at its rect, the show closure that draws it, and the frames after two idle ones,

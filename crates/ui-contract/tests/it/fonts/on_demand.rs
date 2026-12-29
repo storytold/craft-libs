@@ -67,9 +67,11 @@ impl FontCandidates for Files {
     }
 }
 
-/// A file under this process's temp folder.
+/// A file in a temp folder of its own: trials run side by side, and one must not rewrite a file another is reading.
 fn write(name: &str, bytes: &[u8]) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("craft-on-demand-{}", std::process::id()));
+    static FOLDERS: AtomicUsize = AtomicUsize::new(0);
+    let folder = FOLDERS.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("craft-on-demand-{}", std::process::id())).join(folder.to_string());
     std::fs::create_dir_all(&dir).expect("create the temp folder");
     let path = dir.join(name);
     std::fs::write(&path, bytes).expect("write a test font");

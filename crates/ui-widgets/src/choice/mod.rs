@@ -21,7 +21,7 @@ pub use words::ChoiceWords;
 pub use swatch::ring_band;
 pub use swatch::{
     CellMarks, RING_SHARE, RingWell, Swatch, SwatchCorners, SwatchFace, SwatchFill, SwatchImage, SwatchMetrics, SwatchOutput, SwatchShape,
-    SwatchStyle, SwatchWidth, WIDE_WELL, paint_ring, paint_ring_edges,
+    SwatchStyle, SwatchWidth, WIDE_WELL, paint_mixed_ring, paint_mixed_ring_in, paint_ring, paint_ring_edges,
 };
 pub use swatch_table::{
     RowDrawn, RowMarks, SwatchArrangement, SwatchRoom, SwatchRoomStyle, SwatchRows, SwatchSpacing, SwatchTable, SwatchTableOutput, SwatchTableStyle,
@@ -59,10 +59,13 @@ fn indicator(cx: &crate::style::StyleCx<'_>, radius: egui::CornerRadius) -> crat
 
 /// The track of a switch with `radius` corners under [`ChoiceLook::Well`]: the bare well edged as a field while off,
 /// and filled with the mark's ink while on, so the track itself shows the state as production's switches did. The edge
-/// takes the failure colour while the value is invalid, over a bevel too.
+/// takes the failure colour while the value is invalid, over a bevel too. Disabled at high contrast it is empty.
 fn lit_track(cx: &crate::style::StyleCx<'_>, radius: egui::CornerRadius) -> crate::style::SurfaceLook {
     use crate::style::{Flags, SurfaceKind, SurfaceLook};
-    let ink = mark(cx).off;
+    let mut ink = mark(cx).off;
+    if hollow_when_disabled(cx) {
+        ink.disabled = cx.color(cx.tokens.color.state.disabled_fill);
+    }
     let line = field_edge(cx).on(ink).when(Flags::INVALID, cx.tone(craft_theme::variant::Tone::Bad));
     SurfaceLook::new(well(cx).on(ink))
         .kind(SurfaceKind::Sunken)
@@ -97,8 +100,14 @@ fn well(cx: &crate::style::StyleCx<'_>) -> craft_theme::Stateful<crate::style::S
     Stateful::new(well).off(States::new(well, well, pressed, disabled))
 }
 
+/// Whether a disabled control that is on is an empty frame, its mark in the disabled ink: at high contrast, where a
+/// disabled block of `text.disabled` is taken for an enabled one.
+fn hollow_when_disabled(cx: &crate::style::StyleCx<'_>) -> bool {
+    cx.contrast() == craft_theme::Contrast::High
+}
+
 /// The fill of a check box, radio button or switch track while on: the accent of the [`ChoiceLook`], its pressed shade
-/// while pressed, and `text.disabled` while disabled.
+/// while pressed, and `text.disabled` while disabled, or the disabled fill at high contrast.
 fn on_fill(cx: &crate::style::StyleCx<'_>) -> craft_theme::Stateful<crate::style::StyleColor> {
     use craft_theme::{Stateful, States};
     let accent = &cx.tokens.color.accent;
@@ -106,13 +115,15 @@ fn on_fill(cx: &crate::style::StyleCx<'_>) -> craft_theme::Stateful<crate::style
         ChoiceLook::Accent | ChoiceLook::Well => (accent.indicator, accent.indicator_pressed),
         ChoiceLook::Fill => (accent.fill, accent.fill_pressed),
     };
-    let (solid, pressed, disabled) = (cx.color(solid), cx.color(pressed), cx.color(cx.tokens.color.text.disabled));
+    let colors = &cx.tokens.color;
+    let disabled = if hollow_when_disabled(cx) { colors.state.disabled_fill } else { colors.text.disabled };
+    let (solid, pressed, disabled) = (cx.color(solid), cx.color(pressed), cx.color(disabled));
     Stateful::new(solid).off(States::new(solid, solid, pressed, disabled))
 }
 
 /// The mark on the on fill (check, dash, dot): the text colour paired with the [`ChoiceLook`]'s accent, and the panel
 /// while disabled, cut into the disabled box. On the bare well ([`ChoiceLook::Well`]) the mark is the normal ink, and
-/// the disabled ink while disabled.
+/// the disabled ink while disabled, as it is in the empty box every look has at high contrast.
 fn mark(cx: &crate::style::StyleCx<'_>) -> craft_theme::Stateful<crate::style::StyleColor> {
     use craft_theme::{Stateful, States};
     let colors = &cx.tokens.color;
@@ -121,6 +132,7 @@ fn mark(cx: &crate::style::StyleCx<'_>) -> craft_theme::Stateful<crate::style::S
         ChoiceLook::Fill => (colors.text.on_accent_fill, colors.state.disabled_fill),
         ChoiceLook::Well => (colors.text.normal, colors.text.disabled),
     };
+    let disabled = if hollow_when_disabled(cx) { colors.text.disabled } else { disabled };
     let (mark, disabled) = (cx.color(mark), cx.color(disabled));
     Stateful::new(mark).off(States::new(mark, mark, mark, disabled))
 }

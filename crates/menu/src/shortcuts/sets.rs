@@ -5,7 +5,7 @@
 use craft_keymap::profiles::{Profiles, set_name};
 use craft_ui::bars::{BarItem, BarItems, ItemDisplay};
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, BodyCx, CommandSet, Entry, Props as _, Show as _, ShowContainer as _, Trigger, clicked};
+use craft_ui::contract::{Bind, BodyCx, CommandSet, Entry, Props as _, Show as _, ShowContainer as _, Trigger, WrapWidth, clicked};
 use craft_ui::display::Text;
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::menu::Menu;
@@ -209,7 +209,7 @@ fn form(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState, idle: bool, nam
     let current = words.current_shortcuts_heading.as_str().to_owned();
     let based_label = words.based_on.as_str().to_owned();
     let cancel_label = words.cancel.as_str().to_owned();
-    Row::new().enabled(idle).show(ui, |ui, _| {
+    Row::new().wrap(true).wrap_width(WrapWidth::Room).enabled(idle).show(ui, |ui, _| {
         Text::new(name_label.clone()).show(ui);
         let field = TextField::new(name_label.clone(), Bind::bound(&mut form.name)).show(ui);
         if std::mem::take(&mut form.focus) {
