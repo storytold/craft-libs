@@ -103,6 +103,21 @@ fn a_drawing_object_is_read_once() {
     assert_eq!((shapes(&d).len(), images(&d)), (1, 1));
 }
 
+/// A drawing has the first text given, without what its groups say only to readers that know them,
+/// and the columns set in it are not the page's.
+#[test]
+fn the_text_of_a_drawing_is_its_own() {
+    let d = import(
+        br"{\rtf1\ansi\sectd\cols2\colsx300\linebetcol Before{\*\do\dptxbx{\dptxbxtext\cols1\colsx900\linebetcol0 Box{\*\dpcustom hidden}\dpxsize1000 ed}{\dptxbxtext again}\dpysize400} after\par}",
+    )
+    .unwrap();
+    let s = shapes(&d);
+    assert_eq!(s.iter().map(|s| (s.1, s.6.as_str())).collect::<Vec<_>>(), [(50.0, "Boxed")]);
+    let columns = &d.last_section.columns;
+    assert_eq!((columns.count, columns.space, columns.separator), (2, 15.0, true));
+    assert_eq!(d.body[0].as_para().unwrap().plain_text(), "Before after");
+}
+
 /// Groups of drawings aren't read, and broken ones do no harm.
 #[test]
 fn drawings_not_read_leave_the_text_alone() {

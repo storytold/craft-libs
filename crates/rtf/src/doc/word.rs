@@ -92,7 +92,7 @@ impl Reader {
         if self.st.dest == Dest::Skip {
             return;
         }
-        if self.shape_word(w, p, first_in_group) {
+        if self.shape_word(w, p, starred, first_in_group) {
             return;
         }
         if self.shppict_word(w) || self.start_header_footer_word(w) {

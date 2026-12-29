@@ -30,6 +30,8 @@ pub(super) struct ShapeSt {
     /// The output set aside while `\shptxt` is read, and the text read.
     saved: Option<Box<Output>>,
     blocks: Vec<FBlock>,
+    /// A `\shptxt` was met: only the first counts.
+    text_read: bool,
     /// The shape was read from `\shpinst`: its `\shprslt` copy is skipped.
     read: bool,
     /// `\shpleft`, `\shptop`, `\shpright`, `\shpbottom` (twips).
@@ -118,7 +120,7 @@ pub(super) fn points(v: i64, per: f32) -> f32 {
 
 impl Reader {
     /// A shape word, read here when it is one: true then.
-    pub(super) fn shape_word(&mut self, w: &str, p: Option<i32>, first_in_group: bool) -> bool {
+    pub(super) fn shape_word(&mut self, w: &str, p: Option<i32>, starred: bool, first_in_group: bool) -> bool {
         match self.st.dest {
             Dest::ShpInst => {
                 self.shape_inst_word(w, p, first_in_group);
@@ -131,12 +133,12 @@ impl Reader {
                 }
                 true
             }
-            Dest::Body => self.shape_body_word(w, p),
+            Dest::Body => self.shape_body_word(w, p, starred && first_in_group),
             _ => false,
         }
     }
 
-    fn shape_body_word(&mut self, w: &str, p: Option<i32>) -> bool {
+    fn shape_body_word(&mut self, w: &str, p: Option<i32>, ignorable: bool) -> bool {
         let depth = self.depth();
         match w {
             // A group's shapes are placed in the group's own coordinates: its copy is read.
@@ -166,8 +168,9 @@ impl Reader {
                 self.st.dest = Dest::Skip;
                 true
             }
-            // Some programs give the box's place inside its text.
-            _ if w.starts_with("dp") => match self.shape.as_deref_mut().and_then(|s| s.drawing.as_mut()) {
+            // Some programs give the box's place inside its text. A `\*` group is not that: its text
+            // is not the box's.
+            _ if w.starts_with("dp") && !ignorable => match self.shape.as_deref_mut().and_then(|s| s.drawing.as_mut()) {
                 Some(d) => {
                     d.word(w, p);
                     true
@@ -227,7 +230,7 @@ impl Reader {
     fn start_shape_text(&mut self) {
         let depth = self.depth();
         match self.shape.as_deref_mut() {
-            Some(s) if s.saved.is_none() && s.txt_depth.is_none() => s.txt_depth = Some(depth),
+            Some(s) if !s.text_read && s.txt_depth.is_none() => s.txt_depth = Some(depth),
             _ => {
                 self.st.dest = Dest::Skip;
                 return;
@@ -236,6 +239,7 @@ impl Reader {
         let saved = self.swap_output(Output::default());
         if let Some(s) = self.shape.as_deref_mut() {
             s.saved = Some(Box::new(saved));
+            s.text_read = true;
         }
         self.st.dest = Dest::Body;
         self.st.intbl = false;
