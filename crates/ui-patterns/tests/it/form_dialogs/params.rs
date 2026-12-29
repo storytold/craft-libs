@@ -1035,6 +1035,51 @@ fn a_row_with_two_visible_conditions_needs_both_and_a_disabled_row_takes_no_inpu
     assert_ne!(fields.bool("locked"), Some(true), "the refused value is not set");
 }
 
+/// Automation can write a whole number with a zero fraction. A refused number row says which numbers it takes.
+#[trial]
+fn whole_number_rows_take_a_zero_fraction_and_a_refusal_names_the_range() {
+    let params = vec![
+        Param::new("rays", "Rays", ParamKind::int(Some(0), Some(50), 15)),
+        Param::new("copies", "Copies", ParamKind::int(Some(1), None, 1)),
+        Param::new("kernel", "Kernel", ParamKind::grid(4, 0)),
+        Param::new("opacity", "Opacity", ParamKind::range(0.0, 100.0, 50.0, SliderScale::Linear)).numeric_range(0.0..=400.0),
+        Param::new("blur", "Blur", ParamKind::range(0.5, 9.5, 1.0, SliderScale::Linear)),
+        Param::new("below", "Below", ParamKind::int(None, Some(-1), -1)),
+        Param::new("any", "Any", ParamKind::int(None, None, 0)),
+        Param::new("size", "Size", ParamKind::number(Some(0.25), None, 1.0, 1.0, 2)),
+        Param::new("angle", "Angle", ParamKind::angle(0.0)),
+        Param::new("gutter", "Gutter", ParamKind::optional_number(0.0, 72.0, None, 12.0, 0)),
+        Param::new("channel", "Channel", ParamKind::channel(vec!["Red".to_owned(), "Green".to_owned()], 0)),
+    ];
+    let mut fields = DialogFields::new();
+    let mut set = |field: &str, value: serde_json::Value| set_param_field(&params, &mut fields, field, value);
+    assert_eq!(set("channel", json!(1.0)), Ok(()));
+    assert_eq!(set("copies", json!(9_007_199_254_740_991.0)), Ok(()), "the largest whole number with no float beside it");
+    assert!(set("copies", json!(9_007_199_254_740_992.0)).is_err());
+    assert_eq!(set("rays", json!(4.0)), Ok(()));
+    assert_eq!(set("kernel", json!([1.0, 2, -3.0, 0])), Ok(()));
+    for (field, value, range) in [
+        ("rays", json!(4.5), "a whole number from 0 to 50"),
+        ("rays", json!(51.0), "a whole number from 0 to 50"),
+        ("rays", json!(1e300), "a whole number from 0 to 50"),
+        ("copies", json!(0), "a whole number of at least 1"),
+        ("opacity", json!(401), "a number from 0 to 400"),
+        ("blur", json!(10), "a number from 0.5 to 9.5"),
+        ("below", json!(0), "a whole number of at most -1"),
+        ("any", json!("two"), "it takes a whole number"),
+        ("size", json!(0), "a number of at least 0.25"),
+        ("angle", json!(181), "a number from -180 to 180"),
+        ("gutter", json!(73), "a number from 0 to 72"),
+        ("channel", json!(2.0), "a whole number from 0 to 1"),
+    ] {
+        let refused = set(field, value.clone()).expect_err("the row refuses it");
+        assert!(refused.contains(field) && refused.ends_with(range), "{field} with {value}: {refused}");
+    }
+    assert!(set("kernel", json!([1.5, 0, 0, 0])).is_err(), "a cell with a fraction is refused");
+    assert_eq!(fields.get("rays"), Some(&FieldValue::Int(4)), "the row keeps an integer");
+    assert_eq!(fields.get("kernel"), Some(&FieldValue::Grid(vec![1, 2, -3, 0])));
+}
+
 // A row that resets its dependents removes them when its value changes, from the row or from automation before any
 // pass; the value it already holds keeps them.
 #[trial]

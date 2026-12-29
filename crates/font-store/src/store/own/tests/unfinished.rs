@@ -5,6 +5,8 @@ use super::super::super::{MANIFEST, REMOVING, STAGING};
 use super::super::super::{Manifest, WHOLE};
 use super::*;
 
+mod steps;
+
 /// Copies the store, but not its lock file, which Windows doesn't let another handle read.
 fn copy_store(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
@@ -627,7 +629,7 @@ fn what_a_removal_cant_delete_as_it_ends_is_deleted_by_a_later_call() {
         assert_eq!(f.store.installed(), []);
         // The family is installed again before the removed files can go, by an app that doesn't know the list of
         // saved removals: the record says so as well.
-        f.store.write_manifest(&Manifest { version: 1, families: vec![family.clone()], removed: Vec::new() }).unwrap();
+        f.store.write_manifest(&Manifest { version: 1, families: vec![family.clone()], ..Manifest::default() }).unwrap();
         drop(f.store.lock().unwrap());
         if let Some(id) = entries(&removing).first() {
             let stage = removing.join(id);
@@ -767,7 +769,10 @@ fn a_new_removal_takes_no_name_of_a_saved_one() {
     let next: Vec<String> = (1..500).map(|step| format!("{process}-{}", number.parse::<u64>().unwrap() + step)).collect();
     let removing = f.store.dir.join(REMOVING);
     next.iter().for_each(|id| std::fs::create_dir_all(removing.join(id)).unwrap());
-    manifest.removed.extend(next.iter().cloned());
+    // Half of them are of removals whose files a later call removed.
+    let (removed, dropped) = next.split_at(next.len() / 2);
+    manifest.removed.extend(removed.iter().cloned());
+    manifest.dropped.extend(dropped.iter().map(|id| (id.clone(), ["A.ttf".to_owned()].into())));
     f.store.write_manifest(&manifest).unwrap();
     next.iter().for_each(|id| std::fs::remove_dir(removing.join(id)).unwrap());
 
