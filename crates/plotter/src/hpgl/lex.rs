@@ -61,7 +61,8 @@ pub enum Step {
     /// bytes after these. The part is read again from its start, so a caller that at least doubles
     /// the bytes it holds each time reads a long number in time proportional to its length.
     More,
-    /// Nothing: the file ends here, or a byte that no instruction starts with stops a strict step.
+    /// The file ends here, or a strict step stops at input it can neither read as a two-letter
+    /// mnemonic nor skip.
     End,
 }
 
@@ -92,8 +93,8 @@ pub struct Lexer<'a> {
     b: &'a [u8],
     at: usize,
     state: State,
-    /// The bytes read by this lexer hold HP RTL or PCL raster image data. A caller reading a file
-    /// in pieces combines the flags from its lexers.
+    /// The lexer read HP RTL or PCL raster image data or a start raster escape such as `ESC*r1A`.
+    /// A caller reading a file in pieces combines the flags from its lexers.
     pub raster: bool,
 }
 
@@ -677,6 +678,7 @@ mod step_tests {
         let long = "x".repeat(300);
         let files = [
             format!("\x1b%-12345X@PJL COMMENT {long} LANGUAGE=PCL\r\n@PJL ENTER LANGUAGE=HPGL2\n \r\nIN;;SP PU;"),
+            format!("\x1b%-12345X@PJL ENTER LANGUAGE=HPGL2 {long}PD;\nIN;"),
             format!("\x1b%-12345X@PJL ENTER LANGUAGE=PCL {long}\nPD\x1bEPD{long}\x1b%0BIN;"),
             "\x1b%-12345X@PJL ENTER LANGUAGE=PCL".to_string(),
             "\x1b%-12345XIN;".to_string(),
@@ -705,6 +707,7 @@ mod step_tests {
 
     #[test]
     fn incomplete_and_complete_parts_keep_their_boundaries() {
+        let pjl = format!("\x1b%-12345X@PJL ENTER LANGUAGE=HPGL2 {}PD;\nIN;", "x".repeat(300));
         // The instruction, the byte where the reading stops (each strict and loose) and raster data.
         let cases = [
             ("\x1b.rSP;", [Some((*b"SP", 5)); 2], [6, 6], false),
@@ -715,6 +718,7 @@ mod step_tests {
             ("\x1b*b2.9WPDIN;", [Some((*b"IN", 11)); 2], [12, 12], true),
             ("\x1b*b-3WIN;", [Some((*b"IN", 8)); 2], [9, 9], false),
             ("\x1b*b?IN;", [None, Some((*b"IN", 6))], [3, 7], false),
+            (pjl.as_str(), [Some((*b"IN", pjl.len() - 1)); 2], [pjl.len(); 2], false),
         ];
         for (file, ops, stops, raster) in cases {
             let file = file.as_bytes();

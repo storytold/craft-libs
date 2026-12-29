@@ -142,4 +142,12 @@ mod tests {
         assert!(!is_hpgl(&incomplete));
         assert_eq!(read(&incomplete).err(), Some(ReadError::NotHpgl));
     }
+
+    #[test]
+    fn probe_requires_a_known_instruction_before_the_boundary() {
+        let mut bytes = b"ZZ;".to_vec();
+        bytes.resize(4096 - b"\x1b.r1".len(), b' ');
+        bytes.extend_from_slice(b"\x1b.r12:SP;");
+        assert_eq!(read(&bytes).err(), Some(ReadError::NotHpgl));
+    }
 }

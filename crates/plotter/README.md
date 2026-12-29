@@ -117,7 +117,7 @@ commands or replace the existing cutter encoder. The caller supplies numeric
 storage and controls document/geometry budgets. For a file in memory, scanning
 time is proportional to input consumed. PJL language detection copies at most 256
 bytes of a line. Only `@PJL ENTER LANGUAGE` selects a language. A value that starts
-with `HPGL` selects HP-GL. Any other value selects PCL.
+with `HPGL` selects HP-GL. Any other value selects PCL. PJL is not validated.
 
 `Lexer::op` reads a file that is in memory. For a file read in pieces, `Lexer::step`
 reads what comes before an instruction one part at a time. On `Step::More`, the caller
@@ -128,9 +128,9 @@ the pieces. Only `step()` can be resumed. The readers for parameters, labels,
 comments and encoded data take the end of the slice as the end of the instruction,
 so the caller must give them the whole instruction.
 
-In the example, `read_more` is the caller's function that doubles the buffer for each
-`Step::More` without progress, keeping scanning time proportional to the input. It
-appends input and returns whether it read any bytes.
+In the example, `read_more` appends at least a fixed number of bytes and at least
+as many as the buffer already holds, unless the file ends sooner. This keeps scanning
+time proportional to the input. It returns whether it read any bytes.
 
 ```rust
 use craft_plotter::hpgl::lex::{Lexer, State, Step};
