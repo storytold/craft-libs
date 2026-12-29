@@ -18,6 +18,35 @@ fn record(rig: &mut Rig, key: Key) {
     rig.press(Modifiers::COMMAND, key);
 }
 
+/// The line under the New Shortcut field names every command that Assign takes the shortcut from.
+#[trial]
+fn the_line_under_the_field_names_every_holder() {
+    let command = |id: &str, label: &str, folder: &str| {
+        CommandDef::new(id, label, Scope::app())
+            .with_path(["File", folder, label].map(str::to_owned).to_vec())
+            .with_default(Binding::parse("Cmd+J").unwrap())
+    };
+    let catalog = vec![
+        command("script.print", "Run", "Print"),
+        command("script.web", "Run", "Web"),
+        command("file.place", "Place", "Import"),
+        CommandDef::new("file.save", "Save", Scope::app()),
+    ];
+    let mut options = options();
+    options.layout = Layout::CommandLists;
+    let mut rig = Rig::new(Keymap::new(catalog, Scopes::new(), Platform::Mac), options, None);
+    rig.click("Save");
+    record(&mut rig, Key::J);
+    let line = "Now used by File › Print › Run, File › Web › Run, Place";
+    let texts: Vec<_> = rig.fixture.texts().iter().map(|run| run.text.to_string()).collect();
+    assert!(texts.iter().any(|text| text == line), "{texts:?}");
+
+    rig.click("Assign");
+    for id in ["script.print", "script.web", "file.place"] {
+        assert!(rig.bindings(id).is_empty(), "the shortcut is taken from {id}");
+    }
+}
+
 /// The bindings of Bring to Front, compared as bindings rather than as their text.
 fn keys(rig: &Rig) -> Vec<Binding> {
     rig.shared.borrow().km.bindings(&CommandRef::from("object.front")).to_vec()

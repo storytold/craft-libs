@@ -6,6 +6,8 @@
 use craft_publish::youtube::{CHUNK_UNIT, UploadSession, Uploader, VideoMetadata};
 use craft_publish::{Control, PublishError, http::UreqTransport};
 use craft_testkit::port::ReservedPort;
+use log::{LevelFilter, Log, Metadata, Record};
+use std::cell::Cell;
 use std::io::{BufRead, BufReader, Cursor, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -57,6 +59,7 @@ impl Fake {
     }
 }
 
+#[expect(clippy::disallowed_methods, reason = "a test server that starts no child process")]
 fn handle(stream: TcpStream, server: &mut Server, session: &str) -> std::io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
     let mut reader = BufReader::new(stream.try_clone()?);
@@ -275,6 +278,66 @@ fn an_app_name_no_header_can_carry_is_cleaned() {
     let sent = fake.with(|s| s.user_agent.clone()).unwrap();
     assert!(sent.starts_with("Test") && sent.contains("App/1.0"), "{sent}");
     assert!(sent.chars().all(|c| c.is_ascii_graphic() || c == ' '), "{sent:?}");
+}
+
+thread_local! {
+    /// The one target the log records at every level for the test on this thread.
+    static TRACED: Cell<Option<&'static str>> = const { Cell::new(None) };
+}
+
+struct OneTarget;
+
+impl Log for OneTarget {
+    fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+        TRACED.get() == Some(metadata.target())
+    }
+
+    fn log(&self, _: &Record<'_>) {}
+
+    fn flush(&self) {}
+}
+
+/// An upload under way stops at once, with no waits and no request, and goes on when the log is
+/// quiet again.
+#[test]
+fn nothing_is_sent_while_the_log_records_requests_or_addresses() {
+    log::set_logger(&OneTarget).unwrap();
+    log::set_max_level(LevelFilter::Trace);
+    let fake = Fake::start(Server::default());
+    let transport = UreqTransport::new("TestApp/1.0");
+    let up = Uploader::new(&transport, TOKEN).with_upload_url(&fake.url).with_chunk_size(4 * CHUNK_UNIT);
+    let data = video_file();
+    let mut control = Recorder::default();
+    let session = up.start(&meta(), data.len() as u64, "video/mp4", &mut control).unwrap();
+    for target in ["ureq_proto::util", "ureq::util"] {
+        TRACED.set(Some(target));
+        let opened = up.start(&meta(), 10, "video/mp4", &mut control).unwrap_err();
+        assert!(matches!(opened, PublishError::LogRecordsRequests), "{target}: {opened:?}");
+        let sent = up.upload(&session, &mut Cursor::new(data.clone()), &mut control).unwrap_err();
+        assert!(matches!(sent, PublishError::LogRecordsRequests), "{target}: {sent:?}");
+    }
+    // The log is turned up between the status query and the chunk.
+    struct RaiseLog;
+    impl Control for RaiseLog {
+        fn progress(&mut self, _: u64, _: u64) -> bool {
+            TRACED.set(Some("ureq_proto::util"));
+            true
+        }
+
+        fn wait(&mut self, _: Duration) -> bool {
+            panic!("a refusal is not retried");
+        }
+    }
+    TRACED.set(None);
+    let before = fake.with(|s| s.log.len());
+    assert_eq!(before, 1, "only the first session was opened");
+    let chunk = up.upload(&session, &mut Cursor::new(data.clone()), &mut RaiseLog).unwrap_err();
+    assert!(matches!(chunk, PublishError::LogRecordsRequests), "{chunk:?}");
+    assert_eq!(fake.with(|s| (s.log.len(), s.chunks)), (before + 1, 0), "the query and no chunk");
+    assert!(control.waits.is_empty());
+
+    TRACED.set(None);
+    assert_eq!(up.upload(&session, &mut Cursor::new(data), &mut control).unwrap().id, VIDEO_ID);
 }
 
 #[test]

@@ -747,7 +747,7 @@ fn synchronous_incr_wait_is_capped_shorter_than_deferred() {
 
 // A data-control owner that sends part of its data and then neither sends more nor closes the pipe would block a
 // synchronous paste forever; the read ends at the stall limit and the unfinished data counts as absent.
-#[cfg(target_os = "linux")]
+#[cfg(all(unix, not(target_os = "macos")))]
 #[test]
 fn data_control_read_ends_when_the_owner_stops_sending() {
     use std::io::Write;
@@ -766,9 +766,26 @@ fn data_control_read_ends_when_the_owner_stops_sending() {
     assert_eq!(super::unix::data_control_bytes(&reader, 1024, Instant::now() + total, stall), Ok(Some(b"whole".to_vec())));
 }
 
+// The owner keeps the pipe open in both reads, so neither waits for its end: past the limit the read fails at once, and
+// past its deadline it starts no wait.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn data_control_read_of_an_open_pipe_ends_at_the_size_limit_and_at_the_deadline() {
+    use crate::clipboard::types::ClipboardError;
+    use std::io::Write;
+    use std::time::{Duration, Instant};
+    let stall = Duration::from_secs(30);
+
+    let (reader, mut writer) = std::io::pipe().unwrap();
+    writer.write_all(b"whole").unwrap();
+    assert_eq!(super::unix::data_control_bytes(&reader, 4, Instant::now() + stall, stall), Err(ClipboardError::TooLarge { limit: 4 }));
+    assert_eq!(super::unix::data_control_bytes(&reader, 1024, Instant::now(), stall), Ok(None));
+    drop(writer);
+}
+
 // Every type a read tries waits for the owner until the one end the read set, so an owner that stalls on each of
 // several types holds a paste for one read's limit, not one stall per type.
-#[cfg(target_os = "linux")]
+#[cfg(all(unix, not(target_os = "macos")))]
 #[test]
 fn a_stalling_owner_holds_a_read_of_several_types_once() {
     use crate::clipboard::types::{EPS, PDF, PNG, SVG};

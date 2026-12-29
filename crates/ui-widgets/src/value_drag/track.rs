@@ -741,6 +741,11 @@ fn table_map(table: &[(f64, f64)], x: f64, inverse: bool) -> f64 {
     last.1
 }
 
+/// `value` as a number a track can show: `None` while it is mixed, and when it is NaN or infinite.
+pub fn finite(value: Option<&f64>) -> Option<f64> {
+    value.copied().filter(|value| value.is_finite())
+}
+
 /// One Page key's change along a log track: a tenth of the track.
 const LARGE_POSITION: f64 = 0.1;
 
@@ -872,7 +877,7 @@ impl Scale {
     /// move from between two stops goes to the next stop in its direction first, however short it is, and then on by
     /// the rest of its steps, as a number field's does ([`crate::text::NumberField`]). A fine move from an f32 rounding of
     /// a stop stays there: the stop itself can lie behind it.
-    fn settled(&self, from: f64, next: f64, (low, high): (f64, f64)) -> f64 {
+    pub fn settled(&self, from: f64, next: f64, (low, high): (f64, f64)) -> f64 {
         let Some(step) = self.step.filter(|_| (low..=high).contains(&from)) else { return self.nearest(next, (low, high)) };
         let value = self.nearest(self.stop_past(from, next, step).unwrap_or(next), (low, high));
         let behind = if next > from { value < from } else { value > from };
@@ -885,16 +890,56 @@ impl Scale {
         self.snap(value.clamp(low, high)).clamp(low, high)
     }
 
-    /// The stop a move from `from` to `next` reaches when `from` lies between two stops or the host would round the next
-    /// stop back to `from`; `None` when the move already ends on its stop, when it has no end (Home and End) and when it
-    /// goes nowhere. An f32 rounding does not take a value off its stop. A stop the host rounds back to `from` does not
-    /// count: stops at 0.05 and 0.25 in a host that keeps one decimal take 0.3 down to 0.05.
-    fn stop_past(&self, from: f64, next: f64, step: f64) -> Option<f64> {
+    /// Whether the scale has stops of its own.
+    pub fn has_step(&self) -> bool {
+        self.step.is_some()
+    }
+
+    /// Whether `from` lies on a stop of `step`. An f32 rounding does not take a value off its stop.
+    fn on_stop(&self, from: f64, step: f64) -> bool {
         let at = (from - self.min) / step;
         let tolerance = grid_tolerance(from, from.abs().max(self.min.abs()) / step, self.typed);
         // A step widened from an f32 (0.1 as 0.10000000149) has its stops at the decimals it stands for.
         let written = craft_behavior::decimals_for_step(step).max(craft_behavior::decimals_for_step(self.min));
-        let on_stop = (at - at.round()).abs() < tolerance || round_to(self.min + step * at.round(), written) == from;
+        (at - at.round()).abs() < tolerance || round_to(self.min + step * at.round(), written) == from
+    }
+
+    /// Where a move by `delta` from `from` ends on a scale whose values come back at its start after `period`. The stops
+    /// are those of one period, counted from the start, so the one after the last is the start, also where the period is
+    /// no multiple of the step. A move from between two stops goes to the next one in its direction first, and a fine
+    /// move from a stop stays there. The result is not wrapped: it lies past `from` in the direction of the move.
+    pub fn stop_round(&self, from: f64, delta: f64, period: f64) -> f64 {
+        let Some(step) = self.step else { return from + delta };
+        let (steps, on_stop) = ((delta.abs() / step).round(), self.on_stop(from, step));
+        if delta == 0.0 || (on_stop && steps < 1.0) {
+            return from;
+        }
+        let at = (from - self.min) / step;
+        let (first, on) = match (on_stop, delta > 0.0) {
+            (true, true) => (at.round() + 1.0, 1.0),
+            (true, false) => (at.round() - 1.0, -1.0),
+            (false, true) => (at.ceil(), 1.0),
+            (false, false) => (at.floor(), -1.0),
+        };
+        let stop = first + on * (steps.max(1.0) - 1.0);
+        let mut stops = (period / step).ceil().max(1.0);
+        // Float rounding can leave a period of whole steps a little above their count. The last stop is then the end of the
+        // period, which is the start again.
+        // The most the rounding of the two bounds, the step and their arithmetic adds up to:
+        let rounding = f64::EPSILON * (self.min.abs() + 3.0 * period);
+        if stops > 1.0 && period - step * (stops - 1.0) <= rounding {
+            stops -= 1.0;
+        }
+        self.min + step * stop.rem_euclid(stops) + period * (stop / stops).floor()
+    }
+
+    /// The stop a move from `from` to `next` reaches when `from` lies between two stops or the host would round the next
+    /// stop back to `from`; `None` when the move already ends on its stop, when it has no end (Home and End) and when it
+    /// goes nowhere. A stop the host rounds back to `from` does not count: stops at 0.05 and 0.25 in a host that keeps one
+    /// decimal take 0.3 down to 0.05.
+    fn stop_past(&self, from: f64, next: f64, step: f64) -> Option<f64> {
+        let at = (from - self.min) / step;
+        let on_stop = self.on_stop(from, step);
         if !next.is_finite() || next == from {
             return None;
         }

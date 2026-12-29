@@ -6,6 +6,7 @@ use std::collections::HashMap;
 
 use crate::Error;
 use crate::model::{Affine, Image, Pixels, Reader};
+use crate::source::{Room, Src};
 use crate::stream::{self, ObjId, Tag, Value};
 
 /// Pixels decoded per layer (the content's bounding box, not the canvas).
@@ -13,8 +14,9 @@ const MAX_PIXELS: u64 = 64 << 20;
 const TILE: usize = 256;
 const TILE_BYTES: usize = TILE * TILE;
 
-struct CachedPixels {
-    tiles: HashMap<String, Vec<u8>>,
+struct CachedPixels<'s, 'a> {
+    tiles: HashMap<&'s str, Vec<u8>>,
+    room: Room<'a>,
     source: Option<(usize, Vec<u8>)>,
 }
 
@@ -43,7 +45,7 @@ pub(crate) fn node_image(r: &mut Reader, id: ObjId, world: Affine) -> Result<Opt
             // stored as tiles are used instead (see `decode` when the tiles point back at the original).
             Ok(bytes) if is_heif(&bytes) && has_tiles => {}
             Ok(bytes) => return Ok(Some(Image { width, height, pixels: Pixels::Encoded(bytes), transform: world })),
-            Err(Error::Limit(e)) => return Err(Error::Limit(e)),
+            Err(e @ (Error::Limit(_) | Error::Io(_))) => return Err(e),
             Err(_) => r.warn("an embedded image file that could not be read (its cached pixels were used)"),
         }
     }
@@ -162,7 +164,7 @@ fn decode_within(r: &mut Reader, bitmap: ObjId, crop: (u32, u32, u32, u32), worl
     while u64::from(w.div_ceil(step)) * u64::from(h.div_ceil(step)) > max_pixels {
         step *= 2;
         if step > 1 << 12 {
-            r.warn("pixel layers too large to read (left out)");
+            r.warn("pixel layers too large to read at any resolution (left out)");
             return Ok(None);
         }
     }
@@ -197,12 +199,12 @@ fn decode_within(r: &mut Reader, bitmap: ObjId, crop: (u32, u32, u32, u32), worl
             let height = s.int(bitmap, b"BmpH").and_then(|v| u32::try_from(v).ok()).unwrap_or(0);
             // The whole source is decoded for every layer that reads it, so charge it all, not only the crop.
             let Some(left) = r.budget.pixels.checked_sub(u64::from(width) * u64::from(height)) else {
-                return Err(Error::Limit("embedded image pixels"));
+                return Err(Error::Limit("embedded images beyond the pixels one document may hold"));
             };
             r.budget.pixels = left;
-            match original(r, name).and_then(|bytes| source_pixels(&bytes, width, height)) {
+            match original(r, name).and_then(|bytes| source_pixels(r.archive.src(), &bytes, width, height)) {
                 Ok(pixels) => Some((width as usize, pixels)),
-                Err(Error::Limit(e)) => return Err(Error::Limit(e)),
+                Err(e @ (Error::Limit(_) | Error::Io(_))) => return Err(e),
                 Err(_) => None,
             }
         } else {
@@ -216,8 +218,8 @@ fn decode_within(r: &mut Reader, bitmap: ObjId, crop: (u32, u32, u32, u32), worl
     // out opaque white instead: such a layer (a HEIC photo in a CMYK document) is left out, and said.
     if needs_source && source.is_none() && channels > 1 {
         let states = |c: usize| match s.field(bitmap, &tag(b"Sta", c)) {
-            Some(Value::Array(a)) => a.clone(),
-            _ => Vec::new(),
+            Some(Value::Array(a)) => a.as_slice(),
+            _ => &[],
         };
         let alpha = states(channels);
         let blank = (1..channels).any(|c| states(c).iter().enumerate().any(|(i, v)| *v == Value::UInt(5) && alpha.get(i) != Some(&Value::UInt(5))));
@@ -228,14 +230,14 @@ fn decode_within(r: &mut Reader, bitmap: ObjId, crop: (u32, u32, u32, u32), worl
     }
     if step > 1 {
         // Its stored tiles must fit what is left of the import's extraction budget.
-        let stored: usize = (1..=channels).map(|c| tiles_in(s, bitmap, c, bps, (x0, y0, w, h)).len()).sum();
+        let stored: usize = (1..=channels).map(|c| tiles_in(s, bitmap, c, bps, (x0, y0, w, h))).sum();
         if stored.saturating_mul(TILE_BYTES) > r.archive.remaining().max_total {
             r.warn("pixel layers too large to read (left out)");
             return Ok(None);
         }
         r.warn("pixel layers larger than 64 megapixels (read at a lower resolution)");
     }
-    let mut cache = CachedPixels { tiles: HashMap::new(), source };
+    let mut cache = CachedPixels { tiles: HashMap::new(), room: r.archive.src().room(), source };
     for c in 1..=channels {
         planes.push(plane(r, bitmap, c, bps, (x0, y0, w, h), step, &mut cache)?);
     }
@@ -245,7 +247,7 @@ fn decode_within(r: &mut Reader, bitmap: ObjId, crop: (u32, u32, u32, u32), worl
     let transform = Affine([k, 0.0, 0.0, k, f64::from(x0), f64::from(y0)]).then(world);
     if channels == 5 {
         // Ink amounts and alpha as stored (8 bits), interleaved.
-        let mut cmyka = vec![0u8; n * 5];
+        let mut cmyka = r.archive.src().zeroed(n * 5)?;
         for (i, px) in cmyka.as_chunks_mut::<5>().0.iter_mut().enumerate() {
             for (c, v) in px.iter_mut().enumerate() {
                 *v = planes.get(c).and_then(|p| p.get(i)).copied().unwrap_or(0);
@@ -253,14 +255,15 @@ fn decode_within(r: &mut Reader, bitmap: ObjId, crop: (u32, u32, u32, u32), worl
         }
         return Ok(Some(Image { width: w, height: h, pixels: Pixels::Cmyka8(cmyka), transform }));
     }
-    Ok(Some(Image { width: w, height: h, pixels: Pixels::Rgba8(interleave(&planes, channels, bps, n)), transform }))
+    let mut rgba = r.archive.src().zeroed(n * 4)?;
+    interleave(&planes, channels, bps, &mut rgba);
+    Ok(Some(Image { width: w, height: h, pixels: Pixels::Rgba8(rgba), transform }))
 }
 
-/// Interleave the decoded grey or RGBA planes (`n` samples of `bps` bytes each) into RGBA8.
-/// An 8-bit sample is copied; a 16-bit one goes through a table of `round(v / 65535 × 255)`
+/// Interleave the decoded grey or RGBA planes (samples of `bps` bytes each) into `rgba`, 4 bytes a
+/// pixel. An 8-bit sample is copied; a 16-bit one goes through a table of `round(v / 65535 × 255)`
 /// for all 65536 values, not through an `f64` for each pixel.
-pub(crate) fn interleave(planes: &[Vec<u8>], channels: usize, bps: usize, n: usize) -> Vec<u8> {
-    let mut rgba = vec![0u8; n * 4];
+pub(crate) fn interleave(planes: &[Vec<u8>], channels: usize, bps: usize, rgba: &mut [u8]) {
     let out = rgba.as_chunks_mut::<4>().0.iter_mut();
     let p = |c: usize| planes.get(c).map_or(&[][..], Vec::as_slice);
     match (channels, bps) {
@@ -288,51 +291,89 @@ pub(crate) fn interleave(planes: &[Vec<u8>], channels: usize, bps: usize, n: usi
             }
         }
     }
-    rgba
 }
 
 /// The original image file: entry `c/N` is a stream whose root (`Blck`) holds it as `Data`.
 fn original(r: &mut Reader, name: &str) -> Result<Vec<u8>, Error> {
     let bytes = r.archive.read(name)?;
-    let s = stream::parse(&bytes)?;
-    let root = s.object(s.root).ok_or(Error::Malformed("embedded image"))?;
-    match root.get(Tag::of(b"Data")) {
-        Some(Value::Blob(b)) if !b.is_empty() => Ok(b.clone()),
+    let s = stream::parse_from(r.archive.src(), &bytes, r.archive.limits())?;
+    let root = s.objects.into_iter().nth(s.root).ok_or(Error::Malformed("embedded image"))?;
+    match root.fields.into_iter().find(|(t, _)| *t == Tag::of(b"Data")) {
+        Some((_, Value::Blob(b))) if !b.is_empty() => Ok(b),
         _ => Err(Error::Malformed("embedded image without data")),
     }
 }
 
 /// Decode the source under the same pixel budget as tiled layers, checking its actual
 /// dimensions before allocating decoded pixels. Only JPEG and PNG sources are supported.
-fn source_pixels(bytes: &[u8], width: u32, height: u32) -> Result<Vec<u8>, Error> {
-    use image::{ImageFormat, ImageReader};
+/// `src` is asked for the memory of the pixels.
+fn source_pixels(src: Src<'_>, bytes: &[u8], width: u32, height: u32) -> Result<Vec<u8>, Error> {
+    use image::{ColorType, ImageDecoder, ImageFormat, ImageReader};
     use std::io::Cursor;
 
     if u64::from(width) * u64::from(height) > MAX_PIXELS {
-        return Err(Error::Limit("embedded image pixels"));
+        return Err(Error::Limit("an embedded image of more than 64 megapixels"));
     }
     let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format().map_err(|_| Error::Malformed("embedded image format"))?;
     if !matches!(reader.format(), Some(ImageFormat::Jpeg | ImageFormat::Png)) {
         return Err(Error::Unsupported("embedded source pixel format"));
     }
-    let dimensions = ImageReader::new(Cursor::new(bytes))
-        .with_guessed_format()
-        .map_err(|_| Error::Malformed("embedded image format"))?
-        .into_dimensions()
-        .map_err(|_| Error::Malformed("embedded image dimensions"))?;
-    if dimensions != (width, height) || width == 0 || height == 0 {
-        return Err(Error::Malformed("embedded source and bitmap dimensions differ"));
-    }
     let mut limits = image::Limits::default();
-    limits.max_image_width = Some(width);
-    limits.max_image_height = Some(height);
     limits.max_alloc = Some(MAX_PIXELS * 8);
     reader.limits(limits);
-    let decoded = reader.decode().map_err(|e| match e {
+    let decoder = reader.into_decoder().map_err(|_| Error::Malformed("embedded image dimensions"))?;
+    if decoder.dimensions() != (width, height) || width == 0 || height == 0 {
+        return Err(Error::Malformed("embedded source and bitmap dimensions differ"));
+    }
+    let color = decoder.color_type();
+    let mut decoded = src.zeroed(usize::try_from(decoder.total_bytes()).unwrap_or(usize::MAX))?;
+    decoder.read_image(&mut decoded).map_err(|e| match e {
         image::ImageError::Limits(_) => Error::Limit("embedded image decoding"),
         _ => Error::Malformed("embedded image decoding"),
     })?;
-    Ok(decoded.into_rgba8().into_raw())
+    if color == ColorType::Rgba8 {
+        return Ok(decoded);
+    }
+    let mut rgba = src.zeroed(width as usize * height as usize * 4)?;
+    to_rgba8(&decoded, color, &mut rgba)?;
+    Ok(rgba)
+}
+
+/// Converts what the JPEG and PNG decoders give, grey or RGB with or without alpha in 8 or 16 bits
+/// (in the byte order of this computer), to RGBA8.
+fn to_rgba8(decoded: &[u8], color: image::ColorType, rgba: &mut [u8]) -> Result<(), Error> {
+    use image::ColorType::{L8, L16, La8, La16, Rgb8, Rgb16, Rgba8, Rgba16};
+
+    let (channels, wide) = match color {
+        L8 => (1, false),
+        La8 => (2, false),
+        Rgb8 => (3, false),
+        Rgba8 => (4, false),
+        L16 => (1, true),
+        La16 => (2, true),
+        Rgb16 => (3, true),
+        Rgba16 => (4, true),
+        _ => return Err(Error::Unsupported("embedded source pixel format")),
+    };
+    let sample = |pixel: &[u8], c: usize| {
+        if wide {
+            let v = u16::from_ne_bytes([pixel.get(2 * c).copied().unwrap_or(0), pixel.get(2 * c + 1).copied().unwrap_or(0)]);
+            // round(v × 255 / 65535)
+            ((u32::from(v) + 128) / 257) as u8
+        } else {
+            pixel.get(c).copied().unwrap_or(0)
+        }
+    };
+    for (pixel, out) in decoded.chunks_exact(channels * if wide { 2 } else { 1 }).zip(rgba.as_chunks_mut::<4>().0) {
+        *out = match channels {
+            1 | 2 => {
+                let grey = sample(pixel, 0);
+                [grey, grey, grey, if channels == 2 { sample(pixel, 1) } else { 255 }]
+            }
+            _ => [sample(pixel, 0), sample(pixel, 1), sample(pixel, 2), if channels == 4 { sample(pixel, 3) } else { 255 }],
+        };
+    }
+    Ok(())
 }
 
 fn tag(prefix: &[u8; 3], c: usize) -> [u8; 4] {
@@ -340,64 +381,69 @@ fn tag(prefix: &[u8; 3], c: usize) -> [u8; 4] {
 }
 
 /// Channel `c`'s tile grid: (tiles across, tiles down, each tile's state).
-fn grid(s: &stream::Stream, bitmap: ObjId, c: usize, bps: usize) -> (usize, usize, Vec<u8>) {
+fn grid(s: &stream::Stream, bitmap: ObjId, c: usize, bps: usize) -> (usize, usize, &[Value]) {
     let width = s.int(bitmap, b"BmpW").and_then(|v| usize::try_from(v).ok()).unwrap_or(0);
     let height = s.int(bitmap, b"BmpH").and_then(|v| usize::try_from(v).ok()).unwrap_or(0);
     let tw = s.int(bitmap, &tag(b"TWi", c)).and_then(|v| usize::try_from(v).ok()).unwrap_or_else(|| width.saturating_mul(bps).div_ceil(TILE));
     let th = s.int(bitmap, &tag(b"THi", c)).and_then(|v| usize::try_from(v).ok()).unwrap_or_else(|| height.div_ceil(TILE));
     // A grid larger than the bitmap has tiles no crop can reach: don't convert or scan them on every reference.
     let tiles = width.saturating_mul(bps).div_ceil(TILE).saturating_mul(height.div_ceil(TILE));
-    let states: Vec<u8> = match s.field(bitmap, &tag(b"Sta", c)) {
-        Some(Value::Array(a)) => a.iter().take(tiles).map(|v| if let Value::UInt(u) = v { u8::try_from(*u).unwrap_or(255) } else { 255 }).collect(),
-        _ => Vec::new(),
+    let states = match s.field(bitmap, &tag(b"Sta", c)) {
+        Some(Value::Array(a)) => &a[..a.len().min(tiles)],
+        _ => &[],
     };
     (tw, th, states)
 }
 
-/// The stored tiles (state 4) of channel `c` that overlap the crop, by their index in `Idx`.
-fn tiles_in(s: &stream::Stream, bitmap: ObjId, c: usize, bps: usize, (x0, y0, w, h): (u32, u32, u32, u32)) -> Vec<usize> {
+fn tile_state(value: &Value) -> u8 {
+    match value {
+        Value::UInt(u) => u8::try_from(*u).unwrap_or(255),
+        _ => 255,
+    }
+}
+
+/// Counts the stored tiles (state 4) of channel `c` that overlap the crop.
+fn tiles_in(s: &stream::Stream, bitmap: ObjId, c: usize, bps: usize, (x0, y0, w, h): (u32, u32, u32, u32)) -> usize {
     let (tw, th, states) = grid(s, bitmap, c, bps);
     let (bx0, bx1) = (x0 as usize * bps, (x0 + w) as usize * bps);
     let (py0, py1) = (y0 as usize, (y0 + h) as usize);
-    let mut out = Vec::new();
-    let mut next = 0usize;
+    let mut count = 0;
     for (t, state) in states.iter().enumerate().take(tw.saturating_mul(th)) {
-        if *state != 4 {
+        if tile_state(state) != 4 {
             continue;
         }
         let (ox, oy) = ((t % tw.max(1)) * TILE, (t / tw.max(1)) * TILE);
         if !(ox >= bx1 || ox + TILE <= bx0 || oy >= py1 || oy + TILE <= py0) {
-            out.push(next);
+            count += 1;
         }
-        next += 1;
     }
-    out
+    count
 }
 
 /// One channel of level 0, cropped to (x0, y0, w, h) pixels and taking every `step`th pixel of
 /// every `step`th row; `bps` bytes per sample.
-fn plane(
-    r: &mut Reader,
+fn plane<'s>(
+    r: &mut Reader<'s, '_, '_>,
     bitmap: ObjId,
     c: usize,
     bps: usize,
     (x0, y0, w, h): (u32, u32, u32, u32),
     step: u32,
-    cache: &mut CachedPixels,
+    cache: &mut CachedPixels<'s, '_>,
 ) -> Result<Vec<u8>, Error> {
-    let CachedPixels { tiles: cache, source } = cache;
+    let CachedPixels { tiles: cache, room, source } = cache;
     let s = r.s;
     let (tw, th, states) = grid(s, bitmap, c, bps);
     let tiles = r.objs(bitmap, &tag(b"Idx", c));
     let at = Crop { bps, x0: x0 as usize, y0: y0 as usize, w: w as usize, h: h as usize, step: step.max(1) as usize };
     let row = at.w.div_ceil(at.step) * bps;
-    let mut out = vec![0u8; row * at.h.div_ceil(at.step)];
+    let mut out = r.archive.src().zeroed(row * at.h.div_ceil(at.step))?;
     let (bx0, bx1) = (x0 as usize * bps, (x0 + w) as usize * bps);
     let (py0, py1) = (y0 as usize, (y0 + h) as usize);
     let mut next = 0usize;
     for (t, state) in states.iter().enumerate().take(tw.saturating_mul(th)) {
         let (ty, tx) = (t / tw.max(1), t % tw.max(1));
-        let fill = match state {
+        let fill = match tile_state(state) {
             0 | 1 => None,
             2 => Some(0xFF),
             4 => {
@@ -407,12 +453,13 @@ fn plane(
                 if ox >= bx1 || ox + TILE <= bx0 || oy >= py1 || oy + TILE <= py0 {
                     continue;
                 }
-                let name = s.entry(blck, b"Data").ok_or(Error::Malformed("pixel tile without data"))?.to_string();
+                let name = s.entry(blck, b"Data").ok_or(Error::Malformed("pixel tile without data"))?;
                 let read = |r: &mut Reader| -> Result<Vec<u8>, Error> {
-                    let mut data = r.archive.read(&name)?;
+                    let mut data = r.archive.read(name)?;
                     // Older files wrap a tile in a one-field stream: header, then a 64 KiB blob.
                     if data.len() == TILE_BYTES + 22 && data.starts_with(b"\x00\xffKS") {
-                        data = data.get(21..21 + TILE_BYTES).ok_or(Error::Malformed("pixel tile"))?.to_vec();
+                        data.drain(..21);
+                        data.truncate(TILE_BYTES);
                     }
                     if data.len() != TILE_BYTES {
                         return Err(Error::Malformed("pixel tile size"));
@@ -425,11 +472,11 @@ fn plane(
                     copy(&mut out, &at, (ox, oy), |x, y| tile.get(y * TILE + x).copied().unwrap_or(0));
                     continue;
                 }
-                if !cache.contains_key(&name) {
+                if !cache.contains_key(name) {
                     let data = read(r)?;
-                    cache.insert(name.clone(), data);
+                    room.insert(cache, name, data)?;
                 }
-                let tile = cache.get(&name).ok_or(Error::Malformed("pixel tile"))?;
+                let tile = cache.get(name).ok_or(Error::Malformed("pixel tile"))?;
                 copy(&mut out, &at, (ox, oy), |x, y| tile.get(y * TILE + x).copied().unwrap_or(0));
                 continue;
             }
@@ -492,6 +539,7 @@ mod tests {
     use super::*;
     use crate::model::Kind;
     use crate::synth::{self, F, Method, tag};
+    use crate::tests::{Memory, REFUSED};
 
     #[test]
     fn heif_originals_are_recognised_by_their_brand() {
@@ -513,6 +561,15 @@ mod tests {
     /// not a claim that Affinity itself accepts the synthetic container.
     fn fixture(source: &[u8], origin: i32) -> Vec<u8> {
         fixture_in(source, origin, false)
+    }
+
+    /// The archive entry of an original image.
+    fn block(source: &[u8]) -> Vec<u8> {
+        let mut blob = vec![0x2d];
+        blob.extend(tag(b"Data").0.to_le_bytes());
+        blob.extend((source.len() as u32).to_le_bytes());
+        blob.extend(source);
+        synth::stream(&[(tag(b"Data"), F::Raw(blob))])
     }
 
     /// `cmyk`: a CMYK bitmap whose colour tiles are all in the source and whose alpha is stored.
@@ -554,11 +611,7 @@ mod tests {
         );
         let spread = F::Def(11, vec![tag(b"Sprd")], vec![(tag(b"Chld"), F::Shared(vec![raster]))]);
         let doc = synth::stream(&[(tag(b"DocR"), F::Obj(tag(b"DocN"), vec![(tag(b"Chld"), F::Shared(vec![spread]))]))]);
-        let mut blob = vec![0x2d];
-        blob.extend(tag(b"Data").0.to_le_bytes());
-        blob.extend((source.len() as u32).to_le_bytes());
-        blob.extend(source);
-        let block = synth::stream(&[(tag(b"Data"), F::Raw(blob))]);
+        let block = block(source);
         let tiles: Vec<_> = [200u8, 10, 30, 255, 255].into_iter().map(|v| vec![v; TILE_BYTES]).collect();
         let names: Vec<String> = (1..=channels).map(|c| format!("d/{c}")).collect();
         let mut entries = vec![("doc.dat", doc.as_slice(), Method::Zlib), ("c/1", block.as_slice(), Method::Zlib)];
@@ -600,6 +653,33 @@ mod tests {
     }
 
     #[test]
+    fn downsampled_layers_only_count_stored_tiles_in_the_crop() {
+        let tile = vec![7; TILE_BYTES];
+        let bytes = synth::container(&[("d/1", &tile, Method::Stored), ("d/2", &tile, Method::Stored)], None);
+        let source = Memory::new(bytes, usize::MAX);
+        let tiles = ["d/1", "d/2"].map(|name| vec![(tag(b"Data"), F::Entry(name.into()))]);
+        let s = stream::parse(&synth::stream(&[
+            (tag(b"Frmt"), F::Enum(6, 0)),
+            (tag(b"BmpW"), F::I32(512)),
+            (tag(b"BmpH"), F::I32(2)),
+            (tag(b"Sta1"), F::U8s(vec![4, 4])),
+            (tag(b"Idx1"), F::Objs(tag(b"Blck"), tiles.into())),
+        ]))
+        .unwrap();
+        let read = |max_total| {
+            let mut archive = crate::Archive::open_from(&source, crate::Limits { max_total, ..crate::Limits::default() }).unwrap();
+            let mut r = Reader::new(&s, &mut archive, Affine::IDENTITY, 0);
+            let image = decode_within(&mut r, s.root, (256, 0, 272, 2), Affine::IDENTITY, 8).unwrap();
+            (image, r.warnings)
+        };
+        let image = read(TILE_BYTES).0.unwrap();
+        assert_eq!((image.width, image.height), (8, 1));
+        let (image, warnings) = read(TILE_BYTES - 1);
+        assert!(image.is_none());
+        assert!(warnings.contains_key("pixel layers too large to read (left out)"));
+    }
+
+    #[test]
     fn source_tiles_and_cached_edits_survive_crop_rotation_and_tile_boundaries() {
         let doc = crate::read(&fixture(&png(), 0), crate::Limits::default()).unwrap();
         assert_eq!(doc.warnings, ["edited placed images use their stored pixels"]);
@@ -629,10 +709,11 @@ mod tests {
 
     /// Pixel layers of one flat colour: nothing in the archive but `doc.dat` (state 2 is a tile
     /// of 0xFF). Written by hand for the reader, like [`fixture`].
-    fn flat_layers(count: u32, side: i32) -> Vec<u8> {
+    fn flat_layers(count: u32, side: i32, channels: usize) -> Vec<u8> {
         let layer = |i: u32| {
-            let mut bitmap = vec![(tag(b"Frmt"), F::Enum(0, 0)), (tag(b"BmpW"), F::I32(side)), (tag(b"BmpH"), F::I32(side))];
-            for c in 1..=4 {
+            let format = if channels == 5 { 4 } else { 0 };
+            let mut bitmap = vec![(tag(b"Frmt"), F::Enum(format, 0)), (tag(b"BmpW"), F::I32(side)), (tag(b"BmpH"), F::I32(side))];
+            for c in 1..=channels {
                 bitmap.push((tag(&super::tag(b"TWi", c)), F::I32(1)));
                 bitmap.push((tag(&super::tag(b"THi", c)), F::I32(1)));
                 bitmap.push((tag(&super::tag(b"Sta", c)), F::U8s(vec![2])));
@@ -648,7 +729,7 @@ mod tests {
     /// no data for them: the layers past the allowance are left out with a note.
     #[test]
     fn pixel_layers_share_one_allowance_for_the_whole_document() {
-        let file = flat_layers(5, 16);
+        let file = flat_layers(5, 16, 4);
         let layers = |pixels: usize| {
             let limits = crate::Limits { max_pixel_bytes: pixels * 4, ..crate::Limits::default() };
             let doc = crate::read(&file, limits).unwrap();
@@ -664,10 +745,138 @@ mod tests {
     }
 
     #[test]
+    fn the_stream_of_an_original_image_is_read_within_the_callers_limits() {
+        let bytes = fixture(&png(), 0);
+        let doc = crate::Archive::open(&bytes, crate::Limits::default()).unwrap().read("doc.dat").unwrap();
+        let s = stream::parse(&doc).unwrap();
+        // The stream of the image has one value.
+        let read = |max_values| {
+            let mut archive = crate::Archive::open(&bytes, crate::Limits { max_values, ..crate::Limits::default() }).unwrap();
+            original(&mut Reader::new(&s, &mut archive, Affine::IDENTITY, 0), "c/1")
+        };
+        assert_eq!(read(1), Ok(png()));
+        assert_eq!(read(0), Err(Error::Limit("too many values in the document stream")));
+    }
+
+    #[test]
     fn embedded_source_dimensions_and_pixel_budget_are_checked_before_decode() {
         let bytes = png();
-        assert!(matches!(source_pixels(&bytes, 299, 2), Err(Error::Malformed(_))));
-        assert!(matches!(source_pixels(&bytes, u32::MAX, u32::MAX), Err(Error::Limit(_))));
-        assert_eq!(source_pixels(&bytes, 300, 2).unwrap().len(), 300 * 2 * 4);
+        let read = |width, height| source_pixels(Src::Bytes(&[]), &bytes, width, height);
+        assert!(matches!(read(299, 2), Err(Error::Malformed(_))));
+        assert_eq!(read(u32::MAX, u32::MAX), Err(Error::Limit("an embedded image of more than 64 megapixels")));
+        assert_eq!(read(300, 2).unwrap().len(), 300 * 2 * 4);
+    }
+
+    #[test]
+    fn a_document_out_of_pixels_at_an_embedded_image_is_told_from_one_image_that_is_too_large() {
+        // The crop takes 40 pixels and the whole image 600.
+        let read = |pixels: usize| crate::read(&fixture(&png(), 0), crate::Limits { max_pixel_bytes: pixels * 4, ..crate::Limits::default() });
+        assert_eq!(read(639).unwrap_err(), Error::Limit("embedded images beyond the pixels one document may hold"));
+        assert!(matches!(read(640).unwrap().spreads[0].nodes[0].kind, Kind::Image(_)));
+    }
+
+    #[test]
+    fn a_layer_too_large_for_the_lowest_resolution_is_told_from_one_past_the_extraction_limit() {
+        let doc = crate::read(&flat_layers(1, i32::MAX, 4), crate::Limits::default()).unwrap();
+        assert_eq!(doc.warnings, ["pixel layers too large to read at any resolution (left out)"]);
+    }
+
+    /// 2048 × 2048 pixels take 4 MiB for each channel and 16 MiB as RGBA. The flat tiles hold no data.
+    #[test]
+    fn the_planes_and_the_pixels_of_a_layer_are_announced_and_can_be_refused() {
+        const PLANE: usize = 4 << 20;
+        let read = |most: usize| {
+            let source = Memory::new(flat_layers(1, 2048, 4), most);
+            let result = crate::read_from(&source, crate::Limits::default()).map(|d| d.spreads[0].nodes.len());
+            (result, source.asked().into_iter().filter(|n| *n >= PLANE).collect::<Vec<_>>())
+        };
+        assert_eq!(read(4 * PLANE), (Ok(1), vec![PLANE, PLANE, PLANE, PLANE, 4 * PLANE]));
+        assert_eq!(read(4 * PLANE - 1), (Err(REFUSED), vec![PLANE, PLANE, PLANE, PLANE, 4 * PLANE]));
+        assert_eq!(read(PLANE - 1), (Err(REFUSED), vec![PLANE]), "nothing is asked for after a refusal");
+    }
+
+    #[test]
+    fn a_refused_cmyka_buffer_ends_the_read() {
+        const PLANE: usize = 16 * 16;
+        let mut source = Memory::new(flat_layers(1, 16, 5), usize::MAX);
+        source.exactly = Some(5 * PLANE);
+        assert_eq!(crate::read_from(&source, crate::Limits::default()).unwrap_err(), REFUSED);
+        assert!(source.asked().ends_with(&[PLANE, PLANE, PLANE, PLANE, PLANE, 5 * PLANE]));
+    }
+
+    #[test]
+    fn the_pixels_of_an_embedded_image_are_announced_before_they_are_decoded_and_converted() {
+        let rgb = image::RgbImage::from_pixel(300, 2, image::Rgb([9, 8, 7]));
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        rgb.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        let bytes = bytes.into_inner();
+        let read = |bytes: &[u8], most: usize| {
+            let source = Memory::new(Vec::new(), most);
+            let result = source_pixels(Src::Ranges(&source), bytes, 300, 2).map(|p| p.len());
+            (result, source.asked())
+        };
+        assert_eq!(read(&bytes, 2400), (Ok(2400), vec![1800, 2400]));
+        assert_eq!(read(&bytes, 2399), (Err(REFUSED), vec![1800, 2400]));
+        assert_eq!(read(&bytes, 1799), (Err(REFUSED), vec![1800]));
+        assert_eq!(read(&png(), 2400), (Ok(2400), vec![2400]), "RGBA pixels are not converted");
+    }
+
+    /// The image is one value of its stream. Its cached tiles are not used in its place.
+    #[test]
+    fn a_refused_embedded_image_ends_the_read() {
+        let mut noise = 1u32;
+        let pixels = image::RgbaImage::from_fn(1024, 1024, |_, _| {
+            noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            image::Rgba(noise.to_le_bytes())
+        });
+        let mut large = std::io::Cursor::new(Vec::new());
+        pixels.write_to(&mut large, image::ImageFormat::Png).unwrap();
+        let large = large.into_inner();
+        assert!(large.len() > 2 << 20);
+        let placed = F::Def(
+            10,
+            vec![tag(b"Rstr")],
+            vec![(
+                tag(b"Bitm"),
+                F::Obj(tag(b"DyBm"), vec![(tag(b"BmpW"), F::I32(1024)), (tag(b"BmpH"), F::I32(1024)), (tag(b"Bckg"), F::Entry("c/1".into()))]),
+            )],
+        );
+        let spread = F::Def(11, vec![tag(b"Sprd")], vec![(tag(b"Chld"), F::Shared(vec![placed]))]);
+        let doc = synth::stream(&[(tag(b"DocR"), F::Obj(tag(b"DocN"), vec![(tag(b"Chld"), F::Shared(vec![spread]))]))]);
+        let placed = synth::container(&[("doc.dat", &doc, Method::Zlib), ("c/1", &block(&large), Method::Stored)], None);
+        // An image that tiles are drawn from, and one that is placed as it is.
+        for file in [fixture(&large, 0), placed] {
+            let read = |exactly| {
+                let mut source = Memory::new(file.clone(), usize::MAX);
+                source.exactly = exactly;
+                crate::read_from(&source, crate::Limits::default())
+            };
+            read(None).unwrap();
+            // The entry takes a little more than the image, so it is still read.
+            assert_eq!(read(Some(large.len())).unwrap_err(), REFUSED);
+        }
+    }
+
+    #[test]
+    fn grey_rgb_and_16_bit_pixels_become_rgba_as_the_image_crate_converts_them() {
+        use image::{ColorType, DynamicImage};
+
+        let pixels = image::Rgba32FImage::from_fn(256, 3, |x, y| image::Rgba([x as f32 / 255.0, y as f32 / 2.0, 0.3, 1.0 - x as f32 / 300.0]));
+        let pixels = DynamicImage::ImageRgba32F(pixels);
+        for (name, image) in [
+            ("L8", DynamicImage::ImageLuma8(pixels.to_luma8())),
+            ("La8", DynamicImage::ImageLumaA8(pixels.to_luma_alpha8())),
+            ("Rgb8", DynamicImage::ImageRgb8(pixels.to_rgb8())),
+            ("Rgba8", DynamicImage::ImageRgba8(pixels.to_rgba8())),
+            ("L16", DynamicImage::ImageLuma16(pixels.to_luma16())),
+            ("La16", DynamicImage::ImageLumaA16(pixels.to_luma_alpha16())),
+            ("Rgb16", DynamicImage::ImageRgb16(pixels.to_rgb16())),
+            ("Rgba16", DynamicImage::ImageRgba16(pixels.to_rgba16())),
+        ] {
+            let mut rgba = vec![0; 256 * 3 * 4];
+            to_rgba8(image.as_bytes(), image.color(), &mut rgba).unwrap();
+            assert!(rgba == image.to_rgba8().into_raw(), "{name}");
+        }
+        assert!(to_rgba8(&[], ColorType::Rgb32F, &mut []).is_err());
     }
 }

@@ -20,7 +20,7 @@ fn knockout_pdf(group: &str, form: &str) -> Vec<u8> {
 4 0 obj << /Length 39 >> stream
 /Fm1 Do /G gs 0 1 0 rg 10 10 30 30 re f
 endstream endobj
-5 0 obj << /Type /XObject /Subtype /Form /BBox [0 0 300 200] /Group << /S /Transparency {group} >> /Resources << /ExtGState << /A << /ca 0.5 >> >> /XObject << /In 6 0 R /Msk 7 0 R /Neu 8 0 R /Img 9 0 R /Sm 10 0 R /Nimg 12 0 R /Deep 13 0 R /Shg 16 0 R /Big 17 0 R >> >> /Length {} >> stream
+5 0 obj << /Type /XObject /Subtype /Form /BBox [0 0 300 200] /Group << /S /Transparency {group} >> /Resources << /ExtGState << /A << /ca 0.5 >> /Ais << /AIS true >> >> /XObject << /In 6 0 R /Msk 7 0 R /Neu 8 0 R /Img 9 0 R /Sm 10 0 R /Nimg 12 0 R /Deep 13 0 R /Shg 16 0 R /Big 17 0 R >> >> /Length {} >> stream
 {form}
 endstream endobj
 6 0 obj << /Type /XObject /Subtype /Form /BBox [0 0 300 200] /Group << /S /Transparency >> /Resources << /ExtGState << /A << /ca 0.5 >> >> >> /Length 34 >> stream
@@ -112,10 +112,15 @@ fn knockout_groups_replace_what_their_elements_cover() {
     let image = render(ko, &format!("{red}q 160 0 0 100 60 50 cm /Img Do Q"));
     check(&image, 100, 100, [128, 128, 255], "image knocks out");
     check(&image, 40, 40, [255, 128, 128], "red beside the image");
-    // A soft-masked image: its transparent left half leaves the red, its opaque half replaces it.
-    let masked = render(ko, "1 0 0 rg 20 20 150 150 re f q 160 0 0 100 60 50 cm /Sm Do Q");
-    check(&masked, 100, 100, [255, 0, 0], "under the transparent half");
-    check(&masked, 155, 100, [0, 0, 255], "under the opaque half");
+    // A soft-masked image: its opaque half replaces the red. The mask is opacity, so its transparent
+    // left half replaces it too, with nothing; as shape (`AIS`) it leaves the red (ISO 32000-2
+    // §11.6.4.3).
+    for (ais, under_transparent) in [("", [255, 255, 255]), ("/Ais gs", [255, 0, 0])] {
+        let masked = render(ko, &format!("1 0 0 rg 20 20 150 150 re f {ais} q 160 0 0 100 60 50 cm /Sm Do Q"));
+        check(&masked, 100, 100, under_transparent, &format!("{ais}: under the transparent half"));
+        check(&masked, 155, 100, [0, 0, 255], &format!("{ais}: under the opaque half"));
+        check(&masked, 40, 100, [255, 0, 0], &format!("{ais}: beside the image"));
+    }
 
     // A nested group entered at 50 % (blue at 25 % in all) replaces the red under its shape.
     let nested = render(ko, &format!("{red}/In Do"));

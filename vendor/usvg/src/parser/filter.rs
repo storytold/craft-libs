@@ -3,7 +3,7 @@
 
 //! A collection of SVG filters.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 use std::sync::Arc;
 
@@ -11,9 +11,10 @@ use strict_num::PositiveF32;
 use svgtypes::{AspectRatio, Length, LengthUnit as Unit};
 
 use crate::{
-    ApproxZeroUlps, Color, Group, Node, NonEmptyString, NonZeroF32, NonZeroRect, Opacity, Size,
-    Units,
+    ApproxZeroUlps, Color, Group, Node, NonEmptyString, NonZeroF32, NonZeroRect, Opacity, Rect,
+    Size, Units,
     filter::{self, *},
+    tree::BBox,
 };
 
 use super::OptionLog;
@@ -298,6 +299,7 @@ fn collect_children(
     cache: &mut converter::Cache,
 ) -> Vec<Primitive> {
     let mut primitives = Vec::new();
+    let mut subregions = HashMap::new();
 
     let mut results = FilterResults {
         names: HashSet::new(),
@@ -321,20 +323,37 @@ fn collect_children(
             None => continue,
         };
 
-        let filter_subregion = match resolve_primitive_region(
-            child,
-            tag_name,
-            units,
-            state,
-            object_bbox,
-            filter_region,
-        ) {
-            Some(v) => v,
-            None => break,
-        };
+        // Craft patch (default subregion): a primitive whose subregion has no area, or is not a
+        // rectangle, is disabled: its result is transparent, and the primitives after it stay.
+        let subregion = resolve_primitive_region(child, units, state, object_bbox, || {
+            default_primitive_region(child, &primitives, &subregions, filter_region)
+        });
+        let enabled = subregion.and_then(|r| r.to_non_zero_rect());
+        let filter_subregion = enabled.unwrap_or(filter_region);
 
         let kind =
             match tag_name {
+                EId::FeDropShadow
+                | EId::FeGaussianBlur
+                | EId::FeOffset
+                | EId::FeBlend
+                | EId::FeFlood
+                | EId::FeComposite
+                | EId::FeMerge
+                | EId::FeTile
+                | EId::FeImage
+                | EId::FeComponentTransfer
+                | EId::FeColorMatrix
+                | EId::FeConvolveMatrix
+                | EId::FeMorphology
+                | EId::FeDisplacementMap
+                | EId::FeTurbulence
+                | EId::FeDiffuseLighting
+                | EId::FeSpecularLighting
+                    if enabled.is_none() =>
+                {
+                    create_dummy_primitive()
+                }
                 EId::FeDropShadow => convert_drop_shadow(child, scale, &primitives),
                 EId::FeGaussianBlur => convert_gaussian_blur(child, scale, &primitives),
                 EId::FeOffset => convert_offset(child, scale, &primitives),
@@ -342,7 +361,7 @@ fn collect_children(
                 EId::FeFlood => convert_flood(child),
                 EId::FeComposite => convert_composite(child, &primitives),
                 EId::FeMerge => convert_merge(child, &primitives),
-                EId::FeTile => convert_tile(child, &primitives),
+                EId::FeTile => convert_tile(child, &primitives, &subregions, filter_region),
                 EId::FeImage => convert_image(child, filter_subregion, state, cache),
                 EId::FeComponentTransfer => convert_component_transfer(child, &primitives),
                 EId::FeColorMatrix => convert_color_matrix(child, &primitives),
@@ -365,10 +384,12 @@ fn collect_children(
             .find_attribute(AId::ColorInterpolationFilters)
             .unwrap_or_default();
 
+        let result = gen_result(child, &mut results);
+        subregions.insert(result.clone(), subregion);
         primitives.push(Primitive {
             rect: filter_subregion,
             color_interpolation,
-            result: gen_result(child, &mut results),
+            result,
             kind,
         });
     }
@@ -378,62 +399,100 @@ fn collect_children(
     primitives
 }
 
-// TODO: rewrite/simplify/explain/whatever
+// Craft patch (default subregion): the subregion of a primitive that has none of `x`, `y`, `width`
+// and `height`. It is the union of the subregions of the results that the primitive reads, and the
+// filter region when it reads no result or also reads a standard input, and for `feTile`.
+// `subregions` holds the subregion of the last of `primitives` with each result name. One without an
+// area is a part of the union too. An entry is `None` when it is not a rectangle, and the default is
+// `None` when that is so for every result.
+// https://www.w3.org/TR/filter-effects-1/#FilterPrimitiveSubRegion
+fn default_primitive_region(
+    fe: SvgNode,
+    primitives: &[Primitive],
+    subregions: &HashMap<String, Option<Rect>>,
+    filter_region: NonZeroRect,
+) -> Option<Rect> {
+    let inputs: Vec<Input> = match fe.tag_name() {
+        Some(EId::FeBlend | EId::FeComposite | EId::FeDisplacementMap) => [AId::In, AId::In2]
+            .into_iter()
+            .map(|aid| resolve_input(fe, aid, primitives))
+            .collect(),
+        Some(EId::FeMerge) => fe
+            .children()
+            .map(|node| resolve_input(node, AId::In, primitives))
+            .collect(),
+        Some(
+            EId::FeColorMatrix
+            | EId::FeComponentTransfer
+            | EId::FeConvolveMatrix
+            | EId::FeDiffuseLighting
+            | EId::FeDropShadow
+            | EId::FeGaussianBlur
+            | EId::FeMorphology
+            | EId::FeOffset
+            | EId::FeSpecularLighting,
+        ) => vec![resolve_input(fe, AId::In, primitives)],
+        _ => Vec::new(),
+    };
+    if inputs.is_empty() {
+        return Some(filter_region.to_rect());
+    }
+
+    let mut union = BBox::default();
+    for input in inputs {
+        let subregion = match input {
+            Input::Reference(name) => subregions.get(&name),
+            _ => None,
+        };
+        match subregion {
+            Some(Some(subregion)) => union = union.expand(*subregion),
+            Some(None) => {}
+            None => return Some(filter_region.to_rect()),
+        }
+    }
+
+    union.to_rect()
+}
+
+// Craft patch (default subregion): an attribute that is present is a length in `units`, in the
+// object's bounding box for `objectBoundingBox`. One that is absent has the value of `default`. A
+// negative width or height is read as zero, which disables the primitive too.
 fn resolve_primitive_region(
     fe: SvgNode,
-    kind: EId,
     units: Units,
     state: &converter::State,
     bbox: Option<NonZeroRect>,
-    filter_region: NonZeroRect,
-) -> Option<NonZeroRect> {
-    let x = fe.try_convert_length(AId::X, units, state);
-    let y = fe.try_convert_length(AId::Y, units, state);
-    let width = fe.try_convert_length(AId::Width, units, state);
-    let height = fe.try_convert_length(AId::Height, units, state);
+    default: impl FnOnce() -> Option<Rect>,
+) -> Option<Rect> {
+    let mut x = fe.try_convert_length(AId::X, units, state);
+    let mut y = fe.try_convert_length(AId::Y, units, state);
+    let mut width = fe.try_convert_length(AId::Width, units, state);
+    let mut height = fe.try_convert_length(AId::Height, units, state);
 
-    let region = match kind {
-        EId::FeFlood | EId::FeImage => {
-            // `feImage` uses the object bbox.
-            if units == Units::ObjectBoundingBox {
-                let bbox = bbox?;
-
-                // TODO: wrong
-                // let ts_bbox = tiny_skia::Rect::new(ts.e, ts.f, ts.a, ts.d).unwrap();
-
-                let r = NonZeroRect::from_xywh(
-                    x.unwrap_or(0.0),
-                    y.unwrap_or(0.0),
-                    width.unwrap_or(1.0),
-                    height.unwrap_or(1.0),
-                )?;
-
-                return Some(r.bbox_transform(bbox));
-            } else {
-                filter_region
-            }
-        }
-        _ => filter_region,
-    };
-
-    // TODO: Wrong! Does not account rotate and skew.
     if units == Units::ObjectBoundingBox {
-        let subregion_bbox = NonZeroRect::from_xywh(
-            x.unwrap_or(0.0),
-            y.unwrap_or(0.0),
-            width.unwrap_or(1.0),
-            height.unwrap_or(1.0),
-        )?;
-
-        Some(region.bbox_transform(subregion_bbox))
-    } else {
-        NonZeroRect::from_xywh(
-            x.unwrap_or(region.x()),
-            y.unwrap_or(region.y()),
-            width.unwrap_or(region.width()),
-            height.unwrap_or(region.height()),
-        )
+        let bbox = bbox?;
+        x = x.map(|x| bbox.x() + x * bbox.width());
+        y = y.map(|y| bbox.y() + y * bbox.height());
+        width = width.map(|width| width * bbox.width());
+        height = height.map(|height| height * bbox.height());
     }
+
+    let (x, y, width, height) = match (x, y, width, height) {
+        (Some(x), Some(y), Some(width), Some(height)) => (x, y, width, height),
+        _ => {
+            let default = default()?;
+            (
+                x.unwrap_or(default.x()),
+                y.unwrap_or(default.y()),
+                width.unwrap_or(default.width()),
+                height.unwrap_or(default.height()),
+            )
+        }
+    };
+    if !width.is_finite() || !height.is_finite() {
+        return None;
+    }
+    Rect::from_xywh(x, y, width.max(0.0), height.max(0.0))
 }
 
 // A malformed filter primitive usually should produce a transparent image.
@@ -670,7 +729,8 @@ fn convert_convolve_matrix(fe: SvgNode, primitives: &[Primitive]) -> Option<Kind
 
     let mut matrix = Vec::new();
     if let Some(list) = fe.attribute::<Vec<f32>>(AId::KernelMatrix) {
-        if list.len() == (order_x * order_y) as usize {
+        // Craft patch (order of a convolution): reject a product that does not fit in u32.
+        if order_x.checked_mul(order_y)? as usize == list.len() {
             matrix = list;
         }
     }
@@ -1038,10 +1098,26 @@ fn convert_offset(fe: SvgNode, scale: Size, primitives: &[Primitive]) -> Kind {
     })
 }
 
-fn convert_tile(fe: SvgNode, primitives: &[Primitive]) -> Kind {
-    Kind::Tile(Tile {
-        input: resolve_input(fe, AId::In, primitives),
-    })
+fn convert_tile(
+    fe: SvgNode,
+    primitives: &[Primitive],
+    subregions: &HashMap<String, Option<Rect>>,
+    filter_region: NonZeroRect,
+) -> Kind {
+    let input = resolve_input(fe, AId::In, primitives);
+    // Craft patch (default subregion): resvg clears the filter if it cannot copy the tile.
+    // Use a transparent flood when the input has no area inside the filter region.
+    if let Input::Reference(name) = &input {
+        let empty = subregions.get(name).is_some_and(|subregion| {
+            subregion
+                .and_then(|r| r.intersect(&filter_region.to_rect()))
+                .is_none_or(|r| r.is_empty())
+        });
+        if empty {
+            return create_dummy_primitive();
+        }
+    }
+    Kind::Tile(Tile { input })
 }
 
 fn convert_turbulence(fe: SvgNode) -> Kind {
