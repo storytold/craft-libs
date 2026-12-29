@@ -4,31 +4,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### Memory no longer grows while a window is covered
+### craft-metafile: turned EMF+ images at a clip edge and more hatch styles are drawn
 
-- Repinned egui at `45d00d3c4099ede1ba4ea4c9e4f97f3106422df7`, matching `craft::egui_fork::REV`. The winit pin does not
-  change. The new pin brings these changes:
-  - storytold/egui#153: freed textures leave GPU memory also while a window is covered, hidden or minimized. A texture
-    that is freed while an immediate viewport is shown stays until the outermost pass is painted, so its parent can
-    still draw it. `TexturesDelta::append` keeps the images of freed textures. Code that appends changes and replaces
-    the older shapes calls the new `TexturesDelta::discard_freed` first.
-  - storytold/egui#156: `FrameCache` keeps a value while any open window gets it. `FramePublisher` keeps a value while
-    any open window sets it. egui's texture loader and the SVG loader in `egui_extras` keep an image size while any
-    open window uses it.
-    Two windows that show one SVG at two sizes no longer make it again on every pass. `BytesLoader`, `ImageLoader`,
-    `TextureLoader` and `CacheTrait` have a new method, `end_viewport_pass`, whose default calls the old method.
-    Custom loaders and custom `CacheTrait` types keep their old behavior until they implement `end_viewport_pass`.
-    `Loaders::end_pass` is deprecated.
-  - storytold/egui#154: on X11, a paste from a program that answers a text request with a picture is logged at debug
-    level and not as an error.
-  - storytold/egui#143: a text run ends where the Unicode script changes, so an Indic label that begins with Latin
-    letters gets its conjuncts and vowel signs. There is no kerning across a script boundary. Hiragana and Katakana
-    count as one script.
-- `testing::Frames::record_paint` and `testing::Fixture::record_paint` keep the images of textures the last frame can
-  draw, including a texture freed in that frame. They drop the images of textures freed before that frame.
-  `TexturesDelta::append` in the new pin no longer drops those images.
-- `testing::snapshot::Renderer::finish` frees the textures of the finished context before it returns. With the new pin,
-  egui's test renderer keeps a freed texture until its next step.
+- A turned or skewed EMF+ image that crosses a convex clip keeps its pixels and gets the clip as a path in `clips`.
+  Before, it was left out and not counted. A picture without a frame takes its size from the part of a clipped image
+  that shows, also when the image is in a nested picture.
+- EMF+ hatch styles 18 to 29 (light, dark, wide and narrow lines) and 48 to 51 (the small grid, both checkerboards and
+  the outlined diamond) are pattern tiles. Before, they filled with a blend of their two colors.
+- Up to 1,024 nested EMF+ `Save` and container records are kept, as for `SAVEDC`, and one more stops the parse and sets
+  `Picture::truncated`. Before, a save past the 64th was ignored without a count, and the drawing after its `Restore`
+  kept the wrong transform and clip.
 
 ### craft-ui-patterns: Save for Web tells the app which preset was picked
 
@@ -49,6 +34,31 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - With the `system_fonts` feature, the index of the installed fonts in `craft-ui-contract` is empty on such a system.
   Before, building it panicked.
 - New `has_fonts` in `craft-font-os-fontconfig` tells whether fontconfig has any font.
+
+### Memory no longer grows while a window is covered
+
+- Repinned egui at `45d00d3c4099ede1ba4ea4c9e4f97f3106422df7`, matching `craft::egui_fork::REV`. The winit pin does not
+  change. The new pin brings these changes:
+  - storytold/egui#153: freed textures leave GPU memory also while a window is covered, hidden or minimized. A texture
+    that is freed while an immediate viewport is shown stays until the outermost pass is painted, so its parent can
+    still draw it. `TexturesDelta::append` keeps the images of freed textures. Code that appends changes and replaces
+    the older shapes calls the new `TexturesDelta::discard_freed` first.
+  - storytold/egui#156: `FrameCache` keeps a value while any open window gets it. `FramePublisher` keeps a value while
+    any open window sets it. egui's texture loader and the SVG loader in `egui_extras` keep an image size while any
+    open window uses it. Two windows that show one SVG at two sizes no longer make it again on every pass.
+    `BytesLoader`, `ImageLoader`, `TextureLoader` and `CacheTrait` have a new method, `end_viewport_pass`, whose
+    default calls the old method. Custom loaders and custom `CacheTrait` types keep their old behavior until they
+    implement `end_viewport_pass`. `Loaders::end_pass` is deprecated.
+  - storytold/egui#154: on X11, a paste from a program that answers a text request with a picture is logged at debug
+    level and not as an error.
+  - storytold/egui#143: a text run ends where the Unicode script changes, so an Indic label that begins with Latin
+    letters gets its conjuncts and vowel signs. There is no kerning across a script boundary. Hiragana and Katakana
+    count as one script.
+- `testing::Frames::record_paint` and `testing::Fixture::record_paint` keep the images of textures the last frame can
+  draw, including a texture freed in that frame. They drop the images of textures freed before that frame.
+  `TexturesDelta::append` in the new pin no longer drops those images.
+- `testing::snapshot::Renderer::finish` frees the textures of the finished context before it returns. With the new pin,
+  egui's test renderer keeps a freed texture until its next step.
 
 ### craft-image-codecs: the rows of a PNG can be read from a saved place
 
