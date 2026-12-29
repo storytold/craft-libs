@@ -113,7 +113,8 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     let os = os_of(ctx);
     let tool_window = spec.kind == WindowKind::Tool && !spec.taskbar;
     let owner = crate::runtime::egui::pass::current_viewport(ctx);
-    let raises_on_appearance = spec.kind == WindowKind::Dialog && owner != ViewportId::ROOT && super::mounted(ctx, owner);
+    let mounted_owner = owner != ViewportId::ROOT && super::mounted(ctx, owner);
+    let raises_on_appearance = spec.kind == WindowKind::Dialog && mounted_owner;
     let opener_has_window = owner != ViewportId::ROOT || !super::windowless_root(ctx);
     // The opener has already updated its count before running the pass that shows this window.
     let owner_recreations = PerViewport::<Record>::with(ctx, owner, |record| record.recreations);
@@ -167,7 +168,7 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         // Eframe opens a self-owned viewport without an owner, and resolves a windowless root to no OS owner.
         let builder_owner = record.owned.then_some(owner).or_else(|| record.builder.as_ref()?.owner.map(|_| viewport));
         let own_modal = open.app_modal
-            && !raises_on_appearance
+            && !mounted_owner
             && viewport != ViewportId::ROOT
             && (state.modal == Some(viewport) || record.stood_at == Some(egui::WindowLevel::AlwaysOnTop));
         let standing = level.standing(

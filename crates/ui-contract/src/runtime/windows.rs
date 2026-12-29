@@ -3424,9 +3424,9 @@ fn follow_activity(ctx: &Context) -> bool {
             Raise::Done if anew => (Raise::Due(frame), None),
             step => (step, None),
         };
-        if native_dialog && step == Raise::Waiting {
+        if native_dialog && step == Raise::Waiting && app.modal.is_some() {
             app.native_raise_deferred = true;
-        } else if !native_dialog && step == Raise::Done && raise.is_none() {
+        } else if app.modal.is_none() || (!native_dialog && (modal_changed || (step == Raise::Done && raise.is_none()))) {
             app.native_raise_deferred = false;
         }
         shared.raise = step;
