@@ -253,7 +253,11 @@ impl InterlacedFrame {
 pub(crate) fn decode(f: Format, bytes: &[u8], limits: &Limits) -> Result<Image, CodecError> {
     let interlaced = if f == Format::Gif { InterlacedFrame::first(bytes) } else { None };
     let stored = match &interlaced {
-        Some(frame) => Cow::Owned(frame.in_stored_order(bytes)?),
+        Some(frame) => {
+            // A picture beyond the limits is refused before the file is copied.
+            open(f, bytes, limits)?;
+            Cow::Owned(frame.in_stored_order(bytes)?)
+        }
         None => Cow::Borrowed(bytes),
     };
     let mut dec = open(f, &stored, limits)?;
