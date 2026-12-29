@@ -319,10 +319,11 @@ fn freeforms_are_drawn_along_their_path() {
     let path = segments(&[0x4000, 0xAC00, 1, 0xAD00, 0x2001, 0x6000, 0x8000]);
     let tables = |path: Vec<u8>| fopt(&box_of, &[(0x0145, flag.clone()), (0x0146, path), (0x0381, wz("A flag"))]);
     let exact = tables(path.clone());
-    // As Word writes it: the vertices' length doesn't count the array's header of 6 bytes.
+    // As Word writes it: the arrays' lengths don't count their header of 6 bytes.
     let mut short = exact.clone();
     let vertices_len = 8 + 6 * box_of.len() + 2;
     short[vertices_len] -= 6;
+    short[vertices_len + 6] -= 6;
     let open = fopt(&[(0x0142, 100), (0x0143, 200), (0x0144, 0)], &[(0x0145, flag.clone())]);
     let unfilled = tables(segments(&[0x4000, 0xAA00, 1, 0x8000]));
     // An arc ends at a place its vertices don't give.

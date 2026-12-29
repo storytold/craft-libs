@@ -9,8 +9,11 @@ use craft_wordmodel::freeform::{FreePath, Freeform, MAX_PATHS, MAX_POINTS};
 const BUILT: f64 = 1_000.0;
 /// Points a Bézier segment is drawn through.
 const CURVE_STEPS: usize = 16;
+/// Longest side of the space an outline's points are in, far within the model's largest
+/// coordinate. A group's members can be larger, in the group's own units.
+const MAX_SIDE: f32 = 10_000.0;
 
-/// A freeform's outline, and whether the path itself says it has no fill or no line.
+/// A freeform's outline, and whether every part of its path says it has no fill or no line.
 pub(crate) struct Outline {
     pub(crate) freeform: Freeform,
     pub(crate) no_fill: bool,
@@ -47,6 +50,8 @@ const TRAPEZOID: u16 = 8;
 /// What OfficeArt divides a preset's frame into.
 const UNITS: f64 = 21_600.0;
 
+/// The segment that ends a path or a part of it (`msopathEnd`).
+const END: u16 = 0x8000;
 /// Bytes before the elements of an `IMsoArray`.
 const ARRAY_HEADER: usize = 6;
 
@@ -99,7 +104,6 @@ impl Geometry {
             pen.end(matches!(path, 1 | 3));
         } else {
             self.follow_segments(&mut pen, &mut pts)?;
-            pen.end(false);
         }
         pen.outline(w, h, |[x, y]| [(x - l) * w / (r - l).abs().max(1.0), (y - t) * h / (b - t).abs().max(1.0)])
     }
@@ -156,20 +160,33 @@ impl Geometry {
     }
 
     /// Draws the segments (`MSOPATHINFO`, [MS-ODRAW] §2.2.53): the kind in the upper three bits,
-    /// the number of segments below. `None` at one that can't be drawn.
+    /// the number of segments below. `None` at one that can't be drawn. A part of the path, up to
+    /// its end, can have no fill or no line; the model has them for a whole shape only, so they
+    /// count when every part says so.
     fn follow_segments(&self, pen: &mut Pen, pts: &mut impl Iterator<Item = [f32; 2]>) -> Option<()> {
-        for &segment in &self.segments {
+        let (mut no_fill, mut no_line) = (false, false);
+        let mut done = 0;
+        (pen.no_fill, pen.no_line) = (true, true);
+        for &segment in self.segments.iter().chain([&END]) {
             let count = usize::from(segment & 0x1FFF).max(1);
             match segment >> 13 {
                 0 => pts.take(count).for_each(|p| pen.line_to(p)),
                 1 => pen.curves(pts, count),
                 2 => pen.move_to(pts.next()?),
                 3 => pen.end(true),
-                4 => pen.end(false),
+                4 => {
+                    pen.end(false);
+                    if pen.done.len() > done {
+                        pen.no_fill &= no_fill;
+                        pen.no_line &= no_line;
+                    }
+                    done = pen.done.len();
+                    (no_fill, no_line) = (false, false);
+                }
                 // An escape (`MSOPATHESCAPEINFO`, §2.2.54): its code, then its number of points.
                 5 => match (segment >> 8 & 0x1F, segment & 0xFF) {
-                    (0x0A, 0) => pen.no_fill = true,
-                    (0x0B, 0) => pen.no_line = true,
+                    (0x0A, 0) => no_fill = true,
+                    (0x0B, 0) => no_line = true,
                     // Hints for editing the points.
                     (0x0C..=0x14, 0) => {}
                     _ => return None,
@@ -240,8 +257,10 @@ impl Pen {
 
     /// What was drawn, placed on a frame of `w` × `h` points by `place`.
     fn outline(self, w: f32, h: f32, place: impl Fn([f32; 2]) -> [f32; 2]) -> Option<Outline> {
-        let paths = self.done.into_iter().map(|(pts, closed)| FreePath { pts: pts.into_iter().map(&place).collect(), closed }).collect();
-        let freeform = Freeform { w, h, paths, alpha: 1.0, ink: None, order: None }.sanitized();
+        let fit = (MAX_SIDE / w.max(h)).min(1.0);
+        let place = |p| place(p).map(|v| v * fit);
+        let paths = self.done.into_iter().map(|(pts, closed)| FreePath { pts: pts.into_iter().map(place).collect(), closed }).collect();
+        let freeform = Freeform { w: w * fit, h: h * fit, paths, alpha: 1.0, ink: None, order: None }.sanitized();
         (!freeform.paths.is_empty()).then_some(Outline { freeform, no_fill: self.no_fill, no_line: self.no_line })
     }
 
@@ -276,5 +295,30 @@ mod tests {
             }
         }
         assert!(outlines > 1_000, "{outlines}");
+    }
+
+    /// A member of a group is as large as the group's own units make it.
+    #[test]
+    fn a_large_frame_keeps_the_outlines_proportions() {
+        let corners = |w: f32, h: f32| {
+            let f = Geometry::default().preset(TRAPEZOID, w, h, (true, true)).expect("an outline").freeform;
+            f.paths[0].pts.iter().map(|p| [p[0] / f.w, p[1] / f.h]).collect::<Vec<_>>()
+        };
+        for (large, small) in corners(2.0e6, 1.0e6).iter().zip(corners(200.0, 100.0)) {
+            assert!((large[0] - small[0]).abs() < 1e-3 && (large[1] - small[1]).abs() < 1e-3, "{large:?} {small:?}");
+        }
+    }
+
+    /// A part of a path with no line and one with no fill leave the shape both.
+    #[test]
+    fn no_fill_and_no_line_are_of_a_part_of_the_path() {
+        let paint = |segments: &[u16]| {
+            let vertices = vec![[0.0, 0.0], [9.0, 0.0], [9.0, 9.0], [0.0, 0.0], [9.0, 0.0], [9.0, 9.0]];
+            let outline = Geometry { vertices, segments: segments.to_vec(), ..Geometry::default() }.outline(10.0, 10.0).expect("an outline");
+            (outline.no_fill, outline.no_line)
+        };
+        let (start, lines, close, no_fill, no_line) = (0x4000, 2, 0x6001, 0xAA00, 0xAB00);
+        assert_eq!(paint(&[start, no_line, lines, close, END, start, no_fill, lines, close, END]), (false, false));
+        assert_eq!(paint(&[start, no_fill, lines, close, END, start, no_fill, lines, close, END]), (true, false));
     }
 }
