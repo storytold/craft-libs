@@ -78,3 +78,8 @@ jobs:
         crates/pdf/tests/fonts.json
       # The gate's build (the same targets and profile overrides), with every test at its full count.
       command: bash scripts/ci-workspace-tests.sh full
+      # Block Harden-Runner egress to the shared list (craft-common-actions#611)
+      # plus the hosts this app's build reached in the audit logs.
+      egress-policy: block
+      allowed-endpoints: >
+        raw.githubusercontent.com:443

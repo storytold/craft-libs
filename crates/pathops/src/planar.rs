@@ -37,7 +37,7 @@ mod touch;
 pub use adjacency::{Adjacency, MapEdge, MapFace, MapOutline, adjacency};
 #[cfg(test)]
 use graph::{InputAnchors, past_leading};
-pub(crate) use graph::{find, pin_ends};
+pub(crate) use graph::{find, nearest_for, pin_ends};
 #[cfg(test)]
 use index::{Crossings, RectIndex, reference_budget, segment_footprint, work_done};
 pub use live_paint::{
@@ -50,7 +50,7 @@ pub(crate) use map::{Map, Rest, filled_map, map};
 pub use shape_builder::{
     BuilderArrangement, SHAPE_BUILDER_MAX_GAP, SHAPE_BUILDER_MAX_MAP_EDGES, SHAPE_BUILDER_MAX_SEGMENTS, TooManyPieces, cut_out, encloses_area,
     has_open_path, run_around, shape_builder, shape_builder_with_gap, shape_builder_with_gap_report, shape_builder_with_mixed_lines,
-    try_shape_builder_with_gap_report, try_shape_builder_with_mixed_lines,
+    shape_builder_with_sweep, try_shape_builder_with_gap_report, try_shape_builder_with_mixed_lines, try_shape_builder_with_sweep,
 };
 pub(crate) use shape_builder::{builder_capped, gap_inputs, inputs_with_gaps};
 pub(crate) use touch::outlines_touch;

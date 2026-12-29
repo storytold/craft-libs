@@ -10,6 +10,7 @@ use craft_ui::patterns::preferences::{
     SUGGESTIONS_MOST, SettingSpec, setting_row,
 };
 use craft_ui::runtime::frame::take_output;
+use craft_ui::testing::access::focused_key;
 use craft_ui::testing::{Fixture, is_measuring, pointer, trial};
 use craft_ui_test_kit::windows::Windows;
 use egui::{Key, Modifiers, Rect, Shape, Ui, vec2};
@@ -35,7 +36,14 @@ impl PreferencesModel for Model {
         let grids = GRIDS.iter().map(|label| RowSpec::new(label, label, RowKind::Bool(true))).collect();
         vec![
             PageSpec::new("general", "General", vec![RowSpec::new("tips", "Show Tips", RowKind::Bool(true))]),
-            PageSpec::new("tools", "Tools", vec![RowSpec::new("snap", "Snap to Pixel Grid", RowKind::Bool(true)).tooltip(DESCRIPTION)]),
+            PageSpec::new(
+                "tools",
+                "Tools",
+                vec![
+                    RowSpec::new("snap", "Snap to Pixel Grid", RowKind::Bool(true)).tooltip(DESCRIPTION),
+                    RowSpec::new("locked", "Locked Option", RowKind::Bool(true)).enabled(false),
+                ],
+            ),
             PageSpec::new("guides", "Guides", grids),
             PageSpec::custom("cursors", "Cursors").settings(vec![
                 SettingSpec::new("tip", "Brush Tip", None),
@@ -219,6 +227,78 @@ fn a_slow_window_that_opens_at_a_setting_scrolls_to_its_row() {
         assert!(!fixture.tree().clipped(row.node), "embedded={embedded}, {slow_passes} slow passes: the row is in view");
         fixture.advance(3.0).idle(2);
         assert!(!highlighted(&mut fixture, "Grid 30"), "embedded={embedded}, {slow_passes} slow passes: the highlight ends");
+    }
+}
+
+/// The name of the control that has the keyboard focus.
+fn focused(fixture: &Fixture) -> String {
+    let tree = fixture.tree();
+    tree.name_of(focused_key(tree)).unwrap_or_default().to_owned()
+}
+
+/// The control of the setting takes the focus from the search field, in a row of the page and in one a custom page
+/// draws, and the focus then moves on as after a click. A disabled row leaves the focus where it was.
+#[trial]
+fn an_app_moves_the_focus_to_a_setting_of_an_open_window() {
+    let (mut fixture, state, _) = window();
+    for (page, setting, label) in [("guides", "Grid 30", "Grid 30"), ("cursors", "outline", "Brush Outline"), ("tools", "snap", "Snap to Pixel Grid")]
+    {
+        state.borrow_mut().focus_result(page, setting);
+        fixture.idle(60);
+        assert_eq!(focused(&fixture), label, "the control has the focus");
+        let row = fixture.by_label(label).expect("the row");
+        assert!(fixture.visible(&row).is_some(), "{label} is in view");
+    }
+    state.borrow_mut().focus_result("tools", "locked");
+    fixture.idle(5);
+    assert!(highlighted(&mut fixture, "Locked Option"));
+    assert_eq!(focused(&fixture), "Snap to Pixel Grid", "a disabled row takes no focus");
+    state.borrow_mut().focus_result("guides", "Grid 02");
+    fixture.idle(5);
+    key(&mut fixture, Key::Tab);
+    assert_eq!(focused(&fixture), "Grid 03", "the row takes the focus once and Tab goes on from it");
+    state.borrow_mut().focus_result("guides", "Grid 05");
+    fixture.idle(1);
+    key(&mut fixture, Key::Tab);
+    fixture.idle(5);
+    assert_eq!(focused(&fixture), "Grid 06", "a Tab in the pass after the focus moved keeps its place");
+}
+
+/// An app opens its window at a setting: the focus goes to the setting's control and not to the search field, in the
+/// frame that first draws the row and not once the page has scrolled to it.
+#[trial]
+fn a_window_that_opens_at_a_setting_can_focus_its_control() {
+    // Grid 01 is in view when the window opens and Grid 30 is not.
+    for (embedded, focus, setting) in
+        [(true, true, "Grid 30"), (false, true, "Grid 30"), (true, true, "Grid 01"), (false, true, "Grid 01"), (true, false, "Grid 30")]
+    {
+        let model = Rc::new(RefCell::new(Model::default()));
+        let mut state = PreferencesState::default();
+        if focus {
+            state.focus_result("guides", setting);
+        } else {
+            state.pick_result("guides", setting);
+        }
+        let mut fixture = Fixture::new(move |ui| {
+            let window = PreferencesWindow::new(Bind::bound(&mut state));
+            let window = if embedded { window.embedded() } else { window.size(vec2(600.0, 400.0)) };
+            let _ = window.show(ui, &mut *model.borrow_mut());
+        });
+        let mut first = None;
+        for _ in 0..60 {
+            fixture.frame(Vec::new());
+            if first.is_none() {
+                first = fixture.by_label(setting).map(|row| (fixture.tree().clipped(row.node), focused(&fixture)));
+            }
+        }
+        let case = format!("embedded={embedded}, focus={focus}, {setting}");
+        let (out_of_view, had) = first.expect("the row is drawn");
+        assert_eq!(out_of_view, setting == "Grid 30", "{case}: whether the row is out of view in the frame that first draws it");
+        assert_eq!(had == setting, focus, "{case}: {had:?} has the focus in that frame");
+        let row = fixture.by_label(setting).expect("the row");
+        assert!(!fixture.tree().clipped(row.node), "{case}: the page scrolled to the row");
+        let has = focused(&fixture);
+        assert_eq!(has == setting, focus, "{case}: {has:?} has the focus");
     }
 }
 
@@ -411,6 +491,23 @@ fn a_pick_the_cards_show_starts_no_highlight_in_a_later_layout() {
     fixture.idle(3);
     assert_eq!(state.borrow().selected, "tools");
     assert!(!highlighted(&mut fixture, "Snap to Pixel Grid"));
+}
+
+/// The layouts without a page list show the page of the setting, with no highlight and with the focus where it was.
+#[trial]
+fn cards_and_tabs_show_the_page_of_a_setting_and_move_no_focus() {
+    for layout in [PreferencesLayout::Cards, PreferencesLayout::Tabs] {
+        let (mut fixture, state, _) = window_in(Rc::new(Cell::new(layout)));
+        let before = focused(&fixture);
+        let in_view = |fixture: &Fixture| fixture.by_label("Brush Outline").is_some_and(|row| !fixture.tree().clipped(row.node));
+        assert!(!in_view(&fixture), "{layout:?}: another page is in view first");
+        state.borrow_mut().focus_result("cursors", "outline");
+        fixture.idle(60);
+        assert_eq!(state.borrow().selected, "cursors", "{layout:?}");
+        assert!(in_view(&fixture), "{layout:?}: the page is in view");
+        assert!(!highlighted(&mut fixture, "Brush Outline"), "{layout:?}: no highlight");
+        assert_eq!(focused(&fixture), before, "{layout:?}: the focus stays");
+    }
 }
 
 #[trial]
