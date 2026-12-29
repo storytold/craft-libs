@@ -81,6 +81,8 @@ pub(crate) struct Reader<'p> {
     drawing_link_bytes: usize,
     media_by_path: HashMap<String, String>,
     hf_by_path: HashMap<String, u32>,
+    /// Names already in `doc.skipped_parts`, including the paths through nested chunks.
+    reported_parts: HashSet<String>,
     /// Header/footer parts being read right now (see [`MAX_HF_DEPTH`]).
     hf_depth: usize,
     pub footnotes: HashMap<i64, u32>,
@@ -184,6 +186,7 @@ fn read_opened_in(pkg: &Package, chunks: ChunkState) -> Result<(Document, usize,
         drawing_link_bytes: 0,
         media_by_path: HashMap::new(),
         hf_by_path: HashMap::new(),
+        reported_parts: HashSet::new(),
         hf_depth: 0,
         footnotes: HashMap::new(),
         endnotes: HashMap::new(),
@@ -379,8 +382,10 @@ fn read_opened_in(pkg: &Package, chunks: ChunkState) -> Result<(Document, usize,
         keep_glued_ids(&mut r.doc, &r.glued);
     }
     let (left, bytes, graphic, elements) = (r.chunks.left, r.chunks.bytes, r.chunks.graphic, pkg.elements_left());
+    for name in pkg.skipped() {
+        r.report_skipped_part(name.clone());
+    }
     let mut doc = r.doc;
-    doc.skipped_parts.extend(pkg.skipped().iter().cloned());
     doc.ensure_nonempty();
     Ok((doc, left, bytes, graphic, elements))
 }
@@ -500,4 +505,93 @@ fn keep_glued_ids(doc: &mut Document, glued: &HashSet<u32>) {
         InlineObject::Group { children, .. } => children.iter_mut().for_each(|c| clear(&mut c.obj)),
         o => clear(o),
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Blocks, ChunkState, Comment, Document, InlineObject, NoteKind, Package, Paragraph, PartKind, para_block, read_opened_in};
+    use craft_wordmodel::{Pos, StoryRef};
+
+    fn text(s: &str) -> Blocks {
+        vec![para_block(Paragraph::with_text(s, Default::default()))]
+    }
+
+    fn comment_citing(footnotes: &[&str]) -> Document {
+        let mut doc = Document::from_text("Body");
+        let mut p = Paragraph::new();
+        for note in footnotes {
+            let id = doc.add_part(PartKind::Footnote, text(note));
+            let reference = InlineObject::NoteRef { kind: NoteKind::Footnote, id, custom: String::new() };
+            p.insert_object(p.len(), reference, &Default::default()).unwrap();
+        }
+        let part = doc.add_part(PartKind::Comment, vec![para_block(p)]);
+        doc.comments.insert(0, Comment { part, ..Default::default() });
+        doc
+    }
+
+    fn open_with_limit(pkg: &Package, max_parts: usize) -> Document {
+        read_opened_in(pkg, ChunkState { max_parts, ..ChunkState::new(None) }).unwrap().0
+    }
+
+    #[test]
+    fn opening_reports_the_stories_that_did_not_fit_after_a_comment_and_its_note() {
+        let mut doc = comment_citing(&["Note"]);
+        let header = doc.add_part(PartKind::Header, text("Header"));
+        doc.last_section.headers.default = Some(header);
+        doc.last_section.headers.first = Some(header);
+        doc.last_section.footers.default = Some(doc.add_part(PartKind::Footer, text("Footer")));
+
+        let pkg = Package::open(&crate::write(&doc).unwrap()).unwrap();
+        let full = open_with_limit(&pkg, 4);
+        assert!(full.skipped_parts.is_empty());
+        assert!(full.last_section.headers.default.is_some() && full.last_section.footers.default.is_some());
+        assert_eq!(full.last_section.headers.first, full.last_section.headers.default);
+
+        // The comment and its footnote take the last two slots. Report both missing stories
+        // before the caller saves again, and the shared header only once.
+        let short = open_with_limit(&pkg, 2);
+        assert!(short.parts.values().any(|p| p.kind == PartKind::Footnote));
+        assert!(short.last_section.headers.default.is_none() && short.last_section.footers.default.is_none());
+        let mut skipped = short.skipped_parts;
+        skipped.sort();
+        assert_eq!(skipped, ["word/footer1.xml", "word/header1.xml"]);
+
+        // The default header took the last slot. Its first-page alias needs no new part.
+        let shared = open_with_limit(&pkg, 3);
+        let header = shared.last_section.headers.default.unwrap();
+        assert_eq!(shared.last_section.headers.first, Some(header));
+        assert!(shared.last_section.footers.default.is_none());
+        assert_eq!(shared.skipped_parts, ["word/footer1.xml"]);
+        assert!(open_with_limit(&pkg, 1).skipped_parts.iter().any(|p| p == "word/footnotes.xml"));
+        assert!(open_with_limit(&pkg, 0).skipped_parts.iter().any(|p| p == "word/comments.xml"));
+    }
+
+    #[test]
+    fn opening_reports_a_part_even_if_its_first_footnote_fit() {
+        let doc = comment_citing(&["First", "Second"]);
+        let pkg = Package::open(&crate::write(&doc).unwrap()).unwrap();
+        let short = open_with_limit(&pkg, 2);
+        let notes = short.parts.iter().filter(|(_, p)| p.kind == PartKind::Footnote);
+        assert_eq!(notes.map(|(id, _)| short.plain_text(StoryRef::Part(*id))).collect::<Vec<_>>(), ["First"]);
+        assert_eq!(short.skipped_parts, ["word/footnotes.xml"]);
+    }
+
+    pub(super) fn comment_footnote_and_body_endnote() -> Vec<u8> {
+        let mut doc = comment_citing(&["Footnote"]);
+        let id = doc.add_part(PartKind::Endnote, text("Endnote"));
+        let reference = InlineObject::NoteRef { kind: NoteKind::Endnote, id, custom: String::new() };
+        doc.insert_object(&Pos::body(0, 4), reference, &Default::default()).unwrap();
+        crate::write(&doc).unwrap()
+    }
+
+    #[test]
+    fn opening_reports_a_body_endnote_when_a_comment_and_its_footnote_fill_the_limit() {
+        let pkg = Package::open(&comment_footnote_and_body_endnote()).unwrap();
+        let full = open_with_limit(&pkg, 3);
+        assert!(full.skipped_parts.is_empty());
+        assert!(full.parts.values().any(|p| p.kind == PartKind::Endnote));
+        let short = open_with_limit(&pkg, 2);
+        assert!(!short.parts.values().any(|p| p.kind == PartKind::Endnote));
+        assert_eq!(short.skipped_parts, ["word/endnotes.xml"]);
+    }
 }

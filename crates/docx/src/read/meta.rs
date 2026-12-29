@@ -1,6 +1,6 @@
 use super::{
-    Arc, Blocks, Comment, DocxError, El, HashMap, MAX_PARTS, MAX_SOURCES, MAX_TEMPLATE_PATH, NoteKind, NumFormat, Paragraph, PartKind, Reader, Rels,
-    Seen, StoryCtx, Zoom, ZoomFit, int, math, on_off, para_block, props, tw, u32_of,
+    Arc, Blocks, Comment, DocxError, El, HashMap, MAX_SOURCES, MAX_TEMPLATE_PATH, NoteKind, NumFormat, Paragraph, PartKind, Reader, Rels, Seen,
+    StoryCtx, Zoom, ZoomFit, int, math, on_off, para_block, props, tw, u32_of,
 };
 use std::collections::{BTreeSet, HashSet};
 
@@ -126,7 +126,7 @@ impl Reader<'_> {
                 Some(_) => continue,
             }
             let Some(fid) = n.attr("w:id").and_then(int) else { continue };
-            if self.doc.parts.len() >= MAX_PARTS {
+            if self.at_part_limit(path) {
                 break;
             }
             // Reserve the id first: the note's own reference mark points at it.
@@ -206,12 +206,12 @@ impl Reader<'_> {
         let mut next_id = 0u32;
         // Straight into the document, beside the comments chunks in notes brought in.
         for c in root.children("w:comment") {
-            if self.doc.parts.len() >= MAX_PARTS {
-                break;
-            }
             let file_id = c.attr("w:id").unwrap_or("").to_string();
             if self.comment_map.contains_key(&file_id) {
                 continue;
+            }
+            if self.at_part_limit(path) {
+                break;
             }
             let id = match file_id.parse::<u32>() {
                 Ok(v) if !self.doc.comments.contains_key(&v) => v,

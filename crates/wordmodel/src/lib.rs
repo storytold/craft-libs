@@ -144,7 +144,7 @@ pub struct Document {
     /// export reports them); never saved, never drawn, ignored by `==`.
     #[serde(skip)]
     pub missing_pictures: MissingPictures,
-    /// Package parts a reader could not read and left out, by name; never saved.
+    /// Names of package parts that a reader could not read in full. This list is never saved.
     #[serde(skip)]
     pub skipped_parts: Vec<String>,
 }

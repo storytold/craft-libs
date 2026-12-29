@@ -17,11 +17,15 @@ fn zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
     zw.finish().unwrap().into_inner()
 }
 
-fn document_xml(bytes: &[u8]) -> String {
+fn part_xml(bytes: &[u8], name: &str) -> String {
     let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
     let mut s = String::new();
-    z.by_name("word/document.xml").unwrap().read_to_string(&mut s).unwrap();
+    z.by_name(name).unwrap().read_to_string(&mut s).unwrap();
     s
+}
+
+fn document_xml(bytes: &[u8]) -> String {
+    part_xml(bytes, "word/document.xml")
 }
 
 /// The text boxes' stories in body order, a group's members among them
@@ -293,10 +297,20 @@ fn box_in_a_note_and_a_comment() -> (Document, u32) {
     (d, note)
 }
 
+/// Check the citation in the saved XML: reading the comment back drops its note references.
+fn assert_comment_cites_footnote(bytes: &[u8], at: impl FnOnce(&craft_xml::El) -> &craft_xml::El) {
+    let notes = craft_xml::parse(part_xml(bytes, "word/footnotes.xml").as_bytes()).unwrap();
+    let note = notes.children("w:footnote").find(|n| matches!(n.attr("w:type"), None | Some("normal"))).unwrap();
+    let comments = craft_xml::parse(part_xml(bytes, "word/comments.xml").as_bytes()).unwrap();
+    let source = at(comments.child("w:comment").unwrap());
+    let ids: Vec<_> = source.find_all("w:footnoteReference").map(|r| r.attr("w:id").unwrap()).collect();
+    assert_eq!(ids, [note.attr("w:id").unwrap()]);
+}
+
 /// The only footnote and the only comment of the saved file, opened again: a text box as its text in
 /// brackets, the footnote's own number as `#`.
-fn saved_note_and_comment(d: &Document) -> [String; 2] {
-    let r = craft_docx::read(&craft_docx::write(d).unwrap()).unwrap();
+fn saved_note_and_comment(bytes: &[u8]) -> [String; 2] {
+    let r = craft_docx::read(bytes).unwrap();
     [PartKind::Footnote, PartKind::Comment].map(|kind| {
         let parts: Vec<_> = r.parts.values().filter(|p| p.kind == kind).collect();
         assert_eq!(parts.len(), 1, "saved {kind:?} parts");
@@ -319,7 +333,9 @@ fn a_note_keeps_the_text_of_a_box_that_a_comment_shows_too() {
         d.insert_object(&craft_wordmodel::Pos::body(0, 4), note_ref(id, mark), &Default::default()).unwrap();
         let comment = d.comments[&0].part;
         d.parts.get_mut(&comment).unwrap().blocks.extend(story("", &[note_ref(id, "")]));
-        assert_eq!(saved_note_and_comment(&d), [note, "[]"]);
+        let bytes = craft_docx::write(&d).unwrap();
+        assert_comment_cites_footnote(&bytes, |c| c.children("w:p").nth(1).unwrap());
+        assert_eq!(saved_note_and_comment(&bytes), [note, "[]"]);
     }
 }
 
@@ -328,7 +344,8 @@ fn a_note_keeps_the_text_of_a_box_that_a_comment_shows_too() {
 #[test]
 fn a_comment_keeps_the_text_of_a_box_that_a_note_only_it_cites_shows_too() {
     let (d, _) = box_in_a_note_and_a_comment();
-    assert_eq!(saved_note_and_comment(&d), ["#[]", "[Boxed]"]);
+    let bytes = craft_docx::write(&d).unwrap();
+    assert_eq!(saved_note_and_comment(&bytes), ["#[]", "[Boxed]"]);
 }
 
 /// A save writes the notes that the saved comments cite, and no others: here one cited in a text box
@@ -352,7 +369,9 @@ fn only_notes_that_a_saved_comment_cites_are_saved() {
     let part = d.add_part(PartKind::Comment, blocks);
     d.comments.insert(0, Comment { part, ..Default::default() });
 
-    let r = craft_docx::read(&craft_docx::write(&d).unwrap()).unwrap();
+    let bytes = craft_docx::write(&d).unwrap();
+    assert_comment_cites_footnote(&bytes, |c| c.child("w:tbl").unwrap().find("w:txbxContent").unwrap());
+    let r = craft_docx::read(&bytes).unwrap();
     let notes = r.parts.iter().filter(|(_, p)| p.kind == PartKind::Footnote);
     assert_eq!(notes.map(|(id, _)| r.plain_text(StoryRef::Part(*id))).collect::<Vec<_>>(), ["In a table."]);
 }
