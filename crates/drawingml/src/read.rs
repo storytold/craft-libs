@@ -686,7 +686,26 @@ fn push_text_runs(para: &mut Paragraph, props: RunProps, text: &str) {
     }
 }
 
-/// Appends an Office Math (a14:m) run: its plain text and its OMML.
+/// The equations in `kept`, the children of an `a14:m`, in linear format (`h=1/2gt^2`): joined
+/// `m:t` texts alone would read a fraction, root or script as other digits (`h=12gt2`). `None`
+/// when a child doesn't read as OMML.
+fn linear_math_text(kept: &[String]) -> Option<String> {
+    let mut equations = Vec::new();
+    for xml in kept {
+        let root = craft_math::omml::parse(xml)?;
+        let linear = |m: &El| craft_math::math::to_linear(&craft_math::omml::read_omath(m, Default::default()).nodes);
+        if root.name == "m:oMathPara" {
+            equations.extend(root.children("m:oMath").map(linear));
+        } else {
+            equations.push(linear(&root));
+        }
+    }
+    equations.retain(|t| !t.trim().is_empty());
+    // `▒` only marks where the limits of a sum or integral end, and fonts draw it as a grey block.
+    (!equations.is_empty()).then(|| equations.join(" ").replace('▒', " "))
+}
+
+/// Appends an Office Math (a14:m) run: its linear text and its OMML.
 fn push_math_run(para: &mut Paragraph, src: &dyn Source, e: &El) {
     if para.runs.len() < MAX_PARAGRAPH_RUNS {
         // The text of the outermost `t` elements: a `t` nested in another is already part of
@@ -703,10 +722,13 @@ fn push_math_run(para: &mut Paragraph, src: &dyn Source, e: &El) {
                 }
             }
         }
-        let mut text = String::new();
-        outer_t(e, 0, &mut text);
-        let omml = e.elements().map(|c| src.keep_inner(c)).collect::<String>();
-        para.runs.push(Run { text, props: RunProps::default(), kind: RunKind::Math { omml } });
+        let kept: Vec<String> = e.elements().map(|c| src.keep_inner(c)).collect();
+        let text = linear_math_text(&kept).unwrap_or_else(|| {
+            let mut text = String::new();
+            outer_t(e, 0, &mut text);
+            text
+        });
+        para.runs.push(Run { text, props: RunProps::default(), kind: RunKind::Math { omml: kept.concat() } });
     }
 }
 
@@ -748,6 +770,20 @@ pub fn paragraph(src: &mut dyn Source, p: &El) -> Paragraph {
 mod tests {
     use super::*;
     use crate::xmlx::parse;
+
+    #[test]
+    fn math_text_keeps_fractions_scripts_and_every_equation() {
+        let omml = |linear: &str| craft_math::omml::write_omath_drawingml(&craft_math::math::parse_linear(linear), 18.0);
+        let equations = [omml("h=1/2 gt^2"), omml("x=√(b^2-4ac)"), omml("∫_0^1▒x")].concat();
+        let ns = craft_math::omml::MATH_NS;
+        let d = parse(format!(r#"<a14:m xmlns:a14="a" xmlns:m="{ns}"><m:oMathPara>{equations}</m:oMathPara></a14:m>"#).as_bytes()).unwrap();
+        let mut para = Paragraph::default();
+        push_math_run(&mut para, &crate::part::NoSource, &d);
+        let text = &para.runs[0].text;
+        for part in ["1/2", "t^2", "√(b^2-4ac)", "∫_0^1 x"] {
+            assert!(text.contains(part), "{part} in {text}");
+        }
+    }
 
     #[test]
     fn nested_math_text_is_taken_once() {
