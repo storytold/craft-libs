@@ -71,6 +71,16 @@ A shard is chosen by top-level module from the binary's `--list` (a module over 
 
 Refused in an app workspace, with the reason: a selection other than the whole of `selection` (one `-p <crate>`, or none, through `cl cargo`), `--features`/`-F`/`--no-default-features`, `--all-features`, `--workspace`, and a `cargo test` without `--lib`, `--tests` or `--example`. After every command, a new build of a `tracked` or framework crate is named with its feature set. `CL_DRY_RUN=1` prints the composed cargo command and the environment and runs nothing.
 
+## Property tests
+
+A `proptest!` test runs with inputs that proptest makes from a seed. CI for pull requests and for `main` sets `PROPTEST_RNG_SEED=1592629887` (`craft_testkit::prop::SEED`), so a property test gets the same cases on every run and cannot fail a change that has nothing to do with it. `nightly.yml` chooses a new seed for each run, so the tests keep searching. `vector-kernel.yml` leaves the variable unset, and the shared SonarCloud workflow does not set it yet. A local run without the variable takes a new seed, unless the test's config names one, as `craft_testkit::prop::config` does.
+
+- **Repeat a failure**: run the test with the seed of the failed run, `PROPTEST_RNG_SEED=<seed> cargo test -p <crate> --all-features <test>`. The nightly run prints its seed and this command in its summary; set `CRAFT_HOSTILE_DIVISOR=1` as it does. For a failure in pull request CI, also set the `PROPTEST_CASES` and `CRAFT_HOSTILE_DIVISOR` that the failed job's workflow sets, if it does (64 and 8 in `workspace.yml`). `gh workflow run nightly.yml -f seed=<seed>` repeats a whole nightly run.
+- **Search with other seeds**: set `PROPTEST_RNG_SEED` to another number, and `PROPTEST_CASES` to more cases, for example `PROPTEST_CASES=5000 PROPTEST_RNG_SEED=7 cargo test -p <crate> <test>`. In `proptest!` both variables replace what the test's config says; a `TestRunner` made directly from `ProptestConfig::with_cases(..)` keeps its own count.
+- Keep a failure as a named test with its input.
+
+`scripts/test-property-seeds.py` fails when a workflow runs tests without the seed, and the lint rule `test/random-seed` when a test draws input that the seed does not reach ([craft-design-lint](../crates/design-lint/README.md)).
+
 ## What not to run locally
 
 - `--all-features`: enables `snapshot`, `system_fonts`, `color_fonts`, text's `all-languages` and more, a set no loop uses; it rebuilt 206 dependency crates and every framework crate once. CI runs it.

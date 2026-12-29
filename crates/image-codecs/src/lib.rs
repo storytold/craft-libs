@@ -712,7 +712,7 @@ pub fn encode_to_seekable(
 #[cfg(test)]
 mod writer_tests {
     use super::*;
-    use std::io::{self, Cursor, Write};
+    use std::io::{self, Write};
     struct Refuse(usize);
     impl Write for Refuse {
         fn write(&mut self, b: &[u8]) -> io::Result<usize> {
@@ -764,8 +764,8 @@ mod writer_tests {
         let opts = EncodeOptions { exr_chromaticities: Some([[0.64, 0.33], [0.30, 0.60], [0.15, 0.06], [0.3127, 0.3290]]), ..Default::default() };
         let reference = encode(&image, Format::OpenExr, &opts).unwrap();
         let mut short = vec![0; reference.len() / 2];
-        assert!(encode_to_seekable(&mut Cursor::new(short.as_mut_slice()), &image, Format::OpenExr, &opts).is_err());
-        let mut out = Cursor::new(Vec::new());
+        assert!(encode_to_seekable(&mut io::Cursor::new(short.as_mut_slice()), &image, Format::OpenExr, &opts).is_err());
+        let mut out = io::Cursor::new(Vec::new());
         out.write_all(b"prefix").unwrap();
         encode_to_seekable(&mut out, &image, Format::OpenExr, &opts).unwrap();
         let end = out.position() as usize;

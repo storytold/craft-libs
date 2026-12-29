@@ -44,6 +44,8 @@ pub struct SettingRule {
     pub untitled: bool,
     /// The row stands in its group's second column ([`SettingRule::second_column`]).
     pub second_column: bool,
+    /// The width of a choice's drop-down ([`SettingRule::choice_width`]).
+    pub choice_width: Option<crate::contract::LeastWidth>,
     /// A choice whose ids are whole numbers is stored as an integer ([`SettingRule::minutes`]).
     pub(super) integer: bool,
     /// What the ids of a choice count; the row labels the options with it ([`SettingRule::minutes`]).
@@ -101,6 +103,7 @@ impl SettingRule {
             group: None,
             untitled: false,
             second_column: false,
+            choice_width: None,
             integer: false,
             counted: None,
             search_words: Vec::new(),
@@ -267,6 +270,14 @@ impl SettingRule {
     #[must_use]
     pub fn second_column(mut self) -> Self {
         self.second_column = true;
+        self
+    }
+
+    /// Makes the drop-down of a choice exactly `width` wide, so the drop-downs of a page line up at a width of their
+    /// own; without it the box is as wide as its widest option asks.
+    #[must_use]
+    pub fn choice_width(mut self, width: crate::contract::LeastWidth) -> Self {
+        self.choice_width = Some(width);
         self
     }
 }

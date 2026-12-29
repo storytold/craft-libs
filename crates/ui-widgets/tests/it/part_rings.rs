@@ -1,9 +1,13 @@
 //! The focus ring of focusable parts: Tab to each part of a story and the paint step rings it, as it rings a button.
-//! A collection rings its focused parts, and rings itself while no part is active, empty or not.
+//! A collection rings its focused parts, and rings itself while no part is active, empty or not. A rename in place gives
+//! the collection its focus back with the ring as the rename found it.
 
-use craft_behavior::PartKey;
+use craft_behavior::{EditEvent, PartKey};
+use craft_ui::contract::{CollectionEvent, Props as _, cancel_rename, commit_rename, request_rename};
 use craft_ui::testing::{Fixture, Registry, trial};
-use egui::{Key, Modifiers, Rect, Shape};
+use egui::{Id, Key, Modifiers, Rect, Shape, Vec2};
+use std::cell::RefCell;
+use std::rc::Rc;
 
 /// The story named `name`, settled.
 fn story(name: &str) -> Fixture {
@@ -294,4 +298,335 @@ fn a_focused_collection_stays_ringed_with_a_lead() {
     let (_, part) = fixture.focused_stop().unwrap_or_else(|| panic!("the swatch table keeps the focus"));
     assert!(part.is_none(), "the arrows move the lead, not the focus stop");
     assert!(ringed(&mut fixture, rect), "the swatch table is ringed around itself with a lead");
+}
+
+/// The collections that rename in place.
+#[derive(Clone, Copy, Debug)]
+enum Renames {
+    List,
+    Table,
+    Tiles,
+}
+
+/// The items a renaming collection shows.
+const ITEMS: [&str; 3] = ["Item 1", "Item 2", "Item 3"];
+
+/// The name the renaming collection shows itself under.
+const HOLDER: &str = "Items";
+
+fn holder_id() -> Id {
+    Id::NULL.with("renaming items")
+}
+
+/// Each rename `events` committed, as the item's position and its new name.
+fn commits<P>(events: &[CollectionEvent<usize, P>]) -> Vec<(usize, String)> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            CollectionEvent::Rename(EditEvent::Commit { after, .. }) => Some((after.key, after.name.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The renames a rig committed, each as the item's position and its new name.
+type Committed = Rc<RefCell<Vec<(usize, String)>>>;
+
+/// A collection of `ITEMS` whose items can be renamed, and the renames it committed.
+fn renaming(which: Renames) -> (Fixture, Committed) {
+    use craft_behavior::{ColumnKey, ColumnWidth, keyed};
+    use craft_ui::contract::{ColumnSpec, ShowCollection as _};
+    use craft_ui::list::{List, ListRow};
+    use craft_ui::table::Table;
+    use craft_ui::tile_grid::{Tile, TileGrid};
+    const NAME: ColumnKey = ColumnKey::new("name");
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let held = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0_usize, 1, 2];
+        let source = keyed(&keys, |key: &usize| *key).with_text(|key| ITEMS[*key].into());
+        let done = match which {
+            Renames::List => {
+                commits(&List::new(HOLDER).id(holder_id()).rename(true).show_items(ui, &source, &mut |key, _| ListRow::new(ITEMS[*key])).events)
+            }
+            Renames::Table => {
+                let table = Table::new(HOLDER, vec![ColumnSpec::new(NAME, "Name", ColumnWidth::fill(1.0))]).id(holder_id());
+                let out =
+                    table.rename(true).rename_column(NAME).show_items(ui, &source, &mut |key, icx| ListRow::new(ITEMS[*key]).cells(icx.cells()));
+                commits(&out.events)
+            }
+            Renames::Tiles => {
+                let tiles = TileGrid::new(HOLDER).id(holder_id()).rename(true);
+                commits(&tiles.show_items(ui, &source, &mut |key, _| Tile::new(ITEMS[*key])).response.events)
+            }
+        };
+        held.borrow_mut().extend(done);
+    });
+    fixture.room(Vec2::new(600.0, 400.0)).settle();
+    (fixture, seen)
+}
+
+/// Opens the rename of the item at `at` with the pointer: a double click on its name in the table, and in the others a
+/// click on the item and the host's request, as a menu's Rename sends it.
+#[track_caller]
+fn rename_by_pointer(fixture: &mut Fixture, which: Renames, at: usize) {
+    let item = fixture.by_label(ITEMS[at]).unwrap_or_else(|| panic!("{which:?}: item {at} shows"));
+    fixture.click(&item);
+    if matches!(which, Renames::Table) {
+        fixture.click(&item);
+    } else {
+        request_rename(fixture.ctx(), holder_id(), &at);
+    }
+    fixture.settle();
+    assert_renaming(fixture, which);
+}
+
+/// Opens the rename of the lead item with F2, after Tab moved the focus into the collection.
+fn rename_by_keys(fixture: &mut Fixture, which: Renames) {
+    tab_to(fixture, None).unwrap_or_else(|| panic!("{which:?}: Tab reaches the collection"));
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    fixture.key(Key::F2, Modifiers::NONE).settle();
+    assert_renaming(fixture, which);
+}
+
+/// The rename field, and not the collection, has the focus.
+#[track_caller]
+fn assert_renaming(fixture: &Fixture, which: Renames) {
+    let owner = fixture.focused_stop().map(|(owner, _)| owner);
+    assert!(owner.is_some_and(|owner| owner != holder_id()), "{which:?}: the rename field has the focus");
+}
+
+/// Whether the ring shows around the whole collection, which must have the focus back.
+fn holder_ringed(fixture: &mut Fixture, what: &str) -> bool {
+    assert_eq!(fixture.focused_stop().map(|(owner, _)| owner), Some(holder_id()), "{what}: the collection has the focus back");
+    let rect = fixture.by_label(HOLDER).unwrap_or_else(|| panic!("{what}: the collection shows")).rect;
+    ringed(fixture, rect)
+}
+
+/// A rename the pointer started leaves no ring around the collection, however its keys end it: Enter on a typed name or
+/// on the name as it was, and Escape. The next arrow shows the ring.
+#[trial]
+fn a_rename_the_pointer_started_ends_without_a_ring() {
+    for which in [Renames::List, Renames::Table, Renames::Tiles] {
+        for (typed, end) in [(true, Key::Enter), (false, Key::Enter), (true, Key::Escape), (false, Key::Escape)] {
+            let what = format!("{which:?}, typed {typed}, {end:?}");
+            let (mut fixture, seen) = renaming(which);
+            rename_by_pointer(&mut fixture, which, 1);
+            if typed {
+                fixture.type_text("Renamed").settle();
+            }
+            fixture.key(end, Modifiers::NONE).settle();
+            let expected: &[(usize, String)] = if typed && end == Key::Enter { &[(1, "Renamed".into())] } else { &[] };
+            assert_eq!(*seen.borrow(), expected, "{what}: the names committed");
+            assert!(!holder_ringed(&mut fixture, &what), "{what}: the rename leaves no ring");
+            fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+            assert!(holder_ringed(&mut fixture, &what), "{what}: an arrow shows the ring");
+        }
+    }
+}
+
+/// A rename started from the keyboard, with the ring showing, gives the ring back with the focus.
+#[trial]
+fn a_rename_the_keyboard_started_keeps_the_ring() {
+    for which in [Renames::List, Renames::Table, Renames::Tiles] {
+        for end in [Key::Enter, Key::Escape] {
+            let what = format!("{which:?}, {end:?}");
+            let (mut fixture, _) = renaming(which);
+            rename_by_keys(&mut fixture, which);
+            fixture.type_text("Renamed").settle();
+            fixture.key(end, Modifiers::NONE).settle();
+            assert!(holder_ringed(&mut fixture, &what), "{what}: the ring shows again");
+        }
+    }
+}
+
+/// An app command's chord shows no ring by itself, but a rename it starts is the keyboard's: the ring shows where the
+/// focus goes back to, as after any focus move a command's key makes.
+#[trial]
+fn a_rename_a_command_chord_started_ends_with_the_ring() {
+    let which = Renames::List;
+    let (mut fixture, _) = renaming(which);
+    let item = fixture.by_label(ITEMS[0]).unwrap_or_else(|| panic!("the first item shows"));
+    fixture.click(&item).settle();
+    fixture.key(Key::J, Modifiers::COMMAND).settle();
+    assert!(!holder_ringed(&mut fixture, "chord"), "the chord alone rings nothing");
+    request_rename(fixture.ctx(), holder_id(), &0_usize);
+    fixture.settle();
+    assert_renaming(&fixture, which);
+    fixture.type_text("Renamed").key(Key::Enter, Modifiers::NONE).settle();
+    assert!(holder_ringed(&mut fixture, "rename"), "the rename the chord started ends with the ring");
+}
+
+/// Shift+Enter and Tab carry a rename on, in its own field and on the next item, and the ring at the end is the one the
+/// first rename began with. The next rename, started on its own, does not follow it.
+#[trial]
+fn a_continued_rename_keeps_the_ring_it_began_with() {
+    let last = ITEMS.len() - 1;
+    let (mut fixture, seen) = renaming(Renames::List);
+    rename_by_pointer(&mut fixture, Renames::List, last - 1);
+    fixture.type_text("First").settle();
+    fixture.key(Key::Enter, Modifiers::SHIFT).settle();
+    assert_renaming(&fixture, Renames::List);
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    assert_renaming(&fixture, Renames::List);
+    fixture.type_text("Second").settle();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(*seen.borrow(), [(last - 1, "First".into()), (last, "Second".into())], "each step commits its name once");
+    assert!(!holder_ringed(&mut fixture, "pointer"), "Tab past the last item leaves no ring after a rename the pointer started");
+
+    fixture.key(Key::F2, Modifiers::NONE).settle();
+    assert_renaming(&fixture, Renames::List);
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!(holder_ringed(&mut fixture, "F2 after it"), "a rename F2 then starts gives its own ring back");
+
+    let (mut fixture, _) = renaming(Renames::List);
+    rename_by_keys(&mut fixture, Renames::List);
+    for _ in 0..ITEMS.len() {
+        if fixture.focused_stop().is_some_and(|(owner, _)| owner != holder_id()) {
+            fixture.type_text("Renamed").key(Key::Tab, Modifiers::NONE).settle();
+        }
+    }
+    assert!(holder_ringed(&mut fixture, "keyboard"), "Tab past the last item gives the ring back after a rename the keyboard started");
+}
+
+/// A rename the pointer starts after one the keyboard started leaves no ring: the press between them hid it.
+#[trial]
+fn a_press_between_two_renames_hides_the_ring_of_the_second() {
+    let (mut fixture, seen) = renaming(Renames::List);
+    rename_by_keys(&mut fixture, Renames::List);
+    fixture.type_text("Renamed").settle();
+    rename_by_pointer(&mut fixture, Renames::List, 2);
+    fixture.type_text("Other").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(seen.borrow().last(), Some(&(2, "Other".into())), "the second rename commits");
+    assert!(!holder_ringed(&mut fixture, "second"), "the rename the pointer started leaves no ring");
+}
+
+/// A host's start that replaces an open rename continues it: the keys typed in the first field are no start from the
+/// keyboard.
+#[trial]
+fn a_start_that_replaces_an_open_rename_keeps_its_ring() {
+    for keyboard in [false, true] {
+        let (mut fixture, seen) = renaming(Renames::List);
+        if keyboard {
+            rename_by_keys(&mut fixture, Renames::List);
+        } else {
+            rename_by_pointer(&mut fixture, Renames::List, 0);
+        }
+        fixture.type_text("Dropped").settle();
+        request_rename(fixture.ctx(), holder_id(), &2_usize);
+        fixture.settle();
+        assert_renaming(&fixture, Renames::List);
+        fixture.type_text("Kept").key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(seen.borrow().last(), Some(&(2, "Kept".into())), "keyboard {keyboard}: the second rename commits");
+        assert_eq!(holder_ringed(&mut fixture, "replaced"), keyboard, "keyboard {keyboard}: the ring of the first rename");
+    }
+}
+
+/// A press in the field of a rename the keyboard started hides the ring, and the host's end leaves it hidden.
+#[trial]
+fn a_press_in_the_field_of_a_keyboard_rename_hides_its_ring() {
+    let (mut fixture, _) = renaming(Renames::List);
+    rename_by_keys(&mut fixture, Renames::List);
+    let (owner, _) = fixture.focused_stop().expect("the field has the focus");
+    let field = fixture.node_of(owner).expect("the field shows");
+    fixture.click(&field).settle();
+    assert_renaming(&fixture, Renames::List);
+    commit_rename::<usize>(fixture.ctx(), holder_id());
+    fixture.settle();
+    assert!(!holder_ringed(&mut fixture, "pressed"), "the press hid the ring");
+}
+
+/// The host's own ends of a rename (`cancel_rename`, `commit_rename`) leave the ring as Escape and Enter do. A start the
+/// host asks for with its commit opens the next field, which takes the typing, and ends without a ring too.
+#[trial]
+fn a_rename_the_host_ends_leaves_no_ring() {
+    let which = Renames::List;
+    let (mut fixture, seen) = renaming(which);
+    rename_by_pointer(&mut fixture, which, 0);
+    fixture.type_text("Dropped").settle();
+    cancel_rename::<usize>(fixture.ctx(), holder_id());
+    fixture.settle();
+    assert!(seen.borrow().is_empty(), "a cancel commits no name");
+    assert!(!holder_ringed(&mut fixture, "cancel"), "a host's cancel leaves no ring");
+
+    rename_by_pointer(&mut fixture, which, 0);
+    fixture.type_text("One").settle();
+    commit_rename::<usize>(fixture.ctx(), holder_id());
+    request_rename(fixture.ctx(), holder_id(), &1_usize);
+    fixture.settle();
+    assert_renaming(&fixture, which);
+    fixture.type_text("Two").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(*seen.borrow(), [(0, "One".into()), (1, "Two".into())], "the second field takes the typing");
+    assert!(!holder_ringed(&mut fixture, "commit and start"), "the second rename leaves no ring");
+
+    rename_by_pointer(&mut fixture, which, 0);
+    fixture.type_text("Three").settle();
+    commit_rename::<usize>(fixture.ctx(), holder_id());
+    request_rename(fixture.ctx(), holder_id(), &ITEMS.len());
+    fixture.settle();
+    assert_eq!(seen.borrow().last(), Some(&(0, "Three".into())), "the commit stands though the start names no item");
+    assert!(!holder_ringed(&mut fixture, "commit and a start without an item"), "the commit leaves no ring");
+}
+
+/// An item whose rename the host ended with a typed name still in the field can be renamed again: its field stays open
+/// and takes the typing, though it still held the edit the host cut short.
+#[trial]
+fn an_item_can_be_renamed_again_after_the_host_ended_its_rename() {
+    let ends: [fn(&egui::Context, Id); 2] = [cancel_rename::<usize>, commit_rename::<usize>];
+    for (end, before) in ends.into_iter().zip([0, 1]) {
+        let (mut fixture, seen) = renaming(Renames::List);
+        rename_by_pointer(&mut fixture, Renames::List, 0);
+        fixture.type_text("One").settle();
+        end(fixture.ctx(), holder_id());
+        fixture.settle();
+        assert_eq!(seen.borrow().len(), before, "the names committed by the host's end");
+        rename_by_pointer(&mut fixture, Renames::List, 0);
+        fixture.type_text("Two").key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(seen.borrow().last(), Some(&(0, "Two".into())), "the second rename commits its name");
+    }
+}
+
+/// A host that commits a rename and starts one of the same item in one pass gets a new field over the name the app then
+/// gives, selected whole: typing replaces it, and Enter with nothing typed commits nothing.
+#[trial]
+fn a_commit_and_a_start_of_the_same_item_open_a_new_field_over_the_committed_name() {
+    use craft_behavior::{Mixed, keyed};
+    use craft_ui::contract::ShowCollection as _;
+    use craft_ui::list::{List, ListRow};
+    for typed in ["", "Two"] {
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let held = seen.clone();
+        let mut name = String::from(ITEMS[0]);
+        let mut fixture = Fixture::new(move |ui| {
+            let shown = name.clone();
+            let source = keyed(&[0_usize], |key: &usize| *key).with_text(|_| shown.clone().into());
+            let out = List::new(HOLDER).id(holder_id()).rename(true).show_items(ui, &source, &mut |_, _| ListRow::new(shown.clone()));
+            for event in out.events {
+                match event {
+                    CollectionEvent::Rename(EditEvent::Begin { before: Mixed::Same(before), .. }) => {
+                        held.borrow_mut().push(format!("begin {}", before.name));
+                    }
+                    CollectionEvent::Rename(EditEvent::Commit { before: Mixed::Same(before), after, .. }) => {
+                        held.borrow_mut().push(format!("commit {} to {}", before.name, after.name));
+                        name = after.name;
+                    }
+                    _ => {}
+                }
+            }
+        });
+        fixture.settle();
+        rename_by_pointer(&mut fixture, Renames::List, 0);
+        fixture.type_text("One").settle();
+        commit_rename::<usize>(fixture.ctx(), holder_id());
+        request_rename(fixture.ctx(), holder_id(), &0_usize);
+        fixture.settle();
+        assert_renaming(&fixture, Renames::List);
+        fixture.type_text(typed).key(Key::Enter, Modifiers::NONE).settle();
+        let mut expected = vec!["begin Item 1", "commit Item 1 to One", "begin One"];
+        if !typed.is_empty() {
+            expected.push("commit One to Two");
+        }
+        assert_eq!(*seen.borrow(), expected, "typed {typed:?} after the commit");
+        assert!(!holder_ringed(&mut fixture, typed), "typed {typed:?}: the rename leaves no ring");
+    }
 }

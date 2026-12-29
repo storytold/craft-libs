@@ -48,8 +48,9 @@ pub enum WebFormat {
 }
 
 impl WebFormat {
-    /// Every format, in the order of the format list.
-    pub const ALL: [WebFormat; 6] = [WebFormat::Gif, WebFormat::Png8, WebFormat::Png24, WebFormat::Jpeg, WebFormat::WebP, WebFormat::Wbmp];
+    /// Every format, in the order of the format list: the reference application's GIF, JPEG, PNG-8, PNG-24 and WBMP,
+    /// then WebP, which it does not offer. Settings name a format, not its place, so the order can change.
+    pub const ALL: [WebFormat; 6] = [WebFormat::Gif, WebFormat::Jpeg, WebFormat::Png8, WebFormat::Png24, WebFormat::Wbmp, WebFormat::WebP];
 
     /// The extension of a file in this format, without the dot.
     pub fn extension(self) -> &'static str {

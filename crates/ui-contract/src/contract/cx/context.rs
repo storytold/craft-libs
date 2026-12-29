@@ -30,6 +30,9 @@ pub struct Activation {
     /// The modifiers held at the activation: those of the click's release, latched ones included, for a pointer
     /// activation; those held in the pass for a key or AccessKit one.
     pub mods: craft_keymap::Mods,
+    /// By an auto-repeat of a held key, not by its press. What flips back and forth leaves such an activation out
+    /// ([`Component::flips_on_activation`](crate::contract::Component::flips_on_activation)).
+    pub repeat: bool,
 }
 
 /// The text part's result of a pass as the core holds it: `Cx::text` reads the typed outcome, the response reads
@@ -128,6 +131,8 @@ pub struct CxCore<'a> {
     pub(crate) stated: bool,
     /// Step 12's report for this run. Only the hover and click history in `ShownState` crosses passes.
     pub(crate) hover_report: Hover,
+    /// The component was enabled or disabled since its last pass ([`Cx::enabled_changed`]); step 12 writes it.
+    pub(crate) enabled_changed: bool,
     /// `update` asked for the `on` look of the style ([`Cx::show_on_look`]); step 12 reads it.
     pub(crate) on_look: bool,
     /// True once the run reached step 7 with something to show. A measuring run, a sizing pass of the parent or host
@@ -244,6 +249,8 @@ pub struct CxCore<'a> {
     pub(crate) editor_inputs: Vec<(crate::contract::editor::Order, craft_behavior::EditorInput)>,
     /// The text part's draft is not a value of its codec.
     pub(crate) text_invalid: bool,
+    /// The text part's draft shows invalid though it parses (`Codec::misreads`).
+    pub(crate) text_misread: bool,
     /// The text part's `TextOptions::unparsed` while its draft does not parse: the refusal the pass reports when the
     /// binding gives none.
     pub(crate) text_unparsed: Option<crate::runtime::env::Message>,
@@ -275,6 +282,14 @@ impl<C: Component> Cx<'_, C> {
     /// of this pass only, not the component's flags or what assistive technology reads.
     pub fn show_on_look(&mut self) {
         self.core.on_look = true;
+    }
+
+    /// Whether the component was enabled or disabled since its last pass, for its `paint`. The state set's `on` value
+    /// is at its target in such a pass; a component that animates its value itself sets that animation to its end
+    /// with `Animate::jump`, so the old value is not painted in the new look. `false` in a component's first pass, in
+    /// a face and before `paint`.
+    pub fn enabled_changed(&self) -> bool {
+        self.core.enabled_changed
     }
 
     /// The part a reset aimed at, when it declared `own_reset`; `update` proposes the value with that part at its
@@ -395,6 +410,12 @@ impl<C: Component> Cx<'_, C> {
         } else {
             self.core.selection_activation.take()
         }
+    }
+
+    /// Like [`Focus::take_claimed`](super::Focus::take_claimed), for a chord that flips something back and forth: a held
+    /// chord counts at its press, and its auto-repeats are consumed.
+    pub fn take_claimed_press(&mut self, chord: craft_keymap::Chord) -> bool {
+        crate::runtime::keys::take_claimed_press(&self.core.ctx, self.core.id, chord)
     }
 
     /// The part this pass's context request was made at: the part under the pointer for a secondary click, the

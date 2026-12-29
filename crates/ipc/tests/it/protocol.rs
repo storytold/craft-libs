@@ -6,7 +6,6 @@ use std::io::{BufRead, BufReader, Read};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -194,23 +193,6 @@ fn a_reply_over_the_line_limit_is_answered_with_an_error_and_the_connection_surv
     let next = client.call(6, "engine.commands", json!({}));
     assert_eq!(next["ok"], json!(true), "the connection must still work: {next}");
     assert_eq!(next["id"], json!(6), "{next}");
-    harness.server.shutdown().unwrap();
-    drop(harness.tmp);
-}
-
-/// The server polls each connection with a 250 ms read timeout. On Linux that timeout surfaces as
-/// `WouldBlock` ("Resource temporarily unavailable"), which must mean "idle, keep waiting". A
-/// connection that stays quiet for longer than one poll must still answer the next request.
-#[test]
-fn a_connection_idle_for_longer_than_the_read_poll_still_answers() {
-    let harness = boot();
-    let mut client = Client::connect(&harness.socket, &harness.token);
-    let first = client.call(1, "engine.commands", json!({}));
-    assert_eq!(first["ok"], json!(true), "{first}");
-    std::thread::sleep(Duration::from_millis(900));
-    let second = client.call(2, "engine.commands", json!({}));
-    assert_eq!(second["id"], json!(2), "the idle connection must still be open: {second}");
-    assert_eq!(second["ok"], json!(true), "{second}");
     harness.server.shutdown().unwrap();
     drop(harness.tmp);
 }

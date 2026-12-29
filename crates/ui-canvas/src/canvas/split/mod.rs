@@ -23,10 +23,10 @@ use crate::docking::divider::{self, Divider, Drag};
 use crate::docking::{DockSizes, Splitter};
 use crate::primitives::{PaintShape, StrokeWidth};
 use crate::runtime::env::{AppValues, EnvValue, Label, in_room};
-use crate::runtime::focus::KeyUse;
+use crate::runtime::focus::{ActivateKeys, KeyUse};
 use crate::style::{ComponentStyle, StyleColor, StyleCx};
-use craft_behavior::dock::arrange_rects;
-use craft_behavior::{Axis, CanvasView, Flow, HitLevel, HitPriority, Metrics, PartKey, Sense};
+use craft_behavior::dock::{DocumentWindows, arrange_rects};
+use craft_behavior::{Axis, CancelReason, CanvasView, Flow, HitLevel, HitPriority, Metrics, PartKey, Sense};
 use egui::{CornerRadius, Pos2, Rect, Response, Ui, Vec2};
 use std::sync::Arc;
 
@@ -62,7 +62,8 @@ pub enum ActiveMark {
 }
 
 /// Where the dividers lie, as fractions of the area counted from its start edge and its top: one entry per column line
-/// and per row line of the layout, in order. A list that does not fit the layout (the wrong length, not ascending, or
+/// and per row line of the layout, in order. Views in [`columns`](SplitViews::columns) have row lines of their own in
+/// each column, listed column after column. A list that does not fit the layout (the wrong length, not ascending, or
 /// outside 0–1) lays out that axis in even cells. A saved value missing a field takes that field's default lines.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -88,7 +89,7 @@ impl SplitAt {
     /// The panes' rects in `full` for `layout` showing `count` documents (a tile arrangement shows that many panes,
     /// an n-up one its own number), with the lines at these fractions counted from the left, in reading order.
     pub fn rects(&self, layout: SplitLayout, count: usize, full: Rect) -> Vec<Rect> {
-        lay_out(layout, count, self, full).panes
+        lay_out(layout, count, &[], self, full).panes
     }
 
     /// The panes' rects in `full` placed for the layout direction: [`rects`](Self::rects) reflected across the middle
@@ -96,6 +97,38 @@ impl SplitAt {
     pub fn placed(&self, layout: SplitLayout, count: usize, full: Rect, rtl: bool) -> Vec<Rect> {
         let flow = Flow::new(full, rtl);
         self.rects(layout, count, full).into_iter().map(|rect| flow.to_physical(rect)).collect()
+    }
+
+    /// The rects in `full` of the panes of `windows`, one per docked group, placed for the layout direction as
+    /// [`placed`](Self::placed) places them; also once panes closed. `None` with no arrangement or fewer than two docked
+    /// groups: one pane fills the area.
+    pub fn window_panes<D: Clone + Eq + std::hash::Hash>(&self, windows: &DocumentWindows<D>, full: Rect, rtl: bool) -> Option<Vec<Rect>> {
+        let layout = windows.arrangement.filter(|_| windows.docked.len() >= 2)?;
+        let flow = Flow::new(full, rtl);
+        let laid = lay_out(layout, windows.docked.len(), windows.columns(), self, full);
+        // With fewer groups than the layout has cells, the last cells show none.
+        Some(laid.panes.into_iter().take(windows.docked.len()).map(|rect| flow.to_physical(rect)).collect())
+    }
+
+    /// Closes the panes of `windows` that hold no document and gives their room to the panes left: those of the same
+    /// column share its height, and the other columns share the width of a column with no pane left, each in
+    /// proportion to what it had.
+    pub fn close_empty_panes<D: Clone + Eq + std::hash::Hash>(&mut self, windows: &mut DocumentWindows<D>) {
+        if windows.docked.iter().all(|group| !group.documents.is_empty()) {
+            return;
+        }
+        let unit = Rect::from_min_size(Pos2::ZERO, Vec2::splat(1.0));
+        if let (Some(columns), Some(panes)) = (windows.pane_columns(), self.window_panes(windows, unit, false)) {
+            let open = |pane: &usize| windows.docked.get(*pane).is_some_and(|group| !group.documents.is_empty());
+            let left: Vec<Vec<Rect>> = columns
+                .iter()
+                .map(|column| column.iter().filter(|pane| open(pane)).filter_map(|pane| panes.get(*pane).copied()).collect::<Vec<_>>())
+                .filter(|column| !column.is_empty())
+                .collect();
+            self.columns = shares(left.iter().filter_map(|column| column.first()).map(Rect::width));
+            self.rows = left.iter().flat_map(|column| shares(column.iter().map(Rect::height))).collect();
+        }
+        windows.close_empty_panes();
     }
 }
 
@@ -105,10 +138,24 @@ impl Default for SplitAt {
     }
 }
 
-/// One dividing line between panes, in reading order: its coordinate along its axis and the extent it spans across.
+/// The lines between neighbours that fill the whole extent in proportion to `lengths`, as fractions of it.
+fn shares(lengths: impl Iterator<Item = f32>) -> Vec<f32> {
+    let lengths: Vec<f32> = lengths.collect();
+    let total: f32 = lengths.iter().sum();
+    let ends = lengths.iter().scan(0.0, |end, length| {
+        *end += length;
+        Some(*end / total)
+    });
+    ends.take(lengths.len().saturating_sub(1)).collect()
+}
+
+/// One dividing line between panes, in reading order: its coordinate along its axis, the lines (or the area's edges)
+/// it moves between, and the extent it spans across.
 #[derive(Clone, Copy, Debug)]
 struct Line {
     at: f32,
+    before: f32,
+    after: f32,
     from: f32,
     to: f32,
 }
@@ -152,8 +199,14 @@ fn snapped(edge: f32, even: &[f32], targets: &[f32], tol: f32) -> f32 {
     even.iter().zip(targets).find(|(line, _)| (**line - edge).abs() <= tol).map_or(edge, |(_, target)| *target)
 }
 
-/// Each even line of `even` with its target in `targets`, spanning the extent (by `across`) of the panes whose cells
-/// have an edge (by `edges`) on it.
+/// The neighbours of line `index` of `lines` (ascending) in `start..end`: the lines beside it, else the ends.
+fn neighbours(lines: &[f32], index: usize, (start, end): (f32, f32)) -> (f32, f32) {
+    let before = index.checked_sub(1).and_then(|i| lines.get(i)).copied().unwrap_or(start);
+    (before, lines.get(index + 1).copied().unwrap_or(end))
+}
+
+/// Each even line of `even` with its target in `targets`, moving between its neighbours or the panes' outer edges and
+/// spanning the extent (by `across`) of the panes whose cells have an edge (by `edges`) on it.
 fn spans(
     even: &[f32],
     targets: &[f32],
@@ -163,23 +216,31 @@ fn spans(
     edges: impl Fn(&Rect) -> [f32; 2],
     across: impl Fn(&Rect) -> (f32, f32),
 ) -> Vec<Line> {
+    let ends = panes.iter().flat_map(&edges).fold((f32::INFINITY, f32::NEG_INFINITY), |(start, end), edge| (start.min(edge), end.max(edge)));
     even.iter()
         .zip(targets)
-        .map(|(&line, &at)| {
+        .enumerate()
+        .map(|(index, (&line, &at))| {
             let touching = cells.iter().zip(panes).filter(|(cell, _)| edges(cell).iter().any(|edge| (edge - line).abs() <= tol));
             let (from, to) = touching.fold((f32::INFINITY, f32::NEG_INFINITY), |(from, to), (_, pane)| {
                 let (start, end) = across(pane);
                 (from.min(start), to.max(end))
             });
-            Line { at, from, to }
+            let (before, after) = neighbours(targets, index, ends);
+            Line { at, before, after, from, to }
         })
         .collect()
 }
 
 /// `layout` showing `count` documents in `full`, with the lines at `at`: [`arrange_rects`]' even cells with each edge
 /// on an inner line moved to where `at` puts that line. A line spans the panes whose edges lie on it, so the row line
-/// of 3-up Stacked spans only the second column.
-fn lay_out(layout: SplitLayout, count: usize, at: &SplitAt, full: Rect) -> Laid {
+/// of 3-up Stacked spans only the second column. `columns` that hold `count` panes take the place of the layout's
+/// cells ([`lay_out_columns`]).
+fn lay_out(layout: SplitLayout, count: usize, columns: &[usize], at: &SplitAt, full: Rect) -> Laid {
+    let total = columns.iter().try_fold(0usize, |total, &panes| total.checked_add(panes));
+    if !columns.is_empty() && !columns.contains(&0) && total == Some(count) {
+        return lay_out_columns(columns, at, full);
+    }
     let cells =
         layout.group_count(count).and_then(|n| arrange_rects(layout, full, n)).filter(|cells| !cells.is_empty()).unwrap_or_else(|| vec![full]);
     let (tol_x, tol_y) = (tolerance(full.width()), tolerance(full.height()));
@@ -196,9 +257,39 @@ fn lay_out(layout: SplitLayout, count: usize, at: &SplitAt, full: Rect) -> Laid 
     Laid { panes, columns: column_lines, rows: row_lines }
 }
 
-/// The number of panes `layout` shows with `count` documents.
-fn pane_count(layout: SplitLayout, count: usize) -> usize {
-    lay_out(layout, count, &SplitAt::lines(Vec::new(), Vec::new()), Rect::from_min_size(Pos2::ZERO, Vec2::splat(1.0))).panes.len()
+/// Columns that hold `counts` panes each, over the whole of `full`, with the lines at `at`. The row lines of a column
+/// are its own: they span that column alone and move between its panes. Row fractions that do not fit the columns
+/// together lay out every column in even cells.
+fn lay_out_columns(counts: &[usize], at: &SplitAt, full: Rect) -> Laid {
+    let even = |count: usize, start: f32, len: f32| -> Vec<f32> { (1..count).map(|line| start + len * line as f32 / count as f32).collect() };
+    let xs = targets(&at.columns, &even(counts.len(), full.left(), full.width()), full.left(), full.width());
+    let columns = xs.iter().enumerate().map(|(index, &x)| {
+        let (before, after) = neighbours(&xs, index, (full.left(), full.right()));
+        Line { at: x, before, after, from: full.top(), to: full.bottom() }
+    });
+    let mut laid = Laid { panes: Vec::new(), columns: columns.collect(), rows: Vec::new() };
+    let fits = at.rows.len() == counts.iter().map(|count| count - 1).sum::<usize>();
+    let mut fractions = if fits { at.rows.as_slice() } else { &[] };
+    let lefts = std::iter::once(full.left()).chain(xs.iter().copied());
+    let rights = xs.iter().copied().chain(std::iter::once(full.right()));
+    for (&count, (left, right)) in counts.iter().zip(lefts.zip(rights)) {
+        let (own, rest) = fractions.split_at((count - 1).min(fractions.len()));
+        fractions = rest;
+        let ys = targets(own, &even(count, full.top(), full.height()), full.top(), full.height());
+        let tops = std::iter::once(full.top()).chain(ys.iter().copied());
+        let bottoms = ys.iter().copied().chain(std::iter::once(full.bottom()));
+        laid.panes.extend(tops.zip(bottoms).map(|(top, bottom)| Rect::from_min_max(Pos2::new(left, top), Pos2::new(right, bottom))));
+        laid.rows.extend(ys.iter().enumerate().map(|(index, &y)| {
+            let (before, after) = neighbours(&ys, index, (full.top(), full.bottom()));
+            Line { at: y, before, after, from: left, to: right }
+        }));
+    }
+    laid
+}
+
+/// The number of panes `layout` shows with `count` documents, or with `count` panes in `columns`.
+fn pane_count(layout: SplitLayout, count: usize, columns: &[usize]) -> usize {
+    lay_out(layout, count, columns, &SplitAt::lines(Vec::new(), Vec::new()), Rect::from_min_size(Pos2::ZERO, Vec2::splat(1.0))).panes.len()
 }
 
 /// One pane's view: its own, or linked to the main view's zoom and position.
@@ -242,21 +333,18 @@ impl EnvValue for SplitPanes {
 
 /// The dividers of `laid` in `rect`: the column lines first, then the row lines, each in order. Each can move until
 /// the panes on both sides of it are `least_pane` points across; a line with no room for that stays where it is.
-fn dividers(laid: &Laid, rect: Rect, sizes: &DockSizes) -> Vec<Divider> {
-    let range = |lines: &[Line], index: usize, start: f32, end: f32| {
-        let at = lines.get(index).map_or(start, |line| line.at);
-        let before = index.checked_sub(1).and_then(|i| lines.get(i)).map_or(start, |line| line.at);
-        let after = lines.get(index + 1).map_or(end, |line| line.at);
-        let (lo, hi) = (before + sizes.least_pane, after - sizes.least_pane);
-        if lo <= hi { (lo, hi) } else { (at, at) }
+fn dividers(laid: &Laid, sizes: &DockSizes) -> Vec<Divider> {
+    let range = |line: &Line| {
+        let (lo, hi) = (line.before + sizes.least_pane, line.after - sizes.least_pane);
+        if lo <= hi { (lo, hi) } else { (line.at, line.at) }
     };
-    let columns = laid.columns.iter().enumerate().map(|(index, line)| {
+    let columns = laid.columns.iter().map(|line| {
         let span = Rect::from_min_max(Pos2::new(line.at, line.from), Pos2::new(line.at, line.to));
-        Divider::new(Axis::X, line.at, span, range(&laid.columns, index, rect.left(), rect.right()), sizes.reach)
+        Divider::new(Axis::X, line.at, span, range(line), sizes.reach)
     });
-    let rows = laid.rows.iter().enumerate().map(|(index, line)| {
+    let rows = laid.rows.iter().map(|line| {
         let span = Rect::from_min_max(Pos2::new(line.from, line.at), Pos2::new(line.to, line.at));
-        Divider::new(Axis::Y, line.at, span, range(&laid.rows, index, rect.top(), rect.bottom()), sizes.reach)
+        Divider::new(Axis::Y, line.at, span, range(line), sizes.reach)
     });
     columns.chain(rows).collect()
 }
@@ -391,6 +479,10 @@ pub struct SplitViews<'a, D: Clone + Send + Sync + 'static = ()> {
     /// The active pane: the full interactive view (0 by default).
     #[prop]
     active: usize,
+    /// The active view shows outside these panes, as in a floating window: no pane is marked active and every pane
+    /// activates on a press. False by default; [`active`](Self::active) is not read while it is true.
+    #[prop]
+    active_elsewhere: bool,
     /// How a press in an inactive pane selects it.
     #[prop]
     pane_press: PanePress,
@@ -401,6 +493,13 @@ pub struct SplitViews<'a, D: Clone + Send + Sync + 'static = ()> {
     /// number of panes. [`show_panes`](Self::show_panes) gives each of them a body.
     #[prop]
     count: usize,
+    /// How many panes each column shows, from the start edge, in place of the layout's own cells: an arrangement whose
+    /// panes closed (`DocumentWindows::columns`). The panes then count down each column in turn. Read only when they
+    /// add up to `count` (no entry 0, the sum not overflowing); empty by default. A close that leaves one pane also
+    /// leaves `DocumentWindows::columns` empty: a one-pane layout ([`SplitLayout::ConsolidateAllToTabs`]) then fills
+    /// the area.
+    #[prop]
+    columns: Vec<usize>,
     activated: Option<usize>,
     accepts: Option<AcceptsDrop<'a, D>>,
     /// The tab drop released over the views in this pass.
@@ -418,9 +517,11 @@ impl<'a> SplitViews<'a> {
             layout,
             at,
             active: 0,
+            active_elsewhere: false,
             pane_press: PanePress::default(),
             active_mark: ActiveMark::default(),
             count: 0,
+            columns: Vec::new(),
             activated: None,
             accepts: None,
             tab_drop: None,
@@ -432,8 +533,36 @@ impl<'a> SplitViews<'a> {
     /// each whole pane, each only when `accepts` returns true.
     #[must_use]
     pub fn takes_tabs<D: Clone + Send + Sync + 'static>(self, accepts: impl Fn(&[D], TabDropTarget) -> bool + 'a) -> SplitViews<'a, D> {
-        let SplitViews { common, props, layout, at, active, pane_press, active_mark, count, activated, accepts: _, tab_drop: _ } = self;
-        SplitViews { common, props, layout, at, active, pane_press, active_mark, count, activated, accepts: Some(Box::new(accepts)), tab_drop: None }
+        let SplitViews {
+            common,
+            props,
+            layout,
+            at,
+            active,
+            active_elsewhere,
+            pane_press,
+            active_mark,
+            count,
+            columns,
+            activated,
+            accepts: _,
+            tab_drop: _,
+        } = self;
+        SplitViews {
+            common,
+            props,
+            layout,
+            at,
+            active,
+            active_elsewhere,
+            pane_press,
+            active_mark,
+            count,
+            columns,
+            activated,
+            accepts: Some(Box::new(accepts)),
+            tab_drop: None,
+        }
     }
 
     /// Copies the main view's centre and zoom into the linked panes, each keeping its own rect and rotation.
@@ -446,13 +575,14 @@ impl<'a> SplitViews<'a> {
 }
 
 impl<D: Clone + Send + Sync + 'static> SplitViews<'_, D> {
-    fn active_pane(&self) -> usize {
-        self.active.min(pane_count(self.layout, self.count).saturating_sub(1))
+    /// The active pane, or `None` while the active view shows outside the panes.
+    fn active_pane(&self) -> Option<usize> {
+        (!self.active_elsewhere).then(|| self.active.min(pane_count(self.layout, self.count, &self.columns).saturating_sub(1)))
     }
 
     /// The layout laid out in `rect` with the lines at `at`.
     fn laid(&self, at: &SplitAt, rect: Rect) -> Laid {
-        lay_out(self.layout, self.count, at, rect)
+        lay_out(self.layout, self.count, &self.columns, at, rect)
     }
 
     /// Shows the views with a body per pane: `pane` runs once for each pane, in reading order, in a `Ui` held to the
@@ -469,19 +599,33 @@ impl<D: Clone + Send + Sync + 'static> SplitViews<'_, D> {
 }
 
 /// Dragging a divider moves its boundary (one gesture from the drag's start to its release), the arrow keys move the
-/// focused divider by a step, Shift or Page by a jump, and assistive technology sets it to a value.
+/// focused divider by a step, Shift or Page by a jump, and assistive technology sets it to a value. A drag whose
+/// divider is no longer laid out (panes closed under it) is cancelled: no part is left to read its release.
 fn resize<D: Clone + Send + Sync + 'static>(cx: &mut Cx<'_, SplitViews<'_, D>>, at: &SplitAt, laid: &Laid, dividers: &[Divider]) {
     let rect = cx.rect;
+    let mut held = false;
     for (index, divider) in dividers.iter().enumerate() {
         let dragged = divider::pointer(cx, DIVIDER, index as u64, divider);
+        held |= dragged.is_some();
         if let Some(Drag::Start(_)) = dragged {
             cx.begin();
         }
         match dragged {
             Some(Drag::Start(coord) | Drag::To(coord)) => cx.propose(moved(laid, index, divider, coord, rect)),
-            Some(Drag::Release) => cx.commit(),
+            Some(Drag::Release) => {
+                if cx.gesture().is_some()
+                    && let Some(coord) = divider::pointer_coord(cx, DIVIDER, index as u64, divider)
+                {
+                    cx.propose(moved(laid, index, divider, coord, rect));
+                }
+                cx.commit();
+            }
             None => {}
         }
+    }
+    // The drag is the only gesture here, and its divider reports it in every pass while it is laid out.
+    if !held && cx.gesture_before().is_some() {
+        cx.cancel(CancelReason::Removed);
     }
     let sizes = cx.style.sizes;
     let keyed: Vec<(u64, Divider)> = dividers.iter().enumerate().map(|(index, divider)| (index as u64, *divider)).collect();
@@ -527,12 +671,13 @@ impl<D: Clone + Send + Sync + 'static> Component for SplitViews<'_, D> {
         let flow = Flow::new(rect, cx.flow.is_rtl());
         let laid = self.laid(&at, rect);
         for (pane, pane_rect) in laid.panes.iter().map(|pane| flow.to_physical(*pane)).enumerate() {
-            if pane == active {
+            if Some(pane) == active {
                 cx.part(PANE.at(pane as u64), pane_rect).priority(HitPriority::new(HitLevel::Background, 0));
             } else {
                 let part = cx
                     .part(PANE.at(pane as u64), pane_rect)
                     .sense(Sense::CLICK | Sense::TAKE_FOCUS)
+                    .activates(ActivateKeys::Both)
                     .priority(HitPriority::new(if self.pane_press == PanePress::Select { HitLevel::Body } else { HitLevel::Background }, 0));
                 if self.pane_press == PanePress::Select {
                     part.focusable().over();
@@ -549,7 +694,7 @@ impl<D: Clone + Send + Sync + 'static> Component for SplitViews<'_, D> {
         // bar, click and secondary press included, or a press below a drag-only shape would go to the body under it (a
         // right press would ask that canvas for its menu). Neither does anything, so the divider declares no
         // accessible Click.
-        for (index, divider) in dividers(&laid, rect, &sizes).iter().enumerate() {
+        for (index, divider) in dividers(&laid, &sizes).iter().enumerate() {
             divider::declare(cx, rect, DIVIDER, index as u64, divider)
                 .sense(Sense::DRAG | Sense::CLICK | Sense::CONTEXT_CLICK | Sense::KEEP_FOCUS)
                 .access_click(false);
@@ -560,7 +705,7 @@ impl<D: Clone + Send + Sync + 'static> Component for SplitViews<'_, D> {
         if let Some(at) = cx.value().cloned() {
             let sizes = cx.style.sizes;
             let laid = self.laid(&at, cx.rect);
-            let dividers = dividers(&laid, cx.rect, &sizes);
+            let dividers = dividers(&laid, &sizes);
             resize(cx, &at, &laid, &dividers);
         }
         let active = self.active_pane();
@@ -573,7 +718,7 @@ impl<D: Clone + Send + Sync + 'static> Component for SplitViews<'_, D> {
                 if shapes.iter().any(|(owner, part)| *owner == cx.id && part.is_some_and(|part| part.key == DIVIDER)) {
                     return None;
                 }
-                (0..pane_count(self.layout, self.count)).find(|pane| shapes.contains(&(cx.id, Some(PANE.at(*pane as u64)))))
+                (0..pane_count(self.layout, self.count, &self.columns)).find(|pane| shapes.contains(&(cx.id, Some(PANE.at(*pane as u64)))))
             })
         } else {
             None
@@ -584,7 +729,7 @@ impl<D: Clone + Send + Sync + 'static> Component for SplitViews<'_, D> {
                 || cx.part_activated(part).is_some()
                 || pointer_pane == Some(*pane)
         };
-        self.activated = (0..pane_count(self.layout, self.count)).filter(|&pane| pane != active).find(chosen);
+        self.activated = (0..pane_count(self.layout, self.count, &self.columns)).filter(|&pane| Some(pane) != active).find(chosen);
         // The views' own target over their rect; it ranks above a strip's tear-off, which takes the window.
         if let Some(accepts) = self.accepts.as_deref() {
             let at = cx.value().cloned().unwrap_or_default();
@@ -604,7 +749,7 @@ impl<D: Clone + Send + Sync + 'static> Component for SplitViews<'_, D> {
             .panes
             .iter()
             .enumerate()
-            .map(|(index, rect)| SplitPaneAt { index, rect: flow.to_physical(*rect), active: index == active })
+            .map(|(index, rect)| SplitPaneAt { index, rect: flow.to_physical(*rect), active: Some(index) == active })
             .collect();
         values.set(SplitPanes(Arc::from(panes)));
     }
@@ -613,13 +758,13 @@ impl<D: Clone + Send + Sync + 'static> Component for SplitViews<'_, D> {
         let at = cx.value().cloned().unwrap_or_default();
         let laid = self.laid(&at, cx.rect);
         if cx.value().is_some() {
-            for (index, divider) in dividers(&laid, cx.rect, &cx.style.sizes).iter().enumerate() {
+            for (index, divider) in dividers(&laid, &cx.style.sizes).iter().enumerate() {
                 ui.face(DIVIDER.at(index as u64), Splitter::new(divider.axis));
             }
         }
         if laid.panes.len() > 1
             && self.active_mark == ActiveMark::Edge
-            && let Some(rect) = laid.panes.get(self.active_pane())
+            && let Some(rect) = self.active_pane().and_then(|pane| laid.panes.get(pane))
         {
             let rect = Flow::new(cx.rect, cx.flow.is_rtl()).to_physical(*rect);
             ui.draw().stroke(&PaintShape::Rect(rect, CornerRadius::ZERO), StrokeWidth::Thin, cx.style.active_edge);
@@ -635,7 +780,7 @@ impl<D: Clone + Send + Sync + 'static> Component for SplitViews<'_, D> {
             let name = words.view.fill(&[("n", number.as_str())]);
             access.node(PANE.at(pane as u64), Role::GROUP).name = Name::Text(name);
         }
-        let shown = if cx.value().is_some() { dividers(&laid, cx.rect, &cx.style.sizes) } else { Vec::new() };
+        let shown = if cx.value().is_some() { dividers(&laid, &cx.style.sizes) } else { Vec::new() };
         for (index, divider) in shown.iter().enumerate() {
             divider::describe(access, DIVIDER, index as u64, divider, words.resize.as_str(), cx.style.sizes.step);
         }
