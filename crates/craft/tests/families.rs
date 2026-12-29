@@ -8,6 +8,7 @@ use common::{Member, members};
 /// Kernel and non-UI data crates (craft-ui, craft-theme, craft-i18n, the layer-0 crates craft-host,
 /// craft-platform, craft-keymap, craft-quit and craft-window, and the engines) are not listed: any family may use them.
 const FAMILIES: &[&str] = &[
+    "artcraft-ui",
     "audio",
     "automation",
     "browse",

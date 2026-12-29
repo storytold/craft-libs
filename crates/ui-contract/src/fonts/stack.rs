@@ -48,13 +48,13 @@ mod install;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use craft_fonts_build::{EmbeddedFace, MONO_ROLE, SIGNATURE_ROLE, ServedFace};
+use craft_fonts_build::{EmbeddedFace, MONO_ROLE, PackedFace, SIGNATURE_ROLE, ServedFace};
 use craft_theme::InterfaceFont;
 use egui::{FontData, FontDefinitions, FontFamily, FontProvider, FontTweak};
 
 pub(super) use chain::{EM_SQUARE_SCRIPTS, covers, is_cjk};
 pub(crate) use fit::descent;
-pub(in crate::fonts) use fit::{cjk_ink_extent, fitted_name, into_row, row_face};
+pub(in crate::fonts) use fit::{cjk_ink_extent, fit_cjk, fitted_name, into_row, row_face};
 pub(in crate::fonts) use install::record_facts;
 pub(crate) use install::{StackFacts, installed_covers, refresh_system_rows, stack_facts};
 
@@ -63,6 +63,7 @@ use super::coverage::script_sample;
 use super::faces::FaceList;
 use super::language::{I18nScripts, LanguageScripts};
 use super::on_demand::{FontCandidates, OnDemandFonts, han_for_locale};
+use super::packed::Packed;
 use super::served::loader::FontFetcher;
 use super::system::ui_face;
 
@@ -200,6 +201,8 @@ pub struct UiFonts<'a> {
     craft_faces: Vec<EmbeddedFace>,
     /// For each of `craft_faces`, the served face it stands for, whose data is fetched later.
     served: Vec<Option<ServedFace>>,
+    /// For each of `craft_faces`, the packed face it stands for.
+    packed: Vec<Option<&'static PackedFace>>,
     languages: Vec<String>,
     ui_language: String,
     prefer: Vec<(String, String)>,
@@ -224,6 +227,7 @@ impl<'a> UiFonts<'a> {
             app_scripts: chain::APP_SCRIPTS.iter().map(|s| (*s).to_owned()).collect(),
             craft_faces: Vec::new(),
             served: Vec::new(),
+            packed: Vec::new(),
             languages: Vec::new(),
             ui_language: "en".to_owned(),
             prefer: Vec::new(),
@@ -267,6 +271,23 @@ impl<'a> UiFonts<'a> {
     pub fn craft_faces(mut self, faces: &[EmbeddedFace]) -> Self {
         self.craft_faces.extend_from_slice(faces);
         self.served.resize(self.craft_faces.len(), None);
+        self.packed.resize(self.craft_faces.len(), None);
+        self
+    }
+
+    /// The craft-fonts faces this build stores deflated (see `craft-fonts-build`'s `Embed::pack`); may be empty. They
+    /// take the places embedded faces would. [`Self::stack`] unpacks the faces that lead a family, the UI language's best
+    /// face for each of its scripts that the app's own faces don't cover, and with [`SystemFonts::BeforeCraft`] the faces
+    /// asked after the system fonts. Any other face is unpacked the first time text needs a character that it has and
+    /// the unpacked faces lack, ahead of the installed system fonts. Until then a character it shares with a face later
+    /// in the order draws in that later face if text unpacked it first. Where [`Stack::install`] keeps the context's
+    /// own providers, those are asked before these faces.
+    pub fn packed_faces(mut self, faces: &'static [PackedFace]) -> Self {
+        for face in faces {
+            self.craft_faces.push(face.described());
+            self.packed.push(Some(face));
+        }
+        self.served.resize(self.craft_faces.len(), None);
         self
     }
 
@@ -281,6 +302,7 @@ impl<'a> UiFonts<'a> {
             self.craft_faces.push(chain::without_bytes(face));
             self.served.push(Some(*face));
         }
+        self.packed.resize(self.craft_faces.len(), None);
         self
     }
 
@@ -418,6 +440,8 @@ pub struct Stack {
     pub(in crate::fonts) weights: Vec<(FontRef, u16)>,
     /// The served faces in the chains, by name; their data is added as it arrives.
     pub(in crate::fonts) served: Vec<ServedFace>,
+    /// The packed faces in the chains that have not been unpacked, by name. Their names have no data in `definitions`.
+    pub(in crate::fonts) packed: BTreeMap<String, Packed>,
     pub(in crate::fonts) cjk_rows: CjkRows,
     /// Names of the served faces to fetch at install.
     pub(in crate::fonts) ui_downloads: Vec<String>,
@@ -449,6 +473,7 @@ impl Stack {
 
     /// Insert a face into `family`'s chain at `index` (clamped), adding its data.
     pub fn insert(&mut self, family: &FontRef, index: usize, name: &str, data: FontData) {
+        self.packed.remove(name);
         self.cjk_tweaks.remove(name);
         self.definitions.font_data.insert(name.to_owned(), Arc::new(data));
         let chain = self.definitions.families.entry(family.family()).or_default();
@@ -458,6 +483,7 @@ impl Stack {
 
     /// Replace the data of the face called `name`, wherever it is used.
     pub fn replace(&mut self, name: &str, data: FontData) {
+        self.packed.remove(name);
         self.cjk_tweaks.remove(name);
         self.cjk_after_tweaks.remove(name);
         if self.after_system.contains(name) {
@@ -469,6 +495,7 @@ impl Stack {
     /// Remove the face called `name` from every chain, including those asked after the system
     /// fonts.
     pub fn remove(&mut self, name: &str) {
+        self.packed.remove(name);
         self.cjk_tweaks.remove(name);
         self.cjk_after_tweaks.remove(name);
         self.definitions.font_data.remove(name);
@@ -476,6 +503,8 @@ impl Stack {
             chain.retain(|n| n != name);
         }
         self.after_system.remove(name);
+        // The face after a removed first one now sets the rows.
+        self.unpack(&[]);
     }
 
     /// Whether the proportional family can draw `language`'s scripts, e.g. to leave a language out
@@ -483,7 +512,8 @@ impl Stack {
     /// provider. The scripts come from the stack's [`LanguageScripts`] for the UI language and
     /// [`UiFonts::languages`], and from craft-i18n for any other language. Each script is checked
     /// with a few of its common letters. A served face counts for the scripts it is tagged with,
-    /// fetched or not, since it is fetched when text needs it.
+    /// fetched or not, since it is fetched when text needs it. A packed face counts for the characters it has, and is
+    /// not unpacked.
     pub fn covers_language(&self, language: &str, with_system: bool) -> bool {
         let scripts = match self.language_scripts.iter().find(|(l, _)| l == language) {
             Some((_, scripts)) => scripts.clone(),
@@ -492,13 +522,19 @@ impl Stack {
         let mut probe = self.probe(with_system);
         let proportional = FontRef::proportional();
         let served = |script: &str| self.served.iter().any(|face| chain::covers(face.scripts, script));
-        scripts.iter().filter(|s| !served(s)).filter_map(|s| script_sample(s)).flat_map(str::chars).all(|c| probe.has(&proportional, c))
+        let mut has = |c| self.packed_maps(&proportional, c) || probe.has(&proportional, c);
+        scripts.iter().filter(|s| !served(s)).filter_map(|s| script_sample(s)).flat_map(str::chars).all(&mut has)
     }
 
     /// The stack as one set of definitions, without providers: each family's chain followed by the
     /// faces asked after the system fonts (emoji and egui's default faces), for a context or
-    /// font set that takes fonts only through definitions.
+    /// font set that takes fonts only through definitions. It unpacks every packed face.
     pub fn flat_definitions(&self) -> FontDefinitions {
+        if !self.packed.is_empty() {
+            let mut stack = self.clone();
+            stack.unpack_all();
+            return stack.flat_definitions();
+        }
         let mut definitions = self.checked_definitions();
         let FontDefinitions { font_data, families, .. } = &mut definitions;
         for (family, chain) in families {
@@ -551,9 +587,7 @@ impl Stack {
         let Some(primary) = self.row_primary() else { return };
         let fit = |name: &String, data: &mut FontData, originals: &mut BTreeMap<String, FontTweak>| {
             data.tweak = originals.entry(name.clone()).or_insert_with(|| data.tweak.clone()).clone();
-            if !fit::known_cjk_ink_extent(data).is_some_and(|ink| fit::into_row(&primary, data, ink, 1.0)) {
-                data.tweak.set_baseline_fallback(true);
-            }
+            fit::fit_cjk(&primary, data);
         };
         for name in names {
             if let Some(data) = self.definitions.font_data.get_mut(name.as_str()) {

@@ -111,7 +111,7 @@ pub struct PresetManager<'a, G: Value, K: Clone + Eq + Hash + Send + Sync + Memo
     /// The list's rows drag and move by these rules; without it, they stay where the host puts them.
     #[prop]
     reorder: Option<PresetReorder>,
-    /// Which set the rows are (`PresetBrowser::rows_revision`).
+    /// Which set the rows are (the list's `PresetBrowser::lead_version`).
     rows_revision: u64,
 }
 
@@ -182,7 +182,7 @@ impl<'a, G: Value, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> Pre
                         .toolbar(false)
                         .empty(empty.clone())
                         .max_rows(LIST_ROWS)
-                        .rows_revision(rows_revision)
+                        .lead_version(rows_revision)
                         .footer(PresetFooterOptions::new().can_delete(true));
                     let browser = match reorder {
                         Some(reorder) => browser.reorder(reorder),
@@ -227,6 +227,8 @@ pub struct HostedPresetManager<G> {
     kinds: Vec<Entry<G>>,
     kind: G,
     names: Vec<String>,
+    /// The host's rows of the picked kind, with their pictures; `None` lists `names` alone.
+    rows: Option<Vec<PresetRow<usize>>>,
     actions: Vec<(Label, Option<Label>)>,
     reorder: Option<PresetReorder>,
     selection: Selection<usize>,
@@ -287,6 +289,7 @@ impl<G: Value> HostedPresetManager<G> {
             kinds,
             kind,
             names: Vec::new(),
+            rows: None,
             actions: Vec::new(),
             reorder: None,
             selection: Selection::default(),
@@ -310,6 +313,16 @@ impl<G: Value> HostedPresetManager<G> {
             self.moves = self.moves.wrapping_add(1);
         }
         self.names = names;
+        self.rows = None;
+    }
+
+    /// Sets the picked kind's presets as rows keyed by their index, for presets the list shows with a picture (a row's
+    /// `preview_face`: the icon of a tool preset's tool). Their labels are the names, and they replace what
+    /// [`names`](Self::names) set, as `names` replaces them.
+    pub fn rows(&mut self, rows: Vec<PresetRow<usize>>) {
+        // Through `names`, so the selection follows the rows as it follows names.
+        self.names(rows.iter().map(|row| row.label.clone()).collect());
+        self.rows = Some(rows);
     }
 
     /// Sets the host's footer buttons: a label and a tooltip each. A press is reported by its index in
@@ -354,8 +367,11 @@ impl<G: Value + Send + Serialize + DeserializeOwned + 'static> StackDialog for H
     }
 
     fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<()>> {
-        let HostedPresetManager { title, kinds, kind, names, actions, reorder, selection, moved, moves, queued, .. } = self;
-        let source = PresetSource::new(&*names, PresetFns::new(name_rows));
+        let HostedPresetManager { title, kinds, kind, names, rows, actions, reorder, selection, moved, moves, queued, .. } = self;
+        let source = match rows {
+            Some(rows) => PresetSource::listed(rows.as_slice()),
+            None => PresetSource::new(&*names, PresetFns::new(name_rows)),
+        };
         let manager = PresetManager::new(title.clone(), kinds, Bind::bound(kind), &source)
             .actions(actions.clone())
             .selection(Bind::bound(&mut *selection))

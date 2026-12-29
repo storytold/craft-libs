@@ -14,7 +14,7 @@
 //! write" as a requirement the shared crate adopts; this is that adoption, ahead of the
 //! convergence PR itself.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
@@ -55,17 +55,48 @@ impl Wait {
             self.since = now;
             return false;
         }
-        now.saturating_duration_since(self.since) > LOCK_TIMEOUT
+        now.saturating_duration_since(self.since) > timeout()
     }
+}
+
+#[cfg(not(test))]
+fn timeout() -> Duration {
+    LOCK_TIMEOUT
+}
+
+#[cfg(test)]
+fn timeout() -> Duration {
+    if IMPATIENT.get() { Duration::ZERO } else { LOCK_TIMEOUT }
+}
+
+#[cfg(test)]
+thread_local! {
+    static IMPATIENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f` while another process holds the lock on `path`. A wait for it on this thread gives up
+/// without waiting for [`LOCK_TIMEOUT`].
+#[cfg(test)]
+pub(crate) fn while_held_elsewhere<T>(path: &Path, f: impl FnOnce() -> T) -> T {
+    let other = open_lock_file(path).unwrap();
+    other.lock().unwrap();
+    IMPATIENT.set(true);
+    let result = f();
+    IMPATIENT.set(false);
+    result
 }
 
 fn hold_mark(lock: &File) -> Option<HoldMark> {
     lock.metadata().ok().map(|m| (m.len(), m.modified().ok()))
 }
 
-/// Moves the held lock file's length to the next value in `1..=HOLDS`.
-fn mark_hold(lock: &File) {
-    // A failure here only costs waiters the restart of their timeout for this hold.
+/// Moves the length of `lock`, the held lock file beside `path`, to the next value in `1..=HOLDS`. A lock file with
+/// another name (a hard link) keeps its length, since the other name may lead to somebody's file.
+fn mark_hold(path: &Path, lock: &File) {
+    // A hold without a mark only costs waiters the restart of their timeout for this hold.
+    if !craft_atomic::is_only_name(&lock_path(path), lock) {
+        return;
+    }
     if let Some((n, _)) = hold_mark(lock) {
         let _ = lock.set_len(n % HOLDS + 1);
     }
@@ -76,23 +107,36 @@ fn lock_path(path: &Path) -> PathBuf {
     path.with_file_name(format!("{name}.lock"))
 }
 
+/// Opens the lock file beside `path`. A link in its place is an error, since [`mark_hold`] changes the file's length.
 fn open_lock_file(path: &Path) -> io::Result<File> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
-    OpenOptions::new().read(true).write(true).create(true).truncate(false).open(lock_path(path))
+    craft_atomic::open_lock_file(&lock_path(path))
 }
 
 /// Runs `f` while holding an exclusive, OS-level lock on `path`'s sibling `.lock` file.
 ///
-/// `f` reads, changes and writes the accounts file; `with_lock` only ever wraps that, never a
-/// keychain call. A keychain is its own atomic resource per entry; serialising it behind this file
-/// lock would mean the two apps this guards could never run a keychain operation while either held
-/// the lock, which is exactly the deadlock a same-process caller (two `Store`s sharing one folder,
-/// as two applications in one process would be) could hit. Acquiring the lock itself fails only as
-/// [`Error::Io`]; `f` may return any [`Error`].
+/// `f` reads, changes and writes the accounts file, and changes the keychain entry that belongs with
+/// that change. `f` must not start another call that takes this lock, on this thread or on one it
+/// waits for: that call would wait for `f` until it times out. Acquiring the lock itself fails only
+/// as [`Error::Io`]; `f` may return any [`Error`].
 pub(crate) fn with_lock<T>(path: &Path, f: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
-    let lock = open_lock_file(path).map_err(|e| Error::Io(format!("couldn't open the lock beside {} ({e})", path.display())))?;
+    with_lock_or(path, f, Err)
+}
+
+/// [`with_lock`], with `unlockable` called in place of `f` when the lock file can't be opened or
+/// locked at all. A wait that times out is an [`Error::Io`] here too, and calls neither: another
+/// process holds the lock then and may be making a change.
+pub(crate) fn with_lock_or<T>(
+    path: &Path,
+    f: impl FnOnce() -> Result<T, Error>,
+    unlockable: impl FnOnce(Error) -> Result<T, Error>,
+) -> Result<T, Error> {
+    let lock = match open_lock_file(path) {
+        Ok(lock) => lock,
+        Err(e) => return unlockable(Error::Io(format!("couldn't open the lock beside {} ({e})", path.display()))),
+    };
     #[cfg(windows)]
     let _prepared = crate::accounts::prepare(path);
     let mut wait = Wait::new(Instant::now(), hold_mark(&lock));
@@ -106,11 +150,11 @@ pub(crate) fn with_lock<T>(path: &Path, f: impl FnOnce() -> Result<T, Error>) ->
                 std::thread::sleep(POLL_INTERVAL);
             }
             Err(fs::TryLockError::Error(e)) => {
-                return Err(Error::Io(format!("couldn't lock {} ({e})", path.display())));
+                return unlockable(Error::Io(format!("couldn't lock {} ({e})", path.display())));
             }
         }
     }
-    mark_hold(&lock);
+    mark_hold(path, &lock);
     let result = f();
     let _ = lock.unlock();
     result
@@ -173,7 +217,7 @@ mod tests {
         for _ in 0..HOLDS {
             let lock = open_lock_file(&path).unwrap();
             lock.lock().unwrap();
-            mark_hold(&lock);
+            mark_hold(&path, &lock);
         }
         let after = hold_mark(&open_lock_file(&path).unwrap()).unwrap();
         assert_eq!(before.0, after.0, "a full cycle of holds returns the lock file to the same length");
@@ -205,6 +249,37 @@ mod tests {
             seen.push(fs::metadata(lock_path(&path)).unwrap().len());
         }
         assert_eq!(seen, [1, 2, 3]);
+    }
+
+    /// A file far longer than any mark, so that a mark on it would cut it.
+    const NOTES: &[u8] = &[b'n'; 200];
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_link_in_place_of_the_lock_file_is_refused_and_its_file_keeps_its_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, notes) = (dir.path().join("accounts.json"), dir.path().join("notes.txt"));
+        fs::write(&notes, NOTES).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&notes, lock_path(&path)).unwrap();
+        #[cfg(windows)]
+        if let Err(e) = std::os::windows::fs::symlink_file(&notes, lock_path(&path)) {
+            eprintln!("skipped: creating a symbolic link needs Developer Mode or administrator rights ({e})");
+            return;
+        }
+        assert!(matches!(with_lock(&path, || Ok(())), Err(Error::Io(_))));
+        assert_eq!(fs::read(&notes).unwrap(), NOTES);
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_lock_file_with_another_name_locks_and_keeps_its_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, notes) = (dir.path().join("accounts.json"), dir.path().join("notes.txt"));
+        fs::write(&notes, NOTES).unwrap();
+        fs::hard_link(&notes, lock_path(&path)).unwrap();
+        assert!(with_lock(&path, || Ok(true)).unwrap());
+        assert_eq!(fs::read(&notes).unwrap(), NOTES);
     }
 
     #[test]

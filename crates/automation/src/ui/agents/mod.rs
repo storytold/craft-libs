@@ -77,8 +77,27 @@ impl<'a> AgentsPage<'a> {
         AgentsPage { page, draft, status, mcp_flag: false }
     }
 
+    /// The settings the page draws under `page` in the app `app`, for the search
+    /// ([`PageInfo::settings`](craft_ui::patterns::preferences::PageInfo::settings)); `mcp_flag` as in the page.
+    pub fn settings(page: &str, app: &str, mcp_flag: bool) -> Vec<craft_ui::patterns::preferences::PageSetting> {
+        let setting = |name: &str, id: &'static str, english: &'static str| {
+            craft_ui::patterns::preferences::PageSetting::new(format!("{page}.{name}"), craft_ui::runtime::env::Word::keyed(id, english)).app(app)
+        };
+        let port = setting("controlPort", "agents.controlPort", "Control Port");
+        if !mcp_flag {
+            return vec![setting("allowAgentControl", "agents.allowAgentControl", "Allow Agent Control"), port];
+        }
+        vec![
+            port.description(craft_ui::runtime::env::Word::keyed("agents.portHint", "0 picks a free port; AI apps find it by themselves")),
+            setting("readRoot", "agents.readRoot", "Folder agents can open from"),
+            setting("writeRoot", "agents.writeRoot", "Folder agents can save to"),
+            setting("whenAppClosed", "agents.whenClosed", "When {app} is closed"),
+        ]
+    }
+
     /// Shows the page.
     pub fn show(self, ui: &mut Ui) -> AgentsPageOutput {
+        use craft_ui::patterns::preferences::setting_row;
         let AgentsPage { page, draft, status, mcp_flag } = self;
         let env = Env::of(ui);
         let words = env.words::<AgentsWords>();
@@ -96,8 +115,10 @@ impl<'a> AgentsPage<'a> {
                 let allow_key = key("allowAgentControl");
                 let allowed = draft.get(&allow_key).unwrap_or(defaults.allow_agent_control);
                 let mut next = None;
-                Field::new(words.allow_agent_control.clone()).id_salt("allow").layout(FieldLayout::After).show(ui, |ui, _| {
-                    next = Checkbox::new(Bind::given(allowed)).show(ui).events.landed().cloned();
+                setting_row(ui, &allow_key, |ui| {
+                    Field::new(words.allow_agent_control.clone()).id_salt("allow").layout(FieldLayout::After).show(ui, |ui, _| {
+                        next = Checkbox::new(Bind::given(allowed)).show(ui).events.landed().cloned();
+                    });
                 });
                 if let Some(next) = next.filter(|next| *next != allowed) {
                     draft.set(&allow_key, &next);
@@ -112,12 +133,14 @@ impl<'a> AgentsPage<'a> {
             if mcp_flag {
                 field = field.help(Help::Text(words.port_hint.clone()));
             }
-            field.show(ui, |ui, _| {
-                let number = NumberField::new(words.control_port.clone(), Bind::given(Some(port as f64)))
-                    .codec(NumberCodec::new(units.reader(None), 0))
-                    .range(0.0..=f64::from(u16::MAX))
-                    .step(1.0);
-                next = number.show(ui).edit.events.landed().cloned().flatten();
+            setting_row(ui, &port_key, |ui| {
+                field.show(ui, |ui, _| {
+                    let number = NumberField::new(words.control_port.clone(), Bind::given(Some(port as f64)))
+                        .codec(NumberCodec::new(units.reader(None), 0))
+                        .range(0.0..=f64::from(u16::MAX))
+                        .step(1.0);
+                    next = number.show(ui).edit.events.landed().cloned().flatten();
+                });
             });
             if let Some(next) = next.map(|v| v.round() as i64).filter(|next| *next != port) {
                 draft.set(&port_key, &next);
@@ -129,8 +152,9 @@ impl<'a> AgentsPage<'a> {
 
             for (name, label) in [("readRoot", &words.read_root), ("writeRoot", &words.write_root)] {
                 let folder_key = key(name);
-                let out =
-                    PathSetting::new(label.clone(), &folder_key, draft, PickRequest::folder(PICK_PURPOSE)).placeholder(words.none.clone()).show(ui);
+                let out = setting_row(ui, &folder_key, |ui| {
+                    PathSetting::new(label.clone(), &folder_key, draft, PickRequest::folder(PICK_PURPOSE)).placeholder(words.none.clone()).show(ui)
+                });
                 changed |= out.changed;
                 browsing = browsing.or(out.browsing);
             }
@@ -150,8 +174,10 @@ impl<'a> AgentsPage<'a> {
                 .collect();
             let label: Label = words.when_closed.fill(&[("app", app)]).into();
             let mut picked = None;
-            Field::new(label.clone()).id_salt("closed").show(ui, |ui, _| {
-                picked = Select::new(label.clone(), Bind::given(current), &choices).id_salt("closed").show(ui).value().copied();
+            setting_row(ui, &closed_key, |ui| {
+                Field::new(label.clone()).id_salt("closed").show(ui, |ui, _| {
+                    picked = Select::new(label.clone(), Bind::given(current), &choices).id_salt("closed").show(ui).value().copied();
+                });
             });
             if let Some(picked) = picked.filter(|picked| *picked != current) {
                 draft.set(&closed_key, &picked.name());
