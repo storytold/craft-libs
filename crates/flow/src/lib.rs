@@ -122,8 +122,9 @@ mod tests {
     fn insert_covered_is_bounded_on_hostile_rowspan() {
         // Many rows each carrying the maximum rowspan would be O(rows × rowspan) covered cells;
         // the work cap must keep insertion bounded (and quick) instead of exhausting memory.
+        let shading = Some(craft_wordmodel::props::Rgb(200, 0, 0));
         let mut t = FTable {
-            rows: (0..20_000).map(|_| vec![Cell { rowspan: 1000, ..Default::default() }]).collect(),
+            rows: (0..20_000).map(|_| vec![Cell { rowspan: 1000, shading, ..Default::default() }]).collect(),
             widths: Vec::new(),
             borderless: false,
             extra: None,
@@ -132,6 +133,8 @@ mod tests {
         };
         t.insert_covered();
         assert!(t.rows.iter().all(|r| r.len() <= 64), "a row grew past the column cap");
+        // The cells added before the cap are still parts of their merged cells.
+        assert!(t.rows.iter().flatten().filter(|c| c.synthetic_covered).all(|c| c.shading == shading));
     }
 
     #[test]
