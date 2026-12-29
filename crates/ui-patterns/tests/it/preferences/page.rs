@@ -934,6 +934,35 @@ fn columned_titles(width: f32) -> [egui::Pos2; 3] {
     [at("Tall group"), at("Short group"), at("Last group")]
 }
 
+#[trial]
+fn settings_groups_keep_their_chosen_columns_and_stack_in_reading_order() {
+    use craft_ui::patterns::preferences::{GroupColumn, PageInfo, SettingRule, SettingsDocument};
+    use std::collections::BTreeMap;
+
+    let positions = |width| {
+        let names = ["Resolutions", "Units", "Point Size", "Column Size"];
+        let saved = BTreeMap::from([("general".to_owned(), BTreeMap::from(["a", "b", "c", "d"].map(|key| (key.to_owned(), true))))]);
+        let page = PageInfo::new("general", "General")
+            .arrangement(PageArrangement::Two)
+            .group_column("Units", GroupColumn::First)
+            .group_column("Column Size", GroupColumn::First)
+            .group_column("Resolutions", GroupColumn::Second)
+            .group_column("Point Size", GroupColumn::Second);
+        let rules = ["a", "b", "c", "d"].into_iter().zip(names).map(|(key, name)| SettingRule::new(format!("general.{key}")).group(name)).collect();
+        let mut doc = SettingsDocument::new(saved).expect("settings serialize").pages(vec![page]).rules(rules);
+        let mut state = PreferencesState::default();
+        let mut fixture = Fixture::new(move |ui| {
+            PreferencesPage::new(Bind::bound(&mut state)).layout(PreferencesLayout::Classic).show(ui, &mut doc);
+        });
+        fixture.room(Vec2::new(width, 900.0)).settle();
+        names.map(|name| fixture.texts().iter().find(|run| run.text == name).unwrap_or_else(|| panic!("no title {name}")).rect.min)
+    };
+    let [resolutions, units, point, column] = positions(1400.0);
+    assert!(units.x < resolutions.x && (units.x - column.x).abs() < 1.0 && (resolutions.x - point.x).abs() < 1.0);
+    let [resolutions, units, point, column] = positions(420.0);
+    assert!(units.y < column.y && column.y < resolutions.y && resolutions.y < point.y);
+}
+
 /// Guards `PageArrangement::Two`: each group in order goes to the column shorter so far, so the tall first group
 /// stands alone in the first column and both short groups stack in the second, the columns' tops level.
 #[trial]

@@ -1,6 +1,8 @@
 //! The pages of a settings document: StandardPage and PageInfo.
 
+use super::super::model::{GroupColumn, PageArrangement};
 use craft_i18n::Word;
+use std::collections::BTreeMap;
 
 /// A page of the usual creative-app preferences, in its order, with the id (the top-level key of the settings struct
 /// that fills it) and English title each has. An app shows the pages it has settings for; [`PageInfo::new`] adds its
@@ -108,6 +110,8 @@ pub struct PageInfo {
     pub title: String,
     pub(super) search_words: Vec<Word>,
     pub(super) settings: Vec<PageSetting>,
+    pub(super) arrangement: PageArrangement,
+    pub(super) columns: BTreeMap<String, GroupColumn>,
 }
 
 /// A setting that a custom page ([`SettingsDocument::custom_page`](super::SettingsDocument::custom_page)) draws itself,
@@ -145,7 +149,29 @@ impl PageSetting {
 impl PageInfo {
     /// A page with the given id and English title.
     pub fn new(id: impl Into<String>, title: impl Into<String>) -> Self {
-        Self { id: id.into(), title: title.into(), search_words: Vec::new(), settings: Vec::new() }
+        Self {
+            id: id.into(),
+            title: title.into(),
+            search_words: Vec::new(),
+            settings: Vec::new(),
+            arrangement: PageArrangement::default(),
+            columns: BTreeMap::new(),
+        }
+    }
+
+    /// Lays out this page's groups. By default they stack in the order of their first setting.
+    #[must_use]
+    pub fn arrangement(mut self, arrangement: PageArrangement) -> Self {
+        self.arrangement = arrangement;
+        self
+    }
+
+    /// Places a group on a two-column page by its English title or untitled group name, before translation.
+    /// Other groups still go to the shorter column.
+    #[must_use]
+    pub fn group_column(mut self, group: impl Into<String>, column: GroupColumn) -> Self {
+        self.columns.insert(group.into(), column);
+        self
     }
 
     /// Additional labels and help text that should find this page in Search, including for a custom page.
