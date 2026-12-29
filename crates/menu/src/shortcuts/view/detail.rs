@@ -23,8 +23,6 @@ use crate::shortcuts::state::{DialogState, Env, Target};
 use crate::shortcuts::view::recording_text;
 use crate::shortcuts::words::around_chord;
 
-const PATH_SEPARATOR: &str = " \u{203a} ";
-
 /// The detail pane for one pass.
 pub(super) fn show(ui: &mut Ui, _cx: &mut BodyCx<'_>, now: f64, env: &mut Env<'_>, state: &mut DialogState) {
     Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
@@ -69,7 +67,7 @@ fn of_command(ui: &mut Ui, now: f64, env: &mut Env<'_>, state: &mut DialogState,
 
     Text::new(label.clone()).role(TypeRole::BodyStrong).show(ui);
     let names: Vec<_> = rows::main_path(&b).into_iter().filter(|part| !part.text.is_empty()).map(|part| env.text.part(part)).collect();
-    let place = if names.is_empty() { b.command.id.clone() } else { format!("{} \u{b7} {}", names.join(PATH_SEPARATOR), b.command.id) };
+    let place = if names.is_empty() { b.command.id.clone() } else { format!("{} \u{b7} {}", names.join(rows::PATH_SEPARATOR), b.command.id) };
     Text::new(place).shade(Shade::Muted).show(ui);
     if let Some(hint) = env.text.hint(&b) {
         Text::new(hint).shade(Shade::Muted).show(ui);

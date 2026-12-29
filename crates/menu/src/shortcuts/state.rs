@@ -83,7 +83,7 @@ impl Env<'_> {
         for h in holders {
             let label = self.label(&h.command);
             let s = match &h.binding.scope {
-                Some(scope) => fill!(self, label_scope, ("label", &label), ("scope", &self.text.panel_name(self.keymap.scopes(), scope.as_str()))),
+                Some(scope) => fill!(self, label_scope, ("label", &label), ("scope", &self.text.scope_name(self.keymap.scopes(), scope))),
                 None => label,
             };
             if !out.contains(&s) {

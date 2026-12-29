@@ -251,6 +251,19 @@ fn with_match_case_ticked_search_by_key_still_finds_the_binding() {
     assert!(rows.is_empty(), "a typed shortcut is not in Export…'s name: {rows:?}");
 }
 
+/// The plain text and the HTML that Summarize… writes.
+fn summarize(rig: &mut Rig) -> (String, String) {
+    rig.click("Summarize…");
+    rig.outcomes()
+        .into_iter()
+        .rev()
+        .find_map(|o| match o {
+            Outcome::Summary { text, html, .. } => Some((text, html)),
+            _ => None,
+        })
+        .expect("a summary")
+}
+
 /// With holds on, Summarize… writes a hold binding in its command's line as its trigger text; with holds off the
 /// summary leaves it out.
 #[trial]
@@ -259,18 +272,6 @@ fn the_summary_lists_hold_bindings() {
     km.set_holds(true);
     km.assign(&CommandRef::from("file.save"), Binding::parse("Hold K").expect("a hold"), Policy::Keep).expect("assigns");
     let mut rig = Rig::with_holds(km, fixture::options(), HoldSetting::new(true, 0.5, 0.2..=2.0));
-    let summarize = |rig: &mut Rig| {
-        rig.click("Summarize…");
-        rig.outcomes()
-            .into_iter()
-            .rev()
-            .find_map(|o| match o {
-                Outcome::Summary { text, html, .. } => Some((text, html)),
-                _ => None,
-            })
-            .expect("a summary")
-    };
-
     let (text, html) = summarize(&mut rig);
     assert!(text.lines().any(|line| line.contains("Save") && line.contains("Hold K")), "Save's line has its hold: {text}");
     assert!(html.contains("Hold K"), "the HTML has the hold: {html}");
@@ -288,16 +289,7 @@ fn the_summary_without_a_ui_is_the_one_summarize_writes() {
     let mut rig = Rig::new(km.clone(), fixture::options(), None);
     rig.fixture.host(host.clone());
     rig.pass();
-    rig.click("Summarize…");
-    let text = rig
-        .outcomes()
-        .into_iter()
-        .rev()
-        .find_map(|o| match o {
-            Outcome::Summary { text, .. } => Some(text),
-            _ => None,
-        })
-        .expect("a summary");
+    let (text, _) = summarize(&mut rig);
     let (title, _) = text.split_once('\n').expect("a title line");
     assert_eq!(craft_menu::shortcuts::summary::text_for(&km, &host, title), text);
 }
@@ -364,6 +356,64 @@ fn a_menu_name_of_the_users_own_is_not_translated() {
 
     let summary = craft_menu::shortcuts::summary::text_for(&keymap_with_own_names(), &french(), "Shortcuts");
     assert!(summary.lines().any(|line| line == "Object") && summary.lines().any(|line| line == "Fichier"), "{summary}");
+    for name in ["Scripts › File › Run", "Scripts › Fichier › Manage", "Blur"] {
+        assert!(summary.lines().any(|line| line.starts_with(&format!("  {name}\t"))), "{name} in {summary}");
+    }
+}
+
+/// The summary names a command with the submenus between its group's menu and its label, so two scripts of one name in
+/// two folders have lines of their own. A command right under the menu, and one without a menu, has its label alone.
+#[trial]
+fn the_summary_names_the_submenus_of_a_command() {
+    let path = |parts: &[&str]| parts.iter().map(|part| (*part).to_owned()).collect::<Vec<_>>();
+    let command = |id: &str, label: &str, key: &str| CommandDef::new(id, label, Scope::app()).with_default(Binding::parse(key).expect("a chord"));
+    let catalog = vec![
+        command("script.print", "Run", "Cmd+1").with_path(path(&["File", "Scripts", "Print", "Run"])),
+        command("script.web", "Run", "Cmd+2").with_path(path(&["File", "Scripts", "Web", "Run"])),
+        command("file.save", "Save", "Cmd+S").with_path(path(&["File", "Save"])),
+        command("app.search", "Search", "Cmd+K"),
+    ];
+    let mut rig = Rig::new(Keymap::new(catalog, Scopes::new(), Platform::Mac), fixture::options(), None);
+    let (text, html) = summarize(&mut rig);
+    for name in ["Scripts › Print › Run", "Scripts › Web › Run", "Save", "Search"] {
+        assert_eq!(text.lines().filter(|line| line.starts_with(&format!("  {name}\t"))).count(), 1, "{name} in {text}");
+        assert_eq!(html.matches(&format!("<th scope=\"row\">{name}</th>")).count(), 1, "{name} in {html}");
+    }
+}
+
+/// A shortcut of another scope than its command's names that scope the same way in the table, the summary and the
+/// message about a shortcut in use: a panel by its label, and the application by the dialog's own word for it.
+#[trial]
+fn a_shortcuts_scope_has_one_name_in_the_table_the_summary_and_the_messages() {
+    let timeline = Scope::new("Timeline").expect("a scope name");
+    let command =
+        |id: &str, label: &str, scope: Scope, key: &str| CommandDef::new(id, label, scope).with_default(Binding::parse(key).expect("a chord"));
+    let catalog = vec![
+        command("timeline.loop", "Loop", timeline, "Application: Cmd+L"),
+        command("script.addLine", "Add Line", Scope::app(), "Script: Cmd+J"),
+        command("file.save", "Save", Scope::app(), "Cmd+S"),
+    ];
+    let scopes = Scopes::new().with_panel("Timeline").with_labelled_panel("Script", "Lined Script");
+    let mut rig = Rig::new(Keymap::new(catalog, scopes, Platform::Mac), fixture::options(), None);
+    let rows = "@id\tkeyboardShortcuts.application\tAppli\n".to_owned();
+    let (i18n, problems) = craft_i18n::I18n::from_owned([("fr".to_owned(), String::new(), rows)], &["fr"]);
+    assert!(problems.is_empty(), "{problems:?}");
+    let lang = i18n.from_code("fr").expect("fr is offered");
+    let app = AppInfo { id: "trial", name: "Trial", version: "0" };
+    rig.fixture.host(Arc::new(Host::builder(app).i18n(Arc::new(i18n)).lang(lang).build()));
+    rig.pass();
+
+    for (label, scope) in [("Loop", "(Appli)"), ("Add Line", "(Lined Script)")] {
+        assert!(rig.fixture.texts().iter().any(|run| run.text.contains(scope)), "the table names {scope}");
+        let (text, html) = summarize(&mut rig);
+        assert!(text.lines().any(|line| line.contains(label) && line.contains(scope)), "{label} {scope} in {text}");
+        assert!(html.contains(scope), "{scope} in {html}");
+    }
+
+    rig.click("Save: ⌘S");
+    rig.press(Modifiers::COMMAND, Key::L);
+    let said: Vec<_> = [Role::STATUS, Role::ALERT].into_iter().flat_map(|role| rig.names_with(role, "is used by")).collect();
+    assert!(said.iter().any(|text| text.contains("Loop (Appli)")), "{said:?}");
 }
 
 /// In a tree, a folder the user named like the app's submenu beside it is a menu of its own: revealing a command
