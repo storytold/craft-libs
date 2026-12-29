@@ -3234,3 +3234,31 @@ fn nosupersub_clears_an_exact_baseline_shift() {
     assert_eq!(props("Lowered").position, Some(-4.0), "{:?}", props("Lowered"));
     assert_eq!(props("Back").position, None, "{:?}", props("Back"));
 }
+
+/// Word's horizontal line is written as a rule; the borders its paragraph has on other sides stay.
+#[test]
+fn a_word_horizontal_line_keeps_its_paragraphs_other_borders() {
+    use craft_wordmodel::connector::{HorizontalRule, ShapeExtra};
+    use craft_wordmodel::para::{Float, InlineObject, ShapeKind};
+    use craft_wordmodel::props::{Align, Border, BorderStyle, Borders};
+    let line = InlineObject::Shape {
+        kind: ShapeKind::Rectangle,
+        w: 0.0,
+        h: 1.5,
+        fill: None,
+        stroke: None,
+        stroke_width: 0.0,
+        float: Float::default(),
+        story: None,
+        freeform: None,
+        effects: Default::default(),
+        extra: ShapeExtra { hr: Some(HorizontalRule { pct: 100.0, align: Align::Center, standard: true }), ..Default::default() },
+    };
+    let mut p = craft_wordmodel::Paragraph::default();
+    p.insert_object(0, line, &CharProps::default()).unwrap();
+    p.props.borders = Some(Borders { top: Some(Border { style: BorderStyle::Single, width: 1.0, ..Default::default() }), ..Default::default() });
+    let mut doc = craft_wordmodel::Document::new();
+    doc.body = vec![std::sync::Arc::new(craft_wordmodel::Block::Para(p))];
+    let rtf = export(&doc);
+    assert!(rtf.contains(r"\brdrt\brdrs") && rtf.contains(r"\brdrb\brdrs"), "{rtf}");
+}

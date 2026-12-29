@@ -751,11 +751,10 @@ impl Writer {
     }
 
     fn paragraph_borders(&mut self, p: &Para, out: &mut String) {
-        if p.kind != Kind::Rule
-            && let Some(b) = &p.borders
-        {
+        if let Some(b) = &p.borders {
             for (side, opt) in [('t', &b.top), ('l', &b.left), ('b', &b.bottom), ('r', &b.right)] {
-                if let Some(border) = opt.filter(|x| x.is_visible()) {
+                // A rule is itself the bottom border.
+                if let Some(border) = opt.filter(|x| x.is_visible() && !(side == 'b' && p.kind == Kind::Rule)) {
                     self.write_border("brdr", side, border, out);
                 }
             }

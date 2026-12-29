@@ -703,10 +703,10 @@ fn is_drawn_rule(o: Option<&InlineObject>, opts: FlowOpts) -> bool {
 }
 
 /// Makes a paragraph that showed nothing but Word's horizontal line (`drawn`) a rule, since the
-/// format would drop the shape.
+/// format would drop the shape. Its own borders stay, for a format that writes them.
 fn rule_from_line(p: &mut Para, drawn: bool) {
     if drawn && p.kind == Kind::Normal && p.list.is_none() && p.is_empty() {
-        (p.kind, p.borders) = (Kind::Rule, None);
+        p.kind = Kind::Rule;
     }
 }
 
@@ -813,8 +813,10 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, links: &mut Draw
                         // A list item's further paragraph, each piece of it.
                         item: out.item,
                     };
-                    let prev = std::mem::replace(&mut out, next);
-                    if prev.inlines.is_empty() {
+                    let mut prev = std::mem::replace(&mut out, next);
+                    // The line belongs to the piece before the break, not to the one after it.
+                    rule_from_line(&mut prev, std::mem::take(&mut drawn_rule));
+                    if prev.inlines.is_empty() && prev.kind != Kind::Rule {
                         out.page_break |= prev.page_break;
                         out.list = prev.list;
                     } else {
@@ -835,7 +837,7 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, links: &mut Draw
             if hidden_obj || obj.and_then(InlineObject::frame).is_some_and(|(_, _, f)| f.hidden) {
                 continue;
             }
-            drawn_rule |= is_drawn_rule(obj, opts);
+            drawn_rule |= is_drawn_rule(obj, opts) && !is_hidden(&doc.styles, props);
             let from = out.inlines.len();
             if let Some(items) = obj.and_then(|o| rich_inlines(doc, o, &f, opts, links)) {
                 if !buf.is_empty() {

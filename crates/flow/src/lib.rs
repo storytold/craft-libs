@@ -279,6 +279,32 @@ mod tests {
         assert_eq!(kind("", CharProps { del: Some(0), ..Default::default() }, FlowOpts::default()), Kind::Normal);
         assert_eq!(kind("", CharProps { hidden: Some(true), ..Default::default() }, FlowOpts::default()), Kind::Normal);
         assert_eq!(kind("", CharProps::default(), FlowOpts { boxes: true, ..Default::default() }), Kind::Normal);
+
+        // Hidden by the run's character style, unless the run itself shows it.
+        let styled = |hidden: Option<bool>| {
+            let mut p = Paragraph::default();
+            p.insert_object(0, line.clone(), &CharProps { style: Some("Veiled".into()), hidden, ..Default::default() }).unwrap();
+            let mut doc = Document::new();
+            std::sync::Arc::make_mut(&mut doc.styles).upsert(craft_wordmodel::styles::Style {
+                id: "Veiled".into(),
+                kind: craft_wordmodel::styles::StyleKind::Character,
+                chr: CharProps { hidden: Some(true), ..Default::default() },
+                ..Default::default()
+            });
+            flow_paras(&doc, &p)[0].kind
+        };
+        assert_eq!(styled(None), Kind::Normal);
+        assert_eq!(styled(Some(false)), Kind::Rule);
+
+        // A page break in the paragraph: only the piece with the line, and nothing else, is a rule.
+        let pieces = |text: &str, at: usize| {
+            let mut p = Paragraph::with_text(text, Default::default());
+            p.insert_object(at, line.clone(), &CharProps::default()).unwrap();
+            flow_paras(&Document::new(), &p).iter().map(|p| p.kind).collect::<Vec<_>>()
+        };
+        let page = craft_wordmodel::para::PAGE_BREAK;
+        assert_eq!(pieces(&format!("text{page}"), 4), [Kind::Normal, Kind::Normal]);
+        assert_eq!(pieces(&format!("{page}text"), 0), [Kind::Rule, Kind::Normal]);
     }
 
     /// Paragraphs of `text` in order, each with its props set by `set`.
