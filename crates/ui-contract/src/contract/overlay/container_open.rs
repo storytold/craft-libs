@@ -94,7 +94,9 @@ pub(crate) fn opener_open(stage: &mut MemoryStage, container: Id, first: &Opener
         if slot.applied != frame {
             // A context request opens, also over the open layer: a new right-click moves it to the pointer.
             slot.open = opener.trigger == Trigger::Context || !slot.open;
-            slot.by = Some((opener.id, opener.trigger, opener.opening));
+            if slot.open {
+                slot.by = Some((opener.id, opener.trigger, opener.opening));
+            }
             slot.written = Some(frame);
             if slot.open && real {
                 overlay::forget_closes_before(&ctx, container, frame);
@@ -112,16 +114,17 @@ pub(crate) fn opener_open(stage: &mut MemoryStage, container: Id, first: &Opener
             overlay::forget_closes_before(&ctx, container, frame);
         }
     }
-    for opener in first.all().filter(|opener| opener.clicked) {
+    for opener in first.all().filter(|opener| opener.clicked || opener.repeated) {
         overlay::claim_activation(&ctx, opener.id);
     }
     let (open, by) = (slot.open, slot.by);
     // A peek stage reads the slot the real stage of the pass holds, so it sees none of what that stage decided:
-    // the opener the layer opened by stays as the real stage recorded it.
+    // the opener the layer opened by stays as the real stage recorded it. A closed layer keeps its record: one that
+    // fades out stays at the anchor it had, as wide as it was.
     if !stage.is_peek() {
         with_popups(&ctx, |popups| match by {
-            Some(by) if open => popups.opened_by.insert(first.id, by),
-            _ => popups.opened_by.remove(&first.id),
+            Some(by) => popups.opened_by.insert(first.id, by),
+            None => popups.opened_by.remove(&first.id),
         });
     }
     open
@@ -174,7 +177,9 @@ impl Popup {
         let frame = crate::runtime::egui::pass::root_frame_nr(&cx.core.ctx);
         let slot = cx.core.memory.session::<OpenerOpen>(sub(opener, "opens"));
         slot.open = to.unwrap_or(!slot.open);
-        slot.by = None;
+        if slot.open {
+            slot.by = None;
+        }
         slot.written = Some(frame);
         overlay::claim_activation(&cx.core.ctx, opener);
         frame::request_repaint(&cx.core.ctx);

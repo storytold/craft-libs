@@ -1,8 +1,9 @@
 use super::bounds::{describe, is_container, mask_extent, nodes_bounds, pages, rect, tree_bounds, union};
 use super::{
-    Affine, Archive, BTreeMap, Blend, Document, Effect, Error, HashSet, Image, Kind, Limits, Node, ObjId, Paint, Path, Point, Rect, Spread, Stream,
-    Tag, paint, stream,
+    Affine, Archive, BTreeMap, Blend, Document, Effect, Error, HashMap, HashSet, Image, Kind, Limits, Node, ObjId, Paint, Path, Point, Rect, Spread,
+    Stream, Tag, paint, stream,
 };
+use crate::source::Src;
 
 /// Largest embedded colour profile kept (real CMYK profiles are a few megabytes).
 const MAX_PROFILE_BYTES: usize = 32 << 20;
@@ -10,64 +11,43 @@ const MAX_PROFILE_BYTES: usize = 32 << 20;
 /// Deepest layer nesting followed; deeper content is reported, not imported.
 pub(super) const MAX_TREE_DEPTH: usize = 128;
 
-/// Total layer nodes imported.
-const MAX_NODES: usize = 500_000;
-
-/// Pixels of pixel layers a reader starts with; [`read`] sets what [`Limits::max_pixel_bytes`]
-/// allows (this many by default: 2 GiB as RGBA).
-const MAX_LAYER_PIXELS: u64 = 512 << 20;
-
 /// Embedded documents inside embedded documents are followed this deep.
 const MAX_EMBED_DEPTH: usize = 4;
-
-/// Characters of all stories together (a story may be shared by many text layers).
-const MAX_DOCUMENT_CHARS: usize = 16 << 20;
-
-/// Table cells of all tables together (each becomes a text object with its edge lines).
-const MAX_DOCUMENT_CELLS: usize = 1 << 18;
-
-/// Points of all strokes' pressure curves together (a stroke style may be shared by many layers).
-const MAX_DOCUMENT_PRESSURE_POINTS: usize = 1 << 20;
-
-/// Child references inspected, page rectangles produced, and outline segments retained, in all
-/// (shared objects are visited once per link, so each visit is charged). Real documents stay
-/// within a few times [`MAX_NODES`]; this leaves ~30x headroom over that.
-const MAX_DOCUMENT_WORK: usize = 1 << 24;
-
-/// Owned layer-name characters kept in all (each visit of a shared object keeps its own copy).
-const MAX_DOCUMENT_NAME_CHARS: usize = 16 << 20;
 
 /// What a whole read may still use. Shared objects can be linked from many layers, and embedded
 /// documents are read with what their embedding document left, so linking or embedding the
 /// same content many times can't multiply the work.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Budget {
-    /// Layer nodes ([`MAX_NODES`] in all).
+    /// Layer nodes ([`Limits::max_layers`] in all).
     pub(crate) nodes: usize,
     /// Pixels the pixel layers may decode ([`Limits::max_pixel_bytes`] as RGBA in all).
     pub(crate) pixels: u64,
-    /// Characters of stories ([`MAX_DOCUMENT_CHARS`] in all).
+    /// Characters of stories ([`Limits::max_chars`] in all).
     pub(crate) chars: usize,
-    /// Table cells ([`MAX_DOCUMENT_CELLS`] in all).
+    /// Table cells ([`Limits::max_cells`] in all).
     pub(crate) cells: usize,
-    /// Points of pressure curves ([`MAX_DOCUMENT_PRESSURE_POINTS`] in all).
+    /// Points of pressure curves ([`Limits::max_pressure_points`] in all).
     pub(crate) pressure: usize,
-    /// Child references, page rectangles and outline segments ([`MAX_DOCUMENT_WORK`] in all).
+    /// Child references, page rectangles and outline segments ([`Limits::max_work`] in all).
     pub(crate) work: usize,
-    /// Layer-name characters ([`MAX_DOCUMENT_NAME_CHARS`] in all).
+    /// Layer-name characters ([`Limits::max_layer_name_chars`] in all).
     pub(crate) name_chars: usize,
 }
 
 impl Budget {
-    pub(crate) const FULL: Budget = Budget {
-        nodes: MAX_NODES,
-        pixels: MAX_LAYER_PIXELS,
-        chars: MAX_DOCUMENT_CHARS,
-        cells: MAX_DOCUMENT_CELLS,
-        pressure: MAX_DOCUMENT_PRESSURE_POINTS,
-        work: MAX_DOCUMENT_WORK,
-        name_chars: MAX_DOCUMENT_NAME_CHARS,
-    };
+    /// What a read within `limits` starts with.
+    pub(crate) fn new(limits: &Limits) -> Self {
+        Self {
+            nodes: limits.max_layers,
+            pixels: u64::try_from(limits.max_pixel_bytes / 4).unwrap_or(u64::MAX),
+            chars: limits.max_chars,
+            cells: limits.max_cells,
+            pressure: limits.max_pressure_points,
+            work: limits.max_work,
+            name_chars: limits.max_layer_name_chars,
+        }
+    }
 
     /// Take `n` units of work, or fail the read.
     pub(crate) fn spend(&mut self, n: usize) -> Result<(), Error> {
@@ -78,8 +58,26 @@ impl Budget {
 
 /// Read a document: archive, `doc.dat` and the model.
 pub fn read(bytes: &[u8], limits: Limits) -> Result<Document, Error> {
-    let pixels = u64::try_from(limits.max_pixel_bytes / 4).unwrap_or(u64::MAX);
-    read_at(bytes, limits, &mut Budget { pixels, ..Budget::FULL }, Affine::IDENTITY, 0).document
+    read_src(Src::Bytes(bytes), limits)
+}
+
+/// [`read`] of a file that is read by ranges: its header, its tables and the entries the document
+/// uses. The document is that of [`read`]. Gives [`Error::Io`] when the source could not be read,
+/// also for a part that a document is read without when it is damaged.
+///
+/// The source is asked ([`ByteSource::check_memory`](crate::ByteSource::check_memory)) before memory
+/// is allocated for a range of the file, the tables of the archive, an unpacked entry, the objects of
+/// a stream and the pixels of a layer or an embedded image. Allocations smaller than 1 MiB for the
+/// tables and objects are announced together, 1 MiB at a time. Ranges, entry buffers and pixel
+/// buffers are announced at their own sizes. When the source refuses, the read ends with the
+/// [`Error::Io`] of its error. The decoders' own buffers and the [`Document`] made from the objects
+/// are not announced.
+pub fn read_from(source: &(dyn crate::ByteSource + Sync), limits: Limits) -> Result<Document, Error> {
+    read_src(Src::Ranges(source), limits)
+}
+
+fn read_src(src: Src<'_>, limits: Limits) -> Result<Document, Error> {
+    read_at(src, limits, &mut Budget::new(&limits), Affine::IDENTITY, 0).document
 }
 
 /// A document read by [`read_at`] (or why it couldn't be), with the bytes its archive extracted
@@ -94,18 +92,19 @@ struct ReadAt {
 /// The most characters of a layer's name kept.
 const MAX_NAME_CHARS: usize = 1024;
 
-fn read_at(bytes: &[u8], limits: Limits, budget: &mut Budget, base: Affine, depth: usize) -> ReadAt {
-    let mut archive = match Archive::open(bytes, limits) {
+fn read_at(src: Src<'_>, limits: Limits, budget: &mut Budget, base: Affine, depth: usize) -> ReadAt {
+    let mut archive = match Archive::open_src(src, limits) {
         Ok(a) => a,
         Err(e) => return ReadAt { document: Err(e), extracted: 0 },
     };
     let document = read_archive(&mut archive, budget, base, depth);
+    let document = archive.unread().map_or(document, Err);
     ReadAt { document, extracted: archive.extracted() }
 }
 
 fn read_archive(archive: &mut Archive, budget: &mut Budget, base: Affine, depth: usize) -> Result<Document, Error> {
     let doc = archive.read("doc.dat")?;
-    let s = stream::parse(&doc)?;
+    let s = stream::parse_from(archive.src(), &doc, archive.limits())?;
     // The parsed stream owns copies of all it needs: the inflated bytes (hundreds of megabytes
     // for a large document) are not held while the model is built.
     drop(doc);
@@ -132,6 +131,8 @@ pub(crate) struct Reader<'s, 'a, 'b> {
     pending: Option<Vec<Node>>,
     /// The master spreads, in the order of [`Document::masters`].
     master_ids: Vec<ObjId>,
+    /// The characters of the text objects counted so far, as `text::length` counts them.
+    pub(crate) text_lengths: HashMap<(ObjId, bool), usize>,
     /// What the rest of the read may use.
     pub(crate) budget: Budget,
 }
@@ -139,6 +140,7 @@ pub(crate) struct Reader<'s, 'a, 'b> {
 impl<'s, 'a, 'b> Reader<'s, 'a, 'b> {
     pub(crate) fn new(s: &'s Stream, archive: &'b mut Archive<'a>, base: Affine, depth: usize) -> Self {
         let [a, b, c, d, ..] = base.0;
+        let budget = Budget::new(archive.limits());
         Self {
             s,
             archive,
@@ -150,7 +152,8 @@ impl<'s, 'a, 'b> Reader<'s, 'a, 'b> {
             depth,
             pending: None,
             master_ids: Vec::new(),
-            budget: Budget::FULL,
+            text_lengths: HashMap::new(),
+            budget,
         }
     }
 
@@ -210,7 +213,8 @@ impl<'s, 'a, 'b> Reader<'s, 'a, 'b> {
             .obj(root, b"CMYP")
             .and_then(|p| s.bytes(p, b"Data"))
             .filter(|b| b.len() <= MAX_PROFILE_BYTES && b.get(16..20) == Some(b"CMYK".as_slice()))
-            .map(<[u8]>::to_vec);
+            .map(|b| self.archive.src().copy(b))
+            .transpose()?;
         let warnings = std::mem::take(&mut self.warnings).into_iter().map(|(w, n)| if n > 1 { format!("{w} ({n}×)") } else { w }).collect();
         Ok(Document { dpi: self.dpi, spreads, masters, saved_by, warnings, cmyk_profile })
     }
@@ -292,7 +296,11 @@ impl<'s, 'a, 'b> Reader<'s, 'a, 'b> {
         let world = local.then(parent);
         let class = s.class(id).unwrap_or(Tag(0));
         // A layer name is short; a long one is cut, as every visit of a shared object keeps a copy.
-        let name: String = s.str(id, b"Desc").unwrap_or_default().chars().take(MAX_NAME_CHARS.min(self.budget.name_chars)).collect();
+        let mut rest = s.str(id, b"Desc").unwrap_or_default().chars().take(MAX_NAME_CHARS);
+        let name: String = rest.by_ref().take(self.budget.name_chars).collect();
+        if rest.next().is_some() {
+            self.warn("layer names beyond the characters one document may hold (cut)");
+        }
         self.budget.name_chars -= name.chars().count();
         let visible = s.bool(id, b"Visi").unwrap_or(true);
         let locked = s.bool(id, b"Edtb").is_some_and(|e| !e);
@@ -392,7 +400,7 @@ impl<'s, 'a, 'b> Reader<'s, 'a, 'b> {
                     self.pending = Some(nodes);
                     Kind::Group
                 }
-                None => match crate::raster::embedded(self, id, world)? {
+                None => match self.archive.unread().map_or_else(|| crate::raster::embedded(self, id, world), Err)? {
                     Some(img) => {
                         self.warn("embedded documents and symbols (imported as pictures of them)");
                         Kind::Image(img)
@@ -566,9 +574,15 @@ impl<'s, 'a, 'b> Reader<'s, 'a, 'b> {
         Ok((mask, pixels))
     }
 
+    /// Says why an embedded document is not read as editable content.
+    fn unread_embedded(&mut self, e: Error) {
+        self.warn(format!("embedded documents that could not be read ({e})"));
+    }
+
     /// The content of an Affinity document embedded in this one (`EmbN` whose `EmbC` entry holds
     /// `EmDc`, four more bytes and a complete Affinity document): its first spread's nodes,
-    /// placed so the centre of its page, first artboard or content is the node's origin.
+    /// placed so the centre of its page, first artboard or content is the node's origin. When its
+    /// source could not be read or refused memory, [`Archive::unread`] of this archive says so.
     fn embedded_document(&mut self, id: ObjId, world: Affine) -> Option<Vec<Node>> {
         let s = self.s;
         let entry = s.obj(id, b"Bitm").and_then(|b| s.obj(b, b"EmCn")).and_then(|c| s.entry(c, b"EmbC"))?.to_string();
@@ -579,7 +593,17 @@ impl<'s, 'a, 'b> Reader<'s, 'a, 'b> {
             self.warn("embedded documents nested more than four deep");
             return None;
         }
-        let data = self.archive.read(&entry).ok()?;
+        let data = match self.archive.read(&entry) {
+            Ok(data) => data,
+            Err(e) => {
+                // Its cached picture is used, and a damaged or missing entry is not said. A caller can
+                // raise the limit that kept the entry out.
+                if matches!(e, Error::Limit(_)) {
+                    self.unread_embedded(e);
+                }
+                return None;
+            }
+        };
         let inner = data.strip_prefix(b"EmDc").and_then(|d| d.get(4..))?;
         if !crate::is_affinity(inner) {
             return None;
@@ -588,8 +612,9 @@ impl<'s, 'a, 'b> Reader<'s, 'a, 'b> {
         // Both readings are charged to the budget and the archive's limits, also when they fail:
         // each does the work.
         let mut budget = self.budget;
-        let probe = read_at(inner, self.archive.remaining(), &mut budget, Affine::IDENTITY, self.depth + 1);
+        let probe = read_at(self.archive.src().unpacked(inner), self.archive.remaining(), &mut budget, Affine::IDENTITY, self.depth + 1);
         self.budget = budget;
+        self.archive.note_unread(&probe.document);
         if self.archive.charge(probe.extracted).is_err() {
             self.warn("embedded documents beyond the size limit (left out)");
             return None;
@@ -597,7 +622,7 @@ impl<'s, 'a, 'b> Reader<'s, 'a, 'b> {
         let probe = match probe.document {
             Ok(d) => d,
             Err(e) => {
-                self.warn(format!("embedded documents that could not be read ({e})"));
+                self.unread_embedded(e);
                 return None;
             }
         };
@@ -618,13 +643,20 @@ impl<'s, 'a, 'b> Reader<'s, 'a, 'b> {
             return None;
         }
         let mut budget = self.budget;
-        let placed = read_at(inner, self.archive.remaining(), &mut budget, base, self.depth + 1);
+        let placed = read_at(self.archive.src().unpacked(inner), self.archive.remaining(), &mut budget, base, self.depth + 1);
         self.budget = budget;
+        self.archive.note_unread(&placed.document);
         if self.archive.charge(placed.extracted).is_err() {
             self.warn("embedded documents beyond the size limit (left out)");
             return None;
         }
-        let doc = placed.document.ok()?;
+        let doc = match placed.document {
+            Ok(d) => d,
+            Err(e) => {
+                self.unread_embedded(e);
+                return None;
+            }
+        };
         for w in doc.warnings {
             self.warn(format!("{w} [in embedded documents]"));
         }
@@ -697,8 +729,9 @@ mod budget_tests {
 
     #[test]
     fn shared_work_is_bounded() {
-        let mut b = Budget::FULL;
-        assert!(b.spend(MAX_DOCUMENT_WORK).is_ok());
+        let limits = Limits::default();
+        let mut b = Budget::new(&limits);
+        assert!(b.spend(limits.max_work).is_ok());
         assert_eq!(b.spend(1), Err(Error::Limit("too much shared geometry or page data")));
     }
 }

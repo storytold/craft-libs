@@ -54,15 +54,15 @@ pub use crate::codecs::exr_cryptomatte::{cryptomatte_id, cryptomatte_key, crypto
 pub use crate::codecs::gif_frames::{AnimationFrame, MAX_GIF_FRAMES};
 pub use crate::codecs::jpeg::{jpeg_photoshop_resources, validate_jpeg_rgba8};
 pub use crate::codecs::png::{
-    PngDecodeRows, PngExtras, PngHeader, PngPalette, PngRowSink, PngRows, SharedBytes, encode_indexed as encode_png_indexed,
-    encode_indexed_with_icc as encode_png_indexed_with_icc, encode_pq as encode_png_pq, encode_rgba8 as encode_png_rgba8, palette as png_palette,
-    stereo as png_stereo,
+    PngDecodeRows, PngExtras, PngHeader, PngPalette, PngRestarts, PngRowSink, PngRows, PngSeekRows, SharedBytes,
+    encode_indexed as encode_png_indexed, encode_indexed_with_icc as encode_png_indexed_with_icc, encode_pq as encode_png_pq,
+    encode_rgba8 as encode_png_rgba8, palette as png_palette, stereo as png_stereo,
 };
 pub use crate::codecs::tiff::{
     PhotoshopTags as TiffPhotoshopTags, TiffBands, encode_plain_rgba16 as encode_tiff_plain_rgba16, photoshop_tags as tiff_photoshop_tags,
     writes_little_endian as tiff_writes_little_endian,
 };
-pub use crate::codecs::tiff_ifd::{ExtraSampleKind, InkSet, TiffInfo, TiffPage, TiffPageKind};
+pub use crate::codecs::tiff_ifd::{ExtraSampleKind, InkSet, TiffDefaultPage, TiffInfo, TiffPage, TiffPageKind};
 pub use crate::error::CodecError;
 pub use crate::exif_color::{EXIF_COLOR_SPACE_SRGB, exif_color_space};
 pub use crate::fidelity::{FidelityWarning, fidelity_warnings, fidelity_warnings_with};
@@ -111,7 +111,7 @@ use crate::codecs::sunraster;
 use crate::codecs::webp;
 #[cfg(feature = "xpm")]
 use crate::codecs::xpm;
-use crate::codecs::{bmp, heif, jpeg, jxl, pcx, png, tiff, via_image};
+use crate::codecs::{bmp, heif, jpeg, jxl, pcx, png, tiff, tiff_ifd, via_image};
 
 /// `$codec` in a build with the Cargo feature `$feature`, else the error naming that feature.
 macro_rules! gated {
@@ -445,7 +445,28 @@ pub fn encode_bmp_indexed_with_dpi(
 /// main IFD chain and its SubIFDs, each with its size, kind (page, reduced-resolution copy or
 /// mask) and storage. [`TiffInfo::default_page`] is the page [`decode`] opens.
 pub fn tiff_info(bytes: &[u8]) -> Result<TiffInfo, CodecError> {
-    crate::codecs::tiff_ifd::tiff_info(bytes)
+    tiff_ifd::tiff_info(bytes)
+}
+
+/// The page [`TiffInfo::default_page`] names, with its directory's offset: the first of the main
+/// chain that has a size and is neither a reduced-resolution copy nor a mask. No directory after
+/// that page is read. When [`tiff_info`] lists no such page, it is the first directory. An error
+/// when the bytes are not a TIFF or the first directory cannot be read. This does not check that
+/// [`decode`] can open the file: a camera raw file built on TIFF, which `decode` refuses, has a
+/// default page too.
+pub fn tiff_default_page(bytes: &[u8]) -> Result<TiffDefaultPage, CodecError> {
+    tiff_ifd::default_page(bytes)
+}
+
+/// The resolution of the TIFF or BigTIFF directory at `ifd_offset` ([`TiffPage::ifd_offset`] or
+/// [`TiffDefaultPage::ifd_offset`]) in pixels per inch, horizontal then vertical, along the stored
+/// pixels' axes: what [`Metadata::dpi`] holds for that page when it is decoded with
+/// [`DecodeOptions::keep_orientation`], before it is rounded to `f32`. An absent or unreadable
+/// ResolutionUnit means inches. `None` when the directory cannot be read, lacks an XResolution or
+/// YResolution that is positive and finite as an `f32`, or gives them without an absolute unit.
+pub fn tiff_directory_resolution(bytes: &[u8], ifd_offset: u64) -> Option<(f64, f64)> {
+    let file = tiff_ifd::File::parse(bytes)?;
+    tiff_ifd::resolution_of(&file, &file.ifd(ifd_offset)?)
 }
 
 /// Decodes page `page` (an index into [`tiff_info`]'s `pages`) of a TIFF or BigTIFF file,
@@ -510,7 +531,7 @@ pub fn has_unretained_source_data(bytes: &[u8]) -> Result<bool, CodecError> {
         Some(Format::Png) => png::has_additional_images(bytes),
         Some(Format::WebP) => gated!("webp", Format::WebP, Ok(webp_is_animated(bytes))),
         Some(Format::Tiff) => {
-            let info = tiff_info(bytes)?;
+            let info = tiff_ifd::directories(&tiff_ifd::parse(bytes)?)?;
             if !info.complete {
                 return Err(CodecError::malformed(Format::Tiff, "cannot inspect every source image directory"));
             }
@@ -712,7 +733,7 @@ pub fn encode_to_seekable(
 #[cfg(test)]
 mod writer_tests {
     use super::*;
-    use std::io::{self, Cursor, Write};
+    use std::io::{self, Write};
     struct Refuse(usize);
     impl Write for Refuse {
         fn write(&mut self, b: &[u8]) -> io::Result<usize> {
@@ -764,8 +785,8 @@ mod writer_tests {
         let opts = EncodeOptions { exr_chromaticities: Some([[0.64, 0.33], [0.30, 0.60], [0.15, 0.06], [0.3127, 0.3290]]), ..Default::default() };
         let reference = encode(&image, Format::OpenExr, &opts).unwrap();
         let mut short = vec![0; reference.len() / 2];
-        assert!(encode_to_seekable(&mut Cursor::new(short.as_mut_slice()), &image, Format::OpenExr, &opts).is_err());
-        let mut out = Cursor::new(Vec::new());
+        assert!(encode_to_seekable(&mut io::Cursor::new(short.as_mut_slice()), &image, Format::OpenExr, &opts).is_err());
+        let mut out = io::Cursor::new(Vec::new());
         out.write_all(b"prefix").unwrap();
         encode_to_seekable(&mut out, &image, Format::OpenExr, &opts).unwrap();
         let end = out.position() as usize;
