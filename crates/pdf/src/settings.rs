@@ -348,6 +348,10 @@ pub struct PdfSettings {
     /// In files without a standard, a page with a side over 14,400 pt is written at its size in
     /// points, without `UserUnit`.
     pub long_pages_in_points: bool,
+    /// Write a tagged PDF: a structure tree that gives assistive software the text in reading order.
+    /// PDF 1.3 files ([`Self::pdf13`]) can't have one. The app's writer builds the tree; this crate's
+    /// doesn't read it.
+    pub tagged: bool,
     #[allow(missing_docs)]
     pub compression: CompressionSettings,
     #[allow(missing_docs)]
@@ -378,6 +382,7 @@ impl Default for PdfSettings {
             create_layers: Default::default(),
             include_non_printing: Default::default(),
             long_pages_in_points: true,
+            tagged: Default::default(),
             compression: Default::default(),
             marks: Default::default(),
             bleed: Default::default(),

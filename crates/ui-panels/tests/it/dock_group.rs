@@ -4,7 +4,7 @@ use craft_behavior::dock::DockEdge;
 use craft_behavior::{Metrics, PartKey, Sense};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Common, Component, Cx, MeasureCx, PartsCx, Show as _, ShowContainer as _};
-use craft_ui::docking::{DockCommands, DockGroup, DragUnit, GroupGrip, PanelKey, PanelTitle, Titles};
+use craft_ui::docking::{DockCommands, DockGroup, DragUnit, GroupGrip, PanelKey, PanelTitle, Titles, ZoneRule};
 use craft_ui::menu::PanelRow;
 use craft_ui::runtime::commands::CommandRef;
 use craft_ui::style::{ComponentStyle, StyleCx};
@@ -1249,7 +1249,7 @@ fn a_panel_at_a_point_is_the_top_layers_active_panel() {
         let _ = window.show_group(ui, move |ui, _| {
             let members = [3usize, 4];
             let group = DockGroup::new(3usize, Titles::from_content(floating.clone()), PanelKey::of(&3usize));
-            let group = group.members(&members).dock(dock).in_window();
+            let group = group.members(&members).dock(dock).zones(ZoneRule::Window);
             let _ = group.show(ui, |_, _| ());
         });
     });

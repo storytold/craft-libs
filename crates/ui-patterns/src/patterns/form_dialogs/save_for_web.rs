@@ -325,6 +325,8 @@ enum WebInput {
     OptimizeStart(OptimizeStart),
     OptimizeUse(OptimizeScope),
     OptimizeGo,
+    /// Picks a preset by name. `None` clears the pick when a settings change restores the generated table.
+    Preset(Option<String>),
 }
 
 /// What the dialog keeps in its root container's slot besides the settings.
@@ -354,6 +356,11 @@ struct Live {
     speed: f64,
     /// The Preset row's picker.
     preset: PresetState<String>,
+    /// The preset picked last, which the Preset row names while the settings are its own: another preset can have the
+    /// same settings and another color table. `None` once a `Restore` event drops its table.
+    picked_preset: Option<String>,
+    /// The new name of the picked preset after a Rename, until the host lists the preset under it.
+    renamed_preset: Option<String>,
     optimize: OptimizeRows,
 }
 
@@ -392,6 +399,8 @@ impl Default for Live {
             editing: None,
             speed: OPENING_SPEED,
             preset: PresetState::new(),
+            picked_preset: None,
+            renamed_preset: None,
             optimize: OptimizeRows::default(),
         }
     }
@@ -447,7 +456,26 @@ impl Live {
                 WebInput::OptimizeStart(start) => self.optimize.start = *start,
                 WebInput::OptimizeUse(scope) => self.optimize.scope = *scope,
                 WebInput::OptimizeGo => asked.optimize_request = Some(self.optimize.request(options)),
+                WebInput::Preset(name) => self.pick_preset(name.clone()),
             }
+        }
+    }
+
+    /// Tracks the pick and clears any pending variant selection. A pick requests new encodes for its table.
+    fn pick_preset(&mut self, name: Option<String>) {
+        if name.is_some() {
+            self.revision += 1;
+        }
+        self.picked_preset = name;
+        self.renamed_preset = None;
+        self.pending_variant = None;
+    }
+
+    /// Keeps the pick on a listed preset: a renamed one goes on under its new name once `names` lists it in place of the
+    /// old one, and a pick that is not listed is dropped.
+    fn follow_pick(&mut self, names: &[String]) {
+        if self.picked_preset.as_ref().is_some_and(|name| !names.contains(name)) {
+            self.picked_preset = self.renamed_preset.take().filter(|name| names.contains(name));
         }
     }
 
@@ -562,7 +590,8 @@ impl WebPictures {
 /// - Color Table: an indexed format whose shown pane carries a palette lists it in a multi-select table with the
 ///   host's [`TableMarks`]; the icon buttons, the table menu and the Delete key file [`ColorTableEvent`]s on the
 ///   selected colours, and opening an entry files a colour request keyed [`PALETTE_COLOR_KEY`], whose answer becomes a
-///   `Shift` event. A change of format, colour count, palette method or preset, or adoption of a variant, files a `Restore` event. A host answer
+///   `Shift` event. A change of format, colour count or palette method, or adoption of a variant, files a `Restore`
+///   event. A preset pick files a `Preset` event after any `Restore` from the pick's settings. A host answer
 ///   applies in the pass that takes it; a second pass of the same frame sees none.
 /// - Encoding is the app's: [`SaveForWebOutput::wanted_variants`] lists the panes to encode; the app answers with
 ///   [`WebVariant`]s in `pictures`, and the dialog drops none: the owner of the pictures drops stale ones
@@ -933,6 +962,13 @@ impl<'a> SaveForWebDialog<'a> {
             if adopted_variant || reduction != before.0.reduction() || bound_reduction_changed {
                 asked.table.push(ColorTableEvent { edit: ColorTableEdit::Restore, colors: Vec::new() });
             }
+            if asked.table.iter().any(|event| matches!(event.edit, ColorTableEdit::Restore)) {
+                live.picked_preset = None;
+            }
+            if let Some(name) = asked.picked_preset.take() {
+                live.pick_preset(Some(name.clone()));
+                asked.table.push(ColorTableEvent { edit: ColorTableEdit::Preset(name), colors: Vec::new() });
+            }
             if bound_changed || (options.clone(), live.link.pixels(), live.view, live.frame) != before {
                 live.revision += 1;
             }
@@ -1045,6 +1081,7 @@ fn result_of(options: SaveForWebOptions, path: Option<PathBuf>, size: PixelSize,
         path,
         width: size.width,
         height: size.height,
+        table_events: Vec::new(),
         remember: remember.map(|key| (key, Last { view, options: options.without_document_fields() })),
     }
 }

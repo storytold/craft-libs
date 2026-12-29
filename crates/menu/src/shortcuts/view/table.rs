@@ -53,7 +53,6 @@ enum CellKind {
     Hold,
     Clicks,
 }
-const PATH_SEPARATOR: &str = " \u{203a} ";
 /// The look of a group header, over its section row; the index is the header's line.
 const HEADER: PartKey = PartKey::new("group_header");
 /// The disclosure triangle in a group header's disclosure column; the index is the header's line.
@@ -430,7 +429,20 @@ impl<'r> CommandRow<'r> {
         if matches!(line, Line::Row(_)) && env.editable {
             row = row.tooltip(words.record_hint.clone());
         }
-        if conflict { row.description(words.shares_a_shortcut.as_str().to_owned()).label(name) } else { row.label(name) }
+        // The menus painted before the label, which the name leaves out.
+        let menus = match line {
+            Line::Row(row) if !row.prefix.is_empty() => Some(row.prefix.join(rows::PATH_SEPARATOR)),
+            _ => None,
+        };
+        let mut described: Vec<String> = menus.into_iter().chain(conflict.then(|| words.shares_a_shortcut.as_str().to_owned())).collect();
+        if !described.is_empty() {
+            // A row with a description reports it in place of its tooltip.
+            if env.editable {
+                described.push(words.record_hint.as_str().to_owned());
+            }
+            row = row.description(described.join(". "));
+        }
+        row.label(name)
     }
 
     fn cell(&self, column: ColumnKey) -> Rect {
@@ -636,7 +648,7 @@ impl CommandRow<'_> {
         let mut spans = Vec::new();
         for part in &line.prefix {
             spans.push(Span::new(part.as_str()).muted());
-            spans.push(Span::new(PATH_SEPARATOR).muted());
+            spans.push(Span::new(rows::PATH_SEPARATOR).muted());
         }
         spans.push(Span::new(line.label.as_str()));
         if line.cycles {
