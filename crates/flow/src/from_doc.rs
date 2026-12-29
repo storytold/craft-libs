@@ -710,7 +710,10 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, links: &mut Draw
     let mut done: Vec<Para> = Vec::new();
     // A side of width 0 (a DOCX border without `w:sz`) is drawn at the thinnest line here: no
     // format below has a border that is drawn and still takes no room (storytold/wordcraft#5065).
-    let borders = if kind == Kind::Rule { None } else { p.props.borders.map(|b| b.as_drawn()).filter(|b| b.takes_room()) };
+    // Borders that take no room only matter where they turn off the paragraph style's.
+    let style_borders = || doc.styles.resolve_para(&ParaProps { style: p.props.style.clone(), ..Default::default() }).borders;
+    let borders = if kind == Kind::Rule { None } else { p.props.borders.map(|b| b.as_drawn()) }
+        .filter(|b| b.takes_room() || style_borders().is_some_and(|s| s.as_drawn().takes_room()));
     let mut out = Para {
         kind,
         list,

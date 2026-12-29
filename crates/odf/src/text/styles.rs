@@ -1044,6 +1044,25 @@ fn border_sides(a: &Attrs) -> Option<Borders> {
     (b.top.is_some() || b.left.is_some() || b.bottom.is_some() || b.right.is_some()).then_some(b)
 }
 
+/// The paragraph borders a style chain (nearest first) gives when its first `own` styles state
+/// some: each side from the nearest style that states it, since a paragraph's or style's borders
+/// replace those of the style under it whole in the document model. Borders that take no room
+/// are left out, unless they turn off ones from past `own`. The common `Standard` holds document
+/// defaults and doesn't count.
+fn chain_borders(chain: &[(&str, &StyleInfo)], own: usize) -> Option<Borders> {
+    let stated = |part: &[(&str, &StyleInfo)]| {
+        part.iter().rev().filter(|(n, s)| s.auto || *n != "Standard").filter_map(|(_, s)| s.para_borders).reduce(|mut under, over| {
+            under.overlay(&over);
+            under
+        })
+    };
+    let (own, under) = chain.split_at_checked(own)?;
+    let mut borders = stated(under).unwrap_or_default();
+    let inherited = borders.takes_room();
+    borders.overlay(&stated(own)?);
+    (inherited || borders.takes_room()).then_some(borders)
+}
+
 /// A list style's level (ODF 1.3 §16.31–16.33): numbered or not, its label and start value.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct ListLevel {
@@ -1694,7 +1713,7 @@ impl Styles {
                     overlay_spacing(&mut spacing, &s.spacing);
                 }
                 let align = chain.iter().find_map(|(_, s)| s.align);
-                let borders = chain.iter().find_map(|(_, s)| s.para_borders).filter(|b| b.takes_room());
+                let borders = chain_borders(&chain, chain.len());
                 let keep_next = chain.iter().find_map(|(_, s)| s.keep_next).unwrap_or(false);
                 let contextual = chain.iter().find_map(|(_, s)| s.contextual);
                 let shading = chain.iter().find_map(|(_, s)| s.para_shading).or_else(|| {
@@ -1804,7 +1823,7 @@ impl Styles {
             fmt,
             spacing: s.spacing,
             tabs: s.tabs.clone(),
-            borders: s.para_borders.filter(|b| b.takes_room()),
+            borders: chain_borders(&self.chain(odt), 1),
             shading: shading.flatten(),
             shading_auto: shading == Some(None),
             contextual: s.contextual,
@@ -1872,7 +1891,7 @@ impl Styles {
         let tabs = chain.iter().take(kind_at).filter(|(n, s)| s.auto || *n != "Standard").find_map(|(_, s)| s.tabs.clone());
         // Borders and background: the nearest in the chain, the kind's style and Standard aside.
         let own = || chain.iter().take(kind_at).filter(|(n, s)| s.auto || *n != "Standard");
-        let borders = own().find_map(|(_, s)| s.para_borders).filter(|b| b.takes_room());
+        let borders = chain_borders(&chain, kind_at);
         let shading = own().find_map(|(_, s)| s.para_shading).or_else(|| {
             // A parentless automatic style also starts at the default style, not Standard.
             chain

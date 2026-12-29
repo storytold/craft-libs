@@ -326,12 +326,13 @@ pub(in crate::text) fn odf_name(id: &str) -> String {
     if out.is_empty() { "Custom".into() } else { out }
 }
 
-/// `fo:border-*` and `fo:padding-*` attributes for paragraph borders `b`, when a side shows.
+/// `fo:border-*` and `fo:padding-*` attributes for paragraph borders `b`, when it states a side:
+/// one without a line is `none`, which turns off the line of a style under it.
 pub(in crate::text) fn border_attrs(b: Option<Borders>) -> String {
     let mut p = String::new();
     // A side without a line may still hold padding (read from ODF), which keeps its room.
     let padded = |l: &Border| !l.is_visible() && l.space.is_finite() && l.space > 0.0;
-    let Some(b) = b.filter(|b| b.any_visible() || [b.top, b.left, b.bottom, b.right].iter().flatten().any(padded)) else { return p };
+    let Some(b) = b.filter(|b| [b.top, b.left, b.bottom, b.right].iter().any(Option::is_some)) else { return p };
     for (side, line) in [("top", b.top), ("left", b.left), ("bottom", b.bottom), ("right", b.right)] {
         let shown = line.filter(|l| l.is_visible());
         p.push_str(&format!(" fo:border-{side}=\"{}\"", odf_border(shown)));
