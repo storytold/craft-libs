@@ -75,7 +75,8 @@ pub fn slot_records(ctx: &Context) -> usize {
 }
 
 /// What the runtime keeps by component id in `ctx`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct KeptById {
     /// The memoized views, `Lazy` children and collection rows with an entry in the current viewport.
     pub children: usize,
@@ -83,7 +84,7 @@ pub struct KeptById {
     pub scroll_areas: usize,
     /// The ended shown lives with a record.
     pub ended: usize,
-    /// The popup owner and layer opener records.
+    /// The popup owner, layer opener and pointer opening records.
     pub popup_owners: usize,
     /// The memory slots of every lifetime, including session and saved slots that stay when a component goes,
     /// such as a scroll area's position.

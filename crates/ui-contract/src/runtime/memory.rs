@@ -286,6 +286,8 @@ pub(crate) struct Registry {
     ended: FastMap<Id, u64>,
     /// The newest generation `ended` has dropped records of, 0 while it has dropped none.
     ended_floor: u64,
+    /// What the services above the runtime do when shown lives end (`register_ended_hook`).
+    ended_hooks: FastMap<TypeId, fn(&Context, &IdSet)>,
     /// Writes of the saved value under each key's id made outside a component's edit (`set_saved_value`,
     /// `forget_saved`), which a saved binding in a memoized view's props feeds.
     saved_writes: FastMap<Id, u64>,
@@ -437,8 +439,9 @@ fn end_lives(reg: &mut Registry, owners: impl IntoIterator<Item = Id>) {
 /// How many ended owners the registry records at least before it drops the oldest records.
 const ENDED: usize = 1024;
 
-/// Drops the older half of the ended owners' records once they are more than `ENDED` and more than twice the owners
-/// shown: an owner under an id that never shows again (a closed document's control) leaves no record for good.
+/// Drops the ended owners' records up to and including the median generation once they are more than `ENDED` and more
+/// than twice the owners shown: an owner under an id that never shows again (a closed document's control) leaves no
+/// record for good. The records of owners that ended in one generation go together.
 fn drop_old_ends(reg: &mut Registry) {
     let count = reg.ended.len();
     if count <= ENDED.max(2 * reg.owners.len()) {
@@ -450,10 +453,21 @@ fn drop_old_ends(reg: &mut Registry) {
     reg.ended_floor = floor;
 }
 
+/// Registers what a service of a layer above the runtime does when the shown lives of owners end, once per service
+/// type: it drops what it keeps by their ids.
+pub(crate) fn register_ended_hook(ctx: &Context, key: TypeId, hook: fn(&Context, &IdSet)) {
+    pass_state::with::<Registry, _>(ctx, |reg| {
+        reg.ended_hooks.entry(key).or_insert(hook);
+    });
+}
+
 /// Drops what the services keep for each of `owners`, whose shown life ended.
 fn forget_owners(ctx: &Context, owners: &IdSet) {
     crate::runtime::access::text::forget_owners(ctx, owners.iter().copied());
-    crate::contract::overlay::forget_owners(ctx, owners);
+    let hooks: SmallVec<[fn(&Context, &IdSet); 2]> = pass_state::with::<Registry, _>(ctx, |reg| reg.ended_hooks.values().copied().collect());
+    for hook in hooks {
+        hook(ctx, owners);
+    }
 }
 
 /// Eviction, run by the end hook. An owner that `owner_due` finds due loses its shown and press entries (a press

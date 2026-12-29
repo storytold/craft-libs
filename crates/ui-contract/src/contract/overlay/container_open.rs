@@ -120,6 +120,7 @@ pub(crate) fn opener_open(stage: &mut MemoryStage, container: Id, first: &Opener
     let (open, by) = (slot.open, slot.by);
     // A peek leaves the real stage's record alone. An exiting layer keeps its opener until it hides.
     if real {
+        super::popups::drop_with_owners(&ctx);
         with_popups(&ctx, |popups| match by {
             Some(by) if open => popups.opened_by.insert(container, (first.id, by)),
             Some(_) => None,

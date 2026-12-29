@@ -82,7 +82,7 @@ fn app(shown: &Rc<Cell<Shown>>) -> Fixture {
 
 /// Opens and closes the documents `rounds`, and gives the most of each count after a close.
 fn most_kept(fixture: &mut Fixture, shown: &Cell<Shown>, open: fn(usize) -> Shown, rounds: std::ops::Range<usize>) -> KeptById {
-    let mut most = KeptById { children: 0, scroll_areas: 0, ended: 0, popup_owners: 0, slots: 0 };
+    let mut most = KeptById::default();
     for document in rounds {
         shown.set(open(document));
         fixture.idle(2);
@@ -243,7 +243,7 @@ impl Drop for ResetsScroll {
     fn drop(&mut self) {
         // Not while the trial's thread takes down its state.
         if matches!(RESET_ON_DROP.try_with(Cell::get), Ok(Some(_))) {
-            reset_scroll(&self.0, egui::Id::new("a scroll owner"));
+            reset_scroll(&self.0, egui::Id::unique("a scroll owner"));
             RESET_ON_DROP.set(Some(true));
         }
     }
@@ -269,7 +269,7 @@ fn a_dropped_output_can_reach_the_runtime() {
         shown.set(tab);
         fixture.idle(2);
     }
-    RESET_ON_DROP.set(None);
+    assert_eq!(RESET_ON_DROP.replace(None), Some(true), "the destructor ran while the app showed");
     let kept = kept_by_id(fixture.ctx());
     assert!((20..60).contains(&kept.scroll_areas), "the outputs of the first tabs left are dropped: {kept:?}");
 }

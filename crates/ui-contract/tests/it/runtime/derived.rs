@@ -102,7 +102,7 @@ struct DerivesOnDrop(egui::Context);
 impl Drop for DerivesOnDrop {
     fn drop(&mut self) {
         if matches!(DROPPED.try_with(Cell::get), Ok(Some(_))) {
-            let _ = derived(&self.0, Id::new("from drop"), &0u32, || 1u32);
+            let _ = derived(&self.0, Id::unique("from drop"), &0u32, || 1u32);
             DROPPED.set(Some(true));
         }
     }
@@ -114,7 +114,7 @@ fn only_a_real_lookup_prunes_derived_values_and_their_drops_can_derive() {
     // One value shows below, which leaves room for two absent ones.
     frames.frame(Vec::new(), |ui| {
         for index in 0..3 {
-            let _ = derived(ui.ctx(), Id::new(("absent caller", index)), &0u32, || DerivesOnDrop(ui.ctx().clone()));
+            let _ = derived(ui.ctx(), Id::unique(("absent caller", index)), &0u32, || DerivesOnDrop(ui.ctx().clone()));
         }
     });
     DROPPED.set(Some(false));
@@ -122,7 +122,7 @@ fn only_a_real_lookup_prunes_derived_values_and_their_drops_can_derive() {
     let mut measured = false;
     frames.frame(Vec::new(), |ui| {
         let ctx = ui.ctx();
-        let probe = || derived(ctx, Id::new("current caller"), &0u32, || 0u32);
+        let probe = || derived(ctx, Id::unique("current caller"), &0u32, || 0u32);
         if !measured {
             let _ = measure::run(ctx, probe);
             assert_eq!(DROPPED.get(), Some(false), "the measuring lookup keeps the absent values");
@@ -137,7 +137,7 @@ fn only_a_real_lookup_prunes_derived_values_and_their_drops_can_derive() {
 #[trial]
 fn a_replaced_derived_value_can_derive_on_drop() {
     let mut frames = Frames::new();
-    let id = Id::new("changing key");
+    let id = Id::unique("changing key");
     let lookup = |ui: &mut egui::Ui, key| {
         let _ = derived(ui.ctx(), id, &key, || DerivesOnDrop(ui.ctx().clone()));
     };
