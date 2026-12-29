@@ -185,6 +185,8 @@ pub(super) struct Builder<'r> {
     /// White space modes of the first and last text, even if the spans have closed.
     pre_lead: WhiteSpace,
     pre_tail: WhiteSpace,
+    /// Alt text can supply a preserved space without setting the paragraph's trim mode.
+    preserved_alt_space: bool,
     meta: Meta,
     title: Option<String>,
     /// Rules of the page's `style` elements.
@@ -605,6 +607,7 @@ impl<'r> Builder<'r> {
             pending_page_break: false,
             pre_lead: WhiteSpace::Normal,
             pre_tail: WhiteSpace::Normal,
+            preserved_alt_space: false,
             meta: Meta::default(),
             title: None,
             sheet: Sheet::default(),
@@ -738,6 +741,7 @@ impl<'r> Builder<'r> {
     fn flush(&mut self) {
         let Some(mut p) = self.para.take() else { return };
         let (lead, tail) = (std::mem::take(&mut self.pre_lead), std::mem::take(&mut self.pre_tail));
+        self.preserved_alt_space = false;
         if p.kind != Kind::Code {
             // Pre-line has already handled its line starts. Remove just the final collapsed
             // space of the last line and then one final break, which adds no line in CSS.
@@ -875,10 +879,9 @@ impl<'r> Builder<'r> {
         }
         // Collapse whitespace.
         let mut s = String::with_capacity(t.len());
+        let collapse_with_previous = mode == WhiteSpace::Normal || !self.space_is_preserved();
         let mut prev_space = self.para.as_ref().is_none_or(|p| match p.inlines.last() {
-            Some(Inline::Text(x, _)) => {
-                x.ends_with('\n') || (x.ends_with(' ') && (mode == WhiteSpace::Normal || self.pre_tail != WhiteSpace::Preserve))
-            }
+            Some(Inline::Text(x, _)) => x.ends_with('\n') || (collapse_with_previous && x.ends_with(' ')),
             Some(_) => false,
             None => true,
         });
@@ -908,9 +911,13 @@ impl<'r> Builder<'r> {
         self.start_para().push_text(&s, &f);
     }
 
+    fn space_is_preserved(&self) -> bool {
+        self.pre_tail == WhiteSpace::Preserve || self.preserved_alt_space
+    }
+
     /// A break in a new span can trim a collapsed space in the preceding one.
     fn trim_before_break(&mut self) {
-        if self.pre_tail != WhiteSpace::Preserve
+        if !self.space_is_preserved()
             && let Some(p) = &mut self.para
         {
             trim_collapsed_space(p);
@@ -920,6 +927,7 @@ impl<'r> Builder<'r> {
     /// Record the mode of text about to be added. Preserved line breaks alone leave the end of the
     /// paragraph to pre-line text before them, so that only the final break goes.
     fn note_edge(&mut self, mode: WhiteSpace, text: &str) {
+        self.preserved_alt_space = false;
         if self.para.as_ref().is_none_or(|p| p.inlines.is_empty()) {
             self.pre_lead = mode;
         }
@@ -1242,10 +1250,10 @@ impl<'r> Builder<'r> {
                 match image {
                     Some(image) => self.start_para().inlines.push(Inline::Image(image)),
                     None if !alt.is_empty() => {
-                        // After pre-line text, a space at the end of preserved alt text is not pre-line's to trim.
-                        let mode = self.white_space();
-                        if mode == WhiteSpace::Preserve && self.pre_tail == WhiteSpace::PreLine && alt.ends_with(' ') {
-                            self.note_edge(mode, &alt);
+                        self.preserved_alt_space = self.white_space() == WhiteSpace::Preserve && alt.ends_with(' ');
+                        // Keep the space at a pre-line paragraph end too, but leave other paragraphs' trimming alone.
+                        if self.preserved_alt_space && self.pre_tail == WhiteSpace::PreLine {
+                            self.pre_tail = WhiteSpace::Preserve;
                         }
                         self.start_para().push_text(&alt, &fmt);
                     }

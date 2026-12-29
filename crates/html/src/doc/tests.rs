@@ -2834,14 +2834,21 @@ fn css_pre_line_drops_its_space_before_a_preserved_break() {
 }
 
 #[test]
-fn preserved_alt_text_keeps_its_space_after_pre_line_text() {
+fn preserved_alt_text_keeps_its_space_next_to_pre_line_text() {
     let cases = [
+        // The space belongs to the image even when no pre-line text precedes it.
+        ("<p style='white-space:pre-line'><span style='white-space:pre-wrap'><img alt='x '></span>\nB</p>", "NormalNone:x \nB"),
+        ("<p>A<span style='white-space:pre-wrap'><img alt='x '></span><span style='white-space:pre-line'><br>B</span></p>", "NormalNone:Ax \nB"),
+        ("<p style='white-space:pre-line'><span style='white-space:pre-wrap'><img alt='x '></span>  B  <br>C</p>", "NormalNone:x  B\nC"),
         // Before a break, beside a space of the pre-line text, and at the end of the paragraph.
         ("<p style='white-space:pre-line'>A<span style='white-space:pre-wrap'><img alt='x '>\nB</span></p>", "NormalNone:Ax \nB"),
         ("<p style='white-space:pre-line'>A<span style='white-space:pre-wrap'><img alt='x '></span> B</p>", "NormalNone:Ax  B"),
         ("<p style='white-space:pre-line'>A<span style='white-space:pre-wrap'><img alt='x '></span></p>", "NormalNone:Ax "),
         // Alt text without such a space leaves the end to the pre-line text: only the final break goes.
         ("<p style='white-space:pre-line'>A<span style='white-space:pre-wrap'><img alt='x'>\n\n</span></p>", "NormalNone:Ax\n"),
+        // Without pre-line, alt text still leaves paragraph-edge trimming alone.
+        ("<p style='white-space:pre-wrap'><img alt=' '>\nText</p>", "NormalNone:Text"),
+        ("<p>A<span style='white-space:pre-wrap'><img alt='x '></span></p>", "NormalNone:Ax"),
     ];
     for (src, want) in cases {
         assert_eq!(texts(&parse(src)), [want], "{src}");
