@@ -7,7 +7,7 @@
 use std::io::{Read, Write};
 
 use crate::error::{PsdError, Result};
-use crate::header::{Version, checked_row_bytes, row_bytes};
+use crate::header::{Version, check_depth, checked_row_bytes, row_bytes};
 use crate::io::Reader;
 
 /// An incremental zlib encoder for PSD/PSB channel streams.
@@ -340,7 +340,7 @@ pub struct PlaneLayout {
 }
 
 impl PlaneLayout {
-    /// Bytes per row.
+    /// Bytes per row. For unsupported depths, counts whole bytes per sample with a minimum of one.
     pub fn row_bytes(&self) -> usize {
         row_bytes(self.width, self.depth)
     }
@@ -348,8 +348,10 @@ impl PlaneLayout {
     pub fn rows(&self) -> Result<usize> {
         self.planes.checked_mul(self.height).ok_or(PsdError::LimitExceeded("row count overflow"))
     }
-    /// Total decoded bytes without the [`MAX_DECODED_BYTES`] cap.
+    /// Total decoded bytes without the [`MAX_DECODED_BYTES`] cap. An error for a depth other than
+    /// 1, 8, 16 or 32, also when there are no pixels.
     pub fn total_bytes(&self) -> Result<u64> {
+        check_depth(self.depth)?;
         checked_row_bytes(self.width, self.depth)
             .and_then(|row| (self.planes as u64).checked_mul(self.height as u64)?.checked_mul(row as u64))
             .ok_or(PsdError::LimitExceeded("decoded size overflow"))
@@ -917,12 +919,13 @@ impl<'a> PlaneStream<'a> {
 /// * 32-bit: each row's samples are split into four byte planes (MSB plane
 ///   first) and the resulting row is byte-wise delta coded, as Photoshop does.
 pub fn predict(buf: &mut [u8], layout: &PlaneLayout) -> Result<()> {
+    check_depth(layout.depth)?;
     let rb = layout.row_bytes();
     if rb == 0 {
         return Ok(());
     }
     #[cfg(not(target_arch = "wasm32"))]
-    if buf.len() >= 1 << 20 && matches!(layout.depth, 1 | 8 | 16 | 32) {
+    if buf.len() >= 1 << 20 {
         use rayon::prelude::*;
         let threads = rayon::current_num_threads().min(32);
         let rows = buf.len() / rb;
@@ -984,6 +987,7 @@ fn predict_rows(buf: &mut [u8], layout: &PlaneLayout) -> Result<()> {
 
 /// Reverses [`predict`] in place (decoder side).
 pub fn unpredict(buf: &mut [u8], layout: &PlaneLayout) -> Result<()> {
+    check_depth(layout.depth)?;
     let rb = layout.row_bytes();
     if rb == 0 {
         return Ok(());

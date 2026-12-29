@@ -2,7 +2,7 @@
 //! middle click does.
 
 use craft_ui::buttons::Link;
-use craft_ui::contract::{PopupKind, Role, Show as _};
+use craft_ui::contract::{PopupKind, Props as _, Role, Show as _};
 use craft_ui::display::{Shade, Text};
 use craft_ui::testing::focus::{AccessActionKind, egui_focused, key_release};
 use craft_ui::testing::layout::in_region;
@@ -131,6 +131,19 @@ fn a_link_in_a_sentence_is_one_link_node_that_takes_the_focus() {
     let bounds = tree.bounds_of(link).expect("the link's bounds");
     assert!(paragraph.contains_rect(bounds) && bounds.width() < paragraph.width() / 2.0, "the link's words, not the paragraph: {bounds:?}");
     assert_eq!(tree.focused_key(), link, "Tab focuses the link's node");
+}
+
+/// `spoken` names a link whose text is a value; a link in a sentence keeps the words the reader sees.
+#[trial]
+fn a_spoken_name_stands_for_the_links_text() {
+    let mut fx = Fixture::new(|ui| {
+        Link::new("https://example.com/index.json").id_salt("alone").spoken("Edit address").show(ui);
+        Link::new(LABEL).in_sentence(BEFORE, AFTER).id_salt("in a sentence").spoken("Not this").show(ui);
+    });
+    fx.settle();
+    let names: Vec<_> = fx.by_role(Role::LINK).iter().map(|link| fx.tree().name_of(link.node).map(str::to_owned)).collect();
+    assert_eq!(names, [Some("Edit address".to_owned()), Some(LABEL.to_owned())]);
+    assert!(fx.texts().iter().any(|painted| painted.text == "https://example.com/index.json"), "the text on screen stays");
 }
 
 /// The rows the link "Agent Settings" of a sentence takes in a panel `width` wide, each as its node's name and width.

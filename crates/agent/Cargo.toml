@@ -33,8 +33,12 @@ serde_json = { workspace = true }
 base64 = "0.23"
 # The endpoint's connection places.
 craft-control-protocol = { workspace = true }
-# The endpoint's bearer token, from the operating system's secure random source.
+# The endpoint's bearer token and the ids of saved chats, from the operating system's secure random source.
 getrandom = "0.4"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# The run's folder and the saved conversations, without an inherited access control list.
+craft-owner-only = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 # The run's folder and the saved conversations, created with an access list of the person and SYSTEM only.

@@ -176,14 +176,21 @@ pub(crate) fn paint_part_layers(ui: &Ui, env: &Env, core: &CxCore<'_>) {
 pub(crate) fn paint_focus(ui: &Ui, core: &CxCore<'_>, style: &dyn StyleView) {
     let Some(look) = style.focus() else { return };
     let ppp = ui.ctx().pixels_per_point();
-    let flags = core.state.flags;
+    let opacity = core.state.ring_opacity();
+    if opacity <= 0.0 {
+        return;
+    }
+    let mut ring = *look;
+    ring.stroke.color = ring.stroke.color.gamma_multiply(opacity);
+    let look = &ring;
     let well = style.surface().is_some_and(|surface| surface.kind == Some(crate::style::SurfaceKind::Well));
-    if let Some(part) = core.active.filter(|_| FocusRing::visible(flags)) {
-        let rect = core.part(part).rect;
+    if let Some(part) = core.active.or(core.state.fading_part) {
+        let Some(result) = core.part_if_declared(part) else { return };
+        let rect = result.rect;
         let declared = core.focus_shapes.iter().find(|((key, index), _)| craft_behavior::PartRef { key: *key, index: *index } == part);
         let outline = declared.map_or(PaintShape::Rect(rect, egui::CornerRadius::ZERO), |(_, shape)| FocusRing::outline(shape, rect));
         ui.painter().extend(FocusRing::shapes(look, FocusKind::Ring, &outline, ppp));
-    } else if FocusRing::visible(flags) && !well {
+    } else if !well {
         let outline = match &core.focus_shape {
             Some(shape) => FocusRing::outline(shape, core.rect),
             None => PaintShape::Rect(core.rect, style.surface().map_or(egui::CornerRadius::ZERO, |surface| surface.radius)),

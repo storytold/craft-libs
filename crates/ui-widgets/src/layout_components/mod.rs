@@ -458,6 +458,11 @@ impl Grid {
     /// What the grid does when its columns do not fit beside each other: [`GridFit::Stack`] (the default) puts the
     /// cells one under another; [`GridFit::Fixed`] keeps the columns and overflows the room. Leave a cell empty with
     /// `layout::empty_cell`.
+    ///
+    /// Under `Stack`, a container asking for more than its column's room makes the grid measure the least width of each
+    /// column, and the cells stack when those widths do not fit. What a container scrolls along x does not count,
+    /// nor does a container in a fixed column or one that fills both axes of a grid given its height. A giving-way
+    /// column still narrows to its declared least.
     pub fn fit(mut self, fit: GridFit) -> Self {
         self.props.layout = std::mem::replace(&mut self.props.layout, BodyLayout::Stack).fit(fit);
         self
