@@ -131,6 +131,16 @@ fn after_repeated_round_values(ui: &mut Ui, selected: u32, state: &State) {
     Dialog::new("Help").show(ui, body); // reported
 }
 
+fn after_rounds_that_change_the_array(ui: &mut Ui, state: &State) {
+    for flag in &mut [false] {
+        *flag = state.open;
+        if *flag {
+            Dialog::new("Open").show(ui, body);
+        }
+    }
+    Dialog::new("Help").show(ui, body); // reported
+}
+
 fn after_a_mutable_reference(ui: &mut Ui, state: &State) {
     let flag = &mut false;
     *flag = state.open;

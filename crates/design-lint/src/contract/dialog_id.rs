@@ -588,7 +588,7 @@ impl<'ast> Visit<'ast> for Reader {
     fn visit_expr_for_loop(&mut self, looped: &'ast ExprForLoop) {
         self.visit_expr(&looped.expr);
         let (rounds, fixed) = match plain(&looped.expr) {
-            array @ Expr::Array(written) => (Rounds::Written { count: written.elems.len(), first: self.bound + 1 }, fixed(array, &self.names)),
+            Expr::Array(written) => (Rounds::Written { count: written.elems.len(), first: self.bound + 1 }, fixed(&looped.expr, &self.names)),
             _ => (Rounds::Any, false),
         };
         self.scoped(|reader| {
