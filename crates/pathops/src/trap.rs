@@ -49,10 +49,15 @@ pub fn trap_band(
 /// `height_width` or a coordinate isn't finite, and the error of the operation that failed when
 /// `spread` cannot be resolved, the outline of its edge cannot be swept, or the strip cannot be cut.
 ///
-/// An empty path means that there is no strip: the shapes don't come within `width` of each other,
-/// the strip is thinner than `precision`, either shape is empty, or `width` or `height_width` is
-/// zero or less. The last two are answered before the coordinates are checked. A `precision` that
-/// isn't a finite positive number stands for [`DEFAULT_PRECISION`], and one above 10 for 10.
+/// An empty path means that there is no strip: the shapes are farther apart than `width` across and
+/// `width × height_width` down, the strip is thinner than `precision`, either shape is empty or
+/// fills no area, or `width` or `height_width` is zero or less. Empty shapes and such numbers are
+/// answered before the coordinates are checked. An error in the other shape can occur before a
+/// shape without area is found.
+///
+/// A positive `width` counts as at least [`TRAP_MIN_WIDTH`] and at most [`TRAP_MAX_WIDTH`], and
+/// `height_width` is held to [`TRAP_HEIGHT_WIDTH_RANGE`]. A `precision` that isn't a finite positive
+/// number stands for [`DEFAULT_PRECISION`], and one above 10 for 10.
 pub fn try_trap_band(
     spread: &PathData,
     spread_rule: FillRule,
@@ -180,6 +185,27 @@ mod tests {
     }
 
     #[test]
+    fn a_row_of_bars_whose_outline_is_swept_turned_traps_at_its_last_bar() {
+        let bars = upright_bars(600);
+        let into = rectangle(Rect::new(299.75, 0.0, 320.0, 550.0));
+        let turns = || crate::sweep_axis::TURNS.with(std::cell::Cell::get);
+        let before = turns();
+        let band = try_trap_band(&bars, FillRule::NonZero, &into, FillRule::NonZero, 0.1, 1.0, 0.01).unwrap();
+        assert!(turns() > before, "the outline of the bars is swept turned");
+        let b = bounds(&band);
+        assert!(near(b.x0, 299.75) && near(b.x1, 299.85) && near(b.y0, 0.0) && near(b.y1, 550.0), "{b:?}");
+    }
+
+    #[test]
+    fn a_shape_without_area_needs_no_trap_whatever_it_adjoins() {
+        // Two equal contours cancel under the even-odd rule, so no strip is cut from the other shape.
+        let mut twice = rectangle(Rect::new(-10.0, 0.0, 0.0, 550.0));
+        twice.subpaths.extend(twice.subpaths.clone());
+        let band = try_trap_band(&twice, FillRule::EvenOdd, &too_many_crossings(), FillRule::NonZero, 2.0, 1.0, 0.01);
+        assert_eq!(band, Ok(PathData::default()));
+    }
+
+    #[test]
     fn no_trap_and_a_number_that_is_not_finite_are_told_apart() {
         let a = rectangle(Rect::new(0.0, 0.0, 10.0, 10.0));
         let c = rectangle(Rect::new(10.0, 0.0, 20.0, 10.0));
@@ -192,6 +218,7 @@ mod tests {
         }
         let mut bad = a.clone();
         bad.subpaths[0].anchors[0].p.x = f64::NAN;
+        assert_eq!(band(&bad, &none, 1.0, 1.0), Ok(PathData::default()), "an empty shape needs no trap");
         for (spread, into, w, r) in [(&a, &c, f64::NAN, 1.0), (&a, &c, 1.0, f64::INFINITY), (&bad, &c, 1.0, 1.0), (&a, &bad, 1.0, 1.0)] {
             assert_eq!(band(spread, into, w, r), Err(PathOpsError::NonFinite), "{w} {r}");
         }

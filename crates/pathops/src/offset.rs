@@ -85,6 +85,7 @@ pub(crate) fn close_all(bp: &BezPath) -> BezPath {
 
 /// Object → Path → Outline Stroke: the filled area painted by stroking `path` with `width`.
 /// Overlaps produced by the stroker are removed, so the result is a clean compound path.
+/// Returns an empty path if the width is not a finite positive number or the outline is too complex to sweep.
 pub fn outline_stroke(path: &PathData, width: f64, cap: Cap, join: Join, miter_limit: f64) -> PathData {
     outline_stroke_or_refusal(path, width, cap, join, miter_limit).unwrap_or_default()
 }
@@ -963,6 +964,22 @@ mod tests {
         assert_eq!(try_offset_path(&path, 5.0, Join::Round, 4.0), Err(PathOpsError::TooComplex));
         let res = offset_path(&path, 5.0, Join::Round, 4.0);
         assert_eq!(res, path);
+    }
+
+    #[test]
+    fn outline_stroke_distinguishes_non_finite_and_nonpositive_widths() {
+        let mut bp = BezPath::new();
+        bp.move_to((0.0, 0.0));
+        bp.line_to((10.0, 0.0));
+        bp.line_to((10.0, 10.0));
+        let path = PathData::from_bezpath(&bp);
+        let outline = |width| outline_stroke_or_refusal(&path, width, Cap::Butt, Join::Round, 4.0);
+        for width in [f64::NAN, f64::INFINITY] {
+            assert_eq!(outline(width), Err(PathOpsError::NonFinite));
+        }
+        for width in [0.0, -1.0] {
+            assert!(outline(width).unwrap().is_empty());
+        }
     }
 
     #[test]
