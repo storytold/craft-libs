@@ -49,9 +49,8 @@ pub struct Primitive {
 }
 
 impl Primitive {
-    /// Filter subregion.
-    ///
-    /// `x`, `y`, `width` and `height` in the SVG.
+    /// The resolved subregion. Missing attributes come from the results the primitive reads or
+    /// from the filter region. A primitive without an area uses the filter region.
     pub fn rect(&self) -> NonZeroRect {
         self.rect
     }
@@ -70,7 +69,7 @@ impl Primitive {
         &self.result
     }
 
-    /// Filter primitive kind.
+    /// Filter primitive kind. A primitive without an area is a transparent flood.
     pub fn kind(&self) -> &Kind {
         &self.kind
     }
@@ -445,7 +444,7 @@ impl ConvolveMatrixData {
     ///
     /// Returns `None` when:
     ///
-    /// - `columns` * `rows` != `data.len()`
+    /// - `columns` * `rows` overflows `u32` or differs from `data.len()`
     /// - `target_x` >= `columns`
     /// - `target_y` >= `rows`
     pub(crate) fn new(
@@ -455,7 +454,9 @@ impl ConvolveMatrixData {
         rows: u32,
         data: Vec<f32>,
     ) -> Option<Self> {
-        if (columns * rows) as usize != data.len() || target_x >= columns || target_y >= rows {
+        // Craft patch (order of a convolution): reject a product that does not fit in u32.
+        let len = columns.checked_mul(rows)? as usize;
+        if len != data.len() || target_x >= columns || target_y >= rows {
             return None;
         }
 

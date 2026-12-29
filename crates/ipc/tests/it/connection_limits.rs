@@ -113,9 +113,9 @@ fn next_line(reader: &mut BufReader<UnixStream>) -> String {
     line
 }
 
-/// The server's answer to a new client that authenticates. The server closes a connection just before
-/// it frees the slot, so a client that connects right after a close may still be refused and asks
-/// again. A pool that never frees a slot ends with the refusal, after 20 seconds.
+/// The server's answer to a new client that authenticates. A client that connects while as many
+/// closed connections as the pool holds have not ended yet is refused and asks again. A pool that
+/// never frees a slot ends with the refusal, after 20 seconds.
 fn auth_answer_once_a_slot_is_free(socket: &Path, token: &str) -> String {
     let give_up = Instant::now() + Duration::from_secs(20);
     loop {
@@ -129,12 +129,12 @@ fn auth_answer_once_a_slot_is_free(socket: &Path, token: &str) -> String {
     }
 }
 
-/// 16 silent connections must not lock the legitimate client out. At most 4 unauthenticated
-/// connections are admitted, the rest are refused at once, and the admitted ones are closed at the
-/// auth deadline. A client that authenticated before the flood keeps working.
+/// 16 silent connections must not lock the legitimate client out, before the auth deadline either.
+/// A client that authenticated before the flood keeps working.
 #[test]
 fn silent_connections_cannot_lock_out_clients() {
-    let (server, socket, token, dir) = boot("slots");
+    // The auth deadline is far off, so only a newer connection closes a silent one.
+    let (server, socket, token, dir) = boot_with("slots", Limits { auth_deadline: Duration::from_secs(600), ..Limits::default() });
     let early = UnixStream::connect(&socket).unwrap();
     let mut early_writer = early.try_clone().unwrap();
     let mut early_reader = BufReader::new(early);
@@ -150,12 +150,6 @@ fn silent_connections_cannot_lock_out_clients() {
     let line = next_line(&mut early_reader);
     assert!(line.contains("\"ok\":true"), "authenticated client lost service: {line:?}");
 
-    // At the auth deadline every silent connection is closed and a new client is served.
-    for hog in &mut hogs {
-        let (text, closed) = read_until_closed(hog, 10);
-        assert!(!text.contains("\"authenticated\""), "{text:?}");
-        assert!(closed, "a silent connection stayed open: {text:?}");
-    }
     let line = auth_answer_once_a_slot_is_free(&socket, &token);
     assert!(line.contains("\"authenticated\""), "legitimate client was not served: {line:?}");
     drop(hogs);
@@ -163,36 +157,69 @@ fn silent_connections_cannot_lock_out_clients() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// the unauthenticated pool is small, and the refusal for an extra peer is immediate.
+/// the unauthenticated pool is small, and an extra peer closes the one that has waited longest.
 #[test]
-fn unauthenticated_peers_beyond_the_cap_are_refused_at_once() {
-    // The auth deadline is far off, so only authenticating frees a slot.
+fn an_unauthenticated_peer_beyond_the_cap_closes_the_one_that_waited_longest() {
+    // The auth deadline is far off, so only a newer connection closes a silent one.
     let limits = Limits { max_unauthenticated: 2, auth_deadline: Duration::from_secs(600), ..Limits::default() };
     let (server, socket, token, dir) = boot_with("unauth-cap", limits);
     let mut a = UnixStream::connect(&socket).unwrap();
-    let b = UnixStream::connect(&socket).unwrap();
-    // One thread accepts connections in the order they were made, and admits or refuses each before
-    // the next. The third one's refusal shows that the first two hold the slots.
-    let mut third = UnixStream::connect(&socket).unwrap();
-    let (text, closed) = read_until_closed(&mut third, 5);
+    let mut b = UnixStream::connect(&socket).unwrap();
+    // One thread accepts connections in the order they were made, so the first one has waited longest.
+    let mut c = UnixStream::connect(&socket).unwrap();
+    let (text, closed) = read_until_closed(&mut a, 20);
     assert!(text.contains("too many unauthenticated connections"), "{text:?}");
-    assert!(closed, "the refused connection stayed open: {text:?}");
-    // Authenticating frees an unauthenticated slot. The server frees it after the auth reply and
-    // before it reads the next request, so the hello reply shows that the slot is free.
-    a.write_all(auth_line(&token).as_bytes()).unwrap();
-    a.write_all(HELLO.as_bytes()).unwrap();
-    let mut reader = BufReader::new(a);
+    assert!(closed, "the connection that waited longest stayed open: {text:?}");
+    // The second one still has its slot, and leaves the pool once it authenticates.
+    b.write_all(auth_line(&token).as_bytes()).unwrap();
+    b.write_all(HELLO.as_bytes()).unwrap();
+    let mut reader = BufReader::new(b);
     // The quotes tell the reply apart from "too many unauthenticated connections".
     assert!(next_line(&mut reader).contains("\"authenticated\""));
     let line = next_line(&mut reader);
     assert!(line.contains("\"ok\":true"), "{line:?}");
-    let mut fourth = UnixStream::connect(&socket).unwrap();
-    fourth.write_all(auth_line(&token).as_bytes()).unwrap();
-    let mut reader = BufReader::new(fourth);
+    // Two more fill the pool again and close the third one, not the authenticated one.
+    let (d, e) = (UnixStream::connect(&socket).unwrap(), UnixStream::connect(&socket).unwrap());
+    assert!(read_until_closed(&mut c, 20).1, "the next one stayed open");
+    reader.get_mut().write_all(HELLO.as_bytes()).unwrap();
     let line = next_line(&mut reader);
-    assert!(line.contains("\"authenticated\""), "the freed slot was not given out: {line:?}");
-    drop(b);
+    assert!(line.contains("\"ok\":true"), "the authenticated connection lost service: {line:?}");
+    drop((d, e));
     drop(server);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A client with the token is served while silent Unix connections hold every unauthenticated slot.
+#[test]
+fn silent_unix_connections_make_place_for_a_client_with_the_token() {
+    const REFUSAL: &str = "too many unauthenticated connections";
+    let limits = Limits { auth_deadline: Duration::from_secs(600), ..Limits::default() };
+    let (server, socket, _, dir) = boot_with("unix-waiting", limits);
+    let silent_peer = || {
+        let peer = UnixStream::connect(&socket).unwrap();
+        arm_read_timeout(&peer, 20);
+        peer
+    };
+    let ask = |client: &mut craft_ipc::client::Client| {
+        client.call("link.hello", json!({"protocol": {"min": 1, "max": 1}})).expect("the client with the token is served");
+    };
+    let sign_in = || {
+        let mut client = craft_ipc::client::Client::connect(server.record()).expect("the client with the token signs in");
+        ask(&mut client);
+        client
+    };
+    let silent = craft_testkit::waiting::fill_waiting_places(craft_ipc::wire::MAX_UNAUTHENTICATED, silent_peer, sign_in, ask);
+    for sent in &silent.closed {
+        let sent = String::from_utf8_lossy(sent);
+        assert!(sent.contains(REFUSAL), "{sent}");
+    }
+    server.shutdown().unwrap();
+    for mut peer in silent.waiting {
+        let mut sent = Vec::new();
+        peer.read_to_end(&mut sent).expect("a server that stops closes the peer");
+        let sent = String::from_utf8_lossy(&sent);
+        assert!(!sent.contains(REFUSAL), "a peer was closed that did not have to make place: {sent}");
+    }
     let _ = std::fs::remove_dir_all(dir);
 }
 

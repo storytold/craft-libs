@@ -725,20 +725,24 @@ impl<const N: usize> RowRules<'_, N> {
         }
     }
 
-    /// The value `op` gives thumb `i`, which may go within `bounds`.
+    /// The value `op` gives thumb `i`, which may go within `bounds`. A key or the wheel moves it from between two stops to
+    /// the next one in its direction first ([`Scale::settled`]).
     fn apply_plain(&self, op: &ThumbOp, values: &[f64; N], i: usize, bounds: (f64, f64)) -> f64 {
-        let scale = self.scale_of(i);
+        let (scale, from) = (self.scale_of(i), values[i]);
         let small = scale.small();
-        let steps = ValueSteps::new(values[i], bounds.0, bounds.1, small, small * LARGE_STEPS);
+        // Steps without an end, so the distance to a neighbour is not taken for a count of steps.
+        let steps = ValueSteps::new(from, f64::NEG_INFINITY, f64::INFINITY, small, small * LARGE_STEPS);
         match Self::stepped(op, &steps) {
-            StepResult::Set(next) => scale.snap(next).clamp(bounds.0, bounds.1),
-            _ => values[i],
+            StepResult::Set(next) if matches!(op, ThumbOp::Set(_)) => scale.snap(next).clamp(bounds.0, bounds.1),
+            StepResult::Set(next) if scale.has_step() => scale.settled(from, next, bounds),
+            StepResult::Set(next) => scale.place(next.clamp(bounds.0, bounds.1)),
+            _ => from,
         }
     }
 
     /// [`apply_plain`](Self::apply_plain) for a wrapping row: a step goes on past the range's end and comes back at
-    /// its start, and Home and End go to the neighbours, or the range's start and its end less a step where there
-    /// are none.
+    /// its start ([`Scale::stop_round`]), and stops at a neighbour. Home and End go to the neighbours, or the range's
+    /// start and its end less a step where there are none.
     fn apply_wrapped(&self, op: &ThumbOp, values: &[f64; N], i: usize, bounds: (f64, f64)) -> f64 {
         let scale = self.scale_of(i);
         let from = if self.anchored.is_some() { self.aim(values, i, values[i]) } else { values[i] };
@@ -752,7 +756,13 @@ impl<const N: usize> RowRules<'_, N> {
                 let small = scale.small();
                 let steps = ValueSteps::new(0.0, f64::MIN, f64::MAX, small, small * LARGE_STEPS);
                 let StepResult::Set(delta) = Self::stepped(op, &steps) else { return values[i] };
-                from.clamp(bounds.0, bounds.1) + delta
+                let from = from.clamp(bounds.0, bounds.1);
+                let start = self.wrapped(&scale, from);
+                let stop = scale.stop_round(start, delta, self.wrap.unwrap_or(scale.span()));
+                let target = from + (stop - start);
+                let at = |value: f64| self.wrapped(&scale, value);
+                // A neighbour stops the thumb where it is itself, also between two stops, as in a row that does not wrap.
+                return if target < bounds.0 || target > bounds.1 { at(target.clamp(bounds.0, bounds.1)) } else { at(scale.snap(at(stop))) };
             }
         };
         self.settle(i, target, bounds)

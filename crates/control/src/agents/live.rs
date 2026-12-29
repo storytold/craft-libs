@@ -363,7 +363,8 @@ impl<W: Clone, H: Clone> Live<W, H> {
 }
 
 /// The window accepting agents with its settings in `dir`, with the token from its token file;
-/// `None` when no app accepts agents there. `app_name` names the app in errors.
+/// `None` when no app accepts agents there. `app_name` names the app in errors. On macOS the call
+/// removes the token file's access control list, and it returns an error when that fails.
 pub fn find_window(dir: &Path, app_name: &str) -> Result<Option<Window>, String> {
     let Some(c): Option<Connection> = read_connection(dir).map_err(|e| e.to_string())? else { return Ok(None) };
     if !probe(c.port, PROBE_TIMEOUT) {
@@ -379,7 +380,8 @@ const MAX_TOKEN_FILE: u64 = 4096;
 /// The token in the token file at `path`, trimmed and otherwise as written: the app's server
 /// compares it exactly ([`crate::auth::tokens_match`]). The file must be a regular file of at most
 /// [`MAX_TOKEN_FILE`] bytes holding one token (no spaces or control characters in it), and on Unix
-/// readable by its owner only: a token others could read is refused rather than used.
+/// readable by its owner only: a token others could read is refused rather than used. On macOS the
+/// access control list of a file that holds a token is removed, and the token is refused when that fails.
 fn read_token(path: &Path) -> Result<String, String> {
     use std::io::Read;
     let shown = |e: &dyn fmt::Display| format!("{}: {e}", path.display());
@@ -400,7 +402,7 @@ fn read_token(path: &Path) -> Result<String, String> {
         }
     }
     let mut text = String::new();
-    file.take(MAX_TOKEN_FILE + 1).read_to_string(&mut text).map_err(|e| shown(&e))?;
+    (&file).take(MAX_TOKEN_FILE + 1).read_to_string(&mut text).map_err(|e| shown(&e))?;
     if text.len() as u64 > MAX_TOKEN_FILE {
         return Err(shown(&format!("larger than {MAX_TOKEN_FILE} bytes")));
     }
@@ -408,6 +410,10 @@ fn read_token(path: &Path) -> Result<String, String> {
     if token.is_empty() || token.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return Err(shown(&"not a control token"));
     }
+    // An earlier version could leave the file with the access control list of its folder.
+    #[cfg(target_os = "macos")]
+    craft_owner_only::remove_access_list_opened_at(path, &file)
+        .map_err(|e| shown(&format!("its access control list can't be removed ({e}); remove it with chmod -N")))?;
     Ok(token.to_owned())
 }
 
@@ -430,7 +436,43 @@ fn read_token(path: &Path) -> Result<String, String> {
 /// the reason. The CLI and app run in separate sandboxes, so the package also needs
 /// `--share=network` for the CLI to reach the app's loopback port.
 /// A start that fails within 2 seconds is an error too.
+///
+/// An app started through the host or, on Windows, by Explorer does not get the CLI's environment
+/// variables; [`launcher_with_env`] passes the ones it needs.
 pub fn launcher(cli: &Path, exe: &str) -> Option<LaunchFn> {
+    launcher_with_env(cli, exe, &[])
+}
+
+/// This works like [`launcher`] and also gives the started app the CLI's values for the environment
+/// variables in `names`, such as the one that moves the app's settings folder. When the CLI runs
+/// with such a variable, it must pass the value to an app started through the host of a Flatpak or by
+/// Explorer. If the CLI does not pass the value, the app uses the settings folder it would use
+/// without the variable (the default or a portable folder). The CLI waits for a connection file in
+/// the folder the variable names until it times out.
+///
+/// This function reads the named variables when called to pass their values to a Flatpak app and
+/// to choose between Explorer and a direct start on Windows. A Flatpak start includes empty values
+/// and leaves out unset variables. An app started directly inherits the CLI's entire environment at
+/// the time it starts. The CLI must not change the named variables between this call and the start.
+/// Every start returns an error if a name is empty or contains `=` or a NUL character.
+///
+/// Name only variables the app accepts in its window. A folder has to be an absolute path, because
+/// the app may start in another folder than the CLI.
+///
+/// In a Flatpak the values are command-line arguments, which other programs of the user can read, so
+/// name no variable that holds a secret. The app runs in a sandbox of its own, so a folder has to be
+/// one that both sandboxes see at the same path: not one in `/tmp`, unless the package shares it.
+///
+/// On Windows, Explorer starts the app without the CLI's variables. When one of `names` is set, the
+/// CLI starts the app directly instead: a client that ends the CLI's process tree then ends the app
+/// too. Under a Microsoft Store client the app then runs in the client's container, as the CLI does:
+/// Windows keeps files that either one creates under `%APPDATA%` in the client's package. A settings
+/// folder outside `%APPDATA%` avoids that.
+pub fn launcher_with_env(cli: &Path, exe: &str, names: &[&str]) -> Option<LaunchFn> {
+    let passed = match passed_variables(names, |name| std::env::var_os(name)) {
+        Ok(passed) => passed,
+        Err(e) => return Some(Box::new(move || Err(e.clone()))),
+    };
     let env = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty());
     // Both sides resolved, so a mount reached through a symlink (`$TMPDIR`) still matches.
     let resolved = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
@@ -441,9 +483,27 @@ pub fn launcher(cli: &Path, exe: &str) -> Option<LaunchFn> {
         appimage: env("APPIMAGE"),
         appdir: env("APPDIR").map(|d| resolved(Path::new(&d)).into_os_string()),
         system_root: env("SystemRoot"),
+        passed,
     };
     let launch = launch_command(&resolved(cli), exe, &install, &|p| p.is_file())?;
     Some(Box::new(move || start(&launch, HOST_CHECK_TIMEOUT, HOST_START_WAIT)))
+}
+
+/// `NAME=VALUE` for each of `names` that `env` has a value for, also an empty one. An error for a
+/// name no variable can have.
+fn passed_variables(names: &[&str], env: impl Fn(&str) -> Option<OsString>) -> Result<Vec<OsString>, String> {
+    let mut passed = Vec::new();
+    for name in names {
+        if name.is_empty() || name.contains(['=', '\0']) {
+            return Err(format!("{name:?} is not the name of an environment variable"));
+        }
+        if let Some(value) = env(name) {
+            let mut pair = OsString::from(format!("{name}="));
+            pair.push(value);
+            passed.push(pair);
+        }
+    }
+    Ok(passed)
 }
 
 /// Starts the app detached. A start through the host comes after its question, which gets
@@ -635,7 +695,8 @@ fn unescaped(value: &str) -> Option<String> {
 /// in `home` and the system's has no name here: Flatpak looks for the app. It may know another copy
 /// first, so [`HostCheck::same_install`] always checks that it finds this one. `None` when `info`
 /// doesn't name an app and the path of its deployed files, or a name in it isn't one Flatpak allows.
-fn flatpak_launch(info: &str, home: Option<&Path>) -> Option<Launch> {
+/// The app's sandbox gets none of the CLI's variables but `passed` ([`Install::passed`]).
+fn flatpak_launch(info: &str, home: Option<&Path>, passed: &[OsString]) -> Option<Launch> {
     let id = key_file_value(info, "Application", "name").filter(|id| is_flatpak_id(id))?;
     // The app's path on the host. A user's installation outside its usual folder can't be told from in
     // here, where XDG_DATA_HOME points into ~/.var/app.
@@ -667,6 +728,11 @@ fn flatpak_launch(info: &str, home: Option<&Path>) -> Option<Launch> {
     };
     let mut args = command("run");
     args.push(format!("--branch={branch}").into());
+    args.extend(passed.iter().map(|pair| {
+        let mut option = OsString::from("--env=");
+        option.push(pair);
+        option
+    }));
     args.push(id.into());
     // `flatpak info` takes the branch after the id.
     let mut check = command("info");
@@ -718,6 +784,9 @@ struct Install {
     appdir: Option<OsString>,
     /// `%SystemRoot%` (Windows).
     system_root: Option<OsString>,
+    /// The variables the app has to get, as `NAME=VALUE` ([`passed_variables`]). An app the CLI
+    /// starts directly inherits them.
+    passed: Vec<OsString>,
 }
 
 /// The platform [`launch_command`] plans for.
@@ -786,7 +855,8 @@ fn launch_command(cli: &Path, exe: &str, install: &Install, is_file: &dyn Fn(&Pa
     // Only a CLI with its app beside it in `/app` can start through the host. A CLI on the host can
     // inherit `FLATPAK_ID`, but has no `/.flatpak-info` and follows the ordinary launch path.
     if let Some(info) = &install.flatpak_info {
-        return if cli.starts_with("/app") && is_file(&cli.parent()?.join(exe)) { flatpak_launch(info, install.home.as_deref()) } else { None };
+        let beside_app = cli.starts_with("/app") && is_file(&cli.parent()?.join(exe));
+        return if beside_app { flatpak_launch(info, install.home.as_deref(), &install.passed) } else { None };
     }
     // Only when this CLI runs from that image's mount: a process started from another AppImage
     // (an MCP client packaged as one) inherits its `APPIMAGE` too.
@@ -801,14 +871,17 @@ fn launch_command(cli: &Path, exe: &str, install: &Install, is_file: &dyn Fn(&Pa
         && dir.ends_with("Contents/MacOS")
         && let Some(bundle) = dir.parent().and_then(Path::parent)
     {
-        // A macOS app bundle: LaunchServices starts (or brings forward) the app.
+        // A macOS app bundle: LaunchServices starts (or brings forward) the app. `open` passes the
+        // CLI's variables on to an app it starts.
         return Some(Launch::new("/usr/bin/open", vec![OsString::from("-a"), bundle.as_os_str().to_os_string()]));
     }
     let app = dir.join(if platform == Platform::Windows { format!("{exe}.exe") } else { exe.to_owned() });
     if !is_file(&app) {
         return None;
     }
-    let (program, args) = if platform == Platform::Windows { windows_launch(&app, install.system_root.as_deref()) } else { (app, Vec::new()) };
+    // Explorer passes none of the CLI's variables on; an app started directly inherits them.
+    let through_explorer = platform == Platform::Windows && install.passed.is_empty();
+    let (program, args) = if through_explorer { windows_launch(&app, install.system_root.as_deref()) } else { (app, Vec::new()) };
     Some(Launch::new(program, args))
 }
 
@@ -850,6 +923,34 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
     use super::*;
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_existing_token_file_loses_its_access_control_list_or_is_refused() {
+        use craft_owner_only::has_access_list;
+        use std::os::unix::fs::PermissionsExt;
+        let dir = craft_testkit::temp::TempDir::new("agent-token-list").unwrap();
+        craft_testkit::temp::share_new_entries(dir.path()).unwrap();
+        let [read, locked] = ["read", "locked"].map(|name| dir.path().join(name));
+        for path in [&read, &locked] {
+            std::fs::write(path, "secret-token\n").unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+            assert!(has_access_list(path).unwrap());
+        }
+        assert_eq!(read_token(&read).unwrap(), "secret-token");
+        assert!(!has_access_list(&read).unwrap());
+
+        let flag = |flag: &str| std::process::Command::new("/usr/bin/chflags").arg(flag).arg(&locked).status().unwrap().success();
+        assert!(flag("uchg"));
+        let refused = read_token(&locked);
+        assert!(flag("nouchg"));
+        assert!(refused.unwrap_err().contains("access control list can't be removed"));
+
+        // A file that holds no token is left as it is.
+        std::fs::write(&locked, "two words").unwrap();
+        assert!(read_token(&locked).unwrap_err().contains("not a control token"));
+        assert!(has_access_list(&locked).unwrap());
+    }
+
     fn plan(
         cli: &str,
         platform: Platform,
@@ -862,7 +963,7 @@ mod tests {
         let appdir = appimage.map(|_| OsString::from("/tmp/.mount"));
         let flatpak_info = flatpak.then(|| USER_FLATPAK.to_owned());
         let (appimage, system_root) = (appimage.map(OsString::from), root.map(OsString::from));
-        let install = Install { platform, home: None, flatpak_info, appimage, appdir, system_root };
+        let install = Install { platform, flatpak_info, appimage, appdir, system_root, ..Install::default() };
         launch_command(Path::new(cli), "photocraft", &install, &|_| exists).map(|l| (l.program, l.args))
     }
 
@@ -894,7 +995,7 @@ mod tests {
         assert_eq!(run, "--host flatpak run --arch=x86_64 --branch=stable ai.storyteller.photocraft");
         assert_eq!(check, "--host --watch-bus flatpak info --arch=x86_64 --show-location ai.storyteller.photocraft stable");
         // Without the installation's name, only the copy the CLI runs from starts, also after an update.
-        let deployed_check = |info: &str| flatpak_launch(info, Some(Path::new("/home/a"))).unwrap().host_check.unwrap();
+        let deployed_check = |info: &str| flatpak_launch(info, Some(Path::new("/home/a")), &[]).unwrap().host_check.unwrap();
         let check = deployed_check(other);
         assert_eq!(check.same_install("/srv/apps/app/ai.storyteller.photocraft/x86_64/stable/1a"), Ok(()));
         assert!(check.same_install("/mnt/a\n/srv/apps/app/ai.storyteller.photocraft/x86_64/stable/1a").is_err());
@@ -916,7 +1017,7 @@ mod tests {
         assert!(flatpak(&archive).unwrap().0.starts_with("--host flatpak run --arch=x86_64 "));
         assert!(deployed_check(&archive).same_install(users_copy).is_err());
         assert_eq!(deployed_check(&archive).same_install(&users_copy.replace("/home/a/", "/srv/archive/")), Ok(()));
-        let no_home = flatpak_launch(USER_FLATPAK, None).unwrap();
+        let no_home = flatpak_launch(USER_FLATPAK, None, &[]).unwrap();
         assert!(!no_home.args.contains(&OsString::from("--user")));
         // A CLI inside the client's Flatpak sandbox but outside `/app` starts nothing.
         let client = plan("/opt/pc/photocraft-cli", Platform::Other, true, None, None, true);
@@ -963,9 +1064,9 @@ mod tests {
     #[test]
     fn an_escaped_app_path_is_compared_as_the_path_it_stands_for() {
         // `/.flatpak-info` doubles a backslash; the host's answer has the path itself.
-        let check = flatpak_launch(&USER_FLATPAK.replace("/home/a/", r"/home/a\\b/"), None).unwrap().host_check.unwrap();
+        let check = flatpak_launch(&USER_FLATPAK.replace("/home/a/", r"/home/a\\b/"), None, &[]).unwrap().host_check.unwrap();
         assert_eq!(check.same_install(r"/home/a\b/.local/share/flatpak/app/ai.storyteller.photocraft/x86_64/stable/0f"), Ok(()));
-        let check = flatpak_launch(&USER_FLATPAK.replace("/home/a/", r"/home/a\nb/"), None).unwrap().host_check.unwrap();
+        let check = flatpak_launch(&USER_FLATPAK.replace("/home/a/", r"/home/a\nb/"), None, &[]).unwrap().host_check.unwrap();
         let answer = "/home/a\nb/.local/share/flatpak/app/ai.storyteller.photocraft/x86_64/stable/0f";
         assert_eq!(check.same_install(answer), Ok(()), "a line feed in the path");
         assert_eq!(unescaped(r"\sa\\s\t\n\r"), Some(" a\\s\t\n\r".into()));
@@ -1098,6 +1199,39 @@ mod tests {
         // Explorer would split this path at the comma.
         let comma = Path::new(r"C:\Apps, tools\photocraft.exe");
         assert_eq!(windows_launch(comma, None), (comma.to_path_buf(), Vec::new()));
+    }
+
+    #[test]
+    fn the_started_app_gets_the_variables_the_app_names() {
+        let set = |name: &str| match name {
+            "GRID_CONFIG_DIR" => Some(OsString::from("/data/a=b c")),
+            "GRID_EMPTY" => Some(OsString::new()),
+            _ => None,
+        };
+        let passed = passed_variables(&["GRID_CONFIG_DIR", "GRID_EMPTY", "GRID_UNSET"], set).unwrap();
+        assert_eq!(passed, ["GRID_CONFIG_DIR=/data/a=b c", "GRID_EMPTY="]);
+        for name in ["", "GRID_CONFIG_DIR=/data", "GRID\0"] {
+            assert!(passed_variables(&[name], set).is_err(), "{name:?}");
+            // The start says so, also where there is no app to start.
+            let start = launcher_with_env(Path::new("/no-such-folder/photocraft-cli"), "photocraft", &[name]).unwrap();
+            assert!(start().unwrap_err().contains("environment variable"), "{name:?}");
+        }
+        let start = |cli: &str, install: Install| launch_command(Path::new(cli), "photocraft", &install, &|_| true).unwrap();
+
+        // The app's own sandbox, and only the start: `flatpak info` has no such option.
+        let flatpak_info = Some(USER_FLATPAK.to_owned());
+        let launch = start("/app/bin/photocraft-cli", Install { flatpak_info, passed, ..Install::default() });
+        assert_eq!(launch.args[launch.args.len() - 3..], ["--env=GRID_CONFIG_DIR=/data/a=b c", "--env=GRID_EMPTY=", "ai.storyteller.photocraft"]);
+        assert!(!launch.host_check.unwrap().args.iter().any(|arg| arg.to_string_lossy().starts_with("--env=")));
+
+        // On Windows the app inherits the CLI's variables when the CLI starts it directly.
+        let windows = |name: &str| {
+            let passed = passed_variables(&[name], set).unwrap();
+            start("/pc/photocraft-cli.exe", Install { platform: Platform::Windows, passed, ..Install::default() })
+        };
+        assert_eq!(windows("GRID_CONFIG_DIR"), Launch::new("/pc/photocraft.exe", Vec::new()));
+        assert_eq!(windows("GRID_EMPTY"), Launch::new("/pc/photocraft.exe", Vec::new()));
+        assert_eq!(windows("GRID_UNSET").program, Path::new(r"C:\Windows").join("explorer.exe"));
     }
 
     #[test]
