@@ -215,6 +215,26 @@ fn text_gets_its_face_while_another_thread_asks_about_a_language() {
     assert!(drawn, "the passes in between had the loader");
 }
 
+#[trial]
+fn a_language_query_can_read_candidates_while_paint_owns_the_loader() {
+    let files = Files::new(vec![("Arab", vec![write("language-painted-beside.ttf", ARABIC)])]);
+    let mut frames = Frames::new();
+    install(&frames, &files);
+    let (reached, reading) = mpsc::channel();
+    let (go_on, held) = mpsc::channel();
+    *files.held.lock().expect("lock") = Some((reached, held));
+    let ctx = frames.ctx.clone();
+    let asked = std::thread::spawn(move || {
+        reading.recv_timeout(std::time::Duration::from_secs(10)).expect("paint reads a candidate");
+        let covered = covers_language(&ctx, "ar", true);
+        drop(go_on);
+        covered
+    });
+    show(&mut frames, "ع");
+    assert!(asked.join().expect("no panic"), "the installed candidates still have Arabic");
+    assert!(draws(&frames, 'ع'));
+}
+
 /// A collection of `faces`, with each face's table directory rewritten for offsets from the start of the collection.
 fn collection(faces: &[&[u8]]) -> Vec<u8> {
     let tables = |font: &[u8]| u16::from_be_bytes([font[4], font[5]]) as usize;
