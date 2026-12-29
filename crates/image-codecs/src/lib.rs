@@ -323,8 +323,8 @@ pub fn decode_png_rows<E: From<CodecError>>(
     png::decode_rows(bytes, &opts.limits, group, begin, rows)
 }
 
-/// The upright pixel size [`decode`] would return, read from the file's header without decoding
-/// pixels, for PNG, JPEG, TIFF (the page [`decode`] opens), WebP, OpenEXR (flat), AVIF (with
+/// The upright pixel size [`decode`] would return, read from the file's header and metadata without decoding
+/// pixels, for PNG (its `eXIf` may follow the image data), JPEG, TIFF (the page [`decode`] opens), WebP, OpenEXR (flat), AVIF (with
 /// `avif-decode`) and the GIF/BMP/TGA/ICO/QOI/HDR family. It runs the same header reads and size
 /// checks as the decoder (default [`Limits`]) and swaps the size for an orientation of 5–8 (EXIF,
 /// the TIFF page's own tag, or AVIF's container `clap` and `irot`), so wherever [`decode`]
@@ -337,10 +337,9 @@ pub fn probe_size(bytes: &[u8]) -> Result<(u32, u32), CodecError> {
     }
     let l = &Limits::default();
     let (w, h, exif) = match format {
-        Format::Png => png::probe(bytes, l)?,
         Format::Jpeg => jpeg::probe(bytes, l)?,
-        Format::Tiff => {
-            let (w, h, o) = tiff::probe(bytes, l)?;
+        Format::Png | Format::Tiff => {
+            let (w, h, o) = if format == Format::Png { png::probe(bytes, l)? } else { tiff::probe(bytes, l)? };
             return Ok(if (5..=8).contains(&o) { (h, w) } else { (w, h) });
         }
         Format::WebP => gated!("webp", format, webp::probe(bytes, l))?,

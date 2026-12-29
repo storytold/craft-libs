@@ -8,6 +8,7 @@
 //!   start of scan): Photoshop ResolutionInfo, then XMP, then EXIF, then the JFIF density.
 //! - PNG: pixels per meter from `pHYs` before `IDAT`, or resolution from the first `eXIf` with a valid CRC.
 //! - WebP: the first usable IFD0 resolution across `EXIF` chunks, with orientation from the first chunk.
+//!   A file without a `VP8X` header opens as stored, so its values keep their order.
 //! - BMP: pixels per meter from a `BITMAPINFOHEADER` or later header.
 //! - TIFF and BigTIFF: the resolution tags of the page [`crate::decode`] opens
 //!   ([`crate::tiff_default_page`]), read as [`crate::tiff_directory_resolution`] reads them.
@@ -113,30 +114,94 @@ fn phys_ppm(data: &[u8]) -> Option<(u32, u32)> {
     Some((x, y))
 }
 
-/// Finds the first `eXIf` with a valid CRC before `IEND`, skipping image data.
-fn png_exif(bytes: &[u8]) -> Option<&[u8]> {
-    let mut rest = bytes.get(PNG_SIGNATURE.len()..)?;
-    if !rest.starts_with(b"\0\0\0\x0dIHDR") {
+/// Finds the first `eXIf` with a valid CRC before `IEND`, skipping image data. The search ends at a chunk that ends
+/// the decoder's reading ([`PngOrder`]), because [`crate::decode`] keeps the pixels without what follows it.
+/// The CRC of image data is not checked: that would read the whole file.
+pub(crate) fn png_exif(bytes: &[u8]) -> Option<&[u8]> {
+    let header = bytes.get(PNG_SIGNATURE.len()..)?;
+    if !header.starts_with(b"\0\0\0\x0dIHDR") {
         return None;
     }
+    let mut order = PngOrder { width: be_u32(header, 8)?, height: be_u32(header, 12)?, ..PngOrder::default() };
+    // The length, kind and CRC around the 13 bytes of the header.
+    let mut rest = header.get(25..)?;
     loop {
         let (length, tail) = rest.split_first_chunk::<4>()?;
         let (kind, tail) = tail.split_first_chunk::<4>()?;
         let length = usize::try_from(i32::from_be_bytes(*length)).ok()?;
-        if kind == b"IEND" || (is_critical(ChunkType(*kind)) && !matches!(kind, b"IHDR" | b"PLTE" | b"IDAT")) {
+        if kind == b"IEND" {
             return None;
         }
         let (data, tail) = tail.split_at_checked(length)?;
         let (checksum, next) = tail.split_first_chunk::<4>()?;
         rest = next;
-        if kind == b"eXIf" {
+        let intact = || {
             let mut crc = crc32fast::Hasher::new();
             crc.update(kind);
             crc.update(data);
-            if crc.finalize() == u32::from_be_bytes(*checksum) {
-                return Some(data);
-            }
+            crc.finalize() == u32::from_be_bytes(*checksum)
+        };
+        if kind == b"eXIf" && intact() {
+            return Some(data);
         }
+        if !order.reads_past(*kind, data, intact) {
+            return None;
+        }
+    }
+}
+
+/// The chunks of a PNG read so far, as far as they decide whether the `png` crate's decoder reads on: a palette, a
+/// frame of an animation or image data in the wrong place is an error, and so is a critical chunk it does not know.
+#[derive(Default)]
+struct PngOrder {
+    width: u32,
+    height: u32,
+    previous: [u8; 4],
+    palette: bool,
+    image_data: bool,
+    /// An `fcTL` after the image data has opened a frame whose `fdAT` run has not ended.
+    frame_open: bool,
+    /// The last sequence number of an `fcTL` or `fdAT`.
+    sequence: Option<u32>,
+}
+
+impl PngOrder {
+    /// Whether the decoder reads on after this chunk. `intact` tells whether its CRC matches.
+    fn reads_past(&mut self, kind: [u8; 4], data: &[u8], intact: impl FnOnce() -> bool) -> bool {
+        let previous = std::mem::replace(&mut self.previous, kind);
+        if previous == *b"fdAT" && kind != previous {
+            self.frame_open = false;
+        }
+        match &kind {
+            b"PLTE" => !std::mem::replace(&mut self.palette, true) && (3..=768).contains(&data.len()) && intact(),
+            b"IDAT" => previous == kind || !std::mem::replace(&mut self.image_data, true),
+            // The decoder skips one with a wrong CRC, but not one of another length.
+            b"fcTL" => data.len() == 26 && (!intact() || self.opens_frame(data)),
+            b"fdAT" => self.frame_open && be_u32(data, 0).is_some_and(|number| self.is_next(number)),
+            _ => !is_critical(ChunkType(kind)),
+        }
+    }
+
+    /// Whether `number` follows the last sequence number, or is 0 when there is none.
+    fn is_next(&mut self, number: u32) -> bool {
+        let expected = self.sequence.map_or(Some(0), |last| last.checked_add(1));
+        self.sequence = Some(number);
+        expected == Some(number)
+    }
+
+    /// Whether `data`, the 26 bytes of an `fcTL`, is in sequence and gives a frame inside the image with known
+    /// dispose and blend operations.
+    fn opens_frame(&mut self, data: &[u8]) -> bool {
+        self.frame_open = self.image_data;
+        let inside = |side: usize, offset: usize, whole: u32| {
+            let (Some(side), Some(offset)) = (be_u32(data, side), be_u32(data, offset)) else { return false };
+            side > 0 && whole.checked_sub(offset).is_some_and(|room| side <= room)
+        };
+        be_u32(data, 0).is_some_and(|number| self.is_next(number))
+            && inside(4, 12, self.width)
+            && inside(8, 16, self.height)
+            && data.get(24).is_some_and(|&dispose| dispose <= 2)
+            && data.get(25).is_some_and(|&blend| blend <= 1)
     }
 }
 
@@ -145,7 +210,8 @@ fn webp_exif(bytes: &[u8]) -> Option<((f32, f32), u16)> {
     let riff = usize::try_from(le_u32(bytes, 4)?).ok()?;
     let end = 8usize.checked_add(riff)?.min(bytes.len());
     let mut pos = 12usize;
-    let mut orientation = None;
+    // The decoder reads `EXIF` only in the extended form, so a simple file opens as stored.
+    let mut orientation = (bytes.get(12..16) != Some(b"VP8X".as_slice())).then_some(1);
     for _ in 0..MAX_CHUNKS {
         let kind = bytes.get(pos..pos.checked_add(4)?)?;
         let size = usize::try_from(le_u32(bytes, pos.checked_add(4)?)?).ok()?;

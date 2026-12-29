@@ -174,6 +174,7 @@ fn png_resolution_uses_exif_before_and_after_idat() {
             let bytes = [&png[..idat], before.as_slice(), extra_idat, &png[idat..iend], after.as_slice(), &png[iend..]].concat();
             let decoded = crate::decode_as(Format::Png, &bytes).unwrap();
             assert_eq!(decoded.dimensions(), (1, 2));
+            assert_eq!(crate::probe_size(&bytes).unwrap(), (1, 2), "the size probe reads the same eXIf");
             assert_eq!(decoded.meta.dpi, Some(expected));
             assert_eq!(file_resolution(&bytes), decoded.meta.dpi);
         }
@@ -214,6 +215,59 @@ fn png_exif_scan_stops_at_an_unknown_critical_chunk() {
     assert_eq!(file_resolution(&bytes), None);
     if let Ok(decoded) = crate::decode_as(Format::Png, &bytes) {
         assert_eq!(file_resolution(&bytes), decoded.meta.dpi);
+    }
+}
+
+/// The decoder keeps the pixels of a PNG with a damaged chunk after them and reads no further, so an `eXIf` after
+/// that chunk turns nothing. One after chunks it accepts or skips turns the image.
+#[test]
+fn png_probes_stop_where_the_decoder_stops_after_the_pixels() {
+    let mut img = Image::from_raw(2, 1, ChannelLayout::Rgb, SampleType::U8, vec![10, 20, 30, 40, 50, 60]).unwrap();
+    img.meta.dpi = Some((300.0, 150.0));
+    let png = crate::encode(&img, Format::Png, &EncodeOptions::default()).unwrap();
+    let iend = png.len() - 12;
+    let exif = crc_chunk(b"eXIf", &orientation_exif(6));
+    let control = |sequence: u32, width: u32, x: u32, dispose: u8, blend: u8| {
+        let mut data: Vec<u8> = [sequence, width, 1, x, 0].iter().flat_map(|v| v.to_be_bytes()).collect();
+        data.extend_from_slice(&[0, 1, 0, 1, dispose, blend]);
+        data
+    };
+    let frame = crc_chunk(b"fcTL", &control(0, 2, 0, 0, 0));
+    let pixels = |sequence: u32| crc_chunk(b"fdAT", &[&sequence.to_be_bytes()[..], &[0x78, 0x9c]].concat());
+    let damaged = |mut chunk: Vec<u8>| {
+        *chunk.last_mut().unwrap() ^= 1;
+        chunk
+    };
+    let text = crc_chunk(b"tEXt", b"Title\0a");
+    let palette = crc_chunk(b"PLTE", &[1, 2, 3]);
+    let cases: [(&str, bool, Vec<u8>); 19] = [
+        ("a frame", true, [frame.clone(), pixels(1), pixels(2)].concat()),
+        ("two frames", true, [frame.clone(), pixels(1), crc_chunk(b"fcTL", &control(2, 1, 1, 2, 1)), pixels(3)].concat()),
+        ("text before the frame's pixels", true, [frame.clone(), text.clone(), pixels(1)].concat()),
+        ("a frame header with a wrong CRC", true, damaged(crc_chunk(b"fcTL", &control(9, 2, 0, 0, 0)))),
+        ("a palette", true, palette.clone()),
+        ("a sequence that starts at 5", false, crc_chunk(b"fcTL", &control(5, 2, 0, 0, 0))),
+        ("a frame header cut short", false, crc_chunk(b"fcTL", &control(0, 2, 0, 0, 0)[..25])),
+        ("a frame without width", false, crc_chunk(b"fcTL", &control(0, 0, 0, 0, 0))),
+        ("a frame past the right edge", false, crc_chunk(b"fcTL", &control(0, 2, 1, 0, 0))),
+        ("an unknown dispose operation", false, crc_chunk(b"fcTL", &control(0, 2, 0, 3, 0))),
+        ("an unknown blend operation", false, crc_chunk(b"fcTL", &control(0, 2, 0, 0, 2))),
+        ("pixels without a frame", false, pixels(0)),
+        ("pixels out of sequence", false, [frame.clone(), pixels(2)].concat()),
+        ("pixels cut short", false, [frame.clone(), crc_chunk(b"fdAT", &[0, 0, 1])].concat()),
+        ("pixels in two runs", false, [frame, pixels(1), text.clone(), pixels(2)].concat()),
+        ("image data in two runs", false, [text, crc_chunk(b"IDAT", &[])].concat()),
+        ("two palettes", false, palette.repeat(2)),
+        ("a palette with a wrong CRC", false, damaged(palette)),
+        ("an empty palette", false, crc_chunk(b"PLTE", &[])),
+    ];
+    for (name, turned, tail) in cases {
+        let bytes = [&png[..iend], &tail, &exif, &png[iend..]].concat();
+        let (size, ppi) = if turned { ((1, 2), (150.0, 300.0)) } else { ((2, 1), (300.0, 150.0)) };
+        let decoded = crate::decode_as(Format::Png, &bytes).unwrap();
+        assert_eq!((decoded.dimensions(), decoded.meta.dpi), (size, Some(ppi)), "{name}: decode");
+        assert_eq!(crate::probe_size(&bytes).unwrap(), size, "{name}: probe_size");
+        assert_eq!(file_resolution(&bytes), Some(ppi), "{name}: file_resolution");
     }
 }
 
@@ -304,6 +358,24 @@ fn webp_later_exif_resolution_uses_first_exif_orientation() {
         assert_eq!(decoded.meta.dpi, None);
         assert_eq!(file_resolution(&bytes), Some(dpi));
     }
+}
+
+/// The decoder ignores the `EXIF` of a WebP without a `VP8X` header, so neither probe turns it.
+#[cfg(feature = "webp")]
+#[test]
+fn simple_webp_exif_orientation_turns_neither_size_nor_resolution() {
+    let img = Image::from_raw(2, 1, ChannelLayout::Rgb, SampleType::U8, vec![10, 20, 30, 40, 50, 60]).unwrap();
+    let mut bytes = crate::encode(&img, Format::WebP, &EncodeOptions { embed_metadata: false, ..Default::default() }).unwrap();
+    assert_eq!(&bytes[12..15], b"VP8");
+    assert_ne!(bytes[15], b'X');
+    let exif = craft_metadata::edit::exif_with_resolution_adding_missing(&orientation_exif(6), (300.0, 150.0)).into_owned();
+    webp_chunk(&mut bytes, b"EXIF", &exif);
+    let size = u32::try_from(bytes.len() - 8).unwrap();
+    bytes[4..8].copy_from_slice(&size.to_le_bytes());
+
+    assert_eq!(crate::decode_as(Format::WebP, &bytes).unwrap().dimensions(), (2, 1));
+    assert_eq!(crate::probe_size(&bytes).unwrap(), (2, 1));
+    assert_eq!(file_resolution(&bytes), Some((300.0, 150.0)));
 }
 
 #[test]
