@@ -205,10 +205,32 @@ mod tests {
             for along in 3..37_u32 {
                 let actual = if horizontal { output.get_gray(along.into(), 1, false) } else { output.get_gray(1, along.into(), false) };
                 if along.abs_diff(5) <= 3 {
-                    assert!(actual.is_nan() || actual > 1e28, "{large} at {along}: {actual}");
+                    if large.is_nan() {
+                        assert!(actual.is_nan(), "{large} at {along}: {actual}");
+                    } else if large.is_infinite() {
+                        assert_eq!(actual, f32::INFINITY, "at {along}");
+                    } else {
+                        assert!(actual.is_finite() && actual > 1e28, "{large} at {along}: {actual}");
+                    }
                 } else {
                     assert!((actual - along as f32).abs() < 1e-4, "{large} at {along}: {actual}");
                 }
+            }
+        }
+
+        let input = Image::gray(40, 2, |x, _| match x {
+            5 => f32::INFINITY,
+            9 => f32::NEG_INFINITY,
+            _ => x as f32,
+        });
+        let output = axis(&input, 2.5, true, false, OutputFormat::F32, OutputFormat::F32);
+        for x in 0..40_u32 {
+            let actual = output.get_gray(x.into(), 1, false);
+            match (x.abs_diff(5) <= 3, x.abs_diff(9) <= 3) {
+                (true, true) => assert!(actual.is_nan(), "at {x}: {actual}"),
+                (true, false) => assert_eq!(actual, f32::INFINITY, "at {x}"),
+                (false, true) => assert_eq!(actual, f32::NEG_INFINITY, "at {x}"),
+                (false, false) => assert!(actual.is_finite(), "at {x}: {actual}"),
             }
         }
     }

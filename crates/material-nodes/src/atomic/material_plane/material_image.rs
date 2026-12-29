@@ -87,7 +87,8 @@ impl MaterialImage {
         self
     }
 
-    /// The host pixels. The first call downloads them, or takes them from the fallback, and blocks until it has them.
+    /// Wait for one attempt to obtain host pixels from the device or the fallback.
+    /// Return `None` if neither supplied pixels. Later calls reuse the result, including failure.
     pub fn host(&self) -> Option<&Image> {
         self.host.resolve()
     }
@@ -142,6 +143,7 @@ impl MaterialImage {
     }
 
     /// Queue a wake while pixels are pending. True if this request started the download.
+    /// On wasm32, this does nothing, returns false, and never calls `wake`.
     pub fn request_host(self: &Arc<Self>, wake: impl FnOnce() + Send + 'static) -> bool {
         #[cfg(target_arch = "wasm32")]
         drop(wake);
@@ -167,6 +169,7 @@ impl MaterialImage {
     }
 
     /// Read the histogram on another thread, and call `wake` when that ends. Nothing is called after an earlier read.
+    /// On wasm32, this does nothing and never calls `wake`.
     pub fn request_histogram(self: &Arc<Self>, wake: impl FnOnce() + Send + 'static) {
         #[cfg(target_arch = "wasm32")]
         drop(wake);

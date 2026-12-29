@@ -1,5 +1,6 @@
 use super::ChannelRange;
 
+/// Resolved input and output ranges, midtone curves, and intermediate clamping for a Levels node.
 #[derive(Clone)]
 pub struct LevelsCurve {
     pub(super) ranges: [ChannelRange; 4],
@@ -33,15 +34,17 @@ impl LevelsCurve {
         Some((input, low, high))
     }
 
-    /// Compare the resolved arithmetic, including signed zeros and the table layout.
+    /// Compare the table layout, clamping, and the active channels' settings bit for bit.
     pub fn same_table(&self, other: &Self) -> bool {
         self.clamp == other.clamp && self.channels == other.channels && (0..self.channels).all(|i| self.ranges[i].bits() == other.ranges[i].bits())
     }
 
+    /// The size in bytes of the table's sample data.
     pub fn table_bytes(&self) -> u64 {
         (u64::from(u16::MAX) + 1) * self.channels as u64 * size_of::<f32>() as u64
     }
 
+    /// Build one row for each of the 65,536 input levels, in order. Each row has one gray channel or four channels in RGBA order.
     pub fn table(&self) -> Vec<f32> {
         let value = |level| f32::from(level) / f32::from(u16::MAX);
         if self.channels == 1 {

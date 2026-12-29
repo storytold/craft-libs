@@ -278,11 +278,20 @@ mod tests {
             })
             .collect();
         let raster = || CapsuleRaster::try_new(segments.clone(), 0.8, w, h, [true; 2], usize::MAX).unwrap();
-        let (direct, crowded) = (raster(), raster().with_crowded_bins(w, h));
+        let (direct, mut crowded) = (raster(), raster().with_crowded_bins(w, h));
 
         assert!(crowded.finished.iter().any(|bin| !bin.pixels.is_empty()) && crowded.finished.iter().any(|bin| bin.pixels.is_empty()));
         for (x, y) in (0..h).flat_map(|y| (0..w).map(move |x| (x, y))) {
             assert_eq!(crowded.coverage(x, y), direct.coverage(x, y), "pixel {x}, {y}");
+        }
+
+        let bin = crowded.finished.iter_mut().find(|bin| bin.pixels.iter().any(|&coverage| coverage > 0.0)).unwrap();
+        // A failed allocation leaves the bin unfinished.
+        let FinishedBin { columns, rows, .. } = std::mem::take(bin);
+        for y in rows {
+            for x in columns.clone() {
+                assert_eq!(crowded.coverage(x, y), direct.coverage(x, y), "pixel {x}, {y}");
+            }
         }
     }
 }

@@ -77,6 +77,7 @@ fn a_nearly_singular_matrix_is_refused_by_the_drawn_size() {
 
     assert!(draw([1.0, 0.0, 0.0, 1e-30], 0.5).is_err());
     assert!(draw([1.0, 1.0, 1.0, 1.000_001], 0.5).is_err());
+    assert_eq!(draw([0.0; 4], 0.5).unwrap()[0].data(), draw([1.0, 0.0, 0.0, 1.0], 0.5).unwrap()[0].data());
 
     // A small font enlarged by the same kind of matrix has an ordinary size
     assert_eq!(draw([1e-5, 0.0, 0.0, 1e-5], 5e-6).unwrap()[0].data().len(), 64 * 64);
@@ -96,6 +97,28 @@ fn glyphs_behind_an_opaque_image_are_not_drawn() {
     drawing.strips.clear();
     drawing.composite_glyph(&glyph, Affine::IDENTITY, canvas);
     assert!(drawing.strips.strips.is_empty());
+}
+
+#[test]
+fn a_glyph_draws_across_open_and_opaque_rows() {
+    let mut drawing = drawing([false; 2]);
+    let canvas = Rect::new(0.0, 0.0, 64.0, 64.0);
+    let top = Rect::new(-8.0, -8.0, 72.0, 32.0).to_path(0.1);
+    let middle = Rect::new(8.0, -8.0, 56.0, 72.0).to_path(0.1);
+
+    drawing.composite_glyph(&top, Affine::IDENTITY, canvas);
+    assert_eq!(drawing.opaque.open, 32);
+    drawing.composite_glyph(&middle, Affine::IDENTITY, canvas);
+    assert_eq!(drawing.opaque.open, 32);
+
+    for (y, row) in drawing.coverage.chunks_exact(64).enumerate() {
+        if y < 32 {
+            assert!(row.iter().all(|&ink| ink == 255), "row {y}");
+        } else {
+            assert!(row[8..56].iter().all(|&ink| ink == 255), "row {y}");
+            assert!(row[..8].iter().chain(&row[56..]).all(|&ink| ink == 0), "row {y}");
+        }
+    }
 }
 
 #[test]

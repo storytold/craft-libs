@@ -281,13 +281,11 @@ pub fn text_with_font(context: &CookContext<'_>, bytes: &[u8]) -> CookResult {
     };
 
     let [a, b, c, d] = context.v4("matrix").map(f64::from);
+    // A singular matrix draws untransformed.
     let inverse = if a * d == b * c { Affine::IDENTITY } else { Affine::new([a, b, c, d, 0.0, 0.0]).inverse() };
     let [x, y] = context.v2("position").map(f64::from);
     let size = f64::from(context.f("fontsize").max(0.0));
-    // A curve that crosses the image is divided for its full length, which has no bound for a nearly singular matrix
-    if !inverse.as_coeffs().into_iter().all(|value| (value * size).abs() <= super::text::MAX_DRAW_SCALE) {
-        return Err("the transform matrix is nearly singular: a line of text would be more than 10000 times the image size".into());
-    }
+    super::text::check_draw_scale(&inverse.as_coeffs(), size)?;
 
     let scale = size / height_units;
     let frame = Affine::scale_non_uniform(f64::from(width), f64::from(height))

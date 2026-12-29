@@ -137,43 +137,43 @@ pub(super) fn definition() -> NodeDefinition {
         .cook(text)
 }
 
-/// The most a stored matrix may enlarge the drawing. A nearly singular matrix has a huge inverse that would draw strokes
-/// far past the canvas, which tiling then wraps across every bin; the cook refuses it instead of running for minutes.
-pub(super) const MAX_DRAW_SCALE: f64 = 1e4;
+const MAX_DRAW_SCALE: f64 = 1e4;
 
-/// The matrix glyphs are drawn through, in the stored order. Files store a Text node's matrix as Transformation 2D's,
-/// mapping output positions to the drawing (a stored `0.5 0 0 0.5` draws twice as large), so glyphs are drawn through
-/// its inverse, as the package-font renderer does. A singular matrix draws untransformed, as there; one whose inverse
-/// would enlarge more than [`MAX_DRAW_SCALE`] is an error.
-fn drawing_matrix(matrix: [f32; 4]) -> Result<[f32; 4], String> {
-    // Use the font’s f64 precision for nearly singular transforms
+// Bound the work of drawing strokes and curves that extend far past the canvas.
+pub(super) fn check_draw_scale(inverse: &[f64], size: f64) -> Result<(), String> {
+    let size = size.max(0.0);
+    if inverse.iter().all(|value| (value * size).abs() <= MAX_DRAW_SCALE) {
+        Ok(())
+    } else {
+        Err("the transform matrix is nearly singular: a line of text would be more than 10000 times the image size".into())
+    }
+}
+
+/// The stored matrix maps output positions to the drawing. A stored half scale draws twice as large.
+/// A singular matrix draws untransformed.
+fn drawing_matrix(matrix: [f32; 4], size: f64) -> Result<[f64; 4], String> {
     let [a, b, c, d] = matrix.map(f64::from);
     let determinant = a * d - b * c;
     let inverse = [d / determinant, -b / determinant, -c / determinant, a / determinant];
-    if determinant == 0.0 || !inverse.iter().all(|value| value.is_finite()) {
-        return Ok([1.0, 0.0, 0.0, 1.0]);
-    }
-
-    if inverse.iter().any(|value| value.abs() > MAX_DRAW_SCALE) {
-        return Err("the transform matrix is nearly singular: the text would be drawn more than 10000 times its size".into());
-    }
-
-    Ok(inverse.map(|value| value as f32))
+    let inverse = if determinant == 0.0 || !inverse.iter().all(|value| value.is_finite()) { [1.0, 0.0, 0.0, 1.0] } else { inverse };
+    check_draw_scale(&inverse, size)?;
+    Ok(inverse)
 }
 
 /// The capsule segments of `text` in pixel space
 fn layout(context: &CookContext, text: &str) -> Result<Vec<CapsuleSegment>, String> {
-    let unit = context.f("fontsize").max(0.0) * context.h as f32 / 8.0;
+    let size = f64::from(context.f("fontsize").max(0.0));
+    let unit = size * f64::from(context.h) / 8.0;
     let (advance, line_height) = (6.0, 10.0);
     let (alignment, position) = (context.i("alignment"), context.v2("position"));
-    let matrix = drawing_matrix(context.v4("matrix"))?;
+    let matrix = drawing_matrix(context.v4("matrix"), size)?;
     if unit == 0.0 {
         // Every stroke would collapse to a dot at the anchor
         return Ok(Vec::new());
     }
 
-    let (width_px, height_px) = (context.w.max(1) as f32, context.h.max(1) as f32);
-    let anchor = [(0.5 + position[0]) * width_px, (0.5 + position[1]) * height_px];
+    let (width_px, height_px) = (f64::from(context.w.max(1)), f64::from(context.h.max(1)));
+    let anchor = [(0.5 + f64::from(position[0])) * width_px, (0.5 + f64::from(position[1])) * height_px];
     let lines = text.split('\n');
 
     // Center from the first cap height to the last baseline
@@ -195,10 +195,13 @@ fn layout(context: &CookContext, text: &str) -> Result<Vec<CapsuleSegment>, Stri
                 // Apply the column-major matrix in the canvas unit square
                 let mut points = stroke.iter().map(|point| {
                     let [x, y] = point.map(|digit| f32::from(digit.saturating_sub(b'0')));
-                    let u = (glyph_x + x) * unit / width_px;
-                    let v = (y0 + y) * unit / height_px;
+                    let u = f64::from(glyph_x + x) * unit / width_px;
+                    let v = f64::from(y0 + y) * unit / height_px;
 
-                    [anchor[0] + width_px * (u * matrix[0] + v * matrix[2]), anchor[1] + height_px * (u * matrix[1] + v * matrix[3])]
+                    [
+                        (anchor[0] + width_px * (u * matrix[0] + v * matrix[2])) as f32,
+                        (anchor[1] + height_px * (u * matrix[1] + v * matrix[3])) as f32,
+                    ]
                 });
                 let Some(mut start) = points.next() else { continue };
 
@@ -297,13 +300,16 @@ mod tests {
         assert!((extent([1.0, 0.5, 0.0, 1.0]) - extent([1.0, 0.0, 0.0, 1.0])).abs() < 0.5, "b shears y by x, leaving the x extent");
     }
 
-    /// Guards the cook against nearly singular matrices: their huge inverse is refused, not drawn for minutes or
-    /// silently replaced; a singular one still draws untransformed.
     #[test]
     fn a_nearly_singular_matrix_is_refused() {
-        assert!(drawing_matrix([1.0, 1.0, 1.0, 1.000_001]).is_err());
-        assert!(drawing_matrix([1e-39, 0.0, 0.0, 1.0]).is_err());
-        assert_eq!(drawing_matrix([0.0; 4]), Ok([1.0, 0.0, 0.0, 1.0]));
+        assert!(drawing_matrix([1.0, 1.0, 1.0, 1.000_001], 0.5).is_err());
+        assert!(drawing_matrix([1e-39, 0.0, 0.0, 1.0], 0.5).is_err());
+        assert_eq!(drawing_matrix([0.0; 4], 0.5), Ok([1.0, 0.0, 0.0, 1.0]));
+
+        let scale = 1e-39_f32;
+        let size = f64::from(scale * 0.5);
+        let inverse = drawing_matrix([scale, 0.0, 0.0, scale], size).unwrap();
+        assert!((inverse[0] * size - 0.5).abs() < 1e-5);
     }
 
     fn scaled_strokes(content: &str, scale: f32, tile: bool) -> Result<CapsuleRaster, String> {

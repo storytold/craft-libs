@@ -78,6 +78,8 @@ fn ranges(context: &CookContext<'_>, gray: bool) -> [ChannelRange; 4] {
     std::array::from_fn(|c| ChannelRange::new(low[c], mid[c], high[c], output_low[c], output_high[c]))
 }
 
+/// Remap a sample between the input and output ranges, clamping the intermediate value to 0 through 1.
+/// A nonfinite sample counts as the lower end of the input range.
 pub fn levels_fn(v: f32, in_low: f32, in_mid: f32, in_high: f32, out_low: f32, out_high: f32) -> f32 {
     ChannelRange::new(in_low, in_mid, in_high, out_low, out_high).map(v, true)
 }
@@ -179,6 +181,20 @@ mod levels_tests {
         let unclamped = super::ChannelRange::new(0.0, 1.0, 1e-39, 0.0, 2.0);
         assert_eq!([-9.0, 9.0].map(|value| unclamped.map(value, false)), [f32::MIN, f32::MAX]);
         assert_eq!(unclamped.map(f32::INFINITY, false), 0.0);
+    }
+
+    #[test]
+    fn an_overflowing_power_is_retried_with_a_small_output_span() {
+        let value = 65_536.0_f32;
+        let out_high = 2.0_f32.powi(-30);
+        let range = super::ChannelRange::new(0.0, 1.0, 1.0, 0.0, out_high);
+        let normalized = (value - range.in_low) * range.scale;
+        assert!(normalized.is_finite());
+        assert!(crate::function::signed_pixel_power(normalized, range.gamma).is_infinite());
+
+        let expected = f64::from(value).powi(9) * f64::from(out_high);
+        let actual = f64::from(range.map(value, false));
+        assert!(((actual - expected) / expected).abs() < 1e-3, "expected {expected}, got {actual}");
     }
 
     #[test]

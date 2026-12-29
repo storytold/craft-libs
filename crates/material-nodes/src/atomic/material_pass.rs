@@ -10,13 +10,16 @@ use std::sync::{Arc, atomic::AtomicBool};
 
 /// Normalized material filters accepted by the native executor.
 ///
-/// `tile` repeats the inputs instead of extending their edges, along x and along y when it has two values. The images
-/// that a pass reads are the inputs of its node, in port order.
+/// `tile` repeats the inputs along x and y when it has two values. Passes normally extend the edges along axes that
+/// do not repeat. [`Self::AffineTransform`] and [`Self::DynamicTransform`] show `matte` outside those axes.
+/// A pass reads its node inputs in port order. [`Self::Svg`] reads the decoded drawing as its second image.
 pub enum MaterialPass {
     /// `filter` with some parameters read from `functions`, by parameter name.
     DynamicProperties { filter: Box<MaterialPass>, functions: BTreeMap<String, crate::function::GpuFunction> },
     /// [`crate::ops::blend_px`] of the foreground over the background, weighted by `opacity` and the mask. `alpha` is
-    /// its `blend_alpha`.
+    /// its `blend_alpha`. `mode` indexes [`crate::ops::BLEND_MODES`]. `color_blending` is the Blend node's
+    /// Alpha interpretation option index (parameter `color_blending`), in order Source alpha, Ignore alpha, Straight,
+    /// and Premultiplied.
     Blend { mode: i32, opacity: f32, alpha: bool, color_blending: i32 },
     /// A [`Self::Blend`] with its opacity read from a function.
     DynamicBlend { mode: i32, opacity: crate::function::GpuFunction, alpha: bool, color_blending: i32 },
@@ -36,6 +39,8 @@ pub enum MaterialPass {
     Copy,
     /// The distance to the nearest site of the mask, up to `radius` in texels of the shorter side. `units` is the length
     /// of a texel along each axis, and each of `jumps` holds the left, right, upper and lower offsets of one step.
+    /// `metric` selects Euclidean (0), Manhattan (1), or Chebyshev (2) distance. With a source, `combine` weights its
+    /// spread by the distance gradient. When false, the spread source is used on its own.
     Distance { radius: f32, tile: [bool; 2], units: [f32; 2], jumps: Vec<[i32; 4]>, metric: i32, combine: bool },
     /// One box filter.
     AxisBlur { axis: super::BlurAxis },
@@ -48,7 +53,9 @@ pub enum MaterialPass {
     Levels { curve: super::LevelsCurve },
     /// The weighted sum of the channels. `flatten` blends it over `matte` by the alpha of the pixel.
     Grayscale { weights: [f32; 4], flatten: bool, matte: f32 },
-    /// The source of each output channel: 0 to 3 is a channel of the first input, and 4 to 7 one of the second.
+    /// For each selector, read the gray value regardless of channel if the named input is gray. For this check,
+    /// values below 4 name the first input and all others name the second. The color lookup uses only the low three
+    /// bits. Values 0 to 3 select RGBA from the first input, and 4 to 7 select RGBA from the second.
     Shuffle { selectors: [u32; 4], tile: bool },
     /// The drawing over `background`, or over the connected background without one.
     Svg { background: Option<[f32; 4]>, tile: bool },
