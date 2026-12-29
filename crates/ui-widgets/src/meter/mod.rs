@@ -174,6 +174,8 @@ pub struct LevelMeterStyle {
     pub hold: Stroke,
     /// The outline color of RMS and held-peak markers and zone dividers; transparent hides the outline.
     pub marker_outline: Color32,
+    /// Width of one edge in points. A style built without a theme keeps its one-pixel edge.
+    outline_edge: Option<f32>,
     /// The tick across a third of the bar where the `mid` and `high` zones start, so the zones differ by more than color;
     /// `Stroke::NONE` hides it. A divider is left out where a zone next to it is shorter than twice its drawn width: the
     /// stroke's width, plus the outline's two edges when `marker_outline` is not transparent.
@@ -181,6 +183,14 @@ pub struct LevelMeterStyle {
 }
 
 impl LevelMeterStyle {
+    fn outline_width(&self, pixels_per_point: f32) -> f32 {
+        if self.marker_outline == Color32::TRANSPARENT {
+            return 0.0;
+        }
+        let edge = self.outline_edge.unwrap_or_else(|| pixels_per_point.recip());
+        edge + edge
+    }
+
     /// Three zones on the default scale, with boundaries at -18 and -6 dB and hidden marks.
     pub fn new(low: MeterZone, mid: MeterZone, high: MeterZone) -> Self {
         Self {
@@ -194,6 +204,7 @@ impl LevelMeterStyle {
             rms: Stroke::NONE,
             hold: Stroke::NONE,
             marker_outline: Color32::TRANSPARENT,
+            outline_edge: None,
             divider: Stroke::NONE,
         }
     }
@@ -325,6 +336,7 @@ impl Component for LevelMeter {
         .hold(Stroke::new(cx.tokens.stroke.thin, cx.color(colors.text.normal).egui()))
         .divider(Stroke::new(cx.tokens.stroke.thin, cx.color(colors.text.normal).egui()));
         style.marker_outline = cx.color(colors.surface.background).egui();
+        style.outline_edge = Some(cx.tokens.stroke.thin);
         style
     }
 
@@ -361,13 +373,14 @@ impl Component for LevelMeter {
                 draw.data_fill(&PaintShape::Rect(part, CornerRadius::ZERO), DataColor::new(color));
             }
         }
+        let outline = cx.style.outline_width(cx.ctx.pixels_per_point());
         let divider = cx.style.divider;
         for line in dividers(cx.style, rect, self.orientation, cx.ctx.pixels_per_point()) {
             draw.clipped(rect, |draw| {
-                if cx.style.marker_outline != Color32::TRANSPARENT {
+                if outline > 0.0 {
                     draw.stroke(
                         &PaintShape::Path(line.to_vec()),
-                        DataWidth::points(divider.width + 2.0 / cx.ctx.pixels_per_point()),
+                        DataWidth::points(divider.width + outline),
                         DataColor::new(cx.style.marker_outline),
                     );
                 }
@@ -384,10 +397,10 @@ impl Component for LevelMeter {
                     line = [line[0].lerp(line[1], 0.25), line[0].lerp(line[1], 0.75)];
                 }
                 draw.clipped(rect, |draw| {
-                    if cx.style.marker_outline != Color32::TRANSPARENT {
+                    if outline > 0.0 {
                         draw.stroke(
                             &PaintShape::Path(line.to_vec()),
-                            DataWidth::points(stroke.width + 2.0 / cx.ctx.pixels_per_point()),
+                            DataWidth::points(stroke.width + outline),
                             DataColor::new(cx.style.marker_outline),
                         );
                     }
@@ -467,8 +480,7 @@ pub fn dividers(style: &LevelMeterStyle, rect: Rect, orientation: MeterOrientati
     {
         return Vec::new();
     }
-    let outline = if style.marker_outline == Color32::TRANSPARENT { 0.0 } else { 2.0 / pixels_per_point };
-    let drawn = stroke.width + outline;
+    let drawn = stroke.width + style.outline_width(pixels_per_point);
     let length = match orientation {
         MeterOrientation::Horizontal => rect.width(),
         MeterOrientation::Vertical => rect.height(),

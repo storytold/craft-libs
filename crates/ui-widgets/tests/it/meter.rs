@@ -586,6 +586,34 @@ fn default_meters_paint_a_divider_at_each_zone_boundary() {
 }
 
 #[trial]
+fn themed_meter_outlines_keep_the_same_space_at_each_display_scale() {
+    use craft_theme::{Contrast, ControlSize, Mode, Size, Variant};
+    use craft_ui::contract::{Component as _, Meta as _};
+    use craft_ui::meter::dividers;
+    use craft_ui::style::UiTokens;
+    use craft_ui::testing::style::{tokens, with_cx};
+    use std::sync::Arc;
+
+    let ctx = Context::default();
+    let size = vec2(100.0, 16.0);
+    let rect = Rect::from_min_size(Pos2::ZERO, size);
+    let mut theme = (*tokens(Mode::Light, Contrast::Standard)).clone();
+    // The high zone is ten points long. Two outlined lines fit with a thin stroke but not with a heavy one.
+    for (width, expected) in [(1.0, 2), (2.0, 1)] {
+        theme.stroke.thin = width;
+        let tokens = UiTokens::new(Arc::new(theme.clone()), Mode::Light, Contrast::Standard, Size::Compact);
+        with_cx(&ctx, &tokens, Variant::SECONDARY, ControlSize::Md, |cx| {
+            let mut style = LevelMeter::style(cx, LevelMeter::new("Level", size).style_key());
+            for scale in [1.0, 1.5, 2.0] {
+                assert_eq!(dividers(&style, rect, MeterOrientation::Horizontal, scale).len(), expected, "stroke {width} at {scale}x");
+            }
+            style.marker_outline = Color32::TRANSPARENT;
+            assert_eq!(dividers(&style, rect, MeterOrientation::Horizontal, 1.0).len(), 2);
+        });
+    }
+}
+
+#[trial]
 fn short_meters_leave_out_dividers_that_would_cover_a_zone() {
     use craft_ui::meter::dividers;
 
