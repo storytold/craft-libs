@@ -49,11 +49,12 @@ pub fn trap_band(
 /// `height_width` or a coordinate isn't finite, and the error of the operation that failed when
 /// `spread` cannot be resolved, the outline of its edge cannot be swept, or the strip cannot be cut.
 ///
-/// An empty path means that there is no strip: the shapes are farther apart than `width` across and
-/// `width × height_width` down, the strip is thinner than `precision`, either shape is empty or
-/// fills no area, or `width` or `height_width` is zero or less. Empty shapes and such numbers are
-/// answered before the coordinates are checked. An error in the other shape can occur before a
-/// shape without area is found.
+/// With finite sizes, the function returns an empty path before checking coordinates if `width` or
+/// `height_width` is zero or less or either shape is empty. It also returns an empty path if the
+/// bounds are farther apart than `width` across or `width × height_width` down, using the limits
+/// below. The sweeps can find no strip if the shapes are too far apart, either shape fills no
+/// area, the parts of `spread` that adjoin `into` are thinner than [`DEFAULT_PRECISION`], or the
+/// strip is thinner than `precision`.
 ///
 /// A positive `width` counts as at least [`TRAP_MIN_WIDTH`] and at most [`TRAP_MAX_WIDTH`], and
 /// `height_width` is held to [`TRAP_HEIGHT_WIDTH_RANGE`]. A `precision` that isn't a finite positive
