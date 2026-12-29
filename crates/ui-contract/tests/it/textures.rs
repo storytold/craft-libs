@@ -109,8 +109,10 @@ fn recorded_frames_drop_the_images_of_textures_freed_before_the_last_frame() {
     frames.frame(Vec::new(), |ui| dropped = Some(load(ui).id()));
     let mut paint = frames.take_paint().expect("the frames record their paint");
     let kept = dropped.is_some_and(|id| paint.textures_delta.set.contains_key(&id));
+    let freed = dropped.is_some_and(|id| paint.textures_delta.free.contains(&id));
     paint.textures_delta.clear();
     assert!(kept, "a texture freed in the last frame keeps its image, which that frame can draw");
+    assert!(freed, "the renderer is told to free the texture created and dropped in the last frame");
 }
 
 /// A source whose every picture is a `Later` job that counts its run.
