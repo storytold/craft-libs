@@ -1505,8 +1505,9 @@ fn route_access(
         }
     });
     let Some(node) = node.copied() else { return };
-    // A node behind a modal layer is inert: no request on it focuses, acts or reaches its owner.
-    if node.inert || (!node.enabled && request.acts()) {
+    // A node behind a modal layer is inert: no request on it focuses, acts or reaches its owner. Nor does one on a node of
+    // a layer that fades out.
+    if node.inert || node.exiting || (!node.enabled && request.acts()) {
         return;
     }
     let owner = Some(node.owner);
@@ -1626,12 +1627,16 @@ pub(crate) fn routed_to(ctx: &Context) -> Vec<Id> {
     routed
 }
 
-/// The member whose `Activate` the group `root` reads this pass.
+/// The member whose `Activate` the group `root` reads this pass. A layer that fades out takes no input, so while its
+/// body is drawn no member is activated: a delayed request for a member of a dismissed menu changes no selection.
 pub(crate) fn activated_member(ctx: &Context, root: Id) -> Option<Id> {
+    if overlay::drawing_exiting(ctx) {
+        return None;
+    }
     current(ctx, |stage| stage.activated.get(&root).map(|&(member, _)| member))
 }
 
 /// Whether only the auto-repeats of a held key activated the member that `activated_member` names for `root`.
 pub(crate) fn member_repeats(ctx: &Context, root: Id) -> bool {
-    current(ctx, |stage| stage.activated.get(&root).is_some_and(|&(_, repeat)| repeat))
+    !overlay::drawing_exiting(ctx) && current(ctx, |stage| stage.activated.get(&root).is_some_and(|&(_, repeat)| repeat))
 }

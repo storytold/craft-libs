@@ -489,16 +489,15 @@ fn editor_input_of(intent: &Intent, source: Option<Source>) -> Option<EditorInpu
 /// The intents routed to `id` this pass, with physical horizontal moves read in the component's direction.
 #[doc(hidden)]
 pub fn intents_of(ctx: &Context, id: Option<Id>, rtl: bool) -> Intents {
+    // A closed layer still builds its controls during the exit transition. A delayed access action can target a
+    // row that the user already dismissed: whatever the router stored for the component (its items, a SetValue, a
+    // scalar move, a click, a chord, a nudge) is dropped, not only its item list.
+    let exiting = crate::runtime::overlay::drawing_exiting(ctx);
     let routed = current(ctx, |stage| {
         stage.intents_read = true;
-        stage.routed.get(&id).cloned()
+        stage.routed.get(&id).filter(|_| !exiting).cloned()
     })
     .unwrap_or_default();
-    // A closed layer still builds its controls during the exit transition.
-    // A delayed access action can target a row that the user already dismissed.
-    if !routed.items.is_empty() && crate::runtime::overlay::drawing_exiting(ctx) {
-        return Intents::default();
-    }
     let flip = |mv| match (rtl, mv) {
         (true, NavMove::Back) => NavMove::Forward,
         (true, NavMove::Forward) => NavMove::Back,
