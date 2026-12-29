@@ -8,10 +8,14 @@
 //! and back rings with [`crate::triangulate::triangulate`]. Caps and walls share positions
 //! exactly, so the mesh is closed when its vertices are welded by position. Positions are `f32`
 //! in the outline's own coordinates.
+//!
+//! [`extrude`] and [`group_contours`] return an error for contours they cannot turn into a closed
+//! solid. The `_best_effort` functions build a mesh from them, for callers that would rather draw
+//! crossing, touching or folded contours than nothing.
 
 use crate::triangulate::{
-    Limits, MAX_OUTLINE_EXTENT, Work, check_limit, checked_polygon, cross, is_over_limit, on_edge, over_limit, point_in, segments_cross, signed_area,
-    triangulate_counted, try_collect, try_filled, try_vec,
+    Limits, MAX_OUTLINE_EXTENT, Work, check_limit, checked_polygon, cross, gather, is_over_limit, on_edge, over_limit, point_in, segments_cross,
+    signed_area, triangulate_counted, try_collect, try_filled, try_vec,
 };
 use crate::{GeomError, Result};
 
@@ -134,6 +138,28 @@ pub fn group_largest_contours<C: AsRef<[P]>>(contours: &[C]) -> Result<Vec<Outli
     group(contours, &Limits::default(), true)
 }
 
+/// [`group_largest_contours`] for contours that may overlap: a contour counts as inside every
+/// contour of larger area that holds its first point, even where the two cross. Of two contours
+/// whose areas round to the same value, one counts as larger only when its bounding box holds the
+/// other's and is not the same box. A hole goes to the smallest outer contour that holds its first
+/// point, and is left out when no outer contour does. A first point on an edge counts as inside
+/// when the contour's inside lies next to it towards larger x, or towards larger y on a level edge.
+///
+/// Contours that nest without crossing or touching give the outlines of
+/// [`group_largest_contours`].
+///
+/// As in [`group_largest_contours`], contours with an area of 1e-9 or less are dropped. This
+/// includes a contour that crosses itself and whose loops cancel out in its signed area.
+///
+/// Errors: `Invalid` for a non-finite point, for contours that together span more than 1e150 in x
+/// or y, past [`crate::triangulate::MAX_OUTLINE_VERTICES`] (the points of every contour), and past
+/// [`crate::triangulate::MAX_OUTLINE_WORK`]. A contour with no first points of smaller contours
+/// in its bounding box skips its edges. Each scanned edge costs one step, plus one for each of
+/// those first points at a height the edge spans.
+pub fn group_contours_best_effort<C: AsRef<[P]>>(contours: &[C]) -> Result<Vec<Outline>> {
+    group_by_first_point(contours, &Limits::best_effort())
+}
+
 /// The contours worth grouping: finite, without repeated points, with three points or more and
 /// area above 1e-9.
 fn cleaned<C: AsRef<[P]>>(contours: &[C], limits: &Limits) -> Result<Vec<Vec<P>>> {
@@ -145,11 +171,7 @@ fn cleaned<C: AsRef<[P]>>(contours: &[C], limits: &Limits) -> Result<Vec<Vec<P>>
         if !c.iter().flatten().all(|v| v.is_finite()) {
             return Err(GeomError::Invalid("a contour point is not finite".into()));
         }
-        let mut c = try_collect(c.iter().copied(), "contour")?;
-        c.dedup();
-        while c.len() > 1 && c.first() == c.last() {
-            c.pop();
-        }
+        let c = without_repeats(c, |a, b| a == b)?;
         if c.len() < 3 {
             continue;
         }
@@ -406,12 +428,106 @@ fn group<C: AsRef<[P]>>(contours: &[C], limits: &Limits, keep_largest: bool) -> 
         }
         parent.push(Some(pick));
     }
+    assemble(nest.cs, &depth, &parent)
+}
+
+/// Which contours hold the first point of which: a bit per pair.
+struct FirstPoints {
+    /// `u64` words per contour.
+    words: usize,
+    /// Bit `j` of row `i` is set when contour `j` holds the first point of contour `i`.
+    bits: Vec<u64>,
+}
+
+impl FirstPoints {
+    /// Tests every contour of `cs` against the larger ones, by the rule of [`point_in`]. `size` has
+    /// each contour's area and bounding box; of two with the same rounded area, one is larger when
+    /// its box holds the other's and differs from it. For each contour, collect the first points
+    /// of smaller contours in its bounding box in height order. Each edge costs one step plus one
+    /// for each of those points it spans by height. Skip the edges if there are no such points.
+    fn new(cs: &[Vec<P>], size: &[(f64, [P; 2])], work: &mut Work) -> Result<FirstPoints> {
+        let larger = |j: usize, i: usize| {
+            let ((a, [alo, ahi]), (b, [blo, bhi])) = (size[j], size[i]);
+            a > b || (a == b && size[j].1 != size[i].1 && (0..2).all(|k| alo[k] <= blo[k] && ahi[k] >= bhi[k]))
+        };
+        let words = cs.len().div_ceil(64);
+        let mut bits = try_filled(cs.len() * words, 0u64, "contour containment")?;
+        let mut order = try_collect(0..cs.len(), "contour order")?;
+        order.sort_unstable_by(|&a, &b| cs[a][0][1].total_cmp(&cs[b][0][1]).then(a.cmp(&b)));
+        let mut candidates = try_vec(cs.len(), "contour candidates")?;
+        for (j, c) in cs.iter().enumerate() {
+            let [lo, hi] = size[j].1;
+            candidates.clear();
+            candidates.extend(order.iter().copied().filter(|&i| {
+                let p = cs[i][0];
+                (0..2).all(|axis| (lo[axis]..=hi[axis]).contains(&p[axis])) && larger(j, i)
+            }));
+            if candidates.is_empty() {
+                continue;
+            }
+            for (k, &a) in c.iter().enumerate() {
+                let b = c[(k + 1) % c.len()];
+                let (lo, hi) = if a[1] < b[1] { (a, b) } else { (b, a) };
+                let from = candidates.partition_point(|&i| cs[i][0][1] < lo[1]);
+                let to = candidates.partition_point(|&i| cs[i][0][1] < hi[1]);
+                work.add((to - from) as u64 + 1)?;
+                for &i in &candidates[from..to] {
+                    if cross(lo, hi, cs[i][0]) > 0.0 {
+                        bits[i * words + j / 64] ^= 1u64 << (j % 64);
+                    }
+                }
+            }
+        }
+        Ok(FirstPoints { words, bits })
+    }
+
+    fn row(&self, i: usize) -> &[u64] {
+        &self.bits[i * self.words..(i + 1) * self.words]
+    }
+
+    /// How many contours hold the first point of contour `i`.
+    fn depth(&self, i: usize) -> usize {
+        self.row(i).iter().map(|word| word.count_ones() as usize).sum()
+    }
+
+    /// The contours that hold the first point of contour `i`, in input order.
+    fn holders(&self, i: usize) -> impl Iterator<Item = usize> {
+        let words = self.row(i).iter().enumerate().filter(|(_, word)| **word != 0);
+        words.flat_map(|(w, &word)| (0..64usize).filter(move |&b| (word >> b) & 1 == 1).map(move |b| w * 64 + b))
+    }
+}
+
+/// [`group_contours_best_effort`] with the given limits.
+fn group_by_first_point<C: AsRef<[P]>>(contours: &[C], limits: &Limits) -> Result<Vec<Outline>> {
+    let mut cs = cleaned(contours, limits)?;
+    let mut size = try_collect(cs.iter().map(|c| (signed_area(c).abs(), contour_bounds(c))), "contour sizes")?;
+    if cs.len() > limits.max_outline_contours {
+        let mut order = try_collect(0..cs.len(), "contour order")?;
+        // Largest first, equal sizes in input order; an unstable sort allocates nothing.
+        order.sort_unstable_by(|&a, &b| size_order(size[b], size[a]).then(a.cmp(&b)));
+        order.truncate(limits.max_outline_contours);
+        order.sort_unstable();
+        size = try_collect(order.iter().map(|&i| size[i]), "contour sizes")?;
+        cs = try_collect(order.iter().map(|&i| std::mem::take(&mut cs[i])), "contours")?;
+    }
+    let held = FirstPoints::new(&cs, &size, &mut Work::new(limits))?;
+    let depth = try_collect((0..cs.len()).map(|i| held.depth(i)), "contour depths")?;
+    let smallest = |i: usize| held.holders(i).filter(|&j| depth[j] % 2 == 0).min_by(|&a, &b| size_order(size[a], size[b]));
+    let parent = try_collect((0..cs.len()).map(|i| if depth[i] % 2 == 0 { None } else { smallest(i) }), "contour parents")?;
+    assemble(cs, &depth, &parent)
+}
+
+/// The outlines of `cs`: contours of even `depth` are outer contours, and each of the others is a
+/// hole of its `parent`, or left out without one.
+fn assemble(cs: Vec<Vec<P>>, depth: &[usize], parent: &[Option<usize>]) -> Result<Vec<Outline>> {
+    let n = cs.len();
+    let even = |i: usize| depth[i] % 2 == 0;
     let mut outlines: Vec<Outline> = try_vec(n, "outlines")?;
     let mut slot = try_filled(n, usize::MAX, "outline slots")?;
     let mut order = try_collect(0..n, "contour order")?;
     // By depth, equal depths in input order; an unstable sort allocates nothing.
     order.sort_unstable_by_key(|&i| (depth[i], i));
-    let mut cs = try_collect(nest.cs.into_iter().map(Some), "contours")?;
+    let mut cs = try_collect(cs.into_iter().map(Some), "contours")?;
     // Every outline gets its slot before any hole is attached.
     for &i in order.iter().filter(|&&i| even(i)) {
         slot[i] = outlines.len();
@@ -437,6 +553,17 @@ struct Contour {
     bevel: f64,
 }
 
+impl Contour {
+    /// Whether the contour folds straight back at vertex `i`, or so nearly that the direction
+    /// between its two edge normals can be made of rounding errors.
+    fn folds_at(&self, i: usize) -> bool {
+        let n = self.edge_n.len();
+        let (n0, n1) = (self.edge_n[(i + n - 1) % n], self.edge_n[i]);
+        (n0[0] + n1[0]).hypot(n0[1] + n1[1]) < 1e-12
+    }
+}
+
+/// The points of `src` in the order of an outer contour or a hole, with their normals and offsets.
 fn contour(src: &[P], outer: bool, bevel: f64) -> Result<Contour> {
     let mut pts = try_collect(src.iter().copied(), "contour points")?;
     // Outer counterclockwise (in x/y), holes clockwise: the outward normal is (dy, -dx).
@@ -604,6 +731,42 @@ pub fn extrude_surfaces_stacked(outlines: &[Outline], p: &ExtrudeParams, level: 
     Ok(std::array::from_fn(|_| v.next().unwrap_or_default()))
 }
 
+/// [`extrude_stacked`] for outlines whose contours may cross, touch, repeat points or fold, or
+/// that a bevel is too wide for, such as small beveled text. The caps are triangulated with
+/// [`crate::triangulate::triangulate_best_effort`], and every contour keeps its walls and bevels,
+/// so the mesh can cross itself, have triangles without area or facing into the solid, and leave
+/// edges open. `level` is the stacking level, 0 for a mesh that starts at z = 0. Caps that the
+/// stacking offset rounds to one `f32` depth stay in the mesh. A contour whose bevel is less than
+/// 1e-300 is built without a bevel.
+///
+/// For outlines that [`extrude_stacked`] accepts, the mesh is the same.
+///
+/// Of neighboring points that repeat or round to one `f32` position, the first is kept. A hole left
+/// with fewer than three points is left out, and so is an outline whose outer contour is. A corner
+/// where the contour folds straight back is not moved by the bevel, unless what is left of its
+/// outline passes the checks of [`extrude_stacked`]. Past
+/// [`crate::triangulate::MAX_OUTLINE_WORK`] steps for the caps of the whole call, they are built
+/// from fans of triangles. The checks of outlines with such corners have a limit of the same size,
+/// past which the corners are not moved.
+///
+/// Errors: `Invalid` for a parameter outside the range [`ExtrudeParams`] gives, a depth that is 0
+/// in `f32`, a non-finite point, an outline wider or taller than 1e150, a point of the mesh
+/// outside the `f32` range, input past [`crate::triangulate::MAX_OUTLINE_VERTICES`] (the points of
+/// every outline) or [`crate::triangulate::MAX_OUTLINE_CONTOURS`] (in one outline), and an output
+/// of more than [`crate::MAX_TRIANGLES`] vertices or triangles (counted before it is built).
+/// Points of contours left out of the mesh are exempt from the `f32` range check.
+pub fn extrude_best_effort(outlines: &[Outline], p: &ExtrudeParams, level: usize) -> Result<OutlineMesh> {
+    Ok(build(outlines, p, &Limits::best_effort(), false, level as f64 * STACK_GAP)?.into_iter().next().unwrap_or_default())
+}
+
+/// [`extrude_best_effort`] split by surface: one mesh per [`OutlineSurface`], in
+/// [`OutlineSurface::ALL`] order. Together they hold the same triangles as
+/// [`extrude_best_effort`].
+pub fn extrude_surfaces_best_effort(outlines: &[Outline], p: &ExtrudeParams, level: usize) -> Result<[OutlineMesh; 4]> {
+    let mut v = build(outlines, p, &Limits::best_effort(), true, level as f64 * STACK_GAP)?.into_iter();
+    Ok(std::array::from_fn(|_| v.next().unwrap_or_default()))
+}
+
 /// One outline's contours (outer first) with their rings.
 struct Plan {
     cs: Vec<Contour>,
@@ -611,6 +774,22 @@ struct Plan {
 }
 
 impl Plan {
+    /// Whether a bevel moves a corner where a contour folds straight back.
+    fn moves_folds(&self) -> bool {
+        self.cs.iter().zip(&self.rings).any(|(c, rs)| rs[0].0 > 0.0 && (0..c.pts.len()).any(|i| c.folds_at(i)))
+    }
+
+    /// Leaves every corner where a contour folds straight back where it is.
+    fn keep_folds_in_place(&mut self) {
+        for c in &mut self.cs {
+            for i in 0..c.pts.len() {
+                if c.folds_at(i) {
+                    c.miter[i] = [0.0; 2];
+                }
+            }
+        }
+    }
+
     /// Vertices and triangles per [`OutlineSurface`].
     fn counts(&self) -> Option<[(usize, usize); 4]> {
         let mut out = [(0usize, 0usize); 4];
@@ -635,12 +814,48 @@ impl Plan {
     }
 }
 
+/// `c` without neighboring points that are the `same`, the last and first point included.
+fn without_repeats(c: &[P], same: fn(P, P) -> bool) -> Result<Vec<P>> {
+    let mut c = try_collect(c.iter().copied(), "contour")?;
+    c.dedup_by(|b, a| same(*a, *b));
+    while c.len() > 1 && c.first().zip(c.last()).is_some_and(|(a, b)| same(*a, *b)) {
+        c.pop();
+    }
+    Ok(c)
+}
+
+/// Whether two points have the same `f32` position. Points outside the `f32` range have none.
+fn same_in_f32(a: P, b: P) -> bool {
+    a == b || a.iter().zip(&b).all(|(a, b)| *a as f32 == *b as f32 && (*a as f32).is_finite())
+}
+
+/// The contours of `o` that a best-effort call builds: finite, without neighboring points at one
+/// `f32` position, whose edge would have a direction made of rounding errors, and with three
+/// points or more. `None` when the outer contour is not one of them.
+fn usable(o: &Outline, limits: &Limits) -> Result<Option<Outline>> {
+    check_limit("outline contour count", o.holes.len().saturating_add(1), limits.max_outline_contours)?;
+    let mut refs = try_vec(o.holes.len(), "outline holes")?;
+    refs.extend(o.holes.iter().map(Vec::as_slice));
+    gather(&o.outer, &refs, limits)?;
+    let outer = without_repeats(&o.outer, same_in_f32)?;
+    let mut holes = try_vec(o.holes.len(), "outline holes")?;
+    for h in &o.holes {
+        let h = without_repeats(h, same_in_f32)?;
+        if h.len() >= 3 {
+            holes.push(h);
+        }
+    }
+    Ok(if outer.len() < 3 { None } else { Some(Outline { outer, holes }) })
+}
+
 /// Checks `o` and works out its contours and rings.
 fn plan(o: &Outline, p: &ExtrudeParams, limits: &Limits, work: &mut Work) -> Result<Plan> {
     check_limit("outline contour count", o.holes.len().saturating_add(1), limits.max_outline_contours)?;
-    let mut holes = try_vec(o.holes.len(), "outline holes")?;
-    holes.extend(o.holes.iter().map(Vec::as_slice));
-    checked_polygon(&o.outer, &holes, limits, work)?;
+    if !limits.best_effort {
+        let mut holes = try_vec(o.holes.len(), "outline holes")?;
+        holes.extend(o.holes.iter().map(Vec::as_slice));
+        checked_polygon(&o.outer, &holes, limits, work)?;
+    }
     let mut cs = try_vec(o.holes.len() + 1, "outline contours")?;
     cs.push(contour(&o.outer, true, p.bevel_depth)?);
     for h in &o.holes {
@@ -648,10 +863,44 @@ fn plan(o: &Outline, p: &ExtrudeParams, limits: &Limits, work: &mut Work) -> Res
     }
     let mut rings_of = try_vec(cs.len(), "contour rings")?;
     for c in &cs {
-        rings_of.push(rings(p.bevel, c.bevel, p.depth)?);
+        // A bevel this small moves no point in f32, which a strict call rejects, and its profile
+        // is too short to take a direction from.
+        let bevel = if limits.best_effort && c.bevel < 1e-300 { 0.0 } else { c.bevel };
+        rings_of.push(rings(p.bevel, bevel, p.depth)?);
     }
     let rings = rings_of;
     Ok(Plan { cs, rings })
+}
+
+/// Builds `plan` into a mesh that is dropped, with every check a strict call makes of one outline.
+/// `limits` are strict, and the plan is within their vertex and triangle counts.
+fn check_strictly(plan: &Plan, p: &ExtrudeParams, limits: &Limits, work: &mut Work, lift: f64) -> Result<()> {
+    let Some((outer, holes)) = plan.cs.split_first() else { return Ok(()) };
+    let mut refs = try_vec(holes.len(), "outline holes")?;
+    refs.extend(holes.iter().map(|h| h.pts.as_slice()));
+    checked_polygon(&outer.pts, &refs, limits, work)?;
+    let (vertices, triangles) = plan.counts().unwrap_or_default().iter().fold((0, 0), |s, c| (s.0 + c.0, s.1 + c.1));
+    let mut m = OutlineMesh::default();
+    m.reserve(vertices, triangles)?;
+    emit(&mut [m], false, plan, p, limits, work, lift)
+}
+
+/// Leaves the corners where a contour folds straight back in place in every plan that a strict
+/// call rejects: the bevel would move them in a direction that can be made of rounding errors. A
+/// plan that passes the strict checks keeps its corners, so its mesh is that of the strict call.
+/// The checks have a work limit of their own, which a strict call for the same outlines would
+/// also stay within.
+fn settle_folds(plans: &mut [Plan], p: &ExtrudeParams, limits: &Limits, lift: f64) -> Result<()> {
+    let strict = Limits { best_effort: false, ..*limits };
+    let mut work = Work::new(&strict);
+    for plan in plans.iter_mut().filter(|plan| plan.moves_folds()) {
+        match check_strictly(plan, p, &strict, &mut work, lift) {
+            Ok(()) => {}
+            Err(GeomError::Invalid(_)) => plan.keep_folds_in_place(),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
 }
 
 /// The extruded mesh in one piece (`split` false) or one per [`OutlineSurface`], moved `lift`
@@ -663,10 +912,21 @@ fn build(outlines: &[Outline], p: &ExtrudeParams, limits: &Limits, split: bool, 
     check_limit("outline vertex count", total, limits.max_outline_vertices)?;
     let mut work = Work::new(limits);
     let mut plans = try_vec(outlines.len(), "outlines")?;
-    for o in outlines {
-        plans.push(plan(o, p, limits, &mut work)?);
+    if limits.best_effort {
+        if !outlines.is_empty() && p.depth as f32 == 0.0 {
+            return Err(GeomError::Invalid("the extrusion depth rounds to 0 in f32".into()));
+        }
+        for o in outlines {
+            if let Some(o) = usable(o, limits)? {
+                plans.push(plan(&o, p, limits, &mut work)?);
+            }
+        }
+    } else {
+        for o in outlines {
+            plans.push(plan(o, p, limits, &mut work)?);
+        }
+        check_apart(outlines, &mut work)?;
     }
-    check_apart(outlines, &mut work)?;
     let slot = |s: OutlineSurface| if split { s.index() } else { 0 };
     let mut counts = [(0usize, 0usize); 4];
     for plan in &plans {
@@ -679,6 +939,9 @@ fn build(outlines: &[Outline], p: &ExtrudeParams, limits: &Limits, split: bool, 
     let vertices = counts.iter().fold(0usize, |s, c| s.saturating_add(c.0));
     check_limit("vertex count", vertices, limits.max_vertices.min(u32::MAX as usize))?;
     check_limit("triangle count", counts.iter().fold(0usize, |s, c| s.saturating_add(c.1)), limits.max_triangles)?;
+    if limits.best_effort {
+        settle_folds(&mut plans, p, limits, lift)?;
+    }
     let mut out = try_vec(if split { 4 } else { 1 }, "extruded meshes")?;
     for &(v, t) in counts.iter().take(if split { 4 } else { 1 }) {
         let mut m = OutlineMesh::default();
@@ -767,25 +1030,13 @@ fn emit(out: &mut [OutlineMesh], split: bool, plan: &Plan, p: &ExtrudeParams, li
         }
         ring_pos.push(rings);
     }
-    let beveled = plan.rings.iter().any(|rs| rs[0].0 > 0.0);
-    let too_wide = |e| match e {
-        // A work-limit error keeps its own wording: the bevel's width did not cause it.
-        GeomError::Invalid(why) if beveled && !is_over_limit(&why) => GeomError::Invalid(format!("the bevel is too wide for the outline: {why}")),
-        e => e,
-    };
-    check_caps(&plan.cs, &ring_pos, beveled, limits, work).map_err(too_wide)?;
-    if beveled {
-        check_bevel_rings(&ring_pos, limits, work).map_err(too_wide)?;
-    }
-    check_f32_edges(&plan.rings, &ring_pos)?;
-    let tris = cap_triangles(&ring_pos, limits, work)?;
-    check_f32_walls(&plan.rings, &ring_pos, limits, work)?;
+    let tris = if limits.best_effort { cap_triangles(&ring_pos, limits, work)? } else { checked_cap_triangles(plan, &ring_pos, limits, work)? };
     let curved = matches!(p.bevel, BevelStyle::Concave | BevelStyle::Convex);
     for ((c, rs), pos) in plan.cs.iter().zip(&plan.rings).zip(&ring_pos) {
         for k in 0..rs.len() - 1 {
             let s = if is_wall(rs, k) { OutlineSurface::Side } else { OutlineSurface::Bevel };
             if let Some(m) = out.get_mut(slot(s)) {
-                band(m, c, rs, pos, k, curved)?;
+                band(m, c, rs, pos, k, BandStyle { curved, best_effort: limits.best_effort })?;
             }
         }
     }
@@ -804,6 +1055,24 @@ fn emit(out: &mut [OutlineMesh], split: bool, plan: &Plan, p: &ExtrudeParams, li
         }
     }
     Ok(())
+}
+
+/// The triangles of the caps, once every ring of the outline passes the checks of a strict call.
+fn checked_cap_triangles(plan: &Plan, ring_pos: &[Vec<Vec<[f64; 3]>>], limits: &Limits, work: &mut Work) -> Result<Vec<[u32; 3]>> {
+    let beveled = plan.rings.iter().any(|rs| rs[0].0 > 0.0);
+    let too_wide = |e| match e {
+        // A work-limit error keeps its own wording: the bevel's width did not cause it.
+        GeomError::Invalid(why) if beveled && !is_over_limit(&why) => GeomError::Invalid(format!("the bevel is too wide for the outline: {why}")),
+        e => e,
+    };
+    check_caps(&plan.cs, ring_pos, beveled, limits, work).map_err(too_wide)?;
+    if beveled {
+        check_bevel_rings(ring_pos, limits, work).map_err(too_wide)?;
+    }
+    check_f32_edges(&plan.rings, ring_pos)?;
+    let tris = cap_triangles(ring_pos, limits, work)?;
+    check_f32_walls(&plan.rings, ring_pos, limits, work)?;
+    Ok(tris)
 }
 
 /// Rejects rings whose neighboring points round to one `f32` position, where the mesh would lose
@@ -885,11 +1154,11 @@ fn check_f32_walls(rings: &[Vec<(f64, f64)>], ring_pos: &[Vec<Vec<[f64; 3]>>], l
 /// positions the mesh stores, so every cap triangle faces the way its cap does once stored. A
 /// rounded contour that winds the other way from its planned direction (outer counterclockwise,
 /// holes clockwise) is an error: the walls keep the planned order, so the caps would face the
-/// same way as the walls along their shared edges.
+/// same way as the walls along their shared edges. A best-effort call accepts such a contour.
 fn cap_triangles(ring_pos: &[Vec<Vec<[f64; 3]>>], limits: &Limits, work: &mut Work) -> Result<Vec<[u32; 3]>> {
     let contours = ring_contours(ring_pos, |_| 0, true)?;
     let Some((outer, holes)) = contours.split_first() else { return Ok(Vec::new()) };
-    if signed_area(outer) <= 0.0 || holes.iter().any(|h| signed_area(h) >= 0.0) {
+    if !limits.best_effort && (signed_area(outer) <= 0.0 || holes.iter().any(|h| signed_area(h) >= 0.0)) {
         return Err(GeomError::Invalid("a cap contour turns inside out once rounded to f32".into()));
     }
     let mut refs = try_vec(holes.len(), "cap holes")?;
@@ -949,8 +1218,62 @@ fn check_bevel_rings(ring_pos: &[Vec<Vec<[f64; 3]>>], limits: &Limits, work: &mu
     Ok(())
 }
 
+/// Checks the two triangles of a band's quad as the mesh stores them and turns each corner normal
+/// that points away from its triangle to the triangle's own normal. `outward` is the band's
+/// outward direction there.
+///
+/// Errors: `Invalid` for a triangle without area, one that faces inward, and a corner normal that
+/// no choice fits. The normals are unchanged after an error.
+fn face_normals(m: &mut OutlineMesh, tris: [[u32; 3]; 2], outward: [f64; 3]) -> Result<()> {
+    let face = |[a, b, c]: [[f64; 3]; 3]| {
+        let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+        [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]]
+    };
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let mut faces = [[0.0; 3]; 2];
+    for (t, g) in tris.iter().zip(&mut faces) {
+        *g = face(t.map(|v| m.positions[v as usize].map(f64::from)));
+        if *g == [0.0; 3] {
+            return Err(GeomError::Invalid("a band triangle rounds to no area in f32".into()));
+        }
+        // A triangle whose winding turns once rounded to f32 would be drawn from inside the
+        // solid.
+        if dot(*g, outward) <= 0.0 {
+            return Err(GeomError::Invalid("a band triangle turns inside out in f32".into()));
+        }
+    }
+    let planned = tris.map(|t| t.map(|w| m.normals[w as usize]));
+    // A corner normal that points away from its stored triangle takes the triangle's normal.
+    for (t, g) in tris.iter().zip(faces) {
+        for &w in t {
+            let n = &mut m.normals[w as usize];
+            if dot(n.map(f64::from), g) < 0.0 {
+                let l = dot(g, g).sqrt();
+                *n = g.map(|c| (c / l) as f32);
+            }
+        }
+    }
+    if tris.iter().zip(faces).any(|(t, g)| t.iter().any(|&w| dot(m.normals[w as usize].map(f64::from), g) < 0.0)) {
+        for (&w, n) in tris.iter().flatten().zip(planned.iter().flatten()) {
+            m.normals[w as usize] = *n;
+        }
+        return Err(GeomError::Invalid("a band triangle faces against its normals in f32".into()));
+    }
+    Ok(())
+}
+
+/// How [`band`] shades and checks its quads.
+#[derive(Clone, Copy)]
+struct BandStyle {
+    /// Shade neighboring segments of the profile as one curve.
+    curved: bool,
+    /// Keep quads that fail [`face_normals`], with the normals of the planned surface.
+    best_effort: bool,
+}
+
 /// The quads of one profile segment (ring `k` to ring `k + 1`) around contour `c`.
-fn band(m: &mut OutlineMesh, c: &Contour, rs: &[(f64, f64)], pos: &[Vec<[f64; 3]>], k: usize, curved: bool) -> Result<()> {
+fn band(m: &mut OutlineMesh, c: &Contour, rs: &[(f64, f64)], pos: &[Vec<[f64; 3]>], k: usize, style: BandStyle) -> Result<()> {
     let wall = is_wall(rs, k);
     // Profile normal (outward weight, z weight) of segment k.
     let seg_n = |k: usize| -> (f64, f64) {
@@ -964,7 +1287,7 @@ fn band(m: &mut OutlineMesh, c: &Contour, rs: &[(f64, f64)], pos: &[Vec<[f64; 3]
     // Curved bevels: average with the neighboring bevel segments at shared rings.
     let blend = |k2: Option<usize>| -> (f64, f64) {
         match k2 {
-            Some(k2) if curved && !wall && k2 < rs.len() - 1 && !is_wall(rs, k2) => {
+            Some(k2) if style.curved && !wall && k2 < rs.len() - 1 && !is_wall(rs, k2) => {
                 let o = seg_n(k2);
                 (base.0 + o.0, base.1 + o.1)
             }
@@ -988,50 +1311,23 @@ fn band(m: &mut OutlineMesh, c: &Contour, rs: &[(f64, f64)], pos: &[Vec<[f64; 3]
         let en = c.edge_n[i];
         let (ni, nj) = (vn(i, en), vn(j, en));
         // The outward normal of edge i-j in ring `r` as the mesh stores it, in f32. A smoothed
-        // normal that points away from that face takes the face's normal instead.
+        // normal that points away from that face takes the face's normal instead, except in a
+        // best-effort call whose bevel turned the edge around.
         let toward_face = |r: usize, v: P| -> P {
             let [a, b] = [pos[r][i], pos[r][j]].map(|p| [f64::from(p[0] as f32), f64::from(p[1] as f32)]);
             let f = [b[1] - a[1], a[0] - b[0]];
             let l = f[0].hypot(f[1]);
-            if l > 0.0 && v[0] * f[0] + v[1] * f[1] < 0.0 { [f[0] / l, f[1] / l] } else { v }
+            let turned = style.best_effort && en[0] * f[0] + en[1] * f[1] <= 0.0;
+            if l > 0.0 && !turned && v[0] * f[0] + v[1] * f[1] < 0.0 { [f[0] / l, f[1] / l] } else { v }
         };
         let ai = m.push(pos[k][i], nrm(toward_face(k, ni), pa))?;
         let aj = m.push(pos[k][j], nrm(toward_face(k, nj), pa))?;
         let bj = m.push(pos[k + 1][j], nrm(toward_face(k + 1, nj), pb))?;
         let bi = m.push(pos[k + 1][i], nrm(toward_face(k + 1, ni), pb))?;
-        let face = |[a, b, c]: [[f64; 3]; 3]| {
-            let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-            let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
-            [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]]
-        };
-        let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
         // The outward direction of this band: the edge's outward normal tilted by the profile.
-        let outward = nrm(en, base);
-        let tris = [[ai, aj, bj], [ai, bj, bi]];
-        let mut faces = [[0.0; 3]; 2];
-        for (t, g) in tris.iter().zip(&mut faces) {
-            *g = face(t.map(|v| m.positions[v as usize].map(f64::from)));
-            if *g == [0.0; 3] {
-                return Err(GeomError::Invalid("a band triangle rounds to no area in f32".into()));
-            }
-            // A triangle whose winding turns once rounded to f32 would be drawn from inside the
-            // solid.
-            if dot(*g, outward) <= 0.0 {
-                return Err(GeomError::Invalid("a band triangle turns inside out in f32".into()));
-            }
-        }
-        // A corner normal that points away from its stored triangle takes the triangle's normal.
-        for (t, g) in tris.iter().zip(faces) {
-            for &w in t {
-                let n = &mut m.normals[w as usize];
-                if dot(n.map(f64::from), g) < 0.0 {
-                    let l = dot(g, g).sqrt();
-                    *n = g.map(|c| (c / l) as f32);
-                }
-            }
-        }
-        if tris.iter().zip(faces).any(|(t, g)| t.iter().any(|&w| dot(m.normals[w as usize].map(f64::from), g) < 0.0)) {
-            return Err(GeomError::Invalid("a band triangle faces against its normals in f32".into()));
+        let checked = face_normals(m, [[ai, aj, bj], [ai, bj, bi]], nrm(en, base));
+        if !style.best_effort {
+            checked?;
         }
         m.indices.extend([ai, aj, bj, ai, bj, bi]);
     }
@@ -1183,6 +1479,242 @@ mod tests {
             (0..n).map(|i| (i as f64 / n as f64) * std::f64::consts::TAU).map(|a| [r * a.cos(), r * a.sin()]).collect()
         };
         Outline { outer: circle(100.0, 48), holes: vec![circle(50.0, 32)] }
+    }
+
+    fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<P> {
+        vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+    }
+
+    /// A bar 100 long and 4 wide: a bevel over 2 turns its caps inside out.
+    fn bar() -> Outline {
+        Outline { outer: rect(0.0, 0.0, 100.0, 4.0), holes: vec![] }
+    }
+
+    #[test]
+    fn best_effort_gives_the_strict_mesh_where_there_is_one() {
+        let outlines = [ring_outline(), Outline { outer: rect(200.0, 0.0, 300.0, 100.0), holes: vec![rect(220.0, 20.0, 260.0, 60.0)] }];
+        for bevel in BevelStyle::ALL {
+            let p = ExtrudeParams { bevel, bevel_depth: 8.0, hole_bevel: 0.5, depth: 40.0 };
+            assert_eq!(extrude_best_effort(&outlines, &p, 0).unwrap(), super::extrude(&outlines, &p).unwrap(), "{bevel:?}");
+            assert_eq!(
+                extrude_surfaces_best_effort(&outlines, &p, 3).unwrap(),
+                super::extrude_surfaces_stacked(&outlines, &p, 3).unwrap(),
+                "{bevel:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn best_effort_builds_a_bevel_wider_than_the_outline() {
+        for bevel in [BevelStyle::Angular, BevelStyle::Concave, BevelStyle::Convex] {
+            let narrow = ExtrudeParams { bevel, bevel_depth: 1.0, hole_bevel: 1.0, depth: 50.0 };
+            let wide = ExtrudeParams { bevel_depth: 5.0, ..narrow };
+            assert!(super::extrude(&[bar()], &wide).is_err(), "{bevel:?}");
+            let (m, fits) = (extrude_best_effort(&[bar()], &wide, 0).unwrap(), super::extrude(&[bar()], &narrow).unwrap());
+            assert_eq!((m.positions.len(), m.triangle_count()), (fits.positions.len(), fits.triangle_count()), "{bevel:?}");
+            // The walls keep the outline.
+            let x = m.positions.iter().fold((f32::MAX, f32::MIN), |(lo, hi), q| (lo.min(q[0]), hi.max(q[0])));
+            assert_eq!(x, (0.0, 100.0), "{bevel:?}");
+            assert!(m.normals.iter().all(|n| (dot(*n, *n) - 1.0).abs() < 1e-3), "{bevel:?}");
+        }
+    }
+
+    #[test]
+    fn a_folded_bevel_keeps_the_normals_of_its_slope() {
+        let circle = |r: f64| (0..32).map(|i| f64::from(i) / 32.0 * std::f64::consts::TAU).map(|a| [r * a.cos(), r * a.sin()]).collect();
+        let o = [Outline { outer: circle(3.0), holes: vec![] }];
+        let fits = ExtrudeParams { bevel: BevelStyle::Angular, bevel_depth: 2.0, hole_bevel: 1.0, depth: 50.0 };
+        let folds = ExtrudeParams { bevel_depth: 5.0, ..fits };
+        assert!(super::extrude(&o, &folds).is_err());
+        let bevel = OutlineSurface::Bevel.index();
+        let (a, b) = (&extrude_surfaces_best_effort(&o, &folds, 0).unwrap()[bevel], &super::extrude_surfaces(&o, &fits).unwrap()[bevel]);
+        assert_eq!(a.normals.len(), b.normals.len());
+        assert!(a.normals.iter().zip(&b.normals).all(|(a, b)| dot(*a, *b) > 0.999));
+    }
+
+    #[test]
+    fn best_effort_extrudes_contours_that_cross() {
+        let p = ExtrudeParams { bevel: BevelStyle::None, bevel_depth: 0.0, hole_bevel: 1.0, depth: 10.0 };
+        // A slot that runs out through the bottom edge, and a hole that sticks out on the left.
+        let slot = vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [4.0, 10.0], [4.0, -2.0], [2.0, -2.0], [2.0, 10.0], [0.0, 10.0]];
+        let notched = Outline { outer: rect(0.0, 0.0, 10.0, 10.0), holes: vec![rect(-2.0, 4.0, 3.0, 6.0)] };
+        for o in [Outline { outer: slot, holes: vec![] }, notched] {
+            let area = (signed_area(&o.outer).abs() - o.holes.iter().map(|h| signed_area(h).abs()).sum::<f64>()) * 0.5;
+            assert!(super::extrude(std::slice::from_ref(&o), &p).is_err(), "{o:?}");
+            let m = extrude_best_effort(std::slice::from_ref(&o), &p, 0).unwrap();
+            assert!((volume(&m) - area * p.depth).abs() < 1e-3, "{} for {o:?}", volume(&m));
+        }
+    }
+
+    #[test]
+    fn best_effort_leaves_out_contours_without_three_points() {
+        let p = ExtrudeParams::default();
+        let sq = square(10.0);
+        let repeats = vec![[0.0, 0.0], [0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0], [0.0, 0.0]];
+        let messy = Outline { outer: repeats, holes: vec![vec![[1.0, 1.0], [2.0, 2.0], [2.0, 2.0]]] };
+        let flat = Outline { outer: vec![[1.0, 1.0], [1.0, 1.0], [2.0, 2.0]], holes: vec![rect(0.0, 0.0, 1.0, 1.0)] };
+        assert_eq!(extrude_best_effort(&[flat, messy], &p, 0).unwrap(), super::extrude(&[sq], &p).unwrap());
+    }
+
+    #[test]
+    fn best_effort_takes_no_direction_from_rounding_errors() {
+        let p = ExtrudeParams { bevel: BevelStyle::Angular, bevel_depth: 2.0, hole_bevel: 1.0, depth: 50.0 };
+        // Two points a rounding error apart, in the middle of an edge and at the end of the list.
+        let sq = |extra: &[(usize, P)]| {
+            let mut outer = vec![[0.0, 0.0], [100.0, 0.0], [100.0, 50.0], [100.0, 100.0], [0.0, 100.0]];
+            extra.iter().for_each(|&(at, q)| outer.insert(at, q));
+            [Outline { outer, holes: vec![] }]
+        };
+        let doubled = sq(&[(3, [100.0 + 1e-9, 50.0]), (6, [-1e-60, 1e-60])]);
+        assert!(super::extrude(&doubled, &p).is_err());
+        assert_eq!(extrude_best_effort(&doubled, &p, 0).unwrap(), super::extrude(&sq(&[]), &p).unwrap());
+        // A spike whose sides are not quite parallel once rounded: its tip stays where it is.
+        let tip = [130.0, 77.0];
+        let spike = [Outline {
+            outer: vec![[0.0, 0.0], [100.0, 0.0], [100.0, 47.0], tip, [100.0, 47.0 + 3e-14], [100.0, 100.0], [0.0, 100.0]],
+            holes: vec![],
+        }];
+        let m = extrude_best_effort(&spike, &p, 0).unwrap();
+        let right = m.positions.iter().map(|q| q[0]).fold(f32::MIN, f32::max);
+        assert_eq!(right, tip[0] as f32);
+        assert!(m.positions.iter().filter(|q| q[0] > 110.0).all(|q| q[1] == tip[1] as f32));
+    }
+
+    #[test]
+    fn best_effort_keeps_the_miter_of_a_sharp_corner_that_the_strict_call_accepts() {
+        let p = ExtrudeParams { bevel: BevelStyle::Angular, bevel_depth: 1e-15, hole_bevel: 1.0, depth: 1e-13 };
+        let sharp = [Outline { outer: vec![[-1.0, 0.0], [0.0, 0.0], [-1.0, 1e-13]], holes: vec![] }];
+        let strict = super::extrude(&sharp, &p).unwrap();
+        // The bevel moves the tip of the caps inward.
+        let tip = strict.positions.iter().zip(&strict.normals).filter(|(_, n)| n[2] == -1.0).map(|(q, _)| q[0]).fold(f32::MIN, f32::max);
+        assert!(tip < 0.0, "{tip}");
+        assert_eq!(extrude_best_effort(&sharp, &p, 0).unwrap(), strict);
+        assert_eq!(extrude_surfaces_best_effort(&sharp, &p, 0).unwrap(), super::extrude_surfaces(&sharp, &p).unwrap());
+    }
+
+    #[test]
+    fn normals_that_fit_no_choice_stay_as_planned() {
+        // Two triangles that share the edge 0-2 and face away from each other, both a little
+        // towards +z. The shared corners can face only one of them.
+        let positions = vec![[0.0, 0.0, 0.0], [0.5, 0.0, -1.0], [0.0, 1.0, 0.0], [-0.5, 0.0, -1.0]];
+        let planned = vec![[1.0, 0.0, 0.0]; 4];
+        let mut m = OutlineMesh { positions, normals: planned.clone(), ..OutlineMesh::default() };
+        let checked = face_normals(&mut m, [[0, 1, 2], [0, 2, 3]], [0.0, 0.0, 1.0]);
+        assert_eq!(checked.unwrap_err().to_string(), "invalid mesh: a band triangle faces against its normals in f32");
+        assert_eq!(m.normals, planned);
+    }
+
+    #[test]
+    fn best_effort_keeps_the_parameter_and_size_checks() {
+        let l = Limits::best_effort();
+        let p = ExtrudeParams { bevel: BevelStyle::Angular, ..ExtrudeParams::default() };
+        let invalid = |o: &[Outline], p: &ExtrudeParams| matches!(extrude_best_effort(o, p, 0), Err(GeomError::Invalid(_)));
+        for bad in [
+            ExtrudeParams { depth: 0.0, ..p },
+            ExtrudeParams { depth: 1e-60, ..p },
+            ExtrudeParams { bevel_depth: f64::NAN, ..p },
+            ExtrudeParams { hole_bevel: 1.5, ..p },
+        ] {
+            assert!(invalid(&[bar()], &bad), "{bad:?}");
+        }
+        assert!(invalid(&[Outline { outer: vec![[0.0, 0.0], [f64::INFINITY, 0.0], [1.0, 1.0]], holes: vec![] }], &p));
+        assert!(invalid(&[square(1e39)], &p));
+        assert!(over(&extrude(&[bar()], &p, &Limits { max_outline_vertices: 3, ..l }), "outline vertex count"));
+        assert!(over(&extrude(&[ring_outline()], &p, &Limits { max_outline_contours: 1, ..l }), "outline contour count"));
+        assert!(over(&extrude(&[bar()], &p, &Limits { max_triangles: 10, ..l }), "triangle count"));
+        // Without outlines there is nothing whose depth could round to 0.
+        let none = ExtrudeParams { depth: 1e-60, ..p };
+        assert_eq!(extrude_best_effort(&[], &none, 0).unwrap(), super::extrude(&[], &none).unwrap());
+        // Bevels that move no point in f32 keep unit normals. Under 1e-300 there is no bevel.
+        for (bevel_depth, triangles) in [(1e-60, 16), (1e-320, 0)] {
+            let m = extrude_surfaces_best_effort(&[bar()], &ExtrudeParams { bevel_depth, ..p }, 0).unwrap();
+            assert_eq!(m[OutlineSurface::Bevel.index()].triangle_count(), triangles, "{bevel_depth}");
+            assert!(m.iter().flat_map(|m| &m.normals).all(|n| (dot(*n, *n) - 1.0).abs() < 1e-3), "{bevel_depth}");
+        }
+    }
+
+    #[test]
+    fn best_effort_keeps_caps_that_round_to_one_depth() {
+        let thin = ExtrudeParams { bevel: BevelStyle::None, bevel_depth: 0.0, hole_bevel: 1.0, depth: 1e-7 };
+        assert!(super::extrude_stacked(&[square(10.0)], &thin, 1000).is_err());
+        let m = extrude_best_effort(&[square(10.0)], &thin, 1000).unwrap();
+        let caps = |nz: f32| m.normals.iter().filter(|n| n[2] == nz).count();
+        assert_eq!((m.triangle_count(), caps(-1.0), caps(1.0)), (12, 4, 4));
+        assert!(m.positions.iter().all(|q| q[2] == m.positions[0][2]));
+    }
+
+    #[test]
+    fn a_contour_past_the_work_limit_does_not_change_the_next_one() {
+        let zig = (0..200).map(|i| [f64::from(i), f64::from(i % 2)]).chain([[199.0, -5.0], [0.0, -5.0]]).collect();
+        let zig = Outline { outer: zig, holes: vec![] };
+        let (p, tight) = (ExtrudeParams::default(), Limits { max_outline_work: 150, ..Limits::best_effort() });
+        // The first contour uses none of the steps, and the ring's bridge takes 3 for each of its 48
+        // outer points.
+        let m = extrude_surfaces(&[zig.clone(), ring_outline()], &p, &tight).unwrap();
+        assert!(over(&extrude(std::slice::from_ref(&zig), &p, &Limits { best_effort: false, ..tight }), "outline work"));
+        assert_eq!(m[0].triangle_count(), 200 + 80);
+        let sq = extrude_surfaces(&[square(10.0)], &p, &tight).unwrap();
+        let both = extrude_surfaces(&[zig, square(10.0)], &p, &tight).unwrap();
+        assert!(both[0].positions.ends_with(&sq[0].positions));
+        let base = (both[0].positions.len() - sq[0].positions.len()) as u32;
+        assert!(both[0].indices.ends_with(&sq[0].indices.iter().map(|i| i + base).collect::<Vec<_>>()));
+    }
+
+    #[test]
+    fn best_effort_grouping_nests_by_the_first_point() {
+        let nested = [rect(0.0, 0.0, 10.0, 10.0), rect(2.0, 2.0, 8.0, 8.0), rect(4.0, 4.0, 6.0, 6.0), rect(20.0, 0.0, 30.0, 10.0)];
+        assert_eq!(group_contours_best_effort(&nested).unwrap(), super::group_contours(&nested).unwrap());
+        // The second contour starts inside the first and leaves it.
+        let (big, over) = (rect(0.0, 0.0, 10.0, 10.0), rect(5.0, 5.0, 15.0, 8.0));
+        let crossing = [over.clone(), big.clone()];
+        assert_eq!(super::group_contours(&crossing).unwrap().len(), 2);
+        assert_eq!(group_contours_best_effort(&crossing).unwrap(), [Outline { outer: big.clone(), holes: vec![over.clone()] }]);
+        // A first point on the left edge is inside, and one on the right edge is not.
+        let touching = [big.clone(), rect(0.0, 4.0, 2.0, 6.0), vec![[10.0, 4.0], [10.0, 6.0], [8.0, 6.0], [8.0, 4.0]]];
+        let right = Outline { outer: touching[2].clone(), holes: vec![] };
+        assert_eq!(group_contours_best_effort(&touching).unwrap(), [Outline { outer: big.clone(), holes: vec![touching[1].clone()] }, right]);
+        // Contours of one area stay apart, copies included.
+        let equal = [big.clone(), rect(5.0, 5.0, 15.0, 15.0), big.clone()];
+        assert!(group_contours_best_effort(&equal).unwrap().iter().zip(&equal).all(|(o, c)| o.outer == *c && o.holes.is_empty()));
+        // A hole whose area rounds to that of its outer contour is still a hole.
+        let e = 2f64.powi(-60);
+        let snug = [rect(0.0, 0.0, 1.0, 1.0), rect(e, e, 1.0, 1.0)];
+        assert_eq!(signed_area(&snug[0]), signed_area(&snug[1]));
+        assert_eq!(group_contours_best_effort(&snug).unwrap(), [Outline { outer: snug[0].clone(), holes: vec![snug[1].clone()] }]);
+        // A contour that starts inside a hole only has no outer contour to go to.
+        let stray = [big.clone(), over.clone(), rect(12.0, 6.0, 13.0, 7.0)];
+        assert_eq!(group_contours_best_effort(&stray).unwrap(), [Outline { outer: big, holes: vec![over] }]);
+        assert!(matches!(group_contours_best_effort(&[[[0.0, f64::NAN], [1.0, 0.0], [1.0, 1.0]]]), Err(GeomError::Invalid(_))));
+    }
+
+    #[test]
+    fn best_effort_grouping_skips_edges_outside_disjoint_rectangles() {
+        let sawtooth = (0..128).map(|i| [f64::from(i), 10.0 * f64::from(i % 2)]).chain([[127.0, -5.0], [0.0, -5.0]]).collect();
+        let mut cs = vec![sawtooth];
+        cs.extend((0..6).map(|i| {
+            let x = 130.0 + 2.0 * f64::from(i);
+            rect(x, 4.0, x + 1.0, 5.0)
+        }));
+        let limits = Limits { max_outline_work: 16, ..Limits::best_effort() };
+        assert_eq!(group_by_first_point(&cs, &limits).unwrap(), super::group_contours(&cs).unwrap());
+    }
+
+    #[test]
+    fn best_effort_grouping_handles_many_overlapping_contours() {
+        let cs: Vec<Vec<P>> = (0..40).map(|i| rect(-f64::from(i) - 1.0, -f64::from(i) - 1.0, f64::from(i) + 1.0, f64::from(i) + 1.0)).collect();
+        let l = Limits { max_outline_work: 10_000, ..Limits::best_effort() };
+        assert!(over(&group_contours(&cs, &l), "outline work"));
+        let outlines = group_by_first_point(&cs, &l).unwrap();
+        assert_eq!(outlines, super::group_contours(&cs).unwrap());
+        assert!(over(&group_by_first_point(&cs, &Limits { max_outline_work: 100, ..l }), "outline work"));
+        // The largest contours are kept, in their order.
+        let few = group_by_first_point(&cs, &Limits { max_outline_contours: 2, ..l }).unwrap();
+        assert_eq!(few, [Outline { outer: cs[39].clone(), holes: vec![cs[38].clone()] }]);
+        // Equal areas are ranked as `group_largest_contours` ranks them.
+        let row = [rect(4.0, 0.0, 5.0, 1.0), rect(2.0, 0.0, 3.0, 1.0), rect(0.0, 0.0, 1.0, 1.0)];
+        let two = Limits { max_outline_contours: 2, ..l };
+        assert_eq!(group_by_first_point(&row, &two).unwrap(), group_largest_contours(&row, &two).unwrap());
+        assert!(over(&group_by_first_point(&cs, &Limits { max_outline_vertices: 9, ..l }), "outline vertex count"));
     }
 
     #[test]

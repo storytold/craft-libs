@@ -35,6 +35,8 @@ pub(super) struct ShownRow {
     pub pills: Option<bool>,
     /// The row stands in its group's second column.
     pub second_column: bool,
+    /// The width of a choice's drop-down.
+    pub choice_width: Option<crate::contract::LeastWidth>,
     pub kind: Kind,
 }
 
@@ -118,6 +120,7 @@ impl ShownRow {
             enabled: row.enabled,
             pills: row.pills,
             second_column: row.second_column,
+            choice_width: row.choice_width,
             kind,
         }
     }
@@ -374,7 +377,12 @@ fn draw_row<H: PreferencesModel + ?Sized>(
                 next = if segments {
                     hinted(keyed(Segmented::new(label.clone(), Bind::given(value.clone()), options), control_key), row).show(ui).value().cloned()
                 } else if colors.is_empty() {
-                    hinted(keyed(Select::new(label.clone(), Bind::given(value.clone()), options), control_key), row).show(ui).events.landed().cloned()
+                    let select = hinted(keyed(Select::new(label.clone(), Bind::given(value.clone()), options), control_key), row);
+                    let select = match row.choice_width {
+                        Some(width) => select.box_width(width),
+                        None => select,
+                    };
+                    select.show(ui).events.landed().cloned()
                 } else {
                     // A choice among colours: each option's swatch before its name, the box as wide as its widest
                     // option.

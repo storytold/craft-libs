@@ -56,7 +56,11 @@ pub fn write_connection(dir: &Path, c: &Connection) -> std::io::Result<()> {
     std::fs::create_dir_all(dir).map_err(|e| io_error(dir, e))?;
     let path = dir.join(CONNECTION_FILE);
     let text = serde_json::to_string_pretty(c).map_err(|e| io_error(&path, e))?;
-    craft_atomic::atomic_write(&path, text.as_bytes()).map_err(|e| io_error(&path, e))
+    match craft_atomic::atomic_write(&path, text.as_bytes()) {
+        // Readers find the connection, so it is published; it does not have to outlive this process.
+        Err(e) if craft_atomic::written_but_not_flushed(&e) => Ok(()),
+        written => written.map_err(|e| io_error(&path, e)),
+    }
 }
 
 /// Publishes `c` in `dir` (created if missing) only if the connection file is absent.
@@ -285,9 +289,9 @@ mod tests {
         assert!(replace_unreadable_connection(dir.path(), &mine).unwrap());
         assert_eq!(read_connection(dir.path()).unwrap(), Some(mine.clone()));
 
-        let live = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let live_port = live.local_addr().unwrap().port();
-        let newer = Connection { pid: mine.pid.wrapping_add(1), ..Connection::new(live_port, dir.path().join(TOKEN_FILE), "newer") };
+        let reserved = craft_testkit::port::ReservedPort::new().unwrap();
+        let live = reserved.listen().unwrap();
+        let newer = Connection { pid: mine.pid.wrapping_add(1), ..Connection::new(reserved.port(), dir.path().join(TOKEN_FILE), "newer") };
         write_connection(dir.path(), &newer).unwrap();
         assert!(!replace_unreadable_connection(dir.path(), &mine).unwrap());
         assert_eq!(read_connection(dir.path()).unwrap(), Some(newer.clone()));

@@ -12,6 +12,7 @@ use x11rb::protocol::xproto::{Atom, AtomEnum, Window};
 
 use super::x11::{ANSWER_WAIT, Asked, AtomList, Broken, Names, Notify, Polled, Probe, Wire, reopened};
 use crate::clipboard::reopen::{Asker, FIRST_WAIT, Reopen};
+use crate::clipboard::types::{ClipboardError, GNOME_COPIED_FILES, SVG as SVG_NAME, URI_LIST};
 
 /// Atoms past the predefined ones, as the server interns them.
 const NAMES: Names = Names { clipboard: 70, targets: 71, property: 72, incr: 73 };
@@ -1876,18 +1877,124 @@ fn an_expired_ordered_read_does_not_open_a_content_connection() {
 }
 
 #[test]
+fn a_captured_read_that_uses_up_its_deadline_is_not_a_changed_offer() {
+    let mut state = super::State::new();
+    let end = Instant::now();
+    let read = Cell::new(false);
+    // As the receipt tracker does, the check after the read refuses a deadline that has passed.
+    let current = |bound: Instant| if !read.get() || bound > end { Ok(true) } else { Err(ClipboardError::TimedOut) };
+    let result = super::read_x11_until(&mut state, end, current, |state| {
+        read.set(true);
+        assert_eq!(state.read_end, Some(end));
+        Ok(7)
+    });
+    assert_eq!(result, Ok(7));
+    assert!(state.read_end.is_none());
+}
+
+#[test]
+fn a_captured_read_fails_when_the_offer_changes_during_it() {
+    let mut state = super::State::new();
+    let read = Cell::new(false);
+    let result = super::read_x11_until(
+        &mut state,
+        Instant::now(),
+        |_| Ok(!read.get()),
+        |_| {
+            read.set(true);
+            Ok(7)
+        },
+    );
+    assert_eq!(result, Err(ClipboardError::Changed));
+}
+
+#[test]
+fn a_captured_read_whose_offer_cannot_be_checked_is_not_a_changed_offer() {
+    let mut state = super::State::new();
+    let unanswered = |_| Err(ClipboardError::TimedOut);
+    let before = super::read_x11_until(&mut state, Instant::now(), unanswered, |_| -> Result<(), _> { panic!("the read ran without a check") });
+    assert_eq!(before, Err(ClipboardError::TimedOut));
+
+    let read = Cell::new(false);
+    let stopped = |_| if read.get() { Err(ClipboardError::Other("stopped".into())) } else { Ok(true) };
+    let mut after = |result| {
+        read.set(false);
+        super::read_x11_until(&mut state, Instant::now(), stopped, |_| {
+            read.set(true);
+            result
+        })
+    };
+    assert_eq!(after(Ok(7)), Err(ClipboardError::Other("stopped".into())));
+    assert_eq!(after(Err(ClipboardError::TimedOut)), Err(ClipboardError::TimedOut), "the read's own error comes first");
+}
+
+#[test]
+fn a_captured_read_without_time_for_an_offered_format_times_out() {
+    let mut state = super::State::new();
+    state.read_end = Some(Instant::now());
+    assert_eq!(super::x11_formats(&mut state), Err(ClipboardError::TimedOut), "nothing was listed in time");
+    let formats = [SVG_NAME, URI_LIST, GNOME_COPIED_FILES].map(|name| vec![name.to_owned()]);
+    let [svg, uris, gnome] = &formats;
+    assert_eq!(super::read_x11_format(&mut state, svg, false, SVG_NAME, 1), Err(ClipboardError::TimedOut));
+    assert_eq!(super::x11_files(&mut state, uris, false, 1), Err(ClipboardError::TimedOut));
+    assert_eq!(super::x11_files(&mut state, gnome, false, 1), Err(ClipboardError::TimedOut));
+}
+
+#[test]
+fn a_captured_read_that_gets_no_answer_before_its_deadline_times_out() {
+    const LATER: Duration = Duration::from_secs(3600);
+    let mut state = super::State::new();
+    state.read_end = Some(Instant::now() + LATER);
+    // Connections that failed at a time still to come aren't opened again, so nothing answers this read.
+    let failed = || Instant::now() + 2 * LATER;
+    assert!(state.x11.get(Asker::User, failed, || Err("no display".into()), |_| "X11").is_none());
+    assert!(state.content.get(Asker::User, failed, || Err("no display".into()), |_| "X11").is_none());
+    assert_eq!(super::x11_formats(&mut state), Err(ClipboardError::TimedOut), "an offer nobody listed isn't an empty one");
+    let formats = [SVG_NAME.to_owned()];
+    assert_eq!(super::read_x11_format(&mut state, &formats, false, SVG_NAME, 1), Err(ClipboardError::TimedOut));
+    assert_eq!(super::read_x11_format(&mut state, &[], true, SVG_NAME, 1), Ok(None));
+    assert_eq!(state.content_targets(), (Vec::new(), false), "an ordinary read takes it for an empty clipboard");
+    assert_eq!(state.read_content(SVG_NAME, 1), Ok(None));
+}
+
+#[test]
+fn a_list_that_was_refused_is_not_one_that_got_no_answer() {
+    let (shared, probe) = probe();
+    let end = || shared.clock.get() + Duration::from_secs(30);
+    shared.answers.set(Owner::Refuses);
+    assert_eq!(probe.listed_until(end()), Some((Vec::new(), false)));
+    shared.owner.set(None);
+    assert_eq!(probe.listed_until(end()), Some((Vec::new(), false)), "nobody owns the clipboard");
+    shared.owner.set(Some(OWNER));
+    shared.answers.set(Owner::Silent);
+    let start = shared.clock.get();
+    assert_eq!(probe.listed_until(end()), None);
+    assert_eq!(shared.clock.get(), start + ANSWER_WAIT, "it gives up long before the read's deadline");
+}
+
+#[test]
+fn a_captured_read_past_its_deadline_skips_formats_the_offer_does_not_have() {
+    let mut state = super::State::new();
+    state.read_end = Some(Instant::now());
+    let formats = ["UTF8_STRING".to_owned()];
+    assert_eq!(super::read_x11_format(&mut state, &formats, false, SVG_NAME, 1), Ok(None));
+    assert_eq!(super::x11_files(&mut state, &formats, false, 1), Ok(None));
+    assert_eq!(super::read_x11_format(&mut state, &formats, true, SVG_NAME, 1), Err(ClipboardError::TimedOut), "a cut list can hide the format");
+}
+
+#[test]
 fn target_discovery_respects_the_remaining_ordered_read_budget() {
     let (shared, probe) = probe();
     let start = shared.clock.get();
     shared.answers.set(Owner::Silent);
     let end = start + Duration::from_millis(80);
-    assert_eq!(probe.offered_and_cut_until(end), (Vec::new(), false));
+    assert_eq!(probe.listed_until(end), None);
     assert_eq!(shared.clock.get(), end);
     shared.answers.set(Owner::Answers);
     shared.holds(&[SVG]);
-    assert_eq!(probe.offered_and_cut_until(end + ANSWER_WAIT), (vec!["image/svg+xml".to_owned()], false));
+    assert_eq!(probe.listed_until(end + ANSWER_WAIT), Some((vec!["image/svg+xml".to_owned()], false)));
     let requests = shared.requests().len();
-    assert_eq!(probe.offered_and_cut_until(start), (Vec::new(), false));
+    assert_eq!(probe.listed_until(start), None);
     assert_eq!(shared.requests().len(), requests, "expired discovery must not send a request");
 }
 

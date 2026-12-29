@@ -1,7 +1,8 @@
 //! Faces take their ink from the composite that paints them: its text colour, or the ink it names for one face.
 
-use craft_behavior::{Metrics, PartKey, Sense};
+use craft_behavior::{IconId, Metrics, PartKey, Sense};
 use craft_theme::{ControlSize, TypeRole};
+use craft_ui::buttons::IconButton;
 use craft_ui::choice::{Rating, Segmented};
 use craft_ui::contract::{Bind, Common, Component, Cx, Entry, PaintUi, PartsCx, Props as _, Role, Show as _, Styled as _};
 use craft_ui::style::{ComponentStyle, Stateful, StyleColor, StyleCx, TextLook};
@@ -24,12 +25,14 @@ struct TwoFacesStyle {
 }
 
 /// A composite that shows the same rating as the face of two parts: the start half with its own text colour, the end
-/// half with the ink it names, which it reports in `given`.
+/// half with the ink it names, which it reports in `given`. With `busy` it shows a loading icon button in the start half
+/// instead.
 #[derive(Component)]
 struct TwoFaces<'a> {
     #[common]
     common: Common,
     given: &'a Cell<Color32>,
+    busy: bool,
 }
 
 impl Component for TwoFaces<'_> {
@@ -57,6 +60,10 @@ impl Component for TwoFaces<'_> {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        if self.busy {
+            ui.face(HOSTED, IconButton::new(IconId::new("refresh")).label("Refresh").loading(true));
+            return;
+        }
         let stars = || Rating::new(Bind::given(5u8), 5).compact(true);
         ui.face(HOSTED, stars());
         ui.face_in(GIVEN, stars(), &cx.style.given);
@@ -76,7 +83,7 @@ fn a_face_shown_with_face_in_reads_the_ink_it_is_given() {
     for _ in 0..3 {
         shapes = frames.frame_shapes(|ui| {
             let region = Rect::from_min_size(pos2(0.0, 0.0), vec2(200.0, 40.0));
-            rect = in_region(ui, region, |ui| TwoFaces { common: Common::new(), given: &named }.id_salt("faces").show(ui).rect);
+            rect = in_region(ui, region, |ui| TwoFaces { common: Common::new(), given: &named, busy: false }.id_salt("faces").show(ui).rect);
         });
     }
     let middle = rect.center().x;
@@ -97,6 +104,21 @@ fn a_face_shown_with_face_in_reads_the_ink_it_is_given() {
     assert!(!hosted.is_empty() && !given.is_empty(), "both faces paint their stars");
     assert!(given.iter().all(|tint| *tint == named.get()), "the face shown with face_in paints in the ink it is given: {given:?}");
     assert!(!hosted.contains(&named.get()), "the face shown with face paints in the composite's text colour: {hosted:?}");
+}
+
+/// A face declares no parts, so the button draws its spinner itself, in the middle of the part that shows the button.
+/// The spinner stands still, at its widest: a turning one is a sliver at some times.
+#[trial]
+fn a_loading_icon_button_shown_as_a_face_draws_its_spinner() {
+    let mut fixture = Fixture::new(|ui| {
+        let region = Rect::from_min_size(pos2(0.0, 0.0), vec2(200.0, 40.0));
+        in_region(ui, region, |ui| TwoFaces { common: Common::new(), given: &Cell::default(), busy: true }.id_salt("busy").show(ui));
+    });
+    fixture.motion(craft_behavior::MotionMode::Off).settle();
+    let shapes = fixture.frame_shapes();
+    let drawn = shapes.iter().filter(|shape| !matches!(shape, Shape::Rect(_) | Shape::Noop)).map(Shape::visual_bounding_rect);
+    let spinner = drawn.filter(|bounds| bounds.is_positive()).max_by(|a, b| a.width().total_cmp(&b.width())).expect("the spinner");
+    assert!(spinner.width() > 6.0 && Rect::from_min_size(pos2(25.0, 0.0), vec2(50.0, 40.0)).contains_rect(spinner), "{spinner:?}");
 }
 
 const SEGMENTS: [&str; 3] = ["Butt", "Round", "Projecting"];
