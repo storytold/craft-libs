@@ -148,10 +148,10 @@ impl ItemSource<usize> for Order<'_> {}
 pub(crate) fn tile_of(item: &RawFilmItem, words: &RawDevelopWords, show_marks: bool) -> Tile<'static> {
     let mut tile = Tile::new(item.name.clone());
     if let Some(picture) = item.picture {
-        let wide = picture.size.x.round().clamp(1.0, f32::from(u16::MAX)) as u16;
-        let high = picture.size.y.round().clamp(1.0, f32::from(u16::MAX)) as u16;
-        tile = tile.thumb(ThumbAspect::new(wide, high), move |cx, rect| {
-            cx.picture(picture.id, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), 0.0);
+        let aspect = ThumbAspect::of_size(picture.size.x, picture.size.y);
+        // The grid's cells are square: the picture keeps its own shape, centred in its cell.
+        tile = tile.thumb(aspect, move |cx, rect| {
+            cx.picture(picture.id, aspect.fit_in(rect), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), 0.0);
         });
     }
     if item.edited {
