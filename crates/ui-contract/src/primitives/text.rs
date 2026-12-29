@@ -1185,11 +1185,14 @@ pub(super) fn shown_ends(full: &str, kept: Range<usize>) -> Vec<usize> {
     text.char_indices().filter(|(_, c)| !is_direction_mark(*c)).map(|(at, _)| kept.start + at).chain([kept.end]).collect()
 }
 
-/// `kept` (bytes of `full`) less the line breaks at its end, with the white space around them.
+/// `kept` (bytes of `full`) less the line breaks at its end, with the white space around them and the direction marks
+/// after them.
 fn without_last_breaks(full: &str, kept: Range<usize>) -> Range<usize> {
     let text = full.get(kept.clone()).unwrap_or_default();
-    let shown = text.trim_end().len();
-    if text.get(shown..).is_some_and(|blank| blank.contains('\n')) { kept.start..kept.start + shown } else { kept }
+    let visible = text.trim_end_matches(|c: char| c.is_whitespace() || is_direction_mark(c)).len();
+    let Some(line_break) = text.get(visible..).and_then(|blank| blank.find('\n')) else { return kept };
+    let shown = text.get(..visible + line_break).unwrap_or_default().trim_end().len();
+    kept.start..kept.start + shown
 }
 
 /// The counts of shown characters before the first line break and after the last. With no break, both are the total.
@@ -1748,6 +1751,19 @@ pub(crate) mod memo_tests {
             Piece::Ellipsis => "\u{2026}",
         };
         pieces.iter().map(shown).collect()
+    }
+
+    #[trial]
+    fn direction_marks_after_the_last_line_break_are_left_out_with_it() {
+        for (full, expected) in [
+            ("\u{2068}abc\n\u{2069}", "\u{2068}abc"),
+            ("\u{2068}abc\u{2069}\n", "\u{2068}abc\u{2069}"),
+            ("abc \r\n\u{200F}\r\n", "abc"),
+            ("abc\u{2069}", "abc\u{2069}"),
+            ("a\nb", "a\nb"),
+        ] {
+            assert_eq!(&full[super::without_last_breaks(full, 0..full.len())], expected, "{full:?}");
+        }
     }
 
     #[trial]
