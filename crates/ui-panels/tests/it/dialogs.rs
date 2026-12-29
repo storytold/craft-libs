@@ -2621,6 +2621,42 @@ fn a_small_dialog_moved_or_widened_keeps_its_height_when_its_least_height_comes_
     }
 }
 
+/// A dialog below its least height keeps its height record when a window too low for it shortens it and the user drags
+/// its width there, whatever the least height is meanwhile: back in the large window with its first least height, it does
+/// not grow to that height.
+#[trial]
+fn a_small_dialog_widened_in_a_low_window_does_not_grow_to_its_least_height_afterwards() {
+    for least in [100.0, 119.0, 120.0, 130.0] {
+        let given = std::rc::Rc::new(std::cell::Cell::new(120.0));
+        let shown = given.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut open = true;
+            Dialog::new("Note")
+                .overlay(|overlay| overlay.min_size(Vec2::new(240.0, shown.get())).fit(OverlayFit::Resizable).fit_saved_layer_size_to_room(true))
+                .opened(Bind::bound(&mut open))
+                .buttons([FooterButton::new("OK", DialogRole::Accept)])
+                .show(ui, |ui, _| {
+                    Text::new("Option 1").show(ui);
+                });
+        });
+        let large = Vec2::new(1920.0, 1080.0);
+        fixture.window(large).settle();
+        let opened = dialog_and_body(&fixture).0;
+        fixture.drag_at(Pos2::new(opened.right() - 2.0, opened.center().y), Vec2::new(40.0, 0.0)).settle();
+        given.set(least);
+        fixture.window(Vec2::new(1920.0, 100.0)).settle();
+        let low = dialog_and_body(&fixture).0;
+        assert!(low.height() < opened.height() - 4.0, "{least}: the window shortens the dialog: {opened:?} became {low:?}");
+        fixture.drag_at(Pos2::new(low.right() - 2.0, low.center().y), Vec2::new(40.0, 0.0)).settle();
+        let wide = dialog_and_body(&fixture).0;
+        assert!(wide.width() > low.width() + 20.0, "{least}: the drag widens it: {low:?} became {wide:?}");
+        given.set(120.0);
+        fixture.window(large).settle();
+        let after = dialog_and_body(&fixture).0;
+        assert!((after.height() - wide.height()).abs() < 1.0, "{least}: it keeps its height: {wide:?} became {after:?}");
+    }
+}
+
 /// A `Dialog::new` the user resized keeps its `DragBounds::TitleVisible` rule: dragged by its title past the window's
 /// corner it hangs past the edges, and still hangs once the drag ends, with its title strip inside the window.
 #[trial]

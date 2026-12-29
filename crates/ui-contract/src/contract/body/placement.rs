@@ -37,19 +37,16 @@ impl Placement {
         overlay.placed.map(|rect| Placement::at(super::window::kept_in(rect, overlay.bounds))).or_else(|| overlay.placed_at.map(Placement::at_pos))
     }
 
-    /// The placement after the user moved or resized the layer of `overlay` from this placement to `rect`. An axis whose
-    /// size stays keeps the least size the user left it under, whatever the least size is now.
+    /// The placement after the user moved or resized the layer of `overlay` from this placement to `rect`. An axis keeps
+    /// the least size the user left it under as long as it is smaller than that, whatever the least size and the room are
+    /// now.
     pub(super) fn resized(&self, rect: Rect, overlay: &crate::contract::Overlay) -> Placement {
         let least = overlay.size_limits.min;
         let axis = |axis: usize| {
             let size = rect.size()[axis];
-            if self.size.is_some_and(|own| (own[axis] - size).abs() < 0.01) {
-                self.under.map_or(0.0, |under| under[axis])
-            } else if size < least[axis] && (self.size.is_none() || self.under_on(axis, least)) {
-                least[axis]
-            } else {
-                0.0
-            }
+            // A size its content gives has no record yet.
+            let under = if self.size.is_none() { least[axis] } else { self.under.map_or(0.0, |under| under[axis]) };
+            if size < under { under } else { 0.0 }
         };
         let under = [axis(0), axis(1)];
         Placement { under: (under != [0.0; 2]).then_some(under), ..Placement::at(rect) }
