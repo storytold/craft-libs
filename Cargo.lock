@@ -2528,6 +2528,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-confine"
+version = "0.1.0"
+dependencies = [
+ "craft-win32",
+ "rustix 1.1.6",
+ "tempfile",
+]
+
+[[package]]
 name = "craft-control"
 version = "0.1.0"
 dependencies = [
