@@ -89,6 +89,9 @@ pub trait RectsWindow: Send {
     fn hide(&mut self) -> bool;
 }
 
+/// A monitor's place on the desktop: its top left corner and its size, in physical pixels.
+pub type MonitorArea = ([i32; 2], [u32; 2]);
+
 /// OS services the multi-window driver uses. Every method runs on the UI thread, outside every egui lock:
 /// [`window_maximized`](Self::window_maximized) and [`window_focused`](Self::window_focused) in the pass that asks,
 /// [`app_active`](Self::app_active) there and in the UI's `set_input`, [`open_rects`](Self::open_rects) as the root's pass
@@ -163,6 +166,13 @@ pub trait WindowSystem: Send + Sync {
     /// The connected monitors.
     fn monitors(&self) -> Vec<Monitor>;
 
+    /// Where the connected monitors are, for a system whose [`monitors`](Self::monitors) lists none. Linux and the BSDs
+    /// tell on X11 (XWayland included); it is empty elsewhere. Ask only for an app whose windows are X11 windows: the
+    /// first call connects to the X server.
+    fn monitor_areas(&self) -> Vec<MonitorArea> {
+        Vec::new()
+    }
+
     /// Opens a [`RectsWindow`], which shows nothing yet: the running platform's, unless the system says otherwise. Windows
     /// has one, and Linux and the BSDs on X11 (XWayland included), for an app whose windows are X11 windows. `None` where
     /// the platform has none or the window system gives none. A system for tests overrides this, so that no window opens.
@@ -219,7 +229,7 @@ impl WindowSystem for NoWindows {
 /// The running platform's services. AppKit tells the pointer, the primary button, Cmd and whether the app is active on
 /// macOS, and Core Graphics the state of a key (with the `appkit` feature); Windows tells the pointer, the
 /// mouse buttons and Ctrl. Both tell the order of the app's windows, as do Linux and the BSDs on X11. Elsewhere none is told.
-/// It lists no monitors.
+/// It lists no monitors; on X11 it tells [where they are](WindowSystem::monitor_areas).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SystemWindows;
 
@@ -394,6 +404,11 @@ impl WindowSystem for SystemWindows {
 
     fn monitors(&self) -> Vec<Monitor> {
         Vec::new()
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+    fn monitor_areas(&self) -> Vec<MonitorArea> {
+        crate::x11::monitor_areas()
     }
 }
 
@@ -617,6 +632,10 @@ impl WindowSystem for ListingWindows {
 
     fn window_focused(&self, title: &str) -> Option<bool> {
         SystemWindows.window_focused(title)
+    }
+
+    fn monitor_areas(&self) -> Vec<MonitorArea> {
+        SystemWindows.monitor_areas()
     }
 
     /// The monitors of the last listing that succeeded, listed again once [`RELIST_AFTER`] has passed since the last
@@ -882,6 +901,7 @@ struct FakeState {
     /// The title of the window that has the focus; `None` where the platform does not tell.
     focused: Option<String>,
     monitors: Vec<Monitor>,
+    monitor_areas: Vec<MonitorArea>,
     rects: Arc<Mutex<FakeRectsState>>,
 }
 
@@ -1005,6 +1025,11 @@ impl FakeSystem {
         self.with(|state| state.monitors = monitors);
     }
 
+    /// Sets where the monitors are, for a system that lists none.
+    pub fn set_monitor_areas(&self, areas: Vec<MonitorArea>) {
+        self.with(|state| state.monitor_areas = areas);
+    }
+
     /// How many times the order of the app's windows was asked for.
     pub fn order_asked(&self) -> usize {
         self.with(|state| state.order_asked)
@@ -1081,6 +1106,10 @@ impl WindowSystem for FakeSystem {
 
     fn monitors(&self) -> Vec<Monitor> {
         self.with(|state| state.monitors.clone())
+    }
+
+    fn monitor_areas(&self) -> Vec<MonitorArea> {
+        self.with(|state| state.monitor_areas.clone())
     }
 
     fn open_rects(&self) -> Option<Box<dyn RectsWindow>> {

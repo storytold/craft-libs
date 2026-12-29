@@ -15,6 +15,8 @@ use egui::{Rect, Vec2, ViewportInfo, pos2, vec2};
 pub const TASKBAR: f32 = 48.0;
 /// Below this, the guess about where the monitor is went wrong: use the whole window.
 const MIN_VISIBLE: f32 = 160.0;
+/// How far a maximized window may reach past its monitor: Windows puts the resize borders there.
+const MAXIMIZED_OVERHANG: f32 = 16.0;
 
 /// Whether a window of outer size `outer` fits `monitor`: `outer.x <= monitor.x + 0.5` and
 /// `outer.y <= monitor.y - TASKBAR + 0.5`.
@@ -79,6 +81,10 @@ pub fn visible_part(content: Rect, monitor: Option<Vec2>, inner: Option<Rect>, s
     let c = inner.center();
     let origin = pos2((c.x / m.x).floor() * m.x, (c.y / m.y).floor() * m.y);
     let screen = Rect::from_min_size(origin, m);
+    // A maximized window lies on its monitor, so one that leaves the guessed screen shows the guess is wrong.
+    if state == WindowState::Maximized && !screen.expand(MAXIMIZED_OVERHANG).contains_rect(inner) {
+        return content;
+    }
     let usable = Rect::from_min_max(screen.min, pos2(screen.max.x, screen.max.y - TASKBAR));
     // Desktop → window coordinates.
     let shift = content.min - inner.min;
@@ -191,6 +197,17 @@ mod tests {
             // Full screen is meant to cover the panel.
             assert_eq!(visible_part(content, Some(monitor), Some(content), FullScreen), content, "at {scale}×");
         }
+    }
+
+    #[test]
+    fn a_maximized_window_on_a_staggered_monitor_is_all_visible() {
+        // A 1920 × 1080 monitor right of and below a portrait one: no grid of its size puts a screen there.
+        let (content, inner) = window(1080.0, 628.0 + 24.0, 1920.0, 1080.0 - 24.0);
+        assert_eq!(visible_part(content, Some(vec2(1920.0, 1080.0)), Some(inner), Maximized), content);
+        // On a second monitor of the same size, with the borders Windows puts past it, the taskbar is still cut.
+        let (content, inner) = window(1920.0 - 8.0, -8.0, 1936.0, 1096.0);
+        let visible = visible_part(content, Some(vec2(1920.0, 1080.0)), Some(inner), Maximized);
+        assert_eq!(visible, Rect::from_min_max(pos2(8.0, 8.0), pos2(1928.0, 1080.0 - TASKBAR + 8.0)));
     }
 
     #[test]
