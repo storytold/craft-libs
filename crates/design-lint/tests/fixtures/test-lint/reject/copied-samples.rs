@@ -41,3 +41,8 @@ fn constructors(use_float: bool) -> Reader {
     };
     Reader { make, float: Image::from_f32 }
 }
+
+fn listed() {
+    let _: &[[Make; 1]] = &[[Image::from_f32; 1]];
+    let _ = [const { Image::from_f32 }];
+}

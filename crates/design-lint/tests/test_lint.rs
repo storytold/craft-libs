@@ -600,7 +600,7 @@ fn a_server_without_places_for_waiting_connections_is_found() {
 #[test]
 fn an_image_made_with_a_copy_of_its_samples_is_found() {
     let found = |dir: &str, path: &str| hits_at(path, &fixture(dir, "copied-samples.rs"));
-    let lines = [6, 10, 14, 18, 24, 29, 33, 37, 39, 42].map(|line| (COPIED_SAMPLES, line));
+    let lines = [6, 10, 14, 18, 24, 29, 33, 37, 39, 42, 46, 47].map(|line| (COPIED_SAMPLES, line));
     assert_eq!(found("reject", "crates/image-codecs/src/codecs/x.rs"), lines);
     assert_eq!(found("reject", "crates/raster-codecs/src/x.rs"), lines);
     assert_eq!(found("accept", "crates/image-codecs/src/codecs/x.rs"), []);

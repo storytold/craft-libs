@@ -30,6 +30,14 @@ fn test_constructors() {
         #[cfg(test)]
         async { Image::from_f32(1, 1, ChannelLayout::Gray, &[0.5]) },
     ];
+    let _: &[[Make; 1]] = &[
+        #[cfg(test)]
+        [Image::from_f32; 1],
+    ];
+    let _ = [
+        #[cfg(test)]
+        const { Image::from_f32 },
+    ];
 }
 
 #[test]
