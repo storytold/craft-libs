@@ -31,6 +31,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
   an operation that leaves nothing. For Unite, `try_pathfinder_woven` also fails when only one of the shapes is refused,
   which `pathfinder_woven` leaves out of the union.
 
+### craft-pathops: Pathfinder operations keep faces that a failed contour pass left out
+
+- On rare near-degenerate outlines, Divide, Trim, Merge, Crop, Hard Mix, Soft Mix and `regions` could lose faces of
+  several shapes at once because the outlines of one of them could not be found. The other faces are now found on their
+  own. `try_pathfinder_woven` and `try_regions_woven` return `PathOpsError::Degenerate` when a face is still missing.
+  Before, they returned the faces that were left.
+- `vendor/linesweeper`: `Topology::try_contours_by_side` is public. It returns an error where `contours_by_side` returns
+  no contours.
+
 ### craft-ui-widgets, craft-ui-contract, craft-behavior: a slider bound to NaN or infinity has no value
 
 - `Slider`, `SliderField`'s slider, `RangeSlider`, `AngleDial` and `PointPicker` treat a bound NaN or infinity as a mixed

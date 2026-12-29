@@ -2,6 +2,7 @@ use super::index::{RectIndex, segment_footprint};
 use super::map::{build, filled_faces};
 use super::*;
 use crate::boolean::fill_bezpath;
+use crate::pathfinder::Found;
 use crate::{FilledSweep, PathOpsError};
 
 /// Most segments the Shape Builder sweeps into its planar map (open paths as edges, the gaps closed
@@ -188,8 +189,8 @@ fn mixed_line_arrangement(
     }
     let mut sweep = FilledSweep::default();
     let kept = keep_sweep.then_some(&mut sweep);
-    let (mut result, _, used_fallback) = builder_from_gaps_impl(&contours, edges, &report.gaps, DEFAULT_PRECISION, Some(shapes), kept);
-    if used_fallback {
+    let (mut result, _, filled) = builder_from_gaps_impl(&contours, edges, &report.gaps, DEFAULT_PRECISION, Some(shapes), kept);
+    if filled.is_some() {
         return (result, report, sweep);
     }
     // The sweep numbers its inputs as `contours` does: a shape with no subpaths is not among them,
@@ -222,27 +223,18 @@ pub(crate) fn builder(shapes: &[Shape], edges: bool, gap: f64, precision: f64) -
     builder_capped(shapes, edges, gap, precision, true).0
 }
 
-/// [`builder`] and the outcome of its full map. `fallback` allows a filled-area sweep when
+/// An arrangement, the outcome of its full map, and that of the filled areas when they stand in for the
+/// map.
+type Capped = (BuilderArrangement, Result<(), PathOpsError>, Option<Result<(), PathOpsError>>);
+
+/// [`builder`] and its outcomes ([`Capped`]). `fallback` allows a filled-area sweep when
 /// the inputs exceed the map's size or work limits.
-pub(crate) fn builder_capped(
-    shapes: &[Shape],
-    edges: bool,
-    gap: f64,
-    precision: f64,
-    fallback: bool,
-) -> (BuilderArrangement, Result<(), PathOpsError>) {
+pub(crate) fn builder_capped(shapes: &[Shape], edges: bool, gap: f64, precision: f64, fallback: bool) -> Capped {
     builder_from_gaps(shapes, edges, &gap_report(shapes, gap).gaps, precision, fallback)
 }
 
-fn builder_from_gaps(
-    shapes: &[Shape],
-    edges: bool,
-    gaps: &[[Point; 2]],
-    precision: f64,
-    fallback: bool,
-) -> (BuilderArrangement, Result<(), PathOpsError>) {
-    let (arrangement, outcome, _) = builder_from_gaps_impl(shapes, edges, gaps, precision, fallback.then_some(shapes), None);
-    (arrangement, outcome)
+fn builder_from_gaps(shapes: &[Shape], edges: bool, gaps: &[[Point; 2]], precision: f64, fallback: bool) -> Capped {
+    builder_from_gaps_impl(shapes, edges, gaps, precision, fallback.then_some(shapes), None)
 }
 
 fn builder_from_gaps_impl(
@@ -252,7 +244,7 @@ fn builder_from_gaps_impl(
     precision: f64,
     fallback: Option<&[Shape]>,
     sweep: Option<&mut FilledSweep>,
-) -> (BuilderArrangement, Result<(), PathOpsError>, bool) {
+) -> Capped {
     let has_open = has_open_path(shapes);
     let segments: usize = shapes.iter().flat_map(|s| &s.path.subpaths).map(|sp| sp.segment_count()).sum();
     let capped = segments > SHAPE_BUILDER_MAX_SEGMENTS;
@@ -280,10 +272,10 @@ fn builder_from_gaps_impl(
     let planar = planar.filter(|(faces, pieces, _)| !faces.is_empty() || !pieces.is_empty());
     let Some((faces, pieces, under)) = planar else {
         if outcome == Err(PathOpsError::TooComplex) && fallback.is_none() {
-            return (BuilderArrangement::default(), outcome, true);
+            return (BuilderArrangement::default(), outcome, Some(Ok(())));
         }
-        let regions = filled_regions(fallback.unwrap_or(shapes), precision, sweep);
-        return (BuilderArrangement { regions, ..Default::default() }, outcome, true);
+        let (regions, filled) = filled_regions(fallback.unwrap_or(shapes), precision, sweep);
+        return (BuilderArrangement { regions, ..Default::default() }, outcome, Some(filled));
     };
     let is_line = |i: u64| shapes.get(i as usize).is_some_and(|s| !s.path.subpaths.iter().any(|sp| sp.closed));
     let (lines, outline): (Vec<Shape>, Vec<Shape>) = pieces.into_iter().partition(|e| is_line(e.key));
@@ -324,16 +316,18 @@ fn builder_from_gaps_impl(
         edges: if edges { outline } else { Vec::new() },
         lines_under: if has_open { under } else { Vec::new() },
     };
-    (arrangement, outcome, false)
+    (arrangement, outcome, None)
 }
 
 /// The regions of the shapes' filled areas. Open cutting edges are left out, including those
 /// belonging to an input with closed contours, and the regions keep the original indices.
 /// The sweep is saved when it uses every input in its original order.
 /// There are none when the sweep cuts the filled shapes into more than [`SHAPE_BUILDER_MAX_MAP_EDGES`] pieces.
-fn filled_regions(shapes: &[Shape], precision: f64, sweep: Option<&mut FilledSweep>) -> Vec<crate::Region> {
+/// The error is that of a contour pass that failed, which leaves some of them out.
+fn filled_regions(shapes: &[Shape], precision: f64, sweep: Option<&mut FilledSweep>) -> Found<Region> {
+    let none = (Vec::new(), Ok(()));
     if shapes.iter().all(|s| s.path.subpaths.iter().all(|sp| sp.closed)) {
-        return crate::pathfinder::regions_capped_with_sweep(shapes, precision, SHAPE_BUILDER_MAX_MAP_EDGES, sweep).unwrap_or_default();
+        return crate::pathfinder::regions_capped_with_sweep(shapes, precision, SHAPE_BUILDER_MAX_MAP_EDGES, sweep).unwrap_or(none);
     }
     let mut keep = Vec::new();
     let mut kept = Vec::new();
@@ -344,8 +338,8 @@ fn filled_regions(shapes: &[Shape], precision: f64, sweep: Option<&mut FilledSwe
             kept.push(Shape::new(PathData::new(closed), shape.rule, shape.key));
         }
     }
-    crate::pathfinder::regions_capped(&kept, precision, SHAPE_BUILDER_MAX_MAP_EDGES)
-        .unwrap_or_default()
+    let (regions, outcome) = crate::pathfinder::regions_capped(&kept, precision, SHAPE_BUILDER_MAX_MAP_EDGES).unwrap_or(none);
+    let regions = regions
         .into_iter()
         .map(|mut r| {
             r.sources.retain_mut(|s| {
@@ -355,7 +349,8 @@ fn filled_regions(shapes: &[Shape], precision: f64, sweep: Option<&mut FilledSwe
             });
             r
         })
-        .collect()
+        .collect();
+    (regions, outcome)
 }
 
 #[cfg(test)]
@@ -366,15 +361,37 @@ fn filled_regions_omit_open_contours_and_keep_source_indices() {
     let shapes =
         [Shape::new(PathData::single(open.clone()), FillRule::NonZero, 0), Shape::new(PathData::new(vec![closed, open]), FillRule::NonZero, 1)];
     let mut sweep = FilledSweep::default();
-    let regions = filled_regions(&shapes, DEFAULT_PRECISION, Some(&mut sweep));
+    let (regions, outcome) = filled_regions(&shapes, DEFAULT_PRECISION, Some(&mut sweep));
+    assert_eq!(outcome, Ok(()));
     assert!(sweep.arr.is_none());
     assert_eq!(regions.len(), 1);
     assert_eq!(regions[0].sources, vec![1]);
     assert_eq!(regions[0].path.bounds(), Some(kurbo::Rect::new(0.0, 0.0, 10.0, 10.0)));
     // Without open contours the sweep is of every shape, and is kept.
     let whole = [Shape::new(regions[0].path.clone(), FillRule::EvenOdd, 0)];
-    assert_eq!(filled_regions(&whole, DEFAULT_PRECISION, Some(&mut sweep)).len(), 1);
+    assert_eq!(filled_regions(&whole, DEFAULT_PRECISION, Some(&mut sweep)).0.len(), 1);
     assert_eq!(sweep.arr.map(|a| a.rules.clone()), Some(vec![FillRule::EvenOdd]));
+    // With and without open contours, a failed contour pass is reported.
+    for shapes in [&shapes[..], &whole] {
+        let lost = crate::boolean::with_failing_passes(0..usize::MAX, || filled_regions(shapes, DEFAULT_PRECISION, None));
+        assert_eq!(lost, (vec![], Err(PathOpsError::Degenerate)));
+    }
+}
+
+/// When the contour passes of the filled areas fail, the regions come from the planar map.
+#[cfg(test)]
+#[test]
+fn regions_whose_contour_passes_failed_come_from_the_map() {
+    let square = |x: f64| Shape::new(craft_geom::shapes::rectangle(kurbo::Rect::new(x, 0.0, x + 10.0, 10.0)), FillRule::NonZero, 0);
+    let shapes = [square(0.0), square(5.0)];
+    let covers = |arrangement: &BuilderArrangement| {
+        let mut covers: Vec<_> = arrangement.regions.iter().map(|r| r.sources.clone()).collect();
+        covers.sort();
+        covers
+    };
+    let (lost, outcome, filled) = crate::boolean::with_failing_passes(0..usize::MAX, || builder_capped(&shapes, false, 0.0, DEFAULT_PRECISION, true));
+    assert_eq!((outcome, filled), (Ok(()), None));
+    assert_eq!(covers(&lost), [vec![0], vec![0, 1], vec![1]]);
 }
 
 /// The map is the same with and without its sweep, which is kept only for the callers that take it.
