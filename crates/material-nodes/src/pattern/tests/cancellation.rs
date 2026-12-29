@@ -12,7 +12,10 @@ use std::sync::{
 };
 
 /// Cancels the cook when it reads the image.
-struct CancelOnRead(Arc<AtomicBool>);
+struct CancelOnRead {
+    cancel: Arc<AtomicBool>,
+    readable: bool,
+}
 
 impl MaterialPlane for CancelOnRead {
     fn as_any(&self) -> &dyn std::any::Any {
@@ -20,8 +23,8 @@ impl MaterialPlane for CancelOnRead {
     }
 
     fn download(&self) -> Option<Image> {
-        self.0.store(true, Ordering::Relaxed);
-        Some(Image::gray(8, 8, |_, _| 0.5))
+        self.cancel.store(true, Ordering::Relaxed);
+        self.readable.then(|| Image::gray(8, 8, |_, _| 0.5))
     }
 
     fn bytes(&self) -> u64 {
@@ -29,8 +32,8 @@ impl MaterialPlane for CancelOnRead {
     }
 }
 
-/// Cook on the CPU with an image at `port` that cancels the cook. `cancelable` tells whether the cook sees that.
-fn cook(graph: &PatternGraph, port: usize, cancelable: bool) -> Result<(), String> {
+/// Cook on the CPU with an image that cancels on read.
+fn cook(graph: &PatternGraph, port: usize, cancelable: bool, readable: bool) -> Result<(), String> {
     let values = BTreeMap::from([("pattern".into(), Value::PatternGraph(Box::new(graph.clone()))), ("color_mode".into(), Value::Bool(false))]);
     let params = resolve_params(find("fx_map").unwrap(), &values);
     let context = CookContext {
@@ -46,7 +49,7 @@ fn cook(graph: &PatternGraph, port: usize, cancelable: bool) -> Result<(), Strin
         vars: &BTreeMap::new(),
     };
     let cancel = Arc::new(AtomicBool::new(false));
-    let image = MaterialImage::new([8, 8], Kind::Gray, OutputFormat::F32, Arc::new(CancelOnRead(cancel.clone())), || None);
+    let image = MaterialImage::new([8, 8], Kind::Gray, OutputFormat::F32, Arc::new(CancelOnRead { cancel: cancel.clone(), readable }), || None);
     let mut inputs = [None; 2];
     inputs[port] = Some(&image);
     let result = super::super::cook_with_material_inputs(&context, &[], false, OutputFormat::F32, &inputs, None, cancelable.then_some(&*cancel));
@@ -61,8 +64,8 @@ fn drawing_stops_when_the_cook_is_canceled() {
         let mut graph = PatternGraph::with_root(PatternNodeKind::Quadrant);
         graph.nodes[0].parameters.insert("patterntype".into(), Value::Int(pattern));
 
-        assert_eq!(cook(&graph, port, false), Ok(()), "pattern {pattern}");
-        assert_eq!(cook(&graph, port, true), Err("cook canceled".into()), "pattern {pattern}");
+        assert_eq!(cook(&graph, port, false, true), Ok(()), "pattern {pattern}");
+        assert_eq!(cook(&graph, port, true, true), Err("cook canceled".into()), "pattern {pattern}");
     }
 }
 
@@ -210,6 +213,60 @@ fn placement_stops_when_the_cook_is_canceled() {
     graph.nodes[1].parameters.insert("numberadded".into(), Value::Int(i32::MAX));
     graph.nodes[2].parameters.insert("patterntype".into(), Value::Int(2));
 
-    assert_eq!(cook(&graph, 1, false), Err("pattern iteration count exceeds the execution budget".into()));
-    assert_eq!(cook(&graph, 1, true), Err("cook canceled".into()));
+    assert_eq!(cook(&graph, 1, false, true), Err("pattern iteration count exceeds the execution budget".into()));
+    assert_eq!(cook(&graph, 1, true, true), Err("cook canceled".into()));
+}
+
+#[test]
+fn cancellation_takes_precedence_over_a_failed_device_read() {
+    let mut sample = FunctionGraph::default();
+    let uv = sample.add_constant(Value::Float2([0.25, 0.75]));
+    sample.output = Some(sample.add("samplelum", &[uv], Some(Value::Int2([0, 0]))));
+
+    for (pattern, port, property_reads_image, error) in [
+        (0, 0, false, "pattern background could not be read"),
+        (256, 1, false, "pattern input could not be read"),
+        (2, 1, true, "pattern input could not be read"),
+    ] {
+        let mut graph = PatternGraph::with_root(PatternNodeKind::Quadrant);
+        graph.nodes[0].parameters.insert("patterntype".into(), Value::Int(pattern));
+        if property_reads_image {
+            graph.nodes[0].parameters.insert("opacity".into(), Value::Function(Box::new(sample.clone())));
+        }
+        let failure = cook(&graph, port, false, false).unwrap_err();
+        assert!(failure.contains(error), "{failure}");
+        assert_eq!(cook(&graph, port, true, false), Err("cook canceled".into()));
+    }
+}
+
+#[test]
+fn a_failed_accumulator_read_reports_cancellation() {
+    use crate::pattern::{pattern_inputs::PatternInputs, raster};
+
+    let params = BTreeMap::new();
+    let context = CookContext {
+        w: 8,
+        h: 8,
+        seed: 0,
+        format: OutputFormat::F32,
+        input_formats: &[],
+        tile: false,
+        inputs: &[],
+        params: &params,
+        resource: &|_| None,
+        vars: &BTreeMap::new(),
+    };
+    let cancel = Arc::new(AtomicBool::new(false));
+    let inputs =
+        PatternInputs { context: &context, base_level_only: &[], background: None, device_inputs: &[], executor: None, cancel: Some(&cancel) };
+    let mut work = raster::RasterWork::new(8, 8);
+    work.device_background = Some(Arc::new(MaterialImage::new(
+        [8, 8],
+        Kind::Gray,
+        OutputFormat::F32,
+        Arc::new(CancelOnRead { cancel: cancel.clone(), readable: false }),
+        || None,
+    )));
+    let result = raster::render(&inputs, &[], &Ok(vec![1.0]), false, false, &mut work);
+    assert_eq!(result.unwrap_err(), "cook canceled");
 }

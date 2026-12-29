@@ -91,3 +91,30 @@ fn coordinate_reuse_preserves_both_axes_and_implicit_random_positions() {
         }
     }
 }
+
+#[test]
+fn a_sliced_cook_reports_cancellation() {
+    use std::{
+        future::{Future, ready},
+        task::{Context, Poll, Waker},
+    };
+
+    let graph = FunctionGraph::constant(Value::Float(0.5));
+    let params = BTreeMap::from([("function".into(), Value::Function(Box::new(graph))), ("color_mode".into(), Value::Bool(false))]);
+    let context = CookContext {
+        w: 1,
+        h: 1,
+        seed: 0,
+        format: OutputFormat::F32,
+        input_formats: &[],
+        tile: false,
+        inputs: &[],
+        params: &params,
+        resource: &|_| None,
+        vars: &BTreeMap::new(),
+    };
+
+    let mut cook = std::pin::pin!(pixel_processor_sliced(&context, || ready(false)));
+    let result = cook.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+    assert!(matches!(result, Poll::Ready(Err(error)) if error == "cook canceled"));
+}

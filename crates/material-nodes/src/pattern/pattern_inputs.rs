@@ -2,6 +2,7 @@ use crate::{
     CookContext,
     atomic::{BlurExecutor, MaterialImage, check_cancel},
 };
+use craft_texture::Image;
 use std::sync::atomic::AtomicBool;
 
 /// What one cook of a pattern node reads, and the device that can draw it.
@@ -19,6 +20,12 @@ pub(super) struct PatternInputs<'a> {
 }
 
 impl PatternInputs<'_> {
+    pub fn read_device<'a>(&self, image: &'a MaterialImage, error: &str) -> Result<&'a Image, String> {
+        let host = image.host();
+        self.check_cancel()?;
+        host.ok_or_else(|| error.into())
+    }
+
     pub fn check_cancel(&self) -> Result<(), String> {
         check_cancel(self.cancel)
     }

@@ -1651,6 +1651,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   - `cook_with_image_dependencies` and the other functions that report live drawing inputs count the inputs of a node
     whose shape is random or reads a variable that a node above it sets. They missed them when the values of the cook
     selected no shape.
+  - A value that a pattern property cannot use, such as a `float2` for `numberadded`, and an `imagefiltering` outside 0
+    to 2 on a connected image are errors. The value counted as the default, and the filter as bilinear.
+  - A `roughness` that is not finite is an error. It counted as 0.
+  - `GpuTraversal::may_continue` returns `true` for a quadrant tree that needs more than one dispatch.
+  - A device image without an entry in `input_formats` is drawn in its own format. The device treated it as U16.
 - A function that samples an image exactly at a texel center on the device ignores the texels beside it, as on the CPU.
   An infinite neighbor made the sample infinite or not a number.
 - The error of a canceled cook reads `cook canceled` in every function of the crate. MaterialCraft spells it `cook

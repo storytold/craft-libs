@@ -188,6 +188,13 @@ pub fn fixed_image_slot(pattern: i32, requested: i32) -> Option<i32> {
     (requested >= 0).then_some(if requested == 0 { pattern.max(FIRST_IMAGE_PATTERN) - FIRST_IMAGE_PATTERN } else { requested })
 }
 
+fn property_value<T>(name: &str, value: Option<&Value>, convert: impl FnOnce(&Value) -> Option<T>, default: T) -> Result<T, String> {
+    match value {
+        Some(value) => convert(value).ok_or_else(|| format!("pattern property {name} cannot use {}", value.type_name())),
+        None => Ok(default),
+    }
+}
+
 fn uses_property(kind: PatternNodeKind, name: &str, pattern: i32) -> bool {
     match name {
         "randomseed" | "randominherited" | "patterntype" | "branchoffset" => true,
@@ -452,6 +459,13 @@ fn evaluate(
     };
 
     let opacity_depth = graph.validated_depth()?;
+    // Nonfinite grayscale opacity participates in the blend.
+    let opacity = context.value("opacity").and_then(Value::as_f32).unwrap_or(0.0);
+    let roughness = raster::roughness(context);
+    let opacities = raster::depth_opacities(roughness, opacity_depth, opacity);
+    if !roughness.is_finite() {
+        opacities.as_ref().map_err(Clone::clone)?;
+    }
     let terminal_nodes: BTreeSet<_> = graph
         .nodes
         .iter()
@@ -559,12 +573,14 @@ fn evaluate(
                     remaining_probe_reads.set(remaining);
                 }
 
-                let (pixel, bytes) = image.sample_uniform(uv, format, bilinear, repeat, cancel).ok_or("pattern input could not be sampled")?;
+                let sampled = image.sample_uniform(uv, format, bilinear, repeat, cancel);
+                inputs.check_cancel()?;
+                let (pixel, bytes) = sampled.ok_or("pattern input could not be sampled")?;
                 probe_bytes.set(probe_bytes.get().saturating_add(bytes));
                 return Ok(Some((pixel, image.kind)));
             }
 
-            image.host().ok_or("pattern input could not be read")?
+            inputs.read_device(image, "pattern input could not be read")?
         } else {
             return Ok(None);
         };
@@ -678,10 +694,7 @@ fn evaluate(
         repeated_six_level,
     };
 
-    // A grayscale opacity expression can produce an infinity or NaN which participates in the blend
-    let opacity = context.value("opacity").and_then(Value::as_f32).unwrap_or(0.0);
     let nonfinite_gray_opacity = grayscale && !opacity.is_finite();
-    let opacities = raster::depth_opacities(context.f("roughness"), opacity_depth, opacity);
     let grid = opacities.as_deref().ok().and_then(|weights| SampleGrid::new(context, weights));
     let mut parameter_values = Vec::new();
     let mut children = Vec::new();
@@ -854,10 +867,10 @@ fn evaluate(
             if !mode {
                 variables.enter(names, visit.depth, &mut declared);
             }
-            let inputs = if mode { &variables.modes } else { &variables.drawing };
+            let bindings = if mode { &variables.modes } else { &variables.drawing };
 
             // Unbound links keep defaults but getters in expressions return typed zero
-            if program.input_identifier().is_some_and(|name| !name.starts_with('$') && !inputs.contains_key(name)) {
+            if program.input_identifier().is_some_and(|name| !name.starts_with('$') && !bindings.contains_key(name)) {
                 return Ok(None);
             }
 
@@ -888,15 +901,19 @@ fn evaluate(
                 size: [context.w as f32, context.h as f32],
                 images: context.inputs.get(1..).unwrap_or(&[]),
                 tile: context.tile,
-                variables: inputs,
+                variables: bindings,
             };
             let value = if id == "randomseed" {
-                program.evaluate_pattern_seed(&evaluation, &mut state, random, variables.seed_integers(context.vars.assigned_integers()), &sample)?
+                program.evaluate_pattern_seed(&evaluation, &mut state, random, variables.seed_integers(context.vars.assigned_integers()), &sample)
             } else if node.kind == PatternNodeKind::Quadrant && id == "opacity" {
-                program.evaluate_pattern_tint(&evaluation, &mut state, random, &sample)?
+                program.evaluate_pattern_tint(&evaluation, &mut state, random, &sample)
             } else {
-                program.evaluate_pattern(&evaluation, &mut state, random, &sample)?
+                program.evaluate_pattern(&evaluation, &mut state, random, &sample)
             };
+            if value.is_err() {
+                inputs.check_cancel()?;
+            }
+            let value = value?;
             if id == "opacity"
                 && let Some(plan) = tint_plan
             {
@@ -916,13 +933,22 @@ fn evaluate(
 
         // Read the incoming seed before offsetting this stamp and its descendants
         let incoming_seed = visit.seed;
-        let offset = evaluate("randomseed", &mut FunctionRandom::uniform(incoming_seed))?.and_then(|v| v.as_i32()).unwrap_or(0) as u32;
-        let inherits = evaluate("randominherited", &mut FunctionRandom::image(incoming_seed))?.and_then(|v| v.as_bool()).unwrap_or(true);
+        let offset =
+            property_value("randomseed", evaluate("randomseed", &mut FunctionRandom::uniform(incoming_seed))?.as_ref(), Value::as_i32, 0)? as u32;
+        let inherits = property_value(
+            "randominherited",
+            evaluate("randominherited", &mut FunctionRandom::image(incoming_seed))?.as_ref(),
+            Value::as_bool,
+            true,
+        )?;
         visit.seed = if inherits { incoming_seed.wrapping_add(offset) } else { offset };
         parameter_values.clear();
         let mut random = FunctionRandom::image(visit.seed);
-        let mut pattern =
-            if node.kind == PatternNodeKind::Quadrant { evaluate("patterntype", &mut random)?.and_then(|v| v.as_i32()).unwrap_or(0) } else { 0 };
+        let mut pattern = if node.kind == PatternNodeKind::Quadrant {
+            property_value("patterntype", evaluate("patterntype", &mut random)?.as_ref(), Value::as_i32, 0)?
+        } else {
+            0
+        };
         let image_pattern = image_pattern(pattern);
 
         // Streaming preserves child positions and visit order
@@ -975,9 +1001,10 @@ fn evaluate(
             }
         }
         let field = |name: &str| parameter_values.iter().find_map(|(id, value)| (*id == name).then_some(value));
-        let scalar = |name: &str| field(name).and_then(Value::as_f32).unwrap_or(0.0);
-        let integer = |name: &str| field(name).and_then(Value::as_i32).unwrap_or(0);
-        let vector = |name: &str| field(name).and_then(Value::as_vec4).map(|value| [value[0], value[1]]).unwrap_or([0.0; 2]);
+        let scalar = |name: &str| property_value(name, field(name), Value::as_f32, 0.0);
+        let integer = |name: &str| property_value(name, field(name), Value::as_i32, 0);
+        let boolean = |name: &str| property_value(name, field(name), Value::as_bool, false);
+        let vector = |name: &str| property_value(name, field(name), Value::as_vec4, [0.0; 4]).map(|[x, y, _, _]| [x, y]);
         children.clear();
         let mut repeated = None;
         let mut discarded_draw = false;
@@ -992,12 +1019,15 @@ fn evaluate(
                     // A switch on the repeated branch may omit an entire quadrant tree
                     *active += 1;
                 }
-                let offset = cached.as_ref().map_or_else(|| vector("branchoffset"), |properties| properties.branch_offset);
+                let offset = match &cached {
+                    Some(properties) => properties.branch_offset,
+                    None => vector("branchoffset")?,
+                };
                 visit.center = [visit.center[0] + offset[0], visit.center[1] + offset[1]];
                 if let Some(properties) = &cached {
                     pattern = properties.stamp.pattern;
                 } else if image_pattern {
-                    let requested = integer("imageindex");
+                    let requested = integer("imageindex")?;
                     let slot =
                         if functions.get(&(node.id, "imageindex")).is_some_and(|(program, _)| !program.uses_fixed_image_slot(&variables.drawing)) {
                             // Off-grid stamps still establish image draw order
@@ -1015,15 +1045,15 @@ fn evaluate(
                     let mut stamp = if let Some(properties) = cached {
                         properties.stamp
                     } else {
-                        let tint = field("opacity").unwrap_or(&Value::Float4([1.0; 4]));
-                        let rgba = tint.as_vec4().ok_or("pattern color must be a float or float4")?;
+                        let tint = field("opacity");
+                        let rgba = property_value("opacity", tint, Value::as_vec4, [1.0; 4])?;
                         let computed_tint = functions.contains_key(&(node.id, "opacity"));
                         if rgba.iter().any(|v| v.is_infinite() || (v.is_nan() && !computed_tint)) {
                             return Err("pattern color must be finite".into());
                         }
 
                         let color = match tint {
-                            Value::Float(luminosity) => [1.0, 1.0, 1.0, *luminosity],
+                            Some(Value::Float(luminosity)) => [1.0, 1.0, 1.0, *luminosity],
                             _ if grayscale => {
                                 // Use expression alpha or the mean RGB of a literal swatch
                                 let luminosity = if computed_tint { rgba[3] } else { (rgba[0] + rgba[1] + rgba[2]) / 3.0 };
@@ -1033,17 +1063,17 @@ fn evaluate(
                         };
 
                         let stamp = PatternStamp {
-                            center: vector("frameoffset"),
-                            size: vector("patternsize").map(|size| size * visit.extent),
-                            rotation: scalar("patternrotation"),
+                            center: vector("frameoffset")?,
+                            size: vector("patternsize")?.map(|size| size * visit.extent),
+                            rotation: scalar("patternrotation")?,
                             literal_geometry,
                             color,
                             depth: visit.depth,
                             pattern,
-                            variation: scalar("patternsuppl"),
-                            blend: integer("blendingmode"),
-                            filtering: integer("imagefiltering"),
-                            premultiplied: field("imagepremul").and_then(Value::as_bool).unwrap_or(false),
+                            variation: scalar("patternsuppl")?,
+                            blend: integer("blendingmode")?,
+                            filtering: integer("imagefiltering")?,
+                            premultiplied: boolean("imagepremul")?,
                         };
                         if let (Some(scale), Some(base)) = (scale, base_tint) {
                             conditional_stamps.insert(tint_key, scale, base, offset, &stamp);
@@ -1122,7 +1152,7 @@ fn evaluate(
                 }
             }
             PatternNodeKind::Switch => {
-                let slot = usize::from(field("switch").and_then(Value::as_bool).unwrap_or(false));
+                let slot = usize::from(boolean("switch")?);
                 if let Some(Some(child)) = node.children.get(slot) {
                     visit.node = *child;
                     children.push(visit);
@@ -1131,7 +1161,7 @@ fn evaluate(
                 }
             }
             PatternNodeKind::Iterate => {
-                let count = u32::try_from(integer("numberadded")).map_err(|_| "iteration count cannot be negative")?;
+                let count = u32::try_from(integer("numberadded")?).map_err(|_| "iteration count cannot be negative")?;
 
                 let active_count = if node.children.get(1).copied().flatten().is_some_and(|id| empty_switches.contains(&id)) { 0 } else { count };
                 order.iteration(graph, node, visit.depth, active_count, &mut repeated_roots);

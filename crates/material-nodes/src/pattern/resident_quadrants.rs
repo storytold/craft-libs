@@ -266,7 +266,7 @@ pub(super) fn parameters(context: &CookContext<'_>, graph: &PatternGraph, depth:
         }
     }
 
-    let weights = raster::depth_opacities(context.f("roughness"), depth, opacity).ok()?;
+    let weights = raster::depth_opacities(raster::roughness(context), depth, opacity).ok()?;
     let mut levels = levels[..weights.len()].to_vec();
     for (weight, level) in weights.into_iter().zip(&mut levels) {
         if !weight.is_finite() {

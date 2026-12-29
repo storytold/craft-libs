@@ -28,11 +28,13 @@ pub const TRAVERSAL_WORDS: usize = 16;
 /// status and the image selector flag. The word after them tracks the subtree cursor.
 pub const BLOCK_STATUS_BYTES: u64 = 3 * size_of::<u32>() as u64;
 const VISITS_PER_DISPATCH: u32 = 8192;
+// The first constants row also holds the total number of quadrant subtrees.
+const QUADRANT_SUBTREES_WORD: usize = 2;
 
 /// A compute shader that visits a pattern graph and writes one record for each visit.
 ///
 /// The first record is a header: the number of records after it, then 1 when the traversal completed, then whether an
-/// image selector ran.
+/// image selector ran. A dispatch writes status 2 when another block remains.
 pub struct GpuTraversal<'a> {
     /// The WGSL source.
     pub source: Arc<str>,
@@ -65,9 +67,15 @@ pub(super) struct TraversalOptions<'a> {
 }
 
 impl GpuTraversal<'_> {
-    /// A smaller record limit already covers the entire bounded tree.
+    /// Whether the executor may need to read the status and dispatch another block.
+    /// Status 2 requests another block. For quadrants, clear `BLOCK_STATUS_BYTES` before
+    /// dispatching that block and keep the subtree cursor.
     pub fn may_continue(&self) -> bool {
-        self.quadrant_groups == 0 && self.max_records == VISITS_PER_DISPATCH + 1
+        if self.quadrant_groups == 0 {
+            self.max_records == VISITS_PER_DISPATCH + 1
+        } else {
+            self.constants.first().is_some_and(|row| row[QUADRANT_SUBTREES_WORD] > self.quadrant_groups)
+        }
     }
 }
 
@@ -398,7 +406,9 @@ fn build(context: &CookContext<'_>, graph: &PatternGraph, options: &TraversalOpt
             super::CopyOrder::Deep => 4096,
             _ => 1024,
         };
-        let groups = (1_u32 << (2 * (depth - 3))).min(group_limit);
+        let subtrees = 1_u32 << (2 * (depth - 3));
+        shader.constants[0][QUADRANT_SUBTREES_WORD] = subtrees;
+        let groups = subtrees.min(group_limit);
         let mut ancestors = groups;
         let mut visits = groups * (21 + 16 * mask.count_ones());
         for _ in 0..depth - 3 {

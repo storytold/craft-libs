@@ -20,6 +20,7 @@ pub(crate) fn resized_input(context: &CookContext, port: usize, mode: InputResiz
 /// enlarged axis repeats.
 pub fn direct_background_sample(image: &Image, target: (u32, u32), source: OutputFormat, tiling: [bool; 2]) -> Option<Image> {
     let size = (image.width(), image.height());
+    let target = craft_texture::clamp_size(target.0, target.1);
     let enlarged_tiled_axis = (target.0 > size.0 && tiling[0]) || (target.1 > size.1 && tiling[1]);
     if size == target || enlarged_tiled_axis || crate::texture_sampler::next_filter_size(size, target) != target {
         return None;
@@ -116,5 +117,23 @@ pub(super) fn working_format(source: OutputFormat, destination: OutputFormat) ->
         (F16, _) | (_, F16) => F16,
         (U8, U8) => U8,
         _ => U16,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn direct_background_sample_requires_one_effective_resize_without_tiled_enlargement() {
+        let image = Image::gray(1, 2, |_, y| y as f32);
+        let sample = |target, tiling| direct_background_sample(&image, target, OutputFormat::F32, tiling);
+        assert!(sample((1, 2), [false; 2]).is_none());
+        assert!(sample((0, 2), [false; 2]).is_none());
+        assert!(sample((1, 8), [false; 2]).is_none());
+        assert!(sample((2, 2), [true, false]).is_none());
+
+        let resized = sample((2, 2), [false, true]).unwrap();
+        assert_eq!((resized.width(), resized.height()), (2, 2));
     }
 }

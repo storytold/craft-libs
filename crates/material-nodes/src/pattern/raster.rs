@@ -1,4 +1,4 @@
-use craft_material_document::OutputFormat;
+use craft_material_document::{OutputFormat, Value};
 use craft_texture::{Image, Kind, Limits};
 use rayon::prelude::*;
 use std::sync::Arc;
@@ -89,13 +89,29 @@ pub(super) fn render_gpu(
             .or_else(|| background.map(MaterialInput::Device))
             .or_else(|| device_inputs.first().copied().flatten().map(MaterialInput::Device))
     });
+    let images: Vec<_> = (1..context.inputs.len().max(device_inputs.len()))
+        .map(|i| context.input(i).map(MaterialInput::Host).or_else(|| device_inputs.get(i).copied().flatten().map(MaterialInput::Device)))
+        .collect();
     let mut input_formats = context.input_formats.to_vec();
-    if previous.is_some() {
-        input_formats.resize(input_formats.len().max(1), OutputFormat::U16);
-        input_formats[0] = OutputFormat::F32;
+    let source_format = if previous.is_some() {
+        OutputFormat::F32
+    } else {
+        input_formats.first().copied().unwrap_or_else(|| source.map_or(OutputFormat::U16, stored_format))
+    };
+    if let Some(first) = input_formats.first_mut() {
+        *first = source_format;
     }
+    let device_formats = images
+        .iter()
+        .rposition(|input| matches!(input, Some(MaterialInput::Device(_))))
+        .map_or_else(|| usize::from(matches!(source, Some(MaterialInput::Device(_)))), |slot| slot + 2);
+    input_formats.extend(
+        std::iter::once(source_format)
+            .chain(images.iter().map(|input| input.map_or(OutputFormat::U16, stored_format)))
+            .take(device_formats)
+            .skip(input_formats.len()),
+    );
     let resize_format = if source.is_some() {
-        let source_format = input_formats.first().copied().unwrap_or(OutputFormat::U16);
         match (source_format, context.format) {
             (OutputFormat::F32, _) | (_, OutputFormat::F32) => OutputFormat::F32,
             (OutputFormat::F16, _) | (_, OutputFormat::F16) => OutputFormat::F16,
@@ -122,9 +138,7 @@ pub(super) fn render_gpu(
         kind,
         background,
         source: source.filter(|source| source.kind() == kind),
-        images: (1..context.inputs.len().max(device_inputs.len()))
-            .map(|i| context.input(i).map(MaterialInput::Host).or_else(|| device_inputs.get(i).copied().flatten().map(MaterialInput::Device)))
-            .collect(),
+        images,
         input_formats,
         resize_format,
         tiling: context.tiling_axes(),
@@ -158,9 +172,10 @@ pub(super) fn render(
 ) -> Result<Image, String> {
     let PatternInputs { context, background, device_inputs, .. } = *inputs;
     if let Some(previous) = work.device_background.take() {
-        work.background = Some(previous.host().ok_or(ACCUMULATOR_LOST)?.clone());
+        work.background = Some(inputs.read_device(&previous, ACCUMULATOR_LOST)?.clone());
     }
     let mut images = context.inputs.to_vec();
+    let mut input_formats = context.input_formats.to_vec();
     if work.background.is_none()
         && context.input(0).is_none()
         && let Some(background) = background.or_else(|| device_inputs.first().copied().flatten())
@@ -170,13 +185,16 @@ pub(super) fn render(
             if images.is_empty() {
                 images.push(None);
             }
-            images[0] = Some(background.host().ok_or("pattern background could not be read")?.clone());
+            images[0] = Some(inputs.read_device(background, "pattern background could not be read")?.clone());
+            if input_formats.is_empty() {
+                input_formats.push(background.format);
+            }
         } else {
             let (width, height) = craft_texture::clamp_size(context.w, context.h);
             work.background = Some(Image::filled(width, height, kind, [0.0; 4]));
         }
     }
-    let context = CookContext { inputs: &images, ..*context };
+    let context = CookContext { inputs: &images, input_formats: &input_formats, ..*context };
     let inputs = PatternInputs { context: &context, ..*inputs };
     let image = draw(&inputs, groups, opacities, nonfinite_gray_opacity, runtime_image_selector, work, None)?;
     inputs.check_cancel()?;
@@ -264,6 +282,19 @@ fn draw(
             return Err("pattern parameters must be finite".into());
         }
 
+        let is_bitmap = (256..256 + crate::MAX_IMAGE_INPUTS as i32).contains(&stamp.pattern);
+        let bitmap_input = if is_bitmap {
+            let index = (stamp.pattern - 256) as usize + 1;
+            let input =
+                context.input(index).map(MaterialInput::Host).or_else(|| device_inputs.get(index).copied().flatten().map(MaterialInput::Device));
+            input.filter(|input| input.kind() == kind).map(|input| (index, input))
+        } else {
+            None
+        };
+        if bitmap_input.is_some() && !matches!(stamp.filtering, 0..=2) {
+            return Err(format!("unsupported pattern imagefiltering {}", stamp.filtering));
+        }
+
         // Check the original center before wrapping can move it back inside the tiling region.
         if (cull_outside && !tile_region.contains(stamp.center)) || stamp.size.iter().any(|size| size.abs() < MIN_STAMP_SIZE) {
             continue;
@@ -273,7 +304,7 @@ fn draw(
             return Err(format!("unsupported pattern blending mode {}", stamp.blend));
         }
 
-        if !(2..=18).contains(&stamp.pattern) && !(256..256 + crate::MAX_IMAGE_INPUTS as i32).contains(&stamp.pattern) {
+        if !(2..=18).contains(&stamp.pattern) && !is_bitmap {
             return Err(format!("unsupported pattern {}", stamp.pattern));
         }
 
@@ -295,41 +326,24 @@ fn draw(
         if stamp.pattern != 17 && (authored_alpha.is_nan() || (authored_alpha == 0.0 && stamp.pattern < 256)) {
             continue;
         }
-        let filtering = if stamp.filtering == 0 && stamp.pattern >= 256 && base_level_only.get((stamp.pattern - 255) as usize) == Some(&true) {
+        let filtering = if stamp.filtering == 0 && bitmap_input.is_some_and(|(index, _)| base_level_only.get(index) == Some(&true)) {
             1
         } else {
             stamp.filtering
         };
-        let mut texture = if stamp.pattern >= 256 && plan.is_some() {
-            if plan
-                .as_ref()
-                .and_then(|plan| plan.batch.images.get((stamp.pattern - 256) as usize).copied().flatten())
-                .is_none_or(|input| input.kind() != kind)
-            {
-                continue;
-            }
-
-            None
-        } else if stamp.pattern >= 256 {
-            let index = (stamp.pattern - 256) as usize + 1;
-            let input = if let Some(image) = context.input(index) {
-                if image.kind() != kind {
-                    continue;
-                }
-
-                image
-            } else if let Some(image) = device_inputs.get(index).copied().flatten().filter(|image| image.kind == kind) {
-                image.host().ok_or("pattern input could not be read")?
+        let mut texture = if is_bitmap {
+            let Some((index, input)) = bitmap_input else { continue };
+            if plan.is_some() {
+                None
             } else {
-                continue;
-            };
-
-            let format =
-                context.input_formats.get(index).copied().unwrap_or(if input.integer_sampling() { OutputFormat::U16 } else { OutputFormat::F32 });
-            let gradients = frame.gradients(pixel_size, stamp.size);
-            // An automatic read on a texture with only its base level uses bilinear filtering.
-            // The original filter selection still determines the order in which the stamps draw.
-            if plan.is_some() { None } else { Some(bitmap::Sampler::new(input, index, format, filtering, gradients)) }
+                let format = context.input_formats.get(index).copied().unwrap_or_else(|| stored_format(input));
+                let input = match input {
+                    MaterialInput::Host(image) => image,
+                    MaterialInput::Device(image) => inputs.read_device(image, "pattern input could not be read")?,
+                };
+                let gradients = frame.gradients(pixel_size, stamp.size);
+                Some(bitmap::Sampler::new(input, index, format, filtering, gradients))
+            }
         } else {
             None
         };
@@ -474,6 +488,18 @@ fn draw(
             .map_err(|e| e.to_string())
     })
     .transpose()
+}
+
+fn stored_format(input: MaterialInput<'_>) -> OutputFormat {
+    match input {
+        MaterialInput::Device(image) => image.format,
+        MaterialInput::Host(image) if image.integer_sampling() => OutputFormat::U16,
+        MaterialInput::Host(_) => OutputFormat::F32,
+    }
+}
+
+pub(super) fn roughness(context: &CookContext) -> f32 {
+    context.value("roughness").and_then(Value::as_f32).unwrap_or(0.0)
 }
 
 pub(super) fn depth_opacities(roughness: f32, max_depth: u32, opacity: f32) -> Result<Vec<f32>, String> {

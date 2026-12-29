@@ -64,7 +64,8 @@ pub(super) fn parameters<'a>(
     };
     let [red, green, blue, _] = context.v4("background");
     let background = flush_subnormal((red + green + blue) / 3.0);
-    let opacity = flush_subnormal(raster::depth_opacities(context.f("roughness"), 0, context.value("opacity")?.as_f32()?).ok()?.first().copied()?);
+    let opacity =
+        flush_subnormal(raster::depth_opacities(raster::roughness(context), 0, context.value("opacity")?.as_f32()?).ok()?.first().copied()?);
     if !background.is_finite() || !opacity.is_finite() {
         return None;
     }

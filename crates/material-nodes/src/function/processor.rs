@@ -120,9 +120,9 @@ impl<'a> PixelKernel<'a> {
         Ok(())
     }
 
-    /// Every row of the image, or an error as soon as `cancelled` returns true.
-    fn pixels(&self, cancelled: impl Fn() -> bool + Sync) -> Result<Vec<f32>, String> {
-        let check_cancel = || if cancelled() { Err(String::from("cook canceled")) } else { Ok(()) };
+    /// Every row of the image, or an error as soon as `canceled` returns true.
+    fn pixels(&self, canceled: impl Fn() -> bool + Sync) -> Result<Vec<f32>, String> {
+        let check_cancel = || if canceled() { Err(String::from("cook canceled")) } else { Ok(()) };
         check_cancel()?;
 
         let channels = self.kind.channels();
@@ -205,7 +205,7 @@ pub async fn pixel_processor_sliced<F: Future<Output = bool>>(
     for y in 0..kernel.height as usize {
         for x in (0..width).step_by(128) {
             if !proceed().await {
-                return Err("cancelled".into());
+                return Err("cook canceled".into());
             }
             let count = (width - x).min(128) * channels;
             if y != 0 && !kernel.axes[1] {

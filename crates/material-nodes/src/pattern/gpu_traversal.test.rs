@@ -125,3 +125,37 @@ fn regular_trees_reuse_the_pipeline_across_depth_and_per_level_edits() {
     assert!(deeper.max_records > edited.max_records);
     assert_eq!(edited.source, deeper.source);
 }
+
+#[test]
+fn a_quadrant_tree_that_exceeds_one_block_may_continue() {
+    let context = CookContext {
+        w: 64,
+        h: 64,
+        seed: 0,
+        format: OutputFormat::U16,
+        input_formats: &[],
+        tile: true,
+        inputs: &[],
+        params: &BTreeMap::new(),
+        resource: &|_| None,
+        vars: &BTreeMap::new(),
+    };
+    let mut graph = PatternGraph::with_root(PatternNodeKind::Quadrant);
+    let (functions, fixed_switches) = Default::default();
+    let options = options(&functions, &fixed_switches);
+    let depth: usize = 8;
+    for parent in 0..depth {
+        let child = graph.add(PatternNodeKind::Quadrant).unwrap();
+        graph.nodes[parent].children.fill(Some(child));
+        if parent == 2 {
+            let job = plan(&context, &graph, &options, 128, &[]).unwrap();
+            assert!(job.quadrant_groups > 0);
+            assert!(!job.may_continue());
+        }
+    }
+    let visits = (4_u32.pow(depth as u32 + 1) - 1) / 3;
+    let job = plan(&context, &graph, &options, visits as usize, &[]).unwrap();
+    assert!(job.quadrant_groups > 0);
+    assert!(job.max_records - 1 < visits);
+    assert!(job.may_continue());
+}

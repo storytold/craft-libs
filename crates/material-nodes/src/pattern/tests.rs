@@ -12,6 +12,7 @@ mod terminal_quadrants;
 mod unavailable;
 mod underfilled_quadrants;
 mod unreadable;
+mod validation;
 
 fn coverage(shape: i32, x: f32, y: f32, variation: f32) -> f32 {
     let sample = super::shape::prepare(shape, variation);

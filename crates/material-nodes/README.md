@@ -84,15 +84,17 @@ gives the sizes to resize it through.
 
 The `fx_map` node draws the `PatternGraph` in its `pattern` parameter. The graph visits its nodes from the root:
 
-- A `Quadrant` draws one stamp and visits up to four children, each in one quarter of its square. A stamp is one of 17
-  shapes (`patterntype` 2 to 18) or an input image (1, or 256 and up).
+- A `Quadrant` visits up to four children, each in one quarter of its square. The default `patterntype` is 0 and
+  draws no stamp. Types 2 to 18 draw shapes. Types 1 and 256 to 511 draw input images.
 - An `Iterate` visits its first child once and its second child `numberadded` times.
 - A `Switch` visits one of its two children.
 - A `Dot` visits its child.
 
 `pattern::definitions` lists the parameters of the pattern nodes. A parameter can be a function, which runs for each
 visit and can read `$pos`, `$number`, `$depth` and `$depthpow2`, draw random numbers, sample the input images and set
-variables for the nodes below it. A stamp whose image input is not connected draws nothing.
+variables for the nodes below it. A fixed image selector draws nothing if its slot is unconnected. A runtime image
+selector uses the first connected slot at or above its requested index. If the request is above all connected slots,
+it uses the last connected slot. If no slots are connected, it draws nothing.
 
 A graph that visits too many nodes, or whose stamps cover too many pixels, gives an error.
 
