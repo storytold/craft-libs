@@ -249,7 +249,7 @@ embedded table (and a PNG's transparent entry) so `photocraft-io` can open them 
   the sequence header's) and an ICC profile, an `auxl` alpha plane (`prem` too), the Exif and XMP
   items, and `clap`/`irot`/`imir`, which are applied unless `keep_orientation` is set, as for HEIF.
   A `clap` below one pixel, or one that ends half a pixel or more outside the image, is
-  `CodecError::Malformed`.
+  `CodecError::Malformed` in `probe_size` and in a decode without `keep_orientation`.
   PQ and HLG open as linear light in F32, as HEIF does. Image sequences (animated AVIF), depth and
   gain-map auxiliary images and layered progressive images aren't read. It is bounded like the
   other decoders: the `Limits` are checked against the declared size before any picture decodes,
@@ -376,8 +376,8 @@ embedded table (and a PNG's transparent entry) so `photocraft-io` can open them 
     with the deep decoder: a file that has any is refused here with a pointer to it.
   * Reads at full resolution. A part whose data window lies inside a larger display window opens
     at the display window's size. `Limits::max_alloc` counts that image at its own channels and
-    sample size. `exr_info`, `decode_exr_channels` and `decode_cryptomatte` use the data window
-    alone.
+    sample size. `exr_info` still reports the display window. `exr_info`, `decode_exr_channels`
+    and `decode_cryptomatte` do not count the display window against the limits.
   * Channel names are matched by suffix, so `layer.R` counts as `R`.
   * Subsampled channels are unsupported.
   * Cryptomatte layers (specification 1.2, as written by Arnold, V-Ray, Redshift, Mantra/Karma

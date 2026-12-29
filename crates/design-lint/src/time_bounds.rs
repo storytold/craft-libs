@@ -2949,6 +2949,7 @@ pub(crate) fn expr_attrs(expr: &Expr) -> &[Attribute] {
     match expr {
         Expr::Array(e) => &e.attrs,
         Expr::Assign(e) => &e.attrs,
+        Expr::Async(e) => &e.attrs,
         Expr::Await(e) => &e.attrs,
         Expr::Binary(e) => &e.attrs,
         Expr::Block(e) => &e.attrs,

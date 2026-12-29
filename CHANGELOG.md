@@ -6823,10 +6823,10 @@ Breaking (migrate as shown):
   and sample size. Before, every pixel of the window counted as 16 bytes, so a gray half-float image was refused at an
   eighth of the limit. `exr_stream` counts the two or four F32 channels of its bands. `exr_info`, `decode_exr_channels`
   and `decode_cryptomatte` do not use the display window's size and no longer refuse a file because of it.
-- An AVIF file whose clean aperture (`clap`) is smaller than one pixel, or ends half a pixel or more outside the image, is
-  now `CodecError::Malformed` in `probe_size` and in the decoder. HEIF files with such boxes are errors too. Before, the
-  first opened without a crop, and the second with a crop that was moved or cut to fit.
-  `DecodeOptions::keep_orientation` still opens the stored picture.
+- `probe_size` and the decoder now refuse an AVIF file with `CodecError::Malformed` if its clean aperture (`clap`) is
+  smaller than one pixel or ends half a pixel or more outside the image. Before, the first opened without a crop, and
+  the second with a crop that was moved or cut to fit. AVIF decoding with `DecodeOptions::keep_orientation` still
+  opens the stored picture.
 - `craft-design-lint`: `test-lint` has the new rule `image/copied-samples`. It reports `Image::from_u16`, `from_f16` and
   `from_f32` outside test code in `craft-image-codecs` and `craft-raster-codecs`, because they copy the samples that a
   decoder just filled. A `// image/copied-samples: allow(<reason>)` marker exempts a call.
