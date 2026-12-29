@@ -372,22 +372,32 @@ impl<K: TextureKey> TextureLoader<K> {
         self.with(ctx, |p| p.asked.retain(|k, _| !removed.contains(k)));
         let work = self.work(ctx);
         work.queue.reprioritize(|k, priority| (!removed.contains(k)).then_some(priority));
-        Self::discard_unasked(ctx, self.store.salt(), &work);
+        // A job dropped unrun calls no wake, so an armed wake would hold the context.
+        work.wake.arm_while(ctx, || {
+            let counts = work.queue.counts();
+            counts.queued + counts.running
+        });
+        if Self::discard_unasked(ctx, self.store.salt(), &work) {
+            // The disarmed wake may have missed the end of the job that made the result.
+            repaint::request(ctx);
+        }
         self.store.retain(ctx, keep);
     }
 
     /// Drops the finished results of `work` that nobody asks for now, with no lock held. The guard of a job dropped
     /// just before can have asked for its key again, and a lane can have finished that new job already: its result
-    /// stays, because the request would wait for it without end.
-    fn discard_unasked(ctx: &Context, id: u64, work: &Work<K>) {
+    /// stays, because the request would wait for it without end. Returns whether any result stays.
+    fn discard_unasked(ctx: &Context, id: u64, work: &Work<K>) -> bool {
         let finished = work.take_finished();
         let asked: HashMap<K, Revision> = memory::with(ctx, |pools: &mut Pools<K>| {
             let pool = pools.by_salt.get(&id).filter(|pool| Arc::ptr_eq(&pool.work.queue, &work.queue));
             pool.map(Pool::asked_revisions).unwrap_or_default()
         });
         let (kept, unasked): (Vec<_>, Vec<_>) = finished.into_iter().partition(|(key, revision, _, _)| asked.get(key) == Some(revision));
+        let stays = !kept.is_empty();
         work.put_back(kept);
         drop(unasked);
+        stays
     }
 
     /// Stops the loader's queue: waiting jobs are dropped, running ones are cancelled, and the call waits up to

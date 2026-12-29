@@ -150,6 +150,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - An app that takes `vendor/krilla` or `vendor/vello_common` through its own `[patch.crates-io]` entry moves that entry
   to get the change.
 
+### craft-host, craft-ui-contract: `JobQueue` drops discarded jobs and results outside its lock
+
+- A job that `submit` replaces, that `reprioritize`, `shutdown` or the queue's own drop removes, and the result of a
+  canceled job are dropped after the queue's lock is released. A destructor that called the same queue deadlocked, and a
+  slow one blocked every other call.
+- A canceled job counts as running until its result has been dropped, and `shutdown` waits for it within its timeout.
+- When the function given to `reprioritize` panics, the waiting jobs it had not rejected stay in the queue. They were
+  dropped.
+- `TextureLoader::retain` and `Thumbnails::retain` drop the leases of retired results after they release the loader's
+  lock, so a lease may call the loader when it is dropped. When they drop the last waiting job, the loader no longer
+  keeps a context alive that the app has dropped.
+
 ### craft-image-codecs: the rows of a PNG can be read from a saved place
 
 - New: `PngDecodeRows::seek_rows` gives a `PngSeekRows`, which reads rows one at a time from the last saved place at or

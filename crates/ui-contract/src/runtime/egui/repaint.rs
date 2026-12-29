@@ -10,7 +10,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 /// pass. The owner arms it before it submits a job, and in each pass before it takes the results while jobs are
 /// queued or running; it disarms it when none are. The queue calls the wake only for a job that delivers a result, so
 /// each submitted job also carries a [`JobLive`], which calls the wake when a job that ran ends without one: it was
-/// cancelled or it panicked. The handle of a job the queue drops unrun calls nothing, and the owner whose call dropped it arms or disarms the wake again after that call.
+/// cancelled or it panicked. The handle of a job the queue drops unrun calls nothing: the owner whose call dropped the
+/// job arms or disarms the wake again after that call.
 #[derive(Clone, Default)]
 pub(crate) struct JobWake(Arc<WakeState>);
 

@@ -8,7 +8,7 @@ use craft_ui::primitives::{
     LoadFailure, LoadResult, LoadedPicture, LoaderOptions, Priority, Revision, TextureBudget, TextureLoader, TextureState, TextureStore,
     TextureStoreOptions,
 };
-use craft_ui::testing::{Frames, trial};
+use craft_ui::testing::{Frames, hold_job_wakes, trial};
 use egui::{Color32, ColorImage, Context};
 use std::any::Any;
 use std::cell::Cell;
@@ -169,7 +169,7 @@ enum RenderMode {
 
 struct LeasedThumb {
     revision: u64,
-    lease: Option<Arc<()>>,
+    lease: Option<Arc<dyn Any + Send + Sync>>,
     mode: RenderMode,
     runs: Arc<AtomicUsize>,
 }
@@ -188,7 +188,7 @@ impl LeasedThumb {
 
 impl ThumbSource<u32> for LeasedThumb {
     fn revision_guard(&self, _key: &u32, _request: &ThumbRequest) -> Option<Arc<dyn Any + Send + Sync>> {
-        self.lease.as_ref().map(|lease| Arc::clone(lease) as Arc<dyn Any + Send + Sync>)
+        self.lease.clone()
     }
 
     fn revision(&self, _key: &u32, _request: &ThumbRequest) -> Revision {
@@ -1031,6 +1031,22 @@ fn each_loader_job_that_ends_asks_for_a_pass() {
 }
 
 #[trial]
+fn retaining_a_finished_loader_result_asks_for_a_pass() {
+    let mut frames = Frames::new();
+    let ctx = frames.ctx.clone();
+    let (loader, jobs) = loader_with(&ctx, 1, 16);
+    frames.idle(3, |_| {
+        loader.request(&ctx, &1, Revision::new(1), Priority::VISIBLE, || blank);
+    });
+    let (ran, wakes) = hold_job_wakes(|| jobs.run_next());
+    assert!(ran, "the job finishes");
+    assert!(!frames.repaint_requested(), "the held wake has yet to ask for a pass");
+    loader.retain(&ctx, |_| true);
+    assert!(frames.repaint_requested(), "retaining the finished result asks for a pass");
+    wakes.release();
+}
+
+#[trial]
 fn asset_inputs_survive_catalog_reload_and_retired_work_cannot_overwrite_the_new_picture() {
     use craft_ui::primitives::textures::AssetRevision;
     let rebuild = |sidecar: Option<&[u8]>| {
@@ -1062,6 +1078,60 @@ fn asset_inputs_survive_catalog_reload_and_retired_work_cannot_overwrite_the_new
     source.revision = old.revision().get();
     thumb_frame(&mut frames, &thumbs, &source, 0);
     assert_eq!(source.runs.load(Ordering::Relaxed), 2);
+}
+
+/// A lease that calls its thumbnails when it is dropped.
+struct ReentrantLease {
+    ctx: Context,
+    thumbnails: Thumbnails<u32>,
+    released: Arc<AtomicUsize>,
+}
+
+impl Drop for ReentrantLease {
+    fn drop(&mut self) {
+        self.thumbnails.retain(&self.ctx, |_| true);
+        self.released.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// Retiring a finished result drops its lease with no lock held, so the lease's destructor may call the thumbnails.
+/// With a lock held this test never ends. The finished result of a key that stays keeps its lease and is shown.
+#[trial]
+fn a_retired_lease_may_call_the_thumbnails_when_dropped() {
+    let mut frames = Frames::new();
+    let ctx = frames.ctx.clone();
+    let (thumbnails, jobs) = leased_thumbnails(&ctx, 1, 16, usize::MAX);
+    let released = Arc::new(AtomicUsize::new(0));
+    let (mut source, _) = LeasedThumb::new(1, RenderMode::Later);
+    source.lease = Some(Arc::new(ReentrantLease { ctx: ctx.clone(), thumbnails: thumbnails.clone(), released: Arc::clone(&released) }));
+    thumb_frame(&mut frames, &thumbnails, &source, 1);
+    let (staying, staying_weak) = LeasedThumb::new(1, RenderMode::Later);
+    let unleased = staying.unleased();
+    thumb_frame(&mut frames, &thumbnails, &staying, 2);
+    drop((source, staying));
+    jobs.run_all();
+    assert_eq!(released.load(Ordering::Relaxed), 0, "the finished result keeps the lease");
+    thumbnails.retain(&ctx, |key| *key == 2);
+    assert_eq!(released.load(Ordering::Relaxed), 1);
+    assert!(staying_weak.upgrade().is_some(), "a kept result keeps its lease");
+    assert!(matches!(thumb_frame(&mut frames, &thumbnails, &unleased, 2), TextureState::Ready(_)), "a kept result is shown");
+}
+
+/// Retiring the last waiting job lets go of the context, although the job never ran and so calls no wake.
+#[trial]
+fn a_context_whose_waiting_loader_job_was_retired_is_freed_when_dropped() {
+    let mut frames = Frames::new();
+    let ctx = frames.ctx.clone();
+    let (loader, jobs) = loader_with(&ctx, 1, 16);
+    let watch = freed_watch(&ctx);
+    frame(&mut frames, || {
+        loader.request(&ctx, &1, Revision::new(1), Priority::VISIBLE, || blank);
+    });
+    loader.retain(&ctx, |_| false);
+    // The lane finds nothing to run, and lets go of the queue.
+    jobs.run_all();
+    drop((loader, jobs, ctx, frames));
+    assert!(watch.upgrade().is_none(), "the context is freed");
 }
 
 #[trial]
