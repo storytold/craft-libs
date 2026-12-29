@@ -4,7 +4,7 @@ use std::io::Write;
 
 use craft_vectorcraft_format::{
     BLOB_MAGIC, Contents, EXTENSION, Entries, Error, File, Head, INFINITE_CANVAS_SINCE, INLINE_MAX, Image, LEGACY_EXTENSION, LIVE_FIGURE_SINCE,
-    LIVE_STAR_SINCE, MAX_ENTRY, ReadError, Tail, VERSION, is_compressed, json_part, sniff, split_tail,
+    LIVE_STAR_SINCE, MAX_ENTRY, ReadError, TAIL_SINCE, Tail, VERSION, is_compressed, json_part, sniff, split_tail,
 };
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
@@ -204,14 +204,16 @@ fn reading_refuses_another_format_and_a_newer_version() {
 }
 
 #[test]
-fn a_new_file_is_written_at_the_live_star_version() {
-    // Live stars are written only at LIVE_STAR_SINCE or later; a reader of version 4 refuses them.
-    let file = File::new(doc());
-    assert_eq!(file.version, VERSION);
-    assert!(file.version >= LIVE_STAR_SINCE && LIVE_STAR_SINCE > 4, "{}", file.version);
-    assert!(Contents::<Doc>::read(&serde_json::to_vec(&file).unwrap()).is_ok());
-    let star = format!(r#"{{"format":"vectorcraft","version":{LIVE_STAR_SINCE},"document":0}}"#);
-    assert!(File::<IgnoredAny>::read(star.as_bytes()).is_ok() && Contents::<IgnoredAny>::read(star.as_bytes()).is_ok());
+fn both_readers_keep_the_live_star_version_and_document() {
+    let mut star = File::new(doc());
+    let current = star.version;
+    star.version = LIVE_STAR_SINCE;
+    let json = serde_json::to_vec(&star).unwrap();
+    let file = File::<Doc>::read(&json).unwrap();
+    let contents = Contents::<Doc>::read(&json).unwrap();
+    assert!(TAIL_SINCE < file.version && file.version <= current);
+    assert_eq!((file.version, file.document), (LIVE_STAR_SINCE, doc()));
+    assert_eq!((contents.version, contents.document), (LIVE_STAR_SINCE, doc()));
 }
 
 #[test]
