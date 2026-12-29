@@ -276,7 +276,8 @@ impl Component for Text {
         if let Some(width) = sample
             && matches!(cx.proposal, Proposal::Ideal | Proposal::Min)
         {
-            let height = cx.layout_at(&self.run(role, cx.resolved.label), f32::INFINITY).size().y;
+            let band = if cx.proposal == Proposal::Min && self.elide == Elide::Off { cx.least_band(f32::INFINITY) } else { f32::INFINITY };
+            let height = cx.layout_at(&self.run(role, cx.resolved.label), band).size().y;
             return Vec2::new(width, height);
         }
         // A line breaks between words, never inside one: a wrapped text is never narrower than its widest word, up to
@@ -317,7 +318,7 @@ impl Component for Text {
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         if let Some(value) = self.numeric {
-            access.numeric(Numeric::new(value, value..=value).text(cx.resolved.label));
+            access.numeric(Numeric::new(value, value..=value).settable(false).text(cx.resolved.label));
         }
     }
 
