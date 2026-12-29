@@ -12,6 +12,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the samples that `PngDecodeRows::step_stream` gives. Interlaced and animated files are refused.
 - A palette PNG whose palette is cut inside a color or has more than 256 colors is an error. It made the decoder panic.
 
+### craft-svg, `vendor/usvg`: a filter primitive in box units covers the filter region by default
+
+- In an SVG filter with `primitiveUnits="objectBoundingBox"`, a primitive without `x`, `y`, `width` and `height` covers
+  the filter region. Before, `feFlood` and `feImage` covered only the object's box, which cut a drop shadow made with
+  `feFlood` at the edges of the object.
+- An attribute that is present is a part of the object's box for every primitive, and only a missing one comes from the
+  filter region. Before, primitives other than `feFlood` and `feImage` took parts of the filter region, so a drawing
+  that sets these attributes can look different. `resvg` still draws `feOffset` without a cut at its own attributes.
+- The SVG writer of `craft-pdf` reads drawings with usvg 0.47 and does not have this change.
+- An app that takes `vendor/usvg` through its own `[patch.crates-io]` entry moves that entry to get the change.
+
 ### craft-font-catalog, craft-font-manager: hidden characters and combining marks do not decide the font
 
 - `cluster_face` keeps a font that lacks a character the shaper hides, such as a zero-width space, a word joiner, a
@@ -7188,6 +7199,15 @@ Breaking (migrate as shown):
 - `craft-design-lint`: `test-lint` has the new rule `image/copied-samples`. It reports `Image::from_u16`, `from_f16` and
   `from_f32` outside test code in `craft-image-codecs` and `craft-raster-codecs`, because they copy the samples that a
   decoder just filled. A `// image/copied-samples: allow(<reason>)` marker exempts a call.
+
+### craft-heif: an impossible clean aperture opens the whole image
+
+- `probe`, `decode`, `decode_ne_bytes` and `decode_thumbnail` skip a clean aperture (`clap`) that is smaller than one
+  pixel on a side or reaches outside the image after it is rounded to whole pixels. The image opens uncropped, and its
+  rotation and mirroring still apply. Before, `decode` returned `Error::Malformed`, and `probe` returned the size of the
+  crop for an aperture that was only shifted outside the image. `craft-image-codecs` opens such HEIF files too.
+- A photo whose `clap` has a zero denominator is still refused with `Error::Malformed`, as an AVIF file is. A thumbnail
+  with such a box is still passed over.
 
 ## v0.1.0 — 2026-10-12
 
